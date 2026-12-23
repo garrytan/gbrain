@@ -19,6 +19,9 @@ import { readMentionCoverage } from '../src/core/mentions/coverage.ts';
 import { runMentionPass } from '../src/core/mentions/pass.ts';
 import { previewMentionPass } from '../src/core/mentions/stale.ts';
 import { makeExtractTimelineFromMeetingsHandler } from '../src/core/minions/handlers/extract-timeline-from-meetings.ts';
+import { lockCoreSources } from '../src/core/persistence/core-guard.ts';
+import { lockCounters } from '../src/core/persistence/journal.ts';
+import { declarePublication } from '../src/core/persistence/publication-deadline.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { page, resetMentionBrain, sweep } from './helpers/mention-brain.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
@@ -78,6 +81,38 @@ for (const databaseUrl of [undefined, ...(process.env.DATABASE_URL ? [process.en
         await seedMeetings(engine);
         await page(engine, 'people/bob-archived', 'person', 'Bob Archived', 'Only here.', { sourceId: 'old' });
         await engine.addLinksBatch([{ from_slug: 'meetings/weekly', to_slug: 'people/bob-archived', to_source_id: 'old', link_type: 'attended', context: '', link_source: 'manual' }]);
+        await engine.setConfig('link_resolution.cross_source', 'true');
+        await setArchived(engine, 'old');
+      } });
+    }, 180_000);
+
+    test.skipIf(!databaseUrl)('managed brain: a write that already holds the meeting source and waits for the job goes through', async () => {
+      await managedBrain(async ({ engine }) => {
+        const executeRaw = engine.executeRaw;
+        const holding = Promise.withResolvers<void>();
+        let write: Promise<string> | undefined;
+        engine.executeRaw = async function (this: BrainEngine, ...args: Parameters<BrainEngine['executeRaw']>) {
+          if (!write && args[0].includes('OR id IN (SELECT source_id FROM pages')) {
+            write = engine.transaction(async tx => {
+              await declarePublication(tx);
+              await lockCoreSources(tx, ['default']);
+              holding.resolve();
+              await lockCounters(tx, ['brain']);
+            }).then(() => 'written', error => String(error));
+            await holding.promise;
+          }
+          return executeRaw.apply(this, args);
+        } as BrainEngine['executeRaw'];
+        try {
+          expect(await extractTimelineFromMeetings(engine)).toMatchObject({ entries_created: 1, batch_errors: 0 });
+          expect(await write).toBe('written');
+        } finally {
+          engine.executeRaw = executeRaw;
+          await write;
+        }
+      }, { databaseUrl, setup: async ({ engine }) => {
+        await seedTwins(engine);
+        await seedMeetings(engine);
         await engine.setConfig('link_resolution.cross_source', 'true');
         await setArchived(engine, 'old');
       } });

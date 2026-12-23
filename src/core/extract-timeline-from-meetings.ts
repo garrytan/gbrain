@@ -530,6 +530,7 @@ export async function prepareMeetingTimeline(engine: BrainEngine, row: WriteRequ
         queued.map(r => r.meeting_id),
         [{ sourceId: row.source_id, slug: row.slug }],
         queued.filter(r => r.via !== 'body').map(r => ({ meetingId: r.meeting_id, targetSourceId: row.source_id, targetSlug: row.slug })),
+        { lockSources: false },
       );
       if (!elig.liveTargetKeys.has(`${row.source_id}::${row.slug}`)) return { status: 'completed', added: 0, stale_rows: queued.length };
       const current = queued.filter(r => {
