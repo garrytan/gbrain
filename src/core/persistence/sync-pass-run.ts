@@ -38,6 +38,8 @@ import { ownWritebackCommit, type PassFold } from './sync-pass-fold.ts';
 import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { openPassRequests, settleCarried } from './sync-pass-carried.ts';
 import { loopYield } from './sync-yield.ts';
+import { readTreeBlobs } from './sync-blobs.ts';
+import { keepMovedPages } from './sync-pass-moves.ts';
 import { pathBlobHistories, recallWorkingStatCache, rememberWorkingStatCache, SyncTreeReadIncomplete } from './sync-git-stream.ts';
 import { DRIFT_HISTORY_DEPTH, DRIFT_HISTORY_VERSIONS, syncPassKind } from './sync-classify.ts';
 import { passBanked, syncDeletesWithheld } from './sync-pass-status.ts';
@@ -274,7 +276,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     if (!slug) { skipped.push(entry); continue; }
     claims.set(slug, [...claims.get(slug) ?? [], entry]);
   }
-  const renamed = new Set<string>();
+  const renamed = new Set<string>(), pageOf = new Map<string, ShadowPath>(), arrivals: Array<[ShadowPath, Omit<PassEntry, 'pageId' | 'revision'>]> = [];
   let renames: Promise<Map<string, { from: string; identityHead?: string }> | null> | null = null;
   const downgrades: DowngradedRename[] = [];
   // #6729, as discovery confirms them: the commit range's renames, then (working mode) the dirty tree's, whose target side
@@ -340,15 +342,27 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     // #6729: a Git rename with an edit keeps its page when Git pairs it and the identity is confirmed, as discovery's delta does.
     const inexact = moved.length === 1 && twins === 1 ? null : (await gitRenames())?.get(winner.path);
     const gitMoved = inexact && deleteEntries.has(inexact.from) && !renamed.has(inexact.from) ? leaving.get(inexact.from) : undefined;
-    if (gitMoved?.pageId != null || (moved.length === 1 && twins === 1)) {
-      const gone = gitMoved ?? moved[0]!;
-      const origin = entryPaths(level, gone.path).sourcePath;
-      entries.push({ ...base, pageId: null, revision: null, renameFrom: { sourcePath: origin, slug: gone.slug!, pageId: gone.pageId!, revision: gone.revision! },
-        ...(gitMoved && inexact?.identityHead && base.working ? { identityHead: inexact.identityHead } : {}) });
-      deleteEntries.delete(gone.path); renamed.add(gone.path);
-      continue;
-    }
-    entries.push({ ...base, pageId: null, revision: null });
+    const gone = gitMoved?.pageId != null ? gitMoved : moved.length === 1 && twins === 1 ? moved[0]! : undefined;
+    arrivals.push([winner, base]);
+    if (gone) { pageOf.set(winner.path, gone); renamed.add(gone.path); }
+  }
+  // #14001: a page still without a file is deleted only when no other pairing of the round's files gives it one.
+  const lost = arrivals.length ? deletes.filter(gone => gone.pageId !== null && deleteEntries.has(gone.path) && !renamed.has(gone.path)) : [];
+  if (lost.length) {
+    await step.pause();
+    assertActive?.();
+    const committed = level.baselineCommit ? readTreeBlobs(level.gitRoot, level.baselineCommit, [...leaving.keys()]) : null;
+    keepMovedPages(arrivals.map(([entry]) => entry), lost, pageOf, gone => [...new Set([...gone.state.record?.blobOids ?? [], ...(committed?.has(gone.path) ? [committed.get(gone.path)!.oid] : [])])],
+      new Map([...await gitRenames() ?? []].map(([to, { from }]) => [from, to])));
+  }
+  const pairs = await (renames as ReturnType<typeof gitRenames> | null);
+  for (const [entry, base] of arrivals) {
+    const gone = pageOf.get(entry.path);
+    if (!gone) { entries.push({ ...base, pageId: null, revision: null }); continue; }
+    const pair = pairs?.get(entry.path), identityHead = pair?.from === gone.path && !gone.state.record?.blobOids.includes(entry.state.level ?? '') ? pair.identityHead : undefined;
+    entries.push({ ...base, pageId: null, revision: null, renameFrom: { sourcePath: entryPaths(level, gone.path).sourcePath, slug: gone.slug!, pageId: gone.pageId!, revision: gone.revision! },
+      ...(identityHead && base.working ? { identityHead } : {}) });
+    deleteEntries.delete(gone.path);
   }
   const batch = [...deleteEntries.values(), ...entries.sort((a, b) => a.path.localeCompare(b.path))];
   // The drain freezes the batch's first entry (and reads its blob window) right after: it starts on a turn of its own too.
