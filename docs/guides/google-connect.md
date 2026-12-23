@@ -510,7 +510,8 @@ calendar pages."*
   - When the whole thread left Gmail and you had added something to the page, it
     stays hidden and stored, the text of the email included, until you erase it:
     `gbrain delete <slug> --source-id <id> --purge`. The sync result names it
-    (`kept_for_additions`).
+    (`kept_for_additions`). The nightly entry for a past event, and facts
+    `gbrain extract-conversation-facts` took from the mail, don't count.
   - When the whole thread left Gmail, or a message you removed was on the page,
     and you had added nothing to it, the page goes away: at once without the
     managed writer, and with it after 72 hours (`purge.retention_hours`), unless

@@ -198,7 +198,14 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
           `Sync INCOMPLETE at ${result.fromCommit?.slice(0, 8) ?? '<initial>'}: ` +
           `another host synced this source ahead of this checkout — refusing to overwrite its commits.`,
         );
-        write(`  Pull that host's commits, then re-run 'gbrain sync' (or run 'gbrain sync --full' to make this checkout win; last_commit unchanged).`);
+        if (result.pullFailed) {
+          write(`  Fix the pull failure shown above to update this checkout, then re-run 'gbrain sync' (last_commit unchanged; nothing was changed).`);
+        } else {
+          write(
+            `  Pull that host's commits, then re-run 'gbrain sync' (or if branch history was intentionally rewritten or reset, ` +
+            `run 'gbrain sync --full' once — only on the checkout that already has the new history; last_commit unchanged).`,
+          );
+        }
         break;
       }
       if (result.reason === 'unreadable_paths') {
