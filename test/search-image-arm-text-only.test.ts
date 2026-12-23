@@ -1,7 +1,7 @@
 /**
- * The cross-modal image arm on a text-only brain: a question that mentions
- * photos infers image modality, but a brain with no `embedding_image` rows
- * has nothing for that arm to search. It is skipped, so no multimodal embed
+ * The cross-modal image arm on a text-only brain: the caller asks for
+ * pictures, but a brain with no `embedding_image` rows has nothing for
+ * that arm to search. It is skipped, so no multimodal embed
  * is attempted and no failed vector arm is reported while the text arm
  * answers. A brain that holds image vectors runs the arm when a configured
  * model can embed images, and stays a text query when none can.
@@ -70,7 +70,7 @@ async function withImageVector(run: () => Promise<void>) {
 
 async function search(): Promise<{ slugs: string[]; imageHits: string[]; meta: HybridSearchMeta | null }> {
   let meta: HybridSearchMeta | null = null;
-  const rows = await hybridSearch(engine, Q, { sourceId, limit: 5, queryEmbedFn: embed, onMeta: m => { meta = m; } });
+  const rows = await hybridSearch(engine, Q, { sourceId, limit: 5, crossModal: 'image', queryEmbedFn: embed, onMeta: m => { meta = m; } });
   return { slugs: rows.map(r => r.slug), imageHits: rows.filter(r => (r.chunk_source as string) === 'image_asset').map(r => r.slug), meta };
 }
 const stages = (meta: HybridSearchMeta | null) => ((meta as { degraded?: Array<{ stage?: string } | string> } | null)?.degraded ?? []).map(d => typeof d === 'string' ? d : d.stage);

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { runConfig } from '../src/commands/config.ts';
-import { RETIRED_CONFIG_KEYS, resetRetiredConfigNoticesForTests } from '../src/core/retired-config.ts';
+import { RETIRED_CONFIG_KEYS } from '../src/core/retired-config.ts';
+import { _resetWarnOnceForTests } from '../src/core/utils.ts';
 import { KNOWN_CONFIG_KEYS } from '../src/core/config.ts';
 import { loadSearchModeConfig, resolveSearchMode } from '../src/core/search/mode.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -11,6 +12,7 @@ function fakeEngine(rows: Record<string, string>): { engine: BrainEngine; writes
   const writes: string[] = [];
   const engine = {
     getConfig: async (k: string) => rows[k] ?? null,
+    getAllConfig: async () => rows,
     setConfig: async (k: string) => { writes.push(k); },
   } as unknown as BrainEngine;
   return { engine, writes };
@@ -18,13 +20,13 @@ function fakeEngine(rows: Record<string, string>): { engine: BrainEngine; writes
 
 describe('settings that steered removed code', () => {
   let lines: string[];
-  let spy: ReturnType<typeof spyOn>;
+  let spies: Array<ReturnType<typeof spyOn>>;
   beforeEach(() => {
     lines = [];
-    resetRetiredConfigNoticesForTests();
-    spy = spyOn(console, 'error').mockImplementation((line: string) => { lines.push(line); });
+    _resetWarnOnceForTests();
+    spies = (['error', 'warn'] as const).map(m => spyOn(console, m).mockImplementation((line: string) => { lines.push(line); }));
   });
-  afterEach(() => { spy.mockRestore(); resetRetiredConfigNoticesForTests(); });
+  afterEach(() => { for (const spy of spies) spy.mockRestore(); _resetWarnOnceForTests(); });
 
   test('each stays a registered name, so no command calls it unknown before its deprecation date', () => {
     for (const key of Object.keys(RETIRED_CONFIG_KEYS)) expect(KNOWN_CONFIG_KEYS).toContain(key);

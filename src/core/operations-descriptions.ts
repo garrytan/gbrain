@@ -86,6 +86,10 @@ export const SEARCH_DESCRIPTION = buildSearchDescription();
 /** `search`'s `match` param (Cat 40 Hard F2). */
 export const SEARCH_MATCH_DESCRIPTION = 'keyword: all matches.';
 
+/** `since` and `until`: the caller says the dates, search never reads them out of the question. Both cut on the page's own date. */
+export const SEARCH_SINCE_DESCRIPTION = 'Pages dated from YYYY-MM-DD or 7d/2w/1y. Too few: drop it.';
+export const SEARCH_UNTIL_DESCRIPTION = 'Pages dated up to.';
+
 // ──────────────────────────────────────────────────────────────────────────────
 // v0.32.6 — contradiction probe MCP surface (M3)
 // ──────────────────────────────────────────────────────────────────────────────

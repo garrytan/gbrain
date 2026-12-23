@@ -20,6 +20,7 @@ import {
   type TerminalProbe,
 } from '../../core/policy/authority.ts';
 import { readEnforcement } from '../../core/policy/enforcement.ts';
+import { skipRetiredConfigSet } from '../../core/retired-config.ts';
 import { SAVED_RULE_PREFIX } from '../../core/policy/saved-rules.ts';
 
 export const SCOPED_WITHDRAWN_IDS_RESERVED_KEY = 'facts.scoped_withdrawn_ids';
@@ -80,6 +81,7 @@ export async function runReservedConfigKey(args: string[]): Promise<boolean> {
   }
   const key = args.slice(1).find(a => !a.startsWith('-'));
   if (!key) return false;
+  if (action === 'set' && skipRetiredConfigSet(key)) return true;
   if (key === SCOPED_WITHDRAWN_IDS_RESERVED_KEY) {
     return fail(
       opError(

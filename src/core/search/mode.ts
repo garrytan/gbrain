@@ -1734,9 +1734,7 @@ export async function loadSearchModeConfig(
     }
   };
 
-  for (const key of Object.keys(RETIRED_CONFIG_KEYS)) {
-    if (await safeGet(key) !== undefined) noticeRetiredConfig(key);
-  }
+  for (const key of Object.keys(RETIRED_CONFIG_KEYS)) if (snapshot?.[key] !== undefined) noticeRetiredConfig(key);
 
   const [mode, sourceBoosts, aliasTokenHop, ...overrideValues] = await Promise.all([
     safeGet(SEARCH_MODE_KEY),

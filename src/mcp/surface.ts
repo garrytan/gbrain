@@ -419,8 +419,6 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
   },
   search: {
     fields: FULL_ROWS,
-    since: 'Only narrows search results to pages dated on or after the bound, matching query\'s starter since filter.',
-    until: 'Only narrows search results and ranking metadata to pages dated on or before the cutoff, matching query\'s starter until filter.',
     libraries: 'Narrows search reference-library evidence to specific authorized attached library slugs.',
     include_libraries: 'Opt out (false) or explicitly include attached reference libraries on search without widening personal scope.',
     library_pins: 'Stateless follow-up pins from a prior library_evidence response to preserve exact snapshot/revision citations.',

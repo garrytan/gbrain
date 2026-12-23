@@ -60,7 +60,7 @@ import { probeProjectionReadiness } from '../search/projection-readiness.ts';
 import { countEmbeddingHeld, countPendingProjections, countProjectionRebuild, coverageRelevance, type RetrievalCoverage } from '../search/retrieval-coverage.ts';
 import { resolveBoostMap, resolveHardExcludes } from '../search/source-boost.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
-import { QUERY_DESCRIPTION, SEARCH_DESCRIPTION, SEARCH_MATCH_DESCRIPTION } from '../operations-descriptions.ts';
+import { QUERY_DESCRIPTION, SEARCH_DESCRIPTION, SEARCH_MATCH_DESCRIPTION, SEARCH_SINCE_DESCRIPTION, SEARCH_UNTIL_DESCRIPTION } from '../operations-descriptions.ts';
 import { declaredNames, titleName } from '../mentions/aliases.ts';
 import { aliasPhrase, resolveQueryEntity, wholeQueryEntityNames, withAliasFanOut, type FanoutMeta, type ResolvedEntity } from '../search/alias-fanout.ts';
 import { entitySavedFacts, stripCollapseColumns } from '../search/entity-facts.ts';
@@ -678,12 +678,6 @@ function finishExplainTarget(
   const { fix: _fix, ...wire } = diag;
   return wire as ExplainTargetDiagnosis;
 }
-/**
- * The date range is the caller's to say: search never reads one out of the
- * question. Both cut on the page's own date, so the text says when not to use them.
- */
-const SINCE_PARAM = { type: 'string' as const, description: 'Pages dated from YYYY-MM-DD or 7d/2w/1y. Too few: drop it.' };
-const UNTIL_PARAM = { type: 'string' as const, description: 'Pages dated up to.' };
 const RECENCY_PARAM = { type: 'string' as const, enum: ['off', 'on', 'strong'], description: "Boost recent pages.", fullSurfaceOnly: true };
 
 const SNIPPET_CHARS_PARAM = { type: 'number' as const, description: 'Chars per row (0 = full).', fullSurfaceOnly: true };
@@ -750,8 +744,8 @@ const search: Operation = {
     // search.intent_patterns config is the per-brain fix.
     salience: SALIENCE_PARAM,
     recency: RECENCY_PARAM,
-    since: SINCE_PARAM,
-    until: UNTIL_PARAM,
+    since: { type: 'string', description: SEARCH_SINCE_DESCRIPTION },
+    until: { type: 'string', description: SEARCH_UNTIL_DESCRIPTION },
     fields: FIELDS_PARAM,
     include_meta: INCLUDE_META_PARAM,
     min_trust: MIN_TRUST_PARAM,
@@ -974,8 +968,8 @@ const query: Operation = {
     // v0.29.1 — orthogonal recency + salience axes. YOU (the agent) decide.
     salience: SALIENCE_PARAM,
     recency: RECENCY_PARAM,
-    since: SINCE_PARAM,
-    until: UNTIL_PARAM,
+    since: { type: 'string', description: SEARCH_SINCE_DESCRIPTION },
+    until: { type: 'string', description: SEARCH_UNTIL_DESCRIPTION },
     source_id: { type: 'string', description: SOURCE_ID_PARAM_DESCRIPTION },
     source_ids: SOURCE_IDS_PARAM,
     cross_modal: { type: 'string', enum: ['text', 'image', 'both', 'auto'], description: 'image: photos or screenshots. Default text.' },
