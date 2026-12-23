@@ -89,8 +89,8 @@ export async function gbrainWroteHeldBytes(engine: BrainEngine, pins: Pick<Recon
  * #13300: whether sync stored the page's live revision from a file with exactly these bytes, and they are what HEAD holds.
  * An import can store another form than the file holds (a normalized fence, a kept tag) and leave a foreign checkout as it
  * is, so such a file is the one the page came from, not a local edit. The write replaces it whole, so bytes Git does not
- * hold are refused: nothing could bring back what the page left out. `disk_sha256` and `disk_blob_oid` outlive an adopted
- * revision, so HEAD has to hold the record's own blob. A `storage.db_only` import also keeps takes, facts and privacy labels
+ * hold are refused: nothing could bring back what the page left out. `disk_sha256` and `disk_blob_oid` of a revision
+ * adopted before #13712 are the previous file's, so HEAD has to hold the record's own blob. A `storage.db_only` import also keeps takes, facts and privacy labels
  * out of the file on purpose, so a page there, or one that holds any its file does not, is refused: the write would put them
  * into Git. `file` is the file's text, null when the page's body was not read or the file is too large for an inline page:
  * those cannot be compared, so they are refused too.

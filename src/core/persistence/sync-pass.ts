@@ -792,6 +792,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     timed('H', () => readLevelHolds(engine, sourceId, incarnation, input.pass?.retryConsumed)),
   ]);
   timings.reads = t();
+  const headHeld = strict && await revParse(gitRoot, 'HEAD') === head; // read after the pages: `SyncPathState.headHeld`
   const [{ tree: eligibleT, colon: colonTree, indexDelta }, index, untrackedPaths] = gitLevel;
   const colon = await windowsColonRefusals(engine, { sourceId, gitRoot, from: context.source.last_commit, head, colonTree, pages: snapshot.pages, selected,
     gitPathOf: origin => slugMode === 'source-root' && scope ? `${scope}/${origin}` : origin, sourcePathOf: gitPath => (slugMode === 'source-root' ? sourceRelative(gitPath) : gitPath) });
@@ -839,7 +840,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   const { rows: unproven, wantBaseline } = await walkAttestations(levelD, (path, i) => {
     const level = levelOf(path, probes.get(path)), deleted = pages.deleted(i), revision = pages.recordRevisionOf(i), names = pages.names(i, level);
     return { baseline: !deleted && revision == null && level !== null && !names && inLevel(path),
-      unproven: pages.requestId[i] !== null && (deleted || level === null || !names || revision == null || String(revision) !== pages.revision[i]) };
+      unproven: pages.requestId[i] !== null && (deleted || level === null || !names || revision == null || String(revision) !== pages.revision[i] || strict && level !== pages.blobOid[i]) };
   }, step);
   const attestationStatements = unproven.length ? await readAttestations(engine, engineKind, sourceId, incarnation, pages, unproven) : 0, removedFile = await readRemovedFiles(engine, sourceId, { pages, byOrigin, markers, gitPathOf, filed: path => levelOf(path, probes.get(path)) !== null });
   timings.A = t();
@@ -902,7 +903,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
         : input.full === true && live,
       derivedCurrent: live && pages.derivedCurrent(at!), fullObligation: input.pass ? !!input.pass.episodeFullId : input.full === true, ...(removedFile.has(path) ? { removedFile: true as const } : {}),
       keepDb: !mirror && keepDbPrefixes.length > 0 && row && isKeepDbSlug(pages.slug[at!]!, keepDbPrefixes), dbOnly: row && (dbOnlyUnknown ? isDeclaredDbOnlySlug(pages.slug[at!]!, storage) || 'unknown' : dbOnlyVerdict(pages.slug[at!]!, storage)),
-      openWork: row && open.pageIds.has(Number(pages.id[at!])) || open.origins.has(origin),
+      openWork: row && open.pageIds.has(Number(pages.id[at!])) || open.origins.has(origin), ...(headHeld ? { headHeld: true as const } : {}),
     };
     return { state, ...(row ? { at } : {}), ...(legacyPageless ? { legacyPageless } : {}) };
   };
@@ -984,7 +985,8 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   if (await reclassifyByOrigin(gitRoot, [head, baselineCommit], paths, step, strict, input.pass)) timings.origin = t();
 
   // Adoption by hash needs the level's bytes: committed mode reads the blobs of the candidates that could adopt.
-  const needBytes = await filterYielding(paths, entry => !['matched', 'held', 'dirty'].includes(entry.result.cls) && entry.state.levelSha256 === null && entry.state.level !== null
+  // #13712: a strict source reads them for a `matched` page too when its attestation was read: its file is not the one its record adopted.
+  const needBytes = await filterYielding(paths, entry => !(strict ? ['held', 'dirty'] : ['matched', 'held', 'dirty']).includes(entry.result.cls) && entry.state.levelSha256 === null && entry.state.level !== null
     && entry.state.attested?.hash && entry.state.page?.live, step);
   if (needBytes.length) {
     t = timer();

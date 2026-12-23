@@ -468,7 +468,11 @@ async function writeRecords(engine: BrainEngine, level: ShadowLevel, writes: Rec
   });
 }
 
-/** Row 13: adopt the level into the page's record, keeping `r.parser` (arm 1: revision only, on `fileSame`). */
+/**
+ * Row 13: adopt the level into the page's record, keeping `r.parser` (arm 1: revision only, on `fileSame`). By hash, the level is
+ * the file a later write left, so every fingerprint becomes that file's: one kept from the import before it would let that older
+ * file pass for the page's when a commit brings it back (#13712).
+ */
 async function adoptRecords(engine: BrainEngine, level: ShadowLevel, state: PassApplyState): Promise<void> {
   const adopt = await filterYielding(level.paths, entry => entry.result.cls === 'adopt' && entry.pageId !== null && entry.revision !== null && entry.state.level !== null);
   if (!adopt.length) return;
@@ -478,7 +482,9 @@ async function adoptRecords(engine: BrainEngine, level: ShadowLevel, state: Pass
     const { sourcePath } = passEntryPaths(level, entry.path);
     const base: Omit<SyncImportProvenance, 'recorded_at' | 'validated'> = prior ? (({ recorded_at: _r, validated: _v, ...rest }) => rest)(prior)
       : { source_id: level.sourceId, incarnation: level.incarnation, page_id: entry.pageId!, origin: sourcePath, raw_sha256: entry.state.levelSha256 ?? '', gbrain_version: VERSION, working: level.mode === 'working' };
-    return { pageId: entry.pageId!, revision: entry.revision!, record: { ...base, blob_oid: entry.state.level!, disk_blob_oid: entry.state.diskOid ?? prior?.disk_blob_oid ?? entry.state.level!, revision: entry.revision! } };
+    const { level: blob, levelSha256: hash, diskOid, attested } = entry.state;
+    const file = hash !== null && hash === attested?.hash ? { raw_sha256: hash, disk_sha256: hash, disk_blob_oid: diskOid ?? blob! } : { disk_blob_oid: diskOid ?? prior?.disk_blob_oid ?? blob! };
+    return { pageId: entry.pageId!, revision: entry.revision!, record: { ...base, ...file, blob_oid: blob!, revision: entry.revision! } };
   });
   state.adopted += (await writeRecords(engine, level, writes, state.recorded)).size;
 }
