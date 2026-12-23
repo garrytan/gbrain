@@ -30,6 +30,7 @@ import type { IdleSkip } from '../../core/persistence/sync-idle-skips.ts';
 import { runConnectorSync } from './connector.ts';
 import { performSyncInner } from './incremental.ts';
 import { syncIdentityDecisions } from '../../core/entities/identity-decisions.ts';
+import { syncWithdrawalFiles } from '../../core/facts/withdrawal-files.ts';
 import { isConnectorSourceKind } from '../../core/persistence/connector-kinds.ts';
 import { ignoredPrivacyLabelRunNotice } from '../../core/search/ignored-privacy-labels.ts';
 import { withReadDeadline } from '../../core/read-deadline.ts';
@@ -218,7 +219,12 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
   }
   // Per-source leases protect the commit/bookmark window. A caller may
   // skip this lease only when its broader scope already serializes the work.
-  const work = (options: SyncOpts) => plainRoot ? performPlainDirectorySync(engine, options, plainRoot, false) : performSyncInner(engine, options);
+  const work = async (options: SyncOpts) => {
+    if (plainRoot) return performPlainDirectorySync(engine, options, plainRoot, false);
+    const result = await performSyncInner(engine, options);
+    if (!options.dryRun) await syncWithdrawalFiles(engine, options.sourceId ?? 'default', filesystemRoot, { write: true, log: serr });
+    return result;
+  };
   if (opts.skipLock || opts.dryRun) {
     return finish(await work(opts), true);
   }

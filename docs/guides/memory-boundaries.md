@@ -528,11 +528,13 @@ published in one write (one Git commit on a source that commits through
 gbrain), and the withdrawal commits with it. A forget waits for the source's
 writer like any other write, so while that writer is unavailable the forget is
 accepted and pending, and the fact is still recalled. The withdrawal itself is
-a database row, and only `forget` records one: a page write or sync of a struck
-row imports an expired fact and withdraws nothing, so a brain rebuilt from Git
-can save that claim again until it is forgotten there. A fact saved without an
-entity is a row of the `memory/unattributed` page, so its withdrawal has a file
-too.
+a database row, and it gets a small file of its own in the source's repository
+(`.gbrain/withdrawals/`) with a fingerprint of the claim, never its text. A brain
+rebuilt from Git reads those files and still refuses the claim. Some withdrawals
+have no such file, for example those on private pages of a `canonical: git`
+source: [which ones, and why](../architecture/system-of-record.md#withdrawals-in-git).
+Only the database backup has them. A page write or sync of a struck row imports
+an expired fact and withdraws nothing by itself.
 
 Automatic extraction (sync import, `put_page`, `extract_facts`, conversation
 pages, the sweep) skips a candidate whose exact claim was forgotten in that
