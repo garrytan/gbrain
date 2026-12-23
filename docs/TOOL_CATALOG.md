@@ -199,7 +199,7 @@ Every non-localOnly operation on the MCP surface: 205 tools across 35 areas. **S
 | `memory_propose` | Propose one timeline entry or link on a shared page for the person this call serves; the brain owner approves it before it is written. | write |  |  |
 | `memory_recall` | Facts for the person this call serves, one per line: their own recent facts first, then facts matching query. | read |  |  |
 | `memory_write` | Save facts for the person this call serves, readable by them alone. | write |  |  |
-| `unread_conversations` | Saved conversations and meetings whose facts nobody has picked out yet, newest first. | write | yes |  |
+| `unread_conversations` | Saved conversations and meetings whose facts nobody has saved yet, newest first. | write | yes |  |
 
 ## memory-settings
 

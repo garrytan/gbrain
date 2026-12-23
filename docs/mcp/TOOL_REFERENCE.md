@@ -673,10 +673,10 @@ Saved conversations and meetings whose facts nobody has picked out yet, newest f
 | Parameter | Type | Availability | Guidance |
 | --- | --- | --- | --- |
 | `read` | string[] | starter | Ids from this list whose facts are saved (at most 50). |
-| `reopen` | string[] | starter | Slugs of conversations to put back on the list (at most 50). |
+| `reopen` | string[] | full only | Slugs of conversations to put back on the list (at most 50). |
 | `limit` | number | starter | How many to list. Default 5, at most 20. |
 | `mail` | boolean | starter | `true` also lists email. Unread mail is always counted in `unread_mail`. |
-| `source_id` | string | starter | Only this source. Default: every source a search reads. |
+| `source_id` | string | full only | Only this source. Default: every source a search reads. |
 
 ## `whoami`
 

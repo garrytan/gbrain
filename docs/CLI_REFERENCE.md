@@ -390,7 +390,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | Command | Flags | Summary |
 | --- | --- | --- |
 | `gbrain unlink` | `--from`, `--link-source`, `--link-type`, `--request-id`, `--to` | Remove a link between two pages (optionally only one link_type or link_source). |
-| `gbrain unread-conversations` | `--limit`, `--mail`, `--read`, `--reopen`, `--source-id` | Saved conversations and meetings whose facts nobody has picked out yet, newest first. |
+| `gbrain unread-conversations` | `--limit`, `--mail`, `--read`, `--reopen`, `--source-id` | Saved conversations and meetings whose facts nobody has saved yet, newest first. |
 | `gbrain untag` | `--expected-revision`, `--force`, `--request-id`, `--slug`, `--tag` | Remove one tag from a page. |
 | `gbrain upgrade` | — | Self-update |
 | `gbrain usage` | — | Box-local multi-harness usage, spend, and prompt-cache ledger (~/.gbrain/usage.sqlite) |
