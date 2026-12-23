@@ -100,14 +100,15 @@ const EMBED_UNAVAILABLE_MESSAGE = 'Page or source is unavailable or changed; no 
 /**
  * #3037: record embed failures on the run result. `chunkCount` is the number
  * of chunks left un-embedded by this failure (1 for page-level errors where
- * the chunk count isn't known at the catch site).
+ * the chunk count isn't known at the catch site). Returns true when the failure ends the whole run (#12110: a wrong width).
  */
-function recordFailure(result: EmbedResult, chunkCount: number, slug: string, e: unknown): void {
+function recordFailure(result: EmbedResult, chunkCount: number, slug: string, e: unknown): boolean {
   result.failures += chunkCount;
   if (result.failure_samples.length < FAILURE_SAMPLE_CAP) {
     const fix = isEmbeddingZeroNormError(e) ? ` ${e.suggestionFor(slug)}` : '';
     result.failure_samples.push(`${slug}: ${projectionConflictLine(e, 'embed') ?? `${e instanceof Error ? e.message : String(e)}${fix}`}`);
   }
+  return stopAtWrongWidth(result, e, serr);
 }
 
 /**
@@ -1097,7 +1098,6 @@ async function embedSegmented(engine: BrainEngine, page: SegmentedEmbedPage, res
     if (done.stopped === 'page_moved') recordFailure(result, 1, page.slug, EMBED_UNAVAILABLE_MESSAGE);
   } catch (e: unknown) {
     if (isAborted(opts.signal) || isAIInvocationPolicyError(e)) throw e;
-    stopAtWrongWidth(result, e, serr);
     recordFailure(result, 1, page.slug, e);
   }
   result.pages_processed++;
@@ -1229,9 +1229,9 @@ async function embedPage(
     )));
   } catch (e: unknown) {
     if (isAborted(signal) || isAIInvocationPolicyError(e)) throw e;
-    recordFailure(result, toEmbed.length, slug, e);
+    const stop = recordFailure(result, toEmbed.length, slug, e);
     result.pages_processed++;
-    if (stopAtWrongWidth(result, e, serr)) return;
+    if (stop) return;
     serr(`  Error embedding ${slug}: ${e instanceof Error ? e.message : e}`);
     await healAndReportOverLength(engine, slug, page.source_id, e, toEmbed.map(c => c.chunk_text), serr);
     return;
@@ -1265,7 +1265,6 @@ async function embedPage(
   result.embedded += install.installed;
   if (failed > 0) {
     recordFailure(result, failed, slug, firstError);
-    stopAtWrongWidth(result, firstError, serr);
     serr(`  ${slug}: ${failed} chunk(s) failed to embed; embedded the other ${install.installed}`);
     await healAndReportOverLength(engine, slug, page.source_id, firstError, toEmbed.map(c => c.chunk_text), serr);
   }
@@ -1462,7 +1461,6 @@ async function embedAll(
       result.embedded += install.installed;
       if (failed > 0) {
         recordFailure(result, failed, page.slug, firstError);
-        stopAtWrongWidth(result, firstError, serr);
         serr(`\n  ${page.slug}: ${failed} chunk(s) failed to embed; embedded the other ${install.installed}`);
         await healAndReportOverLength(engine, page.slug, pageSourceId, firstError, toEmbed.map(c => c.chunk_text), serr);
       }
@@ -1470,8 +1468,7 @@ async function embedAll(
       if (isAIInvocationPolicyError(e)) throw e;
       // #3037: count the darkened page so the run can't exit 0 (abort is a
       // shutdown, not a failure).
-      if (!isAborted(signal)) recordFailure(result, toEmbed.length, page.slug, e);
-      if (!stopAtWrongWidth(result, e, serr)) serr(`\n  Error embedding ${page.slug}: ${e instanceof Error ? e.message : e}`);
+      if (isAborted(signal) || !recordFailure(result, toEmbed.length, page.slug, e)) serr(`\n  Error embedding ${page.slug}: ${e instanceof Error ? e.message : e}`);
       if (!isAborted(signal)) await healAndReportOverLength(engine, page.slug, pageSourceId, e, toEmbed.map(c => c.chunk_text), serr);
     }
 
@@ -2170,7 +2167,6 @@ async function embedAllStale(
           result.embedded += install.installed;
           if (failed > 0) {
             recordFailure(result, failed, slug, firstError);
-            stopAtWrongWidth(result, firstError, serr);
             serr(`\n  ${slug}: ${failed} chunk(s) failed to embed; embedded the other ${install.installed}`);
             await healAndReportOverLength(engine, slug, keySourceId, firstError, stale.map(c => c.chunk_text), serr);
           }
@@ -2182,8 +2178,7 @@ async function embedAllStale(
           // spam per-page "Error embedding" lines when we're shutting down.
           if (effectiveSignal.aborted) return;
           if (isAIInvocationPolicyError(e)) throw e;
-          recordFailure(result, stale.length, slug, e);
-          if (stopAtWrongWidth(result, e, serr)) return;
+          if (recordFailure(result, stale.length, slug, e)) return;
           serr(`\n  Error embedding ${slug}: ${e instanceof Error ? e.message : e}`);
           noteEmbedQuarantineFailure(key, slug); await healAndReportOverLength(engine, slug, keySourceId, e, stale.map(c => c.chunk_text), serr);
         } finally {
