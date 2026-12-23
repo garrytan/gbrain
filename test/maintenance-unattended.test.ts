@@ -350,7 +350,7 @@ for (const kind of testBackends()) {
         expect(await engine.getConfig(MAINTENANCE_EMBED_SPEND_KEY)).not.toBeNull();
       });
 
-      test('the daily cap, a spent day and maintenance.auto false all stop it before a provider call', async () => {
+      test('the daily cap and a spent day stop it before a provider call; turning free upkeep off does not', async () => {
         await keyed();
         await savedFact('Alice leads the search team');
         await engine.setConfig('maintenance.embed_daily_usd', '0');
@@ -359,10 +359,11 @@ for (const kind of testBackends()) {
         await engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day: new Date().toISOString().slice(0, 10), usd: 1 }));
         expect((await autopilotPass()).search_upkeep).toContainEqual({ name: 'embed_facts', scope: 'global', status: 'skipped', reason: 'daily_cap_reached' });
         await engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, '{}');
-        await engine.setConfig('maintenance.auto', 'false');
-        expect((await autopilotPass()).search_upkeep).toBeUndefined();
         expect(await missing()).toBe(1);
         expect(calls).toEqual([]);
+        await engine.setConfig('maintenance.auto', 'false');
+        expect((await autopilotPass()).search_upkeep).toContainEqual({ name: 'embed_facts', scope: 'global', status: 'ok' });
+        expect(await missing()).toBe(0);
       });
 
       test.skipIf(kind !== 'postgres')('its pass finishes a small keyword projection and leaves a large one for repair', async () => {
