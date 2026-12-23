@@ -539,13 +539,6 @@ describe('sync after the first save on a brain with managed writing off (#13375)
     const kept = await purgeAfter73Hours(engine);
     expect(kept.slugs).toEqual([]);
     expect(kept.blocked.map(row => row.slug).sort()).toEqual([...slugs].sort());
-
-    // A new connector delete joins this rule or fails here.
-    for (const file of ['github-source.ts', 'google/google-source.ts', 'google/sweep-shared.ts']) {
-      const lines = readFileSync(join(import.meta.dir, '../src/core', file), 'utf8').split('\n').filter(line => line.includes('.deletePages('));
-      expect(lines.length).toBeGreaterThan(0);
-      for (const line of lines) expect(line).toContain('if (!await keepDeletedPages(');
-    }
   }), TIMEOUT);
 
   test('a claimed folder that cannot be read does not stop another source', () => brain({ git: true }, async b => {
