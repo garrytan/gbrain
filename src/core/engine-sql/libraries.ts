@@ -540,6 +540,15 @@ export async function anyLibraryKnown(exec: BrainEngine, slugs?: readonly string
   }
 }
 
+/** Whether a library was ever attached here; yes when that can't be read. */
+export async function mayHaveLibrary(engine: BrainEngine): Promise<boolean> {
+  try {
+    return !!await engine.getConfig(LIBRARIES_ATTACHED_KEY) || await anyLibraryKnown(engine);
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Everything that lets someone read an attached library over a connection now, as short digests: its grants and
  * visibility (under its slug), and every live token, client, person, group membership and access setting (under '').

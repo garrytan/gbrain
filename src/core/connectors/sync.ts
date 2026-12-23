@@ -49,7 +49,7 @@ import {
 } from './client.ts';
 import type { ConnectorFetch } from './client.ts';
 import { getConnectorProvider } from './registry.ts';
-import { anyLibraryKnown, LIBRARIES_ATTACHED_KEY } from '../engine-sql/libraries.ts';
+import { mayHaveLibrary } from '../engine-sql/libraries.ts';
 import { resolveCredential } from './credentials.ts';
 import { CONNECTOR_SPOOL_BATCH, CONNECTOR_SPOOL_BYTES, pruneSpool, removeSpool, writeSpool } from './spool.ts';
 import type { ChatHistoryProvider, ConnectorProviderName, ConversationStub, ProbeResult } from './types.ts';
@@ -322,12 +322,7 @@ export async function runConnectorSync(
   // A complete --full listing is the provider's whole history: a failed
   // conversation it no longer contains cannot be archived any more.
   if (opts.full && !listErrored && !opts.dryRun) {
-    const listedIds = new Set(stubs.map(s => s.id));
-    for (const id of Object.keys(failed)) {
-      if (listedIds.has(id)) continue;
-      delete failed[id];
-      base.gone.push(id);
-    }
+    base.gone = dropUnlisted(failed, stubs);
     if (base.gone.length) await saveLedgers();
   }
 
@@ -381,10 +376,7 @@ export async function runConnectorSync(
       if (opts.signal?.aborted) break;
       let conv: Record<string, unknown>;
       try {
-        conv = await provider.fetchConversation(client, stub.id, { signal: opts.signal, orgId: stub.orgId });
-        if (provider.hidesToolResults?.(conv) && await mayHaveLibrary(engine)) {
-          throw Object.assign(new Error(`${opts.provider}: the response leaves out what a tool returned, so the conversation can't be checked for library text and was not saved`), { code: TOOL_RESULTS_MISSING });
-        }
+        conv = await fetchReadable(engine, provider, client, stub, opts.signal);
         fetched++;
         consecutiveFetchFailures = 0;
         opts.onProgress?.({ phase: 'fetch', listed: stubs.length, fetched, imported: importedTotal });
@@ -515,16 +507,7 @@ export async function runConnectorSync(
   }
 
   // Receipt (written by the orchestrator, NOT runTranscriptsIngest).
-  await engine.logIngest({
-    source_id: sourceId,
-    source_type: 'connector',
-    source_ref: `${opts.provider}:${spoolPaths.length} batch(es)`,
-    pages_updated: [], // slugs are per-batch; the receipt records counts in summary
-    summary:
-      `connector ${opts.provider}: listed ${stubs.length}, fetched ${fetched}, ` +
-      `imported ${importedTotal}, skipped ${skippedTotal}, errors ${fetchErrors}` +
-      (anyDrift ? ', DRIFT' : ''),
-  });
+  await logReceipt(engine, sourceId, base);
 
   // Stamp last_sync_at (success + nothing_new both count as "we ran").
   await writeConnectorState(engine, opts.provider, sourceId, 'last_sync_at', new Date(now()).toISOString());
@@ -545,13 +528,34 @@ export async function runConnectorSync(
   return base;
 }
 
-/** Whether a library was ever attached here; yes when that can't be read. */
-async function mayHaveLibrary(engine: BrainEngine): Promise<boolean> {
-  try {
-    return !!await engine.getConfig(LIBRARIES_ATTACHED_KEY) || await anyLibraryKnown(engine);
-  } catch {
-    return true;
+async function logReceipt(engine: BrainEngine, sourceId: string, r: ConnectorSyncResult): Promise<void> {
+  await engine.logIngest({
+    source_id: sourceId,
+    source_type: 'connector',
+    source_ref: `${r.provider}:${r.spoolPaths.length} batch(es)`,
+    pages_updated: [], // slugs are per-batch; the receipt records counts in summary
+    summary:
+      `connector ${r.provider}: listed ${r.listed}, fetched ${r.fetched}, ` +
+      `imported ${r.ingest?.imported ?? 0}, skipped ${r.ingest?.skipped ?? 0}, errors ${r.fetchErrors}` +
+      (r.ingest?.drift ? ', DRIFT' : ''),
+  });
+}
+
+/** Forget the failed conversations a complete listing no longer contains; returns their ids. */
+function dropUnlisted(failed: Record<string, unknown>, stubs: readonly ConversationStub[]): string[] {
+  const listed = new Set(stubs.map(s => s.id));
+  const gone = Object.keys(failed).filter(id => !listed.has(id));
+  for (const id of gone) delete failed[id];
+  return gone;
+}
+
+/** One conversation with its tool steps; a failure when they are hidden and this brain may hold a library. */
+async function fetchReadable(engine: BrainEngine, provider: ChatHistoryProvider, client: ConnectorClient, stub: ConversationStub, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  const conv = await provider.fetchConversation(client, stub.id, { signal, orgId: stub.orgId });
+  if (provider.hidesToolResults?.(conv) && await mayHaveLibrary(engine)) {
+    throw Object.assign(new Error(`${provider.name}: the response leaves out what a tool returned, so the conversation can't be checked for library text and was not saved`), { code: TOOL_RESULTS_MISSING });
   }
+  return conv;
 }
 
 /** What the run left unarchived (failed or still publishing) and the command that shows it. */
