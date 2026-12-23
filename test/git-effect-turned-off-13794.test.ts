@@ -225,6 +225,18 @@ test('another writer stages the same file while gbrain takes back its own entry:
   expect(await stagedBy(b, repo, path)).toBe('An edit another writer staged.\n');
 }), 60_000);
 
+test('another writer\'s edit is on disk only for the moment gbrain works out what it staged: that entry stays', () => fixture.withBrain('pglite', async b => {
+  const repo = fixture.makeRepo(b.home, 'brain'), path = `${pageSlug(1)}.md`, file = join(repo.root, path);
+  await Bun.write(file, pageContent(1));
+  await withGitWrapper(b, repo, path, `  *" diff --cached "*) theirs; exit 128 ;;
+  *" hash-object "*) if [ -d '${repo.root}' ] && once swapped; then cp '${file}' "$home/ours"; cp "$home/theirs.md" '${file}'; "$real" "$@"; code=$?; cp "$home/ours" '${file}'; exit $code; fi ;;`, async () => {
+    await expect(commitGitTargets(repo.root, [path])).rejects.toMatchObject({ code: 'git_unavailable' });
+  });
+  expect(existsSync(join(b.home, 'swapped'))).toBe(true);
+  expect(git(repo.root, 'show', `:${path}`)).toBe('An edit another writer staged.\n');
+  expect(readFileSync(file, 'utf8')).toBe(pageContent(1));
+}), 60_000);
+
 test('another commit takes the path, and another writer stages it while gbrain takes back its own entry: that entry stays', () => fixture.withBrain('pglite', async b => {
   const repo = fixture.makeRepo(b.home, 'brain'), path = `${pageSlug(1)}.md`, file = join(repo.root, path);
   await Bun.write(file, pageContent(1));

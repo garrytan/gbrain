@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { execFileBounded } from '../brain-repo-durability.ts';
 import { gitDurabilityPolicy } from './git-durability-policy.ts';
@@ -189,15 +189,23 @@ function noteStaging(session: GitSession, paths: string[]): void {
   }
 }
 
-/** Whether this step staged `oid` at `path`. A blob a clean filter or line-ending conversion made is known while the file still has the content `git add` read. */
+/**
+ * Whether this step staged `oid` at `path`. The blob a clean filter or line-ending conversion makes is worked out from a
+ * copy of the file, and only when that copy has the content `git add` read: the file itself can change at any moment.
+ */
 async function stagedHere(session: GitSession, path: string, oid: string): Promise<boolean> {
   const noted = session.staging?.get(path);
   if (!noted) return false;
-  if (!noted.oids.has(oid)) {
-    const hashed = await git(session, ['hash-object', '--', path]);
-    if (hashed.code === 0 && fileDigests(join(session.root, path), 'sha1')?.split(' ')[0] === noted.content) noted.oids.add(hashed.stdout.trim());
-  }
-  return noted.oids.has(oid);
+  if (noted.oids.has(oid)) return true;
+  if (!existsSync(join(session.root, path))) return false;
+  const dir = mkdtempSync(join(persistenceHome(), 'effect-staged-')), copy = join(dir, 'file');
+  try {
+    copyFileSync(join(session.root, path), copy);
+    if (fileDigests(copy, 'sha1')?.split(' ')[0] !== noted.content) return false;
+    const hashed = await git(session, ['hash-object', `--path=${path}`, '--', copy]);
+    if (hashed.code === 0) noted.oids.add(hashed.stdout.trim());
+    return noted.oids.has(oid);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 /**
