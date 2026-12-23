@@ -193,7 +193,10 @@ describe('which files are collected', () => {
   test('the configuration the archive also holds is counted', () => {
     const root = mkdtempSync(join(temporary, 'config-'));
     put(root, { 'v/note.md': 'n'.repeat(55) });
-    expect(collect(root, [{ id: 'v', local_path: join(root, 'v') }], { used: CAP - 55, config: { engine: 'pglite' } }).paths).toEqual([]);
+    const sizes: BackupSize[] = [];
+    // Nothing fits, so the source is not listed as included.
+    expect(collect(root, [{ id: 'v', local_path: join(root, 'v') }], { used: CAP - 55, config: { engine: 'pglite' }, onSize: size => { sizes.push(size); } })).toMatchObject({ paths: [], sources: {} });
+    expect(sizes[0]!.fits).toBe(false);
   });
 
   test('a folder inside another source is archived once, and a missing one is named', () => {
@@ -312,12 +315,22 @@ describe('which files are collected', () => {
     expect(none).toMatchObject({ paths: [], managed: [], sources: {}, config });
     expect(none.omitted.join()).toContain('--no-source-files');
     collect(root, sources, { config, used: CAP, onSize });
-    expect(sizes.map(s => [s.database, s.total])).toEqual([[10, 13], [10, 10], [CAP, CAP + 5003]]);
+    expect(sizes.map(s => s.total - s.database)).toEqual([3, 0, 5003]);
+    expect(sizes[1]!.database - 10).toBeLessThan(5000);
     expect(sizes[2]).toMatchObject({ fits: false, folders: [{ name: 'External source v', bytes: 5001 }, { bytes: 1 }, { bytes: 1 }] });
-    // Another source with the same folder keeps it in, and the answer does not say otherwise.
+    // Another source with the same folder keeps it in, and the answer says so.
     const shared = collect(root, [...sources, { id: 'twin', local_path: join(root, 'w') }], { skip: ['twin'] });
     expect(shared.sources.twin).toBe('restored-sources/w');
-    expect(shared.omitted.join()).not.toContain('twin');
+    expect(shared.omitted.join()).toContain('--skip-source twin changed nothing');
+    // A source folder in the attachment store can hold the attachments of other sources.
+    const inStore = collect(root, [...sources, { id: 'part', local_path: join(root, 'store') }], { config, skip: ['part', 'v', 'w', 'media'] });
+    expect(inStore.paths).toEqual(['restored-attachments/s.bin']);
+    put(root, { 'store/people/photo.jpg': 'p' });
+    const below = collect(root, [{ id: 'exclude', local_path: join(root, 'store/people') }], { config, skip: ['exclude'] });
+    expect(below.paths).toEqual(['restored-attachments/people/photo.jpg', 'restored-attachments/s.bin']);
+    expect(below.omitted.join()).toContain('--skip-source exclude changed nothing');
+    put(root, { 'restored-sources/kept.md': 'k' });
+    expect(collect(root, [{ id: 'big', local_path: join(root, 'restored-sources') }], { skip: ['big'] }).paths).toEqual([]);
     expect(() => collect(root, sources, { skip: ['w', 'typo'] })).toThrow('No source with a folder of its own is called typo');
   });
 
@@ -330,7 +343,7 @@ describe('which files are collected', () => {
       return given;
     });
     expect(await refuse('EFBIG')).toMatchObject({ files: [], managed: [], sources: {} });
-    expect((await refuse('ENOSPC')).omitted.join()).toContain('No source files and no local attachments are in this backup');
+    expect((await refuse('ENOSPC')).omitted.join()).toContain('No source files and no local attachments from outside the managed folders are in this backup');
     await expect(refuse('EIO')).rejects.toThrow('EIO');
   });
 });

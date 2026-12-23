@@ -102,8 +102,9 @@ export function collectOutsideFiles(options: {
   const wanted = sources.filter(s => !s.managed_relative_path)
     .flatMap(s => { const path = s.local_path ?? (Object.hasOwn(unconnected, s.id) ? join(root, unconnected[s.id]!) : null); return path === null ? [] : [{ id: s.id, path }]; })
     .sort((a, b) => a.path.length - b.path.length);
+  const configSize = Buffer.byteLength(JSON.stringify(config, null, 2)) + CONFIG_ROOM;
   const report = (): void => {
-    const database = options.used.reduce((sum, f) => sum + f.size, 0), { bavail, bsize } = statfsSync(work), free = bavail * bsize;
+    const database = options.used.reduce((sum, f) => sum + f.size, configSize), { bavail, bsize } = statfsSync(work), free = bavail * bsize;
     const bytes = new Map(folders.map(folder => [folder, 0]));
     for (const { folder, size } of found) bytes.set(folder, bytes.get(folder)! + size);
     const sizes = [...bytes].map(([folder, size]) => ({ name: folder.label, bytes: size })), files = sizes.reduce((sum, f) => sum + f.bytes, 0), total = database + files;
@@ -111,7 +112,7 @@ export function collectOutsideFiles(options: {
   };
   if (skip === 'all') {
     report();
-    return withoutFiles(config, 'No source files and no local attachments are in this backup, because it was made with --no-source-files.');
+    return withoutFiles(config, 'No source files and no local attachments from outside the managed folders are in this backup, because it was made with --no-source-files.');
   }
   const unknown = skip.filter(id => !wanted.some(s => s.id === id));
   if (unknown.length) {
@@ -119,7 +120,11 @@ export function collectOutsideFiles(options: {
       wanted.length ? `Sources it can leave out: ${wanted.map(s => s.id).join(', ')}.` : 'This brain has no source with a folder outside its own data.');
   }
   const left = wanted.filter(s => skip.includes(s.id)).map(s => ({ ...s, real: existsSync(s.path) ? realpathSync(s.path) : s.path }));
-  for (const { real } of left) skipped.add(real);
+  const storage = config.storage as { backend?: string; localPath?: string } | undefined;
+  const storagePath = storage?.backend === 'local' ? storage.localPath || '/tmp/gbrain-storage' : null;
+  const store = storagePath && existsSync(storagePath) ? realpathSync(storagePath) : null;
+  // A folder in the attachment store stays in: pages of other sources can have their files there.
+  for (const { real } of left) if (!store || (real !== store && !real.startsWith(store + sep))) skipped.add(real);
   for (const { id, path } of wanted) {
     if (skip.includes(id)) continue;
     const rel = relativeBackupPath(root, path);
@@ -127,9 +132,7 @@ export function collectOutsideFiles(options: {
     const to = managed ?? add(`External source ${id}`, path, RESTORED_SOURCES, folderName(id));
     if (to) result.sources[id] = to;
   }
-  const storage = config.storage as { backend?: string; localPath?: string } | undefined;
-  const storagePath = storage?.backend === 'local' ? storage.localPath || '/tmp/gbrain-storage' : null;
-  if (storagePath && existsSync(storagePath)) {
+  if (storagePath && store) {
     const rel = relativeBackupPath(root, storagePath);
     const to = rel && managedPaths.some(p => under(rel, p)) ? null : add('Local attachment storage', storagePath, RESTORED_ATTACHMENTS);
     if (to) result.config = { ...config, storage: { ...storage, localPath: join(root, to) } } as GBrainConfig;
@@ -137,19 +140,26 @@ export function collectOutsideFiles(options: {
   // Whatever else an earlier restore put here stays in the next backup, whether or not anything still points at it.
   for (const name of readdirSync(root).sort()) {
     const first = /^(restored-(?:sources|attachments|names))(?:-\d+)?$/.exec(name)?.[1];
-    if (first && !visited.has(join(root, name)) && lstatSync(join(root, name)).isDirectory()) add(`Restored folder ${name}`, join(root, name), first, undefined, true);
+    if (first && !visited.has(join(root, name)) && !skipped.has(join(root, name)) && lstatSync(join(root, name)).isDirectory()) add(`Restored folder ${name}`, join(root, name), first, undefined, true);
   }
 
   for (const { id, path, real } of left) {
-    // Another source can use the same folder: its files are in the archive then.
     const inside = visited.get(real);
-    if (inside !== undefined) result.sources[id] = inside;
-    else result.omitted.push(`External source ${id}: ${path} (its files are not in this backup, because it was made with --skip-source ${id}).`);
+    if (inside !== undefined) {
+      result.sources[id] = inside;
+      result.omitted.push(`--skip-source ${id} changed nothing: ${path} is also the folder of another source or part of the local attachment storage, so its files are in this backup.`);
+    } else result.omitted.push(`External source ${id}: ${path} (its files are not in this backup, because it was made with --skip-source ${id}).`);
   }
   report();
 
   const namesFolder = freePath(RESTORED_NAMES);
-  copy(found, [...options.used, { path: 'config.json', size: Buffer.byteLength(JSON.stringify(config, null, 2)) + CONFIG_ROOM }], work, namesFolder, result);
+  copy(found, [...options.used, { path: 'config.json', size: configSize }], work, namesFolder, result);
+  const filled = new Set<string>();
+  for (const { path } of result.files) {
+    for (let at = dirname(result.names[path] ?? path.slice(6)); at !== '.' && !filled.has(at); at = dirname(at)) filled.add(at);
+  }
+  // A folder of which nothing fits is not in the archive.
+  for (const [id, to] of Object.entries(result.sources)) if (result.managed.some(p => under(to, p)) && !filled.has(to)) delete result.sources[id];
   const renamed = Object.keys(result.names).length;
   if (renamed) {
     result.managed.push(namesFolder);
@@ -239,7 +249,7 @@ export async function publishWithOutside<T>(outside: OutsideFiles, work: string,
     const code = (error as NodeJS.ErrnoException).code ?? '';
     if (!outside.files.length || !['EFBIG', 'ENOSPC', 'EDQUOT'].includes(code)) throw error;
     rmSync(join(work, 'source-files'), { recursive: true, force: true });
-    return publish(withoutFiles(config, `No source files and no local attachments are in this backup: the disk refused the archive with them (${code}). Back up again to a disk with more room, or leave large folders out with --skip-source <id>: ${outside.managed.join(', ')}.`));
+    return publish(withoutFiles(config, `No source files and no local attachments from outside the managed folders are in this backup: the disk refused the archive with them (${code}). Back up again to a disk with more room, or leave large folders out with --skip-source <id>: ${outside.managed.join(', ')}.`));
   }
 }
 
