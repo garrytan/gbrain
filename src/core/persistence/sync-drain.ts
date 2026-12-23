@@ -208,7 +208,8 @@ const IN_PASS_NO_PROGRESS_MS = 5 * 60_000;
 const GOVERN_PROBE_MS = 5_000;
 const GOVERN_EVERY_MS = 5_000;
 
-function continues(result: SyncResult): boolean {
+/** The run is not over: its caller calls again (the drain between passes, a CLI after an owner slice). */
+export function continues(result: SyncResult): boolean {
   return result.status === 'partial' && (result.reason === 'writer_pending' || result.reason === 'writer_yield');
 }
 

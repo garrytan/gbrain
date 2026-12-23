@@ -159,6 +159,8 @@ export interface PassStamp {
   changed: number; extract: boolean;
   /** When the pass pinned, on the database clock: the tail reads the pages its requests imported since then. */
   since?: string;
+  /** The pass went on with a run an earlier pass left unfinished, so its own imports are not all of the run's. */
+  resumed?: true;
   /** #5751: the pass settled paths only by a legacy kernel waiver (they record no import), so the next tick re-screens them: no idle. */
   rescreen?: true;
   /** #6926, folded into 4b: the stamp rides the round's last import (sync-pass-fold.ts), with what its proof needs of the round. */
@@ -584,7 +586,7 @@ export async function publishPassStamp(tx: BrainEngine, row: WriteRequest, p: Sy
     // The closed episode re-imported every page except those already at the current chunker (sync-classify.ts `inPlace`).
     if (stamp.stampChunker) await tx.executeRaw('UPDATE sources SET chunker_version=$2 WHERE id=$1', [row.source_id, chunkerStamp()]);
   }
-  await recordPassTail(tx, row.source_id, p.passId!, { changed: read.changed, extract: stamp.extract, ...(stamp.since ? { since: stamp.since } : {}) });
+  await recordPassTail(tx, row.source_id, p.passId!, { changed: read.changed, extract: stamp.extract, ...(stamp.since ? { since: stamp.since } : {}), ...(stamp.resumed ? { resumed: true as const } : {}) });
   await recordPassFenceTrend(tx, { worktreeId: row.worktree_id!, sourceId: row.source_id, passId: p.passId!, since: pass.value.obligations.converged?.request_hwm ?? null, prefix: read.trend });
   for (const path of [...stamp.releasedHolds, ...await settledDeletionHolds(tx, row.source_id, stamp.deletionCandidates, { root, slugMode: p.slugMode })]) await releaseHold(tx, path);
   if (stamp.retryTaken.length) await clearGitHoldRetryPaths(tx, row.source_id, stamp.incarnation, stamp.retryTaken);

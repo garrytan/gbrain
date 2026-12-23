@@ -39,8 +39,8 @@ export async function runAuthenticatedSyncSlice(engine: BrainEngine, params: Rec
         }
         return {...result,source_id:sourceId};
       }
-      const {performManagedSync}=await import('./sync-run.ts');
-      return {...await performManagedSync(engine,{...wire.options,sourceId,signal:controller.signal},{maxPages:25,maxMs:1000}),source_id:sourceId};
+      const {performOwnerSlice}=await import('../../commands/sync/perform.ts');
+      return {...await performOwnerSlice(engine,{...wire.options,sourceId,signal:controller.signal},{maxPages:25,maxMs:1000}),source_id:sourceId};
     })();
     return await work;
   } finally {if(timer)clearTimeout(timer);unregister();}

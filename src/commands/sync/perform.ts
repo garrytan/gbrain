@@ -281,13 +281,15 @@ async function mayBeConnectorSource(engine: BrainEngine, opts: SyncOpts): Promis
 /**
  * The managed branch: the drain (or one pass), its staged stages and the post-sync settles, all under the source's drain
  * lease (#6712 PR 1, persistence/sync-lease.ts). A plain CLI sync follows a live holder within its budget; every other
- * caller gets `SyncLockBusyError` on a busy lease, as the classic per-source lock does.
+ * caller gets `SyncLockBusyError` on a busy lease, as the classic per-source lock does. With `slice` it is one owner slice
+ * (`performOwnerSlice`): the slice that ends the run settles, one the CLI calls again after only imports.
  */
-async function performManagedBranch(engine: BrainEngine, outer: SyncOpts): Promise<SyncResult> {
+async function performManagedBranch(engine: BrainEngine, outer: SyncOpts, slice?: { maxPages: number; maxMs: number }): Promise<SyncResult> {
   const sourceId = outer.sourceId ?? 'default';
-  const { currentDrainLease, withDrainLease } = await import('../../core/persistence/sync-lease.ts');
-  const { deadlinePassed } = await import('../../core/persistence/sync-drain.ts');
-  const lockKey = syncLockId(sourceId);
+  const { currentDrainLease, withDrainLease, leaseHeldResult, readDrainHolder } = await import('../../core/persistence/sync-lease.ts');
+  const { deadlinePassed, continues } = await import('../../core/persistence/sync-drain.ts');
+  const lockKey = syncLockId(sourceId), remote = currentSubmissionAuthority()?.kind === 'remote_generic';
+  const unfinished = (result: SyncResult) => slice !== undefined && continues(result);
   // GBRA-133: the settles an idle-clear tick leaves nothing to do (persistence/sync-idle-skips.ts), read inside the lease.
   let skips: ReadonlySet<IdleSkip> = new Set();
   const work = async (leaseSignal: AbortSignal | undefined): Promise<SyncResult> => {
@@ -296,7 +298,7 @@ async function performManagedBranch(engine: BrainEngine, outer: SyncOpts): Promi
     // of a large source as a writer stall, and nothing it does is a write the drain needs to watch.
     let result = opts.drain && !opts.dryRun
       ? await (await import('../../core/persistence/sync-drain.ts')).drainManagedSync(engine, opts, true)
-      : await (await import('../../core/persistence/sync-run.ts')).performManagedSync(engine, opts);
+      : await (await import('../../core/persistence/sync-run.ts')).performManagedSync(engine, opts, slice);
     // #6349: a delta past the cursor bound syncs in stages; a drain takes the next stage from where the last one landed
     // until it reaches HEAD (each stage freezes its own bounded manifest, and a stop resumes at the stored cursor).
     while (opts.drain && result.staged && result.drain?.outcome === 'synced' && !opts.dryRun && !opts.signal?.aborted) {
@@ -315,7 +317,7 @@ async function performManagedBranch(engine: BrainEngine, outer: SyncOpts): Promi
       if (!next.staged) serr(`[sync] staged catch-up reached HEAD after ${stages} stages.`);
     }
     printInheritedOptions(result);
-    if (opts.dryRun || opts.signal?.aborted || opts.yieldSignal?.aborted || result.drain?.stop_reason === 'deadline' || deadlinePassed(opts.deadlineAtMs)) return result;
+    if (opts.dryRun || opts.signal?.aborted || opts.yieldSignal?.aborted || result.drain?.stop_reason === 'deadline' || deadlinePassed(opts.deadlineAtMs) || unfinished(result)) return result;
     skips = (await import('../../core/persistence/sync-idle-skips.ts')).idleSkips(sourceId);
     // GBRA-133: the ghost-page scan reads only pages and the source's config, so it runs beside the settles before it; its line still prints after theirs.
     const ghostScan = countSyncGhosts(engine, sourceId);
@@ -331,12 +333,12 @@ async function performManagedBranch(engine: BrainEngine, outer: SyncOpts): Promi
   };
   // A dry run reads and previews only; it never waits for, or keeps out, a drainer.
   if (outer.dryRun) return work(undefined);
-  const { withSyncTail } = await import('../../core/persistence/sync-tail.ts');
+  const { OWNER_TAIL_BUDGET_MS, withSyncTail } = await import('../../core/persistence/sync-tail.ts');
   try {
     const { healOriginTwinsAfterManagedSync } = await import('../../core/repair/origin-twins-heal.ts');
     const { healAfterManagedSync } = await import('../../core/repair/slug-autoheal.ts');
     const drained = await withDrainLease(engine, sourceId, {
-      holder: outer.drainHolder ?? { kind: 'cli', id: null }, remote: currentSubmissionAuthority()?.kind === 'remote_generic',
+      holder: outer.drainHolder ?? { kind: slice ? 'owner_slice' : 'cli', id: null }, remote,
       ...(outer.followDrainLease ? { follow: { signal: outer.signal, deadlineAtMs: outer.deadlineAtMs } } : {}),
       tty: process.stderr.isTTY === true,
       announce: (holder, phase) => {
@@ -350,19 +352,34 @@ async function performManagedBranch(engine: BrainEngine, outer: SyncOpts): Promi
     // GST-2492 (B2): a rule this sync applied moves the held facts it narrows now. It runs once the lease is released only so
     // a follower sync does not wait on the move: the lease is re-entrant and the move's maintenance writes are not sync rows
     // (no claim waits on the lease), so running it inside would not deadlock either.
-    if (outer.signal?.aborted || outer.yieldSignal?.aborted || drained.drain?.stop_reason === 'deadline' || deadlinePassed(outer.deadlineAtMs)) return drained;
+    if (outer.signal?.aborted || outer.yieldSignal?.aborted || drained.drain?.stop_reason === 'deadline' || deadlinePassed(outer.deadlineAtMs) || unfinished(drained)) return drained;
     const moves = await import('../../core/facts/held-fact-move.ts');
     const held = currentDrainLease(sourceId) ? null : await moves.moveRuledSharedHeld(engine, sourceId)
       .catch((error: unknown) => { serr(`[sync] held facts under a new folder rule wait for the next maintenance cycle: ${error instanceof Error ? error.message : String(error)}`); return null; });
     for (const w of held ? moves.heldMoveIncomplete(held) : []) serr(`[sync] held facts moved under a new folder rule, incomplete: ${w.text}`);
     if (held?.unmovable.length) serr(`[sync] ${held.unmovable.length} group(s) of held facts could not move yet; the next gbrain dream retries (gbrain repair facts-home --source ${sourceId} lists them).`);
-    const tailed = skips.has('sync_tail') ? drained : await withSyncTail(engine, sourceId, drained, { signal: outer.signal, deadlineAtMs: outer.deadlineAtMs });
+    const tailed = skips.has('sync_tail') ? drained : await withSyncTail(engine, sourceId, drained, { signal: outer.signal, deadlineAtMs: outer.deadlineAtMs, ...(slice ? { budgetMs: OWNER_TAIL_BUDGET_MS } : {}) });
     const healed = skips.has('slug_heal') ? tailed : await healAfterManagedSync(engine, outer, tailed);
     return skips.has('origin_heal') ? healed : await healOriginTwinsAfterManagedSync(engine, outer, healed);
   } catch (err) {
+    if (slice && err instanceof LockUnavailableError && err.lockId === lockKey) return leaseHeldResult(sourceId, await readDrainHolder(engine, sourceId).catch(() => null), { remote });
     if (err instanceof LockUnavailableError && err.lockId === lockKey) throw new SyncLockBusyError(await formatLockBusyMessage(engine, lockKey), lockKey);
     throw err;
   }
+}
+
+/**
+ * One slice of a `gbrain sync` handed to the process that holds the brain (persistence/sync-administration.ts). The slice that
+ * ends the run does what `performSync` does after a managed sync, once; a slice the CLI calls again after does none of it.
+ */
+export async function performOwnerSlice(engine: BrainEngine, opts: SyncOpts, slice: { maxPages: number; maxMs: number }): Promise<SyncResult> {
+  const sourceId = opts.sourceId ?? 'default';
+  // The run may have taken many slices: what it changed is what changed since the source last finished a sync.
+  const [before] = opts.dryRun ? [] : await engine.executeRaw<{ at: string | null }>('SELECT last_sync_at::text AS at FROM sources WHERE id=$1', [sourceId]);
+  const result = await performManagedBranch(engine, opts, slice);
+  if (opts.dryRun || opts.signal?.aborted || (await import('../../core/persistence/sync-drain.ts')).continues(result) || result.leaseHeld) return result;
+  await syncIdentityDecisions(engine, sourceId, serr, before?.at ? await changedSlugs(engine, sourceId, result, before.at, opts.signal) : 'all');
+  return result;
 }
 
 /** #6712 PR 1: the one-line notice of a kept opt-out, naming the command that settles what it skipped. */

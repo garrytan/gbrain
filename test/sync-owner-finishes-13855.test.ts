@@ -1,0 +1,143 @@
+/**
+ * #13855, #13753: a `gbrain sync` handed to the process that holds a PGLite brain ends like one that runs by itself.
+ *
+ * The handed sync is many short slices (`runAuthenticatedSyncSlice`). The slice that ends the run derives the links of
+ * every page the run imported and does the steps a managed sync does after its import (a refused `remember` is saved, a
+ * stray `slug:` line is healed, a decision committed elsewhere is applied), once; the slices before it do none of them.
+ * Links a step had no time for stay owed, are counted over the whole run, and the next sync goes on with them.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { performSync, type SyncResult } from '../src/commands/sync.ts';
+import { decisionId, decisionPath, serializeDecision } from '../src/core/entities/identity-decisions.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
+import { submitRememberMutation } from '../src/core/persistence/memory-mutations.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { runAuthenticatedSyncSlice } from '../src/core/persistence/sync-administration.ts';
+import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
+import { readSyncTail } from '../src/core/persistence/sync-tail-record.ts';
+import { runSyncTail } from '../src/core/persistence/sync-tail.ts';
+import { durableGitRepo, git } from './helpers/git-publication.ts';
+import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+
+const setup = ({ root }: { root: string }) => { writeFileSync(join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); };
+const commit = (root: string, files: Record<string, string>) => {
+  for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }
+  git(root, 'add', '--', ...Object.keys(files)); git(root, 'commit', '-q', '-m', 'edit notes');
+};
+/** `count` notes, each linking to the next. */
+const ring = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) =>
+  [`notes/n${i}.md`, `---\ntitle: Note ${i}\ntype: note\n---\n\nSee [[notes/n${(i + 1) % count}]].\n`]));
+const linked = async (engine: BrainEngine) => Number((await engine.executeRaw<{ n: number }>(`SELECT count(DISTINCT p.id)::int AS n FROM pages p
+  JOIN links l ON l.from_page_id=p.id WHERE p.slug LIKE 'notes/n%'`))[0]!.n);
+
+type Sync = (engine: BrainEngine, root: string) => Promise<{ result: SyncResult; calls: number }>;
+const options = { sourceId: 'default', noPull: true, noEmbed: true };
+const direct: Sync = async engine => ({ result: await performSync(engine, options), calls: 1 });
+const slice = async (engine: BrainEngine, root: string) => {
+  const registration = await registerLocalWriter(engine, 'cli');
+  return await withVerifiedLocalRegistration(engine, { id: registration.id, credential: registration.credential, lane: 'cli' } as never,
+    () => runAuthenticatedSyncSlice(engine, { options, cwd: root, timeoutSeconds: 120 })) as unknown as SyncResult;
+};
+const handed: Sync = async (engine, root) => {
+  for (let calls = 1; calls <= 40; calls++) {
+    const result = await slice(engine, root);
+    if (result.status !== 'partial') return { result, calls };
+  }
+  throw new Error('the handed sync did not end');
+};
+
+afterEach(() => installFaultHook(undefined));
+
+describe('links of a sync handed to the server (#13855)', () => {
+  test('a run of several slices derives the links of every page it imported, also when that takes longer than a slice', () => managedBrain(async ({ engine, root }) => {
+    commit(root, ring(30));
+    let steps = 0;
+    installFaultHook(async point => { if (point === 'sync:tail_started') { steps++; await Bun.sleep(1_100); } });
+    const { result, calls } = await handed(engine, root);
+    expect(calls).toBeGreaterThan(1);
+    expect(steps).toBe(1);
+    expect(result).toMatchObject({ status: 'first_sync', tail: { status: 'done', underived: 0 } });
+    expect(await linked(engine)).toBe(30);
+    expect(await readSyncTail(engine, 'default')).toBeNull();
+  }, { setup }), 180_000);
+
+  test('links cut short are counted over the whole run and the next sync makes the rest', () => managedBrain(async ({ engine, root }) => {
+    commit(root, ring(30));
+    installFaultHook(point => { if (point === 'sync:tail_started') throw new Error('no links yet'); });
+    const { calls } = await handed(engine, root);
+    expect(calls).toBeGreaterThan(1);
+    installFaultHook(undefined);
+    expect(await linked(engine)).toBe(0);
+    // The first page outlasts the budget, so one page of the thirty gets its links.
+    let reads = 0;
+    const slow = new Proxy(engine, { get(target, prop, receiver) {
+      if (prop === 'readPageSnapshot') return async function (this: BrainEngine, ...args: unknown[]) {
+        if (reads++ === 0) await Bun.sleep(1_200);
+        return (target.readPageSnapshot as (...a: unknown[]) => unknown).apply(this, args);
+      };
+      return Reflect.get(target, prop, receiver);
+    } }) as unknown as BrainEngine;
+    const cut = await runSyncTail(slow, 'default', { budgetMs: 1_000 });
+    expect(cut).toMatchObject({ status: 'truncated', underived: 29, links: { pages: 1 } });
+    expect(cut?.notice?.why).toContain('29 imported page(s) not yet derived');
+    expect(cut?.notice?.why).toContain('the next sync of this source, which goes on with them');
+    const { result } = await handed(engine, root);
+    // The next step takes the 29 left, not the one that is done.
+    expect(result).toMatchObject({ tail: { status: 'done' }, links: { pages: 29 } });
+    expect(await linked(engine)).toBe(30);
+    expect(await readSyncTail(engine, 'default')).toBeNull();
+    expect((await handed(engine, root)).result.status).toBe('up_to_date');
+  }, { setup }), 180_000);
+});
+
+const slug = 'people/owner-example';
+const put = (ctx: OperationContext, page: string, title: string) => submitPageMutation(ctx, { operation: 'put_page', params: { slug: page, request_id: randomUUID(),
+  content: `---\ntype: person\ntitle: ${title}\n---\n\nBody.\n` } });
+const refusal = (ctx: OperationContext, fact: string) => submitRememberMutation(ctx, { fact, entity: slug, provenance: 'test', visibility: 'world' })
+  .then(() => null, (error: { reason?: string }) => error.reason ?? 'refused');
+const facts = async (engine: BrainEngine) => (await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE entity_slug=$1 AND expired_at IS NULL ORDER BY id', [slug])).map(row => row.fact);
+
+for (const [lane, sync] of [['by itself', direct], ['handed to the server', handed]] as const) describe(`the steps after the import, ${lane} (#13753)`, () => {
+  test('a remember refused while its page waited for import is saved once', () => managedBrain(async ({ engine, ctx, root }) => {
+    await put(ctx, slug, 'Owner'); await settleManagedGitEffects(engine);
+    commit(root, { [`${slug}.md`]: readFileSync(join(root, `${slug}.md`), 'utf8').replace('Body.', 'Body.\n\nA line from an editor.') });
+    expect(await refusal(ctx, 'Owner prefers async updates')).toBe('pending_import');
+    await sync(engine, root);
+    expect(await facts(engine)).toEqual(['Owner prefers async updates']);
+    expect(readFileSync(join(root, `${slug}.md`), 'utf8')).toContain('A line from an editor.');
+    await sync(engine, root);
+    expect(await facts(engine)).toEqual(['Owner prefers async updates']);
+  }, { setup }), 180_000);
+
+  test('a remember refused while sync held its page is saved once the file is repaired', () => managedBrain(async ({ engine, ctx, root }) => {
+    await put(ctx, slug, 'Owner'); await settleManagedGitEffects(engine);
+    commit(root, { [`${slug}.md`]: '---\ntype: person\ntitle: [unclosed\n---\n\nBody.\n' });
+    await sync(engine, root);
+    expect(await refusal(ctx, 'Owner prefers mornings')).not.toBeNull();
+    commit(root, { [`${slug}.md`]: '---\ntype: person\ntitle: Owner\n---\n\nBody.\n\nRepaired.\n' });
+    await sync(engine, root);
+    expect(await facts(engine)).toEqual(['Owner prefers mornings']);
+  }, { setup }), 180_000);
+
+  test('a file held only for a slug: line that names no page is healed and indexed', () => managedBrain(async ({ engine, root }) => {
+    commit(root, { 'investors/fund-a.md': '---\ntitle: "Fund A"\ntype: company\nslug: fund-a\n---\nFund A invests in example companies.\n' });
+    await sync(engine, root);
+    expect((await readGitSourceHolds(engine, { sourceIds: ['default'] }))[0]?.holds ?? []).toEqual([]);
+    expect((await engine.readPageSnapshot('investors/fund-a', { sourceId: 'default' }))?.page.title).toBe('Fund A');
+  }, { setup }), 180_000);
+
+  test('a decision about two people committed on another machine is applied', () => managedBrain(async ({ engine, ctx, root }) => {
+    await put(ctx, 'people/alice-example', 'Alice Example'); await put(ctx, 'people/alice-e-example', 'Alice E. Example'); await settleManagedGitEffects(engine);
+    const members = ['people/alice-e-example', 'people/alice-example'].map(page => ({ source_id: 'default', slug: page }));
+    commit(root, { [decisionPath(decisionId(members))]: serializeDecision({ verdict: 'different', members, group_id: null, entity_id: null, canonical: null,
+      decided_by: 'owner', decided_at: '2026-12-01T00:00:00.000Z' } as never) });
+    await sync(engine, root);
+    expect((await engine.listIdentityDecisions()).decisions.map(decision => decision.verdict)).toEqual(['different']);
+  }, { setup }), 180_000);
+});
