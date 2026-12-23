@@ -306,6 +306,11 @@ src/core/facts-fence.ts	factsFenceSections	field	SEGW
 src/core/facts-fence.ts	factsFenceView	field	INLINE	inline arm; a segmented page reads its fences from its marker segments (segmentedFactsFenceView)
 src/core/facts/backstop.ts	runFactsBackstop	field	STREAM	
 src/core/facts/backstop.ts	runPipeline	field	STREAM	
+src/core/facts/backstop.ts	capturedPage	field	INLINE	the text the caller handed over, tested against the exclusions before it is sent (#13603)
+src/core/facts/backstop.ts	runSegmentedPipeline	field	INLINE	the caller's lead text of a segmented page, tested with each block (#13603)
+src/core/facts/catch-up.ts	extractPage	field	INLINE	only for an inline page; a segmented one takes truthLead and the segment reader (#13603)
+src/core/facts/conversation-page-exclusions.ts	storedPageCheck	field	INLINE	a segmented page has no text here; isPageExcludedFromFacts streams its blocks (#13603)
+src/core/facts/exclusions.ts	isPageExcludedFromFacts	field	INLINE	a segmented page has no text here; its blocks are streamed on the next line (#13603)
 src/core/facts/claim-match-sql.ts	carriesClaimSql	sql	STREAM	strpos over NULL never matches a segmented page; withSegmentedProse probes its segment texts
 src/core/facts/conversation-window-extract.ts	regularPageVersionToken	field	STREAM	
 src/core/facts/drain.ts	estimateBacklogUsd	sql	META	

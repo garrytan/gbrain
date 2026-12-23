@@ -406,6 +406,8 @@ src/core/facts/backstop.ts	fs_import	1	W7: filesystem boundary moves to the loca
 src/core/facts/backstop.ts	load_config	1	W6: settings plane out of the core
 src/core/facts/backstop.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/facts/backstop.ts	process_env	1	W6: settings plane out of the core
+src/core/facts/exclusions.ts	fs_import	1	gbrain#13603: a saved session is a file, and all files of a session are tested; moves with the corpus readers
+src/core/facts/exclusions.ts	module_collection	1	gbrain#13603: remembers per engine whether a segmented page is excluded, so its body is read once per revision
 src/core/facts/capture-sources.ts	load_config	1	W6: settings plane out of the core
 src/core/facts/conversation-publication.ts	load_config	1	W6: settings plane out of the core
 src/core/facts/conversation-publication.ts	module_collection	1	W6: per-engine state, or mark as a constant table

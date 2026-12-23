@@ -46,6 +46,8 @@ right before each model call. If the exclusions can't be read, nothing is sent
 and the page or session waits.
 
 - A session is one conversation: a word in one of its files keeps all of them out.
+  Its files wait unsent and are deleted after the usual time for unread ones (90 days
+  by default).
 - A page whose `derived_from` or `source_slug` names an excluded conversation is
   left out too. If a note doesn't say what it was made from, gbrain can't tell.
 - Other notes are used, also when they contain one of the words.

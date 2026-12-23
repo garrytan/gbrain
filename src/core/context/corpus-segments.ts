@@ -875,7 +875,7 @@ export function noteFactsSwitch(dir: string, on: boolean, now = Date.now()): voi
     if (!existsSync(corpusSpoolDir(dir))) return;
     writeFileSync(`${file}.tmp-${process.pid}`, JSON.stringify({ on, at: now }), { mode: 0o600 });
     renameSync(`${file}.tmp-${process.pid}`, file);
-  } catch { /* the next sweep writes it */ }
+  } catch { /* silent-read-ok: the next sweep writes it */ }
 }
 
 function readFactsSwitch(dir: string): { on: boolean; at: number } | null {

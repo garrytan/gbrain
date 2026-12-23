@@ -172,7 +172,7 @@ export function sessionGate(engine: BrainEngine, file: string): SessionGate {
 export async function exclusionRules(engine: BrainEngine): Promise<string | null> {
   try {
     return exclusionRulesId(await loadConversationExclusions(engine));
-  } catch (err) {
+  } catch (err) { // silent-read-ok: null means unreadable, and every caller then sends nothing
     rethrowCapabilityRefusal(err);
     return null;
   }
@@ -183,7 +183,7 @@ export async function heldUnderRules(file: string, rules: string | null): Promis
   if (rules === null) return false;
   try {
     return (JSON.parse(await readFile(file + CORPUS_EXCLUDED_SUFFIX, 'utf-8')) as { rules?: unknown }).rules === rules;
-  } catch {
+  } catch { // silent-read-ok: without a readable record the file is tested again
     return false;
   }
 }
