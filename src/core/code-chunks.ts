@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
 import type { ChunkInput, CodeEdgeInput } from './types.ts';
 import { chunkCodeTextFull } from './chunkers/code.ts';
@@ -25,8 +26,13 @@ export async function prepareCodeChunks(page: { compiled_truth: string; frontmat
   return { chunks, edges: prepared.edges, content };
 }
 
+/** Config key set while a stored code page's call graph is missing (the database refused it); hashed, so it outlives no page name. */
+export const codeGraphPendingKey = (sourceId: string, slug: string) =>
+  `code_graph.pending.${createHash('sha256').update(JSON.stringify([sourceId, slug])).digest('hex')}`;
+
 export async function installCodeChunkEdges(engine: BrainEngine, slug: string, sourceId: string,
   prepared: Awaited<ReturnType<typeof prepareCodeChunks>>): Promise<void> {
+  await engine.unsetConfig(codeGraphPendingKey(sourceId, slug));
   const stored = await engine.getChunks(slug, { sourceId, includeUnsealed: true });
   if (!stored.length) return;
   const ids = stored.map(c => c.id);

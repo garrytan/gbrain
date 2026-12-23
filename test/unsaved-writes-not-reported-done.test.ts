@@ -77,6 +77,33 @@ describe('importCodeFile', () => {
     });
   }
 
+  test('a prepared import writes the missing graph and keeps every vector', async () => {
+    const paid = await importRefused();
+    await engine.executeRaw("UPDATE content_chunks SET embedding_input_hash=NULL");
+    await engine.executeRaw("UPDATE pages SET contextual_retrieval_mode='title'");
+    await acceptEdges();
+    const chunks = () => engine.executeRaw('SELECT id FROM content_chunks ORDER BY id');
+    const before = await chunks();
+    const result = await importCodeFile(engine, 'src/x.ts', code, { noEmbed: true, prepare: async ready => {
+      expect(ready.noop).toBe(false);
+      await engine.transaction(tx => ready.apply(tx));
+      return ready.result as never;
+    } });
+    expect(result.status).toBe('imported');
+    expect([await edges(), await vectors(), await chunks()]).toEqual([1, paid, before]);
+    expect((await importCodeFile(engine, 'src/x.ts', code, {})).status).toBe('skipped');
+  });
+
+  test('a page without its graph keeps its content hash, so a purge still blocks the same file', async () => {
+    await importRefused();
+    const hash = async () => (await engine.getPage('src-x-ts'))!.content_hash;
+    const stored = await hash();
+    await acceptEdges();
+    await importCodeFile(engine, 'src/x.ts', code, { noEmbed: true, force: true });
+    expect(await hash()).toBe(stored);
+    expect(await engine.executeRaw("SELECT key FROM config WHERE key LIKE 'code_graph.%'")).toEqual([]);
+  });
+
   for (const rebuilt of [false, true]) test(`changing the page in between${rebuilt ? ', with a refused rebuild,' : ''} does not hide the missing graph`, async () => {
     const paid = await importRefused();
     await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"note":"x"}'::jsonb WHERE slug='src-x-ts'`);
@@ -116,7 +143,7 @@ describe('autopilot-global-maintenance', () => {
     return { schema_version: '1', timestamp: '', duration_ms: 1, status: 'ok', brain_dir: null, totals: {},
       phases: opts.phases.map(phase => ({ phase, status: 'ok', duration_ms: 1, summary: '', details: {} })) };
   };
-  const worker = () => makeAutopilotGlobalMaintenanceHandler(engine, { runCycle: runCycle as never, saveRetryDelaysMs: [0, 0] });
+  const worker = (saveMaxWaitMs = 0) => makeAutopilotGlobalMaintenanceHandler(engine, { runCycle: runCycle as never, saveRetryDelaysMs: [0], saveMaxWaitMs });
   const run = (attempt = 0, handler = worker()) => handler({ id: 1, attempts_made: attempt,
     data: { repoPath: '/tmp', phases: ['orphans', 'purge'] } } as never) as Promise<any>;
   /** Refuses the setConfig calls `refuses` picks. */
@@ -153,6 +180,39 @@ describe('autopilot-global-maintenance', () => {
     expect(await run(1, handler)).toMatchObject({ status: 'ok' });
     expect(ran).toEqual(['orphans', 'purge']);
     expect(await engine.getConfig(LAST_GLOBAL_AT_KEY)).not.toBeNull();
+  });
+
+  test('a job that ran a phase keeps trying to save it, so a worker started for the next job repeats nothing', async () => {
+    let refusals = 0;
+    refuseConfig((key, value) => ((key === GLOBAL_MAINTENANCE_PROGRESS_KEY && JSON.parse(value).running_phase !== 'orphans') || key === LAST_GLOBAL_AT_KEY) && refusals++ < 20);
+    expect(await run(0, worker(60_000))).toMatchObject({ status: 'ok' });
+    expect(refusals).toBeGreaterThan(20);
+    expect(ran).toEqual(['orphans', 'purge']);
+    expect(await engine.getConfig(LAST_GLOBAL_AT_KEY)).not.toBeNull();
+  });
+
+  test('a job stopped while it waits to save ends at once', async () => {
+    refuseConfig((key, value) => key === GLOBAL_MAINTENANCE_PROGRESS_KEY && JSON.parse(value).running_phase === 'purge');
+    const stop = new AbortController();
+    const handler = makeAutopilotGlobalMaintenanceHandler(engine, { runCycle: runCycle as never, saveRetryDelaysMs: [600_000] });
+    const job = handler({ id: 1, attempts_made: 0, signal: stop.signal, data: { repoPath: '/tmp', phases: ['orphans', 'purge'] } } as never);
+    await waitFor(async () => ran.length === 1, { timeoutMs: 10_000, label: 'orphans ran' });
+    stop.abort();
+    await expect(job).rejects.toMatchObject({ code: '25006' });
+    expect(ran).toEqual(['orphans']);
+  });
+
+  test('a phase the saving left no time for waits for the next job', async () => {
+    const now = Date.now();
+    await engine.setConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY, JSON.stringify({ durations: { purge: 100_000 } }));
+    let clock = now;
+    spies.push(spyOn(Date, 'now').mockImplementation(() => clock));
+    refuseConfig((key, value) => { if (key === GLOBAL_MAINTENANCE_PROGRESS_KEY && JSON.parse(value).running_phase === 'purge' && clock === now) { clock += 60_000; return true; } return false; });
+    const result = await worker(1)({ id: 1, attempts_made: 0, deadlineAtMs: now + 200_000, data: { repoPath: '/tmp', phases: ['orphans', 'purge'] } } as never);
+    expect(result).toMatchObject({ status: 'partial', report: { reason: 'deadline', resume_phase: 'purge' } });
+    expect(ran).toEqual(['orphans']);
+    const saved = JSON.parse((await engine.getConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY))!);
+    expect([saved.next_phase, saved.running_phase]).toEqual(['purge', undefined]);
   });
 
   test('a row another process saved since wins over progress this worker could not save', async () => {

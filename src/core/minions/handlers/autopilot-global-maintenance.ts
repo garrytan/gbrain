@@ -2,6 +2,7 @@
  * `autopilot-global-maintenance` Minion job handler (built-in; registered by registerBuiltinHandlers in src/commands/jobs.ts).
  */
 import { isAbsolute } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 import type { CycleReport, PhaseResult } from '../../cycle.ts';
@@ -50,6 +51,11 @@ import { reportJobProgress } from './job-progress.ts';
 export const GLOBAL_MAINTENANCE_PROGRESS_KEY = 'autopilot.global_maintenance.progress';
 /** A phase is not started when its last measured duration would end within this reserve of the job deadline. */
 const DEADLINE_RESERVE_MS = 60_000;
+/** Waits between tries to save progress; the last one repeats. */
+const SAVE_RETRY_DELAYS_MS: readonly number[] = [500, 2_000, 5_000, 15_000, 30_000];
+const SAVE_MIN_TRIES = 3;
+/** How long a job without a deadline keeps trying to save what it ran. */
+const SAVE_MAX_WAIT_MS = 10 * 60_000;
 /** Minutes between brain-wide passes (config `autopilot.global_floor_min` overrides). */
 export const GLOBAL_FLOOR_MIN = 60;
 /** Earlier passes with one typed failure before the pass stamps past that phase; also where back-off starts. */
@@ -178,7 +184,7 @@ function backoffUntil(key: string, count: number, lastAt: string, floorMin: numb
  * No source_id → uses the legacy global cycle lock; stamps autopilot.last_global_at
  * when a pass completes without a blocking phase so the dispatch gate backs off.
  */
-export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps: { runCycle?: typeof import('../../cycle.ts').runCycle; saveRetryDelaysMs?: readonly number[] } = {}): MinionHandler {
+export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps: { runCycle?: typeof import('../../cycle.ts').runCycle; saveRetryDelaysMs?: readonly number[]; saveMaxWaitMs?: number } = {}): MinionHandler {
   /** Progress a job could not save and the row stored at that time. While the row is unchanged, this is what really ran. */
   let unsavedProgress: { stored: string | null; value: string } | null = null;
   return async (job) => {
@@ -204,16 +210,23 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
     // A failed read stops the job: read as an empty row, it would repeat the finished phases and overwrite the cursor.
     let stored = await engine.getConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY);
     const progress = parseProgress(unsavedProgress && unsavedProgress.stored === stored ? unsavedProgress.value : stored);
-    /** Saves one row, trying again after a passing error: what stays unsaved is repeated, and paid for, by a later job. Returns the last error, or null. */
+    const deadline = typeof job.deadlineAtMs === 'number' ? job.deadlineAtMs : null;
+    const phaseDeadline = deadline !== null ? deadline - DEADLINE_RESERVE_MS : null;
+    let phaseRan = false;
+    /**
+     * Saves one row, trying again after a passing error; returns the last error, or null. What stays unsaved is
+     * repeated, and paid for, by a later job, so once a phase ran it keeps trying as long as the job has time.
+     */
     const persist = async (key: string, value: () => string, what: string): Promise<unknown> => {
-      const delays = [...(deps.saveRetryDelaysMs ?? [500, 2_000])];
-      for (;;) {
+      const delays = deps.saveRetryDelaysMs ?? SAVE_RETRY_DELAYS_MS;
+      const giveUpAt = !phaseRan ? 0 : deps.saveMaxWaitMs !== undefined ? Date.now() + deps.saveMaxWaitMs : phaseDeadline ?? Date.now() + SAVE_MAX_WAIT_MS;
+      for (let tries = 1; ; tries++) {
         try { await engine.setConfig(key, value()); return null; }
         catch (e) {
           console.warn(`[autopilot-global-maintenance] failed to ${what}: ${e instanceof Error ? e.message : String(e)}`);
-          const delayMs = delays.shift();
-          if (delayMs === undefined || job.signal?.aborted) return e ?? new Error('unknown storage error');
-          await new Promise(resolve => setTimeout(resolve, delayMs));
+          const delayMs = delays[Math.min(tries, delays.length) - 1]!;
+          if (job.signal?.aborted || (tries >= SAVE_MIN_TRIES && Date.now() + delayMs >= giveUpAt)) return e ?? new Error('unknown storage error');
+          await sleep(delayMs, undefined, { signal: job.signal }).catch(() => undefined);
         }
       }
     };
@@ -298,8 +311,6 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
       if (!progress.pass_bypassed!.includes(phase)) progress.pass_bypassed!.push(phase);
     };
 
-    const deadline = typeof job.deadlineAtMs === 'number' ? job.deadlineAtMs : null;
-    const phaseDeadline = deadline !== null ? deadline - DEADLINE_RESERVE_MS : null;
     const reports: CycleReport[] = [];
     const ran: PhaseResult[] = [];
     let deferred: string[] = [];
@@ -322,7 +333,8 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
         continue;
       }
       const estimate = progress.durations[phase] ?? 0;
-      if (i > start && phaseDeadline !== null && Date.now() + estimate > phaseDeadline) {
+      const outOfTime = () => i > start && phaseDeadline !== null && Date.now() + estimate > phaseDeadline;
+      if (outOfTime()) {
         deferred = phases.slice(i);
         stopReason = 'deadline';
         progress.next_phase = phase;
@@ -340,8 +352,16 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
         await save();
         throw unsaved;
       }
+      if (outOfTime()) { // saving took the time this phase needs
+        progress.running_phase = undefined;
+        progress.running_job = undefined;
+        deferred = phases.slice(i);
+        stopReason = 'deadline';
+        break;
+      }
       await reportJobProgress(job, { phase, phase_index: i, phase_count: phases.length, started_at: new Date().toISOString() });
       let report: CycleReport;
+      phaseRan = true;
       try {
         report = await runCycle(engine, {
         brainDir: repoPath,
