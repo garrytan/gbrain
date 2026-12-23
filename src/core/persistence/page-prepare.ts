@@ -48,7 +48,7 @@ import { absentCanonicalPath, findAbsentOverlongClaimants, findLiveFileClaimants
 import { digest, sha256 } from './digest.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
 import { stripMirroredRows, type StrippedFenceRow } from '../facts/derived-page-purge.ts';
-import { renderFactsBodies } from '../facts/withdrawal-overlay.ts';
+import { plainFactsLayout, renderFactsBodies } from '../facts/withdrawal-overlay.ts';
 import { releaseHiddenMoment } from '../facts/derivation-inputs.ts';
 import { tombstoneWindow } from './concept-rebuild.ts';
 import { existingHostIdFor } from './identity.ts';
@@ -292,8 +292,10 @@ export async function fileMatchesSnapshot(engine: BrainEngine, slug: string, byt
  */
 export async function fileSnapshotDifference(engine: BrainEngine, slug: string, bytes: string, snapshot: PageSnapshot,
   sourcePath: string | (() => Promise<string>), activePack?: ParseOpts['activePack'], strippedRows?: readonly StrippedFenceRow[], renderFacts = false): Promise<string[]> {
-  const bodies = (page: Pick<Page, 'compiled_truth' | 'timeline'>) => renderFacts ? renderFactsBodies(page) : page;
   snapshot = (await materializedSnapshot(engine, snapshot))!;
+  // #13031: older versions stored a page with a forgotten row with its facts table rendered, and left the file as its author laid it out.
+  const ledger = ledgerApplies(snapshot);
+  const bodies = (page: Pick<Page, 'compiled_truth' | 'timeline'>) => renderFacts ? renderFactsBodies(page) : ledger ? renderFactsBodies(page, plainFactsLayout) : page;
   const stored = { ...snapshot.page, frontmatter: withoutSafetyAssessments(snapshot.page.frontmatter ?? {}) };
   const expected = storedReadings(stored).map(page => canonical({ ...page, ...bodies(page) }, snapshot.tags));
   const difference = async (content: string, inferred: boolean) => {
@@ -630,7 +632,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     const stripped = !snapshot.page.deleted_at ? options.mirrorStrippedRows : undefined;
     const matches = bodyUnread(snapshot.page) ? await segmentedFileMatches(engine, row.slug, before, snapshot, importPath, options.activePack, options.between, stripped)
       : beforeUtf8 !== null && (await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped)
-        || (snapshot.withdrawals.length > 0 && await fileIsOldRendering(engine, { source_id: row.source_id, slug: row.slug, raw_file_hash: beforeHash(), page_id: snapshot.page.id }, beforeUtf8) && await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped, true)));
+        || (ledgerApplies(snapshot) && await fileIsOldRendering(engine, { source_id: row.source_id, slug: row.slug, raw_file_hash: beforeHash(), page_id: snapshot.page.id }, beforeUtf8) && await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped, true)));
     // #6986: a declared db_only page or a never-filed derive-phase page (atoms/, ...) is canonical in the database, so the
     // file at its path is a cache. A cache that holds a state the database already had (the live page or a recent
     // version), left behind by a writer that skipped it, is refreshed by this write under the bytes compared; a cache

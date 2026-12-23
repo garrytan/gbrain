@@ -275,9 +275,42 @@ export function renderFactsFences(body: string): string {
   return body;
 }
 
-/** Both bodies of a page with `renderFactsFences` applied, so that what the rendering loses doesn't count in a comparison. */
-export function renderFactsBodies(page: { compiled_truth: string; timeline?: string | null }) {
-  return { compiled_truth: renderFactsFences(page.compiled_truth), timeline: renderFactsFences(page.timeline ?? '') };
+/** Every value of a facts fence by row and column, or null when it holds anything else, such as a note or a column gbrain doesn't know. */
+function factsFenceValues(fence: string): string | null {
+  let columns: FactsFenceColumn[] | undefined;
+  const rows: string[] = [];
+  for (const line of fence.slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length).split('\n').filter(line => line.trim())) {
+    const cells = parseRowCells(line);
+    if (!cells) return null;
+    if (columns && isSeparatorRow(cells)) continue;
+    if (!columns) {
+      const header = factsHeaderLayout(cells, HOLDING_FACTS_COLUMNS);
+      if ('problem' in header) return null;
+      columns = header.layout;
+      continue;
+    }
+    const layout = columns;
+    if (cells.slice(layout.length).some(cell => cell.trim())) return null;
+    rows.push(JSON.stringify(cells.map((cell, at): [string, string | number] => [layout[at]!, layout[at] === 'confidence' ? Number(cell) : cell.trim()])
+      .filter(([, value]) => value !== '').sort(([a], [b]) => (a < b ? -1 : 1))));
+  }
+  return JSON.stringify(rows);
+}
+
+/** `body` with each facts fence rendered again where that changes its layout and nothing else: padding, separator line, column order. */
+export function plainFactsLayout(body: string): string {
+  if (!body.includes('gbrain:facts:begin')) return body;
+  for (const block of withdrawalFenceBlocks(body).reverse()) {
+    const values = block.parsed.warnings.length ? null : factsFenceValues(body.slice(block.start, block.end));
+    const rendered = values === null ? '' : renderFactsTable(block.parsed.facts);
+    if (values !== null && factsFenceValues(rendered) === values) body = body.slice(0, block.start) + rendered + body.slice(block.end);
+  }
+  return body;
+}
+
+/** Both bodies of a page with `render` applied, for a comparison: `renderFactsFences` leaves out what rendering loses, `plainFactsLayout` only the layout. */
+export function renderFactsBodies(page: { compiled_truth: string; timeline?: string | null }, render = renderFactsFences) {
+  return { compiled_truth: render(page.compiled_truth), timeline: render(page.timeline ?? '') };
 }
 
 /** Apply hashes from DB-normalized companion text to the original Markdown. */

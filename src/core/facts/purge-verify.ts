@@ -25,6 +25,8 @@ import { gbrainPath } from '../config.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { DELETION_INVENTORY, DELETION_INVENTORY_BY_TABLE, OUT_OF_REACH_RESIDUALS, type InventoryEntry } from '../deletion-inventory.ts';
 import type { PurgePlan, PurgeTarget } from './purge.ts';
+import { withdrawalFenceBlocks } from './withdrawal-overlay.ts';
+import { parseTakesFence } from '../takes-fence.ts';
 import { gitChildEnv, literalPathspecs } from '../git-env.ts';
 import { segmentedBodyContains } from '../page-body/segment-rewrite.ts';
 import { derivationAfterSql, derivationBatchRows, derivationNeedles, derivationPurgeState, recordDerivationStatement,
@@ -431,7 +433,7 @@ async function pageFilePaths(engine: BrainEngine, sourceId: string, pageIds: num
 }
 
 /** The canonical files, their .tmp evidence and the failure log; the .tmp copy carrying the claim is deleted. */
-function onDiskReports(files: string[], claim: string, dryRun: boolean): StoreReport[] {
+function onDiskReports({ files, paths }: { files: string[]; paths: string[] }, claim: string, dryRun: boolean): StoreReport[] {
   const needle = claim.toLowerCase();
   const carrying = (path: string) => { try { return existsSync(path) && readFileSync(path, 'utf8').toLowerCase().includes(needle); } catch { return false; } };
   const stale = files.filter(carrying);
@@ -443,7 +445,8 @@ function onDiskReports(files: string[], claim: string, dryRun: boolean): StoreRe
     { store: 'canonical_markdown', status: !files.length ? 'not_present' : stale.length ? (dryRun ? 'would_remove' : 'out_of_scope') : (dryRun ? 'not_present' : 'deleted'),
       ...(!files.length ? { detail: 'No page file is recorded for the affected pages (database-only source).' } : {}),
       ...(stale.length ? { remaining: stale.length, reason: dryRun ? undefined : 'pending_mirror_or_prose',
-        detail: dryRun ? 'The mirror effect rewrites these files after commit.' : 'A page file still carries the claim: the mirror effect has not run yet, the source has no managed checkout, or the text is prose outside the fence.' } : {}) },
+        items: stale.map(path => paths[files.indexOf(path)]!).slice(0, 20),
+        detail: dryRun ? 'The mirror effect rewrites these files after commit.' : `These page files still carry the claim: ${stale.map(path => paths[files.indexOf(path)]!).slice(0, 20).join(', ')}. The mirror effect has not run yet, the file has an edit the page lacks, the source has no managed checkout, or the text is prose outside the fence.` } : {}) },
     { store: 'fence_tmp_evidence', status: tmpLeft.length ? (dryRun ? 'would_remove' : 'incomplete') : tmp.length ? 'deleted' : 'not_present', ...(tmp.length ? { removed: dryRun ? 0 : tmp.length - tmpLeft.length } : {}) },
     { store: 'facts_write_failures_log', status: log ? 'out_of_reach' : 'not_present', ...(log ? { detail: '~/.gbrain/facts.write_failures.jsonl mentions the claim; edit it by hand if needed.' } : {}) },
   ];
@@ -556,7 +559,7 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
   }
   const otherScope = await engine.countFactFingerprintLeftovers(src, target.fact_hash, target.visibility, plan.subject);
   const files = await pageFilePaths(engine, src, plan.pages.map(page => page.page_id));
-  stores.push(...onDiskReports(files.files, claim, dryRun));
+  stores.push(...onDiskReports(files, claim, dryRun));
   let vacuumed: string | null = null;
   if (input.vacuum && !dryRun && engine.kind === 'pglite') {
     vacuumed = await engine.vacuumPurgedTables(await relationExists(engine, 'query_cache')).then(() => 'ran', (error: unknown) => `failed (${(error as Error).message})`);
@@ -748,14 +751,37 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
 }
 
 /**
+ * The page files a purge's mirror left alone, because each differs from its page, whose facts or takes table still holds
+ * the claim (or can't be read). Empty again once the file was repaired or imported.
+ */
+async function filesLeftHolding(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id'>, factHash: string): Promise<string[]> {
+  const left = await engine.executeRaw<{ page_id: number }>(`SELECT DISTINCT (t.value->>'page_id')::int AS page_id FROM persistence_effects e
+      CROSS JOIN LATERAL jsonb_array_elements(e.data->'targets') t
+      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(e.data->'skipped','[]'::jsonb)||COALESCE(e.data->'parked','[]'::jsonb)) l
+    WHERE e.request_id=$1::uuid AND e.kind='withdrawal-mirror' AND l.value->>'slug'=t.value->>'slug' AND t.value ? 'page_id'`, [row.id]);
+  if (!left.length) return [];
+  const { files, paths } = await pageFilePaths(engine, row.source_id, left.map(target => Number(target.page_id)));
+  const holding: string[] = [];
+  for (const [at, file] of files.entries()) {
+    if (!existsSync(file)) continue;
+    const text = readFileSync(file, 'utf8');
+    const facts = withdrawalFenceBlocks(text).map(block => block.parsed), takes = parseTakesFence(text);
+    const claims = [...facts.flatMap(parsed => parsed.facts), ...takes.takes].map(entry => entry.claim);
+    if ([...facts, takes].some(parsed => parsed.warnings.length) || (await engine.executeRaw(
+      'SELECT 1 FROM unnest($1::text[]) AS claim WHERE gbrain_fact_fingerprint(claim)=$2 LIMIT 1', [claims, factHash])).length) holding.push(paths[at]!);
+  }
+  return holding;
+}
+
+/**
  * DX-12: `committed` once the transaction committed and effects are pending,
  * `complete` once every effect committed and no swept store reported a
- * residual, `incomplete` when an effect failed or parked or a swept store
- * still holds the claim. Out-of-reach residuals never make it incomplete.
+ * residual, `incomplete` when an effect failed or parked, or a swept store or a
+ * page file the mirror left alone (`held_files`) still holds the claim. Out-of-reach residuals never make it incomplete.
  */
 export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'request_id' | 'state' | 'source_id' | 'outcome'>, receipt?: Pick<PurgeReceipt, 'stores'>):
   Promise<{ completion: PurgeCompletion; effects: Array<{ kind: string; state: string; error_code: string | null }>; exit_code: number; fingerprint_probe?: Record<string, number>;
-    derivation_sweep?: DerivationSweepState; derivation_sweep_reason?: DerivationStallReason | DerivationPendingReason; next?: string[] }> {
+    derivation_sweep?: DerivationSweepState; derivation_sweep_reason?: DerivationStallReason | DerivationPendingReason; held_files?: string[]; next?: string[] }> {
   if (row.state !== 'committed') return { completion: 'incomplete', effects: [], exit_code: 75 };
   const effects = await engine.listPurgeEffects(row.id);
   const purge = (row.outcome as { purge?: { fact_hash?: string; subject?: string } } | null)?.purge;
@@ -767,9 +793,11 @@ export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteReques
   const sweep = await derivationPurgeState(engine, row.id);
   const sweptResidual = sweep || receipt?.stores.some(s => s.status === 'incomplete') || (fingerprint && (fingerprint.facts || fingerprint.takes));
   const pending = effects.some(e => e.state !== 'committed');
-  const completion: PurgeCompletion = failed || sweptResidual ? 'incomplete' : pending ? 'committed' : 'complete';
+  const held = purge?.fact_hash ? await filesLeftHolding(engine, row, purge.fact_hash) : [];
+  const completion: PurgeCompletion = failed || sweptResidual || held.length ? 'incomplete' : pending ? 'committed' : 'complete';
   return { completion, effects: effects.map(({ kind, state, error_code }) => ({ kind, state, error_code })),
     exit_code: completion === 'complete' ? 0 : completion === 'committed' ? 10 : 75, ...(fingerprint ? { fingerprint_probe: fingerprint } : {}),
+    ...(held.length ? { held_files: held, next: [`The purged text is still in ${held.join(', ')}: the file differs from its page, so gbrain left it alone. Preview the repair with gbrain repair file-drift --source ${row.source_id}, or take the row out of the file by hand; then read this status again.`] } : {}),
     ...(sweep ? { derivation_sweep: sweep.state, ...(sweep.reason ? { derivation_sweep_reason: sweep.reason } : {}), next: [sweep.reason === 'scope_lock_busy'
       ? `The sweep of stored derivation results has walked to its end, but a write in the source that brings stored results into its scope (an import, sync or page edit) is still open and held the source's scope lock past the sweep's wait (derivation_sweep: pending, scope_lock_busy). Let that write finish, then continue the sweep with gbrain forget --purge --status --request-id ${row.request_id} --continue.`
       : sweep.state === 'pending'

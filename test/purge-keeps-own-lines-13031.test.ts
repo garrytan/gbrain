@@ -306,6 +306,140 @@ test('a file is not replaced when an older version lost a note from the page but
   expect(before).toContain('FACTS-NOTE-BETWEEN');
 }, { databaseUrl: PG, setup: initGit }), 180_000);
 
+/** `text` with its facts table laid out as a Markdown editor aligns it: padded cells and a full separator line. */
+function aligned(text: string): string {
+  const [begin, end] = [text.indexOf(FB) + FB.length, text.indexOf(FE)];
+  const rows = text.slice(begin, end).split('\n').filter(line => line.startsWith('|')).map(line => line.slice(1, -1).split(/(?<!\\)\|/).map(cell => cell.trim()));
+  const widths = rows[0]!.map((_, at) => Math.max(3, ...rows.filter((_, n) => n !== 1).map(row => row[at]!.length)));
+  return `${text.slice(0, begin)}\n${rows.map((row, n) => `| ${widths.map((width, at) => n === 1 ? '-'.repeat(width) : row[at]!.padEnd(width)).join(' | ')} |`).join('\n')}\n${text.slice(end)}`;
+}
+
+/** Stores the page's facts table rendered from its rows, as v0.60.882.0 did at every import of a page with a forgotten fact. */
+async function storeRendered(engine: BrainEngine): Promise<void> {
+  const { live } = await stored(engine), at = await revision(engine);
+  await engine.transaction(async tx => {
+    await tx.executeRaw("SELECT set_config('gbrain.materializing_revision',$1,true)", [at]);
+    await withCoordinatedWrite(tx, ['default'], () => tx.executeRaw('UPDATE pages SET compiled_truth=$1 WHERE slug=$2', [overlay.renderFactsFences(live), slug]), TEST_WRITE_ATTRIBUTION);
+  });
+}
+
+const PLAIN = ['FACTS-NOTE-ABOVE\n', '\nFACTS-NOTE-BETWEEN\n'].reduce((text, note) => text.replace(note, ''), factOnly(page('First text.')));
+const timelineEntry = (ctx: OperationContext) => operationsByName.add_timeline_entry!.handler(ctx, { slug, date: '2026-02-01', summary: 'Met Bob', source: 'manual', request_id: randomUUID() });
+
+for (const [what, edit, accepted] of [
+  ['only its layout differs', (text: string) => text, true],
+  ['it has a note', (text: string) => text.replace(FE, `ALICE-OWN-NOTE\n${FE}`), false],
+  ['it has a digit the page lost', (text: string) => text.replace(/(Alice likes tea +\| fact +\| )1\.0/, '$10.734'), false],
+  ['a claim was edited by hand', (text: string) => text.replace('Alice likes tea', 'Alice likes ale'), false],
+  ['a column was added', (text: string) => text.replace(/ \|(?=\n\| -)/, ' | mine |'), false],
+] as const) {
+  test(`after an upgrade, a file whose facts table an editor aligned: ${what}`, () => managedBrain(async ({ engine, ctx, root }) => {
+    const path = join(root, `${slug}.md`);
+    await put(ctx, PLAIN);
+    await settled(engine);
+    const [other] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE fact='Alice works at Acme'");
+    await operationsByName.forget!.handler(ctx, { fact_id: String(other!.id), request_id: randomUUID() });
+    await settled(engine);
+    await storeRendered(engine);
+    const before = edit(aligned(readFileSync(path, 'utf8')));
+    expect(before).not.toBe(readFileSync(path, 'utf8'));
+    writeFileSync(path, before);
+    if (!accepted) {
+      await expect(timelineEntry(ctx)).rejects.toMatchObject({ code: 'source_changed' });
+      expect(readFileSync(path, 'utf8')).toBe(before);
+      return;
+    }
+    await timelineEntry(ctx);
+    await settled(engine);
+    expect(parseFactsFence(readFileSync(path, 'utf8'))).toEqual(parseFactsFence(before));
+    expect(readFileSync(path, 'utf8')).toContain('Met Bob');
+    await purge(engine, ctx);
+    await settled(engine);
+    expect(readFileSync(path, 'utf8')).not.toContain(CLAIM);
+  }, { databaseUrl: PG, setup: initGit }), 180_000);
+}
+
+/** One claim on two pages, forgotten in one write, whose Git effect names both pages and records no file hash. The page keeps its note. */
+async function forgottenOnTwoPages({ engine, ctx, root }: { engine: BrainEngine; ctx: OperationContext; root: string }): Promise<{ path: string; id: number }> {
+  await put(ctx, factOnly(page('First text.')).replace(FACT_ROW, FACT_ROW.replace(`| ${CLAIM} |`, `| ~~${CLAIM}~~ |`).replace('|  | manual |', '| 2026-01-05 | manual |')));
+  await operationsByName.remember!.handler(ctx, { fact: CLAIM, provenance: 'manual', visibility: 'world', infer_entity: false, request_id: randomUUID() });
+  await settled(engine);
+  const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 AND expired_at IS NULL', [CLAIM]);
+  await operationsByName.forget!.handler(ctx, { fact_id: String(fact!.id), request_id: randomUUID() });
+  await settled(engine);
+  const [effect] = await engine.executeRaw<{ data: Record<string, any> }>("SELECT data FROM persistence_effects WHERE kind='git' AND data ? 'targets' ORDER BY id DESC LIMIT 1");
+  expect(effect!.data.targets.map((target: { slug: string }) => target.slug)).toEqual(['memory/unattributed', slug]);
+  expect(effect!.data).not.toHaveProperty('expected_hash');
+  return { path: join(root, `${slug}.md`), id: Number(fact!.id) };
+}
+
+/** That forget as v0.60.882.0 left it: the file's facts table rendered, the page's as it was typed, and an effect that says nothing about either. */
+async function asOlderVersionForgot(engine: BrainEngine, path: string): Promise<string> {
+  const older = overlay.renderFactsFences(readFileSync(path, 'utf8'));
+  writeFileSync(path, older);
+  await engine.transaction(async tx => {
+    await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+    await tx.executeRaw("UPDATE persistence_effects SET data=data-'facts_in_place' WHERE kind='git' AND data ? 'targets'");
+  });
+  return older;
+}
+
+for (const later of ['another write', 'a purge', 'another write over a hand edit in the table', 'another write over a hand edit outside it'] as const) {
+  test(`after an upgrade, a file that lost its notes to a forget on two pages: ${later}`, () => managedBrain(async brain => {
+    const { engine, ctx } = brain, { path, id } = await forgottenOnTwoPages(brain), notes = ['FACTS-NOTE-ABOVE', 'FACTS-NOTE-BETWEEN'];
+    const older = await asOlderVersionForgot(engine, path), holds = () => notes.filter(note => readFileSync(path, 'utf8').includes(note));
+    expect([holds(), notes.filter(note => older.includes(note)), older.includes(CLAIM)]).toEqual([[], [], true]);
+    if (later.includes('hand edit')) {
+      const edited = later.endsWith('in the table') ? older.replace('Alice likes tea', 'Alice likes ale') : older.replace('PROSE-BELOW', 'PROSE-EDITED');
+      writeFileSync(path, edited);
+      await expect(timelineEntry(ctx)).rejects.toMatchObject({ code: 'source_changed' });
+      expect(readFileSync(path, 'utf8')).toBe(edited);
+      return;
+    }
+    if (later === 'a purge') {
+      const run = (params: object) => operationsByName.purge_fact!.handler(ctx, { id, request_id: randomUUID(), ...params }) as Promise<Record<string, any>>;
+      const dry = await run({ dry_run: true });
+      expect(await run({ confirm: dry.confirm_token, expected_revision: dry.expected_revision })).toMatchObject({ state: 'committed' });
+    } else await timelineEntry(ctx);
+    await settled(engine);
+    expect(holds()).toEqual(notes);
+    expect(readFileSync(path, 'utf8').includes(CLAIM)).toBe(later !== 'a purge');
+  }, { databaseUrl: PG, setup: initGit }), 180_000);
+}
+
+test('a purge that leaves a hand-edited file alone names that file and never reports complete', () => managedBrain(async ({ engine, ctx, root }) => {
+  const path = join(root, `${slug}.md`);
+  await put(ctx, factOnly(page('First text.')));
+  await settled(engine);
+  const edited = readFileSync(path, 'utf8').replace('PROSE-BELOW', 'PROSE-EDITED');
+  writeFileSync(path, edited);
+  const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1', [CLAIM]);
+  const run = (params: object) => operationsByName.purge_fact!.handler(ctx, { id: Number(fact!.id), ...params }) as Promise<Record<string, any>>;
+  const dry = await run({ dry_run: true }), request_id = randomUUID();
+  const done = await run({ confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id });
+  const report = done.stores.find((store: { store: string }) => store.store === 'canonical_markdown');
+  expect(report).toMatchObject({ remaining: 1, items: [`${slug}.md`] });
+  expect(report.detail).toContain(`${slug}.md`);
+  for (const deadline = performance.now() + testWaitMs(30_000); performance.now() < deadline; await Bun.sleep(50)) {
+    await runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 });
+    if ((await engine.executeRaw("SELECT 1 FROM persistence_effects WHERE kind='withdrawal-mirror' AND data->>'mode'='purge' AND state='committed'")).length) break;
+  }
+  expect(readFileSync(path, 'utf8')).toBe(edited);
+  const status = () => operationsByName.purge_fact!.handler(ctx, { status: true, request_id });
+  expect(await status()).toMatchObject({ completion: 'incomplete', exit_code: 75, held_files: [`${slug}.md`], next: [expect.stringContaining(`${slug}.md`)] });
+  writeFileSync(path, edited.replace(`${FACT_ROW}\n`, ''));
+  expect(await status()).not.toHaveProperty('held_files');
+}, { databaseUrl: PG, setup: initGit }), 180_000);
+
+test('a note taken out of the file by hand after a forget on two pages is an edit, not what an older version left', () => managedBrain(async brain => {
+  const { path } = await forgottenOnTwoPages(brain);
+  const edited = overlay.renderFactsFences(readFileSync(path, 'utf8'));
+  expect(edited).not.toBe(readFileSync(path, 'utf8'));
+  writeFileSync(path, edited);
+  await expect(timelineEntry(brain.ctx)).rejects.toMatchObject({ code: 'source_changed' });
+  expect(readFileSync(path, 'utf8')).toBe(edited);
+}, { databaseUrl: PG, setup: initGit }), 180_000);
+
 test('a file counts as the last write of gbrain only while nothing but purges changed the page since', () => managedBrain(async ({ engine, ctx, root }) => {
   const path = join(root, `${slug}.md`);
   await put(ctx, factOnly(page('First text.')));

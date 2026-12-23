@@ -21,8 +21,9 @@ import { buildMemoryWritebackCheck } from '../src/commands/doctor/checks/memory-
 import { runSweep } from '../src/commands/sweep.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { moveHeldFacts } from '../src/core/facts/held-fact-move.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../src/core/facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence, parseFactsFenceFor } from '../src/core/facts-fence.ts';
 import { forgetFactInFence } from '../src/core/facts/forget.ts';
 import { retireFactsFromPage } from '../src/core/facts/retire.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
@@ -570,6 +571,38 @@ for (const backend of testBackends()) {
       expect(parseFactsFence(file(brain)).facts.map(r => [r.rowNum, r.active])).toEqual([[1, true], [2, false]]);
       expectOtherLinesKept(NOTED.replace(TICKET, CONTACT), file(brain), [CONTACT]);
     }), 180_000);
+
+    test('a note on the page of facts without a page of their own stops no save, forget, link or move there', async () => {
+      const slug = 'memory/unattributed', carol = 'people/carol-example';
+      const held = (n: number, claim: string, entity = '') => `| ${n} | ${claim} | fact | 1 | world | medium | 2026-01-05 |  | manual |  |  |  |  |  |  | ${entity} |`;
+      const [forget, move] = [held(2, 'Alice asked for a refund', 'people/dave-example'), held(3, 'Carol plays chess', carol)];
+      const text = page('Memory', forget, '', NOTE, move)
+        .replace(`${HEADER}\n${RULE}`, `${HEADER} claim_metric | claim_value | claim_unit | claim_period | attributed_to | entity |\n${RULE}---|---|---|---|---|---|`);
+      await onBrain({ [slug]: text, [BOB]: page('Bob') }, async (brain) => {
+        const op = (name: string, params: Record<string, unknown>) => operationsByName[name]!.handler(brain.ctx, { request_id: randomUUID(), ...params }) as Promise<Record<string, unknown>>;
+        const active = async (claim: string) => (await brain.engine.executeRaw<{ slug: string }>('SELECT source_markdown_slug AS slug FROM facts WHERE fact=$1 AND expired_at IS NULL', [claim])).map(row => row.slug);
+        await op('remember', { fact: 'The office closes at six', provenance: 'manual', visibility: 'world', infer_entity: false });
+        expect(await active('The office closes at six')).toEqual([slug]);
+        await op('remember', { fact: 'Bob collects stamps', provenance: 'manual', visibility: 'world', infer_entity: false });
+        expect(await active('Bob collects stamps')).toEqual([slug]);
+        await op('remember', { fact: 'Bob collects stamps', entity: BOB, provenance: 'manual', visibility: 'world' });
+        expect(await active('Bob collects stamps')).toEqual([BOB]);
+        const [{ id }] = await brain.engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE fact='Alice asked for a refund'") as [{ id: number }];
+        await op('forget', { fact_id: String(id) });
+        expect(await active('Alice asked for a refund')).toEqual([]);
+        await op('put_page', { slug: carol, content: '---\ntype: person\ntitle: Carol Example\n---\n\n# Carol Example\n' });
+        await settleManagedGitEffects(brain.engine);
+        expect(await moveHeldFacts(brain.engine, 'default')).toMatchObject({ moved: 1, unmovable: [], write_errors: 0 });
+        expect(await active('Carol plays chess')).toEqual([carol]);
+        await settleManagedGitEffects(brain.engine);
+        for (const now of [file(brain, slug), await stored(brain, slug)]) {
+          expect(now).toContain(`\n\n${NOTE}\n`);
+          expect(parseFactsFenceFor(now, { slug }).facts.filter(row => row.active).map(row => row.claim)).toEqual(['The office closes at six']);
+        }
+        await runExtractFacts(brain.engine, { sourceId: 'default' });
+        expect(await Promise.all(['The office closes at six', 'Bob collects stamps', 'Alice asked for a refund', 'Carol plays chess'].map(active))).toEqual([[slug], [BOB], [], [carol]]);
+      });
+    }, 180_000);
 
     /** What the agent is told, with the parts that differ between any two requests taken out. */
     const told = (answer: unknown) => JSON.stringify(answer, (key, value) => value instanceof Error ? { ...value, message: value.message } : value)

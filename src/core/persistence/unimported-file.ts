@@ -81,33 +81,51 @@ export async function gbrainWroteHeldBytes(engine: BrainEngine, pins: Pick<Recon
   return rows.length > 0;
 }
 
+type PagePins = Pick<ReconcileState['pins'], 'source_id' | 'slug' | 'raw_file_hash' | 'page_id'>;
+
+/**
+ * The file hash gbrain's last write of the page recorded, when nothing but purges changed the page since; undefined
+ * otherwise. Null for a write of several pages by a version before #13031, which recorded none.
+ */
+async function lastWriteHash(engine: BrainEngine, pins: PagePins): Promise<string | null | undefined> {
+  const [row] = await engine.executeRaw<{ hash: string | null; current: boolean | null }>(`WITH writes AS (
+      SELECT e.id, e.revision::text AS revision, e.data->>'expected_hash' AS hash FROM persistence_requests r
+        JOIN persistence_effects e ON e.request_id=r.id AND e.kind='git' AND e.data->>'expected_hash' IS NOT NULL
+        WHERE r.source_id=$1 AND r.slug=$2 AND e.data->>'page_id'=$3::text
+      UNION ALL
+      SELECT e.id, t.value->>'revision', NULL FROM persistence_effects e CROSS JOIN LATERAL jsonb_array_elements(e.data->'targets') t
+        WHERE e.source_id=$1 AND e.kind='git' AND NOT (e.data ? 'facts_in_place') AND e.data->'targets' @> jsonb_build_array(jsonb_build_object('page_id',$3::text::bigint))
+          AND t.value->>'page_id'=$3::text),
+    last AS (SELECT * FROM writes ORDER BY id DESC LIMIT 1),
+    replaced AS (SELECT max(v.id) AS id FROM page_versions v JOIN last ON v.knowledge_revision::text=last.revision WHERE v.page_id=$3::text::bigint)
+    SELECT last.hash, (p.knowledge_revision::text=last.revision OR (replaced.id IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM (SELECT p.knowledge_revision::text AS revision UNION ALL
+        SELECT v.knowledge_revision::text FROM page_versions v WHERE v.page_id=p.id AND v.id>replaced.id) later
+      WHERE NOT EXISTS (SELECT 1 FROM persistence_effects w WHERE w.source_id=$1 AND w.kind='withdrawal-mirror' AND w.data->>'mode'='purge'
+        AND w.data->'targets' @> jsonb_build_array(jsonb_build_object('page_id',p.id,'revision',later.revision)))))) AS current
+    FROM last, replaced, pages p WHERE p.id=$3::text::bigint`, [pins.source_id, pins.slug, String(pins.page_id)]);
+  return row?.current === true ? row.hash : undefined;
+}
+
 /**
  * Whether these are the bytes gbrain last wrote to the page's file, and nothing but purges changed the page since. gbrain's
  * own bytes can carry a person's frontmatter the database lacks (`frontmatterDriftWrite`), so this alone never makes a
  * file replaceable; compare its content too.
  */
-export async function fileIsLastWrite(engine: BrainEngine, pins: Pick<ReconcileState['pins'], 'source_id' | 'slug' | 'raw_file_hash' | 'page_id'>): Promise<boolean> {
-  const [row] = await engine.executeRaw<{ same: boolean | null }>(`WITH last AS (
-      SELECT e.revision::text AS revision, e.data->>'expected_hash' AS hash FROM persistence_requests r
-        JOIN persistence_effects e ON e.request_id=r.id AND e.kind='git' AND e.data->>'expected_hash' IS NOT NULL
-        WHERE r.source_id=$1 AND r.slug=$2 AND e.data->>'page_id'=$3::text ORDER BY e.id DESC LIMIT 1),
-    replaced AS (SELECT max(v.id) AS id FROM page_versions v JOIN last ON v.knowledge_revision::text=last.revision WHERE v.page_id=$3::text::bigint)
-    SELECT last.hash=$4 AND (p.knowledge_revision::text=last.revision OR (replaced.id IS NOT NULL AND NOT EXISTS (
-      SELECT 1 FROM (SELECT p.knowledge_revision::text AS revision UNION ALL
-        SELECT v.knowledge_revision::text FROM page_versions v WHERE v.page_id=p.id AND v.id>replaced.id) later
-      WHERE NOT EXISTS (SELECT 1 FROM persistence_effects w WHERE w.source_id=$1 AND w.kind='withdrawal-mirror' AND w.data->>'mode'='purge'
-        AND w.data->'targets' @> jsonb_build_array(jsonb_build_object('page_id',p.id,'revision',later.revision)))))) AS same
-    FROM last, replaced, pages p WHERE p.id=$3::text::bigint`, [pins.source_id, pins.slug, String(pins.page_id), pins.raw_file_hash]);
-  return row?.same === true;
+export async function fileIsLastWrite(engine: BrainEngine, pins: PagePins): Promise<boolean> {
+  return await lastWriteHash(engine, pins) === pins.raw_file_hash;
 }
 
 /**
  * #13031: versions that struck a forgotten row by re-rendering its facts table left files that differ from the page by what
  * that lost. Whether `text`, the file's content, is one of those: gbrain's last write, and itself a plain rendering, so it
- * holds nothing that comparing it with the page's tables rendered (`fileMatchesSnapshot`, `renderFacts`) would overlook.
+ * holds nothing that comparing it with the page's tables rendered (`fileMatchesSnapshot`, `renderFacts`) would overlook. An
+ * older write of several pages recorded no hash, so there the rendering and that comparison alone decide.
  */
-export async function fileIsOldRendering(engine: BrainEngine, pins: Parameters<typeof fileIsLastWrite>[1], text: string): Promise<boolean> {
-  return renderFactsFences(text) === text && await fileIsLastWrite(engine, pins);
+export async function fileIsOldRendering(engine: BrainEngine, pins: PagePins, text: string): Promise<boolean> {
+  if (renderFactsFences(text) !== text) return false;
+  const hash = await lastWriteHash(engine, pins);
+  return hash === null || hash === pins.raw_file_hash;
 }
 
 /** The canonical file of a reconcile state when its bytes are not ones gbrain imported or wrote; null when they are, or when the file is absent. */
