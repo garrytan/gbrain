@@ -2122,6 +2122,7 @@
     "run_onboard.max_usd",
     "run_onboard.mode",
     "run_onboard.target_score",
+    "run_onboard.yes",
     "run_skillopt.allow_mutate_bundled",
     "run_skillopt.batch_size",
     "run_skillopt.benchmark_path",

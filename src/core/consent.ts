@@ -15,11 +15,12 @@
  * and supplies relay text; it cannot prove a human agreed. The enforced rails
  * are the spend cap on the Authorization and the plan-hash binding below.
  */
+import { CAP_OFF_WORDS } from './budget/cap-flag.ts';
 import { formatUsdAmount } from './budget/format-usd.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { CONTRACT_VERSION, cliRenderContext, renderAction, shellQuote, type Action, type Actor, type CliErrorRender, type Effect, type RenderContext, type RenderedAction } from './agent-output.ts';
+import { CONTRACT_VERSION, cliRenderContext, inertText, renderAction, shellQuote, type Action, type Actor, type CliErrorRender, type Effect, type RenderContext, type RenderedAction } from './agent-output.ts';
 import { directiveBlock } from './agent-markers.ts';
 import { writeJsonDocument } from './cli-force-exit.ts';
 import { agentContractLogPath, appendBoundedJsonl, recordAgentContractEvent, type AgentContractEvent } from './agent-contract-log.ts';
@@ -60,6 +61,8 @@ export interface ConsentRequest {
   selection?: unknown;
   /** Raw argv, for --yes/--max-usd/--expect/--apply/--trust/--non-interactive. */
   args: readonly string[];
+  /** `--max-usd 0` means "only the free steps" to this command, so it is not refused as an unreadable cap. */
+  zero_cap_runs_free_steps?: boolean;
 }
 
 /** The ambient inputs requireConsent reads; every field defaults to the live process. */
@@ -106,10 +109,14 @@ export interface ConsentFlags {
   yes: boolean;
   /** Finite positive `--max-usd` / `--max-cost`; anything else is not an authorization. */
   maxUsd: number | null;
+  /** A cap flag that is present but names no amount above 0 and no off word (`1,50`, `$1`, `0`, nothing), or an amount beside an off word. */
+  unreadableCap: { flag: string; value: string } | null;
   expect: string | null;
   apply: boolean;
   nonInteractive: boolean;
 }
+
+const CAP_FLAGS = ['--max-usd', '--max-cost'] as const;
 
 function flagValue(args: readonly string[], names: readonly string[]): string | null {
   for (let i = 0; i < args.length; i++) {
@@ -122,13 +129,29 @@ function flagValue(args: readonly string[], names: readonly string[]): string | 
   return null;
 }
 
+/** Every cap flag in `opts`, so a second one that can't be read, or an amount beside `off`, is refused and never dropped. */
+function readCaps(opts: readonly string[]): Pick<ConsentFlags, 'maxUsd' | 'unreadableCap'> {
+  const caps = opts.flatMap((a, i) => {
+    const flag = CAP_FLAGS.find(n => a === n || a.startsWith(`${n}=`));
+    if (!flag) return [];
+    const value = (a === flag ? opts[i + 1] ?? '' : a.slice(flag.length + 1)).trim();
+    return [{ flag, value, usd: Number(value) > 0 && Number.isFinite(Number(value)) ? Number(value) : null, off: CAP_OFF_WORDS.includes(value.toLowerCase()) }];
+  });
+  const usd = caps.find(c => c.usd !== null)?.usd ?? null;
+  const refused = caps.find(c => c.usd === null && !c.off) ?? (usd !== null ? caps.find(c => c.off) : undefined);
+  if (!refused) return { maxUsd: usd, unreadableCap: null };
+  const values = [...new Set(caps.map(c => c.value))];
+  return { maxUsd: null, unreadableCap: { flag: refused.flag, value: values.length > 1 ? values.map(v => v || 'nothing').join(' and ') : values[0]! } };
+}
+
 export function parseConsentFlags(args: readonly string[]): ConsentFlags {
   const end = args.indexOf('--');
   const opts = end >= 0 ? args.slice(0, end) : args;
-  const usd = Number(flagValue(opts, ['--max-usd', '--max-cost']));
+  const { maxUsd, unreadableCap } = readCaps(opts);
   return {
     yes: opts.includes('--yes'),
-    maxUsd: Number.isFinite(usd) && usd > 0 ? usd : null,
+    maxUsd,
+    unreadableCap,
     expect: flagValue(opts, ['--expect']),
     apply: opts.includes('--apply') || opts.includes('--trust'),
     nonInteractive: opts.includes('--non-interactive'),
@@ -175,7 +198,7 @@ function coverEffect(effect: Effect, req: ConsentRequest, c: Coverage): Via | nu
     if (flags.yes) return 'yes';
     if (c.tokenmax) return 'tokenmax';
     const limit = pre.paid?.max_usd_per_run;
-    if (limit !== undefined && (req.est_usd == null || req.est_usd <= limit)) return 'preapproval';
+    if (limit !== undefined && req.est_usd != null && req.est_usd <= limit) return 'preapproval';
     return null;
   }
   if (flags.yes) return 'yes';
@@ -249,6 +272,12 @@ async function promptConsent(req: ConsentRequest, env: ConsentEnv): Promise<bool
   return read.kind === 'line' && /^y(es)?$/i.test(read.text);
 }
 
+export function unreadableCapError({ flag, value }: { flag: string; value: string }): OperationError {
+  const got = value === '' || value.startsWith('--') ? 'got nothing' : `got '${inertText(value, 40)}'`;
+  return opError('invalid_params', `${flag} must be an amount in USD above 0; ${got}. Nothing ran.`,
+    `Pass a plain number, e.g. ${flag} 1.50, or leave ${flag} out.`);
+}
+
 /**
  * CLI command handlers only. Resolves with the authorization or throws
  * OperationError('confirmation_required') (`isConsentRefusal`, exit 3,
@@ -264,10 +293,14 @@ export async function requireConsent(req: ConsentRequest, env: ConsentEnv = {}):
   const pre = env.preapprovals ?? readConsentPreapprovals();
   const tokenmax = req.effects.includes('paid') && await spendPostureIsTokenmax(env);
   const vias = req.effects.map(e => coverEffect(e, req, { flags, pre, tokenmax }));
+  const approved = vias.every(v => v !== null);
+  const interactive = env.interactive ?? isInteractive();
+  const freeStepsOnly = req.zero_cap_runs_free_steps === true && Number(flags.unreadableCap?.value || NaN) === 0;
+  if (flags.unreadableCap && req.effects.includes('paid') && !freeStepsOnly && (approved || interactive)) throw unreadableCapError(flags.unreadableCap);
   let via: Via;
   if (vias.every((v): v is Via => v !== null)) {
     via = VIA_ORDER.find(v => vias.includes(v))!;
-  } else if (env.interactive ?? isInteractive()) {
+  } else if (interactive) {
     if (!(await promptConsent(req, env))) throw consentRefusal(req, 'declined');
     via = 'tty_prompt';
   } else {

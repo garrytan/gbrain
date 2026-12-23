@@ -79,6 +79,7 @@ async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ au
       images: opts.includes('--images'), noImages: opts.includes('--no-images') || queuedTextOnly,
     };
     const plan = await planEmbedBackfill(engine, scope);
+    if (opts.includes('--held')) await quoteHeldPages(engine, opts, plan);
     if (opts.includes('--dry-run')) {
       if (estimable && !scope.unestimated && !jsonRequested(args)) {
         console.log(`[dry-run] ${plan.work}; ${plan.est_usd === null ? 'cost unknown' : formatUsdAmount(plan.est_usd)}, ${previewCap(args, plan.est_usd)}`);
@@ -106,6 +107,21 @@ async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ au
   }
 }
 
+/** `--held` without an amount asks with the listing's own estimate, so a yes approves a number the user saw. */
+async function quoteHeldPages(engine: BrainEngine, opts: string[], plan: EmbedBackfillPlan): Promise<void> {
+  if ((await import('../../core/consent.ts')).parseConsentFlags(opts).maxUsd !== null) return;
+  const { getEmbeddingModel } = await import('../../core/ai/gateway.ts');
+  const { effectiveEmbeddingRatePerMTok } = await import('../../core/budget/reservation-cost.ts');
+  try { if (effectiveEmbeddingRatePerMTok(engine, getEmbeddingModel(), plan.pricingOverrides) === null) return; } catch { return; } // silent-read-ok: without a model or price there is no amount to show; the plan's own text stays
+  const at = opts.indexOf('--source');
+  const { currentEmbeddingSignature } = await import('../../core/embedding.ts');
+  const found = await (await import('../../core/held-embedding.ts')).budgetLimitedReport(engine, { ...(at >= 0 && opts[at + 1] ? { sourceId: opts[at + 1] } : {}), signature: currentEmbeddingSignature() });
+  const [only, ...others] = found?.report.by_source ?? [];
+  if (!only || others.length) return;
+  plan.est_usd = only.est_usd;
+  plan.work = `${only.held + only.capped} large page(s) in source ${only.source_id}, ${only.pending_chunks} chunks; ${plan.work}`;
+}
+
 /** `gbrain embed --help` (answered without a brain) and the usage error. */
 const EMBED_USAGE = [
   'Usage: gbrain embed [<slug>|--all|--stale|--slugs s1 s2 ...|--held] [--dry-run] [--batch-size N] [--priority recent] [--catch-up] [--include-null-signature] [--source <id>] [--yes | --max-usd N] [--json] | --stale --images | --stale --facts --source <id>',
@@ -114,8 +130,8 @@ const EMBED_USAGE = [
   '  A page over 1 MiB spends at most embed.max_usd_per_page (default $2) and embeds its newest chunks first. --held --dry-run lists, for every',
   '  source, the pages a cap or a pending approval stopped, the cost to finish and one approve command per source. --held --source <id>',
   '  --max-usd N (or --slugs <slug> --source <id> --max-usd N) approves them, one source at a time: N is both the run\'s cap and the extra per-page allowance it',
-  '  saves, so use the printed N (a ceiling, not the estimate). A run stopped early keeps what it embedded; the rest stays held. --yes never',
-  '  approves a held page; --max-usd N does, on local providers too.',
+  '  saves, so use the printed N (a ceiling, not the estimate). A run stopped early keeps what it embedded; the rest stays held. --held --source <id> --yes',
+  '  approves the listed pages for the amount it prints. --slugs <slug> --yes never approves a held page; --max-usd N does, on local providers too.',
   '  --no-images skips the automatic stale image and OCR sweep. --images runs only the image sweep, in the foreground.',
   '  It calls the configured embedding provider, which bills per token: without a terminal it stops with exit 3 and the consent payload',
   '  unless --yes (cap: the estimate x1.5), --max-usd N, spend.posture=tokenmax or a per-run preapproval covers it. Pass those only after',

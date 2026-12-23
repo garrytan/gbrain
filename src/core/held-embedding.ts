@@ -24,11 +24,12 @@
  * local provider has no consent Authorization to derive it from). It is refused
  * before any hold is released when embeddings are unavailable, or when a paid
  * model has no price (the run cap could not be enforced), so no per-page cap
- * is saved without a run. `--yes` never approves a hold.
+ * is saved without a run. `--held --yes` approves the listed pages for the
+ * amount it prints; `--slugs ... --yes` never releases a hold.
  */
 import type { BrainEngine } from './engine.ts';
 import { cliRenderContext, renderAction, type Action, type RenderContext, type RenderedAction } from './agent-output.ts';
-import { parseConsentFlags } from './consent.ts';
+import { parseConsentFlags, unreadableCapError } from './consent.ts';
 import { opError } from './ops/contract.ts';
 import { chunkGenerationFilter } from './search/safe-chunks.ts';
 import { quoteIdentifier } from './search/embedding-column.ts';
@@ -184,9 +185,11 @@ async function oversizedFacts(engine: BrainEngine, sourceId: string | undefined,
  * `gbrain embed --held`: list the held and capped large pages with what each
  * would cost to finish. A dry run returns the listing (every source unless
  * `--source`); otherwise the `--source S --slugs ...` argv that embeds them
- * under the user's `--max-usd`, one source per approval.
+ * under the user's `--max-usd`, one source per approval. `approvedUsd` is what
+ * the user agreed to when they said yes without an amount (`auto`: the listing's
+ * own amount, for a provider that bills nothing and so asked nothing).
  */
-export async function heldEmbedArgv(engine: BrainEngine, args: readonly string[], signature: string | null, say: (line: string) => void): Promise<{ argv: string[] } | HeldListing> {
+export async function heldEmbedArgv(engine: BrainEngine, args: readonly string[], signature: string | null, say: (line: string) => void, approvedUsd?: number | 'auto'): Promise<{ argv: string[] } | HeldListing> {
   if (args.includes('--background')) {
     throw opError('invalid_params', '[embed] --held runs in the foreground: the per-page approval is not carried into background jobs.', 'Run it again without --background.');
   }
@@ -220,7 +223,13 @@ export async function heldEmbedArgv(engine: BrainEngine, args: readonly string[]
       `[embed] Held pages span ${sources.length} sources and one approval covers one source, so --held needs --source. Run per source, each with the user's agreement: ${each}`,
       `Preview every source with ${heldPreviewCommand()}, then approve one source at a time.`);
   }
-  const rest = args.filter((a, i) => a !== '--held' && a !== '--source' && args[i - 1] !== '--source');
+  let rest = args.filter((a, i) => a !== '--held' && a !== '--source' && args[i - 1] !== '--source');
+  const { maxUsd, unreadableCap } = parseConsentFlags(args);
+  if (approvedUsd !== undefined && maxUsd === null && !unreadableCap) {
+    const usd = approvedUsd === 'auto' ? approvalAmount(limited.reduce((sum, row) => sum + row.pending_chars, 0), await approvalBasis()).max_usd : approvedUsd;
+    say(`[embed] Approved without an amount: releasing ${limited.length} page(s) for at most $${usd.toFixed(2)}.`);
+    rest = [...rest.filter((a, i) => !/^--max-(usd|cost)(=|$)/.test(a) && !/^--max-(usd|cost)$/.test(rest[i - 1] ?? '')), '--max-usd', String(usd)];
+  }
   return { argv: [...rest, '--source', sources[0]!, '--slugs', ...limited.map(row => row.slug)] };
 }
 
@@ -231,7 +240,8 @@ export async function heldEmbedArgv(engine: BrainEngine, args: readonly string[]
  * paid model has no price.
  */
 export async function heldApprovalUsd(engine: BrainEngine, args: readonly string[]): Promise<number | undefined> {
-  const { maxUsd } = parseConsentFlags(args);
+  const { maxUsd, unreadableCap } = parseConsentFlags(args);
+  if (unreadableCap) throw unreadableCapError(unreadableCap);
   if (maxUsd === null || args.includes('--dry-run')) return undefined;
   const { embeddingsDisabled } = await import('./embedding-disabled.ts');
   const { getEmbeddingModel, isAvailable } = await import('./ai/gateway.ts');
