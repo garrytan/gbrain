@@ -168,8 +168,7 @@ describe('CI runner routing', () => {
   test('macOS 26 validation is pinned, time-boxed, label-gated on pull requests and uses no secrets', () => {
     const text = readFileSync(join(root, '.github/workflows/macos-validation.yml'), 'utf8');
     const workflow = loadYaml(text) as { on: Record<string, unknown>; jobs: Record<string, Job & { 'timeout-minutes'?: number; if?: string }> };
-    expect(Object.keys(workflow.on).sort()).toEqual(['pull_request', 'push', 'schedule', 'workflow_dispatch']);
-    expect(workflow.on.push).toEqual({ branches: ['master'], paths: ['VERSION'] });
+    expect(Object.keys(workflow.on).sort()).toEqual(['pull_request', 'schedule', 'workflow_dispatch']);
     const job = workflow.jobs['macos-26']!;
     expect(job['runs-on']).toBe('macos-26');
     expect(job['timeout-minutes']).toBeGreaterThan(0);
