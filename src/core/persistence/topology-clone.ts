@@ -13,7 +13,7 @@ import { parseSourceConfig } from '../sources-load.ts';
 import type { SourceLifecycleInput } from './source-lifecycle.ts';
 import type { TopologyCloneRecovery } from './topology-clone-model.ts';
 import { compactStoredManifest, getWorktreeBinding, humanManifestProgress, storedManifestScope, worktreeManifest } from './ownership.ts';
-import { workOnlyInCheckout } from './worktree-manifest.ts';
+import { workOnlyInCheckout, type RemoteTips } from './checkout-local-work.ts';
 import { hostIdFor } from './identity.ts';
 import { resolveCoordinationLock } from './coordination-lock.ts';
 import { acquireNativeLock, type NativeLockHandle } from './native-lock.ts';
@@ -36,6 +36,7 @@ const recoveryCapacityFix=():Action=>readFix('Shows the configured per-worktree 
 /** Provider seam only for deterministic storage-boundary tests. */
 export interface CloneLifecycleHooks {
   clone?:(url:string,stage:string,budget:number,options:{skipLfs:boolean})=>Promise<void>;
+  remoteTips?:RemoteTips;
   boundary?:(name:'reserved'|'prepared'|'old_moved'|'new_moved'|'committed')=>Promise<void>;
 }
 export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifecycleInput,principal:string,requestId:string,intent:unknown,
@@ -81,9 +82,9 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
       why:`Registers the existing directory as source ${input.sourceId} without cloning or overwriting it.`,
       verify:{argv:['gbrain','sources','list','--json']}}});
   const refuseLocalWork=():void=>{
-    const only=input.operation==='reclone'&&existsSync(target)?workOnlyInCheckout(target):[];
+    const only=input.operation==='reclone'&&existsSync(target)?workOnlyInCheckout(target,url,hooks.remoteTips):[];
     if(only.length)throw opError('writer_manifest_mismatch','The checkout holds work that a fresh clone would not have, so it was not replaced.',
-      `Nothing was recloned. Only ${target} has: ${only.slice(0,10).join(', ')}${only.length>10?` and ${only.length-10} more`:''}. Ask the user: commit and push what should stay or move it elsewhere, remove the rest, then run gbrain sources reclone ${input.sourceId} again.`,
+      `Nothing was recloned. Only ${target} has: ${only.slice(0,10).join(', ')}${only.length>10?` and ${only.length-10} more`:''}. Ask the user: commit and push what should stay or move it elsewhere, remove the rest, then run gbrain sources reclone ${input.sourceId} again. For a branch or tag the remote already has, run git fetch there first.`,
       {fix:writerStatusFix(input.sourceId)});
   };
   if(input.dryRun)refuseLocalWork();
@@ -150,7 +151,7 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
           throw opError('recovery_required','The missing checkout has no current verified canonical manifest. Recover it from a verified checkpoint before recloning.',
             `Source ${input.sourceId} has no manifest matching its current canonical content, so a fresh clone could not be verified and nothing was recloned. Show the user the writer status; restoring the checkout from a verified copy is their decision (docs/architecture/topologies.md).`,
             {fix:writerStatusFix(input.sourceId)});
-        const recovery:TopologyCloneRecovery={version:1,kind:'clone',phase:'reserved',operation:input.operation as 'add'|'reclone',sourceId:input.sourceId,
+        const recovery:TopologyCloneRecovery={version:input.operation==='reclone'?2:1,kind:'clone',phase:'reserved',operation:input.operation as 'add'|'reclone',sourceId:input.sourceId,
           incarnation,worktreeId,ownerHostId:hostIdFor(engine),ownerEpoch:String(currentBinding?.owner_epoch??preparedOwner?.owner_epoch??1),target,stage,aside,
           beforeHash:before?.digest??null,afterHash:null,manifest,...(manifest?{hashScope:storedManifestScope(manifest)}:{}),canonicalStamp,checkpoint:source?.last_commit??null,sourceRemoteUrl:source?.config.remote_url as string??null,input,cloneBudget:0};
         recovery.cloneBudget=reserved-oldBytes-Buffer.byteLength(JSON.stringify(recovery))-65_536;
@@ -213,7 +214,7 @@ export async function runManagedSourceClone(engine:BrainEngine,input:SourceLifec
       // A commit may have succeeded even when its acknowledgment was lost.
       // Read the durable record before considering cleanup or retry.
       let blocked:unknown;
-      try{accepted=await finishTopologyClone(engine,accepted.id,{},error);}catch(e){blocked=e;/* recovery remains durable and blocks this root */}
+      try{accepted=await finishTopologyClone(engine,accepted.id,{remoteTips:hooks.remoteTips},error);}catch(e){blocked=e;/* recovery remains durable and blocks this root */}
       if(accepted.state==='committed')return topologyReceipt(accepted);
       if(accepted.state==='failed')return topologyReceipt(accepted);
       if(blocked instanceof OperationError&&blocked.code==='recovery_required')throw blocked;

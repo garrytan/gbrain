@@ -1,13 +1,14 @@
 /**
  * #13737: `gbrain sources reclone` deletes the old checkout, but its manifest covers only the files Git tracks. The command
- * refuses and names what a fresh clone would not have: files not in Git, stashes, commits on another branch, and work added
- * while the clone runs. Real Git repositories; the only replaced step is the download, a `git clone` of a local repository.
+ * refuses and names what a fresh clone would not have: files not in Git, staged content, stashes, branches and tags the remote
+ * doesn't have now, linked working copies, and work added while the clone runs. Real Git repositories; the two replaced steps
+ * are the download, a `git clone` of a local repository, and reading that repository's branches and tags.
  * PGLite always; Postgres too when DATABASE_URL is set.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -16,6 +17,7 @@ import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runManagedSourceClone, type CloneLifecycleHooks } from '../src/core/persistence/topology-clone.ts';
+import { readRemoteTips } from '../src/core/persistence/checkout-local-work.ts';
 import { recoverSourceTopologies } from '../src/core/persistence/topology-recovery.ts';
 import { topologyPrincipal } from '../src/core/persistence/topology-locks.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -36,7 +38,7 @@ for (const flavor of ['pglite', ...(databaseUrl ? ['postgres'] : [])]) describe(
   }, 120_000);
   afterAll(async () => { await disposePersistenceConsumer(engine); if (close) await close(); else await engine.disconnect(); });
 
-  interface Fixture { checkout: string; reclone(hooks?: CloneLifecycleHooks, dryRun?: boolean): Promise<Record<string, unknown>> }
+  interface Fixture { checkout: string; remote: string; reclone(hooks?: CloneLifecycleHooks, dryRun?: boolean): Promise<Record<string, unknown>> }
   async function fixture(run: (f: Fixture) => Promise<void>): Promise<void> {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-reclone-')));
     try {
@@ -55,26 +57,39 @@ for (const flavor of ['pglite', ...(databaseUrl ? ['postgres'] : [])]) describe(
           ['team', checkout, JSON.stringify({ managed_clone: true, remote_url: 'https://example.invalid/team.git' })]);
         await claimWorktree(engine, 'team', checkout);
         await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-        await run({ checkout, reclone: async (hooks = {}, dryRun = false) => {
+        await run({ checkout, remote, reclone: async (hooks = {}, dryRun = false) => {
           const requestId = randomUUID(), input = { operation: 'reclone' as const, sourceId: 'team', requestId, ...(dryRun ? { dryRun } : {}) };
           return runManagedSourceClone(engine, input, await topologyPrincipal(engine), requestId, { operation: 'reclone', sourceId: 'team' }, {
-            clone: async (_url, stage) => { execFileSync('git', ['clone', '-q', remote, stage], { stdio: 'ignore' }); }, ...hooks });
+            clone: async (_url, stage) => { execFileSync('git', ['clone', '-q', remote, stage], { stdio: 'ignore' }); },
+            remoteTips: () => new Set(git(remote, 'for-each-ref', '--format=%(objectname)').split('\n')), ...hooks });
         } });
       });
     } finally { rmSync(home, { recursive: true, force: true }); }
   }
   const beside = (checkout: string) => readdirSync(dirname(checkout)).filter(name => name.startsWith('.gbrain-clone-') || name.includes('.gbrain-old-'));
 
-  const only: Array<[string, string, (checkout: string) => void]> = [
-    ['a page gbrain saved and nobody committed', 'notes/beta.md', c => { mkdirSync(join(c, 'notes')); writeFileSync(join(c, 'notes', 'beta.md'), '# Beta\n'); }],
-    ['a stash', 'a Git stash', c => { writeFileSync(join(c, 'alpha.md'), '# Alpha\nstashed\n'); git(c, 'stash', 'push', '-q'); }],
-    ['a commit on another branch', 'commits on branch draft', c => {
-      git(c, 'checkout', '-qb', 'draft'); writeFileSync(join(c, 'draft.md'), 'draft\n'); git(c, 'add', '.'); git(c, 'commit', '-qm', 'draft'); git(c, 'checkout', '-q', 'main'); }],
-    ['a commit under a tag', 'commits under refs/tags/kept', c => {
-      git(c, 'checkout', '-q', '--detach'); writeFileSync(join(c, 'tagged.md'), 'tagged\n'); git(c, 'add', '.'); git(c, 'commit', '-qm', 'tagged'); git(c, 'tag', 'kept'); git(c, 'checkout', '-q', 'main'); }],
+  const save = (checkout: string, name: string, text = `${name}\n`) => { mkdirSync(dirname(join(checkout, name)), { recursive: true }); writeFileSync(join(checkout, name), text); };
+  const commit = (checkout: string, name: string) => { save(checkout, name); git(checkout, 'add', name); git(checkout, 'commit', '-qm', name); };
+  /** A commit on `branch` alone; `main` stays checked out. */
+  const onBranch = (checkout: string, branch: string) => { git(checkout, 'checkout', '-qb', branch); commit(checkout, `${branch}.md`); git(checkout, 'checkout', '-q', 'main'); };
+  const stash = (checkout: string, text: string) => { save(checkout, 'alpha.md', text); git(checkout, 'stash', 'push', '-q'); };
+  const only: Array<[string, string, (checkout: string, remote: string) => void]> = [
+    ['a page gbrain saved and nobody committed', 'notes/beta.md', c => save(c, 'notes/beta.md')],
+    ['a file in a folder named like a gbrain marker', 'notes/.gbrain-managed/note.md', c => save(c, 'notes/.gbrain-managed/note.md')],
+    ['a staged edit that is no longer on disk', 'the staged version of alpha.md', c => { save(c, 'alpha.md', '# Alpha\ndraft\n'); git(c, 'add', 'alpha.md'); save(c, 'alpha.md', '# Alpha\n'); }],
+    ['a staged new file that is no longer on disk', 'the staged version of new.md', c => { save(c, 'new.md'); git(c, 'add', 'new.md'); rmSync(join(c, 'new.md')); }],
+    ['a stash', 'a Git stash', c => stash(c, 'stashed\n')],
+    ['an older stash behind one that was pushed', 'a Git stash', c => { stash(c, 'first\n'); stash(c, 'second\n'); git(c, 'push', '-q', 'origin', 'refs/stash:refs/heads/saved'); }],
+    ['a commit on another branch', 'commits on branch draft', c => onBranch(c, 'draft')],
+    ['a branch the remote has deleted since', 'commits on branch draft', (c, remote) => { onBranch(c, 'draft'); git(c, 'push', '-q', 'origin', 'draft'); git(remote, 'branch', '-qD', 'draft'); }],
+    ['a branch that was merged and taken back without a push', 'commits on branch draft', c => { onBranch(c, 'draft'); git(c, 'merge', '-q', '--no-ff', '-m', 'merge', 'draft'); git(c, 'revert', '-m', '1', '--no-edit', 'HEAD'); }],
+    ['a commit under a tag', 'the tag kept', c => { git(c, 'checkout', '-q', '--detach'); commit(c, 'tagged.md'); git(c, 'tag', 'kept'); git(c, 'checkout', '-q', 'main'); }],
+    ['a note in a tag on a pushed commit', 'the tag kept', c => { git(c, 'tag', '-a', 'kept', '-m', 'a note'); }],
+    ['a tag on a file', 'the tag kept', c => { save(c, 'x'); git(c, 'tag', 'kept', git(c, 'hash-object', '-w', 'x')); rmSync(join(c, 'x')); }],
+    ['a linked working copy', 'other', c => { const other = join(c, '..', '..', 'other'); git(c, 'worktree', 'add', '-q', '--detach', other); commit(other, 'elsewhere.md'); }],
   ];
-  for (const [what, name, add] of only) test(`${what}: refused, named and kept`, () => fixture(async ({ checkout, reclone }) => {
-    add(checkout);
+  for (const [what, name, add] of only) test(`${what}: refused, named and kept`, () => fixture(async ({ checkout, remote, reclone }) => {
+    add(checkout, remote);
     const before = [git(checkout, 'for-each-ref'), git(checkout, 'status', '--porcelain')];
     for (const dryRun of [true, false]) {
       const error = await reclone({}, dryRun).then(() => null, e => e as { code?: string; suggestion?: string });
@@ -124,20 +139,74 @@ for (const flavor of ['pglite', ...(databaseUrl ? ['postgres'] : [])]) describe(
     expect((await getWorktreeBinding(engine, 'team'))!.state).toBe('active');
   }), T);
 
+  test('a rollback that stopped between its two renames keeps a note saved into the new checkout', () => fixture(async ({ checkout, reclone }) => {
+    const alpha = join(checkout, 'alpha.md');
+    await expect(reclone({ boundary: async at => {
+      if (at !== 'new_moved') return;
+      writeFileSync(alpha, 'changed for a moment\n');
+      throw Object.assign(new Error('the source changed'), { code: 'source_changed' });
+    } })).rejects.toMatchObject({ code: 'recovery_required' });
+    const [{ recovery }] = await engine.executeRaw<{ recovery: { stage: string; phase: string } }>('SELECT recovery FROM persistence_topology_changes WHERE recovery IS NOT NULL') as [{ recovery: { stage: string; phase: string } }];
+    expect(recovery.phase).toBe('aborting');
+    writeFileSync(alpha, '# Alpha\n');
+    renameSync(checkout, recovery.stage);
+    save(recovery.stage, 'late.md');
+    await recoverSourceTopologies(engine);
+    expect(existsSync(join(recovery.stage, 'late.md'))).toBe(true);
+    rmSync(join(recovery.stage, 'late.md'));
+    await recoverSourceTopologies(engine);
+    expect(beside(checkout)).toEqual([]);
+    expect((await getWorktreeBinding(engine, 'team'))!.state).toBe('active');
+  }), T);
+
+  test('an older gbrain that is still running refuses the record of a reclone instead of deleting the folder', () => fixture(async ({ reclone }) => {
+    let version: unknown;
+    await reclone({ boundary: async at => {
+      if (at === 'prepared') [{ version }] = await engine.executeRaw<{ version: string }>("SELECT recovery->>'version' AS version FROM persistence_topology_changes WHERE recovery IS NOT NULL") as [{ version: string }];
+    } });
+    expect(version).toBe('2'); // it accepts 1 only
+  }), T);
+
+  test('a branch is not taken as pushed when the remote cannot be read', () => fixture(async ({ checkout, reclone }) => {
+    onBranch(checkout, 'draft'); git(checkout, 'push', '-q', 'origin', 'draft');
+    const error = await reclone({ remoteTips: () => null }).then(() => null, e => e as { suggestion?: string });
+    expect(error?.suggestion).toContain('commits on branch draft');
+  }), T);
+
+  test('the remote is asked for its branches and tags; one that cannot be read answers nothing', () => fixture(async ({ checkout, remote }) => {
+    await withEnv({ GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1' }, async () => {
+      expect(readRemoteTips(remote)).toEqual(new Set([git(checkout, 'rev-parse', 'main')]));
+      expect(readRemoteTips(join(remote, 'missing'))).toBeNull();
+    });
+  }), T);
+
+  test.skipIf(existsSync(join(import.meta.dir, 'RECLONE-KEEPS-LOCAL-WORK.TEST.TS')))('a file whose name differs only by case from one in Git', () => fixture(async ({ checkout, reclone }) => {
+    git(checkout, 'config', 'core.ignoreCase', 'true'); save(checkout, 'ALPHA.md');
+    const error = await reclone().then(() => null, e => e as { suggestion?: string });
+    expect(error?.suggestion).toContain('ALPHA.md');
+  }), T);
+
   test('control: a commit on the checked-out branch that was not pushed is still refused', () => fixture(async ({ checkout, reclone }) => {
     writeFileSync(join(checkout, 'local.md'), 'committed only here\n'); git(checkout, 'add', '.'); git(checkout, 'commit', '-qm', 'local');
     expect(await reclone()).toMatchObject({ state: 'failed', write_error: 'writer_manifest_mismatch' });
     expect(existsSync(join(checkout, 'local.md'))).toBe(true);
   }), T);
 
-  test('control: a clean checkout is replaced, also with ignored files, a pushed branch and a branch of old commits', () => fixture(async ({ checkout, reclone }) => {
-    mkdirSync(join(checkout, 'cache')); writeFileSync(join(checkout, 'cache', 'x'), 'ignored\n');
+  test('control: a clean checkout is replaced, also with ignored files, a pushed branch and tag, and a branch of old commits', () => fixture(async ({ checkout, reclone }) => {
+    save(checkout, 'cache/x');
     git(checkout, 'branch', 'old', 'HEAD');
-    git(checkout, 'checkout', '-qb', 'pushed'); writeFileSync(join(checkout, 'p.md'), 'p\n'); git(checkout, 'add', '.'); git(checkout, 'commit', '-qm', 'p');
-    git(checkout, 'push', '-q', '-u', 'origin', 'pushed'); git(checkout, 'checkout', '-q', 'main');
+    onBranch(checkout, 'pushed'); git(checkout, 'tag', '-a', 'v1', '-m', 'v1', 'pushed'); git(checkout, 'push', '-q', 'origin', 'pushed', 'v1');
     expect(await reclone()).toMatchObject({ state: 'committed', cloned: true });
     expect(existsSync(join(checkout, 'cache'))).toBe(false);
     expect(readFileSync(join(checkout, 'alpha.md'), 'utf8')).toBe('# Alpha\n');
     expect(beside(checkout)).toEqual([]);
+  }), T);
+
+  test('control: a checkout gbrain itself cloned (one branch, no history) is replaced when its other branch and tag were pushed', () => fixture(async ({ checkout, remote, reclone }) => {
+    const clone = async (_url: string, stage: string) => { execFileSync('git', ['clone', '-q', '--depth=1', `file://${remote}`, stage], { stdio: 'ignore' }); };
+    expect(await reclone({ clone })).toMatchObject({ state: 'committed' });
+    onBranch(checkout, 'draft'); git(checkout, 'push', '-q', 'origin', 'draft');
+    onBranch(checkout, 'tagged'); git(checkout, 'tag', 'v1', 'tagged'); git(checkout, 'push', '-q', 'origin', 'v1'); git(checkout, 'branch', '-qD', 'tagged');
+    expect(await reclone({ clone })).toMatchObject({ state: 'committed' });
   }), T);
 });
