@@ -20,6 +20,7 @@ import { pageTrustForRead } from './get-page-projection.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { factVisibilitySql } from '../access/member-facts.ts';
+import { currentReadMode } from '../access/scope-read.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import {
@@ -37,10 +38,15 @@ type ConfirmRef = Extract<TrustRef, { kind: 'fact' | 'take' | 'page' }>;
 /** The operations that show a connection a target of each kind; one of them must be open to it. */
 const READ_OPS: Record<ConfirmRef['kind'], readonly string[]> = { fact: ['recall', 'search', 'query'], take: ['takes_list', 'takes_search'], page: ['get_page'] };
 
-/** Whether this connection reads the target: its own read context, then the rules `recall`, `takes_list` and `get_page` apply. */
+/**
+ * Whether this connection reads the target: its own read context, then the rules `recall`, `takes_list` and `get_page`
+ * apply. The private-facts grant is added back here, because MCP dispatch gives it to read operations only.
+ */
 async function readsConfirmTarget(ctx: OperationContext, ref: ConfirmRef): Promise<boolean> {
   const read = await resolveAdvisoryReadContext(ctx, currentCallerAccess(), READ_OPS[ref.kind]);
-  return read !== null && withCallerAccess(read.readAccess, () => targetVisible(read.readCtx, ref));
+  if (!read) return false;
+  const granted = currentReadMode() === undefined ? ctx.auth?.privateFacts?.sources : undefined;
+  return withCallerAccess({ ...read.readAccess, ...(granted ? { privateFactSources: granted } : {}) }, () => targetVisible(read.readCtx, ref));
 }
 
 async function targetVisible(ctx: OperationContext, ref: ConfirmRef): Promise<boolean> {

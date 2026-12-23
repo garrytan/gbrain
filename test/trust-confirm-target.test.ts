@@ -4,7 +4,7 @@
  * 1. Protects: a remote connection gets one answer, the missing-ref answer, for every ref outside its reads, whether it
  *    calls plainly or with dry_run, and with or without memory_confirm. A ref it reads keeps the owner-only refusal
  *    (or the confirmation, with memory_confirm), and the trusted local call keeps its summary. A connection whose
- *    reads are closed, by its operation list or because it speaks for nobody on a shared brain, reads no ref.
+ *    reads are closed, by its operation list, its trust floor or because it speaks for nobody on a shared brain, reads no ref.
  * 2. Fails when: the answer for a ref outside the connection's reads differs from the answer for a ref that names
  *    nothing, or a readable ref answers as a missing one.
  * 3. Existing coverage: test/trust-owner-actions.test.ts pins who may confirm; its refs are all readable or in another source.
@@ -16,6 +16,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { parseRescopeTokenArgs, rescopeLegacyToken } from '../src/core/grants/legacy-token.ts';
+import { setTokenMinTrust } from '../src/core/trust/min-trust.ts';
 import { addMember } from '../src/core/access/members.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { operationsByName } from '../src/core/operations.ts';
@@ -104,7 +106,13 @@ for (const kind of testBackends()) {
       }
       const writes = await mintLegacyToken(engine, { name: 'bobWrites', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'], allowedOperations: ['remember', 'confirm_memory'] });
       const floor = await mintLegacyToken(engine, { name: 'bobFloor', scopes: ['read', 'write'], takesHolders: ['world'] });
-      for (const { id } of [writes, floor]) await engine.executeRaw("UPDATE access_tokens SET member_id = 'bob-example' WHERE id = $1::uuid", [id]);
+      const granted = await mintLegacyToken(engine, { name: 'bobGranted', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
+      await rescopeLegacyToken(engine, parseRescopeTokenArgs(['bobGranted', '--private-facts', 'granted-sources']));
+      const trusted = await mintLegacyToken(engine, { name: 'bobTrusted', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
+      await setTokenMinTrust(engine, trusted.id, 'user_confirmed');
+      for (const { id } of [writes, floor, granted, trusted]) await engine.executeRaw("UPDATE access_tokens SET member_id = 'bob-example' WHERE id = $1::uuid", [id]);
+      tokens.bobGranted = granted.token;
+      tokens.bobTrusted = trusted.token;
       tokens.bobWrites = writes.token;
       tokens.bobFloor = floor.token;
       tokens.unbound = (await mintLegacyToken(engine, { name: 'unbound', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] })).token;
@@ -124,8 +132,8 @@ for (const kind of testBackends()) {
       expect([facts!.n, takes!.n]).toEqual([0, 0]);
     }, 240_000);
 
-    test('a connection with no reads gets the missing answer for every ref', async () => {
-      for (const who of ['unbound', 'bobWrites']) {
+    test('a connection whose reads show nothing gets the missing answer for every ref', async () => {
+      for (const who of ['unbound', 'bobWrites', 'bobTrusted']) {
         // The first answer of a connection also carries its one-time notices.
         await call(who, { ref: 'f999999' });
         for (const ref of [...Object.values(readable), outside.privateFact!, outside.closedPage!]) await sameAsMissing(who, ref, {});
@@ -157,10 +165,10 @@ for (const kind of testBackends()) {
     test('the answer agrees with recall and takes_list for each caller', async () => {
       const slugs = [OPEN, 'notes/closed-example', 'notes/alice-only', 'notes/other-example'];
       const seen: Record<string, string[]> = {};
-      for (const who of ['alice', 'bob']) {
+      for (const who of ['alice', 'bob', 'bobGranted']) {
         const listed = new Set<string>();
         for (const slug of slugs) {
-          for (const f of JSON.parse((await run(who, 'recall', { entity: slug })).text).facts) listed.add(`f${f.id ?? f.fact_id}`);
+          for (const f of JSON.parse((await run(who, 'recall', { entity: slug, include_expired: true })).text).facts) listed.add(`f${f.id ?? f.fact_id}`);
           for (const t of JSON.parse((await run(who, 'takes_list', { page_slug: slug })).text)) listed.add(`t${t.id}`);
         }
         seen[who] = [...listed].sort();
@@ -169,6 +177,7 @@ for (const kind of testBackends()) {
         }
       }
       expect(seen.bob).toEqual([readable.fact!, readable.take!].sort());
+      expect(seen.bobGranted).toEqual([readable.fact!, readable.take!, outside.privateFact!, outside.endedPrivateFact!].sort());
       expect(seen.alice).toContain(outside.takeOnReadersPage!);
     }, 240_000);
 
