@@ -49,7 +49,8 @@ export function effectiveConfidence(fact: FactRow, now: Date = new Date()): numb
   if (fact.expired_at && fact.expired_at.getTime() <= now.getTime()) return 0;
   if (fact.valid_until && fact.valid_until.getTime() <= now.getTime()) return 0;
 
-  const ageMs = now.getTime() - (fact.valid_from ?? fact.created_at).getTime();
+  // last_confirmed_at is set only on rows the session-start list loaded (meta-hook.ts), so recall's confidence and order never move.
+  const ageMs = now.getTime() - Math.max((fact.valid_from ?? fact.created_at).getTime(), fact.last_confirmed_at?.getTime() ?? 0);
   if (ageMs < 0) return clamp01(fact.confidence);
 
   const ageDays = ageMs / MS_PER_DAY;

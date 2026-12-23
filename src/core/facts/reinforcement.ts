@@ -47,7 +47,7 @@ export type HotMemoryTailScoring = 'actr' | 'effective_confidence';
 
 export type HotMemoryRankableFact = Pick<
   FactRow,
-  'id' | 'kind' | 'confidence' | 'valid_from' | 'valid_until' | 'expired_at' | 'created_at' | 'source' | 'trust_tier'
+  'id' | 'kind' | 'confidence' | 'valid_from' | 'valid_until' | 'expired_at' | 'created_at' | 'last_confirmed_at' | 'source' | 'trust_tier'
 >;
 
 export interface HotMemoryCandidate<R extends HotMemoryRankableFact = HotMemoryRankableFact> {
@@ -62,7 +62,7 @@ export interface HotMemoryCandidate<R extends HotMemoryRankableFact = HotMemoryR
   unconfirmed?: boolean;
   /** True when any cluster member originates from quoted third-party text. */
   quotedProvenance?: boolean;
-  /** Earliest eligible observation anchor for ACT-R age calculation. */
+  /** Observation anchor for the ACT-R age: the earliest eligible one, or the latest repeat by the user. */
   firstObservedAt?: Date;
   /** Most recent eligible observation anchor for recency-head ordering. */
   recencyAnchor?: Date;

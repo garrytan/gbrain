@@ -339,7 +339,8 @@ export async function findNearDuplicate(
   return cosineVerdict(scope.lane, best.score, candidate.fact, best.fact, null, { veto: { mode, onVeto: opts?.onVeto } }) === 'near_duplicate' ? best.id : null;
 }
 
-export interface CaptureDedupResult<T> { kept: T[]; duplicateIds: number[]; nearDuplicates: number; dedupVetoed: number; }
+/** `saidAgain`: the duplicates the user stated themselves, whose repeat is worth recording once the run is admitted. */
+export interface CaptureDedupResult<T> { kept: T[]; duplicateIds: number[]; saidAgain: number[]; nearDuplicates: number; dedupVetoed: number; }
 
 /**
  * The shared pre-branch check. `resolve` maps an extracted entity reference
@@ -349,7 +350,7 @@ export async function applyCaptureDedup<T extends { fact: string; entity_slug?: 
   scope: CaptureScope, facts: T[], visibility: 'private' | 'world', resolve: (entity: string | null | undefined) => Promise<string | null>,
 ): Promise<CaptureDedupResult<T>> {
   const started = Date.now();
-  const result: CaptureDedupResult<T> = { kept: [], duplicateIds: [], nearDuplicates: 0, dedupVetoed: 0 };
+  const result: CaptureDedupResult<T> = { kept: [], duplicateIds: [], saidAgain: [], nearDuplicates: 0, dedupVetoed: 0 };
   const vetoMode = await readDedupVetoMode(scope.engine);
   let failed = false;
   for (const fact of facts) {
@@ -359,6 +360,7 @@ export async function applyCaptureDedup<T extends { fact: string; entity_slug?: 
       const match = await findCaptureDuplicate(scope, candidate);
       if (match) {
         result.duplicateIds.push(match.id);
+        if (fact.attributed_to === 'user') result.saidAgain.push(match.id);
         console.warn(`[facts] capture dedup: lane=${scope.lane} dropped a duplicate of fact #${match.id} (rule=${match.rule})`);
         continue;
       }
@@ -388,14 +390,14 @@ export async function dedupCapturedFacts<T extends { fact: string; entity_slug?:
   ctx: { engine: BrainEngine; sourceId: string; source: string; sessionId: string | null; turnAt?: Date },
   facts: T[], visibility: 'private' | 'world',
   resolveEntity: (engine: BrainEngine, sourceId: string, raw: string) => Promise<{ slug: string; source: string } | null>,
-): Promise<{ facts: T[]; dropped: number[] }> {
-  if (!isCaptureLane(ctx.source)) return { facts, dropped: [] };
+): Promise<{ facts: T[]; dropped: number[]; saidAgain: number[] }> {
+  if (!isCaptureLane(ctx.source)) return { facts, dropped: [], saidAgain: [] };
   const result = await applyCaptureDedup({ engine: ctx.engine, sourceId: ctx.sourceId, lane: ctx.source, sessionId: ctx.sessionId,
     anchor: ctx.turnAt ?? new Date() }, facts, visibility, async entity => {
     const resolved = entity ? await resolveEntity(ctx.engine, ctx.sourceId, entity) : null;
     return resolved && resolved.source !== 'fallback_slugify' ? resolved.slug : null;
   });
-  return { facts: result.kept, dropped: result.duplicateIds };
+  return { facts: result.kept, dropped: result.duplicateIds, saidAgain: result.saidAgain };
 }
 
 /** Folds the pre-branch drops into a writer's counts (null: every candidate was dropped). */

@@ -22,7 +22,7 @@ import {
   filterPurgedStagedSegments,
   narrowStagedPrivateFacts,
   notePurgedSkips,
-  publishConversationFacts,
+  confirmSaidAgain, publishConversationFacts,
   type ConversationFactRow,
   type ConversationScope,
   type ConversationSegmentsPublication,
@@ -347,6 +347,7 @@ export async function runWholePageSegmentLoop(opts: {
     gateBlocked = txResult.nextGateBlocked;
     if (txResult.purged) notePurgedSkips(state.result, page.slug, txResult.purged);
     if (txResult.published) {
+      await confirmSaidAgain(state.engine, state.sourceId, txResult.published.said_again);
       state.result.facts_inserted += txResult.published.facts_inserted;
       state.result.orphan_facts_cleaned += txResult.published.deleted;
       if (txResult.published.duplicates_skipped) {

@@ -74,11 +74,11 @@ function strictEngine(engine: BrainEngine): BrainEngine {
  * and typed-claim columns yet (all NULL here): `claim_metric`, `claim_value`, `claim_unit`,
  * `claim_period`, `write_request_id`, `write_principal_kind`, `write_principal_id`,
  * `last_write_request_id`, `last_write_principal_kind`, `last_write_principal_id`, `last_written_at`,
- * `attributed_to`, `source_window`. Those are left out on both sides until the store carries them.
+ * `attributed_to`, `source_window`, `last_confirmed_at`, `confirmed_days`. Those are left out on both sides until the store carries them.
  */
 const REPLACEMENT_ROW_GAPS = ['claim_metric', 'claim_value', 'claim_unit', 'claim_period', 'write_request_id',
   'write_principal_kind', 'write_principal_id', 'last_write_request_id', 'last_write_principal_kind',
-  'last_write_principal_id', 'last_written_at', 'attributed_to', 'source_window'];
+  'last_write_principal_id', 'last_written_at', 'attributed_to', 'source_window', 'last_confirmed_at', 'confirmed_days'];
 function comparableReplacementRow(row: ReplacementTargetRow): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(row)) {

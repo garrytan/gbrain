@@ -76,7 +76,7 @@ import {
 import { configureGatewayIfUninitialized, isAvailable, withBudgetTracker } from '../core/ai/gateway.ts';
 import { writeDerivedFacts } from '../core/persistence/derived-facts.ts';
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
-import { countConversationFacts, countConversationFactsOutside, enqueueManagedPage, flushManagedBatch, managedConversationPublisher, notePurgedSkips, publishConversationFacts, startManagedPage, stopsRun, type ConversationScope, type ConversationSegmentsPublication, type ManagedConversationPublisher } from '../core/facts/conversation-publication.ts';
+import { countConversationFacts, countConversationFactsOutside, enqueueManagedPage, flushManagedBatch, managedConversationPublisher, notePurgedSkips, confirmSaidAgain, publishConversationFacts, startManagedPage, stopsRun, type ConversationScope, type ConversationSegmentsPublication, type ManagedConversationPublisher } from '../core/facts/conversation-publication.ts';
 import { buildWholePageProgressContext, clearWholePageProgress, countPriorFactsForWholePageSnapshot, filterDryRunRemainingSegments, formatBudgetCutSummaryLines, isValidWholePageProgressOutput, mergeBudgetCutResultCounts, readWholePageProgress, sha256Hex, upsertWholePageDerivationsSafe, wholePageProgressDerivationInput, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, WHOLE_PAGE_PROGRESS_VERSION, type BudgetCutPage, type WholePageProgressOutput } from '../core/facts/conversation-page-progress.ts';
 import { assembleWholePagePublication, persistUnmanagedStagedPartial, runWholePageSegmentLoop } from '../core/facts/conversation-page-runner.ts';
 import { ConversationRunClaims, listConversationPagesBySlug } from '../core/facts/conversation-enumeration.ts';
@@ -652,9 +652,9 @@ function logLockBusyRateLimited(sourceId: string, slug: string): void {
  * `publishConversationFacts`). Returns the rows removed from the page's
  * active batch and the facts inserted.
  */
-function publishPageFacts(state: ExtractCoreState, slug: string, rows: Array<NewFact & { row_num: number; source_markdown_slug: string }>,
+async function publishPageFacts(state: ExtractCoreState, slug: string, rows: Array<NewFact & { row_num: number; source_markdown_slug: string }>,
   scope: ConversationScope, opts?: { segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean; clearProgressPageId?: number; upsertProgress?: { pageId: number; segmentSha256: Uint8Array; contextHash: Uint8Array; output: WholePageProgressOutput; clearExistingStaged?: boolean } }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; withdrawn_skipped?: number; gate_blocked?: boolean; progress_persisted?: boolean }> {
-  return writeDerivedFacts(state.engine, state.sourceId, slug, async db => {
+  const done = await writeDerivedFacts(state.engine, state.sourceId, slug, async db => {
     const published = await publishConversationFacts(db, state.sourceId, slug, rows, { scope, ...(opts?.segments ? { segments: opts.segments } : {}), ...(opts?.priorGateBlocked ? { priorGateBlocked: true } : {}) });
     if (opts?.upsertProgress) {
       if (opts.upsertProgress.clearExistingStaged) await clearWholePageProgress(db, opts.upsertProgress.pageId);
@@ -665,6 +665,8 @@ function publishPageFacts(state: ExtractCoreState, slug: string, rows: Array<New
     if (opts?.clearProgressPageId !== undefined) await clearWholePageProgress(db, opts.clearProgressPageId);
     return published;
   });
+  await confirmSaidAgain(state.engine, state.sourceId, done.said_again);
+  return done;
 }
 
 // ---------------------------------------------------------------------------

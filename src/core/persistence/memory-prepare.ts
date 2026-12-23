@@ -1,4 +1,5 @@
 import type { BrainEngine, NewFact } from '../engine.ts';
+import { confirmRepeatedFacts } from './confirm-facts.ts';
 import type { GBrainConfig } from '../config.ts';
 import { opError } from '../ops/contract.ts';
 import { pageIdentityError, rememberAcceptsPageCreatedSince } from './page-identity.ts';
@@ -176,7 +177,8 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   if (decision.status === 'duplicate') {
     const duplicate = decision.candidate!;
     return { observedRevision, noop: true, validate, apply: async () => ({ ...outcome(duplicate.id, 'duplicate', input.entity_slug, duplicate.valid_until, degraded, p), ...claimColumns(duplicate),
-      ...(claim && JSON.stringify(storedClaim(duplicate)) !== JSON.stringify(claim) ? { claim_ignored: 'existing_claim' } : {}) }) };
+      ...(claim && JSON.stringify(storedClaim(duplicate)) !== JSON.stringify(claim) ? { claim_ignored: 'existing_claim' } : {}) }),
+      ...(p.content_origin === 'user_said' ? { afterCommit: (e: BrainEngine) => confirmRepeatedFacts(e, row.source_id, [duplicate.id], new Date(row.created_at)) } : {}) };
   }
   const validUntil = p.valid_until ? new Date(String(p.valid_until)) : null;
   const validFrom = statedFrom == null ? null : new Date(statedFrom);
