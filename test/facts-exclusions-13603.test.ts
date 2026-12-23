@@ -217,10 +217,31 @@ for (const backend of testBackends()) {
       });
     }, 180_000);
 
+    test('a note made from an excluded conversation is not sent, also through another note or after the conversation was deleted', async () => {
+      await world(async w => {
+        await factsOn(w);
+        await put(w, 'meetings/a', 'meeting', body('therapy'));
+        await put(w, 'meetings/b', 'meeting', body('weekly'));
+        const note = async (slug: string, word: string, origin: string) => {
+          await put(w, slug, 'note', body(word), `${origin}\n`);
+          return backstop(w, slug);
+        };
+        const HELD = { skipped: 'excluded_conversation' };
+        w.sent.length = 0;
+        expect(await note('notes/a', 'first', 'derived_from: meetings/a.md')).toMatchObject(HELD);
+        expect(await note('notes/b', 'second', 'derived_from: [meetings/b, notes/a]')).toMatchObject(HELD);
+        await w.engine.softDeletePage('meetings/a', { sourceId: 'default' });
+        expect(await note('notes/c', 'third', 'source_slug: meetings/a')).toMatchObject(HELD);
+        await note('notes/d', 'fourth', 'derived_from: meetings/b');
+        await note('notes/e', 'fifth', 'derived_from: notes/e');
+        expect(w.sent).toEqual(['fourth', 'fifth']);
+      });
+    }, 180_000);
+
     test('a page: exclusions that cannot be read send nothing, and the page waits instead of being finished', async () => {
       await world(async w => {
-        const page = await put(w, 'meetings/a', 'meeting', body('weekly'));
         await factsOn(w);
+        const page = await put(w, 'meetings/a', 'meeting', body('weekly'));
         const absorb = makeFactsAbsorbHandler(w.engine);
         const job = { id: 1, name: 'facts-absorb', attempts_made: 0, signal: new AbortController().signal,
           data: { slug: 'meetings/a', sourceId: 'default', source: 'sync:import', page_id: Number(page.id), revision: page.knowledge_revision } } as unknown as MinionJobContext;
@@ -328,7 +349,7 @@ for (const backend of testBackends()) {
         await factsOn(w);
         await expect(runFactsCatchUp(w.engine, { sourceId: 'default', since, apply: true })).rejects.toThrow('limit in dollars');
         const run = await runFactsCatchUp(w.engine, { sourceId: 'default', since, apply: true, maxUsd: 5 });
-        expect(run).toMatchObject({ done: 3, failed: [], stopped: null, excluded: 2 });
+        expect(run).toMatchObject({ done: 3, failed: [], stopped: null, excluded: 2, origin_not_recorded: 1 });
         expect(run.spent_usd).toBeGreaterThan(0);
         expect(w.sent.sort()).toEqual(['medical', 'ordinary', 'weekly']); // the note is not a conversation
         expect(await record(w, 'meetings/x')).toEqual({ outcome: 'skipped_policy', reason: 'excluded_conversation' });

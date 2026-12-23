@@ -61,8 +61,28 @@ async function segmentedBodyExcluded(engine: BrainEngine, page: Page, patterns: 
   return excluded;
 }
 
-/** Whether an exclusion keeps this stored page out of the facts model, by its whole text, its raw transcript file, its slug or its title. */
-export async function isPageExcludedFromFacts(engine: BrainEngine, page: Page, patterns: string[]): Promise<boolean> {
+/** The pages a page's own lines say it was made from (`derived_from`, `source_slug`). */
+export function recordedOrigins(frontmatter: Record<string, unknown> | null | undefined): string[] {
+  return [frontmatter?.derived_from, frontmatter?.source_slug].flat().filter((slug): slug is string => typeof slug === 'string' && slug.trim() !== '').map(slug => slug.trim().replace(/\.md$/, ''));
+}
+
+/** Whether one of these pages, or a page those were made from, is an excluded conversation. A deleted one still counts; one that is gone can't be tested. */
+async function madeFromExcluded(engine: BrainEngine, sourceId: string, origins: string[], patterns: string[], seen: Set<string>): Promise<boolean> {
+  for (const slug of origins) {
+    if (seen.has(slug)) continue;
+    seen.add(slug);
+    const origin = await engine.getPage(slug, { sourceId, includeDeleted: true });
+    if (origin && await isPageExcludedFromFacts(engine, origin, patterns, seen)) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether an exclusion keeps this stored page out of the facts model: a conversation by its whole text, its raw
+ * transcript file, its slug or its title, and any page made from such a conversation.
+ */
+export async function isPageExcludedFromFacts(engine: BrainEngine, page: Page, patterns: string[], seen = new Set([page.slug])): Promise<boolean> {
+  if (await madeFromExcluded(engine, page.source_id ?? 'default', recordedOrigins(page.frontmatter), patterns, seen)) return true;
   if (!isConversationPage(page)) return false;
   if (isExcludedConversation([page.compiled_truth ?? '', page.timeline ?? ''], patterns, [page.slug, page.title])) return true;
   if (isSegmentedPage(page) && await segmentedBodyExcluded(engine, page, patterns)) return true;
@@ -85,6 +105,7 @@ export function pageSendCheck(engine: BrainEngine, sourceId: string, captured: C
     const live = await engine.getPage(captured.slug, { sourceId });
     if ((isConversationPage(captured) || (live && isConversationPage(live)))
       && isExcludedConversation(captured.texts, patterns, [captured.slug, captured.title])) return true;
+    if (await madeFromExcluded(engine, sourceId, recordedOrigins(captured.frontmatter), patterns, new Set([captured.slug]))) return true;
     return live !== null && isPageExcludedFromFacts(engine, live, patterns);
   });
 }

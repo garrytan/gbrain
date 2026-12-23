@@ -35,6 +35,53 @@ gbrain config set facts.extraction_enabled false
 That key is the brain-wide facts-extraction switch, so it also stops the
 write-time extraction that queues the jobs.
 
+## Conversations that are never sent
+
+A conversation that matches an exclusion gives no automatic facts: a saved or
+compacted session, a conversation page, or a meeting, Slack, email or iMessage
+page. The words `medical` and `therapy` are always on, and
+`dream.synthesize.exclude_patterns` adds your own. gbrain looks at the text,
+the timeline, the raw transcript file, the slug and the title, and asks again
+right before each model call. If the exclusions can't be read, nothing is sent
+and the page or session waits.
+
+- A session is one conversation: a word in one of its files keeps all of them out.
+- A page whose `derived_from` or `source_slug` names an excluded conversation is
+  left out too. If a note doesn't say what it was made from, gbrain can't tell.
+- Other notes are used, also when they contain one of the words.
+- Text you hand over yourself with `extract_facts` is sent.
+
+To turn a built-in word off:
+
+```bash
+gbrain config set dream.synthesize.disabled_default_exclusions '["medical"]'
+```
+
+## Catch up on skipped facts
+
+**Say to your agent:** *"Which pages have no facts because extraction was off?"*
+
+```bash
+gbrain facts catch-up --since 2026-12-01                        # counts and cost, nothing is sent
+gbrain facts catch-up --since 2026-12-01 --apply --max-usd 2    # makes the facts, stops at $2
+```
+
+The command takes pages recorded as skipped because extraction was off, a
+conversation was excluded or a write had no authority. A page that was excluded
+is taken only once the exclusions allow it. With `--since` it also takes pages
+changed since that date that have no record, such as those of a sync of more
+than 50 pages, which makes no facts. Excluded conversations are never sent.
+
+- Without `--apply` nothing is sent. Show the user the pages and the cost, and
+  use the amount they approve for `--max-usd`.
+- One run takes up to 100 pages; `--limit` changes that. Run it again for the rest.
+- With the default model, `anthropic:claude-haiku-5-5`, 100 notes cost at most about $0.13, and usually less. The
+  preview gives the figure for your pages and your model.
+- Facts have to be on for `--apply`. Switching them on also starts automatic
+  facts from new pages, and the waiting sessions are then read by themselves,
+  under the same exclusions. Session files that haven't been read aren't deleted
+  while facts are off.
+
 ## When it runs
 
 `gbrain serve` (stdio and `--http`) checks every 10 minutes on its own timer.

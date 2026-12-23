@@ -457,6 +457,7 @@ export function formatCatchUpReport(r: CatchUpReport, args: string[]): string {
     : `${total} page(s) in source ${r.source_id} can be caught up (${r.pages} note(s), meeting(s) and message(s); ${r.conversations} conversation page(s)), ${cost}. Nothing was sent.`];
   for (const [reason, n] of Object.entries(r.by_reason).sort((a, b) => b[1] - a[1])) lines.push(`  ${n}: ${CATCH_UP_WHY[reason] ?? reason}`);
   if (r.excluded) lines.push(`${r.excluded} excluded conversation(s) ${r.applied ? 'were' : 'are'} left out.`);
+  if (r.origin_not_recorded) lines.push(`${r.origin_not_recorded} note(s) don't say what they were made from. If one was made from an excluded conversation, gbrain can't tell.`);
   for (const f of r.failed) lines.push(`  failed ${f.slug}: ${f.error}`);
   if (r.stopped) lines.push('Stopped at --max-usd; run the same command again for the rest.');
   if (!r.applied && total) lines.push(`Run it with the amount the user approves:\n  gbrain facts catch-up ${[...args.filter(a => a !== '--json'), '--apply', '--max-usd', '<N>'].join(' ')}`);

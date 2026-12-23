@@ -23,7 +23,8 @@ import { runFactsBackstop } from './backstop.ts';
 import { conversationRunEstimate, OUTPUT_TOKENS_PER_SEGMENT } from './conversation-budget.ts';
 import { CONVERSATION_PIPELINE_TYPES, isFactsBackstopEligible } from './eligibility.ts';
 import { computeExtractableContentHash, computeExtractableWatermarkSha256, computeExtractableWatermarkSha256Variants, computeFactsPolicyHash, markUnmanagedInProcessFactsPending, recordFactsSkip, runInProcessQueuedExtractionWithCoverage } from './durable-coverage.ts';
-import { pageSendCheck, isFactsHold } from './exclusions.ts';
+import { pageSendCheck, isFactsHold, recordedOrigins } from './exclusions.ts';
+import { isConversationPage } from '../cycle/conversation-exclusions.ts';
 import { buildExtractorSystem, getExtractorVariant, getFactsExtractionModel, isFactsExtractionEnabled, MAX_TURN_TEXT_CHARS } from './extract.ts';
 import { resolvePageWriteNotabilityFilter } from './notability-filter.ts';
 import { connectorFactsSession } from './retire.ts';
@@ -48,6 +49,8 @@ export interface CatchUpReport {
   by_reason: Record<string, number>;
   /** Excluded conversations among the pages looked at; never sent. */
   excluded: number;
+  /** Pages of this run that aren't conversations and don't say what they were made from, so nothing can tell whether it was an excluded one. */
+  origin_not_recorded: number;
   has_more: boolean;
   model: string;
   /** Upper estimate for this run's pages; null when the model has no price. */
@@ -156,6 +159,7 @@ export async function runFactsCatchUp(engine: BrainEngine, opts: CatchUpOptions)
   for (const { row } of [...notes.picked, ...talks.picked]) byReason[row.reason ?? NO_RECORD] = (byReason[row.reason ?? NO_RECORD] ?? 0) + 1;
   const report: CatchUpReport = { source_id: opts.sourceId, applied: opts.apply === true, pages: notes.picked.length, conversations: slugs.length, by_reason: byReason,
     excluded: notes.excluded.length + talks.excluded.length, has_more: notes.more || talks.more, model,
+    origin_not_recorded: notes.picked.filter(({ page }) => !isConversationPage(page) && recordedOrigins(page.frontmatter).length === 0).length,
     estimated_usd: notesUsd === null || talksUsd === null ? null : notesUsd + talksUsd, done: 0, facts_inserted: 0, spent_usd: 0, failed: [], stopped: null };
   if (!opts.apply) return report;
 
