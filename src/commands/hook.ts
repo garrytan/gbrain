@@ -1898,8 +1898,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
           // completion sidecar survived the overwrite).
           const corpusFile = join(dir, sessionCorpusFileName(sessionId, stamp));
           recordCaptureIfOff(cfg, corpusFile, text, source); // #6091, before the rename
-          if (!ownFolder) keepReplacedText(corpusFile, text);
-          replaceFile(corpusFile, text);
+          replaceFile(corpusFile, text, () => { if (!ownFolder) keepReplacedText(corpusFile, text); });
           await clearDriftStatus(io.harness ?? 'claude-code'); // #8016: a lane that saves turns again is not drifting
           // Additive signal for a local third-party consumer (never gbrain
           // itself): the corpus file above is done, hashed post-redaction so

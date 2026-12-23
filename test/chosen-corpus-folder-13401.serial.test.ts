@@ -5,6 +5,7 @@
  * SERIAL: mutates GBRAIN_HOME and the database URLs.
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -156,6 +157,20 @@ describe('ending a session in a folder the user chose', () => {
     writeFileSync(copies()[0]!, 'second note\n');
     await endSession('sess-twice');
     expect(copies().map(path => readFileSync(path, 'utf8')).sort()).toEqual(['first note\n', 'second note\n']);
+  });
+
+  test('an edit they save while the new version is being written is kept too', async () => {
+    await endSession('sess-late');
+    const file = join(chosen, 'sourced', 'sess-late.src-_unresolved.txt');
+    const write = fs.writeFileSync;
+    const staging = spyOn(fs, 'writeFileSync').mockImplementation((...args: Parameters<typeof write>) => {
+      write(...args);
+      if (String(args[0]).startsWith(`${file}.tmp-`)) write(file, 'saved at the last moment\n');
+    });
+    try { await endSession('sess-late', 'a second question'); } finally { staging.mockRestore(); }
+    const kept = readdirSync(dirname(file)).filter(name => name.includes('.replaced-')).map(name => readFileSync(join(dirname(file), name), 'utf8'));
+    expect(kept).toEqual(['saved at the last moment\n']);
+    expect(readFileSync(file, 'utf8')).toContain('a second question');
   });
 
   test('a file of theirs with the name of a mark is kept, also when it holds JSON or only a number', async () => {

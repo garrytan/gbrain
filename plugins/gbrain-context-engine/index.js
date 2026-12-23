@@ -24210,10 +24210,11 @@ function isOwnMark(path) {
     return e.code === "ENOENT";
   }
 }
-function replaceFile(path, text) {
+function replaceFile(path, text, lastLook) {
   const staged = `${path}.tmp-${process.pid}${randomInt(1e9, 10000000000)}`;
   writeFileSync7(staged, text, { mode: 384, flag: "wx" });
   try {
+    lastLook?.();
     renameSync5(staged, path);
   } catch (e) {
     rmSync4(staged, { force: true });

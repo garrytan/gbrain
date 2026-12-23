@@ -52,11 +52,14 @@ export function corpusMarksAreOwn(full: string): boolean {
     .every(suffix => isOwnMark(full + suffix));
 }
 
-/** Replaces `path` in one step. The new text goes into a file of its own first: a name that is taken may be the user's, or a link to a file of theirs. */
-export function replaceFile(path: string, text: string): void {
+/** Replaces `path` in one step. The new text goes into a file of its own first: a name that is taken may be the user's, or a link to a file of theirs. `lastLook` runs when only the rename is left. */
+export function replaceFile(path: string, text: string, lastLook?: () => void): void {
   const staged = `${path}.tmp-${process.pid}${randomInt(1e9, 1e10)}`;
   writeFileSync(staged, text, { mode: 0o600, flag: 'wx' });
-  try { renameSync(staged, path); } catch (e) {
+  try {
+    lastLook?.();
+    renameSync(staged, path);
+  } catch (e) {
     rmSync(staged, { force: true });
     throw e;
   }
