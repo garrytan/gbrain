@@ -23,6 +23,7 @@ import { abortsManagedRun, type ConnectorHoldSession } from '../connectors/conne
 import { classifyConnectorError } from '../connectors/item-holds.ts';
 import { assertConnectorIdentity } from '../connectors/connector-text.ts';
 import { classifyItemFailure } from '../item-failure.ts';
+import { calendarReconcileFloor, recordCalendarSwitch } from '../persistence/connector-state.ts';
 import { applyContactPage } from '../contact-page-apply.ts';
 import { slugifyPath } from '../sync.ts';
 
@@ -464,6 +465,10 @@ export async function sweepCalendar(
   // A re-pointed source starts a fresh window; pairing the NEW calendar with
   // the OLD cursor would silently import a foreign delta.
   const tokenCalendarId = state.calendar_id ?? DEFAULT_CALENDAR_ID;
+  if (!deps.managed && (state.calendar_id || state.calendar_sync_token) && tokenCalendarId !== deps.cfg.calendarId) {
+    // An edit to the source config can bypass set-calendar. Capture the boundary before importing the new list.
+    await recordCalendarSwitch(deps.engine, deps.sourceId, deps.cfg.calendarId);
+  }
   if (state.calendar_sync_token && tokenCalendarId !== deps.cfg.calendarId) {
     deps.log(
       `[google] calendar changed (${tokenCalendarId} → ${deps.cfg.calendarId}); discarding its sync token, windowed re-list`,
@@ -594,10 +599,11 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
  */
 async function reconcileCalendarWindow(deps: GoogleSyncDeps, listedIds: ReadonlySet<string>, range: CalendarSyncWindow,
   summary: GoogleSyncSummary): Promise<void> {
+  const afterPageId = await calendarReconcileFloor(deps.engine, deps.sourceId);
   const pages = await deps.engine.executeRaw<{ source_path: string | null; event_id: string | null; start_iso: string | null }>(
     `SELECT source_path, frontmatter->>'event_id' AS event_id, frontmatter->>'start' AS start_iso FROM pages
-      WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'calendar/%' AND frontmatter->>'event_id' IS NOT NULL`,
-    [deps.sourceId],
+      WHERE source_id = $1 AND id > $2 AND deleted_at IS NULL AND slug LIKE 'calendar/%' AND frontmatter->>'event_id' IS NOT NULL`,
+    [deps.sourceId, afterPageId],
   );
   const gone = staleCalendarPages(pages, listedIds, range).flatMap(page => page.source_path === null ? [] : [page.source_path]);
   if (gone.length === 0) return;

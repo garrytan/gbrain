@@ -17,6 +17,8 @@ import { opError } from '../core/ops/contract.ts';
 import { parseSourceConfig } from '../core/sources-load.ts';
 import { parseGoogleSourceConfig } from '../core/google/source-config.ts';
 import { readManagedMode } from '../core/persistence/managed-mode.ts';
+import { recordCalendarSwitch } from '../core/persistence/connector-state.ts';
+import { syncLockId, withRefreshingLock } from '../core/db-lock.ts';
 
 const CALENDAR_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._%+#@-]{0,253}$/;
 
@@ -47,7 +49,10 @@ export async function runSetCalendar(engine: BrainEngine, args: string[]): Promi
           ask_user: true, user_message: `Point ${id} at calendar ${calendarId}? Its next sync re-reads ${others.join(' and ')} history (no cost; already imported pages stay).` },
       }), 'sources');
   }
-  await engine.updateSourceConfig(id!, { g_calendar_id: calendarId });
+  await withRefreshingLock(engine, syncLockId(id!), signal => engine.transaction(async tx => {
+    await recordCalendarSwitch(tx, id!, calendarId!);
+    await tx.updateSourceConfig(id!, { g_calendar_id: calendarId });
+  }, { signal }));
   console.log(`Source "${id}" now syncs calendar ${calendarId} (was ${google.calendarId}).`);
   console.log(`  The next sync lists it from a fresh window; pages from the old calendar stay. Run it now: gbrain sync --source ${id}`);
 }

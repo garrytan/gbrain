@@ -14,6 +14,8 @@
  * when that run later fails.
  */
 import type { BrainEngine } from '../engine.ts';
+import { readOpCheckpointRecords } from '../engine-sql/op-checkpoint.ts';
+import { DEFAULT_CALENDAR_ID, type GoogleSourceConfig } from '../google/types.ts';
 import { digest } from './digest.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { assertNever } from '../types.ts';
@@ -87,6 +89,8 @@ export interface ConnectorState {
    * connector sources that have one; checkpoint-row existence never counts.
    */
   first_attempt_at?: string | null;
+  /** Calendar pages at or below this source-local boundary predate the switch. */
+  calendar_scope?: { calendar_id: string; after_page_id: number };
   /**
    * #6803: the last account check refused with `connector_account_changed`.
    * Autopilot skips the source (unavailable-path) while the connector config
@@ -119,10 +123,55 @@ export function connectorStateKey(sourceId: string, incarnation: string): string
 }
 
 export async function readManagedConnectorState(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, incarnation: string): Promise<ConnectorState> {
-  const [row] = await engine.executeRaw<{ completed_keys: ConnectorState[] }>(
-    'SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [CONNECTOR_STATE_OP, connectorStateKey(sourceId, incarnation)]);
-  const stored = row?.completed_keys?.[0];
+  const [stored] = await readOpCheckpointRecords(engine, CONNECTOR_STATE_OP, [connectorStateKey(sourceId, incarnation)]) as ConnectorState[];
   return stored?.version === 1 ? { ...emptyConnectorState(), ...stored } : emptyConnectorState();
+}
+
+async function calendarSourceState(engine: BrainEngine, sourceId: string) {
+  const source = await engine.readSourceIncarnation(sourceId);
+  if (!source) throw new Error(`Calendar source "${sourceId}" no longer exists.`);
+  const state = await readManagedConnectorState(engine, sourceId, source.incarnation);
+  return { incarnation: source.incarnation, state };
+}
+
+/** The source sync lock serializes switches with imports. A retried sweep keeps the first boundary it recorded. */
+export async function recordCalendarSwitch(engine: BrainEngine, sourceId: string, calendarId: string): Promise<void> {
+  const afterPageId = await engine.readSourceMaxPageId(sourceId);
+  if (!afterPageId) return;
+  const { incarnation, state } = await calendarSourceState(engine, sourceId);
+  if (state.calendar_scope?.calendar_id === calendarId) return;
+  state.calendar_scope = { calendar_id: calendarId, after_page_id: afterPageId };
+  await writeManagedConnectorState(engine, sourceId, incarnation, state);
+}
+
+export async function calendarReconcileFloor(engine: BrainEngine, sourceId: string): Promise<number> {
+  const { state } = await calendarSourceState(engine, sourceId);
+  return state.calendar_scope?.after_page_id ?? 0;
+}
+
+/** Source state to publish after a successful account check. A manual calendar switch selects a new cursor,
+ * so its page boundary belongs with the account pin on the source incarnation. */
+export async function stateAfterAccountCheck(engine: BrainEngine, sourceId: string, incarnation: string, state: ConnectorState,
+  google: GoogleSourceConfig | null): Promise<ConnectorState | null> {
+  if (google?.services.includes('calendar') && state.calendar_scope?.calendar_id !== google.calendarId) {
+    let previous = state.calendar_scope?.calendar_id;
+    if (previous === undefined) {
+      // On upgrade, only the latest committed checkpoint can establish a switch.
+      // An older checkpoint for another identity can survive a switch back.
+      const [last] = await engine.executeRaw<{ calendar_id: unknown; sync_token: unknown }>(
+        `SELECT intent #> '{checkpointAfter,0,state,calendar_id}' AS calendar_id,
+                intent #> '{checkpointAfter,0,state,calendar_sync_token}' AS sync_token
+           FROM persistence_requests WHERE source_id=$1 AND source_incarnation=$2::uuid AND state='committed'
+             AND operation='submit_job' AND slug='__managed_connector_checkpoint__' ORDER BY sequence DESC LIMIT 1`,
+        [sourceId, incarnation]);
+      // Tokens saved before calendar IDs were recorded belong to the primary calendar.
+      const id = last?.calendar_id ?? (typeof last?.sync_token === 'string' && last.sync_token ? DEFAULT_CALENDAR_ID : null);
+      previous = typeof id === 'string' ? id.trim() : undefined;
+    }
+    const afterPageId = previous && previous !== google.calendarId ? await engine.readSourceMaxPageId(sourceId) : 0;
+    return { ...state, account_mismatch: null, calendar_scope: { calendar_id: google.calendarId, after_page_id: afterPageId } };
+  }
+  return state.account_mismatch ? { ...state, account_mismatch: null } : null;
 }
 
 /**
