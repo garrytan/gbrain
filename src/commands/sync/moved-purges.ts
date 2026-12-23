@@ -13,7 +13,7 @@ import { buildLosslessWorkingTreeManifest, computeLosslessSyncDelta, mergeSyncMa
 import { resolveSlugsForRemovedPaths } from '../../core/sync-git.ts';
 import { confirmRenameIdentities } from '../../core/sync-rename-identity.ts';
 import { resolveSlugForPath } from '../../core/sync.ts';
-import { importTarget, owedMoves, type LegacyHolds } from './holds.ts';
+import { heldRenameInDoubt, importTarget, owedMoves, type LegacyHolds } from './holds.ts';
 import { activeSlugsBySourcePath, slugLivenessOf, type SlugLiveness } from './rename-reconcile.ts';
 
 /** One file that moved, in the paths pages record. */
@@ -21,7 +21,8 @@ export interface FileMove { from: string; to: string }
 
 export async function carryPurgesOfMoves(engine: BrainEngine, input: { sourceId: string; root: string; moves: readonly FileMove[]; holds: LegacyHolds | null; liveness: SlugLiveness; full?: boolean }): Promise<void> {
   const { sourceId, root, holds, liveness } = input;
-  const moves = input.moves.filter(move => !move.from.startsWith('../'));
+  const moves: FileMove[] = [];
+  for (const move of input.moves) if (!move.from.startsWith('../') && !await heldRenameInDoubt(engine, holds, root, move, true)) moves.push(move);
   if (!moves.length) return;
   const owed = owedMoves(holds);
   const paths = [...new Set([...moves, ...owed].map(move => move.from))];

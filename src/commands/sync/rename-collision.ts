@@ -35,13 +35,13 @@ export function purgedSlug(slug: string, pageId: number): string {
   return `${slug}~purged-${pageId}`;
 }
 
-export async function renamePageOntoSlug(engine: BrainEngine, input: { sourceId: string; oldSlug: string; newSlug: string; to: string }): Promise<RenameOutcome> {
-  const { sourceId, oldSlug, newSlug, to } = input;
+export async function renamePageOntoSlug(engine: BrainEngine, input: { sourceId: string; oldSlug: string; newSlug: string; to: string; inDoubt?: boolean }): Promise<RenameOutcome> {
+  const { sourceId, oldSlug, newSlug, to, inDoubt } = input;
   const publicationId = randomUUID();
   const report = { appended: 0 };
   // W1 #6783 §3: the moved row keeps its id, so its batch pairs both sides into one page.renamed on the same lifetime.
   const move = (tx: BrainEngine) => lockedBeliefBatch(tx, { sourceId, slugs: [oldSlug, newSlug], publicationId, op: 'sync_rename', remote: false, report }, async () => {
-    const moved = await tx.updateSlug(oldSlug, newSlug, { sourceId });
+    const moved = await tx.updateSlug(oldSlug, newSlug, { sourceId, inDoubt });
     if (moved > 0) await bindOrigin(tx, { sourceId, slug: newSlug, sourcePath: to });
     return moved;
   });

@@ -11,7 +11,6 @@ important: data-loss
 - A rename is refused with `facts_left_behind`, and nothing changes, when the database login can't read and copy every purge record or can't read and change every fact of that source. Run it as the owner of the database tables. A scoped login with the policies from `docs/reference/engines-internals.md` can still rename pages; a page with purged facts also needs an `INSERT` and `UPDATE` policy on `fact_purges` and `take_purges`. An image that facts came from can't be renamed to a name with ` — ` in it, because GBrain would file them under another page.
 - `gbrain sync` keeps retrying a rename whose facts couldn't follow, also with `--skip-failed`. Before, it gave up after three tries and later imported the file as a second page.
 - With `--working-tree`, a file moved in a commit and moved again since then keeps its page.
-- When `gbrain sync` holds a renamed file and another page then takes its new name, the old page keeps its facts, also if you edited it in between or its file is gone. Before, they moved to the other page and were deleted with it.
 - When a full sync can't move such a page, it holds the renamed file and says why. Before, it imported the file as a second page.
 
 Pages you renamed before this release aren't changed. A fact purged before such a rename can still be saved again under the new name.
@@ -20,4 +19,6 @@ Pages you renamed before this release aren't changed. A fact purged before such 
 - In a brain with a write owner, `gbrain sync` gives a moved image a new page and deletes the old one. Facts about the image stay on the old page and are deleted with it.
 - After a full sync of a renamed file, older facts that GBrain knows only by the page's name keep the old name. They stop being active once the old page is purged.
 - A purge doesn't follow a file that sync can't recognize as the same page after it moved, a file that moves in a company brain, a renamed file that a full sync holds (for example because its `slug:` line names another page) and imports once it's fixed, or a file that moves while a sync leaves it out (for example with `--exclude`) and is imported later.
+- `gbrain sync` holds a renamed file, and before it imports, a file is back at the old name or another page takes the new one. GBrain may then move the old page, and the facts filed on it, to the wrong file.
+- If a file is back at the old name of a held rename, or the page's `id:` differs, or the page has no `id:` and its title or text was changed while the file was held, the page still moves, but the older facts GBrain knows only by its name keep the old one. So do its purges, unless only new lines were added.
 - If a full sync can't read the Git changes since the last sync (for example in a partial clone whose origin is offline), it can't tell which files were renamed. It says so, and an old copy at the new name can bring a purged fact back.

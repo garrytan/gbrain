@@ -1220,7 +1220,7 @@ export async function revertToVersion(
  * the page and every re-keyed fact keep their stored tier whatever tier the caller declared (the tier trigger counts
  * pages.slug and facts.entity_slug as content). Every caller moves through here, so none has to remember it.
  */
-export function updateSlug(exec: SqlExecutor, tx: BrainEngine, oldSlug: string, newSlug: string, sourceId: string): Promise<number> {
+export function updateSlug(exec: SqlExecutor, tx: BrainEngine, oldSlug: string, newSlug: string, sourceId: string, inDoubt?: boolean): Promise<number> {
   return withTrustKeep(tx, ['pages', 'facts'], async () => {
       const preimage = await tx.readPageSnapshot(oldSlug, { sourceId, includeDeleted: true });
       if (preimage) await createPageVersion(tx, oldSlug, sourceId, preimage);
@@ -1231,7 +1231,7 @@ export function updateSlug(exec: SqlExecutor, tx: BrainEngine, oldSlug: string, 
       );
       if (moved.length > 0) {
         await recordRenameAlias(tx, sourceId, oldSlug, newSlug);
-        await moveSlugBindings(tx, sourceId, oldSlug, newSlug);
+        await moveSlugBindings(tx, sourceId, oldSlug, newSlug, inDoubt);
       }
       // #3056: rows moved — a zero-row UPDATE does not throw, so the count is
       // the only way callers can see the no-op.

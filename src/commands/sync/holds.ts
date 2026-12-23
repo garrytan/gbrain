@@ -38,7 +38,7 @@ import type { SyncActivePack } from './sync-run.ts';
 import { isPathContained } from '../../core/path-confine.ts';
 import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
 import { bindOrigin } from '../../core/persistence/origin-guard.ts';
-import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, type ClassicFileHold } from '../../core/classic-file-holds.ts';
+import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, isUnchangedSinceHead, type ClassicFileHold } from '../../core/classic-file-holds.ts';
 import { listSkipWorktreePaths } from '../../core/sync-reconcile.ts';
 import { probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 
@@ -359,30 +359,53 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
 }
 
 /**
- * #12406: a held rename is undone once the file at its to-path is another page: it has another id, or it has none while the
- * page's own id is back at the from-path. Where ids don't tell, once a file at the from-path is closer to the page's title and
- * text than the one at the to-path, as Git would see it. This run then does not move the page, its facts or its purges onto
- * that unrelated file. The hold keeps the rename if the file is held again, so a later run decides anew. Otherwise, and for a
- * page too large to compare, the rename applies as before.
+ * #12406: a held rename is undone while its from-path is committed again with the page's own id, title and text, and the
+ * file committed at its to-path shares none of them. This run then does not move the page onto that unrelated file. The hold
+ * keeps the rename if the file is held again, so a later run decides anew. Short of this proof (either file missing or edited
+ * since HEAD, a new file at the from-path, a page too large to compare) the rename applies as before.
  */
 export async function markUndoneRenames(engine: BrainEngine, holds: LegacyHolds, root: string): Promise<void> {
   for (const [path, record] of holds.existing) {
     const origin = record.meta.rename_from;
-    if (!origin || isCodeFilePath(path)) continue;
+    if (!origin || isCodeFilePath(path) || ![origin.sourcePath, path].every(at => isUnchangedSinceHead(root, at))) continue;
     const page = await engine.getPage(origin.slug, { sourceId: holds.sourceId });
-    if (page?.id !== origin.pageId) continue;
+    if (page?.id !== origin.pageId || page.body_storage === 'segmented') continue;
     const [before, now] = [origin.sourcePath, path].map(at => pageFacts(root, at));
-    const ownId = idText(page.frontmatter?.id);
-    if (!now || (ownId !== null && now.id === ownId)) continue;
-    if (ownId !== null && (now.id !== null || before?.id === ownId)) { holds.undone.add(path); continue; }
-    if (!before || page.body_storage === 'segmented') continue;
-    const own = { title: page.title, text: `${page.compiled_truth}\n${page.timeline ?? ''}` };
-    if (closeness(own, before) > closeness(own, now)) holds.undone.add(path);
+    const own = { id: page.frontmatter?.id ?? null, title: page.title, text: `${page.compiled_truth}\n${page.timeline ?? ''}` };
+    if (before && now && before.id === own.id && before.title === own.title && before.text === own.text
+      && (now.id === null || now.id !== own.id) && now.title !== own.title && now.text !== own.text) holds.undone.add(path);
   }
 }
 
 /** The rename the hold on `path` still owes its page, unless it is undone. */
 const owedRename = (holds: LegacyHolds, path: string): SyncRename | undefined => holds.undone.has(path) ? undefined : holds.existing.get(path)?.meta.rename_from;
+
+/**
+ * True when the rename a hold owes for this move may meet another page by now: a file is back at the old path, the ids differ,
+ * or, without the page's id, title or text changed. The page still moves, as the hold says, but what names it only by its name
+ * (facts filed on no page, purge records) stays behind: nothing could bring it back from a wrong page. `purges`: whether the
+ * purges may go ahead of the page. The text may then have grown, because a file keeps what was purged from its page.
+ */
+export async function heldRenameInDoubt(engine: BrainEngine, holds: LegacyHolds | null, root: string, move: { from: string; to: string }, purges = false): Promise<boolean> {
+  const origin = holds && [move.to, ...holds.existing.keys()].map(path => ({ path, owed: owedRename(holds, path) }))
+    .find(({ path, owed }) => owed && (path === move.to || path === move.from || owed.sourcePath === move.from))?.owed;
+  if (!origin) return false;
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- a repo-relative hold path; only its existence is read
+  if (existsSync(join(root, origin.sourcePath)) || classifyClassicFile(root, origin.sourcePath)) return true;
+  const page = await engine.getPage(origin.slug, { sourceId: holds.sourceId });
+  if (!page || page.id !== origin.pageId) return page !== null;
+  const now = pageFacts(root, move.to);
+  if (!now) return true;
+  const [own, other] = [page.frontmatter?.id, now.id].map(id => id === undefined || id === null ? '' : String(id).trim());
+  if (own && other) return own !== other;
+  if (page.body_storage === 'segmented') return true;
+  if (now.title !== page.title) return true;
+  const text = `${page.compiled_truth}\n${page.timeline ?? ''}`;
+  if (!purges) return now.text !== text;
+  const lines = (body: string) => body.split('\n').map(line => line.trim()).filter(Boolean);
+  const kept = new Set(lines(now.text));
+  return lines(text).some(line => !kept.has(line));
+}
 
 /** The renames held files still owe, each with the old page its hold recorded; not one this run holds again. */
 export const owedMoves = (holds: LegacyHolds | null) => [...(holds?.existing.keys() ?? [])].flatMap(to => {
@@ -390,22 +413,13 @@ export const owedMoves = (holds: LegacyHolds | null) => [...(holds?.existing.key
   return origin ? [{ from: origin.sourcePath, to, slug: origin.slug }] : [];
 });
 
-/** The share of title and text lines two files have in common. */
-function closeness(a: { title: string; text: string }, b: { title: string; text: string }): number {
-  const [left, right] = [a, b].map(file => new Set([`# ${file.title}`, ...file.text.split('\n')].map(line => line.trim()).filter(Boolean)));
-  const common = [...left!].filter(line => right!.has(line)).length;
-  return common / (left!.size + right!.size - common);
-}
-
-const idText = (id: unknown): string | null => id === undefined || id === null || id === '' ? null : String(id).trim();
-
 /** The id, title and text sync would import from the file at `path`; null when it is missing, too large or unreadable. */
-function pageFacts(root: string, path: string): { id: string | null; title: string; text: string } | null {
+function pageFacts(root: string, path: string): { id: unknown; title: string; text: string } | null {
   const filePath = fileUnderRoot(root, path);
   if (!filePath || typeof currentVersion(filePath) !== 'string') return null;
   try {
     const file = parseMarkdown(readImportContent(filePath)!.content, path);
-    return { id: idText(file.frontmatter.id), title: file.title, text: `${file.compiled_truth}\n${file.timeline}` };
+    return { id: file.frontmatter.id ?? null, title: file.title, text: `${file.compiled_truth}\n${file.timeline}` };
   } catch (error) { // silent-read-ok: a first line such as `--- draft` names a frontmatter language gbrain doesn't read (#13849); the import screen holds that file
     if (error instanceof FrontmatterLanguageError) return null;
     throw error;
@@ -561,8 +575,9 @@ export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | 
     }
     try {
       const slug = resolveSlugForPath(record.path);
+      const inDoubt = await heldRenameInDoubt(engine, holds, root, { from: origin.sourcePath, to: record.path });
       await maintenanceBeliefTransaction(engine, { sourceId: holds.sourceId, slugs: [origin.slug, slug], op: 'sync_rename' }, async tx => {
-        if (await tx.updateSlug(origin.slug, slug, { sourceId: holds.sourceId }) === 0) return;
+        if (await tx.updateSlug(origin.slug, slug, { sourceId: holds.sourceId, inDoubt }) === 0) return;
         await bindOrigin(tx, { sourceId: holds.sourceId, pageId: origin.pageId, sourcePath: record.path });
       });
     } catch (error) {

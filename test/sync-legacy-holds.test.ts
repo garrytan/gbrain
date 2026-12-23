@@ -195,7 +195,7 @@ test('a full sync keeps holding a fixed rename whose facts or purges cannot foll
   git(root, 'mv', 'notes/old.md', 'notes/new.md');
   write(root, {}, 'exact move onto a stale slug: line');
   await sync(id, root);
-  write(root, { 'notes/new.md': `---\ntitle: New\n---\n${body}\n` }, 'fix the renamed file');
+  write(root, { 'notes/new.md': `---\ntitle: Old\n---\n${body}\n` }, 'fix the renamed file');
   await engine.executeRaw("CREATE FUNCTION keep_row() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'");
   await engine.executeRaw('CREATE TRIGGER aaa_keep_row BEFORE UPDATE ON facts FOR EACH ROW EXECUTE FUNCTION keep_row()');
   try {

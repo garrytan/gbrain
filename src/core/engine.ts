@@ -3009,8 +3009,9 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * scoped source — an UPDATE that matches nothing does NOT throw, so callers
    * that need to know whether the rename actually happened (the sync rename
    * path, #3056) must check the return value rather than rely on the catch.
+   * `inDoubt`: the page at the new name may be another one, so what names the page only by its slug stays behind.
    */
-  updateSlug(oldSlug: string, newSlug: string, opts?: { sourceId?: string }): Promise<number>;
+  updateSlug(oldSlug: string, newSlug: string, opts?: { sourceId?: string; inDoubt?: boolean }): Promise<number>;
   rewriteLinks(oldSlug: string, newSlug: string): Promise<void>;
 
   /**

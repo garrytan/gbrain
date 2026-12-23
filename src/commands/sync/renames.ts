@@ -31,7 +31,7 @@ import {
 import type { SyncResult } from '../sync.ts';
 import { activeSlugsBySourcePath, slugLivenessOf } from './rename-reconcile.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
-import { clearLegacyHold, holdRefusedImport, holdRenameDestination, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
+import { clearLegacyHold, heldRenameInDoubt, holdRefusedImport, holdRenameDestination, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { partial, noteTypeWarning, markCompleted } from './sync-run.ts';
 import { fileHistory } from './reasons.ts';
@@ -248,8 +248,9 @@ async function applyRename(
   // updateSlug uses: no sourceId means the DEFAULT source, never every
   // source (gate 14).
   let renameApplied = false;
+  const inDoubt = await heldRenameInDoubt(engine, holds, syncImportRoot, { from, to });
   try {
-    renameApplied = oldSlug !== undefined && await renamePageOntoSlug(engine, { sourceId: renameOpts?.sourceId ?? DEFAULT_SOURCE_ID, oldSlug, newSlug, to }) === 'renamed';
+    renameApplied = oldSlug !== undefined && await renamePageOntoSlug(engine, { sourceId: renameOpts?.sourceId ?? DEFAULT_SOURCE_ID, oldSlug, newSlug, to, inDoubt }) === 'renamed';
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
     failedFiles.push({ path: to, error: `rename ${from} -> ${to} failed before any row moved: ${msg}`, ...(leavesBehind(e) && { code: 'facts_left_behind' }) });
@@ -314,7 +315,7 @@ async function applyRename(
     }
     if (!importErrored && importResult) await clearLegacyHold(engine, holds, to);
   }
-  const reconcileFailed = await reconcileRenameFallback(run, plan, ctx, from, to, newSlug, renameApplied, importResult);
+  const reconcileFailed = await reconcileRenameFallback(run, plan, ctx, from, to, newSlug, renameApplied, importResult, inDoubt);
   // Converged (cheap rename, clean reconcile, or nothing to reconcile):
   // clear any `<rename:…>` sentinel a previous failing run recorded.
   // A run that spared an UNPROVABLE row reaches here too — that is the
@@ -342,7 +343,7 @@ async function applyRename(
  * aliases) move, and page-id-keyed rows (edges, timeline, versions) move with
  * duplicates on their unique keys dropped from the stale side.
  */
-export async function carryRenameIdentity(engine: BrainEngine, sourceId: string, staleSlug: string, newSlug: string): Promise<void> {
+export async function carryRenameIdentity(engine: BrainEngine, sourceId: string, staleSlug: string, newSlug: string, inDoubt = false): Promise<void> {
   const rows = await engine.executeRaw<{ slug: string; id: number | string }>(
     'SELECT slug, id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])', [sourceId, [staleSlug, newSlug]]);
   const from = rows.find(r => r.slug === staleSlug), to = rows.find(r => r.slug === newSlug);
@@ -351,7 +352,7 @@ export async function carryRenameIdentity(engine: BrainEngine, sourceId: string,
     await tx.lockPageKeys([{ sourceId, slug: staleSlug }, { sourceId, slug: newSlug }]);
     return recordFallbackRename(tx, { sourceId, staleSlug, newSlug, fromPageId: Number(from.id), toPageId: Number(to.id) }, async () => {
       await recordRenameAlias(tx, sourceId, staleSlug, newSlug);
-      await moveSlugBindings(tx, sourceId, staleSlug, newSlug);
+      await moveSlugBindings(tx, sourceId, staleSlug, newSlug, inDoubt);
       await movePageIdReferences(tx, Number(from.id), Number(to.id));
     });
   });
@@ -397,6 +398,7 @@ async function reconcileRenameFallback(
   newSlug: string,
   renameApplied: boolean,
   importResult: Awaited<ReturnType<typeof importFile>> | undefined,
+  inDoubt: boolean,
 ): Promise<boolean> {
   const { engine, failedFiles, deletedSlugs } = run;
   const { opts } = plan;
@@ -532,7 +534,7 @@ async function reconcileRenameFallback(
             // edges, timeline and versions move to the row that materialized
             // at the destination (deduplicated on the links key) before the
             // row itself is soft-deleted.
-            await carryRenameIdentity(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, s, newSlug);
+            await carryRenameIdentity(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, s, newSlug, inDoubt);
             // #4587: soft-delete the stale claimant (72h recovery) —
             // candidates come from activeSlugsBySourcePath, so every s
             // is an ACTIVE row and the flip always applies. Same scope

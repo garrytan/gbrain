@@ -41,9 +41,9 @@ async function detailed(
   return { canonical_slug: found.canonical_slug, source_id: found.source_id };
 }
 
-export const updateSlug: StoreMember<[oldSlug: string, newSlug: string, opts?: { sourceId?: string }], number> = (brain, oldSlug, newSlug, opts) => {
+export const updateSlug: StoreMember<[oldSlug: string, newSlug: string, opts?: { sourceId?: string; inDoubt?: boolean }], number> = (brain, oldSlug, newSlug, opts) => {
   const slug = validateSlug(newSlug);
-  const o = takeOptions('updateSlug', opts, ['sourceId']);
+  const o = takeOptions('updateSlug', opts, ['sourceId'], ['inDoubt']); // the store moves no facts or purges by name
   const sourceId = o.sourceId as string | undefined;
   // The store snapshots the live segmented generation before the move. It refuses a NULL body with no
   // generation behind it; a rollback-only transaction's `invalid_state` passes through unchanged.
