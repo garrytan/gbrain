@@ -106,7 +106,7 @@ async function seedBrain(engine: BrainEngine, sourceId: string, writePage: (slug
   }
   async function local(slug: string): Promise<{ revision: string; content: string }> {
     const out = await dispatchToolCall(engine, 'get_page', { slug, include_content: true }, { remote: false, sourceId });
-    return JSON.parse(out.content[0]!.text);
+    return JSON.parse(out.content.map(c => c.text).join('\n'));
   }
   async function row(slug: string): Promise<PageRow> {
     const [r] = await engine.executeRaw<Omit<PageRow, 'body'>>(`SELECT frontmatter, page_readers, knowledge_revision::text AS revision,

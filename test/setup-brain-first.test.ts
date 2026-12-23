@@ -497,8 +497,9 @@ describe('brain-first block: text', () => {
   test('stays short: it loads into every turn', () => {
     const block = renderBrainFirstBlock('claude-code', { kind: 'mcp', server: 'gbrain', surface: 'full' });
     expect(block).not.toContain('- Outside actions:');
-    expect(block).toContain(PRIVATE_MARK_PROMPT);
-    expect(block.replace(PRIVATE_MARK_PROMPT, '').split(/\s+/).length).toBeLessThan(160);
+    const mark = `\n\n### Private or not\n\n${PRIVATE_MARK_PROMPT}`;
+    expect(block).toContain(mark);
+    expect(block.replace(mark, '').split(/\s+/).length).toBeLessThan(160);
     expect(PRIVATE_MARK_PROMPT.split(/\s+/).length).toBeLessThan(260);
   });
 

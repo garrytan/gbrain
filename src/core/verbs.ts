@@ -113,7 +113,7 @@ const remember: Operation = {
     visibility: {
       type: 'string',
       enum: ['world', 'private'],
-      description: 'private: only the owner reads it.',
+      description: 'private: owner only.',
     },
     replaces: { type: 'string', description: 'fact_id this fact replaces (same entity, or none).', fullSurfaceOnly: true },
     claim_metric: { type: 'string', description: 'Typed claim metric, e.g. mrr (with claim_value).', fullSurfaceOnly: true },
@@ -527,7 +527,7 @@ const forget: Operation = {
   params: {
     request_id: WRITE_REQUEST_PARAM,
     fact_id: { type: 'string', description: 'From remember/recall.' },
-    id: { type: 'string', description: 'fact_id alias.' },
+    id: { type: 'string', description: 'fact_id alias.', fullSurfaceOnly: true },
     reason: { type: 'string', description: 'Audit note.' },
     semantic_review: { type: 'boolean', description: 'false: skip overnight rewording review.', fullSurfaceOnly: true },
   },
