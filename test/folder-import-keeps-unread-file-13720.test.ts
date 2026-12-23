@@ -153,9 +153,11 @@ for (const backend of testBackends()) describe(`a file of the brain that gbrain 
       }
       await inFolder(flags, 'trust_tier: tool_observed');
       await inBrain('trust_tier: external_untrusted');
-      await inFolder(flags, 'trust_tier: tool_observed');
-      expect(await page()).toMatchObject({ trust_tier: 'external_untrusted' });
-      expect(await tier()).toBe('external_untrusted');
+      for (const stated of ['trust_tier: tool_observed', 'trust_tier: bogus', 'trust_tier: ""', 'trust_tier:']) {
+        await inFolder(flags, stated);
+        expect(await page()).toMatchObject({ trust_tier: 'external_untrusted' });
+        expect(await tier()).toBe('external_untrusted');
+      }
       await inBrain('trust_tier: user_confirmed');
       await inFolder(flags);
       expect(await page()).not.toContainKey('trust_tier');

@@ -254,7 +254,9 @@ export function mergeFolderImport(file: ParsedPage, snapshot: PageSnapshot | nul
     const sameText = brain.text === (base ? base.page.text : read.file.text);
     for (const key of MARKER_KEYS) {
       const mine = own[key], theirs = file.frontmatter[key], set = mine !== undefined && sameText && setByHand(own, key) && !leftBy(base, own, key);
-      const stays = theirs === undefined ? tables || set : set && isTrustTier(mine) && isTrustTier(theirs) && compareTrust(mine, theirs) < 0;
+      // A `trust_tier` that is no tier says nothing.
+      const silent = theirs === undefined || key === 'trust_tier' && !isTrustTier(theirs);
+      const stays = silent ? mine !== undefined && (tables || set) : set && isTrustTier(mine) && isTrustTier(theirs) && compareTrust(mine, theirs) < 0;
       const value = textSide === 'page' || stays ? mine : theirs;
       if (value === undefined) delete frontmatter[key]; else frontmatter[key] = value;
       keptFields ||= set && stays;
