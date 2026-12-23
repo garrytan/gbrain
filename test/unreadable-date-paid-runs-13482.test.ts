@@ -10,7 +10,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
-import { __setChatTransportForTests, configureGateway, resetGateway, type ChatResult } from '../src/core/ai/gateway.ts';
+import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway, type ChatResult } from '../src/core/ai/gateway.ts';
 import { runExtractConversationFacts } from '../src/commands/extract-conversation-facts.ts';
 import { UnrecoverableError } from '../src/core/minions/errors.ts';
 import { makeExtractConversationFactsHandler } from '../src/core/minions/handlers/extract-conversation-facts.ts';
@@ -31,13 +31,14 @@ for (const backend of testBackends()) describe(`#13482 unreadable dates and paid
   beforeAll(async () => {
     ({ engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? requirePostgresTestDatabase() : undefined));
     queue = new MinionQueue(engine);
-    configureGateway({ chat_model: 'openai:gpt-4o-mini', env: { OPENAI_API_KEY: 'sk-test-fake' } });
+    configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, chat_model: 'openai:gpt-4o-mini', env: { OPENAI_API_KEY: 'sk-test-fake' } });
+    __setEmbedTransportForTests((async (input: { values: string[] }) => ({ embeddings: input.values.map(() => new Array(1536).fill(0.01)), usage: { tokens: 1 } })) as never);
     __setChatTransportForTests(async (): Promise<ChatResult> => {
       calls++;
       return { text: '{"facts":[]}', blocks: [], stopReason: 'end', usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'openai:gpt-4o-mini', providerId: 'openai' };
     });
   }, 120_000);
-  afterAll(async () => { __setChatTransportForTests(null); resetGateway(); await close(); });
+  afterAll(async () => { __setChatTransportForTests(null); __setEmbedTransportForTests(null); resetGateway(); await close(); });
   beforeEach(async () => {
     calls = 0;
     await engine.executeRaw('DELETE FROM minion_jobs');
