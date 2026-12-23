@@ -18,11 +18,17 @@ import { ownerMemberId } from '../access/owner.ts';
 import { ACCESS_ID_RE, MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { callerMember, factOriginAllowedOnTargetSql, memberEntityAllowedSql, ownedPageWithdrawalSubject, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
-import { isHoldingSlug } from '../facts-fence.ts';
+import { isHoldingSlug, normalizeClaimWhitespace } from '../facts-fence.ts';
 import { sameClaimSlot } from './typed-claim.ts';
 
 export type FactCandidate = FactRow & { source_markdown_slug: string | null; row_num: number | null };
-export interface FactDecision { status: 'inserted' | 'duplicate' | 'superseded'; candidate: FactCandidate | null; }
+export interface FactDecision {
+  status: 'inserted' | 'duplicate' | 'superseded'; candidate: FactCandidate | null;
+  /** The match is a close embedding, not the same claim: `remember` keeps both facts (memory-prepare.ts). */
+  byLikeness?: boolean;
+  /** `replaces` named `candidate`, and this other active fact already states the new claim: it takes the candidate's place and no row is added. */
+  restatedBy?: FactCandidate;
+}
 export interface SingleFactIntent {
   fact: string; kind: FactRow['kind']; visibility: FactRow['visibility']; entity_slug: string | null;
   /** Speaker of the new claim; a fact another known speaker asserted is never its duplicate. */
@@ -202,7 +208,7 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       // Preserve manual same-kind supersession on the highest-cosine candidate only (B1).
       if (opts.dropOnly !== true && top.candidate.kind === input.kind) {
         if (cosineVerdict(lane, top.score, input.fact, top.candidate.fact, threshold) === 'duplicate') {
-          return { status: 'superseded', candidate: top.candidate };
+          return { status: 'superseded', candidate: top.candidate, byLikeness: true };
         }
       } else {
         let vetoMode: DedupVetoMode | undefined = opts.dedupVetoMode;
@@ -219,7 +225,7 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
           });
           if (verdict === 'duplicate') {
             if (observed) opts.onVeto?.(observed);
-            return { status: entry.candidate.kind === input.kind ? 'superseded' : 'duplicate', candidate: entry.candidate };
+            return { status: entry.candidate.kind === input.kind ? 'superseded' : 'duplicate', candidate: entry.candidate, byLikeness: true };
           }
           firstVeto ??= observed;
         }
@@ -253,7 +259,8 @@ export async function replacementVisibility(engine: BrainEngine, sourceId: strin
  * `remember.replaces`: the caller names the fact the new one replaces. Checked,
  * zero-model: the target must be an active fact in this source with the same
  * visibility and entity, and on the same entity page; equal text is a no-op
- * duplicate. `lock` takes the target row lock inside the publishing transaction.
+ * duplicate, and when another active fact already states the new claim the
+ * target ends in favor of that one (`restatedBy`). `lock` takes the target row lock inside the publishing transaction.
  */
 export async function decideReplacement(engine: BrainEngine, sourceId: string, input: SingleFactIntent, targetId: number,
   opts: { pageSlug: string; remote: boolean; lock?: boolean; excludePrivate?: boolean; slugPrefixes?: string[] | null }): Promise<FactDecision> {
@@ -301,9 +308,9 @@ export async function decideReplacement(engine: BrainEngine, sourceId: string, i
   }
   const exact = await decideSingleFact(engine, sourceId, input, null, undefined, undefined, { excludePrivate: opts.excludePrivate });
   if (exact.status === 'duplicate') {
-    if (exact.candidate!.id === candidate.id) return { status: 'duplicate', candidate };
-    throw verbError('invalid_params', `replaces_duplicate: an active fact (#${exact.candidate!.id}) already states this claim.`,
-      `Forget fact #${targetId} if it is no longer true; the existing fact #${exact.candidate!.id} already says the new claim.`);
+    // The caller says the text it replaces was wrong, so any change to it counts: `user_events` for `user-events` (#13953).
+    if (exact.candidate!.id === candidate.id) return { status: normalizeClaimWhitespace(candidate.fact) === normalizeClaimWhitespace(input.fact) ? 'duplicate' : 'superseded', candidate };
+    return { status: 'superseded', candidate, restatedBy: exact.candidate! };
   }
   return { status: 'superseded', candidate };
 }

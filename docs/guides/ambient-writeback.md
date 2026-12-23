@@ -587,8 +587,9 @@ retention window; un-ingested files older than the corpus GC's 30-day
 retention are deleted, so a keyless brain — or one whose serve AND sweep
 stayed away for a month — does eventually shed unbanked turns; serve restarts
 reset the counter). Keyless brains skip extraction entirely (typed `keyless` skip)
-and still get agent-authored `remember` writes; note that keyless dedup is
-degraded (`degraded_dedup`) — near-duplicate phrasings may insert. The
+and still get agent-authored `remember` writes; note that without an
+embedding model the `similar_facts` in the reply go by shared words
+(`degraded_dedup`), so a reworded fact can be missed. The
 maintenance sweep's corpus pass costs one call per transcript window (see
 [Long transcripts](#long-transcripts-windowed-extraction)). See
 [spend-controls](../operations/spend-controls.md) for the brain-wide

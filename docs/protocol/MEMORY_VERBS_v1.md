@@ -324,16 +324,24 @@ Save ONE fact with mandatory attribution.
   `gbrain repair open-facts` on the brain host (no remote verb opens them).
 
 Response: `{ id, status, status_text, entity_slug, valid_until,
-protocol_version }` (+ `degraded_dedup: true` when no embedding provider —
-near-duplicates may insert; dedup and supersession ride embedding similarity).
+protocol_version }` (+ `degraded_dedup: true` when no embedding provider: the
+`similar_facts` below are then found by shared words instead of by meaning).
 
 - `id` — opaque STRING (gbrain serializes integers; another implementation may
   use UUIDs). On `status: "duplicate"` it is the EXISTING fact's id.
 - `status` — `inserted` \| `duplicate` \| `superseded`. **Branch on `status`,
-  never on `status_text`** (the human rendering). Supersession is
-  implementation-defined; the reference rule: same entity + same kind +
-  similarity above the dedup threshold + different text = the new fact
-  supersedes the old ("X at acme-example" → "X left acme-example").
+  never on `status_text`** (the human rendering). `duplicate`: an active fact
+  already states this claim (letter case and sentence punctuation aside).
+  `superseded`: the call named the outdated fact with `replaces`, or linked a
+  copy of the same claim saved without an entity. GBrain never ends or drops a
+  fact because another one reads like it.
+- `similar_facts` — optional: up to five active facts about the same entity
+  that read like the saved one, `[{ fact_id, fact, valid_from }]`, only ones
+  the caller could recall, each text cut at 300 characters. All of them stay.
+  When the new fact makes one untrue ("X at acme-example" → "X left
+  acme-example"), send the same fact again with `replaces` set to its
+  `fact_id`. Absent when there is none, on a replay, and when the call already
+  passed `replaces`.
 - Omitted optional inputs echo as `null`, never absent.
 
 A claim that was forgotten is refused with `invalid_params` and the message
@@ -384,8 +392,7 @@ never retargeted and page content is never echoed back.
 #### remember replaces (additive)
 
 `replaces` (string): the `fact_id` this fact replaces, caller-directed: the
-old fact is no longer current (the texts need not mean the same). Zero model calls; the cosine rule does
-not apply. The target must be an active fact in the same source, with the same
+old fact is no longer current (the texts need not mean the same). Zero model calls. The target must be an active fact in the same source, with the same
 visibility (world only for remote callers, else `not_found`) and the same
 entity, on the same entity page. A local call that leaves `visibility` unset
 takes a private target's visibility, so the replacement stays private. A target saved without an entity may be
@@ -395,18 +402,18 @@ code prefix and a `suggestion`: `target_withdrawn` (forgotten facts are not
 replaceable; remember without `replaces`), `target_superseded` (names the fact
 that replaced it), `target_expired`, `replaces_entity_mismatch`,
 `replaces_cross_page` (forget the old fact, then remember),
-`replaces_visibility_mismatch` (an explicit `visibility` that differs from the
-target's; pass the target's visibility), and
-`replaces_duplicate` (another active fact already states the new claim). New
-text equal to the target is `status: duplicate` and changes nothing. On success
+and `replaces_visibility_mismatch` (an explicit `visibility` that differs from
+the target's; pass the target's visibility). When another active fact already
+states the new claim, no second copy is saved: the target ends in favor of that
+fact, and `id` names it. New text equal to the target is `status: duplicate`
+and changes nothing; any other change to it, a single symbol included,
+replaces it. On success
 `status` is `superseded`, `superseded_fact_id` names the replaced fact and
 `replaced_by_caller` is `true`; the replaced fact is expired with
 `superseded_by` and its `## Facts` row is struck with `superseded by #N` in
 the same publication. Every `superseded` response carries `superseded_fact_id`.
-`replaces` is left out of the starter surface's schema, but a starter client
-that passes it (per call or per `items[]` entry) is honored under the same
-target checks, so the `remember {fact, replaces}` call that `correct`'s
-rule-less refusal names works there.
+`replaces` and `valid_from` are part of the schema on every surface, and go on
+each `items[]` entry in a batch.
 
 Remembering a claim with an entity (given or inferred) when the same claim is
 an active fact saved without an entity, in the same source and visibility,
@@ -422,7 +429,7 @@ fact's text came from. `tool_output` (a web page, email, file or other tool's
 text) stores the fact as `external_untrusted`; `user_said` and `inferred` store
 it at the agent tier (`agent_written`), so `user_said` never confers owner
 authority. Any other value is `invalid_params` listing the accepted values.
-Optional, and safety never depends on it. Like `replaces`, it is advertised on
+Optional, and safety never depends on it. It is advertised on
 the verbs and full surfaces but left out of the starter surface's schema (to
 keep that tool list inside its size budget); a starter client that passes it
 is still honored. `put_page` and `capture` take the same parameter.
@@ -494,7 +501,7 @@ writes nothing twice.
 
 Response: `{ protocol_version, request_id, client_request_id?, items[], saved, failed, partial,
 hints?, next? }`. Each `items[]` entry is a compact receipt `{ index,
-request_id, status, id?, entity_slug?, page?, visibility?, persistence?, write_through?, superseded_fact_id?, warnings?, valid_until?, state? }`
+request_id, status, id?, entity_slug?, page?, visibility?, persistence?, write_through?, superseded_fact_id?, similar_facts?, warnings?, valid_until?, state? }`
 (`state` and `retry_after_ms` only when the write is not yet committed), or
 `{ index, request_id, status: "failed", error: { code, message, suggestion? } }`. Per-item hints
 appear once in `hints`. `partial: true`: some saved; resend

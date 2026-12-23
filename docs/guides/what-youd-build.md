@@ -44,8 +44,8 @@ event ordering and summarization)—so try `grep` on your own workload before yo
 ## Facts with provenance
 
 **What it does.** Each fact the brain keeps records where it came from and when. A new fact supersedes an older one
-about the same entity when the caller names the fact it replaces, and can supersede it automatically when the two closely
-match under an embedding model gbrain has a calibrated match threshold for; otherwise near-duplicates can sit side by side. `gbrain forget` withdraws a fact from active memory. Pages from email, web pages
+about the same entity when the caller names the fact it replaces. gbrain never ends a fact on its own guess: it keeps both
+and tells the agent which saved facts read alike. `gbrain forget` withdraws a fact from active memory. Pages from email, web pages
 and tool output carry trust labels, so a later session can tell an outside claim from what you said. Guides:
 [facts on entities](entity-scoped-facts.md), [memory boundaries](memory-boundaries.md).
 
