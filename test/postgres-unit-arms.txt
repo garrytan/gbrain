@@ -1294,6 +1294,7 @@ test/sync-strategy-override-10649.test.ts
 test/sync-strict-skip-gst2520.test.ts
 test/sync-strict-unmanaged-gst2492.test.ts
 test/sync-tree-reuse-gbra133.test.ts
+test/sync-two-hosts-rewritten-history-13599.test.ts
 test/sync-unblock-repair-error-gbra130.test.ts
 test/sync-uncommitted-origin-7130.test.ts
 test/sync-unknown-drift-history-rescreen.test.ts

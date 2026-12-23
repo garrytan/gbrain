@@ -39,7 +39,28 @@ const PUSH: Event = { action: 'synchronize' };
 const RETARGET: Event = { action: 'edited', changes: { base: { ref: { from: 'feature' } } } };
 
 describe('text edits leave the required checks alone', () => {
-  for (const { file, job, check } of CHECKS) {
+  // GitHub counts a required check only from the newest run of its workflow. A run that skips the job blocks the pull
+  // request even though an earlier run passed, whatever name the skipped job shows.
+  test('no workflow with a required check starts on an edit or a label', () => {
+    const required = {
+      'fix-wave-gate.yml': ['contributor-gate'],
+      'test.yml': ['typecheck', 'verify', 'gitleaks', 'dependency-audit', 'executed-receipts', 'stress-changed-tests'],
+      'semgrep.yml': ['semgrep'],
+      'harness-check.yml': ['keyless'],
+      'rust-addon-required.yml': ['rust-addon-required'],
+    };
+    for (const [file, jobs] of Object.entries(required)) {
+      const workflow = loadYaml(readFileSync(join(WORKFLOWS, file), 'utf8')) as { on: Record<string, { types?: string[] } | null>; jobs: Record<string, unknown> };
+      expect(Object.keys(workflow.jobs), file).toEqual(expect.arrayContaining(jobs));
+      const triggers = Object.entries(workflow.on).filter(([name]) => name.startsWith('pull_request'));
+      expect(triggers.length, file).toBeGreaterThan(0);
+      for (const [name, trigger] of triggers) {
+        for (const type of trigger?.types ?? []) expect(['opened', 'synchronize', 'reopened', 'ready_for_review'], `${file} ${name}`).toContain(type);
+      }
+    }
+  });
+
+  for (const { file, job, check } of CHECKS.filter(({ check }) => check !== 'contributor-gate')) {
     const workflow = loadYaml(readFileSync(join(WORKFLOWS, file), 'utf8')) as {
       concurrency: { group: string };
       jobs: Record<string, { name: string; if: string; 'runs-on': string }>;
