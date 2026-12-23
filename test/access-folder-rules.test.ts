@@ -66,6 +66,19 @@ describe('folder-rule grammar', () => {
     expect(parsePolicyYaml('')).toEqual({ ok: true, rules: [] });
   });
 
+  test('a rulebook in force reads back from its own file whole, and is refused as a written policy', () => {
+    const inForce: FolderRule[] = [
+      ...Array.from({ length: 257 }, (_, i) => ({ id: `r${String(i).padStart(3, '0')}`, prefix: `f${i}/`, readable_by: ['member:alice-example'] })),
+      { id: 'zz', prefix: 'f1/', readable_by: [] }];
+    const text = serializePolicyYaml(inForce);
+    expect(parsePolicyYaml(text, { applied: true })).toEqual({ ok: true, rules: inForce });
+    const written = parsePolicyYaml(text);
+    expect(written.ok ? [] : written.problems.map(p => p.message)).toEqual([
+      expect.stringContaining('at most 256'), expect.stringContaining('readable_by must be')]);
+    const shared = parsePolicyYaml(serializePolicyYaml([{ ...inForce[0]!, id: 'other' }, inForce[0]!]));
+    expect(shared.ok).toBe(false);
+  });
+
   test('patterns, upper case, missing slashes, traversal, bad readers and duplicates are refused with a line', () => {
     const bad = (text: string) => { const p = parsePolicyYaml(text); if (p.ok) throw new Error(`accepted: ${text}`); return p; };
     for (const prefix of ['partners/*/', 'Partners/', 'partners', '../x/', '/partners/', 'a//b/']) {

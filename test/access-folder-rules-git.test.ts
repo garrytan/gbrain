@@ -16,7 +16,7 @@
  * 4. Real seams: real git repositories (one with a bare remote), performSync,
  *    gbrain git commit-push through commitPolicyFile, the CLI module, PGLite.
  */
-import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -25,6 +25,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { runAccessRules } from '../src/commands/access-rules.ts';
 import { policySeams, policyStatus, proposeRevision } from '../src/core/access/policy.ts';
+import { migrateAccessStore, migrateSeams } from '../src/core/access/policy-migrate.ts';
+import type { FolderRule } from '../src/core/access/folder-rules.ts';
 import { readCommittedPolicy, syncAccessPolicyAt, commitPolicyFile, POLICY_FILE } from '../src/core/access/policy-git.ts';
 import { acquireCommitLock } from '../src/core/git/commit-push.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -367,6 +369,15 @@ describe('a rebuild keeps a deletion or a pre-approval narrowing held (GBRA-218 
     const s = await policyStatus(e, SRC);
     return { rules: s.rules.map(r => r.id), held: s.held.map(h => `${h.rule}:${h.kind}`).sort() };
   };
+  const opened: PGLiteEngine[] = [];
+  const open = async (root: string) => {
+    const e = new PGLiteEngine();
+    opened.push(e);
+    await e.connect({ engine: 'pglite' } as never);
+    await e.initSchema();
+    return seedBrain(e, root);
+  };
+  afterEach(async () => { for (const e of opened.splice(0)) await e.disconnect(); });
   const repo = () => {
     const root = mkdtempSync(join(tmpdir(), 'gbrain-frgit-replay-'));
     roots.push(root);
@@ -378,7 +389,7 @@ describe('a rebuild keeps a deletion or a pre-approval narrowing held (GBRA-218 
   };
 
   beforeAll(async () => {
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 8; i++) {
       const e = new PGLiteEngine();
       await e.connect({ engine: 'pglite' } as never);
       await e.initSchema();
@@ -415,7 +426,7 @@ describe('a rebuild keeps a deletion or a pre-approval narrowing held (GBRA-218 
       [['plans', 'plans/', 'alice-example, bob-example']],
       [['plans', 'plans/', 'alice-example, bob-example'], ['pay', 'pay/', 'alice-example'], ['desk', 'desk/', 'alice-example']],
       [['plans', 'plans/', 'alice-example, bob-example'], ['pay', 'pay/', 'alice-example']]];
-    const live = await seedBrain(engines[8]!, root);
+    const live = await open(root);
     for (const [i, rules] of steps.entries()) {
       writePolicy(root, POLICY(rules));
       git(root, 'add', '-A');
@@ -426,7 +437,7 @@ describe('a rebuild keeps a deletion or a pre-approval narrowing held (GBRA-218 
     await cli(live, ['apply', '--source', SRC, '--revision', '2', '--yes', '--expect', preview.plan_hash]);
     expect(await view(live)).toEqual({ rules: ['desk', 'pay', 'plans'], held: ['desk:removed'] });
     expect((await syncAccessPolicyAt(live, SRC, root))?.approved_file).toBe('matches');
-    const fresh = await seedBrain(engines[9]!, root);
+    const fresh = await open(root);
     await sync(fresh, root, true);
     expect((await policyStatus(fresh, SRC)).rules).toEqual((await policyStatus(live, SRC)).rules);
     expect(await view(fresh)).toEqual(await view(live));
@@ -436,16 +447,47 @@ describe('a rebuild keeps a deletion or a pre-approval narrowing held (GBRA-218 
     const root = repo();
     git(root, 'add', '-A');
     git(root, 'commit', '-q', '-m', 'pages');
-    const live = await seedBrain(engines[10]!, root);
+    const live = await open(root);
     const both = ['member:alice-example', 'member:bob-example'], alice = ['member:alice-example'];
-    for (const [prefix, readers] of [['one/', both], ['two/', both], ['one/', alice], ['two/', alice]] as const) {
-      await proposeRevision(live, SRC, [{ id: 'mv', prefix, readable_by: [...readers] }], { origin: 'cli', store: 'database' });
+    const solo = (readers: string[]) => ({ id: 'solo', prefix: 'three/', readable_by: readers });
+    for (const [prefix, readers, more] of [['one/', both, [solo(alice)]], ['two/', both, [solo(['member:bob-example'])]], ['one/', alice, []], ['two/', alice, []]] as const) {
+      await proposeRevision(live, SRC, [{ id: 'mv', prefix, readable_by: [...readers] }, ...more], { origin: 'cli', store: 'database' });
     }
     const rules = (await policyStatus(live, SRC)).rules;
-    expect(rules.map(r => r.prefix).sort()).toEqual(['one/', 'one/', 'two/', 'two/']);
+    expect(rules.map(r => r.prefix).sort()).toEqual(['one/', 'one/', 'three/', 'two/', 'two/']);
+    expect(rules.find(r => r.id === 'solo')).toEqual(solo([]));
     expect((await cli(live, ['rule', 'migrate', '--source', SRC, '--yes'])).receipts.sync).toBe('recorded');
     expect((await policyStatus(live, SRC)).rules).toEqual(rules);
-    const fresh = await seedBrain(engines[11]!, root);
+    const kept = (await policyStatus(live, SRC)).approved_revision!;
+    await expect(runAccessRules(live, 'rule', ['revert', '--source', SRC, '--to', String(kept), '--yes'], true)).rejects.toMatchObject({ code: 'invalid_params' });
+    expect((await readCommittedPolicy(root)).yml).not.toContain('three/');
+    const fresh = await open(root);
+    await sync(fresh, root, true);
+    expect((await policyStatus(fresh, SRC)).rules).toEqual(rules);
+    expect(await view(fresh)).toEqual(await view(live));
+  }, 180_000);
+
+  test('a move of the rules to git that stopped halfway writes the rules as they stand when it runs again', async () => {
+    const root = repo();
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '-m', 'pages');
+    const live = await open(root);
+    const two = { id: 'two', prefix: 'two/', readable_by: ['member:alice-example'] }, desk = { id: 'desk', prefix: 'desk/', readable_by: ['member:alice-example'] };
+    const propose = (rules: FolderRule[]) => proposeRevision(live, SRC, rules, { origin: 'cli', store: 'database' });
+    await propose([two]);
+    try {
+      migrateSeams.afterPhase = () => { throw new Error('stopped'); };
+      await expect(migrateAccessStore(live, SRC, 'git')).rejects.toThrow('stopped');
+      await propose([two, desk]);
+      await propose([two]);
+      migrateSeams.afterPhase = async phase => { if (phase === 'committed') { migrateSeams.afterPhase = undefined; await propose([desk]); } };
+      await expect(migrateAccessStore(live, SRC, 'git')).rejects.toMatchObject({ code: 'preview_changed' });
+    } finally { migrateSeams.afterPhase = undefined; }
+    expect((await policyStatus(live, SRC)).store).toBe('database');
+    expect(await migrateAccessStore(live, SRC, 'git')).toMatchObject({ to: 'git', phase: 'switched' });
+    const rules = (await policyStatus(live, SRC)).rules;
+    expect(rules).toEqual([desk, two]);
+    const fresh = await open(root);
     await sync(fresh, root, true);
     expect((await policyStatus(fresh, SRC)).rules).toEqual(rules);
     expect(await view(fresh)).toEqual(await view(live));

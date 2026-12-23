@@ -13,8 +13,9 @@
  *    (automatic narrowings and pending coverage included) and the held
  *    widenings stay held.
  *
- * Each phase is journaled (access_policy_migrations) under a durable id, so an
- * interrupted migrate resumes where it stopped and a repeat is idempotent.
+ * Each phase is journaled (access_policy_migrations) under a durable id. An
+ * interrupted migrate runs again whole: a move to git rewrites both files from
+ * the rules as they stand now, and a repeat is idempotent.
  */
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
@@ -75,9 +76,8 @@ export async function previewMigrate(engine: BrainEngine, sourceId: string, requ
     throw opError('invalid_params', `Source ${sourceId} has no git work tree at its root (${root ?? 'no local path'}), so its folder rules stay in the database store.`,
       'Initialize or clone the repository at the source root first, then run gbrain access rule migrate again.');
   }
-  if (to === 'git' && gitRoot && (!pending || pending.phase === 'started' || pending.phase === 'exported')) {
-    const paths = pending?.phase === 'exported' ? [POLICY_FILE] : [APPROVED_FILE, POLICY_FILE];
-    const ignored = ignoredPolicyPaths(gitRoot, paths);
+  if (to === 'git' && gitRoot) {
+    const ignored = ignoredPolicyPaths(gitRoot);
     if (ignored.length) {
       throw opError('commit_paths_invalid', `Git ignores the untracked policy path(s) ${ignored.join(', ')}. This invocation wrote nothing.`,
         `Keep the current rules in force. If Git storage is intended, review the ignore rules and preview the migration again with gbrain access rule migrate --source ${sourceId} --to git.`);
@@ -98,24 +98,19 @@ export async function migrateAccessStore(engine: BrainEngine, sourceId: string, 
     await engine.executeRaw(`INSERT INTO access_policy_migrations (id, source_id, direction, phase) VALUES ($1, $2, $3, 'started')`, [id, sourceId, p.to === 'git' ? 'to_git' : 'to_database']);
     job = { id, phase: 'started', direction: p.to === 'git' ? 'to_git' : 'to_database', receipts: {} };
   }
-  if (p.to === 'git' && job.phase === 'started') {
-    await recordMigrationBaseline(engine, sourceId);
-    p = await previewMigrate(engine, sourceId, requested);
-  }
+  if (p.to === 'git') await recordMigrationBaseline(engine, sourceId);
+  const written = (await getRevision(engine, sourceId))?.revision;
+  if (p.to === 'git') p = await previewMigrate(engine, sourceId, requested);
   const receipts = { ...job.receipts };
   const record = async (phase: string) => {
     await engine.executeRaw('UPDATE access_policy_migrations SET phase = $2, receipts = $3::text::jsonb, updated_at = now() WHERE id = $1', [job!.id, phase, JSON.stringify(receipts)]);
     job!.phase = phase;
   };
   if (p.to === 'git') {
-    if (job.phase === 'started') {
-      receipts.approved = await commitPolicyFile(p.root!, APPROVED_FILE, () => serializePolicyYaml(p.approved, 'The folder rules an operator approved with gbrain access apply. Written by gbrain; do not edit.'), `access: move folder rules of ${sourceId} to git (approved)`);
-      await record('exported');
-    }
-    if (job.phase === 'exported') {
-      receipts.desired = await commitPolicyFile(p.root!, POLICY_FILE, () => serializePolicyYaml(p.desired, 'Folder read rules for this source (gbrain access rule add|rm). Narrowing changes apply at the next sync;\nwidening changes wait for gbrain access apply --source <id> on the brain host.'), `access: move folder rules of ${sourceId} to git`);
-      await record('committed');
-    }
+    receipts.approved = await commitPolicyFile(p.root!, APPROVED_FILE, () => serializePolicyYaml(p.approved, 'The folder rules an operator approved with gbrain access apply. Written by gbrain; do not edit.'), `access: move folder rules of ${sourceId} to git (approved)`);
+    await record('exported');
+    receipts.desired = await commitPolicyFile(p.root!, POLICY_FILE, () => serializePolicyYaml(p.desired, 'Folder read rules for this source (gbrain access rule add|rm). Narrowing changes apply at the next sync;\nwidening changes wait for gbrain access apply --source <id> on the brain host.'), `access: move folder rules of ${sourceId} to git`);
+    await record('committed');
   } else if (job.phase === 'started') {
     receipts.git_work_tree_present = p.root !== null;
     await record('committed');
@@ -123,6 +118,9 @@ export async function migrateAccessStore(engine: BrainEngine, sourceId: string, 
   await migrateSeams.afterPhase?.('committed');
   await engine.transaction(async tx => {
     await lockSource(tx, sourceId);
+    if (p.to === 'git' && (await getRevision(tx as BrainEngine, sourceId))?.revision !== written) {
+      throw opError('preview_changed', `Source ${sourceId}'s folder rules changed while they were written to git, so they stay in the database store.`, `Run gbrain access rule migrate --source ${sourceId} --yes again.`);
+    }
     await writeAccessStore(tx, sourceId, p.to);
     await tx.executeRaw(`UPDATE access_policy_migrations SET phase = 'switched', receipts = $2::text::jsonb, updated_at = now() WHERE id = $1`, [job!.id, JSON.stringify(receipts)]);
   });

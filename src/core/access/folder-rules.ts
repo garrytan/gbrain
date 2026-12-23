@@ -120,9 +120,9 @@ function slugProblem(raw: unknown): string | null {
 }
 
 /** One readers list normalized, or a problem. */
-function readersOf(raw: unknown): { readers: string[] } | { problem: string } {
+function readersOf(raw: unknown, applied: boolean): { readers: string[] } | { problem: string } {
   const list = typeof raw === 'string' ? [raw]
-    : Array.isArray(raw) && raw.length >= 1 && raw.length <= MAX_READERS && raw.every(v => typeof v === 'string') ? raw as string[] : null;
+    : Array.isArray(raw) && (applied || raw.length >= 1) && raw.length <= MAX_READERS && raw.every(v => typeof v === 'string') ? raw as string[] : null;
   if (!list) return { problem: 'readable_by must be a member id, group:<id>, or a list of 1-256 of them' };
   const out = new Set<string>();
   for (const entry of list) {
@@ -133,8 +133,8 @@ function readersOf(raw: unknown): { readers: string[] } | { problem: string } {
   return { readers: [...out].sort() };
 }
 
-/** One rule from untrusted input (a YAML entry or CLI flags), normalized, or the problem with it. */
-export function normalizeRule(raw: unknown): { rule: FolderRule } | { problem: string; prefix?: string } {
+/** One rule from untrusted input (a YAML entry or CLI flags), normalized, or the problem with it. `applied`: parsePolicyYaml's. */
+export function normalizeRule(raw: unknown, applied = false): { rule: FolderRule } | { problem: string; prefix?: string } {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { problem: 'each rule is a mapping with prefix, readable_by and an optional id' };
   const entry = raw as Record<string, unknown>;
   const unknown = Object.keys(entry).filter(k => !RULE_KEYS.has(k));
@@ -143,7 +143,7 @@ export function normalizeRule(raw: unknown): { rule: FolderRule } | { problem: s
   const prefix = prefixError ? undefined : (entry.slug ?? entry.prefix) as string;
   if (unknown.length) return { problem: `unknown key ${unknown.map(k => JSON.stringify(k)).join(', ')}; a rule has id, prefix or slug, readable_by and an optional covers_derived`, prefix };
   if (prefixError) return { problem: prefixError };
-  const readers = readersOf(entry.readable_by);
+  const readers = readersOf(entry.readable_by, applied);
   if ('problem' in readers) return { problem: readers.problem, prefix };
   const id = entry.id === undefined ? ruleIdForPrefix(prefix!) : entry.id;
   if (typeof id !== 'string' || !ACCESS_ID_RE.test(id)) return { problem: `id ${JSON.stringify(id)} is not a rule id (lower-case letters, digits, '.', '_' and '-', 1-64 characters)`, prefix };
@@ -152,7 +152,7 @@ export function normalizeRule(raw: unknown): { rule: FolderRule } | { problem: s
 }
 
 /** Rules sorted by id with duplicate ids or prefixes reported. */
-function checkUnique(rules: Array<{ rule: FolderRule; line: number | null }>, samePrefix: boolean): PolicyProblem[] {
+function checkUnique(rules: Array<{ rule: FolderRule; line: number | null }>, applied: boolean): PolicyProblem[] {
   const problems: PolicyProblem[] = [];
   const ids = new Map<string, number | null>();
   const prefixes = new Map<string, string>();
@@ -160,7 +160,7 @@ function checkUnique(rules: Array<{ rule: FolderRule; line: number | null }>, sa
     if (ids.has(rule.id)) problems.push({ line, message: `rule id "${rule.id}" appears twice; ids are unique within a source` });
     else ids.set(rule.id, line);
     const other = prefixes.get(rule.prefix);
-    if (other !== undefined && !samePrefix) problems.push({ line, message: `prefix ${rule.prefix} appears in rules "${other}" and "${rule.id}"; merge their readers into one rule` });
+    if (other !== undefined && !applied) problems.push({ line, message: `prefix ${rule.prefix} appears in rules "${other}" and "${rule.id}"; merge their readers into one rule` });
     else prefixes.set(rule.prefix, rule.id);
   }
   return problems;
@@ -185,10 +185,11 @@ function ruleLines(text: string): Array<number> {
 }
 
 /**
- * Parses a policy file's text (YAML, JSON schema only: no tags, anchors resolve to plain data). `samePrefix` admits several
- * rules on one prefix, which gbrain itself writes to access.approved when a moved rule is still held where another applies.
+ * Parses a policy file's text (YAML, JSON schema only: no tags, anchors resolve to plain data). `applied` reads a rulebook
+ * gbrain wrote to access.approved: what is in force may hold several rules on one prefix, a rule nobody passes, and more
+ * than MAX_RULES while removals are held, none of which a person may write.
  */
-export function parsePolicyYaml(text: string, opts: { samePrefix?: boolean } = {}): ParsedPolicy {
+export function parsePolicyYaml(text: string, opts: { applied?: boolean } = {}): ParsedPolicy {
   let doc: unknown;
   try {
     doc = loadBoundedYaml(text, { schema: JSON_SCHEMA });
@@ -204,19 +205,20 @@ export function parsePolicyYaml(text: string, opts: { samePrefix?: boolean } = {
   if (top.version !== POLICY_VERSION) problems.push({ line: null, message: `version must be ${POLICY_VERSION} (found ${JSON.stringify(top.version ?? null)})` });
   const rawRules = top.rules ?? [];
   if (!Array.isArray(rawRules)) return { ok: false, problems: [...problems, { line: null, message: 'rules must be a list' }], prefixes: null };
-  if (rawRules.length > MAX_RULES) problems.push({ line: null, message: `${rawRules.length} rules; a source holds at most ${MAX_RULES}` });
+  const applied = opts.applied === true;
+  if (rawRules.length > MAX_RULES && !applied) problems.push({ line: null, message: `${rawRules.length} rules; a source holds at most ${MAX_RULES}` });
   const lines = ruleLines(text);
   const parsed: Array<{ rule: FolderRule; line: number | null }> = [];
   const prefixes = new Set<string>();
   let allPrefixesKnown = true;
   rawRules.forEach((raw, i) => {
     const line = lines[i] ?? null;
-    const r = normalizeRule(raw);
+    const r = normalizeRule(raw, applied);
     if ('rule' in r) { parsed.push({ rule: r.rule, line }); prefixes.add(r.rule.prefix); return; }
     if (r.prefix) prefixes.add(r.prefix); else allPrefixesKnown = false;
     problems.push({ line, message: `rule ${i + 1}: ${r.problem}` });
   });
-  problems.push(...checkUnique(parsed, opts.samePrefix === true));
+  problems.push(...checkUnique(parsed, applied));
   if (problems.length) return { ok: false, problems, prefixes: allPrefixesKnown ? [...prefixes].sort() : null };
   return { ok: true, rules: sortRules(parsed.map(p => p.rule)) };
 }

@@ -405,6 +405,10 @@ async function ruleCmd(engine: BrainEngine, sub: string | undefined, args: strin
         if (to === undefined) throw usageError('rule revert needs --to <revision>.', `gbrain access rule history --source ${sourceId} lists revisions.`);
         const rev = await getRevision(engine, sourceId, to);
         if (!rev) throw opError('not_found', `Source ${sourceId} has no folder-rule revision ${to}.`, `List revisions with gbrain access rule history --source ${sourceId}.`);
+        if (!parsePolicyYaml(serializePolicyYaml(rev.rules)).ok) {
+          throw opError('invalid_params', `Revision ${to} of source ${sourceId} records what stayed in force after an approval, not a rulebook someone wrote, so the rules cannot be reverted to it; nothing was written.`,
+            `Pick another revision from gbrain access rule history --source ${sourceId}, or edit the rules with gbrain access rule add and rm.`);
+        }
         desired = rev.rules;
         message = `access: revert folder rules to revision ${to}`;
       } else {
