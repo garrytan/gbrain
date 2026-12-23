@@ -490,8 +490,8 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
  * two-pass streamed reader (spec 3.1) in this process's engine, with put's
  * revision precondition (`expected_revision` / `force` in `params`; a new
  * page needs neither). `head` replaces the file's first `skip` bytes
- * (capture's merged frontmatter). `expect` is checked against the bytes the
- * reader uses, before it writes any. Returns null when this process cannot be the
+ * (capture's merged frontmatter). `expect` is checked against the file here,
+ * then against the bytes the reader uses, before it writes any. Returns null when this process cannot be the
  * writer: a serve holds the PGLite brain, or the brain is managed (its
  * coordinator takes a file outside the source root only through an upload
  * session).
@@ -511,6 +511,7 @@ async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string
   if (await readManagedMode(engine)) return null;
   const policy = await readPageBodyPolicy(engine);
   const { expect, stat = statSync(path), ...body } = content;
+  if (expect) assertExpectedInput(expect, await fileDigest(path), path, params.request_id);
   if (!policy.segmented || stat.size > policy.maxBytes) {
     throw opError('invalid_params', `File too large (${stat.size} bytes, max ${policy.segmented ? policy.maxBytes : PAGE_MAX_BYTES}).`,
       `${path} is over the single-string page ceiling and ${policy.segmented ? 'over pages.max_bytes' : 'segmented page storage (pages.segmented_storage) is off'}, so nothing was written. Split the file into smaller pages.`);
