@@ -1186,7 +1186,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // is read in the copy loop, so memory holds refs, not the whole brain.
     sourceStats = await sourceEngine.getStats();
     const allPages = await sourceEngine.listAllPageRefs();
-    pagesToMigrate = await filterRemainingMigrationPages(targetEngine, allPages, completedSet, await changedSinceCopied(sourceEngine, targetEngine, completedSet, manifest.page_digests ?? {}, makeManifestKey));
+    pagesToMigrate = await filterRemainingMigrationPages(targetEngine, allPages, completedSet, await changedSinceCopied(sourceEngine, targetEngine, completedSet, manifest, makeManifestKey));
 
     forgetCopied(manifest, pagesToMigrate);
     console.log(`Migrating ${pagesToMigrate.length} pages (${allPages.length} total, ${completedSet.size} already done)...`);

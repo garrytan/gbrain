@@ -176,6 +176,50 @@ test.each([
   expect(await onTarget(pagesOf)).toEqual(now);
 }, 240_000);
 
+test('a page edited between the look at it and its copy is copied again by the next run', async () => {
+  await source.putPage('notes/copied', note());
+  const read = source.getPage;
+  source.getPage = async function (this: PGLiteEngine, ...call: Parameters<typeof read>) {
+    source.getPage = read;
+    await source.putPage('notes/copied', { ...note(), compiled_truth: 'the new text' });
+    return read.apply(this, call);
+  } as typeof read;
+  expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await onTarget(async (target) => (await target.getPage('notes/copied'))?.compiled_truth)).toBe('the new text');
+}, 180_000);
+
+test.each([
+  ['made private', "UPDATE facts SET visibility = 'private'", []],
+  ['withdrawn', 'UPDATE facts SET expired_at = now()', []],
+  ['added', "INSERT INTO facts (source_id, fact, kind, entity_slug, visibility, source) VALUES ('default', 'a later fact', 'fact', 'notes/kept', 'world', 'test')", []],
+  ['removed', 'DELETE FROM facts', ['--force']],
+] as Array<[string, string, string[]]>)('a fact %s after the facts were copied stops the switch, and the next run gets it right', async (_what, change, extra) => {
+  await source.putPage('notes/kept', note());
+  await about('notes/kept');
+  const run = source.executeRaw;
+  source.executeRaw = async function (this: PGLiteEngine, ...call: Parameters<typeof run>) {
+    if (/FROM loop_suppressions/.test(call[0])) { source.executeRaw = run; await source.executeRaw(change); }
+    return run.apply(this, call);
+  } as typeof run;
+  expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
+  expect(source.executeRaw).toBe(run);
+  expect(output.join('\n')).toContain('facts changed on this brain while the move ran');
+  const before = await readAsEveryone(source);
+  expect(await migrate(...extra)).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await onTarget(readAsEveryone)).toEqual(before);
+}, 180_000);
+
+test('a purged page is noticed when another page has its name in a different spelling', async () => {
+  await source.putPage('notes/same', note());
+  await source.executeRaw("UPDATE pages SET slug = 'notes/Same' WHERE slug = 'notes/same'");
+  for (const slug of ['notes/same', 'notes/stops-here']) await source.putPage(slug, note());
+  await interruptedAt('notes/stops-here');
+  await source.executeRaw("DELETE FROM pages WHERE slug = 'notes/same'");
+  expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
+  expect(output.join('\n')).toContain('such as default/notes/same');
+}, 180_000);
+
 test('a page that was in the trash and is purged between two runs leaves the target too', async () => {
   for (const slug of ['notes/gone', 'notes/kept', 'notes/later-gone']) await source.putPage(slug, note());
   for (const slug of ['notes/gone', 'notes/later-gone']) await source.softDeletePage(slug);

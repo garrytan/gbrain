@@ -9,7 +9,7 @@ important: security
 - Deleted pages move along and stay deleted. You can restore one on the new brain with its text, tags and links. Attachments and takes on a deleted page still stay in the old database. The command says how many before it copies anything, so keep the old database if you may restore such a page later.
 - The old names of renamed and merged pages move along too.
 - Running a move again after an interruption also deletes or restores the pages you deleted or restored in between. It stops, and names an example, if the new brain has pages that the old one no longer has. It also stops if a fact was changed only on the new brain.
-- A page you add, edit or delete on the old brain while the move runs now stops the switch. Run the command again and it copies those pages.
+- A page or fact you add, edit or delete on the old brain while the move runs now stops the switch. Run the command again to copy it as it is now. If something was removed for good, the command says to use `--force`, which starts over.
 
 ### Changed
 
