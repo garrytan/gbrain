@@ -5,6 +5,7 @@
  * was handed over, and `gbrain doctor`, `relay token list` and `relay status`
  * say that the device has to be paired again.
  */
+import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -102,10 +103,10 @@ describe('a device whose token has expired', () => {
     expect((await call(tablet.token, 'relay_capabilities')).result.supported_intents).toEqual([ALERT]);
   });
 
-  test('refused calls don\'t lock the device out before its alert', async () => {
+  test('refused calls neither lock the device out nor use up the room for its alert', async () => {
     const tablet = pair('tablet-a');
     nowMs = t0 + 31 * DAY;
-    for (let i = 0; i < 25; i++) expect((await call(tablet.token, 'relay_poll')).status).toBe(401);
+    for (let i = 0; i < 100; i++) expect((await call(tablet.token, 'relay_poll')).status).toBe(401);
     expect(await alert(tablet.token)).toMatchObject({ status: 200, result: { status: 'queued' } });
   });
 
@@ -138,7 +139,65 @@ describe('an alert that can\'t be handed over', () => {
     store.expireStaleMessages(nowMs + 6 * DAY);
     expect(statusAt(nowMs + 6 * DAY)).toBe('awaiting_parent');
     expect((await doctor(nowMs + 6 * DAY)).details).toMatchObject({ alerts_waiting: 0, alerts_lost: 0 });
-    expect(statusAt(nowMs + 8 * DAY)).toBe('expired');
+    expect(statusAt(nowMs + 9 * DAY)).toBe('expired');
+  });
+
+  test('a new alert doesn\'t wait behind older ones that keep failing', async () => {
+    const old = pair('tablet-old', { ttl_seconds: 300 * 24 * 60 * 60 });
+    const other = pair('tablet-b', { ttl_seconds: 300 * 24 * 60 * 60 });
+    for (let i = 0; i < 40; i++) await alert(old.token);
+    const { listener } = await listen(1);
+    nowMs = t0 + 8 * DAY;
+    for (let i = 0; i < 2; i++) await listener.runOnce(nowMs += 2 * 60_000);
+    const { result } = await alert(other.token);
+    nowMs += 2 * 60_000;
+    await listener.runOnce(nowMs);
+    expect(store.getMessageForChild('child-a', result.message_id, nowMs)?.status).toBe('dispatched');
+    // The old ones take turns too: every one of them is tried again.
+    const before = nowMs;
+    for (let i = 0; i < 3; i++) await listener.runOnce(nowMs += 2 * 60_000);
+    const db = new Database(dbPath, { readonly: true });
+    expect(db.query('SELECT COUNT(*) AS waiting, COUNT(*) FILTER (WHERE updated_at > ?) AS tried FROM relay_messages').get(new Date(before).toISOString())).toEqual({ waiting: 41, tried: 41 });
+    db.close();
+  });
+
+  test.each([
+    ['late, after a failed attempt', [1 * DAY, 8 * DAY - 60_000]],
+    ['on time, by a program that finished after the alert\'s own time', [59_000]],
+  ])('the parent has 7 days to answer one handed over %s, and the card says so', async (_, attempts) => {
+    const tablet = pair('tablet-a', { ttl_seconds: 300 * 24 * 60 * 60 });
+    const { result } = await alert(tablet.token, { ttl_seconds: 60 });
+    for (const at of attempts.slice(0, -1)) await (await listen(1)).listener.runOnce(t0 + at);
+    const handedOver = t0 + attempts.at(-1)!;
+    const { listener, cards } = await listen(0);
+    expect(await listener.runOnce(handedOver)).toMatchObject({ triaged: 1 });
+    const answerBy = Date.parse(cards()[0]!.expires_at);
+    expect(answerBy).toBe(handedOver + 7 * DAY);
+
+    // Answered a minute before the card ends: the decision still passes its 10 minutes of undo time.
+    const answered = answerBy - 60_000;
+    writeFileSync(join(ghomeDir, 'resolved.json'), JSON.stringify({ schema_version: 2, entries: { one: {
+      queue_id: cards()[0]!.queue_id, op_id: 'parent-op-1', action: 'approve', decision: 'yes',
+      resolved_at: new Date(answered).toISOString(), undoable_until: new Date(answered + 10 * 60_000).toISOString(), decision_synced: false,
+    } } }), { mode: 0o600 });
+    await listener.runOnce(answered + 1_000);
+    await listener.runOnce(answered + 11 * 60_000);
+    expect(store.getMessageForChild('child-a', result.message_id, answered + 11 * 60_000)?.status).toBe('answered');
+  });
+
+  test('clean-up after 30 days keeps the history of an alert still waiting, and doctor doesn\'t call a delivered one lost', async () => {
+    const tablet = pair('tablet-a', { ttl_seconds: 300 * 24 * 60 * 60 });
+    const delivered = await alert(tablet.token);
+    await (await listen(0)).listener.runOnce(t0);
+    const waiting = await alert(tablet.token);
+    await (await listen(1)).listener.runOnce(t0);
+    store.close();
+    store = openSqliteRelayStore(dbPath);
+    nowMs = t0 + 31 * DAY;
+    store.expireStaleMessages(nowMs);
+    expect(store.getMessageForChild('child-a', delivered.result.message_id, nowMs)?.status).toBe('expired');
+    expect((await doctor()).details).toMatchObject({ alerts_waiting: 1, alerts_lost: 0 });
+    expect(JSON.stringify(store.getHistory({ child_id: 'child-a', thread_id: waiting.result.thread_id, limit: 50 }))).toContain(waiting.result.message_id);
   });
 
   test('the device can still cancel it', async () => {
@@ -186,6 +245,7 @@ describe('who is told that a pairing ends', () => {
     const lines = relay('token', 'list').trim().split('\n');
     expect(lines.find((line) => line.includes('device=tablet-a'))).toContain('expired(');
     expect(lines.find((line) => line.includes('device=tablet-b'))).toContain('active(');
+    expect(JSON.parse(relay('token', 'list', '--json')).tokens.map((t: any) => [t.device_id, t.state]).sort()).toEqual([['tablet-a', 'expired'], ['tablet-b', 'active']]);
     expect(JSON.parse(relay('status', '--json'))).toMatchObject({ active_tokens: 1, expired_tokens: 1 });
   }, 60_000);
 });

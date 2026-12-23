@@ -39,6 +39,7 @@ import { createUpstreamIpcClient, startUpstreamIpcServer } from '../relay/upstre
 import { ensureCatalogSigningKey, refreshSignedCatalog } from '../relay/youtube-catalog.ts';
 import { startCombinedRelayServer } from '../relay-session/combined-server.ts';
 import {
+  credentialState,
   prepareRelayV2ForCombinedServe,
   runRelayV2Attach,
   runRelayV2Canary,
@@ -459,8 +460,6 @@ async function runListen(args: string[]): Promise<void> {
   }
 }
 
-const isExpired = (token: { expires_at: string }): boolean => Date.parse(token.expires_at) <= Date.now();
-
 async function runToken(args: string[]): Promise<void> {
   const action = args[0];
   const rest = args.slice(1);
@@ -504,14 +503,13 @@ async function runToken(args: string[]): Promise<void> {
     if (action === 'list') {
       const childId = readFlagValue(rest, '--child');
       const includeRevoked = hasFlag(rest, '--include-revoked');
-      const tokens = store.listTokens({ child_id: childId, include_revoked: includeRevoked });
+      const tokens = store.listTokens({ child_id: childId, include_revoked: includeRevoked }).map((t) => ({ ...t, state: credentialState(t) }));
       const lines =
         tokens.length === 0
           ? 'No relay tokens found.'
           : tokens
               .map((t) => {
-                const state = t.revoked_at ? `revoked(${t.revoked_at})` : `${isExpired(t) ? 'expired' : 'active'}(exp ${t.expires_at})`;
-                return `${t.token_id}  child=${t.child_id}  device=${t.device_id}  role=${t.role}  ${state}`;
+                return `${t.token_id}  child=${t.child_id}  device=${t.device_id}  role=${t.role}  ${t.state}(${t.revoked_at ?? `exp ${t.expires_at}`})`;
               })
               .join('\n');
       await emitOutput(jsonMode, { tokens }, lines);
@@ -804,7 +802,7 @@ async function runStatus(args: string[]): Promise<void> {
   try {
     const upstream = store.getUpstreamStatus();
     const tokens = store.listTokens({ include_revoked: false });
-    const expiredTokens = tokens.filter(isExpired).length;
+    const expiredTokens = tokens.filter((t) => credentialState(t) === 'expired').length;
     const awaiting = store.listAwaitingParentWork(200);
     const releaseSha = computeRelayReleaseSha(readFlagValue(args, '--release-sha'));
     const configHash = deploy.configHash;

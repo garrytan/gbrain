@@ -378,17 +378,21 @@ export class RelayMcpHandler {
       if (principal instanceof Response) return principal;
       let bytes = 0;
       let verdict: Verdict;
-      const allowance = this.perToken.check(principal.token_id);
-      if (!allowance.allowed) {
-        verdict = { response: httpError(429, { 'retry-after': String(allowance.retryAfter ?? 1) }), tool: 'http', status: 'rate_limited' };
+      // Read before the token's allowance is charged: calls an expired token may not make never use up the room its alert needs.
+      const readEarly = isExpired(principal, this.now()) ? await this.readBody(req) : null;
+      if (readEarly && ('response' in readEarly || !openToExpiredToken(readEarly.value))) {
+        verdict = { response: httpError(401, { 'www-authenticate': 'Bearer' }), tool: 'http', status: 'token_expired' };
       } else {
-        const body = await this.readBody(req);
-        if (isExpired(principal, this.now()) && ('response' in body || !openToExpiredToken(body.value))) {
-          verdict = { response: httpError(401, { 'www-authenticate': 'Bearer' }), tool: 'http', status: 'token_expired' };
-        } else if ('response' in body) verdict = body;
-        else {
-          bytes = body.bytes;
-          verdict = await this.dispatch(body.value, principal, allowance.remaining, AbortSignal.any([req.signal, this.stopping.signal]));
+        const allowance = this.perToken.check(principal.token_id);
+        if (!allowance.allowed) {
+          verdict = { response: httpError(429, { 'retry-after': String(allowance.retryAfter ?? 1) }), tool: 'http', status: 'rate_limited' };
+        } else {
+          const body = readEarly ?? await this.readBody(req);
+          if ('response' in body) verdict = body;
+          else {
+            bytes = body.bytes;
+            verdict = await this.dispatch(body.value, principal, allowance.remaining, AbortSignal.any([req.signal, this.stopping.signal]));
+          }
         }
       }
       this.audit(principal, verdict, bytes, startedAt);

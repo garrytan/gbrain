@@ -43,10 +43,12 @@ const CHANNEL_REQUEST_INTENT = 'bobochang.youtube.channel_request.v1';
 /** A safety alert has no age limit until it was handed over: it stays saved, and keeps being tried, however long the parent's side is down. */
 const UNDELIVERED_ALERT_SQL = `(intent IS '${CRISIS_ALERT_INTENT}' AND status IN ('queued', 'dispatched'))`;
 const isUndeliveredAlert = (row: MessageRow): boolean => row.intent === CRISIS_ALERT_INTENT && (row.status === 'queued' || row.status === 'dispatched');
-/** How long the parent has to answer an alert that was handed over after its own time had run out. */
-const LATE_ALERT_ANSWER_MS = 7 * DAY_MS;
-/** Safety alerts are leased before anything else, so a backlog of ordinary cards never holds one up. */
-const LEASE_ORDER_SQL = `(intent IS '${CRISIS_ALERT_INTENT}') DESC, created_at, rowid`;
+/** How long the parent has to answer an alert from the moment it is handed over, whatever time the device gave it. */
+const ALERT_ANSWER_MS = 7 * DAY_MS;
+/** Kept this much longer than the card says, so an answer given at the last minute can still pass its undo time. */
+const ALERT_SETTLE_MS = DAY_MS;
+/** Safety alerts are leased before anything else, so a backlog of ordinary cards never holds one up. New messages go before tried ones and those take turns, so cards that keep failing never hold up another. */
+const LEASE_ORDER_SQL = `(intent IS '${CRISIS_ALERT_INTENT}') DESC, (status = 'queued') DESC, updated_at, rowid`;
 const ACTIVE_SQL = `status IN ('queued', 'dispatched', 'awaiting_parent')`;
 const TERMINAL = new Set<RelayMessageStatus>(['answered', 'failed', 'expired', 'cancelled']);
 const NEVER_LEASED = '1970-01-01T00:00:00.000Z';
@@ -502,8 +504,10 @@ export class SqliteRelayMessages {
   private prune(nowMs: number): void {
     const cutoff = isoAt(nowMs - RELAY_RETENTION_MS);
     this.tx(() => {
-      this.stmt('DELETE FROM relay_events WHERE created_at < ?').run(cutoff);
       this.stmt(`DELETE FROM relay_messages WHERE NOT (${ACTIVE_SQL}) AND updated_at < ?`).run(cutoff);
+      this.stmt(
+        'DELETE FROM relay_events WHERE created_at < ? AND NOT EXISTS (SELECT 1 FROM relay_messages m WHERE m.child_id = relay_events.child_id AND m.message_id = relay_events.message_id)',
+      ).run(cutoff);
       this.stmt(
         'DELETE FROM relay_results WHERE created_at < ? AND NOT EXISTS (SELECT 1 FROM relay_messages m WHERE m.child_id = relay_results.child_id AND m.result_ref = relay_results.result_ref)',
       ).run(cutoff);
@@ -565,12 +569,11 @@ export class SqliteRelayMessages {
         ).all(nowIso, nowIso, ...declared, capped) as MessageRow[];
       }
       return rows.map((row) => {
-        const expires_at = this.answerBy(row, nowMs);
         this.stmt(
-          `UPDATE relay_messages SET status = 'dispatched', lease_epoch = lease_epoch + 1, lease_owner = ?, lease_expires_at = ?, expires_at = ?, updated_at = ? WHERE child_id = ? AND message_id = ?`,
-        ).run(opts.endpoint_id, leaseUntil, expires_at, nowIso, row.child_id, row.message_id);
+          `UPDATE relay_messages SET status = 'dispatched', lease_epoch = lease_epoch + 1, lease_owner = ?, lease_expires_at = ?, updated_at = ? WHERE child_id = ? AND message_id = ?`,
+        ).run(opts.endpoint_id, leaseUntil, nowIso, row.child_id, row.message_id);
         if (row.status === 'queued') this.appendEvent(row, 'dispatched', nowIso);
-        return workItem({ ...row, status: 'dispatched', lease_epoch: row.lease_epoch + 1, lease_expires_at: leaseUntil, expires_at });
+        return workItem({ ...row, status: 'dispatched', lease_epoch: row.lease_epoch + 1, lease_expires_at: leaseUntil, expires_at: this.answerBy(row, nowMs) });
       });
     });
   }
@@ -695,9 +698,14 @@ export class SqliteRelayMessages {
     }
   }
 
-  /** An alert handed over after its own time ran out still gets an answer window, also on the card; every other message keeps the expiry it was sent with. */
+  /** Until when the parent can answer, as the card says it. Only a safety alert gets more time than its device gave it. */
   private answerBy(row: MessageRow, nowMs: number): string {
-    return isUndeliveredAlert(row) && row.expires_at <= isoAt(nowMs) ? isoAt(nowMs + LATE_ALERT_ANSWER_MS) : row.expires_at;
+    const answerUntil = isoAt(nowMs + ALERT_ANSWER_MS);
+    return isUndeliveredAlert(row) && row.expires_at < answerUntil ? answerUntil : row.expires_at;
+  }
+
+  private keepUntil(row: MessageRow, status: RelayMessageStatus, nowMs: number): string {
+    return status === 'awaiting_parent' && isUndeliveredAlert(row) ? isoAt(Date.parse(this.answerBy(row, nowMs)) + ALERT_SETTLE_MS) : row.expires_at;
   }
 
   markUpstreamProgress(opts: { op_id: string; lease_epoch: number; status: 'dispatched' | 'awaiting_parent'; lease_extend_ms?: number; nowMs?: number }): boolean {
@@ -707,7 +715,7 @@ export class SqliteRelayMessages {
       if (typeof row === 'string') return false;
       const nowIso = isoAt(nowMs);
       this.stmt('UPDATE relay_messages SET status = ?, lease_expires_at = ?, expires_at = ?, updated_at = ? WHERE child_id = ? AND message_id = ?').run(
-        opts.status, isoAt(nowMs + clamp(opts.lease_extend_ms ?? 30000, 1000, 600000)), this.answerBy(row, nowMs), nowIso, row.child_id, row.message_id,
+        opts.status, isoAt(nowMs + clamp(opts.lease_extend_ms ?? 30000, 1000, 600000)), this.keepUntil(row, opts.status, nowMs), nowIso, row.child_id, row.message_id,
       );
       if (row.status !== opts.status) this.appendEvent(row, opts.status, nowIso);
       return true;
@@ -729,7 +737,7 @@ export class SqliteRelayMessages {
       const error_code = input.status === 'failed' ? (/^[a-z0-9_.:-]{1,64}$/.test(input.error_code ?? '') ? input.error_code! : 'upstream_error') : null;
       this.stmt(
         'UPDATE relay_messages SET status = ?, response_json = ?, result_ref = ?, result_parts = ?, error_code = ?, expires_at = ?, updated_at = ? WHERE child_id = ? AND message_id = ?',
-      ).run(input.status, response_json, chunks?.result_ref ?? null, chunks?.result_parts ?? null, error_code, this.answerBy(row, nowMs), nowIso, row.child_id, row.message_id);
+      ).run(input.status, response_json, chunks?.result_ref ?? null, chunks?.result_parts ?? null, error_code, this.keepUntil(row, input.status, nowMs), nowIso, row.child_id, row.message_id);
       this.appendEvent(row, input.status, nowIso, { payload_json: response_json, result_ref: chunks?.result_ref, result_parts: chunks?.result_parts });
       if (input.finalized_reconciler_record && TERMINAL.has(input.status)) {
         this.writeFinalizedReconcilerInTx(input.finalized_reconciler_record, row.op_id, row.message_id, row.child_id);
