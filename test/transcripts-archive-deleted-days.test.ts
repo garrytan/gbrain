@@ -57,7 +57,7 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     if (engine instanceof PGLiteEngine) await resetPgliteState(engine);
     else {
       await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
-      await truncateCascade(engine, ['sources', 'op_checkpoints']);
+      await truncateCascade(engine, ['sources', 'op_checkpoints', 'persistence_requests']);
       await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('default', 'default', '{"federated": true}'::jsonb) ON CONFLICT (id) DO NOTHING`);
       await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.%' OR key LIKE 'brain.%'");
       await engine.executeRaw('DELETE FROM page_purges');
@@ -237,8 +237,9 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
 
   test.skipIf(!managed).each([['deleted', false], ['purged', true]] as const)('a day %s after a queued update of it stays gone', async (_, purge) => {
     const slug = await save();
-    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { doTick?: () => Promise<void>; wake(now: boolean): void };
+    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { tickPromise?: Promise<void>; doTick?: () => Promise<void>; wake(now: boolean): void };
     consumer.doTick = async () => {};
+    await consumer.tickPromise;
     const queued = await local(() => runTranscriptArchive(engine, { mode: 'run', readers: [staticReader('claude-code', [conversation('claude-code', KEY, [...morning, noon])])], now: new Date('2026-11-10T13:00:00Z'),
       deadlineAtMs: Date.now() + 1_500, makeContext: source => makeContext(engine, { source, dry_run: false }) }));
     expect(queued.accepted).toBeGreaterThanOrEqual(1);
@@ -252,8 +253,9 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
   }, 120_000);
 
   test.skipIf(!managed).each([['with', true], ['without', false]] as const)('a day whose first save was only accepted stays gone once it is deleted and past its restore window, %s a run in between', async (_, between) => {
-    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { doTick?: () => Promise<void>; wake(now: boolean): void };
+    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { tickPromise?: Promise<void>; doTick?: () => Promise<void>; wake(now: boolean): void };
     consumer.doTick = async () => {};
+    await consumer.tickPromise;
     const run = (at: string, opts: { backfill?: boolean; deadlineAtMs?: number } = {}) => local(() => runTranscriptArchive(engine, { ...(opts.backfill ? { mode: 'backfill' as const, from: '2026-11-09', to: '2026-11-14' } : { mode: 'run' as const }),
       readers: [staticReader('claude-code', [conversation('claude-code', KEY, morning)])], now: new Date(`${at}:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }), ...(opts.deadlineAtMs ? { deadlineAtMs: opts.deadlineAtMs } : {}) }));
     expect((await run('2026-11-10T09', { deadlineAtMs: Date.now() + 1_500 })).accepted).toBe(1);
@@ -274,8 +276,9 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
   test.skipIf(!managed).each([['deleted', 'no run'], ['deleted and past its restore window', 'no run'], ['deleted and past its restore window', 'a run'], ['purged', 'no run']] as const)('a later part of a long day whose first save was only accepted stays gone once it is %s, with %s in between', async (how, between) => {
     await engine.setConfig('pages.max_bytes', '50000');
     const long: Turn[] = [...morning, ...Array.from({ length: 12 }, (_, i): Turn => ['user', `2026-11-10T08:${10 + i}:00.000Z`, `Note ${i}: ${'the lid is teal. '.repeat(300)}`])];
-    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { doTick?: () => Promise<void>; wake(now: boolean): void };
+    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { tickPromise?: Promise<void>; doTick?: () => Promise<void>; wake(now: boolean): void };
     consumer.doTick = async () => {};
+    await consumer.tickPromise;
     const run = (at: string, turns: Turn[], deadlineAtMs?: number) => local(() => runTranscriptArchive(engine, { mode: 'run', readers: [staticReader('claude-code', [conversation('claude-code', KEY, turns)])], now: new Date(`${at}:00:00Z`),
       ...(deadlineAtMs ? { deadlineAtMs } : {}), makeContext: source => makeContext(engine, { source, dry_run: false }) }));
     expect((await run('2026-11-10T09', long, Date.now() + 1_500)).days.map(d => d.status)).toEqual(['accepted']);
@@ -314,11 +317,14 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
   for (const [queued, removed] of [['', '-p2'], ['-p2', ''], ['-p3', '-p2']] as const) test.skipIf(!managed).each(['deleted', 'deleted and past its restore window', 'purged'] as const)(`part ${removed.slice(2) || 1} of a long day saved at once while part ${queued.slice(2) || 1} was only accepted stays gone once it is %s`, async how => {
     await engine.setConfig('pages.max_bytes', '50000');
     const turns = longDay(queued === '-p3' ? 24 : 12);
-    const waits = async () => (await engine.executeRaw<{ slug: string }>('SELECT slug FROM persistence_requests')).filter(r => (queued ? r.slug.endsWith(queued) : !r.slug.endsWith('-p2') && r.slug.startsWith('conversations/'))).length > 0;
-    const later = async () => (await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE slug LIKE '%-p2'")).length > 0;
-    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { doTick?: () => Promise<void>; wake(now: boolean): void };
+    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { active: Set<unknown>; tickPromise?: Promise<void>; doTick?: () => Promise<void>; wake(now: boolean): void };
     const tick = consumer.doTick!.bind(consumer);
-    consumer.doTick = async () => { if (queued ? !(await waits()) : await later()) await tick(); };
+    // Only for a part that already waits: the next part must not arrive between this look and the claim.
+    consumer.doTick = async () => {
+      const waiting = (await engine.executeRaw<{ slug: string }>("SELECT slug FROM persistence_requests WHERE state NOT IN ('committed', 'failed', 'cancelled', 'conflict')")).map(r => r.slug);
+      if (queued ? !consumer.active.size && waiting.length > 0 && !waiting.some(slug => slug.endsWith(queued)) : waiting.some(slug => slug.endsWith('-p2')) || !!consumer.active.size) await tick();
+    };
+    await consumer.tickPromise;
     const first = await local(() => runTranscriptArchive(engine, { mode: 'run', readers: [staticReader('claude-code', [conversation('claude-code', KEY, turns)])], now: new Date('2026-11-10T09:00:00Z'),
       makeContext: async source => ({ ...(await makeContext(engine, { source, dry_run: false })), writeWaitMs: 3_000 }) }));
     expect(first.days.map(d => d.status)).toEqual(['accepted']);
@@ -364,8 +370,8 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(await failedAtPart3(longDay(24), errcode, '2026-11-10T10')).toEqual([status]);
     const before = (await pages()).map(p => [p.slug, p.body]);
     expect(before).toHaveLength(2);
-    for (const left of [[noon], longDay(12)]) {
-      expect((await archive('2026-11-10T13', left)).days.map(d => d.status)).toEqual(['kept']);
+    for (const [left, day] of [[[noon], 'kept'], [longDay(12), 'unchanged']] as const) {
+      expect((await archive('2026-11-10T13', [...left])).days.map(d => d.status)).toEqual([day]);
       expect((await pages()).map(p => [p.slug, p.body])).toEqual(before);
     }
     expect((await archive('2026-11-10T14', [...longDay(24), noon])).days.map(d => d.status)).toEqual(['written']);
@@ -422,10 +428,132 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect((await archive('2026-11-10T15', [...longDay(24), noon])).days.map(d => d.status)).toEqual(['unchanged']);
   }, 120_000);
 
+  test.each([['part 3', '-p3'], ['part 4', '-p4']] as const)('a day whose spare %s was removed although the removal reported an error does not count as deleted', async (_, suffix) => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    expect(await archive('2026-11-10T09', longDay(24))).toMatchObject({ errors: [], written: 1 });
+    await engine.setConfig('pages.max_bytes', '100000');
+    const { deletePages, softDeletePage } = engine;
+    const lost = () => Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+    engine.deletePages = async (slugs, opts) => { const done = await deletePages.call(engine, slugs, opts); if (slugs.some(slug => slug.endsWith(suffix))) throw lost(); return done; };
+    try { await archive('2026-11-10T13', longDay(24)).catch(() => {}); } finally { Object.assign(engine, { deletePages, softDeletePage }); }
+    expect((await archive('2026-11-10T14', [...longDay(24), noon])).days.map(d => d.status)).toEqual(['written']);
+    expect((await archive('2026-11-10T15', [...longDay(24), noon])).days.map(d => d.status)).toEqual(['unchanged']);
+    expect((await pages()).length).toBe(2);
+    expect((await pages()).map(p => p.body).join()).toContain('that is all for today');
+  }, 120_000);
+
+  test.skipIf(managed)('the spare pages of a day are removed in the end when the run stopped between two of them and the next update failed', async () => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    expect(await archive('2026-11-10T09', longDay(24))).toMatchObject({ errors: [], written: 1 });
+    await engine.setConfig('pages.max_bytes', '100000');
+    const { setConfig, deletePages } = engine;
+    engine.deletePages = async (slugs, opts) => {
+      await deletePages.call(engine, slugs, opts);
+      engine.setConfig = async () => { throw new Error('Connection terminated unexpectedly'); };
+      throw Object.assign(new Error('Connection terminated unexpectedly'), { code: '08006' });
+    };
+    try { await archive('2026-11-10T13', longDay(24)).catch(() => {}); } finally { Object.assign(engine, { setConfig, deletePages }); }
+    expect((await pages()).map(p => p.slug.slice(-3))).toContain('-p4');
+    const turns = [...longDay(24), noon];
+    expect(await refusing('-p2', '23514', () => archive('2026-11-10T14', turns))).toMatchObject({ days: [{ status: 'error' }] });
+    expect((await archive('2026-11-10T15', turns)).days.map(d => d.status)).toEqual(['written']);
+    expect((await pages()).length).toBe(2);
+  }, 120_000);
+
+  test.skipIf(managed).each([['under a new name', true], ['under its own name', false]] as const)('a day goes on growing after its next save %s was refused and a draft in it was replaced', async (_, renamed) => {
+    const run = (at: string, turns: Turn[]) => local(() => runTranscriptArchive(engine, { mode: 'run', now: new Date(`${at}:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }),
+      readers: [staticReader('claude-code', [conversation('claude-code', KEY, turns, renamed && at > '2026-11-10T09' ? { chatType: 'direct', verified: true } : undefined)])] }));
+    const slug = await save(), next = renamed ? 'conversations/claude-code/2026-11-10/dm-d44afe81' : slug;
+    expect(await refusing(next, '23514', () => run('2026-11-10T13', [...morning, ['user', '2026-11-10T11:00:00.000Z', 'A draft.']]))).toMatchObject({ days: [{ status: 'error' }] });
+    expect((await run('2026-11-10T14', [...morning, noon])).days.map(d => d.status)).toEqual(['written']);
+    expect((await pages()).map(p => [p.slug, p.body.includes('that is all for today')])).toEqual([[next, true]]);
+    expect((await run('2026-11-10T15', [...morning, noon])).days.map(d => d.status)).toEqual(['unchanged']);
+  }, 120_000);
+
+  test.skipIf(managed)('a day saved right before the run stopped at another day is in its day index after the next run', async () => {
+    const run = (at: string) => local(() => runTranscriptArchive(engine, { mode: 'run', now: new Date(`${at}:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }),
+      readers: [staticReader('claude-code', [conversation('claude-code', 'chat-a', morning), conversation('claude-code', 'chat-b', [['user', '2026-11-09T08:00:00.000Z', 'Where is the lid?']])])] }));
+    const indexes = async () => (await archivedPages(engine)).filter(p => p.slug.startsWith('conversations/days/')).map(p => p.slug).sort();
+    await engine.executeRaw(`CREATE FUNCTION refuse_day() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN IF NEW.slug LIKE '%/2026-11-09/%' THEN RAISE EXCEPTION USING ERRCODE = '42501', MESSAGE = 'refused'; END IF; RETURN NEW; END $f$`);
+    await engine.executeRaw('CREATE TRIGGER refuse_day BEFORE INSERT OR UPDATE ON pages FOR EACH ROW EXECUTE FUNCTION refuse_day()');
+    try { await expect(run('2026-11-10T09')).rejects.toThrow(); } finally {
+      await engine.executeRaw('DROP TRIGGER refuse_day ON pages');
+      await engine.executeRaw('DROP FUNCTION refuse_day()');
+    }
+    expect((await pages()).map(p => p.slug.split('/')[2])).toEqual(['2026-11-10']);
+    expect(await indexes()).toEqual([]);
+    expect(await run('2026-11-10T10')).toMatchObject({ errors: [] });
+    expect(await indexes()).toEqual(['conversations/days/2026-11-09', 'conversations/days/2026-11-10']);
+  }, 120_000);
+
+  describe.skipIf(!managed)('a day that gets a new name while its writes wait', () => {
+    const DM = 'conversations/claude-code/2026-11-10/dm-d44afe81';
+    const run = (at: string, turns: Turn[], opts: { named?: boolean; wait?: number } = {}) => local(() => runTranscriptArchive(engine, { mode: 'run', now: new Date(`${at}:00:00Z`), ...(opts.wait ? { deadlineAtMs: Date.now() + opts.wait } : {}),
+      readers: [staticReader('claude-code', [conversation('claude-code', KEY, turns, opts.named ? { chatType: 'direct', verified: true } : undefined)])], makeContext: source => makeContext(engine, { source, dry_run: false }) }));
+    const stall = async () => {
+      const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { tickPromise?: Promise<void>; doTick?: () => Promise<void>; wake(now: boolean): void };
+      consumer.doTick = async () => {};
+      await consumer.tickPromise;
+      return async () => {
+        delete consumer.doTick;
+        consumer.wake(true);
+        await waitFor(async () => (await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE state NOT IN ('committed', 'failed', 'cancelled', 'conflict')")).length === 0, { timeoutMs: 40_000, label: 'accepted writes published' });
+      };
+    };
+
+    test('is saved again when the save came to nothing, the old page was removed and the chat tool shortened the chat', async () => {
+      const slug = await save(), publish = await stall();
+      expect((await run('2026-11-10T10', morning, { named: true, wait: 1500 })).days.map(d => d.status)).toEqual(['accepted']);
+      await engine.executeRaw("UPDATE persistence_requests SET state = 'cancelled' WHERE state NOT IN ('committed', 'failed', 'cancelled', 'conflict') AND operation = 'put_page' AND slug = $1", [DM]);
+      await publish();
+      expect((await pages()).map(p => p.slug)).not.toContain(slug);
+      expect((await run('2026-11-10T14', [noon], { named: true })).days.map(d => d.status)).toEqual(['written']);
+      expect((await run('2026-11-10T16', [noon, ['user', '2026-11-10T15:00:00.000Z', 'The lid is teal.']], { named: true })).days.map(d => d.status)).toEqual(['written']);
+      expect((await pages()).map(p => [p.slug, p.body.includes('The lid is teal.')])).toEqual([[DM, true]]);
+    }, 120_000);
+
+    test.each([['the page name', false], ['a new page name', true]] as const)('keeps its messages when a queued update of it under %s came to nothing and the chat tool shortened the chat', async (_, named) => {
+      await save();
+      const before = (await pages()).map(p => [p.slug, p.body]), publish = await stall(), cancel = () => engine.executeRaw("UPDATE persistence_requests SET state = 'cancelled' WHERE state NOT IN ('committed', 'failed', 'cancelled', 'conflict')");
+      for (const turns of [[...morning, noon], [...morning, noon, ['user', '2026-11-10T13:00:00.000Z', 'A draft.'] as Turn]]) {
+        expect((await run('2026-11-10T13', turns, { named, wait: 1500 })).days.map(d => d.status)).toEqual(['accepted']);
+        await cancel();
+      }
+      await publish();
+      expect((await run('2026-11-10T14', [noon], { named })).days.map(d => d.status)).toEqual(['kept']);
+      expect((await pages()).map(p => [p.slug, p.body])).toEqual(before);
+      expect((await run('2026-11-10T15', [...morning, noon], { named })).days.map(d => d.status)).toEqual(['written']);
+      expect((await pages()).map(p => p.body.includes('that is all for today'))).toEqual([true]);
+    }, 120_000);
+
+    test('leaves no page under the old name behind when that page was published only after its removal', async () => {
+      const publish = await stall();
+      for (const named of [false, true]) expect((await run('2026-11-10T09', morning, { named, wait: 1500 })).days.map(d => d.status)).toEqual(['accepted']);
+      await publish();
+      await run('2026-11-10T10', morning, { named: true });
+      expect((await pages()).map(p => p.slug)).toEqual([DM]);
+      expect((await run('2026-11-10T11', morning, { named: true })).days.map(d => d.status)).toEqual(['unchanged']);
+    }, 120_000);
+
+    test('leaves no page under the old name behind when the save under the new one was refused, and stays gone once deleted', async () => {
+      await engine.setConfig('pages.max_bytes', '50000');
+      const publish = await stall();
+      expect((await run('2026-11-10T09', longDay(12), { wait: 1500 })).days.map(d => d.status)).toEqual(['accepted']);
+      expect((await refusing('-p2', '23514', () => run('2026-11-10T10', longDay(12), { named: true, wait: 1500 }), 'persistence_requests')).days.map(d => d.status)).toEqual(['error']);
+      await publish();
+      expect((await run('2026-11-10T14', longDay(14), { named: true })).days.map(d => d.status)).toEqual(['written']);
+      expect((await pages()).map(p => p.slug).sort()).toEqual([DM, `${DM}-p2`]);
+      await remove(DM, false);
+      expect((await run('2026-11-10T16', [...longDay(14), noon], { named: true })).days.map(d => d.status)).toEqual(['deleted']);
+      expect((await pages()).map(p => p.slug)).toEqual([`${DM}-p2`]);
+    }, 120_000);
+  });
+
   test.skipIf(!managed)('a part stays gone when its own save was published after a later update had failed', async () => {
     await engine.setConfig('pages.max_bytes', '50000');
-    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { doTick?: () => Promise<void>; wake(now: boolean): void };
+    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { tickPromise?: Promise<void>; doTick?: () => Promise<void>; wake(now: boolean): void };
     consumer.doTick = async () => {};
+    await consumer.tickPromise;
     const run = (at: string, turns: Turn[]) => local(() => runTranscriptArchive(engine, { mode: 'run', readers: [staticReader('claude-code', [conversation('claude-code', KEY, turns)])], now: new Date(`${at}:00:00Z`),
       deadlineAtMs: Date.now() + 1_500, makeContext: source => makeContext(engine, { source, dry_run: false }) }));
     expect((await run('2026-11-10T09', longDay(12))).days.map(d => d.status)).toEqual(['accepted']);
@@ -441,8 +569,9 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(await archive('2026-11-10T09', longDay(12))).toMatchObject({ errors: [], written: 1 });
     const before = (await pages()).map(p => [p.slug, p.body]);
     expect(before).toHaveLength(2);
-    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { doTick?: () => Promise<void> };
+    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { tickPromise?: Promise<void>; doTick?: () => Promise<void> };
     consumer.doTick = async () => {};
+    await consumer.tickPromise;
     const run = (at: string, turns: Turn[], deadlineAtMs?: number) => local(() => runTranscriptArchive(engine, { mode: 'run', readers: [staticReader('claude-code', [conversation('claude-code', KEY, turns, { chatType: 'direct', verified: true })])], now: new Date(`${at}:00:00Z`),
       ...(deadlineAtMs ? { deadlineAtMs } : {}), makeContext: source => makeContext(engine, { source, dry_run: false }) }));
     expect((await refusing('-p2', '23514', () => run('2026-11-10T13', longDay(12), Date.now() + 1_500), 'persistence_requests')).days.map(d => d.status)).toEqual(['error']);
@@ -456,8 +585,9 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
 
   test.skipIf(!managed).each([['before', false], ['after', true]] as const)('a day keeps its messages when the chat tool shortens the chat %s a queued update of it is published', async (_, published) => {
     await save();
-    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { doTick?: () => Promise<void>; wake(now: boolean): void };
+    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { tickPromise?: Promise<void>; doTick?: () => Promise<void>; wake(now: boolean): void };
     consumer.doTick = async () => {};
+    await consumer.tickPromise;
     const queued = await local(() => runTranscriptArchive(engine, { mode: 'run', readers: [staticReader('claude-code', [conversation('claude-code', KEY, [...morning, noon])])], now: new Date('2026-11-10T13:00:00Z'),
       deadlineAtMs: Date.now() + 1_500, makeContext: source => makeContext(engine, { source, dry_run: false }) }));
     expect(queued.days.map(d => d.status)).toEqual(['accepted']);
@@ -477,11 +607,12 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
 
   test.skipIf(!managed)('a part gbrain took away itself does not count as deleted while its last write was only accepted', async () => {
     const slug = await save();
-    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { doTick?: () => Promise<void>; wake(now: boolean): void };
+    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { tickPromise?: Promise<void>; doTick?: () => Promise<void>; wake(now: boolean): void };
     const row = (await ledgerRows(engine)).find(r => r.key.includes('.ledger.'))!;
     await op('put_page', { slug: `${slug}-p2`, content: (await engine.getPage(slug, { sourceId: 'conversations' }).then(page => `---\n${JSON.stringify({ ...page!.frontmatter, type: 'conversation', title: page!.title, id: 'part-2' })}\n---\n\nMarigold, part 2.\n`)) });
     await engine.setConfig(row.key, JSON.stringify({ ...JSON.parse(row.value), parts: 2, hash: 'earlier' }));
     consumer.doTick = async () => {};
+    await consumer.tickPromise;
     const run = (at: string, turns: Turn[], deadlineAtMs?: number) => local(() => runTranscriptArchive(engine, { mode: 'run', readers: [staticReader('claude-code', [conversation('claude-code', KEY, turns)])], now: new Date(`${at}:00:00Z`),
       ...(deadlineAtMs ? { deadlineAtMs } : {}), makeContext: source => makeContext(engine, { source, dry_run: false }) }));
     expect((await run('2026-11-10T13', [...morning, noon], Date.now() + 1_500)).days.map(d => d.status)).toEqual(['accepted']);

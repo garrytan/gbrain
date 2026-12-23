@@ -17,14 +17,15 @@ import { git } from '../git/git-run.ts';
 import { literalPathspecs } from '../git-env.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { noteUnsavedMessages } from '../persistence/purged-messages.ts';
+import { isTerminalWriteState, type WriteRequestState } from '../persistence/types.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { isUneditedDayIndex } from './archive-day.ts';
 import { effectiveSource, ledgerKey, queueDayIndexes, readArchiveLedger, writeLedger, type ArchiveLedgerEntry, type ArchiveRunResult } from './archive.ts';
 
 const layoutOf = (day: ArchiveLedgerEntry) => Array.from({ length: Math.max(1, day.hash || day.pending ? day.parts ?? 1 : 0) }, (_, i) => (i ? `${day.slug}-p${i + 1}` : day.slug!));
 
-/** The names of the day's pages, also of those an unfinished update adds or still had to remove. */
-export const partsOf = (day: ArchiveLedgerEntry) => [...new Set([...layoutOf(day), ...day.saved ?? [], ...day.stale ?? []])];
+/** The names of the day's pages, also of those a write that did not finish added or had to remove. */
+export const partsOf = (day: ArchiveLedgerEntry) => [...new Set([...layoutOf(day), ...day.saved ?? [], ...day.unsure ?? []])];
 const partNumber = (slug: string) => Number(/-p(\d+)$/.exec(slug)?.[1] ?? 1);
 
 type DayId = Pick<ArchiveLedgerEntry, 'harness' | 'conversation_key_hash' | 'day'>;
@@ -125,13 +126,49 @@ async function publishedSince(engine: BrainEngine, days: ArchiveLedgerEntry[]): 
   return new Set(waiting.flatMap(day => day.pending!.requests.flatMap(id => (slugs.has(id) ? [`${dayKey(day)} ${slugs.get(id)}`] : []))));
 }
 
-const isSaved = (day: ArchiveLedgerEntry, slug: string, published: Set<string>) => !!day.hash || !!day.saved?.includes(slug) || (layoutOf(day).includes(slug) && published.has(`${dayKey(day)} ${slug}`));
+const isSaved = (day: ArchiveLedgerEntry, slug: string, published: Set<string>) => (day.saved ? day.saved.includes(slug) : !!day.hash) || published.has(`${dayKey(day)} ${slug}`);
 
-/** The pages of a day known to be saved and not removed by the archive: all of them once the whole day was, otherwise those an unfinished update left or published. */
-export async function savedPages(engine: BrainEngine, day: ArchiveLedgerEntry | undefined): Promise<string[]> {
-  if (!day?.slug) return [];
-  const published = await publishedSince(engine, [day]);
-  return partsOf(day).filter(slug => isSaved(day, slug, published));
+/**
+ * Records a write of a day that did not finish, or is about to remove pages (`cleaning`). A write that was accepted has a
+ * record of its own. Any other leaves the record before it as it was, so the next run judges the day by what was saved
+ * whole, and only adds which pages there are now.
+ */
+export async function recordUnfinished(engine: BrainEngine, write: { ledger?: ArchiveLedgerEntry; prior?: ArchiveLedgerEntry; outcome: { status: string }; staleSlugs: string[]; pending?: string[]; published?: string[]; queued?: string[]; cleaning?: boolean }): Promise<void> {
+  if (!write.ledger) return;
+  const { hash, complete, ids, messages, source, ...day } = write.ledger;
+  const { prior, pending = [], published = [], queued = [] } = write, accepted = write.outcome.status === 'accepted', cleaning = accepted || !!write.cleaning;
+  const before = prior?.slug ? await publishedSince(engine, [prior]) : new Set<string>();
+  const leaving = cleaning ? write.staleSlugs : [];
+  const saved = [...new Set([...prior?.slug ? partsOf(prior).filter(slug => isSaved(prior, slug, before)) : [], ...published])].filter(slug => !leaving.includes(slug));
+  const unsure = [...new Set([...prior?.unsure ?? [], ...queued, ...leaving])].filter(slug => !saved.includes(slug));
+  const held = accepted && prior ? await savedMessages(engine, prior) : undefined;
+  await writeLedger(engine, { ...(accepted ? { ...day, ids, messages, source, ...(held ? { before: { ids: held.ids, messages: held.messages } } : {}) } : prior?.slug ? prior : day), saved, unsure,
+    pending: { requests: [...new Set([...cleaning ? [] : prior?.pending?.requests ?? [], ...pending])], hash: accepted ? hash ?? '' : '', complete: accepted && complete === true } });
+}
+
+/** Is there a page the day no longer has (`parts` are its pages), because it was only published after its removal? */
+export async function leftoverPages(engine: BrainEngine, day: ArchiveLedgerEntry, parts: string[]): Promise<boolean> {
+  const others = (day.unsure ?? []).filter(slug => !parts.includes(slug));
+  if (!others.length) return false;
+  const states = await pageStates(engine, day.source_id, others);
+  return others.some(slug => states.get(slug)?.state === 'live' && states.get(slug)!.shows === dayKey(day));
+}
+
+/** The messages the day's pages hold, or will once what waits is published: a chat that lost some of them does not replace the day. */
+export async function savedMessages(engine: BrainEngine, day: ArchiveLedgerEntry): Promise<ArchiveLedgerEntry['before']> {
+  if (day.hash) return day;
+  if (!day.slug || !day.pending) return undefined;
+  let whole: boolean;
+  if (day.pending.hash) {
+    const requests = await engine.executeRaw<{ state: string }>('SELECT state FROM persistence_requests WHERE request_id::text = ANY($1::text[])', [day.pending.requests]);
+    whole = requests.length > 0 && requests.every(({ state }) => state === 'committed' || !isTerminalWriteState(state as WriteRequestState));
+  } else {
+    const published = await publishedSince(engine, [day]);
+    whole = layoutOf(day).every(slug => isSaved(day, slug, published));
+  }
+  if (whole || !day.before) return whole ? day : undefined;
+  const states = await pageStates(engine, day.source_id, partsOf(day));
+  return [...states.values()].some(({ state, shows }) => state === 'live' && shows === dayKey(day)) ? day.before : undefined;
 }
 
 /**
@@ -166,7 +203,7 @@ export async function deletedDays(engine: BrainEngine, days: ArchiveLedgerEntry[
       if (state !== 'live' && (state === 'purged' || purged.has(dayKey(day))) && (slug === day.slug || saved(day, slug))) return true;
       const elsewhere = moved.get(dayKey(day))!.filter(page => page.part === partNumber(slug));
       if (elsewhere.some(page => page.live)) return false;
-      if (!saved(day, slug)) return slug === day.slug && away(slug);
+      if (!saved(day, slug)) return slug === day.slug && !day.unsure?.includes(slug) && away(slug);
       return away(slug) || removed(day, slug) || replaced(day, slug) || (elsewhere.length > 0 && !states.has(slug) && !(root && !absent.has(slug)));
     };
     for (const day of own) if (partsOf(day).some(slug => gone(day, slug))) out.add(day);
