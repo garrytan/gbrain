@@ -58,8 +58,7 @@ export async function readRederiveHeldPages(engine: Pick<BrainEngine, 'executeRa
              AND n.derived_id = p.id::text
              AND n.marked_at = p.deleted_at
              AND (
-               (p.type = 'concept' AND COALESCE(p.frontmatter->>'synthesized_by', '') LIKE 'synthesize_concepts%')
-               OR (p.type = 'concept' AND n.reason NOT LIKE 'explicit page purge: content match%')
+               p.type = 'concept'
                OR n.reason LIKE 'retention purge%'
                OR n.reason LIKE 'page purge%'
              )
@@ -99,6 +98,15 @@ const BOILERPLATE_CELL_VALUES = new Set([
   'private', 'public', 'fact', 'preference', 'commitment', 'inferred', 'note',
 ]);
 
+const GENERIC_TABLE_HEADERS = new Set([
+  '#', 'id', 'key', 'field', 'name', 'value', 'val', 'topic', 'detail', 'details',
+  'item', 'type', 'kind', 'status', 'date', 'notes', 'note', 'description', 'desc',
+  'category', 'metric', 'source', 'label', 'column', 'count', 'summary', 'title',
+  'owner', 'author', 'role', 'attribute', 'property', 'parameter', 'setting',
+  'claim', 'confidence', 'visibility', 'notability', 'valid_from', 'valid_until', 'context',
+  'who', 'weight', 'since',
+]);
+
 const SYSTEM_FRONTMATTER_KEYS = new Set([
   'title', 'type', 'visibility', 'aliases', 'dream_generated', 'synthesized_by', 'id',
   'revision', 'source_id', 'created_at', 'updated_at', 'source_slug', 'source_hash',
@@ -119,6 +127,7 @@ const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
 const URL_RE = /https?:\/\/[^\s<>"')\]}]+/gi;
 const HASHTAG_RE = /(?:^|\s)(#[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N}_-]{2,})/gu;
 const DIGIT_TOKEN_RE = /(?<![\p{L}\p{M}\p{N}])(?=[A-Za-z0-9_.:/-]*\d)[A-Za-z0-9][A-Za-z0-9_.:/-]{3,}(?![\p{L}\p{M}\p{N}])/gu;
+const GROUPED_NUMBER_RE = /(?<![\p{L}\p{M}\p{N}])\d{1,3}(?:[,\u00A0'\u2019 ]\d{3})+(?:\.\d+)?(?![\p{L}\p{M}\p{N}])/gu;
 const PLAIN_YEAR_RE = /^(?:19|20)\d{2}$/;
 const PLAIN_DATE_RE = /^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[t ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?z?)?|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})$/i;
 const PLAIN_TIME_RE = /^\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?z?$/i;
@@ -227,15 +236,20 @@ function extractQuotedSpans(text: string): string[] {
   return quotes;
 }
 
-function extractDistinctiveTokens(text: string): string[] {
+function extractDistinctiveTokens(text: string, contextHint?: string): string[] {
   const tokens = new Set<string>();
   // Preserve aliased display labels while dropping target slugs of unrelated live pages.
   const prose = foldQuotes(text.normalize('NFC')).replace(WIKILINK_TARGET_RE, (_, _slug: string, label?: string) => (label ? ' ' + label + ' ' : ' '));
+  const hintSensitive = Boolean(contextHint && SENSITIVE_CODE_CONTEXT_RE.test(contextHint.replace(/[_-]+/g, ' ')));
   for (const m of prose.matchAll(EMAIL_RE)) tokens.add(m[0].toLowerCase());
   for (const m of prose.matchAll(URL_RE)) tokens.add(m[0].toLowerCase().replace(/[.,;:!?)]+$/, ''));
   for (const m of prose.matchAll(HASHTAG_RE)) {
     const tag = (m[1] ?? '').toLowerCase();
     if (tag.length >= 4) tokens.add(tag);
+  }
+  for (const m of prose.matchAll(GROUPED_NUMBER_RE)) {
+    const stripped = m[0].replace(/[,\u00A0'\u2019 ]+/g, '');
+    if (stripped.replace(/\D/g, '').length >= 4) tokens.add(stripped);
   }
   for (const m of prose.matchAll(DIGIT_TOKEN_RE)) {
     // Trim leading/trailing punctuation so sentence-final codes like "4829." normalize to "4829".
@@ -245,7 +259,7 @@ function extractDistinctiveTokens(text: string): string[] {
     if (PLAIN_YEAR_RE.test(tok)) {
       const idx = m.index ?? 0;
       const win = prose.slice(Math.max(0, idx - 40), idx + m[0].length + 20);
-      if (!SENSITIVE_CODE_CONTEXT_RE.test(win)) continue;
+      if (!hintSensitive && !SENSITIVE_CODE_CONTEXT_RE.test(win)) continue;
     }
     tokens.add(tok);
   }
@@ -270,34 +284,45 @@ function hasBoundaryMatch(haystackLower: string, needleLower: string): boolean {
   return false;
 }
 
-/** Extract user-authored string/number values from frontmatter without emitting JSON key names or system boilerplate. */
-function extractFrontmatterValues(fm: Record<string, unknown> | null): string[] {
-  if (!fm || typeof fm !== 'object') return [];
-  const out: string[] = [];
-  const walk = (val: unknown, depth: number) => {
-    if (depth > 5 || val === null || val === undefined) return;
+/**
+ * Extract user-authored string/number values (with their key path as context) from frontmatter
+ * without emitting JSON key names or system boilerplate. Sets `truncated: true` if nesting exceeds
+ * depth 5 so callers fail closed instead of silently skipping deep values.
+ */
+function extractFrontmatterValues(
+  fm: Record<string, unknown> | null,
+): { entries: Array<{ key: string; value: string }>; truncated: boolean } {
+  if (!fm || typeof fm !== 'object') return { entries: [], truncated: false };
+  const entries: Array<{ key: string; value: string }> = [];
+  let truncated = false;
+  const walk = (val: unknown, depth: number, keyHint: string) => {
+    if (val === null || val === undefined) return;
+    if (depth > 5) {
+      truncated = true;
+      return;
+    }
     if (typeof val === 'string') {
       const trimmed = val.trim();
-      if (trimmed) out.push(trimmed);
+      if (trimmed) entries.push({ key: keyHint, value: trimmed });
       return;
     }
     if (typeof val === 'number' && Number.isFinite(val)) {
-      out.push(String(val));
+      entries.push({ key: keyHint, value: String(val) });
       return;
     }
     if (Array.isArray(val)) {
-      for (const item of val) walk(item, depth + 1);
+      for (const item of val) walk(item, depth + 1, keyHint);
       return;
     }
     if (typeof val === 'object') {
       for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
         if (depth === 0 && SYSTEM_FRONTMATTER_KEYS.has(k.toLowerCase())) continue;
-        walk(v, depth + 1);
+        walk(v, depth + 1, keyHint ? `${keyHint} ${k}` : k);
       }
     }
   };
-  walk(fm, 0);
-  return out;
+  walk(fm, 0, '');
+  return { entries, truncated };
 }
 
 interface PurgedSignature {
@@ -404,28 +429,51 @@ function extractFrontmatterAliases(fm: Record<string, unknown> | null): string[]
 function ingestSegmentIntoSignature(
   sig: PurgedSignature,
   segment: string,
-  opts: { isHeading?: boolean; isTableCell?: boolean } = {},
+  opts: { isHeading?: boolean; isTableCell?: boolean; contextHint?: string; skipWikilinkRecurse?: boolean } = {},
 ): void {
   const trimmed = segment.trim();
   if (!trimmed) return;
   const normWhole = canonicalizeForMatch(trimmed);
-  if (!normWhole || isDateOrTimeOnly(normWhole)) return;
+  if (!normWhole) return;
+  const compactWhole = normWhole.replace(/\s+/g, '');
+  const hintSensitive = Boolean(opts.contextHint && SENSITIVE_CODE_CONTEXT_RE.test(opts.contextHint.replace(/[_-]+/g, ' ')));
+  // Catch separated year-shaped PINs/access codes (table cell, frontmatter key, or heading context) BEFORE date-only return!
+  if (PLAIN_YEAR_RE.test(compactWhole) && hintSensitive) {
+    sig.distinctiveTokens.add(compactWhole);
+    return;
+  }
+  if (isDateOrTimeOnly(normWhole)) return;
   if (opts.isHeading && GENERIC_HEADINGS.has(normWhole)) return;
   if (opts.isTableCell && BOILERPLATE_CELL_VALUES.has(normWhole)) return;
 
+  // Index each aliased wikilink display label independently so short labels (e.g. [[live|Terminate Dana Friday]])
+  // are never glued exclusively to surrounding words.
+  if (!opts.skipWikilinkRecurse && trimmed.includes('[[')) {
+    for (const m of trimmed.normalize('NFC').matchAll(WIKILINK_TARGET_RE)) {
+      const label = m[2]?.trim();
+      if (label) ingestSegmentIntoSignature(sig, label, { contextHint: opts.contextHint, skipWikilinkRecurse: true });
+    }
+  }
+
   for (const q of extractQuotedSpans(trimmed)) sig.quotesLower.add(q);
-  for (const tok of extractDistinctiveTokens(trimmed)) sig.distinctiveTokens.add(tok);
+  for (const tok of extractDistinctiveTokens(trimmed, opts.contextHint)) sig.distinctiveTokens.add(tok);
 
   for (const sent of trimmed.split(SENTENCE_SPLIT_RE)) {
     const sTrim = sent.trim();
     if (!sTrim) continue;
     const norm = canonicalizeForMatch(sTrim);
-    if (!norm || isDateOrTimeOnly(norm)) continue;
+    if (!norm) continue;
+    const compactSent = norm.replace(/\s+/g, '');
+    if (PLAIN_YEAR_RE.test(compactSent) && hintSensitive) {
+      sig.distinctiveTokens.add(compactSent);
+      continue;
+    }
+    if (isDateOrTimeOnly(norm)) continue;
     if (opts.isHeading && GENERIC_HEADINGS.has(norm)) continue;
     if (opts.isTableCell && BOILERPLATE_CELL_VALUES.has(norm)) continue;
 
     let sentAdded = 0;
-    for (const tok of extractDistinctiveTokens(sTrim)) { sig.distinctiveTokens.add(tok); sentAdded++; }
+    for (const tok of extractDistinctiveTokens(sTrim, opts.contextHint)) { sig.distinctiveTokens.add(tok); sentAdded++; }
     for (const q of extractQuotedSpans(sTrim)) { sig.quotesLower.add(q); sentAdded++; }
     for (const s of extractWordShingles(sTrim)) { sig.wordShingles.add(s); sentAdded++; }
     const nl = extractNonLatinSignatures(sTrim);
@@ -442,63 +490,91 @@ function ingestSegmentIntoSignature(
     }
 
     if (sentAdded === 0) {
-      const compactLen = [...norm.replace(/\s+/g, '')].length;
+      const compactLen = [...compactSent].length;
       const words = tokenizeWords(sTrim);
       if (words.length >= 2 && compactLen >= 6) {
-        // Headings and short 2-word cells match as weak (still hide; concepts keep 72h hold);
-        // substantive 3+ word clauses match as strong.
+        // Headings and short 2-word cells match as weak; substantive 3+ word clauses match as strong.
         if (opts.isHeading || words.length < 3) sig.weakClausesLower.add(norm);
         else sig.clausesLower.add(norm);
       } else if (words.length === 1 && !STOPWORDS.has(words[0]!) && [...words[0]!].length >= 4 && !/^\d+$/.test(words[0]!)) {
-        // Single-word data cell or non-generic heading (e.g. "Leukemia", "Melanoma"): match on word boundary as weak
-        // (hides copies without stripping unrelated concepts' 72h hold or poisoning rich notes with sig.unreadable).
-        // Standalone 1-word prose/value (e.g. "Canceled") ALSO fails closed as uncertain.
+        // Single-word data cell, frontmatter value, or non-generic heading (e.g. "Leukemia", "Melanoma"):
+        // match on word boundary as weak. Standalone 1-word prose (e.g. "Canceled") ALSO fails closed as uncertain.
         sig.weakWordsLower.add(words[0]!);
         if (!opts.isHeading && !opts.isTableCell) sig.unreadable = true;
       } else if (compactLen >= 2) {
         // Shorter untestable prose/cell/heading -> fail closed!
+        sig.unreadable = true;
+      } else if (compactLen === 1 && /\p{L}/u.test(compactSent)) {
+        // Untestable single-letter value/cell (e.g. "| Blood type | O |") -> fail closed!
         sig.unreadable = true;
       }
     }
   }
 }
 
+function isTableSeparatorLine(line: string): boolean {
+  return line.includes('|') && line.includes('-') && TABLE_SEP_RE.test(line);
+}
+
+function isGenericHeaderRow(cells: readonly string[]): boolean {
+  const nonEmpty = cells.map(c => canonicalizeForMatch(c)).filter(Boolean);
+  return nonEmpty.length > 0 && nonEmpty.every(c => GENERIC_TABLE_HEADERS.has(c));
+}
+
 function ingestBodyTextIntoSignature(sig: PurgedSignature, body: string): void {
   const nfc = body.normalize('NFC');
   const lines = nfc.split(/\r?\n/);
   let inGbrainFence: string | null = null;
+  let inTableBlock = false;
+  let lastHeading: string | undefined;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!.trim();
-    if (!line || HR_RE.test(line)) continue;
+    if (!line || HR_RE.test(line)) {
+      inTableBlock = false;
+      continue;
+    }
 
     const beginMatch = line.match(GBRAIN_FENCE_BEGIN_RE);
     if (beginMatch) {
       inGbrainFence = beginMatch[1]!.toLowerCase();
+      inTableBlock = false;
       continue;
     }
     if (GBRAIN_FENCE_END_RE.test(line)) {
       inGbrainFence = null;
+      inTableBlock = false;
       continue;
     }
 
-    if (TABLE_SEP_RE.test(line)) continue;
+    if (isTableSeparatorLine(line)) {
+      inTableBlock = true;
+      continue;
+    }
 
-    // Markdown headings: strip leading # markers and ingest heading text.
+    // Markdown headings: strip leading # markers, track nearest heading for context, and ingest heading text.
     const headingMatch = line.match(/^#{1,6}\s+(.+)$/);
     if (headingMatch) {
-      ingestSegmentIntoSignature(sig, headingMatch[1]!, { isHeading: true });
+      inTableBlock = false;
+      lastHeading = headingMatch[1]!.trim();
+      ingestSegmentIntoSignature(sig, lastHeading, { isHeading: true });
       continue;
     }
 
-    // Markdown table rows.
-    if (line.includes('|') && (line.startsWith('|') || line.endsWith('|'))) {
-      // Skip actual header row (the row immediately preceding a | --- | separator row).
-      const nextLine = i + 1 < lines.length ? lines[i + 1]!.trim() : '';
-      if (nextLine && TABLE_SEP_RE.test(nextLine)) {
-        i++;
-        continue;
-      }
+    // Markdown table rows: support BOTH outer-piped ("| a | b |") AND outer-pipe-less ("a | b") tables!
+    const nextLine = i + 1 < lines.length ? lines[i + 1]!.trim() : '';
+    const nextIsSep = Boolean(nextLine && isTableSeparatorLine(nextLine));
+    const isTableRow = line.includes('|') && (line.startsWith('|') || line.endsWith('|') || nextIsSep || inTableBlock);
+    if (isTableRow) {
+      inTableBlock = true;
       const rawCells = line.replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+      if (nextIsSep) {
+        // Skip first row ONLY inside gbrain:facts / gbrain:takes fences OR when every cell is a generic column name;
+        // key/value tables with real data in row 1 (e.g. "| Door code | 4829 |") MUST be ingested!
+        if (inGbrainFence === 'facts' || inGbrainFence === 'takes' || isGenericHeaderRow(rawCells)) {
+          i++;
+          continue;
+        }
+      }
       if (inGbrainFence === 'facts' || inGbrainFence === 'takes') {
         // GBrain facts/takes fence: | # | claim | kind | confidence | visibility | notability | ... | context |
         // Ingest ONLY the claim cell (index 1, stripping ~~strikethrough~~) and non-boilerplate context cell.
@@ -514,14 +590,16 @@ function ingestBodyTextIntoSignature(sig: PurgedSignature, body: string): void {
         }
         continue;
       }
+      const rowContext = rawCells.join(' ');
       for (const cell of rawCells) {
         if (!cell || TABLE_SEP_RE.test(cell)) continue;
-        ingestSegmentIntoSignature(sig, cell, { isTableCell: true });
+        ingestSegmentIntoSignature(sig, cell, { isTableCell: true, contextHint: rowContext });
       }
       continue;
     }
 
-    ingestSegmentIntoSignature(sig, line);
+    inTableBlock = false;
+    ingestSegmentIntoSignature(sig, line, { contextHint: lastHeading });
   }
 }
 
@@ -537,8 +615,14 @@ function matchesSignature(sig: PurgedSignature, textRaw: string): 'strong' | 'we
     if (!target) continue;
     if (sig.slugsLower.has(target) || sig.basenamesLower.has(target)) return 'strong';
   }
-  for (const tok of sig.distinctiveTokens) {
-    if (hasBoundaryMatch(lower, tok)) return 'strong';
+  if (sig.distinctiveTokens.size > 0) {
+    const candGroupedNums = new Set<string>();
+    for (const m of lower.matchAll(GROUPED_NUMBER_RE)) {
+      candGroupedNums.add(m[0].replace(/[,\u00A0'\u2019 ]+/g, ''));
+    }
+    for (const tok of sig.distinctiveTokens) {
+      if (hasBoundaryMatch(lower, tok) || candGroupedNums.has(tok)) return 'strong';
+    }
   }
   for (const claim of sig.claimsLower) {
     if (canon.includes(claim)) return 'strong';
@@ -685,7 +769,11 @@ export function createExplicitDerivedPageFilter(
       }
       addNameOrAlias(sig, p.title);
       for (const a of extractFrontmatterAliases(p.frontmatter)) addNameOrAlias(sig, a);
-      for (const fv of extractFrontmatterValues(p.frontmatter)) ingestSegmentIntoSignature(sig, fv);
+      const fmExtracted = extractFrontmatterValues(p.frontmatter);
+      if (fmExtracted.truncated) sig.unreadable = true;
+      for (const fv of fmExtracted.entries) {
+        ingestSegmentIntoSignature(sig, fv.value, { isTableCell: true, contextHint: fv.key });
+      }
 
       const { unreadable, body } = await readPageText(engine, p);
       if (unreadable) {
@@ -707,7 +795,11 @@ export function createExplicitDerivedPageFilter(
       }
       addNameOrAlias(sig, v.title);
       for (const a of extractFrontmatterAliases(v.frontmatter)) addNameOrAlias(sig, a);
-      for (const fv of extractFrontmatterValues(v.frontmatter)) ingestSegmentIntoSignature(sig, fv);
+      const vFm = extractFrontmatterValues(v.frontmatter);
+      if (vFm.truncated) sig.unreadable = true;
+      for (const fv of vFm.entries) {
+        ingestSegmentIntoSignature(sig, fv.value, { isTableCell: true, contextHint: fv.key });
+      }
       ingestBodyTextIntoSignature(sig, `${v.compiled_truth ?? ''}\n${v.timeline ?? ''}`);
     }
     // Include timeline_entries owned by purged/cascaded pages.
@@ -743,16 +835,29 @@ export function createExplicitDerivedPageFilter(
       for (const a of slugAliases) if (a.alias_slug) sig.slugsLower.add(a.alias_slug.toLowerCase());
       for (const r of renames) if (r.old_slug) sig.slugsLower.add(r.old_slug.toLowerCase());
     }
-    // Include claims from newly cascaded pages (e.g. an intermediate atom) in addition to initial needles.
-    const extraFacts = await engine.executeRaw<{ fact: string }>(
-      `SELECT DISTINCT f.fact FROM facts f JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug
-        WHERE p.id = ANY($1::int[])`,
-      [fresh],
-    );
-    for (const f of extraFacts) {
+    // Include ALL owned facts and takes from purged/cascaded pages independently of any journal sample cap.
+    const [extraFacts, extraTakes] = await Promise.all([
+      engine.executeRaw<{ fact: string }>(
+        `SELECT DISTINCT f.fact FROM facts f JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug
+          WHERE p.id = ANY($1::int[]) LIMIT 5001`,
+        [fresh],
+      ),
+      engine.executeRaw<{ id: number | string; claim: string }>(
+        `SELECT id, claim FROM takes WHERE page_id = ANY($1::int[]) ORDER BY id LIMIT 5001`,
+        [fresh],
+      ),
+    ]);
+    if (extraFacts.length > 5000 || extraTakes.length > 5000) sig.unreadable = true;
+    for (const f of extraFacts.slice(0, 5000)) {
       const norm = canonicalizeForMatch(f.fact ?? '');
       if (norm.length >= 6 && !isDateOrTimeOnly(norm)) sig.claimsLower.add(norm);
       ingestBodyTextIntoSignature(sig, f.fact ?? '');
+    }
+    for (const t of extraTakes.slice(0, 5000)) {
+      sig.takeIds.add(Number(t.id));
+      const norm = canonicalizeForMatch(t.claim ?? '');
+      if (norm.length >= 6 && !isDateOrTimeOnly(norm)) sig.claimsLower.add(norm);
+      ingestBodyTextIntoSignature(sig, t.claim ?? '');
     }
   }
 
@@ -935,7 +1040,9 @@ export function createExplicitDerivedPageFilter(
       appendExtra(pid, v.compiled_truth);
       appendExtra(pid, v.timeline);
       for (const a of extractFrontmatterAliases(v.frontmatter)) appendExtra(pid, a);
-      for (const fv of extractFrontmatterValues(v.frontmatter)) appendExtra(pid, fv);
+      const vFm = extractFrontmatterValues(v.frontmatter);
+      if (vFm.truncated) candidateUnreadableVersion.add(pid);
+      for (const fv of vFm.entries) appendExtra(pid, fv.value);
     }
     const idBySourceSlug = new Map<string, number>();
     for (const p of pages) idBySourceSlug.set(`${p.source_id}\u0000${p.slug}`, Number(p.id));
@@ -970,7 +1077,9 @@ export function createExplicitDerivedPageFilter(
       }
       const { unreadable, body } = await readPageText(engine, page);
       // Use ONLY user frontmatter values + aliases (never serialized JSON schema keys like "visibility").
-      const fmText = [...extractFrontmatterAliases(page.frontmatter), ...extractFrontmatterValues(page.frontmatter)].join('\n');
+      const pageFm = extractFrontmatterValues(page.frontmatter);
+      if (pageFm.truncated) candidateUnreadableVersion.add(cid);
+      const fmText = [...extractFrontmatterAliases(page.frontmatter), ...pageFm.entries.map(e => e.value)].join('\n');
       const currentText = unreadable ? [page.title ?? '', fmText].join('\n') : [page.title ?? '', body, fmText].join('\n');
       const combined = [currentText, ...(candidateExtraTexts.get(cid) ?? [])].join('\n');
 

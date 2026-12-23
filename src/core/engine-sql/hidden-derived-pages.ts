@@ -221,8 +221,10 @@ export async function scanHiddenDerivedPages(
   for (const r of retentionPageRows) provenRetentionPageIds.add(Number(r.page_id));
   const explicitPurgeMomentPageIds = new Set(explicitMomentRows.map(r => Number(r.page_id)));
 
-  // Explicit page_purges slugs AND sources across ALL sources (retention purges never write page_purges).
-  const [pagePurgeRows, explicitPurgeSourceRows, missingInputRows] = await Promise.all([
+  // Explicit page_purges slugs AND sources across ALL sources (retention purges never write page_purges),
+  // plus transitive derivation ancestry for legacy-mark safety (catches indirect chains through soft-deleted
+  // intermediates and cross-source copies whose origin source was later deleted).
+  const [pagePurgeRows, explicitPurgeSourceRows, ancestorStatsRows] = await Promise.all([
     db.executeRaw<{ slug: string }>('SELECT DISTINCT slug FROM page_purges'),
     db.executeRaw<{ source_id: string }>(
       `SELECT DISTINCT source_id FROM page_purges
@@ -231,30 +233,65 @@ export async function scanHiddenDerivedPages(
         UNION
        SELECT DISTINCT source_id FROM take_purges`,
     ),
-    // Any candidate with a missing derivation input (page/fact/take already hard-deleted) cannot be safely
-    // auto-restored from a legacy 'page purge' mark when another source recorded an explicit purge: on base
-    // releases a cross-source explicit purge left deleted_at NULL, allowing a later local retention purge to
-    // overwrite both request_id and marked_at.
-    db.executeRaw<{ derived_id: string }>(
-      `SELECT DISTINCT d.derived_id
-         FROM derivation_inputs d
-         LEFT JOIN pages ip
-           ON d.input_table = 'pages'
-          AND ip.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
-         LEFT JOIN facts inf
-           ON d.input_table = 'facts'
-          AND inf.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
-         LEFT JOIN takes intk
-           ON d.input_table = 'takes'
-          AND intk.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
-        WHERE d.derived_table = 'pages'
-          AND d.derived_id = ANY($1::text[])
-          AND (
-            (d.input_table = 'pages' AND d.input_id <> d.derived_id AND ip.id IS NULL)
-            OR (d.input_table = 'facts' AND inf.id IS NULL)
-            OR (d.input_table = 'takes' AND intk.id IS NULL)
-          )`,
-      [candidateIds.map(String)],
+    db.executeRaw<{
+      root_id: string;
+      missing_or_deleted_count: number | string;
+      has_marked_deleted_ancestor: boolean;
+      has_cross_source_hidden_ancestor: boolean;
+    }>(
+      `WITH RECURSIVE anc(root_id, root_source_id, input_table, input_id, depth, visited) AS (
+          SELECT p.id::text AS root_id, p.source_id AS root_source_id, d.input_table, d.input_id, 1,
+                 ARRAY[p.id::text, d.input_table || ':' || d.input_id]
+            FROM pages p
+            JOIN derivation_inputs d
+              ON d.derived_table = 'pages' AND d.derived_id = p.id::text
+           WHERE p.id = ANY($1::int[])
+             AND NOT (d.input_table = 'pages' AND d.input_id = p.id::text)
+          UNION ALL
+          SELECT a.root_id, a.root_source_id, d.input_table, d.input_id, a.depth + 1,
+                 a.visited || (d.input_table || ':' || d.input_id)
+            FROM anc a
+            JOIN derivation_inputs d
+              ON d.derived_table = a.input_table AND d.derived_id = a.input_id
+           WHERE a.depth < 20
+             AND NOT ((d.input_table || ':' || d.input_id) = ANY(a.visited))
+             AND NOT (d.input_table = 'pages' AND d.input_id = a.root_id)
+        ),
+        dedup AS (
+          SELECT DISTINCT root_id, root_source_id, input_table, input_id FROM anc
+        )
+        SELECT d.root_id,
+               count(*) FILTER (WHERE
+                 (d.input_table = 'pages' AND (ip.id IS NULL OR ip.deleted_at IS NOT NULL))
+                 OR (d.input_table = 'facts' AND inf.id IS NULL)
+                 OR (d.input_table = 'takes' AND intk.id IS NULL)
+               )::int AS missing_or_deleted_count,
+               bool_or(
+                 d.input_table = 'pages'
+                 AND ip.deleted_at IS NOT NULL
+                 AND EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'pages' AND nr.derived_id = d.input_id)
+               ) AS has_marked_deleted_ancestor,
+               bool_or(
+                 d.input_table = 'pages'
+                 AND ip.id IS NOT NULL
+                 AND ip.source_id <> d.root_source_id
+                 AND (
+                   ip.deleted_at IS NOT NULL
+                   OR EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'pages' AND nr.derived_id = d.input_id)
+                 )
+               ) AS has_cross_source_hidden_ancestor
+          FROM dedup d
+          LEFT JOIN pages ip
+            ON d.input_table = 'pages'
+           AND ip.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+          LEFT JOIN facts inf
+            ON d.input_table = 'facts'
+           AND inf.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+          LEFT JOIN takes intk
+            ON d.input_table = 'takes'
+           AND intk.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+         GROUP BY d.root_id`,
+      [candidateIds],
     ),
   ]);
   const allPurgedSlugs = new Set<string>();
@@ -266,7 +303,16 @@ export async function scanHiddenDerivedPages(
     if (base.length >= 3) allPurgedBasenames.add(base);
   }
   const explicitPurgeSources = new Set(explicitPurgeSourceRows.map(r => r.source_id));
-  const candidatesWithMissingInputs = new Set(missingInputRows.map(r => Number(r.derived_id)));
+  const ancestorStatsMap = new Map(
+    ancestorStatsRows.map(r => [
+      Number(r.root_id),
+      {
+        missingOrDeletedCount: Number(r.missing_or_deleted_count),
+        hasMarkedDeletedAncestor: Boolean(r.has_marked_deleted_ancestor),
+        hasCrossSourceHiddenAncestor: Boolean(r.has_cross_source_hidden_ancestor),
+      },
+    ]),
+  );
 
   // Count live page inputs per candidate for preview diagnostics.
   const liveInputRows = await db.executeRaw<{ derived_id: string; n: number }>(
@@ -389,18 +435,29 @@ export async function scanHiddenDerivedPages(
       continue;
     }
 
-    // Legacy cross-source overwrite guard: on base releases, an explicit purge in another source wrote a
-    // mark-only needs_rederive row (deleted_at IS NULL), so a later local retention purge could set
-    // deleted_at and replace both request_id and marked_at. Hold any legacy-marked page with missing
-    // derivation inputs whenever another source has recorded an explicit purge.
-    if (!row.mark_reason.startsWith('retention purge') && candidatesWithMissingInputs.has(pid)) {
-      let hasOtherSourceExplicitPurge = false;
-      for (const s of explicitPurgeSources) {
-        if (s !== row.source_id) { hasOtherSourceExplicitPurge = true; break; }
-      }
-      if (hasOtherSourceExplicitPurge) {
-        kept.explicit_purge_held++;
-        continue;
+    // Legacy cross-source & indirect ancestry guard: on base releases, an explicit purge in another source
+    // wrote a mark-only needs_rederive row (deleted_at IS NULL), so a later local retention purge could set
+    // deleted_at and replace both request_id and marked_at (and deleting the other source cascades its
+    // tombstones away). For legacy non-'retention purge' marks, hold any page whose transitive derivation
+    // ancestry has a cross-source hidden ancestor, a soft-deleted marked intermediate, >= 2 missing/deleted
+    // ancestors (a single retention delete_page request can only delete 1 page), or any missing/deleted
+    // ancestor while another source has recorded an explicit purge.
+    if (!row.mark_reason.startsWith('retention purge')) {
+      const stats = ancestorStatsMap.get(pid);
+      if (stats) {
+        let hasOtherSourceExplicitPurge = false;
+        for (const s of explicitPurgeSources) {
+          if (s !== row.source_id) { hasOtherSourceExplicitPurge = true; break; }
+        }
+        if (
+          stats.hasCrossSourceHiddenAncestor
+          || stats.hasMarkedDeletedAncestor
+          || stats.missingOrDeletedCount >= 2
+          || (hasOtherSourceExplicitPurge && stats.missingOrDeletedCount > 0)
+        ) {
+          kept.explicit_purge_held++;
+          continue;
+        }
       }
     }
 

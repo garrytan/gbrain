@@ -1537,8 +1537,8 @@ describe('#13501 Pass 5 regression tests for all Pass 4 blocking findings (pglit
         await softDelete(engine, ctx, 'notes/local-ret-b');
         await ageTombstone(engine, 'notes/local-ret-b');
         expect(await runAutomaticPurge(engine)).toEqual(['notes/local-ret-b']);
-        const [retReq] = await engine.executeRaw<{ id: string; created_at: string }>(
-          `SELECT id::text AS id, created_at::text AS created_at FROM persistence_requests
+        const [retReq] = await engine.executeRaw<{ id: string }>(
+          `SELECT id::text AS id FROM persistence_requests
             WHERE source_id='default' AND slug='notes/local-ret-b' AND operation='delete_page' AND intent->>'retention'='true'
             ORDER BY created_at DESC LIMIT 1`,
         );
@@ -1547,12 +1547,16 @@ describe('#13501 Pass 5 regression tests for all Pass 4 blocking findings (pglit
         await disposePersistenceConsumer(engine);
         await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
         try {
-          await engine.executeRaw(`UPDATE pages SET deleted_at = $2::timestamptz WHERE id=$1::int`, [copyId, retReq!.created_at]);
+          await engine.executeRaw(
+            `UPDATE pages SET deleted_at = (SELECT COALESCE(completed_at, created_at) FROM persistence_requests WHERE id=$2::uuid) WHERE id=$1::int`,
+            [copyId, retReq!.id],
+          );
           await engine.executeRaw(
             `INSERT INTO needs_rederive(derived_table, derived_id, source_id, request_id, reason, marked_at)
-             VALUES ('pages', $1::text, 'default', $2::uuid, 'page purge', $3::timestamptz)
+             SELECT 'pages', $1::text, 'default', id, 'page purge', COALESCE(completed_at, created_at)
+               FROM persistence_requests WHERE id=$2::uuid
              ON CONFLICT (derived_table, derived_id) DO UPDATE SET request_id=EXCLUDED.request_id, reason=EXCLUDED.reason, marked_at=EXCLUDED.marked_at`,
-            [String(copyId), retReq!.id, retReq!.created_at],
+            [String(copyId), retReq!.id],
           );
         } finally {
           await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
@@ -1562,6 +1566,322 @@ describe('#13501 Pass 5 regression tests for all Pass 4 blocking findings (pglit
         const preview = await runRepair(ctx, hiddenDerivedPagesRepair, scope, { apply: false, explicit: true });
         expect(preview.residuals?.restorable).toBe(0);
         expect(preview.residuals?.explicit_purge_held).toBe(1);
+      }, { databaseUrl });
+    }, 300_000);
+  }
+});
+
+describe('#13501 Pass 6 regression tests for all Pass 5 blocking findings (pglite + postgres)', () => {
+  for (const backend of testBackends()) {
+    const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+
+    test(`[${backend}] p5/red-team#1, #2, #3 & p5/outside-voice#3, #4, #5, #6, #8: explicit --purge catches table first-row data, outer-pipe-less tables, 1-char Latin cells, comma amounts, separated year PINs, short wikilink labels, deep frontmatter, and page-owned takes past 32 facts`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/live-p6', 'Live reflection about coastal kayaking and tide charts.', { title: 'Kayaking Live' });
+        const liveId = await pageIdOf(engine, 'notes/live-p6');
+
+        const cases: Array<{ name: string; title: string; fm?: string; rootBody: string; candBody: string }> = [
+          { name: 'tbl-first-code', title: 'First Code', rootBody: '| Door code | 4829 |\n|---|---|\n| Note | plain |', candBody: 'Note citing [[notes/live-p6]]: use 4829 at the side entrance.' },
+          { name: 'tbl-first-cell', title: 'First Cell', rootBody: '| Diagnosis | Leukemia |\n|---|---|\n| Note | plain |', candBody: 'Note citing [[notes/live-p6]]: the diagnosis is leukemia.' },
+          { name: 'tbl-no-outer-pipe', title: 'No Outer Pipe', rootBody: 'Field | Value\n--- | ---\nDiagnosis | Leukemia', candBody: 'Note citing [[notes/live-p6]]: treated for leukemia.' },
+          { name: 'tbl-onechar-cell', title: 'Blood Cell', rootBody: '| Blood type | O |', candBody: 'Note citing [[notes/live-p6]]: patient blood type is O.' },
+          { name: 'comma-amount', title: 'Valuation', rootBody: 'The agreed valuation for the pending sale is $12,500,000 before fees.', candBody: 'Note citing [[notes/live-p6]]: they settled on $12,500,000.' },
+          { name: 'pin-table', title: 'Pin Table', rootBody: '| Door PIN | 2007 |', candBody: 'Note citing [[notes/live-p6]]: use 2007 when arriving early.' },
+          { name: 'pin-fm', title: 'Pin Fm', fm: 'door_pin: 2007', rootBody: 'Ordinary logistics note about weekend camping supplies.', candBody: 'Note citing [[notes/live-p6]]: use 2007 when arriving early.' },
+          { name: 'pin-heading', title: 'Pin Heading', rootBody: '## Door PIN\n2007', candBody: 'Note citing [[notes/live-p6]]: use 2007 when arriving early.' },
+          { name: 'short-wl-label', title: 'Short Label', rootBody: 'Visit [[notes/live-p6|Terminate Dana Friday]]', candBody: 'They said Terminate Dana Friday [[notes/live-p6]].' },
+          { name: 'deep-fm', title: 'Deep Fm', fm: 'a:\n  b:\n    c:\n      d:\n        e:\n          f: "Use the side door and wait."', rootBody: 'Ordinary logistics note about weekend camping supplies.', candBody: 'Note citing [[notes/live-p6]]: Use the side door and wait.' },
+        ];
+
+        for (const c of cases) {
+          const rSlug = `notes/p6-${c.name}`;
+          const cSlug = `wiki/personal/patterns/p6-${c.name}`;
+          await put(ctx, rSlug, c.rootBody, { title: c.title, extraFrontmatter: c.fm });
+          await put(ctx, cSlug, c.candBody, { type: 'concept', title: `Cand ${c.name}`, extraFrontmatter: 'dream_generated: true' });
+          const rId = await pageIdOf(engine, rSlug);
+          const cId = await pageIdOf(engine, cSlug);
+          await recordDerivationInputs(engine, { table: 'pages', id: cId, sourceId: 'default' }, [
+            { table: 'pages', id: rId },
+            { table: 'pages', id: liveId },
+          ]);
+        }
+
+        // Owned DB take past 32 unrelated facts AND short owned take ('4829')!
+        await put(ctx, 'notes/p6-owned-take', 'Ordinary root page holding many facts and one private take.', { title: 'Owned Take Root' });
+        await put(ctx, 'wiki/personal/patterns/p6-owned-take', 'Note citing [[notes/live-p6]]: remember 4829 for the side gate.', {
+          type: 'concept', title: 'Cand Owned Take', extraFrontmatter: 'dream_generated: true',
+        });
+        const otRootId = await pageIdOf(engine, 'notes/p6-owned-take');
+        const otCandId = await pageIdOf(engine, 'wiki/personal/patterns/p6-owned-take');
+        await recordDerivationInputs(engine, { table: 'pages', id: otCandId, sourceId: 'default' }, [
+          { table: 'pages', id: otRootId },
+          { table: 'pages', id: liveId },
+        ]);
+        await settleManagedGitEffects(engine);
+
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          for (let i = 0; i < 35; i++) {
+            await engine.executeRaw(
+              `INSERT INTO facts (source_id, entity_slug, source_markdown_slug, fact, kind, confidence, visibility, notability, source, created_at)
+               VALUES ('default', 'notes/p6-owned-take', 'notes/p6-owned-take', $1, 'fact', 0.9, 'world', 'medium', 'notes/p6-owned-take', now())`,
+              [`Routine unrelated catalog fact number ${i} about kayak paddles.`],
+            );
+          }
+          await engine.executeRaw(
+            `INSERT INTO takes (page_id, row_num, kind, holder, claim, active, created_at)
+             VALUES ($1::int, 1, 'take', 'world', '4829', true, now())`,
+            [otRootId],
+          );
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        for (const slug of [...cases.map(c => `notes/p6-${c.name}`), 'notes/p6-owned-take']) {
+          const snap = await engine.readPageSnapshot(slug, { sourceId: 'default' });
+          await submitPageMutation(ctx, {
+            operation: 'delete_page',
+            params: { slug, expected_revision: snap!.revision, purge: true, request_id: randomUUID() },
+          });
+        }
+        await settleManagedGitEffects(engine);
+
+        for (const c of cases) {
+          expect(await isVisibleViaGetPage(ctx, `wiki/personal/patterns/p6-${c.name}`), `case ${c.name} must be hidden`).toBe(false);
+        }
+        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/p6-owned-take'), 'owned take past 32 facts must be hidden').toBe(false);
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] p5/red-team#4 & p5/outside-voice#7: every concept hidden by an explicit purge keeps its #9653 72h hold (2-word title, 24/7 token, incoming link, bare top-level slug)`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/live-hold', 'Live reflection about rowing and morning light.', { title: 'Rowing Live' });
+        const liveId = await pageIdOf(engine, 'notes/live-hold');
+
+        const pairs: Array<{ srcSlug: string; srcTitle: string; srcBody: string; concSlug: string; concBody: string }> = [
+          {
+            srcSlug: 'notes/h-routine', srcTitle: 'Morning Routine', srcBody: 'Private checklist for morning medication.',
+            concSlug: 'wiki/personal/patterns/h-routine', concBody: 'A steady morning routine grounded in [[notes/live-hold]].',
+          },
+          {
+            srcSlug: 'notes/h-247', srcTitle: 'Support Notes', srcBody: 'On call 24/7 for private infrastructure alerts.',
+            concSlug: 'wiki/personal/patterns/h-247', concBody: 'Gym is open 24/7 per [[notes/live-hold]].',
+          },
+          {
+            srcSlug: 'notes/h-inlink', srcTitle: 'Incoming Link Src', srcBody: 'See [[wiki/personal/patterns/h-inlink]] for unrelated context.',
+            concSlug: 'wiki/personal/patterns/h-inlink', concBody: 'Unrelated rowing notes citing [[notes/live-hold]].',
+          },
+          {
+            srcSlug: 'health', srcTitle: 'Personal Notes', srcBody: 'Private lab marker notes.',
+            concSlug: 'wiki/personal/patterns/h-bare-slug', concBody: 'Rowing improves cardiovascular health per [[notes/live-hold]].',
+          },
+          {
+            srcSlug: '2026-04-12', srcTitle: 'Daily Log', srcBody: 'Private meeting debrief about acquisitions.',
+            concSlug: 'wiki/personal/patterns/h-bare-date', concBody: 'Rowing session on 2026-04-12 per [[notes/live-hold]].',
+          },
+        ];
+
+        const concIds: number[] = [];
+        for (const p of pairs) {
+          await put(ctx, p.concSlug, p.concBody, { type: 'concept', title: p.concSlug, extraFrontmatter: 'dream_generated: true' });
+          await put(ctx, p.srcSlug, p.srcBody, { title: p.srcTitle });
+          const sId = await pageIdOf(engine, p.srcSlug);
+          const cId = await pageIdOf(engine, p.concSlug);
+          concIds.push(cId);
+          await recordDerivationInputs(engine, { table: 'pages', id: cId, sourceId: 'default' }, [
+            { table: 'pages', id: sId },
+            { table: 'pages', id: liveId },
+          ]);
+        }
+        await settleManagedGitEffects(engine);
+
+        for (const p of pairs) {
+          const snap = await engine.readPageSnapshot(p.srcSlug, { sourceId: 'default' });
+          await submitPageMutation(ctx, {
+            operation: 'delete_page',
+            params: { slug: p.srcSlug, expected_revision: snap!.revision, purge: true, request_id: randomUUID() },
+          });
+        }
+        await settleManagedGitEffects(engine);
+
+        // Age any hidden concept past 72h and run automatic expiry: ALL FIVE concepts MUST survive!
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          for (const cid of concIds) {
+            await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE id=$1::int AND deleted_at IS NOT NULL`, [cid]);
+            await engine.executeRaw(
+              `UPDATE needs_rederive SET marked_at = (SELECT deleted_at FROM pages WHERE id=$1::int)
+                WHERE derived_table='pages' AND derived_id=$2::text AND EXISTS (SELECT 1 FROM pages WHERE id=$1::int AND deleted_at IS NOT NULL)`,
+              [cid, String(cid)],
+            );
+          }
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        const expired = await runAutomaticPurge(engine);
+        for (const p of pairs) {
+          expect(expired, `${p.concSlug} must keep #9653 72h hold`).not.toContain(p.concSlug);
+        }
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] p5/red-team#5 & p5/outside-voice#1, #2: repair holds indirect cross-source chain and dropped-source copy, and managed restore does not reproject unapproved expired facts or superseded takes`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/local-ret-6', 'Temporary local note scheduled to expire.', { title: 'Local Ret 6' });
+        await put(ctx, 'notes/live-6', 'Live local note.', { title: 'Live 6' });
+        const localBId = await pageIdOf(engine, 'notes/local-ret-6');
+        const liveId = await pageIdOf(engine, 'notes/live-6');
+
+        // (a) Indirect cross-source chain: missing A (999992) -> soft-deleted intermediate M -> P (default)
+        await put(ctx, 'wiki/personal/patterns/p6-mid', 'Intermediate concept summarizing Source A.', {
+          type: 'concept', title: 'P6 Mid', extraFrontmatter: 'dream_generated: true',
+        });
+        await put(ctx, 'wiki/personal/patterns/p6-indirect', 'Indirect copy citing [[notes/live-6]].', {
+          type: 'concept', title: 'P6 Indirect', extraFrontmatter: 'dream_generated: true',
+        });
+        // (b) Direct copy whose origin source-a is later dropped (cascading page_purges away!)
+        await put(ctx, 'wiki/personal/patterns/p6-dropped-src', 'Direct copy whose source was dropped, citing [[notes/live-6]].', {
+          type: 'concept', title: 'P6 Dropped Src', extraFrontmatter: 'dream_generated: true',
+        });
+        // (c) Legitimate retention-hidden entity page with active rows in Markdown ## Facts and ## Takes fences
+        //     whose DB has an older pre-existing expired fact AND a superseded inactive take!
+        const entityBody = [
+          'Sam works on distributed systems.',
+          '',
+          '## Facts',
+          '<!--- gbrain:facts:begin -->',
+          '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
+          '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|',
+          '| 1 | Sam previously lived in Austin | fact | 0.9 | world | medium | 2020-01-01 | | bio | |',
+          '<!--- gbrain:facts:end -->',
+          '',
+          '## Takes',
+          '<!--- gbrain:takes:begin -->',
+          '| # | claim | kind | who | weight | since | source |',
+          '|---|-------|------|-----|--------|-------|--------|',
+          '| 1 | Sam prefers cold brew | take | world | 0.8 | 2026-04 | chat |',
+          '<!--- gbrain:takes:end -->',
+        ].join('\n');
+        await put(ctx, 'people/p6-fence-victim', entityBody, { type: 'person', title: 'Sam' });
+
+        const midId = await pageIdOf(engine, 'wiki/personal/patterns/p6-mid');
+        const indId = await pageIdOf(engine, 'wiki/personal/patterns/p6-indirect');
+        const dropId = await pageIdOf(engine, 'wiki/personal/patterns/p6-dropped-src');
+        const victimId = await pageIdOf(engine, 'people/p6-fence-victim');
+
+        await recordDerivationInputs(engine, { table: 'pages', id: midId, sourceId: 'default' }, [
+          { table: 'pages', id: 999992 },
+        ]);
+        await recordDerivationInputs(engine, { table: 'pages', id: indId, sourceId: 'default' }, [
+          { table: 'pages', id: midId },
+          { table: 'pages', id: localBId },
+          { table: 'pages', id: liveId },
+        ]);
+        await recordDerivationInputs(engine, { table: 'pages', id: dropId, sourceId: 'default' }, [
+          { table: 'pages', id: 999993 },
+          { table: 'pages', id: localBId },
+          { table: 'pages', id: liveId },
+        ]);
+        await settleManagedGitEffects(engine);
+
+        // Run a real local retention purge on notes/local-ret-6.
+        await softDelete(engine, ctx, 'notes/local-ret-6');
+        await ageTombstone(engine, 'notes/local-ret-6');
+        expect(await runAutomaticPurge(engine)).toEqual(['notes/local-ret-6']);
+        const [retReq] = await engine.executeRaw<{ id: string }>(
+          `SELECT id::text AS id FROM persistence_requests
+            WHERE source_id='default' AND slug='notes/local-ret-6' AND operation='delete_page' AND intent->>'retention'='true'
+            ORDER BY created_at DESC LIMIT 1`,
+        );
+
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        let oldFactId = 0;
+        let supTakeId = 0;
+        try {
+          // Soft-delete intermediate midId with a legacy mark (simulating held concept from cross-source purge).
+          await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '120 hours' WHERE id=$1::int`, [midId]);
+          await engine.executeRaw(
+            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason, marked_at)
+             SELECT 'pages', id::text, source_id, 'page purge', deleted_at FROM pages WHERE id=$1::int
+             ON CONFLICT (derived_table, derived_id) DO UPDATE SET reason=EXCLUDED.reason, marked_at=EXCLUDED.marked_at`,
+            [midId],
+          );
+          // Overwrite both indId and dropId with the local retention request (no other-source page_purges row exists!).
+          for (const pid of [indId, dropId]) {
+            await engine.executeRaw(
+              `UPDATE pages SET deleted_at = (SELECT COALESCE(completed_at, created_at) FROM persistence_requests WHERE id=$2::uuid) WHERE id=$1::int`,
+              [pid, retReq!.id],
+            );
+            await engine.executeRaw(
+              `INSERT INTO needs_rederive(derived_table, derived_id, source_id, request_id, reason, marked_at)
+               SELECT 'pages', $1::text, 'default', id, 'page purge', COALESCE(completed_at, created_at)
+                 FROM persistence_requests WHERE id=$2::uuid
+               ON CONFLICT (derived_table, derived_id) DO UPDATE SET request_id=EXCLUDED.request_id, reason=EXCLUDED.reason, marked_at=EXCLUDED.marked_at`,
+              [String(pid), retReq!.id],
+            );
+          }
+
+          // Mark victimId as retention-hidden, with an OLDER expired fact and a SUPERSEDED inactive take matching the fence!
+          await engine.executeRaw(
+            `UPDATE pages SET deleted_at = (SELECT COALESCE(completed_at, created_at) FROM persistence_requests WHERE id=$2::uuid) WHERE id=$1::int`,
+            [victimId, retReq!.id],
+          );
+          await engine.executeRaw(
+            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, request_id, reason, marked_at)
+             SELECT 'pages', $1::text, 'default', id, 'retention purge', COALESCE(completed_at, created_at)
+               FROM persistence_requests WHERE id=$2::uuid
+             ON CONFLICT (derived_table, derived_id) DO UPDATE SET request_id=EXCLUDED.request_id, reason=EXCLUDED.reason, marked_at=EXCLUDED.marked_at`,
+            [String(victimId), retReq!.id],
+          );
+          const [fRow] = await engine.executeRaw<{ id: number }>(
+            `SELECT id FROM facts WHERE source_id='default' AND entity_slug='people/p6-fence-victim' LIMIT 1`,
+          );
+          oldFactId = Number(fRow!.id);
+          await engine.executeRaw(
+            `UPDATE facts SET expired_at = now() - interval '200 hours' WHERE id=$1::bigint`,
+            [oldFactId],
+          );
+          const [tRow] = await engine.executeRaw<{ id: number }>(
+            `SELECT id FROM takes WHERE page_id=$1::int LIMIT 1`,
+            [victimId],
+          );
+          supTakeId = Number(tRow!.id);
+          await engine.executeRaw(
+            `UPDATE takes SET active = false, superseded_by = $1::int WHERE id=$1::int`,
+            [supTakeId],
+          );
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        const scope = await resolveRepairScope(engine, 'default');
+        const preview = await runRepair(ctx, hiddenDerivedPagesRepair, scope, { apply: false, explicit: true });
+        // ONLY victimId is restorable (midId, indId, dropId MUST ALL be held!), and preview counts 0 restorable facts!
+        expect(preview.residuals?.restorable).toBe(1);
+        expect(preview.residuals?.explicit_purge_held).toBe(3);
+        expect(preview.residuals?.own_facts_restorable).toBe(0);
+
+        const applied = await runRepair(ctx, hiddenDerivedPagesRepair, scope, {
+          apply: true, explicit: true, expect: preview.preview_hash,
+        });
+        expect(applied.applied).toBe(1);
+
+        // Managed restore MUST NOT have revived the older expired fact or superseded inactive take via fence reprojection!
+        const [fAfter] = await engine.executeRaw<{ expired_at: string | null }>(
+          `SELECT expired_at::text AS expired_at FROM facts WHERE id=$1::bigint`,
+          [oldFactId],
+        );
+        expect(fAfter?.expired_at).not.toBeNull();
+        const [tAfter] = await engine.executeRaw<{ active: boolean; superseded_by: number | null }>(
+          `SELECT active, superseded_by FROM takes WHERE id=$1::int`,
+          [supTakeId],
+        );
+        expect(tAfter?.active).toBe(false);
+        expect(tAfter?.superseded_by).toBe(supTakeId);
       }, { databaseUrl });
     }, 300_000);
   }

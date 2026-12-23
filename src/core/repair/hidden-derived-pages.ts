@@ -216,7 +216,10 @@ export async function prepareHiddenDerivedPageRestore(
       config,
       undefined,
       undefined,
-      { allowMissingFile: true },
+      // Restore the page row without re-projecting Markdown ## Facts / ## Takes fences so unapproved
+      // previously expired facts and superseded takes are never revived; clearHiddenDerivedPageMarks
+      // restores ONLY the previewed, approved own_fact_ids inside the same transaction.
+      { allowMissingFile: true, unprojected: true },
     );
     return {
       ...prepared,
