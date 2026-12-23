@@ -38,6 +38,8 @@ import { ownWritebackCommit, type PassFold } from './sync-pass-fold.ts';
 import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { openPassRequests, settleCarried } from './sync-pass-carried.ts';
 import { loopYield } from './sync-yield.ts';
+import { readTreeBlobs } from './sync-blobs.ts';
+import { keepMovedPages, moveClaims, pathMoves } from './sync-pass-moves.ts';
 import { pathBlobHistories, recallWorkingStatCache, rememberWorkingStatCache, SyncTreeReadIncomplete } from './sync-git-stream.ts';
 import { DRIFT_HISTORY_DEPTH, DRIFT_HISTORY_VERSIONS, syncPassKind } from './sync-classify.ts';
 import { passBanked, syncDeletesWithheld } from './sync-pass-status.ts';
@@ -274,25 +276,32 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     if (!slug) { skipped.push(entry); continue; }
     claims.set(slug, [...claims.get(slug) ?? [], entry]);
   }
-  const renamed = new Set<string>();
-  let renames: Promise<Map<string, { from: string; identityHead?: string }> | null> | null = null;
+  const renamed = new Set<string>(), pageOf = new Map<string, ShadowPath>(), arrivals: Array<[ShadowPath, Omit<PassEntry, 'pageId' | 'revision'>]> = [];
+  type GitRename = { from: string; identityHead?: string; at: 'commit' | 'disk' };
+  let renames: Promise<Map<string, GitRename> | null> | null = null;
   const downgrades: DowngradedRename[] = [];
   // #6729, as discovery confirms them: the commit range's renames, then (working mode) the dirty tree's, whose target side
   // is read from disk and whose kept renames are bound to the bytes the verdict read (identityHead, checked at import).
   const gitRenames = () => renames ??= (async () => {
     if (!deleteEntries.size && !level.heldRenames.length) return null;
     const confirm = { sourceId: level.sourceId, sourcePathOf: (path: string) => entryPaths(level, path).sourcePath };
-    const manifests: SyncManifest[] = [];
+    const manifests: SyncManifest[] = [], pairs = new Map<string, GitRename>();
     if (level.baselineCommit && level.baselineCommit !== level.head) {
       const delta = await confirmedSyncDelta(engine, level.gitRoot, level.baselineCommit, level.head, confirm);
-      if (delta.status === 'ok') manifests.push(delta.manifest);
+      if (delta.status === 'ok') { manifests.push(delta.manifest); for (const { from, to } of delta.manifest.renamed) pairs.set(to, { from, at: 'commit' }); }
       else if (level.mode === 'committed') return null;
     }
-    if (level.mode === 'working') manifests.push(await confirmRenameIdentities(engine, level.gitRoot, 'HEAD', null, buildDetachedWorkingTreeManifest(level.gitRoot), confirm));
+    if (level.mode === 'working') {
+      const dirty = await confirmRenameIdentities(engine, level.gitRoot, 'HEAD', null, buildDetachedWorkingTreeManifest(level.gitRoot), confirm);
+      manifests.push(dirty);
+      // A file moved in a commit and again on disk comes from where the commit moved it.
+      const origins = dirty.renamed.map(pair => pairs.get(pair.from)?.from ?? pair.from);
+      dirty.renamed.forEach(({ to, identityHead }, i) => pairs.set(to, { from: origins[i]!, at: 'disk', ...(identityHead ? { identityHead } : {}) }));
+    }
     if (!manifests.length) return null;
     // The inexact renames whose identity was not kept are reported (and recorded) as discovery reported them.
     downgrades.push(...manifests.flatMap(manifest => manifest.downgradedRenames ?? []).map(pair => ({ ...pair, from: entryPaths(level, pair.from).sourcePath, to: entryPaths(level, pair.to).sourcePath })));
-    return new Map(manifests.flatMap(manifest => manifest.renamed.map(pair => [pair.to, { from: pair.from, ...(pair.identityHead ? { identityHead: pair.identityHead } : {}) }] as const)));
+    return pairs;
   })();
   for (const [slug, claimants] of claims) {
     if (step.due()) await step.pause();
@@ -340,15 +349,28 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     // #6729: a Git rename with an edit keeps its page when Git pairs it and the identity is confirmed, as discovery's delta does.
     const inexact = moved.length === 1 && twins === 1 ? null : (await gitRenames())?.get(winner.path);
     const gitMoved = inexact && deleteEntries.has(inexact.from) && !renamed.has(inexact.from) ? leaving.get(inexact.from) : undefined;
-    if (gitMoved?.pageId != null || (moved.length === 1 && twins === 1)) {
-      const gone = gitMoved ?? moved[0]!;
-      const origin = entryPaths(level, gone.path).sourcePath;
-      entries.push({ ...base, pageId: null, revision: null, renameFrom: { sourcePath: origin, slug: gone.slug!, pageId: gone.pageId!, revision: gone.revision! },
-        ...(gitMoved && inexact?.identityHead && base.working ? { identityHead: inexact.identityHead } : {}) });
-      deleteEntries.delete(gone.path); renamed.add(gone.path);
-      continue;
-    }
-    entries.push({ ...base, pageId: null, revision: null });
+    const gone = gitMoved?.pageId != null ? gitMoved : moved.length === 1 && twins === 1 ? moved[0]! : undefined;
+    arrivals.push([winner, base]);
+    if (gone) { pageOf.set(winner.path, gone); renamed.add(gone.path); }
+  }
+  // #14001: a file may have gone to a page by old bytes, and the page it really belongs to is still without one.
+  const lost = arrivals.length ? deletes.filter(gone => gone.pageId !== null && deleteEntries.has(gone.path) && !renamed.has(gone.path)) : [];
+  if (lost.length) {
+    await step.pause();
+    assertActive?.();
+    const git = await gitRenames(), from = level.baselineCommit, files = arrivals.map(([entry]) => entry), pages = [...lost, ...pageOf.values()];
+    const moves = from ? await pathMoves(level.gitRoot, level.head, from, [...files, ...pages].map(({ path }) => path), { staged: level.mode === 'working', ...(signal ? { signal } : {}) }) : new Map();
+    const baseline = new Map(from ? [...readTreeBlobs(level.gitRoot, from, pages.map(({ path }) => path))].map(([path, { oid }]) => [path, oid]) : []);
+    if (moves) keepMovedPages(lost, pageOf, moveClaims(files, pages, { git, baseline, moves }));
+  }
+  const pairs = await (renames as ReturnType<typeof gitRenames> | null);
+  for (const [entry, base] of arrivals) {
+    const gone = pageOf.get(entry.path);
+    if (!gone) { entries.push({ ...base, pageId: null, revision: null }); continue; }
+    const pair = pairs?.get(entry.path), identityHead = pair?.from === gone.path && !gone.state.record?.blobOids.includes(entry.state.level ?? '') ? pair.identityHead : undefined;
+    entries.push({ ...base, pageId: null, revision: null, renameFrom: { sourcePath: entryPaths(level, gone.path).sourcePath, slug: gone.slug!, pageId: gone.pageId!, revision: gone.revision! },
+      ...(identityHead && base.working ? { identityHead } : {}) });
+    deleteEntries.delete(gone.path);
   }
   const batch = [...deleteEntries.values(), ...entries.sort((a, b) => a.path.localeCompare(b.path))];
   // The drain freezes the batch's first entry (and reads its blob window) right after: it starts on a turn of its own too.
