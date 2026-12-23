@@ -374,6 +374,9 @@ describe('generated docs', () => {
       renameSync(dir, aside);
       writeFileSync(dir, 'not a folder\n');
       try { expectStops(runCheck(['bash', `scripts/${script}`], { cwd: root })); } finally { rmSync(dir); renameSync(aside, dir); }
+      if (process.getuid?.() === 0) continue;
+      chmodSync(dir, 0o600);
+      try { expectStops(runCheck(['bash', `scripts/${script}`], { cwd: root })); } finally { chmodSync(dir, 0o755); }
     }
   }, 60_000);
 
