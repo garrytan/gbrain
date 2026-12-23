@@ -124,7 +124,10 @@ error such as `library_range_not_supported`.
   Grok, Gemini CLI and Hermes, and Claude.ai and ChatGPT exports. A shell command that filters gbrain's
   output (`gbrain query … | jq …`) hides the excerpt marks, so it counts when it names a library or
   prints its `library_evidence`; one that does neither isn't noticed. Reading a file that merely
-  contains the excerpt format changes nothing, and nothing already saved is deleted.
+  contains the excerpt format changes nothing, and nothing already saved is deleted. When an account
+  export doesn't show clearly what a gbrain read returned, gbrain can't check that conversation: on a
+  brain that has had a library attached, or when the conversation itself shows library text,
+  `gbrain transcripts ingest` doesn't save it and says so.
 - **Losing access in OpenClaw:** before each model call the gbrain context engine checks which
   libraries used in the conversation are still readable. For one that was revoked or disconnected it
   removes the excerpts and results that repeat a passage from them, coverage notices, library lists and
