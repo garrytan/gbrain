@@ -45,6 +45,8 @@ import { logConnectionEvent } from './connection-audit.ts';
 import { directPoolProfile, type DirectPoolProfile } from './direct-pool-profile.ts';
 import { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl } from './supabase-pooler-url.ts';
 import { settingsConnectionOptions } from './embedded-engine.ts';
+import { MainPoolCrossCheckError, isDirectDatabaseMismatch, verifyPoolsReachSameDatabase } from './postgres-engine/direct-route-crosscheck.ts';
+import { addressOf } from './postgres-engine/remembered-address.ts';
 
 export { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl };
 
@@ -62,7 +64,7 @@ export interface ConnectionManagerOpts {
    */
   directUrl?: string | null;
   /**
-   * False for an engine opened from settings (engine-open.ts): the direct URL is `directUrl` alone (absent: none, or
+   * False for an engine opened from settings (engine-open.ts) and for a mounted brain (EngineConfig.mounted): the direct URL is `directUrl` alone (absent: none, or
    * the route a known pooler URL derives) and GBRAIN_DIRECT_DATABASE_URL is never read.
    */
   directUrlFromEnv?: boolean;
@@ -229,6 +231,53 @@ export class ConnectionManager {
   /** Direct DDL route is available (even on one-shot commands whose regular queries stay on the read pool). */
   hasDirectDdlRoute(): boolean { return this.isDirectRouteConfigured(); }
 
+  /**
+   * Open and verify the direct route reaches the same Postgres database as the main pool.
+   * No-op when no direct route is configured. Throws `direct_database_mismatch` if the
+   * direct route connects to a different database or cluster.
+   */
+  async verifyDirectRoute(opts?: { timeoutMs?: number; mutateKillSwitch?: boolean }): Promise<void> {
+    if (!this.isDirectRouteConfigured() || this._directPool) return;
+    const check = opts?.mutateKillSwitch === false
+      ? this.probeDirectRouteWithoutKillSwitch()
+      : this.getDirectPool().then(() => undefined);
+    const timeoutMs = opts?.timeoutMs;
+    if (typeof timeoutMs === 'number' && timeoutMs > 0) {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        await Promise.race([
+          check,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(Object.assign(new Error('direct_route_timeout'), { code: 'direct_route_timeout' })), timeoutMs);
+          }),
+        ]);
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+        check.catch(() => {}); // silent-read-ok: prevent unhandled rejection if timed-out init settles later
+      }
+      return;
+    }
+    await check;
+  }
+
+  /** Non-mutating direct-route probe (for unauthenticated /health?deep=1): never trips _killSwitch. */
+  private async probeDirectRouteWithoutKillSwitch(): Promise<void> {
+    if (this._directPool) return;
+    const epoch = this._epoch;
+    if (!this._directInit) {
+      this._directInit = this.initDirectPool().then(pool => this.adoptDirectPool(pool, epoch)).catch(err => {
+        if (this._epoch === epoch) this._directInit = null;
+        throw err;
+      });
+    }
+    try {
+      await this._directInit;
+    } catch (err) {
+      if (err instanceof MainPoolCrossCheckError) throw err.cause;
+      throw err;
+    }
+  }
+
   private isDirectRouteConfigured(): boolean {
     if (this._killSwitch || !this._directUrl) return false;
     if (this._isSupabase) return true;
@@ -353,6 +402,10 @@ export class ConnectionManager {
     } catch (err) {
       // #8478: a manager closed while this init was in flight starts no fallback.
       if (this._epoch !== epoch) throw err;
+      // #13130: never blame the direct route (or trip _killSwitch) when the main read pool failed during cross-check.
+      if (err instanceof MainPoolCrossCheckError) throw err.cause;
+      // #13418: a refused address is no outage, even when its text holds a network error's name.
+      if (isDirectDatabaseMismatch(err)) throw err;
       // #1641: the derived direct host (db.<ref>.supabase.co) is IPv6-only
       // without Supabase's IPv4 add-on. On IPv4-only networks the direct
       // pool can never connect — permanently fall back to the read pool
@@ -394,7 +447,7 @@ export class ConnectionManager {
               return p;
             }
           } catch (sessionErr) {
-            if (this._epoch !== epoch) throw sessionErr;
+            if (this._epoch !== epoch || isDirectDatabaseMismatch(sessionErr)) throw sessionErr;
             // Session pooler also failed → fall through to the #1641
             // read-pool kill-switch below (the original behavior).
           }
@@ -463,6 +516,7 @@ export class ConnectionManager {
     let pool: Sql | null = null;
     let directOpts: Record<string, unknown> = opts;
     try {
+      if (this._readPool && this._directUrl === this.opts.url) Object.assign(opts, addressOf(this._readPool));
       directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(this._directUrl) } : opts;
       pool = postgres(this._directUrl, traceSqlOptions(withPgTls(this._directUrl, directOpts), 'direct'));
       // Probe to validate connectivity early. It also records which backend and server it reached (peekDirectProbe); the
@@ -478,6 +532,14 @@ export class ConnectionManager {
       const [row] = can?.can ? await pool`SELECT pg_backend_pid() AS pid, current_database()::text AS db, (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid, extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text AS started`.catch(denied(async () => [can])) : [can]; // silent-read-ok: a denied identity read leaves the direct pool unproven
       const held = [before, driverPids(pool)].every((p) => p.length === 1 && p[0] === Number(row?.pid)); // one connection, the one that read it all
       if (row) this._probes.set(pool, { pid: Number(row?.pid), driverPids: held ? [Number(row?.pid)] : null, database: row?.db ?? null, systemIdentifier: row?.sysid ?? null, postmasterStart: row?.started ?? null });
+      // #13130: prove the direct pool reaches the exact same database as the read pool before any DDL or consumer claims run.
+      if (this._readPool && this._directUrl && this._directUrl !== this.opts.url) {
+        await verifyPoolsReachSameDatabase(this._readPool, pool, {
+          mainTarget: redactPgUrl(this.opts.url),
+          directTarget: redactPgUrl(this._directUrl),
+          requireServerProof: true,
+        });
+      }
       logConnectionEvent({
         pool: 'ddl',
         op: 'init',
@@ -545,6 +607,7 @@ export class ConnectionManager {
       const prepare = resolvePrepare(targetUrl);
       if (typeof prepare === 'boolean') opts.prepare = prepare;
     }
+    Object.assign(opts, addressOf(targetPool));
     const directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(targetUrl) } : opts;
     const client = postgres(targetUrl, traceSqlOptions(withPgTls(targetUrl, directOpts), 'direct'));
     return { sql: client, close: () => endPoolBounded(client), startupWorkMem: injectWorkMem };
