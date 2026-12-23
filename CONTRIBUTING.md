@@ -429,6 +429,8 @@ Parity tests (`test/parity.test.ts`) verify CLI/MCP/tools-json stay in sync.
 
 ## Where does my change go?
 
+First ask whether it should exist at all: [the three rules](CLAUDE.md#should-this-exist).
+
 An op added to a domain module under `src/core/ops/` keeps its automatic path:
 it appears in the CLI, the MCP server and `--tools-json` with no other edit
 (see [Adding a new operation](#adding-a-new-operation)). Everything else lands
@@ -974,9 +976,9 @@ before writing code; if we accept it, we implement and verify it on current
   engines, and the PostgreSQL Rust accelerator direction is shelved; read the
   [Rust engine roadmap](docs/architecture/rust-roadmap.md) before proposing
   storage-engine changes.
-- **Auth, access, privacy, and trust boundaries**: OAuth and tokens, access
-  rules and `readable_by`, remote MCP callers, and anything that changes who
-  can read or write what.
+- **Auth and trust boundaries**: OAuth and tokens, remote MCP callers, and
+  anything that changes who can read or write what. We take
+  [no new page labels or reader limits](CLAUDE.md#should-this-exist).
 - **Schema migrations** and anything that rewrites stored data on upgrade.
 - **CI, release, and install**: `.github/`, `.gstack/`, release and install
   scripts, dependencies, and lockfiles.

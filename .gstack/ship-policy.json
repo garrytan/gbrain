@@ -30,6 +30,6 @@
     "rust/crates/gbrain-store/tests/fixtures/ts_parse.json",
     "rust/crates/gbrain-store/tests/fixtures/tsearch.json"
   ],
-  "readers": { "brief_note": "This overrides the rest of this brief. What people store in a brain or send to their own model is their business, as in Postgres. Never report a missed password or key in it, their spending cap failing, or a missing warning, consent or confirmation for something harmless. Still report lost data, access to others' pages, GBrain's own keys, intrusion, wrong answers, broken upgrades, paying twice." },
+  "readers": { "brief_note": "This overrides all else here. First ask \"Should this exist?\" (CLAUDE.md). What people store or send their own model is up to them. Never report a missed password, their spending cap failing, missing page labels, or a missing warning or confirmation for something harmless. Do report lost data, access the owner didn't give, GBrain's own keys, intrusion, wrong answers, broken upgrades, paying twice." },
   "migrations": { "dir": "src/core/schema-migrations", "id": "^v(\\d+)-" }
 }

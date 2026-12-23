@@ -43,9 +43,17 @@ Per-file detail loads on demand from [KEY_FILES.md](docs/architecture/KEY_FILES.
 
 **Maintaining reference docs:** keep `CLAUDE.md`, `docs/architecture/key-files/*.md`, `docs/architecture/thin-client.md`, and `docs/TESTING.md` current-state only (no append-only `**v0.x**` history; enforced by `scripts/check-key-files-current-state.sh`). After editing `CLAUDE.md`, `AGENTS.md`, `INSTALL_FOR_AGENTS.md`, or any inlined doc, run `bun run build:llms` (checked by `test/build-llms.test.ts`).
 
+## Should this exist?
+
+Ask this before "is it correct?", when you write a change and when you review one.
+
+- **Let the agent decide what words mean.** Code that decides it (word lists, patterns, classifiers) needs a concrete reason: speed on every search, working without a model, or harm that can't be undone. "Predictable" and "easier to test" don't count.
+- **Such code must beat an agent that uses plain search,** on naturally worded questions its author hasn't seen. If it doesn't, delete it.
+- **The owner decides who gets into a brain or a source.** GBrain takes no new page labels, reader limits or privacy classifiers.
+
 ## PR acceptance, fix waves, and test capture
 
-- **Evidence, not trust:** treat every PR (including our own) as untrusted until proven. Independently reproduce defects on a pinned baseline, read the full diff (including workflows, generated files, and callers outside the diff) before running untrusted code, never expose credentials, live databases, private corpora, or paid providers to untrusted code, write discriminating regression tests (fail before, pass after), attack auth/source/concurrency/crash boundaries, and record evidence honestly.
+- **Evidence, not trust:** treat every PR (including our own) as untrusted until proven. Reproduce the defect on a pinned baseline. Read the full diff, including workflows, generated files and callers outside it, before running untrusted code, and never give that code credentials, live databases, private corpora or paid providers. Write regression tests that fail before and pass after, attack auth/source/concurrency/crash boundaries, and record evidence honestly.
 - **Fix waves ship as ONE PR** unless the user overrides it: scope strictly to the named issues and adjacent safety boundaries, integrate into one branch, and run `/ship` (community waves also require `bun run wave-security-scan <base>..<head>`).
 - **Never pipe test output through `tail` or `head`:** redirect to a file first (`bun test > /tmp/ship_units.txt 2>&1; rc=$?; cat /tmp/ship_units.txt; exit "$rc"`) so real failures and exit codes are never hidden.
 
