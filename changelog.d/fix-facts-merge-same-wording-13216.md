@@ -22,7 +22,7 @@ important: regression
 - The consolidate step no longer ends an older fact when a newer one says something close to it. "Prefers remote work" now stays beside a later "Prefers office work", as "Lives in Oslo" already did beside "Lives in Bergen". Facts with a recorded metric, such as monthly revenue, still end when the value changes.
 - `gbrain recall` prints how old each fact is, since an old and a new version of a fact can now both be listed.
 - `gbrain remember` still replaces an older fact of the same kind as before, except one that differs only in such a sign.
-- A change you make yourself still ends the old fact, whether you use `correct`, `remember` with `replaces`, or edit the row in the page's Facts table.
+- A change you make yourself still ends the old fact, whether you use `correct`, `remember` with `replaces`, or edit the row in the page's Facts table. That now also works when only a sign or a mark such as `%` changes, where `remember` with `replaces` used to answer "already knew this" and keep the old fact.
 
 ### Known limit
 - Forgetting and purging still can't tell "margin was -12%" from "margin was 12%". Forgetting one now stops and names the other. To keep the other, first save it in words, such as "margin was plus 12 percent" or "margin was minus 12 percent", with `remember` and `replaces`. After "margin was -12%" is forgotten, "margin was 12%" is still treated as forgotten too: `remember` refuses it, and a page that says it doesn't bring it back. Earlier versions did the same. When you save a number that can go below zero, writing "minus 12 percent" avoids this.
