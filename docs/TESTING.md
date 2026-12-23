@@ -47,17 +47,17 @@ Ubuntu 24.04. Jobs with secrets or write access, releases and forks use
 GitHub-hosted `ubuntu-latest`; the repository variable
 `LINUX_JOBS_ON_GITHUB=true` returns the other small jobs there. The Ubicloud
 Managed Runners GitHub App needs access to this repository and active billing;
-runner labels alone do not grant access. No Ubicloud API token is passed to
-workflow jobs.
+runner labels alone do not grant access. No job gets an
+Ubicloud API token.
 
 | Workload | Runner | Capacity |
 | --- | --- | --- |
-| PgBouncer/RLS deployment matrix, unit shards, slow and eval jobs, BrainBench, admin browser, shared-skills compatibility, read latency, native Linux cells, OpenClaw startup, JSONB parity, PR serial pool, E2E backend matrix, Tier 2 and coverage reports; trusted upgrade cells, TLA+, convergence, `rust-next`, Rust `linux-addon` | `ubicloud-standard-4-ubuntu-2404` | 4 vCPU, 16 GB RAM |
+| PgBouncer/RLS deployment matrix, unit shards, slow and eval jobs, BrainBench, admin browser, shared-skills compatibility, read latency, native Linux cells, OpenClaw startup, JSONB parity, PR serial pool, E2E backend matrix, Tier 2 and coverage reports; upgrade cells, TLA+, convergence, `rust-next`, `linux-addon` | `ubicloud-standard-4-ubuntu-2404` | 4 vCPU, 16 GB RAM |
 | Coverage serial pool, `verify`, E2E graduation, PGLite crash robot, scale tier, trusted Rust `checks`, `addon` Linux + `shadow-follow`/`-pg` | `ubicloud-standard-8-ubuntu-2404` | 8 vCPU, 32 GB RAM |
 | E2E Tier 1 (its CLI `init` spawns exceed their timeouts on 4 vCPUs), production soak cells (the 601k-page Postgres search speed gate needs 16 vCPUs to stay under 3 s p95), label-gated and nightly heavy-tests jobs | `ubicloud-standard-16-ubuntu-2404` | 16 vCPU, 64 GB RAM |
 | Label-gated heavy test suite | `ubicloud-standard-30-ubuntu-2404` | 30 vCPU, 120 GB RAM |
 | Native ARM64 glibc and musl tests | `ubicloud-standard-4-arm-ubuntu-2404` | 4 vCPU |
-| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks, security regressions; own-branch Semgrep, Scale plan; trusted actionlint, README, short Rust jobs, planners | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
+| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks, security regressions; own-branch Semgrep, Scale plan; actionlint, README, short Rust jobs | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
 | Jobs with secrets or write access, watchers, harness check, forks | `ubuntu-latest` | GitHub-hosted |
 
 macOS and Windows matrices stay on GitHub-hosted runners. Release building and
