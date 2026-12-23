@@ -32,6 +32,7 @@ import { databaseTime, erasablePages, frontmatterOf, keepingOrigins, pagesKeptFo
 import { settleGmailHistory } from './gmail-history.ts';
 import { markRendered, ownTextOf, withOwnText } from './own-text.ts';
 import { parseMarkdown, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
+import { extractTimelineFromContent } from '../timeline-extract.ts';
 import { assertTimelineRowsShown, materializeTimeline } from '../persistence/canonical-projections.ts';
 import type { Page } from '../types.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -270,12 +271,21 @@ function withStoredAdditions(fileBytes: string, state: StoredBody & { tags?: unk
   return fenced !== null ? fenced + timeline : tags || timeline ? tagged + timeline : null;
 }
 
-/** The dated entries stored on the page, in the text or only as rows, put into a render that has none of them (the managed connector does the same). */
+/**
+ * The dated entries of the page's stored text, put into a render that has none of them (the managed connector does the same). An entry
+ * that is only a row stays one: no write here deletes it, and the owner may have taken its line out.
+ */
 async function carryTimeline(deps: GoogleSyncDeps, slug: string, relPath: string, existing: Page, snapshot: PageSnapshot | null, markdown: string): Promise<{ markdown: string; rows: number[] }> {
   const parsed = parseMarkdown(markdown, relPath);
   const carried = await materializeTimeline(deps.engine, parsed, slug, snapshot, 'preserving');
-  return { rows: carried.rows, markdown: carried.materialized
-    ? serializePageToMarkdown({ ...existing, ...parsed, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : existing.type }, parsed.tags) : markdown };
+  const keys = (text: string) => extractTimelineFromContent(text, slug).map((entry) => JSON.stringify([entry.date, entry.source, entry.summary]));
+  const shown = new Set(keys(existing.timeline ?? ''));
+  const parts = carried.timeline.split(/^(?=<!-- gbrain:materialized )/m);
+  const blocks = carried.rows.length > 0 ? parts.splice(-carried.rows.length) : [];
+  const kept = blocks.map((text, i) => ({ text, row: carried.rows[i]! })).filter(({ text }) => keys(text).some((key) => shown.has(key)));
+  if (kept.length === 0) return { markdown, rows: [] };
+  const timeline = [...parts, ...kept.map(({ text }) => text)].join('').trimEnd();
+  return { rows: kept.map(({ row }) => row), markdown: serializePageToMarkdown({ ...existing, ...parsed, timeline, type: parsed.typeExplicit ? parsed.type : existing.type }, parsed.tags) };
 }
 
 /** The stored page at `slug`, a soft-deleted one too, with its body whole: one stored in segments is read back as strings. */
@@ -429,13 +439,13 @@ export async function hidePages(deps: HideDeps, pages: readonly HiddenPage[], su
     await releaseHiddenGmailPages(deps.engine, deps.sourceId, hidden.map((p) => p.slug));
   } else {
     const all = [...pages, ...hidden];
-    for (let i = 0; i < all.length; i += HIDE_BATCH) await takeAway(deps, all.slice(i, i + HIDE_BATCH), new Set(hidden.map((p) => p.slug)), summary);
+    for (let i = 0; i < all.length; i += HIDE_BATCH) await takeAway(deps, all.slice(i, i + HIDE_BATCH), new Set(hidden.map((p) => p.slug)), summary, since);
   }
   const kept = await pagesKeptForAdditions(deps.engine, deps.sourceId, gone, since);
   if (kept.length > 0) (summary.keptForAdditions ??= []).push(...kept);
 }
 
-async function takeAway(deps: HideDeps, batch: readonly HiddenPage[], hidden: ReadonlySet<string>, summary: HideSummary): Promise<void> {
+async function takeAway(deps: HideDeps, batch: readonly HiddenPage[], hidden: ReadonlySet<string>, summary: HideSummary, since: string | undefined): Promise<void> {
   const plan = async (p: HiddenPage, rowStays: boolean) => p.source_path ? await planPageFileRemoval(fileSource(deps), p.source_path, [p.slug], { rowStays, alsoHeldAs: withStoredAdditions }) : null;
   const held = new Map<string, PageFileRemoval | null>(), leaving = new Map<string, PageFileRemoval | null>();
   for (const p of batch) {
@@ -461,9 +471,8 @@ async function takeAway(deps: HideDeps, batch: readonly HiddenPage[], hidden: Re
   });
   summary.deleted += soft + erased;
   summary.erased = (summary.erased ?? 0) + erased;
-  // A hidden page keeps what its file holds, except a contact, which is purged with what someone added to it.
-  const kept = new Set((await deps.engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND frontmatter->>'google_contact_id' IS NULL`,
-    [deps.sourceId, [...leaving.keys()]])).map((row) => row.slug));
+  // Only a page that is kept until the owner purges it keeps what its file holds.
+  const kept = new Set(await pagesKeptForAdditions(deps.engine, deps.sourceId, [...leaving.keys()], since));
   for (const p of batch) (p.keep || kept.has(p.slug) ? held : leaving).get(p.slug)?.settle();
 }
 

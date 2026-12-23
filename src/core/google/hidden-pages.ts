@@ -16,6 +16,9 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
+import { textWriteSql } from '../facts/file-body-guard.ts';
+import { NON_TEXT_FRONTMATTER_KEYS_SQL } from '../persistence/content-author-schema.ts';
+import { TRUST_TIERS } from '../trust/tier.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { hasExcludedGmailPageLabel, isExcludedGmailMessage, type GmailThreadData } from './types.ts';
@@ -66,10 +69,20 @@ const EXTRACTED_SQL = `(starts_with(f.source, '${CONVERSATION_FACTS_SOURCE_PREFI
 const NIGHTLY_ENTRY_SQL = `EXISTS (SELECT 1 FROM pages ev JOIN chronicle_page_state c ON ev.content_hash = ANY(c.event_hashes) WHERE ev.id = te.event_page_id AND c.source_id = p.source_id AND c.page_id = p.id)`;
 
 /**
+ * SQL: someone wrote to `p` with gbrain, and a field gbrain stamps (`captured_at`, ...) holds something else than its stamp. The recorded author of the
+ * text does not tell, since it leaves these fields out. `readsAsStamp` in connectors/page-file-removal.ts asks the same of a file.
+ */
+const STAMP_WORDS_SQL = `(EXISTS (SELECT 1 FROM jsonb_each(CASE WHEN jsonb_typeof(p.frontmatter) = 'object' THEN p.frontmatter ELSE '{}'::jsonb END) k
+      WHERE k.key = ANY(${NON_TEXT_FRONTMATTER_KEYS_SQL}) AND COALESCE(k.value#>>'{}', '') <> '' AND NOT CASE k.key
+        WHEN 'atoms_scan_hash' THEN k.value#>>'{}' ~ '^[0-9a-f]+$' WHEN 'trust_tier' THEN k.value#>>'{}' IN (${TRUST_TIERS.map((tier) => `'${tier}'`).join(', ')})
+        ELSE k.key IN ('captured_at', 'ingested_at') AND k.value#>>'{}' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2}:[0-9]{2}[0-9:.]* ?(Z|[+-][0-9]{2}:?[0-9]{2})?)?$' END)
+    AND EXISTS (SELECT 1 FROM persistence_requests r WHERE ${textWriteSql('r', 'p')}))`;
+
+/**
  * SQL: the page `p` holds something its connector does not write: a fact, a take, a dated entry, a tag, a link or an attached file, or text another writer saved, carried by a later render or not.
  * What gbrain made from the page itself does not count while nobody touched it: the entry of an ended event, and what extract-conversation-facts wrote.
  */
-const ADDED_SQL = `((p.content_author IS DISTINCT FROM 'connector:google' AND NOT ${untouchedRenderSql('p')})
+const ADDED_SQL = `((p.content_author IS DISTINCT FROM 'connector:google' AND NOT ${untouchedRenderSql('p')}) OR ${STAMP_WORDS_SQL}
   OR CASE WHEN p.body_storage = 'segmented' THEN p.body_flags->>'has_protected' IS DISTINCT FROM 'false' ELSE strpos(p.compiled_truth, '${FACTS_FENCE_BEGIN}') > 0 OR strpos(p.compiled_truth, '${TAKES_FENCE_BEGIN}') > 0 OR strpos(p.compiled_truth, '${OWN_TEXT_BEGIN}') > 0 END
   OR btrim(COALESCE(p.timeline, p.timeline_lead, '')) <> ''
   OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND NOT ${EXTRACTED_SQL})

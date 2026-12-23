@@ -253,6 +253,25 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     if (added) await box.expectAdditions(slug);
   }), 120_000);
 
+  test('a dated line its owner takes out stays out', () => each(mode, async (engine) => {
+    const mail = [m1({ to: OWNER }), m2({ to: OWNER })];
+    const box = await mailbox(engine, mode, [...mail, PEER]);
+    await box.sync();
+    const { slug } = await box.only();
+    const save = async (timeline: string) => {
+      const page = (await engine.getPage(slug, { sourceId: box.id }))!;
+      await box.op('put_page', { slug, content: serializePageToMarkdown({ ...page, timeline }, []) });
+      if (mode === 'unmanaged') writeFileSync(join(box.dir, page.source_path!), serializePageToMarkdown((await engine.getPage(slug, { sourceId: box.id }))!, []));
+    };
+    const [out, stays] = ['- **2026-05-04** | Call — Seeds arrived', '- **2026-05-05** | Call — Beds dug'];
+    await save(`${out}\n${stays}`);
+    await save(stays);
+    await box.sync([...mail, reply2, PEER]);
+    const saved = (await engine.getPage(slug, { sourceId: box.id }))!;
+    expect(`${saved.compiled_truth}\n${saved.timeline}`).not.toContain('Seeds arrived');
+    expect(await engine.executeRaw(`SELECT DISTINCT te.summary FROM timeline_entries te JOIN pages p ON p.id = te.page_id WHERE p.source_id = $1 AND p.slug = $2 AND te.summary = 'Beds dug'`, [box.id, slug])).toHaveLength(1);
+  }), 120_000);
+
   test('a hidden page is hidden from every reader, local and remote', () => each(mode, async (engine) => {
     const ask = { body: 'Can you confirm the marigolds?', labels: ['INBOX', 'STARRED'] };
     const box = await mailbox(engine, mode, [m1(ask)], { tiers: true });
@@ -378,6 +397,20 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     await age(engine, box.id);
     await cleanup(engine, box);
     expect(await box.rows()).toEqual([]);
+  }), 120_000);
+
+  for (const when of ['live', 'hidden before', 'from a private sender'] as const) test(`words saved into a field gbrain stamps keep the page when its mail left Gmail (${when})`, () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
+    const senders = `${box.dir}-senders.txt`;
+    writeFileSync(senders, 'alice-example@example.invalid\n');
+    if (when === 'from a private sender') await box.configure({ g_private_senders_file: senders });
+    await box.sync();
+    const { slug } = await box.only();
+    await box.op('put_page', { slug, content: serializePageToMarkdown((await engine.getPage(slug, { sourceId: box.id }))!, []).replace('---\n', '---\ncaptured_at: "at the cafe, ask Bob before Friday"\n') });
+    if (when === 'hidden before') await box.sync([promo(), PEER]);
+    expect((await box.sync([PEER], true)).kept_for_additions).toEqual([{ source_id: box.id, slug }]);
+    for (let i = 0; i < 2; i++) { await age(engine, box.id); await cleanup(engine, box); }
+    expect(await engine.executeRaw(`SELECT slug FROM pages WHERE source_id = $1 AND frontmatter->>'captured_at' LIKE '%ask Bob before Friday%'`, [box.id])).toEqual([{ slug }]);
   }), 120_000);
 
   if (mode === 'unmanaged') test('something added while a sync takes the page away keeps it', () => each(mode, async (engine) => {
@@ -1699,11 +1732,13 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
       for (const back of ['sync', 'restore'] as const) {
         expect(await box.sync([box.gone('one')])).toMatchObject({ deleted: 1 });
         expect((await box.live()).map((row) => row.slug)).not.toContain(page.slug);
-        expect(box.fileText(page)).toBeNull();
+        // #13395: a contact's page is purged later, so its file stays once someone's own entry is in it.
+        if (kind === 'contact' && mode === 'unmanaged' && back === 'restore') expect(box.fileText(page)).toContain('Planted the beds');
+        else expect(box.fileText(page)).toBeNull();
         for (const who of [undefined, bob, grantee(box.id)]) expect(await shows(box, page.slug, 'Marigolds', who)).toEqual([]);
         expect(await shows(box, page.slug, 'Marigolds', { identity: ['member:alice-example'], owner: true, hidePrivate: true })).toEqual(['get_page+include_deleted', 'get_versions', 'list_pages']);
         if (back === 'sync') await box.sync([box.item('one')]);
-        else await box.op('restore_page', { slug: page.slug, ...(mode === 'unmanaged' ? { detach: true } : {}) });
+        else await box.op('restore_page', { slug: page.slug, ...(mode === 'unmanaged' && box.fileText(page) === null ? { detach: true } : {}) });
         await box.expectAdditions(page.slug, back === 'sync' || mode === 'managed');
         expect(await shows(box, page.slug, 'Marigolds')).toContain('get_page');
       }

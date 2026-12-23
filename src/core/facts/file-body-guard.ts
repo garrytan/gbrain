@@ -13,6 +13,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import { sanitizeText } from '../batch-rows.ts';
+import { openFrontmatterSql } from '../engine-sql/google-hidden.ts';
 import { parseMarkdown, parseMarkdownHead } from '../markdown.ts';
 import { contentHash, contentHashFrontmatterAndTags } from '../utils.ts';
 import { stableJson } from '../persistence/digest.ts';
@@ -96,6 +97,11 @@ export async function mirrorFileBody(tx: BrainEngine, sourceId: string, slug: st
 /** Writes that leave a page's own text alone: labels and links, and facts, which outlive the page. */
 const NOT_TEXT = ['add_tag', 'remove_tag', 'add_link', 'remove_link', 'remember', 'forget', 'forget_fact', 'correct', 'confirm_memory', 'submit_job'];
 
+/** SQL: the request `r` may have put someone's own text into the page `p`. */
+export const textWriteSql = (r: string, p: string): string => `(${r}.source_id = ${p}.source_id AND ${r}.state = 'committed' AND ${r}.operation NOT IN (${NOT_TEXT.map(op => `'${op}'`).join(', ')})
+        AND (${r}.page_id = ${p}.id OR ${r}.id = ${p}.revision_write_request_id
+          OR ${r}.page_id IS NULL AND ${r}.slug = ${p}.slug AND COALESCE(${r}.completed_at, ${r}.created_at) >= ${p}.created_at))`;
+
 /**
  * #13395: the id of the first request that may have put someone's own text into the page (`put_page`, a timeline entry, a
  * restored version, ...), or null. From then on no state of the page tells their text from the text a connector rendered:
@@ -103,10 +109,7 @@ const NOT_TEXT = ['add_tag', 'remove_tag', 'add_link', 'remove_link', 'remember'
  */
 export async function firstTextWrite(engine: BrainEngine, sourceId: string, slug: string): Promise<string | null> {
   const [write] = await engine.executeRaw<{ id: string }>(
-    `SELECT r.id FROM persistence_requests r JOIN pages p ON p.source_id = r.source_id
-      WHERE p.source_id = $1 AND p.slug = $2 AND r.state = 'committed' AND r.operation <> ALL($3::text[])
-        AND (r.page_id = p.id OR r.id = p.revision_write_request_id
-          OR r.page_id IS NULL AND r.slug = p.slug AND COALESCE(r.completed_at, r.created_at) >= p.created_at) ORDER BY r.sequence LIMIT 1`, [sourceId, slug, NOT_TEXT]);
+    `SELECT r.id FROM persistence_requests r JOIN pages p ON ${textWriteSql('r', 'p')} WHERE p.source_id = $1 AND p.slug = $2 ORDER BY r.sequence LIMIT 1`, [sourceId, slug]);
   return write?.id ?? null;
 }
 
@@ -163,7 +166,7 @@ export async function replaceableFile(engine: BrainEngine, sourceId: string, slu
   if (!existsSync(filePath)) return { ok: true, expectedFileBytes: null };
   const bytes = readFileSync(filePath, 'utf-8');
   const states = await engine.executeRaw<StoredState>(
-    `(SELECT p.compiled_truth, p.timeline, p.frontmatter, p.title, p.type,
+    `(SELECT p.compiled_truth, p.timeline, ${openFrontmatterSql('p')} AS frontmatter, p.title, p.type,
              to_jsonb(ARRAY(SELECT t.tag FROM tags t WHERE t.page_id = p.id)) AS tags, CASE WHEN p.body_storage = 'segmented' THEN p.id END AS segmented_id
         FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND $3::uuid IS NULL)
      UNION ALL
