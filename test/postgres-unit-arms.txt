@@ -832,6 +832,7 @@ test/notifier-passed-freshness-marker-7941.test.ts
 test/notifier-retry-unwatched-gst2515.test.ts
 test/notifier-sync-disabled-gst2515.test.ts
 test/ns-read-move-parity.test.ts
+test/oauth-client-grant-create.test.ts
 test/oauth-refresh-grace-9364.test.ts
 test/on-commit-embedding.serial.test.ts
 test/onboarding-ops.test.ts
@@ -1185,6 +1186,7 @@ test/serve-http-memory-proposals.test.ts
 test/serve-sync-abort-pool-wedge-6165.serial.test.ts
 test/setup-company-access.test.ts
 test/setup-serves-several.test.ts
+test/setup-taken-table-names.test.ts
 test/share-about-member-gst2897.test.ts
 test/shared-content-freshness.test.ts
 test/shared-skills-adoption-keeps-files.test.ts
@@ -1340,6 +1342,7 @@ test/trust-release-strict-home-gst2676.test.ts
 test/trust-relower-managed-sync-children.test.ts
 test/trust-relower-owner-decision-10178.test.ts
 test/unbound-source-6536.test.ts
+test/unify-types-keeps-unconverted-13393.test.ts
 test/unindexed-files-convergence-7149.test.ts
 test/unindexed-files.test.ts
 test/unsupported-write-previews.test.ts
