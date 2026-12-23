@@ -1320,8 +1320,7 @@ export function createGBrainContextEngine(ctx: {
           ...speaker,
           mode: 'inline',
           remote: false,
-          abortSignal: abort.signal,
-          maySend: sendGate.maySend,
+          abortSignal: abort.signal, maySend: sendGate.maySend,
         }));
       } finally {
         clearTimeout(timer);
@@ -1329,8 +1328,7 @@ export function createGBrainContextEngine(ctx: {
       }
       // Post-check: the pipeline returns normally with PARTIALS on abort — an
       // aborted run writes no sidecar and stays sweep-retryable.
-      if (abort.signal.aborted) return { status: 'banked', reason: 'aborted' };
-      if (sendGate.held) return { status: 'banked', reason: sendGate.held };
+      if (sendGate.held || abort.signal.aborted) return { status: 'banked', reason: sendGate.held ?? 'aborted' };
       // #6786: no servable model is not an outcome; the segment stays pending for the sweep.
       if (r.skipped_reason === 'chat_unavailable') return { status: 'banked', reason: 'extract_skipped_chat_unavailable' };
       const verified: Array<{ slug: string; title: string }> = [];
