@@ -19,6 +19,8 @@ import { parseSourceConfig } from '../sources-load.ts';
 import { assertNever } from '../types.ts';
 
 export const CONNECTOR_STATE_OP = 'managed-connector-state';
+/** What a cursor save names in place of a page. */
+export const CHECKPOINT_SLUG = '__managed_connector_checkpoint__';
 
 export type ConnectorAccount =
   | { kind: 'google'; email: string }
@@ -27,7 +29,7 @@ export type ConnectorAccount =
   | { kind: 'slack'; teamId: string; enterpriseId: string | null };
 
 export interface ConnectorPendingEntry {
-  /** The page slug, or `__managed_connector_checkpoint__` for a checkpoint save. */
+  /** The page slug, or CHECKPOINT_SLUG for a checkpoint save. */
   itemRef: string;
   requestId: string;
   /** The stable request identity the retry-pointer path keys on. */

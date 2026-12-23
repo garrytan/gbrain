@@ -174,7 +174,7 @@ export interface ArchiveLedgerEntry {
   /** Version of the redaction rules (built-in detectors and the user's patterns) the day was written under; backfill re-checks a day written under other rules. */
   redaction?: string;
   held?: ArchiveHeld;
-  /** Why the last write of newer messages for the day failed; the page still shows what the other fields describe. */
+  /** Why the last write of the day failed; the page, if there is one, still shows what the other fields describe. */
   unsaved?: ArchiveHeld;
   /** A write the coordinator accepted and has not published: its request ids and the content hash it carries. */
   pending?: { requests: string[]; hash: string; complete: boolean };
@@ -929,7 +929,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       }
       const done = ledger.get(entry.harness + '.' + hash + '.' + day);
       const sig = entry.dayIds?.[day] ? daySignature(entry.dayIds[day]!) : undefined;
-      if (opts.mode === 'backfill' && done?.hash && !done.held && done.complete && day < today && sig && done.source === sig && done.redaction === redactionVersion) { result.unchanged++; continue; }
+      if (opts.mode === 'backfill' && done?.hash && !done.held && !done.unsaved && done.complete && day < today && sig && done.source === sig && done.redaction === redactionVersion) { result.unchanged++; continue; }
       live.push(day);
       allDays.add(day);
     }
@@ -1030,7 +1030,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
             await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
           }
           const { pending, ...rest } = before;
-          await writeLedger(engine, { ...rest, hash: pending.hash, complete: pending.complete });
+          await writeLedger(engine, { ...rest, hash: pending.hash, complete: pending.complete, unsaved: undefined });
           outcome.status = 'unchanged';
           if (hold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
           if (pendingPageReady && opts.mode === 'run' && !dryRun && !privacy.shared && !(context?.config && isThinClient(context.config))) {
@@ -1338,7 +1338,10 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
         if (classifyItemFailure(err).scope === 'run') throw err;
         const e = err as { code?: string; message?: string };
         Object.assign(w.outcome, { status: 'error', code: e.code ?? classifyItemFailure(err).code, message: (e.message ?? String(err)).slice(0, 300) });
-        if (w.before) await writeLedger(engine, { ...w.before, unsaved: { code: w.outcome.code!, message: w.outcome.message! } });
+        if (w.ledger) {
+          const { source_id, harness, conversation_key_hash, day } = w.ledger;
+          await writeLedger(engine, { ...(w.before ?? { source_id, harness, conversation_key_hash, day }), unsaved: { code: w.outcome.code!, message: w.outcome.message! } });
+        }
       }
     }
   }

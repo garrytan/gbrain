@@ -289,11 +289,15 @@ export async function runConnectorSync(
   const watermark = opts.full ? '' : (await readConnectorState(engine, opts.provider, sourceId, 'watermark_iso')) ?? '';
   const syncedKey = connectorSourceKey(opts.provider, sourceId, 'synced');
   const failedKey = connectorSourceKey(opts.provider, sourceId, 'failed');
+  const pendingKey = connectorSourceKey(opts.provider, sourceId, 'pending');
   const synced = await readLedger<string>(engine, syncedKey);
   const failed = await readFailedLedger(engine, opts.provider, sourceId);
+  /** The write requests of a conversation whose last ingest ended before they were published. */
+  const pending = await readLedger<{ requests: string[] }>(engine, pendingKey);
   const saveLedgers = async () => {
     await engine.setConfig(syncedKey, JSON.stringify(synced));
     await engine.setConfig(failedKey, JSON.stringify(failed));
+    await engine.setConfig(pendingKey, JSON.stringify(pending));
   };
   const stopBefore = watermark ? subtractDays(watermark, windowDays, now) : undefined;
 
@@ -323,6 +327,7 @@ export async function runConnectorSync(
   // conversation it no longer contains cannot be archived any more.
   if (opts.full && !listErrored && !opts.dryRun) {
     base.gone = dropUnlisted(failed, stubs);
+    dropUnlisted(pending, stubs);
     if (base.gone.length) await saveLedgers();
   }
 
@@ -460,11 +465,13 @@ export async function runConnectorSync(
           // request (transcripts ingest derives its id), and until then the conversation holds the watermark.
           if (session?.pending) {
             base.pending.push(stub.id);
+            pending[stub.id] = { requests: session.pending };
             if (!retryIds.has(stub.id)) blockingFailures++;
             continue;
           }
           if (stub.updatedAt) synced[stub.id] = stub.updatedAt;
           delete failed[stub.id];
+          delete pending[stub.id];
         }
         if (r.driftFiles > 0) anyDrift = true;
         opts.onProgress?.({ phase: 'ingest', listed: stubs.length, fetched, imported: importedTotal });

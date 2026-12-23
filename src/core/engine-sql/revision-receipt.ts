@@ -558,13 +558,14 @@ export async function readHeldSlugReachSql(engine: BrainEngine, sourceId: string
  * bring into a source. A row that says nothing about a failure is left out, unless its text does not look like a record at all.
  */
 export async function readConversationLedgersSql(engine: BrainEngine, sourceId: string): Promise<{ connector: string[]; archive: Array<{ key: string; value: string }> }> {
-  const failed = `.source.${sourceId}.failed`;
+  const source = `.source.${sourceId}.`;
   const archive = `${BULK_CONFIG_EXCLUDED_PREFIX}${sourceId}.`;
   const rows = await engine.executeRaw<{ key: string; value: string; archive: boolean }>(
     `SELECT key, value, starts_with(key, $2) AS archive FROM config
-     WHERE (starts_with(key, 'connectors.') AND right(key, length($1)) = $1 AND value <> '')
-        OR (starts_with(key, $2) AND (value LIKE '%"held"%' OR value LIKE '%"unsaved"%' OR value NOT LIKE '{"%}'))`,
-    [failed, archive],
+     WHERE (starts_with(key, 'connectors.') AND right(key, length($1) + 6) = $1 || 'failed' AND value <> '')
+        OR (starts_with(key, 'connectors.') AND right(key, length($1) + 7) = $1 || 'pending' AND value <> '')
+        OR (starts_with(key, $2) AND (value LIKE '%"held"%' OR value LIKE '%"unsaved"%' OR value LIKE '%"pending"%' OR value NOT LIKE '{"%}'))`,
+    [source, archive],
   );
   return {
     connector: rows.filter((row) => !row.archive).map((row) => row.value),
@@ -589,6 +590,18 @@ export async function readConversationPagesSql(
   );
 }
 
+/** Those of the write requests a connector, chat or archive import was still waiting for that are not known to be committed. */
+export async function readUncommittedRequestsSql(engine: BrainEngine, sourceId: string, sourceIncarnation: string, requests: string[]): Promise<Set<string>> {
+  if (requests.length === 0) return new Set();
+  const committed = await engine.executeRaw<{ request: string }>(
+    `SELECT request_id::text AS request FROM persistence_requests
+     WHERE source_id = $1 AND source_incarnation = $2::uuid AND state = 'committed' AND request_id::text = ANY($3::text[])`,
+    [sourceId, sourceIncarnation, requests],
+  );
+  const done = new Set(committed.map((row) => row.request));
+  return new Set(requests.filter((request) => !done.has(request)));
+}
+
 /**
  * Writes whose text a page does not show although gbrain accepted it: one that is not published yet, and an import by a
  * connector, a chat-history sync or the conversation archive that ended without being saved after its run had moved on, until a
@@ -600,14 +613,14 @@ async function readUnsavedWritesSql(engine: BrainEngine, sourceId: string, sourc
      FROM persistence_requests r
      WHERE r.source_id = $1 AND r.source_incarnation = $2::uuid AND r.state <> 'committed'
        AND (r.state NOT IN ('failed','conflict','cancelled')
-         OR (r.client_request_id LIKE 'transcript-%' AND NOT EXISTS (
+         OR (r.operation = 'put_page' AND r.client_request_id ~ '^transcript-[0-9a-f]{40}-[0-9]+$' AND NOT EXISTS (
            SELECT 1 FROM persistence_requests n
            WHERE n.source_id = r.source_id AND n.source_incarnation = r.source_incarnation AND n.slug = r.slug AND n.sequence > r.sequence
-             AND n.state = 'committed' AND n.client_request_id LIKE 'transcript-%'))
-         OR (r.operation = 'submit_job' AND r.intent->>'kind' = 'connector_v2_import' AND NOT EXISTS (
+             AND n.state = 'committed' AND n.operation = 'put_page' AND n.client_request_id ~ '^transcript-[0-9a-f]{40}-[0-9]+$'))
+         OR (r.operation = 'submit_job' AND r.intent->>'kind' IN ('connector_v2_import','connector_v2_delete') AND NOT EXISTS (
            SELECT 1 FROM persistence_requests n
            WHERE n.source_id = r.source_id AND n.source_incarnation = r.source_incarnation AND n.slug = r.slug AND n.sequence > r.sequence
-             AND n.state = 'committed' AND n.operation = 'submit_job' AND (n.intent IS NULL OR n.intent->>'kind' = 'connector_v2_import'))))`,
+             AND n.state = 'committed' AND n.operation = 'submit_job' AND n.intent->>'kind' IN ('connector_v2_import','connector_v2_delete'))))`,
     [sourceId, sourceIncarnation],
   );
 }

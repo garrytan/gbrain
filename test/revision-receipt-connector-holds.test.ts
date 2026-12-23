@@ -211,7 +211,7 @@ for (const backend of testBackends()) for (const provider of ['chatgpt', 'claude
       failing.delete('c-1');
       await run();
       expect(await receipt(engine, 'default', [one!])).toEqual(passes(one!) as never);
-      // The sync is told that the write is accepted, so it records no failure when the write ends without being saved.
+      // The sync is told that the write is accepted, so it records only what it waits for when the write ends without being saved.
       newer.add('c-2');
       await failAfterAnswer(engine, async () => {
         expect((await run(200)).pending).toEqual(['c-2']);
@@ -219,6 +219,13 @@ for (const backend of testBackends()) for (const provider of ['chatgpt', 'claude
       });
       expect(Object.keys(JSON.parse((await engine.getConfig(`connectors.${provider}.source.default.failed`))!))).toEqual(['c-never']);
       expect(await receipt(engine, 'default', [two!])).toEqual({ verdict: 'incomplete', paths: [[two, 'held', 'import_not_saved']], holds: [[two, 'import_not_saved']] } as never);
+      // Neither another write to the page nor a journal without that write says that the messages were saved.
+      const tagged = await submitPageMutation(ctx, { operation: 'add_tag', params: { slug: two!, tag: 'example', request_id: `transcript-${'0'.repeat(40)}-0` }, waitMs: 30_000 });
+      expect(tagged.state).toBe('committed');
+      await settle(engine);
+      expect(await receipt(engine, 'default', [two!])).toMatchObject({ verdict: 'incomplete', holds: [[two, 'import_not_saved']] });
+      await journal(engine, "DELETE FROM persistence_requests WHERE source_id = $1 AND state = 'failed'", ['default']);
+      expect(await receipt(engine, 'default', [two!])).toMatchObject({ verdict: 'incomplete', holds: [[two, 'import_not_saved']] });
       expect(await receipt(engine, 'default', [one!])).toEqual(passes(one!) as never);
       expect((await run()).pending).toEqual([]);
       expect(await receipt(engine, 'default', [two!])).toEqual(passes(two!) as never);
@@ -241,6 +248,12 @@ for (const backend of testBackends()) {
         if (writeWaitMs === undefined) await settle(engine);
         return result;
       };
+      // A day that was never written has no page, and the ledger still says that it is missing from the source.
+      installFaultHook((point) => { if (point === 'consumer:preparing') throw new Error('synthetic'); });
+      const first = await run().finally(() => installFaultHook(undefined));
+      expect(first.days.filter((day) => day.status === 'error')).toHaveLength(2);
+      await journal(engine, "DELETE FROM persistence_requests WHERE source_id = $1 AND state = 'failed'", ['default']);
+      expect((await receipt(engine, 'default')).holds).toEqual([['unbound-hold', first.days.find((day) => day.status === 'error')!.code]] as never);
       expect((await run()).errors).toEqual([]);
       const pages = await engine.executeRaw<{ slug: string; body: string }>("SELECT slug, compiled_truth AS body FROM pages WHERE slug LIKE 'conversations/codex/%'");
       const [one, two] = ['rollout-one', 'rollout-two'].map((key) => pages.find((page) => page.body.includes(`question ${key}`))!.slug);
@@ -252,13 +265,15 @@ for (const backend of testBackends()) {
       expect(await receipt(engine, 'default', [two!])).toEqual(passes(two!) as never);
       expect((await run()).written).toBe(1);
       expect(await receipt(engine, 'default', [one!])).toEqual(passes(one!) as never);
-      // The run is told that the write is accepted, so its ledger never hears that it ended without being saved.
+      // The run is told that the write is accepted, so nothing records that it ended without being saved.
       later = 2;
       await failAfterAnswer(engine, async () => {
         expect(await run(undefined, 200)).toMatchObject({ accepted: 1, errors: [] });
         expect(await receipt(engine, 'default', [one!])).toMatchObject({ verdict: 'incomplete', holds: [[one, 'write_not_published']] });
       });
       expect(await receipt(engine, 'default', [one!])).toEqual({ verdict: 'incomplete', paths: [[one, 'held', 'import_not_saved']], holds: [[one, 'import_not_saved']] } as never);
+      await journal(engine, "DELETE FROM persistence_requests WHERE source_id = $1 AND state = 'failed'", ['default']);
+      expect(await receipt(engine, 'default', [one!])).toMatchObject({ verdict: 'incomplete', holds: [[one, 'import_not_saved']] });
       expect(await receipt(engine, 'default', [two!])).toEqual(passes(two!) as never);
       expect((await run()).written).toBe(1);
       expect(await receipt(engine, 'default', [one!])).toEqual(passes(one!) as never);
@@ -342,6 +357,27 @@ for (const backend of testBackends()) {
         await withPausedOwnerBudget(run).catch(() => undefined);
         expect(await receipt(engine, f.id, [issue(1)])).toMatchObject({ verdict: 'incomplete', holds: [[issue(1), 'write_not_published']] });
       });
+      const unsaved = { verdict: 'incomplete', paths: [[issue(1), 'held', 'import_not_saved']], holds: [[issue(1), 'import_not_saved']] };
+      expect(await receipt(engine, f.id, [issue(1)])).toEqual(unsaved as never);
+      // Without the connector's own list the journal still says so, for an item to delete too, and a later job of another kind changes nothing.
+      const [state] = await engine.executeRaw<{ fingerprint: string; keys: string }>("SELECT fingerprint, completed_keys::text AS keys FROM op_checkpoints WHERE op = 'managed-connector-state' AND completed_keys::text LIKE '%' || $1 || '%'", [issue(1)]);
+      const list = (keys: string) => engine.executeRaw("UPDATE op_checkpoints SET completed_keys = $2::text::jsonb WHERE op = 'managed-connector-state' AND fingerprint = $1", [state!.fingerprint, keys]);
+      const saved = JSON.parse(state!.keys) as [Record<string, unknown>];
+      expect(saved[0].pending).toHaveLength(1);
+      await list(JSON.stringify([{ ...saved[0], pending: [] }]));
+      const other = randomUUID();
+      await journal(engine,
+        `INSERT INTO persistence_requests (id, principal_kind, principal_id, request_id, operation, source_id, source_incarnation, page_id, slug, digest, authority, state, intent, compacted, intent_bytes, terminal_reservation, completed_at)
+         SELECT $1::uuid, principal_kind, principal_id, $1::uuid, 'submit_job', source_id, source_incarnation, page_id, slug, 'digest', authority, 'committed', NULL, true, 0, 0, now()
+         FROM persistence_requests WHERE source_id = $2 AND state = 'failed'`, [other, f.id]);
+      for (const kind of ['connector_v2_delete', 'connector_v2_import']) {
+        await journal(engine, "UPDATE persistence_requests SET intent = jsonb_set(intent, '{kind}', to_jsonb($2::text)) WHERE source_id = $1 AND state = 'failed'", [f.id, kind]);
+        expect(await receipt(engine, f.id, [issue(1)])).toEqual(unsaved as never);
+      }
+      await journal(engine, 'DELETE FROM persistence_requests WHERE id = $1::uuid', [other]);
+      await list(state!.keys);
+      // Compaction takes the write's intent out of the journal, and the connector still waits for that write.
+      await journal(engine, "UPDATE persistence_requests SET intent = NULL, compacted = true WHERE source_id = $1 AND state = 'failed'", [f.id]);
       expect(await receipt(engine, f.id, [issue(1)])).toEqual({ verdict: 'incomplete', paths: [[issue(1), 'held', 'import_not_saved']], holds: [[issue(1), 'import_not_saved']] } as never);
       expect(await receipt(engine, f.id, [issue(2)])).toEqual(passes(2) as never);
       await run();

@@ -6,7 +6,8 @@
 import { readConnectorCursorState } from '../connectors/item-holds-store.ts';
 import type { ItemHoldRecord } from '../connectors/item-holds.ts';
 import type { BrainEngine } from '../engine.ts';
-import { readConversationLedgersSql, readConversationPagesSql, readHeldSlugReachSql, UNBOUND_HOLD_PATH, type SourceReceiptRow, type SyncHoldRecordRow } from '../engine-sql/revision-receipt.ts';
+import { readConversationLedgersSql, readConversationPagesSql, readHeldSlugReachSql, readUncommittedRequestsSql, UNBOUND_HOLD_PATH, type SourceReceiptRow, type SyncHoldRecordRow } from '../engine-sql/revision-receipt.ts';
+import { CHECKPOINT_SLUG, readManagedConnectorState } from '../persistence/connector-state.ts';
 import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
 import { transcriptFullId } from '../transcripts/types.ts';
 
@@ -25,7 +26,7 @@ const hold = (reason_code: string, slug: string | null, reach?: { slugs: string[
 
 /** The source's failing and held connector items and conversations; one that no page can be ruled out for when a record of them cannot be read here. */
 export async function readConnectorHolds(engine: BrainEngine, source: SourceReceiptRow): Promise<SyncHoldRecordRow[]> {
-  return (await Promise.all([readItemHolds(engine, source), readConversationHolds(engine, source.id)])).flat();
+  return (await Promise.all([readItemHolds(engine, source), readConversationHolds(engine, source)])).flat();
 }
 
 const record = (text: string): Record<string, unknown> | null => {
@@ -38,33 +39,41 @@ const record = (text: string): Record<string, unknown> | null => {
   }
 };
 
+/** Why an entry's text is not in its page: a failure with its code, or the write requests its import was still waiting for. */
+const reasonOf = (entry: unknown): { code: string; requests?: string[] } => {
+  const { code, requests } = (entry ?? {}) as { code?: unknown; requests?: unknown };
+  if (Array.isArray(requests) && requests.length > 0) return { code: 'import_not_saved', requests: requests.map(String) };
+  return { code: typeof code === 'string' && code ? code : 'conversation_not_saved' };
+};
+
 /**
  * Conversations a chat-history sync or the conversation archive could not save. Their pages are found by what the import
  * recorded in them. One with no page was never saved, so it counts against the whole source and not against another page.
  */
-async function readConversationHolds(engine: BrainEngine, sourceId: string): Promise<SyncHoldRecordRow[]> {
+async function readConversationHolds(engine: BrainEngine, { id: sourceId, incarnation }: SourceReceiptRow): Promise<SyncHoldRecordRow[]> {
   const ledgers = await readConversationLedgersSql(engine, sourceId);
-  const missing: Array<{ code: string; slug: string | null; session?: string; hash?: string; stem?: string }> = [];
+  const known: Array<{ code: string; slug: string | null; session?: string; hash?: string; stem?: string; requests?: string[] }> = [];
   for (const text of ledgers.connector) {
-    const failed = record(text);
-    if (!failed) return [hold('connector_state_unreadable', null)];
-    for (const [id, entry] of Object.entries(failed)) {
-      const code = (entry as { code?: unknown } | null)?.code;
-      missing.push({ code: typeof code === 'string' && code ? code : 'conversation_not_saved', slug: null, session: id, hash: transcriptFullId(id) });
+    const conversations = record(text);
+    if (!conversations) return [hold('connector_state_unreadable', null)];
+    for (const [id, entry] of Object.entries(conversations)) {
+      known.push({ ...reasonOf(entry), slug: null, session: id, hash: transcriptFullId(id) });
     }
   }
   for (const { key, value } of ledgers.archive) {
     const day = record(value);
     const [harness, hash, date] = key.split('.');
     if (!day || !harness || !hash || !date) return [hold('archive_state_unreadable', null)];
-    const held = (day.held ?? day.unsaved) as { code?: unknown } | null | undefined;
-    if (!held) continue;
-    missing.push({
-      code: typeof held.code === 'string' && held.code ? held.code : 'conversation_not_saved',
+    const unsaved = day.held ?? day.unsaved ?? day.pending;
+    if (!unsaved) continue;
+    known.push({
+      ...reasonOf(unsaved),
       slug: typeof day.slug === 'string' && day.slug ? day.slug : null,
       stem: `${harness}-${hash}-d${date.replaceAll('-', '')}`,
     });
   }
+  const uncommitted = await readUncommittedRequestsSql(engine, sourceId, incarnation, known.flatMap((k) => k.requests ?? []));
+  const missing = known.filter((k) => !k.requests || k.requests.some((request) => uncommitted.has(request)));
   if (missing.length === 0) return [];
   const named = <K extends 'session' | 'hash' | 'stem' | 'slug'>(key: K) => [...new Set(missing.flatMap((m) => m[key] ?? []))];
   const [pages, reach] = await Promise.all([
@@ -93,7 +102,12 @@ async function readItemHolds(engine: BrainEngine, source: SourceReceiptRow): Pro
   }
   // Not even a source that never finished a sync is excused: a sync that brought in only part of its items leaves no finish time.
   if (state === null) return [hold('connector_state_not_found', null)];
-  const items = Object.values((state.item_holds as { items?: Record<string, ItemHoldRecord> } | undefined)?.items ?? {});
+  const { pending } = await readManagedConnectorState(engine, source.id, source.incarnation);
+  const uncommitted = await readUncommittedRequestsSql(engine, source.id, source.incarnation, pending.map(({ requestId }) => requestId));
+  const items: Array<{ code: string; slug: string | null }> = [
+    ...Object.values((state.item_holds as { items?: Record<string, ItemHoldRecord> } | undefined)?.items ?? {}),
+    ...pending.filter(({ itemRef, requestId }) => itemRef !== CHECKPOINT_SLUG && uncommitted.has(requestId)).map(({ itemRef }) => ({ code: 'import_not_saved', slug: itemRef })),
+  ];
   const reach = await readHeldSlugReachSql(engine, source.id, [...new Set(items.flatMap(({ slug }) => slug ?? []))]);
   return items.map(({ code, slug }) => hold(code, slug, slug ? reach.get(slug) : undefined));
 }
