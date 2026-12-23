@@ -9,7 +9,7 @@
 - A fact saved for a page's own file, such as `alice-example.md`, also shows on that page once the page exists.
 - When two pages fit a file name, `remember` refuses and lists both, also for names with letters such as `東京-example.md`. Those were saved without saying so and showed on neither page.
 - A fact you withdrew or purged stays gone, also when it is saved again under the new way of keeping names.
-- A page rule on `d` also covers facts saved for `D++`, and moves them to that page, as before. The same goes for a rule on `guide-md` and facts saved for `guide.md`.
+- A page rule on `d` also covers facts saved for `D++`, and moves them to that page, unless `D++` has a page of its own. The same goes for a rule on `guide-md` and facts saved for `guide.md`.
 - Everything a name found before is still found by that name.
 - Facts that already ended up on a wrong page before this release are not moved back. Withdraw one with `gbrain forget <id>` and save it again for the right name.
 - A name with a folder in front, such as `projects/C++`, is a page address and works as before: it means the page `projects/c`.
