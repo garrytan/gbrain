@@ -441,8 +441,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   // never a wrong posture — and the engine is already connected by the time
   // serve reaches this call.
   bootPhase('writeback_config');
-  // F4 status-only mode: never touch the lazy engine at boot (its gated
-  // reconnect belongs to tool calls and watchForRelease).
+  // F4 status-only mode: boot never touches the lazy engine; tool calls and watchForRelease reconnect it.
   const statusMode = statusModeOf(engine);
   const writeback = statusMode ? null : (await resolveAgentWriteback(engine, config)).bundle;
   const writebackOpts = writeback ? await stdioAmbientOpts(engine, writeback, session.allowedOps, opts.stdioMember) : null;
@@ -687,9 +686,8 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       ? `[gbrain-serve] STATUS-ONLY: ${statusHeadline(statusMode)} Serving gbrain_status; the full tool list returns once the brain opens. Supervisors: --fail-fast exits instead.\n`
       : '[gbrain-serve] DEGRADED: database unreachable at startup — tool calls return classified errors (GBRAIN_DB_ACCESS) and the server reconnects automatically. Fix: gbrain db-repair. Kill switch: GBRAIN_SERVE_DEGRADED=0.\n');
     onEngineRecovered(engine, () => {
-      // A reconnect can complete while shutdown is already draining (stdin
-      // EOF during the attempt) — booting IPC/sweep on an exiting process
-      // would leak a socket binding past the shutdown close.
+      // A reconnect can complete while shutdown is already draining (stdin EOF during the attempt):
+      // booting IPC/sweep on an exiting process would leak a socket binding past the shutdown close.
       if (isShuttingDown()) return;
       process.stderr.write('[gbrain-serve] RECOVERED: database reachable — full service restored.\n');
       // Refresh clients holding the degraded (gate-hidden) tool catalog.
