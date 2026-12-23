@@ -720,7 +720,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
   const replays: ReplayRecord[] = [];
   let resumedState: PurgeReplayState | null = null;
   if (input.lines) {
-    // A backup from before migration v360 is replayed before it migrates, so the record of a page purge gets its item columns here; the migration runs the same statements again.
+    // A backup from before migration v361 is replayed before it migrates, so the record of a page purge gets its item columns here; the migration runs the same statements again.
     const [items] = await tx.executeRaw<{ missing: boolean }>(`SELECT to_regclass('page_purges') IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('page_purges') AND attname = 'item_keys' AND NOT attisdropped) AS missing`);
     if (items?.missing) for (const statement of PAGE_PURGE_ITEMS_STATEMENTS) await tx.executeRaw(statement);

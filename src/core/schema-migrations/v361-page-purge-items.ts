@@ -11,8 +11,8 @@ import { failClosedLedgerGuards } from '../guard-ledger-checks.ts';
 // any name and with any content. A purge recorded before this keeps what its page name says about the item: the name, and
 // the id's hash at the end of it. The guard function alone is replaced (re-creating its trigger would lock pages); a
 // guard another role owns is left and named, and a later migration run of its owner re-creates it. No page is touched.
-export const v360: Migration = {
-  version: 360,
+export const v361: Migration = {
+  version: 361,
   name: 'page_purge_items',
   idempotent: true,
   sql: PAGE_PURGE_ITEMS_STATEMENTS.join(';\n'),

@@ -20,7 +20,7 @@ const SCOPE_PAGE_MARKER = "source_markdown_slug, '') = 'memory/scope'";
 /**
  * Each guard, the ledger whose check marks its current body, that body, and for a guard a later migration changed again
  * a text only its current body holds (GBRA-574 v321: the facts guards' name-key branch; v350 for the two withdrawal guards:
- * their scope-page arm), so the migration run of a role that owns it re-creates it too. `reads` is what the body calls (v360: the item ids of a purge).
+ * their scope-page arm), so the migration run of a role that owns it re-creates it too. `reads` is what the body calls (v361: the item ids of a purge).
  */
 const LEDGER_GUARDS: ReadonlyArray<{ name: string; ledger: string; sql: string; marker?: string; reads?: readonly string[] }> = [
   { name: 'gbrain_refuse_purged_fact', ledger: 'fact_purges', sql: REFUSE_PURGED_FACT_FUNCTION_SQL, marker: 'unbacked_page' },

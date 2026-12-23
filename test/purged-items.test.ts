@@ -19,7 +19,7 @@ import { purgeLinesFromDatabase, purgeMirrorPath, readPurgeMirror, replayPurges 
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { readPagePurgeTombstones } from '../src/core/persistence/page-purge.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { v360 } from '../src/core/schema-migrations/v360-page-purge-items.ts';
+import { v361 } from '../src/core/schema-migrations/v361-page-purge-items.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState, truncateCascade } from './helpers/reset-pglite.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -136,7 +136,7 @@ for (const backend of testBackends()) describe(`[${backend}] a purged item`, () 
     await engine.executeRaw('INSERT INTO page_purges(source_id, content_hash, slug) VALUES($1, $2, $3)', [S, 'old-hash', slug]);
     expect(await save(renamed, page(fm, 'Changed', 'edited'))).toBe('imported');
     await engine.executeRaw('DELETE FROM pages WHERE slug = $1', [renamed]);
-    for (let i = 0; i < 2; i++) { await engine.runMigration(360, v360.sql!); await v360.handler!(engine); }
+    for (let i = 0; i < 2; i++) { await engine.runMigration(361, v361.sql!); await v361.handler!(engine); }
     expect(await save(renamed, page(fm, 'Changed', 'edited'))).toBe('purged_content');
     expect(await save(`${slug.slice(0, -8)}ffffffff`, page(fm.replace('ev1', 'ev2'), 'Other', 'other'))).toBe('imported');
   }, 60_000);
@@ -147,7 +147,7 @@ for (const backend of testBackends()) describe(`[${backend}] a purged item`, () 
     await engine.executeRaw('ALTER TABLE page_purges DISABLE TRIGGER page_purges_keep_item_keys');
     await engine.executeRaw('INSERT INTO page_purges(source_id, content_hash, slug) VALUES($1, $2, $3)', [S, 'old-hash', old.slug]);
     await engine.executeRaw('ALTER TABLE page_purges ENABLE TRIGGER page_purges_keep_item_keys');
-    for (let i = 0; i < 2; i++) { await engine.runMigration(360, v360.sql!); await v360.handler!(engine); }
+    for (let i = 0; i < 2; i++) { await engine.runMigration(361, v361.sql!); await v361.handler!(engine); }
     await engine.executeRaw('DELETE FROM pages WHERE slug = $1', [old.slug]);
     expect(await save(old.renamed, page(fresh, 'Another person renamed', 'hello again'))).toBe('imported');
     expect(await save(old.slug, page(old.fm, 'Changed', 'edited'))).toBe('purged_content');
@@ -159,7 +159,7 @@ for (const backend of testBackends()) describe(`[${backend}] a purged item`, () 
     await engine.executeRaw('INSERT INTO page_purges(source_id, content_hash, slug) VALUES($1, $2, $3)', [S, 'old-hash', slug]);
     await engine.executeRaw('ALTER TABLE page_purges ENABLE TRIGGER page_purges_keep_item_keys');
     expect(await save(slug, '---\ntype: note\ntitle: Mine\n---\n\nMy own note.\n')).toBe('imported');
-    for (let i = 0; i < 2; i++) { await engine.runMigration(360, v360.sql!); await v360.handler!(engine); }
+    for (let i = 0; i < 2; i++) { await engine.runMigration(361, v361.sql!); await v361.handler!(engine); }
     expect(await save(renamed, page(fm, 'Changed', 'edited'))).toBe('purged_content');
     expect(await live()).toEqual([slug]);
   }, 60_000);
