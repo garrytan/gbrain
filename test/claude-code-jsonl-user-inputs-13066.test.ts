@@ -2586,6 +2586,32 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
           questions: [{ question: 'Approve release?', options: [{ label: 'Yes' }, { label: 'No' }] }],
         }),
         toolResultLine('ask-typed-note-sub', 'The user answered: "Approve release?"="Not now" notes: later.'),
+        toolUseLine('ask-ambig-note-delim', 'AskUserQuestion', {
+          questions: [
+            {
+              question: 'Ambiguous prose note delimiter?',
+              multiSelect: true,
+              options: [{ label: 'Timeline' }, { label: '4000 people slept in tents' }],
+            },
+          ],
+        }),
+        toolResultLine(
+          'ask-ambig-note-delim',
+          'The user answered: "Ambiguous prose note delimiter?"="Timeline, 4000 people slept in tents" notes: Please add "timeline" notes: later.',
+        ),
+        toolUseLine('ask-trailing-label-after-note', 'AskUserQuestion', {
+          questions: [
+            {
+              question: 'Label after embedded notes text?',
+              multiSelect: true,
+              options: [{ label: 'Timeline' }, { label: '4000 people slept in tents' }],
+            },
+          ],
+        }),
+        toolResultLine(
+          'ask-trailing-label-after-note',
+          'The user answered: "Label after embedded notes text?"="Timeline, Please add "x" notes: ok, 4000 people slept in tents".',
+        ),
         // 5. Leading-comma multi-select label and trailing non-breaking space (\u00a0) label
         toolUseLine('ask-lead-comma', 'AskUserQuestion', {
           questions: [

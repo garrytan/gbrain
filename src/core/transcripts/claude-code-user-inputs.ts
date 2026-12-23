@@ -656,39 +656,34 @@ function cleanExpectedAnswerSlice(
     if (fullFilter && fullFilter.keptAnswer === '') {
       return { answer: fullInner! };
     }
-    const splitPositions: number[] = [];
+    const validSplits: number[] = [];
+    let sawSplit = false;
     ASK_QUOTED_TAIL_SPLIT_RE.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = ASK_QUOTED_TAIL_SPLIT_RE.exec(rest)) !== null) {
-      splitPositions.push(m.index);
+      sawSplit = true;
+      if (!splitInsideAnyLabel(rest, m.index, libraryOptionLabels)) {
+        validSplits.push(m.index);
+        if (validSplits.length > 1) return null;
+      }
     }
-    if (splitPositions.length > 0) {
-      let rejectedSplit = false;
-      for (let i = splitPositions.length - 1; i >= 0; i--) {
-        const splitIdx = splitPositions[i]!;
-        if (splitInsideAnyLabel(rest, splitIdx, libraryOptionLabels)) {
-          rejectedSplit = true;
-          continue;
-        }
-        const mainPart = rest.slice(0, splitIdx).trim();
-        if (filterAssistantOptionLabels(mainPart, libraryOptionLabels, multiSelect).strippedLabels.length === 0) {
-          continue;
-        }
-        const tail = rest.slice(splitIdx + 1).trim();
-        if (UNCONSUMED_ASK_PAIR_RE.test(mainPart) || UNCONSUMED_ASK_PAIR_RE.test(tail)) return null;
-        const noteMatch = ASK_NOTE_LABEL_RE.exec(tail);
-        if (!noteMatch) return null;
-        const notePart = noteMatch[1]!.trim();
-        return { ...(mainPart ? { answer: mainPart } : {}), ...(notePart ? { note: notePart } : {}) };
-      }
-      if (fullFilter && fullFilter.strippedLabels.length > 0) {
-        return { answer: fullInner! };
-      }
-      if (rejectedSplit) {
-        return null;
-      }
-    } else if (fullFilter && fullFilter.strippedLabels.length > 0) {
+    if (validSplits.length === 1) {
+      const splitIdx = validSplits[0]!;
+      const mainPart = rest.slice(0, splitIdx).trim();
+      const tail = rest.slice(splitIdx + 1).trim();
+      if (UNCONSUMED_ASK_PAIR_RE.test(mainPart) || UNCONSUMED_ASK_PAIR_RE.test(tail)) return null;
+      const mainStripped = filterAssistantOptionLabels(mainPart, libraryOptionLabels, multiSelect).strippedLabels.length;
+      if (fullFilter && fullFilter.strippedLabels.length > mainStripped) return null;
+      const noteMatch = ASK_NOTE_LABEL_RE.exec(tail);
+      if (!noteMatch) return null;
+      const notePart = noteMatch[1]!.trim();
+      return { ...(mainPart ? { answer: mainPart } : {}), ...(notePart ? { note: notePart } : {}) };
+    }
+    if (fullFilter && fullFilter.strippedLabels.length > 0) {
       return { answer: fullInner! };
+    }
+    if (sawSplit) {
+      return null;
     }
   }
   const tailMatch = ASK_QUOTED_TAIL_RE.exec(rest);
