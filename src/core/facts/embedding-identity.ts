@@ -116,6 +116,19 @@ export async function effectsWithFactsToEmbed(engine: Pick<BrainEngine, 'execute
   return rows.map(row => row.id);
 }
 
+/**
+ * Of these facts, the ones the fact backfill leaves alone: the page's own embedding effect is queued or running and
+ * embeds them, or (`embedSkip`, for a run nobody asked for) the page is marked `embed_skip`.
+ */
+export async function factsTheBackfillLeaves(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, ids: readonly string[], embedSkip: boolean): Promise<Set<string>> {
+  const rows = await engine.executeRaw<{ id: string }>(`SELECT f.id::text AS id FROM facts f
+    JOIN pages p ON p.source_id=f.source_id AND p.slug=f.source_markdown_slug AND p.deleted_at IS NULL
+    WHERE f.source_id=$1 AND f.id=ANY($2::text[]::bigint[]) AND (($3::boolean AND COALESCE(p.frontmatter,'{}'::jsonb) ? 'embed_skip')
+      OR p.id IN (SELECT (e.data->>'page_id')::int FROM persistence_effects e
+        WHERE e.source_id=$1 AND e.kind='embedding' AND e.state IN ('queued','running') AND e.data->>'page_id' IS NOT NULL))`, [sourceId, [...ids], embedSkip]);
+  return new Set(rows.map(row => row.id));
+}
+
 export interface OversizedFact { id: string; source_id: string; slug: string | null; tokens: number }
 
 export const OVERSIZED_SCAN_CAP = 10_000;

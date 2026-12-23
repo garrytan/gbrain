@@ -6,13 +6,14 @@
  * and returns before it embeds anything. This is the step that gives them one, right after the save.
  */
 import type { BrainEngine } from '../engine.ts';
-import { embed } from '../ai/gateway.ts';
 import { isEmbeddingZeroNormError } from '../ai/embedding-guard.ts';
 import { withAIInvocationPreflight } from '../ai/invocation-guard.ts';
 import { estimateTokens } from '../chunkers/token-estimate.ts';
+import { embedBatch } from '../embedding.ts';
 import { readFactsEmbeddingDim } from '../embedding-dim-check.ts';
 import { resolveMaxChunkTokens } from '../embedding-input-limit.ts';
 import { effectsWithFactsToEmbed, listPageFactsWithoutEmbedding } from '../facts/embedding-identity.ts';
+import { acquireFactBackfillLease, factBackfillLeaseUnavailable } from '../page-embedding-lease.ts';
 import type { FactEmbeddingInstall } from '../engine-members/part7-facts.ts';
 import type { PersistenceEffect } from './effect-model.ts';
 
@@ -44,10 +45,12 @@ export async function effectsWithPageFactWork(engine: BrainEngine, ids: readonly
 export interface PageFactEmbeddingOpts {
   signature: string;
   signal?: AbortSignal;
-  /** The embedder the effect worker was given; the gateway otherwise. */
+  /** The embedder the effect worker was given; `embedBatch` otherwise, which embeds with the model `signature` names. */
   embedding?: { embed: (texts: string[], options?: { abortSignal?: AbortSignal; maxRetries?: number }) => Promise<Float32Array[]> };
   /** Runs before every provider call: renews the effect's claim and re-checks that embedding is on. */
   beforeCall: () => Promise<void>;
+  /** Runs before each wait for a fact backfill batch: renews the effect's claim. */
+  whileWaiting: () => Promise<void>;
   /** Runs inside the install transaction: the effect still owns its claim and its source. */
   assertOwned: (tx: BrainEngine) => Promise<void>;
 }
@@ -60,16 +63,22 @@ export async function embedPageFacts(engine: BrainEngine, effect: PersistenceEff
   const maxTokens = resolveMaxChunkTokens();
   let installed = 0;
   let afterId = '0';
+  const next = (limit: number) => listPageFactsWithoutEmbedding(engine, { sourceId: effect.source_id, slug, model, dims, afterId, limit });
+  if (!(await next(1)).length) return 0;
+  // A backfill batch that started before this effect may be sending the same facts: read them again once it is done.
+  // One that starts later leaves them to this effect.
+  const backfill = await acquireFactBackfillLease(engine, effect.source_id, { signal: opts.signal, whileWaiting: opts.whileWaiting });
+  await backfill[Symbol.asyncDispose]();
+  if (backfill.busy) throw factBackfillLeaseUnavailable(effect.source_id, false);
   for (;;) {
-    const batch = await listPageFactsWithoutEmbedding(engine, { sourceId: effect.source_id, slug, model, dims, afterId, limit: PAGE_FACT_BATCH });
+    const batch = await next(PAGE_FACT_BATCH);
     if (!batch.length) return installed;
     afterId = batch[batch.length - 1]!.id;
     const rows = batch.filter(row => estimateTokens(row.fact) <= maxTokens);
     if (!rows.length) continue;
     const texts = rows.map(row => row.fact);
-    const vectors: (Float32Array | null)[] = await withAIInvocationPreflight(opts.beforeCall, () => opts.embedding
-      ? opts.embedding.embed(texts, { abortSignal: opts.signal, maxRetries: 0 })
-      : embed(texts, { abortSignal: opts.signal, maxRetries: 0, embeddingModel: model, dimensions: dims, inputType: 'document' }))
+    const vectors: (Float32Array | null)[] = await withAIInvocationPreflight(opts.beforeCall,
+      () => (opts.embedding?.embed ?? embedBatch)(texts, { abortSignal: opts.signal, maxRetries: 0 }))
       .catch((error: unknown) => {
         // #4616: a degenerate vector refuses only its own fact.
         if (isEmbeddingZeroNormError(error) && error.vectors.length === rows.length) return error.vectors;

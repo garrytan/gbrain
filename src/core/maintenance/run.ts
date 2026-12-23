@@ -443,7 +443,7 @@ async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: Abort
           if (left <= 0 || guardCapHit || combined.signal.aborted) break;
           const hitBefore = guardCapHit;
           try {
-            const facts = await embedStaleFacts(engine, { sourceId: source.id, yes: true, maxFacts: UPKEEP_FACTS_PER_SOURCE, maxCostUsd: left, signal: combined.signal });
+            const facts = await embedStaleFacts(engine, { sourceId: source.id, yes: true, unattended: true, maxFacts: UPKEEP_FACTS_PER_SOURCE, maxCostUsd: left, signal: combined.signal });
             spent += facts.cost_usd;
             if (facts.failures > 0 && !(guardCapHit && !hitBefore)) status = 'warn';
           } catch (error) {

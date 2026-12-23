@@ -800,11 +800,14 @@ async function embedSavedFacts(engine: BrainEngine, config: GBrainConfig, effect
   const claimLost = () => opError('write_claim_lost', 'The embedding claim changed.',
     `Another worker took over the embedding of ${slug} in source ${effect.source_id}; this attempt stops without installing vectors and the owning claim finishes it.`,
     { fix: effectStatusFix(effect) });
+  const renewClaim = async () => {
+    opts.signal?.throwIfAborted();
+    if (!await renewPersistenceEffectClaim(engine, effect, { direct: true })) throw claimLost();
+  };
   try {
-    await embedPageFacts(engine, effect, slug, { signature, signal: opts.signal, embedding: opts.embedding,
+    await embedPageFacts(engine, effect, slug, { signature, signal: opts.signal, embedding: opts.embedding, whileWaiting: renewClaim,
       beforeCall: async () => {
-        opts.signal?.throwIfAborted();
-        if (!await renewPersistenceEffectClaim(engine, effect, { direct: true })) throw claimLost();
+        await renewClaim();
         await assertEmbeddingEffectEnabled(engine, config);
         if (!opts.embedding) validateEmbeddingCreds();
       },
@@ -815,7 +818,7 @@ async function embedSavedFacts(engine: BrainEngine, config: GBrainConfig, effect
       } });
   } catch (error) {
     const lastAttempt = effect.attempts - (effect.data.embedding_retry_base ?? effect.data.embedding_attempt_base ?? 0) >= MAX_RATE_LIMIT_RETRIES;
-    if (opts.signal?.aborted || (error instanceof OperationError && error.code === 'write_claim_lost')
+    if (opts.signal?.aborted || (error instanceof OperationError && (error.code === 'write_claim_lost' || error.code === 'lock_busy'))
       || error instanceof EmbeddingDisabledError || error instanceof EmbeddingCredentialError
       || (!lastAttempt && (isEmbedRetriableError(error) || isTransientNetworkEmbedError(error) || transientDatabaseFailure(error)))) throw error;
     process.stderr.write(`[persistence] phase=embedding reason=page_facts_not_embedded source=${effect.source_id} slug=${slug} code=${error instanceof OperationError ? error.code : 'provider_or_store'}\n`);
