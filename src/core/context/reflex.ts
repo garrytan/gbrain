@@ -422,13 +422,12 @@ async function connectPostgresEngine(cfg: GBrainConfig | null): Promise<BrainEng
   return conn.pending ??= (async () => {
     try {
       const { createEngine } = await loadContextModule('src/core/engine-factory.ts', () => import('../engine-factory.ts'));
-      const { resolvePoolSize } = await loadContextModule('src/core/db.ts', () => import('../db.ts'));
       const engineConfig = {
         engine: 'postgres' as const,
         database_url: url,
         database_path: cfg?.database_path,
-        // A pool of its own: db.ts's shared one would move a turn still reading this brain to the next brain.
-        poolSize: resolvePoolSize(),
+        // A pool of its own: db.ts's shared one would move a turn still reading this brain to the next brain. The plugin's own adapter also defaults to 4.
+        poolSize: Math.max(0, parseInt(process.env.GBRAIN_POOL_SIZE ?? '', 10)) || 4,
       };
       const engine = await createEngine(engineConfig);
       await engine.connect(engineConfig);
