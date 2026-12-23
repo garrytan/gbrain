@@ -158,8 +158,8 @@ describe('legacy facts helpers on an unmanaged brain', () => {
       const brain = await unmanagedBrain(engine);
       const slug = 'people/carol-example';
       const fence = renderFactsTable([
-        { rowNum: 1, claim: 'Lives in the north district', kind: 'fact', confidence: 1, visibility: 'private', notability: 'medium', active: true },
-        { rowNum: 2, claim: 'Lives in the south district', kind: 'fact', confidence: 1, visibility: 'private', notability: 'medium', active: true },
+        { rowNum: 1, claim: 'Lives in the north district', kind: 'fact', confidence: 1, visibility: 'private', notability: 'medium', source: 'test', active: true },
+        { rowNum: 2, claim: 'Lives in the south district', kind: 'fact', confidence: 1, visibility: 'private', notability: 'medium', source: 'test', active: true },
       ] as never);
       await asCreator(engine, tx => tx.putPage(slug, { type: 'person', title: 'Carol', compiled_truth: `Profile\n\n${fence}` }, { sourceId: brain.sourceId }));
       const old = await creatorFact(brain, 'Lives in the north district', { entity: slug, rowNum: 1, page: slug });
