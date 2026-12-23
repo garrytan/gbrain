@@ -1,6 +1,6 @@
 /**
  * A forgotten or purged claim is kept by a fingerprint that ignores signs, so forgetting "margin was -12%" also ended
- * "margin was 12%", or refused to save it. The ledgers keep the claim's signs beside the fingerprint since v365. A row
+ * "margin was 12%", or refused to save it. The ledgers keep the claim's signs beside the fingerprint since v361. A row
  * from before that, or from a gbrain that does not know the column, still covers both.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -119,7 +119,7 @@ for (const backend of testBackends()) describe(`forgetting or purging a claim le
     expect(await saved(COMMA)).toBe('purged_content');
   }), 60_000);
 
-  // Rows as every gbrain before v365 wrote them: without the signs, so nobody can say which of the two was meant.
+  // Rows as every gbrain before v361 wrote them: without the signs, so nobody can say which of the two was meant.
   for (const version of ['', '_v1']) for (const claim of [NEGATIVE, POSITIVE]) test(`"${claim}" forgotten before the upgrade (fingerprint${version || ' v2'}) stays forgotten`, inHome(async () => {
     await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash) VALUES ('default', 'world', $1, gbrain_fact_fingerprint${version}($2))`, [ENTITY, claim]);
     expect((await engine.executeRaw<{ marks: string }>('SELECT marks FROM fact_withdrawals'))[0]!.marks).toBe('*');

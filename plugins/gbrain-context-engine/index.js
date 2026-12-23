@@ -9140,7 +9140,7 @@ function readLedgerMarksSql(l, text) {
   const schema = readSchemaVersion();
   return schema !== undefined && schema < LEDGER_MARKS_SINCE ? "true" : ledgerMarksSql(l, text);
 }
-var LEDGER_MARKS_SINCE = 365;
+var LEDGER_MARKS_SINCE = 361;
 var init_ledger_marks_read = __esm(() => {
   init_private_visibility();
   init_withdrawal_schema();

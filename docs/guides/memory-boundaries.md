@@ -537,7 +537,7 @@ too.
 A forget matches the claim without regard to capitals and most punctuation. A sign
 counts: a minus before a number, `<`, `>`, `$`, `%` and the mark between two
 numbers. So forgetting "is -5 degrees" leaves "is 5 degrees" alone, and that can
-still be saved. A claim forgotten or purged before migration v365 stays forgotten
+still be saved. A claim forgotten or purged before migration v361 stays forgotten
 with either sign, because gbrain did not record then which one was meant.
 
 If another fact differs only in other punctuation, such as "said no, more tests are
@@ -546,7 +546,7 @@ and names that fact's id. To end both, run it again with those ids,
 `gbrain forget <id> --also <id,id>` (`also` in the tools). To keep the other fact,
 first save it in other words with `remember` and `replaces`.
 
-While servers of different versions share one database, one from before v365 cannot
+While servers of different versions share one database, one from before v361 cannot
 tell the signs apart. What it forgets counts for both, and it treats a claim whose
 opposite was forgotten as forgotten too. If it is asked to forget "is 5 degrees"
 after "is -5 degrees" was forgotten, it fails with `storage_error` and saves

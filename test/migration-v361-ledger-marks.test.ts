@@ -1,5 +1,5 @@
 /**
- * v365: the withdrawal and purge ledgers keep a claim's signs. What was forgotten or purged before the upgrade stays so in
+ * v361: the withdrawal and purge ledgers keep a claim's signs. What was forgotten or purged before the upgrade stays so in
  * both spellings, a brain whose schema is replayed keeps its signed rows, and the SQL and JS readings of the signs agree.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -16,7 +16,7 @@ import { testBackends } from './helpers/test-backends.ts';
 const [NEGATIVE, POSITIVE] = ['Operating margin was -12% in 2026', 'Operating margin was 12% in 2026'];
 const LEDGERS = { fact_withdrawals: 'source_id, visibility, subject, fact_hash', fact_purges: 'source_id, visibility, subject, fact_hash', take_purges: 'source_id, subject, claim_hash' } as const;
 
-for (const backend of testBackends()) describe(`v365 fact ledger marks (${backend})`, () => {
+for (const backend of testBackends()) describe(`v361 fact ledger marks (${backend})`, () => {
   let engine: BrainEngine, close: () => Promise<void>, pageId: number;
   beforeAll(async () => {
     if (backend === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
@@ -56,7 +56,7 @@ for (const backend of testBackends()) describe(`v365 fact ledger marks (${backen
   const insertTake = (claim: string, n: number) => engine.executeRaw(`INSERT INTO takes(page_id, row_num, claim, kind, holder, weight) VALUES ($1, $2, $3, 'take', 'world', 0.5)`, [pageId, n, claim]);
 
   // v320 is before the migrations that re-create the guards (v321, v350) with the current body, which reads the new column.
-  for (const from of [320, 364]) test(`a brain at v${from} keeps every forget and purge for both spellings`, async () => {
+  for (const from of [320, 360]) test(`a brain at v${from} keeps every forget and purge for both spellings`, async () => {
     await engine.executeRaw('DELETE FROM facts');
     await rewind(from);
     await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash) VALUES ('default', 'world', 'companies/acme-example', gbrain_fact_fingerprint($1))`, [NEGATIVE]);
@@ -84,7 +84,7 @@ for (const backend of testBackends()) describe(`v365 fact ledger marks (${backen
     expect((await insertFact(POSITIVE))[0]!.expired).toBe(false);
     const before = await engine.executeRaw('SELECT subject, fact_hash, marks FROM fact_withdrawals ORDER BY 1, 2, 3');
     expect(before).toHaveLength(3);
-    for (const version of [148, 169, 174, 228, 264, 365]) {
+    for (const version of [148, 169, 174, 228, 264, 361]) {
       const migration = MIGRATIONS.find(m => m.version === version)!;
       await engine.transaction(tx => tx.runMigration(version, migration.sql));
       await migration.handler?.(engine);

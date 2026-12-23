@@ -49,8 +49,8 @@ CREATE TRIGGER fact_withdrawals_mark_unmarked BEFORE INSERT ON fact_withdrawals
 // already hold gets '*': it does not say which of the two was meant, so it keeps covering both, and nothing forgotten or
 // purged before the upgrade comes back. No fact, take or page is read or written. A guard another role owns keeps its
 // body, which ignores the signs and so still refuses both; the next migration run of its owner re-creates it.
-export const v365: Migration = {
-  version: 365,
+export const v361: Migration = {
+  version: 361,
   name: 'fact_ledger_marks',
   idempotent: true,
   sql: `

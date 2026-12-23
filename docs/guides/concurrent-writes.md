@@ -546,7 +546,7 @@ upgrade fall back to the source's whole withdrawal ledger (at most 256 claims).
 
 Fingerprints fold case, whitespace and punctuation (migration v174), so a
 punctuation or casing variant re-extracted from unchanged prose stays
-withdrawn. Since migration v365 each row also keeps the claim's signs (`marks`: a
+withdrawn. Since migration v361 each row also keeps the claim's signs (`marks`: a
 minus before a number, `<`, `>`, `$`, `%`, the mark between two numbers), and
 covers only a claim with the same ones; a row from before that, or from an older
 gbrain on the same database, has `marks = '*'` and covers every spelling.

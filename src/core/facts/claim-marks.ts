@@ -2,7 +2,7 @@
  * The marks in a claim that change a number or a comparison (#13216), in JavaScript and in SQL. `gbrain_fact_fingerprint`
  * turns them into spaces, so "is -5" and "is 5", or "< 5%" and "> 5%", share a fingerprint and are still two facts.
  * `claimMarks` and the SQL function `gbrain_fact_marks` must return the same text for every claim, because one writes the
- * withdrawal and purge ledgers and both read them (test/migration-v365-ledger-marks.test.ts). So neither uses a character
+ * withdrawal and purge ledgers and both read them (test/migration-v361-ledger-marks.test.ts). So neither uses a character
  * class whose meaning depends on a locale or a Unicode version: every class is a list of code points.
  */
 

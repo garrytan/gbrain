@@ -348,8 +348,8 @@ export function forwardReferenceGaps(probe: ProbeRow, dialect: ForwardReferenceB
   // page_candidates, columns only v333 adds, so a brain at v227-v333 would wedge on the replay.
   const needsWriteGateHoldsPageId = probe.write_gate_holds_exists
     && (!probe.write_gate_holds_page_id_exists || !probe.write_gate_holds_page_candidates_exists);
-  // v365: the guards that a migration between the brain's version and v365 re-creates (v318, v321, v350) read marks and
-  // call gbrain_fact_marks, so a later migration that writes a fact or a take before v365 would fail without them.
+  // v361: the guards that a migration between the brain's version and v361 re-creates (v318, v321, v350) read marks and
+  // call gbrain_fact_marks, so a later migration that writes a fact or a take before v361 would fail without them.
   const needsLedgerMarks = (probe.fact_withdrawals_exists && !probe.fact_withdrawals_marks_exists)
     || (probe.fact_purges_exists && !probe.fact_purges_marks_exists)
     || (probe.take_purges_exists && !probe.take_purges_marks_exists);
@@ -794,7 +794,7 @@ async function applyLaterColumnGaps(target: ForwardReferenceBootstrapTarget, gap
   }
 
   if (needsLedgerMarks) {
-    // Columns and function only, exactly as v365 adds them ('*' on every existing row: metadata only); v365 still runs
+    // Columns and function only, exactly as v361 adds them ('*' on every existing row: metadata only); v361 still runs
     // and owns the primary keys, the guards and the trigger for an older gbrain's withdrawals.
     await exec(`
       ALTER TABLE IF EXISTS fact_withdrawals ADD COLUMN IF NOT EXISTS marks TEXT NOT NULL DEFAULT '*';

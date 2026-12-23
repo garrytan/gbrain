@@ -59,7 +59,7 @@ let replayFault: PurgeReplayFault | null = null;
 /** Forced-probe seam (section 11): a deliberately broken replay the restore probes must catch. Null restores it. */
 export function __setPurgeReplayFaultForTests(fault: PurgeReplayFault | null): void { replayFault = fault; }
 
-/** `marks`: the signs of the purged claim; a line without them (written before v365) covers every spelling. */
+/** `marks`: the signs of the purged claim; a line without them (written before v361) covers every spelling. */
 export interface PurgeMirrorFact { fact_hash: string; marks?: string; visibility: string; subject: string; partial?: true }
 export interface PurgeMirrorIntent {
   kind: 'intent'; request: string; request_id: string; source_id: string; source_incarnation: string; scope: 'fact' | 'page';

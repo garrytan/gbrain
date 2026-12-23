@@ -4,7 +4,7 @@ important: data-loss
 ---
 
 **Forgetting or purging "margin was -12%" no longer takes "margin was 12%" with it.**
-<!-- behavior-change: forget_keeps_other_sign_v365 -->
+<!-- behavior-change: forget_keeps_other_sign_v361 -->
 
 ### Fixed
 - `gbrain forget`, the `forget` tool and `gbrain forget --purge` now tell two facts apart that differ only in a minus sign, `<`, `>`, `$`, `%` or the mark between two numbers. The other fact stays saved, also in the page's Facts table, and `remember` accepts it afterwards. Before, forgetting one ended the other or made gbrain refuse it for good. `gbrain delete <slug> --purge` works the same way and no longer stops with `purge_similar`. (#13216)

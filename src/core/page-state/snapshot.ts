@@ -8,7 +8,7 @@ import { rowToPage } from '../utils.ts';
 import type { GlobalPurgeMarker, PageSnapshot, PageSnapshotOptions, PageWithdrawal } from './types.ts';
 import { PageSnapshotAmbiguousError, REVISION_BACKFILL_PENDING } from './types.ts';
 
-/** A PageWithdrawal as JSON from a ledger subquery's `visibility`, `fact_hash`, `marks` and `at`. A row that covers every spelling carries no marks, so its JSON is what it was before v365. */
+/** A PageWithdrawal as JSON from a ledger subquery's `visibility`, `fact_hash`, `marks` and `at`. A row that covers every spelling carries no marks, so its JSON is what it was before v361. */
 export const ledgerRowSql = (extra = '') => `(jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,'withdrawn_at',at${extra && `,${extra}`}) || CASE WHEN marks='*' THEN '{}'::jsonb ELSE jsonb_build_object('marks',marks) END)`;
 
 /**

@@ -83,13 +83,13 @@ export function ownedMemoryPageRowSql(r: string): string {
 /**
  * Whether ledger row `l` (fact_withdrawals, fact_purges or take_purges) is about claim `text`, for two claims that share a
  * fingerprint: the fingerprint ignores signs, so "-12%" and "12%" share one, and `marks` holds the signs of the claim that
- * was forgotten or purged. '*' covers every spelling: rows from before the column (v365) and from a gbrain that does not know it.
+ * was forgotten or purged. '*' covers every spelling: rows from before the column (v361) and from a gbrain that does not know it.
  */
 export function ledgerMarksSql(l: string, text: string): string {
   return `(${l}.marks = '*' OR ${l}.marks = gbrain_fact_marks(${text}))`;
 }
 
-/** `alias.marks`, or '*' on a brain whose schema predates the column (v365), for a read that may run before the migration. */
+/** `alias.marks`, or '*' on a brain whose schema predates the column (v361), for a read that may run before the migration. */
 export function ledgerMarksColumnSql(alias: string): string {
   return `COALESCE(to_jsonb(${alias})->>'marks', '*')`;
 }

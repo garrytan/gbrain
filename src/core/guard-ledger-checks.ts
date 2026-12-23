@@ -14,12 +14,12 @@ import { REFUSE_PURGED_FACT_FUNCTION_SQL, REFUSE_PURGED_PAGE_FUNCTION_SQL, REFUS
 import { FACT_WITHDRAWAL_PRESERVE_FUNCTION_SQL } from './facts/withdrawal-schema.ts';
 import { DERIVATION_SCOPE_ENTRY_FUNCTION_SQL, REFUSE_PURGING_DERIVATION_FUNCTION_SQL } from './page-body/schema.ts';
 
-/** v365: a text only the bodies that tell claims apart by their signs hold (withdrawal-schema.ts ledgerMarksSql). */
+/** v361: a text only the bodies that tell claims apart by their signs hold (withdrawal-schema.ts ledgerMarksSql). */
 const MARKS_MARKER = 'gbrain_fact_marks(';
 
 /**
  * Each guard, the ledger whose check marks its current body, that body, and for a guard a later migration changed again
- * a text only its current body holds (v365 changed the four facts and takes guards last, after v321 and v350), so the migration run of a role that owns it re-creates it too.
+ * a text only its current body holds (v361 changed the four facts and takes guards last, after v321 and v350), so the migration run of a role that owns it re-creates it too.
  */
 const LEDGER_GUARDS: ReadonlyArray<{ name: string; ledger: string; sql: string; marker?: string }> = [
   { name: 'gbrain_refuse_purged_fact', ledger: 'fact_purges', sql: REFUSE_PURGED_FACT_FUNCTION_SQL, marker: MARKS_MARKER },
