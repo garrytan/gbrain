@@ -9586,7 +9586,11 @@ var init_link_ranking_policy = __esm(() => {
 });
 
 // src/core/entities/name-signs.ts
-var init_name_signs = () => {};
+var SIGNED_WORD, WORD;
+var init_name_signs = __esm(() => {
+  SIGNED_WORD = /[\p{L}\p{N}]+(?:\++(?![+\p{L}\p{N}])|#(?![\p{L}\p{N}]))/gu;
+  WORD = new RegExp(`${SIGNED_WORD.source}|[\\p{L}\\p{N}]+`, "gu");
+});
 
 // src/core/entities/resolve.ts
 function slugify(raw) {
@@ -13694,14 +13698,14 @@ ${payloadText(payload)}`.matchAll(re))
     return this.marked && turn.role === "assistant" ? withholdReply(turn) : turn;
   }
 }
-var LIBRARY_REPLY_WITHHELD = "[reply omitted: it followed text from a connected reference library]", withheld, withheldText = (turn) => withheld?.get(turn) ?? [], LIBRARY_SERVING_TOOL_RE, LIBRARY_LIST_TOOL_RE, SHELL_TOOL_RE, GAP, WORD, DASH, gbrainCommand = (verbs) => new RegExp(String.raw`(?:^|[^\w.-])${BINARY_NAME}\\?["']?(?:${GAP}(?=${DASH})${WORD}(?:${GAP}(?!${DASH})${WORD})?){0,16}?${GAP}\\?["']?(?:${verbs})(?=$|[\s"';|&)\\])`), LIBRARY_COMMAND_RE, LIBRARY_SEARCH_RE, LIBRARY_CITE_RE, FILTERED_RE, STDERR_REDIRECT_RE, LIBRARY_EXCERPT_RE, QUESTION_RE, HARNESS_LINE_RE, NOT_FOUND_RE, FILE_TOOL_RE, CALL_TYPE_RE, RESULT_TYPE_RE, SPILLED_OUTPUT_RE, RUNNING_HANDLE_RES, HANDLE_KEY_RE, FILE_PATH_RE, MAX_DEPTH = 6, isRec = (v) => typeof v === "object" && v !== null && !Array.isArray(v), str2 = (v) => typeof v === "string" && v ? v : null;
+var LIBRARY_REPLY_WITHHELD = "[reply omitted: it followed text from a connected reference library]", withheld, withheldText = (turn) => withheld?.get(turn) ?? [], LIBRARY_SERVING_TOOL_RE, LIBRARY_LIST_TOOL_RE, SHELL_TOOL_RE, GAP, WORD2, DASH, gbrainCommand = (verbs) => new RegExp(String.raw`(?:^|[^\w.-])${BINARY_NAME}\\?["']?(?:${GAP}(?=${DASH})${WORD2}(?:${GAP}(?!${DASH})${WORD2})?){0,16}?${GAP}\\?["']?(?:${verbs})(?=$|[\s"';|&)\\])`), LIBRARY_COMMAND_RE, LIBRARY_SEARCH_RE, LIBRARY_CITE_RE, FILTERED_RE, STDERR_REDIRECT_RE, LIBRARY_EXCERPT_RE, QUESTION_RE, HARNESS_LINE_RE, NOT_FOUND_RE, FILE_TOOL_RE, CALL_TYPE_RE, RESULT_TYPE_RE, SPILLED_OUTPUT_RE, RUNNING_HANDLE_RES, HANDLE_KEY_RE, FILE_PATH_RE, MAX_DEPTH = 6, isRec = (v) => typeof v === "object" && v !== null && !Array.isArray(v), str2 = (v) => typeof v === "string" && v ? v : null;
 var init_session_mark = __esm(() => {
   init_envelope_markers();
   LIBRARY_SERVING_TOOL_RE = /(?:^|[_.:/-])(?:query|search|recall|library_cite)$/;
   LIBRARY_LIST_TOOL_RE = /(?:^|[_.:/-])library_list$/;
   SHELL_TOOL_RE = /^(?:bash|shell|exec|exec_command|local_shell|run_shell_command|run_terminal_cmd|terminal|execute)$/i;
   GAP = String.raw`(?:[ \t]|\\\r?\n)+`;
-  WORD = String.raw`(?:\\?"[^"]*"|\\?'[^']*'|\\(?!["'])[^\r\n]|[^\s;|&"'\\])+`;
+  WORD2 = String.raw`(?:\\?"[^"]*"|\\?'[^']*'|\\(?!["'])[^\r\n]|[^\s;|&"'\\])+`;
   DASH = String.raw`\\?["']?-`;
   LIBRARY_COMMAND_RE = gbrainCommand("query|search|recall|ask|library|call|tools");
   LIBRARY_SEARCH_RE = gbrainCommand("query|search|recall|ask|call");
