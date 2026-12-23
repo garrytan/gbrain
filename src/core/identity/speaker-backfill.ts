@@ -21,6 +21,7 @@ import { NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE } from '../facts/au
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 import { prepareFileTarget, fileMatchesSnapshot } from '../persistence/page-prepare.ts';
+import { addsOnlyPageWrite } from '../persistence/pending-import.ts';
 import { maintenancePreflight, submitMaintenanceIntent, submitDatabaseMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
 import { isTerminal, type WriteRequest } from '../persistence/model.ts';
@@ -291,8 +292,12 @@ export async function prepareIdentityBackfill(engine: BrainEngine, row: WriteReq
       const bytes = readReviewedFile(target.path, m.source_id, item.slug);
       const content = spliceSpeakerOwnerFrontmatter(bytes, item.marker);
       if (!content || sha256(bytes) !== item.expected_file_sha || sha256(content) !== item.post_file_sha) throw drift(m.source_id, item.slug);
-      file = await prepareFileTarget(engine, row, snapshot, content);
+      file = await prepareFileTarget(engine, row, snapshot, content, undefined, { exactContent: true });
       if (!file || file.expectedBeforeHash !== item.expected_file_sha || file.content !== content) throw drift(m.source_id, item.slug);
+      const insertedLine = `speaker_owner: ${JSON.stringify({ label: item.marker.label, basis: item.marker.basis, turns: item.marker.turns, ...(item.marker.member && { member: item.marker.member }) })}`;
+      if (!await addsOnlyPageWrite(file.root, file.path, content, insertedLine)) {
+        file.unverifiedRawFrontmatter = true;
+      }
       file.publishMode = 0o600;
     }
   }

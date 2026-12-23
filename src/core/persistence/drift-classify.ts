@@ -413,7 +413,7 @@ export async function hasUnexportedDbMutation(
        AND (e.data->>'relative_path' = $6 OR right(COALESCE(e.data->>'relative_path',''), length($6)+1) = '/' || $6
             OR (
               NOT (e.data ? 'deleted_target')
-              AND COALESCE(e.data->>'version', '') <> '2'
+              AND COALESCE(e.data->>'version', '') NOT IN ('2', '4')
               AND (r.slug = $4 OR ($5::int IS NOT NULL AND r.page_id = $5::int)
                 OR COALESCE(e.data->>'source_scan', 'false') = 'true')
             )
@@ -432,7 +432,7 @@ export async function hasUnexportedDbMutation(
               AND (r.slug = $4 OR ($5::int IS NOT NULL AND r.page_id = $5::int)
                 OR e.data->'deleted_target'->>'relative_path' = $6 OR right(COALESCE(e.data->'deleted_target'->>'relative_path',''), length($6)+1) = '/' || $6)
             )
-            OR (e.data->>'version' = '2' AND (
+            OR (e.data->>'version' IN ('2', '4') AND (
               NOT (e.data ? 'targets') OR jsonb_typeof(e.data->'targets') IS DISTINCT FROM 'array'
               OR EXISTS (
                 SELECT 1 FROM jsonb_array_elements(e.data->'targets') t

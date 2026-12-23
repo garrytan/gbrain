@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { sizeStateField } from '../page-embedding-budget.ts';
-import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
+import { enterClaimStep, waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
 import { boundedReads } from './bounded-reads.ts';
 import { chunksEmbeddedAsIs } from './noop-kernel.ts';
 import { basename, dirname, join } from 'node:path';
@@ -35,6 +35,8 @@ import { prepareCanonicalProjections } from './canonical-projections.ts';
 import { sliceMemo } from './slice-memo.ts';
 import { foreignCheckout } from './git-durability-policy.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
+import { PUSH_SCAN_MAX_FILE_BYTES } from '../page-size-policy.ts';
+import { addsOnlyPageWrite } from './pending-import.ts';
 import { keptImportFile, lacksTag, secretOnlyInRawText, withCheckoutLineEndings } from './kept-import-file.ts';
 import { recordImportedFile } from './plain-directory-drift.ts';
 import { digest, sha256 } from './digest.ts';
@@ -351,8 +353,16 @@ export function screenSyncImport(input: SyncImportScreenInput): { screen: Import
       gateAllowed: gate => !gate.detectorError
         && !!matchTrustAllowRule(gateSource.allowRules, { sourceId: gateSource.sourceId, sourceUri: gateTrust!.origin?.source_uri ?? null, families: gate.families as never }) } : {}),
     ...(newerWorkingTree ? { published: () => {
+      if (bodyUnread(base!.page)) return false;
       const working = input.renamed ? null : readSyncFile(input.root, input.path);
-      return !!working && sha256(working) === input.rawHash && sameCanonicalImport(base!, parseMarkdown(working.toString('utf8'), `${slug}.md`, { activePack }));
+      if (!working || sha256(working) !== input.rawHash) return false;
+      const parsedWorking = parseMarkdown(working.toString('utf8'), `${slug}.md`, { activePack });
+      if (parsedWorking.typeExplicit !== true && base!.page.type) parsedWorking.type = base!.page.type;
+      keepStoredStamps(parsedWorking, base!.page);
+      return sameCanonicalImport(
+        { ...base!, page: { ...base!.page, frontmatter: withoutSafetyAssessments(base!.page.frontmatter ?? {}) } },
+        { ...parsedWorking, frontmatter: withoutSafetyAssessments(parsedWorking.frontmatter) },
+      );
     } } : {}) });
   return { screen, parsedInput, newerWorkingTree };
 }
@@ -718,6 +728,38 @@ async function applyManagedSyncCheckpoint(tx: BrainEngine, row: WriteRequest, p:
  * (#6513: gbrain's own writeback, published before the request that carried it settled); any other newer bytes are
  * refused, and the run holds the file `worktree_dirty` (sync-page-fault.ts `pinnedWorktreeConflict`).
  */
+async function prepareSyncCanonicalOverlay(
+  row: WriteRequest,
+  p: SyncIntent,
+  root: string,
+  writeThrough: boolean,
+  renderOverlay: () => string,
+  tags: string[],
+  ready: PreparedContentImport,
+  base: Snapshot,
+  activePack: ParseOpts['activePack'],
+  clock?: ClaimPhaseClock,
+): Promise<{ kept: Buffer | string | null; writeback: true; canonicalFile: string; unverifiedRaw: boolean } | { kept: Buffer | string | null; writeback: false; canonicalFile: null; unverifiedRaw: false }> {
+  // #13398: the note keeps its bytes; only what the page alone holds is added. An uncommitted file with a secret only its raw text shows stays for its owner to commit.
+  const kept = writeThrough
+    ? keptImportFile(Buffer.from(p.content!), { sourcePath: p.sourcePath!, slug: row.slug, page: ready.parsedPage!, beforeOverlay: ready.beforeOverlay, tags, snapshot: base, activePack, infers: false })
+    : null;
+  const renderedOverlay = typeof kept === 'string' ? renderOverlay() : null;
+  const canonicalFile = typeof kept !== 'string' || (p.working && renderedOverlay !== null && secretOnlyInRawText(kept, renderedOverlay)) ? null
+    : p.lineEndingOnly ? withCheckoutLineEndings(kept, p.content!, p.rawHash, { sourcePath: p.sourcePath!, slug: row.slug }) : kept;
+  if (canonicalFile !== null && Buffer.byteLength(canonicalFile, 'utf8') > PUSH_SCAN_MAX_FILE_BYTES) {
+    throw syncPublicationRefusal('request_too_large', 'Canonical sanitization cannot preserve raw frontmatter and line endings within the pre-push secret-scan cap.', row, p,
+      `The canonical writeback for ${row.slug} exceeds the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap when preserving raw YAML and line endings; trim the file or normalize its line endings directly and commit it.`);
+  }
+  if (!canonicalWritebackNeeded(row, p, p.content!, canonicalFile)) {
+    return { kept, writeback: false, canonicalFile: null, unverifiedRaw: false };
+  }
+  const unverifiedRaw = renderedOverlay !== null && canonicalFile !== renderedOverlay
+    ? !await waitingOnWhile(clock, 'git', () => addsOnlyPageWrite(root, join(root, p.path!), canonicalFile, renderedOverlay, clock?.signal))
+    : false;
+  return { kept, writeback: true, canonicalFile, unverifiedRaw };
+}
+
 function canonicalWritebackNeeded(row: WriteRequest, p: SyncIntent, pinned: string, canonicalFile: string | null): canonicalFile is string {
   if (canonicalFile === null) return false;
   if (p.lineEndingOnly || p.rawHash === sha256(pinned)) return true;
@@ -1004,6 +1046,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     const carried = preserveDbOnlyBodyFences({ body: parsed.compiled_truth, tail: parsed.timeline }, { body: base.page.compiled_truth, tail: base.page.timeline ?? '' });
     parsed.compiled_truth = carried.body; parsed.timeline = carried.tail;
   }
+  if (!renamed && parsedInput.typeExplicit !== true && base?.page.type) parsed.type = base.page.type;
   keepStoredStamps(parsed, base?.page);
   const tags = [...new Set([...(base?.tags ?? []), ...ready.parsedPage.tags])].sort();
   const renderedPage = { ...(base ? withoutBody(base.page) : { id: 0, source_id: row.source_id, created_at: new Date(), updated_at: new Date() }), ...ready.parsedPage } as Page;
@@ -1018,11 +1061,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   // #5409: a read-only mirror keeps its canonical metadata in the database only; its checkout stays the remote's bytes. GST-3743: so does every import of a checkout nothing on this host commits (foreignCheckout).
   enterClaimStep(clock, 'mirror_check', undefined, 'db');
   const databaseOnlyReason = overlay && dbOnly ? 'db_only' as const : overlay && await sourceMirrorReadOnly(engine, row.source_id) ? 'mirror_read_only' as const : await sliceMemo(unbounded, `foreign\0${row.source_id}`, () => foreignCheckout(engine, row.source_id, binding)) ? 'foreign_checkout' as const : undefined;
-  // #13398: the note keeps its bytes; only what the page alone holds is added. An uncommitted file with a secret only its raw text shows stays for its owner to commit.
-  const kept = overlay && !databaseOnlyReason && writeThroughConfigured(await engine.getConfig('sync.write_through')) ? keptImportFile(Buffer.from(p.content), { sourcePath: p.sourcePath, slug: row.slug, page: ready.parsedPage, beforeOverlay: ready.beforeOverlay, tags, snapshot: base, activePack, infers: false }) : null;
-  const canonicalFile = typeof kept !== 'string' || (p.working && secretOnlyInRawText(kept, serializePageToMarkdown(renderedPage, tags))) ? null
-    : p.lineEndingOnly ? withCheckoutLineEndings(kept, p.content, p.rawHash, { sourcePath: p.sourcePath, slug: row.slug }) : kept;
-  const writeback = canonicalWritebackNeeded(row, p, p.content, canonicalFile);
+  const overlayFile = await prepareSyncCanonicalOverlay(row, p, root, overlay && !databaseOnlyReason && writeThroughConfigured(await engine.getConfig('sync.write_through')), () => serializePageToMarkdown(renderedPage, tags), tags, ready, base, activePack, clock);
   // A rename projects against the moved page (same id), so its pinned timeline rows carry over.
   enterClaimStep(clock, 'canonical_projections', undefined, 'db');
   const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, base, p.companyApproval ? 'immutable' : 'file');
@@ -1033,13 +1072,13 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   let published = ready;
   const preparedImport: SyncPreparedMutation = { observedRevision: snapshot?.revision ?? null, trust: await ownerImportTrust(engine, row, ready.parsedPage.frontmatter, p.sourcePath), importProvenance,
     // Tells the #5470 screen the content is unchanged; publication still queues its effects.
-    contentUnchanged: ready.noop && !moved && !writeback,
+    contentUnchanged: ready.noop && !moved && !overlayFile.writeback,
     pageUnchanged: ready.noop && !moved,
     ...(renamed ? { additionalPageKeys: [{ sourceId: row.source_id, slug: renamed.slug }] } : {}),
     validate: async tx => { await validate(tx); await ready.validate(tx); },
     deferEmbedding: p.processingOptions?.noEmbed || p.embedDeferred === true, ...(!(p.processingOptions?.noEmbed || p.embedDeferred === true) && ready.noop && !moved && snapshot && await chunksEmbeddedAsIs(engine, snapshot.page.id) ? { embeddingCurrent: true } : {}),
     ...(ready.afterCommit || renamed ? { afterCommit: async (target: BrainEngine) => { await published.afterCommit?.(target); } } : {}),
-    ...(writeback ? { file: { root, path: join(root, p.path), content: canonicalFile, expectedBeforeHash: p.rawHash } } : {}),
+    ...(overlayFile.writeback ? { file: { root, path: join(root, p.path), content: overlayFile.canonicalFile, expectedBeforeHash: p.rawHash, ...(overlayFile.unverifiedRaw ? { unverifiedRawFrontmatter: true } : {}) } } : {}),
     ...(databaseOnlyReason ? { databaseOnlyReason } : {}),
     apply: async (tx, preimage) => {
       let applied = ready;
@@ -1082,15 +1121,15 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
         },
         () => releaseHold(tx),
         async () => { if (final) await recordSyncImportProvenance(tx, { ...importProvenance, page_id: Number(final.page.id), revision: final.revision,
-          ...syncDiskProvenance(writeback ? Buffer.from(canonicalFile) : syncDiskBytes(root, p.path!, Buffer.from(p.content!), p.rawHash), p.target) }); },
-        async () => { if (final && p.working && kept !== null && !writeback && lacksTag(Buffer.from(p.content!), tags)) await recordImportedFile(tx, row.source_id, row.source_incarnation, final.page.id, sha256(p.content!)); },
+          ...syncDiskProvenance(overlayFile.writeback ? Buffer.from(overlayFile.canonicalFile) : syncDiskBytes(root, p.path!, Buffer.from(p.content!), p.rawHash), p.target) }); },
+        async () => { if (final && p.working && overlayFile.kept !== null && !overlayFile.writeback && lacksTag(Buffer.from(p.content!), tags)) await recordImportedFile(tx, row.source_id, row.source_incarnation, final.page.id, sha256(p.content!)); },
       ]);
       preparedImport.postimage = final;
       const writeState = applied.noop ? {} : await syncWriteState(tx, row, live?.page, installed?.segmented, applied.parsedPage?.frontmatter);
       return { status: moved ? 'renamed' : applied.noop ? 'skipped' : snapshot ? 'updated' : 'created', slug: row.slug, source_id: row.source_id,
         chunks: applied.result.chunks, noop: applied.noop && !moved, imported_file: true, ...(moved ? { renamed_from: moved.slug } : {}), ...writeState,
         ...(recovery?.length ? { recovered_frontmatter: true } : {}), ...(commentValue ? { comment_value: true } : {}),
-        ...(fenceFixes.length ? { fences_normalized: fenceFixesWire(fenceFixes), ...(writeback ? {} : { fences_database_only: true }) } : {}) };
+        ...(fenceFixes.length ? { fences_normalized: fenceFixesWire(fenceFixes), ...(overlayFile.writeback ? {} : { fences_database_only: true }) } : {}) };
     } };
   return preparedImport;
 }

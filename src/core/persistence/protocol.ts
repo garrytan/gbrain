@@ -80,6 +80,8 @@ export const PERSISTENCE_PROTOCOL_PREDICATE = "set_config('gbrain.persistence_pr
 export const SKILL_BUNDLE_GIT_CAPABILITY = 'skill_bundle_git_1';
 /** #12022: a consumer that commits a v2 Git effect's deleted_target before walking rewritten derived target pages. */
 export const DERIVED_PURGE_GIT_CAPABILITY = 'derived_purge_git_1';
+/** #13043: a consumer that honors `unverified_raw_frontmatter` on single-file Git effects so uncommitted raw YAML stays scanned (#8896). */
+export const RAW_FRONTMATTER_UNVERIFIED_CAPABILITY = 'raw_frontmatter_unverified_1';
 export function isSkillGitOperation(operation: string): operation is 'put_skill_git' | 'delete_skill_git' {
   return operation === 'put_skill_git' || operation === 'delete_skill_git';
 }

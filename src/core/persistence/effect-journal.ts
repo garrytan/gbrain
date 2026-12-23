@@ -20,7 +20,7 @@ import { advanceCoveredRevisionOnNonBodyWriteSql, clearStaleFactsAuthorityOnSkip
 import { computeExtractableContentHash, computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } from '../facts/durable-coverage.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { declarePersistenceProtocol, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
-import { assertSkillBundleGitConsumers } from './journal.ts';
+import { assertRawFrontmatterUnverifiedConsumers, assertSkillBundleGitConsumers } from './journal.ts';
 import { claimOwner, EXPIRED_PREPARING_CHARGE_SQL } from './claim-phase.ts';
 import { refreshFenceClear } from './worktree-refresh-schema.ts';
 import { pageBatchChildRequestIds } from './page-batch-id.ts';
@@ -115,10 +115,14 @@ export async function queuePublicationEffects(tx: BrainEngine, row: EffectReques
     if (!ownerPath) throw opError('owner_unavailable', 'Cannot record the canonical Git target without its owner binding.',
       `Worktree ${row.worktree_id} of source ${row.source_id} has no host binding for its owner, so request ${row.id} could not record its Git target. Read the request's receipt; the owner host's binding is restored by its claim or transfer.`,
       row.principal_kind === 'local_cli' ? { fix: readFix(`Reads request ${row.id}'s durable receipt, read-only.`, { argv: ['gbrain', 'write-request', '--', row.id] }) } : {});
+    if (!opts.pushOnly && prepared.file.unverifiedRawFrontmatter) {
+      await assertRawFrontmatterUnverifiedConsumers(tx, row.worktree_id, row.source_id);
+    }
     const commit = prepared.file.commit;
     const headPin = prepared.file.expectedHeadPin;
     queue('git', { relative_path: relative(ownerPath, prepared.file.path).split(sep).join('/'),
       expected_hash: prepared.file.content === null ? null : fileContentHash(prepared.file.content),
+      ...(prepared.file.unverifiedRawFrontmatter ? { unverified_raw_frontmatter: true, ...(!opts.pushOnly ? { version: 3 as const } : {}) } : {}),
       ...(headPin ? { head_pin: headPin } : {}),
       ...(opts.pushOnly ? { push_only: true } : commit ? { commit_subject: commit.subject, commit_line: commit.line, ...(commit.trailers?.length ? { commit_trailers: commit.trailers } : {}) } : {}) });
     if (!opts.pushOnly && outcome.persistence && typeof outcome.persistence === 'object') Object.assign(outcome.persistence, { git_state: 'queued' });
@@ -603,7 +607,7 @@ export async function findOldestUnresolvedGitEffectPin(
          e.data->>'relative_path' = $4
          OR (
            NOT (e.data ? 'deleted_target')
-           AND COALESCE(e.data->>'version', '') <> '2'
+           AND COALESCE(e.data->>'version', '') NOT IN ('2', '4')
            AND (r.slug = $5 OR ($6::int IS NOT NULL AND r.page_id = $6::int))
          )
          OR (
@@ -622,7 +626,7 @@ export async function findOldestUnresolvedGitEffectPin(
              AND NOT ${deletedTargetLiveSql}
            )
          )
-         OR (e.data->>'version' = '2' AND (
+         OR (e.data->>'version' IN ('2', '4') AND (
            NOT (e.data ? 'targets') OR jsonb_typeof(e.data->'targets') IS DISTINCT FROM 'array'
            OR e.data->'targets' @> jsonb_build_array(jsonb_build_object('slug', $5))
            OR ($6::int IS NOT NULL AND e.data->'targets' @> jsonb_build_array(jsonb_build_object('page_id', $6::int)))
@@ -633,7 +637,7 @@ export async function findOldestUnresolvedGitEffectPin(
   );
   if (!rows.length) return { status: 'none' };
   const data = rows[0]!.data;
-  if (data.version === 2) {
+  if (data.version === 2 || data.version === 4) {
     const dt = data.deleted_target;
     const dtKey = dt ? (dt.slug ?? dt.relative_path) : undefined;
     const dtRetrying = dtKey !== undefined && Array.isArray(data.retry_slugs) && data.retry_slugs.includes(dtKey);

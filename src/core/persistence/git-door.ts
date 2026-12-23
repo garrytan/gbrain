@@ -101,6 +101,8 @@ export interface DoorFile {
   note?: GitCommitNote;
   /** GST-5715: pre-publication HEAD baseline pin verified under the writer lock on every attempt. */
   expectedHeadPin?: GitHeadPin;
+  /** #13043 / #8896: true when raw on-disk frontmatter bytes were preserved without passing write-time secret screening; keeps the commit unexempt from pre-push secret scan. */
+  unverified?: boolean;
 }
 
 /**
@@ -131,7 +133,7 @@ export async function commitThroughDoor(root: string, files: DoorFile[], writerL
 }
 
 interface TreeEntry { mode: string; oid: Buffer }
-interface Target { rel: string; name: string; dir: string; planned: string | null; note?: GitCommitNote; expectedHeadPin?: GitHeadPin; mode?: string; oid?: string; head?: string }
+interface Target { rel: string; name: string; dir: string; planned: string | null; note?: GitCommitNote; expectedHeadPin?: GitHeadPin; unverified?: boolean; mode?: string; oid?: string; head?: string }
 /** The index entries of the targets (`<mode> <oid>`, or `unmerged`) and the index file's identity when they were read. */
 interface IndexSnapshot { signature: string; entries: Map<string, string> }
 
@@ -225,9 +227,10 @@ async function doorCommit(session: GitSession, root: string, files: DoorFile[], 
     const rel = relative(root, nativeFileTarget(root, file.path, 'git_target_unsafe')).split(sep).join('/');
     const full = `${prefix}${rel}`;
     const slash = full.lastIndexOf('/');
-    const target = targets.get(rel) ?? { rel, dir: slash < 0 ? '' : full.slice(0, slash), name: latin1(full.slice(slash + 1)), planned: file.planned, expectedHeadPin: file.expectedHeadPin };
+    const target = targets.get(rel) ?? { rel, dir: slash < 0 ? '' : full.slice(0, slash), name: latin1(full.slice(slash + 1)), planned: file.planned, expectedHeadPin: file.expectedHeadPin, unverified: file.unverified };
     target.note ??= file.note;
     target.expectedHeadPin ??= file.expectedHeadPin;
+    if (file.unverified) target.unverified = true;
     targets.set(rel, target);
   }
   const start = await git(session, ['rev-parse', '-q', '--verify', `${branch}^{commit}`]);
@@ -244,7 +247,7 @@ async function doorCommit(session: GitSession, root: string, files: DoorFile[], 
     if (hashed.code !== 0 || oids.length !== present.length) throw gitFailure('Cannot hash the canonical Git target.', `git hash-object failed for ${present.length} file(s).`);
     present.forEach((target, i) => { target.oid = oids[i]; target.mode = lstatSync(join(root, target.rel)).mode & 0o111 ? '100755' : '100644'; });
   }
-  const verified = present.every(target => fileDigests(join(root, target.rel), format!) === `${target.planned} ${target.oid}`);
+  const verified = present.every(target => !target.unverified && fileDigests(join(root, target.rel), format!) === `${target.planned} ${target.oid}`);
   let fileModeTrusted: boolean | undefined;
   refuseChanged(root, targets.values());
 

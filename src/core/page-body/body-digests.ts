@@ -21,6 +21,39 @@ import type { BodyRegion } from './types.ts';
 
 const FACTS_MARKER = Buffer.from('gbrain:facts:begin', 'utf8');
 const REGIONS: readonly BodyRegion[] = ['truth', 'timeline'];
+const CR_BYTE = Buffer.from([0x0d]);
+
+/** Streaming SHA-256 normalizing CRLF (`\r\n`) to LF (`\n`) across chunk boundaries without allocating on LF-only chunks. */
+class LfHash {
+  private readonly hash = createHash('sha256');
+  private pendingCr = false;
+  update(chunk: Uint8Array): void {
+    if (!chunk.length) return;
+    if (this.pendingCr) {
+      if (chunk[0] !== 0x0a) this.hash.update(CR_BYTE);
+      this.pendingCr = false;
+    }
+    if (chunk.indexOf(0x0d) === -1) { this.hash.update(chunk); return; }
+    let start = 0;
+    const last = chunk.length - 1;
+    for (let i = 0; i < last; i++) {
+      if (chunk[i] === 0x0d && chunk[i + 1] === 0x0a) {
+        if (i > start) this.hash.update(chunk.subarray(start, i));
+        start = i + 1;
+      }
+    }
+    if (chunk[last] === 0x0d) {
+      if (last > start) this.hash.update(chunk.subarray(start, last));
+      this.pendingCr = true;
+    } else if (start < chunk.length) {
+      this.hash.update(chunk.subarray(start));
+    }
+  }
+  digest(): string {
+    if (this.pendingCr) { this.hash.update(CR_BYTE); this.pendingCr = false; }
+    return this.hash.digest('hex');
+  }
+}
 
 /**
  * @internal Work a digest comparison does, for the memory-bound tests: file bytes the scan and the region hashes read
@@ -66,7 +99,7 @@ export function fileBodyDigests(bytes: ByteSource, reading: FileReading, filePat
   if (scan.kind !== 'ok') return { kind: 'unreadable', reason: scan.kind };
   let factsFence = false;
   const digest = (pieces: readonly BodyPiece[]) => {
-    const hash = createHash('sha256');
+    const hash = new LfHash();
     let tail = Buffer.alloc(0);
     for (const piece of pieces) {
       const parts = 'text' in piece ? [Buffer.from(piece.text, 'utf8')] : virtualSlice(bytes, reading, piece.start, piece.end);
@@ -78,7 +111,7 @@ export function fileBodyDigests(bytes: ByteSource, reading: FileReading, filePat
         tail = Buffer.concat([tail, view.subarray(Math.max(0, view.length - FACTS_MARKER.length + 1))]).subarray(-(FACTS_MARKER.length - 1));
       }
     }
-    return hash.digest('hex');
+    return hash.digest();
   };
   return { kind: 'ok', parsed: scan.parsed, digests: { truth: digest(scan.truth), timeline: digest(scan.timeline) }, factsFence,
     regions: { truth: scan.truth, timeline: scan.timeline } };
@@ -89,14 +122,14 @@ export async function rawFileBodyDigests(bytes: ByteSource, reading: FileReading
   between?: () => Promise<void>): Promise<RegionDigests> {
   const digests = {} as RegionDigests;
   for (const region of REGIONS) {
-    const hash = createHash('sha256');
+    const hash = new LfHash();
     for (const piece of regions[region]) {
       for (const part of 'text' in piece ? [Buffer.from(piece.text, 'utf8')] : virtualSlice(bytes, reading, piece.start, piece.end)) {
         hash.update(count(part, 'fileBytes'));
         await between?.();
       }
     }
-    digests[region] = hash.digest('hex');
+    digests[region] = hash.digest();
   }
   return digests;
 }
@@ -121,14 +154,15 @@ export async function overlaidFileBodyDigests(bytes: ByteSource, reading: FileRe
   overlay: (text: string) => Promise<string>, refuse: (bytes: number) => Error, between?: () => Promise<void>): Promise<RegionDigests> {
   const digests = {} as RegionDigests;
   for (const region of REGIONS) {
-    const hash = createHash('sha256');
+    const hash = new LfHash();
     const update = (text: string) => {
       const buffer = Buffer.from(text, 'utf8');
       for (let at = 0; at < buffer.length; at += SEGMENT_MAX_BYTES) hash.update(count(buffer.subarray(at, at + SEGMENT_MAX_BYTES), 'fileBytes'));
     };
     const emit = async (text: string) => {
       if (text.length > bodyDigestWork.largestHeld) bodyDigestWork.largestHeld = text.length;
-      update(text.includes('gbrain:facts:begin') ? await overlay(text) : text);
+      const normalized = text.includes('\r\n') ? text.replace(/\r\n/g, '\n') : text;
+      update(normalized.includes('gbrain:facts:begin') ? await overlay(normalized) : normalized);
     };
     const decoder = new TextDecoder('utf-8');
     let pending = '';
@@ -167,7 +201,7 @@ export async function overlaidFileBodyDigests(bytes: ByteSource, reading: FileRe
     }
     pending += decoder.decode();
     await drain(true);
-    digests[region] = hash.digest('hex');
+    digests[region] = hash.digest();
   }
   return digests;
 }
@@ -181,13 +215,13 @@ export async function storedBodyDigests(engine: BrainEngine, pageId: number, led
   const collect = readGarbageCollector();
   const digests = {} as RegionDigests;
   for (const region of REGIONS) {
-    const hash = createHash('sha256');
+    const hash = new LfHash();
     for await (const piece of readBodyRange(engine, { pageId, space: 'stored', start: 0, end: Infinity, audience: 'trusted', region, body })) {
       hash.update(count(piece.bytes, 'segmentBytes'));
       collect(piece.bytes.length);
       await between?.();
     }
-    digests[region] = hash.digest('hex');
+    digests[region] = hash.digest();
   }
   return digests;
 }

@@ -11,14 +11,15 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { Page, PageVersion } from '../types.ts';
 import { importFromContent, verifyPageReadable, type ParsedPage } from '../import-file.ts';
-import { classifyImportHold, comparableFrontmatter, frontmatterBodyOffset, frontmatterHoldMessageWithoutKeys, needsEmptyTimelineSentinel, parseMarkdown, resolveParsedSubtype, splitBody, serializePageToMarkdown, resolveSourceLocalFilePath, type ParsedMarkdown, type ParseOpts } from '../markdown.ts';
-import { alignWithStored } from './align-stored.ts';
+import { classifyImportHold, comparableFrontmatter, frontmatterBodyOffset, frontmatterHoldMessageWithoutKeys, parseMarkdown, resolveParsedSubtype, serializePageToMarkdown, resolveSourceLocalFilePath, type ParseOpts } from '../markdown.ts';
+import { fileCanonical, finalizeMatchedFileTarget, frontmatterDriftWrite, importedFileType, matchStrictKeptImportReplay, preserveMatchedFileFrontmatterResult, preservePrefixFileFrontmatterResult, preserveStreamedFileFrontmatter, sortJsonbKeys, SPLICE_REFUSED_KEYS, storedReadings } from './frontmatter-splice.ts';
+export { frontmatterDriftWrite } from './frontmatter-splice.ts';
 import { keptWithoutTag } from './kept-import-file.ts';
 import { assertLargePageReplacement, emptyOverwriteRefusal } from './large-page-guard.ts';
 import { readCanonicalAsImported } from '../frontmatter-inference.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { CANONICAL_FILE_MISSING } from './publication-failure.ts';
-import { committedBlob, committedPendingImport, headBlob, isHeadPathAbsent, pendingImportRefusal, SYNC_HELD } from './pending-import.ts';
+import { addsOnlyPageWrite, committedBlob, committedPendingImport, headBlob, isHeadPathAbsent, pendingImportRefusal, SYNC_HELD } from './pending-import.ts';
 import { sourceCanonicalGit } from './git-door.ts';
 import { assertLfsTarget, ignoredTarget, isNeverFiledDerivedPage, isPrivacyClass, renderedPageForClass, strictPageClass } from './git-declared.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -110,7 +111,6 @@ import { withoutSafetyAssessments } from './reconcile-safety.ts';
 import { POLICY_KEYS } from './reconcile-additive.ts';
 import { labelEditRefused, readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
-import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
 import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type PreparedPagePurge } from './page-purge.ts';
 import { originCommitted, readDeletesWithheld } from './sync-markers.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
@@ -168,9 +168,9 @@ async function assertLabelGuardUnchanged(tx: BrainEngine, row: WriteRequest, tru
  * never carries `type`/`title`/`tags`/`slug` into the frontmatter object, so a stored copy of one (#6454: older
  * imports kept them) is compared through `comparableFrontmatter` on both sides, never as drift.
  */
+const normalizeEol = (text: string): string => text.replace(/\r\n/g, '\n');
 function canonical(page: Pick<Page, 'type' | 'title' | 'compiled_truth' | 'timeline' | 'frontmatter'>, tags: string[]) {
-  return { type: page.type, title: page.title.trim(), compiled_truth: page.compiled_truth, timeline: page.timeline ?? '',
-    frontmatter: comparableFrontmatter(page.frontmatter), tags: [...new Set(tags)].sort() };
+  return fileCanonical(page, tags);
 }
 /** GST-2603: what two canonical readings differ in, by frontmatter key, then title, type, tags, body and timeline; empty when they are equal. */
 function canonicalDifference(a: ReturnType<typeof canonical>, b: ReturnType<typeof canonical>): string[] {
@@ -252,6 +252,22 @@ export function keepStoredProvenance(frontmatter: Record<string, unknown>, store
     if (stored?.[key] !== undefined) frontmatter[key] = stored[key];
   }
 }
+const SERVER_PROVENANCE_KEYS = new Set<string>(['ingested_at', 'source_kind', 'ingested_via']);
+const SERVER_STAMP_JSONB_ORDER = ['embed_skip', 'quarantine', 'trust_tier', 'ingested_at', 'source_kind', 'content_flag', 'ingested_via'] as const;
+function alignServerStampedKeyOrder(frontmatter: Record<string, unknown>, incoming: Record<string, unknown> | null, provenanceOwned: boolean): void {
+  const stamped: Array<[string, unknown]> = [];
+  for (const key of SERVER_STAMP_JSONB_ORDER) {
+    if (!Object.prototype.hasOwnProperty.call(frontmatter, key)) continue;
+    if (SERVER_PROVENANCE_KEYS.has(key)) {
+      if (!provenanceOwned) continue;
+    } else if (incoming && Object.prototype.hasOwnProperty.call(incoming, key)) {
+      continue;
+    }
+    stamped.push([key, sortJsonbKeys(frontmatter[key])]);
+    delete frontmatter[key];
+  }
+  for (const [key, value] of stamped) frontmatter[key] = value;
+}
 export { isNeverFiledDerivedPage };
 /**
  * A live page whose canonical file is absent publishes to the database only
@@ -284,12 +300,12 @@ export async function fileSnapshotDifference(engine: BrainEngine, slug: string, 
   snapshot = (await materializedSnapshot(engine, snapshot))!;
   const bodies = (page: Pick<Page, 'compiled_truth' | 'timeline'>) => renderFacts ? renderFactsBodies(page) : ledgerApplies(snapshot) ? renderFactsBodies(page, plainFactsLayout) : page;
   const stored = { ...snapshot.page, frontmatter: withoutSafetyAssessments(snapshot.page.frontmatter ?? {}) };
-  const expected = storedReadings(stored).map(page => canonical({ ...page, ...bodies(page) }, snapshot.tags));
+  const expected = storedReadings(stored).map(page => fileCanonical({ ...page, ...bodies(page) }, snapshot.tags));
   const difference = async (content: string, inferred: boolean) => {
     const parsed = parseMarkdown(content, slug, { activePack });
     const type = importedFileType(parsed, snapshot.page, inferred);
     // Withdrawal overlays intentionally precede physical mirroring.
-    const actual = canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type, ...bodies(await overlayCanonicalBodies(engine.executeRaw.bind(engine),
+    const actual = fileCanonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type, ...bodies(await overlayCanonicalBodies(engine.executeRaw.bind(engine),
       stripMirroredRows(parsed.compiled_truth, strippedRows), stripMirroredRows(parsed.timeline ?? '', strippedRows), snapshot.withdrawals, { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals })) }, parsed.tags);
     return expected.map(page => canonicalDifference(actual, page)).reduce((closer, keys) => keys.length < closer.length ? keys : closer);
   };
@@ -300,51 +316,7 @@ export async function fileSnapshotDifference(engine: BrainEngine, slug: string, 
   const inferred = await difference(reading.content, true);
   return inferred.length < raw.length ? inferred : raw;
 }
-/**
- * The stored page, then, when its body splits today, the stored page as today's parser reads its body. An import before
- * v0.46.25.0 (#2225) kept a body's bare dated `## Timeline` section in compiled_truth with an empty timeline, and a file
- * rendered from such a row before #7738 has no sentinel to keep it there, so today's parse of that unchanged file moves the
- * section to the timeline. The text is the same, split at another line: a file that matches either reading holds the page.
- */
-function storedReadings<T extends Pick<Page, 'compiled_truth' | 'timeline'>>(page: T): T[] {
-  if ((page.timeline ?? '').trim() || !needsEmptyTimelineSentinel(page.compiled_truth)) return [page];
-  const split = splitBody(page.compiled_truth);
-  return [page, { ...page, compiled_truth: split.compiled_truth.trim(), timeline: split.timeline.trim() }];
-}
-/**
- * #8109: the file a write publishes over a canonical file that differs from the database only in frontmatter, or null
- * when the write must refuse as drift. The file and the database must agree on everything but frontmatter (body,
- * timeline, title, type and tags, as fileMatchesSnapshot compares them), no drifted key may be a policy, protected,
- * access, lineage or trust-lowering key, and the write must leave the stored frontmatter unchanged. The file then keeps its own frontmatter block and
- * takes the write's body, so neither side's frontmatter is lost; the drift stays for reconcile.
- */
-const SPLICE_REFUSED_KEYS = new Set([...PROTECTED_FRONTMATTER_KEYS, 'trust_tier', 'transcript_import', 'source_url', 'clipped_at', 'clipper', 'dream_generated']);
-export async function frontmatterDriftWrite(engine: BrainEngine, slug: string, fileText: string, snapshot: PageSnapshot, content: string | null,
-  activePack?: ParseOpts['activePack']): Promise<string | null> {
-  snapshot = (await materializedSnapshot(engine, snapshot))!;
-  const file = parseMarkdown(fileText, slug, { activePack });
-  const type = importedFileType(file, snapshot.page, false);
-  const bodies = await overlayCanonicalBodies(engine.executeRaw.bind(engine), file.compiled_truth, file.timeline ?? '', snapshot.withdrawals,
-    { sourceId: snapshot.page.source_id, marker: snapshot.globalPurges, withdrawalMarker: snapshot.globalWithdrawals });
-  const bare = (page: Parameters<typeof canonical>[0], tags: string[]) => digest(canonical({ ...page, frontmatter: {} }, tags));
-  if (!storedReadings(snapshot.page).some(page => bare({ ...file, type, ...bodies }, file.tags) === bare(page, snapshot.tags))) return null;
-  const fileFrontmatter = comparableFrontmatter(withoutSafetyAssessments(file.frontmatter));
-  const stored = comparableFrontmatter(withoutSafetyAssessments(snapshot.page.frontmatter ?? {}));
-  const drifted = [...new Set([...Object.keys(fileFrontmatter), ...Object.keys(stored)])].filter(key => digest(fileFrontmatter[key] ?? null) !== digest(stored[key] ?? null));
-  if (!drifted.length || drifted.some(key => POLICY_KEYS.has(key) || protectedReconcileKey(key) || SPLICE_REFUSED_KEYS.has(key))) return null;
-  const head = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*\r?\n/;
-  const fileHead = head.exec(fileText);
-  if (content === null) return fileHead ? '' : null;
-  const incoming = parseMarkdown(content, slug, { activePack });
-  if (digest(comparableFrontmatter(withoutSafetyAssessments(incoming.frontmatter))) !== digest(stored)
-    || bare({ ...incoming, compiled_truth: '', timeline: '' }, incoming.tags) !== bare({ ...snapshot.page, compiled_truth: '', timeline: '' }, snapshot.tags)) return null;
-  const contentHead = head.exec(content);
-  if (!fileHead || !contentHead) return null;
-  const spliced = fileHead[0] + content.slice(contentHead[0].length);
-  const check = parseMarkdown(spliced, slug, { activePack });
-  return digest(check.frontmatter) === digest(file.frontmatter) && check.title === file.title && check.type === incoming.type && digest(check.tags) === digest(file.tags)
-    && check.compiled_truth === incoming.compiled_truth && (check.timeline ?? '') === (incoming.timeline ?? '') ? spliced : null;
-}
+
 /**
  * GST-2468: the file a label-only maintenance write publishes over a canonical file that holds the page (fileMatchesSnapshot):
  * the file's own bytes with only its label lines edited (label-edit.ts spliceLabelLines), keeping its body when it reads as
@@ -367,7 +339,7 @@ export function labelEditFit(slug: string, before: Buffer | FileBytes, content: 
     const parsed = parseMarkdown(text, slug, { activePack });
     // The type first: aligning a file's parse with the stored page also adds the stamps only the database holds to its frontmatter.
     const type = file ? importedFileType(parsed, snapshot.page, false) : parsed.type;
-    return canonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type }, parsed.tags);
+    return fileCanonical({ ...parsed, frontmatter: withoutSafetyAssessments(parsed.frontmatter), type }, parsed.tags);
   };
   const spliced = before instanceof Buffer ? spliceLabelLines(before.toString('utf8'), edit) : null;
   const contentHead = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*\r?\n/.exec(content);
@@ -390,14 +362,6 @@ export async function protectedLocalEdit(engine: BrainEngine, slug: string, file
   const stored = comparableFrontmatter(withoutSafetyAssessments(snapshot.page.frontmatter ?? {}));
   return [...new Set([...Object.keys(fileFrontmatter), ...Object.keys(stored)])].some(key => digest(fileFrontmatter[key] ?? null) !== digest(stored[key] ?? null)
     && (POLICY_KEYS.has(key) || protectedReconcileKey(key) || SPLICE_REFUSED_KEYS.has(key) || key === 'slug'));
-}
-/** The type a file's parse compares with (`fileMatchesSnapshot`), after aligning the parse with what its import over `page` stores. */
-function importedFileType(parsed: ParsedMarkdown, page: Pick<Page, 'type' | 'frontmatter'>, inferred: boolean): Page['type'] {
-  // #5521 parity for subtype (#5928): a pack rule is not part of the file's bytes, so a file
-  // without an explicit `subtype:` keeps the stored subtype (or none); the import still stamps it.
-  delete parsed.inferredSubtype;
-  alignWithStored(parsed, page, inferred);
-  return parsed.type;
 }
 /** The withdrawal ledger readPageSnapshot overlaid the snapshot's body with, for a segmented body read under it. */
 export function snapshotLedger(snapshot: PageSnapshot): BodyLedger {
@@ -467,6 +431,10 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
     labelEdit?: LabelEdit;
     /** GST-5715 (Loop 3 #5): true when this publication touches companion pages in addition to row.slug (disables single-page fast-import). */
     multiPageTargets?: boolean;
+    /** Skip matched-file frontmatter re-splicing when the caller already verified exact pre-spliced file bytes (e.g. speaker backfill). */
+    exactContent?: boolean;
+    /** Erasure mirrors fall back to canonical scrubbed bytes if raw frontmatter cannot be spliced or would cross the scan cap. */
+    allowCanonicalFallbackForErasure?: boolean;
     mirrorStrippedRows?: readonly StrippedFenceRow[] } = {}): Promise<PreparedMutation['file']> {
   if (!row.worktree_id) return undefined;
   // An in-memory canonical file over the 25 MiB push-scan cap is refused (only a page over the 24 MiB single-string
@@ -543,7 +511,14 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
   const before: Buffer | FileBytes | null = !existsSync(path) ? null
     : piecewise || statSync(path).size > LARGE_FILE_MIN_BYTES ? FileBytes.open(path) : readFileSync(path);
   try {
-    return await compareFileTarget(engine, row, snapshot, content, options, { root, path, mode, capturedPath, before, binding });
+    const file = await compareFileTarget(engine, row, snapshot, content, options, { root, path, mode, capturedPath, before, binding });
+    if (file?.unverifiedRawFrontmatter && typeof content === 'string' && typeof file.content === 'string') {
+      const rendered = content, published = file.content;
+      if (await waitingOnWhile(options.clock, 'git', () => addsOnlyPageWrite(root, path, published, rendered, options.clock?.signal))) {
+        delete file.unverifiedRawFrontmatter;
+      }
+    }
+    return file;
   } finally { if (before instanceof FileBytes) before.close(); }
 }
 
@@ -608,21 +583,46 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     const beforeUtf8 = !bodyUnread(snapshot.page) && before.length <= PUSH_SCAN_MAX_FILE_BYTES
       ? (before instanceof FileBytes ? Buffer.from(before.subarray()) : before).toString('utf8') : null;
     const stripped = !snapshot.page.deleted_at ? options.mirrorStrippedRows : undefined;
-    const matches = (bodyUnread(snapshot.page) ? await segmentedFileMatches(engine, row.slug, before, snapshot, importPath, options.activePack, options.between, stripped)
+    const directMatch = bodyUnread(snapshot.page) ? await segmentedFileMatches(engine, row.slug, before, snapshot, importPath, options.activePack, options.between, stripped)
       : beforeUtf8 !== null && (await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped)
-        || (ledgerApplies(snapshot) && await fileIsOldRendering(engine, { source_id: row.source_id, slug: row.slug, raw_file_hash: beforeHash(), page_id: snapshot.page.id }, beforeUtf8) && await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped, true))))
-      // #13398: exactly the file an import left without a tag of the page is no local edit.
-      || beforeUtf8 !== null && await keptWithoutTag(engine, row, beforeUtf8, beforeHash(), snapshot, importPath, options.activePack, stripped);
+        || (ledgerApplies(snapshot) && await fileIsOldRendering(engine, { source_id: row.source_id, slug: row.slug, raw_file_hash: beforeHash(), page_id: snapshot.page.id }, beforeUtf8) && await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack, stripped, true)));
+    // #13398: exactly the file an import left without a tag of the page is no local edit.
+    const rowWithIncarnation = row.source_incarnation ? row : { ...row, source_incarnation: snapshot.sourceIncarnation };
+    const keptNoTag = !directMatch && beforeUtf8 !== null
+      && await keptWithoutTag(engine, rowWithIncarnation, beforeUtf8, beforeHash(), snapshot, importPath, options.activePack, stripped);
+    const matches = directMatch || keptNoTag;
     // #6986: a declared db_only page or a never-filed derive-phase page (atoms/, ...) is canonical in the database, so the
     // file at its path is a cache. A cache that holds a state the database already had (the live page or a recent
     // version), left behind by a writer that skipped it, is refreshed by this write under the bytes compared; a cache
     // holding content the database never had is an uncoordinated edit and still refuses below.
     const staleCache = !matches && before instanceof Buffer && publishesDatabaseOnly(root, row.slug, snapshot)
       && await replaceableFile(engine, row.source_id, row.slug, path).then(check => check.ok && check.expectedFileBytes === before.toString('utf8'));
-    // G2: a strict publication replayed after its door commit landed finds exactly its own bytes, committed, and completes against them.
-    const landed = !matches && !staleCache && content !== null && beforeHash() === fileContentHash(content)
-      && await sourceCanonicalGit(engine, row.source_id) && await committedBlob(root, path) !== null;
-    if (landed) return { path, root, content, expectedBeforeHash: beforeHash() };
+    // G2: a strict publication replayed after its door commit landed finds exactly its own bytes (rendered or frontmatter-preserved, inline or streamed), committed, and completes against them.
+    if (!matches && !staleCache && content !== null && await sourceCanonicalGit(engine, row.source_id) && await committedBlob(root, path) !== null) {
+      if (beforeHash() === fileContentHash(content)) {
+        return { path, root, content, expectedBeforeHash: beforeHash() };
+      }
+      if (!options.exactContent && typeof content === 'string') {
+        const res = beforeUtf8 !== null
+          ? preserveMatchedFileFrontmatterResult(beforeUtf8, content, row.slug, { activePack: options.activePack }, snapshot.page)
+          : preservePrefixFileFrontmatterResult(before, content, row.slug, { activePack: options.activePack }, snapshot.page);
+        if (res.kind === 'preserved' && (beforeUtf8 !== null ? res.content === beforeUtf8 : sha256(Buffer.from(res.content, 'utf8')) === beforeHash())) {
+          return { path, root, content: res.content, expectedBeforeHash: beforeHash(), ...(res.content !== content ? { unverifiedRawFrontmatter: true } : {}) };
+        }
+        if (beforeUtf8 !== null) {
+          const keptReplay = await matchStrictKeptImportReplay(root, path, row.slug, beforeUtf8, beforeHash(), content, snapshot,
+            (candidate, hash) => keptWithoutTag(engine, rowWithIncarnation, candidate, hash, snapshot, importPath, options.activePack, stripped), options.activePack, options.clock);
+          if (keptReplay) return keptReplay;
+        }
+      } else if (!options.exactContent && isStreamedContent(content)) {
+        const streamed = await preserveStreamedFileFrontmatter(engine, before, content, row.slug, { activePack: options.activePack }, snapshot.page);
+        if (streamed.kind === 'preserved' && streamed.content.hash === beforeHash()) {
+          const unverified = streamed.unverifiedRawFrontmatter
+            && !await waitingOnWhile(options.clock, 'git', () => addsOnlyPageWrite(root, path, streamed.preservedHead, streamed.renderedHead, options.clock?.signal));
+          return { path, root, content: streamed.content, expectedBeforeHash: beforeHash(), ...(unverified ? { unverifiedRawFrontmatter: true } : {}) };
+        }
+      }
+    }
     const expectedHeadPin = matches && before ? await assertMatchedFileHeadFence(engine, { row, binding, root, path, snapshot, diskBytes: before instanceof Buffer && !bodyUnread(snapshot.page) ? before : null, clock: options.clock }) : undefined;
     if (!matches && !staleCache) {
       const held = await heldFileRefusal(engine, row, root, path, 'drift', options.remote === true);
@@ -642,7 +642,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
         await observeShadowDriftReason(engine, { row, reason: 'unrecorded_source_path' });
       } else if (!adopt.length && options.deleting !== true && row.worktree_id) {
         const classified = await resolveClassifiedFileDrift(engine, { row, binding, root, path, snapshot, remote: options.remote === true, multiPageTargets: options.multiPageTargets, activePack: options.activePack, clock: options.clock, driftRefusal, computeSplice: () => typeof content === 'string' && before instanceof Buffer && !bodyUnread(snapshot.page) && before.length <= PUSH_SCAN_MAX_FILE_BYTES ? frontmatterDriftWrite(engine, row.slug, before.toString('utf8'), snapshot, content, options.activePack) : Promise.resolve(null) });
-        if (classified) return { path, root, content: classified.splice, expectedBeforeHash: beforeHash() };
+        if (classified) return { path, root, content: classified.splice, expectedBeforeHash: beforeHash(), ...(classified.splice !== content ? { unverifiedRawFrontmatter: true } : {}) };
       }
 
       // #6693: a committed Git change sync has not imported yet (another agent's commit), on a page that records its file.
@@ -654,14 +654,15 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
       // #8109: drift confined to ordinary frontmatter keys never blocks a write that leaves the frontmatter alone.
       const spliced = !adopt.length && options.deleting !== true && typeof content === 'string' && before instanceof Buffer && !bodyUnread(snapshot.page) && before.length <= PUSH_SCAN_MAX_FILE_BYTES
         ? await frontmatterDriftWrite(engine, row.slug, before.toString('utf8'), snapshot, content, options.activePack) : null;
-      if (spliced !== null) return { path, root, content: spliced, expectedBeforeHash: beforeHash() };
+      if (spliced !== null) return { path, root, content: spliced, expectedBeforeHash: beforeHash(), ...(spliced !== content ? { unverifiedRawFrontmatter: true } : {}) };
       // GST-1601: the drifted file rides the refusal, so the owner can adopt a one-sided local edit (local-edit-adoption.ts).
       throw driftRefusal(true);
     }
     if (matches && options.labelEdit && typeof content === 'string') {
-      return { path, root, content: labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack), expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
+      const edited = labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack);
+      return { path, root, content: edited, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}), ...(edited !== content ? { unverifiedRawFrontmatter: true } : {}) };
     }
-    return { path, root, content, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
+    return await finalizeMatchedFileTarget(engine, { slug: row.slug, root, path, snapshot, before, beforeUtf8, beforeHash: beforeHash(), content, matches, expectedHeadPin, activePack: options.activePack, exactContent: options.exactContent, allowCanonicalFallbackForErasure: options.allowCanonicalFallbackForErasure, keptWithoutTag: keptNoTag, clock: options.clock });
   } else if (before && !snapshot && content !== null && beforeHash() !== fileContentHash(content)
     && !(options.capture && beforeHash() === options.capture.hash)) {
     const held = await heldFileRefusal(engine, row, root, path, 'occupied', options.remote === true);
@@ -1284,6 +1285,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       suppliedTrustMarker = page.frontmatter.trust_tier;
       if (labelGuard) heldLabels = holdPrivacyLabels(page.frontmatter, snapshot?.page.frontmatter, labelGuard);
       stampPageTrustMarker(row, page.frontmatter, trust, storedTier, snapshot?.page.frontmatter);
+      alignServerStampedKeyOrder(page.frontmatter, incoming, serverOwnsProvenance(row));
       defaultSourceWriterReaders(isTeamRuleSlug(row.slug) ? null : defaultSourceWriter, page.frontmatter, snapshot?.page, defaultSourceOwner, ownerRewrite);
       admitPolicyFrontmatter(row.authority.remote, row.slug, page, snapshot?.page.type); admitRuleFrontmatter(row.authority.remote, row.slug, page, snapshot?.page.type);
       admitActionFrontmatter(row.authority.remote, row.slug, page, snapshot?.page.type);
@@ -1370,8 +1372,8 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     if (!noop) {
       const prior = snapshot ? await storedPageTier(tx, row.source_id, row.slug) : null;
       const bodyUnchanged = snapshot !== null && !bodyUnread(snapshot.page)
-        && (snapshot.page.compiled_truth ?? '') === (ready.parsedPage.compiled_truth ?? '')
-        && (snapshot.page.timeline ?? '') === (ready.parsedPage.timeline ?? '');
+        && normalizeEol(snapshot.page.compiled_truth ?? '') === normalizeEol(ready.parsedPage.compiled_truth ?? '')
+        && normalizeEol(snapshot.page.timeline ?? '') === normalizeEol(ready.parsedPage.timeline ?? '');
       priorAck = await captureBenignTranscriptAck(tx, row, snapshot, { ...callerPage, tags }, ready.result.gate, bodyUnchanged);
       // ENG-1: a managed fence edit keeps the page's tier; CEO-12: an agent rewrite that lowers a page files a queue item.
       const applied = await (isFenceEditWrite(row) ? withTrustKeep(tx, ['pages'], () => ready.apply(tx, lean ? preimage : undefined)) : ready.apply(tx, lean ? preimage : undefined));
@@ -1402,7 +1404,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       if (lean) {
         const final = await tx.readPageSnapshot(row.slug, { ...source, includeDeleted: true });
         const live = final && final.page.deleted_at == null ? final : null;
-        await verifyPageReadable(tx, row.slug, ready.contentHash!, row.source_id, 'importFromContent', live?.page ?? null);
+        if (!ready.noop) await verifyPageReadable(tx, row.slug, ready.contentHash!, row.source_id, 'importFromContent', live?.page ?? null);
         if (applied?.segmented) { if (applied.segmented.complete && live) await sealSegmentedPage(tx, Number(live.page.id)); }
         else if (applied?.chunkerSeal !== undefined) await sealImportedPage(tx, row.slug, row.source_id, live, applied.chunkerSeal, applied.pageId);
         else if (live && !applied?.projectionPending) await sealPageTextProjection(tx, row.slug, row.source_id, live);

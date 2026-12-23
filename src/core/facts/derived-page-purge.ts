@@ -22,6 +22,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError } from '../ops/contract.ts';
 import { escapeFenceCell } from '../fence-shared.ts';
 import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
+import { parseMarkdown } from '../markdown.ts';
 import { resolvePageWriteTarget, writePageThrough } from '../write-through.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
 import { scrubGenerationLedger } from '../generations/ledger-scrub.ts';
@@ -1208,7 +1209,12 @@ export async function mirrorScrubbedDerivedPagesToDisk(
           bytes.close();
         }
         if (!matches) continue;
-        await writePageThrough(engine, target.slug, { sourceId, expectedFileHash: preHash });
+        await writePageThrough(engine, target.slug, {
+          sourceId,
+          expectedFileHash: preHash,
+          preserveBodyOnlyStored: snapshot.page,
+          allowCanonicalFallbackForErasure: true,
+        });
         continue;
       }
       let strippedDisk = false;
@@ -1235,7 +1241,17 @@ export async function mirrorScrubbedDerivedPagesToDisk(
       };
       const check = await replaceableFile(engine, sourceId, target.slug, resolved.filePath, alsoHeldAs);
       if (!check.ok || check.expectedFileBytes === null || !strippedDisk) continue;
-      await writePageThrough(engine, target.slug, { sourceId, expectedFileBytes: check.expectedFileBytes });
+      const parsedDisk = parseMarkdown(check.expectedFileBytes, `${target.slug}.md`);
+      const preserveBodyOnlyStored = parsedDisk.type === snapshot.page.type
+        || snapshot.page.frontmatter?.legacy_type === parsedDisk.type
+        ? snapshot.page
+        : undefined;
+      await writePageThrough(engine, target.slug, {
+        sourceId,
+        expectedFileBytes: check.expectedFileBytes,
+        preserveBodyOnlyStored,
+        allowCanonicalFallbackForErasure: true,
+      });
     } catch (err) { // silent-read-ok: post-commit best-effort unmanaged disk mirror leaves the committed DB scrub intact
       rethrowCapabilityRefusal(err);
     }

@@ -108,6 +108,7 @@ export interface EffectRecovery {
   sourceIncarnation: string;
   slug: string;
   revision: string;
+  keptOmittedTag?: boolean;
   staging?: import('./staging.ts').RecoveryStaging;
 }
 /** At most this many skipped scan targets are recorded on one effect. */
@@ -121,7 +122,7 @@ export interface PersistenceEffect {
   source_id: string;
   source_incarnation: string;
   worktree_id: string | null;
-  data: { version?: 2; targets?: WithdrawalTarget[]; slug?: string; page_id?: number; relative_path?: string; expected_hash?: string | null; after_slug?: string; source_id?: string; source_scan?: boolean; visibility?: 'private' | 'world'; embedding_attempt_base?: number; embedding_retry_base?: number;
+  data: { version?: 2 | 3 | 4; targets?: WithdrawalTarget[]; slug?: string; page_id?: number; relative_path?: string; expected_hash?: string | null; after_slug?: string; source_id?: string; source_scan?: boolean; visibility?: 'private' | 'world'; embedding_attempt_base?: number; embedding_retry_base?: number;
     /** #13031: a multi-page Git target written by a version that changes facts tables line by line (unimported-file.ts). */
     facts_in_place?: boolean;
     /** Wave B: the occurrences a segmented write added; its embedding effect embeds only their chunk rows. */
@@ -136,6 +137,10 @@ export interface PersistenceEffect {
     commit_trailer?: string;
     /** G2 (git-door.ts): the file was committed with its publication (a strict source); the effect only pushes. */
     push_only?: boolean;
+    /** #13043 / #8896: raw on-disk frontmatter bytes were preserved; do not exempt the Git commit from pre-push secret scanning. */
+    unverified_raw_frontmatter?: boolean;
+    /** #13043 / #8896: target slugs in a withdrawal Git effect whose mirrored files preserved uncommitted raw frontmatter. */
+    unverified_slugs?: string[];
     /** #12022: page A's deleted canonical file committed ahead of walking rewritten derived target pages B. */
     deleted_target?: { relative_path: string; slug?: string; expected_hash?: string | null; head_pin?: GitHeadPin; push_only?: boolean };
     deleted_target_done?: boolean;

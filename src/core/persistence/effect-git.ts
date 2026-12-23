@@ -407,7 +407,8 @@ export async function gitHeadFileHash(
 
 export async function commitGitTargets(root: string, relativePaths: string[], signal?: AbortSignal,
   notes?: ReadonlyMap<string, GitCommitNote>, owner?: GitEffectOwner, expected?: ReadonlyMap<string, string | null>,
-  commits?: Map<string, string>, headPins?: ReadonlyMap<string, GitHeadPin | 'conflict'>, atomic = false): Promise<Map<string, GitOutcome | OperationError>> {
+  commits?: Map<string, string>, headPins?: ReadonlyMap<string, GitHeadPin | 'conflict'>, atomic = false,
+  unverifiedPaths?: ReadonlySet<string>): Promise<Map<string, GitOutcome | OperationError>> {
   const results = new Map<string, GitOutcome | OperationError>();
   await withSession(root, signal, owner, true, async session => {
     // One ls-files, one status, one add and one diff for the group; targets
@@ -618,9 +619,13 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
       const pin = normalizedPins.get(p);
       if (pin && pin !== 'conflict') commitPins.set(p, pin);
     }
+    const unverifiedCommitPaths = new Set<string>();
+    if (unverifiedPaths?.size) {
+      for (const c of changed) if (unverifiedPaths.has(c.requested)) unverifiedCommitPaths.add(c.path);
+    }
     try {
       commit = await effectCommit(session, root, prefix, scratch, commitPaths, wanted, commitMessage(commitPaths, noted).map(stripspace).filter(Boolean), noted,
-        baselineSha, commitPins);
+        baselineSha, commitPins, unverifiedCommitPaths.size ? unverifiedCommitPaths : undefined);
     } finally { rmSync(scratch, { recursive: true, force: true }); }
     const { sha, moved, superseded, foreign, pinMismatched } = commit;
     // A moved path's index entry another writer replaced stays theirs; one this effect still staged goes back to HEAD's, so
@@ -726,7 +731,7 @@ export const effectSeams: { beforeUpdateRef?: (root: string, attempt: number) =>
 
 async function effectCommit(session: GitSession, root: string, prefix: string, scratch: string, paths: string[],
   wanted: ReadonlyMap<string, string | null>, paragraphs: string[], noted: ReadonlyMap<string, GitCommitNote>, baseline: string | null,
-  headPins?: ReadonlyMap<string, GitHeadPin>): Promise<EffectCommit> {
+  headPins?: ReadonlyMap<string, GitHeadPin>, unverifiedPaths?: ReadonlySet<string>): Promise<EffectCommit> {
   const failed: EffectCommit = { sha: null, moved: [], superseded: [], foreign: [], pinMismatched: [] };
   const indexed = async () => {
     const listed = await git(session, ['ls-files', '-s', '-z', '--', ...literalPathspecs(paths)]);
@@ -760,6 +765,7 @@ async function effectCommit(session: GitSession, root: string, prefix: string, s
     return !!digests && (hash ? digests.startsWith(`${hash} `) : digests.endsWith(` ${record.oid}`));
   };
   const verified = paths.every(path => {
+    if (unverifiedPaths?.has(path)) return false;
     const hash = wanted.get(path), entry = staged.get(path);
     if (hash === undefined || hash === '') return false;
     return hash === null ? !entry : !!entry && entry.mode.startsWith('100') && fileDigests(join(root, path), format.stdout.trim()) === `${hash} ${entry.oid}`;
@@ -1045,11 +1051,12 @@ export const DURABILITY_NOT_ENABLED = { git: 'skipped', reason: 'durability_not_
  */
 export async function publishGitEffect(root: string, relativePath: string, signal?: AbortSignal,
   hardened?: boolean, note?: GitCommitNote, binding?: Pick<WorktreeBinding, 'git_durability'> | null, owner?: GitEffectOwner,
-  expectedHash?: string | null, commits?: Map<string, string>, headPin?: GitHeadPin): Promise<Record<string, unknown>> {
+  expectedHash?: string | null, commits?: Map<string, string>, headPin?: GitHeadPin, unverified = false): Promise<Record<string, unknown>> {
   if (!(hardened ?? (await gitDurabilityPolicy(binding, root)).durable)) return { ...DURABILITY_NOT_ENABLED };
   const outcome = (await commitGitTargets(root, [relativePath], signal, note ? new Map([[relativePath, note]]) : undefined, owner,
     expectedHash === undefined ? undefined : new Map([[relativePath, expectedHash]]), commits,
-    headPin ? new Map([[relativePath, headPin]]) : undefined)).get(relativePath)!;
+    headPin ? new Map([[relativePath, headPin]]) : undefined, false,
+    unverified ? new Set([relativePath]) : undefined)).get(relativePath)!;
   if (outcome instanceof OperationError) throw outcome;
   if (outcome.reason === 'target_absent' && !(await gitRootAhead(root, signal))) return outcome;
   const pushed = await pushGitRoot(root, signal);

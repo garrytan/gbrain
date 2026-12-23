@@ -13,7 +13,7 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
-import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { isSegmentedPage, withoutBody } from '../page-body/page-shape.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { materializePageSnapshot } from '../page-state/materialize.ts';
 import { embeddingInputContext, embeddingWriteTarget, installPageEmbeddings, readProjectionSnapshot } from '../page-state/projections.ts';
@@ -35,7 +35,9 @@ import { clearWaiting } from './worktree-lease.ts';
 import { persistenceFileHash, transientDatabaseFailure } from './coordinator.ts';
 import { sha256 } from './digest.ts';
 import { prepareFileTarget, unreadPageFile } from './page-prepare.ts';
-import { isStreamedContent, type StreamedFileContent } from './large-file.ts';
+import { isCanonicalJsonbFileHead, preserveStreamedFileFrontmatter, segmentedFileFrontmatterUnverified } from './frontmatter-splice.ts';
+import { addsOnlyPageWrite } from './pending-import.ts';
+import { isStreamedContent, readFileHeadPrefix, type StreamedFileContent } from './large-file.ts';
 import { atomicStagingPath } from '../atomic-write.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { advanceEffectCursor, claimCoalescedGitEffects, claimPersistenceEffect, completeEffect, effectClaimStamp, effectClaimKeeper, failEffect, hasRearmableTargets, mirrorGates, parkEffect, rearmWithheldTargets, renewPersistenceEffectClaim, requeueEffect, retryBusyEffect, retryEffect, singleFileGitEffect, type MirrorGate } from './effect-journal.ts';
@@ -249,20 +251,44 @@ async function mirrorPage(engine: BrainEngine, effect: PersistenceEffect, bindin
   const keep = effectClaimKeeper(engine, effect, effectRenewalIntervalMs);
   let file: Awaited<ReturnType<typeof prepareFileTarget>>;
   let content: string | StreamedFileContent;
+  let mirrorUnverified = false;
   const targetEntry = effect.data.targets?.find(t => t.slug === snapshot.page.slug);
   const mirrorStrippedRows = targetEntry?.revision === snapshot.revision ? effect.data.stripped_rows?.[snapshot.page.slug] : undefined;
+  const approved = effect.data.approved_file?.slug === snapshot.page.slug ? effect.data.approved_file : undefined;
   try {
     file = binding?.local_path ? await prepareFileTarget(engine, { ...effect, slug: snapshot.page.slug }, snapshot,
-      segmented ? null : serializePageToMarkdown(snapshot.page, snapshot.tags), opts.hostId, { allowMissing: true, between: keep, ...(mirrorStrippedRows?.length ? { mirrorStrippedRows } : {}) }) : undefined;
+      segmented ? null : serializePageToMarkdown(snapshot.page, snapshot.tags), opts.hostId, {
+        allowMissing: true,
+        between: keep,
+        exactContent: Boolean(approved),
+        allowCanonicalFallbackForErasure: !approved,
+        ...(mirrorStrippedRows?.length ? { mirrorStrippedRows } : {}),
+      }) : undefined;
     if (!file || snapshot.page.deleted_at || !existsSync(file.path)) {
       // A withdrawal cannot resurrect a deleted or missing physical page.
       await materializeAndAdvance(engine, effect, snapshot, opts.hostId);
       return;
     }
-    const approved = effect.data.approved_file?.slug === snapshot.page.slug ? effect.data.approved_file : undefined;
     if (approved && file.expectedBeforeHash !== approved.file_sha256) { await materializeAndAdvance(engine, effect, snapshot, opts.hostId, 'preview_changed'); return; }
     if (segmented) await assertSegmentedMirrorGate(engine, effect, snapshot.page.slug, opts.hostId);
-    content = segmented ? await unreadPageFile(engine, snapshot, keep) : file.content as string;
+    if (segmented) {
+      const rawStream = await unreadPageFile(engine, snapshot, keep);
+      if (!approved) {
+        const headPrefix = readFileHeadPrefix(file.path);
+        const preserved = headPrefix && !isCanonicalJsonbFileHead(headPrefix, snapshot.page.slug)
+          ? await preserveStreamedFileFrontmatter(engine, headPrefix, rawStream, snapshot.page.slug, undefined, snapshot.page)
+          : null;
+        // Erasure mirror: never treat unspliceable/over-cap raw frontmatter as drift and leave purged text on disk.
+        content = preserved?.kind === 'preserved' ? preserved.content : rawStream;
+        mirrorUnverified = preserved?.kind === 'preserved' && preserved.unverifiedRawFrontmatter
+          && !await addsOnlyPageWrite(file.root, file.path, preserved.preservedHead, preserved.renderedHead, opts.signal);
+      } else {
+        content = rawStream;
+      }
+    } else {
+      content = file.content as string;
+      mirrorUnverified = !approved && file.unverifiedRawFrontmatter === true;
+    }
     if (approved && fileContentHash(content) !== approved.expected_sha256) { await materializeAndAdvance(engine, effect, snapshot, opts.hostId, 'preview_changed'); return; }
   } catch (error) {
     // A segmented page whose fence a withdrawal cannot read whole (page_body_segmented) retries and parks like any failed
@@ -277,19 +303,21 @@ async function mirrorPage(engine: BrainEngine, effect: PersistenceEffect, bindin
   }
   const target = { kind: 'withdrawal-mirror' as const, path: file.path, root: file.root, beforeHash: file.expectedBeforeHash ?? null,
     mode: statSync(file.path).mode & 0o7777, ownerEpoch: String(binding!.owner_epoch), pageId: snapshot.page.id,
-    sourceIncarnation: snapshot.sourceIncarnation, slug: snapshot.page.slug, revision: snapshot.revision };
+    sourceIncarnation: snapshot.sourceIncarnation, slug: snapshot.page.slug, revision: snapshot.revision,
+    ...(file.keptOmittedTag ? { keptOmittedTag: true } : {}) };
+  const reserveOpts = mirrorUnverified ? { unverifiedRawFrontmatter: true } : undefined;
   if (isStreamedContent(content)) {
     // Version 2: the file is staged by path and digest, never embedded; the reservation counts its one staged copy.
     const record: EffectRecovery = { ...target, version: 2, afterHash: content.hash, after: null,
       staging: { publication: { path: atomicStagingPath(file.path), hash: content.hash, bytes: content.bytes } } };
-    await reserveEffectRecovery(engine, effect, record, Buffer.byteLength(JSON.stringify(record)) + content.bytes + 4096, opts.hostId);
+    await reserveEffectRecovery(engine, effect, record, Buffer.byteLength(JSON.stringify(record)) + content.bytes + 4096, opts.hostId, undefined, reserveOpts);
     await recoverEffectPublication(engine, effect, opts.hostId, { boundary: opts.boundary, content, between: keep });
     return;
   }
   const after = Buffer.from(content);
   const record: EffectRecovery = { ...target, version: 1, afterHash: sha256(after), after: after.toString('base64'),
     staging: { publication: recoveryStagingFile(file.path, after) } };
-  await reserveEffectRecovery(engine, effect, record, Buffer.byteLength(JSON.stringify(record)) * 2 + 4096, opts.hostId);
+  await reserveEffectRecovery(engine, effect, record, Buffer.byteLength(JSON.stringify(record)) * 2 + 4096, opts.hostId, undefined, reserveOpts);
   await recoverEffectPublication(engine, effect, opts.hostId, opts);
 }
 
@@ -495,7 +523,8 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     if (target === null) return;
     const commits = new Map<string, string>();
     const headPin = isGitHeadPin(effect.data.head_pin) ? effect.data.head_pin : undefined;
-    const outcome = await publishGitEffect(root, target, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, effect.data.expected_hash, commits, headPin);
+    const unverified = effect.data.unverified_raw_frontmatter === true || effect.data.version === 3;
+    const outcome = await publishGitEffect(root, target, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, effect.data.expected_hash, commits, headPin, unverified);
     await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, outcome);
     await completeEffect(engine, effect, commits.has(target) ? { ...outcome, commit: commits.get(target) } : outcome);
     return;
@@ -593,23 +622,33 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
   // A page the mirror passed is committed only when its raw bytes are the mirror's rendering of the page as it is now: the
   // hash the mirror recorded writing at this revision, else the rendering measured now (a segmented page's from its
   // segments, unreadPageFile, never held as one string).
+  const preparedContent = typeof file.content === 'string' ? file.content : content;
   const mirrored = attempt.gate?.files.get(snapshot.page.slug);
   const rendered = verdict !== 'evidence' || snapshot.page.deleted_at ? undefined : mirrored?.revision === snapshot.revision ? mirrored.hash
-    : content === null ? (await unreadPageFile(engine, snapshot, keep)).hash : fileContentHash(content);
+    : preparedContent === null ? (await unreadPageFile(engine, snapshot, keep)).hash : fileContentHash(preparedContent);
   if (verdict === 'evidence' && (snapshot.page.deleted_at || persistenceFileHash(path) !== rendered)) {
     await skipTarget(engine, effect, snapshot, 'withdrawal_not_mirrored');
     return;
   }
-  // #8896: the bytes this walk expects, so its commit is a page write the secret scan skips when the file holds them.
-  const expected = effect.data.approved_file?.slug === snapshot.page.slug ? effect.data.approved_file.expected_sha256
-    : rendered ?? (content === null ? undefined : fileContentHash(content));
+  const approvedSlug = effect.data.approved_file?.slug === snapshot.page.slug;
+  const expected = approvedSlug ? effect.data.approved_file!.expected_sha256
+    : rendered ?? (preparedContent === null ? undefined : fileContentHash(preparedContent));
+  // #8896 / #13043: keep expected for head_pin retry recovery while keeping raw preserved frontmatter unexempt from pre-push secret scanning.
+  const unverified = !approvedSlug && (file.unverifiedRawFrontmatter === true
+    || (Array.isArray(effect.data.unverified_slugs) && effect.data.unverified_slugs.includes(snapshot.page.slug))
+    || (isSegmentedPage(snapshot.page) && await segmentedFileFrontmatterUnverified(
+      root,
+      path,
+      serializePageToMarkdown({ ...withoutBody(snapshot.page), compiled_truth: '', timeline: '' }, snapshot.tags).slice(0, -1),
+      opts.signal,
+    )));
   const relTarget = relative(root, path).split(sep).join('/');
   if (effect.data.targets?.length) {
     const dbPins = await readFreshGitHeadPins(engine, effect.id);
     if (dbPins) effect.data.head_pins = { ...(effect.data.head_pins ?? {}), ...dbPins };
   }
   const v2Pin = effect.data.head_pins && isGitHeadPin(effect.data.head_pins[relTarget]) ? effect.data.head_pins[relTarget] : undefined;
-  const result = await publishGitEffect(root, relTarget, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, expected, undefined, v2Pin);
+  const result = await publishGitEffect(root, relTarget, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, expected, undefined, v2Pin, unverified);
   if (result.reason === 'durability_not_enabled') await completeEffect(engine, effect, result);
   else await finishPage(engine, effect, snapshot, result);
 }
@@ -958,7 +997,7 @@ async function settleDerivedFailures(engine: BrainEngine, derived: DerivedFailur
 /** Waits that say nothing about the target never count toward parking. */
 const CONTENTION_CODES = ['projection_pending', 'revision_conflict', 'writer_busy', 'writer_pool_capacity', 'git_index_locked'];
 // #6305: writer_lock_unavailable is this process failing to open the lock file, not the effect failing; it never parks the effect.
-const DEPENDENCY_CODES = ['publish_secret_rebuild_unbounded', 'recovery_required', 'owner_marker_missing', 'owner_unavailable', 'write_claim_lost', 'queue_capacity', 'write_quota_exhausted', 'write_capacity_backpressure', 'writer_lock_unavailable'];
+const DEPENDENCY_CODES = ['publish_secret_rebuild_unbounded', 'recovery_required', 'owner_marker_missing', 'owner_unavailable', 'write_claim_lost', 'queue_capacity', 'write_quota_exhausted', 'write_capacity_backpressure', 'writer_lock_unavailable', 'writer_not_quiesced'];
 
 /**
  * A scan sets its failing target aside and moves on; a single-target effect,
@@ -1057,6 +1096,30 @@ async function releaseAfterConnectionLoss(engine: BrainEngine, effects: Persiste
   }
 }
 
+async function commitPartitionedGitTargets(
+  localPath: string,
+  targets: ReadonlyArray<{ path: string; effect: PersistenceEffect }>,
+  notes: ReadonlyMap<string, GitCommitNote>,
+  commits: Map<string, string>,
+  signal: AbortSignal | undefined,
+  lockOpts: { writerLock: NonNullable<Awaited<ReturnType<typeof acquireWorktree>>>; onReclaim: () => void },
+): Promise<Map<string, Record<string, unknown> | OperationError>> {
+  const outcomes = new Map<string, Record<string, unknown> | OperationError>();
+  const unverifiedTargets = new Set(targets.filter(t => t.effect.data.unverified_raw_frontmatter === true || t.effect.data.version === 3).map(t => t.path));
+  const batches: { items: ReadonlyArray<{ path: string; effect: PersistenceEffect }>; unverified?: ReadonlySet<string> }[] = [];
+  const verifiedItems = targets.filter(t => !unverifiedTargets.has(t.path));
+  if (verifiedItems.length) batches.push({ items: verifiedItems });
+  for (const path of unverifiedTargets) batches.push({ items: targets.filter(t => t.path === path), unverified: new Set([path]) });
+  for (const batch of batches) {
+    const batchPins = collectBatchHeadPins(batch.items);
+    const batchExpected = new Map(batch.items.flatMap(t => t.effect.data.expected_hash === undefined ? [] : [[t.path, t.effect.data.expected_hash] as const]));
+    const batchOutcomes = await commitGitTargets(localPath, batch.items.map(t => t.path), signal, notes,
+      lockOpts, batchExpected, commits, batchPins.size ? batchPins : undefined, false, batch.unverified);
+    for (const [p, outcome] of batchOutcomes) outcomes.set(p, outcome);
+  }
+  return outcomes;
+}
+
 function collectBatchHeadPins(targets: ReadonlyArray<{ path: string; effect: PersistenceEffect }>): Map<string, GitHeadPin | 'conflict'> {
   const pins = new Map<string, GitHeadPin | 'conflict'>();
   for (const t of targets) {
@@ -1100,11 +1163,11 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
     let effect = claimed;
     const attempt: EffectAttempt = {};
     let lock: Awaited<ReturnType<typeof acquireWorktree>> = null;
-    // A single-file git effect in a repository without the durability hook
-    // runs no git command and only records its outcome: acquiring the lock
-    // still proves the owned root, but it is not held while recording.
-    const recordOnly = effect.kind === 'git' && hardened === false && !targetedWithdrawalEffect(effect) && !effect.data.source_scan;
     try {
+      // A single-file git effect in a repository without the durability hook
+      // runs no git command and only records its outcome: acquiring the lock
+      // still proves the owned root, but it is not held while recording.
+      const recordOnly = effect.kind === 'git' && hardened === false && !targetedWithdrawalEffect(effect) && !effect.data.source_scan;
       if (effect.worktree_id && !['embedding', 'facts-backstop', 'links'].includes(effect.kind)) {
         if (!binding) throw ownerUnavailable(effect);
         lock = await takeLock(binding);
@@ -1206,11 +1269,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
       const notes = new Map<string, GitCommitNote>();
       for (const { effect, path } of targets) { const note = await gitCommitNote(engine, effect); if (note) notes.set(path, note); }
       const commits = new Map<string, string>();
-      const headPins = collectBatchHeadPins(targets);
-      const outcomes = targets.length ? await commitGitTargets(binding.local_path, targets.map(t => t.path), opts.signal, notes,
-        { writerLock: lock, onReclaim: () => { reclaimed = true; } },
-        new Map(targets.flatMap(t => t.effect.data.expected_hash === undefined ? [] : [[t.path, t.effect.data.expected_hash] as const])), commits,
-        headPins.size ? headPins : undefined) : new Map();
+      const outcomes = await commitPartitionedGitTargets(binding.local_path, targets, notes, commits, opts.signal, { writerLock: lock, onReclaim: () => { reclaimed = true; } });
       const pending = unpushed.get(binding.local_path) ?? { binding, items: [] };
       // #7089: an absent target whose removal an earlier attempt committed (its push failed) joins the push like an
       // unchanged one while the root is ahead of its upstream; on a root that is not ahead it completes without a push.

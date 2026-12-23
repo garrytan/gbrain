@@ -22,13 +22,15 @@ import { hasSourceFilesystemLock, withSourceFilesystemLock, assertSourceFilesyst
  * only does "row exists + repo is a real dir → render + atomic write".
  */
 
-import { existsSync, statSync, mkdirSync, unlinkSync, readdirSync, readFileSync, renameSync, rmSync } from 'fs';
+import { existsSync, lstatSync, statSync, mkdirSync, unlinkSync, readdirSync, readFileSync, renameSync, rmSync } from 'fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { atomicStagingPath, atomicWriteFileSync } from './atomic-write.ts';
 import { flushDirectory } from './fs-durable.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
 import type { BrainEngine } from './engine.ts';
-import { hashFile, type StreamedFileContent } from './persistence/large-file.ts';
+import type { Page } from './types.ts';
+import { hashFile, readFileHeadPrefix, type StreamedFileContent } from './persistence/large-file.ts';
+import { preserveMatchedFileFrontmatterResult, preservePrefixFileFrontmatterResult, preserveStreamedFileFrontmatter } from './persistence/frontmatter-splice.ts';
 import { isRelativeFileUri, serializePageToMarkdown, resolvePageFilePath, resolveSourceLocalFilePath } from './markdown.ts';
 import { isForeignAbsolutePath, isHostAbsolutePath, isWriteTargetContained, msysToNativePath } from './path-confine.ts';
 import { readSlugRootMode, resolveSlugRootMode, type SlugRootMode } from './sync-anchor.ts';
@@ -105,7 +107,7 @@ export interface WriteThroughResult {
    *   - mirror_read_only / url_clone: the source is a read-only mirror (#5409,
    *     #7098) or a clone gbrain owns and pulls (#6946); its checkout is never written.
    */
-  skipped?: 'disabled_by_config' | 'mirror_read_only' | 'url_clone' | 'no_repo_configured' | 'repo_not_found' | 'source_repo_belongs_to_other_source' | 'page_not_found_after_write' | 'path_escapes_source_root' | 'case_insensitive_collision' | 'file_changed' | 'over_push_scan_cap' | 'segmented_page';
+  skipped?: 'disabled_by_config' | 'mirror_read_only' | 'url_clone' | 'no_repo_configured' | 'repo_not_found' | 'source_repo_belongs_to_other_source' | 'page_not_found_after_write' | 'path_escapes_source_root' | 'case_insensitive_collision' | 'file_changed' | 'over_push_scan_cap' | 'segmented_page' | 'frontmatter_unspliceable' | 'frontmatter_head_unreadable';
   /** Caller-visible advisory when a permitted DB-only outcome is still risky. */
   warning?: string;
   /** Set when the render/write/rename itself threw (EACCES, ENOTDIR, disk full). */
@@ -132,6 +134,10 @@ export interface WritePageThroughOpts {
   deferCommit?: boolean;
   /** GST-2468: the exact file to write instead of the page rendered from its row (a label-only write keeps the file's own bytes). Inline pages only. */
   fileText?: string;
+  /** Body-only mirror callers (e.g. post-purge derived-page scrub mirrors) pass the matched stored page so DB-only safety metadata is not treated as a frontmatter edit. */
+  preserveBodyOnlyStored?: Pick<Page, 'type' | 'frontmatter'> | null;
+  /** Erasure mirrors must not let an unspliceable frontmatter block or CRLF cap expansion cancel removing purged text from disk: fall back to a fitting canonical render with a warning rather than skipping. */
+  allowCanonicalFallbackForErasure?: boolean;
 }
 
 export function withNoRepoWriteThroughWarning<T extends { written: boolean; skipped?: string; warning?: string }>(result: T, sourceId: string, operation = 'put_page'): T {
@@ -500,19 +506,13 @@ export async function writePageThrough(
     if (segmented && opts.frontmatterOverrides) {
       return { written: false, error: `page ${slug} is stored in segments, and its file is streamed as gbrain export writes it, without frontmatter overrides` };
     }
-    const md = segmented ? null : opts.fileText ?? serializePageToMarkdown(writtenPage, await engine.getTags(slug, { sourceId }), {
+    const rendered = segmented ? null : opts.fileText ?? serializePageToMarkdown(writtenPage, await engine.getTags(slug, { sourceId }), {
       frontmatterOverrides: opts.frontmatterOverrides,
     });
     // A segmented body alone over the cap is refused before its segments are streamed to measure the file.
     const overByBody = segmented && Number((writtenPage as { body_bytes?: number | string | null }).body_bytes ?? 0) > PUSH_SCAN_MAX_FILE_BYTES;
     const streamed = segmented && !overByBody ? await segmentedPageFile(engine, slug, sourceId) : null;
     if (segmented && !overByBody && !streamed) return { written: false, skipped: 'page_not_found_after_write' };
-    // The pre-push secret scan refuses to push any file it cannot scan, so a
-    // file over its cap would block every later push of the brain repo.
-    if (overByBody || (md !== null ? Buffer.byteLength(md, 'utf-8') : streamed!.bytes) > PUSH_SCAN_MAX_FILE_BYTES) {
-      opts.logger?.warn(`[write-through] ${slug}: the rendered file is over the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap — file not written (DB row is intact)`);
-      return { written: false, skipped: 'over_push_scan_cap' };
-    }
 
     // #2831: two distinct DB slugs differing only by case (FOO vs foo) resolve
     // to the SAME file on a case-insensitive filesystem — the second write
@@ -538,6 +538,92 @@ export async function writePageThrough(
       }
     }
 
+    // #13043: preserve existing raw YAML frontmatter (comments, formatting, quoting, precision, EOL) when re-rendering.
+    let existingBytes: string | null = null;
+    let existingHeadPrefix: Buffer | null = null;
+    if (rendered !== null && opts.fileText === undefined) {
+      if (typeof opts.expectedFileBytes === 'string') {
+        existingBytes = opts.expectedFileBytes;
+      } else {
+        try {
+          const st = lstatSync(filePath);
+          if (st.isFile() && st.size > 0) {
+            if (st.size <= PUSH_SCAN_MAX_FILE_BYTES) existingBytes = readFileSync(filePath, 'utf-8');
+            else existingHeadPrefix = readFileHeadPrefix(filePath);
+          }
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
+          if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+            opts.logger?.warn(`[write-through] ${slug}: failed to read existing file before preserving frontmatter — file not written (DB row is intact)`);
+            return { written: false, skipped: 'frontmatter_head_unreadable' };
+          }
+          existingBytes = null;
+        }
+      }
+    }
+    const preservedRes = rendered !== null
+      ? existingBytes !== null
+        ? preserveMatchedFileFrontmatterResult(existingBytes, rendered, slug, undefined, opts.preserveBodyOnlyStored)
+        : existingHeadPrefix !== null
+          ? preservePrefixFileFrontmatterResult(existingHeadPrefix, rendered, slug, undefined, opts.preserveBodyOnlyStored)
+          : null
+      : null;
+    if (preservedRes?.kind === 'unspliceable') {
+      if (opts.allowCanonicalFallbackForErasure) {
+        opts.logger?.warn(`[write-through] ${slug}: cannot splice frontmatter without rewriting raw YAML syntax; falling back to canonical render for erasure mirror`);
+      } else {
+        opts.logger?.warn(`[write-through] ${slug}: cannot safely splice frontmatter without rewriting raw YAML syntax or comments — file not written (DB row is intact)`);
+        return { written: false, skipped: 'frontmatter_unspliceable' };
+      }
+    }
+    if (preservedRes?.kind === 'over_push_scan_cap') {
+      if (opts.allowCanonicalFallbackForErasure && rendered !== null && Buffer.byteLength(rendered, 'utf-8') <= PUSH_SCAN_MAX_FILE_BYTES) {
+        opts.logger?.warn(`[write-through] ${slug}: preserving raw frontmatter and line endings exceeds the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap; falling back to canonical render for erasure mirror`);
+      } else {
+        opts.logger?.warn(`[write-through] ${slug}: preserving raw frontmatter and line endings exceeds the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap — file not written (DB row is intact)`);
+        return { written: false, skipped: 'over_push_scan_cap' };
+      }
+    }
+    const md = preservedRes?.kind === 'preserved' ? preservedRes.content : rendered;
+
+    let finalStreamed = streamed;
+    if (finalStreamed !== null && !overByBody) {
+      let headPrefix: Buffer | null;
+      try {
+        headPrefix = readFileHeadPrefix(filePath);
+      } catch {
+        opts.logger?.warn(`[write-through] ${slug}: failed to read existing segmented head before preserving frontmatter — file not written (DB row is intact)`);
+        return { written: false, skipped: 'frontmatter_head_unreadable' };
+      }
+      const streamedRes = headPrefix
+        ? await preserveStreamedFileFrontmatter(engine, headPrefix, finalStreamed, slug, undefined, opts.preserveBodyOnlyStored, PUSH_SCAN_MAX_FILE_BYTES)
+        : null;
+      if (streamedRes?.kind === 'unspliceable') {
+        if (opts.allowCanonicalFallbackForErasure) {
+          opts.logger?.warn(`[write-through] ${slug}: cannot splice segmented frontmatter without rewriting raw YAML syntax; falling back to canonical render for erasure mirror`);
+        } else {
+          opts.logger?.warn(`[write-through] ${slug}: cannot safely splice segmented frontmatter without rewriting raw YAML syntax or comments — file not written (DB row is intact)`);
+          return { written: false, skipped: 'frontmatter_unspliceable' };
+        }
+      }
+      if (streamedRes?.kind === 'over_push_scan_cap') {
+        if (opts.allowCanonicalFallbackForErasure && finalStreamed.bytes <= PUSH_SCAN_MAX_FILE_BYTES) {
+          opts.logger?.warn(`[write-through] ${slug}: preserving segmented raw frontmatter and line endings exceeds the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap; falling back to canonical render for erasure mirror`);
+        } else {
+          opts.logger?.warn(`[write-through] ${slug}: preserving segmented raw frontmatter and line endings exceeds the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap — file not written (DB row is intact)`);
+          return { written: false, skipped: 'over_push_scan_cap' };
+        }
+      }
+      if (streamedRes?.kind === 'preserved') finalStreamed = streamedRes.content;
+    }
+
+    // The pre-push secret scan refuses to push any file it cannot scan, so a
+    // file over its cap would block every later push of the brain repo.
+    if (overByBody || (md !== null ? Buffer.byteLength(md, 'utf-8') : finalStreamed!.bytes) > PUSH_SCAN_MAX_FILE_BYTES) {
+      opts.logger?.warn(`[write-through] ${slug}: the rendered file is over the ${PUSH_SCAN_MAX_FILE_BYTES}-byte pre-push secret-scan cap — file not written (DB row is intact)`);
+      return { written: false, skipped: 'over_push_scan_cap' };
+    }
+
     // On Bun + Windows, mkdirSync(dir, { recursive: true }) can still throw
     // EEXIST when the directory already exists (POSIX no-ops it). That aborts
     // the put_page / enrich / capture write-through whenever the prefix dir
@@ -556,7 +642,7 @@ export async function writePageThrough(
     const verify = () => { assertSourceFilesystemActive(); if (fileChanged()) throw changedWhileStaging; };
     try {
       if (md !== null) atomicWriteFileSync(filePath, md, { verify });
-      else await writeStreamedFile(engine, filePath, streamed!, verify);
+      else await writeStreamedFile(engine, filePath, finalStreamed!, verify);
     } catch (error) {
       if (error === changedWhileStaging) return { written: false, skipped: 'file_changed' };
       throw error;
