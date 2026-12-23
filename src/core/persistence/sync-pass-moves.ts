@@ -3,7 +3,7 @@
  * leaving pages one at a time (sync-pass-run.ts `batchEntries`), first by the bytes each page was last synced with. Those
  * can be an uncommitted edit that was undone since, so a file can go to the wrong page and leave its own without one.
  *
- * Here a page that would be deleted gets a file the commits show it moved to (`moveClaims`). A file another page has by its
+ * Here a page that would be deleted gets a file the commits, or what is staged, show it moved to (`moveClaims`). A file another page has by its
  * last synced bytes alone changes hands only when that page gets a file the same way too. So no page that had a file is
  * left without one, and a round that deletes no page keeps its pairs. Where one note moved and another was removed, and the
  * file fits the one by its commits and the other by its last synced bytes, nothing tells which of them moved, and the pair stays.
