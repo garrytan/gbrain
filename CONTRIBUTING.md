@@ -890,10 +890,7 @@ addition to what that guide asks for, include:
   `acme-example`, or `fund-a`.
 
 GitHub allows each person without write access at most 20 open pull requests,
-drafts included; issues don't count. A limit of 3 open pull requests applies
-only to accounts whose recent pull requests have mostly been closed without
-being taken. It never applies to anyone who has had a contribution accepted in
-the last 90 days.
+drafts included; issues don't count.
 
 Official project replies come from repository maintainers or automated GitHub
 Apps installed on `garrytan/gbrain` (such as `github-actions[bot]` for workflow

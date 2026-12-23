@@ -70,7 +70,7 @@ export function gateMessage(handle: string): string {
     '- what goes wrong for someone using gbrain without the change;',
     '- the version you saw it on (`gbrain version`).',
     '',
-    'A limit of 3 open pull requests applies only to accounts whose recent pull requests have mostly been closed without being taken. It never applies to anyone who has had a contribution accepted in the last 90 days.',
+    'You can have at most 20 pull requests open, drafts included.',
     '',
     `How we welcome contributions and which areas should start with an issue: ${WELCOME_URL}`,
     `Full details in CONTRIBUTING.md ("How an outside pull request is handled"): ${CONTRIBUTING_URL}`,

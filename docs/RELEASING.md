@@ -1400,8 +1400,8 @@ author credit and our own tests, while larger or sensitive changes are rebuilt
 on `master`; either way the PR is closed, not merged, with full attribution
 via `Contributed by @handle`, `Co-Authored-By:`, and `CHANGELOG.md` and a
 link to the verified commit, keeping `master` merge, prerelease, verified
-release attestation, and `stable` promotion distinct), what proof speeds up triage, who
-the open-PR limit applies to, and links to `CONTRIBUTING.md#welcome-prs` and
+release attestation, and `stable` promotion distinct), what proof speeds up triage, the
+limit of 20 open pull requests (drafts included), and links to `CONTRIBUTING.md#welcome-prs` and
 `CONTRIBUTING.md#how-an-outside-pull-request-is-handled`.
 
 The workflow uses `pull_request_target`, so the workflow and

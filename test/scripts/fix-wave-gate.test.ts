@@ -67,8 +67,8 @@ describe('fix-wave gate decision', () => {
     expect(r.out).toContain('closing this PR cleanly with a link to the verified commit');
     expect(r.out).toContain('what would change our answer');
     expect(r.out).toContain('a failing test');
-    expect(r.out).toContain('3 open pull requests');
-    expect(r.out).toContain('never applies to anyone who has had a contribution accepted in the last 90 days');
+    expect(r.out).toContain('You can have at most 20 pull requests open, drafts included.');
+    expect(r.out).not.toContain('3 open pull requests');
     expect(r.out).toContain('Contributed by @alice-example');
     expect(r.out).toContain('Co-Authored-By:');
     expect(r.out).toContain('CHANGELOG.md');
