@@ -27,8 +27,8 @@ const ARTIFACT = /raw\.githubusercontent\.com\/garrytan\/gbrain\/([A-Za-z0-9._-]
 const HELPER_REF = /^gbrain_install_ref=([A-Za-z0-9._-]+)$/gm;
 const EXACT_PIN = /^v|^[0-9]|^[0-9a-f]{7,40}$/;
 const OWNER = 'src/core/install-ref.ts';
-/** What may follow a whole ref: closing punctuation, then a quote, a space or the end. Anything else (`/next`, `+x`) continues it. */
-const REF_END = /^[,;:)]*(?:['"`\s\\]|$)/;
+/** What may follow a whole ref: a quote or an escaped line break, or punctuation before a space or the end. Anything else (`/next`, `,'`) continues it. */
+const REF_END = /^(?:['"`]|\\[nrt'"`]|[,;:)]*(?:\s|$))/;
 
 const skipped = (file: string) => file === 'CHANGELOG.md' || file.startsWith('test/') || file === OWNER;
 const foldedIntoTs = (file: string) => file.endsWith('.ts') || (/^behavior-changes\.d\/[^/]+\.md$/.test(file) && file !== 'behavior-changes.d/README.md');

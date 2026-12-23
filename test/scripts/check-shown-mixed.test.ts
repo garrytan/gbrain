@@ -40,6 +40,12 @@ function expectStops(r: CheckRun) {
   expect(r.status, r.output).not.toBe(0);
   expect(r.fix, r.output).toBeNull();
 }
+/** A PATH whose grep exits 2 when its arguments hold `needle`, and otherwise is the real one. */
+function brokenGrep(needle: string): string {
+  const bin = tmp({ grep: `#!/usr/bin/env bash\ncase "$*" in *${JSON.stringify(needle)}*) exit 2 ;; esac\nexec '${Bun.which('grep')}' "$@"\n` });
+  chmodSync(join(bin, 'grep'), 0o755);
+  return `${bin}:${process.env.PATH}`;
+}
 /** The undoable finding is shown; the blocking one stops, alone and beside it. */
 function expectSplit(run: (files: Record<string, string>) => CheckRun, undoable: Record<string, string>, blocking: Record<string, string>) {
   expectShown(run(undoable));
@@ -119,6 +125,7 @@ describe('mixed checks', () => {
     const rights = (text: string) => driftIn('behavior-changes.d/x_1.md', text, 'stable').map((d) => d.rightRef ?? false);
     expect(rights('Run `bun install -g github:garrytan/gbrain#stable`, or (github:garrytan/gbrain#stable) then github:garrytan/gbrain#stable, or github:garrytan/gbrain#stable')).toEqual([true, true, true, true]);
     expect(rights('github:garrytan/gbrain#stable/next github:garrytan/gbrain#stable,next github:garrytan/gbrain#stable${x}')).toEqual([false, false, false]);
+    for (const end of [',', ';', ')', '\\u002fnext']) expectStops(run({ 'src/b.ts': pin(`stable${end}`) }));
     const root = tmp({ 'src/a.ts': pin('stable'), 'src/b.ts': pin('master') });
     spawnSync('git', ['init', '-q'], { cwd: root });
     expectStopsUnread(root, 'src/b.ts', () => guard('check-install-ref.ts', root));
@@ -179,6 +186,16 @@ describe('mixed checks', () => {
     expectStops(run({ ...runbook(pins), 'templates/bootstrap/B.md': `winter${'mute'}\n` }));
     const root = tmp({ 'templates/bootstrap/B.md': `winter${'mute'}\n`, ...runbook(pins) });
     expectStopsUnread(root, 'templates/bootstrap/B.md', () => guard('check-bootstrap-templates.sh', root, 'GBRAIN_BOOTSTRAP_GUARD_ROOT'));
+    const policy = (name: string, paths: string) => ({ 'scripts/check-privacy.sh': `BANNED_NAME='${name}'\nBANNED_PATHS=(\n${paths})\n` });
+    const banned = { 'templates/bootstrap/B.md': 'see /made-up/path/\n', ...bank, 'templates/bootstrap/A.md.template': '{{MCP_SCOPE}}\n', ...runbook(pins) };
+    const clean = { ...banned, 'templates/bootstrap/B.md': 'x\n', ...policy('made-up-name', "  '/made-up/path/'\n") };
+    expectStops(run({ ...banned, ...policy('made-up-name', "  '/made-up/path/'\n") }));
+    expectShown(run(clean));
+    for (const partial of [policy('', "  '/made-up/path/'\n"), policy('made-up-name', '')]) expectStops(run({ ...clean, ...partial }));
+    const cleanRoot = tmp(clean);
+    for (const needle of ['BANNED_NAME', "'[^']+'", '-rilF', '{\\{', 'Phase: ']) {
+      expectStops(runCheck(['bash', join(REPO, 'scripts/check-bootstrap-templates.sh')], { env: { GBRAIN_BOOTSTRAP_GUARD_ROOT: cleanRoot, PATH: brokenGrep(needle) } }));
+    }
   }, 60_000);
 
   test('compile-autoload: a help module loaded another way is shown, a build that keeps bunfig loading stops', () => {
@@ -188,6 +205,10 @@ describe('mixed checks', () => {
     expectStops(guard('check-compile-autoload.sh', tmp({}, at('bad-help'), at('bad'))));
     const root = tmp({ 'docs/build.md': 'bun build --compile --outfile x\n' }, at('bad-help'));
     expectStopsUnread(root, 'docs/build.md', () => guard('check-compile-autoload.sh', root));
+    for (const needle of ['--outfile', '-v -e', '-nE name:', '-vE help:']) {
+      expectStops(runCheck(['bash', join(REPO, 'scripts/check-compile-autoload.sh')], { env: { GBRAIN_GUARD_ROOT: root, PATH: brokenGrep(needle) } }));
+      expectStops(runCheck(['bash', join(REPO, 'scripts/check-compile-autoload.sh')], { env: { GBRAIN_GUARD_ROOT: at('bad-help'), PATH: brokenGrep(needle) } }));
+    }
   });
 
   test('guard-self-test: over its time limit is shown only when every guard was proven', () => {

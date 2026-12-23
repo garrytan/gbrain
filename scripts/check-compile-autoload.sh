@@ -35,6 +35,10 @@ set -uo pipefail
 ROOT="${GBRAIN_GUARD_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 cd "$ROOT" || exit 1
 
+# grep, where 1 only means no match: anything above it is a scan that did not happen.
+matches() { local rc=0; grep "$@" || rc=$?; [ "$rc" -le 1 ]; }
+unread() { echo "FAIL: could not read every $1, so $2 could be missed" >&2; exit 2; }
+
 FLAG='--no-compile-autoload-bunfig'
 SELF="scripts/$(basename "$0")"
 
@@ -52,13 +56,8 @@ fi
 SHAPE_A='bun build --compile[^`]*--outfile'
 SHAPE_B="['\"]build['\"],[[:space:]]*['\"]--compile['\"]"
 
-scan_rc=0
-builds="$(grep -rnE --exclude="$(basename "$SELF")" -e "$SHAPE_A" -e "$SHAPE_B" "${TARGETS[@]}")" || scan_rc=$?
-if [ "$scan_rc" -gt 1 ]; then
-  echo "FAIL: grep could not read every file under ${TARGETS[*]} (exit $scan_rc), so a build without $FLAG could be missed" >&2
-  exit 2
-fi
-hits="$(printf '%s\n' "$builds" | grep -v -e '^$' -e "$FLAG" || true)"
+hits="$(matches -rnE --exclude="$(basename "$SELF")" -e "$SHAPE_A" -e "$SHAPE_B" "${TARGETS[@]}" | matches -v -e "$FLAG")" \
+  || unread "file under ${TARGETS[*]}" "a build without $FLAG"
 
 if [ -n "$hits" ]; then
   echo "ERROR: bun build --compile invocation(s) without $FLAG:" >&2
@@ -77,11 +76,8 @@ fi
 # eager import would load it on `gbrain --version`.
 TABLE="src/cli/command-table.ts"
 if [ -f "$TABLE" ]; then
-  if [ ! -r "$TABLE" ]; then
-    echo "FAIL: $TABLE could not be read, so the help modules were not checked" >&2
-    exit 2
-  fi
-  help_hits="$(grep -nE "name: '.*[[:space:],]help:" "$TABLE" | grep -vE "help: \(\) => import\('\./help/[a-z0-9-]+\.ts'\)" || true)"
+  help_hits="$(matches -nE "name: '.*[[:space:],]help:" "$TABLE" | matches -vE "help: \(\) => import\('\./help/[a-z0-9-]+\.ts'\)")" \
+    || unread "line of $TABLE" "a help module"
   for spec in $(grep -oE "help: \(\) => import\('\./help/[a-z0-9-]+\.ts'\)" "$TABLE" | sed -E "s/.*'\.\/(help\/[a-z0-9-]+\.ts)'.*/\1/"); do
     [ -f "src/cli/$spec" ] || help_hits="$help_hits"$'\n'"$TABLE: help module src/cli/$spec does not exist"
   done
