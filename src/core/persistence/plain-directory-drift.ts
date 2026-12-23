@@ -9,6 +9,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { opError } from '../ops/contract.ts';
+import { sha256 } from './digest.ts';
 import { readSyncImportProvenance } from './sync-holds.ts';
 
 export const PLAIN_DIRECTORY_AGREED_OP = 'plain-directory-agreed';
@@ -53,8 +54,15 @@ export async function recordImportedFile(tx: Exec, sourceId: string, incarnation
   [...importedFileParams(sourceId, incarnation, pageId), JSON.stringify([{ source_id: sourceId, incarnation, page_id: pageId, file_sha256: hash }])]);
 }
 
-/** Whether the last import of the page left exactly these bytes on disk: a managed Git sync records that for every page, another import only for a file it could not add a tag to. */
-export async function isImportedFile(engine: Exec, sourceId: string, incarnation: string, pageId: number, hash: string): Promise<boolean> {
+/**
+ * Whether an import of the page read exactly this file: another import than a Git sync, or a sync of an uncommitted file,
+ * records it when it could not add a tag; a sync of a commit records the text it imported for every page, which Git keeps too
+ * (it may have changed the line endings of the checkout). The disk hash of a sync record is no proof, because older versions
+ * also recorded the hash of an edit they had not imported (#8071, #8089).
+ */
+export async function isImportedFile(engine: Exec, sourceId: string, incarnation: string, pageId: number, text: string): Promise<boolean> {
   const [row] = await engine.executeRaw<{ hash: string | null }>("SELECT completed_keys->0->>'file_sha256' AS hash FROM op_checkpoints WHERE op=$1 AND fingerprint=$2", importedFileParams(sourceId, incarnation, pageId));
-  return row?.hash === hash || (await readSyncImportProvenance(engine, sourceId, incarnation, pageId))?.disk_sha256 === hash;
+  if (row?.hash === sha256(text)) return true;
+  const record = await readSyncImportProvenance(engine, sourceId, incarnation, pageId);
+  return record?.working === false && [text, text.replace(/\r\n/g, '\n')].some(form => sha256(form) === record.raw_sha256);
 }

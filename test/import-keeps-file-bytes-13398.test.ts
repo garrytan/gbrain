@@ -218,16 +218,17 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
   const header = (tags: string) => `---\ntitle: Alice of Acme\ntype: person\nzip: 02134\n${tags}---\n\n# Alice Example\n\nWorks at acme-example.\n`;
   const filled: Array<[string, string, string]> = [['nothing', 'tags:\n', 'tags: [team]\n'], ['only a comment', 'tags: # none yet\n', 'tags: [team] # none yet\n'], ['null', 'tags: null\n', 'tags: [team]\n'], ['~', 'tags: ~\n', 'tags: [team]\n'], ['no entry', '', 'tags: [team]\n']];
   const unreadable: Array<[string, string]> = [['words in quotes', 'tags: "a, b"\n'], ['an anchor', 'tags: &t [a]\n'], ['a number', 'tags: 12\n'], ['a map', 'tags: {a: 1}\n'], ['a list over several lines', 'tags: [\n  a,\n  b\n]\n'], ['folded text', 'tags: >\n  a\n'], ['a key in quotes', '"tags": [a]\n']];
-  for (const git of [false, true]) test(`a page whose file has a tags entry gbrain cannot extend can still be written and deleted (${git ? 'Git checkout' : 'plain folder'})`, () => {
+  for (const kind of ['plain folder', 'Git checkout', 'uncommitted in a Git checkout']) test(`a page whose file has a tags entry gbrain cannot extend can still be written and deleted (${kind})`, () => {
     const edits = [...filled.map(([name, tags, after]) => [name, header(tags), header(after)] as const), ...unreadable.map(([name, tags]) => [name, header(tags), header(tags)] as const)];
     const call = async (v: Vault, name: string, params: Record<string, unknown>) => (await operations.find(op => op.name === name)!.handler({ ...v.ctx, sourceId: S }, params)) as Record<string, unknown>;
     const revision = async (v: Vault, slug: string) => (await v.engine.readPageSnapshot(slug, { sourceId: S }))!.revision;
+    const git = kind !== 'plain folder', uncommitted = kind.startsWith('uncommitted');
     return vault(url, Object.fromEntries(edits.map((_, i) => [`p/n${i}.md`, header('tags: [team]\n')])), async v => {
       if (git) await v.engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
       await v.sync();
       for (const [i, [, text]] of edits.entries()) v.write(`p/n${i}.md`, text);
-      if (git) inGit(v.dir, 'commit', '-qam', 'edit');
-      expect(await v.sync()).toMatchObject({ status: 'synced' });
+      if (git && !uncommitted) inGit(v.dir, 'commit', '-qam', 'edit');
+      expect(await (uncommitted ? performSync(v.engine, { sourceId: S, noPull: true, noEmbed: true, workingTree: true }) : v.sync())).toMatchObject({ status: 'synced' });
       for (const [i, [name, , after]] of edits.entries()) {
         const slug = `p/n${i}`;
         expect([name, v.read(`${slug}.md`)]).toEqual([name, after]);
@@ -235,7 +236,8 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
         await call(v, 'add_timeline_entry', { slug, date: '2026-05-04', summary: 'Checked with the owner' });
         expect([name, v.read(`${slug}.md`)]).toEqual([name, expect.stringContaining('Checked with the owner')]);
       }
-      for (const [i, [name]] of unreadable.entries()) {
+      // The entry's form makes no difference to these writes, so the slower Git arms try one.
+      for (const [i, [name]] of [...unreadable.entries()].slice(git ? -1 : 0)) {
         const slug = `p/n${filled.length + i}`, path = join(v.dir, `${slug}.md`);
         for (const remove of [false, true]) {
           v.write(`${slug}.md`, header(unreadable[i]![1]).replace('Works at', remove ? 'Left' : 'Worked at'));
@@ -263,6 +265,8 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
       ['a tag removed and a comment added in an entry that cannot be extended', 'p/odd', kept.replace('"team, advisor"', '"team" # advisor left in May')],
       ['a remark in such an entry', 'p/odd', kept.replace('"team, advisor"', '{team: "check with the owner on Friday"}')],
       ['a tag added to such an entry', 'p/odd', kept.replace('advisor', 'advisor, new')], ['text beside such an entry', 'p/odd', kept.replace('Worked', 'Left')], ['a title beside such an entry', 'p/odd', kept.replace('of Acme', 'of Example')]];
+    // Older versions could record the disk hash of an edit they had not imported (#8071, #8089).
+    if (git) await v.engine.executeRaw("UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,disk_sha256}',to_jsonb($1::text)) WHERE op='sync-import-provenance' AND completed_keys->0->>'origin'='p/list.md'", [sha256(edits[2]![2])]);
     for (const [name, slug, text] of edits) for (const [op, params] of [['add_timeline_entry', { date: '2026-05-04', summary: 'Checked' }], ['delete_page', {}]] as const) {
       v.write(`${slug}.md`, text);
       const refused = await operations.find(item => item.name === op)!.handler({ ...v.ctx, sourceId: S }, { slug, ...params, ...(op === 'delete_page' ? { expected_revision: (await v.engine.readPageSnapshot(slug, { sourceId: S }))!.revision } : {}) }).then(() => 'written', (error: { code?: string }) => error.code);
