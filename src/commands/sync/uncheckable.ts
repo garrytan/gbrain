@@ -289,11 +289,13 @@ export function filterUncheckableWorkingTreeManifest(
   };
 }
 
-/** The other way out for a folder without notes, such as a disk's own or a database's: leave it out of the sync. Patterns are matched from the source's folder, `scope` below the paths' root. */
+/** The other way out for a folder without notes, such as a disk's own or a database's: leave it out of the sync. Patterns are matched from the source's folder, `scope` below the paths' root. A name the setting would read as a pattern or a list gets no example. */
 export function excludeFolderHint(unreadable: ReadonlyArray<UncheckablePath>, scope = ''): string {
   const below = scope ? `${scope}/` : '';
   const folder = unreadable.find(entry => entry.isDir && !entry.nameUnsure && entry.path && entry.path !== '.' && entry.path.startsWith(below));
-  return folder ? ` If a folder holds no notes, add it to the sync.exclude config instead, for example ${sanitizePathForDisplay(folder.path.slice(below.length))}/**.` : '';
+  if (!folder) return '';
+  const path = folder.path.slice(below.length), literal = path === sanitizePathForDisplay(path) && path === path.trim() && !/[*?,\\]/.test(path);
+  return ` If a folder holds no notes, add it to the sync.exclude config instead${literal ? `, for example ${path}/**` : ''}.`;
 }
 
 /** Format a clear operator warning naming errno code(s) and unreadable path(s). */

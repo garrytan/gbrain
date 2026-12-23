@@ -14,17 +14,20 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { findBacklinkGaps } from '../src/commands/backlinks.ts';
 import { runExtractCore } from '../src/commands/extract.ts';
+import { walkEngineMarkdownFiles } from '../src/commands/extract-tree.ts';
 import { performSync } from '../src/commands/sync.ts';
+import { excludeFolderHint, isSubtreeExcludedDir } from '../src/commands/sync/uncheckable.ts';
 import { runCycle, runPhaseBacklinks } from '../src/core/cycle.ts';
 import { extractTakesFromFs } from '../src/core/cycle/extract-takes.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { makeBacklinksHandler } from '../src/core/minions/handlers/backlinks.ts';
-import { _setVolumeRootProbeForTests, entriesThatMayHoldPages, isPagelessFolder, isSystemOwner, isVolumeSystemFolder } from '../src/core/pageless-folder.ts';
+import { _setVolumeRootProbeForTests, entriesThatMayHoldPages, isMadeByMkfs, isPagelessFolder, isVolumeSystemFolder } from '../src/core/pageless-folder.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { discoverManagedSync } from '../src/core/persistence/sync-discovery.ts';
 import { assertNoPhysicalRootOverlap } from '../src/core/persistence/physical-root-record.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { matchesAnyGlob } from '../src/core/sync.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -404,13 +407,31 @@ for (const backend of testBackends()) {
       }
     }, 120_000);
 
-    testChmod('control: a lost+found owned by an account this system cannot name stops sync and sources add', async () => {
-      expect([0, 65534, 65535, 1000].map(isSystemOwner)).toEqual([true, false, false, false]);
+    testChmod('control: a lost+found that mkfs did not make for root stops sync and sources add', async () => {
+      expect(isMadeByMkfs({ uid: 0, ino: 11 })).toBe(true);
       const b = await brain();
-      _setVolumeRootProbeForTests(dir => dir === b.repo, () => isSystemOwner(65534));
+      b.lock('lost+found');
+      // An owner this system cannot name, a folder root made later, and a disk mounted on the name.
+      for (const made of [{ uid: 65534, ino: 11 }, { uid: 1000, ino: 11 }, { uid: 0, ino: 12 }, { uid: 0, ino: 2 }]) {
+        _setVolumeRootProbeForTests(dir => dir === b.repo, () => isMadeByMkfs(made));
+        expect([made, isVolumeSystemFolder(b.repo, 'lost+found')]).toEqual([made, false]);
+        await expectStops(b, null);
+        expect(() => assertNoPhysicalRootOverlap(b.repo)).toThrow('This account cannot open lost+found (EACCES)');
+      }
+    }, 120_000);
+
+    testChmod('control: a disk mounted on a folder named lost+found stops sync and sources add', async () => {
+      const b = await brain(), mount = join(b.repo, 'lost+found');
+      _setVolumeRootProbeForTests(dir => dir === b.repo || dir === mount);
       b.lock('lost+found');
       await expectStops(b, null);
       expect(() => assertNoPhysicalRootOverlap(b.repo)).toThrow('This account cannot open lost+found (EACCES)');
+    }, 120_000);
+
+    testChmod('control: a walk that starts at a lost+found it cannot open is refused', async () => {
+      const b = await brain('', { volume: true });
+      b.lock('lost+found');
+      await expect(walkEngineMarkdownFiles(engine, join(b.repo, 'lost+found'), b.sourceId)).rejects.toThrow('Cannot read');
     }, 120_000);
 
     testChmod("control: sync and sources add stop at any other system's volume folder, and at a lost+found that lets other accounts in", async () => {
@@ -452,6 +473,16 @@ for (const backend of testBackends()) {
         expect((await b.sync()).outcome).toEqual(['synced', null, second]);
       } finally { await engine.setConfig('sync.exclude', before ?? ''); }
     }, 120_000);
+
+    test('no example is printed for a folder name that sync.exclude would read as a pattern or a list', () => {
+      const hint = (path: string) => excludeFolderHint([{ path, code: 'EACCES', message: 'EACCES', isDir: true }]);
+      for (const name of ['data,archive', 'notes*', 'a?b', ' data', 'x'.repeat(300)]) expect([name, hint(name)]).toEqual([name, ' If a folder holds no notes, add it to the sync.exclude config instead.']);
+      for (const name of ['Data Dump (old)', '[draft] {a}', 'données', 'db.data', 'lost+found', '$RECYCLE.BIN']) {
+        const [, pattern] = /for example (.*)\.$/.exec(hint(name))!;
+        expect([name, pattern, isSubtreeExcludedDir(name, path => matchesAnyGlob(path, [pattern!]))]).toEqual([name, `${name}/**`, true]);
+        expect(matchesAnyGlob('people/alice-example.md', [pattern!])).toBe(false);
+      }
+    });
 
     testChmod('the way out it names works for a source below the repository root', async () => {
       const b = await brain(), notes = join(b.repo, 'notes');

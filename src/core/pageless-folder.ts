@@ -5,7 +5,7 @@
  * or doubtful check answers "may hold pages". A folder Git ignores gets no exception: too many ways lead a page out of
  * one, so the operator names it in `sync.exclude`.
  */
-import { realpathSync, statSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, relative, resolve, sep } from 'node:path';
 import type { UncheckablePath } from '../commands/sync/uncheckable.ts';
 import { serr } from './console-prefix.ts';
@@ -22,17 +22,23 @@ function onVolumeRoot(directory: string): boolean {
     return parent === real || statSync(real).dev !== statSync(parent).dev;
   } catch { return false; }
 }
-/** Only root. 65534 stands for every owner this system cannot name, so it can be anyone. */
-export const isSystemOwner = (uid: number): boolean => process.platform !== 'win32' && uid === 0;
-/** Root made the folder and no other account can go in, as `mkfs` leaves it, so nobody else can keep notes there. */
+/**
+ * `mkfs` makes this folder for root, and on ext2, ext3 and ext4 always as inode 11. A folder root made later, or a disk or
+ * folder mounted on the name, has another inode. 65534 stands for every owner this system cannot name, so it can be anyone.
+ */
+export const isMadeByMkfs = ({ uid, ino }: { uid: number; ino: number }): boolean => process.platform !== 'win32' && uid === 0 && ino === 11;
+/** The folder as `mkfs` left it, closed to every other account, so nobody else can keep notes there. */
 function closedBySystem(directory: string): boolean {
-  try { const { uid, mode } = statSync(directory); return volumeProbe.systemOwner(uid) && (mode & 0o077) === 0; } catch { return false; }
+  try {
+    const info = lstatSync(directory);
+    return info.isDirectory() && volumeProbe.system(info) && (info.mode & 0o077) === 0 && !volumeProbe.root(directory);
+  } catch { return false; }
 }
-const realVolumeProbe = { root: onVolumeRoot, systemOwner: isSystemOwner };
+const realVolumeProbe = { root: onVolumeRoot, system: isMadeByMkfs };
 let volumeProbe = realVolumeProbe;
-/** Test seam: which directories are the root of a mounted volume, and which owners are the system (all by default). Pass null to restore. */
-export function _setVolumeRootProbeForTests(root: ((directory: string) => boolean) | null, systemOwner: (uid: number) => boolean = () => true): void {
-  volumeProbe = root ? { root, systemOwner } : realVolumeProbe;
+/** Test seam: which directories are the root of a mounted volume, and which folders `mkfs` made (all by default). Pass null to restore. */
+export function _setVolumeRootProbeForTests(root: ((directory: string) => boolean) | null, system: typeof isMadeByMkfs = () => true): void {
+  volumeProbe = root ? { root, system } : realVolumeProbe;
 }
 
 /** A name some reader spells differently: gbrain takes a backslash for a slash, and Git and Node replace control characters and broken UTF-8. It could be read as another folder. */
@@ -64,8 +70,9 @@ function committedPaths(root: string): string[] | null {
 
 /** Whether the unreadable `relPath` (below `root`) is that folder, with nothing in Git. Says nothing about pages already imported from it: a caller with a database asks `entriesThatMayHoldPages`. */
 export function isPagelessFolder(root: string, relPath: string): boolean {
-  if (!isVolumeSystemFolder(root, relPath)) return false;
-  const names = committedPaths(root), folder = folded(slashed(relPath));
+  const path = slashed(relPath);
+  if (!path || path === '.' || !isVolumeSystemFolder(root, path)) return false;
+  const names = committedPaths(root), folder = folded(path);
   return names !== null && !names.some(name => name === folder || name.startsWith(`${folder}/`));
 }
 
