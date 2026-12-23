@@ -238,9 +238,21 @@ who may read the two pages it connects. `gbrain doctor --only
 unify_types_restricted_links --json` finds these links again: it compares the
 saved links with the restricted relationship pages that are still stored and
 with the Markdown files left in the checkout. It only reads. For each link,
-`details.links` gives the page it matches and the `gbrain unlink` command that
-removes it. Keep a link you added on purpose; the check cannot tell the two
-apart. It cannot find a link whose page and file are both gone.
+`details.links` gives the page it matches. Keep a link you added on purpose; the
+check cannot tell the two apart. It cannot find a link whose page and file are
+both gone. Run it on the brain host: a remote `run_doctor` does not include it.
+
+To remove a link, use its fields from `details.links`, and add the same
+`--brain` you gave doctor, if any:
+
+```bash
+gbrain unlink <from> <to> --link-type <link_type> --link-source manual --source <source_id>
+```
+
+When `also_in_page_text` is true, a page's own `## Links` section has the same
+link, and this command removes that one too. Edit that page first if you want to
+keep it. To keep the link but show it to fewer people, restrict one of the two
+pages it connects.
 
 ## What's NOT yet supported
 

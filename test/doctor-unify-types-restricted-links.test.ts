@@ -5,7 +5,7 @@
  * PGLite and, with DATABASE_URL, Postgres. Synthetic content only.
  */
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -101,12 +101,43 @@ for (const backend of testBackends()) describe(`${backend}: doctor unify_types_r
     expect(await run()).toMatchObject({ status: 'ok', details: { count: 0 } });
   });
 
-  test('a remote caller gets the count without names', async () => {
+  test('a remote caller gets nothing from the check', async () => {
     file(EDGE, ['type: atom-partner-link', 'visibility: private', ...ends]);
     await link();
-    const check = await run({ remote: true });
-    expect(check).toMatchObject({ status: 'warn', details: { count: 1 } });
-    expect(JSON.stringify(check)).not.toMatch(/alice-example|acme-example|partner-example/);
+    expect(await unifyTypesRestrictedLinksEntry.run({ engine, remote: true } as DoctorContext)).toEqual([]);
+    const ctx = { engine, remote: true, sourceId: 'default', config: {}, logger: console, dryRun: false } as unknown as OperationContext;
+    expect(JSON.stringify(await operationsByName.run_doctor!.handler(ctx, { only: ['unify_types_restricted_links'] }))).not.toMatch(/alice-example|acme-example|partner-example/);
+  });
+
+  test('a link that a page also has in its text is counted, but its removal is not suggested', async () => {
+    file(EDGE, ['type: atom-partner-link', 'visibility: private', ...ends]);
+    await link();
+    expect(JSON.stringify((await run()).details)).not.toContain('unlink');
+    await engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, link_source, origin_page_id)
+      SELECT from_page_id, to_page_id, link_type, link_source, from_page_id FROM links`);
+    const check = await run();
+    expect(check).toMatchObject({ status: 'warn', details: { count: 1, links: [{ ...LINK, also_in_page_text: true }] }, fix_unavailable_reason: 'operator_judgement' });
+    expect(check.fix).toBeUndefined();
+  });
+
+  test('a file outside the checkout is not read, and what could not be compared makes the result unknown', async () => {
+    await link();
+    const git = (...args: string[]) => expect(Bun.spawnSync(['git', '-C', home, ...args]).exitCode).toBe(0);
+    file(EDGE, ['type: atom-partner-link', 'visibility: private', ...ends]);
+    git('init', '-q');
+    git('add', '.');
+    const outside = mkdtempSync(join(tmpdir(), 'gbrain-outside-'));
+    try {
+      renameSync(join(home, 'atoms'), join(outside, 'atoms'));
+      symlinkSync(join(outside, 'atoms'), join(home, 'atoms'));
+      const unknown = { status: 'warn', details: { count: 0, not_compared: 1, health: 'unknown', exact: false } };
+      expect(await run()).toMatchObject(unknown);
+      rmSync(join(home, 'atoms'));
+      file(EDGE, ['type: atom-partner-link', 'visibility: private', ...ends], 'long '.repeat(300_000));
+      expect(await run()).toMatchObject(unknown);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   test('a run that stops before every file was read says that the rest is unknown', async () => {
