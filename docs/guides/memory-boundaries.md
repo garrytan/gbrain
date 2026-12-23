@@ -103,8 +103,9 @@ which also writes a page as given.
 automatic extraction adds them, and so do `remember` and edits to the file.
 
 - **Automatic facts** go when the text they were extracted from goes. A page saved again without a `## Facts` table
-  drops the ones whose sentence or number is no longer in it, except those more trusted than the writer. New line
-  breaks, list marks, bold or links around the same words drop nothing. The next extraction adds the new ones.
+  drops the ones whose sentence or number is no longer in it. New line breaks, list marks, bold or links around the
+  same words drop nothing. The next extraction adds the new ones. A fact that was ever more trusted than the writer
+  stays, even after a less trusted save lowered it with the page; `forget` it when it is outdated.
 - **Facts someone added** are removed only by a writer that had them in front of it. When a save brings its own table
   without them, gbrain puts them back on their old row numbers, and the reply says so in `facts_kept`. It gives each
   fact's text, id and `forget` command, or only a message when the caller may not read the fact. Secrets in it are redacted as in every other read.

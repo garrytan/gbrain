@@ -3,14 +3,14 @@ import type { BrainEngine } from '../engine.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { stripManagedFencesForExtraction } from './durable-coverage.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST } from './gone-page-facts.ts';
-import { compareTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
+import { compareTrust, maxTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
 
 export type Body = { compiled_truth?: string | null; timeline?: string | null; body_storage?: 'inline' | 'segmented' | null };
 export interface FiledFact { id: number; row_num: number; fact: string; visibility: string; source: string; /** Extracted by gbrain and touched by nobody since. */ automatic: boolean;
   /** Extracted from this page's own text. */ own_text: boolean; /** Written by a whole-page save, so its program knows it without reading the page. */ by_save: boolean;
   /** Not known to come from a whole-page save (remember, a file edit, a row edit), or confirmed by the owner. */ added: boolean;
   /** Confirmed by the owner now, so no page save expires it. */ trusted: boolean;
-  /** Its trust before the open write, which may have lowered it with its page (trust/propagation.ts stamps the transaction's `now()`). */ tier: string }
+  /** The highest trust it had. A less trusted save lowers the page and the facts taken from it before this is asked, and they stay lowered (trust/propagation.ts). */ tier: TrustTier }
 
 /**
  * The page's live, numbered facts and where each came from. `write_origin` names the channel that first wrote a row and
@@ -21,7 +21,7 @@ export interface FiledFact { id: number; row_num: number; fact: string; visibili
  * `gbrain repair ontology-facts` restores those, retired ones included.
  */
 export async function filedFacts(engine: BrainEngine, sourceId: string, slug: string): Promise<FiledFact[]> {
-  return (await engine.executeRaw<FiledFact & { confirmed: boolean }>(`SELECT * FROM (SELECT f.id, f.row_num, f.fact, f.visibility, COALESCE(f.source, '') AS source,
+  return (await engine.executeRaw<Omit<FiledFact, 'tier'> & { confirmed: boolean; now_tier: string; lowered_from: string | null }>(`SELECT * FROM (SELECT f.id, f.row_num, f.fact, f.visibility, COALESCE(f.source, '') AS source,
       f.source = ANY($3::text[]) AND COALESCE(f.source_session, '') ~ '^(put_page|sync|connector):'
         AND NOT COALESCE(f.write_origin ? 'owner_decision', false)
         AND NOT EXISTS (SELECT 1 FROM persistence_requests w WHERE w.id = f.last_write_request_id AND w.operation <> 'extract_facts'
@@ -32,13 +32,13 @@ export async function filedFacts(engine: BrainEngine, sourceId: string, slug: st
         AND NOT EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND (a.operation NOT IN ('put_page', 'capture')
           OR starts_with(COALESCE(a.intent->>'kind', ''), 'managed_file_') OR a.outcome->>'imported_file' = 'true')) AS by_save,
       COALESCE(f.write_origin ? 'owner_decision', false) AS confirmed, f.trust_tier IS NOT DISTINCT FROM 'user_confirmed' AS trusted,
-      CASE WHEN f.write_origin->'input_lowered'->>'at' = now()::text THEN f.write_origin->'input_lowered'->>'from' ELSE f.trust_tier END AS tier,
+      f.trust_tier AS now_tier, f.write_origin->'input_lowered'->>'from' AS lowered_from,
       COALESCE(f.source, '') LIKE 'cli:extract-conversation-facts%' AND COALESCE(f.write_origin->>'channel', '') !~ ':remember$'
         AND NOT EXISTS (SELECT 1 FROM persistence_requests a WHERE a.id = f.write_request_id AND a.operation = 'remember') AS extractor
     FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL AND f.dimension IS NULL) filed
     WHERE NOT extractor ORDER BY row_num`,
   [sourceId, slug, [...PAGE_EXTRACTION_SOURCE_LIST], [`put_page:${slug}`, `sync:${slug}`]]))
-    .map(({ confirmed, ...row }) => ({ ...row, id: Number(row.id), row_num: Number(row.row_num), added: !row.by_save || confirmed }));
+    .map(({ confirmed, now_tier, lowered_from, ...row }) => ({ ...row, tier: maxTrust(storedTrustTier(now_tier), storedTrustTier(lowered_from ?? now_tier)), id: Number(row.id), row_num: Number(row.row_num), added: !row.by_save || confirmed }));
 }
 
 /**
@@ -112,7 +112,7 @@ export async function goneAutomaticFacts(engine: BrainEngine, input: { sourceId:
   if (!input.before || bodyUnread(input.before) || bodyUnread(input.after)) return [];
   const before = prose(input.before), after = prose(input.after);
   if (before === after) return [];
-  const gone = (await filedFacts(engine, input.sourceId, input.slug)).filter(row => row.automatic && row.own_text && compareTrust(storedTrustTier(row.tier), input.writer) <= 0 && factTextGone(row.fact, before, after));
+  const gone = (await filedFacts(engine, input.sourceId, input.slug)).filter(row => row.automatic && row.own_text && compareTrust(row.tier, input.writer) <= 0 && factTextGone(row.fact, before, after));
   const remembered = await rememberedIds(engine, input.sourceId, gone.map(row => row.id));
   return gone.filter(row => !remembered.has(row.id)).map(({ id, row_num }) => ({ id, row_num }));
 }

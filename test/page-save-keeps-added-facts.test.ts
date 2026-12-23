@@ -495,31 +495,53 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}
     });
   }, 300_000);
 
-  // The save lowers the page and, with it, the fact taken from it; what counts is the trust the fact had before. A private
-  // fact on the page makes the hidden-row merge give this save a table, and the fact belongs in it.
+  // A less trusted save lowers the page and the facts taken from it, for good; what counts is the highest trust a fact had. A
+  // private fact on the page makes the hidden-row merge give such a save a table, and the facts belong in it.
   for (const secret of [false, true]) {
     test(`a less trusted writer expires no more trusted fact taken from the text it replaces${secret ? ', beside a private fact' : ''}`, async () => {
       await brain(databaseUrl, async b => {
-        const report = async (body: string) => b.op('put_page', { slug: SLUG, content: PAGE(body), content_origin: 'tool_output', request_id: randomUUID(),
-          expected_revision: (await b.engine.readPageSnapshot(SLUG, { sourceId: b.sourceId }))!.revision }, true);
-        const facts = async () => await b.engine.executeRaw<{ fact: string; source_session: string; trust_tier: string }>(
-          `SELECT fact, source_session, trust_tier FROM facts WHERE source_markdown_slug=$1 AND visibility='world' AND expired_at IS NULL`, [SLUG]);
-        await b.save(PAGE('Steps today were 1000.'));
-        await b.extract(['Steps were 1000 today']);
+        const report = async (body: string) => expect((await b.op('put_page', { slug: SLUG, content: PAGE(body), content_origin: 'tool_output', request_id: randomUUID(),
+          expected_revision: (await b.engine.readPageSnapshot(SLUG, { sourceId: b.sourceId }))!.revision }, true)).state).toBe('committed');
+        const facts = async () => (await b.engine.executeRaw<{ fact: string; source_session: string; trust_tier: string }>(
+          `SELECT fact, source_session, trust_tier FROM facts WHERE source_markdown_slug=$1 AND visibility='world' AND expired_at IS NULL ORDER BY fact`, [SLUG]))
+          .map(row => { expect(row.source_session).toBe(`put_page:${SLUG}`); return `${row.trust_tier}: ${row.fact}`; });
+        const [PULSE, SLEEP, STEPS] = ['Pulse was 60 today', 'Sleep was 7 hours today', 'Steps were 1000 today'];
+        await b.save(PAGE('Steps today were 1000. Sleep today was 7 hours. Pulse today was 60.'));
+        await b.extract([STEPS, SLEEP, PULSE]);
         if (secret) await b.op('remember', { fact: OWNER, entity: SLUG, provenance: 'test', content_origin: 'user_said', visibility: 'private', request_id: randomUUID() });
-        expect(await facts()).toEqual([{ fact: 'Steps were 1000 today', source_session: `put_page:${SLUG}`, trust_tier: 'agent_written' }]);
-        expect((await report('Steps today were 2000.')).state).toBe('committed');
-        expect(await facts()).toEqual([{ fact: 'Steps were 1000 today', source_session: `put_page:${SLUG}`, trust_tier: 'external_untrusted' }]);
-        expect(await b.active()).toEqual(['Steps were 1000 today', ...(secret ? [OWNER] : [])]);
-        expect((await b.onPage()).includes('Steps were 1000 today')).toBe(secret);
-        // A fact as little trusted as the writer still goes with its text.
-        await b.extract(['Steps were 2000 today']);
-        expect((await b.active()).includes('Steps were 2000 today')).toBe(true);
-        await report('Steps today were 3000.');
-        expect((await b.active()).includes('Steps were 2000 today')).toBe(false);
+        expect(await facts()).toEqual([PULSE, SLEEP, STEPS].map(fact => `agent_written: ${fact}`));
+        // The save that lowers them.
+        await report('Steps today were 2000. Sleep today was 7 hours. Pulse today was 60.');
+        expect(await facts()).toEqual([PULSE, SLEEP, STEPS].map(fact => `external_untrusted: ${fact}`));
+        // A later save of the same writer, after the facts were extracted again.
+        await b.extract(['Steps were 2000 today', SLEEP, PULSE]);
+        await report('Steps today were 2000. Sleep today was 8 hours. Pulse today was 60.');
+        expect(await facts()).toEqual([PULSE, SLEEP, STEPS, 'Steps were 2000 today'].map(fact => `external_untrusted: ${fact}`));
+        // A fact that was never more trusted than the writer goes with its text.
+        await report('Steps today were 3000. Sleep today was 8 hours. Pulse today was 60.');
+        expect(await facts()).toEqual([PULSE, SLEEP, STEPS].map(fact => `external_untrusted: ${fact}`));
+        expect((await b.active()).includes(OWNER)).toBe(secret);
+        expect((await b.onPage()).includes(SLEEP)).toBe(secret);
       });
     }, 300_000);
   }
+
+  test('a fact lowered twice keeps the highest trust it had', async () => {
+    await brain(databaseUrl, async b => {
+      const report = async (body: string, tier: string) => b.op('put_page', { slug: SLUG, content: PAGE(body).replace('type: note', `type: note\ntrust_tier: ${tier}`), request_id: randomUUID(),
+        expected_revision: (await b.engine.readPageSnapshot(SLUG, { sourceId: b.sourceId }))!.revision });
+      const tier = async () => (await b.engine.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM facts WHERE source_markdown_slug=$1 AND expired_at IS NULL', [SLUG])).map(row => row.trust_tier);
+      await b.save(PAGE('Steps today were 1000.'));
+      await b.extract(['Steps were 1000 today']);
+      expect(await tier()).toEqual(['agent_written']);
+      await report('Steps today were 1000. One line more.', 'unknown');
+      expect(await tier()).toEqual(['unknown']);
+      await report('Steps today were 1000. Two lines more.', 'external_untrusted');
+      expect(await tier()).toEqual(['external_untrusted']);
+      await report('Steps today were 2000. Two lines more.', 'unknown');
+      expect(await b.active()).toEqual(['Steps were 1000 today']);
+    });
+  }, 300_000);
 
   test('a program row someone stands behind is no proof that the program read the page', async () => {
     await brain(databaseUrl, async b => {
