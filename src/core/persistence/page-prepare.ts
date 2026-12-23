@@ -678,7 +678,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     if (matches && options.labelEdit && typeof content === 'string') {
       return { path, root, content: labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack), expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
     }
-    const own = matches && before instanceof Buffer && typeof content === 'string' ? withFileComments(before.toString('utf8'), content) : null, kept = own === null ? null : labelEditFit(row.slug, Buffer.from(own), content!, { set: {}, remove: [] }, snapshot, options.activePack);
+    const own = matches && before instanceof Buffer && typeof content === 'string' ? withFileComments(before.toString('utf8'), content) : null, kept = own !== null && typeof content === 'string' ? labelEditFit(row.slug, Buffer.from(own), content, { set: {}, remove: [] }, snapshot, options.activePack) : null;
     return { path, root, content: typeof kept === 'string' ? kept : content, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
   } else if (before && !snapshot && content !== null && beforeHash() !== fileContentHash(content)
     && !(options.capture && beforeHash() === options.capture.hash)) {
