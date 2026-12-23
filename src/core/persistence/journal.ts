@@ -28,6 +28,7 @@ import { publicFailureDetail } from './publication-failure.ts';
 import { ownerWidened } from '../search/private-visibility.ts';
 import { catalogueError } from '../error-catalogue.ts';
 import { ACTIVE_REFRESH_STATES_SQL, refreshFenceClear, RELEASED_DEFERRED } from './worktree-refresh-schema.ts';
+import { preservePhantomTombstoneForCompactedReceipt } from '../engine-sql/phantom-residue.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
 import { attachRefreshRefusalContext, enrichWorktreeRefreshingError } from './refresh-refusal-diagnosis.ts';
 import { assertMutationProtocol, assertSharedSkillPersistence, canonicalSkillOperation, declareDurablePersistence, declarePersistenceProtocol, isPersistenceDeclaration, isSkillGitOperation, PERSISTENCE_PROTOCOL_PREDICATE, SKILL_BUNDLE_GIT_CAPABILITY } from './protocol.ts';
@@ -1401,10 +1402,10 @@ export async function compactReceipt(engine: BrainEngine, row: Pick<WriteRequest
     if (current.open_cursor) return { skipped: 'open_sync_cursor' };
     if (current.open_pass) return { skipped: 'open_sync_pass' };
     if (await newestSyncReceipt(tx, current)) return { skipped: 'newest_sync_receipt' };
-    const [effects] = await tx.executeRaw<{ bytes: string }>(`SELECT COALESCE(SUM(${EFFECT_BYTES_SQL}),0)::text AS bytes
-      FROM persistence_effects WHERE request_id=$1::uuid`, [row.id]);
+    const [effects] = await tx.executeRaw<{ bytes: string }>(`SELECT COALESCE(SUM(${EFFECT_BYTES_SQL}),0)::text AS bytes FROM persistence_effects WHERE request_id=$1::uuid`, [row.id]);
     const retained = Math.min(Number(current.terminal_reservation), retainedReceiptBytes(current, { stage: 'compacted', effects: Number(effects.bytes) }));
     const freed = Number(current.terminal_reservation) - retained;
+    await preservePhantomTombstoneForCompactedReceipt(tx, current);
     await tx.executeRaw('UPDATE persistence_requests SET intent=NULL,compacted=true,error_message=NULL,terminal_reservation=$2 WHERE id=$1::uuid', [row.id, retained]);
     await tx.executeRaw('UPDATE persistence_counters SET terminal_bytes=terminal_bytes-LEAST($2::bigint,terminal_bytes) WHERE key=ANY($1::text[])', [keys, freed]);
     return { freed_bytes: freed };
