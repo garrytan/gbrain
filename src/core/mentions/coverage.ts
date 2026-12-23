@@ -54,7 +54,7 @@ export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw'
   const policy = await readMentionPolicy(engine);
   const rows = await engine.executeRaw<{ source_id: string; archived: boolean | null; state: string | null; pending: number | null; counted_at: unknown; last_pass_at: unknown; policy_fingerprint: string | null }>(
     `SELECT s.id AS source_id, s.archived, m.state, m.pending, ${COUNTED_AT_MICROS} AS counted_at, m.last_pass_at, m.policy_fingerprint
-       FROM sources s LEFT JOIN mention_index_status m ON m.source_id = s.id WHERE s.id = ANY($1::text[])`, [sourceIds]);
+       FROM mention_index_status m RIGHT JOIN sources s ON s.id = m.source_id WHERE s.id = ANY($1::text[])`, [sourceIds]);
   const bySource = new Map(rows.map(r => [r.source_id, r]));
   let pending = 0;
   const degradedSources: string[] = [];
