@@ -472,7 +472,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     } as typeof read;
     const log = spyOn(console, 'log').mockImplementation(() => {});
     try {
-      await withEnv({ ...env, GBRAIN_ALLOW_BULK_PURGE: '1' }, () => way === 'command' ? runPages(engine, ['purge-deleted', '--older-than', '0h', '--yes']) : consentedPurgeDeletedPages(engine, 0, true));
+      await withEnv({ ...env, GBRAIN_ALLOW_BULK_PURGE: '1' }, async () => { await (way === 'command' ? runPages(engine, ['purge-deleted', '--older-than', '0h', '--yes']) : consentedPurgeDeletedPages(engine, 0, true)); });
     } finally { engine.executeRaw = read; log.mockRestore(); }
     expect(given).toBe(true);
     expect((await engine.executeRaw('SELECT slug FROM pages WHERE source_id = $1 AND slug = ANY($2) ORDER BY slug', [box.id, [slug, 'notes/old']]))).toEqual([{ slug }]);
