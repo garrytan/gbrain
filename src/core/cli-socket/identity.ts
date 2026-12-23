@@ -305,8 +305,8 @@ const CLAUDE_LOGIN_ENV = ['HOME', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN'
 
 /** Null when `cli` and this process (`env`) would run the `claude` command under the same login, or when nothing in `settings` names a model that runs through it. */
 export function claudeLoginMismatch(cli: CliSocketIdentity, env: Record<string, string | undefined>, settings: unknown): string | null {
-  const text = JSON.stringify(settings);
-  if (!listRecipes().some(recipe => recipe.implementation === 'claude-cli' && new RegExp(`(?<![\\w-])${recipe.id}\\s*[:/]`, 'i').test(text))) return null;
+  const named = new Set([...JSON.stringify(settings).matchAll(/(?<![\w-])([\w-]+)\s*[:/]/g)].map(match => match[1]!.toLowerCase()));
+  if (!listRecipes().some(recipe => recipe.implementation === 'claude-cli' && named.has(recipe.id))) return null;
   const differs = CLAUDE_LOGIN_ENV.find(name => cli.idle_env[name] !== (env[name] ? sha256(env[name]!) : undefined));
   return differs ? `env ${differs}` : null;
 }
