@@ -16,7 +16,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { opError, type AuthInfo, type ExplicitReadBinding } from '../ops/contract.ts';
 import { isValidSourceId, NO_SOURCES } from '../source-id.ts';
-import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { existingMember } from './members.ts';
 
@@ -119,15 +119,12 @@ export async function personalSourcesHiddenFromAny(engine: Pick<BrainEngine, 'ex
  * source moves to the first kept source, or to NO_SOURCES, which refuses. Unchanged (the same object) when nothing is
  * hidden; the member is looked up only when the floor holds a personal source.
  */
-export async function memberFloorScope<T extends ReadScopeOpts>(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'>, opts: T, member: () => Promise<string | null>, audience: readonly string[] | null = null): Promise<T> {
+export async function memberFloorScope<T extends ReadScopeOpts>(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'> & Partial<Pick<BrainEngine, 'kind'>>, opts: T, member: () => Promise<string | null>, audience: readonly string[] | null = null): Promise<T> {
   const ids = floorIds(opts);
   if (!ids.length) return opts;
-  // The Rust store keeps no bindings and refuses the lookup; its unpinned stdio server reads the default source as before.
-  const personal = await hiddenPersonalSources(engine, ids, '', true).catch(e => {
-    if (opts.auth || opts.localFederatedSourceIds?.length || !isEngineCapabilityRefusal(e)) throw e;
-    return new Set<string>();
-  });
-  if (!personal.size) return opts;
+  // The Rust store keeps no bindings and has no lookup for them, so its stdio server reads the default source as before.
+  if (engine.kind === 'rust' && !opts.auth && !opts.localFederatedSourceIds?.length) return opts;
+  if (!(await hiddenPersonalSources(engine, ids, '', true)).size) return opts;
   const id = await member();
   const owner = !!id && id === await (await import('./owner.ts')).ownerMemberId(engine);
   const hidden = !id || owner ? new Set<string>() : await hiddenPersonalSources(engine, ids, id, false);
