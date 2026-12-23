@@ -507,15 +507,19 @@ function phaseBoundedCallTimeout(configuredMs: number | undefined, phaseRemainin
 export const EXTRACTOR_FAILURE_HALT_STREAK = 5;
 
 /**
- * Production extractor — calls gateway.chat with the EXTRACT_TAKES_PROMPT
- * and parses the JSON array output. Returns [] on parse failure (logged as
- * warning, not thrown — one bad page must not abort the phase).
- *
- * Stub-prompt note: the v0.36.1.0 ship-state prompt is a placeholder. Real
- * extractor lands when T19 corpus build produces the tuned prompt. Until
- * then, the production extractor returns whatever the stub LLM produces —
- * empirically often a sparse list or [].
+ * Typed item-scoped errors for billed extractor replies that cannot be used.
+ * item-failure.ts maps both to content-class failures so A-25 holds the page
+ * after PROPOSE_TAKES_HOLD_RUNS counted runs instead of re-billing forever.
  */
+export class ExtractorTruncatedError extends Error {
+  override readonly name = 'ExtractorTruncatedError';
+}
+export class ExtractorUnparseableError extends Error {
+  override readonly name = 'ExtractorUnparseableError';
+}
+
+const FAILURE_HOLD_GUIDANCE =
+  `after ${PROPOSE_TAKES_HOLD_RUNS} counted runs the page is held; release with gbrain takes propose --retry-failed`;
 /** Prompt flags read once per phase run: #5425 attribution rules and extraction.date_grounding. */
 async function takesPromptFlags(engine: BrainEngine): Promise<{ attributionRules: boolean; dateGrounding: boolean }> {
   const attributionRules = String(await Promise.resolve(engine.getConfig?.('dream.propose_takes.attribution_rules')).catch(() => null) ?? '').trim() === 'true';
@@ -590,24 +594,24 @@ export async function defaultExtractor(
     );
     result = await call(retryMaxTokens);
     if (result.stopReason === 'length') {
-      throw new Error(
+      throw new ExtractorTruncatedError(
         `propose_takes extractor: output truncated (stopReason=length) even at ` +
         `maxTokens=${retryMaxTokens} on ${input.pagePath} — ` +
         `page prose extracts more than the cap can carry; raise ` +
         `dream.propose_takes.max_tokens (thinking models spend reasoning tokens ` +
-        `inside this budget); no tombstone written, page retries next cycle`,
+        `inside this budget); ${FAILURE_HOLD_GUIDANCE}`,
       );
     }
   }
 
-  // ChatResult.text is already the concatenated text content. The caller
-  // memoizes an empty extraction with a tombstone, so only a reply whose first
-  // JSON value is a complete empty array (and that carries no takes after it)
-  // counts as "no claims"; anything unparseable is transient and throws, so the
-  // phase retries the page next cycle (writing no tombstone).
+  // Only a reply whose first JSON value is a complete empty array (carrying no
+  // later takes) memoizes as empty; anything unparseable throws a content-class
+  // error so A-25 holds the page after PROPOSE_TAKES_HOLD_RUNS counted runs.
   const outcome = extractorOutcome(result.text);
   if (outcome.kind === 'invalid') {
-    throw new Error('propose_takes extractor: no parseable takes JSON (transient — retry)');
+    throw new ExtractorUnparseableError(
+      `propose_takes extractor: no parseable takes JSON on ${input.pagePath}; ${FAILURE_HOLD_GUIDANCE}`,
+    );
   }
   const takes = outcome.kind === 'valid_nonempty' ? outcome.takes : [];
   // #4737: model_id provenance comes from the RESPONSE, not the request —
@@ -1066,7 +1070,7 @@ class ProposeTakesPhase extends BaseCyclePhase {
         result.llm_calls_failed += 1;
         const msg = err instanceof Error ? err.message : String(err);
         const detail = `extractor failed on ${page.slug}: ${msg}`;
-        const decision = llmHalt.observe(err);
+        const decision = err instanceof ExtractorTruncatedError || err instanceof ExtractorUnparseableError ? 'continue' : llmHalt.observe(err);
         if (decision !== 'continue') {
           result.aborted_global_error = haltedClassOf(decision)!;
           result.warnings.push(
