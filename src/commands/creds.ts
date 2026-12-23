@@ -739,7 +739,8 @@ async function runEncryption(sub: 'encrypt' | 'decrypt', args: string[], rt: Res
       decrypted: `The saved keys in ${path} are no longer encrypted. They stay that way until you run \`gbrain creds encrypt\`.`,
       not_encrypted: `The saved keys in ${path} aren't encrypted, so nothing changed.`,
     }[status];
-    const advice = key_backup === 'failed' ? ' The backup of the key that opens them failed. Run `gbrain custody backup --to-storage` to see why.'
+    const advice = key_backup === 'exported' ? ' The only backup of the key that opens them is on this computer. Make one with `gbrain custody backup --out <file>`, and keep it away from this computer.'
+      : key_backup === 'failed' ? ' The backup of the key that opens them failed. Run `gbrain custody backup --to-storage` to see why.'
       : key_backup === 'no_storage' ? ' No backup holds the key that opens them yet. Make one with `gbrain custody backup --out <file>`, and keep it away from this computer.' : '';
     rt.stdout(json ? JSON.stringify({ ok: true, status, key_backup }, null, 2) + '\n' : `${text}${advice}\n`);
     return 0;

@@ -224,12 +224,15 @@ async function tendSavedKeys(run: Run, when: 'first' | 'repair'): Promise<Notice
     const status = await new FileVaultBackend().encrypt(when);
     const backup = await backUpStoredKey(credentialsPath(), run.target);
     const uploaded = backup === 'failed' ? [{ code: 'custody_backup_failed', message: 'The backup of the key that opens the saved keys did not complete. Run gbrain custody backup to see why.' }]
+      : backup === 'exported' ? [{ code: 'custody_saved_keys_not_backed_up', message: 'The only backup of the key that opens the saved keys is on this computer. Make one with gbrain custody backup --out <file>, and keep it away from this computer.' }]
       : backup === 'no_storage' ? [{ code: 'custody_saved_keys_not_backed_up', message: 'No backup holds the key that opens the saved keys yet. Make one with gbrain custody backup, and keep it away from this computer.' }] : [];
     return status === 'encrypted' ? [{ code: 'custody_saved_keys_encrypted', message: 'The saved keys in credentials.json are now encrypted too. An older gbrain refuses that file; gbrain creds decrypt writes it back.' }, ...uploaded] : uploaded;
   } catch (error) {
     return [{ code: 'custody_saved_keys_not_encrypted', message: `The saved keys in credentials.json could not be encrypted or opened with the key in use now (${error instanceof CredentialError ? error.code : 'unexpected error'}). Nothing was lost. Run gbrain creds encrypt to try again.` }];
   }
 }
+/** Before a backup, and before an old store goes: the store in use has to hold the key of the encrypted saved keys. */
+const repairSavedKeys = async (): Promise<void> => { await new FileVaultBackend().encrypt('repair').catch(() => {}); }; // silent-read-ok: doctor names what is wrong
 /** The key of the saved keys belongs to gbrain creds. Replacing it, or removing it while the file needs it, would lose them all. */
 async function refuseSavedKeysId(id: string | undefined, removing: boolean): Promise<void> {
   if (id !== SAVED_KEYS_ID || removing && !await mayNeedStoredKey(credentialsPath())) return;
@@ -274,7 +277,8 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       if (id !== undefined) throw invalid('--require-protected checks every credential, so it takes no name.', { detail: { field: 'require-protected' } });
       const left = storeStatus(dirs) === 'absent' ? await leftovers(dirs, true) : [];
       if (left.length > 0) throw custodyError('custody_not_protected', 'A command was stopped before this gbrain home had an encrypted credential store, so nothing is protected.', { detail: { ...scope, ok: false, leftovers: left } });
-      const check = await checkProtected(dirs, await run.target().catch(() => null));
+      const check = await checkProtected(dirs, await run.target().catch(() => null)), saved = await savedKeysProblem(credentialsPath());
+      if (saved && saved.code !== 'custody_saved_keys_unencrypted') { check.unprotected.push({ id: SAVED_KEYS_ID, reason: saved.code }); check.ok = false; }
       if (!check.ok) throw custodyError('custody_not_protected', 'At least one credential is not protected. This checks credentials only, and not memory.', { detail: { ...scope, ...check, ok: false } });
       return { result: { ...scope, ...check, ok: true }, text: ['Every credential is protected.', 'This checked credentials only. It did not check memory, and it does not say that this machine is safe to retire.'] };
     }
@@ -441,6 +445,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       const hash = previewHash({ oldSet: set, acceptLoss, contents: contentsOf(set.folders) });
       if (expect === null) return { result: { ok: true, preview: true, hash, protected: false, ...set }, text: [`This would delete ${set.folders.map(shellPath).join(' and ')} for good.`, set.credentials ? `It holds: ${set.credentials.join(', ') || 'no credentials'}.` : 'Its record cannot be read, so gbrain cannot say what it holds.', ...(set.not_here?.length ? [`${set.not_here.length} of its stored versions are not in the store in use, and may exist nowhere else.`] : []), ...(acceptLoss ? applyHint(`remove --old-set ${set.name} --accept-loss`, hash) : LOSS_HINT)] };
       if (!acceptLoss) throw custodyError('custody_unprotected_loss', 'This older store may hold the only copy of something.', { detail: { name: set.name } });
+      await repairSavedKeys();
       await withStoreLock(dirs, async () => {
         const now = find(), contents = contentsOf(now.folders);
         if (previewHash({ oldSet: now, acceptLoss, contents }) !== expect) throw custodyError('custody_preview_changed', 'The older store is not what the preview showed.');
@@ -478,6 +483,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const target = out === null ? await run.target() : null;
     if (out === null && !target) throw noStorage();
     const dirs = custodyDirs();
+    await repairSavedKeys();
     const done = await backupStore(dirs, out !== null ? { out: resolve(out), rules: await rulesFor(run, false), storage: await storageOf(run) } : { target: target! }, await signIns());
     return backupReply(done);
   },

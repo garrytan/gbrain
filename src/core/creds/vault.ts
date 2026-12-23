@@ -32,7 +32,7 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { gbrainPath } from '../config.ts';
 import { CredentialError } from './errors.ts';
 import { assertSecretFileUncommitted } from './git-guard.ts';
-import { backUpStoredKey, decryptVaultFile, encryptVaultFile, isRemoteSignIn, openSealed, removeStoppedWrites, replaceFile, sealForSave, type EncryptResult, type EncryptWhen, type VaultSeal } from './vault-custody.ts';
+import { backUpStoredKey, decryptVaultFile, encryptVaultFile, isRemoteSignIn, openSealed, removeStoppedWrites, replaceFile, sealForSave, sealInUse, type EncryptResult, type EncryptWhen, type VaultSeal } from './vault-custody.ts';
 import { openHere, parseSealedVault, sealVault } from './vault-seal.ts';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -732,7 +732,8 @@ export class FileVaultBackend implements GrantVault {
     const old = existsSync(this.path) ? readFileSync(this.path, 'utf-8') : '';
     if (isRemoteSignIn(old)) throw new CredentialError('creds_internal', ' (this file holds the sign-in to a remote brain, not saved keys, so nothing was written over it)');
     let seal = this.seals.get(shape);
-    if (!seal) {
+    if (seal) seal = await sealInUse(this.path, seal);
+    else {
       if (parseSealedVault(old)) throw new CredentialError('creds_internal', ' (refusing to write an encrypted file without its encryption)');
       seal = await sealForSave(this.path, old.trim() !== '') ?? undefined;
     }

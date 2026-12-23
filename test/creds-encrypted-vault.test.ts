@@ -10,7 +10,7 @@ import * as atomic from '../src/core/atomic-write.ts';
 import { savedKeyReason, savedKeysRevision, savedKeyStatuses, savedProviderKeys } from '../src/core/ai/saved-provider-keys.ts';
 import { atomicStagingPath } from '../src/core/atomic-write.ts';
 import { parseSealedVault } from '../src/core/creds/vault-seal.ts';
-import { FileVaultBackend, parseVaultFile } from '../src/core/creds/vault.ts';
+import { FileVaultBackend, parseVaultFile, withVaultLockAsync } from '../src/core/creds/vault.ts';
 import { cleanMachines, machine, owner, piped, type Machine } from './helpers/custody-home.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -265,6 +265,19 @@ test('a new key in the store is backed up to the storage that is set up, also af
   expect(existsSync(`${file(m)}.unbacked`)).toBe(false);
 });
 
+test('a backup into storage on this computer is not reported as one that is away from it', async () => {
+  const { m, held } = withStorage();
+  await withEnv(m.env, () => vault(m).put(exa));
+  const key = await confirmed(m);
+  expect(existsSync(`${file(m)}.unbacked`)).toBe(true);
+  const said = (await creds(m, 'encrypt')).out;
+  expect(said).toContain('The only backup of the key that opens them is on this computer.');
+  expect((await held(key)).length).toBeGreaterThan(0);
+  expect(existsSync(`${file(m)}.unbacked`)).toBe(false);
+  writeFileSync(`${file(m)}.unbacked`, '');
+  expect(JSON.parse((await creds(m, 'encrypt', '--json')).out).key_backup).toBe('exported');
+});
+
 test('a backup that went through without the key does not count', async () => {
   const { m, storage, held } = withStorage();
   const key = await confirmed(m);
@@ -425,6 +438,55 @@ describe('the keys that open it', () => {
     await inEnv(m, () => { expect(savedProviderKeys()).toEqual({ OPENAI_API_KEY: KEY }); });
     expect((await m.run(['doctor'])).json.findings.map((item: { code: string }) => item.code)).not.toContain('custody_saved_keys_locked');
   });
+
+  /** Runs a custody command while another program holds the vault lock, so the command can't change the file. */
+  const whileBusy = async (m: Machine, args: string[], deps: Parameters<Machine['run']>[1]) => {
+    let free!: () => void;
+    const busy = withVaultLockAsync(file(m), () => new Promise<void>(resolve => { free = resolve; }));
+    try { return await m.run(args, deps); } finally { free(); await busy; }
+  };
+  const codes = async (m: Machine): Promise<string[]> => (await m.run(['doctor'])).json.findings.map((item: { code: string }) => item.code);
+  const openedWith = (m: Machine) => parseSealedVault(raw(m))!.machine_key.id;
+
+  test('a new machine key the file was not told about is named by doctor, and the next save uses it', async () => {
+    const m = withOldFile();
+    const key = await confirmed(m);
+    const old = openedWith(m);
+    const done = await whileBusy(m, ['machine-key', 'new', '--recovery-key-stdin'], piped(key));
+    expect(done.json.notices.map((n: { code: string }) => n.code)).toContain('custody_saved_keys_not_encrypted');
+    expect(openedWith(m)).toBe(old);
+    expect(await codes(m)).toContain('custody_saved_keys_old_machine_key');
+    expect((await m.run(['status', '--require-protected'])).json.unprotected).toContainEqual({ id: 'saved-keys', reason: 'custody_saved_keys_old_machine_key' });
+    await vault(m).put(exa);
+    expect(openedWith(m)).toBe(m.state().machine_key.id);
+    expect(openedWith(m)).not.toBe(old);
+    expect(await codes(m)).not.toContain('custody_saved_keys_old_machine_key');
+  }, 30_000);
+
+  for (const [how, act] of [
+    ['the next save', async (m: Machine) => { await vault(m).put(exa); }],
+    ['a backup', async (m: Machine) => { expect((await m.run(['backup', '--out', join(m.root, 'later.age')])).json.entries).toBe(1); }],
+    ['removing the old store', async (m: Machine) => {
+      const name = readdirSync(m.gbrain).find(item => item.startsWith('custody.old-'))!.replace(/^custody\.old-/, '');
+      const [set] = (await m.run(['status', '--require-protected'])).json.old_stores.filter((item: { name: string }) => item.name.includes(name));
+      const preview = (await m.run(['remove', '--old-set', set.name, '--accept-loss'])).json;
+      expect((await m.run(['remove', '--old-set', set.name, '--accept-loss', '--apply', '--expect', preview.hash])).json).toMatchObject({ ok: true });
+    }],
+  ] as const) test(`a store that was started over without the file gets its key back with ${how}, so the recovery key opens it`, async () => {
+    const m = withOldFile();
+    const key = await confirmed(m);
+    const done = await whileBusy(m, ['init', '--start-over', '--use-existing', '--recovery-key-stdin'], { ...owner, ...piped(key) });
+    expect(done.json).toMatchObject({ ok: true, confirmed: true });
+    expect(m.state().credentials).toEqual([]);
+    expect(await codes(m)).toContain('custody_saved_keys_not_stored');
+    expect((await m.run(['status', '--require-protected'])).json.unprotected).toEqual([{ id: 'saved-keys', reason: 'custody_saved_keys_not_stored' }]);
+    await act(m);
+    expect(m.state().credentials.map((c: { id: string }) => c.id)).toEqual(['saved-keys']);
+    expect(await codes(m)).not.toContain('custody_saved_keys_not_stored');
+    rmSync(m.keys, { recursive: true });
+    expect((await m.run(['machine-key', 'new', '--recovery-key-stdin'], piped(key))).exit).toBe(0);
+    expect((await vault(m).get('openai:default'))!.secret.token).toBe(KEY);
+  }, 30_000);
 
   test('starting the store over keeps the saved keys readable and stores their key again', async () => {
     const m = withOldFile();

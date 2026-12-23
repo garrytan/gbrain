@@ -48,6 +48,21 @@ export async function openSealed(vaultPath: string, file: SealedVaultFile): Prom
   return { ...stored.seal, text: openWithKey(file, stored.key), moved: true };
 }
 
+/**
+ * For a save into an encrypted file: the machine key to lock it with. The store can have a new machine key, or be a new
+ * one that was started over, while this file couldn't be changed. Then the file's key is stored there too and locked with
+ * the machine key in use now. A problem in the store doesn't stop the save; doctor names it.
+ */
+export async function sealInUse(vaultPath: string, seal: VaultSeal): Promise<VaultSeal> {
+  try {
+    const { custodyDirs, readState } = await custody();
+    const { credentials, machine_key } = readState(custodyDirs(dirname(vaultPath)));
+    if (credentials.some(entry => entry.id === SAVED_KEYS_ID) && machine_key.id === seal.machine_key.id && machine_key.path === seal.machine_key.path) return seal;
+    const now = await ensureStoredKey(vaultPath, seal.key);
+    return now.key.equals(seal.key) ? now : seal;
+  } catch { return seal; } // silent-read-ok: savedKeysProblem says so
+}
+
 /** Whether the owner has set up encrypted credentials and proved that the recovery key is saved. */
 async function recoveryConfirmed(vaultPath: string): Promise<boolean> {
   if (!existsSync(join(dirname(vaultPath), 'custody', 'state.json'))) return false;
@@ -128,7 +143,8 @@ export async function sealForSave(vaultPath: string, existing: boolean): Promise
   }
 }
 
-export type KeyBackup = 'held' | 'uploaded' | 'failed' | 'no_storage';
+/** `exported`: only into storage on this computer, which goes when the computer does. */
+export type KeyBackup = 'held' | 'uploaded' | 'exported' | 'failed' | 'no_storage';
 /**
  * Makes sure that a backup holds the key of the saved keys: without one, the recovery key alone doesn't bring them back.
  * Null when nothing is outstanding. It never throws, because the change before it has succeeded; until it's done, every
@@ -153,7 +169,7 @@ export async function backUpStoredKey(vaultPath: string, target?: () => Promise<
     if (!to) return held('exported') ? done('held') : 'no_storage';
     // A backup can succeed and still lack a version it couldn't read, or go where the storage doesn't list it.
     const made = await (await import('../custody/bundle.ts')).backupStore(dirs, { target: to }, 0), after = readState(dirs);
-    return made.discoverable && after.receipts.some(receipt => receipt.bundle_id === made.bundle_id && covers(after, receipt)) ? done('uploaded') : 'failed';
+    return made.discoverable && after.receipts.some(receipt => receipt.bundle_id === made.bundle_id && covers(after, receipt)) ? done(made.state) : 'failed';
   } catch { return 'failed'; } // silent-read-ok: the caller says so
 }
 
@@ -195,13 +211,19 @@ export async function encryptVaultFile(vaultPath: string, when: EncryptWhen): Pr
   return 'encrypted';
 }
 
-/** What an owner should fix about the file: still readable although everything is set up, or closed to the machine key in use. */
+/** What an owner should fix about the file: still readable although everything is set up, closed to the machine key in use, or not covered by the store. */
 export async function savedKeysProblem(vaultPath: string): Promise<{ code: string; message: string } | null> {
   const raw = readFile(vaultPath);
   if (mayBeEncrypted(vaultPath)) {
-    let open = false;
-    try { const file = parseSealedVault(raw); open = file !== null && openHere(file) !== null; } catch { /* silent-read-ok: a damaged one is reported as closed */ }
-    return open ? null : { code: 'custody_saved_keys_locked', message: 'The saved keys in credentials.json do not open with the machine key in use. Run gbrain creds encrypt. It repairs that, or says what is missing.' };
+    let open: OpenVault | null = null;
+    try { const file = parseSealedVault(raw); open = file && openHere(file); } catch { /* silent-read-ok: a damaged one is reported as closed */ }
+    if (open) {
+      const stored = await storedKey(vaultPath).catch(() => null); // silent-read-ok: one that can't be read brings nothing back
+      if (!stored?.key.equals(open.key)) return { code: 'custody_saved_keys_not_stored', message: 'The key that opens the saved keys in credentials.json is not in the store of encrypted credentials, so a backup and the recovery key do not bring them back. Run gbrain creds encrypt. It repairs that, or says what is missing.' };
+      if (stored.seal.machine_key.id !== open.machine_key.id) return { code: 'custody_saved_keys_old_machine_key', message: 'The saved keys in credentials.json still open with a machine key that is no longer in use. Run gbrain creds encrypt.' };
+      return null;
+    }
+    return { code: 'custody_saved_keys_locked', message: 'The saved keys in credentials.json do not open with the machine key in use. Run gbrain creds encrypt. It repairs that, or says what is missing.' };
   }
   if (!isVault(raw) || existsSync(readableMark(vaultPath)) || !await recoveryConfirmed(vaultPath).catch(() => false)) return null; // a damaged store has its own finding
   return { code: 'custody_saved_keys_unencrypted', message: 'The saved keys in credentials.json are not encrypted yet. Run gbrain creds encrypt.' };
