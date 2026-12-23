@@ -40,7 +40,7 @@ export function catalogProvenance(): CatalogProvenance {
  */
 export function resolveGrantProfile(opts: {
   profile: GrantProfileId;
-  sourceId?: string;
+  sourceId?: string | null;
   federatedRead?: string[];
   boundSlugPrefixes?: string[] | null;
   delegatedSlugPrefixes?: string[] | null;

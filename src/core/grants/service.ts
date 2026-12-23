@@ -86,21 +86,23 @@ function auditDocument(after: ClientGrant, before: ClientGrant | null, memoryLim
   return JSON.stringify({ ...after, ...(snapshotWritten ? { catalogProvenance: catalogProvenance() } : {}), ...(memoryLimits ? { memoryLimits } : {}) });
 }
 
+/** Changes that leave a client's limits alone, so their audit rows carry no record of them. */
+const KEEPS_LIMITS = new Set(['invalidate-tokens', 'clamp_token_ttl']);
+
 /**
  * What a client is limited to on memory: its own limits, or for a work client the ones recorded when it moved.
- * Null when they can't be known for sure: every revision back to the newest record needs its audit row.
+ * Null when they can't be known for sure: every change since the newest record needs an audit row that shows it left the limits alone.
  */
 export async function heldMemoryLimits(db: GrantDatabase, grant: ClientGrant): Promise<MemoryLimits | null> {
   if (!hasAnyWorkScope(grant.scopes)) return memoryLimitsOf(grant);
-  const rows = await query(db)`SELECT revision, after_grant->'scopes' AS scopes, after_grant->'memoryLimits' AS limits
+  const rows = await query(db)`SELECT revision, action, after_grant->'scopes' AS scopes, after_grant->'memoryLimits' AS limits
     FROM oauth_grant_audit WHERE client_id = ${grant.clientId} AND revision <= ${grant.revision} ORDER BY revision DESC, id DESC`;
   let revision = grant.revision;
   for (const row of rows) {
-    const scopes = stringArray(auditJson(row.scopes));
-    if (!scopes) continue;
+    if (!stringArray(auditJson(row.scopes))) continue;
     if (Number(row.revision) !== revision) return null;
     if (row.limits != null) return parseMemoryLimits(auditJson(row.limits));
-    if (!hasAnyWorkScope(scopes)) return null;
+    if (!KEEPS_LIMITS.has(String(row.action))) return null;
     revision--;
   }
   return null;
@@ -204,6 +206,7 @@ export async function rescopeClientGrantInTransaction(db: GrantDatabase, clientI
   const changes = Object.fromEntries(Object.entries(patch).filter(([key, value]) => {
     if (value === undefined) return false;
     if (!opts.repair || key === 'repairReasons') return true;
+    if (!held && (MEMORY_LIMITS as readonly string[]).includes(key)) return false;
     const prior = current[key as keyof ClientGrant];
     // Empty authority ceilings are deliberate deny-all, not missing data.
     // Only incomplete delegated tool/path bindings are fillable empty lists.

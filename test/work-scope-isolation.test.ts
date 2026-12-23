@@ -290,6 +290,12 @@ for (const kind of testBackends()) {
           ['it is gone and the client was changed on work since', async id => { await dropNewestRecord(id); await change(id, { scopes: ['work_read', 'work_claim'] }); }],
           ['it is gone and the row before it is damaged', async id => { await dropNewestRecord(id); await edit(id, `after_grant - 'scopes'`); }],
           ['the record of a limit set on work is gone', async id => { await change(id, { boundSlugPrefixes: ['companies/'] }); await dropNewestRecord(id); }],
+          ['the record of a limit set on work was cut out', async id => { await change(id, { boundSlugPrefixes: ['companies/'] }); await edit(id, `after_grant - 'memoryLimits'`); }],
+          ['the record of a limit set on work is null', async id => { await change(id, { boundSlugPrefixes: ['companies/'] }); await edit(id, `jsonb_set(after_grant, '{memoryLimits}', 'null')`); }],
+          ['a repair was asked to fill it with no limits', async id => {
+            await dropNewestRecord(id);
+            await rescopeClientGrant(engine, id, { boundSlugPrefixes: null, boundBrainId: null, delegatedSlugPrefixes: null }, { actor: 'operator:cli', repair: true });
+          }],
           ['the record is not a set of limits', id => edit(id, `jsonb_set(after_grant, '{memoryLimits}', '"damaged"')`)],
           ['the record lacks one limit', id => edit(id, `after_grant #- '{memoryLimits,boundBrainId}'`)],
         ];
