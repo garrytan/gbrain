@@ -11,7 +11,7 @@ import type { AudiencePrincipal } from '../access/audience.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
 import { ACCESS_ID_RE, hasReaders, normalizePrincipal, normalizeReaders, readersAllow, NOBODY } from '../access/principals.ts';
 import { catalogueError } from '../error-catalogue.ts';
-import { authorizedSlug, type SqlEngine, type WriteAuthority } from './model.ts';
+import { authorizedSlug, type SqlEngine, type WriteAuthority, type WriteRequest } from './model.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readConfigMap, type ConfigReader } from '../config-values.ts';
 import { noGrantFloorReads } from '../source-resolver.ts';
@@ -262,18 +262,19 @@ export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | 
  * (`known`, soft-deleted rows included) and which name a live page the current remote caller can read (`readable`).
  * A slug with no live page row (never written, deleted, purged or renamed) is not readable, so a caller that must
  * fail closed keeps only `readable`. `accessible` is the live pages whose member-access part alone (readers and folder
- * rules, no privacy) admits the caller, for a reader that applies its own privacy rule (the action ledger). Call for
- * remote callers only.
+ * rules, no privacy) admits the caller, for a reader that applies its own privacy rule (the action ledger). `closed` is
+ * the pages, soft-deleted ones included, that the caller may not read. Call for remote callers only.
  */
-export async function remotePageAccess(engine: BrainEngine, pages: readonly { source_id: string; slug: string }[]): Promise<{ known: Set<string>; readable: Set<string>; accessible: Set<string> }> {
-  if (pages.length === 0) return { known: new Set(), readable: new Set(), accessible: new Set() };
+export async function remotePageAccess(engine: BrainEngine, pages: readonly { source_id: string; slug: string }[]): Promise<{ known: Set<string>; readable: Set<string>; accessible: Set<string>; closed: Set<string> }> {
+  if (pages.length === 0) return { known: new Set(), readable: new Set(), accessible: new Set(), closed: new Set() };
   const policy = await remoteReadPolicySql(engine, 'p');
-  const rows = await engine.executeRaw<{ source_id: string; slug: string; readable: boolean; accessible: boolean }>(`SELECT p.source_id, p.slug,
-      bool_or(p.deleted_at IS NULL AND ${policy}) AS readable, bool_or(p.deleted_at IS NULL AND ${callerAccessAllowedSql('p')}) AS accessible FROM pages p
+  const rows = await engine.executeRaw<{ source_id: string; slug: string; readable: boolean; accessible: boolean; closed: boolean }>(`SELECT p.source_id, p.slug,
+      bool_or(p.deleted_at IS NULL AND ${policy}) AS readable, bool_or(p.deleted_at IS NULL AND ${callerAccessAllowedSql('p')}) AS accessible, bool_or(${policy} IS NOT TRUE) AS closed FROM pages p
     JOIN unnest($1::text[], $2::text[]) AS t(source_id, slug) ON p.source_id = t.source_id AND p.slug = t.slug
     GROUP BY p.source_id, p.slug`, [pages.map(p => p.source_id), pages.map(p => p.slug)]);
   const key = (r: { source_id: string; slug: string }) => `${r.source_id}\u0000${r.slug}`;
-  return { known: new Set(rows.map(key)), readable: new Set(rows.filter(r => r.readable).map(key)), accessible: new Set(rows.filter(r => r.accessible).map(key)) };
+  return { known: new Set(rows.map(key)), readable: new Set(rows.filter(r => r.readable).map(key)), accessible: new Set(rows.filter(r => r.accessible).map(key)),
+    closed: new Set(rows.filter(r => r.closed).map(key)) };
 }
 
 /**
@@ -384,6 +385,40 @@ export async function storedWriterReadsHeld(engine: MemberEngine, authority: Wri
   if (audience !== undefined && !(Array.isArray(audience) && audience.length === 1)) return false;
   const bound = (await memberIdentityFor(engine, authority)).find(p => p.startsWith('member:')) ?? null;
   return (audience === undefined || audience[0] === bound) && await defaultSourceWriterIsOwner(engine, bound);
+}
+
+const PRESERVE_STORED_FACTS_VERBATIM_OPS = new Set([
+  'edit_page', 'append_page', 'restore_page', 'add_tag', 'remove_tag',
+  'add_timeline_entry', 'add_link', 'remove_link', 'loops_close', 'extract_facts',
+]);
+
+export async function remoteFactsPreservationOptions(
+  engine: MemberEngine,
+  row: Pick<WriteRequest, 'operation' | 'authority'>,
+  isSegmented: boolean,
+  keepHiddenRows: boolean,
+): Promise<{
+  restoreHeldRows: boolean;
+  ownerRemoteWriter: boolean;
+  preserveStoredFactsVerbatim: boolean;
+  householdOwner: () => Promise<boolean>;
+}> {
+  const writerReadsHeld = await storedWriterReadsHeld(engine, row.authority);
+  const ownerSawRawFacts = row.authority.ownerRawFenceReads === 'all'
+    || (row.authority.ownerRawFenceReads === 'inline_only' && !isSegmented);
+  return {
+    restoreHeldRows: keepHiddenRows || !writerReadsHeld,
+    ownerRemoteWriter: writerReadsHeld
+      && ownerSawRawFacts
+      && row.authority.principal.kind !== 'local_stdio'
+      && !row.authority.actingFor
+      && !row.authority.restrictedNamespace
+      && !(row.authority.slugPrefixes && row.authority.slugPrefixes.length > 0)
+      && !keepHiddenRows,
+    preserveStoredFactsVerbatim: row.operation.startsWith('takes_')
+      || PRESERVE_STORED_FACTS_VERBATIM_OPS.has(row.operation),
+    householdOwner: async () => writerReadsHeld,
+  };
 }
 
 /**

@@ -559,13 +559,13 @@ for (const backend of testBackends()) describe(`[${backend}] GST-5200 Defect 2: 
     const second = await extract(sessionSlug, [
       { fact: 'Bob Example loves tennis', entity_slug: null, attributed_to: 'user' },
     ]);
-    // Mention inference proves Bob Example then rejects due to withdrawal; must stay null even for generic self-ref 'user', never bind to Alice Example.
-    expect(second.map(r => [r.fact, r.entity_slug])).toEqual([['Bob Example loves tennis', null]]);
+    // Mention inference proves Bob Example then rejects due to withdrawal; the claim stays forgotten even for generic self-ref 'user', never bound to Alice Example.
+    expect(second.map(r => [r.fact, r.entity_slug])).toEqual([]);
     await engine.executeRaw('DELETE FROM facts');
     const third = await extract(sessionSlug, [
       { fact: 'Bob Example loves tennis', entity_slug: 'user', attributed_to: 'user' },
     ]);
-    expect(third.map(r => [r.fact, r.entity_slug])).toEqual([['Bob Example loves tennis', null]]);
+    expect(third.map(r => [r.fact, r.entity_slug])).toEqual([]);
   });
 
   test('generic self-ref naming an active third party resolves to that third party, while ambiguous and unresolved-name (no_page) claims stay unbound', async () => {

@@ -109,7 +109,7 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const invalid = (message: string, suggestion: string) => opError('invalid_params', message, suggestion);
 
 /** Rejects appended text append_page never writes; the same rules for an inline and a segmented page. */
-function assertAppendText(text: string): void {
+export function assertAppendText(text: string): void {
   if (!text.length) throw invalid('append_page text is empty.', 'Pass the text to add as text.');
   if (text.includes('\0')) throw invalid('append_page text contains a NUL byte.', 'Pass text without NUL bytes; binary files are stored with file_upload.');
   if (!text.isWellFormed()) throw invalid('append_page text contains a lone UTF-16 surrogate.', 'Pass well-formed text.');
@@ -250,15 +250,17 @@ function revisionRefusal(row: WriteRequest, current: string): OperationError {
         mcp: { tool: 'get_page', arguments: { slug: row.slug, source_id: row.source_id, body: 'none' } } }) });
 }
 
-/** The appended text: the intent's, or an upload session's staged parts read back in order and checked against the reference. */
-async function appendedText(engine: BrainEngine, intent: AppendIntent): Promise<string> {
+/** The appended text: the intent's, or an upload session's staged parts read back in order, checked against the reference and (remote, #13054) without a read's quote fences. */
+async function appendedText(engine: BrainEngine, row: WriteRequest, intent: AppendIntent): Promise<string> {
   if (intent.text !== undefined) return intent.text;
   const ref = intent.body_ref!;
-  const text = await stagedUploadText(engine, ref);
-  if (text === null) {
+  const sent = await stagedUploadText(engine, ref);
+  if (sent === null) {
     throw opError('body_staging_expired', 'The staged text of this append is gone or changed, so nothing was appended.',
       'Begin a new upload session and send the text again.', { detail: JSON.stringify({ staging_id: ref.staging_id }) });
   }
+  if (row.authority.remote) await (await import('./page-visibility.ts')).authorizePageVisibility(engine, row.authority, row.slug);
+  const text = row.authority.remote ? await (await import('./page-mutations.ts')).unquotedPutContent(engine, row.source_id, row.slug, sent, 'commit_page_upload', true) : sent;
   assertAppendText(text);
   return text;
 }
@@ -425,7 +427,7 @@ export async function prepareAppendMutation(engine: BrainEngine, row: WriteReque
   if ((stored.page.id ?? null) !== row.page_id) throw pageIdentityError(true, 'The accepted page was deleted or recreated.');
   const expected = intent.preconditions?.expected_revision;
   if (expected && expected !== stored.revision) throw revisionRefusal(row, stored.revision);
-  const text = await appendedText(engine, intent);
+  const text = await appendedText(engine, row, intent);
   const remote = row.authority.remote;
   const expectedTail = intent.preconditions?.expected_tail_sha256;
   const checkTail = (tail: RegionTail) => {

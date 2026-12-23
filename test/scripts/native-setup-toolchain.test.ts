@@ -77,7 +77,7 @@ describe.skipIf(process.platform === 'win32')('runWithin', () => {
 
 test('every Zig setup step has a step timeout that covers the script bounds and fits inside its job', () => {
   type Step = { run?: string; 'timeout-minutes'?: number };
-  const doc = load(readFileSync(join(ROOT, '.github/workflows/native-locks.yml'), 'utf8')) as { jobs: Record<string, { 'timeout-minutes': number; steps: Step[] }> };
+  const doc = load(readFileSync(join(ROOT, '.github/workflows/native-locks.yml'), 'utf8')) as { jobs: Record<string, { 'timeout-minutes': number | string; steps: Step[] }> };
   const script = readFileSync(SCRIPT, 'utf8');
   const bound = (name: string) => Number(new RegExp(`${name} = (?:Number\\(process\\.env\\.\\w+ \\?\\? )?([\\d_]+)`).exec(script)![1]!.replace(/_/g, ''));
   const worstSeconds = bound('DOWNLOAD_BUDGET_MS') + bound('EXTRACT_MS') / 1000 + bound('VERSION_MS') / 1000;
@@ -87,7 +87,8 @@ test('every Zig setup step has a step timeout that covers the script bounds and 
       if (!step.run?.includes('scripts/native/setup-toolchain.ts')) continue;
       steps++;
       expect(step['timeout-minutes']! * 60).toBeGreaterThan(worstSeconds);
-      expect(step['timeout-minutes']!).toBeLessThan(job['timeout-minutes']);
+      // A per-target limit is an expression; the shortest limit in it has to hold.
+      expect(step['timeout-minutes']!).toBeLessThan(Math.min(...String(job['timeout-minutes']).match(/\b\d+\b/g)!.map(Number)));
     }
   }
   expect(steps).toBeGreaterThanOrEqual(2);
