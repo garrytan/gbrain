@@ -22,7 +22,6 @@ import {
   insertWorkEvidence,
   insertWorkHold,
   insertWorkOutbox,
-  isWorkPrincipalRevoked,
   releaseWorkObjectiveForReclaim,
   revokeWorkPrincipalByTokenHash,
   selectActiveWorkClaim,
@@ -53,7 +52,7 @@ import { DEFAULT_PICKUP_GRACE_SECONDS, handleCreateObjective, parseGraceSeconds 
 import { computeStrandedCompletionState, deriveVerificationVerdict, handleShadowDiff } from './shadow.ts';
 import { handleRecordWakeEvent } from './wake.ts';
 import { createWork, lockPermitted, lockWork, openablePrerequisites, permitClaim, readWork, storedReply, type WorkHandle } from './access.ts';
-import { authenticateWorkPrincipal, hashWorkToken } from './auth.ts';
+import { assertPrincipalUnchanged, authenticateWorkPrincipal, hashWorkToken } from './auth.ts';
 import {
   buildIdempotencyKey,
   classifyWorkEvidence,
@@ -1239,10 +1238,7 @@ export async function invokeWorkGraphTool(
   };
   const outcome = await engine.transaction(async (tx) => {
     const reply = await run(tx);
-    // The login was read before this transaction. One revoked since then leaves nothing behind.
-    if (await isWorkPrincipalRevoked(tx, principal.token_sha256)) {
-      throw new WorkGraphError('ERR_PRINCIPAL_REVOKED', 'Principal token has been revoked.');
-    }
+    await assertPrincipalUnchanged(tx, principal);
     return reply;
   });
   // A returned refusal has a finding to keep, so it is thrown only after the commit.

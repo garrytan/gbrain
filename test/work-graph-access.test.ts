@@ -783,6 +783,110 @@ for (const kind of testBackends()) {
       }
     }, TIMEOUT);
 
+    describe('a login changed while its call is running', () => {
+      type Moment = 'before the work is looked up' | 'after the work is done';
+      /** The engine as this call sees it, with a change by someone else at a chosen moment. */
+      const during = (moment: Moment, change: () => Promise<unknown>): BrainEngine => {
+        const wrap = (target: BrainEngine, replaced: Record<string, unknown>): BrainEngine => new Proxy(target, {
+          get: (real, key) => {
+            if (typeof key === 'string' && key in replaced) return replaced[key];
+            const value = Reflect.get(real, key) as unknown;
+            return typeof value === 'function' ? value.bind(real) : value;
+          },
+        });
+        const watched = (tx: BrainEngine) => wrap(tx, {
+          executeRaw: async (query: string, params?: unknown[]) => {
+            if (/FROM work_principals\b[^;]*FOR SHARE/.test(query)) await change();
+            return tx.executeRaw(query, params);
+          },
+        });
+        return wrap(g.engine, {
+          transaction: async (fn: (tx: BrainEngine) => Promise<unknown>) => {
+            if (moment === 'after the work is done') return g.engine.transaction((tx) => fn(watched(tx)));
+            await change();
+            return g.engine.transaction(fn);
+          },
+        });
+      };
+      const ALLOWED: Login = { isolation_domains: ['domain:b', DOMAIN] };
+      const scopes = ROLES.captain.filter((scope) => scope !== WORK_OPERATION_REQUIRED_SCOPE.work_request_judgment);
+      const requests: ReadonlyArray<[string, (r: Request) => Body]> = [
+        ['work_request_judgment', (r) => ({ ...base(r), novel: true, prior_precedent_checked: true, novelty_justification: 'new', question: 'ship?' })],
+        ['work_get_status', named],
+      ];
+      const send = async (engine: BrainEngine, who: string, tool: string, args: Body): Promise<Body> => invokeWorkGraphTool(engine, who, tool, args).catch(toWorkErrorEnvelope);
+      const eventsOf = async (id: string) => (await g.sql('SELECT 1 FROM work_events WHERE objective_id = $1', [id])).length;
+      const ids: Record<string, string> = {};
+      beforeAll(async () => {
+        for (const name of ['fields', 'race']) await g.prepare(ids[name] = `obj-changed-${name}-${RUN}`, true, 'claimed');
+      }, TIMEOUT);
+
+      const changes: ReadonlyArray<[string, (id: string) => Login]> = [
+        ['its role', () => ({ role: 'liaison' })], ['its name', () => ({ principal_id: 'someone-else' })], ['its project', () => ({ project_id: OTHER })],
+        ['its scopes', () => ({ scopes: [...ROLES.captain, 'work_verify'] })], ['its task', () => ({ task_id: TASK })], ['its work item', (id) => ({ objective_id: id })],
+        ['its thread', () => ({ thread_id: thread })], ['its domains', () => ({ isolation_domains: [DOMAIN] })], ['when it expires', () => ({ expires_at: iso(HOUR) })],
+      ];
+      for (const [what, change] of changes) {
+        test(`${what}: the call is refused and leaves nothing behind`, async () => {
+          for (const [tool, args] of requests) {
+            const who = `changed-${what}-${tool}`;
+            await g.seed(who, 'captain', ALLOWED);
+            const engine = during('before the work is looked up', () => g.seed(who, 'captain', { ...ALLOWED, ...change(ids.fields!) }));
+            const { result, added } = await g.changed(() => send(engine, who, tool, args(g.request(ids.fields!))));
+            expect([tool, result.code, result.message]).toEqual([tool, 'ERR_SCOPE_DENIED', expect.stringContaining('changed while this call was running')]);
+            expect(added.map((row) => row.token_sha256)).toEqual([digestOf(who)]);
+          }
+        }, TIMEOUT);
+      }
+
+      test('nothing but the order of its lists: the call is served', async () => {
+        await g.seed('reordered', 'captain', ALLOWED);
+        const engine = during('before the work is looked up', () => g.seed('reordered', 'captain', { isolation_domains: ALLOWED.isolation_domains!.toReversed(), scopes: ROLES.captain.toReversed() }));
+        for (const [tool, args] of requests) expect([tool, (await send(engine, 'reordered', tool, args(g.request(ids.fields!)))).ok]).toEqual([tool, true]);
+      }, TIMEOUT);
+
+      // PGLite has one connection, so only PostgreSQL can change the login while the transaction is open.
+      if (kind !== 'postgres') return;
+      const narrowed: ReadonlyArray<[string, Login]> = [['loses a domain', { isolation_domains: ['domain:b'] }], ['loses a scope', { ...ALLOWED, scopes }]];
+      for (const [what, after] of narrowed) {
+        test(`on a second connection, it ${what} after the work is done: nothing is stored`, async () => {
+          const [tool, args] = requests[0]!;
+          await g.seed(`second-${what}`, 'captain', ALLOWED);
+          const before = await eventsOf(ids.race!);
+          const engine = during('after the work is done', () => g.seed(`second-${what}`, 'captain', after));
+          expect((await send(engine, `second-${what}`, tool, args(g.request(ids.race!)))).code).toBe('ERR_SCOPE_DENIED');
+          expect(await eventsOf(ids.race!)).toBe(before);
+        }, TIMEOUT);
+
+        for (const outcome of ['committed', 'rolled back']) {
+          test(`on a second connection, it ${what} in a change that is still open and then ${outcome}`, async () => {
+            const who = `open-${what}-${outcome}`;
+            await g.seed(who, 'captain', ALLOWED);
+            const before = await eventsOf(ids.race!);
+            const changed = Promise.withResolvers<void>();
+            const finish = Promise.withResolvers<void>();
+            const change = g.engine.transaction(async (tx) => {
+              await tx.executeRaw('UPDATE work_principals SET isolation_domains = $2::text[], scopes = $3::text[] WHERE token_sha256 = $1',
+                [digestOf(who), [...after.isolation_domains!], [...(after.scopes ?? ROLES.captain)]]);
+              changed.resolve();
+              await finish.promise;
+              if (outcome === 'rolled back') throw new Error('undone');
+            }).catch((err: Error) => { if (err.message !== 'undone') throw err; });
+            await changed.promise;
+            const [tool, args] = requests[0]!;
+            let settled = false;
+            const call = send(g.engine, who, tool, args(g.request(ids.race!))).finally(() => { settled = true; });
+            const waiting = async () => (await g.sql(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%work_principals%FOR SHARE%'`)).length > 0;
+            while (!settled && !(await waiting())) await Bun.sleep(5);
+            expect(settled).toBe(false);
+            finish.resolve();
+            const [reply] = await Promise.all([call, change]);
+            expect([reply.code ?? reply.ok, await eventsOf(ids.race!) - before]).toEqual(outcome === 'committed' ? ['ERR_SCOPE_DENIED', 0] : [true, 1]);
+          }, TIMEOUT);
+        }
+      }
+    });
+
     test('a shadow tool the server does not list keeps every limit when called by name', async () => {
       const id = `obj-shadow-${RUN}`;
       await g.prepare(id, true, 'claimed');

@@ -16,6 +16,7 @@ import {
   requiredWorkScopeForOperation,
 } from '../scope.ts';
 import {
+  lockWorkPrincipal,
   selectWorkPrincipalByTokenHash,
   type RawWorkPrincipalRow,
   type WorkGraphSqlExec,
@@ -44,6 +45,26 @@ function hydratePrincipal(row: RawWorkPrincipalRow): WorkPrincipal {
     expires_at: toIsoOrNull(row.expires_at),
     revoked: Boolean(row.revoked),
   };
+}
+
+function sameLogin(a: WorkPrincipal, b: WorkPrincipal): boolean {
+  const facts = (p: WorkPrincipal) => JSON.stringify([
+    p.principal_id, p.role, p.scopes.toSorted(), p.isolation_domains.toSorted(),
+    p.project_id, p.task_id, p.objective_id, p.thread_id, p.expires_at,
+  ]);
+  return facts(a) === facts(b);
+}
+
+/**
+ * The login was read before this transaction began, and every check used what it said then.
+ * Asked last, so a change made at any moment of the call leaves nothing behind.
+ */
+export async function assertPrincipalUnchanged(tx: WorkGraphSqlExec, principal: WorkPrincipal): Promise<void> {
+  const row = (await lockWorkPrincipal(tx, principal.token_sha256))[0];
+  if (!row || row.revoked) throw new WorkGraphError('ERR_PRINCIPAL_REVOKED', 'Principal token has been revoked.');
+  if (!sameLogin(hydratePrincipal(row), principal)) {
+    throw new WorkGraphError('ERR_SCOPE_DENIED', 'What this login may do was changed while this call was running, so nothing was stored. Send the same request again.');
+  }
 }
 
 export async function authenticateWorkPrincipal(

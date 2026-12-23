@@ -191,12 +191,11 @@ export function selectWorkPrincipalByTokenHash(
 }
 
 /** Waits for a change to this login that is under way, and keeps it unchanged until the transaction ends. */
-export async function isWorkPrincipalRevoked(exec: WorkGraphSqlExec, tokenSha256: string): Promise<boolean> {
-  const rows = await exec.executeRaw<{ revoked: boolean }>(
-    `SELECT revoked FROM work_principals WHERE token_sha256 = $1 FOR SHARE`,
+export function lockWorkPrincipal(exec: WorkGraphSqlExec, tokenSha256: string): Promise<RawWorkPrincipalRow[]> {
+  return exec.executeRaw<RawWorkPrincipalRow>(
+    `SELECT * FROM work_principals WHERE token_sha256 = $1 FOR SHARE`,
     [tokenSha256],
   );
-  return rows[0]?.revoked !== false;
 }
 
 export function upsertWorkPrincipal(
