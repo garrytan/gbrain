@@ -780,7 +780,9 @@ since the backup. If its text is unchanged, it goes with everything on it, newer
 timeline entries and takes included. Whoever has the old name now, or says the same, keeps theirs. The dry run
 of `gbrain beliefs replay-purges` names each page it would delete. An earlier
 version did not record when a page was made; for its purges, a replay by hand from
-the record file names a page it cannot match by lifetime and leaves it. The restore names what the text is still in, as a live purge does.
+the record file names a page it cannot match by lifetime and leaves it. Your copies of
+deleted pages ([above](#deleted-pages)) follow the same rule: the ones the purge dropped go, and a copy of
+the purged page with something new written in it stays and is named. The restore names what the text is still in, as a live purge does.
 `gbrain backup restore` and `gbrain beliefs replay-purges --apply` exit 0 when
 every known purge was applied again. They exit 19 when a person has to look:
 
