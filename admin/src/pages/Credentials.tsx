@@ -71,9 +71,9 @@ export function CredentialsPage() {
     {error && <p role="alert" style={{ color: 'var(--error)', marginBottom: 16 }}>{error} <button type="button" className="btn btn-secondary" onClick={() => void load()}>Try again</button></p>}
     {notice && <p role="status" style={{ marginBottom: 16 }}>{notice}</p>}
     {!list && !error && <p role="status">Loading saved credentials…</p>}
-    {list?.keys_encrypted === false && <p style={{ color: 'var(--text-secondary)', marginBottom: 16 }}>What you save here is kept as plain text on that computer until you confirm a recovery key. Then GBrain encrypts it. Ask your agent to set up encrypted credentials for GBrain, or <a href="https://github.com/garrytan/gbrain/blob/master/docs/guides/credential-vault.md#encryption" target="_blank" rel="noreferrer">follow the steps</a>.</p>}
+    {list?.keys_encrypted === false && <p style={{ color: 'var(--text-secondary)', marginBottom: 16 }}>What you save here is kept as plain text on that computer until you confirm a recovery key. Then GBrain encrypts it. Ask your agent to set up encrypted credentials for GBrain, or <a href="https://github.com/garrytan/gbrain/blob/master/docs/guides/credential-vault.md#encryption" target="_blank" rel="noreferrer" style={{ color: 'var(--accent)' }}>follow the steps</a>.</p>}
     {list && !list.can_show_keys && <p style={{ color: 'var(--text-secondary)', marginBottom: 16 }}>You can save keys and passwords here, but not look at them, because this address is public. Open this page over your private network to see one.</p>}
-    {list && rows.length === 0 && <p>Nothing saved yet.</p>}
+    {list && rows.length === 0 && <p>No keys or website logins yet.</p>}
     {rows.length > 0 && <div style={{ overflowX: 'auto' }}><table className="keys-table" aria-label="Saved credentials">
       <thead><tr><th>Name</th><th>Username</th><th>Key or password</th><th>Saved</th><th><span className="sr-only">Actions</span></th></tr></thead>
       <tbody>{rows.map(row => {
