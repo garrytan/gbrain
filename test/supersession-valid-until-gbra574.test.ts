@@ -102,7 +102,7 @@ describe('proposal accept', () => {
     const pair = (f: Partial<PairFact>): PairFact => ({ id: 1, source_id: 'default', entity_slug: 'people/alice-example', visibility: 'world', fact: 'x', expired_at: null,
       valid_until: null, superseded_by: null, row_num: 1, source_markdown_slug: 'people/alice-example', ...f });
     const body = '<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Bob Example works at Beta Corp. | fact | 1.0 | world | medium | 2025-01-10 |  | test |  |\n<!--- gbrain:facts:end -->\n';
-    const plan = planAcceptFence(body, pair({ valid_from: '2025-01-10T00:00:00.000Z' }), pair({ id: 2, row_num: null, valid_from: '2025-02-15T00:00:00.000Z' }), '2026-06-01');
+    const plan = planAcceptFence(body, pair({ fact: 'Bob Example works at Beta Corp.', source: 'test', valid_from: '2025-01-10T00:00:00.000Z' }), pair({ id: 2, row_num: null, valid_from: '2025-02-15T00:00:00.000Z' }), '2026-06-01');
     expect(parseFactsFence(plan!.body).facts[0]).toMatchObject({ active: false, validUntil: '2025-02-15' });
   });
 });
