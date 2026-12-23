@@ -31,6 +31,12 @@ function noDiscoveryPath(message: string, holder: LockHolderInfo, brainId?: stri
     { fix: readFix('Shows the brain\'s lock holder and persistence state, read-only.', { argv: ['gbrain', 'doctor', ...(brainId ? ['--brain', brainId] : []), '--json'] }) });
 }
 
+/** Whether the running serve's own published policy says enforcement is off. Read without opening the brain, for a serve too old to check a call itself; a missing, stale or unreadable copy says nothing, and neither does the host brain's copy about a mounted brain. */
+async function servedPolicyNotEnforced(): Promise<boolean> {
+  const served = (await import('../policy/served.ts')).readServedFile();
+  return served.state === 'ok' && !served.snapshot.enforcement.unverified && served.snapshot.enforcement.mode !== 'enforced';
+}
+
 /** The brain axis must be resolved before inspecting any host lock/socket. */
 export function persistenceConfigForBrain(
   hostConfig: GBrainConfig | null,
@@ -256,6 +262,10 @@ export async function maybeDelegateLocalOperation(
   const marker = (await import('../interaction.ts')).ownerWriteAgentMarker();
   if (marker && !capability.agent_marker && (await import('../policy/effects.ts')).POLICY_EFFECTS[operation]?.effectOf(wireParams, false)) {
     throw new OperationError('owner_unavailable', `The running persistence owner predates agent policy enforcement, so it cannot check this agent's ${operation} against the owner's policy; nothing ran.`,
+      'Restart gbrain serve on this gbrain release, then retry the same call.');
+  }
+  if (!capability.saved_rules && (operation === 'forget' || operation === 'purge_fact') && !(brainId === 'host' && await servedPolicyNotEnforced())) {
+    throw new OperationError('owner_unavailable', `The running persistence owner predates the owner check for saved rules, so it runs ${operation} only while its published policy says enforcement is off; nothing ran.`,
       'Restart gbrain serve on this gbrain release, then retry the same call.');
   }
   const request = { version: 1 as const, kind: 'operation' as const, brain_id: capability.brain_id,

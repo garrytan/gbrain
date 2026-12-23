@@ -284,6 +284,7 @@ for (const backend of testBackends()) describe(`#13216 a saved fact is never mer
     await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw("UPDATE facts SET trust_tier = 'user_confirmed' WHERE id = $1", [first!.id])), TEST_WRITE_ATTRIBUTION));
     for (const more of [{}, { also: [String(first!.id)] }]) await expect(forget(second!.id, more, { remote: true })).rejects.toThrow(`#${first!.id}, which is user_confirmed; an agent cannot forget it`);
     expect(await active()).toEqual([...PUNCTUATED[0]]);
+    expect(await engine.executeRaw('SELECT id FROM trust_proposals')).toEqual([]);
     expect(await forget(second!.id, { also: [String(first!.id)] })).toMatchObject({ expired: true });
     expect(await active()).toEqual([]);
   }, 60_000);

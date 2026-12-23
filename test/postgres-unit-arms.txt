@@ -812,6 +812,7 @@ test/mcp-sources-not-readable.test.ts
 test/member-forget-refusal-9101.test.ts
 test/member-read-access.test.ts
 test/memory-moment/scoped-corrections-draft-only.test.ts
+test/memory-moment/scoped-corrections-general-wording.test.ts
 test/memory-moment/scoped-corrections-shadow.test.ts
 test/memory-moment/scoped-corrections-v2.test.ts
 test/memory-moment/silent-wire-and-standing-rules.test.ts
@@ -1146,6 +1147,7 @@ test/retrieval-coverage-notices.test.ts
 test/rules-approve-rerun-13264.test.ts
 test/run-child-engine-scope.test.ts
 test/salience-enrich-parity.test.ts
+test/saved-rule-shared-check.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts
 test/scripts/test-stress-postgres.test.ts
@@ -1318,6 +1320,7 @@ test/think-save-managed.test.ts
 test/timeline-chunk-reuse.test.ts
 test/timeline-date-parity.test.ts
 test/timeline-placement-drift.test.ts
+test/timeline-save-matches-get-timeline.test.ts
 test/transcript-redaction-key-names.test.ts
 test/transcripts-accept-fences-9427.test.ts
 test/transcripts-chatgpt-voice-canvas-12715.test.ts
