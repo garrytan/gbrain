@@ -33,7 +33,7 @@ import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { applyOwnerAction, previewOwnerAction } from '../src/core/trust/owner-actions.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
-import { asUserFolder, contact, githubConfig, githubFetch, googleConfig, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { asOwnPages, contact, githubConfig, githubFetch, googleConfig, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -83,7 +83,7 @@ async function withBrain(open: () => Promise<{ engine: BrainEngine; close(): Pro
         const unguarded: Brain['unguarded'] = async write => { await setManaged(false); await write(); if (managed) await setManaged(true); };
         await run({ engine, managed, path, stored, unguarded, call, sync, body, file: () => readFileSync(path, 'utf8'), change: () => { generation++; },
           tableRow: async () => {
-            await asUserFolder(engine, SOURCE, () => writeSingleFact(engine, SOURCE, { fact: OLD, kind: 'preference', entity: SLUG, visibility: 'private', provenance: 'chat (synthetic)', remote: false }));
+            await asOwnPages(engine, SOURCE, () => writeSingleFact(engine, SOURCE, { fact: OLD, kind: 'preference', entity: SLUG, visibility: 'private', provenance: 'chat (synthetic)', remote: false }));
             const [row] = await stored(OLD);
             expect(row!.row_num).not.toBeNull();
             expect(readFileSync(path, 'utf8')).toContain(OLD);
