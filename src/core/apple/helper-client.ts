@@ -7,6 +7,7 @@
  */
 import { OperationError } from '../ops/contract.ts';
 import { ConnectorHttpError, ConnectorResponseTooLargeError, type ConnectorFetch } from '../connectors/client.ts';
+import { directFetch } from './direct-fetch.ts';
 import type { IMessageMessage, IMessageThread } from '../imessage/types.ts';
 
 /** Chats listed per run, most recent first (the helper's own maximum). */
@@ -76,7 +77,7 @@ export interface IMessageHelper {
 }
 
 export function imessageHelper(opts: IMessageHelperOpts): IMessageHelper {
-  const fetchImpl = opts.fetchImpl ?? (fetch as unknown as ConnectorFetch);
+  const fetchImpl = opts.fetchImpl ?? directFetch;
   const base = `http://127.0.0.1:${opts.port}`;
   async function get(path: string, params: Record<string, string>, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const url = `${base}${path}?${new URLSearchParams(params).toString()}`;
