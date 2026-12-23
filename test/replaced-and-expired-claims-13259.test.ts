@@ -14,9 +14,9 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { Check } from '../src/commands/doctor.ts';
 import { factsExtractionEntry } from '../src/commands/doctor/checks/knowledge-health.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
@@ -26,8 +26,8 @@ import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { PAGE_EMBED_CAP_KEY } from '../src/core/page-embedding-budget.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../src/core/page-spend.ts';
-import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts';
-import { openAppendBrain } from './helpers/append-brain.ts';
+import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts'; import { runMaintenanceSweep } from '../src/core/sweep.ts'; import { toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts'; import { gcCorpusTurnFiles } from '../src/core/context/corpus-segments.ts';
+import { openAppendBrain } from './helpers/append-brain.ts'; import { spoolPath } from './helpers/corpus-spool.ts';
 import { ALICE, BOB, noteFactsBrain, type NoteFactsBrain, type NoteRead } from './helpers/note-facts-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -323,7 +323,7 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     expect(await holding(b, JUNE)).toEqual([]);
   });
 
-  if (shape === 'managed') for (const said of [[OLD, TRIP], [OLD]]) brain(`a process that stops after that refusal loses nothing: the next run reads the note again (${said.length} claims)`, async b => {
+  if (shape === 'managed') for (const said of [[OLD, TRIP], [OLD]]) brain(`a process that stops after that refusal loses nothing: the next run saves what is left (${said.length} claims)`, async b => {
     const { readPageSnapshot } = b.engine;
     let stopped = false;
     b.engine.readPageSnapshot = async function (this: typeof b.engine, slug, opts) {
@@ -340,7 +340,7 @@ for (const backend of testBackends()) for (const shape of ['managed', 'classic']
     expect(read).toMatchObject({ inserted: said.length - 1 });
     expect(await b.recalled()).toEqual(said.slice(1));
     expect(await holding(b, JUNE)).toEqual([]);
-    // It is read again once, not on every run.
+    // The note's facts are settled: a later run finds nothing new to save.
     expect(await b.read(JUNE, [HOME])).toMatchObject({ inserted: said.length - 1 });
     expect(await b.recalled()).toEqual(said.slice(1));
   });
@@ -546,5 +546,42 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
     expect(await b.recalled()).toEqual([TRIP]);
     expect(read).toMatchObject({ inserted: 1, withdrawn_skipped: 1 });
     expect(read.skipped_claims).toEqual([purged()]);
+  });
+
+  for (const forgotten of [false, true]) part(`a transcript whose save stopped at that purge keeps its other fact, also when it is read no better and cleaned up (${forgotten ? 'a forgotten' : 'an unknown'} claim)`, async b => {
+    if (forgotten) { await b.remember(OLD); await b.forget(OLD); }
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-13259-corpus-'));
+    let found = said, calls = 0;
+    __setChatTransportForTests((async (): Promise<ChatResult> => {
+      calls++;
+      return { text: JSON.stringify({ facts: found.map(fact => ({ fact, entity: ALICE, kind: 'fact', confidence: 0.95, notability: 'high' })) }),
+        blocks: [], stopReason: 'end', model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic',
+        usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 } } as unknown as ChatResult;
+    }) as never);
+    const { readPageSnapshot } = b.engine;
+    try {
+      await b.engine.setConfig('dream.synthesize.session_corpus_dir', dir);
+      const file = spoolPath(dir, 'example-session.txt', 'default');
+      writeFileSync(file, toCorpusText([{ role: 'user', text: `${said.join('. ')}. ${'Planning notes for the example roadmap. '.repeat(40)}` }, { role: 'assistant', text: 'Noted. '.repeat(40) }]));
+      const run = () => runMaintenanceSweep(b.engine, { sourceId: 'default', budgetMs: 60_000, log() {},
+        capabilities: { embeddings: { available: false }, extraction: { available: true, provider: 'anthropic' }, search: 'keyword-only', mode: 'keyed' } });
+      let stopped = false;
+      b.engine.readPageSnapshot = async function (this: typeof b.engine, slug, opts) {
+        if (!stopped && slug === ALICE && opts?.includeDeleted === undefined && (await this.executeRaw("SELECT 1 FROM persistence_requests WHERE error_code='purged_content'")).length) {
+          stopped = true;
+          throw new Error('synthetic stop');
+        }
+        return readPageSnapshot.call(this, slug, opts);
+      } as typeof readPageSnapshot;
+      expect((await b.purgedWhileSaving(OLD, run)).corpusIngested).toBe(0);
+      expect(stopped).toBe(true);
+      found = [OLD];
+      expect((await run()).corpusIngested).toBe(1);
+      gcCorpusTurnFiles(dirname(file), 0, Date.now() + 1000);
+      expect(existsSync(file)).toBe(false);
+      expect(await b.recalled()).toEqual([TRIP]);
+      expect(calls).toBe(1);
+      expect(await b.engine.executeRaw("SELECT id FROM persistence_requests WHERE operation='extract_facts' AND intent::text LIKE '%'||$1::text||'%'", [OLD])).toEqual([]);
+    } finally { b.engine.readPageSnapshot = readPageSnapshot; rmSync(dir, { recursive: true, force: true }); }
   });
 });

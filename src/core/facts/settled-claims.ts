@@ -38,11 +38,6 @@ export async function assertGroupNotPurged(engine: BrainEngine, sourceId: string
   }
 }
 
-/** Whether the automatic purge of deleted pages left any tombstone in the source. */
-export async function hasRetentionPurge(engine: BrainEngine, sourceId: string): Promise<boolean> {
-  return (await engine.executeRaw(`SELECT 1 FROM fact_purges WHERE source_id=$1 AND request_id IS NULL AND reason='retention purge' LIMIT 1`, [sourceId])).length > 0;
-}
-
 /**
  * The fact the user replaced that this claim repeats: it was saved from the same page, and the end of its correction is
  * still an active fact.

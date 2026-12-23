@@ -33,13 +33,15 @@ export function intentCarriesContent(intent: unknown): boolean {
 }
 
 /**
- * #13259: a group of extracted facts that ended (`done`) unpublished, for a reason other than the purge, when some of its
- * claims were purged: those leave the stored request and the others stay, so a follow-up can still save them. Null when no
- * claim was purged, none is left, or a person purged one at the visibility it was to be saved at, which refuses the whole
- * group; then intentCarriesPurgedContent decides as for any write.
+ * #13259: a group of extracted facts that ended (`done`) unpublished when some of its claims were purged: those leave the
+ * stored request, which only says for whom (`left_out`), and the others stay, so any later run can still save them. Null
+ * when no claim was purged, a person purged one at the visibility it was to be saved at, or no automatic extraction made
+ * the group and the purge refused it or took all of it: then intentCarriesPurgedContent decides as for any write.
  */
 export async function keepUnpurgedFacts(tx: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id' | 'intent'>, done: Pick<WriteRequest, 'state' | 'error_code'>): Promise<WriteRequest | null> {
-  const facts = done.state === 'committed' || done.error_code === 'purged_content' ? [] : groupFacts(row.intent as Record<string, unknown> | null);
+  const intent = row.intent as Record<string, unknown> | null;
+  const automatic = intent?.replaced === 'skip';
+  const facts = done.state === 'committed' || done.error_code === 'purged_content' && !automatic ? [] : groupFacts(intent);
   if (!facts.length || tx.capabilities?.has('raw_sql') === false) return null;
   const purged = await tx.executeRaw<{ index: number; owner: boolean }>(`SELECT c.index, bool_or(p.visibility=c.visibility AND (p.request_id IS NOT NULL OR p.reason IS DISTINCT FROM 'retention purge')) AS owner
     FROM jsonb_to_recordset($2::text::jsonb) AS c(index int, claim text, subject text, visibility text) JOIN fact_purges p
@@ -47,8 +49,9 @@ export async function keepUnpurgedFacts(tx: BrainEngine, row: Pick<WriteRequest,
   [row.source_id, JSON.stringify(facts.flatMap((fact, index) => factSubjects(fact).map(subject => ({ index, claim: fact.fact, subject, visibility: fact.visibility ?? 'private' }))))]);
   const gone = new Set(purged.map(hit => Number(hit.index)));
   const kept = facts.filter((_, index) => !gone.has(index));
-  if (!gone.size || !kept.length || purged.some(hit => hit.owner)) return null;
-  const [trimmed] = await tx.executeRaw<WriteRequest>(`UPDATE persistence_requests SET intent=jsonb_set(intent,'{facts}',$2::text::jsonb) WHERE id=$1::uuid RETURNING *`, [row.id, JSON.stringify(kept)]);
+  if (!gone.size || !kept.length && !automatic || purged.some(hit => hit.owner)) return null;
+  const [trimmed] = await tx.executeRaw<WriteRequest>(`UPDATE persistence_requests SET intent=intent || $2::text::jsonb WHERE id=$1::uuid RETURNING *`,
+    [row.id, JSON.stringify({ facts: kept, left_out: facts.filter((_, index) => gone.has(index)).map(fact => ({ entity_slug: fact.entity_slug ?? null, reason: 'purged_content' })) })]);
   return trimmed ?? null;
 }
 
