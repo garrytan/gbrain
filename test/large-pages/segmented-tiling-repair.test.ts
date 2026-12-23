@@ -182,6 +182,8 @@ test('a file the next sync would hold, or one that changes who can read the page
 
 test('a file a privacy alias makes private, or one the content gate would quarantine, is listed held and never written', async () => withEnv(env, async () => {
   const f = await managedFixture();
+  // The operator chose to hide junk; by default a junk pattern only flags.
+  await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
   await damage(f.sourceId, f.pageId);
   const scope = await resolveRepairScope(engine, f.sourceId);
   const run = (apply: boolean, expect?: string) => repairRunner(engine, { apply, logger }).then(runner => runner.run('segmented-tiling', scope, { explicit: true, sourceFlag: f.sourceId, ...(expect ? { expect } : {}) }));
@@ -198,6 +200,7 @@ test('a file a privacy alias makes private, or one the content gate would quaran
     expect(await untiledSegmentedPages(engine, { sourceIds: [f.sourceId] })).toEqual([damaged!]);
   }
   expect(await engine.executeRaw('SELECT count(*)::int AS n FROM content_chunks WHERE page_id=$1 AND chunk_text LIKE $2', [f.pageId, '%0000example%'])).toEqual([{ n: 0 }]);
+  await engine.unsetConfig('content_sanity.junk_disposition');
 }), 300_000);
 
 test('the apply refuses preview_changed when HEAD moved after the preview, and writes nothing', async () => withEnv(env, async () => {

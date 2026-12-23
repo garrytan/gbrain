@@ -200,6 +200,7 @@ test('conflicting bodies require reviewed decisions and modified artifacts canno
 }), 120_000);
 
 test('unchanged safety assessments reuse canonical stamps without fresh revision churn', async () => isolated(async engine => {
+  await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
   const f = await fixture(engine, true, 'Just a moment...\n\nChecking your browser before accessing this website.\nVerify you are human.');
   await local(engine, f.registration, async () => {
     const { preview } = await runReconcilePreview(engine, { source_id: f.id, slug: f.slug });

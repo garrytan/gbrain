@@ -1,0 +1,72 @@
+/**
+ * Pages an older gbrain hid because they matched a built-in junk pattern
+ * (`frontmatter.quarantine.reason = junk_pattern`) become searchable again.
+ *
+ * A built-in pattern now flags a page and no longer hides it, but a hidden page has zero chunks and an unchanged
+ * content hash, so nothing would re-chunk it. `gbrain post-upgrade` therefore writes each one again through the normal
+ * write path with the marker removed; the import gate then stamps `content_flag: junk_pattern`. No embedding is
+ * requested here: the chunks are keyword-searchable at once and the embedding sweep fills vectors later.
+ *
+ * Left alone: code and image pages (this path writes Markdown), pages hidden for another reason (the operator's own
+ * literal list, the write gate), and every page while the operator has set `content_sanity.junk_disposition` to
+ * `quarantine` or `reject`. The work list is read from the markers on each run, so an interrupted run continues and a
+ * finished page is never written twice.
+ */
+import type { BrainEngine } from './engine.ts';
+import { loadImportSanityConfig } from './import-screen.ts';
+import { rewritePage } from './oversized-backfill.ts';
+import { managedPersistenceEnabled } from './persistence/ownership.ts';
+import { materializedSnapshot } from './persistence/segmented-apply.ts';
+import { QUARANTINE_KEY } from './quarantine.ts';
+
+const HIDDEN_BY_PATTERN_SQL = `p.deleted_at IS NULL AND p.page_kind = 'markdown' AND p.frontmatter ? '${QUARANTINE_KEY}' AND p.frontmatter->'${QUARANTINE_KEY}'->>'reason' = 'junk_pattern'`;
+
+export interface JunkQuarantineRelease {
+  released: number;
+  failed: Array<{ slug: string; source_id: string; error: string }>;
+  /** Hidden pages this run did not reach before its deadline. */
+  remaining: number;
+}
+
+export async function releaseJunkQuarantine(engine: BrainEngine, opts: { deadlineMs?: number; now?: () => number } = {}): Promise<JunkQuarantineRelease> {
+  const receipt: JunkQuarantineRelease = { released: 0, failed: [], remaining: 0 };
+  const sanity = await loadImportSanityConfig(engine);
+  if (sanity.junkDisposition === 'quarantine' || sanity.junkDisposition === 'reject') return receipt;
+  const pages = await engine.executeRaw<{ id: number; slug: string; source_id: string }>(
+    `SELECT p.id, p.slug, p.source_id FROM pages p WHERE ${HIDDEN_BY_PATTERN_SQL} ORDER BY p.id`);
+  if (pages.length === 0) return receipt;
+  const now = opts.now ?? Date.now;
+  const started = now();
+  const managed = await managedPersistenceEnabled(engine);
+  for (const [index, row] of pages.entries()) {
+    if (index > 0 && opts.deadlineMs !== undefined && now() - started >= opts.deadlineMs) {
+      receipt.remaining = pages.length - index;
+      break;
+    }
+    const page = { ...row, id: Number(row.id) };
+    try {
+      const snapshot = await materializedSnapshot(engine, await engine.readPageSnapshot(page.slug, { sourceId: page.source_id }));
+      if (!snapshot || snapshot.page.id !== page.id) continue;
+      const fm = { ...((snapshot.page.frontmatter ?? {}) as Record<string, unknown>) };
+      if ((fm[QUARANTINE_KEY] as { reason?: unknown } | undefined)?.reason !== 'junk_pattern') continue;
+      delete fm[QUARANTINE_KEY];
+      await rewritePage(engine, page, snapshot, fm, managed);
+      receipt.released++;
+    } catch (error) {
+      receipt.failed.push({ slug: page.slug, source_id: page.source_id, error: (error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 300) });
+    }
+  }
+  return receipt;
+}
+
+/** `gbrain post-upgrade`: a two-minute pass and its result. Best-effort: never blocks an upgrade. */
+export async function printJunkQuarantineReleaseNotice(engine: BrainEngine): Promise<void> {
+  try {
+    const { released, failed, remaining } = await releaseJunkQuarantine(engine, { deadlineMs: 120_000 });
+    if (released) console.log(`\n[quarantine] ${released} page(s) an older gbrain hid because they read like a block or error page are searchable again, with a flag.`);
+    if (failed.length) console.log(`[quarantine] ${failed.length} page(s) stay hidden (first: ${failed[0]!.source_id}/${failed[0]!.slug}: ${failed[0]!.error}). Retry: gbrain post-upgrade`);
+    if (remaining) console.log(`[quarantine] ${remaining} hidden page(s) remain. Continue: gbrain post-upgrade`);
+  } catch (error) {
+    console.error(`[gbrain] Hidden pages were not made searchable again (${error instanceof Error ? error.message.split('\n')[0] : String(error)}). Retry: gbrain post-upgrade`);
+  }
+}

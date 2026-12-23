@@ -24,7 +24,8 @@ const CLEAN = (title: string) => `---\ntitle: ${title}\ntype: note\n---\n\nOrdin
 let engine: PGLiteEngine;
 const home = mkdtempSync(join(tmpdir(), 'gbrain-q-surface-'));
 const env = { GBRAIN_HOME: home, GBRAIN_AUDIT_DIR: home };
-beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); });
+// These cases need hidden pages: the operator chose to hide junk (a junk pattern only flags by default).
+beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); await engine.setConfig('content_sanity.junk_disposition', 'quarantine'); });
 afterAll(async () => { await engine.disconnect(); rmSync(home, { recursive: true, force: true }); });
 
 const op = (name: string) => operations.find(o => o.name === name)!;

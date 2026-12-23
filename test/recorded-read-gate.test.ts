@@ -25,7 +25,8 @@ const call = (b: BeliefBrain, ctx: BeliefBrain['ctx'], op: string, params: Recor
 
 for (const engineCase of testBackends().map(beliefEngineCase)) {
   describe(`recorded-time reads respect the remote read gate (${engineCase.name})`, () => {
-    const brain = (run: (b: BeliefBrain) => Promise<void>) => beliefBrain(run, { managed: true, databaseUrl: engineCase.databaseUrl });
+    // The operator chose to hide junk; by default a junk pattern only flags.
+    const brain = (run: (b: BeliefBrain) => Promise<void>) => beliefBrain(run, { setup: b => b.engine.setConfig('content_sanity.junk_disposition', 'quarantine'), managed: true, databaseUrl: engineCase.databaseUrl });
 
     test('(1) a quarantined page: the current read omits the body, and so does every recorded-time read', () => brain(async b => {
       const slug = 'companies/quarantined-example';
@@ -132,6 +133,6 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       const federated = { ...remote, auth: { ...remote.auth, allowedSources: [b.sourceId, 'source-b'] } } as unknown as BeliefBrain['ctx'];
       const out = await call(b, federated, 'get_versions', { slug, include_body: true });
       expect({ ok: out.ok, control: out.text.includes('canaryfedclean'), leaked: out.text.includes('canaryfedq') }).toEqual({ ok: true, control: true, leaked: false });
-    }, { databaseUrl: engineCase.databaseUrl }), 120_000);
+    }, { setup: b => b.engine.setConfig('content_sanity.junk_disposition', 'quarantine'), databaseUrl: engineCase.databaseUrl }), 120_000);
   });
 }

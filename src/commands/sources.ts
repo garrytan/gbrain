@@ -1721,14 +1721,14 @@ async function runAudit(engine: BrainEngine, args: string[]): Promise<void> {
   walk(src.local_path);
 
   const literals = loadOperatorLiterals();
-  // Disposition-aware labelling (Codex #5): under the default `quarantine`
-  // disposition the junk bucket is "would-quarantine" (hidden, page lands),
-  // NOT "would-block". Read the configured disposition so the dry-run report
-  // tells the truth about what would happen.
+  // Disposition-aware labelling (Codex #5): by default a junk-pattern hit is
+  // flagged and only an operator literal lands in the junk bucket, as
+  // "would-quarantine" (hidden, page lands). Read the configured disposition so
+  // the dry-run report tells the truth about what would happen.
   const { loadConfig: _loadCfgAudit } = await import('../core/config.ts');
   const _csAudit = _loadCfgAudit()?.content_sanity ?? {};
-  const junkDisposition: 'quarantine' | 'reject' =
-    _csAudit.junk_disposition === 'reject' ? 'reject' : 'quarantine';
+  const configuredDisposition = (await import('../core/import-screen.ts')).junkDispositionOf(_csAudit.junk_disposition);
+  const junkDisposition = configuredDisposition ?? 'flag';
   const junkLabel = junkDisposition === 'reject' ? 'would-reject' : 'would-quarantine';
   const sizes: number[] = [];
   const wouldHardBlock: Array<{ file: string; matched: string[]; bytes: number }> = [];
@@ -1769,16 +1769,16 @@ async function runAudit(engine: BrainEngine, args: string[]): Promise<void> {
       prose_check_enabled: _csAudit.prose_check_enabled,
       page_kind: parsed.type,
       extra_literals: literals,
+      junk_disposition: configuredDisposition,
+      disabled_patterns: Array.isArray(_csAudit.disabled_patterns) ? _csAudit.disabled_patterns : undefined,
     });
     sizes.push(sanity.bytes);
+    const matched = [...sanity.junk_pattern_matches, ...sanity.literal_substring_matches];
+    for (const name of matched) patternHits[name] = (patternHits[name] ?? 0) + 1;
     if (sanity.shouldQuarantine) {
-      const matched = [...sanity.junk_pattern_matches, ...sanity.literal_substring_matches];
-      for (const name of matched) {
-        patternHits[name] = (patternHits[name] ?? 0) + 1;
-      }
       wouldHardBlock.push({ file, matched, bytes: sanity.bytes });
-    } else if (sanity.shouldFlag && sanity.flag_reason === 'markup_heavy') {
-      wouldFlag.push({ file, reason: 'markup_heavy', bytes: sanity.bytes });
+    } else if (sanity.shouldFlag && sanity.flag_reason && sanity.flag_reason !== 'oversized') {
+      wouldFlag.push({ file, reason: sanity.flag_reason, bytes: sanity.bytes });
     } else if (sanity.shouldSkipEmbed) {
       wouldSoftBlock.push({ file, bytes: sanity.bytes });
     } else if (sanity.reasons.includes('oversize_warn')) {
@@ -1818,8 +1818,8 @@ async function runAudit(engine: BrainEngine, args: string[]): Promise<void> {
       distribution: { p50: p(0.5), p99: p(0.99), max: sizes[sizes.length - 1] ?? 0 },
       junk_disposition: junkDisposition,
       // `hard_block_count` retained as the junk bucket name for JSON
-      // back-compat; `junk_disposition` tells consumers whether that's a
-      // hide (quarantine) or a throw (reject).
+      // back-compat; `junk_disposition` tells consumers what a junk pattern
+      // does. Under the default `flag` this bucket holds operator literals only.
       hard_block_count: wouldHardBlock.length,
       flag_count: wouldFlag.length,
       soft_block_count: wouldSoftBlock.length,
@@ -1840,7 +1840,7 @@ async function runAudit(engine: BrainEngine, args: string[]): Promise<void> {
     console.log(`Size distribution: p50=${p(0.5)} bytes, p99=${p(0.99)} bytes, max=${sizes[sizes.length - 1]} bytes`);
   }
   console.log(`Junk (${junkLabel}): ${wouldHardBlock.length}`);
-  console.log(`Would-flag (markup-heavy, stays searchable): ${wouldFlag.length}`);
+  console.log(`Would-flag (junk pattern or markup-heavy, stays searchable): ${wouldFlag.length}`);
   console.log(`Would-soft-block (oversize, skip embedding): ${wouldSoftBlock.length}`);
   if (includeWarns) {
     console.log(`Would-warn: ${wouldWarn.length}`);

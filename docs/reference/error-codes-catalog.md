@@ -1450,7 +1450,7 @@ More: [docs/guides/repair.md#content-receipt-root](../../docs/guides/repair.md#c
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The content-sanity gate rejected the content because the operator set `content_sanity.junk_disposition` to `reject`. | A junk-pattern or operator-literal hit is refused instead of quarantined under that setting, so the page was not written. The same content refuses on every retry. | Remove the matched junk from the file, or switch `content_sanity.junk_disposition` back to `quarantine` (a user decision), then import it again. | agent | `repeat the read that failed` | 1 | no |
+| The content-sanity gate rejected the content because the operator set `content_sanity.junk_disposition` to `reject`. | A junk-pattern or operator-literal hit is refused under that setting instead of being saved, so the page was not written. The same content refuses on every retry. | Remove the matched junk from the file, or unset `content_sanity.junk_disposition` (a user decision) so the page is saved with a flag, then import it again. | agent | `repeat the read that failed` | 1 | no |
 
 <a id="content_repair_needs_human"></a>
 ### content_repair_needs_human
