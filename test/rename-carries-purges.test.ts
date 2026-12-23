@@ -231,6 +231,35 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     } finally { rmSync(root, { recursive: true, force: true }); }
   }), 120_000);
 
+  for (const table of ['take_purges', 'fact_purges']) test(`a Git rename that keeps failing is retried until it works, never skipped (${table} missing)`, () => plain(async engine => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-rename-retried-'));
+    try {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+      const body = Array.from({ length: 30 }, (_, i) => `Line ${i} of a synthetic note that keeps the rename detectable.`).join('\n');
+      const file = (facts = '') => `---\ntype: person\ntitle: Alice Example\n---\n\n${body}\n${facts}`;
+      mkdirSync(join(root, 'people'), { recursive: true });
+      writeFileSync(join(root, `${PAGE}.md`), file());
+      durableGitRepo(root, ['.']);
+      const sync = (skipFailed = false) => performSync(engine, { sourceId: 'default', repoPath: root, noPull: true, noEmbed: true, concurrency: 1, skipFailed } as never);
+      await sync();
+      await engine.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', $1, gbrain_fact_fingerprint($2))`, [PAGE, CLAIM]);
+      git(root, 'mv', `${PAGE}.md`, `${RENAMED}.md`);
+      git(root, 'commit', '-qam', 'rename');
+      await engine.executeRaw(`ALTER TABLE ${table} RENAME TO ${table}_away`);
+      for (const skipFailed of [false, false, false, false, true]) expect((await sync(skipFailed)).status).toBe('blocked_by_failures');
+      await engine.executeRaw(`ALTER TABLE ${table}_away RENAME TO ${table}`);
+      expect((await sync()).status).toBe('synced');
+      expect((await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE deleted_at IS NULL AND slug LIKE 'people/%'")).map(r => r.slug)).toEqual([RENAMED]);
+      const fence = `\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ${CLAIM} | fact | 1.0 | private | high | | | test | |\n| 2 | Likes tea | fact | 1.0 | private | high | | | test | |\n<!--- gbrain:facts:end -->\n`;
+      writeFileSync(join(root, `${RENAMED}.md`), file(fence));
+      git(root, 'commit', '-qam', 'an old copy of the facts');
+      await sync();
+      const [stored] = await engine.executeRaw<{ text: string }>('SELECT compiled_truth AS text FROM pages WHERE slug = $1', [RENAMED]);
+      expect(stored!.text).toContain('Likes tea');
+      expect(stored!.text).not.toContain(CLAIM);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }), 240_000);
+
   test('a fact the database keeps at the old name stops the rename', () => plain(async engine => {
     await importPage(engine, 'notes/plan', 'The plan.');
     await unfiled(engine, 'kept back', 'notes/plan');

@@ -17,7 +17,7 @@ import type { SyncResult } from '../sync.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { serr } from '../../core/console-prefix.ts';
 import { currentCompanyBrainSync } from '../../core/company-brain/profile.ts';
-import { OperationError } from '../../core/ops/contract.ts';
+import { leavesBehind } from '../../core/page-state/rename-alias.ts';
 import { RECOVERY_VERSION } from '../../core/frontmatter-recovery.ts';
 import { importSizeLimit, contentRefusalFromReceipt, isContentRefusal, type ContentRefusal } from '../../core/import-screen.ts';
 import { slugConflictHoldMessage, type ImportResult } from '../../core/import-file.ts';
@@ -533,8 +533,8 @@ export async function moveHeldRenames(engine: BrainEngine, holds: LegacyHolds | 
       });
     } catch (error) {
       // Any other failure: the walk imports the file as an ordinary add; the old page stays until a full walk proves it gone.
-      if (!(error instanceof OperationError) || error.code !== 'facts_left_behind') continue;
-      await recordLegacyHold(engine, holds, { path: record.path, upstreamVersion: screen.upstreamVersion, renameFrom: origin, refusal: { code: 'rename_held', message: error.message } });
+      if (!leavesBehind(error)) continue;
+      await recordLegacyHold(engine, holds, { path: record.path, upstreamVersion: screen.upstreamVersion, renameFrom: origin, refusal: { code: 'rename_held', message: error instanceof Error ? error.message : String(error) } });
     }
   }
 }

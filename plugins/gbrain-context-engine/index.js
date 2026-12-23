@@ -9126,7 +9126,7 @@ var MODE_REFUSAL_CODES, EMBEDDING_INFRA_CODES;
 var init_sync_failure_ledger = __esm(() => {
   init_config();
   init_errors();
-  MODE_REFUSAL_CODES = new Set(["strict_requires_managed", "writer_coordinator_required"]);
+  MODE_REFUSAL_CODES = new Set(["strict_requires_managed", "writer_coordinator_required", "facts_left_behind"]);
   EMBEDDING_INFRA_CODES = new Set([
     "EMBEDDING_TIMEOUT",
     "EMBEDDING_RATE_LIMIT",

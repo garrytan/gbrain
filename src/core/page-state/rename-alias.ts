@@ -181,6 +181,9 @@ const purgesStayBehind = (sourceId: string, oldSlug: string, newSlug: string) =>
   `The purge records of ${oldSlug} in source ${sourceId} may not follow it to ${newSlug}, because a table that holds them is missing, or this database login cannot read and copy all of them. Nothing was renamed. Run the same command as the owner of the database tables.`,
   'Run the same command again with a database login that owns the brain\'s tables.');
 
+/** The rename failed because of this login's rights or a missing table: it has to be retried, never replaced by an import at the new name. */
+export const leavesBehind = (error: unknown): boolean => ['facts_left_behind', '42501', '42P01'].includes((error as { code?: string } | null)?.code ?? '');
+
 /** A row that names the page by slug has to follow it to its new slug. */
 export const factsStayBehind = (sourceId: string, oldSlug: string, newSlug: string) => opError('facts_left_behind',
   `What was derived from ${oldSlug} in source ${sourceId} may not follow it to ${newSlug}, because this database login cannot read and change every fact. Nothing was renamed. Run the same command as the owner of the database tables.`,

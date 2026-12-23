@@ -11,7 +11,7 @@ import { DELETE_BATCH_SIZE } from '../../core/engine-constants.ts';
 import { importFile, isImageFilePath as isImageImportPath, importImageFile } from '../../core/import-file.ts';
 import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import type { BrainEngine } from '../../core/engine.ts';
-import { carryPurgeRecords, movePageIdReferences, moveSlugBindings, recordRenameAlias } from '../../core/page-state/rename-alias.ts';
+import { carryPurgeRecords, leavesBehind, movePageIdReferences, moveSlugBindings, recordRenameAlias } from '../../core/page-state/rename-alias.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
 import { workingTreeIdentityHead } from '../../core/sync-rename-identity.ts';
 import {
@@ -293,7 +293,7 @@ async function applyRename(
     }
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
-    failedFiles.push({ path: to, error: `rename ${from} -> ${to} failed before any row moved: ${msg}` });
+    failedFiles.push({ path: to, error: `rename ${from} -> ${to} failed before any row moved: ${msg}`, ...(leavesBehind(e) && { code: 'facts_left_behind' }) });
     serr(`  [sync] rename ${sanitizePathForDisplay(from)} -> ${sanitizePathForDisplay(to)} failed: ${msg}`);
     progress.tick(1, newSlug);
     return undefined;
