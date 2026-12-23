@@ -11,12 +11,14 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { unknownFlagError } from '../src/cli/cli-error.ts';
 import { validateCommandFlags } from '../src/cli/flag-validation.ts';
 import { splitFlagEquals } from '../src/cli/flag-equals.ts';
 import { runDream } from '../src/commands/dream.ts';
 import { runFeatures } from '../src/commands/features.ts';
 import { ImportAbortError, runImport } from '../src/commands/import.ts';
 import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { CLI_FLAG_REGISTRY } from '../src/core/cli-flag-registry.generated.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -53,6 +55,12 @@ describe('limit flags a command never reads are refused', () => {
       expect(validateCommandFlags(command!, args)).toBeNull();
     });
   }
+
+  test('a refused cap points to another cap or to none', () => {
+    const say = (command: string, flag: string) => unknownFlagError(command, flag, 'unknown flag', CLI_FLAG_REGISTRY[command]).message;
+    expect(say('sync', '--max-usd')).toBe('unknown flag');
+    expect(say('embed', '--max-cost-usd')).toBe('unknown flag (did you mean --max-usd?)');
+  });
 
   test('the other eval commands still refuse --dry-run', () => {
     expect(validateCommandFlags('eval', ['export', '--dry-run'])).toBe('--dry-run');
