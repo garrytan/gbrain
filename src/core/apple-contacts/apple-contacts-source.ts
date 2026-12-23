@@ -145,6 +145,25 @@ async function storedContact(engine: BrainEngine, sourceId: string, id: string):
   return { slug: page.slug, emails: list(fm.emails), phones: list(fm.phones) };
 }
 
+/** Every contact, page by page while `meta.more`; nothing is written. A read that ended complete is timed in state.full_read. */
+async function readAllContacts(helper: AppleContactsHelper, sourceId: string, state: AppleContactsState, run: { signal?: AbortSignal; now: () => number; log: (line: string) => void }) {
+  const started = run.now();
+  const items = new Map<string, AppleContactChange>();
+  let cursor: string | null = null;
+  let meta = { nextCursor: null as string | null, more: true, full: false };
+  for (let pages = 0; meta.more; pages++) {
+    if (pages >= MAX_SNAPSHOT_PAGES) throw appleContactsError('apple_contacts_helper_error', `The Apple Contacts snapshot for ${sourceId} ran past ${MAX_SNAPSHOT_PAGES} pages. Nothing was written.`,
+      'Report this with gbrain doctor --json; the helper may be returning the same page again.');
+    const page = await helper.changes(cursor, run.signal);
+    for (const item of page.items) items.set(item.id, item);
+    meta = page.meta;
+    cursor = page.meta.nextCursor;
+  }
+  if (meta.full) state.full_read = { at: new Date(run.now()).toISOString(), ms: run.now() - started };
+  else run.log(`[apple-contacts] ${sourceId}: the snapshot did not end with full:true; nothing is deleted for being absent and no person page is changed`);
+  return { items, meta };
+}
+
 async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContactsSourceConfig, opts: SyncOpts,
   managed: ManagedConnectorSync | null, deps: AppleContactsSyncDeps): Promise<SyncResult> {
   const now = deps.now ?? Date.now;
@@ -281,29 +300,11 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
 
   const hasPage = (contact: AppleContact) => renderAppleContactPage(appleContactRender(contact), false, cfg.contactsDir) !== null;
 
-  /** Every contact, page by page while `meta.more`; nothing is written. */
-  const readAll = async () => {
-    const started = now();
-    const items = new Map<string, AppleContactChange>();
-    let cursor: string | null = null;
-    let meta = { nextCursor: null as string | null, more: true, full: false };
-    for (let pages = 0; meta.more; pages++) {
-      if (pages >= MAX_SNAPSHOT_PAGES) throw appleContactsError('apple_contacts_helper_error', `The Apple Contacts snapshot for ${sourceId} ran past ${MAX_SNAPSHOT_PAGES} pages. Nothing was written.`,
-        'Report this with gbrain doctor --json; the helper may be returning the same page again.');
-      const page = await helper.changes(cursor, signal);
-      for (const item of page.items) items.set(item.id, item);
-      meta = page.meta;
-      cursor = page.meta.nextCursor;
-    }
-    if (meta.full) state.full_read = { at: new Date(now()).toISOString(), ms: now() - started };
-    else log(`[apple-contacts] ${sourceId}: the snapshot did not end with full:true; nothing is deleted for being absent and no person page is changed`);
-    return { items, meta };
-  };
   const contactsOf = (items: Map<string, AppleContactChange>) => new Map([...items.values()].flatMap(i => (i.op === 'upsert' ? [[i.id, i.contact] as const] : [])));
 
   /** No cursor: read the whole snapshot, check the floor, then apply it. Returns every contact when it ended with full:true. */
   const snapshot = async (): Promise<Map<string, AppleContact> | null> => {
-    const { items, meta } = await readAll();
+    const { items, meta } = await readAllContacts(helper, sourceId, state, { signal, now, log });
     const owned = await ownedContacts();
     const upserts = [...items.values()].filter((i): i is Extract<AppleContactChange, { op: 'upsert' }> => i.op === 'upsert');
     // A contact with no email and no phone renders no page: the page it owned is a deletion, counted against the floor.
@@ -337,7 +338,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       log(`[apple-contacts] ${sourceId}: the last read of every contact took ${(state.full_read!.ms / 1000).toFixed(1)} s, so person pages are next updated after ${new Date(due).toISOString()} (gbrain sync --source ${sourceId} --full does it now)`);
       return null;
     }
-    const { items, meta } = await readAll();
+    const { items, meta } = await readAllContacts(helper, sourceId, state, { signal, now, log });
     if (!meta.full) return null;
     const contacts = contactsOf(items), owned = await ownedContacts(), waiting = pending.size;
     let absent = false;

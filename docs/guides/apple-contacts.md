@@ -17,7 +17,8 @@ What it does on day one:
   decision would be a file in that repository, where everyone who reads it would see the private contact page's name.
 - **Facts on that person page.** The matched `people/` page gets rows in its `## Facts` section, one each for the
   company, the job title and every group name (`Company: …`, `Job title: …`, `Contacts group: …`), with the
-  source `apple-contacts:<id>`. Phones, emails, the nickname and the contact id stay on the owner-only contact page and
+  source `apple-contacts:<id>`. A company, job title or group name that holds an `@` or seven or more digits, such as
+  "Team 415 555 0142" or "Class 20261222", stays on the contact page, because it could be an address or a number. Phones, emails, the nickname and the contact id stay on the owner-only contact page and
   never reach a `people/` page. Nothing outside the Facts section changes: not your text, not the frontmatter, not
   the page's trust tier. Only this source updates or retires its own rows; a claim you saved yourself with the same
   text is left alone, and the source does not add a copy of it.
@@ -59,8 +60,9 @@ host name; no credentials in the URL), `--contacts-dir <dir>` (default `contacts
 <checkout>` (where the source's records live; contact pages are private, so they stay in the database either way).
 `--token-env` is refused for this kind.
 
-The first run reads the whole address book; later runs read only what changed since the saved cursor. Phone numbers
-written without a country code are read as `identity.phone_country_code` (default `1`):
+The first run reads the whole address book. Later runs read what changed since the saved cursor for the contact pages,
+then read every contact once more, into memory only, to work out the person pages (see [A slow Mac](#a-slow-mac)).
+Phone numbers written without a country code are read as `identity.phone_country_code` (default `1`):
 `gbrain config set identity.phone_country_code 44`. `--reset-checkpoint` is refused for this source; use
 `gbrain sync --source <id> --full` to read every contact again.
 
@@ -78,11 +80,14 @@ written without a country code are read as `identity.phone_country_code` (defaul
   deletions it was sent pending until the end of the run; if they are more than 20% of the source's contacts, or all
   of them, none is applied, they stay pending (`gbrain sync status --source <id>` shows them under `held_deletes`) and the
   run ends with the same error. A contact edited down to no email and no phone counts as a deletion. A contact that comes back cancels its pending deletion. A held deletion
-  leaves its rows on the person page. A full re-read that did not end complete takes no contact's facts off a page it no
-  longer matches.
-- **How person pages keep up.** At the end of each run gbrain works out every person page's rows from the contacts linked
-  to it and writes only what differs, so a run that stopped partway (the Mac went to sleep) is finished by the next one.
+  leaves its rows on the person page.
+- **How person pages keep up.** Each run reads every contact, compares them with the person pages as they are now, and
+  writes only what differs, so a run that stopped partway (the Mac went to sleep) is made good by the next one. If the
+  contacts or `identity.phone_country_code` can't be read to the end, or a contact can't be saved, that run changes no
+  person page. A contact whose page was purged, or doesn't match what Contacts says yet, changes nothing either.
   Contacts waiting for you are listed as soon as they are read, and they and held deletions stay however long the source is idle.
+- **A second person page with the same email or phone.** The facts already on the first page stay, and the contact is
+  listed under identity reviews until you decide.
 - **Your own changes stay.** A row you replaced, withdrew, purged or deleted from the page isn't written again while the
   contact says the same. A new company, job title or group in Contacts is written as usual. One exception: `--full` writes
   a line you deleted by hand from the page again.
@@ -92,6 +97,14 @@ written without a country code are read as `identity.phone_country_code` (defaul
   first contact is gone, the second one fills the page.
 - **Facts an older gbrain missed.** Run `gbrain sync --source <id> --full` once: it reads every contact again, writes the
   missing rows and lists the waiting contacts, under the delete floor. Rows left by a deleted contact come off on the next complete run.
+
+### A slow Mac
+
+Reading every contact should take a moment. When it takes longer than 5 seconds, gbrain waits longer before it reads them
+all again: 180 times as long as the read took, so 30 minutes after a 10-second read, and a day at most. Contact pages
+still follow every run; company, job title and group changes reach the person pages at the next full read. `gbrain
+doctor` shows how long the last one took and when the next is due (`apple_contacts_full_read`), and `gbrain sync --source
+<id> --full` reads them now.
 
 ## Changing contacts
 
