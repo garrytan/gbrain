@@ -112,7 +112,7 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
       const plan = await planEmbedBackfill(engine, scope);
       if (scope.all && plan.asked_at) data.allAskedAt = plan.asked_at;
       // The job and the approved command name the run they continue, so neither can start another one (#13396).
-      if (plan.continue_run !== null) Object.assign(data, { continueRun: plan.continue_run, all: false, stale: false });
+      if (plan.continue_run !== null) { data.continueRun = plan.continue_run; data.all = false; data.stale = false; }
       const approved = plan.continue_run === null ? argv : ['gbrain', 'embed', '--continue-run', plan.continue_run, '--all', '--background', ...(scope.sourceId ? ['--source', scope.sourceId] : [])];
       const auth = await requireEmbedBackfillConsent(engine, {
         command: 'jobs submit', preview_argv: [...argv, '--dry-run'], args, scope, plan, argv: approved,
