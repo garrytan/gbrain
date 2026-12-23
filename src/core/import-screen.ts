@@ -200,13 +200,9 @@ export async function settleContentDisposition(engine: BrainEngine, parsed: Pars
   } else if (sanityResult.shouldQuarantine) {
     // An operator literal, or a built-in pattern the operator chose to hide
     // or refuse. The detail names which fired.
-    const detail = [
-      ...sanityResult.junk_pattern_matches,
-      ...sanityResult.literal_substring_matches,
-    ].join(', ');
-    const reason = sanityResult.junk_pattern_matches.length > 0
-      ? 'junk_pattern'
-      : 'literal_substring';
+    const hidingPatterns = sanityCfg.junkDisposition === undefined ? [] : sanityResult.junk_pattern_matches;
+    const detail = [...hidingPatterns, ...sanityResult.literal_substring_matches].join(', ');
+    const reason = hidingPatterns.length > 0 ? 'junk_pattern' : 'literal_substring';
     if (sanityCfg.junkDisposition === 'reject') {
       // Operator opted into hard-block. Throw with PAGE_QUARANTINE so
       // classifyErrorCode bins it. Existing exception flow at every

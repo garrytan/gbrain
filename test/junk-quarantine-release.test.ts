@@ -7,6 +7,9 @@
  * list stays hidden, and so does a code page; the operator's choice to hide or refuse junk leaves every page alone; a second run writes nothing;
  * a run that hits its deadline continues on the next one. Runs unmanaged and on a managed brain.
  */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -15,6 +18,7 @@ import { releaseJunkQuarantine } from '../src/core/junk-quarantine-release.ts';
 import { getContentFlag, isQuarantined, QUARANTINE_KEY } from '../src/core/quarantine.ts';
 import { beliefBrain } from './helpers/belief-ledger.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const WORD = 'zebracornflower';
 const text = (title: string, extra = '') => `---\ntitle: '${title}'\ntype: note\ntags: [building]\n${extra}---\n\nMy ${WORD} notes on the building.\n`;
@@ -70,6 +74,24 @@ describe('releaseJunkQuarantine', () => {
     expect(isQuarantined(await frontmatter(engine, 'notes/listed'))).toBe(true);
     expect(isQuarantined(await frontmatter(engine, 'code/block-page'))).toBe(true);
   }));
+
+  test('a page that also matches the operator\'s own list stays hidden for that reason and is not picked up again', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'junk-release-'));
+    mkdirSync(join(home, '.gbrain'));
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      await hidden(shared, 'notes/both');
+      await hidden(shared, 'notes/later');
+      writeFileSync(join(home, '.gbrain', 'junk-substrings.txt'), 'the first of two\n');
+      await shared.executeRaw(`UPDATE pages SET compiled_truth = compiled_truth || E'\\nthe first of two\\n' WHERE slug = 'notes/both'`);
+
+      let clock = 0;
+      expect(await releaseJunkQuarantine(shared, { deadlineMs: 5, now: () => (clock += 6) })).toEqual({ released: 0, failed: [], remaining: 1 });
+      expect((await frontmatter(shared, 'notes/both'))[QUARANTINE_KEY]).toMatchObject({ reason: 'literal_substring' });
+      expect(await releaseJunkQuarantine(shared, { deadlineMs: 5, now: () => (clock += 6) })).toEqual({ released: 1, failed: [], remaining: 0 });
+      expect(await hits(shared)).toEqual(['notes/later']);
+    });
+    rmSync(home, { recursive: true, force: true });
+  });
 
   test('a run that reaches its deadline reports the rest, and the next run finishes them', () => unmanaged(async engine => {
     for (const slug of ['notes/one', 'notes/two', 'notes/three']) await hidden(engine, slug);
