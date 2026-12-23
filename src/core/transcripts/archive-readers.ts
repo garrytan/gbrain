@@ -17,6 +17,7 @@ import { archiveMessageId, type ArchiveConversation, type ArchiveReader } from '
 import { addScanOnlyTurn, scanOnlyTurns, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
 import { effectiveArchiveMaxBytes, isSqliteTranscriptFormat } from './byte-cap.ts';
 import type { HermesSnapshotPool } from './hermes-snapshot.ts';
+import { stillThere, unreadBySize, type UnreadKind } from './archive-unread.ts';
 import { mergeMessageVoiceMetadata, type ParsedSession, type ParseSessionsOpts, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 
 const NO_SESSIONS = (harness: string) => 'no readable sessions for ' + harness + '; use gbrain connectors or an export with gbrain transcripts ingest';
@@ -27,13 +28,19 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
     harness: root.format,
     name: root.format + '-files',
     ...(present ? {} : { unavailable: NO_SESSIONS(root.format) }),
-    async *scan({ sinceMs, minMtimeMs, dayOf, maxBytes, snapshotPool, includeGuardian }) {
+    async *scan({ sinceMs, minMtimeMs, dayOf, maxBytes, snapshotPool, includeGuardian, onUnread }) {
       const floor = minMtimeMs ?? sinceMs;
       const found = new Map<string, { harness: TranscriptFormat; sessionId: string; dayIds: Map<string, Set<string>>; newest?: string; paths: string[] }>();
       let readerErr: unknown;
       for (const file of discoverTranscriptFiles([root], { includeArchived: true, ...(includeGuardian ? { includeGuardian: true } : {}) })) {
         if (floor !== undefined) {
-          try { if (lstatSync(file.path).mtimeMs < floor) continue; } catch { continue; }
+          try {
+            if (lstatSync(file.path).mtimeMs < floor) {
+              const unread = unreadBySize(file.format, file.bytes, maxBytes);
+              if (unread) onUnread?.(unread);
+              continue;
+            }
+          } catch { continue; }
         }
         try {
           for await (const session of parseFile(file.path, file.format, {
@@ -41,6 +48,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
             ...(maxBytes !== undefined ? { maxBytes } : {}),
             ...(snapshotPool ? { snapshotPool } : {}),
             ...(includeGuardian ? { includeGuardian: true } : {}),
+            ...(onUnread ? { onUnread } : {}),
           })) {
             const key = session.meta.harness + '\u0000' + session.meta.sessionId;
             const seen = found.get(key) ?? { harness: session.meta.harness, sessionId: session.meta.sessionId, dayIds: new Map<string, Set<string>>(), paths: [] };
@@ -78,7 +86,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
 export async function* parseFile(
   path: string,
   format: TranscriptFormat,
-  opts: { strict?: boolean; maxBytes?: number; sessionId?: string; snapshotPool?: HermesSnapshotPool; includeGuardian?: boolean } = {},
+  opts: { strict?: boolean; maxBytes?: number; sessionId?: string; snapshotPool?: HermesSnapshotPool; includeGuardian?: boolean; onUnread?: (kind: UnreadKind) => void } = {},
 ): AsyncGenerator<ParsedSession> {
   const detected = detectAdapter(path, { explicitFormat: format });
   if (!detected.ok) return;
@@ -100,13 +108,15 @@ export async function* parseFile(
       if (step.value.messages.length) yield step.value;
       step = await gen.next();
     }
+    if (step.value?.truncated) opts.onUnread?.('cut');
     if (opts.strict) {
       const failure = step.value?.partialError ?? (step.value?.zeroSessionsReason?.startsWith('schema mismatch') ? step.value.zeroSessionsReason : undefined);
       if (failure) throw new Error(failure);
     }
   } catch (err) {
     if (opts.strict) throw err;
-    // One unreadable or oversized file never stops the harness; ingest's drift report names it.
+    // One unreadable or oversized file never stops the harness; the run and doctor count it.
+    if (stillThere(path)) opts.onUnread?.('skipped');
   }
 }
 
