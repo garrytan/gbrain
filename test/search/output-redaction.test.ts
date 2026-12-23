@@ -8,9 +8,13 @@ import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { encodeDeepResearchId } from '../../src/core/deep-research-id.ts';
 import { cpuMs } from '../helpers/cpu-time.ts';
 import { PROVIDER_KEY_SHAPES } from '../helpers/provider-keys.ts';
+import { redactWhileSaving } from '../helpers/on-write.ts';
 
 const key = 'sk-proj-' + 'syntheticfixture19'.repeat(3);
 const bearer = 'syntheticbareecho19'.repeat(3);
+
+// The credential checks here describe secrets.on_write redact; what shows by default: test/shown-as-saved.test.ts.
+redactWhileSaving();
 
 describe('bounded retrieval display redaction', () => {
   test('copies nested text and arrays, preserves scores and opaque identities, and is idempotent', () => {

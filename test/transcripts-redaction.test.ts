@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { listRecentTranscripts } from '../src/core/transcripts.ts';
 import { safeSynopsis, type PageRow } from '../src/core/context/retrieval-reflex.ts';
+import { redactWhileSaving } from './helpers/on-write.ts';
 
 const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 function rand(n: number): string {
@@ -49,6 +50,9 @@ async function transcript(name: string, content: string, summary: boolean) {
   expect(t!.path).toBe(name);
   return t!;
 }
+
+// The credential checks here describe secrets.on_write redact; what shows by default: test/shown-as-saved.test.ts.
+redactWhileSaving();
 
 describe('transcripts redact before the summary and full-read caps cut', () => {
   test('a token crossing the 250-char summary boundary leaves no fragment', async () => {

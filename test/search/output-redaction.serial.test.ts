@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, mock, spyOn, test } 
 import type { SearchResult } from '../../src/core/types.ts';
 import type { OperationContext } from '../../src/core/operations.ts';
 import { decodeDeepResearchId } from '../../src/core/deep-research-id.ts';
+import { redactWhileSaving } from '../helpers/on-write.ts';
 
 const syntheticKey = 'sk-proj-' + 'syntheticonlyab19'.repeat(4);
 const syntheticBearer = 'SyntheticBearerOnlyAb19'.repeat(2);
@@ -86,6 +87,9 @@ beforeEach(async () => {
   _resetCliOptionsForTest();
 });
 afterAll(async () => { await engine.disconnect(); });
+
+// The credential checks here describe secrets.on_write redact; what shows by default: test/shown-as-saved.test.ts.
+redactWhileSaving();
 
 describe('retrieval output boundary', () => {
   test('search and CLI retain incomplete retrieval diagnostics after exhausting the text scan budget', async () => {

@@ -89,7 +89,7 @@ separate `--since last` checkpoint.
 Native-vs-manual delta to know: GBrain saves what you give it, so don't put passwords in it.
 By default the native lane keeps the text as it is and hides only what the
 user's `~/.gbrain/harvest-private-patterns.txt` regexes match. For a sensitive
-corpus, ask the user whether to hide credentials while saving, and on yes run
+corpus, ask the user whether to hide credentials while saving and in results, and on yes run
 `gbrain config set secrets.on_write redact` before the import (vendor keys,
 tokens, private keys, passwords after a label and email addresses). It also
 counts agent-directed imperatives into frontmatter. Broad PII detection

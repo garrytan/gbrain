@@ -26,6 +26,7 @@ import { asOwner } from './helpers/owner-tier.ts';
 import { operations, operationsByName, type Operation, type OperationContext } from '../src/core/operations.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { estimateTokens } from '../src/core/search/token-budget.ts';
+import { redactWhileSaving, withOnWrite } from './helpers/on-write.ts';
 
 const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 function rand(n: number): string {
@@ -98,6 +99,9 @@ beforeAll(async () => {
 afterAll(async () => {
   await engine.disconnect();
 }, 60_000);
+
+// The credential checks here describe secrets.on_write redact; what shows by default: test/shown-as-saved.test.ts.
+redactWhileSaving();
 
 describe('policy classification (ENG-4)', () => {
   test('every op declares a policy; exempt ops carry a reason; the plan-named ops are classified as stated', () => {
@@ -283,6 +287,13 @@ describe('seeded sweep through MCP dispatch (remote = true)', () => {
         expect(text.includes(MARK), `${op.name}: VACUOUS — no stored text came back`).toBe(true);
       }
     });
+    if (isRetrieval(op) && !op.mutating && row.content !== false) {
+      test(`BY DEFAULT ${op.name} shows the text as it was saved`, () => withOnWrite(undefined, async () => {
+        const { text, isError } = await call(op.name, row.args, row.remote ?? true);
+        expect(isError, text.slice(0, 300)).toBe(false);
+        expect(text.includes(TOKEN), text.slice(0, 600)).toBe(true);
+      }));
+    }
   }
 });
 
