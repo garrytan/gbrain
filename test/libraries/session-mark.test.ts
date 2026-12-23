@@ -442,6 +442,31 @@ describe('Gemini CLI: a chat that compressed itself', () => {
     expect(filteredMessageIds).toContain(id(LIBRARY_REPLY_WITHHELD, 20));
     for (const m of [...early, ...copies.slice(2), ...next]) if (m.type === 'gemini') expect(filteredMessageIds).not.toContain(id(m.content, Number(m.timestamp.slice(17, 19))));
   });
+
+  test('withholds what the call itself said when a copy with other text holds the result, as when the call does', async () => {
+    const told = (output?: string) => [...early.slice(0, 3), cite({ ...early[3]!, content: 'In 1906, people slept in tents.' }, output), early[4]!];
+    const history = [...copies.slice(0, 2), cite({ ...copies[2]!, content: 'In 1906 …' }, EXCERPT), copies[3]!];
+    expect(spoken([await read(told(EXCERPT))]).slice(0, 4)).toEqual([...KEPT, OMITTED]);
+    for (const log of [[...told(), ...compress(history)], [...told(), { $set: { messages: history } }]]) {
+      const got = spoken([await read([...log, ...next])]);
+      expect(got.slice(0, 5)).toEqual([...KEPT, OMITTED, 'user: And the year?']);
+      expect(got.join()).not.toMatch(/1906|tents/);
+    }
+  });
+
+  test('keeps the replies after a rewind past a spoken library call that was copied without its text', async () => {
+    const history = [...copies.slice(0, 2), cite({ ...copies[2]!, content: '' }, EXCERPT), ...copies.slice(3)];
+    for (const log of [[...chat(EXCERPT), ...compress(history)], [...chat(EXCERPT), { $set: { messages: history } }]])
+      expect(spoken([await read([...log, { $rewindTo: 'cm4' }, ...next])])).toEqual([...KEPT, 'user: Thanks.', `assistant: ${next[1]!.content}`]);
+  });
+
+  test('withholds the answer when a call the user took back had the same id as the library call', async () => {
+    const taken = { ...early[3]!, toolCalls: [{ id: 't1', name: 'read_file', args: {} }] };
+    const told = [...early.slice(0, 3), taken, { $rewindTo: 'm4' }, cite({ ...say('n4', 5, 'gemini', '') }), say('n6', 6, 'gemini', 'It was 1906.')];
+    const history = [...copies.slice(0, 2), cite(say('cn4', 20, 'gemini', 'Checked.'), EXCERPT), say('cn6', 20, 'gemini', 'It was 1906.')];
+    for (const log of [[...told, ...history, { $patch: { removeIds: ['m1', 'm2', 'm3', 'n4', 'n6'] } }, { $set: { lastUpdated: ts(20) } }], [...told, { $set: { messages: history } }]])
+      expect(spoken([await read([...log, ...next])]).join()).not.toMatch(/1906|tents/);
+  });
 });
 
 test.each(['claude', 'codex', 'openclaw'] as const)('%s: a tail-only read for memory still sees an excerpt in the skipped beginning', (h) => {

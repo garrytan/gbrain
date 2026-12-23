@@ -435,6 +435,8 @@ class GeminiLog {
   unclearRemovals = 0;
   /** A copy's id with the id of the turn it copies; a summary's or its acknowledgement's with null. */
   private standIns = new Map<string, string | null>();
+  /** Copies known only by the id of their tool call: they said nothing, so what one says later can be its own. */
+  private silentCopies = new Set<string>();
   /** Messages of a history written anew that match no turn: two turns can be sent as one. */
   private unmatched = new Set<string>();
   /** Turns a history written anew left out: they were said before the ones it copies. */
@@ -466,7 +468,7 @@ class GeminiLog {
       // now says something else.
       const turn = this.messages.get(original ?? '');
       const completes = !!turn && !!saidBy(turn) && saidBy(msg).startsWith(saidBy(turn));
-      if (original === null || !saidBy(msg) || completes || saidBy(turn).startsWith(saidBy(msg)) || (from !== 'turn' && saidBy(before) && !saysMore(msg, turn))) {
+      if (original === null || !saidBy(msg) || completes || saidBy(turn).startsWith(saidBy(msg)) || (from !== 'turn' && saidBy(before) && !this.silentCopies.has(id) && !saysMore(msg, turn))) {
         if (completes && saysMore(msg, turn)) this.keep(original!, { ...msg, id: turn.id, timestamp: turn.timestamp });
         if (original !== null) this.sentAs(original, msg);
         return id;
@@ -583,6 +585,8 @@ class GeminiLog {
         const call = copied.findLast((one) => freeCalls.has(one) && one.type === news[i]!.type) ?? copied.at(-1);
         if (call) {
           freeCalls.delete(call);
+          for (const turn of free) if (turn.id === call.id) free.delete(turn);
+          this.silentCopies.add(added[i]!);
           found.set(added[i]!, call.id);
         }
         continue;
@@ -667,9 +671,11 @@ class GeminiLog {
       read.observe(msg);
       const turn = this.turnOf(id) ?? id;
       add(versions, turn, msg);
-      for (const call of toolCallIds(msg)) {
-        if (!caller.has(call)) caller.set(call, turn);
-        else if (caller.get(call) !== turn) add(results, caller.get(call)!, msg);
+      const live = this.messages.get(turn);
+      for (const call of live ? toolCallIds(msg) : []) {
+        const by = caller.get(call);
+        if (by === undefined) caller.set(call, turn);
+        else if (by !== turn) add(this.messages.get(by)!.type === msg.type ? versions : results, by, msg);
       }
     }
     if (!read.marked) return null;
