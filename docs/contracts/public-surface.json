@@ -3282,6 +3282,7 @@
     "facts_backstop_skipped": 1,
     "facts_drain_deferred": 1,
     "facts_drain_job_failed": 1,
+    "facts_left_behind": 1,
     "facts_payload_expired": 1,
     "feed_author_mismatch": 3,
     "feedback_disabled": 1,

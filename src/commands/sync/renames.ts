@@ -11,7 +11,7 @@ import { DELETE_BATCH_SIZE } from '../../core/engine-constants.ts';
 import { importFile, isImageFilePath as isImageImportPath, importImageFile } from '../../core/import-file.ts';
 import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import type { BrainEngine } from '../../core/engine.ts';
-import { movePageIdReferences, moveSlugBindings, recordRenameAlias } from '../../core/page-state/rename-alias.ts';
+import { carryPurgeRecords, movePageIdReferences, moveSlugBindings, recordRenameAlias } from '../../core/page-state/rename-alias.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
 import { workingTreeIdentityHead } from '../../core/sync-rename-identity.ts';
 import {
@@ -281,16 +281,22 @@ async function applyRename(
   // updateSlug uses: no sourceId means the DEFAULT source, never every
   // source (gate 14).
   let renameApplied = false;
-  if (oldSlug !== undefined) {
-    try {
-      renameApplied = await renamePageOntoSlug(engine, { sourceId: renameOpts?.sourceId ?? DEFAULT_SOURCE_ID, oldSlug, newSlug, to }) === 'renamed';
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      failedFiles.push({ path: to, error: `rename ${from} -> ${to} failed before any row moved: ${msg}` });
-      serr(`  [sync] rename ${sanitizePathForDisplay(from)} -> ${sanitizePathForDisplay(to)} failed: ${msg}`);
-      progress.tick(1, newSlug);
-      return undefined;
+  const sourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
+  try {
+    renameApplied = oldSlug !== undefined && await renamePageOntoSlug(engine, { sourceId: renameOpts?.sourceId ?? DEFAULT_SOURCE_ID, oldSlug, newSlug, to }) === 'renamed';
+    // The import below drops what was purged under the new name, so what was purged from the old page (one whose row is gone, or records no file, too) is recorded there first.
+    if (!renameApplied) {
+      const stale = ((await activeSlugsBySourcePath(engine, [from], sourceId)).get(from) ?? []).filter(slug => ctx.slugLiveness(slug, from) !== 'live');
+      for (const slug of new Set(oldSlug === undefined ? stale : [oldSlug, ...stale])) {
+        if (slug !== newSlug) await maintenanceTransaction(engine, tx => carryPurgeRecords(tx, sourceId, slug, newSlug));
+      }
     }
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    failedFiles.push({ path: to, error: `rename ${from} -> ${to} failed before any row moved: ${msg}` });
+    serr(`  [sync] rename ${sanitizePathForDisplay(from)} -> ${sanitizePathForDisplay(to)} failed: ${msg}`);
+    progress.tick(1, newSlug);
+    return undefined;
   }
   // Reimport at new path (picks up content changes). Wrapped to match the
   // deletes/adds loops: a malformed renamed file is recorded to failedFiles

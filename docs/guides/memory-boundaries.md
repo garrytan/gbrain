@@ -592,7 +592,9 @@ What one purge does, in one transaction:
   normalized claim later is refused or skipped at either visibility
   (`purged_content`), and a stale file, re-sync or revert drops the purged row
   on import. A row with the other visibility is a separate fact that the purge
-  did not remove, so an import keeps it. The tombstone applies to the whole brain:
+  did not remove, so an import keeps it. When the page
+  is renamed, its new name gets the tombstone too and the old name keeps it. The
+  tombstone applies to the whole brain:
   it refuses a member's save on its own member page too, even when that member
   could never read the purged fact, so a member who saves matching text learns
   that a purge exists.

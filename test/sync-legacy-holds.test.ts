@@ -186,6 +186,32 @@ test('a rename onto a broken file keeps the old page through a full sync and mov
   expect(await holds(id)).toEqual([]);
 }), 120_000);
 
+test('a full sync keeps holding a fixed rename whose facts or purges cannot follow the page', () => eachEngine(async () => {
+  const body = Array.from({ length: 30 }, (_, i) => `Line ${i} of a synthetic note that keeps the rename detectable.`).join('\n');
+  const { id, root } = await source({ 'notes/old.md': `---\ntitle: Old\nslug: notes/old\n---\n${body}\n` });
+  await sync(id, root);
+  const original = await page(id, 'notes/old');
+  await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, source, valid_from) VALUES ($1, 'notes/old', 'Launch is in May', 'fact', 'private', 'high', 'test', now())`, [id]);
+  git(root, 'mv', 'notes/old.md', 'notes/new.md');
+  write(root, {}, 'exact move onto a stale slug: line');
+  await sync(id, root);
+  write(root, { 'notes/new.md': `---\ntitle: New\n---\n${body}\n` }, 'fix the renamed file');
+  await engine.executeRaw("CREATE FUNCTION keep_row() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'");
+  await engine.executeRaw('CREATE TRIGGER aaa_keep_row BEFORE UPDATE ON facts FOR EACH ROW EXECUTE FUNCTION keep_row()');
+  try {
+    await sync(id, root, { full: true });
+    expect(await page(id, 'notes/old')).toMatchObject({ id: original.id, deleted_at: null });
+    expect(await page(id, 'notes/new')).toBeUndefined();
+    expect(await holds(id)).toMatchObject([{ path: 'notes/new.md', code: 'rename_held', message: expect.stringContaining('Nothing was renamed') }]);
+  } finally {
+    await engine.executeRaw('DROP TRIGGER aaa_keep_row ON facts');
+    await engine.executeRaw('DROP FUNCTION keep_row()');
+  }
+  await sync(id, root, { full: true });
+  expect(await page(id, 'notes/new')).toMatchObject({ id: original.id, deleted_at: null });
+  expect(await holds(id)).toEqual([]);
+}), 120_000);
+
 test('#6729: an inexact rename onto a broken file is a delete plus an add, and the old page is recorded instead of carried', () => eachEngine(async () => {
   const body = Array.from({ length: 30 }, (_, i) => `Line ${i} of a synthetic note that keeps the rename detectable.`).join('\n');
   const { id, root } = await source({ 'notes/old.md': `---\ntitle: Old\n---\n${body}\n` });

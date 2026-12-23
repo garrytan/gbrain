@@ -1,0 +1,285 @@
+/**
+ * A page rename takes two more things with it: the page's purge tombstones, so a purged claim is still refused under the
+ * new name, and the facts that name the page only as the head of `context` (filed on no page, #8859), so a purge of the
+ * next page at the old name leaves them alone.
+ *
+ * Synthetic data only. Runs on PGLite always, and on Postgres when DATABASE_URL is set (test/postgres-unit-arms.txt).
+ */
+import { describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { performSync } from '../src/commands/sync.ts';
+import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
+import { carryRenameIdentity } from '../src/commands/sync/renames.ts';
+import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { deletePurgedPageFacts } from '../src/core/engine-sql/page-purge.ts';
+import { unpurgePage } from '../src/core/persistence/page-purge.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { durableGitRepo, git } from './helpers/git-publication.ts';
+import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+
+const CLAIM = 'Garage code is 9921';
+const PAGE = 'people/alice-example', RENAMED = 'people/alice-smith-example';
+const call = (ctx: OperationContext, name: string, params: Record<string, unknown>) =>
+  operationsByName[name]!.handler(ctx, { request_id: randomUUID(), ...params }) as Promise<Record<string, any>>;
+/** Rows as an earlier version left them: written under replica role, so no current writer guard applies. */
+const legacyRow = <T>(engine: BrainEngine, sql: string, params: unknown[]) => engine.transaction(async tx => {
+  await tx.executeRaw('SET LOCAL session_replication_role = replica');
+  return tx.executeRaw<T>(sql, params);
+});
+const unfiled = async (engine: BrainEngine, fact: string, context: string, source = 'mcp:put_page') => {
+  const [row] = await legacyRow<{ id: number }>(engine, `INSERT INTO facts (source_id, fact, kind, visibility, notability, source, context, valid_from)
+    VALUES ('default', $1, 'fact', 'private', 'high', $2, $3, now()) RETURNING id`, [fact, source, context]);
+  return Number(row!.id);
+};
+const contexts = async (engine: BrainEngine) => Object.fromEntries((await engine.executeRaw<{ fact: string; context: string }>(
+  "SELECT fact, context FROM facts WHERE source_id = 'default' AND source_markdown_slug IS NULL AND expired_at IS NULL ORDER BY fact")).map(r => [r.fact, r.context]));
+// concurrency 1: parallel full-sync workers would connect to the configured database, not this isolated one.
+const syncSettled = async (engine: BrainEngine, root: string) => {
+  await performSync(engine, { sourceId: 'default', repoPath: root, noPull: true, noEmbed: true, concurrency: 1 } as never);
+  await settleManagedGitEffects(engine);
+};
+const importPage = (engine: BrainEngine, slug: string, body: string) =>
+  importFromContent(engine, slug, `---\ntitle: Example\ntype: note\n---\n# Example\n\n${body}\n`, { noEmbed: true, sourceId: 'default' });
+
+for (const backend of testBackends()) describe(`a rename carries purges and unfiled facts (${backend})`, () => {
+  const databaseUrl = () => backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+  const managed = (run: Parameters<typeof managedBrain>[0]) => managedBrain(run, { databaseUrl: databaseUrl(),
+    setup: ({ root }) => { writeFileSync(join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); } });
+  const plain = async (run: (engine: BrainEngine) => Promise<void>) => {
+    const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl());
+    try { await run(engine); } finally { await close(); }
+  };
+
+  test('a claim purged from a page stays out after the page is renamed in Git: an agent, the owner and an old copy', () => managed(async ({ engine, ctx, root }) => {
+    const sync = () => syncSettled(engine, root);
+    await call(ctx, 'put_page', { slug: PAGE, content: '---\ntype: person\ntitle: Alice Example\n---\n\nLikes tea.\n' });
+    const saved = await call(ctx, 'remember', { fact: CLAIM, entity: PAGE, provenance: 'chat, 2026-01-02' });
+    await call(ctx, 'remember', { fact: 'Lives in Example City', entity: PAGE, provenance: 'chat, 2026-01-02' });
+    await settleManagedGitEffects(engine);
+    await sync();
+    const old = readFileSync(join(root, `${PAGE}.md`), 'utf8');
+    expect(old).toContain(CLAIM);
+    const id = Number(saved.fact_id ?? saved.id);
+    const dry = await call(ctx, 'purge_fact', { id, dry_run: true });
+    await call(ctx, 'purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision });
+    await settleManagedGitEffects(engine);
+    await sync();
+    git(root, 'mv', `${PAGE}.md`, `${RENAMED}.md`);
+    git(root, 'commit', '-q', '-m', 'rename');
+    await sync();
+    expect((await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source_markdown_slug = $1 AND expired_at IS NULL', [RENAMED])).map(r => r.fact))
+      .toEqual(['Lives in Example City']);
+
+    const remote = await dispatchToolCall(engine, 'remember', { fact: CLAIM, entity: RENAMED, provenance: 'old notes', visibility: 'world', request_id: randomUUID() },
+      { remote: true, transport: 'http', sourceId: 'default', writeWaitMs: 30_000 } as never);
+    expect(remote.isError).toBe(true);
+    expect(JSON.stringify(remote.content)).toContain('purged');
+    await expect(call(ctx, 'remember', { fact: CLAIM, entity: RENAMED, provenance: 'old notes' })).rejects.toMatchObject({ message: expect.stringContaining('purged') });
+
+    writeFileSync(join(root, `${RENAMED}.md`), old.replace('Likes tea.', 'Likes tea and coffee.'));
+    git(root, 'commit', '-qam', 'old copy back');
+    await sync();
+    await runExtractFacts(engine, { slugs: [RENAMED] });
+    const page = await engine.getPage(RENAMED, { sourceId: 'default' });
+    expect(page!.compiled_truth).toContain('Likes tea and coffee.');
+    expect(page!.compiled_truth).not.toContain(CLAIM);
+    expect(await engine.executeRaw('SELECT 1 FROM facts WHERE fact = $1', [CLAIM])).toEqual([]);
+  }), 240_000);
+
+  test('take tombstones follow too, the old name keeps its own, and a second rename carries them on', () => plain(async engine => {
+    await importPage(engine, 'notes/plan', 'The plan.');
+    await engine.executeRaw(`INSERT INTO take_purges (source_id, subject, claim_hash) VALUES ('default', 'notes/plan', gbrain_fact_fingerprint($1))`, [CLAIM]);
+    await engine.updateSlug('notes/plan', 'notes/plan-2026', { sourceId: 'default' });
+    await engine.updateSlug('notes/plan-2026', 'notes/plan-final', { sourceId: 'default' });
+    expect((await engine.executeRaw<{ subject: string }>('SELECT subject FROM take_purges ORDER BY subject')).map(r => r.subject)).toEqual(['notes/plan', 'notes/plan-2026', 'notes/plan-final']);
+    const takes = `<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since | source |\n|---|-------|------|-----|--------|-------|--------|\n| 1 | ${CLAIM} | take | world | 0.5 | 2026-01 | chat |\n| 2 | The plan holds | take | world | 0.5 | 2026-01 | chat |\n<!--- gbrain:takes:end -->`;
+    await importPage(engine, 'notes/plan-final', `The plan.\n\n## Takes\n\n${takes}`);
+    const page = await engine.getPage('notes/plan-final', { sourceId: 'default' });
+    expect(page!.compiled_truth).toContain('The plan holds');
+    expect(page!.compiled_truth).not.toContain(CLAIM);
+  }), 120_000);
+
+  for (const mode of ['direct', 'expiry'] as const) test(`${mode} purge of the next page at the old name keeps the renamed page's facts`, () => managed(async ({ engine, ctx, root }) => {
+    const sync = () => syncSettled(engine, root);
+    await call(ctx, 'put_page', { slug: 'notes/plan', content: '---\ntype: note\ntitle: Plan\n---\n\nA synthetic page.\n' });
+    await settleManagedGitEffects(engine);
+    await sync();
+    const kept = [await unfiled(engine, 'Launch is in May', 'notes/plan'), await unfiled(engine, 'Launch is in Example City', 'notes/plan — entity inferred from text')];
+    git(root, 'mv', 'notes/plan.md', 'notes/plan-2026.md');
+    git(root, 'commit', '-q', '-m', 'rename');
+    await sync();
+    expect(await engine.readPageSnapshot('notes/plan-2026', { sourceId: 'default' })).not.toBeNull();
+    writeFileSync(join(root, 'notes/plan.md'), '---\ntype: note\ntitle: Next plan\n---\n\nAnother page.\n');
+    git(root, 'add', 'notes/plan.md');
+    git(root, 'commit', '-q', '-m', 'next page');
+    await sync();
+    const live = await engine.readPageSnapshot('notes/plan', { sourceId: 'default' });
+    await call(ctx, 'delete_page', { slug: 'notes/plan', expected_revision: live!.revision });
+    if (mode === 'direct') {
+      const gone = await engine.readPageSnapshot('notes/plan', { sourceId: 'default', includeDeleted: true });
+      await call(ctx, 'delete_page', { slug: 'notes/plan', purge: true, expected_revision: gone!.revision });
+    } else await purgeDeletedPagesCoordinated(engine, 0);
+    expect(await engine.readPageSnapshot('notes/plan', { sourceId: 'default', includeDeleted: true })).toBeNull();
+    expect((await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND expired_at IS NULL ORDER BY id', [kept])).map(r => Number(r.id))).toEqual(kept);
+  }), 240_000);
+
+  test('only the head of a page-extraction context is rewritten, trust kept, and the renamed page still owns its facts', () => plain(async engine => {
+    await importPage(engine, 'notes/plan', 'The plan.');
+    await unfiled(engine, 'a bare', 'notes/plan');
+    await unfiled(engine, 'b noted', 'notes/plan — see notes/plan — again');
+    await unfiled(engine, 'c longer name', 'notes/plan-b');
+    await unfiled(engine, 'd remembered', 'notes/plan', 'mcp:remember');
+    await unfiled(engine, 'e free text', 'talked about notes/plan');
+    const tiers = () => engine.executeRaw('SELECT fact, trust_tier FROM facts ORDER BY fact');
+    const before = await tiers();
+    await engine.updateSlug('notes/plan', 'notes/plan-2026', { sourceId: 'default' });
+    expect(await contexts(engine)).toEqual({ 'a bare': 'notes/plan-2026', 'b noted': 'notes/plan-2026 — see notes/plan — again',
+      'c longer name': 'notes/plan-b', 'd remembered': 'notes/plan', 'e free text': 'talked about notes/plan' });
+    expect(await tiers()).toEqual(before);
+    expect(await deletePurgedPageFacts(engine, 'default', 'notes/plan')).toBe(0);
+    expect(await deletePurgedPageFacts(engine, 'default', 'notes/plan-2026')).toBe(2);
+  }), 120_000);
+
+  test('a rename onto a deleted page keeps the two pages\' unfiled facts apart, and a carried identity takes them along', () => plain(async engine => {
+    await importPage(engine, 'notes/old', 'The old page.');
+    await importPage(engine, 'notes/target', 'The deleted page.');
+    await unfiled(engine, 'from old', 'notes/old');
+    await unfiled(engine, 'from deleted', 'notes/target');
+    await engine.executeRaw("UPDATE pages SET deleted_at = now() WHERE source_id = 'default' AND slug = 'notes/target'");
+    expect(await renamePageOntoSlug(engine, { sourceId: 'default', oldSlug: 'notes/old', newSlug: 'notes/target', to: 'notes/target.md' })).toBe('renamed');
+    const moved = await contexts(engine);
+    expect(moved['from old']).toBe('notes/target');
+    const [retired] = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id = 'default' AND deleted_at IS NOT NULL");
+    expect(moved['from deleted']).toBe(retired!.slug);
+
+    await importPage(engine, 'notes/new-home', 'The old page, imported again.');
+    await engine.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', 'notes/target', gbrain_fact_fingerprint($1))`, [CLAIM]);
+    await carryRenameIdentity(engine, 'default', 'notes/target', 'notes/new-home');
+    expect((await contexts(engine))['from old']).toBe('notes/new-home');
+    expect(await engine.executeRaw("SELECT 1 AS n FROM fact_purges WHERE subject = 'notes/new-home'")).toEqual([{ n: 1 }]);
+  }), 120_000);
+
+  test('undoing the purge of another page does not lift the purge a rename brought along', () => plain(async engine => {
+    const [own, other, earlier] = [randomUUID(), randomUUID(), randomUUID()];
+    await importPage(engine, 'notes/plan', 'The plan.');
+    const guard = (slug: string, claim: string, request: string) => Promise.all([
+      engine.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash, request_id) VALUES ('default', 'world', $1, gbrain_fact_fingerprint($2), $3)`, [slug, claim, request]),
+      engine.executeRaw(`INSERT INTO take_purges (source_id, subject, claim_hash, request_id) VALUES ('default', $1, gbrain_fact_fingerprint($2), $3)`, [slug, claim, request])]);
+    const pagePurge = (slug: string, request: string) => engine.executeRaw(`INSERT INTO page_purges (source_id, content_hash, slug, request_id) VALUES ('default', $1, $2, $3)`, [`hash of ${slug}`, slug, request]);
+    // `notes/plan` lost one claim to a fact purge and one to the purge of an earlier page there; a purged page at `notes/next` held both.
+    await guard('notes/plan', CLAIM, own);
+    await guard('notes/plan', 'Launch is in May', earlier);
+    for (const claim of [CLAIM, 'Launch is in May', 'Only on the other page']) await guard('notes/next', claim, other);
+    await pagePurge('notes/plan', earlier);
+    await pagePurge('notes/next', other);
+    await engine.updateSlug('notes/plan', 'notes/next', { sourceId: 'default' });
+    await engine.updateSlug('notes/next', 'notes/final', { sourceId: 'default' });
+    const left = async (table: string, hash: string) => (await engine.executeRaw<{ claim: string }>(`SELECT c.claim FROM ${table} p
+      JOIN unnest($1::text[]) c(claim) ON p.${hash} = gbrain_fact_fingerprint(c.claim) WHERE p.subject = 'notes/final' ORDER BY 1`, [[CLAIM, 'Launch is in May', 'Only on the other page']])).map(r => r.claim);
+    for (const [table, hash] of [['fact_purges', 'fact_hash'], ['take_purges', 'claim_hash']] as const) expect(await left(table, hash)).toEqual([CLAIM, 'Launch is in May', 'Only on the other page']);
+    await unpurgePage({ engine, remote: false, sourceId: 'default' } as unknown as OperationContext, { slug: 'notes/next' });
+    for (const [table, hash] of [['fact_purges', 'fact_hash'], ['take_purges', 'claim_hash']] as const) expect(await left(table, hash)).toEqual([CLAIM, 'Launch is in May']);
+  }), 120_000);
+
+  test('an image is not renamed to a name that would file its facts under another page', () => plain(async engine => {
+    await importPage(engine, 'meetings/plan', 'The plan.');
+    await importPage(engine, 'meetings/scan.png', 'A scan.');
+    const id = await unfiled(engine, 'on the scan', 'meetings/scan.png — note', 'sync:import');
+    const rename = () => engine.updateSlug('meetings/scan.png', 'meetings/plan — scan.png', { sourceId: 'default' });
+    await expect(rename()).rejects.toMatchObject({ code: 'facts_left_behind', message: expect.stringContaining('meetings/plan — scan.png') });
+    expect(await contexts(engine)).toEqual({ 'on the scan': 'meetings/scan.png — note' });
+    expect(await engine.getPage('meetings/scan.png', { sourceId: 'default' })).not.toBeNull();
+    expect(await deletePurgedPageFacts(engine, 'default', 'meetings/plan')).toBe(0);
+    await engine.executeRaw('DELETE FROM facts WHERE id = $1', [id]);
+    expect(await rename()).toBe(1);
+  }), 120_000);
+
+  for (const old of ['live', 'gone', 'with no recorded file'] as const) test(`a Git rename that cannot move the old page does not bring purged text back (old page ${old})`, () => plain(async engine => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-rename-purges-'));
+    try {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+      const body = Array.from({ length: 30 }, (_, i) => `Line ${i} of a synthetic note that keeps the rename detectable.`).join('\n');
+      const file = (facts = '') => `---\ntype: person\ntitle: Alice Example\n---\n\n${body}\n${facts}`;
+      const fence = `\n## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | ${CLAIM} | fact | 1.0 | private | high | | | test | |\n| 2 | Likes tea | fact | 1.0 | private | high | | | test | |\n<!--- gbrain:facts:end -->\n`;
+      mkdirSync(join(root, 'people'), { recursive: true });
+      writeFileSync(join(root, `${PAGE}.md`), file());
+      durableGitRepo(root, ['.']);
+      await syncSettled(engine, root);
+      if (old !== 'gone') await importPage(engine, RENAMED, 'A page that is already here.');
+      if (old === 'gone') await engine.deletePage(PAGE, { sourceId: 'default' });
+      if (old === 'with no recorded file') await engine.executeRaw('UPDATE pages SET source_path = NULL WHERE slug = $1', [PAGE]);
+      await engine.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', $1, gbrain_fact_fingerprint($2))`, [PAGE, CLAIM]);
+      git(root, 'mv', `${PAGE}.md`, `${RENAMED}.md`);
+      writeFileSync(join(root, `${RENAMED}.md`), file(fence));
+      git(root, 'commit', '-qam', 'rename, with an old copy of the facts');
+      await syncSettled(engine, root);
+      const [stored] = await engine.executeRaw<{ text: string }>('SELECT compiled_truth AS text FROM pages WHERE slug = $1', [RENAMED]);
+      expect(stored!.text).toContain('Likes tea');
+      expect(stored!.text).not.toContain(CLAIM);
+      if (old !== 'with no recorded file') expect(await engine.getPage(PAGE, { sourceId: 'default' })).toBeNull();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }), 120_000);
+
+  test('a fact the database keeps at the old name stops the rename', () => plain(async engine => {
+    await importPage(engine, 'notes/plan', 'The plan.');
+    await unfiled(engine, 'kept back', 'notes/plan');
+    await engine.executeRaw("CREATE FUNCTION keep_row() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'");
+    await engine.executeRaw('CREATE TRIGGER aaa_keep_row BEFORE UPDATE ON facts FOR EACH ROW EXECUTE FUNCTION keep_row()');
+    await expect(engine.updateSlug('notes/plan', 'notes/plan-2026', { sourceId: 'default' })).rejects.toMatchObject({ code: 'facts_left_behind' });
+    expect(await engine.getPage('notes/plan', { sourceId: 'default' })).not.toBeNull();
+  }), 120_000);
+
+  if (backend === 'postgres') test('a login that cannot read every purge record, or read and change every fact, is refused, and nothing is renamed', () => plain(async engine => {
+    const role = `gbrain_ren_${randomUUID().slice(0, 8)}`;
+    await importPage(engine, 'notes/plan', 'The plan.');
+    await engine.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', 'notes/plan', gbrain_fact_fingerprint($1))`, [CLAIM]);
+    await engine.executeRaw(`CREATE ROLE ${role}`);
+    try {
+      await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${role}`);
+      await engine.executeRaw(`GRANT ALL ON ALL TABLES IN SCHEMA public TO ${role}`);
+      await engine.executeRaw(`GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO ${role}`);
+      for (const { name } of await engine.executeRaw<{ name: string }>("SELECT relname AS name FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') AND relrowsecurity")) {
+        await engine.executeRaw(`CREATE POLICY ren_${name} ON ${name} FOR ALL TO ${role} USING (true) WITH CHECK (true)`);
+      }
+      const rename = () => engine.transaction(async tx => { await tx.executeRaw(`SET LOCAL ROLE ${role}`); return tx.updateSlug('notes/plan', 'notes/plan-2026', { sourceId: 'default' }); });
+      await engine.executeRaw('ALTER POLICY ren_fact_purges ON fact_purges USING (false)');
+      await expect(rename()).rejects.toMatchObject({ code: 'facts_left_behind' });
+      expect((await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id = 'default' AND slug LIKE 'notes/%'")).map(r => r.slug)).toEqual(['notes/plan']);
+      await engine.executeRaw('ALTER POLICY ren_fact_purges ON fact_purges USING (true)');
+      await engine.executeRaw(`REVOKE SELECT ON take_purges FROM ${role}`);
+      await expect(rename()).rejects.toMatchObject({ code: 'facts_left_behind' });
+      await engine.executeRaw(`GRANT SELECT ON take_purges TO ${role}`);
+      await engine.executeRaw(`REVOKE INSERT ON fact_purges, take_purges FROM ${role}`);
+      await expect(rename()).rejects.toMatchObject({ code: 'facts_left_behind' });
+      await engine.executeRaw(`GRANT INSERT ON fact_purges, take_purges TO ${role}`);
+      await unfiled(engine, 'private', 'notes/plan');
+      await engine.executeRaw(`CREATE POLICY ren_frozen ON facts AS RESTRICTIVE FOR UPDATE TO ${role} USING (visibility = 'world')`);
+      await expect(rename()).rejects.toMatchObject({ code: 'facts_left_behind' });
+      await engine.executeRaw('DROP POLICY ren_frozen ON facts');
+      await engine.executeRaw("ALTER POLICY ren_facts ON facts USING (visibility = 'world')");
+      await expect(rename()).rejects.toMatchObject({ code: 'facts_left_behind' });
+      expect(await contexts(engine)).toEqual({ private: 'notes/plan' });
+      await engine.executeRaw('ALTER POLICY ren_facts ON facts USING (true)');
+      expect(await rename()).toBe(1);
+      expect(await contexts(engine)).toEqual({ private: 'notes/plan-2026' });
+      expect(await engine.executeRaw("SELECT 1 AS n FROM fact_purges WHERE subject = 'notes/plan-2026'")).toEqual([{ n: 1 }]);
+
+      await importPage(engine, 'notes/other', 'Nothing was purged here.');
+      await engine.executeRaw(`REVOKE INSERT ON fact_purges, take_purges FROM ${role}`);
+      expect(await engine.transaction(async tx => { await tx.executeRaw(`SET LOCAL ROLE ${role}`); return tx.updateSlug('notes/other', 'notes/other-2026', { sourceId: 'default' }); })).toBe(1);
+    } finally {
+      await engine.executeRaw(`DROP OWNED BY ${role}`);
+      await engine.executeRaw(`DROP ROLE ${role}`);
+    }
+  }), 120_000);
+});

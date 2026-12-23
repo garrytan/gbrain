@@ -1,7 +1,12 @@
 import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
+import { opError } from '../ops/contract.ts';
+import { readsCompleteSql } from '../access/reads-complete-sql.ts';
+import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
+import { CONTEXT_NOTE_SEPARATOR } from '../facts/subject-infer.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
+import { carryGuards } from '../repair/slug-spelling-guards.ts';
 import { carryHoldsToPage } from '../write-gate-binding.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 
@@ -76,8 +81,10 @@ export async function recordSlugLineAlias(tx: Pick<BrainEngine, 'transaction'>, 
 /**
  * Move the slug-keyed rows that belong to a renamed page (#5431): facts about
  * it (`entity_slug`), facts read from its `## Facts` fence
- * (`source_markdown_slug`), its free-text search aliases (`page_aliases`), and
- * its fact withdrawals (a forgotten claim stays forgotten), and the places the
+ * (`source_markdown_slug`), facts extracted from it and filed on no page (they
+ * name it as the head of `context`), its free-text search aliases (`page_aliases`), and
+ * its fact withdrawals (a forgotten claim stays forgotten), a copy of its purge
+ * tombstones (a purged claim stays out; the old slug keeps its own), and the places the
  * secret store redactor recorded on it (GST-2988: the purge cascade and a backup
  * restore find a page's originals by slug). Runs inside the
  * caller's rename transaction. The new slug is free (the page UPDATE
@@ -114,6 +121,13 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
        AND EXISTS (SELECT 1 FROM facts o WHERE o.source_id = $1 AND o.source_markdown_slug = $2 AND o.row_num = f.row_num)`),
     savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.source_markdown_slug = $2', entity: 'f.entity_slug', sms: '$3::text', params: [oldSlug, newSlug] }),
     sql(`UPDATE facts SET source_markdown_slug = $3 WHERE source_id = $1 AND source_markdown_slug = $2`),
+    savepoint => moveUnfiledFacts(savepoint, sourceId, oldSlug, newSlug),
+    async savepoint => {
+      const [facts] = await savepoint.executeRaw<{ readable: boolean; behind: boolean }>(`SELECT ${readsCompleteSql(['facts'])} AS readable,
+        EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND (f.entity_slug = $2 OR f.source_markdown_slug = $2 OR ${extractedFromPageSql('f', '$2::text')})) AS behind`, [sourceId, oldSlug]);
+      if (facts?.readable === false || facts?.behind) throw factsStayBehind(sourceId, oldSlug, newSlug);
+    },
+    savepoint => carryPurgeRecords(savepoint, sourceId, oldSlug, newSlug),
     sql(`DELETE FROM page_aliases a WHERE a.source_id = $1 AND a.slug = $3
        AND EXISTS (SELECT 1 FROM page_aliases o WHERE o.source_id = $1 AND o.slug = $2 AND o.alias_norm = a.alias_norm AND o.origin = a.origin)`),
     sql(`UPDATE page_aliases SET slug = $3 WHERE source_id = $1 AND slug = $2`),
@@ -127,10 +141,43 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
     try {
       await tx.transaction(savepoint => statement(savepoint));
     } catch (error) {
-      if (!isMissingSchemaObject(error, 'table', ['facts', 'page_aliases', 'secret_store_occurrence', 'files']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
+      if (!isMissingSchemaObject(error, 'table', ['facts', 'fact_purges', 'take_purges', 'page_purges', 'page_aliases', 'secret_store_occurrence', 'files']) && !isMissingSchemaObject(error, 'column', ['dimension', 'value_hash'])) throw error;
     }
   }
 }
+
+/** The facts extracted from the page and filed on no page name it as the head of `context`, which ends at the first separator. */
+async function moveUnfiledFacts(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
+  const own = `f.source_id = $1 AND ${extractedFromPageSql('f', '$2::text')}`;
+  // Only an image's slug keeps the separator of its file name: the facts would then read as another page's.
+  if (newSlug.includes(CONTEXT_NOTE_SEPARATOR) && (await tx.executeRaw(`SELECT 1 FROM facts f WHERE ${own} LIMIT 1`, [sourceId, oldSlug])).length) {
+    throw opError('facts_left_behind', `Facts that came from ${oldSlug} in source ${sourceId} cannot follow it to ${newSlug}, because a name with "${CONTEXT_NOTE_SEPARATOR}" in it would file them under another page. Nothing was renamed.`,
+      `Rename the file to a name without "${CONTEXT_NOTE_SEPARATOR}", then run the same command again.`);
+  }
+  await tx.executeRaw(`UPDATE facts f SET context = $3::text || substr(f.context, length($2::text) + 1) WHERE ${own}`, [sourceId, oldSlug, newSlug]);
+}
+
+/** Copies the purge records of `oldSlug` to `newSlug`; refused when this login cannot see or copy every one. */
+export async function carryPurgeRecords(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
+  try {
+    const [ledgers] = await tx.executeRaw<{ readable: boolean; held: boolean }>(`SELECT ${readsCompleteSql(['fact_purges', 'take_purges', 'page_purges'])} AS readable,
+      EXISTS (SELECT 1 FROM fact_purges WHERE source_id = $1 AND subject = $2) OR EXISTS (SELECT 1 FROM take_purges WHERE source_id = $1 AND subject = $2) AS held`, [sourceId, oldSlug]);
+    if (ledgers?.readable === false) throw purgesStayBehind(sourceId, oldSlug, newSlug);
+    if (ledgers?.held) await carryGuards(tx, sourceId, oldSlug, newSlug);
+  } catch (error) {
+    throw (error as { code?: unknown } | null)?.code === '42501' ? purgesStayBehind(sourceId, oldSlug, newSlug) : error;
+  }
+}
+
+/** A purge record this login cannot see would stay on the old slug, and the purged text could be saved again under the new one. */
+const purgesStayBehind = (sourceId: string, oldSlug: string, newSlug: string) => opError('facts_left_behind',
+  `The purge records of ${oldSlug} in source ${sourceId} may not follow it to ${newSlug}, because this database login cannot read and copy all of them. Nothing was renamed. Run the same command as the owner of the database tables.`,
+  'Run the same command again with a database login that owns the brain\'s tables.');
+
+/** A row that names the page by slug has to follow it to its new slug. */
+export const factsStayBehind = (sourceId: string, oldSlug: string, newSlug: string) => opError('facts_left_behind',
+  `What was derived from ${oldSlug} in source ${sourceId} may not follow it to ${newSlug}, because this database login cannot read and change every fact. Nothing was renamed. Run the same command as the owner of the database tables.`,
+  'Run the same command again with a database login that owns the brain\'s tables.');
 
 /**
  * Move the page-id-keyed rows of a page whose rename fell back to add
