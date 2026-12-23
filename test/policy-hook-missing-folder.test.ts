@@ -790,6 +790,37 @@ describe('setup, enforce and doctor (PGLite)', () => {
     });
   });
 
+  for (const harness of HARNESSES) for (const [what, first, ours] of [['lowered, behind another folder\'s hook that isn\'t enforced', false, true], ['advisory already, behind another folder\'s enforced hook', true, false]] as const) test(`${harness}: when the brain can't be read again, a hook that was ${what}, says what it said before`, async () => {
+    const r = root();
+    await setEnforcement(engine, ours ? 'enforced' : 'advisory', { probe: owner });
+    const { brain } = await policyHookEnforcement(engine);
+    await withEnv({ GBRAIN_HOME: r, CLAUDE_CONFIG_DIR: join(r, 'claude'), CODEX_HOME: join(r, 'codex') }, async () => {
+      const file = harness === 'codex' ? join(r, 'codex', 'hooks.json') : join(r, 'claude', 'settings.json');
+      const doc = () => JSON.parse(readFileSync(file, 'utf8'));
+      syncPolicyHook({ harness, enforcement: says(ours, brain), gbrainBin: '/usr/local/bin/gbrain', rerun: 'x' });
+      const other = install(root(), harness, first);
+      const both = doc();
+      for (const [event, groups] of Object.entries(JSON.parse(readFileSync(settingsOf(harness, other.paths), 'utf8')).hooks as Record<string, unknown[]>)) both.hooks[event].unshift(...groups);
+      writeFileSync(file, JSON.stringify(both));
+      let saved = !ours, reads = 0;
+      const late = new Proxy(engine, { get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (typeof value !== 'function') return value;
+        return async (...args: unknown[]) => {
+          if (reads) throw new Error('connection lost');
+          const result = await value.apply(target, args);
+          saved ||= key === 'setConfig';
+          if (saved && key === 'readPersistenceBrainId') reads++;
+          return result;
+        };
+      } }) as unknown as BrainEngine;
+      const before = doc().hooks;
+      await expect(setEnforcement(late, 'advisory', { probe: owner })).rejects.toThrow('connection lost');
+      expect(reads).toBe(1);
+      expect(doc().hooks).toEqual(before);
+    });
+  });
+
   for (const harness of HARNESSES) test(`${harness}: setup asks for a new session although the saved send rules could not be copied after it changed the hook`, async () => {
     const r = root();
     await setEnforcement(engine, 'advisory', { probe: owner });

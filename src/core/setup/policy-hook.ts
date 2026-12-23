@@ -350,10 +350,11 @@ export interface PolicyHookMarking { harness: PolicyHookHarness; state: 'updated
  * `held`, one Codex does not trust `needs_retrust`, and a hook that runs another folder's prefilter is not mentioned.
  * Codex's trust moves with the command. An event's hook the user turned off in Codex stays as it is, so setup still finds
  * it off, while the other one follows. One in a group that covers only some tools is refused. Never throws.
+ * `lowered` collects each command that no longer says enforced, with what it said before; `undo` puts those back.
  */
-export function markPolicyHooks(opts: { enforcement: PolicyHookEnforcement; confirmed?: boolean; paths?: PolicyHookPaths; harnesses?: readonly PolicyHookHarness[] }): PolicyHookMarking[] {
+export function markPolicyHooks(opts: { enforcement: PolicyHookEnforcement; confirmed?: boolean; paths?: PolicyHookPaths; lowered?: Map<string, Mark>; undo?: boolean }): PolicyHookMarking[] {
   const paths = opts.paths ?? {};
-  return (opts.harnesses ?? ['claude-code', 'codex'] as const).flatMap((harness): PolicyHookMarking[] => {
+  return (['claude-code', 'codex'] as const).flatMap((harness): PolicyHookMarking[] => {
     const path = fileOf(harness, paths);
     const setup = `gbrain policy setup --harness ${harness}`;
     try {
@@ -373,10 +374,11 @@ export function markPolicyHooks(opts: { enforcement: PolicyHookEnforcement; conf
       let mark: Mark | null = null;
       for (const f of mine.filter(f => !off.includes(f))) {
         const now = markOf(f.entry.command);
-        const next = now && nextMark(now, opts.enforcement, opts.confirmed);
+        const next = now && (opts.undo ? opts.lowered?.get(f.entry.command as string) ?? now : nextMark(now, opts.enforcement, opts.confirmed));
         const owned = ownedHashes(f.event, [f.entry]);
         if (now && next && (now.mark !== next.mark || now.brain !== next.brain)) {
           f.entry.command = remarked(harness, f.event, f.entry.command as string, next);
+          if (!opts.undo && now.mark === 'enforced' && next.mark !== 'enforced') opts.lowered?.set(f.entry.command as string, now);
           changed = true;
         }
         if (next && (f.event === 'PreToolUse' || !mark)) mark = next;
@@ -408,12 +410,12 @@ export function markPolicyHooks(opts: { enforcement: PolicyHookEnforcement; conf
  */
 export async function reconcilePolicyHooks(engine: Pick<BrainEngine, 'getConfig' | 'readPersistenceBrainId'>, opts: { saved?: PolicyHookEnforcement & { enforced: true }; confirmed?: boolean; paths?: PolicyHookPaths } = {}): Promise<PolicyHookMarking[]> {
   let enforcement: PolicyHookEnforcement = opts.saved ?? await policyHookEnforcement(engine);
-  const paths = opts.paths ? { paths: opts.paths } : {};
+  const lowered = new Map<string, Mark>();
+  const at = { lowered, ...(opts.paths ? { paths: opts.paths } : {}) };
   for (let i = 0; ; i++) {
-    const strict = enforcement.enforced ? [] : (['claude-code', 'codex'] as const).map(harness => ({ harness, ...inspectPolicyHook(harness, opts.paths) })).filter(h => h.mark === 'enforced');
-    const rows = markPolicyHooks({ enforcement, confirmed: opts.confirmed && !enforcement.enforced, ...paths });
+    const rows = markPolicyHooks({ enforcement, confirmed: opts.confirmed && !enforcement.enforced, ...at });
     const now = await policyHookEnforcement(engine).catch((e: unknown) => {
-      for (const h of strict) markPolicyHooks({ enforcement: { enforced: true, proven: true, brain: h.brain ?? null }, harnesses: [h.harness], ...paths });
+      if (lowered.size) markPolicyHooks({ enforcement, undo: true, ...at });
       throw e;
     });
     if (i === 4 || JSON.stringify(now) === JSON.stringify(enforcement)) return rows;
