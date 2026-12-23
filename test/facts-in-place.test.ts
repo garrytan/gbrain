@@ -123,6 +123,7 @@ describe('the edges of an edit beside text', () => {
       expect(next).toContain(`\n${own}\n`);
       expect(facts(next).at(-1)!.context).toBeTruthy();
     }
+    expect(endFactRow(table(header, NOTE, own, first), 1, end)).toContain(`\n${own}\n`);
     expect(addFactRow(table(header, rule, first, own, NOTE), row({ context: 'from mail' }))).toContain(`${rule} --- |\n`);
   });
 

@@ -167,9 +167,10 @@ export function planAcceptFence(body: string, oldF: PairFact, newF: PairFact, to
   const warnings = fenceRewriteWarnings(parsed);
   if (parsed.warnings.length > 0) throw new FenceRewriteRefusal('facts', warnings);
   const before = parsed.facts.find((f) => f.rowNum === oldF.row_num);
-  // A row that has since taken the old fact's number is another fact: only the database ends the old one then.
-  if (!before || !rowHoldsFact(before, { fact: oldF.fact, source: oldF.source ?? null, entity_slug: oldF.entity_slug }, oldF.source_markdown_slug)) return null;
+  if (!before) return null;
   if (warnings.length > 0) throw new FenceRewriteRefusal('facts', warnings);
+  // A row that has since taken the old fact's number is another fact: only the database ends the old one then.
+  if (!rowHoldsFact(before, { fact: oldF.fact, source: oldF.source ?? null, entity_slug: oldF.entity_slug }, oldF.source_markdown_slug)) return null;
   const newRow = newF.source_markdown_slug === oldF.source_markdown_slug && newF.row_num !== null ? newF.row_num : null;
   const until = acceptedUntil(oldF, newF, new Date(today));
   const struck = endFactRow(body, oldF.row_num, (f) => supersededFact(f, today, newRow, until && formatFenceDate(until)),

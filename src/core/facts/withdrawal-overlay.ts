@@ -193,7 +193,8 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
   const inner = blockText.slice(FACTS_FENCE_BEGIN.length, blockText.length - FACTS_FENCE_END.length);
   const lines = inner.split('\n');
   let sawHeader = false;
-  let widened = false;
+  // The header's width before it got `context`, until its separator or the first row. A line of dashes of any other width is a person's own.
+  let widened = 0;
   let layout: FactsFenceColumn[] = [];
   let named = 0;
   let rowNumCol = 0;
@@ -202,8 +203,6 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
   let contextCol = -1;
   const kept: string[] = [];
   for (const line of lines) {
-    const underHeader = widened;
-    widened = false;
     if (!line.trim()) { kept.push(line); continue; }
     const cells = parseRowCells(line);
     if (!cells) { kept.push(line); continue; }
@@ -226,7 +225,7 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
               layout = [...layout, 'context'];
             }
             named += 1;
-            widened = true;
+            widened = cells.length;
             kept.push(`| ${[...cells.map(c => escapeFenceCell(c)), 'context'].join(' | ')} |${cr}`);
             continue;
           }
@@ -236,7 +235,8 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
       continue;
     }
     if (isSeparatorRow(cells)) {
-      if (underHeader) {
+      if (cells.length === widened) {
+        widened = 0;
         const cr = line.endsWith('\r') ? '\r' : '';
         kept.push(`| ${[...cells, '---'].join(' | ')} |${cr}`);
       } else {
@@ -244,6 +244,7 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
       }
       continue;
     }
+    widened = 0;
     if (!layout.length || factsRowProblem(layout, named, cells)) {
       kept.push(line);
       continue;

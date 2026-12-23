@@ -5,7 +5,7 @@
  * Deleting is final, so only a file that is certainly this brain's own capture goes. A corpus directory may be shared with
  * a brain that still reads, and the database may name a person's own folder.
  */
-import { readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { configDir, loadConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -28,14 +28,8 @@ export async function releaseStartedTranscripts(engine: BrainEngine, dir: string
   if (resolve(captured) !== resolve(dir)) return;
   const ceiling = corpusRetentionDays(cfg) * CORPUS_UNINGESTED_RETENTION_FACTOR * 24 * 60 * 60 * 1000;
   for (const [location, base] of [['spool', corpusSpoolDir(dir)], ['legacy', dir]] as const) {
-    let names: string[];
-    try {
-      names = readdirSync(base).filter((name) => name.endsWith('.txt'));
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      throw e;
-    }
-    for (const name of names) {
+    if (!existsSync(base)) continue;
+    for (const name of readdirSync(base).filter((entry) => entry.endsWith('.txt'))) {
       const full = join(base, name);
       const before = statSync(full, { throwIfNoEntry: false });
       if (!before || now - before.mtimeMs <= ceiling || !corpusFileStarted(full)) continue;
