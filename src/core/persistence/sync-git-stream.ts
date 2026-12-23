@@ -590,9 +590,9 @@ async function readAttributes(gitRoot: string, paths: string[]): Promise<Map<str
  * it had when its bytes were hashed, or `absent`. A user can restore `mtime` but
  * not `ctime`, so a same-size, same-inode edit still changes the key. Plain JSON;
  * entries are self-contained, so two caches of one root merge by spreading
- * their entries.
+ * their entries. `unvouched` lists the paths the read saw but wrote no entry
+ * for: they read as changed even once they are gone (#8527).
  */
-/** `unvouched`: paths the read saw but wrote no entry for. They read as changed even once they are gone (#8527). */
 export interface WorkingStatCache { v: 1; root: string; entries: Record<string, string>; unvouched: string[] }
 
 const WORKING_RACY_WINDOW_NS = 2_000_000_000n;
