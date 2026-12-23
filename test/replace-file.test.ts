@@ -274,6 +274,22 @@ describe('a crash in between', () => {
     expect([read(path), beside().sort()]).toEqual(['edited later', ['removed', 'saved']]);
   });
 
+  test('a file saved in the instant recovery puts the one from before back stays at the path', () => {
+    if (process.platform === 'win32') return;
+    for (const before of [null, 'first']) {
+      const r = record(), slot = r.staging.publication!;
+      writeFileSync(path, large); writeFileSync(slot.path, 'after');
+      if (before) replaceFileSeams.before = () => writeFileSync(path, before);
+      replaceFileSeams.swapped = stop;
+      expect(() => replaceCheckedFile(slot.path, slot.hash, path, checked(large))).toThrow('stopped');
+      replaceFileSeams.back = () => saveByRename('newest');
+      undoInterruptedReplacement(r);
+      replaceFileSeams.back = undefined; undoInterruptedReplacement(r);
+      expect([read(path), beside()]).toEqual(['newest', [before ?? large]]);
+      unlinkSync(exchangePath(slot.path));
+    }
+  });
+
   test('foreign bytes under a staging name are refused and never become the page', () => {
     for (const isLarge of [false, true]) {
       const r = record({ large: isLarge }), slot = (r.staging.before ?? r.staging.restoration)!;

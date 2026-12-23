@@ -8,7 +8,7 @@ import { sha256 } from './digest.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readJournalLimits } from './limits.ts';
 import { beforeStageCopyPath, hashDescriptor, streamingStagePath, validateBeforeStagePath } from './large-file.ts';
-import { exchangePath, holds, removalPath, renameNew, replaceCheckedFile, swapFiles, type CheckedFile } from './replace-file.ts';
+import { exchangePath, holds, removalPath, renameNew, replaceCheckedFile, replaceFileSeams, swapFiles, type CheckedFile } from './replace-file.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { assertRecoveryVersion } from './recovery-version.ts';
 
@@ -133,7 +133,11 @@ export function undoInterruptedReplacement(record: StagedRecovery): void {
     if (!interrupted.length) continue;
     if (interrupted.includes(removed)) renameNew(removed, record.path);
     if (interrupted.includes(exchanged)) {
-      if (!holds(exchanged, stage.hash) && holds(record.path, stage.hash)) swapFiles(exchanged, record.path);
+      if (!holds(exchanged, stage.hash) && holds(record.path, stage.hash)) {
+        replaceFileSeams.back?.(record.path);
+        // A save in this instant came out instead of our file: it is the newest, so it goes back.
+        if (swapFiles(exchanged, record.path) && !holds(exchanged, stage.hash)) swapFiles(exchanged, record.path);
+      }
       // A stage written again since is the same bytes, so this copy of it can go.
       if (holds(exchanged, stage.hash) && !renameNew(exchanged, stage.path) && holds(stage.path, stage.hash)) unlinkSync(exchanged);
     }
