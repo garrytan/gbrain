@@ -1,7 +1,7 @@
 ---
 important: data-loss
 ---
-**After an agent's workspace folder is renamed or moved, the next session start and `gbrain doctor` say that its notes are no longer pushed, and name the command that starts the pushes again.**
+**After an agent's workspace folder is renamed or moved, the next session start and `gbrain doctor` say that its notes are no longer pushed, and name the command to run.**
 
 ### Fixed
 - GBrain pushes only the folder it set the workspace up in. After a rename or a move nothing was pushed any more, the session start said nothing, and `bootstrap_push_health` in `gbrain doctor` answered ok. Both now warn and name `gbrain bootstrap attach`. GBrain still doesn't push the new folder by itself: a folder can't name itself as the one to push (#14045).
