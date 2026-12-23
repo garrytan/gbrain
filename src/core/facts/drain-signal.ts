@@ -18,9 +18,9 @@ export function setFactsDrainOff(engine: BrainEngine, off: boolean): void {
   (engine as SignalHost)[DRAIN_OFF] = off;
 }
 
-/** The facts drain of a resident `serve --http`. GBRAIN_SWEEP=0 starts none and records it, so a sync there extracts in-process. */
-export async function startHttpServeFactsDrain(engine: BrainEngine): Promise<FactsDrainScheduler | null> {
-  if (process.env.GBRAIN_SWEEP === '0') {
+/** The facts drain of a resident `serve --http`. `sweepOff` (GBRAIN_SWEEP=0) starts none and records it, so a sync there extracts in-process. */
+export async function startHttpServeFactsDrain(engine: BrainEngine, sweepOff: boolean): Promise<FactsDrainScheduler | null> {
+  if (sweepOff) {
     setFactsDrainOff(engine, true);
     return null;
   }

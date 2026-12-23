@@ -921,7 +921,7 @@ ${bootstrapFromEnv
       ipcBinding.close();
     });
     // Automatic facts drain (Lane D): the resident HTTP serve owns a PGLite brain the way stdio serve does.
-    const factsDrain = await (await import('../core/facts/drain-signal.ts')).startHttpServeFactsDrain(engine);
+    const factsDrain = await (await import('../core/facts/drain-signal.ts')).startHttpServeFactsDrain(engine, process.env.GBRAIN_SWEEP === '0');
     // #6317 (B4): one notice when a managed source's sync data stops moving (reader in persistence/sync-movement.ts).
     const { startMovementWatch } = await import('../core/persistence/sync-movement.ts');
     const movementWatch = startMovementWatch(engine, { log: (line) => console.error(line) });
