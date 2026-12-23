@@ -31,7 +31,7 @@ import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
 import { probeBlock, removeBlock, spliceBlock, type BlockMarkers } from '../managed-block.ts';
-import { renderBrainFirstTurnRule, writeUnlessChanged, type BrainFirstAccess } from './brain-first.ts';
+import { renderBrainFirstTurnRule, withSavingState, writeUnlessChanged, type BrainFirstAccess } from './brain-first.ts';
 import { isSkillResolverCommand } from './skill-resolver-lane.ts';
 import { shellWords } from './hook-launcher.ts';
 
@@ -196,7 +196,7 @@ function revoke(hermesHome: string, command: string): void {
 
 /** Write or update the hook (accepted decision). Never throws: anything gbrain cannot edit safely is printed to add by hand. */
 export function syncHermesTurnHook(opts: { hermesHome: string; access: BrainFirstAccess; dryRun: boolean }): HermesTurnHookOutcome {
-  return syncHermesHook({ hermesHome: opts.hermesHome, lane: 'turn-rule', command: hermesTurnHookCommand(opts.access), dryRun: opts.dryRun });
+  return syncHermesHook({ hermesHome: opts.hermesHome, lane: 'turn-rule', command: hermesTurnHookCommand(withSavingState(opts.access)), dryRun: opts.dryRun });
 }
 
 /** The `pre_llm_call` commands in config.yaml outside gbrain's block (pasted by hand from a printed snippet, or the user's own). */

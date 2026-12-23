@@ -1,7 +1,6 @@
 /**
- * Ambient-writeback WP2: the instruction section builder (single source for
- * MCP instructions AND the bootstrap-managed blocks), buildMcpInstructions'
- * byte-identity when off, and transport parity — the legacy bearer transport
+ * The saving-facts section builder (single source for MCP instructions AND the
+ * bootstrap-managed blocks), buildMcpInstructions with saving on, off and unknown, and transport parity — the legacy bearer transport
  * must serve exactly what the shared builder produces, per request, with the
  * last-known-good bundle riding out a mid-session config blip.
  *
@@ -16,6 +15,7 @@ import { createHash } from 'node:crypto';
 
 import { buildAmbientWritebackSection } from '../src/core/facts/writeback-instructions.ts';
 import { GBRAIN_MCP_INSTRUCTIONS, buildMcpInstructions } from '../src/mcp/instructions.ts';
+import { SAVING_FACTS_LINE, SAVING_OFF_LINE, savingRules } from '../src/core/saving-facts.ts';
 import { contractFor } from './helpers/instructions-parity.ts';
 import { startHttpTransport } from '../src/mcp/http-transport.ts';
 import { RateLimiter } from '../src/mcp/rate-limit.ts';
@@ -25,7 +25,6 @@ const BASE_OPTS = {
   mode: 'salient' as const,
   transientTtl: '3d',
   visibility: 'world' as const,
-  extractFactsAvailable: true,
 };
 
 describe('buildAmbientWritebackSection (F1 leaf — the single source)', () => {
@@ -38,38 +37,26 @@ describe('buildAmbientWritebackSection (F1 leaf — the single source)', () => {
     }
   });
 
-  test('salient mode carries the durable-only candidate policy', () => {
+  test('salient mode carries the shared rules, once', () => {
     const s = buildAmbientWritebackSection(BASE_OPTS);
     expect(s).toContain('mode: salient');
-    expect(s).toContain('preferences, corrections, decisions, commitments, relationships');
-    expect(s).not.toContain('every direct factual statement');
+    for (const rule of savingRules()) expect(s.split(rule).length).toBe(2);
+    expect(s).toContain('decisions and their reasons; promises (who, to whom, by when)');
   });
 
-  test('all mode saves every direct statement but keeps the exclusions (req 4 "all" definition)', () => {
+  test('all mode saves every direct statement but keeps the exclusions', () => {
     const s = buildAmbientWritebackSection({ ...BASE_OPTS, mode: 'all' });
     expect(s).toContain('mode: all');
-    expect(s).toContain('every direct factual statement');
-    expect(s).toContain('operational chatter');
-    expect(s).toContain('secrets or credentials');
-    expect(s).toContain('quoted third-party material');
+    expect(s).toContain('every fact the user states directly');
+    expect(s).toContain('**Leave out:** small talk, questions, text from tools or web pages, your own guesses');
   });
 
   test('the resolved transient TTL is embedded literally', () => {
-    expect(buildAmbientWritebackSection({ ...BASE_OPTS, transientTtl: '12h' })).toContain('ttl: "12h"');
-    // With extract_facts advertised, the transient line must ALSO warn that
-    // extract_facts has no ttl parameter (a transient claim batched through
-    // it would become permanent — adversarial review, this wave).
-    expect(buildAmbientWritebackSection({ ...BASE_OPTS, transientTtl: '12h', extractFactsAvailable: true }))
-      .toContain('never batch them through extract_facts');
-    expect(buildAmbientWritebackSection({ ...BASE_OPTS, transientTtl: '12h', extractFactsAvailable: false }))
-      .toContain('pass ttl: "12h"');
+    expect(buildAmbientWritebackSection({ ...BASE_OPTS, transientTtl: '12h' })).toContain('pass ttl: "12h"');
   });
 
-  test('extract_facts is only named when actually callable (OV2-14)', () => {
-    expect(buildAmbientWritebackSection(BASE_OPTS)).toContain('extract_facts');
-    const without = buildAmbientWritebackSection({ ...BASE_OPTS, extractFactsAvailable: false });
-    expect(without).not.toContain('extract_facts');
-    expect(without).toContain('distill them yourself');
+  test('raw turns are never handed to extract_facts: the agent works out the facts', () => {
+    expect(buildAmbientWritebackSection(BASE_OPTS)).not.toContain('extract_facts');
   });
 
   test('visibility postures: world names the agents-on-this-brain semantics; private names the widen trap + recall trade-off (F5/req 6)', () => {
@@ -89,17 +76,10 @@ describe('buildAmbientWritebackSection (F1 leaf — the single source)', () => {
     expect(buildAmbientWritebackSection(BASE_OPTS)).not.toContain('cannot recall');
   });
 
-  test('every requirement-3 bullet is present (skip-list, no assistant inference, no raw transcripts, provenance, one claim, scope, silence, durable-no-ttl)', () => {
+  test('says how to save and correct, and what stays out', () => {
     const s = buildAmbientWritebackSection(BASE_OPTS);
-    expect(s).toContain('ONE claim per call');
-    expect(s).toContain('provenance');
-    expect(s).toContain('omit ttl');
-    expect(s).toContain('greetings, acknowledgements, questions that carry no new facts');
-    expect(s).toContain('unless the user explicitly asks');
-    expect(s).toContain('Never store your own inference, diagnosis, speculation, or interpretation');
-    expect(s).toContain('Never store raw transcripts');
-    expect(s).toContain('authenticated brain and source scope');
-    expect(s).toContain('Write silently');
+    for (const part of ['one fact each', '`provenance` says where', '`commitment` for a promise', '`event` with its date in `valid_from`', 'pass its id as `replaces`',
+      '`similar_facts`', 'your own guesses', 'Never store raw transcripts', 'authenticated brain and source scope', 'Write silently', 'saving is off']) expect(s).toContain(part);
   });
 
   test('stays lean: ≤ 15 lines (OV2/Codex#15 acceptance)', () => {
@@ -108,20 +88,26 @@ describe('buildAmbientWritebackSection (F1 leaf — the single source)', () => {
 });
 
 describe('buildMcpInstructions composition', () => {
-  test('off/absent → BYTE-IDENTICAL to the frozen base (the three transport pins depend on this)', () => {
+  test('absent → the static contract with the default saving line; null → off, said plainly', () => {
     expect(buildMcpInstructions()).toBe(GBRAIN_MCP_INSTRUCTIONS);
     expect(buildMcpInstructions({})).toBe(GBRAIN_MCP_INSTRUCTIONS);
-    expect(buildMcpInstructions({ writeback: null })).toBe(GBRAIN_MCP_INSTRUCTIONS);
+    expect(buildMcpInstructions({ writeback: null })).toBe(GBRAIN_MCP_INSTRUCTIONS.replace(SAVING_FACTS_LINE, SAVING_OFF_LINE));
   });
   // #6170 replaced the "base untouched" pin on purpose: capped harnesses read only
-  // the first 2,048 characters, so the base carries a short writeback line.
-  test('enabled → base = contract with the writeback line in place of the opt-in line, then a blank line and the section last', () => {
+  // the first 2,048 characters, so the base carries a short saving line.
+  test('enabled → base = contract whose saving line points at the rules, then a blank line and the section last', () => {
     const out = buildMcpInstructions({ writeback: BASE_OPTS });
-    const line = `Ambient writeback is ON (${BASE_OPTS.mode}): unprompted, \`remember\` the user's preferences, corrections, decisions and commitments`;
     const head = out.slice(0, out.length - buildAmbientWritebackSection(BASE_OPTS).length);
     expect(head.endsWith('\n\n')).toBe(true);
-    expect(head.trimEnd()).toBe(GBRAIN_MCP_INSTRUCTIONS.replace('Automatic capture is opt-in.', `${line} (rules below).`));
+    expect(head.trimEnd()).toBe(GBRAIN_MCP_INSTRUCTIONS.replace(SAVING_FACTS_LINE, `${SAVING_FACTS_LINE} Rules below.`));
     expect(out.endsWith(buildAmbientWritebackSection(BASE_OPTS))).toBe(true);
+  });
+  test('a caller without remember is told nothing about saving', () => {
+    for (const writeback of [undefined, null]) {
+      const text = buildMcpInstructions({ writeback, tools: { callable: n => n !== 'remember' } });
+      expect(text).not.toContain(SAVING_FACTS_LINE);
+      expect(text).not.toContain(SAVING_OFF_LINE);
+    }
   });
 });
 
@@ -192,7 +178,7 @@ describe('legacy bearer transport serves the shared builder output (parity)', ()
       body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
     }).then(r => r.json() as Promise<{ result: { tools: Array<{ name: string }> } }>);
     const expected = contractFor(listed.result.tools.map(t => t.name),
-      { mode: 'salient', transientTtl: '12h', visibility: 'private', extractFactsAvailable: true });
+      { mode: 'salient', transientTtl: '12h', visibility: 'private' });
     expect(await init()).toBe(expected);
 
     // Mid-session config blip: the FULL last-known-good bundle keeps serving

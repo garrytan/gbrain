@@ -153,7 +153,7 @@ for (const kind of testBackends()) {
     }, 120_000);
 
     test('the writeback instructions for a service acting for a person never offer share: true', async () => {
-      const opts = ambientOptsFrom({ enabled: true, mode: 'salient', transient_ttl: '3d', visibility: 'world' } as never, { remember: true, extractFacts: true, ...writebackCaller(await verify(qmToken)) });
+      const opts = ambientOptsFrom({ enabled: true, mode: 'salient', transient_ttl: '3d', visibility: 'world' } as never, { remember: true, ...writebackCaller(await verify(qmToken)) });
       const section = buildAmbientWritebackSection(opts!);
       expect(section).toContain('never pass share: true');
       expect(section).toContain('memory_propose');

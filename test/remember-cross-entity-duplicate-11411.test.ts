@@ -68,23 +68,21 @@ describe('#11411: writeback instructions include concise lookup-before-save guid
     mode: 'salient' as const,
     transientTtl: '3d',
     visibility: 'world' as const,
-    extractFactsAvailable: true as const,
   };
 
   test('mentions recalling without entity before saving and using replaces/forget, while staying <= 15 lines', () => {
     const section = buildAmbientWritebackSection(BASE);
     expect(section).toContain('recall');
-    expect(section).toContain('without entity');
+    expect(section).toContain('without `entity`');
     expect(section).toContain('replaces');
-    expect(section).toContain('target write source');
     expect(section).toContain('forget');
     expect(section.split('\n').length).toBeLessThanOrEqual(15);
 
     const noRecallSection = buildMcpInstructions({
-      writeback: { mode: 'salient', transientTtl: '3d', visibility: 'world', extractFactsAvailable: false },
+      writeback: { mode: 'salient', transientTtl: '3d', visibility: 'world' },
       tools: { callable: name => name === 'remember' || name === 'forget' },
     });
-    expect(noRecallSection).not.toContain('call recall on the claim');
+    expect(noRecallSection).not.toContain('`recall` the subject');
   });
 
   test('registers cross_entity_duplicate as a muteable info notice', () => {

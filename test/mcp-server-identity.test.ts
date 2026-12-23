@@ -10,6 +10,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { GBRAIN_MCP_INSTRUCTIONS, resolveMcpInstructions, buildMcpInstructions } from '../src/mcp/instructions.ts';
+import { SAVING_FACTS_LINE, SAVING_OFF_LINE } from '../src/core/saving-facts.ts';
 import { buildAmbientWritebackSection } from '../src/core/facts/writeback-instructions.ts';
 
 describe('resolveMcpInstructions', () => {
@@ -61,7 +62,7 @@ describe('resolveMcpInstructions', () => {
 // → identity. Both extensions are append-only; each is byte-identical to the
 // layer below it when unset.
 describe('resolveMcpInstructions — three-way composition with the ambient-writeback section', () => {
-  const WRITEBACK = { mode: 'salient' as const, transientTtl: '3d', visibility: 'world' as const, extractFactsAvailable: true };
+  const WRITEBACK = { mode: 'salient' as const, transientTtl: '3d', visibility: 'world' as const };
 
   test('writeback on + identity set: contract, then the writeback section, then the identity LAST', () => {
     const out = resolveMcpInstructions({ mcp: { instructions: 'Team wiki brain' } }, {}, { writeback: WRITEBACK });
@@ -69,7 +70,7 @@ describe('resolveMcpInstructions — three-way composition with the ambient-writ
     expect(out).toBe(`${base}\n\nDeployment identity:\nTeam wiki brain`);
     // #6170: the contract now carries the short writeback line, so it is no longer byte-identical to the off contract.
     expect(out.startsWith(GBRAIN_MCP_INSTRUCTIONS.split('\n')[0] + '\n')).toBe(true);
-    expect(out.indexOf('Ambient writeback is ON')).toBeLessThan(out.indexOf(buildAmbientWritebackSection(WRITEBACK)));
+    expect(out.indexOf(SAVING_FACTS_LINE)).toBeLessThan(out.indexOf(buildAmbientWritebackSection(WRITEBACK)));
     expect(out.indexOf(buildAmbientWritebackSection(WRITEBACK))).toBeLessThan(out.indexOf('Deployment identity:'));
   });
 
@@ -79,9 +80,9 @@ describe('resolveMcpInstructions — three-way composition with the ambient-writ
   });
 
   test('writeback off/null + identity: contract then identity, no writeback section', () => {
-    for (const opts of [undefined, {}, { writeback: null }]) {
+    for (const opts of [undefined, {}, { writeback: null }] as Array<{ writeback?: null } | undefined>) {
       const out = resolveMcpInstructions({ mcp: { instructions: 'Personal brain' } }, {}, opts);
-      expect(out).toBe(`${GBRAIN_MCP_INSTRUCTIONS}\n\nDeployment identity:\nPersonal brain`);
+      expect(out).toBe(`${opts?.writeback === null ? GBRAIN_MCP_INSTRUCTIONS.replace(SAVING_FACTS_LINE, SAVING_OFF_LINE) : GBRAIN_MCP_INSTRUCTIONS}\n\nDeployment identity:\nPersonal brain`);
       expect(out).not.toContain('mode: salient');
     }
   });

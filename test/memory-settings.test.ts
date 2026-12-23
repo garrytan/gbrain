@@ -137,6 +137,25 @@ describe('set_memory_writeback: operator grant + admin scope', () => {
 });
 
 describe('resolveAgentWriteback: the override never widens on doubt', () => {
+  test('on by default; an explicit off on either key, or one that reached only the file mirror, stays off; capture stays opt-in', async () => {
+    const fresh = await resolveAgentWriteback(engine, CONFIG);
+    expect(fresh).toMatchObject({ source: 'default', status: 'ok', bundle: { mode: 'salient', enabled: true }, operator: { mode: 'off', enabled: false } });
+    expect(captureLaneStates(await resolveWritebackConfig(engine, CONFIG, { gate: true })).writeback).toBe('retire');
+    expect((await resolveAgentWriteback(engine, { ...CONFIG, memory: { auto_writeback: 'off' } })).bundle.mode).toBe('off');
+    await engine.setConfig('memory.auto_writeback', 'off');
+    expect(await resolveAgentWriteback(engine, CONFIG)).toMatchObject({ source: 'operator', bundle: { mode: 'off' } });
+    await engine.setConfig('memory.agent_writeback', 'inherit');
+    expect((await resolveAgentWriteback(engine, CONFIG)).bundle.mode).toBe('off');
+    await engine.unsetConfig('memory.auto_writeback');
+    await engine.setConfig('memory.agent_writeback', 'off');
+    expect(await resolveAgentWriteback(engine, CONFIG)).toMatchObject({ source: 'agent_override', bundle: { mode: 'off' } });
+  });
+
+  test('inherit over MCP reports the default it falls back to', async () => {
+    await engine.setConfig('mcp.publish_memory_settings', 'true');
+    expect((await call('set_memory_writeback', { mode: 'inherit' })).body.effective_mode).toBe('salient');
+  });
+
   test('inherit and unset follow the operator; a valid override wins', async () => {
     await engine.setConfig('memory.auto_writeback', 'salient');
     expect((await resolveAgentWriteback(engine, CONFIG)).bundle.mode).toBe('salient');
@@ -206,6 +225,11 @@ describe('resolveAgentWriteback: cold failures', () => {
 
 describe('get_memory_settings', () => {
   test('rule text matches what initialize renders; off has none; every mode is previewable', async () => {
+    const unset = await call('get_memory_settings', {}, { scopes: ['read', 'write'] });
+    expect(unset.body).toMatchObject({ effective_mode: 'salient', source: 'default', agent_override: 'inherit', operator_mode: { mode: 'off', explicit: false } });
+    expect(unset.body.rule_text).toContain('mode: salient');
+
+    await engine.setConfig('memory.agent_writeback', 'off');
     const off = await call('get_memory_settings', {}, { scopes: ['read', 'write'] });
     expect(off.body.effective_mode).toBe('off');
     expect(off.body.rule_text).toBeNull();
@@ -216,8 +240,8 @@ describe('get_memory_settings', () => {
     await engine.setConfig('memory.agent_writeback', 'salient');
     const on = await call('get_memory_settings', {}, { scopes: ['read', 'write'] });
     const bundle = (await resolveAgentWriteback(engine, CONFIG)).bundle;
-    const rendered = buildMcpInstructions({ writeback: ambientOptsFrom(bundle, { remember: true, extractFacts: true }) });
-    expect(on.body.rule_text).toBe(buildAmbientWritebackSection({ mode: 'salient', transientTtl: '3d', visibility: 'world', extractFactsAvailable: true }));
+    const rendered = buildMcpInstructions({ writeback: ambientOptsFrom(bundle, { remember: true }) });
+    expect(on.body.rule_text).toBe(buildAmbientWritebackSection({ mode: 'salient', transientTtl: '3d', visibility: 'world' }));
     expect(rendered).toContain(on.body.rule_text);
     expect(on.body.source).toBe('agent_override');
   });
@@ -291,7 +315,7 @@ describe('memory_conversation_mode', () => {
     await engine.setConfig('memory.agent_writeback', 'salient');
     const res = await call('memory_conversation_mode', { mode: 'brain' }, { scopes: ['write'] });
     expect(res.body.effective_mode).toBe('salient');
-    expect(res.body.rule_text).toContain('enabled by this brain');
+    expect(res.body.rule_text).toContain('Saving facts (mode: salient)');
   });
 
   test('a read-only connection is refused; an invalid mode is never repaired into another mode', async () => {
@@ -318,8 +342,8 @@ describe('initialize instructions', () => {
   test('an agent override turns the ambient section on even while the operator mode is unset', async () => {
     await engine.setConfig('memory.agent_writeback', 'all');
     const bundle = (await resolveAgentWriteback(engine, CONFIG)).bundle;
-    const text = buildMcpInstructions({ writeback: ambientOptsFrom(bundle, { remember: true, extractFacts: true }) });
-    expect(text).toContain('Ambient memory writeback (enabled by this brain');
+    const text = buildMcpInstructions({ writeback: ambientOptsFrom(bundle, { remember: true }) });
+    expect(text).toContain('Saving facts (mode: all)');
     expect(captureLaneStates(await resolveWritebackConfig(engine, CONFIG, { gate: true })).writeback).toBe('retire');
   });
 });

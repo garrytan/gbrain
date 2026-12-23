@@ -1,5 +1,6 @@
 /**
- * Ambient memory writeback — config resolution (opt-in, default OFF).
+ * Ambient memory writeback — config resolution for the CAPTURE lanes (opt-in, default OFF).
+ * What agents are told to save is on by default and resolved in writeback-settings.ts.
  *
  * `memory.auto_writeback = off | salient | all` gates the activation layer:
  * the ambient-writeback section of the MCP initialize instructions, the
@@ -56,8 +57,6 @@ export { resolveNoiseScrubberConfigFromFile } from './noise-scrubber-config.ts';
 
 export const AUTO_WRITEBACK_KEY = 'memory.auto_writeback';
 export const AUTO_WRITEBACK_TTL_KEY = 'memory.auto_writeback_transient_ttl';
-/** Fire-once consent-nudge sentinel (WP8). */
-export const AUTO_WRITEBACK_NOTICE_KEY = 'memory.auto_writeback_notice_shown';
 
 export const WRITEBACK_MODES = Object.freeze(['off', 'salient', 'all'] as const);
 export type WritebackMode = (typeof WRITEBACK_MODES)[number];
@@ -153,12 +152,11 @@ const lkg = new WeakMap<BrainEngine, WritebackConfig>();
  * `avail` carries what THIS caller's token/surface can actually invoke:
  * no `remember` ⇒ NO section at all (instructions must never order calls
  * dispatch will deny — the bound-client fence hides `remember` from
- * slug-bound OAuth clients, and a clamped surface can drop it too);
- * `extract_facts` availability only shapes the multi-fact line.
+ * slug-bound OAuth clients, and a clamped surface can drop it too).
  */
 export function ambientOptsFrom(
   wb: WritebackConfig,
-  avail: { remember: boolean; extractFacts: boolean; member?: boolean; actor?: boolean },
+  avail: { remember: boolean; member?: boolean; actor?: boolean },
 ): AmbientOptsShape | null {
   if (!wb.enabled || wb.mode === 'off') return null;
   if (!avail.remember) return null;
@@ -166,7 +164,6 @@ export function ambientOptsFrom(
     mode: wb.mode,
     transientTtl: wb.transient_ttl,
     visibility: wb.visibility,
-    extractFactsAvailable: avail.extractFacts,
     ...(avail.member ? { member: true } : avail.actor ? { actor: true } : {}),
   };
 }
@@ -174,7 +171,6 @@ interface AmbientOptsShape {
   mode: 'salient' | 'all';
   transientTtl: string;
   visibility: 'world' | 'private';
-  extractFactsAvailable: boolean;
   member?: boolean;
   actor?: boolean;
 }
@@ -334,13 +330,14 @@ export function writebackOffMessage(): string[] {
     'Review facts these lanes already saved: `gbrain recall --since 30d --limit 500 --json` (rows whose source is hook:compact, hook:writeback or sweep:corpus); forget one only with the user\'s agreement: `gbrain forget <fact-id>`.',
     'To stop the hooks from banking session text at all, SessionEnd included: `gbrain bootstrap harness --remove`.',
     'If harness instruction blocks were installed, remove them: gbrain bootstrap harness --yes (converges on off).',
+    'Agents are told to save only what the user asks for, unless memory.agent_writeback says otherwise.',
   ];
 }
 
 /** What `gbrain config unset memory.auto_writeback` tells the operator. */
 export function writebackUnsetMessage(): string[] {
   return [
-    'Ambient writeback is unset: Stop-hook turn capture stays off, but the compaction harvest and SessionEnd transcripts extract again (installing the harness hooks opted into them). To stop every capture lane: `gbrain config set memory.auto_writeback off`.',
+    'Unset: agents are told to save facts (the default; `gbrain config set memory.agent_writeback off` turns that off). Stop-hook turn capture stays off, but the compaction harvest and SessionEnd transcripts extract again (installing the harness hooks opted into them). To stop every capture lane: `gbrain config set memory.auto_writeback off`.',
     'If harness instruction blocks were installed, remove them: gbrain bootstrap harness --yes (converges on off).',
   ];
 }

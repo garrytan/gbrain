@@ -20,7 +20,7 @@ import { appliesRemoteReadPolicy, callerIsOwner } from '../search/private-visibi
 import { buildAmbientWritebackSection } from '../facts/writeback-instructions.ts';
 import { CAPTURE_GATE_LANES, CAPTURE_LANE_LABELS, captureGateDecision, resolveWritebackConfig, type WritebackMode } from '../facts/writeback-config.ts';
 import {
-  AGENT_WRITEBACK_KEY, AGENT_WRITEBACK_VALUES, parseAgentWriteback, resolveAgentWriteback, writeAgentWriteback,
+  AGENT_WRITEBACK_KEY, AGENT_WRITEBACK_VALUES, inheritedMode, parseAgentWriteback, resolveAgentWriteback, writeAgentWriteback,
   type AgentWritebackResolution, type AgentWritebackValue,
 } from '../facts/writeback-settings.ts';
 
@@ -28,7 +28,6 @@ export const MEMORY_SETTINGS_GATE_KEY = 'mcp.publish_memory_settings' as const;
 const CONVERSATION_MODES = ['brain', 'off', 'salient', 'all'] as const;
 const SET_OP = { name: 'set_memory_writeback', scope: 'admin', mutating: true } as const;
 const REMEMBER_OP = { name: 'remember', scope: 'write', mutating: true } as const;
-const EXTRACT_FACTS_OP = { name: 'extract_facts', scope: 'write', mutating: true } as const;
 const SWITCH_OP = { name: 'memory_conversation_mode', scope: 'write', mutating: false } as const;
 
 const BLOCKER_WHY = {
@@ -74,7 +73,6 @@ function ruleFor(res: AgentWritebackResolution, mode: WritebackMode, ctx: Operat
     mode,
     transientTtl: res.operator.transient_ttl,
     visibility: res.operator.visibility,
-    extractFactsAvailable: callerCan(ctx, EXTRACT_FACTS_OP),
     recallAvailable: callerCan(ctx, { name: 'recall', scope: 'read', mutating: false }),
     origin,
     ...(appliesRemoteReadPolicy(ctx.remote) && callerMember() && !(ownerSpeaksForItself(ctx) || (ctx.remote === false && callerIsOwner())) ? { member: true } : {}),
@@ -144,7 +142,7 @@ const set_memory_writeback: Operation = {
   outputRedaction: 'no_stored_text',
   description: 'Change the brain-wide writeback mode agents are told to follow (inherit uses the operator\'s setting). Admin scope and the operator\'s grant required; background capture is not changed.',
   params: {
-    mode: { type: 'string', required: true, enum: [...AGENT_WRITEBACK_VALUES], description: 'inherit | off | salient | all.' },
+    mode: { type: 'string', required: true, enum: [...AGENT_WRITEBACK_VALUES], description: 'inherit (salient unless the operator set another mode) | off | salient | all.' },
     dry_run: { type: 'boolean', description: 'Preview the change; writes nothing.' },
   },
   scope: 'admin',
@@ -166,7 +164,7 @@ const set_memory_writeback: Operation = {
     const mode = parseAgentWriteback(p.mode);
     if (!mode) throw opError('invalid_params', `mode must be one of: ${AGENT_WRITEBACK_VALUES.join(', ')}.`, 'Pass the mode the user chose. Nothing was changed.');
     const before = await resolveAgentWriteback(ctx.engine, ctx.config);
-    const effective: WritebackMode = mode === 'inherit' ? before.operator.mode : mode;
+    const effective: WritebackMode = mode === 'inherit' ? inheritedMode(before.operator) : mode;
     let caution: string | undefined;
     if (effective !== 'off') {
       try {

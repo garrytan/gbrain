@@ -19,7 +19,7 @@ import { dirname, join } from 'node:path';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
 import { bunSpawnSync } from '../spawn.ts';
-import { canonicalizePath, direntExists, openclawConfigPath, openclawPath, openclawStateDir, parseJson5ish, renderBrainFirstTurnRule, type BrainFirstAccess } from './brain-first.ts';
+import { canonicalizePath, direntExists, openclawConfigPath, openclawPath, openclawStateDir, parseJson5ish, renderBrainFirstTurnRule, withSavingState, type BrainFirstAccess } from './brain-first.ts';
 
 import { readTurn1ContinuityBlockFromFs } from '../continuity/turn1-reader.ts';
 
@@ -345,6 +345,20 @@ function installedAccess(dir: string): { access: BrainFirstAccess; recorded: boo
   } catch { return null; }
 }
 
+/**
+ * Rewrite an installed plugin's rule text for the access it was written for (an upgrade, saving turned on or off).
+ * OpenClaw loads the linked directory, so no openclaw command runs. Returns its directory when the text changed.
+ */
+export function refreshOpenclawTurnPlugin(): string | null {
+  const dir = openclawTurnPluginDir();
+  const installed = installedAccess(dir);
+  if (!installed?.recorded) return null;
+  const files = Object.entries(openclawTurnPluginFiles(withSavingState(installed.access)));
+  if (files.every(([name, text]) => existsSync(join(dir, name)) && readFileSync(join(dir, name), 'utf8') === text)) return null;
+  for (const [name, text] of files) atomicWriteTextFile(join(dir, name), text, { freshMode: 0o644 });
+  return dir;
+}
+
 const named = (a: BrainFirstAccess) => (a.kind === 'mcp' ? `the \`${a.server}\` MCP server` : `\`${a.launcher}\``);
 
 /**
@@ -354,14 +368,15 @@ const named = (a: BrainFirstAccess) => (a.kind === 'mcp' ? `the \`${a.server}\` 
  */
 export function syncOpenclawTurnPlugin(opts: { access: BrainFirstAccess; dryRun: boolean; workspace?: string; openclawBin?: string | null; run?: Run }): OpenclawTurnPluginOutcome {
   const dir = openclawTurnPluginDir();
+  const access = withSavingState(opts.access);
   const installed = opts.workspace ? installedAccess(dir) : undefined;
   const same = installed && (installed.recorded
-    ? renderBrainFirstTurnRule(installed.access, 'openclaw') === renderBrainFirstTurnRule(opts.access, 'openclaw')
-    : named(installed.access) === named(opts.access));
+    ? renderBrainFirstTurnRule(installed.access, 'openclaw') === renderBrainFirstTurnRule(access, 'openclaw')
+    : named(installed.access) === named(access));
   if (installed !== undefined && !same) {
     return { action: 'print', path: dir, detail: `${dir} left as it is: every agent on this OpenClaw gateway gets its rule, which ${installed ? `names ${named(installed.access)}` : 'gbrain cannot read'}, so a --workspace run does not rewrite it. To change it for every agent, run this, then this setup again`, commands: [`gbrain setup openclaw --remove --workspace ${opts.workspace}`] };
   }
-  const files = openclawTurnPluginFiles(opts.access);
+  const files = openclawTurnPluginFiles(access);
   const bin = opts.openclawBin !== undefined ? opts.openclawBin : findOpenclaw();
   const changed = Object.entries(files).some(([name, text]) => {
     try { return readFileSync(join(dir, name), 'utf8') !== text; } catch { return true; }

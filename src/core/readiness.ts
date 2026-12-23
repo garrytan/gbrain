@@ -329,20 +329,22 @@ function chatEntry(cfg: GBrainConfig): ReadinessEntry {
   };
 }
 
+/** What agents are told to save. The database row can differ (a remote change); this is the config plane's view. */
 function writebackEntry(cfg: GBrainConfig): ReadinessEntry {
   const base = { capability: 'writeback' as const, tier: 'config' as const, http_visible: false };
-  if (cfg.remote_mcp) return { ...base, state: 'not_applicable', reason: 'remote_brain', why: 'Ambient writeback is configured on the remote brain host.' };
+  if (cfg.remote_mcp) return { ...base, state: 'not_applicable', reason: 'remote_brain', why: 'What agents are told to save is set on the remote brain host.' };
   const wb = resolveWritebackConfigFromFile(cfg);
-  if (wb.enabled) return { ...base, state: 'ok', reason: 'enabled', why: `Ambient memory writeback is on (${wb.mode}).` };
+  const set = cfg.memory?.agent_writeback;
+  const agent = set && set !== 'inherit' ? set : wb.raw_mode === null ? 'salient' : wb.mode;
+  if (agent !== 'off') return { ...base, state: 'ok', reason: 'enabled', why: `Agents are told to save what the user states, decides, promises or corrects (${agent}).` };
   const enable: Action = {
-    argv: ['gbrain', 'config', 'set', 'memory.auto_writeback', 'salient'], consent: [], actor: 'user', requires_exclusive: false,
-    why: 'Ambient writeback lets the agent save salient facts without being asked; it is opt-in, so the user decides.',
-    user_message: 'Should I save important facts from our conversations automatically (ambient writeback, "salient" mode)? You can turn it off any time.',
-    verify: { argv: ['gbrain', 'config', 'get', 'memory.auto_writeback'] }, docs: 'docs/guides/ambient-writeback.md',
+    argv: ['gbrain', 'config', 'set', 'memory.agent_writeback', 'salient'], consent: [], actor: 'user', requires_exclusive: false,
+    why: 'Tells agents to save what the user states without being asked. GBrain works out no facts by itself, so with this off only explicit requests are kept.',
+    user_message: 'Should I save what you tell me (decisions, promises, preferences, corrections) without being asked each time? You can turn it off any time.',
+    verify: { argv: ['gbrain', 'config', 'get', 'memory.agent_writeback'] }, docs: 'docs/guides/ambient-writeback.md',
   };
-  if (!wb.mode_valid) return { ...base, state: 'degraded', reason: 'invalid_mode', why: `memory.auto_writeback is set to an unrecognized value, so writeback is off.`, fix: enable };
-  if (wb.raw_mode === 'off') return { ...base, state: 'disabled_by_choice', reason: 'off_by_choice', why: 'Ambient memory writeback is turned off by choice.', fix: enable };
-  return { ...base, state: 'missing', reason: 'not_configured', why: 'Ambient memory writeback has not been chosen; facts are saved only when asked.', fix: enable };
+  if (!wb.mode_valid) return { ...base, state: 'degraded', reason: 'invalid_mode', why: 'memory.auto_writeback is set to an unrecognized value, so agents save only what the user asks them to keep.', fix: enable };
+  return { ...base, state: 'disabled_by_choice', reason: 'off_by_choice', why: 'Automatic saving is turned off by choice: agents save only what the user asks them to keep.', fix: enable };
 }
 
 function toolSurfaceEntry(cfg: GBrainConfig): ReadinessEntry {

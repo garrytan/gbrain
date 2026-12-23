@@ -15,6 +15,10 @@
  * import that module, and this one reads the audience classifier and the
  * request log.
  *
+ * On by default: with neither key set, agents are told to save (`salient`). GBrain
+ * works out no facts by itself, so a brain whose agent is told nothing keeps nothing.
+ * The capture lanes stay opt-in.
+ *
  * Fail direction: an unreadable or unrecognized override resolves to `off`
  * (never back to inherit, which would widen an `off` override on a brain
  * whose operator mode is on), with status `degraded`. A read failure serves
@@ -42,7 +46,7 @@ export interface AgentWritebackResolution {
   /** The stored override, normalized; null when unset. */
   override: AgentWritebackValue | null;
   /** Where the effective instruction mode came from. */
-  source: 'agent_override' | 'operator' | 'fail_closed';
+  source: 'agent_override' | 'operator' | 'default' | 'fail_closed';
   status: 'ok' | 'degraded';
   /** Machine-readable reasons for a degraded status. */
   reasons: string[];
@@ -53,6 +57,14 @@ export function parseAgentWriteback(raw: unknown): AgentWritebackValue | null | 
   const s = String(raw).trim().toLowerCase();
   if (!s) return null;
   return (AGENT_WRITEBACK_VALUES as readonly string[]).includes(s) ? s as AgentWritebackValue : undefined;
+}
+
+/**
+ * What agents are told while nobody set the agent mode: the operator's own `memory.auto_writeback`, and `salient` when
+ * that is unset too. An `off` that so far reached only the file mirror counts as off, and an unrecognized value stays off.
+ */
+export function inheritedMode(operator: WritebackConfig): WritebackMode {
+  return operator.raw_mode === null && !operator.off_unsynced ? 'salient' : operator.mode;
 }
 
 const overrideLkg = new WeakMap<BrainEngine, AgentWritebackValue | null>();
@@ -84,8 +96,8 @@ export async function resolveAgentWriteback(engine: BrainEngine, fileCfg?: GBrai
     mode = 'off';
     source = 'fail_closed';
   } else if (override === null || override === 'inherit') {
-    mode = operator.mode;
-    source = 'operator';
+    mode = inheritedMode(operator);
+    source = operator.raw_mode === null && !operator.off_unsynced ? 'default' : 'operator';
   } else {
     mode = override;
     source = 'agent_override';

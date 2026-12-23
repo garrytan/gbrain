@@ -255,19 +255,16 @@ describe('ambientOptsFrom (transport availability gating)', () => {
   };
 
   test('no remember in the caller\'s callable set → NO section at all (instructions never order calls dispatch denies)', () => {
-    expect(ambientOptsFrom(ENABLED, { remember: false, extractFacts: true })).toBeNull();
-    expect(ambientOptsFrom(ENABLED, { remember: false, extractFacts: false })).toBeNull();
+    expect(ambientOptsFrom(ENABLED, { remember: false })).toBeNull();
   });
 
-  test('remember callable → section renders; extract_facts availability only shapes the multi-fact line', () => {
-    expect(ambientOptsFrom(ENABLED, { remember: true, extractFacts: true }))
-      .toMatchObject({ mode: 'salient', extractFactsAvailable: true });
-    expect(ambientOptsFrom(ENABLED, { remember: true, extractFacts: false }))
-      .toMatchObject({ mode: 'salient', extractFactsAvailable: false });
+  test('remember callable → section renders', () => {
+    expect(ambientOptsFrom(ENABLED, { remember: true }))
+      .toMatchObject({ mode: 'salient' });
   });
 
   test('disabled bundle → null regardless of availability', () => {
-    expect(ambientOptsFrom({ ...ENABLED, mode: 'off', enabled: false }, { remember: true, extractFacts: true })).toBeNull();
+    expect(ambientOptsFrom({ ...ENABLED, mode: 'off', enabled: false }, { remember: true })).toBeNull();
   });
 });
 

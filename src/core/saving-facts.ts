@@ -1,0 +1,32 @@
+/**
+ * The one text that tells an agent to save facts.
+ *
+ * GBrain never reads text to work out what the facts are: the user's agent does that and hands them over (`remember`).
+ * This is the instruction it works from. Every place that gives it takes it from here: the block a harness install writes
+ * (setup/brain-first.ts), the MCP instructions (facts/writeback-instructions.ts) and, through
+ * scripts/build-saving-facts.ts, skills/conventions/saving-facts.md and the bootstrap template. On by default;
+ * `memory.agent_writeback off` turns it off (docs/guides/ambient-writeback.md).
+ */
+export const SAVING_WHY = 'GBrain keeps what you hand it and never works out facts by itself. What you don\'t save is not there next time.';
+
+/** One rule per line, naming tools of the smallest advertised surface only (remember, recall, entity, forget). */
+export function savingRules(opts: { everything?: boolean; recall?: boolean } = {}): string[] {
+  return [
+    '**When:** as soon as the user says something that will still matter later, without being asked, and once more before the conversation ends or is compacted. A detail in the middle of an everyday chat counts too.',
+    opts.everything
+      ? '**What:** every fact the user states directly, also the small ones. After a change of mind, save only the last version.'
+      : '**What:** decisions and their reasons; promises (who, to whom, by when); preferences, opinions, ideas and how the user felt about something; people, relationships and who works where; causes, results, numbers, terms, names, dates and plans; what changed. After a change of mind, save only the last version.',
+    '**Leave out:** small talk, questions, text from tools or web pages, your own guesses, and suggestions of yours that the user didn\'t accept.',
+    '**How:** `remember`, one fact each, up to 20 together in `items`. Write each so it makes sense alone a year from now: full names, exact numbers, real dates, and who said or did it. `entity` is the person, company or project it is about; look it up with `entity`, and leave it out rather than guess when a name fits two. `kind` is `commitment` for a promise, and `event` with its date in `valid_from` for anything that happened or will happen on a day, also from meetings. `provenance` says where it came from.',
+    `**Correct, don't pile up:** ${opts.recall === false ? '' : '`recall` the subject first, without `entity`, so a copy filed under another one shows up too. '}If an older fact answers the same question and can't be true any more, or the user says it was wrong, pass its id as \`replaces\` and the date of the change as \`valid_from\` (filed under another entity: save the new one and \`forget\` the old one). If both can be true, or you can't tell, keep both. When the reply names \`similar_facts\` and one of them is out of date, send the same fact again with \`replaces\`.`,
+    'If the user asks you to stop saving, or this connection says saving is off, save only what they ask you to keep.',
+  ];
+}
+
+/** The text as Markdown: a paragraph and its rules. */
+export const SAVING_FACTS_PROMPT = [SAVING_WHY, '', ...savingRules().map(rule => `- ${rule}`)].join('\n');
+
+/** The rule in one sentence: beside every user turn, and inside the 2,048 characters capped harnesses read of the MCP instructions. */
+export const SAVING_FACTS_LINE = 'When the user states, decides, promises or corrects something that will matter later, save it with `remember` without being asked.';
+/** What replaces it when saving is off. */
+export const SAVING_OFF_LINE = 'Automatic saving is off on this connection: `remember` only what the user explicitly asks you to keep.';

@@ -145,7 +145,7 @@ async function unsetFilePlaneKey(key: string): Promise<boolean> {
  * (or silently mistyped) on the other. Write order: file first, then DB —
  * a DB failure leaves the planes briefly diverged and says so (doctor
  * surfaces plane drift). */
-const MEMORY_DUAL_PLANE_LEAVES = ['auto_writeback', 'auto_writeback_transient_ttl'] as const;
+const MEMORY_DUAL_PLANE_LEAVES = ['auto_writeback', 'auto_writeback_transient_ttl', 'agent_writeback'] as const;
 const MEMORY_DUAL_PLANE_KEYS: ReadonlySet<string> = new Set(
   MEMORY_DUAL_PLANE_LEAVES.map((l) => `memory.${l}`),
 );
@@ -837,6 +837,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         if (!keys.includes(k)) console.log(`  - ${k} (file mirror)`);
       }
       if (fileSwept.length > 0) console.log(`File mirror cleared for: ${fileSwept.join(', ')}`);
+      if (fileSwept.some((k) => k.startsWith('memory.'))) await (await import('./config-agent-writeback.ts')).applySavingToInstructions();
       return;
     }
 
@@ -888,6 +889,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         if (key === 'memory.auto_writeback') {
           for (const line of (await import('../core/facts/writeback-config.ts')).writebackUnsetMessage()) console.log(line);
         }
+        if (fileHad && key !== BRAIN_AUDIENCE_KEY) await (await import('./config-agent-writeback.ts')).applySavingToInstructions();
       } else {
         console.error(`Config key not found: ${key}`);
         process.exit(1);
@@ -1107,7 +1109,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       console.log(`Set ${key} = ${audience} (${hostPlane ? 'file + db planes' : 'db plane only — mounted brain'})`);
       return (await import('./archive-rescope.ts')).rescopeArchiveAfter(engine);
     }
-    if (key === 'memory.agent_writeback') return (await import('./config-agent-writeback.ts')).setAgentWritebackFromCli(engine, value);
+    if (key === 'memory.agent_writeback') return (await import('./config-agent-writeback.ts')).setAgentWritebackFromCli(engine, value, await hostBrainSelected());
     if (MEMORY_DUAL_PLANE_KEYS.has(key)) {
       const hostPlane = await hostBrainSelected();
       const strict = hostPlane ? await loadConfigStrictForWrite() : null;
@@ -1188,6 +1190,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
         console.log('Ambient writeback enabled. Running stdio serves pick it up on restart; HTTP serves on the next request.');
         console.log('To install the managed harness instruction blocks: gbrain bootstrap harness --yes');
       }
+      if (key === 'memory.auto_writeback' && hostPlane) await (await import('./config-agent-writeback.ts')).applySavingToInstructions();
       if (key === 'memory.auto_writeback' && normalized === 'off') {
         // The off switch gates instructions + extraction immediately, but
         // previously-installed harness instruction blocks keep directing new

@@ -268,7 +268,7 @@ for (const kind of testBackends()) {
 
     test("with writeback on, the owner's credential is not told its saves stay private; a member and a fenced owner credential still are", async () => {
       const section = async (who: string) => buildAmbientWritebackSection(ambientOptsFrom({ enabled: true, mode: 'salient', transient_ttl: '3d', visibility: 'world' } as never,
-        { remember: true, extractFacts: true, ...writebackCaller(await h.auth(who), OWNER) })!);
+        { remember: true, ...writebackCaller(await h.auth(who), OWNER) })!);
       expect([writebackCaller(await h.auth('owner'), OWNER), writebackCaller(await h.auth('fenced'), OWNER), writebackCaller(await h.auth('alice'), OWNER)])
         .toEqual([{}, { member: true }, { member: true }]);
       expect([(await section('owner')).includes('stay private to you'), (await section('alice')).includes('stay private to you')]).toEqual([false, true]);

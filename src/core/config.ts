@@ -60,6 +60,8 @@ export interface GBrainConfig {
   brain?: { audience?: string };
   facts?: { agent_noise_scrubber?: string; extract_cron_jobs?: string };
   memory?: {
+    /** What agents are told to save (writeback-settings.ts), for the instruction blocks a harness loads. */
+    agent_writeback?: string;
     auto_writeback?: string;
     auto_writeback_transient_ttl?: string;
     /** Visibility POSTURE cache stamped by `config set memory.*` (which has

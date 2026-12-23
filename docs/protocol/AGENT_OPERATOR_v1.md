@@ -1371,9 +1371,9 @@ each with a `fix`.
   remember. Use the `harness_wiring` fix; when several sessions or harnesses
   share one brain, they share one `gbrain serve --http` instead of competing
   stdio servers.
-- **Writeback.** With ambient writeback off, the brain only learns what the
-  user explicitly asks you to remember. Ask before turning it on
-  (`gbrain config set memory.auto_writeback salient`).
+- **Writeback.** GBrain works out no facts itself: you save what the user states,
+  decides, promises or corrects. With `memory.agent_writeback off` the brain only
+  learns what the user explicitly asks you to remember.
 - **Search quality.** A keyless brain searches keywords only. Enabling
   embeddings needs a provider key and costs money (`credentials`, `paid`):
   ask first, then use the exact command the readiness fix names. It keeps
