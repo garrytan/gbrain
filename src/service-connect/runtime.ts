@@ -25,7 +25,8 @@ import { openVault, type CredentialVault } from '../core/creds/vault.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { VERSION } from '../version.ts';
 import { neverSent, serviceFetch } from './address.ts';
-import { grantedServices, type GrantedService, type Principal } from './grants.ts';
+import { grantedServices, readRules, slotOf, type GrantedService, type Principal } from './grants.ts';
+import { noteUse } from './last-used.ts';
 import { agentRefusal, ownerRefusal } from './refusal.ts';
 import { secretFor, type ServiceAccount } from './tokens.ts';
 import { beginWrite, endWrite, loseWrite, stillNoted, type Write } from './writes.ts';
@@ -194,6 +195,14 @@ export function createServiceServer(who: Principal, deps: {
   /** A note that can't be updated stays, and so its tool stays blocked. */
   const settle = (write: Write, how: typeof endWrite) => { try { how(write); } catch { log('[gbrain-connect] could not update the note of a change'); } };
 
+  /** The agent doesn't wait for this, and a call that worked stays one that worked. */
+  function used(service: GrantedService): void {
+    pending++;
+    noteUse(slotOf({ ...who, service: service.name }), () => readRules(deps.grantsPath).grants.map(slotOf))
+      .catch(() => log('[gbrain-connect] the time of this call could not be saved'))
+      .finally(() => { pending--; });
+  }
+
   async function list(service: GrantedService, signal: AbortSignal): Promise<Tool[]> {
     try {
       const listed = withService(vault, service, async (_client, tools, secret) =>
@@ -245,6 +254,7 @@ export function createServiceServer(who: Principal, deps: {
       try {
         // Not client.callTool: it reports an answer that breaks the tool's own schema like a refusal, although the tool ran.
         const answer = withoutSecret(await client.request({ method: 'tools/call', params: { name: toolName, arguments: args } }, CallToolResultSchema, { timeout: CALL_TIMEOUT_MS, signal }), secret);
+        used(service);
         return { answer, write };
       } catch (e) {
         // An internal error can come after the change was made.

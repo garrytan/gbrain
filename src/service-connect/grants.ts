@@ -5,6 +5,7 @@
  */
 import { existsSync } from 'node:fs';
 import { atomicWriteFileSync } from '../core/atomic-write.ts';
+import { loadMounts } from '../core/brain-registry.ts';
 import { gbrainPath } from '../core/config.ts';
 import { withVaultLockAsync } from '../core/creds/vault.ts';
 import { assertSecureEndpoint, readPrivateText } from '../core/harness/credentials.ts';
@@ -32,7 +33,10 @@ const ADDRESS = /^[\x21-\x7e]{1,256}$/;
 /** What the owner gave can't become a rule. */
 export class InputError extends Error {}
 
-const isName = (v: unknown): v is string => typeof v === 'string' && NAME.test(v);
+/** What the owner accepts when saving without encryption; the terminal and the owner's page show the same sentence. */
+export const UNENCRYPTED_WARNING = "GBrain will save logins and keys for services on this computer without encryption, so anyone who can read this account's files or a copy of them can use those services.";
+
+export const isName = (v: unknown): v is string => typeof v === 'string' && NAME.test(v);
 
 export const servicesPath = () => gbrainPath('services.json');
 
@@ -63,6 +67,15 @@ function checked(raw: { version?: unknown; unencrypted_logins_allowed_at?: unkno
     seen.add(slot);
   }
   return raw as unknown as ServiceRules;
+}
+
+/** The brain a rule belongs to: named, or the only one. A folder or an environment variable never picks it, because the agent controls both; that includes GBRAIN_MOUNTS_PATH. */
+export function brainFor(named?: string | null): string {
+  const mounts = loadMounts(gbrainPath('mounts.json')).filter(m => m.enabled !== false);
+  if (!named && mounts.length === 0) return 'host';
+  if (named === 'host' || mounts.some(m => m.id === named)) return named!;
+  const known = ['host', ...mounts.map(m => m.id)].join(', ');
+  throw ownerRefusal('service_brain_unclear', named ? `There is no brain named ${named} here.` : 'This computer has more than one brain.', `Name one with --brain. Known brains: ${known}.`);
 }
 
 export function assertAccount(account: string): void {

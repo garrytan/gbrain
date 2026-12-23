@@ -5,7 +5,6 @@
  */
 import { parseArgs } from 'node:util';
 import { usageError, writeCliError } from '../cli/cli-error.ts';
-import { loadMounts } from '../core/brain-registry.ts';
 import { setCliExitVerdict, writeJsonDocument } from '../core/cli-force-exit.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { gbrainPath } from '../core/config.ts';
@@ -15,7 +14,7 @@ import { FileVaultBackend } from '../core/creds/vault.ts';
 import { ownerWriteAgentMarker, promptLineStderr, promptYesNo } from '../core/interaction.ts';
 import { opError } from '../core/ops/contract.ts';
 import { readStdinPayload } from '../core/stdin-read.ts';
-import { assertAccount, checkChange, editRules, InputError, readRules, slotOf, type Principal, type ServiceRules } from '../service-connect/grants.ts';
+import { assertAccount, brainFor, checkChange, editRules, InputError, readRules, slotOf, UNENCRYPTED_WARNING, type Principal, type ServiceRules } from '../service-connect/grants.ts';
 import { assertSwitchedOn, login, logout, saveKey, type LoginOptions } from '../service-connect/login.ts';
 import { serveServices } from '../service-connect/main.ts';
 import { ownerRefusal } from '../service-connect/refusal.ts';
@@ -80,18 +79,8 @@ const ALLOWED: Record<string, { usage: string; needs: Array<keyof Values>; may: 
   serve: { usage: '--client <agent>', needs: ['client'], may: ['user'] },
 };
 
-/** The brain a rule belongs to: named, or the only one. A folder or an environment variable never picks it, because the agent controls both; that includes GBRAIN_MOUNTS_PATH. */
-function brainFor(): string {
-  const named = getCliOptions().brain;
-  const mounts = loadMounts(gbrainPath('mounts.json')).filter(m => m.enabled !== false);
-  if (!named && mounts.length === 0) return 'host';
-  if (named === 'host' || mounts.some(m => m.id === named)) return named!;
-  const known = ['host', ...mounts.map(m => m.id)].join(', ');
-  throw ownerRefusal('service_brain_unclear', named ? `There is no brain named ${named} here.` : 'This computer has more than one brain.', `Name one with --brain. Known brains: ${known}.`);
-}
-
 /** The rules file is private to one OS account, so its owner needs no name. The account's name isn't used: it comes from the environment, which differs between agents. */
-const principal = (v: Values): Principal => ({ user: v.user ?? 'owner', brain: brainFor(), client: v.client! });
+const principal = (v: Values): Principal => ({ user: v.user ?? 'owner', brain: brainFor(getCliOptions().brain), client: v.client! });
 
 function urlOf(rules: ServiceRules, name: string): string {
   const service = rules.services.find(s => s.name === name);
@@ -115,7 +104,7 @@ async function acceptedByOwner(): Promise<boolean> {
     throw ownerRefusal('confirmation_required', 'Nothing was changed. Only the owner of this computer can allow this, by answering in a terminal here.',
       'Ask the owner to run this in a terminal on this computer, not through an agent.', ['gbrain', 'services', 'allow-unencrypted']);
   }
-  return promptYesNo("GBrain will save logins and keys for services on this computer without encryption, so anyone who can read this account's files or a copy of them can use those services. Allow that? [y/N] ", { output: process.stderr });
+  return promptYesNo(`${UNENCRYPTED_WARNING} Allow that? [y/N] `, { output: process.stderr });
 }
 
 /** A key arrives through a pipe only, so it is never in a command line or on the screen. */
