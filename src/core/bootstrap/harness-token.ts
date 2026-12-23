@@ -9,6 +9,7 @@ import { grantFromTokenRow } from '../grants/model.ts';
 import { assertTokenLimitsReadable, describeTokenLimits, mintLegacyToken, mintReplacementToken, readStoredToken, TokenLimitsUnreadable, uncarriedPrivatePagesNote, type MintedLegacyToken } from '../token-mint.ts';
 import { NAME_THE_SOURCE, NOT_CHANGED, OTHER_LIMITS, REVOKE_EARLIER_TOKEN, type HarnessReceipt, type HarnessTarget } from './format.ts';
 import type { HarnessDeps } from './harness.ts';
+import { LABEL } from './harness-apps.ts';
 import { BootstrapError } from './lock.ts';
 
 type Host = HarnessTarget['host'];
@@ -150,6 +151,15 @@ export function mintedTokenNotes(minted: MintedHarnessToken, run: { recovering: 
     ],
     warn: limits ? [limits] : [],
   };
+}
+
+/** What a new token may do. When the record had no entry for the app, also the command that narrows it. */
+export function tokenLimitsLine(minted: MintedHarnessToken, app: Host, record: HarnessReceipt | null): string {
+  const line = `token ${minted.name}: ${minted.limits}`;
+  // A record from before one token per app names one token for all of them.
+  const known = record?.harness_tokens ? record.harness_tokens[app] : record?.targets.some(t => t.host === app && t.kind === 'mcp');
+  if (!record || record.first_install || known) return line;
+  return `${line}. The install record had no entry for ${LABEL[app]}. If it should do less: gbrain auth rescope --id ${minted.id} --sources <id1,id2,...> --scopes <read,write,...> --operations <op1,op2,...>`;
 }
 
 /** What a run that named its source because the record could not say prints about the earlier token's other limits. */

@@ -204,6 +204,26 @@ for (const backend of testBackends()) {
       expect(await m.status(), m.text()).toBe(0);
     }, 120_000);
 
+    test('an app the record has no entry for: the run names the command that narrows its token', async () => {
+      const m = machine(), narrow = (app: App) => `The install record had no entry for ${app === 'codex' ? 'Codex' : 'Claude Code'}. If it should do less: gbrain auth rescope --id ${m.tokenOf(app)} --sources `;
+      expect(await m.run('claude-code'), m.text()).toBe(0);
+      expect(m.text()).toContain('sources: ');
+      expect(m.text()).not.toContain('auth rescope');
+      expect(await m.run('codex'), m.text()).toBe(0);
+      expect(m.text()).toContain(narrow('codex'));
+      for (const app of ['codex', 'claude-code', 'all'] as const) {
+        m.here.delete('opencode');
+        expect(await m.run(app), m.text()).toBe(0);
+        expect(m.text()).not.toContain('auth rescope');
+      }
+      const { apps: _, ...record } = m.record();
+      delete record.harness_tokens!['claude-code'];
+      writeFileSync(harnessReceiptPath(join(m.home, '.gbrain')), JSON.stringify({ ...record, targets: record.targets.filter((t) => t.host !== 'claude-code'), shared_skills: [] }));
+      m.claude.clear();
+      expect(await m.run('claude-code'), m.text()).toBe(0);
+      expect(m.text()).toContain(narrow('claude-code'));
+    }, 120_000);
+
     test('--harness all still takes an app that is gone off the record', async () => {
       const m = machine();
       expect(await m.run('claude-code'), m.text()).toBe(0);

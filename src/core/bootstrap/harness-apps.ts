@@ -8,7 +8,7 @@ import type { HarnessReceipt, HarnessTarget } from './format.ts';
 type App = HarnessTarget['host'];
 type Tokens = NonNullable<HarnessReceipt['harness_tokens']>;
 
-const LABEL: Record<App, string> = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'opencode' };
+export const LABEL: Record<App, string> = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'opencode' };
 
 export interface OtherApps {
   targets: HarnessReceipt['targets'];

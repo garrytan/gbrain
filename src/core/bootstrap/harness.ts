@@ -76,7 +76,7 @@ import {
   validateToken,
 } from '../mcp-registration.ts';
 import { revokeLegacyTokenById } from '../token-mint.ts';
-import { checkCarriedTokens, harnessOperationSnapshot, mintedTokenNotes, mintHarnessToken, planTokenCarries, tokensBeforeMint, type MintedHarnessToken, type TokenCarry } from './harness-token.ts';
+import { checkCarriedTokens, harnessOperationSnapshot, mintedTokenNotes, mintHarnessToken, planTokenCarries, tokenLimitsLine, tokensBeforeMint, type MintedHarnessToken, type TokenCarry } from './harness-token.ts';
 export { mintHarnessToken } from './harness-token.ts';
 import { generateToken } from '../utils.ts';
 import { readCredentials, writeCredentials, type HarnessCredentials } from '../harness/credentials.ts';
@@ -1263,7 +1263,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
       const notes = mintedTokenNotes(minted, { recovering: !carry?.fromId && priorState.state !== 'absent' && flags.source !== undefined, revokes: previousIds });
       notes.info.forEach(d.log);
       notes.warn.forEach(d.logError);
-      if (minted.limits) tokenLimits.push(`token ${minted.name}: ${minted.limits}`);
+      if (minted.limits) tokenLimits.push(tokenLimitsLine(minted, host, prior));
       delete receipt.first_install;
       receipt.harness_tokens![host] = { id: minted.id, name: minted.name, minted: true };
       if (host === hosts[0]) {

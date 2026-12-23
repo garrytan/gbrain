@@ -285,6 +285,9 @@ mode wires them in one command, with no `agent.json` and no interview:
   the connection of another app is not confirmed, a run for one app revokes no
   earlier token; `gbrain bootstrap harness` finishes that. Switching
   `memory.auto_writeback` off removes its instruction block for every app.
+  When the receipt has no entry for the app a run connects, the run prints what
+  the new token may do and the `gbrain auth rescope --id <id>` command that
+  narrows it.
 - A receipt that exists but cannot be read (damaged, empty, no permission, or
   written by a newer gbrain) stops the install before it changes anything;
   a missing one is a first install. For a damaged receipt, name the source:
