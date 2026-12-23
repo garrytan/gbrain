@@ -47,6 +47,7 @@ import { chat as gatewayChat, probeChatModel } from '../ai/gateway.ts';
 import { classifyLlmCallFailure } from '../think/index.ts';
 import { PINNED_QUESTION_MARKER, normalizeQuestion, sentenceId } from './identity.ts';
 import { entityAnchoredPages, prefixAnchoredPages } from '../search/entity-anchor.ts';
+import { filterRowsByDateBounds, resolveSearchDateBounds } from '../search/date-bounds.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { FACT_HASH_SQL, OWNER_BODY_HASH_SQL, PAGE_SHELL_HASH_SQL, TAKE_HASH_SQL, TIMELINE_HASH_SQL, evaluateAnswer, paragraphCitation, type EvidenceKind } from './freshness.ts';
@@ -195,13 +196,16 @@ async function anchoredSlugs(engine: BrainEngine, pin: PinRow): Promise<string[]
 
 /** Pages first (scope-anchored newest, then hybrid retrieval with keyword fallback), then facts, timeline and takes anchored to them. */
 export async function retrieveEvidence(engine: BrainEngine, pin: PinRow): Promise<EvidenceItem[]> {
-  const slugs = new Set<string>(await anchoredSlugs(engine, pin));
+  const period = { ...(pin.since ? { since: pin.since } : {}), ...(pin.until ? { until: pin.until } : {}) };
+  const bounds = resolveSearchDateBounds(period);
+  const anchored = (await anchoredSlugs(engine, pin)).map(slug => ({ slug, source_id: pin.source_id }));
+  const slugs = new Set<string>((await filterRowsByDateBounds(engine, anchored, { ...bounds, sourceId: pin.source_id })).map(r => r.slug));
   try {
     const { hybridSearch } = await import('../search/hybrid.ts');
     const { withLiteralQueryOperators } = await import('../search/query-operators.ts');
-    for (const r of await hybridSearch(engine, pin.question, withLiteralQueryOperators({ sourceId: pin.source_id, limit: MAX_PAGES * 2, exclude_slug_prefixes: ['questions/'] }))) slugs.add(r.slug);
+    for (const r of await hybridSearch(engine, pin.question, withLiteralQueryOperators({ sourceId: pin.source_id, limit: MAX_PAGES * 2, exclude_slug_prefixes: ['questions/'], ...period }))) slugs.add(r.slug);
   } catch {
-    for (const r of await engine.searchKeyword(pin.question, { sourceId: pin.source_id, limit: MAX_PAGES * 2 }).catch(() => [])) slugs.add(r.slug);
+    for (const r of await engine.searchKeyword(pin.question, { sourceId: pin.source_id, limit: MAX_PAGES * 2, ...bounds }).catch(() => [])) slugs.add(r.slug);
   }
   const candidates = slugs.size === 0 ? [] : await engine.executeRaw<CandidatePage>(
     `SELECT id, slug, source_id, generation, knowledge_revision::text AS revision, type, compiled_truth, updated_at,
@@ -284,6 +288,10 @@ const JSON_RETRY_NOTE = 'Your previous reply could not be parsed. Reply with onl
 
 export function buildPrompt(pin: PinRow, items: EvidenceItem[], owner: string[], previous: AnswerSentence[] | null): string {
   const lines = [`Question: ${pin.question}`];
+  if (pin.since || pin.until) {
+    const { afterDate, beforeDate } = resolveSearchDateBounds({ since: pin.since ?? undefined, until: pin.until ?? undefined });
+    lines.push(`Period: evidence pages dated ${[afterDate ? `from ${afterDate.slice(0, 10)}` : '', beforeDate ? `before ${beforeDate}` : ''].filter(Boolean).join(' and ')}`);
+  }
   if (pin.scope_slug_prefix || pin.scope_entity) {
     lines.push(`Scope: ${[pin.scope_slug_prefix ? `pages under ${pin.scope_slug_prefix}` : '', pin.scope_entity ? `about ${pin.scope_entity}` : ''].filter(Boolean).join(', ')}`);
   }

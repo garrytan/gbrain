@@ -26,6 +26,9 @@ export interface PinRow {
   question: string;
   scope_slug_prefix: string | null;
   scope_entity: string | null;
+  /** Page date bounds as the caller wrote them (YYYY-MM-DD, or 30d worked out at each refresh). */
+  since: string | null;
+  until: string | null;
   state: PinState;
   inactive_reason: InactiveReason | null;
   publish_mode: PublishMode;
@@ -52,7 +55,7 @@ export interface PinRow {
   archived_at: Date | null;
 }
 
-const COLUMNS = `id, source_id, slug, question, scope_slug_prefix, scope_entity, state, inactive_reason, publish_mode, model,
+const COLUMNS = `id, source_id, slug, question, scope_slug_prefix, scope_entity, since, until, state, inactive_reason, publish_mode, model,
   cooldown_days, origin, created_by, revision, answer_revision, answer, answer_model, last_refresh_at, last_attempt_at,
   last_error, watermark_generation, watermark_fact_id, watermark_at, lease_token, lease_owner, lease_expires_at,
   refresh_attempts, spend_usd, created_at, archived_at`;
@@ -76,6 +79,7 @@ export function toPinRow(r: Record<string, unknown>): PinRow {
   return {
     id: Number(r.id), source_id: String(r.source_id), slug: String(r.slug), question: String(r.question),
     scope_slug_prefix: (r.scope_slug_prefix as string | null) ?? null, scope_entity: (r.scope_entity as string | null) ?? null,
+    since: (r.since as string | null) ?? null, until: (r.until as string | null) ?? null,
     state: r.state as PinState, inactive_reason: (r.inactive_reason as InactiveReason | null) ?? null,
     publish_mode: r.publish_mode === 'draft' ? 'draft' : 'publish', model: (r.model as string | null) ?? null,
     cooldown_days: num(r.cooldown_days), origin: String(r.origin), created_by: String(r.created_by),
@@ -130,6 +134,8 @@ export interface PinInsert {
   slug: string;
   question: string;
   scope: QuestionScope;
+  since?: string | null;
+  until?: string | null;
   state: PinState;
   inactiveReason: InactiveReason | null;
   publishMode: PublishMode;
@@ -139,29 +145,33 @@ export interface PinInsert {
 /** Idempotent insert keyed on (source_id, slug). Returns the row and whether it was created. */
 export async function insertPin(engine: BrainEngine, p: PinInsert): Promise<{ row: PinRow; created: boolean }> {
   const inserted = await engine.executeRaw<Record<string, unknown>>(
-    `INSERT INTO pinned_questions (source_id, slug, question, scope_slug_prefix, scope_entity, state, inactive_reason, publish_mode, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    `INSERT INTO pinned_questions (source_id, slug, question, scope_slug_prefix, scope_entity, state, inactive_reason, publish_mode, created_by, since, until)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
      ON CONFLICT (source_id, slug) DO NOTHING RETURNING ${COLUMNS}`,
-    [p.sourceId, p.slug, p.question, p.scope.slug_prefix ?? null, p.scope.entity ?? null, p.state, p.inactiveReason, p.publishMode, p.createdBy]);
+    [p.sourceId, p.slug, p.question, p.scope.slug_prefix ?? null, p.scope.entity ?? null, p.state, p.inactiveReason, p.publishMode, p.createdBy, p.since ?? null, p.until ?? null]);
   if (inserted[0]) return { row: toPinRow(inserted[0]), created: true };
   return { row: (await getPin(engine, p.sourceId, p.slug))!, created: false };
 }
 
-/** State change that bumps the pin revision, so an in-flight refresh revalidating at commit sees it. */
+/** State change that bumps the pin revision, so an in-flight refresh revalidating at commit sees it. A new period resets the page watermark, so the next cycle refreshes an answer nobody refreshed at once. */
 export async function updatePinState(engine: BrainEngine, id: number, patch: {
-  state?: PinState; inactiveReason?: InactiveReason | null; publishMode?: PublishMode;
+  state?: PinState; inactiveReason?: InactiveReason | null; publishMode?: PublishMode; since?: string | null; until?: string | null;
 }): Promise<PinRow> {
   const rows = await engine.executeRaw<Record<string, unknown>>(
     `UPDATE pinned_questions SET
        state = COALESCE($2, state),
        inactive_reason = CASE WHEN $3::boolean THEN $4 ELSE inactive_reason END,
        publish_mode = COALESCE($5, publish_mode),
+       since = CASE WHEN $6::boolean THEN $7 ELSE since END,
+       until = CASE WHEN $8::boolean THEN $9 ELSE until END,
+       watermark_generation = CASE WHEN ($6::boolean OR $8::boolean) AND watermark_generation IS NOT NULL THEN 0 ELSE watermark_generation END,
        archived_at = CASE WHEN COALESCE($2, state) = 'archived' THEN COALESCE(archived_at, now()) ELSE NULL END,
        lease_token = CASE WHEN COALESCE($2, state) = 'archived' THEN NULL ELSE lease_token END,
        lease_expires_at = CASE WHEN COALESCE($2, state) = 'archived' THEN NULL ELSE lease_expires_at END,
        revision = revision + 1, updated_at = now()
      WHERE id = $1 RETURNING ${COLUMNS}`,
-    [id, patch.state ?? null, patch.inactiveReason !== undefined, patch.inactiveReason ?? null, patch.publishMode ?? null]);
+    [id, patch.state ?? null, patch.inactiveReason !== undefined, patch.inactiveReason ?? null, patch.publishMode ?? null,
+      patch.since !== undefined, patch.since ?? null, patch.until !== undefined, patch.until ?? null]);
   return toPinRow(rows[0]!);
 }
 

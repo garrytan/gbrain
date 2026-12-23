@@ -78,6 +78,8 @@ function renderPage(pin: PinRow, status: 'pinned' | 'archived', ownerBody: strin
       status,
       ...(scope.slug_prefix ? { scope_slug_prefix: scope.slug_prefix } : {}),
       ...(scope.entity ? { scope_entity: scope.entity } : {}),
+      ...(pin.since ? { since: pin.since } : {}),
+      ...(pin.until ? { until: pin.until } : {}),
     },
   } as unknown as Page;
   return serializePageToMarkdown(page, []);

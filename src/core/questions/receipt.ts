@@ -27,6 +27,9 @@ export interface QuestionReceipt {
   slug: string;
   question: string;
   scope: QuestionScope;
+  /** Page date bounds as they were given; null when the question has none. */
+  since: string | null;
+  until: string | null;
   state: PinRow['state'];
   inactive_reason: PinRow['inactive_reason'];
   publish_mode: PinRow['publish_mode'];
@@ -151,7 +154,7 @@ export async function buildReceipt(engine: BrainEngine, pin: PinRow, view: {
   }
   const id = pinId(pin);
   return {
-    id, source_id: pin.source_id, slug: pin.slug, question: pin.question, scope: pinScope(pin), state: pin.state,
+    id, source_id: pin.source_id, slug: pin.slug, question: pin.question, scope: pinScope(pin), since: pin.since, until: pin.until, state: pin.state,
     inactive_reason: pin.inactive_reason, publish_mode: pin.publish_mode, origin: pin.origin, page_materialized: !!page,
     freshness, answer_revision: pin.answer_revision,
     sentences: { total: pin.answer.length, fresh: evaluation.fresh, stale: evaluation.stale, withheld: evaluation.hidden,

@@ -4,8 +4,8 @@
  * (handleToolCall, remote:false) so the CLI and the questions_* MCP tools
  * share one behavior.
  *
- *   gbrain questions pin "<question>" [--source <id>] [--prefix <slug-prefix>] [--entity <slug>] [--defer] [--wait-ms N]
- *   gbrain questions pin --id <id> [--publish]      activate (or re-pin) an existing pin
+ *   gbrain questions pin "<question>" [--source <id>] [--prefix <slug-prefix>] [--entity <slug>] [--since <date|30d>] [--until <date>] [--defer] [--wait-ms N]
+ *   gbrain questions pin --id <id> [--since <date|30d>] [--until <date>] [--publish]      activate (or re-pin) an existing pin
  *   gbrain questions list [--source <id>] [--include-archived]
  *   gbrain questions status <id>
  *   gbrain questions refresh <id> [--full] [--wait-ms N]
@@ -27,10 +27,13 @@ const HELP = [
   '      --source <id>      evidence source (default: current source)',
   '      --prefix <p>       only pages under this slug prefix, e.g. projects/',
   '      --entity <slug>    the entity page the question is about (context_pack shows its answer)',
+  '      --since <d>        only pages dated from YYYY-MM-DD, or 30d/2w/1y before each refresh',
+  '      --until <d>        only pages dated up to',
   '      --defer            pin without the first answer',
   '      --wait-ms N        max wait for the first answer (default 30000)',
   '  pin --id <id>      activate an inactive pin (made over MCP, or imported from dream.auto_think)',
   '      --publish          publish a draft-only pin',
+  '      --since, --until   set the period on it; "" clears one (refreshes the answer)',
   '  list               pins with freshness and blocked reason (--include-archived, --source <id>)',
   '  status <id>        the answer with per-sentence stale flags and the next action',
   '  refresh <id>       refresh now (--full recomputes; --wait-ms N)',
@@ -45,7 +48,7 @@ function flag(args: string[], name: string): string | undefined {
 }
 
 function positional(args: string[]): string | undefined {
-  const valueFlags = new Set(['--source', '--prefix', '--entity', '--wait-ms', '--id', '--brain']);
+  const valueFlags = new Set(['--source', '--prefix', '--entity', '--since', '--until', '--wait-ms', '--id', '--brain']);
   for (let i = 0; i < args.length; i++) {
     if (valueFlags.has(args[i])) { i++; continue; }
     if (args[i] === '--') return args[i + 1];
@@ -65,6 +68,7 @@ function blocked(r: QuestionReceipt): boolean {
 
 function renderReceipt(r: QuestionReceipt, withAnswer: boolean): string {
   const lines = [`${r.id}  [${r.freshness}${r.state !== 'active' ? `, ${r.state}` : ''}${r.publish_mode === 'draft' ? ', draft' : ''}]`, `  Q: ${r.question}`];
+  if (r.since || r.until) lines.push(`  period: ${r.since ?? 'any'} to ${r.until ?? 'now'}`);
   if (r.refresh) lines.push(`  refresh: ${r.refresh.status}${'blocked_reason' in r.refresh ? ` (${r.refresh.blocked_reason})` : ''}${'detail' in r.refresh ? ` — ${r.refresh.detail}` : ''}`);
   if (withAnswer && r.answer?.length) {
     for (const s of r.answer) lines.push(`  ${s.stale ? '[stale] ' : ''}${s.origin === 'owner' ? '(you) ' : ''}${s.text}`);
@@ -104,6 +108,7 @@ export async function runQuestions(engine: BrainEngine, args: string[]): Promise
       question,
       ...(source || prefix || entity ? { scope: { ...(source ? { source } : {}), ...(prefix ? { slug_prefix: prefix } : {}), ...(entity ? { entity } : {}) } } : {}),
     };
+    for (const key of ['since', 'until']) if (flag(rest, `--${key}`) !== undefined) params[key] = flag(rest, `--${key}`);
     if (rest.includes('--defer')) params.defer = true;
     if (rest.includes('--publish')) params.publish = true;
     const wait = waitMs(rest);

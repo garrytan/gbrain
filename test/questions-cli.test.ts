@@ -57,6 +57,18 @@ describe('gbrain questions', () => {
     expect(JSON.parse((await cli(['list', '--include-archived', '--json'])).out).counts.archived).toBe(1);
   });
 
+  test('a period is kept as written, set later on an existing pin, and cleared with an empty value', async () => {
+    const created = JSON.parse((await cli(['pin', 'What did we ship?', '--since', '30d', '--json'])).out);
+    expect(created).toMatchObject({ created: true, receipt: { since: '30d', until: null } });
+    const id = created.receipt.id as string;
+    const same = JSON.parse((await cli(['pin', 'What did we ship?', '--since', '2026-03-01', '--until', '2026-03-31', '--json'])).out);
+    expect(same).toMatchObject({ created: false, receipt: { id, since: '2026-03-01', until: '2026-03-31' } });
+    expect(JSON.parse((await cli(['pin', '--id', id, '--json'])).out).receipt).toMatchObject({ since: '2026-03-01', until: '2026-03-31' });
+    expect((await cli(['pin', '--id', id, '--until', ''])).out).toContain('period: 2026-03-01 to now');
+    await expect(cli(['pin', '--id', id, '--since', 'last month'])).rejects.toThrow('Invalid since value');
+    expect(JSON.parse((await cli(['status', id, '--json'])).out)).toMatchObject({ since: '2026-03-01', until: null });
+  });
+
   test('--help answers without a brain', async () => {
     const r = await runCli(['questions', '--help'], { home: emptyHome() });
     expect(r.exitCode).toBe(0);

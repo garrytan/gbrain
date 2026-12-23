@@ -9,6 +9,7 @@
  * paid preapproval (consent.preapprove.paid.max_usd_per_run) covers it. A pin
  * never installs a scheduler.
  */
+import { resolveOpDateBounds } from '../search/date-bounds.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
 import { hostOnlyError, invalidParam, readFix, rejectDryRun } from '../ops/op-fix.ts';
@@ -110,6 +111,12 @@ async function parseScope(ctx: OperationContext, raw: unknown, op: string): Prom
   return { source, ...(slugPrefix ? { slug_prefix: slugPrefix } : {}), ...(entity ? { entity } : {}) };
 }
 
+/** The pin's date bounds from the call: undefined when not passed, null when cleared with an empty string. */
+function parsePeriod(p: Record<string, unknown>): { since?: string | null; until?: string | null } {
+  resolveOpDateBounds(p);
+  return Object.fromEntries((['since', 'until'] as const).filter(k => typeof p[k] === 'string').map(k => [k, (p[k] as string).trim() || null]));
+}
+
 async function resolvePin(ctx: OperationContext, access: CallerAccess, rawId: unknown, op: string): Promise<PinRow> {
   if (typeof rawId !== 'string' || !rawId.trim()) throw invalidParam(ctx, op, 'id', `${op}: id is required.`, { example: 'default:questions/who-leads-acme-example-1a2b3c4d' });
   const parsed = parseQuestionId(rawId, defaultSource(ctx));
@@ -172,6 +179,7 @@ export async function pinQuestion(ctx: OperationContext, p: Record<string, unkno
   }
   const preapproved = readConsentPreapprovals().paid !== undefined;
   const desired = local || preapproved ? { state: 'active' as const, inactiveReason: null } : { state: 'inactive' as const, inactiveReason: 'awaiting_consent' as const };
+  const period = parsePeriod(p);
   let pin: PinRow;
   let created = false;
   if (p.id !== undefined) {
@@ -187,20 +195,21 @@ export async function pinQuestion(ctx: OperationContext, p: Record<string, unkno
     const slug = questionSlug(question, scope);
     if (!local) enforceClientSlugFence(ctx, slug, 'questions_pin');
     ({ row: pin, created } = await insertPin(ctx.engine, {
-      sourceId: scope.source, slug, question, scope, state: desired.state, inactiveReason: desired.inactiveReason,
+      sourceId: scope.source, slug, question, scope, since: period.since ?? null, until: period.until ?? null, state: desired.state, inactiveReason: desired.inactiveReason,
       publishMode: 'publish', createdBy: local ? 'cli' : `mcp:${ctx.auth?.clientId ?? ctx.transport ?? 'stdio'}`,
     }));
   }
   let activated = created && pin.state === 'active';
   const reactivate = pin.state === 'archived' || (pin.state === 'inactive' && desired.state === 'active');
-  if (!created && (reactivate || (p.publish === true && pin.publish_mode === 'draft'))) {
+  const redated = !created && (['since', 'until'] as const).some(k => period[k] !== undefined && period[k] !== pin[k]);
+  if (!created && (reactivate || redated || (p.publish === true && pin.publish_mode === 'draft'))) {
     const next = reactivate ? desired : { state: pin.state, inactiveReason: pin.inactive_reason };
-    pin = await updatePinState(ctx.engine, pin.id, { state: next.state, inactiveReason: next.inactiveReason, ...(p.publish === true ? { publishMode: 'publish' as const } : {}) });
+    pin = await updatePinState(ctx.engine, pin.id, { state: next.state, inactiveReason: next.inactiveReason, ...(redated ? period : {}), ...(p.publish === true ? { publishMode: 'publish' as const } : {}) });
     activated = reactivate && pin.state === 'active';
   }
   await syncQuestionPage(ctx, pin);
   let refresh: RefreshOutcome | undefined;
-  if (p.defer !== true && pin.state === 'active' && pin.answer_revision === 0) {
+  if (p.defer !== true && pin.state === 'active' && (pin.answer_revision === 0 || redated)) {
     refresh = await boundedRefresh(ctx, pin, { full: true, waitMs: waitMs(p.wait_ms, DEFAULT_PIN_WAIT_MS), trigger: 'pin' }, deps);
   }
   return { created, activated, receipt: await receiptFor(ctx, access, pin.source_id, pin.slug, true, refresh) };
