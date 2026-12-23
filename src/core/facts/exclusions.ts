@@ -1,0 +1,168 @@
+/**
+ * gbrain#13603: whether text may go to the facts model. Every fact extraction
+ * names one of these checks, and it is asked right before each model call,
+ * retries included: a run can take hours, and the exclusions or the page can
+ * change meanwhile. The words and the page rule are the ones the dream steps
+ * use (cycle/conversation-exclusions.ts).
+ */
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { ConversationBodyTooLargeError, readRawTranscriptSidecar } from '../conversation-parser/body.ts';
+import { CORPUS_EXCLUDED_SUFFIX, CORPUS_SPOOL_SUBDIR, corpusFileSessionId } from '../context/corpus-segments.ts';
+import { exclusionRulesId, isConversationPage, isExcludedConversation, loadConversationExclusions } from '../cycle/conversation-exclusions.ts';
+import { transcriptNames } from '../cycle/transcript-discovery.ts';
+import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { bodyBlocks } from '../page-body/segment-blocks.ts';
+import type { Page } from '../types.ts';
+
+/** `excluded_conversation`: an exclusion keeps the text out. `exclusions_unreadable`: that could not be decided, so nothing is sent. */
+export type FactsHold = 'excluded_conversation' | 'exclusions_unreadable';
+export type FactsSendDecision = 'send' | FactsHold;
+export type FactsSendCheck = () => Promise<FactsSendDecision>;
+
+/** For text somebody hands over in the same call to have facts read from it: not an automatic step. */
+export const REQUESTED_TEXT: FactsSendCheck = async () => 'send';
+
+export const isFactsHold = (reason: string | undefined): reason is FactsHold => reason === 'excluded_conversation' || reason === 'exclusions_unreadable';
+
+const errorText = (err: unknown) => err instanceof Error ? err.message : String(err);
+
+async function decide(what: string, excluded: () => Promise<boolean>): Promise<FactsSendDecision> {
+  try {
+    return await excluded() ? 'excluded_conversation' : 'send';
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    process.stderr.write(`[facts] ${what}: no text was sent for facts, because the conversation exclusions could not be checked: ${errorText(err)}\n`);
+    return 'exclusions_unreadable';
+  }
+}
+
+/** Characters of one block tested again with the next, so a word or phrase cut between two blocks is still seen. */
+const BLOCK_OVERLAP = 4096;
+const REMEMBERED = 10_000;
+/** Page id + revision + rules -> whether a page stored in segments is excluded: its body is read once, not before every call. */
+const segmentedVerdicts = new WeakMap<BrainEngine, Map<string, boolean>>();
+
+async function segmentedBodyExcluded(engine: BrainEngine, page: Page, patterns: string[]): Promise<boolean> {
+  let known = segmentedVerdicts.get(engine);
+  if (!known || known.size > REMEMBERED) segmentedVerdicts.set(engine, known = new Map());
+  const key = page.knowledge_revision ? `${page.id}:${page.knowledge_revision}:${exclusionRulesId(patterns)}` : null;
+  const before = key === null ? undefined : known.get(key);
+  if (before !== undefined) return before;
+  let excluded = false;
+  let tail = '';
+  for await (const { text } of bodyBlocks(engine, { id: Number(page.id), slug: page.slug, source_id: page.source_id })) {
+    if (isExcludedConversation([text, tail + text], patterns)) { excluded = true; break; }
+    tail = (tail + text).slice(-BLOCK_OVERLAP);
+  }
+  if (key !== null) known.set(key, excluded);
+  return excluded;
+}
+
+/** Whether an exclusion keeps this stored page out of the facts model, by its whole text, its raw transcript file, its slug or its title. */
+export async function isPageExcludedFromFacts(engine: BrainEngine, page: Page, patterns: string[]): Promise<boolean> {
+  if (!isConversationPage(page)) return false;
+  if (isExcludedConversation([page.compiled_truth ?? '', page.timeline ?? ''], patterns, [page.slug, page.title])) return true;
+  if (isSegmentedPage(page) && await segmentedBodyExcluded(engine, page, patterns)) return true;
+  try {
+    const transcript = await readRawTranscriptSidecar(engine, page);
+    return transcript !== null && isExcludedConversation([transcript], patterns);
+  } catch (err) {
+    if (err instanceof ConversationBodyTooLargeError) return true; // too large to test
+    throw err;
+  }
+}
+
+/** What an extraction holds of a page: the text it was given (`texts`), which may be older than the page or outlive it. */
+export interface CapturedPage { slug: string; type?: string | null; title?: string | null; frontmatter?: Record<string, unknown> | null; texts: string[] }
+
+/** The check for a page: what was captured and the page as it is now are both tested; a page that is gone by what was captured. */
+export function pageSendCheck(engine: BrainEngine, sourceId: string, captured: CapturedPage): FactsSendCheck {
+  return () => decide(captured.slug, async () => {
+    const patterns = await loadConversationExclusions(engine);
+    const live = await engine.getPage(captured.slug, { sourceId });
+    if ((isConversationPage(captured) || (live && isConversationPage(live)))
+      && isExcludedConversation(captured.texts, patterns, [captured.slug, captured.title])) return true;
+    return live !== null && isPageExcludedFromFacts(engine, live, patterns);
+  });
+}
+
+/** Every saved text file of the session `file` belongs to, in the spool folder and beside it. */
+async function sessionFiles(file: string): Promise<string[]> {
+  const dir = dirname(file);
+  const root = basename(dir) === CORPUS_SPOOL_SUBDIR ? dirname(dir) : dir;
+  const session = corpusFileSessionId(basename(file));
+  const found = new Set([file]);
+  for (const folder of [root, join(root, CORPUS_SPOOL_SUBDIR)]) {
+    const names = await readdir(folder).catch((err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT') return []; throw err; });
+    for (const name of names) if (name.endsWith('.txt') && corpusFileSessionId(name) === session) found.add(join(folder, name));
+  }
+  return [...found];
+}
+
+/**
+ * The check for a saved session file: a session is one conversation, saved
+ * turn by turn and segment by segment, so a word in any of its files keeps
+ * all of them out.
+ */
+export function sessionSendCheck(engine: BrainEngine, file: string): FactsSendCheck {
+  return () => decide(basename(file), async () => {
+    const patterns = await loadConversationExclusions(engine);
+    for (const path of await sessionFiles(file)) {
+      const text = await readFile(path, 'utf-8').catch((err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT' && path !== file) return null; throw err; });
+      if (text !== null && isExcludedConversation([text], patterns, transcriptNames(path, [dirname(path)]))) return true;
+    }
+    return false;
+  });
+}
+
+/** One saved session file's way to the facts model: asked before the file is taken up (`hold`) and before each call (`maySend`). */
+export interface SessionGate {
+  maySend: FactsSendCheck;
+  /** Why the last answer kept the file out; undefined while it may be sent. */
+  readonly held: FactsHold | undefined;
+  /** Asks, and leaves the `.excluded` file beside an excluded one, so the next sweep passes it by until the rules change. */
+  hold(): Promise<FactsHold | undefined>;
+}
+
+export function sessionGate(engine: BrainEngine, file: string): SessionGate {
+  const ask = sessionSendCheck(engine, file);
+  let held: FactsHold | undefined;
+  const maySend: FactsSendCheck = async () => {
+    const decision = await ask();
+    held = decision === 'send' ? undefined : decision;
+    return decision;
+  };
+  return {
+    maySend,
+    get held() { return held; },
+    async hold() {
+      const rules = await exclusionRules(engine);
+      if (await maySend() === 'send') await rm(file + CORPUS_EXCLUDED_SUFFIX, { force: true });
+      else if (held === 'excluded_conversation' && rules !== null) await writeFile(file + CORPUS_EXCLUDED_SUFFIX, JSON.stringify({ excluded_at: new Date().toISOString(), rules }) + '\n', { mode: 0o600 });
+      return held;
+    },
+  };
+}
+
+/** The id of the exclusions as they are now; null when they cannot be read. */
+export async function exclusionRules(engine: BrainEngine): Promise<string | null> {
+  try {
+    return exclusionRulesId(await loadConversationExclusions(engine));
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return null;
+  }
+}
+
+/** Whether these rules already kept the session file out (its `.excluded` file says so). */
+export async function heldUnderRules(file: string, rules: string | null): Promise<boolean> {
+  if (rules === null) return false;
+  try {
+    return (JSON.parse(await readFile(file + CORPUS_EXCLUDED_SUFFIX, 'utf-8')) as { rules?: unknown }).rules === rules;
+  } catch {
+    return false;
+  }
+}

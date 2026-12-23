@@ -12,6 +12,7 @@
  * date. PGLite, keyword-only, stub chat transport, no network.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { handleToolCall } from '../src/mcp/server.ts';
 import { MAX_RESERVE_ROWS, QUERY_FACTS_BLOCK_KEY, TEMPORAL_FACT_RESERVE_KEY, TEMPORAL_RESERVE_ROW_SHARE, TEMPORAL_RESERVE_SHARE, hasTemporalCue } from '../src/core/search/facts-arm.ts';
@@ -104,7 +105,7 @@ describe('temporal fact reserve', () => {
     __setChatTransportForTests(async () => ({ text: reply, blocks: [{ type: 'text', text: reply }], stopReason: 'end',
       usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic' }) as ChatResult);
     try {
-      const outcome = await extractFactsFromTurnWithOutcome({ turnText: 'User (2025-04-23): we moved the Kestrel launch review to Denver yesterday; it needs a projector.',
+      const outcome = await extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT, turnText: 'User (2025-04-23): we moved the Kestrel launch review to Denver yesterday; it needs a projector.',
         source: 'conversation', variant: await getExtractorVariant(engine), observationDate: { date: '2025-04-23', source: 'filename' }, embedding: null });
       expect(outcome.ok).toBe(true);
       const facts = outcome.ok ? outcome.facts : [];

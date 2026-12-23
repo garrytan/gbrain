@@ -28,6 +28,15 @@ import { keptQuiet } from './keep-quiet.ts';
 import { isFactPurged, isFactWithdrawn } from './withdrawal.ts';
 import { tagSlots } from './slot-tagging.ts';
 import { tightenToStoredPage, type FactVisibility } from './visibility.ts';
+import { isFactsHold, type FactsHold, type FactsSendCheck } from './exclusions.ts';
+
+/** gbrain#13603: a page an exclusion keeps out, found before a model call. The page's run ends there, with nothing of it sent. */
+export class PageHeldError extends Error {
+  constructor(readonly slug: string, readonly hold: FactsHold) {
+    super(hold === 'excluded_conversation' ? `${slug} is an excluded conversation` : `the conversation exclusions could not be checked for ${slug}`);
+    this.name = 'PageHeldError';
+  }
+}
 
 /** What one window's extraction needs from the run. */
 export interface ConversationWindowRun {
@@ -39,6 +48,8 @@ export interface ConversationWindowRun {
   extractor?: (input: ExtractInput) => Promise<ExtractedFact[]>;
   /** Skip per-fact embedding calls (e.g. incremental sync with --no-embed). */
   noEmbed?: boolean;
+  /** gbrain#13603: whether the page's text may go to a model, asked right before every call. */
+  maySend: (page: Page) => FactsSendCheck;
   /** The run's counters: slot tagging and shadow-mode scrubber telemetry. */
   result: { slot_tagging_failed?: number; windows_would_noise_skip?: number; shadow_stripped_bytes?: number };
   /** GST-5464: resolved agent noise scrubber mode for this run. */
@@ -91,13 +102,17 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   if (projected.noiseSkipped) return { extracted: 0, rows: [], resolution: emptySaveTimeResolutionCounts(), noiseSkipped: true };
   const noiseScrubbed = scrubberMode === 'on' && projected.droppedTurns > 0;
   const deliveryText = scrubberMode === 'on' ? projected.modelText : text;
-  const input: ExtractInput = { turnText: deliveryText, sessionId, source: CONVERSATION_FACTS_SOURCE_PREFIX, engine: run.engine, abortSignal: run.signal,
+  const maySend = run.maySend(page);
+  const input: ExtractInput = { turnText: deliveryText, maySend, sessionId, source: CONVERSATION_FACTS_SOURCE_PREFIX, engine: run.engine, abortSignal: run.signal,
     entityHints, entityHintsCap: CONVERSATION_ENTITY_HINTS_CAP, ...(owner.label !== null ? { owner: { label: owner.label, entity: owner.entity, ...(owner.names ? { names: owner.names } : {}) } } : {}), ...(run.noEmbed ? { embedding: null } : {}) };
   if (run.extractor) {
+    const decision = await maySend();
+    if (decision !== 'send') throw new PageHeldError(page.slug, decision);
     extracted = await run.extractor(input);
   } else {
     const extraction = await extractFactsFromTurnWithOutcome({ ...input, observationDate: segmentObservationDate(page, seg.startIso) });
     if (!extraction.ok) {
+      if (isFactsHold(extraction.reason)) throw new PageHeldError(page.slug, extraction.reason);
       if (extraction.error instanceof BudgetExhausted) throw extraction.error;
       const detail = extraction.error instanceof Error ? `: ${extraction.error.message}` : '';
       throw Object.assign(new Error(`segment ${seg.startIso}..${seg.endIso} extraction failed (${extraction.reason})${detail}`,

@@ -8,6 +8,7 @@
  * Gateway chat-transport test seam — no API key, no network.
  */
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../src/core/ai/gateway.ts';
 import type { ChatResult } from '../src/core/ai/gateway.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -39,7 +40,7 @@ const configEngine = (config: Record<string, string>) =>
 describe('extractor confidence', () => {
   test('a numeric-string confidence is the stated value, not maximum certainty', async () => {
     reply([{ fact: 'might move to Berlin', kind: 'belief', confidence: '0.3', notability: 'medium' }]);
-    const facts = await extractFactsFromTurn({ turnText: 'a hedged turn', source: 'test:confidence' });
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT, turnText: 'a hedged turn', source: 'test:confidence' });
     expect(facts.map(f => f.confidence)).toEqual([0.3]);
   });
 
@@ -49,7 +50,7 @@ describe('extractor confidence', () => {
       { fact: 'likes tea', kind: 'preference', notability: 'medium' },
       { fact: 'works at Acme', kind: 'fact', confidence: 'very', notability: 'medium' },
     ]);
-    const facts = await extractFactsFromTurn({
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'a turn', source: 'test:confidence', embedding: null,
       engine: configEngine({ 'facts.extraction_missing_confidence': '0.5' }),
     });
@@ -58,7 +59,7 @@ describe('extractor confidence', () => {
 
   test('without the opt-in, a missing confidence keeps the legacy 1.0', async () => {
     reply([{ fact: 'likes tea', kind: 'preference', notability: 'medium' }]);
-    const facts = await extractFactsFromTurn({ turnText: 'a turn', source: 'test:confidence', embedding: null, engine: configEngine({}) });
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT, turnText: 'a turn', source: 'test:confidence', embedding: null, engine: configEngine({}) });
     expect(facts.map(f => f.confidence)).toEqual([1]);
   });
 });

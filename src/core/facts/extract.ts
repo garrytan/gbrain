@@ -27,7 +27,8 @@ import { observationDateLine, observationDateRule, parseExtractedEventDate, type
 import { chat, embedOne, isAvailable, getEmbeddingModel } from '../ai/gateway.ts';
 import { classifyGlobalLlmError, UNPARSEABLE_RESPONSE_CODE } from '../ai/errors.ts';
 import { stripReasoningBlocks } from '../llm-json.ts';
-import type { ChatResult } from '../ai/gateway.ts';
+import type { ChatOpts, ChatResult } from '../ai/gateway.ts';
+import type { FactsHold, FactsSendCheck } from './exclusions.ts';
 import { INJECTION_PATTERNS, restoreNeutralized } from '../think/sanitize.ts';
 import { resolveModelDetailed, type ResolveSource } from '../model-config.ts';
 import { normalizeModelId, splitProviderModelId } from '../model-id.ts';
@@ -271,6 +272,8 @@ export interface FactEmbeddingSignature { model: string; dimensions: number; }
 
 export interface ExtractInput {
   turnText: string;
+  /** gbrain#13603: asked right before every model call; anything but `send` means the text is not sent (facts/exclusions.ts). */
+  maySend: FactsSendCheck;
   /** Opaque session id (MCP _meta.session_id, CLI --session, or null). */
   sessionId?: string | null;
   /** Existing canonical entity slugs the agent already resolved (D4 hint). */
@@ -544,7 +547,8 @@ export type ExtractFailureReason =
   | 'content_filter'
   | 'non_terminal_stop'
   | 'malformed_output'
-  | 'truncated_output';
+  | 'truncated_output'
+  | FactsHold;
 
 export type ExtractFactsOutcome =
   | { ok: true; facts: ExtractedFact[] }
@@ -655,6 +659,17 @@ async function isJunkCandidateWithScrubber(
   return { junk: cache.value.mode === 'on' };
 }
 
+/** Who is speaking, for the prompt: the agent that wrote the user turns, or the brain's owner. */
+function speakerNote(input: ExtractInput): string {
+  return input.userSpeaker
+    ? `The user turns below were written by the automated agent "${input.userSpeaker}", not by the brain's owner: phrase their claims as "Agent ${input.userSpeaker} …" and attribute them "other".\n`
+    : input.owner
+      ? input.owner.names?.length
+        ? `The brain's owner is the speaker labelled ${JSON.stringify(input.owner.label)} in this conversation, also known as ${input.owner.names.map(n => JSON.stringify(n)).join(', ')}. Set entity to ${JSON.stringify(input.owner.entity)} for that speaker's first-person claims about themselves and for what other speakers say about the owner under any of those names. A speaker with another label is never the owner, even when its name looks like one of these.\n`
+        : `The brain's owner is the speaker labelled ${JSON.stringify(input.owner.label)} in this conversation. Set entity to ${JSON.stringify(input.owner.entity)} for that speaker's first-person claims about themselves.\n`
+      : '';
+}
+
 /** Strict extraction contract for callers that persist completion authority. */
 export async function extractFactsFromTurnWithOutcome(
   input: ExtractInput,
@@ -711,25 +726,25 @@ export async function extractFactsFromTurnWithOutcome(
     : buildExtractorSystem(admitsLow, variant);
   const responseSchema = factsResponseSchema(variant);
   const dateLine = variant.dateGrounding ? `${observationDateLine(input.observationDate ?? null)}\n` : '';
-  const speakerLine = input.userSpeaker
-    ? `The user turns below were written by the automated agent "${input.userSpeaker}", not by the brain's owner: phrase their claims as "Agent ${input.userSpeaker} …" and attribute them "other".\n`
-    : input.owner
-      ? input.owner.names?.length
-        ? `The brain's owner is the speaker labelled ${JSON.stringify(input.owner.label)} in this conversation, also known as ${input.owner.names.map(n => JSON.stringify(n)).join(', ')}. Set entity to ${JSON.stringify(input.owner.entity)} for that speaker's first-person claims about themselves and for what other speakers say about the owner under any of those names. A speaker with another label is never the owner, even when its name looks like one of these.\n`
-        : `The brain's owner is the speaker labelled ${JSON.stringify(input.owner.label)} in this conversation. Set entity to ${JSON.stringify(input.owner.entity)} for that speaker's first-person claims about themselves.\n`
-      : '';
+  const speakerLine = speakerNote(input);
   const userContent = `${dateLine}${speakerLine}<turn>\n${cleaned}\n</turn>\n\nExtract up to ${cap} facts.${
     input.entityHints && input.entityHints.length
       ? ` Known entity slugs the user already mentioned: ${input.entityHints.slice(0, input.entityHintsCap ?? ENTITY_HINTS_CAP).join(', ')}.`
       : ''
   }`;
   let result: ChatResult;
+  const held: { by?: FactsHold } = {};
+  const send = async (request: ChatOpts): Promise<ChatResult> => {
+    const decision = await input.maySend();
+    if (decision !== 'send') { held.by = decision; throw new Error(`not sent: ${decision}`); }
+    return chat(request);
+  };
   // The cap the last call was actually sent at. When the truncation retry
   // escalates to maxTokens*2, the malformed-output retry below must re-send
   // at the escalated cap — re-sending at 1x would just re-truncate.
   let effectiveMaxTokens = maxTokens;
   try {
-    result = await chat({
+    result = await send({
       model,
       system: extractorSystem,
       messages: [{ role: 'user', content: userContent }],
@@ -752,7 +767,7 @@ export async function extractFactsFromTurnWithOutcome(
         `(model=${model}); retrying once at ${maxTokens * 2}\n`,
       );
       effectiveMaxTokens = maxTokens * 2;
-      result = await chat({
+      result = await send({
         model,
         system: extractorSystem,
         messages: [{ role: 'user', content: userContent }],
@@ -773,6 +788,7 @@ export async function extractFactsFromTurnWithOutcome(
   } catch (err) {
     // Re-throw aborts. Strict callers receive a failure outcome; the historical
     // wrapper below converts that outcome to [] for best-effort call sites.
+    if (held.by) return { ok: false, reason: held.by, model };
     rethrowIfAborted(input.abortSignal, 'facts extract aborted');
     if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
     return { ok: false, reason: 'provider_error', model, error: err };
@@ -797,7 +813,7 @@ export async function extractFactsFromTurnWithOutcome(
     try {
       // No cacheSystem: the appended note makes this system block differ from
       // every other call's, so a cache write here would never be read.
-      result = await chat({
+      result = await send({
         model,
         system: `${extractorSystem}\nThe previous attempt returned invalid JSON or an invalid facts schema. ` +
           'Return exactly one valid JSON object and no prose.',
@@ -807,6 +823,7 @@ export async function extractFactsFromTurnWithOutcome(
         responseSchema,
       });
     } catch (err) {
+      if (held.by) return { ok: false, reason: held.by, model };
       rethrowIfAborted(input.abortSignal, 'facts extract aborted');
       if (isAbort(err) || isAIInvocationPolicyError(err)) throw err;
       return { ok: false, reason: 'provider_error', model, error: err };

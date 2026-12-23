@@ -240,7 +240,7 @@ export function compileExcludePatterns(patterns: string[] | undefined): RegExp[]
  * any transcript content: the patterns exist precisely because the matching
  * files are sensitive.
  */
-const CHANGE_EXCLUSIONS = `dream.synthesize.exclude_patterns adds your own words, dream.synthesize.disabled_default_exclusions '["medical"]' turns a built-in one off`;
+export const CHANGE_EXCLUSIONS = `dream.synthesize.exclude_patterns adds your own words, dream.synthesize.disabled_default_exclusions '["medical"]' turns a built-in one off`;
 
 class ExcludeTally {
   private excluded = 0;

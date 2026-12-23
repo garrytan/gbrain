@@ -17,6 +17,7 @@
  * Runs on PGLite; also on Postgres when DATABASE_URL is set (testBackends).
  */
 import { spoolPath } from './helpers/corpus-spool.ts';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -125,7 +126,7 @@ async function managedCorpus(engine: BrainEngine, dir: string, opts: { drifted?:
   const pipelineCtx: FactsBackstopCtx = { engine, sourceId, sessionId: `sweep:corpus:${basename(sessionFile)}`, source: 'sweep:corpus', mode: 'inline',
     remote: false, reAdmitFileRefusals: true };
   const firstWindow = planCorpusWindows(parseCorpusTurns(raw), { turn: 0, offset: 0 })[0].text;
-  const replay = () => runFactsPipeline(firstWindow, pipelineCtx);
+  const replay = () => runFactsPipeline(firstWindow, { maySend: REQUESTED_TEXT, ...pipelineCtx });
   return { sourceId, sweep, quiet, requests, facts, replay, repair: () => writeFileSync(pageFile, pristine), off: () => engine.setConfig('memory.auto_writeback', 'off') };
 }
 

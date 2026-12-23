@@ -109,6 +109,8 @@ import { formatSaveTimeResolutionCounts } from '../core/entities/resolve-on-save
 import { conversationEntityHints } from '../core/facts/conversation-entity-hints.ts';
 import { rethrowIfAborted } from '../core/abort-check.ts';
 import { nonExtractableAuditFact, outcomeSession, regularPageVersionToken, terminalAuditFact, type DeclinedWindow } from '../core/facts/conversation-window-extract.ts';
+import type { FactsSendCheck } from '../core/facts/exclusions.ts';
+import { CHANGE_EXCLUSIONS, admitPage, loadConversationExclusions, skipExcludedPage, storedPageCheck, withoutExcludedPages } from '../core/facts/conversation-page-exclusions.ts';
 export { segmentObservationDate } from '../core/facts/conversation-window-extract.ts';
 import { processSegmentedConversationPage, type GrammarPreview } from '../core/facts/conversation-incremental.ts';
 import { countDryRunWholePageWindows, filterCronExcludedPages, mergeNoiseResultCounts, parseIncludeCronFlag, printNoiseSummaryLines, resolveConversationNoisePolicy, shouldReopenNoiseOutcome, skipCronPageByPolicy, type ConversationNoisePolicy } from '../core/facts/conversation-noise-policy.ts';
@@ -317,6 +319,8 @@ export interface ExtractConversationFactsResult {
   pages_skipped_since: number;
   pages_skipped_too_large: number;
   pages_skipped_disappeared: number;
+  /** gbrain#13603: excluded conversations, recorded per page; nothing of them was sent. */
+  pages_skipped_excluded?: number;
   /** Fresh terminal outcomes skipped before parsing or model work. */
   pages_skipped_completed: number;
   /** Fresh scanned-not-extractable outcomes skipped before parser work. */
@@ -704,6 +708,9 @@ interface ExtractCoreState {
   llmFallbackModel: string | null;
   scrubberMode: ConversationNoisePolicy['scrubberMode'];
   noisePolicy: ConversationNoisePolicy;
+  maySend: (page: Page) => FactsSendCheck;
+  /** The parser input read for a page, when it isn't the page's own text (a raw transcript file). */
+  parsedInput: WeakMap<Page, string>;
 }
 
 function cpMapKey(sourceId: string, slug: string): string {
@@ -934,6 +941,7 @@ async function processPage(
     parseResult.phase === 'no_match' &&
     state.llmFallbackModel
   ) {
+    await admitPage(state, page);
     const fallbackMessages = await runLlmFallback({
       modelStr: state.llmFallbackModel,
       body,
@@ -1168,6 +1176,7 @@ export async function runExtractConversationFactsCore(
   }
 
   const types = await resolveTypesFromConfig(engine, opts.types);
+  await loadConversationExclusions(engine); // gbrain#13603: rules that cannot be read end the run here
   const strictEligibility = await requireParseableConversationFlag(engine);
   const factVisibility = await resolveDefaultVisibility(engine);
   const dryRun = !!opts.dryRun;
@@ -1203,7 +1212,8 @@ export async function runExtractConversationFactsCore(
   const state: ExtractCoreState = {
     result, engine, sourceId, managed, dryRun, force: opts.force ?? false, sleepMs, segmentLimit, types, factVisibility, signal,
     extractor: opts.extractor, noEmbed: opts.noEmbed, disableSidecarRead: opts.disableSidecarRead,
-    cpMap: new Map(), llmFallbackModel, scrubberMode: noisePolicy.scrubberMode, noisePolicy,
+    cpMap: new Map(), llmFallbackModel, scrubberMode: noisePolicy.scrubberMode, noisePolicy, parsedInput: new WeakMap(),
+    maySend: page => storedPageCheck(state, page),
   };
 
   // Run body. Either inside the externally-provided tracker scope (no
@@ -1259,6 +1269,7 @@ export async function runExtractConversationFactsCore(
             // which page snapshot it describes. Clear it and replay safely;
             // delete-orphans-first makes that replay deterministic.
             if (skipCronPageByPolicy(currentPage, state.noisePolicy, state.result)) return { newEndIso: null };
+            await admitPage(state, currentPage, { clearRecord: !dryRun });
             state.cpMap.delete(cpMapKey(sourceId, currentPage.slug));
             if (isSegmentedPage(currentPage) && !state.managed && !hasRawTranscriptSidecar(currentPage)) {
               const { newestEnd } = await processSegmentedConversationPage(state, currentPage, { gapMinutes: pageSegmentGapMinutes(currentPage) ?? null, sinceIso: opts.sinceIso, retryFailed: opts.force, grammar: opts.grammar });
@@ -1266,11 +1277,13 @@ export async function runExtractConversationFactsCore(
               return { newEndIso: newestEnd };
             }
         const snapshot = await preparePageSnapshot(engine, currentPage, { allowSidecar: !state.disableSidecarRead });
+        if (hasRawTranscriptSidecar(currentPage)) state.parsedInput.set(currentPage, snapshot.body);
         return processPage(state, snapshot, opts.sinceIso);
       };
-      if (dryRun) { await runLockedBody(); return; }
+      const runBody = () => runLockedBody().catch(error => skipExcludedPage(state, error));
+      if (dryRun) { await runBody(); return; }
       try {
-        await withRefreshingLock(engine, lockId, runLockedBody, { ttlMinutes: PER_PAGE_LOCK_TTL_MINUTES }).then(() => undefined);
+        await withRefreshingLock(engine, lockId, runBody, { ttlMinutes: PER_PAGE_LOCK_TTL_MINUTES }).then(() => undefined);
       } catch (err) {
         if (err instanceof LockUnavailableError) {
           // D6: skip-and-continue. Page stays in backlog; next
@@ -1358,6 +1371,9 @@ export async function runExtractConversationFactsCore(
               return false;
             });
           }
+
+          // An excluded page has no durable outcome, so it would take a place under --limit in every run.
+          if (opts.limit) claimable = await withoutExcludedPages(state, claimable);
 
           // Apply --limit after durable filtering. The limit caps pages that
           // need work, not already-completed pages scanned to find that work.
@@ -1820,6 +1836,7 @@ export async function runExtractConversationFacts(
       aggregate.pages_skipped_insufficient_turns += perSource.pages_skipped_insufficient_turns;
       aggregate.pages_skipped_since += perSource.pages_skipped_since;
       aggregate.pages_skipped_too_large += perSource.pages_skipped_too_large;
+      if (perSource.pages_skipped_excluded) aggregate.pages_skipped_excluded = (aggregate.pages_skipped_excluded ?? 0) + perSource.pages_skipped_excluded;
       aggregate.pages_skipped_disappeared += perSource.pages_skipped_disappeared;
       aggregate.pages_skipped_completed += perSource.pages_skipped_completed;
       aggregate.pages_skipped_non_extractable += perSource.pages_skipped_non_extractable;
@@ -1890,6 +1907,7 @@ export async function runExtractConversationFacts(
       console.log(`  Skipped ${aggregate.pages_skipped} page(s) without eligible segments or outside the selected types:`);
       console.log(`    ${aggregate.pages_skipped_unparsed} with no parseable speaker turns (retryable); ${aggregate.pages_skipped_type_mismatch} with a type mismatch; ${aggregate.pages_skipped_insufficient_turns} with insufficient turns; ${aggregate.pages_skipped_since} with no eligible segments after --since; ${aggregate.pages_skipped_unrecognized_speaker} declined for speaker attribution.`);
     }
+    if (aggregate.pages_skipped_excluded) console.log(`  Left out ${aggregate.pages_skipped_excluded} excluded conversation(s); nothing of them was sent. ${CHANGE_EXCLUSIONS}.`);
     if (aggregate.pages_skipped_too_large > 0) {
       console.log(`  Skipped ${aggregate.pages_skipped_too_large} page(s) exceeding ${MAX_PAGE_BODY_BYTES / 1024 / 1024}MB body cap.`);
     }

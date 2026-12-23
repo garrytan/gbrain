@@ -122,6 +122,25 @@ async function resolveTranscriptPath(
   return null;
 }
 
+/** The text of the page's `raw_transcript` file; null without one, or when it is missing, empty or outside the source's folder. */
+export async function readRawTranscriptSidecar(engine: BrainEngine, page: Page): Promise<string | null> {
+  const rawTranscript = extractRawTranscriptPath(page);
+  if (!rawTranscript) return null;
+  const resolved = await resolveTranscriptPath(engine, page, rawTranscript);
+  if (!resolved) {
+    // Refusal is loud but class-only: never echo the attempted path
+    // (existence-oracle discipline) — frontmatter is untrusted data.
+    console.warn(
+      '[conversation-parser] raw_transcript refused (containment); falling back to summary body',
+    );
+    return null;
+  }
+  if (!existsSync(resolved)) return null;
+  const { size, mtimeMs } = statSync(resolved);
+  if (size > CONVERSATION_BODY_MAX_BYTES) throw new ConversationBodyTooLargeError(size, mtimeMs);
+  return readFileSync(resolved, 'utf8').trim() || null;
+}
+
 /** The parser input: the `raw_transcript` sidecar when it resolves and is non-empty, else the summary body. Throws ConversationBodyTooLargeError for an oversized sidecar. */
 export async function readConversationBodyForParsing(
   engine: BrainEngine,
@@ -142,23 +161,8 @@ export async function readConversationInput(
   page: Page,
   opts: { priorFacts?: () => Promise<number>; allowSidecar?: boolean } = {},
 ): Promise<SegmentedConversationInput & { sidecar?: true }> {
-  const rawTranscript = opts.allowSidecar === false ? null : extractRawTranscriptPath(page);
-  if (rawTranscript) {
-    const resolved = await resolveTranscriptPath(engine, page, rawTranscript);
-    if (resolved && existsSync(resolved)) {
-      const { size, mtimeMs } = statSync(resolved);
-      if (size > CONVERSATION_BODY_MAX_BYTES) throw new ConversationBodyTooLargeError(size, mtimeMs);
-      const rawBody = readFileSync(resolved, 'utf8').trim();
-      if (rawBody.length > 0) return { body: rawBody, sidecar: true };
-    }
-    if (!resolved) {
-      // Refusal is loud but class-only: never echo the attempted path
-      // (existence-oracle discipline) — frontmatter is untrusted data.
-      console.warn(
-        '[conversation-parser] raw_transcript refused (containment); falling back to summary body',
-      );
-    }
-  }
+  const sidecar = opts.allowSidecar === false ? null : await readRawTranscriptSidecar(engine, page);
+  if (sidecar !== null) return { body: sidecar, sidecar: true };
   if (!isSegmentedPage(page)) return { body: readSummaryBody(page) };
   const totalBytes = Number(page.body_bytes);
   const priorFacts = totalBytes > CONVERSATION_WINDOW_BYTES ? await opts.priorFacts?.() ?? 0 : 0;

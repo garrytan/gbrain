@@ -8,6 +8,7 @@
  * Uses fresh synthetic placeholders only. Keyless, no network, PGLite with no git repository.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { __setChatTransportForTests, configureGateway, resetGateway, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
 import { buildExtractorSystem, extractFactsFromTurnWithOutcome, selectCandidatesWithinCap } from '../src/core/facts/extract.ts';
@@ -119,7 +120,7 @@ describe('Bug 1: extractor prompt priority and deterministic cap selection', () 
       },
     ];
     __setChatTransportForTests(async () => reply(JSON.stringify({ facts: rawFacts })));
-    const outcome = await extractFactsFromTurnWithOutcome({
+    const outcome = await extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT,
       turnText: 'user (2026-02-09T10:00:00Z): Household chat with Alice Example moved to City B.',
       source: 'cli:extract-conversation-facts',
       embedding: null,
@@ -576,7 +577,7 @@ describe('Bugs 2 & 3 (PGLite integration): cross-entity readSlotHistory, tagSlot
       ...Array.from({ length: 10 }, (_, i) => ({ fact: `Acme Corp updated partner ${i}.`, kind: 'fact', entity: 'Acme Corp', confidence: 0.9, notability: 'medium', attributed_to: 'user' })),
     ];
     __setChatTransportForTests(async () => reply(JSON.stringify({ facts: mixedFacts })));
-    const highOnlyRes = await extractFactsFromTurnWithOutcome({
+    const highOnlyRes = await extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT,
       turnText: 'User decided to bootstrap the company and mentioned Acme Corp updates.',
       source: 'test:gst5166',
       engine,

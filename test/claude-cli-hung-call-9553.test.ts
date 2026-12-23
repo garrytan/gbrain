@@ -9,6 +9,7 @@
  * through gateway chat() to ClaudeCliLanguageModel.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -50,7 +51,7 @@ async function race(abortSignal?: AbortSignal): Promise<{ settled: 'timeout' | '
   configureGateway({ chat_model: MODEL, env: {} });
   return withEnv({ GBRAIN_CLAUDE_CLI_BIN: stubBin }, async () => {
     const started = Date.now();
-    const call = extractFactsFromTurnWithOutcome({
+    const call = extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT,
       turnText: 'alice-example said acme-example closed its seed round last week.',
       source: 'test:9553',
       model: MODEL,

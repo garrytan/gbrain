@@ -15,6 +15,7 @@
  * Seams: gateway chat transport stub; in-memory PGLite.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../../src/core/facts/exclusions.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../../src/core/ai/gateway.ts';
 import type { ChatOpts, ChatResult } from '../../src/core/ai/gateway.ts';
 import { extractFactsFromTurnWithOutcome, parseExtractorJson } from '../../src/core/facts/extract.ts';
@@ -55,7 +56,7 @@ describe('extractor field', () => {
   async function run(variant: { attribution?: boolean }) {
     const seen: ChatOpts[] = [];
     __setChatTransportForTests(async (opts) => { seen.push(opts); return chatResult(JSON.stringify(reply)); });
-    const outcome = await extractFactsFromTurnWithOutcome({ turnText: 'User: any hostel near the center?\nAssistant: Try the Harbor Hostel.', source: 'test:attribution', variant, embedding: null });
+    const outcome = await extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT, turnText: 'User: any hostel near the center?\nAssistant: Try the Harbor Hostel.', source: 'test:attribution', variant, embedding: null });
     return { seen, facts: outcome.ok ? outcome.facts : [] };
   }
 

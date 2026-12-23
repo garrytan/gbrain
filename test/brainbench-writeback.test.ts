@@ -5,6 +5,7 @@
  * provenance read-back.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import {
   __setChatTransportForTests,
   __setEmbedTransportForTests,
@@ -51,10 +52,10 @@ describe('makeGoldExtractor', () => {
   test('emits exactly the gold facts whose source turn appears in the segment text', async () => {
     const extractor = makeGoldExtractor(wb.fixture, wb.gold);
     const turn3 = wb.fixture.turns.find((t) => t.turn_id === 3)!;
-    const out = await extractor({ turnText: `header\n${turn3.text}\nmore`, source: 'cli:x' });
+    const out = await extractor({ maySend: REQUESTED_TEXT, turnText: `header\n${turn3.text}\nmore`, source: 'cli:x' });
     expect(out.length).toBe(1);
     expect(out[0].entity_slug).toBe('people/alice-example');
-    const none = await extractor({ turnText: 'unrelated segment text', source: 'cli:x' });
+    const none = await extractor({ maySend: REQUESTED_TEXT, turnText: 'unrelated segment text', source: 'cli:x' });
     expect(none.length).toBe(0);
   }, 30_000);
 });

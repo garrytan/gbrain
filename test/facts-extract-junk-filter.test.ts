@@ -16,6 +16,7 @@
  */
 
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import {
   configureGateway,
   resetGateway,
@@ -237,7 +238,7 @@ describe('extraction_prompt_appendix — composes with BOTH prompt variants (#38
         facts: [{ fact: 'user gave up alcohol', kind: 'commitment', notability: 'high' }],
       }), 'end');
     });
-    await extractFactsFromTurn({
+    await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'I gave up alcohol.',
       source: 'test:appendix-wiring',
       engine,
@@ -276,7 +277,7 @@ describe('extraction_junk_filter — end-to-end gate + kill-switch (#3852)', () 
 
   test('junk candidates are dropped from the extraction result (default on)', async () => {
     __setChatTransportForTests(async () => chatResult(MIXED_JSON, 'end'));
-    const facts = await extractFactsFromTurn({
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'a work-session turn',
       source: 'test:junk-gate',
       engine: stubEngine({}),
@@ -298,7 +299,7 @@ describe('extraction_junk_filter — end-to-end gate + kill-switch (#3852)', () 
       ],
     });
     __setChatTransportForTests(async () => chatResult(json, 'end'));
-    const facts = await extractFactsFromTurn({
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'a work-session turn',
       source: 'test:junk-gate-commitment',
       engine: stubEngine({}),
@@ -310,7 +311,7 @@ describe('extraction_junk_filter — end-to-end gate + kill-switch (#3852)', () 
 
   test('kill-switch: facts.extraction_junk_filter=false lets everything through', async () => {
     __setChatTransportForTests(async () => chatResult(MIXED_JSON, 'end'));
-    const facts = await extractFactsFromTurn({
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'a work-session turn',
       source: 'test:junk-gate-off',
       engine: stubEngine({ 'facts.extraction_junk_filter': 'false' }),
@@ -320,7 +321,7 @@ describe('extraction_junk_filter — end-to-end gate + kill-switch (#3852)', () 
 
   test('no engine (best-effort callers) still defaults the gate ON', async () => {
     __setChatTransportForTests(async () => chatResult(MIXED_JSON, 'end'));
-    const facts = await extractFactsFromTurn({
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'a work-session turn',
       source: 'test:junk-gate-engineless',
     });

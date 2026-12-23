@@ -12,6 +12,7 @@
  * Seams: gateway chat transport stub (no provider call).
  */
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../../src/core/facts/exclusions.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../../src/core/ai/gateway.ts';
 import type { ChatOpts, ChatResult } from '../../src/core/ai/gateway.ts';
 import { buildExtractorSystem, extractFactsFromTurnWithOutcome, getExtractorVariant, isConsumerDateGroundingOn } from '../../src/core/facts/extract.ts';
@@ -40,7 +41,7 @@ afterAll(() => {
 async function run(variant: { dateGrounding?: boolean; attribution?: boolean }, reply: unknown, observationDate: { date: string; source: 'filename' } | null = null) {
   const seen: ChatOpts[] = [];
   __setChatTransportForTests(async (opts) => { seen.push(opts); return chatResult(JSON.stringify(reply)); });
-  const outcome = await extractFactsFromTurnWithOutcome({
+  const outcome = await extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT,
     turnText: 'User (2026-03-10): I flew to Lisbon last week.', source: 'test:grounding', variant, observationDate, embedding: null,
   });
   return { seen, outcome };

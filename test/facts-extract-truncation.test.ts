@@ -13,6 +13,7 @@
  * Uses the gateway chat-transport test seam — no API key, no network.
  */
 import { afterAll, describe, test, expect, beforeEach } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import {
   configureGateway,
   resetGateway,
@@ -88,7 +89,7 @@ describe('extractFactsFromTurn truncation handling (#2113)', () => {
       seen.push(opts);
       return chatResult(GOOD_JSON, 'end');
     });
-    const facts = await extractFactsFromTurn({
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'I gave up alcohol.',
       source: 'test:truncation',
     });
@@ -106,7 +107,7 @@ describe('extractFactsFromTurn truncation handling (#2113)', () => {
         ? chatResult('{"facts":[{"fact":"user gave up alco', 'length')
         : chatResult(GOOD_JSON, 'end');
     });
-    const facts = await extractFactsFromTurn({
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'I gave up alcohol.',
       source: 'test:truncation',
     });
@@ -122,7 +123,7 @@ describe('extractFactsFromTurn truncation handling (#2113)', () => {
       calls++;
       return chatResult('{"facts":[{"fac', 'length');
     });
-    const facts = await extractFactsFromTurn({
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'I gave up alcohol.',
       source: 'test:truncation',
     });
@@ -141,7 +142,7 @@ describe('extractFactsFromTurn malformed-output retry', () => {
         : chatResult(GOOD_JSON, 'end');
     });
 
-    const facts = await extractFactsFromTurn({
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'I gave up alcohol.',
       source: 'test:malformed-retry',
     });
@@ -165,7 +166,7 @@ describe('extractFactsFromTurn malformed-output retry', () => {
       return chatResult(GOOD_JSON, 'end');
     });
 
-    const facts = await extractFactsFromTurn({
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'I gave up alcohol.',
       source: 'test:escalated-cap',
     });
@@ -182,7 +183,7 @@ describe('extractFactsFromTurn malformed-output retry', () => {
       return chatResult('{"facts":[{"kind":"fact"}]}', 'end');
     });
 
-    const facts = await extractFactsFromTurn({
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'I gave up alcohol.',
       source: 'test:malformed-retry',
     });

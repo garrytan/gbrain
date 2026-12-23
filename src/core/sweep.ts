@@ -740,6 +740,47 @@ async function writeCorpusSkipSidecar(full: string, skipped: string): Promise<vo
   await writeFile(full + CORPUS_INGESTED_SUFFIX, JSON.stringify({ ingested_at: new Date().toISOString(), skipped }) + '\n');
 }
 
+interface CorpusCandidate { base: string; name: string; location: 'spool' | 'legacy'; label: string }
+
+/** The files this pass may take up, and those the current exclusions already kept out (#13603), which don't fill the batch. */
+async function listCorpusFiles(
+  folders: Array<[base: string, location: CorpusCandidate['location']]>,
+  opts: { batchLimit: number; overBudget: () => boolean; fingerprint: string | null; rules: string | null; parkedAt: number },
+): Promise<{ candidates: CorpusCandidate[]; excluded: CorpusCandidate[]; alreadyIngested: number }> {
+  const { CORPUS_EXCLUDED_SUFFIX, CORPUS_SPOOL_SUBDIR } = await import('./context/corpus-segments.ts');
+  const { heldUnderRules } = await import('./facts/exclusions.ts');
+  const windows = await import('./context/corpus-windows.ts');
+  const candidates: CorpusCandidate[] = [];
+  const deferred: CorpusCandidate[] = [];
+  const excluded: CorpusCandidate[] = [];
+  let alreadyIngested = 0;
+  for (const [base, location] of folders) {
+    let entries: string[];
+    try {
+      entries = await readdir(base);
+    } catch {
+      continue; // no corpus dir = nothing to ingest (not an error)
+    }
+    // ONE readdir feeds both the .txt listing and the sidecar checks.
+    const entrySet = new Set(entries);
+    const candidate = (name: string): CorpusCandidate => ({ base, name, location, label: location === 'spool' ? join(CORPUS_SPOOL_SUBDIR, name) : name });
+    const txtFiles: string[] = [];
+    for (const name of entries.filter(n => n.endsWith('.txt')).sort()) {
+      if (entrySet.has(name + CORPUS_EXCLUDED_SUFFIX) && await heldUnderRules(join(base, name), opts.rules)) excluded.push(candidate(name));
+      else txtFiles.push(name);
+    }
+    if (txtFiles.length === 0) continue;
+    // #5887: finished files re-enter when changed since their `.progress`.
+    const picked = await windows.selectCorpusCandidates(base, txtFiles, entrySet, opts.batchLimit - candidates.length, opts.overBudget,
+      (full) => windows.corpusFileParked(full, opts.fingerprint, opts.parkedAt));
+    alreadyIngested += picked.alreadyIngested;
+    candidates.push(...picked.candidates.map(candidate));
+    deferred.push(...picked.deferred.map(candidate));
+  }
+  candidates.push(...deferred.slice(0, Math.max(0, opts.batchLimit - candidates.length)));
+  return { candidates, excluded, alreadyIngested };
+}
+
 async function runCorpusIngestPass(
   engine: BrainEngine,
   ctx: PassCtx & {
@@ -761,39 +802,22 @@ async function runCorpusIngestPass(
 
   // #6268: source-stamped files live in the spool subdirectory (listed
   // first); top-level files are the legacy, unstamped corpus.
-  const { CORPUS_SPOOL_SUBDIR, corpusSpoolDir, parseWbFileName, selfCaptureSidecarJson, corpusFileSessionId, corpusFileCompletion, corpusFileFinished, CORPUS_WINDOW_FAILURE_CAP } = await import('./context/corpus-segments.ts');
+  const { corpusSpoolDir, parseWbFileName, selfCaptureSidecarJson, corpusFileSessionId, corpusFileCompletion, corpusFileFinished, CORPUS_WINDOW_FAILURE_CAP, noteFactsSwitch } = await import('./context/corpus-segments.ts');
   const { extractableCorpusText } = await import('./context/ambient-recall-strip.ts');
   const spoolDir = corpusSpoolDir(dir);
   const windows = await import('./context/corpus-windows.ts');
-  type Candidate = { base: string; name: string; location: 'spool' | 'legacy'; label: string };
-  const candidates: Candidate[] = [];
-  const deferred: Candidate[] = [];
+  const { exclusionRules, sessionGate } = await import('./facts/exclusions.ts');
+  const rules = await exclusionRules(engine);
+  const { isFactsExtractionEnabled } = await import('./facts/extract.ts');
+  const factsEnabled = await isFactsExtractionEnabled(engine);
+  noteFactsSwitch(dir, factsEnabled);
   // #6785: a capped window re-arms once when this fingerprint changed since its last failure.
   const { extractionConfigFingerprint } = await import('./facts/extraction-availability.ts');
   const fingerprint = await extractionConfigFingerprint(engine).catch(() => null);
 
-  const parkedAt = now();
-  for (const [base, location] of [[spoolDir, 'spool'], [dir, 'legacy']] as const) {
-    let entries: string[];
-    try {
-      entries = await readdir(base);
-    } catch {
-      continue; // no corpus dir = nothing to ingest (not an error)
-    }
-    // ONE readdir feeds both the .txt listing and the sidecar checks.
-    const entrySet = new Set(entries);
-    const txtFiles = entries.filter(n => n.endsWith('.txt')).sort();
-    if (txtFiles.length === 0) continue;
-    // #5887: finished files re-enter when changed since their `.progress`.
-    const picked = await windows.selectCorpusCandidates(base, txtFiles, entrySet, batchLimit - candidates.length, overBudget,
-      (full) => windows.corpusFileParked(full, fingerprint, parkedAt));
-    skip('already_ingested', picked.alreadyIngested);
-    const label = (name: string) => location === 'spool' ? join(CORPUS_SPOOL_SUBDIR, name) : name;
-    for (const name of picked.candidates) candidates.push({ base, name, location, label: label(name) });
-    for (const name of picked.deferred) deferred.push({ base, name, location, label: label(name) });
-  }
-  candidates.push(...deferred.slice(0, Math.max(0, batchLimit - candidates.length)));
-  if (candidates.length === 0) return;
+  const { candidates, excluded, alreadyIngested } = await listCorpusFiles([[spoolDir, 'spool'], [dir, 'legacy']], { batchLimit, overBudget, fingerprint, rules, parkedAt: now() });
+  skip('already_ingested', alreadyIngested);
+  if (candidates.length === 0 && excluded.length === 0) return;
 
   // #6091: every corpus file answers to the capture gate, resolved once per
   // pass from the AUTHORITATIVE DB plane ({gate:true}: never a last-known-good
@@ -808,9 +832,9 @@ async function runCorpusIngestPass(
   const { applyCaptureGate, captureLaneForFile, resolveCaptureGate } = await import('./context/capture-consent.ts');
   const { resolveCorpusFileSource } = await import('./context/corpus-source.ts');
   const gate = await resolveCaptureGate(engine);
-  const retireCandidatesIfOff = async (): Promise<Set<string>> => {
+  const retireIfOff = async (files: CorpusCandidate[]): Promise<Set<string>> => {
     const retired = new Set<string>();
-    for (const { base, name, label } of candidates) {
+    for (const { base, name, label } of files) {
       const decision = gate[captureLaneForFile(name)];
       if (decision.action !== 'retire') continue;
       try {
@@ -821,22 +845,29 @@ async function runCorpusIngestPass(
     }
     return retired;
   };
+  skip('excluded_conversation', excluded.length - (await retireIfOff(excluded)).size);
+  if (candidates.length === 0) return;
 
   // [CX-P0.5] Keyless rule: no extraction provider configured ⇒ skip the
   // whole pass. Agent-authored fences (pass 1) carry keyless memory.
   const { extractionAvailableForEngine } = await import('./facts/extraction-availability.ts');
   if (!(await extractionAvailableForEngine(engine, ctx.capabilities))) {
-    const retired = await retireCandidatesIfOff();
+    const retired = await retireIfOff(candidates);
     skip('keyless', candidates.length - retired.size);
     return;
   }
 
   // Existing spend gate: operators flip facts.extraction_enabled off to
   // stop ALL fact extraction brain-wide (facts/extract.ts:43).
-  const { isFactsExtractionEnabled } = await import('./facts/extract.ts');
-  if (!(await isFactsExtractionEnabled(engine))) {
-    const retired = await retireCandidatesIfOff();
+  if (!factsEnabled) {
+    const retired = await retireIfOff(candidates);
     skip('extraction_disabled', candidates.length - retired.size);
+    return;
+  }
+
+  if (rules === null) {
+    const retired = await retireIfOff(candidates);
+    skip('exclusions_unreadable', candidates.length - retired.size);
     return;
   }
 
@@ -905,6 +936,10 @@ async function runCorpusIngestPass(
 
       if (isDreamOutput(raw)) { await writeCorpusSkipSidecar(full, 'dream_output'); skip('dream_output'); continue; }
 
+      const sendGate = sessionGate(engine, full);
+      const held = await sendGate.hold();
+      if (held) { skip(held); continue; }
+
       // #6268 source fidelity: every corpus file's facts, links and manifest
       // go to the source its NAME (or its session's frozen record) carries,
       // never the pass's source. A file with no evidence of its source is
@@ -918,7 +953,7 @@ async function runCorpusIngestPass(
         skip('writer_coordinator_required');
         continue;
       }
-      const pipelineCtx: FactsBackstopCtx = {
+      const pipelineCtx: Parameters<typeof runFactsPipeline>[1] = {
         engine,
         sourceId: fileSource.sourceId,
         sessionId: wbMeta ? wbMeta.sessionId : `sweep:corpus:${name}`,
@@ -930,6 +965,7 @@ async function runCorpusIngestPass(
         mode: 'inline',
         remote: false,
         abortSignal: signal,
+        maySend: sendGate.maySend,
         // #5888/#6159: the file's write time anchors the dedup window and dates the facts (never validFrom: a batch-key input).
         turnAt: corpusTurnAt(name, windows.corpusFactTime(fileStat.mtime_ms), log),
         reAdmitFileRefusals: true,
@@ -948,6 +984,7 @@ async function runCorpusIngestPass(
           extract: () => runFactsPipeline(wbText, pipelineCtx),
         });
         if (turn.status !== 'complete') {
+          if (sendGate.held) { skip(sendGate.held); continue; }
           abortLoop = turn.status === 'unavailable';
           skip(CORPUS_WINDOW_SKIP[turn.status], abortLoop ? candidates.length - i : 1);
           if (turn.status === 'dead_lettered') log(deadLetterLine(label, CORPUS_WINDOW_FAILURE_CAP));
@@ -965,6 +1002,7 @@ async function runCorpusIngestPass(
         report.corpus_files.push({ file: label, windows_done: run.windowsDone, windows_remaining: run.windowsRemaining });
         if (run.shadowWouldSkip || run.shadowStrippedBytes) log(`[sweep] corpus shadow scrubber ${label}: would_skip=${run.shadowWouldSkip ?? 0} stripped_bytes=${run.shadowStrippedBytes ?? 0}`);
         if (run.status !== 'complete') {
+          if (sendGate.held) { skip(sendGate.held); continue; }
           abortLoop = run.status === 'aborted' || run.status === 'unavailable';
           skip(CORPUS_WINDOW_SKIP[run.status], abortLoop ? candidates.length - i : 1);
           if (run.status === 'dead_lettered') log(deadLetterLine(label, CORPUS_WINDOW_FAILURE_CAP));

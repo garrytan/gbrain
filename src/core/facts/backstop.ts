@@ -69,6 +69,8 @@ import { decideFactWrite } from '../write-gate-store.ts';
 import { commitExtractionPlan, planExtraction, readPageWatermark, type InputTruncated } from '../extraction-watermark.ts';
 import { offRulePage } from '../rules/admission.ts';
 import { normalizeSlug } from '../utils.ts';
+import { isFactsHold, pageSendCheck, type CapturedPage, type FactsHold, type FactsSendCheck } from './exclusions.ts';
+import { recordFactsSkip } from './durable-coverage.ts';
 
 // The notability-filter vocabulary lives in notability-filter.ts; re-exported for existing importers.
 export { NOTABILITY_FILTERS, coerceNotabilityFilter, type FactNotabilityFilter } from './notability-filter.ts';
@@ -207,7 +209,7 @@ export type FactsBackstopResult =
       mode: 'queue';
       enqueued: boolean;
       queueDepth: number;
-      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'queue_overflow' | 'queue_shutdown' | 'body_unchanged' | 'held' | `eligibility_failed:${string}`;
+      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'excluded_conversation' | 'queue_overflow' | 'queue_shutdown' | 'body_unchanged' | 'held' | `eligibility_failed:${string}`;
     }
   | {
       mode: 'inline';
@@ -217,7 +219,7 @@ export type FactsBackstopResult =
       fact_ids: number[];
       entity_slugs?: string[];
       write_requests?: WriteReceipt[];
-      skipped?: 'extraction_disabled' | 'extraction_unavailable' | `eligibility_failed:${string}`;
+      skipped?: 'extraction_disabled' | 'extraction_unavailable' | 'excluded_conversation' | `eligibility_failed:${string}`;
       /** Set when the LLM extraction step failed non-transport-fatally (see runPipelineWithBody). */
       skipped_reason?: import('./extract.ts').ExtractFailureReason;
       /** #5575 B3: rows the write gate flagged, held or rejected (unmanaged path). */
@@ -252,6 +254,8 @@ interface PipelineInput {
   pageFrontmatter?: Record<string, unknown>;
   /** When the text was written or said; null/undefined = unknown. */
   observationDate?: ObservationDate | null;
+  /** gbrain#13603: asked right before every model call. */
+  maySend: FactsSendCheck;
 }
 
 /** One page or turn pipeline run's counts (runPipelineWithBody). */
@@ -265,6 +269,9 @@ interface ParsedPageInput {
   frontmatter: Record<string, unknown>;
   segmentedPageId?: number;
 }
+
+const capturedPage = (page: ParsedPageInput): CapturedPage => ({ slug: page.slug, type: page.type, frontmatter: page.frontmatter,
+  title: typeof page.frontmatter?.title === 'string' ? page.frontmatter.title : null, texts: [page.compiled_truth] });
 
 /** k for findCandidateDuplicates — ceiling on candidates considered. */
 const DEDUP_CANDIDATE_LIMIT = 5;
@@ -365,10 +372,11 @@ export async function classifyUnavailable(model: string | undefined): Promise<'k
 async function surfaceExtractionFailure(
   engine: BrainEngine,
   ref: string,
-  reason: import('./absorb-log.ts').FactsAbsorbReason,
+  reason: import('./absorb-log.ts').FactsAbsorbReason | FactsHold,
   model: string | undefined,
   sourceId: string,
 ): Promise<void> {
+  if (isFactsHold(reason)) return; // gbrain#13603: recorded with the page or beside the session file; no key or model fixes it
   if (reason === 'chat_unavailable' && (await classifyUnavailable(model)) === 'keyless') {
     warnOnce('facts-keyless', KEYLESS_NOTE);
     return;
@@ -406,6 +414,7 @@ export async function runFactsBackstop(
   const { isFactsExtractionEnabled } = await import('./extract.ts');
   const enabled = await isFactsExtractionEnabled(ctx.engine);
   if (!enabled) {
+    if (mode === 'queue' && isFactsBackstopEligible(parsedPage.slug, parsedPage).ok) await recordFactsSkip(ctx.engine, ctx.sourceId, parsedPage.slug, 'extraction_disabled');
     return mode === 'queue'
       ? { mode: 'queue', enqueued: false, queueDepth: 0, skipped: 'extraction_disabled' }
       : { mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped: 'extraction_disabled' };
@@ -417,6 +426,14 @@ export async function runFactsBackstop(
     return mode === 'queue'
       ? { mode: 'queue', enqueued: false, queueDepth: 0, skipped }
       : { mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped };
+  }
+  const maySend = pageSendCheck(ctx.engine, ctx.sourceId, capturedPage(parsedPage));
+  // Exclusions that cannot be read don't drop the page here: the extraction asks again before each call and waits.
+  if (await maySend() === 'excluded_conversation') {
+    if (mode === 'queue') await recordFactsSkip(ctx.engine, ctx.sourceId, parsedPage.slug, 'excluded_conversation');
+    return mode === 'queue'
+      ? { mode: 'queue', enqueued: false, queueDepth: 0, skipped: 'excluded_conversation' }
+      : { mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped: 'excluded_conversation' };
   }
   // Facts extracted from a private page stay private, whatever the caller or the brain default says.
   const { tightenToStoredPage } = await import('./visibility.ts');
@@ -672,7 +689,7 @@ export async function runFactsBackstop(
  */
 export async function runFactsPipeline(
   turnText: string,
-  ctx: FactsBackstopCtx,
+  ctx: FactsBackstopCtx & { maySend: FactsSendCheck },
 ): Promise<{
   inserted: number;
   duplicate: number;
@@ -708,6 +725,7 @@ export async function runFactsPipeline(
     turnText,
     isDreamGenerated: false,
     ref: ctx.sessionId ?? 'inline',
+    maySend: ctx.maySend,
   }, ctx, ctx.abortSignal);
 }
 
@@ -763,6 +781,7 @@ async function runPipeline(
       pageSlug: parsedPage.slug,
       pageFrontmatter: parsedPage.frontmatter,
       observationDate: resolveObservationDate({ slug: parsedPage.slug, frontmatter: parsedPage.frontmatter }),
+      maySend: pageSendCheck(ctx.engine, ctx.sourceId, capturedPage(parsedPage)),
     },
     ctx,
     abortSignal,
@@ -788,7 +807,8 @@ async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number,
   const { runSegmentedBackstop } = await import('./backstop-segments.ts');
   const { results, stop } = await runSegmentedBackstop<PipelineResult>({ engine: ctx.engine, page: { id: pageId, body_storage: 'segmented' },
     model: ctx.model ?? await getFactsExtractionModel(ctx.engine), observation: observationDate ? JSON.stringify(observationDate) : null, signal: abortSignal,
-    extract: text => runPipelineWithBody({ turnText: text, isDreamGenerated: false, ref: parsedPage.slug, pageSlug: parsedPage.slug, pageFrontmatter: parsedPage.frontmatter, observationDate }, ctx, abortSignal) });
+    extract: text => runPipelineWithBody({ turnText: text, isDreamGenerated: false, ref: parsedPage.slug, pageSlug: parsedPage.slug, pageFrontmatter: parsedPage.frontmatter, observationDate,
+      maySend: pageSendCheck(ctx.engine, ctx.sourceId, { ...capturedPage(parsedPage), texts: [parsedPage.compiled_truth, text] }) }, ctx, abortSignal) });
   const sum = (a?: number, b?: number) => a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
   const reduced = results.reduce<PipelineResult>((a, b) => ({
     inserted: a.inserted + b.inserted, duplicate: a.duplicate + b.duplicate, superseded: a.superseded + b.superseded,
@@ -1140,7 +1160,7 @@ async function runPipelineBodyInner(
     ? (await import('./durable-coverage.ts')).stripProtectedFencesForLlmExtraction(rawLlmTurnText)
     : rawLlmTurnText;
   const extract = () => extractFactsFromTurnWithOutcome({
-    turnText: llmTurnText,
+    turnText: llmTurnText, maySend: input.maySend,
     sessionId: ctx.sessionId,
     entityHints: ctx.entityHints,
     source: ctx.source,

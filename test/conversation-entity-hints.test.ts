@@ -14,6 +14,7 @@
  * entity into world facts.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
 import { __setChatTransportForTests, resetGateway, type ChatResult } from '../src/core/ai/gateway.ts';
 import { CONVERSATION_ENTITY_HINTS_CAP, conversationEntityHints } from '../src/core/facts/conversation-entity-hints.ts';
@@ -113,8 +114,8 @@ describe('#6731 the extract_facts prompt keeps its cap', () => {
         usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 } };
     });
     const hints = Array.from({ length: 12 }, (_, i) => `people/p-${i}`);
-    await extractFactsFromTurnWithOutcome({ turnText: 'Paul shipped it.', source: 'test', embedding: null, entityHints: hints });
-    await extractFactsFromTurnWithOutcome({ turnText: 'Paul shipped it.', source: 'test', embedding: null, entityHints: hints, entityHintsCap: CONVERSATION_ENTITY_HINTS_CAP });
+    await extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT, turnText: 'Paul shipped it.', source: 'test', embedding: null, entityHints: hints });
+    await extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT, turnText: 'Paul shipped it.', source: 'test', embedding: null, entityHints: hints, entityHintsCap: CONVERSATION_ENTITY_HINTS_CAP });
     expect(seen[0]).toContain(`Known entity slugs the user already mentioned: ${hints.slice(0, ENTITY_HINTS_CAP).join(', ')}.`);
     expect(seen[1]).toContain(`Known entity slugs the user already mentioned: ${hints.join(', ')}.`);
   });

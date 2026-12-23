@@ -1295,6 +1295,9 @@ export function createGBrainContextEngine(ctx: {
       if (!fileSource.ok) return { status: 'banked', reason: fileSource.reason };
       const sourceId = fileSource.sourceId;
       if (await rung3WriterHeld(pg, sourceId)) return { status: 'banked', reason: 'writer_coordinator_required' };
+      const sendGate = (await import('./facts/exclusions.ts')).sessionGate(pg, fullPath);
+      const excluded = await sendGate.hold();
+      if (excluded) return { status: 'banked', reason: excluded };
       if (deadlineHit()) return { status: 'banked', reason: 'deadline' };
       const { runFactsPipeline } = await import('./facts/backstop.ts');
       const speaker = (await import('./context/session-speaker.ts')).speakerOf(fullPath); // #8080: the session's agent speaker, as the sweep and harvest pass it
@@ -1315,6 +1318,7 @@ export function createGBrainContextEngine(ctx: {
           mode: 'inline',
           remote: false,
           abortSignal: abort.signal,
+          maySend: sendGate.maySend,
         }));
       } finally {
         clearTimeout(timer);
@@ -1323,6 +1327,7 @@ export function createGBrainContextEngine(ctx: {
       // Post-check: the pipeline returns normally with PARTIALS on abort — an
       // aborted run writes no sidecar and stays sweep-retryable.
       if (abort.signal.aborted) return { status: 'banked', reason: 'aborted' };
+      if (sendGate.held) return { status: 'banked', reason: sendGate.held };
       // #6786: no servable model is not an outcome; the segment stays pending for the sweep.
       if (r.skipped_reason === 'chat_unavailable') return { status: 'banked', reason: 'extract_skipped_chat_unavailable' };
       const verified: Array<{ slug: string; title: string }> = [];

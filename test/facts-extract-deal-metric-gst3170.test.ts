@@ -4,6 +4,7 @@
  * person wrote in a Facts fence is kept as written. Seam: the gateway chat transport stub (no provider call).
  */
 import { afterEach, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { normalizeExtractedMetricLabel, normalizeMetricLabel } from '../src/core/facts/extract-from-fence.ts';
 import { extractFactsFromTurnWithOutcome } from '../src/core/facts/extract.ts';
 import { __setChatTransportForTests, resetGateway, type ChatResult } from '../src/core/ai/gateway.ts';
@@ -42,7 +43,7 @@ describe('extracted metric labels fold one deal into one tag (GST-3170)', () => 
       return { text, blocks: [{ type: 'text', text }], stopReason: 'end', model: 'test:stub', providerId: 'test',
         usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 } } as ChatResult;
     });
-    const out = await extractFactsFromTurnWithOutcome({ turnText: 'User: Acme Example raised a seed round.', source: 'test:gst3170', embedding: null,
+    const out = await extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT, turnText: 'User: Acme Example raised a seed round.', source: 'test:gst3170', embedding: null,
       variant: {} });
     expect(out.ok).toBe(true);
     if (!out.ok) return;

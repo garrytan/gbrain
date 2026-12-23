@@ -8,6 +8,7 @@
  * PostgreSQL arm: test/e2e/fact-embedding-opt-out.test.ts.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -99,7 +100,7 @@ for (const backend of testBackends()) {
 
     test('turn extraction (facts backstop, conversation extraction) with embedding_disabled on the brain', async () => {
       await engine.setConfig('embedding_disabled', 'true');
-      const outcome = await extractFactsFromTurnWithOutcome({ turnText: `${CLAIM} They said so in the planning chat.`, source: 'test', engine });
+      const outcome = await extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT, turnText: `${CLAIM} They said so in the planning chat.`, source: 'test', engine });
       expect(outcome).toMatchObject({ ok: true });
       expect(outcome.ok && outcome.facts.map(f => [f.fact, f.embedding ?? null])).toEqual([[CLAIM, null]]);
       expect(embedded).toEqual([]);

@@ -12,6 +12,7 @@ import { attachChunkDateHeaders, withFactDateHeaders } from '../search/evidence-
 import { contentChunkDate } from '../search/chunk-header.ts';
 import { fenceTranscriptText, quoteFacts, quoteSearchRows } from '../search/transcript-quote.ts';
 import { randomUUID } from 'node:crypto';
+import { REQUESTED_TEXT } from '../facts/exclusions.ts';
 import { readHolders } from './context.ts';
 import { appliesRemoteReadPolicy, currentCallerAccess } from '../search/private-visibility.ts';
 /**
@@ -153,6 +154,7 @@ const extract_facts: Operation = {
     }
 
     const r = await runFactsPipeline(p.turn_text as string, {
+      maySend: REQUESTED_TEXT,
       engine: ctx.engine,
       operationContext: ctx,
       requestId: parseWriteRequestId(p.request_id) ?? randomUUID(),

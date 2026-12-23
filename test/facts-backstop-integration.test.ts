@@ -19,6 +19,7 @@
  */
 
 import { describe, test, expect, beforeAll, afterAll, afterEach } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runFactsBackstop, runFactsPipeline } from '../src/core/facts/backstop.ts';
 import {
@@ -73,7 +74,7 @@ describe('runFactsPipeline (extract_facts MCP op path) — response shape stabil
       { fact: 'pipeline-shape-1', kind: 'fact', notability: 'medium', entity: null },
       { fact: 'pipeline-shape-2', kind: 'event', notability: 'high', entity: null },
     ]);
-    const r = await runFactsPipeline('a real conversation turn', {
+    const r = await runFactsPipeline('a real conversation turn', { maySend: REQUESTED_TEXT,
       engine,
       sourceId: 'default',
       sessionId: 'pipeline-shape-test',
@@ -110,7 +111,7 @@ describe('runFactsPipeline (extract_facts MCP op path) — response shape stabil
       { fact: 'a gap statement with no subject', kind: 'fact', notability: 'medium', entity: 'null' },
       { fact: 'a second subjectless statement', kind: 'fact', notability: 'medium', entity: 'None' },
     ]);
-    const r = await runFactsPipeline('turn with no subject', {
+    const r = await runFactsPipeline('turn with no subject', { maySend: REQUESTED_TEXT,
       engine,
       sourceId: 'default',
       sessionId: 'null-entity-test',
@@ -141,7 +142,7 @@ describe('runFactsPipeline (extract_facts MCP op path) — response shape stabil
         chatStub(['Unresolved Example', 'people/missing-example'].map(entity => ({
           fact: `${mode}: ${entity} supplied a useful fact`, entity, kind: 'fact', notability: 'high',
         })));
-        const result = await runFactsPipeline('A conversation with unresolved entities', {
+        const result = await runFactsPipeline('A conversation with unresolved entities', { maySend: REQUESTED_TEXT,
           engine, sourceId: 'default', sessionId: `unresolved-${mode}`, source: 'mcp:extract_facts',
           sourceSlug: 'meetings/provenance-example',
         });
@@ -170,7 +171,7 @@ describe('runFactsPipeline (extract_facts MCP op path) — response shape stabil
 
   test('empty extraction → zero counts (no NaN, no undefined)', async () => {
     chatStub([]);
-    const r = await runFactsPipeline('nothing claim-worthy here', {
+    const r = await runFactsPipeline('nothing claim-worthy here', { maySend: REQUESTED_TEXT,
       engine,
       sourceId: 'default',
       sessionId: 'empty-test',

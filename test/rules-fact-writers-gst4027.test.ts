@@ -15,6 +15,7 @@
  *    coordinator preparers and the held-move planner; chat and embeddings stubbed. Synthetic names only.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -219,7 +220,7 @@ describe('GST-4027 unmanaged brain: the pipeline, writeSingleFact and held moves
     for (const [i, entity] of [brain.rule, RETIRED].entries()) {
       const fact = 'The on-call handoff happens at noon, note ' + i + '.';
       chatFacts = [{ fact, entity }];
-      const r = await runFactsPipeline('Handoff notes: ' + fact, { engine: brain.engine, sourceId: 'default', sessionId: null, source: 'sync:import', mode: 'inline', visibility: 'world' });
+      const r = await runFactsPipeline('Handoff notes: ' + fact, { maySend: REQUESTED_TEXT, engine: brain.engine, sourceId: 'default', sessionId: null, source: 'sync:import', mode: 'inline', visibility: 'world' });
       expect(r.skipped_reason).toBeUndefined();
       expect(await factEntity(brain.engine, fact)).toEqual([null]);
     }

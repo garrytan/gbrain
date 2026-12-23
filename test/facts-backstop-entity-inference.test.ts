@@ -8,6 +8,7 @@
  * PGLite, unmanaged (persistence off), chat stubbed. Synthetic names only.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import type { Page } from '../src/core/types.ts';
@@ -32,8 +33,8 @@ function chatStub(facts: Array<{ fact: string; entity?: string | null }>) {
     usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 },
   }));
 }
-const ctx = (overrides: Partial<FactsBackstopCtx> = {}): FactsBackstopCtx =>
-  ({ engine, sourceId: 'default', sessionId: null, source: 'mcp:put_page', mode: 'inline', visibility: 'world', ...overrides });
+const ctx = (overrides: Partial<FactsBackstopCtx> = {}): FactsBackstopCtx & { maySend: typeof REQUESTED_TEXT } =>
+  ({ maySend: REQUESTED_TEXT, engine, sourceId: 'default', sessionId: null, source: 'mcp:put_page', mode: 'inline', visibility: 'world', ...overrides });
 const remoteOp = (overrides: Partial<OperationContext> = {}): OperationContext =>
   ({ engine, remote: true, sourceId: 'default', config: { engine: 'pglite' }, dryRun: false, logger: console, ...overrides } as OperationContext);
 async function rows(ids: number[]) {

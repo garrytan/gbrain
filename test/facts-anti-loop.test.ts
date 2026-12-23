@@ -16,6 +16,7 @@
  */
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { extractFactsFromTurn } from '../src/core/facts/extract.ts';
@@ -42,7 +43,7 @@ afterAll(async () => {
 
 describe('anti-loop dream_generated marker', () => {
   test('extractFactsFromTurn skips when isDreamGenerated:true', async () => {
-    const r = await extractFactsFromTurn({
+    const r = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'This would normally produce facts about Sam.',
       source: 'test',
       isDreamGenerated: true,
@@ -51,7 +52,7 @@ describe('anti-loop dream_generated marker', () => {
   });
 
   test('extractFactsFromTurn does NOT skip on isDreamGenerated:false', async () => {
-    const r = await extractFactsFromTurn({
+    const r = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: '',
       source: 'test',
       isDreamGenerated: false,

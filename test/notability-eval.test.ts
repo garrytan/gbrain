@@ -29,6 +29,7 @@
  */
 
 import { describe, test, expect, beforeAll, afterAll, afterEach } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { join } from 'path';
 import {
   mineNotabilityCandidates,
@@ -257,7 +258,7 @@ describe('eval harness — precision@HIGH contract', () => {
     let fn = 0;
     for (const c of fixture) {
       makeChatStub(c.confirmed_tier);
-      const facts = await extractFactsFromTurn({
+      const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
         turnText: c.paragraph,
         source: 'eval-test',
       });
@@ -278,7 +279,7 @@ describe('eval harness — precision@HIGH contract', () => {
     let fp = 0;
     for (const c of fixture) {
       makeChatStub('medium');  // always-medium model
-      const facts = await extractFactsFromTurn({
+      const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
         turnText: c.paragraph,
         source: 'eval-test',
       });
@@ -296,7 +297,7 @@ describe('eval harness — precision@HIGH contract', () => {
     let fp = 0;
     for (const c of fixture) {
       makeChatStub('high');  // always-high model (max false-positive rate)
-      const facts = await extractFactsFromTurn({
+      const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
         turnText: c.paragraph,
         source: 'eval-test',
       });

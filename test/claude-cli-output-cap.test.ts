@@ -21,6 +21,7 @@
  * gate missed the discriminator cases below (R16).
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -290,7 +291,7 @@ describe('escalation ladders through the gateway with the stub transport', () =>
     }));
     await withCli({ '4000': { body: envelope(capMessage(4000)), exit: 1 }, '8000': { body: facts, exit: 0 } }, async (stub) => {
       configureGateway({ chat_model: 'claude-cli:claude-sonnet-4-6', env: {} });
-      const outcome = await extractFactsFromTurnWithOutcome({
+      const outcome = await extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT,
         turnText: 'Alice-example said she will confirm the kickoff week in November.', source: 'test:output-cap',
         model: 'claude-cli:claude-sonnet-4-6',
       });
@@ -303,7 +304,7 @@ describe('escalation ladders through the gateway with the stub transport', () =>
   test('facts/extract: caps at both rungs end as truncated_output after exactly two calls', async () => {
     await withCli({ '4000': { body: envelope(capMessage(4000)), exit: 1 }, '8000': { body: envelope(capMessage(8000)), exit: 2 } }, async (stub) => {
       configureGateway({ chat_model: 'claude-cli:claude-sonnet-4-6', env: {} });
-      const outcome = await extractFactsFromTurnWithOutcome({
+      const outcome = await extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT,
         turnText: 'Alice-example said she will confirm the kickoff week in November.', source: 'test:output-cap',
         model: 'claude-cli:claude-sonnet-4-6',
       });

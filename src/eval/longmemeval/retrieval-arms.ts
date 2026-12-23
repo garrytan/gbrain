@@ -31,6 +31,7 @@ import { embedBatch } from '../../core/embedding.ts';
 import { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine, vectorCastSuffix } from '../../core/search/embedding-column.ts';
 import { canonicalLookup } from '../../core/model-pricing.ts';
 import { extractFactsFromTurnWithOutcome } from '../../core/facts/extract.ts';
+import { REQUESTED_TEXT } from '../../core/facts/exclusions.ts';
 import { parseQueryTimeRange, type TimeRangeParse } from '../../core/search/time-range.ts';
 import { applyTimeScope, type TimeScopeMode } from '../../core/search/hybrid/time-scope.ts';
 import { extractEventDates } from '../../core/event-dates.ts';
@@ -149,7 +150,7 @@ async function extractItems(engine: BrainEngine, arm: FactKeyArm, body: string, 
     const block = res.content.find(b => b.type === 'text');
     items = parseJsonList(block && 'text' in block ? block.text : '');
   } else {
-    const outcome = await extractFactsFromTurnWithOutcome({ turnText: body, source: 'longmemeval:fact-keys', model: arm.model, engine });
+    const outcome = await extractFactsFromTurnWithOutcome({ turnText: body, maySend: REQUESTED_TEXT, source: 'longmemeval:fact-keys', model: arm.model, engine });
     spend.calls++;
     if (!outcome.ok && outcome.reason === 'chat_unavailable') throw new Error(`production fact extractor unavailable (${outcome.reason}) for ${arm.model}`);
     items = !outcome.ok ? [] : outcome.facts.map(f => f.fact).filter(f => typeof f === 'string' && f.trim().length > 0);

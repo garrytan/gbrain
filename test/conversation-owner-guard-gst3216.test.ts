@@ -6,6 +6,7 @@
  * Repo-less PGLite, plus Postgres when DATABASE_URL is set.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { ExtractedFact } from '../src/core/facts/extract.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -54,7 +55,7 @@ test('the owner line rides the window\'s user message; the system prompt is unch
       usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 } } as ChatResult;
   });
   try {
-    const base: ExtractInput = { turnText: '**User:** I moved to Lisbon.', source: 'test', model: 'anthropic:claude-sonnet-4-6' };
+    const base: ExtractInput = { maySend: REQUESTED_TEXT, turnText: '**User:** I moved to Lisbon.', source: 'test', model: 'anthropic:claude-sonnet-4-6' };
     await extractFactsFromTurnWithOutcome(base);
     await extractFactsFromTurnWithOutcome({ ...base, owner: { label: 'User', entity: OWNER } });
     await extractFactsFromTurnWithOutcome({ ...base, owner: { label: 'User', entity: OWNER }, userSpeaker: 'agent-example' });

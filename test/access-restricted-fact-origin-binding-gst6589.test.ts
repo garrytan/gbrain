@@ -23,6 +23,7 @@
  *    remote MCP dispatch (remote: true). Synthetic fixtures only; LLM/embed stubbed.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -252,7 +253,7 @@ async function extractFixtures(engine: BrainEngine, sourceId: string): Promise<v
     { fact: `Target Example pipeline cross fact ${CANARIES.pipeCross}.`, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' },
     { fact: `Pipeline unattributed restricted fact ${CANARIES.pipeUnattr}.`, kind: 'fact', entity: null, confidence: 1, notability: 'high', valid_from: '2026-05-01' },
   ]);
-  const pr = await runFactsPipeline('Synthetic pipeline turn text from restricted ops brief.', {
+  const pr = await runFactsPipeline('Synthetic pipeline turn text from restricted ops brief.', { maySend: REQUESTED_TEXT,
     engine,
     sourceId,
     sessionId: 'pipe:restricted',
@@ -355,7 +356,7 @@ async function originFixture(engine: BrainEngine, dir: string, mode: 'managed' |
     VALUES($1,'private',$2,gbrain_fact_fingerprint($3),'fixture','regression') ON CONFLICT DO NOTHING`, [sourceId, TARGET, FORGOTTEN]);
   const calls = stubFacts(claims.map(fact => ({ fact, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' })));
   if (mode === 'managed') await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-  const extract = () => runFactsPipeline('Synthetic restricted harbor record.', {
+  const extract = () => runFactsPipeline('Synthetic restricted harbor record.', { maySend: REQUESTED_TEXT,
     engine, sourceId, requestId, sessionId: 'pipe:original', source: 'mcp:extract_facts', sourceSlug: DIRECT_ORIGIN, remote: false, mode: 'inline',
   });
   return { sourceId, extract, page, before, active, withdraw, purge, calls, file: repo && join(repo, `${DIRECT_ORIGIN}.md`) };
@@ -453,7 +454,7 @@ for (const kind of testBackends()) {
           await engine.putPage(deletedSlug, { type: 'note', title: 'Deleted Brief', compiled_truth: 'Deleted brief text.', timeline: '', frontmatter: {} }, { sourceId });
           await engine.executeRaw('UPDATE pages SET deleted_at = NOW() WHERE source_id = $1 AND slug = $2', [sourceId, deletedSlug]);
           stubFacts([{ fact: `Target Example deleted brief secret ${deletedCanary}.`, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
-          const dr = await runFactsPipeline('Synthetic turn from soft-deleted restricted brief.', {
+          const dr = await runFactsPipeline('Synthetic turn from soft-deleted restricted brief.', { maySend: REQUESTED_TEXT,
             engine, sourceId, sessionId: 'pipe:deleted', source: 'mcp:extract_facts', visibility: 'world', sourceSlug: deletedSlug, mode: 'inline',
           });
           expect(dr.inserted).toBe(1);
@@ -468,7 +469,7 @@ for (const kind of testBackends()) {
           const unindexedSlug = 'restricted/unindexed-brief';
           const unindexedCanary = 'canary6589unindexed';
           stubFacts([{ fact: `Target Example unindexed brief note ${unindexedCanary}.`, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
-          const ur = await runFactsPipeline('Synthetic turn from unindexed restricted path.', {
+          const ur = await runFactsPipeline('Synthetic turn from unindexed restricted path.', { maySend: REQUESTED_TEXT,
             engine, sourceId, sessionId: 'pipe:unindexed', source: 'mcp:extract_facts', visibility: 'world', sourceSlug: `${unindexedSlug}.md`, mode: 'inline',
           });
           expect(ur.inserted).toBe(1);
@@ -586,13 +587,13 @@ for (const kind of testBackends()) {
 
             // Managed non-live restricted origin fails closed instead of fuzzy-matching or falling back to memory/unattributed.
             stubFacts([{ fact: 'Managed non-live restricted fact canary6589managedmissing.', kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
-            await expect(runFactsPipeline('Turn from nonexistent restricted origin.', {
+            await expect(runFactsPipeline('Turn from nonexistent restricted origin.', { maySend: REQUESTED_TEXT,
               engine, operationContext: opCtx, sourceId, sessionId: 'pipe:managed-missing', source: 'mcp:extract_facts', visibility: 'world', sourceSlug: 'restricted/nonexistent-brief', mode: 'inline',
             })).rejects.toThrow(/restricted origin/);
 
             // Managed withdrawn claim previously forgotten on open target entity must not resurrect on restricted origin.
             stubFacts([{ fact: managedWithdrawn, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
-            const r3 = await runFactsPipeline('Turn repeating forgotten claim.', {
+            const r3 = await runFactsPipeline('Turn repeating forgotten claim.', { maySend: REQUESTED_TEXT,
               engine, operationContext: opCtx, sourceId, sessionId: 'pipe:managed-withdrawn', source: 'mcp:extract_facts', visibility: 'world', sourceSlug: FOLDER_ORIGIN, mode: 'inline',
             });
             expect(r3.inserted).toBe(0);
@@ -810,15 +811,15 @@ for (const kind of testBackends()) {
         const tokens = await seedMembersAndTokens(engine, sourceId);
 
         stubFacts([{ fact: `Target Example raw-only shareable fact ${rawCanary}.`, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
-        const rawRes = await runFactsPipeline(`Raw transcript note about Target Example (${rawCanary}).`, { engine, sourceId, sessionId: null, sourceSlug: rawSlug, source: 'mcp:extract_facts' });
+        const rawRes = await runFactsPipeline(`Raw transcript note about Target Example (${rawCanary}).`, { maySend: REQUESTED_TEXT, engine, sourceId, sessionId: null, sourceSlug: rawSlug, source: 'mcp:extract_facts' });
         expect(rawRes.inserted).toBe(1);
 
         stubFacts([{ fact: `Target Example reader-restricted fact ${rdrCanary}.`, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
-        const rdrRes = await runFactsPipeline(`Reader transcript note about Target Example (${rdrCanary}).`, { engine, sourceId, sessionId: null, sourceSlug: rdrSlug, source: 'mcp:extract_facts' });
+        const rdrRes = await runFactsPipeline(`Reader transcript note about Target Example (${rdrCanary}).`, { maySend: REQUESTED_TEXT, engine, sourceId, sessionId: null, sourceSlug: rdrSlug, source: 'mcp:extract_facts' });
         expect(rdrRes.inserted).toBe(1);
 
         stubFacts([{ fact: `Target Example overlapping covering-rule fact ${covCanary}.`, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
-        const covRes = await runFactsPipeline(`Covered transcript note about Target Example (${covCanary}).`, { engine, sourceId, sessionId: null, sourceSlug: covSlug, source: 'mcp:extract_facts' });
+        const covRes = await runFactsPipeline(`Covered transcript note about Target Example (${covCanary}).`, { maySend: REQUESTED_TEXT, engine, sourceId, sessionId: null, sourceSlug: covSlug, source: 'mcp:extract_facts' });
         expect(covRes.inserted).toBe(1);
 
         const rows = await engine.executeRaw<{ entity_slug: string | null; visibility: string; fact: string }>(
@@ -895,7 +896,7 @@ for (const kind of testBackends()) {
 
           // Re-extraction after forget skips via original-subject withdrawal (zero resurrection).
           stubFacts([{ fact: CLAIM, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
-          const reExtracted = await runFactsPipeline('Re-extracted restricted harbor record.', {
+          const reExtracted = await runFactsPipeline('Re-extracted restricted harbor record.', { maySend: REQUESTED_TEXT,
             engine, sourceId: s.sourceId, requestId: randomUUID(), sessionId: 'pipe:reextract', source: 'mcp:extract_facts',
             sourceSlug: DIRECT_ORIGIN, remote: false, mode: 'inline',
           });
@@ -923,7 +924,7 @@ for (const kind of testBackends()) {
         const attrRow = await engine.insertFact({ fact: CLAIM, entity_slug: TARGET, kind: 'fact', visibility: 'private', source: 'fixture', attributed_to: 'assistant' }, { source_id: s.sourceId });
 
         stubFacts([{ fact: CLAIM, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01', attributed_to: 'other' } as StubFact & { attributed_to: 'other' }]);
-        const res = await runFactsPipeline('Restricted turn with distinct speaker.', {
+        const res = await runFactsPipeline('Restricted turn with distinct speaker.', { maySend: REQUESTED_TEXT,
           engine, sourceId: s.sourceId, sessionId: 'pipe:boundaries', source: 'mcp:extract_facts', sourceSlug: DIRECT_ORIGIN, remote: false, mode: 'inline',
         });
         expect(res.inserted).toBe(1);
@@ -955,7 +956,7 @@ for (const kind of testBackends()) {
           { source_id: s.sourceId },
         );
         stubFacts([{ fact: CLAIM_RESTRICTED_TARGET, kind: 'fact', entity: secondRestricted, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
-        const r1 = await runFactsPipeline('Restricted alice turn naming direct-bob.', {
+        const r1 = await runFactsPipeline('Restricted alice turn naming direct-bob.', { maySend: REQUESTED_TEXT,
           engine, sourceId: s.sourceId, sessionId: 'pipe:cross-restricted', source: 'mcp:extract_facts', sourceSlug: DIRECT_ORIGIN, remote: false, mode: 'inline',
         });
         expect(r1.inserted).toBe(1);
@@ -968,7 +969,7 @@ for (const kind of testBackends()) {
           row_num: 1, source_markdown_slug: secondRestricted,
         }], { source_id: s.sourceId });
         stubFacts([{ fact: CLAIM_RESTRICTED_PROV, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
-        const r2 = await runFactsPipeline('Restricted alice turn matching legacy restricted provenance.', {
+        const r2 = await runFactsPipeline('Restricted alice turn matching legacy restricted provenance.', { maySend: REQUESTED_TEXT,
           engine, sourceId: s.sourceId, sessionId: 'pipe:restricted-prov', source: 'mcp:extract_facts', sourceSlug: DIRECT_ORIGIN, remote: false, mode: 'inline',
         });
         expect(r2.inserted).toBe(1);
@@ -1245,7 +1246,7 @@ for (const kind of testBackends()) {
 
         // Re-extraction from DIRECT_ORIGIN hits original-subject withdrawal precedence (withdrawn_skipped: 1, no 3rd row).
         stubFacts([{ fact: CLAIM, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' }]);
-        const reExtracted = await runFactsPipeline('Re-extract after open target forget.', {
+        const reExtracted = await runFactsPipeline('Re-extract after open target forget.', { maySend: REQUESTED_TEXT,
           engine, sourceId: s.sourceId, requestId: randomUUID(), sessionId: 'pipe:inverse-reextract', source: 'mcp:extract_facts',
           sourceSlug: DIRECT_ORIGIN, remote: false, mode: 'inline',
         });

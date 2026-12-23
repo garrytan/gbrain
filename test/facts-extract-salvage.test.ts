@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import {
   __setChatTransportForTests,
   resetGateway,
@@ -28,7 +29,7 @@ function stubFacts(facts: unknown[]): void {
 }
 
 async function extract() {
-  return extractFactsFromTurnWithOutcome({
+  return extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT,
     turnText: 'Conversation segment under test.',
     source: 'test:salvage',
   });

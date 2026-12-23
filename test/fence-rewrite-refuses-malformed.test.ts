@@ -9,6 +9,7 @@
  * typed `invalid_fence` / `target_fence_malformed`. Synthetic content only.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -144,7 +145,7 @@ describe('classic file writers keep the bytes, the stored facts and the row numb
     __setChatTransportForTests(async () => ({ text, blocks: [], stopReason: 'end',
       usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'test:stub', providerId: 'test' }));
     try {
-      const r = await runFactsPipeline('Alice said she lives in Paris now.', { engine, sourceId: 'default', sessionId: 'fence-refused', source: 'mcp:extract_facts' });
+      const r = await runFactsPipeline('Alice said she lives in Paris now.', { maySend: REQUESTED_TEXT, engine, sourceId: 'default', sessionId: 'fence-refused', source: 'mcp:extract_facts' });
       expect(r.fence_refused).toBe(1);
       expect(r.inserted).toBe(0);
     } finally { __setChatTransportForTests(null); resetGateway(); }

@@ -18,6 +18,7 @@
  *   - put_page NEVER fails because its facts backstop threw (E1 invariant)
  */
 import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -199,7 +200,7 @@ describe('transport-class failures throw typed', () => {
     __setChatTransportForTests(async () => { throw new Error('simulated 500 from provider'); });
     let thrown: unknown;
     try {
-      await runFactsPipeline('alice-example founded acme-example in 2010 with charlie-example.', {
+      await runFactsPipeline('alice-example founded acme-example in 2010 with charlie-example.', { maySend: REQUESTED_TEXT,
         engine: engine as BrainEngine, sourceId: 'default', sessionId: null,
         source: 'mcp:extract_facts', mode: 'inline',
       });
@@ -313,11 +314,11 @@ describe('put_page never fails on extraction errors (E1 invariant)', () => {
 describe('legacy wrapper visibility (eng F3)', () => {
   test('extractFactsFromTurn warns once per reason instead of silent []', async () => {
     configureGateway({ env: {} }); // keyless → chat_unavailable
-    const facts = await extractFactsFromTurn({ turnText: 'Some turn text.', source: 'test:wrapper' });
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT, turnText: 'Some turn text.', source: 'test:wrapper' });
     expect(facts).toEqual([]);
     expect(stderrCapture).toContain('extraction skipped (chat_unavailable');
     const before = stderrCapture.length;
-    await extractFactsFromTurn({ turnText: 'Another turn.', source: 'test:wrapper' });
+    await extractFactsFromTurn({ maySend: REQUESTED_TEXT, turnText: 'Another turn.', source: 'test:wrapper' });
     expect(stderrCapture.length).toBe(before); // once per reason per process
   });
 });

@@ -19,6 +19,7 @@
  * runs in every parallel-test shard.
  */
 import { afterAll, describe, test, expect, beforeEach } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import {
   configureGateway,
   isAvailable,
@@ -109,7 +110,7 @@ describe('facts extract — silent-no-op regression (v0.31.6 bug class)', () => 
       env: {},  // no API key
     });
     expect(isAvailable('chat')).toBe(false);
-    const facts = await extractFactsFromTurn({
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'alice-example founded acme-example in 2010 with charlie-example.',
       source: 'test:no-op-regression',
     });
@@ -140,7 +141,7 @@ describe('facts extract — silent-no-op regression (v0.31.6 bug class)', () => 
         providerId: 'anthropic',
       };
     });
-    await extractFactsFromTurn({
+    await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'alice-example founded acme-example in 2010 with charlie-example.',
       source: 'test:smoking-gun',
     });
@@ -169,7 +170,7 @@ describe('gate-vs-model split (the wrong-model gate bug class)', () => {
     expect(isAvailable('chat')).toBe(true);
     expect(isAvailable('chat', 'openai:gpt-4o-mini')).toBe(false);
     const { extractFactsFromTurnWithOutcome } = await import('../src/core/facts/extract.ts');
-    const outcome = await extractFactsFromTurnWithOutcome({
+    const outcome = await extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT,
       turnText: 'Some turn text worth extracting.',
       source: 'test:gate-split',
       model: 'openai:gpt-4o-mini',

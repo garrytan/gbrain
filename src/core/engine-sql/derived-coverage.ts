@@ -363,6 +363,12 @@ export async function advanceCoveredRevisionOnNonBodyWriteSql(
   );
 }
 
+/** gbrain#13603: drop the skip a page's row of `pipeline` records, once the page is worked on again. */
+export async function clearRecordedSkipSql(engine: BrainEngine, pageId: number, pipeline: DerivedPipeline): Promise<void> {
+  await engine.executeRaw(`UPDATE page_extraction_state SET outcome = NULL, last_error_code = NULL, updated_at = now()
+    WHERE page_id = $1::integer AND pipeline = $2::text AND outcome = 'skipped_policy'`, [pageId, pipeline]);
+}
+
 export async function clearStaleFactsAuthorityOnSkipSql(
   engine: BrainEngine,
   params: {

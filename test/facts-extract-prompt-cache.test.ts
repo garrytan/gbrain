@@ -14,6 +14,7 @@
  * `providerOptions.anthropic.cacheControl` when caching, a bare string when not.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import {
   configureGateway,
   resetGateway,
@@ -32,7 +33,7 @@ function sdkResult(text: string, finishReason: 'stop' | 'length' = 'stop'): any 
 }
 
 function extract(turnText: string, date: string, entityHints?: string[]) {
-  return extractFactsFromTurnWithOutcome({
+  return extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT,
     turnText,
     source: 'test:prompt-cache',
     model: MODEL,

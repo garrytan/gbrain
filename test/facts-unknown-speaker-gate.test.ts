@@ -21,6 +21,7 @@
  */
 
 import { describe, test, expect, afterEach } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { isUnknownSpeakerLabel, extractFactsFromTurnWithOutcome } from '../src/core/facts/extract.ts';
 import { __setChatTransportForTests, resetGateway, type ChatResult } from '../src/core/ai/gateway.ts';
 
@@ -111,7 +112,7 @@ describe('gate semantics at the choke point (extractFactsFromTurnWithOutcome)', 
       model: 'test:stub',
       providerId: 'test',
     }));
-    const outcome = await extractFactsFromTurnWithOutcome({ turnText: 'a conversation turn', source: 'test' });
+    const outcome = await extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT, turnText: 'a conversation turn', source: 'test' });
     if (!outcome.ok) throw new Error(`extraction skipped: ${outcome.reason}`);
     expect(outcome.facts.length).toBe(entities.length);
     return outcome.facts.map(f => f.entity_slug);

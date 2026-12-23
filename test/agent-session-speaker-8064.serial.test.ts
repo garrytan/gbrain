@@ -8,6 +8,7 @@
  * events read as an empty session; a later save clears a drift status).
  */
 import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -288,7 +289,7 @@ describe('extraction from an agent session', () => {
         model: 'test:stub', providerId: 'test',
       };
     });
-    await runFactsPipeline(BRIEF, { engine, sourceId: 'default', sessionId: 's-agent', source: 'mcp:extract_facts', mode: 'inline',
+    await runFactsPipeline(BRIEF, { maySend: REQUESTED_TEXT, engine, sourceId: 'default', sessionId: 's-agent', source: 'mcp:extract_facts', mode: 'inline',
       remote: false, speaker: { principal: 'fleet-worker' } });
     expect(request).toContain('written by the automated agent \\"fleet-worker\\"');
     const rows = await engine.executeRaw<{ attributed_to: string | null; context: string | null }>('SELECT attributed_to, context FROM facts');

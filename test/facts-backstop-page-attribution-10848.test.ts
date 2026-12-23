@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -175,7 +176,7 @@ describe('page-write facts backstop attribution (#10848)', () => {
 
     const r = await runFactsPipeline(
       'User: I prefer dark roast coffee in the morning.\nAssistant: A burr grinder helps.',
-      {
+      { maySend: REQUESTED_TEXT,
         engine,
         sourceId: 'default',
         sessionId: 'session-turn-1',

@@ -644,6 +644,8 @@ export async function decideCorpusMode(
  * `memory_writeback` warns while it waits.
  */
 export const CORPUS_UNINGESTED_RETENTION_FACTOR = 3;
+/** gbrain#13603: beside a corpus `.txt` an exclusion keeps out (facts/exclusions.ts): the rules that did, so the file is looked at again when they change. */
+export const CORPUS_EXCLUDED_SUFFIX = '.excluded';
 /** Completion sidecar suffix (sweep.ts CORPUS_INGESTED_SUFFIX; duplicated to stay engine-free). */
 const INGESTED_SUFFIX = '.ingested';
 
@@ -654,7 +656,7 @@ const INGESTED_SUFFIX = '.ingested';
  * doctor backlog and retention GC all treat the file as pending, and the
  * sweep extracts it once a model serves (pre-#6786 builds wrote these).
  */
-export const CORPUS_NON_TERMINAL_SKIPS: readonly string[] = ['chat_unavailable'];
+export const CORPUS_NON_TERMINAL_SKIPS: readonly string[] = ['chat_unavailable', 'excluded_conversation', 'exclusions_unreadable'];
 
 /**
  * #6786: what `<full>.ingested` says. `absent` (no sidecar), `unavailable`
@@ -839,6 +841,7 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
   const present = new Set(names);
   for (const name of names) {
     if (!name.endsWith('.txt')) continue;
+    if (present.has(name + CORPUS_EXCLUDED_SUFFIX)) continue;
     if (present.has(name + INGESTED_SUFFIX) && !corpusFileAwaitsExtraction(join(dir, name), name)) continue;
     let mtimeMs: number;
     try {
@@ -856,16 +859,46 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
   return backlog;
 }
 
+/** gbrain#13603: in the spool, whether the last sweep found fact extraction on or off, and since when it is on again. */
+const FACTS_SWITCH_FILE = 'facts-switch.json';
+
+/**
+ * The sweep records the facts switch here for the retention GC, which runs in
+ * a hook without a database: while facts are off no unread file is deleted,
+ * and after they are on again it gets the full retention from that moment.
+ */
+export function noteFactsSwitch(dir: string, on: boolean, now = Date.now()): void {
+  const file = join(corpusSpoolDir(dir), FACTS_SWITCH_FILE);
+  try {
+    const before = readFactsSwitch(dir);
+    if (on ? before?.on !== false : before?.on === false) return;
+    if (!existsSync(corpusSpoolDir(dir))) return;
+    writeFileSync(`${file}.tmp-${process.pid}`, JSON.stringify({ on, at: now }), { mode: 0o600 });
+    renameSync(`${file}.tmp-${process.pid}`, file);
+  } catch { /* the next sweep writes it */ }
+}
+
+function readFactsSwitch(dir: string): { on: boolean; at: number } | null {
+  try {
+    const value = JSON.parse(readFileSync(join(corpusSpoolDir(dir), FACTS_SWITCH_FILE), 'utf8')) as { on?: unknown; at?: unknown };
+    return { on: value.on === true, at: Number(value.at) || 0 };
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? null : { on: false, at: 0 };
+  }
+}
+
 /**
  * Retention GC for corpus turn files: a finished file (corpusFileCompletion
  * 'done' or 'legacy') goes at `retentionMs`; one nothing has finished
  * extracting (no sidecar, a non-terminal skip such as `chat_unavailable`
  * #6786, windows still pending, or rewritten since) stays until
  * `CORPUS_UNINGESTED_RETENTION_FACTOR` x `retentionMs` (E-N1); one held by a deterministic failure
- * (corpusFailureHeld, #9279) is never extracted until a retry, so it stays. Best-effort per file; never throws.
+ * (corpusFailureHeld, #9279) is never extracted until a retry, so it stays. With `root` (the corpus dir),
+ * the facts switch (noteFactsSwitch) keeps unfinished files too. Best-effort per file; never throws.
  */
-export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now()): void {
+export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now(), root = dir): void {
   try {
+    const facts = readFactsSwitch(root);
     for (const name of readdirSync(dir)) {
       if (!name.endsWith('.txt')) continue;
       const p = join(dir, name);
@@ -873,6 +906,7 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
         const age = now - statSync(p).mtimeMs;
         if (age <= retentionMs) continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
+        if (!finished && facts && (!facts.on || now - facts.at <= retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR)) continue;
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
         if (age > ageLimit && (finished || !corpusFailureHeld(readCorpusFailure(p)))) rmSync(p, { force: true });
       } catch {

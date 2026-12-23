@@ -19,6 +19,7 @@
  * with a claimed worktree, so every write goes through the coordinator.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -81,7 +82,7 @@ async function settled() {
   throw new Error('persistence consumer did not settle');
 }
 async function capture(source: FactsBackstopCtx['source'], sessionId: string | null, extra: Partial<FactsBackstopCtx> = {}) {
-  const r = await runFactsPipeline(`A synthetic turn ${Math.random()}`, { engine, sourceId, sessionId, source, mode: 'inline', remote: false, ...extra });
+  const r = await runFactsPipeline(`A synthetic turn ${Math.random()}`, { maySend: REQUESTED_TEXT, engine, sourceId, sessionId, source, mode: 'inline', remote: false, ...extra });
   await settled();
   return r;
 }

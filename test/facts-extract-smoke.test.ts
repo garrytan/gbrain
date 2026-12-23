@@ -16,6 +16,7 @@
  */
 
 import { describe, test, expect, afterEach } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import {
   __setChatTransportForTests,
   __setEmbedTransportForTests,
@@ -57,7 +58,7 @@ describe('extractFactsFromTurn — B1 end-to-end smoke', () => {
       providerId: 'test',
     }));
 
-    const facts = await extractFactsFromTurn({
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'I sold the company today.',
       source: 'test:smoke',
     });
@@ -90,7 +91,7 @@ describe('extractFactsFromTurn — B1 end-to-end smoke', () => {
       providerId: 'test',
     }));
 
-    const facts = await extractFactsFromTurn({
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'we ate at Tartine for breakfast',
       source: 'test:smoke',
     });
@@ -115,7 +116,7 @@ describe('extractFactsFromTurn — B1 end-to-end smoke', () => {
       providerId: 'test',
     }));
 
-    const facts = await extractFactsFromTurn({
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'something happened',
       source: 'test:smoke',
     });
@@ -140,7 +141,7 @@ describe('extractFactsFromTurn — B1 end-to-end smoke', () => {
       providerId: 'test',
     }));
 
-    const facts = await extractFactsFromTurn({
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'long meeting transcript',
       source: 'test:smoke',
     });
@@ -177,7 +178,7 @@ describe('extractFactsFromTurn — B1 end-to-end smoke', () => {
       return { embeddings: values.map(() => Array.from({ length: 1024 }, () => 0.1)) };
     }) as never);
 
-    const outcome = await extractFactsFromTurnWithOutcome({
+    const outcome = await extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT,
       turnText: 'content',
       source: 'test',
       notabilityAdmission: { allowed: ['high'], invalid: 'drop' },
@@ -214,7 +215,7 @@ describe('extractFactsFromTurn — B1 end-to-end smoke', () => {
       return { embeddings: values.map(() => Array.from({ length: 1024 }, () => 0.1)) };
     }) as never);
 
-    const outcome = await extractFactsFromTurnWithOutcome({
+    const outcome = await extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT,
       turnText: 'content',
       source: 'test',
     });

@@ -22,6 +22,7 @@
  *     no `output` at all (lanes byte-identical to before).
  */
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import {
   configureGateway,
   resetGateway,
@@ -39,7 +40,7 @@ function sdkResult(text: string, finishReason: 'stop' | 'length' = 'stop'): any 
 }
 
 function extract(model: string) {
-  return extractFactsFromTurnWithOutcome({ turnText: 'I gave up alcohol.', source: 'test:structured', model });
+  return extractFactsFromTurnWithOutcome({ maySend: REQUESTED_TEXT, turnText: 'I gave up alcohol.', source: 'test:structured', model });
 }
 
 beforeEach(() => {

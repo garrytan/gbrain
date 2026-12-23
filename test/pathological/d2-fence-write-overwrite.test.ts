@@ -9,6 +9,7 @@
  * Seams: engine proxy injects a real edit before the prepared fence transaction; no production-only hook.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../../src/core/facts/exclusions.ts';
 import { __setChatTransportForTests, resetGateway } from '../../src/core/ai/gateway.ts';
 import { runExtractFacts } from '../../src/core/cycle/extract-facts.ts';
 import { runFactsPipeline } from '../../src/core/facts/backstop.ts';
@@ -72,7 +73,7 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`D-2 fence w
         blocks: [], stopReason: 'end', model: 'test:stub', providerId: 'test',
         usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 },
       }));
-      const result = await runFactsPipeline('turn', { engine: b.engine, sourceId: 'default', sessionId: null,
+      const result = await runFactsPipeline('turn', { maySend: REQUESTED_TEXT, engine: b.engine, sourceId: 'default', sessionId: null,
         source: 'mcp:extract_facts', sourceSlug: SLUG, mode: 'inline', visibility: 'world', remote: false });
       expect(result.inserted).toBe(1);
       expect(await b.engine.executeRaw('SELECT entity_slug, row_num, context FROM facts WHERE id = $1', [result.fact_ids[0]]))

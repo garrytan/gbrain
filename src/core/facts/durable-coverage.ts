@@ -547,7 +547,10 @@ const NON_RETRYABLE_SKIPPED_REASONS = new Set([
   'content_filter',
   'malformed_output',
   'non_terminal_stop',
+  'excluded_conversation',
 ]);
+/** gbrain#13603: how long a page waits when the conversation exclusions could not be read. */
+const EXCLUSIONS_UNREADABLE_RETRY_MS = 5 * 60_000;
 
 export function classifyFactsExtractionOutcome(
   result: Extract<FactsBackstopResult, { mode: 'inline' }>,
@@ -561,6 +564,9 @@ export function classifyFactsExtractionOutcome(
   }
   if (result.refused?.length || (result.fence_refused ?? 0) > 0) {
     return { action: 'record', outcome: 'failed', errorCode: 'write_refused', budgetDelta: DEFAULT_MAX_FAILURE_BUDGET, retryDelayMs: 60_000 };
+  }
+  if (result.skipped_reason === 'exclusions_unreadable') {
+    return { action: 'defer', errorCode: 'exclusions_unreadable', retryDelayMs: EXCLUSIONS_UNREADABLE_RETRY_MS };
   }
   if (result.skipped_reason) {
     if (NON_RETRYABLE_SKIPPED_REASONS.has(result.skipped_reason)) {
@@ -775,6 +781,20 @@ export async function readFactsCoverageHealth(
   stalledMs = 3_600_000,
 ): Promise<SourceFactsCoverageHealth[]> {
   return readFactsCoverageHealthSql(engine, sourceIds, stalledMs);
+}
+
+/**
+ * gbrain#13603: record that a page's facts were skipped and why, for a brain where no write ledger does it, so
+ * `gbrain facts catch-up` finds the page. Best effort: a missing record never fails the write or the sync.
+ */
+export async function recordFactsSkip(engine: BrainEngine, sourceId: string, slug: string, reason: string, pipeline: 'facts_backstop' | 'conversation_facts' = 'facts_backstop'): Promise<void> {
+  try {
+    const snap = await engine.readPageSnapshot(slug, { sourceId });
+    if (snap && !snap.page.deleted_at) await clearStaleFactsAuthorityOnSkipSql(engine, { pageId: Number(snap.page.id), revision: snap.revision, reason, pipeline });
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (!isMissingDerivedCoverageSchemaError(err)) process.stderr.write(`[facts] ${slug}: the skipped facts (${reason}) were not recorded: ${err instanceof Error ? err.message : String(err)}\n`);
+  }
 }
 
 export interface ReconcileFactsResult {

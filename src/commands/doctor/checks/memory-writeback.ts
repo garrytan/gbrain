@@ -40,7 +40,7 @@ import { classifyBrainAudience } from '../../../core/facts/writeback-audience.ts
 import { readVerbUsage } from '../../../core/verbs/usage-log.ts';
 import { readClientOpUsage } from '../../../core/mcp-usage.ts';
 import { OPENCLAW_COMPACT_EVENT, readHeartbeatTail } from '../../../core/context/hook-heartbeat.ts';
-import { CORPUS_UNINGESTED_RETENTION_FACTOR, CORPUS_UNRESOLVED_STAMP, CORPUS_WINDOW_FAILURE_CAP, corpusBacklog, corpusFileAwaitsExtraction, corpusFileSessionId, corpusFileStamp, corpusFailureHeld, corpusSpoolDir, isCorpusSourceStamp, listCorpusFailures, parseWbFileName, readCorpusFailure } from '../../../core/context/corpus-segments.ts';
+import { CORPUS_EXCLUDED_SUFFIX, CORPUS_UNINGESTED_RETENTION_FACTOR, CORPUS_UNRESOLVED_STAMP, CORPUS_WINDOW_FAILURE_CAP, corpusBacklog, corpusFileAwaitsExtraction, corpusFileSessionId, corpusFileStamp, corpusFailureHeld, corpusSpoolDir, isCorpusSourceStamp, listCorpusFailures, parseWbFileName, readCorpusFailure } from '../../../core/context/corpus-segments.ts';
 import { listCorpusSourceHolds, readSessionSource, type SessionSourceRecord } from '../../../core/context/corpus-source.ts';
 import { readHarnessReceiptState } from '../../../core/bootstrap/format.ts';
 import { mutedFirstRunDecisionsNotice } from '../../../core/onboard/mcp-onboarding.ts';
@@ -196,6 +196,7 @@ function missingSourceFiles(
   for (const name of names) {
     if (!name.endsWith('.txt')) continue;
     const full = join(scan, name);
+    if (present.has(name + CORPUS_EXCLUDED_SUFFIX)) continue;
     if (present.has(name + '.ingested') && !corpusFileAwaitsExtraction(full, name)) continue;
     let candidate: string | null = null;
     if (location === 'spool') {
@@ -242,6 +243,7 @@ function filteredCorpusBacklog(
   for (const name of names) {
     if (!name.endsWith('.txt') || exclude.has(name)) continue;
     const full = join(dir, name);
+    if (present.has(name + CORPUS_EXCLUDED_SUFFIX)) continue;
     if (present.has(name + '.ingested') && !corpusFileAwaitsExtraction(full, name)) continue;
     let mtimeMs: number;
     try { mtimeMs = statSync(full).mtimeMs; }

@@ -19,6 +19,7 @@
  */
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -90,7 +91,7 @@ describe('facts pipeline budget accounting (#4210)', () => {
   test('runFactsPipeline with no ambient tracker records chat spend in the budget audit', async () => {
     chatStub();
     await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
-      const r = await runFactsPipeline('a turn worth extracting', {
+      const r = await runFactsPipeline('a turn worth extracting', { maySend: REQUESTED_TEXT,
         engine,
         sourceId: 'default',
         sessionId: null,
@@ -139,7 +140,7 @@ describe('facts pipeline budget accounting (#4210)', () => {
   test('the fallback label carries the entry point: hook:compact audits as facts:hook:compact', async () => {
     chatStub();
     await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
-      await runFactsPipeline('a compaction-boundary turn', {
+      await runFactsPipeline('a compaction-boundary turn', { maySend: REQUESTED_TEXT,
         engine,
         sourceId: 'default',
         sessionId: null,
@@ -156,7 +157,7 @@ describe('facts pipeline budget accounting (#4210)', () => {
     const ambient = new BudgetTracker({ label: 'cycle-phase-test', auditPath: join(auditDir, 'budget-ambient.jsonl') });
     await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, async () => {
       await withBudgetTracker(ambient, () =>
-        runFactsPipeline('a cycle-scoped turn', {
+        runFactsPipeline('a cycle-scoped turn', { maySend: REQUESTED_TEXT,
           engine,
           sourceId: 'default',
           sessionId: null,

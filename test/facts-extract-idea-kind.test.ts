@@ -20,6 +20,7 @@
  * Uses the gateway chat-transport test seam — no API key, no network.
  */
 import { afterAll, describe, test, expect, beforeEach } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import {
   configureGateway,
   resetGateway,
@@ -71,7 +72,7 @@ describe('taxonomy coercion — idea is a first-class extractor kind', () => {
       ],
     });
     __setChatTransportForTests(async () => chatResult(raw, 'end'));
-    const facts = await extractFactsFromTurn({
+    const facts = await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'a turn with four differently-kinded claims',
       source: 'test:idea-kind',
     });
@@ -129,7 +130,7 @@ describe('admission wiring — which prompt variant each caller gets', () => {
       seen.push(opts);
       return chatResult(HIGH_JSON, 'end');
     });
-    await extractFactsFromTurn({
+    await extractFactsFromTurn({ maySend: REQUESTED_TEXT,
       turnText: 'I gave up alcohol.',
       source: 'test:admission-wiring',
       notabilityAdmission,

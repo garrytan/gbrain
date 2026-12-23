@@ -15,6 +15,7 @@
  * DATABASE_URL is set.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../../src/core/facts/exclusions.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -196,7 +197,7 @@ for (const backend of testBackends()) {
         await managedSource(engine, editB, async ({ sourceId, ctx, reachedB }) => {
           extractions = 0;
           const extract = () => runFactsPipeline('Synthetic meeting record about Alice Example and Acme Example.',
-            { engine, operationContext: ctx, sourceId, sessionId: null, source: 'mcp:extract_facts', visibility: 'world', mode: 'inline' }) as Promise<{ inserted: number; refused?: unknown }>;
+            { maySend: REQUESTED_TEXT, engine, operationContext: ctx, sourceId, sessionId: null, source: 'mcp:extract_facts', visibility: 'world', mode: 'inline' }) as Promise<{ inserted: number; refused?: unknown }>;
           const first = await expectUnitNotAborted(extract);
           expect(reachedB()).toBe(1);
           expect({ inserted: first.inserted, refused: first.refused }).toEqual({ inserted: 2, refused: undefined });
@@ -232,7 +233,7 @@ for (const backend of testBackends()) {
         await managedSource(engine, atB, async ({ sourceId, ctx, reachedB }) => {
           extractions = 0;
           const extract = () => runFactsPipeline('Synthetic meeting record about Alice Example and Acme Example.',
-            { engine, operationContext: ctx, sourceId, sessionId: null, source: 'mcp:extract_facts', visibility: 'world', mode: 'inline' }) as Promise<{ inserted: number; refused?: unknown }>;
+            { maySend: REQUESTED_TEXT, engine, operationContext: ctx, sourceId, sessionId: null, source: 'mcp:extract_facts', visibility: 'world', mode: 'inline' }) as Promise<{ inserted: number; refused?: unknown }>;
           const first = await expectUnitNotAborted(extract).finally(() => { delete (engine as { readPageSnapshot?: unknown }).readPageSnapshot; });
           expect(reachedB()).toBe(1);
           const [refusal, ...more] = await engine.executeRaw<{ error_code: string; error_message: string }>(
@@ -262,7 +263,7 @@ for (const backend of testBackends()) {
       await managedSource(engine, editB, async ({ sourceId, ctx, reachedB }) => {
         extractions = 0;
         const first = await expectUnitNotAborted(() => runFactsPipeline('Synthetic meeting record about Alice Example and Acme Example.',
-          { engine, operationContext: ctx, sourceId, sessionId: null, source: 'mcp:extract_facts', visibility: 'world', mode: 'inline', requestId: randomUUID() }) as
+          { maySend: REQUESTED_TEXT, engine, operationContext: ctx, sourceId, sessionId: null, source: 'mcp:extract_facts', visibility: 'world', mode: 'inline', requestId: randomUUID() }) as
           Promise<{ inserted: number; refused?: Array<{ slug: string; code: string }> }>);
         expect(reachedB()).toBe(1);
         expect({ inserted: first.inserted, refused: first.refused?.map(row => [row.slug, row.code]) }).toEqual({ inserted: 1, refused: [[B, 'revision_conflict']] });

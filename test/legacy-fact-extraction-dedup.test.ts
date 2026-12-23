@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { REQUESTED_TEXT } from '../src/core/facts/exclusions.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { runSchemaTransition } from '../src/core/embedding-migration.ts';
 import { runFactsPipeline } from '../src/core/facts/backstop.ts';
@@ -36,19 +37,19 @@ test('legacy extraction deduplicates exact old facts without inferring their vec
     const old = await engine.insertFact({ entity_slug: entity, fact, source: 'synthetic', visibility: 'private', embedding: new Float32Array(8).fill(0.1) }, { source_id: 'default' });
     const before = await engine.executeRaw('SELECT embedding::text,embedding_model,embedded_text_hash FROM facts WHERE id=$1', [old.id]);
     expect(before[0]).toMatchObject({ embedding_model: null, embedded_text_hash: null });
-    const result = await runFactsPipeline('Synthetic extraction input for a known profile.', { engine, sourceId: 'default', sessionId: null, source: 'mcp:extract_facts', visibility: 'private' });
+    const result = await runFactsPipeline('Synthetic extraction input for a known profile.', { maySend: REQUESTED_TEXT, engine, sourceId: 'default', sessionId: null, source: 'mcp:extract_facts', visibility: 'private' });
     expect(result).toMatchObject({ inserted: 0, duplicate: 1, fact_ids: [old.id] });
     expect(await engine.executeRaw('SELECT embedding::text,embedding_model,embedded_text_hash FROM facts WHERE id=$1', [old.id])).toEqual(before);
-    const visible = await runFactsPipeline('Synthetic extraction input for a known profile.', { engine, sourceId: 'default', sessionId: null, source: 'mcp:extract_facts', visibility: 'world' });
+    const visible = await runFactsPipeline('Synthetic extraction input for a known profile.', { maySend: REQUESTED_TEXT, engine, sourceId: 'default', sessionId: null, source: 'mcp:extract_facts', visibility: 'world' });
     expect(visible).toMatchObject({ inserted: 1, duplicate: 0 });
     expect(visible.fact_ids).not.toContain(old.id);
     extractedEntity = null;
     // #5275: the exact check no longer skips facts with no resolved entity, so the same unparented claim extracted
     // from a second page is a duplicate of the first (the managed path already decided it that way).
-    const firstUnparented = await runFactsPipeline('Synthetic unparented extraction input.', { engine, sourceId: 'default', sessionId: null,
+    const firstUnparented = await runFactsPipeline('Synthetic unparented extraction input.', { maySend: REQUESTED_TEXT, engine, sourceId: 'default', sessionId: null,
       source: 'mcp:extract_facts', sourceSlug: 'notes/first', visibility: 'private' });
     expect(firstUnparented).toMatchObject({ inserted: 1, duplicate: 0 });
-    const secondUnparented = await runFactsPipeline('Synthetic unparented extraction input.', { engine, sourceId: 'default', sessionId: null,
+    const secondUnparented = await runFactsPipeline('Synthetic unparented extraction input.', { maySend: REQUESTED_TEXT, engine, sourceId: 'default', sessionId: null,
       source: 'mcp:extract_facts', sourceSlug: 'notes/second', visibility: 'private' });
     expect(secondUnparented).toMatchObject({ inserted: 0, duplicate: 1, fact_ids: firstUnparented.fact_ids });
     expect(await engine.executeRaw('SELECT context FROM facts WHERE entity_slug IS NULL ORDER BY id')).toEqual([{ context: 'notes/first' }]);

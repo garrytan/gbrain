@@ -425,6 +425,9 @@ async function runOne(job: HarvestJob): Promise<{
         );
         return { outcome: 'ok', reason: 'dream_output' };
       }
+      const sendGate = (await import('../facts/exclusions.ts')).sessionGate(job.engine, full);
+      const held = await sendGate.hold();
+      if (held) return { outcome: 'degraded', reason: held };
 
       const abort = new AbortController();
       const timer = setTimeout(() => abort.abort(), job.timeoutMs ?? HARVEST_JOB_TIMEOUT_MS);
@@ -448,6 +451,7 @@ async function runOne(job: HarvestJob): Promise<{
             mode: 'inline',
             remote: false,
             abortSignal: abort.signal,
+            maySend: sendGate.maySend,
             // visibility deliberately unset → resolveDefaultVisibility [ENG-8]
           }),
         });
@@ -461,6 +465,7 @@ async function runOne(job: HarvestJob): Promise<{
       if (abort.signal.aborted || run.status === 'aborted') return { outcome: 'degraded', reason: 'aborted' };
       if (run.status === 'contended') return { outcome: 'degraded', reason: 'claimed_elsewhere' };
       if (run.status === 'source_changed') return { outcome: 'degraded', reason: 'corpus_source_changed' };
+      if (run.status === 'unavailable' && sendGate.held) return { outcome: 'degraded', reason: sendGate.held };
       // #6786/#6785: nothing was recorded for window 1; the sweep retries it under the same gates.
       if (run.status === 'unavailable') return { outcome: 'degraded', reason: 'extract_skipped_chat_unavailable' };
       if (run.status === 'backoff' || run.status === 'dead_lettered') return { outcome: 'degraded', reason: `corpus_window_${run.status}` };
@@ -596,6 +601,10 @@ async function runWritebackTurn(job: HarvestJob, full: string, ingestedPath: str
   }
   if (await writerRefused(job)) return { outcome: 'degraded', reason: 'writer_coordinator_required' };
 
+  const sendGate = (await import('../facts/exclusions.ts')).sessionGate(job.engine, full);
+  const held = await sendGate.hold();
+  if (held) return { outcome: 'degraded', reason: held };
+
   const raw = await readFile(full, 'utf-8');
   const { runFactsPipeline } = await import('../facts/backstop.ts');
   const abort = new AbortController();
@@ -627,6 +636,7 @@ async function runWritebackTurn(job: HarvestJob, full: string, ingestedPath: str
         mode: 'inline',
         remote: false,
         abortSignal: abort.signal,
+        maySend: sendGate.maySend,
         notabilityFilter: gate.mode === 'salient' ? 'medium-and-up' : 'all',
         // visibility deliberately unset → resolveDefaultVisibility [ENG-8] —
         // the backstop inherits extract_facts' contract, never widened (req 6).
@@ -637,6 +647,7 @@ async function runWritebackTurn(job: HarvestJob, full: string, ingestedPath: str
     currentAbort = null;
   }
   if (abort.signal.aborted) return { outcome: 'degraded', reason: 'aborted' };
+  if (turn.status === 'unavailable' && sendGate.held) return { outcome: 'degraded', reason: sendGate.held };
   if (turn.status === 'unavailable') return { outcome: 'degraded', reason: 'extract_skipped_chat_unavailable' };
   if (turn.status !== 'complete') return { outcome: 'degraded', reason: `corpus_window_${turn.status}` };
   const r = turn.result;
