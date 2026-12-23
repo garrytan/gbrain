@@ -32,7 +32,7 @@ import type { SyncResult } from '../sync.ts';
 import { trackedSlugIndex, activeSlugsBySourcePath } from './rename-reconcile.ts';
 import type { TrackedSlugIndex } from './rename-reconcile.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
-import { allHoldOrigins, attachInheritedLabels, clearLegacyHold, findPendingRename, holdRefusedImport, holdRenameDestination, holdStorageInvalidRename, inheritDeletedHoldLabels, isHeldRenameCurrent, liveHoldOrigins, noteScreenedImport, recordLegacyHold, storageInvalidRenameFailure, type LegacyHolds } from './holds.ts';
+import { allHoldOrigins, attachInheritedLabels, clearLegacyHold, findPendingRename, holdRefusedImport, holdRenameDestination, holdStorageInvalidRename, inheritDeletedHoldLabels, inheritExcludedCopyLabels, isHeldRenameCurrent, liveHoldOrigins, noteScreenedImport, recordLegacyHold, storageInvalidRenameFailure, type LegacyHolds } from './holds.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { partial, noteTypeWarning, markCompleted } from './sync-run.ts';
 import { fileHistory } from './reasons.ts';
@@ -398,7 +398,10 @@ async function applyRename(
     progress.tick(1, newSlug);
     return undefined;
   }
-  if ((oldSlug === undefined || heldOriginDeleted) && !plan.company && holds?.existing.has(to)) {
+  const copyHoldPath = holds?.existing.get(to)?.meta.key === 'excluded_copy' ? to : holds?.existing.get(from)?.meta.key === 'excluded_copy' ? from : null;
+  if (!plan.company && copyHoldPath) {
+    await inheritExcludedCopyLabels(engine, holds, plan.dbOnlyScope, copyHoldPath, filePath, to);
+  } else if ((oldSlug === undefined || heldOriginDeleted) && !plan.company && holds?.existing.has(to)) {
     await inheritDeletedHoldLabels(engine, holds, plan.dbOnlyScope, to, filePath);
   }
   // Astra #7 (P9-OV-9): incremental retry after an interrupted full replay must honor the replay revision guard.

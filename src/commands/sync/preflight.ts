@@ -39,7 +39,7 @@ import {
 } from '../../core/sync-git.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import { readDeleteBaseline } from '../../core/sync-delete-baseline.ts';
-import { composeAbortSignals, massReconcileAllowed, MASS_RECONCILE_MIN_PAGES, MASS_RECONCILE_RATIO, readSyncDeleteCaps, syncDeleteTripOf, syncDeleteTripText } from '../../core/sync-reconcile.ts';
+import { composeAbortSignals, massReconcileAllowed, MASS_RECONCILE_MIN_PAGES, MASS_RECONCILE_RATIO, pagesBeforeArrivals, readSyncDeleteCaps, syncDeleteTripOf, syncDeleteTripText } from '../../core/sync-reconcile.ts';
 import {
   DEFAULT_SOURCE_ID,
   resolveSlugForPath,
@@ -1363,7 +1363,11 @@ async function computeFilteredDelta(
       withheld = null;
     }
     const none = { deletes: 0, pages: 0 }, { rawPageCount, all, old, caps } = 'error' in read ? { rawPageCount: 0, all: none, old: none, caps: null } : read;
-    const rawFloorMassRatio = rawPageCount > MASS_RECONCILE_MIN_PAGES && all.pages > 0 && all.deletes > all.pages * MASS_RECONCILE_RATIO;
+    const oldPop = baseline.withheld ? old.pages : pagesBeforeArrivals(all.pages, old.pages);
+    const rawFloorMassRatio = rawPageCount > MASS_RECONCILE_MIN_PAGES && (
+      (all.pages > 0 && all.deletes > all.pages * MASS_RECONCILE_RATIO) ||
+      (oldPop > 0 && old.deletes > oldPop * MASS_RECONCILE_RATIO)
+    );
     // The absolute caps and raw-floor mass ratio apply on a detached HEAD too.
     const trip = caps ? (syncDeleteTripOf(all, old, caps) ?? (rawFloorMassRatio ? 'mass_ratio' : null)) : null;
     if (trip && caps) {

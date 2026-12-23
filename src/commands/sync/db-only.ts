@@ -39,10 +39,11 @@ import { DEFAULT_SOURCE_ID, isMarkdownFilePath, matchesAnyGlob, resolveSlugForPa
 import { normalizeSlug } from '../../core/utils.ts';
 import {
   bagSimilarityScore,
-  bodyTokenOverlap,
   collectGitDiffBatches,
   composeScopedRenameBatches,
   computeDbOnlyInheritedLabels,
+  denyBagSimilarityScore,
+  denyOriginContainmentScore,
   detectConfirmedGitRenames,
   ensurePreparedTexts,
   originContainmentScore,
@@ -464,11 +465,9 @@ async function promoteChainedDbOnlyRenames(
       const mp = mapGitPathToMode(d, scope.gitContextRoot, scope.syncScopeRoot, sourceRootMode);
       if (mp) batchDisappeared.push({ path: mp, gitPath: d, baseCommit: batch.base });
     }
-    if (rawBatches.length > 1 && batch.target !== null) {
-      for (const r of detected.renames) {
-        const mt = mapGitPathToMode(r.to, scope.gitContextRoot, scope.syncScopeRoot, sourceRootMode);
-        if (mt) batchModified.push({ path: mt, gitPath: r.to, baseCommit: null });
-      }
+    for (const r of detected.renames) {
+      const mt = mapGitPathToMode(r.to, scope.gitContextRoot, scope.syncScopeRoot, sourceRootMode);
+      if (mt) batchModified.push({ path: mt, gitPath: r.to, baseCommit: null });
     }
     runningOrigins = extendRenameOrigins(runningOrigins, detected.renames, toMode);
   }
@@ -719,6 +718,8 @@ export async function applyPreflightDbOnlyProtection<R extends { readonly from: 
   if (excludedRenames?.length && (hasClassicDbOnlyConfig(scope) || (holds && holds.existing.size > 0))) {
     const resolvedExc = await resolveSlugsForRemovedPaths(engine, [...new Set(excludedRenames.map(r => r.from))], sid);
     for (const r of excludedRenames) {
+      const excCopyOrigin = holds?.existing.get(r.from)?.meta.key === 'excluded_copy' ? holds.existing.get(r.from)?.meta.rename_from : undefined;
+      if (excCopyOrigin) { storageInvalidRenames.push({ from: excCopyOrigin.sourcePath, to: r.to, oldSlug: excCopyOrigin.slug, reason: 'ignored', key: 'excluded_copy', renameFromOverride: excCopyOrigin }); continue; }
       const origin = resolveRenameOrigin(resolvedExc.slugs, holds, r.from);
       if (!origin) continue;
       const verdict = hasClassicDbOnlyConfig(scope) ? classicDbOnlyVerdict(scope, origin.oldSlug, { recordedPath: origin.recordedPath }) : false;
@@ -777,7 +778,7 @@ export async function applyPreflightDbOnlyProtection<R extends { readonly from: 
         onMatch: (dest, ref) => { if (!matchedExc.has(dest)) matchedExc.set(dest, ref); },
       });
       for (const [dest, ref] of matchedExc) {
-        storageInvalidRenames.push({ from: ref.sourcePath, to: dest, oldSlug: ref.slug, reason: 'ignored', key: 'excluded_rename', renameFromOverride: ref });
+        storageInvalidRenames.push({ from: ref.sourcePath, to: dest, oldSlug: ref.slug, reason: 'ignored', key: 'excluded_copy', renameFromOverride: ref });
       }
     }
   }
@@ -871,12 +872,12 @@ async function recoverUnreadableAnchorDbOnly(
   const confirmed: Array<{ from: string; to: string }> = [];
   const ambiguous: Array<{ from: string; to: string }> = [];
   const extraCopies: Array<{ from: string; to: string }> = [];
-  const skipWorktree = listSkipWorktreePaths(input.gitContextRoot);
+  // Astra B1 (P10-RT-1): list skip-worktree paths relative to syncImportRoot so source-root subdirs match p.source_path.
+  const skipWorktree = listSkipWorktreePaths(input.syncImportRoot);
   if (skipWorktree === null) return { confirmed, ambiguous, extraCopies };
   const pages = await listAllSourcePages(engine, input.sourceId);
   const liveByPath = new Map<string, (typeof pages)[number]>();
   const dbIdCounts = new Map<string, number>();
-  const dbTitleCounts = new Map<string, number>();
   const absentProtected: Array<{ sourcePath: string; slug: string; restricted: boolean; prep: PreparedChainText | null }> = [];
   const absentByPath = new Map<string, { restricted: boolean }>();
   for (const p of pages) {
@@ -884,8 +885,6 @@ async function recoverUnreadableAnchorDbOnly(
     const fm = p.frontmatter as Record<string, unknown> | undefined;
     const fmId = typeof fm?.id === 'string' && fm.id.trim() ? fm.id.trim() : null;
     if (fmId) dbIdCounts.set(fmId, (dbIdCounts.get(fmId) ?? 0) + 1);
-    const titleKey = (p.title ?? '').trim().toLowerCase();
-    if (titleKey) dbTitleCounts.set(titleKey, (dbTitleCounts.get(titleKey) ?? 0) + 1);
     if (!p.source_path) continue;
     if (classicDbOnlyVerdict(input.scope, p.slug, { recordedPath: p.source_path }) === false) continue;
     if (classifyPreservedSourcePath(input.syncImportRoot, p.source_path, { gitRoot: input.gitContextRoot, skipWorktree })) continue;
@@ -919,13 +918,9 @@ async function recoverUnreadableAnchorDbOnly(
   const newPrep = new Map<string, PreparedChainText | null>();
   await ensurePreparedTexts(newPrep, input.gitContextRoot, null, candidates.map(c => c.gitPath));
   const candIdCounts = new Map<string, number>();
-  const candTitleCounts = new Map<string, number>();
   for (const c of candidates) {
     const n = newPrep.get(c.gitPath);
-    if (!n) continue;
-    if (n.fmId) candIdCounts.set(n.fmId, (candIdCounts.get(n.fmId) ?? 0) + 1);
-    const tk = (n.fmTitle ?? '').trim().toLowerCase();
-    if (tk) candTitleCounts.set(tk, (candTitleCounts.get(tk) ?? 0) + 1);
+    if (n?.fmId) candIdCounts.set(n.fmId, (candIdCounts.get(n.fmId) ?? 0) + 1);
   }
   const liveSelfPrep = new Map<string, PreparedChainText | null>();
   const getLivePrep = (modePath: string): PreparedChainText | null => {
@@ -943,7 +938,6 @@ async function recoverUnreadableAnchorDbOnly(
   const restrictedFallback: Array<{ from: string; to: string }> = [];
   for (const a of absentProtected) {
     if (!a.prep) continue;
-    const aTitle = (a.prep.fmTitle ?? '').trim().toLowerCase();
     for (const c of candidates) {
       if (c.modePath === a.sourcePath) continue;
       const n = newPrep.get(c.gitPath);
@@ -952,18 +946,8 @@ async function recoverUnreadableAnchorDbOnly(
       const sameId = !!(a.prep.fmId && a.prep.fmId === n.fmId);
       const uniqueId = sameId && (dbIdCounts.get(a.prep.fmId!) ?? 0) === 1 && (candIdCounts.get(n.fmId!) ?? 0) === 1;
       const exactBody = a.prep.exactNorm.length > 0 && a.prep.exactNorm === n.exactNorm;
-      const nTitle = (n.fmTitle ?? '').trim().toLowerCase();
-      const sameTitle = !!(aTitle && nTitle && aTitle === nTitle);
-      const uniqueTitle = sameTitle && (dbTitleCounts.get(aTitle) ?? 0) === 1 && (candTitleCounts.get(nTitle) ?? 0) === 1;
-      const sim = bagSimilarityScore(a.prep, n);
-      const cont = originContainmentScore(a.prep, n);
-      const overlap = bodyTokenOverlap(a.prep, n);
-      const bodyConfirmed = sim >= 75 || (cont >= 80 && overlap >= 4);
-      let confirmScore = 0;
-      if (uniqueId && exactBody) confirmScore = 100;
-      else if (!a.prep.fmId && !n.fmId && exactBody) confirmScore = 95;
-      else if (uniqueId && bodyConfirmed) confirmScore = Math.max(sim, 80);
-      else if (!a.prep.fmId && !n.fmId && uniqueTitle && bodyConfirmed) confirmScore = Math.max(sim, 75);
+      // Astra B1 + Opus (P10-RT-1): without git diff history, confirm moves ONLY on verified exact full-text match; hold fuzzy restricted overlaps.
+      const confirmScore = uniqueId && exactBody ? 100 : !a.prep.fmId && !n.fmId && exactBody ? 95 : 0;
       if (confirmScore > 0) {
         if (!c.isNew) {
           const curP = getLivePrep(c.modePath);
@@ -971,14 +955,18 @@ async function recoverUnreadableAnchorDbOnly(
           if (confirmScore <= selfSim) continue;
         }
         scored.push({ from: a.sourcePath, to: c.modePath, score: confirmScore });
-      } else if (a.restricted && (sameId || exactBody || sim >= 50 || cont >= 60)) {
-        if (!c.isNew) {
-          const curP = getLivePrep(c.modePath);
-          const selfSim = curP ? bagSimilarityScore(curP, n) : 0;
-          const overlapScore = sameId || exactBody ? 100 : Math.max(sim, cont >= 60 ? 60 : 0);
-          if (overlapScore <= selfSim) continue;
+      } else if (a.restricted) {
+        const sim = Math.max(bagSimilarityScore(a.prep, n), denyBagSimilarityScore(a.prep, n));
+        const cont = Math.max(originContainmentScore(a.prep, n), denyOriginContainmentScore(a.prep, n));
+        if (sameId || exactBody || sim >= 50 || cont >= 60) {
+          if (!c.isNew) {
+            const curP = getLivePrep(c.modePath);
+            const selfSim = curP ? Math.max(bagSimilarityScore(curP, n), denyBagSimilarityScore(curP, n)) : 0;
+            const overlapScore = sameId || exactBody ? 100 : Math.max(sim, cont >= 60 ? 60 : 0);
+            if (overlapScore <= selfSim) continue;
+          }
+          restrictedFallback.push({ from: a.sourcePath, to: c.modePath });
         }
-        restrictedFallback.push({ from: a.sourcePath, to: c.modePath });
       }
     }
   }
@@ -1074,26 +1062,26 @@ async function executeFullSyncDbOnlyReplays(
   for (const r of resolved.refused) serr(refusedRemovedPathMessage(r));
   const eligible: Array<{ from: string; to: string; oldSlug: string; heldFrom: string | null; heldOrigin: SyncRename | null }> = [];
   for (const r of scoped) {
-    const origin = resolveRenameOrigin(resolved.slugs, holds, r.from);
-    if (!origin) {
-      const prior = priorReplays.get(`${r.from}\0${r.to}`);
-      if (prior) {
-        const newSlug = destinationSlugOf(syncImportRoot, r.to);
-        const atNew = newSlug ? await engine.getPage(newSlug, { sourceId: sid }) : null;
-        if (atNew && Number(atNew.id) === prior.pageId) {
-          if (String(atNew.knowledge_revision ?? '') === prior.revision) {
-            handledPaths.push(r.to);
-            movedFromTo.set(r.from, r.to);
-          } else {
-            invalidToHold.push({
-              from: r.from, to: r.to, oldSlug: atNew.slug, reason: 'storage_invalid',
-              renameFromOverride: { sourcePath: r.from, slug: atNew.slug, pageId: prior.pageId, revision: prior.revision }, emitNotice: false,
-            });
-          }
+    // Astra B3 (P12-OV-B3): check priorReplays BEFORE resolveRenameOrigin/verdict so already-replayed inherited out-of-folder moves honor the revision guard even when oldSlug is gone.
+    const prior = priorReplays.get(`${r.from}\0${r.to}`);
+    if (prior) {
+      const newSlug = destinationSlugOf(syncImportRoot, r.to);
+      const atNew = newSlug ? await engine.getPage(newSlug, { sourceId: sid }) : null;
+      if (atNew && Number(atNew.id) === prior.pageId) {
+        if (String(atNew.knowledge_revision ?? '') === prior.revision) {
+          handledPaths.push(r.to);
+          movedFromTo.set(r.from, r.to);
+        } else {
+          invalidToHold.push({
+            from: r.from, to: r.to, oldSlug: atNew.slug, reason: 'storage_invalid',
+            renameFromOverride: { sourcePath: r.from, slug: atNew.slug, pageId: prior.pageId, revision: prior.revision }, emitNotice: false,
+          });
         }
+        continue;
       }
-      continue;
     }
+    const origin = resolveRenameOrigin(resolved.slugs, holds, r.from);
+    if (!origin) continue;
     if (origin.originUnknown) {
       invalidToHold.push({
         from: r.from, to: r.to, oldSlug: origin.oldSlug, reason: 'origin_unknown',
@@ -1331,11 +1319,9 @@ export async function replayFullSyncDbOnlyRenames(
       const mp = mapGitPathToMode(m, gitContextRoot, syncScopeRoot, sourceRootMode);
       if (mp) batchModified.push({ path: mp, gitPath: m, baseCommit: batch.base });
     }
-    if (rawBatches.length > 1 && batch.target !== null) {
-      for (const r of detected.renames) {
-        const mt = mapGitPathToMode(r.to, gitContextRoot, syncScopeRoot, sourceRootMode);
-        if (mt) batchModified.push({ path: mt, gitPath: r.to, baseCommit: null });
-      }
+    for (const r of detected.renames) {
+      const mt = mapGitPathToMode(r.to, gitContextRoot, syncScopeRoot, sourceRootMode);
+      if (mt) batchModified.push({ path: mt, gitPath: r.to, baseCommit: null });
     }
     runningOrigins = extendRenameOrigins(runningOrigins, detected.renames, toMode);
   }
@@ -1404,6 +1390,25 @@ export async function replayFullSyncDbOnlyRenames(
     if (applied.hasStorageInvalidFailure) hasStorageInvalidFailure = true;
     if (applied.hasNoAutoSkipFailure) hasNoAutoSkipFailure = true;
   }
+  // Astra B3 (P12-OV-B3): sweep remaining priorReplays for full-sync D+A retries whose destination was edited in DB since prior replay.
+  if (priorReplays.size > 0) {
+    const handledNow = new Set(handledPaths);
+    for (const [k, prior] of priorReplays) {
+      const sepIdx = k.indexOf('\0');
+      if (sepIdx <= 0) continue;
+      const pFrom = k.slice(0, sepIdx), pTo = k.slice(sepIdx + 1);
+      if (handledNow.has(pTo) || isExcluded(pTo) || isOriginAbsentOnDisk(syncImportRoot, pTo)) continue;
+      const dSlug = destinationSlugOf(syncImportRoot, pTo);
+      const atNew = dSlug ? await engine.getPage(dSlug, { sourceId: sid }) : null;
+      if (atNew && Number(atNew.id) === prior.pageId && String(atNew.knowledge_revision ?? '') !== prior.revision) {
+        await recordInvalidOrFail({
+          from: pFrom, to: pTo, oldSlug: atNew.slug, reason: 'storage_invalid',
+          renameFromOverride: { sourcePath: pFrom, slug: atNew.slug, pageId: prior.pageId, revision: prior.revision },
+        });
+        handledNow.add(pTo);
+      }
+    }
+  }
   const remapMoved = (p: string): string => movedFromTo.get(p) ?? p;
   const remappedOrigins = new Map<string, HeldOriginInfo>(runningOrigins);
   for (const [from, to] of movedFromTo) {
@@ -1414,7 +1419,8 @@ export async function replayFullSyncDbOnlyRenames(
     if (moved) remappedOrigins.set(k, { ...info, sourcePath: moved, slug: destinationSlugOf(syncImportRoot, moved) || resolveSlugForPath(moved) });
   }
   const confirmedTo = new Set(handledPaths);
-  const remappedConfirmedCopies = batchConfirmedCopies.map(d => ({ from: remapMoved(d.from), to: d.to }));
+  const excCopyPairs = [...scoped, ...batchDowngraded].flatMap(p => { const o = holds?.existing.get(p.from)?.meta.key === 'excluded_copy' ? holds.existing.get(p.from)?.meta.rename_from : undefined; return o ? [{ from: o.sourcePath, to: p.to }] : []; });
+  const remappedConfirmedCopies = [...batchConfirmedCopies, ...excCopyPairs].map(d => ({ from: remapMoved(d.from), to: d.to }));
   const remappedDowngraded = batchDowngraded.map(d => ({ from: remapMoved(d.from), to: d.to }));
   const disappearedForLabels = batchDeleted.filter(d => !movedFrom.has(d.path));
   const modPaths = batchModified.map(m => m.path).filter(p => !confirmedTo.has(p) && !isExcluded(p));
@@ -1453,7 +1459,7 @@ export async function replayFullSyncDbOnlyRenames(
       onMatch: (dest, ref) => { if (!matchedExc.has(dest)) matchedExc.set(dest, ref); },
     });
     for (const [dest, ref] of matchedExc) {
-      await recordInvalidOrFail({ from: ref.sourcePath, to: dest, oldSlug: ref.slug, reason: 'ignored', key: 'excluded_rename', renameFromOverride: ref });
+      await recordInvalidOrFail({ from: ref.sourcePath, to: dest, oldSlug: ref.slug, reason: 'ignored', key: 'excluded_copy', renameFromOverride: ref });
     }
   }
   const movedPairs = [...movedFromTo.entries()].map(([from, to]) => ({ from, to }));

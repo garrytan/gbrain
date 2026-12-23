@@ -61,6 +61,9 @@ export interface PreparedChainText {
   /** Substantive non-heading body token bag (excluding frontmatter, title, and ATX headings). */
   readonly bag: Map<string, number>;
   readonly total: number;
+  /** Deny-only token bag (body + headings + CJK n-grams; never used for positive grants or rename confirmation). */
+  readonly denyBag: Map<string, number>;
+  readonly denyTotal: number;
   readonly fmId: string | null;
   readonly fmTitle: string | null;
 }
@@ -68,9 +71,32 @@ export interface PreparedChainText {
 const FM_BLOCK_RE = /^(?:\uFEFF)?---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/;
 const HEADING_LINE_RE = /^#{1,6}[ \t]+/;
 const H1_LINE_RE = /^#[ \t]+(.+?)[ \t]*#*$/;
+const CJK_RUN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+const DENY_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'not', 'but',
+  'have', 'has', 'had', 'into', 'over', 'under', 'about', 'after', 'before', 'all', 'any',
+  'our', 'your', 'its', 'their', 'you', 'they', 'she', 'him', 'her', 'one', 'two', 'new',
+]);
 
 const tokenizeWords = (raw: string): string[] =>
   (raw.toLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? []).filter(w => /[\p{L}\p{N}]/u.test(w));
+
+/** Tokenizes words plus CJK character bigrams (and single CJK chars) for deny-only privacy overlap. */
+const tokenizeDenyWords = (raw: string): string[] => {
+  const out: string[] = [];
+  for (const w of tokenizeWords(raw)) {
+    const cjk = w.match(CJK_RUN_RE);
+    if (!cjk) { out.push(w); continue; }
+    const nonCjk = w.replace(CJK_RUN_RE, ' ').trim();
+    if (nonCjk) out.push(...tokenizeWords(nonCjk));
+    for (const run of cjk) {
+      const chars = [...run];
+      if (chars.length === 1) out.push(chars[0]!);
+      else for (let i = 0; i < chars.length - 1; i++) out.push(chars[i]! + chars[i + 1]!);
+    }
+  }
+  return out;
+};
 
 /** Exact UTF-8 byte truncation matching catFileHeads (64 KiB bytes, not UTF-16 code units). */
 export function truncateUtf8Bytes(raw: string, maxBytes: number = CHAIN_HEAD_BYTES): string {
@@ -105,22 +131,64 @@ export function prepareChainText(text: string, override?: { title?: string | nul
     }
     bodyLines.push(line);
   }
-  const exactNorm = tokenizeWords([fmTitle ?? '', bodyLines.join('\n')].filter(Boolean).join('\n')).join(' ');
+  const joinedBody = bodyLines.join('\n');
+  const exactNorm = tokenizeWords([fmTitle ?? '', joinedBody].filter(Boolean).join('\n')).join(' ');
   const nonHeading = bodyLines.filter(l => !HEADING_LINE_RE.test(l.trim())).join('\n').trim();
   const words = tokenizeWords(nonHeading);
   const bag = new Map<string, number>();
   for (const w of words) bag.set(w, (bag.get(w) ?? 0) + 1);
-  return { text, exactNorm, bag, total: words.length, fmId, fmTitle };
+  // Use headings in denyBag only when non-heading body is empty (heading-only outlines), so template headings never taint prose notes.
+  const denyWords = tokenizeDenyWords(nonHeading.length > 0 ? nonHeading : joinedBody);
+  const denyBag = new Map<string, number>();
+  for (const w of denyWords) denyBag.set(w, (denyBag.get(w) ?? 0) + 1);
+  return { text, exactNorm, bag, total: words.length, denyBag, denyTotal: denyWords.length, fmId, fmTitle };
 }
 
-export function bodyTokenOverlap(a: PreparedChainText, b: PreparedChainText): number {
-  const [small, big] = a.bag.size <= b.bag.size ? [a.bag, b.bag] : [b.bag, a.bag];
+function bagOverlap(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>): number {
+  const [small, big] = a.size <= b.size ? [a, b] : [b, a];
   let overlap = 0;
   for (const [k, c] of small) {
     const cb = big.get(k);
     if (cb) overlap += Math.min(c, cb);
   }
   return overlap;
+}
+
+export function bodyTokenOverlap(a: PreparedChainText, b: PreparedChainText): number {
+  return bagOverlap(a.bag, b.bag);
+}
+
+export function denyTokenOverlap(a: PreparedChainText, b: PreparedChainText): number {
+  return bagOverlap(a.denyBag, b.denyBag);
+}
+
+export function hasDistinctiveDenyOverlap(a: PreparedChainText, b: PreparedChainText): boolean {
+  const [small, big] = a.denyBag.size <= b.denyBag.size ? [a.denyBag, b.denyBag] : [b.denyBag, a.denyBag];
+  for (const [k] of small) {
+    if (!big.has(k)) continue;
+    if (CJK_RUN_RE.test(k)) { CJK_RUN_RE.lastIndex = 0; return true; }
+    CJK_RUN_RE.lastIndex = 0;
+    if (k.length >= 3 && !DENY_STOPWORDS.has(k)) return true;
+  }
+  return false;
+}
+
+export function denyBagSimilarityScore(a: PreparedChainText, b: PreparedChainText): number {
+  if (a.text === b.text || (a.exactNorm.length > 0 && a.exactNorm === b.exactNorm)) return 100;
+  if (a.denyTotal === 0 || b.denyTotal === 0) return 0;
+  const overlap = denyTokenOverlap(a, b);
+  if (overlap === 0) return 0;
+  if (a.denyTotal >= 3 && b.denyTotal >= 3 && overlap < 2) return 0;
+  return Math.round((200 * overlap) / (a.denyTotal + b.denyTotal));
+}
+
+export function denyOriginContainmentScore(origin: PreparedChainText, candidate: PreparedChainText): number {
+  if ((origin.exactNorm.length > 0 && origin.exactNorm === candidate.exactNorm) || (origin.text.trim() && origin.text.trim() === candidate.text.trim())) return 100;
+  if (origin.denyTotal === 0 || candidate.denyTotal === 0) return 0;
+  const overlap = denyTokenOverlap(origin, candidate);
+  if (overlap === 0) return 0;
+  if (origin.denyTotal >= 3 && overlap < 2) return 0;
+  return Math.round((100 * overlap) / origin.denyTotal);
 }
 
 export function bagSimilarityScore(a: PreparedChainText, b: PreparedChainText): number {
@@ -413,7 +481,9 @@ export async function matchUnbrokenChainPairs(
             if (o.fmId && n.fmId && o.fmId !== n.fmId) continue;
             const sim = o.fmId && o.fmId === n.fmId ? Math.max(85, bagSimilarityScore(o, n)) : bagSimilarityScore(o, n);
             if (sim < 50) continue;
-            raw.push({ from: f, to: t, similarity: sim });
+            // Astra B2 (P12-OV-B2): reserve R100 exact-rename treatment for verified identical text, never a rounded fuzzy bag score.
+            const exactMatch = o.text === n.text || (o.exactNorm.length > 0 && o.exactNorm === n.exactNorm);
+            raw.push({ from: f, to: t, similarity: exactMatch ? 100 : Math.min(99, sim) });
             if (modSet.has(f) && !selfSim.has(f)) needSelf.add(f);
             if (modSet.has(t) && !selfSim.has(t)) needSelf.add(t);
           }
@@ -734,9 +804,12 @@ export async function computeDbOnlyInheritedLabels(
     if (mergeStrictestAccessLabels(cur, fm)) inherited.set(dest, cur);
     input.onMatch?.(dest, ref);
   };
-  for (const d of confirmedPairs) {
+  // Opus N3 (P12-RT-N3): a Git-detected rename downgraded by identity check (e.g. retitled outline, short note, CJK) gets deny-only privacy without widening readable_by.
+  for (const d of downgradedPairs) {
     const rec = restrictedByOrigin.get(resolveAlias(d.from));
-    if (rec) applyTo(d.to, rec.fm, rec.ref);
+    if (!rec) continue;
+    const deny = denyOnlyAccessLabels(rec.fm);
+    if (deny) applyTo(d.to, deny, rec.ref);
   }
   if (dbOnlyTargets.length === 0) return inherited;
 
@@ -759,10 +832,21 @@ export async function computeDbOnlyInheritedLabels(
   for (const d of input.disappearedOrigins) addSrc(d.path, resolveAlias(d.path), d.gitPath, d.baseCommit);
   for (const m of input.modifiedOrigins) addSrc(m.path, resolveAlias(m.path), m.gitPath, m.baseCommit);
   for (const d of downgradedPairs) addSrc(d.from, resolveAlias(d.from), toGitPath(d.from), null);
-  if (restrictedSources.length === 0) return inherited;
+  if (restrictedSources.length === 0 && confirmedPairs.length === 0) return inherited;
 
   const newPrep = new Map<string, PreparedChainText | null>();
   await ensurePreparedTexts(newPrep, input.scope.gitContextRoot, null, dbOnlyTargets.map(toGitPath));
+  // Opus P9-OV-1: confirmedPairs (which include rule-(c) template-ID promotions) only grant positive readable_by on verified exact body match; otherwise deny-only.
+  for (const d of confirmedPairs) {
+    const rec = restrictedByOrigin.get(resolveAlias(d.from));
+    if (!rec) continue;
+    const n = newPrep.get(toGitPath(d.to));
+    const o = rec.dbBody || rec.title ? prepareChainText(rec.dbBody, { title: rec.title, fmId: rec.fmId }) : null;
+    const exact = !!(o && n && o.exactNorm.length > 0 && o.exactNorm === n.exactNorm);
+    const labels = exact ? rec.fm : denyOnlyAccessLabels(rec.fm);
+    if (labels) applyTo(d.to, labels, rec.ref);
+  }
+  if (restrictedSources.length === 0) return inherited;
   const modTargets = input.modifiedTargetPaths ?? new Set<string>();
   const modSelfSim = new Map<string, number>();
   const modBaseByTarget = new Map<string, string>();
@@ -784,7 +868,12 @@ export async function computeDbOnlyInheritedLabels(
       if (!n) continue;
       const idMatch = !!(o.fmId && o.fmId === n.fmId);
       const exactBody = o.exactNorm.length > 0 && o.exactNorm === n.exactNorm;
-      const sim = idMatch || exactBody ? 100 : Math.max(bagSimilarityScore(o, n), originContainmentScore(o, n) >= 60 ? 60 : 0);
+      const denySim = denyBagSimilarityScore(o, n);
+      const denyCont = denyOriginContainmentScore(o, n);
+      const shortOverlap = o.denyTotal > 0 && o.denyTotal <= 4 && denyTokenOverlap(o, n) >= Math.max(1, o.denyTotal - 1);
+      const sim = idMatch || exactBody
+        ? 100
+        : Math.max(bagSimilarityScore(o, n), denySim, originContainmentScore(o, n) >= 60 || denyCont >= 60 || shortOverlap ? 60 : 0);
       if (sim < 50) continue;
       if (!idMatch && modTargets.has(dest)) {
         if (!modSelfSim.has(dest)) {
@@ -794,14 +883,14 @@ export async function computeDbOnlyInheritedLabels(
             const destOld = new Map<string, PreparedChainText | null>();
             await ensurePreparedTexts(destOld, input.scope.gitContextRoot, destBase, [toGitPath(dest)]);
             const od = destOld.get(toGitPath(dest));
-            self = od ? bagSimilarityScore(od, n) : 0;
+            self = od ? Math.max(bagSimilarityScore(od, n), denyBagSimilarityScore(od, n)) : 0;
           }
           modSelfSim.set(dest, self);
         }
         if (sim <= (modSelfSim.get(dest) ?? 0)) continue;
       }
-      // Positive readable_by grants apply only on explicit ID or exact full-body copy; heuristic similarity is deny-only private.
-      const labels = idMatch || exactBody ? rec.fm : denyOnlyAccessLabels(rec.fm);
+      // Opus P9-OV-1: positive readable_by grants apply ONLY on verified exact full-body copy; template IDs or fuzzy similarity are deny-only private.
+      const labels = exactBody ? rec.fm : denyOnlyAccessLabels(rec.fm);
       if (labels) applyTo(dest, labels, rec.ref);
     }
   };
