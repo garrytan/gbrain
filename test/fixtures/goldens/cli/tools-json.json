@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366180,
-    "stdoutSha256": "5c0b210d743adbd77c18efc78d6b6b19ab6bc01b6174a8ab21c2af964b377035",
+    "stdoutBytes": 366131,
+    "stdoutSha256": "787284eb9e82568b28533d295a545c03c660df38ab7da79f0e91f919fc15874a",
     "toolNames": [
       "remember",
       "entity",
@@ -327,7 +327,7 @@
               "type": "boolean"
             },
             "items": {
-              "description": "≤20 of {fact,entity,provenance,kind,ttl,visibility}",
+              "description": "≤20 of {fact,entity,provenance,kind,ttl,visibility,valid_from,replaces}",
               "items": {
                 "type": "object"
               },
@@ -353,7 +353,7 @@
               "type": "string"
             },
             "replaces": {
-              "description": "fact_id this fact replaces (same entity, or none).",
+              "description": "fact_id it ends (see similar_facts).",
               "type": "string"
             },
             "request_id": {
@@ -373,7 +373,7 @@
               "type": "string"
             },
             "valid_from": {
-              "description": "When true (ISO).",
+              "description": "True since (ISO).",
               "type": "string"
             },
             "visibility": {
@@ -932,7 +932,7 @@
               "type": "string"
             },
             "updated_after_slug": {
-              "description": "Last row's slug (with updated_after).",
+              "description": "Last row's slug.",
               "type": "string"
             },
             "where": {
@@ -2110,7 +2110,7 @@
               "type": "string"
             },
             "expand": {
-              "description": "Default off; one LLM call, rarely helps.",
+              "description": "Default off.",
               "type": "boolean"
             },
             "explain": {
@@ -3003,7 +3003,7 @@
               "type": "number"
             },
             "direction": {
-              "description": "Remote default both.",
+              "description": "Default both.",
               "enum": [
                 "in",
                 "out",
