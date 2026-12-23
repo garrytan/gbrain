@@ -72,6 +72,14 @@ export function classifyGitCheckout(dir: string, stat: (path: string) => Pick<St
 
 export const isMissing = (err: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes((err as NodeJS.ErrnoException).code ?? '');
 
+/** The checkout that holds this path as it is written. Differs from {@link locateCheckout} when a link in it now points elsewhere. */
+export function locateCheckoutByName(path: string): { top: string; rel: string } | null {
+  for (let dir = resolve(path); ; dir = dirname(dir)) { // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- a registered source folder; only looks for the checkout around it
+    try { lstatSync(`${dir}/.git`); return { top: realpathSync(dir), rel: relative(dir, path).split(sep).join('/') }; } catch (err) { if (!isMissing(err)) throw err; }
+    if (dirname(dir) === dir) return null;
+  }
+}
+
 /** The checkout around a folder, which may be gone: then the nearest folder that still exists decides. */
 export function locateCheckout(path: string): { top: string; rel: string } | null {
   let from = resolve(path); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- a registered source folder; only looks for the checkout around it

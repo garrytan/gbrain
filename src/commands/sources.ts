@@ -862,7 +862,7 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
     throw e;
   }
 
-  // Teardown runs after the commit (cathedral-6). It takes out only what nobody else can be using; the rest is named here (#13111).
+  // Teardown (unhardenBrainRepo) runs after the commit (cathedral-6). It takes out only what nobody else can be using; the rest is named here (#13111).
   const pageCount = impact?.pageCount ?? 0;
   const { teardownDeletedSourceDurability } = await import('../core/brain-repo-durability.ts');
   const backup = deleted ? await teardownDeletedSourceDurability(id, src.local_path, (l) => console.error(l), known) : null;

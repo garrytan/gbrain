@@ -16,6 +16,7 @@ import { backupStillOnEntry } from '../src/commands/doctor/checks/backup-still-o
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import type { Check } from '../src/commands/doctor.ts';
 import { durabilityFixture } from './helpers/durability-fixture.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const fx = durabilityFixture('gbrain-13111-');
 const { runGit, gitConfigAll, hardeningState, makeWorkspaceRepo, captureRun, waitForOrigin, withDurabilityEnv, registerSource, hardenLocal } = fx;
@@ -269,14 +270,80 @@ describe('#13111 backup that stays on', () => {
     expect((local.backup_still_on as BackupStillOn).commands.length).toBeGreaterThan(0);
   }), T * 2);
 
-  test('hardening the folder again clears the warning', () => onEachEngine('again', ['wiki-13111'], async (engine) => {
+  test('a push root in a wider Git config still covers the folder, so no command claims to stop it', () => onEachEngine('wider', ['wiki-13111', 'notes-13111'], async (engine, home) => {
+    const { work } = makeWorkspaceRepo('wider', ['wiki', 'notes']);
+    for (const [id, dir] of [['wiki-13111', 'wiki'], ['notes-13111', 'notes']] as const) {
+      await registerSource(engine, id, join(work, dir));
+      await hardenLocal(join(work, dir), id);
+    }
+    const config = join(home, 'gitconfig');
+    writeFileSync(config, '[gbrain]\n\tsourceRoot = .\n');
+    await withEnv({ GIT_CONFIG_GLOBAL: config }, async () => {
+      const backup = json((await captureRun(() => runSources(engine, ['remove', 'wiki-13111', '--yes', '--json']))).out).backup_still_on!;
+      expect(backup).toMatchObject({ still_pushing: true, commands: [] });
+      expect((await doctor(engine))?.status).toBe('warn');
+    });
+  }), T);
+
+  test("the commands and the removal take out gbrain's credential, never a store file of the user", () => withDurabilityEnv('stores', async (home) => {
+    const mine = 'store --file /tmp/alice-example-credentials';
+    const ours = `store --file ${join(home, '.gbrain', 'git-credentials')}`;
+    for (const sub of ['wiki', '']) {
+      const { work } = makeWorkspaceRepo('stores', ['wiki']);
+      const folder = join(work, sub);
+      await hardenLocal(folder, 'wiki-13111');
+      runGit(work, 'config', '--local', '--replace-all', 'credential.helper', mine);
+      runGit(work, 'config', '--local', '--add', 'credential.helper', ours);
+      let backup: BackupStillOn | null = null;
+      await unhardenBrainRepo({ repoPath: folder, sourceId: 'wiki-13111', onBackup: (b) => { backup = b; } });
+      if (sub) sh((backup as BackupStillOn | null)!.fix.argv!.at(-1)!);
+      expect(gitConfigAll(work, 'credential.helper')).toEqual([mine]);
+      expect(hardeningState(work)).toMatchObject({ hook: false, managedCredential: false });
+      expect(backupStillOn(folder, 'wiki-13111')).toBeNull();
+    }
+  }), T);
+
+  test('a linked worktree with hooks of its own keeps the credential both share', () => withDurabilityEnv('worktree', async () => {
+    const { work } = makeWorkspaceRepo('worktree', ['wiki']);
+    runGit(work, 'config', 'core.hooksPath', '.hooks');
+    const side = `${work}-side`;
+    runGit(work, 'worktree', 'add', '-q', '-b', 'side', side);
+    runGit(side, 'push', '-q', '-u', 'origin', 'side');
+    for (const top of [work, side]) await hardenLocal(join(top, 'wiki'), top === work ? 'wiki-13111' : 'side-13111');
+    const known = [{ id: 'wiki-13111', local_path: join(work, 'wiki') }, { id: 'side-13111', local_path: join(side, 'wiki') }];
+    const backup = backupStillOn(join(work, 'wiki'), 'wiki-13111', { knownSources: known });
+    expect(backup).toMatchObject({ still_pushing: true, also_used_by: [{ source: 'side-13111', folder: join(side, 'wiki') }], commands: [] });
+  }), T);
+
+  test('a folder replaced by a link out of the repository, and a repository that moved, are still reported', () => onEachEngine('moved', ['wiki-13111'], async (engine) => {
+    const linked = makeWorkspaceRepo('linked', ['wiki']).work;
+    await hardenLocal(join(linked, 'wiki'), 'wiki-13111');
+    renameSync(join(linked, 'wiki'), `${linked}-outside`);
+    symlinkSync(`${linked}-outside`, join(linked, 'wiki'));
+    expect(backupStillOn(join(linked, 'wiki'), 'wiki-13111')).toMatchObject({ still_pushing: true, repository: linked });
+
+    const { work } = makeWorkspaceRepo('before', ['wiki']);
+    await registerSource(engine, 'wiki-13111', join(work, 'wiki'));
+    await hardenLocal(join(work, 'wiki'), 'wiki-13111');
+    renameSync(work, `${work}-after`);
+    const run = await captureRun(() => runSources(engine, ['set-path', 'wiki-13111', join(`${work}-after`, 'wiki')]));
+    expect(run.out.split('\n')[0]).toStartWith(`Backup is still on: commits in ${work}-after are still pushed.`);
+    expect(run.out).toContain('This is the folder the source uses now');
+    expect(await doctor(engine)).toBeUndefined();
+  }), T);
+
+  test('hardening the folder again clears the warning', () => onEachEngine('again', ['wiki-13111'], async (engine, home) => {
     const { work } = makeWorkspaceRepo('again', ['wiki']);
     await registerSource(engine, 'wiki-13111', join(work, 'wiki'));
     await hardenLocal(join(work, 'wiki'), 'wiki-13111');
     await captureRun(() => runSources(engine, ['unharden', 'wiki-13111']));
     expect((await doctor(engine))?.status).toBe('warn');
+    // Files in that folder which gbrain did not write are left alone.
+    const notes = join(home, '.gbrain', 'backup-still-on', 'notes.json');
+    writeFileSync(notes, JSON.stringify({ folder: join(work, 'wiki'), note: 'mine' }));
     await hardenLocal(join(work, 'wiki'), 'wiki-13111');
     expect(await doctor(engine)).toBeUndefined();
+    expect(existsSync(notes)).toBe(true);
   }), T);
 
   test('bootstrap uninstall still turns off a workspace whose brain folder was hardened too', () => withDurabilityEnv('uninstall', async () => {

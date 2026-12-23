@@ -16,8 +16,8 @@ export interface BackupProbe {
   hookPath: string | null;
   /** The hook sits in a folder other repositories can use too (`core.hooksPath`). */
   outside: boolean;
-  /** `gbrain.sourceRoot` as stored, and relative to the repository. Empty: the hook pushes everything. */
-  roots: { raw: string; rel: string }[];
+  /** `gbrain.sourceRoot` from every Git config, as stored and relative to the repository. Empty: the hook pushes everything. */
+  roots: { raw: string; rel: string; local: boolean }[];
   /** The `credential.helper` value gbrain saved here. */
   credential: string | null;
   /** A free name next to the hook for the copy the user keeps. */
@@ -44,12 +44,13 @@ export interface BackupStillOn {
 }
 
 export const shq = (v: string): string => `'${v.replace(/'/g, `'\\''`)}'`;
-const exactly = (value: string): string => shq(`^${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+/** A Git value pattern that matches only this value. */
+export const exactly = (value: string): string => `^${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
 const covers = (root: string, rel: string): boolean => root === '' || rel === root || rel.startsWith(`${root}/`);
 
 /** Whether a commit in this folder is pushed: gbrain refuses to push changes outside the configured roots. */
-export const pushesFolder = (p: BackupProbe): boolean =>
-  p.hook === 'on' && (p.roots.length === 0 || p.roots.some(r => covers(r.rel, p.rel) || covers(p.rel, r.rel)));
+export const inPushRoots = (p: BackupProbe, rel: string): boolean =>
+  p.roots.length === 0 || p.roots.some(r => covers(r.rel, rel) || covers(rel, r.rel));
 
 /** Roots that belong to nobody gbrain knows: someone else may have set them. */
 export const unknownRoots = (p: BackupProbe, own: string[], users: BackupUser[]): BackupUser[] =>
@@ -62,12 +63,12 @@ function commandsFor(p: BackupProbe, users: BackupUser[]): BackupStillOn['comman
   if (p.hook === 'on' && users.length > 0) {
     const own = p.roots.filter(r => r.rel === p.rel);
     // No command turns off this folder alone when a wider root covers it too, or when only another repository shares the hook.
-    if (here.length === 0 || here.some(rel => covers(rel, p.rel)) || (p.roots.length > 0 && own.length === 0)) return [];
+    if (here.length === 0 || here.some(rel => covers(rel, p.rel)) || (p.roots.length > 0 && own.length === 0) || own.some(r => !r.local)) return [];
     const others = p.roots.filter(r => !own.includes(r));
     const missing = [...new Set(here)].filter(rel => !others.some(r => covers(r.rel, rel)));
     const name = p.rel || 'everything else';
     return [{
-      command: [...missing.map(rel => `${git} --add gbrain.sourceRoot ${shq(rel)}`), ...own.map(r => `${git} --unset-all gbrain.sourceRoot ${exactly(r.raw)}`)].join(' && '),
+      command: [...missing.map(rel => `${git} --add gbrain.sourceRoot ${shq(rel)}`), ...own.map(r => `${git} --unset-all gbrain.sourceRoot ${shq(exactly(r.raw))}`)].join(' && '),
       effect: `Keeps pushing ${[...new Set(here)].join(', ')} and stops pushing ${name}. If someone later commits a change in ${name}, gbrain holds back that push and the ones after it, and says so in brain-push.log.`,
     }];
   }
@@ -75,7 +76,7 @@ function commandsFor(p: BackupProbe, users: BackupUser[]): BackupStillOn['comman
   return [
     ...(p.hook === 'on' ? [{ command: `mv -n ${shq(p.hookPath!)} ${shq(p.hookCopy!)}`,
       effect: `Turns the push hook off for all of ${p.repository} and keeps a copy. Commits there stay on this machine, also for another brain or tool that relied on the hook.` }] : []),
-    ...(p.credential ? [{ command: `${git} --unset-all credential.helper ${exactly(p.credential)} && ${git} --unset-all gbrain.durability.managedcredential`,
+    ...(p.credential ? [{ command: `${git} --unset-all credential.helper ${shq(exactly(p.credential))} && ${git} --unset-all gbrain.durability.managedcredential`,
       effect: `Git in ${p.repository} stops using the token gbrain saved, so your own pushes there may ask you to sign in. The token stays in the file the setting names.` }] : []),
   ];
 }
@@ -88,7 +89,7 @@ function headline(p: BackupProbe): string {
 
 /** What is still on for this folder, or null when nothing is. */
 export function describeBackup(p: BackupProbe, sourceId: string, folder: string, users: BackupUser[]): BackupStillOn | null {
-  const pushing = pushesFolder(p);
+  const pushing = p.hook === 'on' && inPushRoots(p, p.rel);
   // A push root nobody can explain may be this source's folder under an earlier name.
   if (p.hook !== 'unknown' && !pushing && (p.hook === 'on' ? !users.some(u => u.source === null) : !p.credential)) return null;
   const commands = p.hook === 'unknown' ? [] : commandsFor(p, users);
@@ -117,11 +118,11 @@ export function describeBackup(p: BackupProbe, sourceId: string, folder: string,
 }
 
 /** The same for a terminal: the state first, then each command with what it does. */
-export function formatBackup(b: BackupStillOn): string {
+export function formatBackup(b: BackupStillOn, footer = 'gbrain left the hook and the credential as they are. gbrain doctor shows this until they are off.'): string {
   return [
     b.message,
     ...(b.commands.length > 0 ? ['To turn it off, ask the user, then run:', ...b.commands.flatMap(c => [`  ${c.command}`, `    ${c.effect}`])] : []),
-    'gbrain left the hook and the credential as they are. gbrain doctor shows this until they are off.',
+    footer,
     'Next: ask_user',
   ].join('\n');
 }

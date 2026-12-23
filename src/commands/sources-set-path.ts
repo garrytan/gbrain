@@ -120,8 +120,10 @@ export async function runSetPath(engine: BrainEngine, rawArgs: string[]): Promis
   // #13111: moving the pointer leaves the old folder's push hook and credential on. Say so first, and change nothing there.
   const { backupStillOn, rememberBackup } = await import('../core/brain-repo-durability.ts');
   const known = (await loadAllSources(engine, { includeArchived: true })).map(s => (s.id === id ? { ...s, local_path: path } : s));
-  const backup = pathChanged ? backupStillOn(priorPath, id, { knownSources: known }) : null;
-  if (backup) say(formatBackup(backup));
+  const old = pathChanged ? backupStillOn(priorPath, id, { knownSources: known }) : null;
+  // A repository that was moved took its hook along.
+  const backup = old ?? (pathChanged ? backupStillOn(path, id, { knownSources: known }) : null);
+  if (backup) say(old ? formatBackup(old) : formatBackup(backup, 'This is the folder the source uses now, so leave it on if you want its commits pushed.'));
   const report = () => { if (json) console.log(JSON.stringify({ source_id: id, dry_run: dryRun, previous_path: priorPath, path, backup_still_on: backup }, null, 2)); };
 
   if (dryRun) {
@@ -150,7 +152,7 @@ export async function runSetPath(engine: BrainEngine, rawArgs: string[]): Promis
     say(`Cleared managed_clone on source "${id}": sync and sources restore will not re-clone over ${path}.`);
   }
   say('Run `gbrain doctor` to confirm the change resolves any related warning.');
-  if (backup) rememberBackup(backup);
+  if (old) rememberBackup(old);
   report();
 }
 

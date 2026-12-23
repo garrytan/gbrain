@@ -44,7 +44,7 @@ import { redactSecretsInText } from './minions/handlers/shell-redact.ts';
 import { ensureGbrainHome, resolveGbrainHome } from './gbrain-home.ts';
 import { binaryOnPath } from './execution-env.ts';
 import { loadFilingRules, type FilingRulesDoc } from './filing-audit.ts';
-import { classifyGitCheckout, isMissing, locateCheckout } from './git-checkout.ts';
+import { classifyGitCheckout, isMissing, locateCheckout, locateCheckoutByName } from './git-checkout.ts';
 import { OperationError, opError } from './ops/contract.ts';
 import { readFix } from './ops/op-fix.ts';
 // Bundled into the --compile binary as the fallback taxonomy for repos that
@@ -54,7 +54,7 @@ import { gitChildEnv } from './git-env.ts';
 import { DURABILITY_PROTOCOL, HELPER_BANNER, HELPER_REL, PROTOCOL_LINE, renderCommitPushHelper } from './commit-push-helper.ts';
 import { commitAndPush, commitPathsLocked, readCredentialRefusal, readIntegrateConflict, SOURCE_ROOT_CONFIG } from './git/commit-push.ts';
 import { isHostAbsolutePath, relativeEscapesRoot } from './path-confine.ts';
-import { describeBackup, formatBackup, pushesFolder, shq, unknownRoots, type BackupProbe, type BackupStillOn, type BackupUser } from './backup-still-on.ts';
+import { describeBackup, exactly, formatBackup, inPushRoots, shq, unknownRoots, type BackupProbe, type BackupStillOn, type BackupUser } from './backup-still-on.ts';
 import { extractCronWrapperRepoPath, generateBrainPullPlist, hasCronMarker, plistMatchesWrapper, pullBranchOf, renderCronWrapper } from './brain-pull-schedule.ts';
 
 export { DURABILITY_PROTOCOL, renderCommitPushHelper } from './commit-push-helper.ts';
@@ -771,7 +771,9 @@ function wireRepoCredential(repoPath: string, pat: string, dryRun: boolean): { s
 
 function removeCredentialWiring(repoPath: string): boolean {
   if (gitConfigGet(repoPath, CRED_MANAGED_KEY, true) !== 'true') return false; // only what we created
-  gitConfigUnset(repoPath, 'credential.helper');
+  // Only gbrain's own value: a helper the user added stays.
+  const ours = ourHelper((gitRead(repoPath, ['config', '--local', '--get-all', 'credential.helper']) ?? '').split('\n'));
+  if (ours) gitRead(repoPath, ['config', '--local', '--unset-all', 'credential.helper', exactly(ours)]);
   gitConfigUnset(repoPath, CRED_MANAGED_KEY);
   return true;
 }
@@ -1244,17 +1246,29 @@ function hooksOf(top: string): { dir: string; common: string } {
 
 /** What still pushes commits from this folder's repository. Reads only. */
 export function probeBackup(path: string): BackupProbe {
+  const probe = probeAt(() => locateCheckout(path));
+  // A folder replaced by a link to somewhere else: the repository it was in may still push.
+  return probe.hook === 'off' && !probe.credential ? probeAt(() => locateCheckoutByName(path)) : probe;
+}
+
+function probeAt(locate: () => { top: string; rel: string } | null): BackupProbe {
   const probe: BackupProbe = { hook: 'off', repository: null, rel: '', hookPath: null, outside: false, roots: [], credential: null, hookCopy: null };
   try {
-    const at = locateCheckout(path);
+    const at = locate();
     if (!at) return probe;
     Object.assign(probe, { repository: at.top, rel: at.rel });
     const { dir, common } = hooksOf(at.top);
-    const list = (key: string) => (gitRead(at.top, ['config', '--local', '--get-all', key]) ?? '').split('\n').filter(Boolean);
+    const list = (key: string, ...scope: string[]) => (gitRead(at.top, ['config', ...scope, '--get-all', key]) ?? '').split('\n').filter(Boolean);
     probe.hookPath = `${dir}/post-commit`;
     probe.outside = !pathContains(at.top, dir) && !pathContains(common, dir);
-    probe.roots = list(SOURCE_ROOT_CONFIG).map(raw => ({ raw, rel: (isAbsolute(raw) ? relative(at.top, raw) : raw.trim()).split(sep).join('/').replace(/^(\.\/)+/, '').replace(/\/+$/, '').replace(/^\.$/, '') }));
-    if (list(CRED_MANAGED_KEY).at(-1) === 'true') probe.credential = list('credential.helper').find(v => v.startsWith('store --file ')) ?? null;
+    // The push reads this setting from every Git config, so a wider one can cover a folder the repository's own leaves out.
+    const local = list(SOURCE_ROOT_CONFIG, '--local');
+    probe.roots = list(SOURCE_ROOT_CONFIG).map((raw) => {
+      const n = local.indexOf(raw);
+      if (n >= 0) local.splice(n, 1);
+      return { raw, local: n >= 0, rel: (isAbsolute(raw) ? relative(at.top, raw) : raw.trim()).split(sep).join('/').replace(/^(\.\/)+/, '').replace(/\/+$/, '').replace(/^\.$/, '') };
+    });
+    if (list(CRED_MANAGED_KEY, '--local').at(-1) === 'true') probe.credential = ourHelper(list('credential.helper', '--local'));
     let body = '';
     try { body = readFileSync(probe.hookPath, 'utf-8'); } catch (err) { if (!isMissing(err)) throw err; }
     if (body.includes(HOOK_BANNER)) Object.assign(probe, { hook: 'on', hookCopy: freeName(`${pathContains(common, dir) ? dir : common}/post-commit.gbrain-off`) });
@@ -1264,6 +1278,10 @@ export function probeBackup(path: string): BackupProbe {
   }
   return probe;
 }
+
+/** The credential.helper value gbrain wrote, from this home or another one. A store file elsewhere is the user's. */
+const ourHelper = (values: string[]): string | null =>
+  values.find(v => v === `store --file ${credStoreFile()}`) ?? values.find(v => /^store --file .*\/\.gbrain\/git-credentials$/.test(v)) ?? null;
 
 const asErrorCode = (err: unknown): string => String((err as { code?: unknown }).code ?? `git exit ${(err as { status?: unknown }).status ?? 'unknown'}`);
 
@@ -1275,16 +1293,16 @@ function backupUsers(probe: BackupProbe, sourceId: string, folder: string, opts:
     try { const at = locateCheckout(f); return at && at.top === probe.repository ? [at.rel] : []; } catch { return []; } // silent-read-ok: an unreadable folder owns no push root here, so the root counts as someone else's
   })];
   const users: BackupUser[] = [];
-  const hooks = probe.hook === 'on' && probe.repository ? hooksOf(probe.repository) : null;
+  const hooks = probe.repository && (probe.hook === 'on' || probe.credential) ? hooksOf(probe.repository) : null;
   for (const { id, local_path } of hooks ? opts.knownSources ?? [] : []) {
     if (!local_path || !isHostAbsolutePath(local_path)) continue;
     try {
       const at = locateCheckout(local_path);
       if (!at || (id === sourceId && canonicalComparePath(local_path) === canonicalComparePath(folder))) continue;
       const theirs = at.top === probe.repository ? hooks! : hooksOf(at.top);
-      if (theirs.dir !== hooks!.dir) continue;
+      // Linked worktrees share the credential even when each has hooks of its own.
       const same = theirs.common === hooks!.common;
-      if (!same || pushesFolder({ ...probe, rel: at.rel })) users.push({ source: id, folder: local_path, rel: same ? at.rel : null });
+      if (same ? inPushRoots(probe, at.rel) : theirs.dir === hooks!.dir && probe.hook === 'on') users.push({ source: id, folder: local_path, rel: same ? at.rel : null });
     } catch { // silent-read-ok: a repository Git cannot read runs no hook of this one
     }
   }
@@ -1314,14 +1332,14 @@ const rememberedDir = () => join(gbrainHome(), 'backup-still-on');
 export function rememberBackup(b: BackupStillOn): void {
   try {
     mkdirSync(rememberedDir(), { recursive: true });
-    writeFileSync(join(rememberedDir(), `${createHash('sha256').update(`${b.source_id}\n${b.folder}`).digest('hex').slice(0, 24)}.json`), JSON.stringify({ source_id: b.source_id, folder: b.folder }));
+    writeFileSync(`${rememberedDir()}/${createHash('sha256').update(`${b.source_id}\n${b.folder}`).digest('hex').slice(0, 24)}.json`, JSON.stringify({ source_id: b.source_id, folder: b.folder }));
   } catch (err) { console.error(`[gbrain] Doctor won't show this later, because it could not be saved: ${(err as Error).message}`); }
 }
 
 function rememberedFiles(): { file: string; source_id: string; folder: string }[] {
   if (!existsSync(rememberedDir())) return [];
-  return readdirSync(rememberedDir()).sort().flatMap((f) => {
-    const file = join(rememberedDir(), f);
+  return readdirSync(rememberedDir()).filter(f => /^[0-9a-f]{24}\.json$/.test(f)).sort().flatMap((f) => {
+    const file = `${rememberedDir()}/${f}`;
     try { return [{ file, ...JSON.parse(readFileSync(file, 'utf-8')) as { source_id: string; folder: string } }]; } catch { return []; } // silent-read-ok: a half-written note names no folder
   });
 }
