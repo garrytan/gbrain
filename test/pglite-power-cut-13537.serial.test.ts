@@ -326,9 +326,11 @@ describe('an import, which confirms all its pages at once', () => {
     try {
       await runImport(engine, [notes, '--no-embed'], { ownsProcess: true });
       completed = events.splice(0);
-      writeFileSync(join(notes, 'late.md'), '# Late\n\nSynthetic.\n');
+      const late = join(dir, '..', 'late');
+      mkdirSync(late);
+      writeFileSync(join(late, 'late.md'), '# Late\n\nSynthetic.\n');
       refuse = true;
-      await expect(runImport(engine, [notes, '--no-embed', '--fresh'], { ownsProcess: true })).rejects.toThrow('refused');
+      await expect(runImport(engine, [late, '--no-embed'], { ownsProcess: true })).rejects.toThrow('refused');
       expect(events).not.toContain('resume file');
       events.splice(0, events.length, ...completed);
     }
