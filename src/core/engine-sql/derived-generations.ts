@@ -44,12 +44,11 @@ export const ATOM_TRUST_PRESERVED_VISIBILITY_SQL = `(p.write_origin->>'channel' 
 /** Static predicate over alias `p`: origin-unknown (NULL) or non-owner machine/trust-backfill write origin. */
 export const ATOM_MACHINE_OR_UNKNOWN_ORIGIN_SQL = `(p.write_origin IS NULL OR ${ATOM_TRUST_PRESERVED_VISIBILITY_SQL})`;
 
-/** Static predicate over alias `p`: live inline atom with no user/owner curation marks (excludes `readable_by`, preserved in place). */
+/** Static predicate over alias `p`: live inline atom with no user/owner curation marks (excludes `readable_by` and `pinned_question`, preserved in place by preserveAtomMarkdownMetadata). */
 export const ATOM_NOT_USER_CURATED_SQL = `p.body_storage = 'inline'
     AND p.trust_tier NOT IN ('operator_curated', 'user_confirmed')
     AND ${ATOM_MACHINE_OR_UNKNOWN_ORIGIN_SQL}
     AND NULLIF(btrim(COALESCE(p.frontmatter->>'imported_from', '')), '') IS NULL
-    AND NOT (p.frontmatter ? 'pinned_question')
     AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND (f.source_markdown_slug = p.slug OR f.entity_slug = p.slug)
       AND f.expired_at IS NULL
       AND (f.trust_tier IN ('operator_curated', 'user_confirmed')
@@ -65,6 +64,7 @@ export const ATOM_NOT_USER_CURATED_SQL = `p.body_storage = 'inline'
 
 const ATOM_AUTO_RETIRE_EXTRA_SQL = `COALESCE(p.frontmatter->>'extracted_by', '') LIKE 'extract\\_atoms%'
     AND NOT (p.frontmatter ? 'readable_by')
+    AND NOT (p.frontmatter ? 'pinned_question')
     AND ${ATOM_NOT_USER_CURATED_SQL}`;
 
 /**

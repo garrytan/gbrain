@@ -259,7 +259,7 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
          SELECT id, knowledge_revision::text AS old_rev FROM pages
           WHERE source_id = $2 AND type = 'atom' AND slug = ANY($3::text[]) AND deleted_at IS NULL AND ${extractorOwnedAtomSql('pages')}
        ), upd AS (
-         UPDATE pages p SET frontmatter = p.frontmatter || jsonb_build_object('source_hash', $1::text)
+         UPDATE pages p SET frontmatter = p.frontmatter || jsonb_build_object('source_hash', $1::text), updated_at = clock_timestamp()
            FROM prev WHERE p.id = prev.id
          RETURNING p.id, prev.old_rev, p.knowledge_revision::text AS new_rev
        ), sync_proposals AS (

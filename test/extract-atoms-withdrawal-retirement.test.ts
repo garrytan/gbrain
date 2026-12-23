@@ -1957,7 +1957,7 @@ for (const engineKind of ENGINE_KINDS) {
       }
     }, 120_000);
 
-    test('repeated title never overwrites or downgrades a user_confirmed, pinned_question, tagged, or user-annotated atom (unmanaged + managed)', async () => {
+    test('repeated title never overwrites or downgrades a user_confirmed, take-annotated, or tagged atom (unmanaged + managed)', async () => {
       const engine = getEngine();
       try {
         for (const managed of [false, true]) {
@@ -1966,7 +1966,7 @@ for (const engineKind of ENGINE_KINDS) {
           const modelInit = async (): Promise<ChatResult> => {
             const text = JSON.stringify([
               { title: 'Confirmed Claim Title', body: 'Original confirmed claim body.', atom_type: 'insight', source_quote: WITHDRAWN_TOKEN },
-              { title: 'Pinned Claim Title', body: 'Original pinned claim body.', atom_type: 'insight', source_quote: WITHDRAWN_TOKEN_2 },
+              { title: 'Annotated Claim Title', body: 'Original annotated claim body.', atom_type: 'insight', source_quote: WITHDRAWN_TOKEN_2 },
               { title: 'Tagged Claim Title', body: 'Original tagged claim body.', atom_type: 'insight', source_quote: RETAINED_TOKEN },
             ]);
             return { text, blocks: [{ type: 'text', text }], stopReason: 'end', usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'anthropic:claude-haiku-4-5', providerId: 'anthropic' };
@@ -1974,9 +1974,9 @@ for (const engineKind of ENGINE_KINDS) {
           expect((await runExtract(engine, sourceId, { chat: modelInit })).status).toBe('ok');
           const atoms = await liveAtoms(engine, sourceId);
           const confirmed = atoms.find(a => a.slug.includes('confirmed-claim-title'))!;
-          const pinned = atoms.find(a => a.slug.includes('pinned-claim-title'))!;
+          const annotated = atoms.find(a => a.slug.includes('annotated-claim-title'))!;
           const tagged = atoms.find(a => a.slug.includes('tagged-claim-title'))!;
-          expect(confirmed && pinned && tagged).toBeTruthy();
+          expect(confirmed && annotated && tagged).toBeTruthy();
 
           await withUnmanagedSql(engine, managed, async () => {
             await engine.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw(
@@ -1984,8 +1984,9 @@ for (const engineKind of ENGINE_KINDS) {
               [sourceId, confirmed.slug],
             )));
             await engine.executeRaw(
-              `UPDATE pages SET frontmatter = frontmatter || '{"pinned_question":"keep?"}'::jsonb WHERE source_id = $1 AND slug = $2`,
-              [sourceId, pinned.slug],
+              `INSERT INTO takes (page_id, row_num, claim, kind, holder, source)
+                SELECT id, 1, 'Owner recorded take on this atom', 'take', 'owner', 'cli:take' FROM pages WHERE source_id = $1 AND slug = $2`,
+              [sourceId, annotated.slug],
             );
             await engine.addTag(tagged.slug, 'owner-tag', { sourceId });
           });
@@ -2000,7 +2001,7 @@ for (const engineKind of ENGINE_KINDS) {
           const modelRepeated = async (): Promise<ChatResult> => {
             const text = JSON.stringify([
               { title: 'Confirmed Claim Title', body: 'Replacement body that must not overwrite confirmed.', atom_type: 'insight', source_quote: RETAINED_TOKEN },
-              { title: 'Pinned Claim Title', body: 'Replacement body that must not overwrite pinned.', atom_type: 'insight', source_quote: RETAINED_TOKEN },
+              { title: 'Annotated Claim Title', body: 'Replacement body that must not overwrite annotated.', atom_type: 'insight', source_quote: RETAINED_TOKEN },
               { title: 'Tagged Claim Title', body: 'Replacement body that must not overwrite tagged.', atom_type: 'insight', source_quote: RETAINED_TOKEN },
             ]);
             return { text, blocks: [{ type: 'text', text }], stopReason: 'end', usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'anthropic:claude-haiku-4-5', providerId: 'anthropic' };
@@ -2009,12 +2010,12 @@ for (const engineKind of ENGINE_KINDS) {
 
           const rows = await engine.executeRaw<{ slug: string; body: string; trust_tier: string }>(
             'SELECT slug, compiled_truth AS body, trust_tier FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL',
-            [sourceId, [confirmed.slug, pinned.slug, tagged.slug]],
+            [sourceId, [confirmed.slug, annotated.slug, tagged.slug]],
           );
           const bySlug = new Map(rows.map(r => [r.slug, r]));
           expect(bySlug.get(confirmed.slug)?.body, String(managed)).toBe('Original confirmed claim body.');
           expect(bySlug.get(confirmed.slug)?.trust_tier, String(managed)).toBe('user_confirmed');
-          expect(bySlug.get(pinned.slug)?.body, String(managed)).toBe('Original pinned claim body.');
+          expect(bySlug.get(annotated.slug)?.body, String(managed)).toBe('Original annotated claim body.');
           expect(bySlug.get(tagged.slug)?.body, String(managed)).toBe('Original tagged claim body.');
           const allLive = await liveAtoms(engine, sourceId);
           expect(allLive.some(a => a.slug !== confirmed.slug && a.body.includes('must not overwrite confirmed'))).toBe(true);

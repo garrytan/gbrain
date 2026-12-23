@@ -119,7 +119,7 @@ export async function reusableAtomScan(engine: SqlEngine, sourceId: string, item
        a.frontmatter->>'date' AS date, a.frontmatter->>'source_hash' AS source_hash,
        COALESCE(a.frontmatter->>'managed_extraction', '') = 'true' AS managed,
        EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=$1 AND w.visibility='world' AND w.subject IN ('*', $2)
-         AND w.withdrawn_at > GREATEST(LEAST(a.created_at, a.updated_at), $4::timestamptz)) AS predates_withdrawal
+         AND w.withdrawn_at > LEAST(a.updated_at, $4::timestamptz)) AS predates_withdrawal
       FROM pages a
       WHERE a.source_id=$1 AND a.type='atom' AND a.deleted_at IS NULL
         AND (a.frontmatter->>'source_slug' = ANY(ARRAY[$2::text] || ARRAY(${renamedFromSql}))

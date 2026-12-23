@@ -1594,7 +1594,7 @@ async function resolvePageAtomSlug(
   if (!titles) {
     titles = new Map();
     const rows = await engine.executeRaw<{ slug: string; title: string }>(
-      `SELECT p.slug, p.title FROM pages p WHERE p.type = 'atom' AND p.deleted_at IS NULL AND p.source_id = $1 AND p.frontmatter->>'source_slug' = $2 AND ${extractorOwnedAtomSql('p')} AND ${ATOM_NOT_USER_CURATED_SQL}`,
+      `SELECT slug, title FROM pages WHERE type = 'atom' AND deleted_at IS NULL AND source_id = $1 AND frontmatter->>'source_slug' = $2 AND ${extractorOwnedAtomSql('pages')} AND EXISTS (SELECT 1 FROM pages p WHERE p.id = pages.id AND ${ATOM_NOT_USER_CURATED_SQL})`,
       [sourceId, sourcePageSlug]);
     for (const row of rows) titles.set(row.title.toLowerCase(), [...(titles.get(row.title.toLowerCase()) ?? []), row.slug]);
     pageAtomTitles.set(sourcePageSlug, titles);
