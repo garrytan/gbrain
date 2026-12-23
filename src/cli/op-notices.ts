@@ -110,7 +110,7 @@ export function withRenderedNotices(own: { result: unknown; stderr?: string }, n
   return stderr ? { result: own.result, stderr } : { result: own.result };
 }
 
-/** A command can call its host for hours (`--watch`), so what it has not printed yet is bounded. */
+/** What a command has not printed yet is bounded. */
 const HOST_NOTICES_MAX = 100;
 let hostNotices: RenderedNotice[] = [];
 const seenHostNotices = new Set<string>();
@@ -150,10 +150,13 @@ export function keepHostNotices(notices: unknown): void {
   }
   if (exitFlushArmed) return;
   exitFlushArmed = true;
-  process.on('exit', () => {
-    const { stderr } = withRenderedNotices({ result: null }, takeHostNotices(), false);
-    try { if (stderr) writeSync(2, stderr); } catch { /* stderr is gone */ }
-  });
+  process.on('exit', printHostNotices);
+}
+
+/** Prints the kept notices on stderr now: at exit, and after each turn of a command that keeps running (`recall --watch`). */
+export function printHostNotices(): void {
+  const { stderr } = withRenderedNotices({ result: null }, takeHostNotices(), false);
+  try { if (stderr) writeSync(2, stderr); } catch { /* stderr is gone */ }
 }
 
 /** `emitNotice` for a command that runs the operation here and prints its own document: kept like a server's, so both routes say the same. */

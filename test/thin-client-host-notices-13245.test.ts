@@ -9,9 +9,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
-import { ownerCookie, registerOAuthClient, startServeHttp, thinClientConfig, type LiveServeHttp } from './helpers/live-mcp-servers.ts';
+import { ownerCookie, registerOAuthClient, startServeHttp, thinClientConfig, withOpHandler, type LiveServeHttp } from './helpers/live-mcp-servers.ts';
 import { run as runWaitingCommand } from '../src/cli/commands/waiting.ts';
-import { keepHostNotices, takeHostNotices } from '../src/cli/op-notices.ts';
+import { captureOpNotice, keepHostNotices, takeHostNotices } from '../src/cli/op-notices.ts';
+import { routedWithRoom } from '../src/cli/room.ts';
+import type { Notice } from '../src/core/agent-output.ts';
 import { extractNotices } from '../src/core/mcp-client.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -121,6 +123,32 @@ describe('#13245: a thin client prints the notices its brain host sent', () => {
     await cli(['notices', 'unmute', 'listing_truncated']);
   }, 120_000);
 
+  const hostSays: Notice = { code: 'degraded_recall', kind: 'degraded', why: 'The host searched only part of the brain.' };
+  const answers = (op: string, answer: unknown, fn: () => Promise<void>) =>
+    withOpHandler(op, async ctx => { ctx.emitNotice?.(hostSays); return answer; }, fn);
+
+  test('search --json --room: the document the command builds itself keeps the notice', () => answers('search', [], async () => {
+    const r = await cli(['search', 'tea', '--json', '--room', 'people/bob-example']);
+    expect(`${r.exitCode} ${r.stderr}`).toStartWith('0 ');
+    expect(codes(r.stdout)).toContain('degraded_recall');
+    expect(JSON.parse(r.stdout)).toMatchObject({ results: [], _meta: { room: {} } });
+  }), 90_000);
+
+  test('recall --watch: a notice is printed with its answer, while the command still runs', () => answers('recall', { facts: [], total: 0 }, async () => {
+    const proc = Bun.spawn({ cmd: [process.execPath, '--no-env-file', join(import.meta.dir, '..', 'src', 'cli.ts'), 'recall', '--watch', '1'], cwd: home, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe',
+      env: { PATH: process.env.PATH ?? '', HOME: home, GBRAIN_HOME: home, GBRAIN_NO_BANNER: '1', GBRAIN_SKIP_STARTUP_HOOKS: '1' } });
+    const stop = setTimeout(() => proc.kill(), 45_000);
+    let seen = '';
+    try {
+      for await (const chunk of proc.stderr) {
+        seen += new TextDecoder().decode(chunk);
+        if (seen.includes('[degraded_recall]')) break;
+      }
+      expect(seen).toContain('[degraded_recall]');
+      expect(proc.exitCode).toBeNull();
+    } finally { clearTimeout(stop); proc.kill(9); await proc.exited; }
+  }), 90_000);
+
   test('an answer without notices prints none', async () => {
     const r = await cli(['tags', 'notes/call-4']);
     expect(r.exitCode).toBe(0);
@@ -181,4 +209,13 @@ describe('#13245: keepHostNotices', () => {
     expect(kept(notice)).toHaveLength(0);
     expect(kept(...Array.from({ length: 150 }, (_, i) => ({ code: 'f', kind: 'info', why: String(i) })))).toHaveLength(100);
   });
+});
+
+test('#13245: with --room and a host that predates room marks, the notices of the host and of this machine are both in the document', async () => {
+  keepHostNotices([{ code: 'g', kind: 'info', why: 'From the host.' }]);
+  captureOpNotice({ code: 'h', kind: 'info', why: 'From this machine.' } as Notice);
+  const { result } = await routedWithRoom('search', [], undefined, true, 'people/bob-example');
+  const shown = (result as { notices: Array<{ code: string }> }).notices.map(n => n.code);
+  expect(shown).toContain('g');
+  expect(shown).toContain('h');
 });
