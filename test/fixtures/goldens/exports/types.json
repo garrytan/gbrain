@@ -2836,6 +2836,7 @@
           "private activeEmbeddingColId",
           "private aliasFanoutRead",
           "private applyForwardReferenceBootstrap",
+          "private autocommit",
           "private autocommitSql",
           "private batchRetry",
           "private brainChunkEstimate",

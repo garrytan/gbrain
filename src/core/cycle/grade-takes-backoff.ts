@@ -312,6 +312,19 @@ export class GradeParseBackoff {
     return entry;
   }
 
+  /** Records a failure and stores it, trying a refused save again. Returns why nothing was stored, or null (see `save`). */
+  async saveFailure(engine: Pick<BrainEngine, 'getConfig' | 'setConfig'>, key: GradeBackoffKey, err: unknown, nowMs: number,
+    retryDelaysMs: readonly number[] = [500, 2_000]): Promise<string | null> {
+    this.recordFailure(key, err, nowMs);
+    let unsaved = await this.save(engine, nowMs);
+    for (const delayMs of retryDelaysMs) {
+      if (unsaved === null) break;
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+      unsaved = await this.save(engine, nowMs);
+    }
+    return unsaved;
+  }
+
   clear(takeId: number): void {
     const idKey = String(takeId);
     if (!(idKey in this.entries) && !this.upserts.has(idKey)) return;

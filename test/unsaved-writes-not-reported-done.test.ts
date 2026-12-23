@@ -332,6 +332,7 @@ describe('PostgresEngine writes on its pool', () => {
   });
 
   test('all go through the read-only retry', () => {
+    // test-reads-source-ok[structural]: a write that skips the retry works on every connection but a leaked read-only one, so no behavior test finds a new one.
     expect(unprotected(readFileSync(new URL('../src/core/postgres-engine.ts', import.meta.url), 'utf8'))).toEqual([]);
   });
 });

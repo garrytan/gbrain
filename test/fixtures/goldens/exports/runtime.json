@@ -1282,6 +1282,7 @@
         "approveAccessPolicyRevision",
         "archiveSource",
         "attachSourcePath",
+        "autocommit",
         "autocommitSql",
         "backfillSearchVectors",
         "batchLoadEmotionalInputs",

@@ -180,40 +180,17 @@ function backoffUntil(key: string, count: number, lastAt: string, floorMin: numb
   return new Date(Date.parse(lastAt) + ms).toISOString();
 }
 
-/**
- * Brain-wide maintenance. Runs mixed + global phases ONCE per window instead
- * of repeating cross-source transcript/reflection reads in every source.
- * No source_id → uses the legacy global cycle lock; stamps autopilot.last_global_at
- * when a pass completes without a blocking phase so the dispatch gate backs off.
- */
-export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps: { runCycle?: typeof import('../../cycle.ts').runCycle; saveRetryDelaysMs?: readonly number[]; saveMaxWaitMs?: number } = {}): MinionHandler {
+interface SaveOptions { saveRetryDelaysMs?: readonly number[]; saveMaxWaitMs?: number }
+
+/** Reads and saves the progress row for one job after another. */
+function makeProgressStore(engine: BrainEngine, deps: SaveOptions) {
   /** Progress a job could not save and the row stored at that time. While the row is unchanged, this is what really ran. */
   let unsavedProgress: { stored: string | null; value: string } | null = null;
-  return async (job) => {
-    const cycle = await import('../../cycle.ts');
-    const { MAINTENANCE_PHASES, LAST_GLOBAL_AT_KEY } = cycle;
-    const runCycle = deps.runCycle ?? cycle.runCycle;
-    // #7630: a relative path names whatever directory the worker runs from, so it is no checkout.
-    const configured: string | null = typeof job.data.repoPath === 'string'
-      ? job.data.repoPath
-      : (await engine.getConfig('sync.repo_path')) ?? null;
-    const repoPath = configured && isAbsolute(configured) ? configured : null;
-
-    // #4250: queued maintenance payloads are machine-authored too — intersect
-    // with MAINTENANCE_PHASES so a stale (or remote-submitted) payload can't
-    // run source-scoped phases through the global lane, symmetric with the
-    // per-source normalization in the autopilot-cycle handler.
-    const maintenanceSet = new Set<string>(MAINTENANCE_PHASES);
-    const requested = Array.isArray(job.data.phases)
-      ? (job.data.phases as string[]).filter((p) => maintenanceSet.has(p))
-      : MAINTENANCE_PHASES;
-    const phases = (requested.length > 0 ? requested : MAINTENANCE_PHASES) as typeof MAINTENANCE_PHASES;
-
+  return async (job: Parameters<MinionHandler>[0]) => {
     // A failed read stops the job: read as an empty row, it would repeat the finished phases and overwrite the cursor.
     let stored = await engine.getConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY);
     const progress = parseProgress(unsavedProgress && unsavedProgress.stored === stored ? unsavedProgress.value : stored);
     const deadline = typeof job.deadlineAtMs === 'number' ? job.deadlineAtMs : null;
-    const phaseDeadline = deadline !== null ? deadline - DEADLINE_RESERVE_MS : null;
     let phaseRan = false;
     /**
      * Saves one row, trying again after a passing error; returns the last error, or null. What stays unsaved is
@@ -239,6 +216,41 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
       if (!unsaved) stored = value;
       return unsaved;
     };
+    return { progress, save, persist, notePhaseRan: () => { phaseRan = true; } };
+  };
+}
+
+/**
+ * Brain-wide maintenance. Runs mixed + global phases ONCE per window instead
+ * of repeating cross-source transcript/reflection reads in every source.
+ * No source_id → uses the legacy global cycle lock; stamps autopilot.last_global_at
+ * when a pass completes without a blocking phase so the dispatch gate backs off.
+ */
+export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps: { runCycle?: typeof import('../../cycle.ts').runCycle } & SaveOptions = {}): MinionHandler {
+  const openProgress = makeProgressStore(engine, deps);
+  return async (job) => {
+    const cycle = await import('../../cycle.ts');
+    const { MAINTENANCE_PHASES, LAST_GLOBAL_AT_KEY } = cycle;
+    const runCycle = deps.runCycle ?? cycle.runCycle;
+    // #7630: a relative path names whatever directory the worker runs from, so it is no checkout.
+    const configured: string | null = typeof job.data.repoPath === 'string'
+      ? job.data.repoPath
+      : (await engine.getConfig('sync.repo_path')) ?? null;
+    const repoPath = configured && isAbsolute(configured) ? configured : null;
+
+    // #4250: queued maintenance payloads are machine-authored too — intersect
+    // with MAINTENANCE_PHASES so a stale (or remote-submitted) payload can't
+    // run source-scoped phases through the global lane, symmetric with the
+    // per-source normalization in the autopilot-cycle handler.
+    const maintenanceSet = new Set<string>(MAINTENANCE_PHASES);
+    const requested = Array.isArray(job.data.phases)
+      ? (job.data.phases as string[]).filter((p) => maintenanceSet.has(p))
+      : MAINTENANCE_PHASES;
+    const phases = (requested.length > 0 ? requested : MAINTENANCE_PHASES) as typeof MAINTENANCE_PHASES;
+
+    const { progress, save, persist, notePhaseRan } = await openProgress(job);
+    const deadline = typeof job.deadlineAtMs === 'number' ? job.deadlineAtMs : null;
+    const phaseDeadline = deadline !== null ? deadline - DEADLINE_RESERVE_MS : null;
     progress.durations ??= {};
     progress.timeouts ??= {};
     progress.skip_this_pass ??= [];
@@ -363,7 +375,7 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
       }
       await reportJobProgress(job, { phase, phase_index: i, phase_count: phases.length, started_at: new Date().toISOString() });
       let report: CycleReport;
-      phaseRan = true;
+      notePhaseRan();
       try {
         report = await runCycle(engine, {
         brainDir: repoPath,
