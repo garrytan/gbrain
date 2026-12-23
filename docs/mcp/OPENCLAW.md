@@ -128,8 +128,10 @@ adds text to a chat and doesn't move or change what it already added:
   place. Live Context and the checkpoint are sent again only when they changed,
   and a page is pointed to again only when its pointer is no longer in the chat.
 - The system prompt holds only Core Memory and the memory SDK's text. A later
-  Core Memory edit is added as an update in the chat. The fourth edit moves Core
-  Memory back into the system prompt.
+  addition to Core Memory goes into the chat as an update. The fourth addition,
+  and any change that removes something (an edit, a page made private), puts the
+  new Core Memory in the system prompt instead, and the earlier thinking is lost
+  once.
 - These messages live in the gateway's memory and are never written to
   OpenClaw's transcript.
 - At each new question, GBrain asks the brain whether every page it pointed to
@@ -143,9 +145,9 @@ This needs no setting and no hook permission. It covers Claude in the default
 mode and with `promptCacheMode: "tail_ephemeral"`. `promptCacheMode: "legacy"`
 keeps the old layout, where every changed context costs the earlier thinking.
 
-Claude still loses earlier thinking once when Core Memory couldn't be read in
-time or its access rules changed, when a page is taken out, when a chat is
-folded or compacted, and when a chat continues after a gateway restart. After
+Claude also loses earlier thinking once when Core Memory couldn't be read in
+time, when a page is taken out, when a chat is folded or compacted, and when a
+chat continues after a gateway restart. After
 those, new thinking stays valid. To see how many blocks were lost, look for
 `replayed thinking dropped:` in the gateway log.
 

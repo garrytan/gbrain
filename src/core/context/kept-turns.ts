@@ -28,7 +28,6 @@ export interface KeptParts {
   atRisk?: string;
   checkpoint?: string;
   reflex?: string;
-  boundedMemory?: string;
 }
 export type PartName = keyof KeptParts;
 export interface KeptTurn {
@@ -44,7 +43,6 @@ export interface KeptTurn {
   pages: ShownPage[];
   /** Trust identity of the brain when the parts were built; null when it could not be read. */
   identity: string | null;
-  boundedMemoryResponse?: unknown;
 }
 
 export interface KeptSession {
@@ -53,11 +51,14 @@ export interface KeptSession {
   core: { text: string; identity: string | null } | null;
   /** History ranges whose thinking followed text that was taken out. */
   dead: Array<{ from: number; to: number; through: string }>;
+  /** The current call belongs to a question that is already being answered. */
+  running: boolean;
+  /** Text was taken out before its question's answer was in the history: that answer's thinking goes too, at the next question. */
+  deadFrom?: number;
   /** Parts of earlier turns the brain could not confirm this turn: left out of the request, not forgotten. */
   unconfirmed: readonly PartName[];
   systemText: string;
   withdrawalVersion: number;
-  sent: Set<string>;
 }
 
 /**
@@ -70,29 +71,50 @@ export function sendsReturnedMessagesToClaude(p: { model?: string; runtimeSettin
 }
 
 const SESSION_CAP = 64;
-const SENT_CAP = 512;
-/** A question sent again this long after its turn began is a new turn. */
-const SAME_TURN_MS = 6 * 60 * 60 * 1000;
+const SENT_CAP = 16_384;
 export const REMOVED_REASONING_TEXT = '[assistant reasoning omitted]';
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 32);
 
 export class KeptTurnStore {
   private readonly sessions = new Map<string, KeptSession>();
+  /** Digests of the texts this process added to any chat. */
+  private readonly sent = new Set<string>();
 
   get(key: string): KeptSession {
-    const found = this.sessions.get(key) ?? { turns: [], core: null, dead: [], unconfirmed: [], systemText: '', withdrawalVersion: 0, sent: new Set<string>() };
+    const found = this.sessions.get(key) ?? { turns: [], core: null, dead: [], running: false, unconfirmed: [], systemText: '', withdrawalVersion: 0 };
     this.sessions.delete(key);
     this.sessions.set(key, found);
     if (this.sessions.size > SESSION_CAP) this.sessions.delete(this.sessions.keys().next().value!);
     return found;
   }
 
-  delete(key: string): void { this.sessions.delete(key); }
+  /** The messages without any this process added: OpenClaw hands them back while a question is running, whatever model or session key it then asks with. */
+  strip<T extends KeptMessage>(messages: T[]): T[] {
+    const out = messages.filter((m) => { const text = ownText(m); return text === null || !this.sent.has(hash(text)); });
+    return out.length === messages.length ? messages : out;
+  }
+
+  remember(text: string): void {
+    const digest = hash(text);
+    this.sent.delete(digest);
+    this.sent.add(digest);
+    if (this.sent.size > SENT_CAP) this.sent.delete(this.sent.values().next().value!);
+  }
+
+  /** The chat is not the owner's now: forget what was added and return its messages without the thinking that followed it. */
+  revoke<T extends KeptMessage>(key: string, messages: T[]): T[] {
+    const session = this.sessions.get(key);
+    if (!session) return messages;
+    const digests = historyDigests(messages);
+    dropRewritten(session, digests);
+    if (session.turns.length || session.core) forgetAll(session, digests);
+    return placeKept(this, session, messages);
+  }
 }
 
 const CORE_UPDATE_LINE = 'Core memory was edited during this conversation. This is how it reads now; it replaces the earlier version:';
-const PART_ORDER: readonly PartName[] = ['liveContext', 'core', 'notices', 'atRisk', 'checkpoint', 'reflex', 'boundedMemory'];
+const PART_ORDER: readonly PartName[] = ['liveContext', 'core', 'notices', 'atRisk', 'checkpoint', 'reflex'];
 
 /** One turn's text as sent now; the newest turn was built from fresh reads, so nothing of it is left out. */
 function renderKeptTurn(session: KeptSession, turn: KeptTurn): string {
@@ -106,13 +128,6 @@ function ownText(message: KeptMessage): string | null {
   if (message?.role !== 'user' || !Array.isArray(c) || c.length !== 1) return null;
   const text = (c[0] as { text?: unknown } | null)?.text;
   return typeof text === 'string' ? text : null;
-}
-
-/** The host's history without the messages this session added: OpenClaw hands them back while a turn is running. */
-export function withoutKept<T extends KeptMessage>(session: KeptSession, messages: T[]): T[] {
-  if (session.sent.size === 0) return messages;
-  const out = messages.filter((m) => { const text = ownText(m); return text === null || !session.sent.has(hash(text)); });
-  return out.length === messages.length ? messages : out;
 }
 
 /**
@@ -132,18 +147,16 @@ export function historyDigests(messages: readonly KeptMessage[]): string[] {
 /** Forget turns and ranges that belong to a history the host has since rewritten. */
 export function dropRewritten(session: KeptSession, digests: readonly string[]): void {
   const bad = session.turns.findIndex((t) => digests[t.at] !== t.before || (t.through !== undefined && digests[t.at + 1] !== t.through));
-  if (bad >= 0) session.turns.splice(bad);
+  if (bad >= 0) {
+    session.turns.splice(bad);
+    if (session.deadFrom !== undefined) session.deadFrom = 0;
+  }
   for (const t of session.turns) t.through ??= digests[t.at + 1];
-  session.dead = session.dead.filter((d) => digests[d.to] === d.through);
+  // The range no longer says which thinking repeats removed text, and a rewritten history has lost its thinking anyway.
+  if (session.dead.some((d) => digests[d.to] !== d.through)) killThinking(session, 0, digests, true);
 }
 
 export const promptDigest = (prompt: string | null): string => hash((prompt ?? '').replace(/\r\n/g, '\n').trim());
-
-/** The turn already built for this question, or null when the question is new. */
-export function currentTurn(session: KeptSession, at: number, prompt: string, now: number): KeptTurn | null {
-  const last = session.turns[session.turns.length - 1];
-  return last && last.at === at && last.prompt === prompt && now - last.createdAt < SAME_TURN_MS ? last : null;
-}
 
 /** The last value of a part the model can still see. */
 export function standing<K extends PartName>(session: KeptSession, name: K): KeptParts[K] | undefined {
@@ -158,24 +171,32 @@ export function takeOut(session: KeptSession, turn: KeptTurn, name: PartName, di
   killThinking(session, turn.at, digests);
 }
 
-export function killThinking(session: KeptSession, from: number, digests: readonly string[]): void {
+export function killThinking(session: KeptSession, from: number, digests: readonly string[], replace = false): void {
   const to = digests.length - 1;
-  if (from >= to) return;
-  session.dead = [...session.dead.filter((d) => d.from < from), { from, to, through: digests[to]! }];
+  if (session.running || from >= to) session.deadFrom = Math.min(session.deadFrom ?? from, from);
+  const kept = replace ? [] : session.dead.filter((d) => d.from < from);
+  session.dead = from < to ? [...kept, { from, to, through: digests[to]! }] : kept;
+}
+
+/** Take out everything gbrain added, with all thinking so far. */
+export function forgetAll(session: KeptSession, digests: readonly string[]): void {
+  killThinking(session, 0, digests);
+  session.turns = [];
+  session.core = null;
+  session.systemText = '';
 }
 
 const isThinking = (block: unknown) => /^(redacted_)?thinking$/.test(String((block as { type?: unknown } | null)?.type));
 
 /** The history with every kept text back in its place. `messages` must line up with the history the digests were made from. */
-export function placeKept<T extends KeptMessage>(session: KeptSession, messages: T[]): T[] {
+export function placeKept<T extends KeptMessage>(store: KeptTurnStore, session: KeptSession, messages: T[]): T[] {
   const byIndex = new Map(session.turns.map((t) => [t.at, t]));
   const out: T[] = [];
   for (let i = 0; i <= messages.length; i++) {
     const turn = byIndex.get(i);
     const text = turn ? renderKeptTurn(session, turn) : '';
     if (text) {
-      session.sent.add(hash(text));
-      if (session.sent.size > SENT_CAP) session.sent.delete(session.sent.values().next().value!);
+      store.remember(text);
       out.push({ role: 'user', content: [{ type: 'text', text }], timestamp: turn!.createdAt } as unknown as T);
     }
     const m = messages[i];

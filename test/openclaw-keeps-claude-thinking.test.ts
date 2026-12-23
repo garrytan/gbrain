@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import pluginEntry from '../src/openclaw-context-engine.ts';
 import { createGBrainContextEngine } from '../src/core/context-engine.ts';
 import { KeptTurnStore } from '../src/core/context/kept-turns.ts';
-import { createOpenClawCoreLane, type CoreRefresh } from '../src/core/context/openclaw-core.ts';
+import { createOpenClawCoreLane, refreshCoreFromEngine, type CoreRefresh } from '../src/core/context/openclaw-core.ts';
 import { resolveEntitiesToPointers } from '../src/core/context/retrieval-reflex.ts';
 import { disposeReflex, type ResolveEntitiesFn } from '../src/core/context/reflex.ts';
 import { bumpWithdrawalVersion } from '../src/core/context/withdrawal-version.ts';
@@ -125,6 +125,10 @@ afterAll(async () => {
 beforeEach(async () => { tasks('Order glaze'); for (const b of brains) for (const slug of Object.keys(PAGES)) await writePage(b, slug); });
 
 const inBrains = (fn: (brain: BrainEngine) => Promise<void>) => () => withEnv({ GBRAIN_HOME: home }, async () => { for (const b of brains) await fn(b); });
+const BUDGET = 'What is the budget of Alice Example?';
+const asking = (engine: Engine, over: Record<string, unknown> = {}) => (messages: Msg[], prompt: string) => engine.assemble({
+  sessionId: 's', sessionKey: 'agent:main:main', messages: structuredClone(messages), prompt, runtimeSettings: { executionHost: { id: 'openclaw-embedded' }, model: { resolved: 'claude-opus-5-6' } }, runtimeContext: { transcriptStorage: { kind: 'sqlite' } }, ...over,
+});
 const resolver = (brain: BrainEngine): ResolveEntitiesFn => (c, o) => resolveEntitiesToPointers(brain, 'default', c, o);
 
 /** gbrain's own plugin, registered the way OpenClaw does it. */
@@ -256,14 +260,32 @@ describe('text the brain no longer shows leaves the chat', () => {
     expect(textOf(chat.last.messages)).not.toContain('4200 crowns');
   }));
 
+  for (const [when, history] of [
+    ['before the model answered', []],
+    ['after a tool step', [{ role: 'user', content: BUDGET }, { role: 'assistant', content: [{ type: 'toolCall', id: 'c1' }] }, { role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: 'done' }] }]],
+  ] as Array<[string, Msg[]]>) test(`a page made private, then the same question asked again because it failed ${when}`, inBrains(async (brain) => {
+    const ask = asking(withCore(brain, { text: 'Core.', identity: 'v2/gen=1' }));
+    expect(textOf((await ask([], BUDGET)).messages)).toContain(ALICE);
+    await writePage(brain, ALICE, { frontmatter: { visibility: 'private' } });
+    expect(textOf((await ask(history, BUDGET)).messages)).not.toContain(ALICE);
+  }));
+
   test('a page removed while the same question is still running', inBrains(async (brain) => {
     const engine = withCore(brain, { text: 'Core.', identity: 'v2/gen=1' });
-    const ask = (messages: Msg[]) => engine.assemble({ sessionId: 's', sessionKey: 'agent:main:main', messages, prompt: 'What is the budget of Alice Example?', runtimeSettings: { executionHost: { id: 'openclaw-embedded' }, model: { resolved: 'claude-opus-5-6' } } });
+    const ask = (messages: Msg[], prompt = BUDGET) => asking(engine)(messages, prompt);
     const first = await ask([]);
     expect(textOf(first.messages)).toContain(ALICE);
     await brain.deletePage(ALICE, { sourceId: 'default' });
     bumpWithdrawalVersion();
     expect(textOf((await ask(first.messages)).messages)).not.toContain(ALICE);
+    const answered: Msg[] = [{ role: 'user', content: BUDGET }, { role: 'assistant', content: [{ type: 'thinking', thinking: '4200 crowns, says the pointer' }, { type: 'text', text: 'Answered.' }] }];
+    expect(textOf((await ask(answered, 'Thanks, what next?')).messages)).not.toContain('4200 crowns');
+    const later: Msg[] = [...answered, { role: 'user', content: 'Thanks, what next?' }, { role: 'assistant', content: [{ type: 'thinking', thinking: 'new thought' }, { type: 'text', text: 'Rest.' }] }];
+    const third = textOf((await ask(later, 'And now?')).messages);
+    expect(third).not.toContain('4200 crowns');
+    expect(third).toContain('new thought');
+    // A summary that keeps the answer moves it to another place in the history.
+    expect(textOf((await ask([{ role: 'user', content: 'Summary.' }, ...answered.slice(1)], 'And after that?')).messages)).not.toContain('4200 crowns');
   }));
 
   test('a page with a slug the resolver cannot match by its tail is still recognised', inBrains(async (brain) => {
@@ -290,13 +312,16 @@ describe('text the brain no longer shows leaves the chat', () => {
     expect(textOf(chat.last.messages)).toContain('thought 1');
   }));
 
-  test('a chat that is no longer the owner’s gets none of it', inBrains(async (brain) => {
+  test('a chat that is no longer the owner’s gets none of it, nor the thinking that may repeat it', inBrains(async (brain) => {
     const { engine } = plugin(brain, GRANTED);
-    const p = { sessionId: 's', messages: [] as Msg[], prompt: 'What is the budget of Alice Example?', runtimeSettings: { executionHost: { id: 'openclaw-embedded' }, model: { resolved: 'claude-opus-5-6' } } };
-    const own = await engine.assemble({ ...p, sessionKey: 'agent:main:main' });
+    const own = await asking(engine)([], BUDGET);
     expect(textOf(own.messages)).toContain(ALICE);
-    const other = await engine.assemble({ ...p, sessionKey: 'agent:main:telegram:group:42', messages: own.messages });
-    expect(textOf(other.messages.filter((m) => !own.messages.some((o) => textOf([o]) === textOf([m]))))).not.toContain(ALICE);
+    expect(textOf((await asking(engine, { sessionKey: 'agent:main:telegram:group:42' })(own.messages, 'Hi')).messages)).not.toContain(ALICE);
+    expect(textOf((await asking(engine, { runtimeSettings: {}, model: 'gemini-4-neon' })(own.messages, BUDGET)).messages)).not.toContain('gbrain_turn_context');
+    const answered: Msg[] = [{ role: 'user', content: BUDGET }, { role: 'assistant', content: [{ type: 'thinking', thinking: '4200 crowns, says the pointer' }, { type: 'text', text: 'Answered.' }] }];
+    const other = asking(engine, { senderIsOwner: false });
+    expect(textOf((await other(answered, 'Hi')).messages)).not.toContain('4200 crowns');
+    expect(textOf((await other([...answered, { role: 'user', content: 'Hi' }], 'Hi again')).messages)).not.toContain('4200 crowns');
   }));
 });
 
@@ -309,11 +334,11 @@ function withCore(brain: BrainEngine, core: { text: string; identity: string | n
 }
 
 describe('core memory', () => {
-  test('an edit is added to the chat and the system prompt stays as it was', inBrains(async (brain) => {
+  test('an addition goes into the chat and the system prompt stays as it was', inBrains(async (brain) => {
     const core = { text: 'Core memory one.', identity: 'v2/gen=1' };
     const chat = new Chat(withCore(brain, core));
     await chat.ask('Hello there.');
-    core.text = 'Core memory two.';
+    core.text = 'Core memory one.\nCore memory two.';
     await chat.ask('And now?');
     await chat.ask('Still?');
     expect(chat.lost).toEqual([0, 0, 0, 0, 0, 0]);
@@ -321,11 +346,33 @@ describe('core memory', () => {
     expect(textOf(chat.last.messages).split('Core memory two.')).toHaveLength(2);
   }));
 
+  test('a core page made private leaves the system prompt, with the thinking that may repeat it', inBrains(async (brain) => {
+    const write = (slug: string, body: string, frontmatter = {}) => asOwner(brain, async (tx) => { await importFromContent(tx, slug, serializeMarkdown({ always_load: true, ...frontmatter }, body, '', { type: 'note', title: slug, tags: [] }), { noEmbed: true, forceRechunk: true }); });
+    await brain.setConfig('memory.core.enabled', 'true');
+    await write('core/tea', 'The owner likes tea.'); await write('core/health', 'The owner sees a doctor in May.');
+    let now = 1_000_000;
+    const ask = asking(createGBrainContextEngine({ workspaceDir: ws, contextFolding: false, resolveEntities: resolver(brain), keptTurns: new KeptTurnStore(),
+      coreLane: createOpenClawCoreLane({ timeoutMs: 5000, now: () => now, fetcher: (_s, id) => refreshCoreFromEngine(brain, 'default', id) }) }) as unknown as Engine);
+    const first = await ask([], 'Hello there.');
+    expect(first.systemPromptAddition).toContain('doctor in May');
+    const history: Msg[] = [{ role: 'user', content: 'Hello there.' }, { role: 'assistant', content: [{ type: 'thinking', thinking: 'thought 1' }, { type: 'text', text: 'Hi.' }] }];
+    await write('core/music', 'The owner plays cello.'); now += 120_000;
+    const added = await ask(history, 'And now?');
+    expect(added.systemPromptAddition).toBe(first.systemPromptAddition);
+    expect(textOf(added.messages)).toContain('plays cello');
+    expect(textOf(added.messages)).toContain('thought 1');
+    await write('core/health', 'The owner sees a doctor in May.', { visibility: 'private' }); now += 120_000;
+    const hidden = await ask(history, 'And now, still?');
+    expect(hidden.systemPromptAddition).toContain('likes tea');
+    expect(hidden.systemPromptAddition + textOf(hidden.messages)).not.toMatch(/doctor in May|thought 1/);
+    await brain.setConfig('memory.core.enabled', 'false');
+  }));
+
   test('a withdrawal replaces it everywhere, with the thinking that may repeat it', inBrains(async (brain) => {
     const core = { text: 'Core memory one.', identity: 'v2/gen=1' };
     const chat = new Chat(withCore(brain, core));
     await chat.ask('Hello there.');
-    core.text = 'Core memory two.'; await chat.ask('And now?');
+    core.text = 'Core memory one.\nCore memory two.'; await chat.ask('And now?');
     core.identity = 'v2/gen=2'; core.text = 'Core memory three.'; await chat.ask('Still?');
     const all = chat.last.system + textOf(chat.last.messages);
     expect(all).toContain('Core memory three.');

@@ -1415,7 +1415,7 @@ export function createGBrainContextEngine(ctx: {
         buildLiveContextBlock: () => { const base = formatContextBlock(generateLiveContext(workspaceDir)); const effSrc = ctx.sourceId ?? resolveDotfileSourceIdFromFs(workspaceDir, { lstatSync, readFileSync }) ?? undefined; const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync, readFileSync }, { sourceId: effSrc }); return c ? `${base}\n\n${c}` : base; },
         getCheckpointState,
         buildMemoryAddition: () => { try { return _buildMemorySystemPromptAddition?.({ availableTools: normalizedTools ?? new Set(), citationsMode }); } catch { return undefined; } }, // silent-read-ok: SDK memory addition failure must not abort assemble()
-        ...(ctx.keptTurns && sendsReturnedMessagesToClaude(scopeParams) ? { keptTurns: ctx.keptTurns } : {}),
+        keptTurns: ctx.keptTurns, keepTurns: sendsReturnedMessagesToClaude(scopeParams),
         pagesStillShown: (pages) => pagesStillShown({ workspaceDir, resolveEntities: ctx.resolveEntities }, pages),
         warn: (message) => ctx.logger?.warn(message),
         buildReflex: (eff, shownSlugs = []) => buildReflexAdditionWithMeta({

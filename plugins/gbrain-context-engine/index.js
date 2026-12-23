@@ -32564,27 +32564,48 @@ function sendsReturnedMessagesToClaude(p) {
   return p.runtimeSettings?.executionHost?.id === "openclaw-embedded" && /claude/i.test(p.runtimeSettings.model?.resolved || p.model || "");
 }
 var SESSION_CAP = 64;
-var SENT_CAP = 512;
-var SAME_TURN_MS = 6 * 60 * 60 * 1000;
+var SENT_CAP = 16384;
 var REMOVED_REASONING_TEXT = "[assistant reasoning omitted]";
 var hash = (s) => createHash15("sha256").update(s).digest("hex").slice(0, 32);
 
 class KeptTurnStore {
   sessions = new Map;
+  sent = new Set;
   get(key) {
-    const found = this.sessions.get(key) ?? { turns: [], core: null, dead: [], unconfirmed: [], systemText: "", withdrawalVersion: 0, sent: new Set };
+    const found = this.sessions.get(key) ?? { turns: [], core: null, dead: [], running: false, unconfirmed: [], systemText: "", withdrawalVersion: 0 };
     this.sessions.delete(key);
     this.sessions.set(key, found);
     if (this.sessions.size > SESSION_CAP)
       this.sessions.delete(this.sessions.keys().next().value);
     return found;
   }
-  delete(key) {
-    this.sessions.delete(key);
+  strip(messages) {
+    const out = messages.filter((m) => {
+      const text = ownText(m);
+      return text === null || !this.sent.has(hash(text));
+    });
+    return out.length === messages.length ? messages : out;
+  }
+  remember(text) {
+    const digest = hash(text);
+    this.sent.delete(digest);
+    this.sent.add(digest);
+    if (this.sent.size > SENT_CAP)
+      this.sent.delete(this.sent.values().next().value);
+  }
+  revoke(key, messages) {
+    const session = this.sessions.get(key);
+    if (!session)
+      return messages;
+    const digests = historyDigests(messages);
+    dropRewritten(session, digests);
+    if (session.turns.length || session.core)
+      forgetAll(session, digests);
+    return placeKept(this, session, messages);
   }
 }
 var CORE_UPDATE_LINE = "Core memory was edited during this conversation. This is how it reads now; it replaces the earlier version:";
-var PART_ORDER = ["liveContext", "core", "notices", "atRisk", "checkpoint", "reflex", "boundedMemory"];
+var PART_ORDER = ["liveContext", "core", "notices", "atRisk", "checkpoint", "reflex"];
 function renderKeptTurn(session, turn) {
   const newest = turn === session.turns[session.turns.length - 1];
   const shown = PART_ORDER.filter((name) => newest || !session.unconfirmed.includes(name));
@@ -32601,15 +32622,6 @@ function ownText(message) {
   const text = c[0]?.text;
   return typeof text === "string" ? text : null;
 }
-function withoutKept(session, messages) {
-  if (session.sent.size === 0)
-    return messages;
-  const out = messages.filter((m) => {
-    const text = ownText(m);
-    return text === null || !session.sent.has(hash(text));
-  });
-  return out.length === messages.length ? messages : out;
-}
 function historyDigests(messages) {
   const out = [""];
   for (const m of messages) {
@@ -32621,18 +32633,18 @@ function historyDigests(messages) {
 }
 function dropRewritten(session, digests) {
   const bad = session.turns.findIndex((t) => digests[t.at] !== t.before || t.through !== undefined && digests[t.at + 1] !== t.through);
-  if (bad >= 0)
+  if (bad >= 0) {
     session.turns.splice(bad);
+    if (session.deadFrom !== undefined)
+      session.deadFrom = 0;
+  }
   for (const t of session.turns)
     t.through ??= digests[t.at + 1];
-  session.dead = session.dead.filter((d) => digests[d.to] === d.through);
+  if (session.dead.some((d) => digests[d.to] !== d.through))
+    killThinking(session, 0, digests, true);
 }
 var promptDigest = (prompt) => hash((prompt ?? "").replace(/\r\n/g, `
 `).trim());
-function currentTurn(session, at, prompt, now) {
-  const last = session.turns[session.turns.length - 1];
-  return last && last.at === at && last.prompt === prompt && now - last.createdAt < SAME_TURN_MS ? last : null;
-}
 function standing(session, name) {
   for (let i = session.turns.length - 1;i >= 0; i--)
     if (session.turns[i].parts[name])
@@ -32645,23 +32657,28 @@ function takeOut(session, turn, name, digests) {
     turn.pages = [];
   killThinking(session, turn.at, digests);
 }
-function killThinking(session, from, digests) {
+function killThinking(session, from, digests, replace = false) {
   const to = digests.length - 1;
-  if (from >= to)
-    return;
-  session.dead = [...session.dead.filter((d) => d.from < from), { from, to, through: digests[to] }];
+  if (session.running || from >= to)
+    session.deadFrom = Math.min(session.deadFrom ?? from, from);
+  const kept = replace ? [] : session.dead.filter((d) => d.from < from);
+  session.dead = from < to ? [...kept, { from, to, through: digests[to] }] : kept;
+}
+function forgetAll(session, digests) {
+  killThinking(session, 0, digests);
+  session.turns = [];
+  session.core = null;
+  session.systemText = "";
 }
 var isThinking = (block) => /^(redacted_)?thinking$/.test(String(block?.type));
-function placeKept(session, messages) {
+function placeKept(store, session, messages) {
   const byIndex = new Map(session.turns.map((t) => [t.at, t]));
   const out = [];
   for (let i = 0;i <= messages.length; i++) {
     const turn = byIndex.get(i);
     const text = turn ? renderKeptTurn(session, turn) : "";
     if (text) {
-      session.sent.add(hash(text));
-      if (session.sent.size > SENT_CAP)
-        session.sent.delete(session.sent.values().next().value);
+      store.remember(text);
       out.push({ role: "user", content: [{ type: "text", text }], timestamp: turn.createdAt });
     }
     const m = messages[i];
@@ -33189,7 +33206,13 @@ async function assembleTailEphemeral(params, scope, deliveryMode, hasInBandUserM
 }
 var MAX_CORE_UPDATES = 3;
 var keptSessionKey = (p) => [p.workspaceDir, p.sessionKey ?? "", p.sessionId].join("\x00");
-function settleCore(session, core, digests, canAppend) {
+function onlyAdds(before, after) {
+  const now = new Set(after.split(`
+`));
+  return before.split(`
+`).every((line) => now.has(line) || /\/[\d,]+ chars$/.test(line));
+}
+function settleCore(session, core, digests) {
   const updates = session.turns.filter((t) => t.parts.core).length;
   const newest = standing(session, "core") ?? session.core?.text;
   const sameTrust = core.identity !== null && core.identity === session.core?.identity;
@@ -33197,17 +33220,18 @@ function settleCore(session, core, digests, canAppend) {
     session.core.identity = core.identity;
     return;
   }
-  if (session.core && session.turns.length > 0 && canAppend && sameTrust && core.coreText && updates < MAX_CORE_UPDATES)
+  const adds = session.core !== null && sameTrust && onlyAdds(newest ?? "", core.coreText);
+  if (adds && !session.running && session.turns.length > 0 && updates < MAX_CORE_UPDATES)
     return core.coreText;
   for (const t of session.turns)
     delete t.parts.core;
-  if (session.core && !sameTrust)
+  if (session.core && !adds)
     killThinking(session, 0, digests);
   session.core = { text: core.coreText, identity: core.identity };
   return;
 }
-function confirmKept(session, core, shown, digests) {
-  const unconfirmed = new Set(core.failed ? ["core", "atRisk", "boundedMemory"] : []);
+function confirmKept(session, core, shown, digests, at) {
+  const unconfirmed = new Set(core.failed ? ["core", "atRisk"] : []);
   if (shown === null)
     unconfirmed.add("reflex");
   const slugs = [];
@@ -33220,8 +33244,6 @@ function confirmKept(session, core, shown, digests) {
     const sameTrust = turn.identity !== null && turn.identity === core.identity;
     if (turn.parts.atRisk && !core.failed && turn.parts.atRisk !== core.atRisk)
       remove(turn, "atRisk");
-    if (turn.parts.boundedMemory && !core.failed && !sameTrust)
-      remove(turn, "boundedMemory");
     if (!turn.parts.reflex || shown === null)
       continue;
     const now = turn.pages.map((p) => shown.get(shownPageKey(p)));
@@ -33232,38 +33254,46 @@ function confirmKept(session, core, shown, digests) {
       unconfirmed.add("reflex");
     else if (edited.includes(true) && !sameTrust)
       remove(turn, "reflex");
-    else
+    else if (turn.at < at)
       slugs.push(...turn.pages.filter((_, i) => !edited[i]).map((p) => p.slug));
   }
   session.unconfirmed = [...unconfirmed];
   return { slugs, removed };
 }
-async function assembleKept(params, attempt = 0) {
-  const session = params.keptTurns.get(keptSessionKey(params));
+async function assembleKept(params, handedBack, attempt = 0) {
+  const store = params.keptTurns;
+  const session = store.get(keptSessionKey(params));
   params.tailCoordinator?.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
   const version = currentWithdrawalVersion();
   const history = params.messages;
   const digests = historyDigests(history);
-  dropRewritten(session, digests);
   const inBand = Boolean(params.includesCurrentPrompt) || !params.hasCurrentPrompt && history[history.length - 1]?.role === "user";
   const at = inBand ? history.length - 1 : history.length;
   const prompt = promptDigest(resolveCurrentPromptText(params));
   const last = session.turns[session.turns.length - 1];
-  const running = !(params.hasCurrentPrompt || inBand) || currentTurn(session, at, prompt, Date.now()) !== null || last?.prompt === prompt && history[history.length - 1]?.role === "toolResult";
+  const running = !(params.hasCurrentPrompt || inBand) || handedBack && last?.prompt === prompt && (last.at === at || history[history.length - 1]?.role === "toolResult");
+  session.running = running;
+  dropRewritten(session, digests);
+  if (!running && session.deadFrom !== undefined) {
+    killThinking(session, session.deadFrom, digests);
+    session.deadFrom = undefined;
+  }
   if (!running || !session.core || session.withdrawalVersion !== version) {
     const [core, shown] = await Promise.all([
       params.buildCoreParts(history, params.tokenBudget, session.turns.some((t) => t.parts.atRisk)),
       params.pagesStillShown?.(session.turns.flatMap((t) => t.pages)) ?? null
     ]);
+    const { slugs, removed } = confirmKept(session, core, shown, digests, at);
     if (!running)
       session.turns = session.turns.filter((t) => t.at < at);
-    const { slugs, removed } = confirmKept(session, core, shown, digests);
-    if (running)
+    if (running && last) {
       for (const name of session.unconfirmed)
-        delete session.turns[session.turns.length - 1]?.parts[name];
+        if (last.parts[name])
+          takeOut(session, last, name, digests);
+    }
     if (removed)
       params.warn?.(`[gbrain] took ${removed} earlier context block(s) out of a running chat because the brain no longer shows them; Claude loses its thinking from there on once.`);
-    const coreUpdate = core.failed ? undefined : settleCore(session, core, digests, !running);
+    const coreUpdate = core.failed ? undefined : settleCore(session, core, digests);
     const memoryAddition = params.buildMemoryAddition();
     session.systemText = [core.failed ? "" : session.core?.text, memoryAddition].filter(Boolean).join(`
 
@@ -33272,16 +33302,6 @@ async function assembleKept(params, attempt = 0) {
       const checkpoint = params.checkpointSid ? (await params.getCheckpointState(params.checkpointSid).catch(() => null))?.block : null;
       const liveContext = params.buildLiveContextBlock();
       const reflex = await params.buildReflex(params.effectiveMessages, slugs);
-      const { response: bounded } = await resolveAssembleBoundedMemory(params.boundedMemory, {
-        coreFailed: core.failed,
-        reflexDegraded: Boolean(reflex.degraded),
-        reflexHasText: Boolean(reflex.text?.trim())
-      });
-      if (bounded?.outcome === "opaque_unknown") {
-        params.keptTurns.delete(keptSessionKey(params));
-        const messages = params.foldMessages(history, params.tokenBudget);
-        return { messages, estimatedTokens: estimateMessageTokens(messages), bounded_memory: makeOpaqueUnknownResponse({ surface: "assemble_turn" }) };
-      }
       const atRisk = core.atRisk && core.dynamicNotices.includes(core.atRisk) ? core.atRisk : undefined;
       const backupNote = params.readBackupNote();
       const notices = [...core.dynamicNotices.filter((n) => n !== atRisk), ...backupNote ? [backupNote] : []];
@@ -33293,8 +33313,7 @@ async function assembleKept(params, attempt = 0) {
         ...checkpoint && checkpoint !== standing(session, "checkpoint") ? { checkpoint } : {},
         ...reflex.text?.trim() ? { reflex: `${reflex.text}
 
-${PROACTIVE_CONTEXT_VERIFICATION_CUE}` } : {},
-        ...isWorldSafeBoundedMemoryText(bounded) ? { boundedMemory: bounded.text_block } : {}
+${PROACTIVE_CONTEXT_VERIFICATION_CUE}` } : {}
       };
       session.turns.push({
         at,
@@ -33303,34 +33322,29 @@ ${PROACTIVE_CONTEXT_VERIFICATION_CUE}` } : {},
         createdAt: Date.now(),
         parts,
         pages: parts.reflex ? reflex.pages ?? [] : [],
-        identity: core.identity,
-        ...bounded ? { boundedMemoryResponse: bounded } : {}
+        identity: core.identity
       });
     }
     session.withdrawalVersion = version;
   }
   const raced = currentWithdrawalVersion() !== version;
   if (raced && attempt < 1)
-    return assembleKept(params, attempt + 1);
-  const budget = params.tokenBudget !== undefined && !raced ? Math.max(1, params.tokenBudget - keptTokens(session)) : params.tokenBudget;
-  const folded = params.foldMessages(history, budget);
+    return assembleKept(params, handedBack, attempt + 1);
   if (raced)
-    return { messages: folded, estimatedTokens: estimateMessageTokens(folded) };
-  const messages = placeKept(session, folded);
-  const bounded = session.turns[session.turns.length - 1]?.boundedMemoryResponse;
+    forgetAll(session, digests);
+  const budget = params.tokenBudget !== undefined ? Math.max(1, params.tokenBudget - keptTokens(session)) : undefined;
+  const messages = placeKept(store, session, params.foldMessages(history, budget));
   return {
     messages,
     estimatedTokens: estimateMessageTokens(messages),
-    ...session.systemText ? { systemPromptAddition: session.systemText } : {},
-    ...bounded ? { bounded_memory: bounded } : {}
+    ...session.systemText ? { systemPromptAddition: session.systemText } : {}
   };
 }
 async function assembleTurn(input) {
   let params = input;
-  if (params.keptTurns) {
-    const session = params.keptTurns.get(keptSessionKey(params));
-    params = { ...params, messages: withoutKept(session, params.messages), effectiveMessages: withoutKept(session, params.effectiveMessages) };
-  }
+  if (params.keptTurns)
+    params = { ...params, messages: params.keptTurns.strip(params.messages), effectiveMessages: params.keptTurns.strip(params.effectiveMessages) };
+  const handedBack = params.messages !== input.messages;
   if (params.removeLostLibraryText) {
     const [messages, effectiveMessages] = await params.removeLostLibraryText(params.checkpointSid, [params.messages, params.effectiveMessages]);
     params = { ...params, messages, effectiveMessages };
@@ -33355,7 +33369,8 @@ async function assembleTurn(input) {
       scope = factoryScope;
   }
   if (!scope.ownerBrainAllowed) {
-    params.keptTurns?.delete(keptSessionKey(params));
+    if (params.keptTurns)
+      params = { ...params, messages: params.keptTurns.revoke(keptSessionKey(params), params.messages) };
     params.tailCoordinator?.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
     const opaqueField = params.boundedMemory?.enabled === true ? { bounded_memory: makeOpaqueUnknownResponse({ surface: "assemble_turn" }) } : {};
     if (scope.reason === "agent_excluded") {
@@ -33373,8 +33388,8 @@ async function assembleTurn(input) {
     };
   }
   const mode = resolvePromptCacheMode({ pluginMode: params.promptCacheMode });
-  if (mode === "tail_ephemeral" && params.keptTurns)
-    return assembleKept(params);
+  if (mode === "tail_ephemeral" && params.keptTurns && params.keepTurns && params.boundedMemory?.enabled !== true)
+    return assembleKept(params, handedBack);
   if (mode === "tail_ephemeral" && params.tailCoordinator) {
     const explicitTurnId = extractExplicitTurnId({
       turnId: params.turnId,
@@ -34449,7 +34464,8 @@ ${c}` : base;
             return;
           }
         },
-        ...ctx.keptTurns && sendsReturnedMessagesToClaude(scopeParams) ? { keptTurns: ctx.keptTurns } : {},
+        keptTurns: ctx.keptTurns,
+        keepTurns: sendsReturnedMessagesToClaude(scopeParams),
         pagesStillShown: (pages) => pagesStillShown({ workspaceDir, resolveEntities: ctx.resolveEntities }, pages),
         warn: (message) => ctx.logger?.warn(message),
         buildReflex: (eff, shownSlugs = []) => buildReflexAdditionWithMeta({
