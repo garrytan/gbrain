@@ -160,6 +160,9 @@ setup again for another install re-trusts its own groups.
 `--remove` deletes only entries whose hash it recorded. An entry you edited
 after setup wrote it stays where it is and is reported, and a later setup
 leaves it alone. The brain, its notes, unrelated MCP servers and hooks stay.
+The policy hooks `gbrain policy setup` wrote for this gbrain folder go too, unless another
+connection to the same folder is left; when your agent policy may be enforced, you type a code
+first ([taking the hooks out](agent-policy.md#taking-the-hooks-out)).
 Two installs on one machine (different `GBRAIN_HOME`) each use their own
 `--name` and remove only their own entries.
 

@@ -28,7 +28,7 @@ import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, win32 } from 'node:path';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { codexHookTrustHash } from '../bootstrap/codex-hooks.ts';
-import { planCodexTrust, readCodexTomlTable, removeCodexTomlTable, type CodexTrustEdit } from '../bootstrap/codex-toml.ts';
+import { planCodexTrust, readCodexTomlTable, type CodexTrustEdit } from '../bootstrap/codex-toml.ts';
 import { GBRAIN_HOOK_MARKER_KEY, claudeUserSettingsPath, codexConfigPath, codexHooksPath } from '../bootstrap/host-specs.ts';
 import { readBrainRef } from '../brain-ref.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -357,10 +357,8 @@ export function markPolicyHooks(opts: { enforcement: PolicyHookEnforcement; conf
     const path = fileOf(harness, paths);
     const setup = `gbrain policy setup --harness ${harness}`;
     try {
-      const script = prefilterScriptPath(dirOf(paths));
-      const names = [script, hookShellPath(script)];
       const doc = load(path);
-      const mine = POLICY_HOOK_EVENTS.flatMap(event => findOurs(doc, event)).filter(f => typeof f.entry.command === 'string' && (shellWords(f.entry.command) ?? []).some(w => names.includes(w)));
+      const { mine } = ourFolder(doc, paths);
       if (!mine.length) return [];
       const config = configOf(paths);
       const tables = harness === 'codex' ? trustTables(config) : {};
@@ -464,30 +462,78 @@ export function policyHookHealth(paths: PolicyHookPaths = {}): PolicyHookHealth[
   });
 }
 
-/** Remove both hooks and their Codex trust entries; another hook in the same group stays. The prefilter script stays (harmless without a hook). Never throws. */
-export function removePolicyHook(opts: { harness: PolicyHookHarness; paths?: PolicyHookPaths; dryRun?: boolean }): PolicyHookOutcome {
+/** Which policy hooks a harness file holds: this gbrain folder's, and whether another folder's is there too. */
+export interface PolicyHooksHere { path: string; commands: string[]; marks: Array<PolicyHookMark | null>; elsewhere: boolean }
+function ourFolder(doc: HookFile, paths: PolicyHookPaths): { mine: Found[]; elsewhere: boolean } {
+  const script = prefilterScriptPath(dirOf(paths));
+  const names = [script, hookShellPath(script)];
+  const all = POLICY_HOOK_EVENTS.flatMap(event => findOurs(doc, event));
+  const mine = all.filter(f => typeof f.entry.command === 'string' && (shellWords(f.entry.command) ?? []).some(w => names.includes(w)));
+  return { mine, elsewhere: mine.length < all.length };
+}
+
+/** Throws when the file cannot be read and names this folder's prefilter; one that cannot be read and does not name it holds none of ours. */
+export function policyHooksHere(harness: PolicyHookHarness, paths: PolicyHookPaths = {}): PolicyHooksHere {
+  const path = fileOf(harness, paths);
+  try {
+    const { mine, elsewhere } = ourFolder(load(path), paths);
+    return { path, commands: mine.map(f => f.entry.command as string), marks: mine.map(f => markOf(f.entry.command)?.mark ?? null), elsewhere };
+  } catch (e) {
+    const script = prefilterScriptPath(dirOf(paths));
+    if ([script, hookShellPath(script)].some(s => readFileSync(path, 'utf8').includes(s))) throw e;
+    return { path, commands: [], marks: [], elsewhere: false };
+  }
+}
+
+/**
+ * Remove this gbrain folder's hooks and their Codex trust entries. Another hook in the same group stays, and so does
+ * another folder's hook. Codex trusts a hook by its place in the file, so the entries of the user's own hooks that move up
+ * are renamed with everything in them; when that cannot be done on its own, nothing is removed. The prefilter script stays
+ * (harmless without a hook). `commands`: the hooks the caller looked at; anything else there now is refused. Never throws.
+ */
+export function removePolicyHook(opts: { harness: PolicyHookHarness; paths?: PolicyHookPaths; dryRun?: boolean; commands?: string[] }): PolicyHookOutcome & { failed?: boolean } {
   const paths = opts.paths ?? {};
   const path = fileOf(opts.harness, paths);
   try {
     const doc = load(path);
-    const found = POLICY_HOOK_EVENTS.flatMap(event => findOurs(doc, event));
-    if (!found.length) return { harness: opts.harness, action: 'skip', path, detail: `no policy hook in ${path}`, restart: false };
-    if (!opts.dryRun) {
-      if (opts.harness === 'codex') {
-        const config = configOf(paths);
-        for (const [key, t] of Object.entries(trustTables(config))) {
-          if (key.startsWith(`${path}:`) && found.some(f => ownedHashes(f.event, [f.entry]).has(String(t?.trusted_hash)))) removeCodexTomlTable(config, trustPath(key));
-        }
-      }
-      for (const event of POLICY_HOOK_EVENTS) {
-        const ours = new Set(found.filter(f => f.event === event).map(f => f.entry));
-        const left = (doc.hooks?.[event] ?? []).flatMap(g => { const hooks = g.hooks?.filter(h => !ours.has(h)); return hooks?.length || g.hooks === undefined || hooks!.length === g.hooks.length ? [{ ...g, ...(hooks ? { hooks } : {}) }] : []; });
-        if (left.length) doc.hooks![event] = left; else delete doc.hooks?.[event];
-      }
-      atomicWriteTextFile(path, `${JSON.stringify(doc, null, 2)}\n`, { freshMode: 0o600 });
+    const { mine } = ourFolder(doc, paths);
+    if (opts.commands && JSON.stringify(mine.map(f => f.entry.command)) !== JSON.stringify(opts.commands)) throw new Error('they changed in the meantime; run this again');
+    if (!mine.length) return { harness: opts.harness, action: 'skip', path, detail: `no policy hook in ${path}`, restart: false };
+    const ours = new Set<unknown>(mine.map(f => f.entry));
+    const moves: Array<{ from: string; to: string }> = [];
+    for (const event of POLICY_HOOK_EVENTS) {
+      const groups = doc.hooks?.[event];
+      if (!Array.isArray(groups)) continue;
+      const left: Group[] = [];
+      groups.forEach((g, index) => {
+        const hooks = Array.isArray(g?.hooks) ? g.hooks : null;
+        const kept = hooks?.filter(h => !ours.has(h)) ?? [];
+        if (hooks?.length && !kept.length) return;
+        kept.forEach((h, handler) => {
+          const from = trustKey(path, event, index, hooks!.indexOf(h));
+          const to = trustKey(path, event, left.length, handler);
+          if (from !== to) moves.push({ from, to });
+        });
+        left.push(hooks && kept.length < hooks.length ? { ...g, hooks: kept } : g);
+      });
+      if (left.length) doc.hooks![event] = left; else delete doc.hooks![event];
     }
-    return { harness: opts.harness, action: 'remove', path, detail: `policy hooks removed from ${path}`, restart: true };
+    if (doc.hooks && !Object.keys(doc.hooks).length) delete doc.hooks;
+    const config = configOf(paths);
+    let trust: (() => void) | null = null;
+    let gone: string[] = [];
+    if (opts.harness === 'codex') {
+      const tables = trustTables(config);
+      gone = Object.entries(tables).filter(([key, t]) => mine.some(f => key === trustKey(path, f.event, f.index, f.handler)
+        || (key.startsWith(`${path}:${EVENTS[f.event].state}:`) && ownedHashes(f.event, [f.entry]).has(String(t?.trusted_hash))))).map(([key]) => key);
+      try {
+        trust = planCodexTrust(config, { remove: gone.map(trustPath), set: moves.filter(m => tables[m.from] && !gone.includes(m.from)).map(m => ({ path: trustPath(m.to), from: trustPath(m.from), hash: null, owned: new Set() })) }).write;
+      } catch { throw new Error(`Codex's trust entries in ${config} for your own hooks after them could not be moved up on their own`); }
+    }
+    if (!opts.dryRun) writeHooks(path, doc, trust);
+    const stays = !opts.dryRun && gone.some(key => !moves.some(m => m.to === key) && trustTables(config)[key]);
+    return { harness: opts.harness, action: 'remove', path, detail: `policy hooks (${[...new Set(mine.map(f => f.event))].join(', ')}) in ${path}${stays ? `; their trust entry in ${config} could not be cut out on its own and stays, which does nothing without the hook` : ''}`, restart: true };
   } catch (e) {
-    return { harness: opts.harness, action: 'skip', path, detail: `policy hooks left as they are (${(e as Error).message})`, restart: false };
+    return { harness: opts.harness, action: 'skip', path, detail: `the policy hooks in ${path} were left as they are (${(e as Error).message})`, restart: false, failed: true };
   }
 }

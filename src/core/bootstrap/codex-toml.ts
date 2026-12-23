@@ -768,7 +768,8 @@ export function replaceCodexTomlTable(
 
 export interface CodexTrustEdit {
   path: string[];
-  hash: string;
+  /** null only moves the entry (`from`), whatever is in it. */
+  hash: string | null;
   /** Hashes at `path` that the caller owns and may move to `hash`. */
   owned: ReadonlySet<string>;
   /** Where the entry stands now, when the hook has moved: the table is renamed with everything in it. */
@@ -799,6 +800,7 @@ export function planCodexTrust(configPath: string, edits: { remove?: string[][];
       }
       text = next;
     }
+    if (hash === null) continue;
     const before = parseToml(text);
     const table = tableAt(before, path);
     if (table === undefined) { text = appendTableText(text, configPath, path, { trusted_hash: hash }, edits.comment); continue; }

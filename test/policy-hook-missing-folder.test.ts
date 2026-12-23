@@ -32,6 +32,7 @@ import { runPolicy } from '../src/commands/policy.ts';
 import { mountAdminPolicy } from '../src/commands/serve-http-access.ts';
 import { runPolicyHookDoctor } from '../src/commands/doctor/checks/policy-hook.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
+import { currentExitCode, _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const roots: string[] = [];
@@ -764,6 +765,26 @@ describe('setup, enforce and doctor (PGLite)', () => {
       expect(inspectPolicyHook('claude-code').mark).toBe('not_enforced');
       expect((await doctor({})).status).toBe('ok');
       expect(existsSync(join(policyDir(), 'served.json'))).toBe(true);
+    });
+  });
+
+  test('gbrain policy enforce enforced exits 1 when Codex does not trust the hook, and enforce advisory does not', async () => {
+    const r = root();
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    await withEnv({ GBRAIN_HOME: r, CLAUDE_CONFIG_DIR: join(r, 'claude'), CODEX_HOME: join(r, 'codex') }, async () => {
+      const { codexConfigPath, codexHooksPath } = await import('../src/core/bootstrap/host-specs.ts');
+      expect(codexConfigPath()).toStartWith(r);
+      expect(syncPolicyHook({ harness: 'codex', enforcement: await policyHookEnforcement(engine), gbrainBin: '/usr/local/bin/gbrain', rerun: 'x' }).action).toBe('write');
+      expect(removeCodexTomlTable(codexConfigPath(), ['hooks', 'state', `${codexHooksPath()}:pre_tool_use:0:0`])).toBe('removed');
+      const enforce = async (mode: string) => {
+        const log = console.log;
+        console.log = () => {};
+        _resetCliExitVerdictForTests();
+        try { await runPolicy(engine, ['enforce', mode]); return currentExitCode(); } finally { console.log = log; _resetCliExitVerdictForTests(); process.exitCode = 0; }
+      };
+      expect(await enforce('enforced')).toBe(1);
+      await setEnforcement(engine, 'advisory', { probe: owner });
+      expect(await enforce('advisory')).toBe(0);
     });
   });
 });

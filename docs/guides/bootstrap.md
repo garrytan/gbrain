@@ -446,7 +446,9 @@ agent reads the page's `seat` frontmatter.
 `gbrain bootstrap uninstall` removes exactly what this machine's install receipt
 records: hook wiring, MCP registrations (surgically — foreign servers and hooks
 survive), and bootstrap-created state. Your repo is never touched — the body
-remains yours. The brain database is KEPT by default; `--delete-brain` is offered
+remains yours. The policy hooks of this gbrain folder go as well; when your agent policy
+may be enforced, uninstall asks for your code before it removes anything, also with `--yes`
+([taking the hooks out](agent-policy.md#taking-the-hooks-out)). The brain database is KEPT by default; `--delete-brain` is offered
 only when bootstrap created the brain, offers a facts export first, and enumerates
 what it is about to remove. It refuses to run while a session's serve is live.
 
