@@ -17,7 +17,7 @@ import { gitFirstCommitDates } from '../core/git-first-commit.ts';
 import { gitLsFiles, gitLsFilesWithStderr, gitWorktreeRootAndPrefix } from '../core/git-visible-files.ts';
 import { currentCompanyBrainSync, importCompanyBrainFile } from '../core/company-brain/profile.ts';
 import { loadConfig, gbrainPath } from '../core/config.ts';
-import { createProgress } from '../core/progress.ts'; import { syncCommits } from '../core/pglite-durability.ts';
+import { createProgress } from '../core/progress.ts'; import { syncCommits, withCommitsSyncedTogether } from '../core/pglite-durability.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import {
   hasMalformedPathSegment,
@@ -285,7 +285,7 @@ export async function runImport(
     strategy?: SyncStrategy;
     sourceId?: string;
     managedBookmark?: boolean; /** #8079: managed plain-directory sync, whose imports never replace a database-only edit. */ plainDirectorySync?: boolean;
-    /** GST-2462: the run the privacy_label_ignored notice names. */ noticeRun?: 'sync'; noExtract?: boolean; onImportedSlugs?: (slugs: string[]) => void; onUnreadable?: (entry: UncheckablePath) => void;
+    /** #13537: nobody else saves through this engine, so the pages may be synced together. */ ownsProcess?: boolean; /** GST-2462: the run the privacy_label_ignored notice names. */ noticeRun?: 'sync'; noExtract?: boolean; onImportedSlugs?: (slugs: string[]) => void; onUnreadable?: (entry: UncheckablePath) => void;
     /** Paths the caller keeps out of this run (#5988 holds, #8620 reserved skill paths); skipped without importing, not failures. */
     heldPaths?: Pick<ReadonlySet<string>, 'has'>;
     /** #5988: each file's outcome (a throw arrives as `{ status: 'error', error }`); `'held'` = the caller held it, not a failure. */
@@ -874,7 +874,7 @@ export async function runImport(
       : relative(importRoot, file), rel => !!opts.heldPaths?.has(rel), { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync }) : undefined;
     for (const [i, file] of batch.entries()) await processFile(eng, file, settled?.[i]);
   }
-  let workerError: unknown;
+  const syncTogether = <T>(run: () => Promise<T>): Promise<T> => opts.ownsProcess ? withCommitsSyncedTogether(engine, run) : run(); let workerError: unknown;
   let workerFailed = false;
   try {
     if (actualWorkers > 1) {
@@ -883,7 +883,7 @@ export async function runImport(
       // checks belt-and-suspenders so we never crash on a null assertion.
       const config = loadConfig();
       if (engine.kind === 'pglite' || !config?.database_url) {
-        for (let i = 0, batch: string[]; i < files.length && !signal?.aborted; i += batch.length) await processBatch(engine, batch = nextImportBatch(files, i, managedImport && !company));
+        await syncTogether(async () => { for (let i = 0, batch: string[]; i < files.length && !signal?.aborted; i += batch.length) await processBatch(engine, batch = nextImportBatch(files, i, managedImport && !company)); });
       } else {
         const { PostgresEngine } = await import('../core/postgres-engine.ts');
         const { connectWithRetry, resolvePoolSize } = await import('../core/db.ts');
@@ -941,7 +941,7 @@ export async function runImport(
       } // end else (postgres parallel)
     } else {
       // Sequential: use the provided engine
-      for (let i = 0, batch: string[]; i < files.length && !signal?.aborted; i += batch.length) await processBatch(engine, batch = nextImportBatch(files, i, managedImport && !company));
+      await syncTogether(async () => { for (let i = 0, batch: string[]; i < files.length && !signal?.aborted; i += batch.length) await processBatch(engine, batch = nextImportBatch(files, i, managedImport && !company)); });
     }
   } catch (error) {
     workerFailed = true;
@@ -977,7 +977,7 @@ export async function runImport(
     console.error(`Import interrupted: ${imported} pages imported; completed paths preserved for resume.`);
     throw new ImportAbortError('interrupted', 1, { imported, skipped, errors, chunksCreated, failures, total: files.length });
   }
-  await syncCommits(engine); if (errors > 0 || workerFailed) preserveCompletedPaths(); // the page writes are on the disk before any line below reports them
+  if (errors > 0 || workerFailed) preserveCompletedPaths();
   if (workerFailed) throw workerError;
   throwIfInterrupted();
 
@@ -1193,9 +1193,9 @@ export async function runImport(
     }
   }
 
-  opts.onImportedSlugs?.(importedSlugs); const linksSummary = await extractImportLinks(engine, { sourceId: sourceId ?? 'default', managed: managedImport, importedSlugs, noExtract: opts.noExtract, company: Boolean(company), signal });
+  opts.onImportedSlugs?.(importedSlugs); const linksSummary = await syncTogether(() => extractImportLinks(engine, { sourceId: sourceId ?? 'default', managed: managedImport, importedSlugs, noExtract: opts.noExtract, company: Boolean(company), signal }));
   throwIfInterrupted();
-  await syncCommits(engine); // Only a fully completed run removes resume state, including async metadata.
+  // Only a fully completed run removes resume state, including async metadata.
   if (errors === 0 && !company) clearCheckpoint(checkpointPath);
   else if (existsSync(checkpointPath)) info(`  Checkpoint preserved (${errors} errors). Run again to retry failed files.`);
   if (recoveredFrontmatter > 0) {

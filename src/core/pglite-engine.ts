@@ -127,7 +127,7 @@ import { join as joinPath, resolve as resolvePath, sep as pathSep } from 'node:p
 // so a `bun build --compile` binary can serve a PGLite brain (Bun vfs #1340).
 // The embedded `extensions` REPLACE the stock `{ vector, pg_trgm }` imports.
 import { getEmbeddedPgliteOptions, withSharedBuffers } from './pglite-embedded-assets.ts';
-import { durablePgliteOptions, isNewDataDir, preparePgliteDirAfterPowerCut, syncNewDataDir } from './pglite-durability.ts';
+import { durablePgliteOptions, isNewDataDir, markDataDirSynced, preparePgliteDirAfterPowerCut, syncDataDir } from './pglite-durability.ts';
 import {
   drainBackgroundWorkBeforeDisconnect,
   backgroundWorkSinkCount,
@@ -1104,9 +1104,9 @@ export class PGLiteEngine implements BrainEngine {
     const newDataDir = canonicalDir !== undefined && isNewDataDir(canonicalDir);
     try {
       if (isLeafSymlink) throw { name: 'ErrnoError', errno: 20 }; // Emscripten NODEFS rejects leaf symlinks (ENOTDIR); fail closed before PGlite.create() with no async swap window
-      if (canonicalDir) preparePgliteDirAfterPowerCut(canonicalDir);
+      if (canonicalDir) { preparePgliteDirAfterPowerCut(canonicalDir); if (!newDataDir) syncDataDir(canonicalDir); }
       this._db = this._attachDatabase(await preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir, loadDataDir, ...embedded })));
-      if (canonicalDir && newDataDir) syncNewDataDir(canonicalDir);
+      if (canonicalDir && newDataDir) syncDataDir(canonicalDir);
       if (canonicalDir) this._savedConfig = { ...config, database_path: canonicalDir };
       // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'
       // created_at, and persistence_brain.brain_id into the tar. Re-pin the
@@ -1159,7 +1159,7 @@ export class PGLiteEngine implements BrainEngine {
         } else {
           const attempt = await attemptWalRepairAndRetry(
             canonicalDir ?? dataDir,
-            () => preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir ?? dataDir, ...embedded })),
+            () => { syncDataDir(canonicalDir ?? dataDir); return preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir ?? dataDir, ...embedded })); },
             { reaped: this._lock?.reaped },
           );
           if (attempt.status === 'repaired') {
@@ -1267,7 +1267,7 @@ export class PGLiteEngine implements BrainEngine {
         // settled checkpoint can still be recovered by a successful close.
         try { await work?.checkpoint(); }
         catch (error) { warnOncePerProcess('pglite-checkpoint-failed', `[pglite] checkpoint failed; retaining ownership through close: ${String(error)}`); }
-        await db.close();
+        await db.close(); if (this._savedConfig?.database_path) markDataDirSynced(this._savedConfig.database_path);
       }
       if (lock?.acquired && !opts.retainLock) await releaseLock(lock);
       this._lock = null;

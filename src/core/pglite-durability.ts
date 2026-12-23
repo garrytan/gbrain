@@ -5,7 +5,7 @@
  * PGLite's runtime) and gives the filesystem a sync call that reaches the disk. In-memory brains keep PGLite's defaults.
  */
 import type { Extension } from '@electric-sql/pglite';
-import { closeSync, existsSync, fsyncSync, openSync, readdirSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from './engine.ts';
 import type { EmbeddedPgliteOptions } from './pglite-embedded-assets.ts';
@@ -15,16 +15,25 @@ const F_FULLFSYNC = 51;
 /** What a filesystem that cannot sync at all answers. The brain then runs as it did before, not refuses to open. */
 const SYNC_UNSUPPORTED = new Set(['EINVAL', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP']);
 
-let fullSync: ((fd: number) => boolean) | null | undefined;
+/** The same answer from a Mac's full sync, as errno: ENODEV, EINVAL, ENOTTY, ENOTSUP, ENOSYS, EOPNOTSUPP. */
+const FULL_SYNC_UNSUPPORTED = new Set([19, 22, 25, 45, 78, 102]);
+const EINTR = 4;
 
-function macFullSync(): ((fd: number) => boolean) | null {
+/** Runs the full sync on an open file and returns its errno, 0 when it worked. */
+export type FullSync = (fd: number) => number;
+let fullSync: FullSync | null | undefined;
+
+function macFullSync(): FullSync | null {
   if (fullSync !== undefined) return fullSync;
   fullSync = null;
   if (process.platform !== 'darwin' || typeof Bun === 'undefined') return fullSync;
   try {
-    const { dlopen, FFIType } = require('bun:ffi') as typeof import('bun:ffi');
-    const { symbols } = dlopen('libSystem.B.dylib', { fcntl: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
-    fullSync = fd => symbols.fcntl(fd, F_FULLFSYNC) !== -1;
+    const { dlopen, FFIType, read } = require('bun:ffi') as typeof import('bun:ffi');
+    const { symbols } = dlopen('libSystem.B.dylib', {
+      fcntl: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+      __error: { args: [], returns: FFIType.ptr },
+    });
+    fullSync = fd => symbols.fcntl(fd, F_FULLFSYNC) !== -1 ? 0 : read.i32(symbols.__error()!);
   } catch { /* fsync below is the best this process can do */ }
   return fullSync;
 }
@@ -37,8 +46,13 @@ function macFullSync(): ((fd: number) => boolean) | null {
 const ORDERING_FILE = /(?:^|[\\/])(?:pg_wal(?:[\\/]|$)|global[\\/]pg_control$)/;
 
 /** Puts an open file's data on the disk, or throws the filesystem's error. */
-export function syncFd(fd: number, path: string): void {
-  if (ORDERING_FILE.test(path) && macFullSync()?.(fd)) return;
+export function syncFd(fd: number, path: string, full: FullSync | null = macFullSync()): void {
+  if (full && ORDERING_FILE.test(path)) {
+    let errno = full(fd);
+    while (errno === EINTR) errno = full(fd);
+    if (errno === 0) return;
+    if (!FULL_SYNC_UNSUPPORTED.has(errno)) throw Object.assign(new Error(`the drive refused a full sync, errno ${errno}`), { code: 'EIO', errno });
+  }
   try { fsyncSync(fd); }
   catch (error) { if (!SYNC_UNSUPPORTED.has((error as NodeJS.ErrnoException).code ?? '')) throw error; }
 }
@@ -81,8 +95,10 @@ const nodeFsSync: Extension = {
       const { NODEFS } = FS.filesystems;
       NODEFS.stream_ops.fsync = stream => NODEFS.tryFSOperation(() => {
         const path = NODEFS.realPath(stream.node);
-        if (typeof stream.nfd !== 'number') { syncPath(path, FS.isDir(stream.node.mode)); return 0; } // a directory: Postgres judges the error
-        try { syncFd(stream.nfd, path); } catch (error) { stopAfterFailedSync(path, error as Error); }
+        try {
+          if (typeof stream.nfd === 'number') syncFd(stream.nfd, path);
+          else syncPath(path, FS.isDir(stream.node.mode)); // NODEFS opens no file for a directory
+        } catch (error) { stopAfterFailedSync(path, error as Error); }
         return 0;
       });
     }] },
@@ -101,23 +117,24 @@ export function durablePgliteOptions(options: EmbeddedPgliteOptions): EmbeddedPg
 const notWaitingForDisk = new WeakSet<BrainEngine>();
 
 /**
- * For a command that owns its process and saves many pages before it reports any (`gbrain import`): commits stop waiting
- * for the disk one by one, and `syncCommits` waits once for all of them. The log keeps its order, so a cut in between
- * leaves a sound brain without the last, unreported, commits. Never for `serve`, where the same session confirms other
- * callers' saves. A transaction that sets `synchronous_commit` to `on` itself still waits.
+ * For a step in a command that owns its process and saves many pages before it reports any (`gbrain import`): commits
+ * stop waiting for the disk one by one, and all of them are on the disk when this returns or throws. The log keeps its
+ * order, so a cut in between leaves a sound brain without the last, unreported, commits. Never for `serve`, where the
+ * same session confirms other callers' saves. A transaction that sets `synchronous_commit` to `on` itself still waits.
  */
 export async function withCommitsSyncedTogether<T>(engine: BrainEngine, run: () => Promise<T>): Promise<T> {
-  if (engine.kind !== 'pglite') return run();
+  if (engine.kind !== 'pglite' || notWaitingForDisk.has(engine)) return run();
   await engine.executeRaw('SET synchronous_commit = off');
   notWaitingForDisk.add(engine);
   try { return await run(); } finally {
-    await syncCommits(engine);
-    notWaitingForDisk.delete(engine);
-    await engine.executeRaw('SET synchronous_commit = on');
+    try { await syncCommits(engine); } finally {
+      notWaitingForDisk.delete(engine);
+      await engine.executeRaw('SET synchronous_commit = on');
+    }
   }
 }
 
-/** Puts every finished commit on the disk. Inside `withCommitsSyncedTogether`, call it before a result is reported or a resume file names pages as done. */
+/** Puts every finished commit on the disk. Inside `withCommitsSyncedTogether`, call it before a resume file names pages as done. */
 export async function syncCommits(engine: BrainEngine): Promise<void> {
   if (notWaitingForDisk.has(engine)) await engine.executeRaw("SELECT pg_logical_emit_message(false, 'gbrain', 'sync', true)"); // `true` flushes the log up to here
 }
@@ -127,18 +144,40 @@ export function isNewDataDir(dataDir: string): boolean {
   return !existsSync(join(dataDir, 'PG_VERSION'));
 }
 
-/** Syncs a brain directory just created: initdb writes its files before the filesystem above has its sync call. */
-export function syncNewDataDir(dataDir: string): void {
+/** Written after a clean close. It names the `pg_control` of that moment, so a copy, a restore or an older gbrain makes it wrong. */
+const SYNCED_MARKER = 'gbrain-synced';
+function controlFileId(dataDir: string): string {
+  const { ino, ctimeNs, size } = statSync(join(dataDir, 'global', 'pg_control'), { bigint: true });
+  return `${ino}:${ctimeNs}:${size}`;
+}
+
+/** After a clean close under `durablePgliteOptions` everything is on the disk; the next open need not sync it again. */
+export function markDataDirSynced(dataDir: string): void {
+  try { writeFileSync(join(dataDir, SYNCED_MARKER), controlFileId(dataDir)); } catch { /* the next open syncs everything */ }
+}
+
+/**
+ * Puts a whole brain directory on the disk before anything relies on it. Postgres trusts the files a clean shutdown left,
+ * but they may never have been synced: initdb and every release before this one ran without, and so does a copy. The folders
+ * above are synced too, because a new brain's own folder can be as new as the brain.
+ */
+export function syncDataDir(dataDir: string): void {
+  try { if (readFileSync(join(dataDir, SYNCED_MARKER), 'utf8') === controlFileId(dataDir)) return; } catch { /* no marker */ }
+  const sync = (path: string, directory: boolean): void => {
+    try { syncPath(path, directory); } catch (error) {
+      if (!['EACCES', 'EPERM', 'EROFS'].includes((error as NodeJS.ErrnoException).code ?? '')) stopAfterFailedSync(path, error as Error);
+    }
+  };
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.isDirectory()) walk(join(dir, entry.name));
-      else if (entry.isFile()) syncPath(join(dir, entry.name), false);
+      else if (entry.isFile()) sync(join(dir, entry.name), false);
     }
-    syncPath(dir, true);
+    sync(dir, true);
   };
   walk(dataDir);
-  syncPath(dirname(dataDir), true);
-  syncPath(join(dataDir, 'global', 'pg_control'), false); // last, so a Mac's full sync covers every file above
+  for (let dir = dirname(dataDir); ; dir = dirname(dir)) { sync(dir, true); if (dir === dirname(dir)) break; }
+  sync(join(dataDir, 'global', 'pg_control'), false); // last, so a Mac's full sync covers every file above
 }
 
 /**

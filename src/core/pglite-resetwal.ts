@@ -33,6 +33,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, open, readdir, readFile, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { flushDirectory } from './fs-durable.ts';
 
 // Exported: pglite-repair.ts validates against the same layout literals — the
 // PG17 coupling the TODOS "pglite upgrade blocker" entry says moves together.
@@ -348,6 +349,7 @@ export async function resetWal(rootDir: string): Promise<WalResetResult> {
   const resetSegment = xlogFileName(tli, newSegNo, walSegSize);
   // Segment FIRST, control LAST (upstream order — see header comment).
   await writeFileAtomicSynced(walDir, resetSegment, wal);
+  flushDirectory(rootDir, { bestEffort: true }); // pg_wal itself may be new
   await writeFileAtomicSynced(join(rootDir, 'global'), 'pg_control', control);
 
   return { resetSegment, timelineId: tli, walSegSize };

@@ -9,7 +9,6 @@ import type { BrainEngine } from '../../core/engine.ts';
 
 export async function run(engine: BrainEngine, args: string[]): Promise<void> {
   const { runImport, ImportAbortError } = await import('../../commands/import.ts');
-  const { withCommitsSyncedTogether } = await import('../../core/pglite-durability.ts');
   // v0.41 (Codex r2 #3 fix): honor errors counter for exit code.
   // runImport's per-file catch already records failures, but the
   // CLI was discarding the result so the process exited 0 even
@@ -17,7 +16,7 @@ export async function run(engine: BrainEngine, args: string[]): Promise<void> {
   // size-cap throws, parse errors). Surface non-zero on errors > 0
   // so wrappers (sync, CI scripts, `&& gbrain doctor`) propagate.
   try {
-    const importResult = await withCommitsSyncedTogether(engine, () => runImport(engine, args));
+    const importResult = await runImport(engine, args, { ownsProcess: true });
     if (importResult.privacy_label_notice && !args.includes('--json')) {
       const [{ cliRenderContext, renderNotice }, { renderCliNotices }, { isHumanStderr }] = await Promise.all([
         import('../../core/agent-output.ts'), import('../../core/agent-markers.ts'), import('../../core/interaction.ts')]);
