@@ -246,6 +246,15 @@ describe('schema-pack custom chain signatures', () => {
     })).rejects.toMatchObject({ code: 'invalid_params' });
   }));
 
+  test('explicit federated hops reject a chain no one selected pack can walk', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+    const remoteCtx = { ...ctx(), remote: true, sourceId: 'default', localFederatedSourceIds: ['default', 'projects'] };
+    await expect(operationsByName.traverse_graph.handler(remoteCtx, {
+      slug: 'companies/acme-example',
+      all_sources: true,
+      hops: [{ link_type: 'built', toward: 'object' }, { link_type: 'source_reference_for', toward: 'object' }],
+    })).rejects.toMatchObject({ code: 'invalid_params' });
+  }));
+
   test('source_ids planning uses the selected source pack', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
     let meta: any;
     for (const sourceIds of [['projects'], ['default', 'projects']]) {

@@ -18,7 +18,7 @@ import { cutLinkPage, finishLinkPage, linkId, parseLinkListing, reportLinkPage }
 
 import { opError, type Operation } from './contract.ts';
 import type { Action } from '../agent-output.ts';
-import { chainSignaturesWithLinkTypes, chainStoredEdge, DEFAULT_CHAIN_LIMITS, presentEdgeContext, resolveChainAnchors, runRelationalChainBySource, validateChainHops, type ChainEvidenceEdge, type ChainPlan, type ChainSignatureMap } from '../search/relational-chain.ts';
+import { chainPlanSupportedBySignatures, chainSignaturesWithLinkTypes, chainStoredEdge, DEFAULT_CHAIN_LIMITS, presentEdgeContext, resolveChainAnchors, runRelationalChainBySource, validateChainHops, type ChainEvidenceEdge, type ChainPlan, type ChainSignatureMap } from '../search/relational-chain.ts';
 import { storedEdge, worldLinkContexts } from '../eligibility/fence-overlay.ts';
 import { invalidParam, paramUse, readFix } from './op-fix.ts';
 import {
@@ -616,6 +616,12 @@ async function traverseChain(ctx: OperationContext, p: Record<string, unknown>, 
       `Fix ${parsed.path} and retry; omit hops to walk the graph without a chain.`);
   }
   const plan: ChainPlan = { hops: parsed.hops, excludeAnchor: false };
+  const runnable = scopedSources.some(sourceId => chainPlanSupportedBySignatures(plan, signaturesBySource.get(sourceId) ?? ambientSignatures));
+  if (anchors.length > 0 && !runnable) {
+    throw opError('invalid_params',
+      'traverse_graph: no selected source schema pack supports the whole hop chain.',
+      'Use hops declared by one selected source pack, or narrow the source selection to the pack that declares the whole chain.');
+  }
   const { rows, diagnostics } = await runRelationalChainBySource(
     ctx.engine, anchors, plan, temporal.disabled ? policy : { ...policy, temporal }, DEFAULT_CHAIN_LIMITS, unionSignatures,
     sourceId => signaturesBySource.get(sourceId) ?? ambientSignatures,
