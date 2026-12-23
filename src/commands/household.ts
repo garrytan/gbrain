@@ -124,6 +124,12 @@ export async function runHousehold(engine: BrainEngine, args: string[]): Promise
   }
   try {
     const { values, words } = parseFlags(rest.filter(a => a !== '--json'));
+    const extra = sub === 'add' ? words[1] : sub === 'mark' ? words[2] : undefined;
+    if (extra !== undefined) {
+      const word = extra.slice(0, 60).replace(/[\p{C}\p{Zl}\p{Zp}\[]/gu, ' ');
+      throw usageError(`Unexpected extra argument '${word}' for 'gbrain household ${sub}'.`,
+        'Wrap flag values containing spaces in quotes.');
+    }
     if (typeof values.source_id === 'string' && !values.source_id.trim()) {
       throw usageError('gbrain household: --source must not be blank.', 'Pass a source id after --source, e.g. --source default, or omit --source.');
     }

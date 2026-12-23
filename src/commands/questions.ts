@@ -17,7 +17,8 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { handleToolCall } from '../mcp/server.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
-import { shellQuote } from '../core/agent-output.ts';
+import { inertText, shellQuote } from '../core/agent-output.ts';
+import { exitCliError, usageError } from '../cli/cli-error.ts';
 import type { QuestionReceipt } from '../core/questions/receipt.ts';
 
 const HELP = [
@@ -44,14 +45,16 @@ function flag(args: string[], name: string): string | undefined {
   return i !== -1 ? args[i + 1] : undefined;
 }
 
-function positional(args: string[]): string | undefined {
+function* positionals(args: string[]): Generator<string> {
   const valueFlags = new Set(['--source', '--prefix', '--entity', '--wait-ms', '--id', '--brain']);
   for (let i = 0; i < args.length; i++) {
     if (valueFlags.has(args[i])) { i++; continue; }
-    if (args[i] === '--') return args[i + 1];
-    if (!args[i].startsWith('--')) return args[i];
+    if (args[i] === '--') {
+      if (++i < args.length) yield args[i]!;
+    } else if (!args[i].startsWith('--')) {
+      yield args[i];
+    }
   }
-  return undefined;
 }
 
 function waitMs(args: string[]): number | undefined {
@@ -93,7 +96,13 @@ export async function runQuestions(engine: BrainEngine, args: string[]): Promise
 
   if (sub === 'pin') {
     const id = flag(rest, '--id');
-    const question = id ? undefined : positional(rest);
+    const [question, secondWord] = positionals(rest);
+    const extra = id ? question : secondWord;
+    if (extra !== undefined) {
+      const word = inertText(extra.replace(/\p{Cc}/gu, ' '), 60);
+      exitCliError(usageError(`Unexpected extra argument '${word}' for 'gbrain questions pin'.`,
+        'Wrap a question containing spaces in quotes. To activate a pin by ID, pass only --id <id> and options.'), 'questions', { json });
+    }
     if (!id && !question) {
       console.error('Usage: gbrain questions pin "<question>" [--source <id>] [--prefix <p>] [--entity <slug>]  |  gbrain questions pin --id <id>');
       process.exit(2);
@@ -124,7 +133,7 @@ export async function runQuestions(engine: BrainEngine, args: string[]): Promise
     return;
   }
   if (sub === 'status' || sub === 'refresh' || sub === 'unpin') {
-    const id = positional(rest);
+    const [id] = positionals(rest);
     if (!id) {
       console.error(`Usage: gbrain questions ${sub} <id>   (ids: gbrain questions list)`);
       process.exit(2);
