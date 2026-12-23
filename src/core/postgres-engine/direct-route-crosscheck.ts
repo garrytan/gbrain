@@ -103,15 +103,13 @@ export async function verifyPoolsReachSameDatabase(
   try {
     const result = await directPool.begin('read only', async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(${k1}::int4, ${k2}::int4)`; // engine-sql-ok: postgres-only dual-pool route proof
-      // current_catalog is current_database() without a function a role can be denied, so such a role still gets this check.
-      const [held] = await tx`SELECT pg_backend_pid() AS pid, current_catalog::text AS db`; // engine-sql-ok: postgres-only dual-pool route proof
-      if (!held?.pid) return { seen: false, mainDb: null as string | null, directDb: (held?.db as string | null) ?? null };
+      // The two random keys alone name the lock, and current_catalog is no function: a role denied pg_backend_pid() or current_database() still gets this check.
+      const [held] = await tx`SELECT current_catalog::text AS db`; // engine-sql-ok: postgres-only dual-pool route proof
       const [row] = await runReadPoolBounded(
         readPool`SELECT EXISTS (
           SELECT 1 FROM pg_locks l
           WHERE l.locktype = 'advisory'
             AND l.granted
-            AND l.pid = ${Number(held.pid)}::int
             AND l.classid = ${k1}::oid
             AND l.objid = ${k2}::oid
             AND l.objsubid = 2
@@ -122,7 +120,7 @@ export async function verifyPoolsReachSameDatabase(
       return {
         seen: row?.seen === true,
         mainDb: (row?.db as string | null) ?? null,
-        directDb: (held.db as string | null) ?? null,
+        directDb: (held?.db as string | null) ?? null,
       };
     });
     if (!result.seen) {
@@ -149,16 +147,19 @@ export async function verifyPoolsReachSameDatabase(
       };
       const [r] = await run(pool`SELECT current_database()::text AS db`); // engine-sql-ok: postgres-only dual-pool fallback
       const [sys] = await run(pool`SELECT (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid`); // engine-sql-ok: postgres-only dual-pool fallback
+      const [start] = await run(pool`SELECT extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text AS started`); // engine-sql-ok: postgres-only dual-pool fallback
       return {
         db: ((r as { db?: string | null } | undefined)?.db) ?? null,
         sysid: ((sys as { sysid?: string | null } | undefined)?.sysid) ?? null,
+        started: ((start as { started?: string | null } | undefined)?.started) ?? null,
       };
     };
     const [m, d] = await Promise.all([readId(readPool, true), readId(directPool, false)]);
     if (m.db && d.db && m.db !== d.db) {
       throw directDatabaseMismatchError(labels.mainTarget, labels.directTarget, `main database is "${m.db}", direct database is "${d.db}"`);
     }
-    if (m.sysid && d.sysid && m.sysid !== d.sysid) {
+    // A physical copy of a server keeps its name and system_identifier, but not the moment it started.
+    if ((m.sysid && d.sysid && m.sysid !== d.sysid) || (m.started && d.started && m.started !== d.started)) {
       throw directDatabaseMismatchError(labels.mainTarget, labels.directTarget, 'routes reach different Postgres clusters');
     }
     if (labels.requireServerProof && (!m.db || !d.db || !m.sysid || !d.sysid)) {

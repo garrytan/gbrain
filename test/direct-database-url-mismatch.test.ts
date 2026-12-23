@@ -282,21 +282,24 @@ describe('GBRAIN_DIRECT_DATABASE_URL config-set warning (offline)', () => {
     await expect(verifyPoolsReachSameDatabase(pool('111'), pool('111'), labels)).resolves.toBeUndefined();
   });
 
-  test('a copy of the brain on another server is refused for a role that may not run current_database()', async () => {
-    // A restored backup or promoted standby keeps the database name and the system_identifier; only the lock tells them apart.
-    const pool = (seen: boolean) => {
-      const query = (async (strings: TemplateStringsArray) => {
-        const sql = strings.join(' ');
-        if (sql.includes('current_database(')) throw Object.assign(new Error('permission denied'), { code: '42501', severity: 'ERROR' });
-        if (sql.includes('pg_control_system')) return [{ sysid: '111' }];
-        return [{ pid: 42, db: 'gbrain', seen }];
-      }) as unknown as ReturnType<typeof postgres>;
-      return Object.assign(query, { begin: async (_mode: string, cb: (tx: unknown) => Promise<unknown>) => cb(query) }) as unknown as ReturnType<typeof postgres>;
-    };
-    const labels = { mainTarget: 'a/gbrain', directTarget: 'b/gbrain', requireServerProof: true };
-    await expect(verifyPoolsReachSameDatabase(pool(true), pool(true), labels)).resolves.toBeUndefined();
-    await expect(verifyPoolsReachSameDatabase(pool(false), pool(false), labels)).rejects.toMatchObject({ code: 'direct_database_mismatch' });
-  });
+  for (const denied of ['current_database(', 'pg_backend_pid(', 'pg_locks']) {
+    test(`a copy of the brain on another server is refused for a role that may not use ${denied.replace('(', '()')}`, async () => {
+      // A restored backup or promoted standby keeps the database name and the system_identifier; the lock and the start time tell them apart.
+      const pool = (seen: boolean, started: string) => {
+        const query = (async (strings: TemplateStringsArray) => {
+          const sql = strings.join(' ');
+          if (sql.includes(denied)) throw Object.assign(new Error('permission denied'), { code: '42501', severity: 'ERROR' });
+          if (sql.includes('pg_control_system')) return [{ sysid: '111' }];
+          if (sql.includes('pg_postmaster_start_time')) return [{ started }];
+          return [{ pid: 42, db: 'gbrain', seen }];
+        }) as unknown as ReturnType<typeof postgres>;
+        return Object.assign(query, { begin: async (_mode: string, cb: (tx: unknown) => Promise<unknown>) => cb(query) }) as unknown as ReturnType<typeof postgres>;
+      };
+      const labels = { mainTarget: 'a/gbrain', directTarget: 'b/gbrain', requireServerProof: true };
+      await expect(verifyPoolsReachSameDatabase(pool(true, '1.5'), pool(true, '1.5'), labels)).resolves.toBeUndefined();
+      await expect(verifyPoolsReachSameDatabase(pool(false, '1.5'), pool(false, '2.5'), labels)).rejects.toMatchObject({ code: 'direct_database_mismatch' });
+    });
+  }
 });
 
 const HAVE_PG = Boolean(process.env.DATABASE_URL);
