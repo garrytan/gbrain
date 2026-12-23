@@ -5,7 +5,6 @@
  *   - INJECTION_PATTERNS sanitized on the way IN (turn_text)
  *   - dream_generated:true → returns []
  *   - empty turn_text → returns []
- *   - Without API key (test env), returns [] gracefully (no throw)
  *
  * v0.31.2 (B1 ship-blocker fix) — parser-pin: parseExtractorJson MUST pass
  * through every typed field the LLM emits, including `notability`. The bug:
@@ -35,23 +34,26 @@ describe('extractFactsFromTurn', () => {
     expect(r).toEqual([]);
   });
 
-  test('isDreamGenerated:true short-circuits', async () => {
-    const r = await extractFactsFromTurn({
-      turnText: 'this is real content that would normally extract',
-      source: 'test',
-      isDreamGenerated: true,
+  test('isDreamGenerated:true never reaches the model; the same turn without it does', async () => {
+    let calls = 0;
+    __setChatTransportForTests(async (): Promise<ChatResult> => {
+      calls++;
+      return {
+        text: JSON.stringify({ facts: [{ fact: 'Alice moved the launch', kind: 'event', notability: 'high' }] }),
+        blocks: [], stopReason: 'end', model: 'test:stub', providerId: 'test',
+        usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 },
+      };
     });
-    expect(r).toEqual([]);
-  });
-
-  test('without chat gateway configured (test env) returns no facts gracefully', async () => {
-    const r = await extractFactsFromTurn({
-      turnText: 'I am flying to Tokyo Tuesday for a meeting with sam.',
-      source: 'test',
-    });
-    // No ANTHROPIC_API_KEY in test env → isAvailable('chat') is false →
-    // empty array, no throw.
-    expect(Array.isArray(r)).toBe(true);
+    try {
+      const turn = { turnText: 'Alice moved the launch to Friday.', source: 'test', embedding: null };
+      expect(await extractFactsFromTurn({ ...turn, isDreamGenerated: true })).toEqual([]);
+      expect(calls).toBe(0);
+      expect((await extractFactsFromTurn(turn)).map(f => f.fact)).toEqual(['Alice moved the launch']);
+      expect(calls).toBe(1);
+    } finally {
+      __setChatTransportForTests(null);
+      resetGateway();
+    }
   });
 });
 
