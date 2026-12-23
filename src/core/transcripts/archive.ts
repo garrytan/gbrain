@@ -180,7 +180,7 @@ export interface ArchiveLedgerEntry {
   redaction?: string;
   held?: ArchiveHeld;
   /** A write the coordinator accepted and has not published: its request ids and the content hash it carries. */
-  pending?: { requests: string[]; hash: string; complete: boolean };
+  pending?: { requests: string[]; hash: string; complete: boolean; slug?: string; parts?: number }; // slug, parts: the name a renamed day gets once published
   updated_at?: string;
 }
 
@@ -681,6 +681,8 @@ interface DayWrite {
   voiceLinks?: VoiceRefLinkInput[];
   voiceTurns?: Array<{ voice_ref: string; turn_id: string; occurred_at?: string | null }>;
   ledger?: ArchiveLedgerEntry;
+  /** The name the day's live page has, when the write gives it another. */
+  renamed?: Pick<ArchiveLedgerEntry, 'slug' | 'parts'>;
   hold: 'backfill' | 'open' | 'release' | null;
   staleSlugs: string[];
   /** Request ids of the coordinator writes accepted and not yet published. */
@@ -1060,7 +1062,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         ...(redacted.session.meta.raw ? { raw: redacted.session.meta.raw } : {}),
         ...(voiceLinks.length > 0 ? { voiceLinks, voiceTurns } : {}),
         ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, ...(times ? { times } : {}), reread, source: daySignature(own), redaction: redactionVersion },
-        hold,
+        hold, ...(renamed.length ? { renamed: { slug: before?.slug, parts: before?.parts } } : {}),
         staleSlugs: renamed.length ? renamed : Array.from({ length: Math.max(0, partsNow - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)),
       });
       batchBytes += rendered.parts.reduce((n, p) => n + p.content.length, 0);
@@ -1347,7 +1349,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
   for (const w of writes) {
     if (w.outcome.status === 'accepted' && w.ledger) {
       const { hash, complete, ...queued } = w.ledger;
-      await writeLedger(engine, { ...queued, pending: { requests: w.pending ?? [], hash: hash ?? '', complete: complete === true } });
+      await writeLedger(engine, { ...queued, ...w.renamed, pending: { requests: w.pending ?? [], hash: hash ?? '', complete: complete === true, ...(w.renamed ? { slug: queued.slug, parts: queued.parts } : {}) } });
     }
     if (w.outcome.status !== 'written') continue;
     if (w.raw) await engine.putRawData(w.parts[0]!.slug, 'transcript:' + w.harness, w.raw, { sourceId });

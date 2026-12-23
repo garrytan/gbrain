@@ -17,7 +17,8 @@ export async function settleAcceptedDays(engine: BrainEngine, ledger: Map<string
   for (const [key, { pending, ...row }] of waiting) {
     const found = pending!.requests.map(id => states.get(id));
     if (found.every(state => state === 'committed')) {
-      ledger.set(key, { ...row, hash: pending!.hash, complete: pending!.complete });
+      const { requests: _requests, ...published } = pending!;
+      ledger.set(key, { ...row, ...published });
       settled.add(key);
     } else if (found.every(state => !state || isTerminalWriteState(state))) ledger.set(key, row);
   }

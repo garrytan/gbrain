@@ -28,6 +28,7 @@ export interface SavedPart {
   revision: string;
   edited: boolean;
   ownerKnown: boolean;
+  firstTime?: string;
   lastTime?: string;
   readableBy?: string[];
   /** The text above the first message. */
@@ -88,9 +89,9 @@ function textsOf(lines: readonly string[], timeline: readonly string[]): Texts {
 /** The live pages `baseSlug`, `baseSlug-p2`, ... with the ids `${idPrefix}1`, ..., in order. */
 export async function readSavedParts(engine: BrainEngine, sourceId: string, baseSlug: string, idPrefix: string): Promise<SavedPart[]> {
   const wrote = (legacy: boolean) => TRUSTED_IMPORTER_VIAS.map((_, i) => importerWroteLiveTextSql('p', `$${i + 4}`, { legacy })).join(' OR ');
-  const rows = await engine.executeRaw<{ id: number; slug: string; fid: string; revision: string; segmented: boolean; imported: boolean; owner_known: boolean; last_ts: string | null; readable_by: unknown }>(
+  const rows = await engine.executeRaw<{ id: number; slug: string; fid: string; revision: string; segmented: boolean; imported: boolean; owner_known: boolean; first_ts: string | null; last_ts: string | null; readable_by: unknown }>(
     `SELECT p.id, p.slug, p.frontmatter->>'id' AS fid, p.knowledge_revision::text AS revision, p.body_storage = 'segmented' AS segmented, COALESCE(${wrote(false)}, false) AS imported,
-            (p.frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL AND (${wrote(true)}) AS owner_known, p.frontmatter->'transcript_archive'->>'last_ts' AS last_ts, p.frontmatter->'readable_by' AS readable_by
+            (p.frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL AND (${wrote(true)}) AS owner_known, p.frontmatter->'transcript_archive'->>'first_ts' AS first_ts, p.frontmatter->'transcript_archive'->>'last_ts' AS last_ts, p.frontmatter->'readable_by' AS readable_by
        FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND (p.slug = $2 OR starts_with(p.slug, $3))`,
     [sourceId, baseSlug, `${baseSlug}-p`, ...TRUSTED_IMPORTER_VIAS]);
   const partOf = (row: { fid: string }) => (row.fid?.startsWith(idPrefix) ? Number(row.fid.slice(idPrefix.length)) : NaN);
@@ -108,7 +109,7 @@ export async function readSavedParts(engine: BrainEngine, sourceId: string, base
     }
     out.push({
       slug: row.slug, part: partOf(row), revision: row.revision, edited: !row.imported, ownerKnown: row.owner_known === true,
-      ...(row.last_ts ? { lastTime: row.last_ts } : {}), ...(Array.isArray(row.readable_by) ? { readableBy: row.readable_by.map(String) } : {}),
+      ...(row.first_ts ? { firstTime: row.first_ts } : {}), ...(row.last_ts ? { lastTime: row.last_ts } : {}), ...(Array.isArray(row.readable_by) ? { readableBy: row.readable_by.map(String) } : {}),
       ...textsOf(lines, timeline),
     });
   }

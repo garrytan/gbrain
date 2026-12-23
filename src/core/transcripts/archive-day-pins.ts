@@ -85,18 +85,10 @@ async function legacyDayTimes(engine: BrainEngine, sourceId: string, row: { slug
   const named = new Set(row.ids);
   const idsAt = (i: number, timestamp: string) => texts[i]!.map(text => archiveMessageId({ role: messages[i]!.role, timestamp, text }));
   const stampsOf = (i: number) => stamps.filter(time => idsAt(i, time).some(id => named.has(id)));
-  // What someone wrote under a turn is not the turn's: `ids` proves where its own words end.
-  const said = ({ text }: { text: string }) => {
-    for (let end = text.length; end > 0; end = text.lastIndexOf('\n', end - 1)) {
-      const own = text.slice(0, end).trimEnd();
-      if (stamps.some(timestamp => ['user', 'assistant'].some(role => named.has(archiveMessageId({ role, timestamp, text: own }))))) return own;
-    }
-    return text;
-  };
   // The session was active after that day, so its last message is newer unless nothing else is.
   const newLast = (times: Map<number, string>) => latest > dayEnd && times.has(messages.length - 1);
   const starts = [...free.keys()].filter(n => stampsOf(free[n]!).length);
-  const turns = starts.length ? ((await readSavedTurns(engine, sourceId, row.slug, String(page.frontmatter.id).slice(0, -1), []))?.turns ?? []).map(turn => ({ ...turn, text: said(turn) })) : [];
+  const turns = starts.length ? (await readSavedTurns(engine, sourceId, row.slug, String(page.frontmatter.id).slice(0, -1), messages, row.ids))?.turns ?? [] : [];
   const runFrom = (start: number, at: number) => {
     const run = new Map<number, string>();
     const fromTop = !start && !at;

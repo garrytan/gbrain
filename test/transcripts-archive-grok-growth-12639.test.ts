@@ -240,6 +240,47 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect((await page('2026-11-12')).match(/^\*\*/gm)).toHaveLength(4);
   }, 120_000);
 
+  test('a note under a redacted turn of an earlier release leaves each turn on its day', async () => {
+    const secret = 'use Authorization: Bearer ' + 'abc123DEF456'.repeat(3);
+    writeFileSync(log, SYSTEM + user('first question') + assistant(secret) + user('second question') + assistant('second answer'));
+    const [start, end] = ['2026-11-10T10:00:00.000Z', '2026-11-10T11:00:00.000Z'];
+    summary(start, end);
+    await run('2026-11-10T12:00:00Z');
+    await asEarlierRelease([['user', start, 'first question'], ['assistant', start, secret], ['user', start, 'second question'], ['assistant', end, 'second answer']]);
+    expect(await page('2026-11-10')).toContain('<REDACTED:');
+    await engine.executeRaw("UPDATE pages SET compiled_truth = regexp_replace(compiled_truth, '(<REDACTED:[^>]+>)', E'\\\\1\\n\\nMy own note.'), source_kind = NULL, ingested_via = NULL WHERE slug LIKE 'conversations/grok/2026-11-10/%'");
+    expect(await page('2026-11-10')).toContain('>\n\nMy own note.');
+    appendFileSync(log, user('later question') + assistant('later answer'));
+    summary(start, '2026-11-12T13:00:00.000Z');
+    for (const hour of ['14', '15']) {
+      await run(`2026-11-12T${hour}:00:00Z`);
+      expect((await page('2026-11-10')).match(/^\*\*/gm)).toHaveLength(4);
+      expect([...(await page('2026-11-12')).matchAll(/M\): (.*)$/gm)].map(one => one[1]!)).toEqual(['later question', 'later answer']);
+      expect((await archive()).split('My own note.')).toHaveLength(2);
+      expect(await archive()).not.toContain('abc123DEF456');
+    }
+  }, 120_000);
+
+  for (const dropped of [false, true]) test(`a note under the last reply an earlier release archived does not double it when the chat goes on that day${dropped ? ' without its first message' : ''}`, async () => {
+    const active = (at: string) => writeFileSync(join(dir, 'summary.json'), JSON.stringify({ info: { id: SESSION, cwd: '/home/alice-example/project' }, last_active_at: at }));
+    const rest = assistant('Yes.\nDo not deploy until Friday.') + user('second question') + assistant('second answer');
+    const at = '2026-11-10T11:00:00.000Z';
+    writeFileSync(log, SYSTEM + user('first question') + rest);
+    active(at);
+    await run('2026-11-10T12:00:00Z');
+    await asEarlierRelease([['user', at, 'first question'], ['assistant', at, 'Yes.\nDo not deploy until Friday.'], ['user', at, 'second question'], ['assistant', at, 'second answer']]);
+    await engine.executeRaw("UPDATE pages SET compiled_truth = compiled_truth || E'\\n\\nMy own note.', source_kind = NULL, ingested_via = NULL WHERE slug LIKE 'conversations/grok/2026-11-10/%'");
+    writeFileSync(log, SYSTEM + (dropped ? '' : user('first question')) + rest + user('third question') + assistant('third answer'));
+    active('2026-11-10T11:30:00.000Z');
+    for (const hour of ['14', '15']) {
+      await run(`2026-11-10T${hour}:00:00Z`);
+      const body = await page('2026-11-10');
+      expect([...body.matchAll(/M\): (.*)$/gm)].map(one => one[1]!)).toEqual(['first question', 'Yes.', 'second question', 'second answer', 'third question', 'third answer']);
+      expect(body.indexOf('My own note.')).toBeLessThan(body.indexOf('first question'));
+      expect(body).toContain('Yes.\nDo not deploy until Friday.');
+    }
+  }, 120_000);
+
   for (const release of ['before ids went by place', 'since']) test(`replies archived in full before library text counted keep their day when the session goes on, archived ${release}`, async () => {
     const excerpt = fenceLibraryExcerpt({ librarySlug: 'sf-call-1906', citationId: 'cit:v1:sf-call-1906:0123456789abcdef:newspaper-ocr:sn00000001%3A1906-04-19%3Ap1#raw_bytes=0-120;slice=0123456789abcdef', text: 'Synthetic report of tents in the park.' });
     const read = line({ type: 'assistant', content: '', tool_calls: [{ id: 'c1', name: 'mcp__gbrain__query', arguments: '{}' }] }) + line({ type: 'tool_result', tool_call_id: 'c1', content: excerpt });

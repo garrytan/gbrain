@@ -7,6 +7,7 @@
  * accepted but has not published yet counts as accepted and is not written again. Synthetic sessions only.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -18,6 +19,7 @@ import { cancelWriteRequest } from '../src/core/persistence/control.ts';
 import { addMember } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { makeContext } from '../src/cli/main.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
 import { ARCHIVE_MAINTENANCE_FLOOR_KEY, readArchiveMaintenance, runArchiveMaintenance } from '../src/core/transcripts/archive-maintenance.ts';
 import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
@@ -139,6 +141,32 @@ describe('accepted writes on a writer-claimed brain (review fixes)', () => {
     const second = await backfill();
     expect(second.errors).toEqual([]);
     expect((await archivedPages(engine)).some(p => p.body.includes('canary-accepted-0021'))).toBe(true);
+  }, 240_000);
+
+  for (const end of ['cancelled', 'published'] as const) test(`a note stays when a day gets a new name and the accepted write is ${end}`, async () => {
+    const archive = (cronJob: string, deadline?: number) => withEnv({ GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_WRITE_WAIT_MS: undefined }, () => runTranscriptArchive(engine, {
+      mode: 'backfill', from: '2026-10-01', to: '2026-10-01', now: new Date('2026-10-10T00:00:00Z'), makeContext: source => makeContext(engine, { source, dry_run: false }), ...(deadline ? { deadlineAtMs: deadline } : {}),
+      readers: [staticReader('openclaw', [conversation('openclaw', 'renamed-cron', [['user', '2026-10-01T10:00:00.000Z', 'scheduled prompt'], ['assistant', '2026-10-01T10:01:00.000Z', 'scheduled answer'], ...(cronJob === 'beta-example' ? [['user', '2026-10-01T10:02:00.000Z', 'next prompt'] as Turn] : [])], { chatType: 'direct', verified: true, cronJob })])] }));
+    const pages = async () => (await archivedPages(engine)).filter(p => p.slug.startsWith('conversations/openclaw/'));
+    await archive('alpha-example');
+    const [first] = await pages();
+    await withEnv({ GBRAIN_HOME: dir, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => operationsByName.append_page!.handler(await makeContext(engine, { source: 'conversations', dry_run: false }), { slug: first!.slug, text: '\nMy own note.', region: 'truth', request_id: randomUUID() }));
+    const restore = stallCoordinator();
+    try {
+      expect((await archive('beta-example', Date.now() + 1_500)).accepted).toBeGreaterThanOrEqual(1);
+      if (end === 'cancelled') {
+        const cli = await withEnv({ GBRAIN_HOME: dir }, () => readLocalWriter(engine, 'cli'));
+        for (const q of await engine.executeRaw<{ request_id: string }>("SELECT request_id FROM persistence_requests WHERE state NOT IN ('committed','failed','cancelled')")) await cancelWriteRequest(engine, { kind: 'local_cli', id: cli.id }, q.request_id);
+      }
+    } finally { restore(); }
+    await waitFor(async () => (await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE state NOT IN ('committed','failed','cancelled')")).length === 0, { timeoutMs: 30_000, label: 'the accepted writes settle' });
+    for (let i = 0; i < 2; i++) {
+      expect((await archive('beta-example')).errors).toEqual([]);
+      const now = await pages();
+      expect(now.map(p => p.slug)).toEqual([expect.stringContaining('beta-example')]);
+      expect(now[0]!.body.split('My own note.')).toHaveLength(2);
+      expect(now[0]!.body).toContain('scheduled answer');
+    }
   }, 240_000);
 
   test('a catch-up rewrite of a day already open for embedding is held before the coordinator publishes it', async () => {

@@ -17,6 +17,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { LIBRARY_REPLY_WITHHELD, withheldText } from '../libraries/session-mark.ts';
+import { archiveMessageId } from './archive-message-id.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { IMPERATIVE_RES, OVERLAP_MESSAGES, scanOnlyTurns, setScanOnlyTurns, speakerLabel, type RedactedSession } from './render.ts';
 import { namedByContext, stripped } from './known-secrets.ts';
@@ -55,17 +56,40 @@ export const parseSavedTurns = (pages: ReadonlyArray<readonly string[]>): SavedT
 /**
  * The saved turns of the session or day whose part pages are `baseSlug`, `baseSlug-p2`, ... and carry the ids
  * `${idPrefix}1`, ..., without what someone added under them; null when none is live. `now`: the messages the file has.
+ * `ids`: what the ledger of a release that knew no `position` names for a Grok day. They prove where a turn's words end,
+ * so there `now` (as the file has them, before redaction) only serves for the turns the page shows redacted.
  */
-export async function readSavedTurns(engine: BrainEngine, sourceId: string, baseSlug: string, idPrefix: string, now: readonly TranscriptMessage[]): Promise<SavedTurns | null> {
+export async function readSavedTurns(engine: BrainEngine, sourceId: string, baseSlug: string, idPrefix: string, now: readonly TranscriptMessage[], ids?: readonly string[]): Promise<SavedTurns | null> {
   const parts = await readSavedParts(engine, sourceId, baseSlug, idPrefix);
   const [first] = parts;
   if (!first) return null;
-  const said = now.map((m): SavedTurn => ({ label: speakerLabel(m), timestamp: m.timestamp ? `${new Date(m.timestamp).toISOString().slice(0, 16)}:00.000Z` : '', text: pageText(m.text) }));
+  const named = ids && namedWords(new Set(ids), [first.firstTime, first.lastTime].filter(time => time !== undefined), now);
+  const said = (named ? [] : now).map((m): SavedTurn => ({ label: speakerLabel(m), timestamp: m.timestamp ? `${new Date(m.timestamp).toISOString().slice(0, 16)}:00.000Z` : '', text: pageText(m.text) }));
   const own = await readOwnText(engine, sourceId, baseSlug);
-  const pages = parts.map(part => withoutAddedText(part, said, own));
+  const pages = parts.map(part => { const turns = withoutAddedText(part, said, own); return named && part.edited ? turns.map(named) : turns; });
   return {
     turns: joinParts(pages), ownerKnown: parts.every(part => part.ownerKnown), parts: parts[parts.length - 1]!.part,
     ...(first.lastTime ? { lastTime: first.lastTime } : {}), ...(first.readableBy ? { readableBy: first.readableBy } : {}),
+  };
+}
+
+/** Lines under a turn that can be someone's note: more are taken for the turn's own. */
+const MAX_NOTE_LINES = 200;
+
+/** A turn without the lines under the last one that `ids` (role, session time and text, hashed) names as its own. */
+function namedWords(ids: ReadonlySet<string>, times: readonly string[], now: readonly TranscriptMessage[]): (turn: SavedTurn) => SavedTurn {
+  const isNamed = (role: string, text: string) => times.some(timestamp => ids.has(archiveMessageId({ role, timestamp, text })));
+  // The page shows a secret redacted, the ids name it in the clear: there the file's message has to be the turn.
+  const secret = now.flatMap(m => [m.text, ...withheldText(m)].filter(text => isNamed(m.role, text)).map(text => ({ label: speakerLabel(m), text })));
+  return turn => {
+    const { text } = turn;
+    for (let end = text.length, lines = 0; end > 0 && lines <= MAX_NOTE_LINES; end = text.lastIndexOf('\n', end - 1), lines++) {
+      const own = text.slice(0, end).trimEnd();
+      if (text.includes('<REDACTED:', own.length)) break;
+      if (isNamed('user', own) || isNamed('assistant', own)
+        || (own.includes('<REDACTED:') && secret.some(one => one.label === turn.label && shownUntil([{ ...turn, text: own }], 0, one.text)))) return { ...turn, text: own };
+    }
+    return turn;
   };
 }
 

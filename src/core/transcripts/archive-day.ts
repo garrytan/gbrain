@@ -255,7 +255,8 @@ export async function keepSavedDay(engine: BrainEngine, before: ArchiveLedgerEnt
   if (before.pending) return { ...write, state: 'waiting' };
   if (before.ids && before.reread === false && !gone.length && !fewer && before.hash) return write;
   if (partial && before.hash) return { ...write, state: 'kept' };
-  const saved = before.slug ? await readSavedTurns(engine, before.source_id, before.slug, archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1), messages) : null;
+  const saved = before.slug ? await readSavedTurns(engine, before.source_id, before.slug, archiveDayId(input.harness, input.conversationKey, input.day, 1).slice(0, -1),
+    ...(times && !before.times && before.ids ? [session.messages, before.ids] as const : [messages] as const)) : null;
   if (!saved) return { ...write, state: lost && before.hash ? 'kept' : 'write' };
   if (partial) return { ...write, state: 'kept', before: { ...before, hash: 'unknown', messages: saved.turns.length, source: undefined } };
   // After a refused write the ledger can name messages that were never saved.
