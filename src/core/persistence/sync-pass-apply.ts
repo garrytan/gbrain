@@ -53,7 +53,7 @@ import { assertDrainLease, inFencedSlices } from './sync-lease.ts';
 import { clearDeletesWithheld, deleteSetHash, readDeletesWithheld, readOriginDeletedMarker, retireOriginDeletedMarker, writeDeletesWithheld, type DeletesWithheld } from './sync-markers.ts';
 import { isCompactMatched, type ShadowLevel, type ShadowPath } from './sync-pass.ts';
 import { SETTLE_MISMATCH_STREAK, type ManagedSyncPassValue, type PassRoundSummary } from './sync-pass-row.ts';
-import { syncClassAction, type SyncClassAction } from './sync-classify.ts';
+import { leavingBlobs, syncClassAction, type SyncClassAction } from './sync-classify.ts';
 import type { SyncAdmission } from './sync-admission.ts';
 import type { Action } from '../agent-output.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
@@ -241,7 +241,7 @@ async function applyDeleteValve(engine: BrainEngine, level: ShadowLevel, input: 
     arriving.set(entry.state.level!, (arriving.get(entry.state.level!) ?? 0) + 1);
   }
   const moving = (entry: ShadowPath) => {
-    const oid = entry.state.record?.blobOids.find(blob => (arriving.get(blob) ?? 0) > 0);
+    const oid = leavingBlobs(entry.state).find(blob => (arriving.get(blob) ?? 0) > 0);
     if (oid === undefined) return false;
     arriving.set(oid, arriving.get(oid)! - 1);
     return true;
