@@ -3368,7 +3368,10 @@ gbrain repair duplicate-facts --apply --expect <hash> --yes
 
 A group is the active facts of one source, visibility and speaker whose text
 normalizes to the same fingerprint (the rule `forget` uses: case, punctuation
-and runs of whitespace do not matter). The row in a page's Facts table is kept (the
+and runs of whitespace do not matter), and that state no other date, end date or
+figure than the kept row: the same sentence about two months is two facts and
+is never listed. A date gbrain's own extraction gave an untyped fact does not
+count. The row in a page's Facts table is kept (the
 oldest one if several are), else the oldest row; every other copy gets
 `expired_at` and `superseded_by` pointing at it, so it leaves recall but is not
 deleted or withdrawn, and the claim can be saved again. Groups whose copies all

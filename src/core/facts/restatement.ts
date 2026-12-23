@@ -30,6 +30,9 @@ const DAY_MS = 86_400_000;
 /** A facts fence cell holds whole seconds (facts-fence.ts formatFenceDate). */
 const second = (d: Date | string) => Math.floor(new Date(d).getTime() / 1000);
 
+/** The start date a saved fact states. Before #10288 a fact saved without one got its save moment, which is no statement. */
+const savedStart = (saved: SavedFact): Date | null => saved.valid_from && second(saved.valid_from) !== second(saved.created_at) ? new Date(saved.valid_from) : null;
+
 /** The details a remember call or its stored intent states (`valid_until` is the parsed `ttl`). */
 export function statedDetails(p: Record<string, unknown>, asOf?: Date | null): StatedDetails {
   const claim = storedClaim(p);
@@ -55,11 +58,12 @@ function compareClaims(saved: TypedClaim | null, stated: TypedClaim | undefined)
 function compareStarts(saved: SavedFact, stated: StatedDetails): Restatement {
   const claim = storedClaim(saved);
   const period = stated.claim?.claim_period ?? claim?.claim_period ?? null;
-  const savedAsOf = saved.valid_from ?? saved.created_at;
+  const start = savedStart(saved);
+  const savedAsOf = start ?? saved.created_at;
   if (!stated.valid_from) {
     return stated.claim && hasCadence(period) && claimBucket(period, stated.asOf ?? new Date()) !== claimBucket(period, savedAsOf) ? 'differs' : 'repeat';
   }
-  if (saved.valid_from) return second(saved.valid_from) === second(stated.valid_from) ? 'repeat' : 'differs';
+  if (start) return second(start) === second(stated.valid_from) ? 'repeat' : 'differs';
   return claim && claimBucket(period, stated.valid_from) !== claimBucket(period, savedAsOf) ? 'differs' : 'covers';
 }
 
@@ -100,7 +104,8 @@ export const saysAllOf = (kept: SavedFact, other: SavedFact): boolean => restate
 /** Everything a saved fact says beside its text, as a statement: an open end is one too. */
 export function savedDetails(saved: SavedFact): StatedDetails {
   const claim = storedClaim(saved);
-  return { ...(saved.valid_from ? { valid_from: new Date(saved.valid_from) } : {}), valid_until: saved.valid_until ? new Date(saved.valid_until) : null,
+  const start = savedStart(saved);
+  return { ...(start ? { valid_from: start } : {}), valid_until: saved.valid_until ? new Date(saved.valid_until) : null,
     ...(claim ? { claim } : {}), asOf: new Date(saved.created_at) };
 }
 

@@ -293,6 +293,7 @@ describe('restatementOf', () => {
     ['another time on the same day', { valid_from: new Date('2026-01-01T08:00:00Z') }, { valid_from: '2026-01-01T15:00:00Z' }, 'differs'],
     ['another day of the same month', { valid_from: new Date('2026-01-01'), claim_metric: 'mrr', claim_period: 'monthly' }, { valid_from: '2026-01-31', claim_metric: 'mrr', claim_period: 'monthly' }, 'differs'],
     ['a date for an undated fact', {}, { valid_from: '2026-01-01' }, 'covers'],
+    ['a date for a fact that got its save moment as date', { valid_from: new Date('2026-05-10T12:00:00Z') }, { valid_from: '2026-01-01' }, 'covers'],
     ['a date for an undated figure saved on another day', { claim_metric: 'headcount', claim_value: 4 }, { valid_from: '2026-01-01' }, 'differs'],
     ['a figure with no period said again later', { claim_metric: 'headcount', claim_value: 4 }, { claim_metric: 'headcount', claim_value: 4 }, 'repeat'],
     ['an end for a lasting fact', {}, { valid_until: '2099-01-01' }, 'differs'],
