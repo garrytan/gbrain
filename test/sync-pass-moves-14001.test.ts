@@ -47,15 +47,25 @@ test('what the commits show about a moved file', () => {
   const pair = (more: Partial<ShadowPath['state']>, exact: boolean) => {
     const files = [{ path: 'new.md', state: { level: 'B', tree: 'B', ...more } } as ShadowPath, at('copy.md', 'A')], pages = [page('old.md'), page('other.md')];
     const claimOf = moveClaims(files, pages, evidence({ baseline: new Map([['old.md', 'A'], ['other.md', 'B']]), git: new Map([['new.md', { from: 'other.md', at: 'commit' }], ['copy.md', { from: 'old.md', at: 'commit' }]]),
-      moves: new Map([['old.md', removed(2)], ['other.md', removed(2)], ['new.md', { added: [2], removed: [], from: { path: 'old.md', exact } }], ['copy.md', moved]]) }));
-    return pages.map(gone => { const { git, bytes } = claimOf(gone); return [git, ...bytes]; });
+      moves: new Map([['old.md', { ...removed(2), to: 'new.md' }], ['other.md', removed(2)], ['new.md', { added: [2], removed: [], from: { path: 'old.md', exact } }], ['copy.md', moved]]) }));
+    return pages.map(gone => { const { git, bytes, copies } = claimOf(gone); return [git, ...bytes, ...copies!.map(path => `copy: ${path}`)]; });
   };
-  expect(pair({}, true)).toEqual([['new.md', 'copy.md'], [undefined]]);
-  expect(pair({}, false)).toEqual([['copy.md', 'copy.md'], [undefined]]);
-  expect(pair({ tree: 'A' }, true)).toEqual([['copy.md', 'copy.md'], [undefined, 'new.md']]);
+  expect(pair({}, true)).toEqual([['new.md', 'copy: copy.md'], [undefined]]);
+  expect(pair({}, false)).toEqual([[undefined, 'copy: copy.md'], [undefined]]);
+  expect(pair({ tree: 'A' }, true)).toEqual([[undefined, 'copy: copy.md'], [undefined, 'new.md']]);
   // The old file had other bytes by the time it left; the new one was changed on disk since.
   expect(same(new Map([['old.md', removed(1, 'B')], ['new.md', moved]]))).toEqual([undefined]);
   expect(claim(at('new.md', 'C', 'A'), { baseline, moves: new Map([['old.md', removed(1)], ['new.md', moved]]), git: renamed('commit') })).toEqual([undefined]);
+});
+
+test('a page that would be deleted takes a copy, and a page with a file does not leave it for one', () => {
+  const [moved, removed] = [page('moved.md'), page('removed.md')], round = (lost: ShadowPath, holder: ShadowPath) => {
+    const pageOf = new Map([['new.md', holder]]);
+    keepMovedPages([lost], pageOf, gone => gone === moved ? { bytes: [], copies: ['copy.md'], unsure: false } : { bytes: ['new.md'], unsure: false });
+    return [...pageOf].map(([path, gone]) => [path, gone.path]);
+  };
+  expect(round(removed, moved)).toEqual([['new.md', 'moved.md']]);
+  expect(round(moved, removed)).toEqual([['new.md', 'removed.md'], ['copy.md', 'moved.md']]);
 });
 
 test('pathMoves reads what a range of commits did to a path, a merged branch included', async () => {
@@ -73,10 +83,10 @@ test('pathMoves reads what a range of commits did to a path, a merged branch inc
     git('merge', '-q', '--no-edit', 'side');
     const head = commit({}, ['b.md', 'e.md']);
     const moves = (await pathMoves(root, head, start, ['a.md', 'a b.md', 'b.md', 'c.md', 'd.md', 'e.md']))!, blob = (path: string) => git('rev-parse', path);
-    expect(moves.get('b.md')).toEqual({ added: [], removed: [0] });
+    expect(moves.get('b.md')).toEqual({ added: [], removed: [0], to: 'e.md' });
     expect(moves.get('e.md')).toEqual({ added: [0], removed: [], blob: blob('HEAD:e.md'), from: { path: 'b.md', exact: true } });
     expect(moves.get('c.md')).toBeUndefined();
-    expect(moves.get('a.md')).toEqual({ added: [], removed: [1, expect.any(Number)], blob: blob('HEAD:a b.md') });
+    expect(moves.get('a.md')).toEqual({ added: [], removed: [1, expect.any(Number)], blob: blob('HEAD:a b.md'), to: 'a b.md' });
     expect(moves.get('a b.md')!.added).toEqual(moves.get('a.md')!.removed);
     expect(moves.get('a b.md')!.from).toEqual({ path: 'a.md', exact: true });
     expect(moves.get('d.md')!.added[0]).toBeGreaterThan(0);
@@ -101,6 +111,8 @@ test('pathMoves follows a file through its renames, not to a copy or to a file p
     const from = async (...paths: string[]) => { const moves = (await pathMoves(root, head, start, paths))!; return paths.map(path => moves.get(path)?.from); };
     expect(await from('last.md', 'copy.md', 'edited.md', 'gone.md')).toEqual([
       { path: 'one.md', exact: true }, undefined, { path: 'two.md', exact: false }, undefined]);
+    const moves = (await pathMoves(root, head, start, ['one.md', 'two.md', 'three.md']))!;
+    expect(['one.md', 'two.md', 'three.md'].map(path => moves.get(path)?.to)).toEqual(['last.md', 'edited.md', undefined]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

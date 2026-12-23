@@ -17,10 +17,11 @@ import { loopYield } from './sync-yield.ts';
 const REGULAR_MODES = new Set(['100644', '100755']);
 
 /**
- * What a range of commits did to one path: the blob it was last given, the commits (0 is the newest) that added and removed
- * it, and `from`, where its file was before the range as Git's renames show it commit by commit, merges aside (`exact`: with its bytes each time).
+ * What a range of commits did to one path: the blob it was last given, and the commits (0 is the newest) that added and
+ * removed it. `from` is where the file now at the path was before the range, `to` where the file that was there is now, as
+ * Git's renames show it commit by commit, merges aside (`exact`: with its bytes each time).
  */
-export interface PathMoves { blob?: string; added: number[]; removed: number[]; from?: { path: string; exact: boolean } }
+export interface PathMoves { blob?: string; added: number[]; removed: number[]; from?: { path: string; exact: boolean }; to?: string }
 
 /** Each commit's parents and raw changes with its renames, the newest first and merges against their first parent. Scoring a rename reads the two blobs; no filter, textconv or external diff runs. */
 const LOG_OPTIONS = ['-z', '--raw', '--no-abbrev', '--topo-order', '--diff-merges=first-parent', '--find-renames', '--no-relative', '--no-ext-diff', '--no-textconv', '--no-show-signature', '--format=%x1e%P'];
@@ -34,13 +35,14 @@ export async function pathMoves(gitRoot: string, head: string, after: string, pa
     { env: gitChildEnv({ ...GIT_READ_ENV, ...noLazyFetchEnv(), LC_ALL: 'C' }), timeout: 120_000, maxBuffer: LOG_MAX_BYTES, encoding: 'buffer', ...(signal ? { signal } : {}) });
   if (read.error) return null;
   const wanted = new Set(paths), moves = new Map<string, PathMoves>(), step = loopYield();
-  // Where each file was at the commit being read, and the renames of that commit, which apply together at its end.
-  const trail = new Map([...wanted].map(path => [path, { to: path, exact: true }])), renames: Array<{ from: string; to: string; exact: boolean }> = [];
+  // Where the file at each path is at `head`, as of the commit being read: itself when no commit read so far touched the path, null when it is gone.
+  const trail = new Map<string, { to: string; exact: boolean } | null>(), renames: Array<{ from: string; to: string; exact: boolean }> = [];
   let commit = -1, merge = false;
   const endCommit = () => {
-    const files = renames.splice(0).map(rename => ({ rename, file: trail.get(rename.to) }));
-    for (const { rename } of files) trail.delete(rename.to);
-    for (const { rename, file } of files) if (file) trail.set(rename.from, { to: file.to, exact: file.exact && rename.exact });
+    // The renames of one commit apply together.
+    const files = renames.splice(0).map(({ from, to, exact }) => { const file = trail.get(to); return { from, to, file: file === undefined ? { to, exact } : file && { to: file.to, exact: file.exact && exact } }; });
+    for (const { to } of files) trail.set(to, null);
+    for (const { from, file } of files) trail.set(from, file);
   };
   const at = (path: string) => { const known = moves.get(path) ?? { added: [], removed: [] }; if (wanted.has(path)) moves.set(path, known); return known; };
   let start = 0;
@@ -55,19 +57,23 @@ export async function pathMoves(gitRoot: string, head: string, after: string, pa
     if (from !== undefined && !merge) renames.push({ from, to: path, exact: was === oid });
     if (status === 'D') change.removed.push(commit);
     if (status === 'A' || from !== undefined) change.added.push(commit);
-    if (status === 'A' && !merge) trail.delete(path);
+    if ((status === 'A' || status === 'D') && !merge) trail.set(path, null);
     if (change.blob === undefined && REGULAR_MODES.has(mode)) change.blob = oid;
   }
   endCommit();
-  for (const [path, { to, exact }] of trail) if (path !== to) at(to).from = { path, exact };
+  for (const [path, file] of trail) if (file) { at(path).to = file.to; at(file.to).from = { path, exact: file.exact }; }
   return moves;
 }
 
 /** More files than this with the same bytes are told apart by Git's pairs alone. */
 const SAME_BYTES_MAX = 50;
 
-/** The files a page can have moved to: Git's pair, then those with its file's last committed bytes. `unsure`: there are more of those than pages they can belong to. */
-export interface MoveClaim { git?: string; bytes: readonly string[]; unsure: boolean }
+/**
+ * The files a page can have moved to: Git's pair, then those with its file's last committed bytes. `unsure`: there are more of
+ * those than pages they can belong to. `copies` are committed files with these bytes when the commits show the page's own file
+ * went elsewhere: better than no file, but no reason to take a page off the file it has.
+ */
+export interface MoveClaim { git?: string; bytes: readonly string[]; unsure: boolean; copies?: readonly string[] }
 
 export interface MoveEvidence {
   /** Git's renames since the last synced commit, by the new path; `disk`: made since HEAD. */
@@ -107,10 +113,11 @@ export function moveClaims(files: readonly ShadowPath[], pages: readonly ShadowP
     if (known) return known;
     const oid = committed(page), same = (oid !== undefined && filesAt.get(oid)) || [], to = renamedTo.get(page.path), moved = movedTo.get(page.path);
     const open = (file: ShadowPath) => (origin(file)?.path ?? page.path) === page.path && after(page, file);
-    const bytes = same.length > SAME_BYTES_MAX ? [] : same.filter(open).map(file => file.path);
+    const own = moves.get(page.path)?.to, copy = (file: ShadowPath) => own !== undefined && own !== file.path && !!moves.get(file.path)?.added.length;
+    const found = same.length > SAME_BYTES_MAX ? [] : same.filter(open), bytes = found.filter(file => !copy(file)).map(file => file.path), copies = found.filter(copy).map(file => file.path);
     // Nor does Git's pair count when it rests on bytes the page's file no longer had when it left.
     const stale = to && to.state.level === baseline.get(page.path) && to.state.level !== oid;
-    const claim = { ...(moved ? { git: moved.path } : to && !stale && open(to) ? { git: to.path } : {}), bytes, unsure: bytes.length > (pagesAt.get(oid ?? '') ?? 0) };
+    const claim = { ...(moved ? { git: moved.path } : to && !stale && open(to) && !copy(to) ? { git: to.path } : {}), bytes, copies, unsure: found.length > (pagesAt.get(oid ?? '') ?? 0) };
     claims.set(page, claim);
     return claim;
   };
@@ -123,6 +130,7 @@ export function keepMovedPages(lost: readonly ShadowPath[], pageOf: Map<string, 
   for (const byGit of [true, false]) {
     const placed = new Set(pageOf.values()), dead = new Set<string>();
     const wanted = (page: ShadowPath) => { const { git, bytes, unsure } = claimOf(page); return [...(git === undefined ? [] : [git]), ...((byGit && git !== undefined) || unsure ? [] : bytes)]; };
+    const open = (page: ShadowPath) => { const { unsure, copies = [] } = claimOf(page); return byGit || unsure ? undefined : copies.find(path => !pageOf.has(path)); };
     for (const page of lost) {
       if (placed.has(page)) continue;
       const queue = [page], wantedBy = new Map<string, ShadowPath>(), fileOf = new Map<ShadowPath, string>();
@@ -138,7 +146,12 @@ export function keepMovedPages(lost: readonly ShadowPath[], pageOf: Map<string, 
         }
       }
       // What a failed search went through leads to no free file, and later searches leave it out.
-      if (free === undefined) { for (const path of wantedBy.keys()) dead.add(path); continue; }
+      if (free === undefined) {
+        for (const path of wantedBy.keys()) dead.add(path);
+        const copy = open(page);
+        if (copy !== undefined) pageOf.set(copy, page);
+        continue;
+      }
       for (let path: string | undefined = free; path !== undefined;) {
         const taker: ShadowPath = wantedBy.get(path)!;
         pageOf.set(path, taker);
