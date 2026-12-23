@@ -141,10 +141,14 @@ the only way two sessions can use the brain at once.
 2. **Connect Claude Code to it.** For every project on the machine:
 
    ```bash
-   gbrain bootstrap harness --yes --port 3131
+   gbrain bootstrap harness --yes --port 3131 --no-hooks --no-capture
    ```
 
-   This mints a `read,write` token, replaces the wiring, and tests it. On
+   This mints a `read,write` token, replaces the wiring, and tests it.
+   `--no-hooks` keeps the hooks you already have (including the ones
+   `gbrain setup claude-code` wrote), and `--no-capture` keeps transcript
+   capture off; this step changes only the transport. Turn capture on
+   separately if you want it. On
    PGLite, [mint the token before the server starts](../guides/remote-mcp.md#private-machine-handoff).
    To keep the token out of `~/.claude.json`, use a machine handoff with
    `--headers-helper` (Option 3), which also works with
