@@ -123,6 +123,20 @@ describe('gbrain autopilot --install --target linux-cron', () => {
     same(h.table, JOB);
   }, 240_000);
 
+  test('a line whose owner put his own words around the wrapper counts as the install, and nothing rewrites or removes it', async () => {
+    put(h.table, JOB);
+    expect((await install()).exitCode).toBe(0);
+    const mine = readFileSync(h.table, 'utf8').replace(/'[^']*autopilot-run\.sh'/, (wrapper) => `flock -n /tmp/example.lock nice ${wrapper}`);
+    put(h.table, mine);
+    expect(JSON.parse((await autopilot('--status', '--json')).stdout).install_target).toBe('linux-cron');
+    expect((await install()).stdout).toContain('Crontab entry already exists');
+    same(h.table, mine);
+    const r = await autopilot('--uninstall');
+    same(h.table, mine);
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(r.stdout).toContain(`Left line ${mine.trimEnd().split('\n').length} of your crontab`);
+  }, 240_000);
+
   test('a job saved while install runs is kept, and the install says to run it again', async () => {
     put(h.table, JOB); put(h.late, LATE);
     const r = await install();

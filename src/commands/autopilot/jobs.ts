@@ -75,7 +75,21 @@ const LAUNCH = (() => {
  */
 export function cronLineBelongsToBrain(line: string, job: AutopilotJob): boolean {
   const command = LAUNCH.exec(line)?.[1];
-  if (command === undefined || !crontabIndicatesAutopilotInstall(command)) return false;
+  return command !== undefined && crontabIndicatesAutopilotInstall(command) && namesBrain(line, job);
+}
+
+/**
+ * Does cron start this brain through this line, whatever its owner put around the command (`nice`, `flock`, a pipe to a logger)?
+ * The question for status, install and upgrade; a line that only answers this one is never replaced or removed.
+ */
+export function cronLineStartsBrain(line: string, job: AutopilotJob): boolean {
+  if (cronLineBelongsToBrain(line, job)) return true;
+  const command = /^(?:'[^']*'|"[^"]*"|\\.|[^\s'"\\]|\s(?!\s*#))*/.exec(line)![0]; // up to a comment at the end
+  const words = scriptWrapperPath(command) ? command : command.replace(/'[^']*'|"[^"]*"/g, "''");
+  return crontabIndicatesAutopilotInstall(words) && namesBrain(line, job);
+}
+
+function namesBrain(line: string, job: AutopilotJob): boolean {
   const marker = /#\s*gbrain-autopilot:([A-Za-z0-9]+)\s*$/.exec(line);
   if (marker) return job.suffix !== null && marker[1] === job.suffix;
   const wrapper = scriptWrapperPath(line);
@@ -267,7 +281,8 @@ export function detectInstalledJob(job: AutopilotJob): { installed: InstalledJob
     try {
       const crontab = execSync('crontab -l 2>/dev/null || true', { encoding: 'utf-8' });
       if (!crontabIndicatesAutopilotInstall(crontab)) return null;
-      const line = crontab.split('\n').find(l => cronLineBelongsToBrain(l, job));
+      const lines = crontab.split('\n');
+      const line = lines.find(l => cronLineBelongsToBrain(l, job)) ?? lines.find(l => cronLineStartsBrain(l, job));
       if (!line) return null;
       const legacy = job.cronMarker !== null && !line.includes(job.cronMarker);
       return { target: 'linux-cron', name: job.cronMarker ?? 'crontab entry', wrapperPath: scriptWrapperPath(line), legacy };

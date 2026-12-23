@@ -81,6 +81,7 @@ import {
   BOOTSTRAP_MARKER,
   brainCommand,
   cronLineBelongsToBrain,
+  cronLineStartsBrain,
   crontabIndicatesAutopilotInstall,
   autopilotJobStatus,
   detectOpenClaw,
@@ -1307,7 +1308,7 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
     if (staleLines.length > 0) {
       existing = existing.split('\n').filter(l => !staleLines.includes(l)).join('\n');
       console.log(`Replacing ${staleLines.length} crontab line(s) that ran this brain from an older install with its current line.`);
-    } else if (ownLines.length > 0) {
+    } else if (existing.split('\n').some(l => cronLineStartsBrain(l, job) && [null, wrapperPath].includes(scriptWrapperPath(l)))) {
       console.log('Crontab entry already exists. Remove with: gbrain autopilot --uninstall');
       // The wrapper (and env template) were regenerated above, but cron
       // cannot reload a loop that is already running — it keeps its old
@@ -1439,8 +1440,9 @@ export function uninstallDaemon() {
     const existing = readUserCrontab();
     const lines = existing.split('\n');
     const filtered = lines.filter(l => !cronLineBelongsToBrain(l, job));
-    if (filtered.some(l => !scriptWrapperPath(l) && crontabIndicatesAutopilotInstall(l))) {
-      console.log('Left a crontab line that mentions gbrain autopilot beside other text. If it starts autopilot, remove it with crontab -e.');
+    const left = filtered.flatMap((l, i) => cronLineStartsBrain(l, job) || (!scriptWrapperPath(l) && crontabIndicatesAutopilotInstall(l)) ? [i + 1] : []);
+    if (left.length) {
+      console.log(`Left line ${left.join(', ')} of your crontab: it names gbrain autopilot beside other text. If it starts autopilot, remove it with crontab -e.`);
     }
     if (filtered.length !== lines.length) {
       replaceCrontab(job.homeDir, existing, filtered.join('\n'));
