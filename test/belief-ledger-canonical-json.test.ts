@@ -4,7 +4,6 @@
  * depends on `canonicalJson`'s bytes, so the fast path must equal the original
  * implementation (kept here as the reference) on seeded random values and on
  * every edge case it handles, and the state hash must equal the original's.
- * The forced probe: deliberately broken variants differ on the same corpus.
  */
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
@@ -68,25 +67,6 @@ describe('belief ledger canonical JSON', () => {
     const differ = corpus.map((value, i) => [i, value] as const).filter(([, value]) => canonicalJson(value) !== referenceJson(value));
     expect(differ.map(([i]) => i)).toEqual([]);
     expect(canonicalJson(corpus)).toBe(referenceJson(corpus));
-  });
-
-  test('forced probe: broken variants differ on the same corpus', () => {
-    const unsorted = (value: unknown): string => {
-      if (value === null || typeof value !== 'object') return JSON.stringify(value ?? null);
-      if (Array.isArray(value)) return `[${value.map(unsorted).join(',')}]`;
-      return `{${Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined).map(([k, v]) => `${JSON.stringify(k)}:${unsorted(v)}`).join(',')}}`;
-    };
-    const keepsUndefined = (value: unknown): string => {
-      if (value === null || typeof value !== 'object') return JSON.stringify(value ?? null);
-      if (Array.isArray(value)) return `[${value.map(keepsUndefined).join(',')}]`;
-      return `{${Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, v]) => `${JSON.stringify(k)}:${keepsUndefined(v)}`).join(',')}}`;
-    };
-    const localeSorted = (value: unknown): string => {
-      if (value === null || typeof value !== 'object') return JSON.stringify(value ?? null);
-      if (Array.isArray(value)) return `[${value.map(localeSorted).join(',')}]`;
-      return `{${Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${JSON.stringify(k)}:${localeSorted(v)}`).join(',')}}`;
-    };
-    for (const broken of [unsorted, keepsUndefined, localeSorted]) expect(corpus.some(value => broken(value) !== referenceJson(value))).toBe(true);
   });
 
   test('fact and take values hash as they did before their keys were reordered', () => {

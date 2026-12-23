@@ -28,6 +28,7 @@ import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { dispatchToolCall, type ToolResult } from '../src/mcp/dispatch.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { __resetHotMemoryCacheForTests, getBrainHotMemoryMeta } from '../src/core/facts/meta-hook.ts';
+import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { addGroup, addMember, bindCredential } from '../src/core/access/members.ts';
 import { linkMember } from '../src/core/access/actor.ts';
 import { memberPageSlug } from '../src/core/access/member-facts.ts';
@@ -179,6 +180,36 @@ for (const kind of testBackends()) {
         }
       }
     }, 60_000);
+
+    test('a member forget gives one fixed answer for a claim saved elsewhere', async () => {
+      const page = 'memory/members/bob-example';
+      await importFromContent(engine, 'notes/board-example', '---\ntype: note\nvisibility: private\n---\n# Board\n', { sourceId: SRC });
+      const forget = async (id: number) => {
+        const out = await call(who.bobToken(), 'forget', { id: String(id) });
+        return { isError: out.isError, text: out.text.replaceAll(`#${id}`, '#ID') };
+      };
+      const answers: string[] = [];
+      for (const [where, source, context] of [['notes/board-example', 'owner', null], [page, 'mcp:put_page', 'notes/board-example']] as const) {
+        for (const confirmed of [true, false]) {
+          const claim = `Bob chairs the harbor board (${where}, ${confirmed})`;
+          const saved = await remember(who.bobToken(), claim);
+          expect(saved.isError).toBe(false);
+          const own = Number(saved.json.id);
+          const [hidden] = await engine.executeRaw<{ id: number }>(`INSERT INTO facts (source_id, fact, kind, visibility, source, context, entity_slug, source_markdown_slug)
+            VALUES ($1, $2, 'fact', 'private', $3, $4, $5, $6) RETURNING id`, [SRC, claim, source, context, page, where]);
+          if (confirmed) await engine.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw("UPDATE facts SET trust_tier = 'user_confirmed' WHERE id = $1", [hidden!.id])));
+          const out = await forget(own);
+          expect(out.isError).toBe(true);
+          expect(out.text).toContain('claim_linked');
+          answers.push(out.text.replaceAll(/[0-9a-f]{8}-[0-9a-f-]{27}/g, 'UUID'));
+          const rows = await engine.executeRaw<{ expired_at: unknown }>('SELECT expired_at FROM facts WHERE id = ANY($1::bigint[])', [[own, hidden!.id]]);
+          expect(rows.map(r => r.expired_at)).toEqual([null, null]);
+          await engine.expireFactsByIds(SRC, [Number(hidden!.id)]);
+          expect((await forget(own)).isError).toBe(false);
+        }
+      }
+      expect(new Set(answers).size).toBe(1);
+    }, 120_000);
 
     test('a member fact is read only while its member page itself is readable: a page an operator marked private hides its facts too', async () => {
       const page = 'memory/members/alice-example';

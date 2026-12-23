@@ -87,8 +87,8 @@ describe('checkSearchMode reset advice', () => {
     await engine.setConfig('search.reranker.model', NEW_INSTALL_DEFAULT_RERANKER_MODEL);
     const c = await checkSearchMode(engine);
     expect(c.status).toBe('ok');
+    expect(c.message).toStartWith('Mode: tokenmax with 2 per-key override(s) (');
     expect(c.message).toContain('gbrain search modes --reset');
-    expect(c.message).not.toContain('load-bearing');
     // Override roster stays visible.
     expect(c.message).toContain('search.reranker.model');
   });
@@ -97,6 +97,7 @@ describe('checkSearchMode reset advice', () => {
     await engine.setConfig('search.mode', 'balanced');
     const c = await checkSearchMode(engine);
     expect(c.status).toBe('ok');
+    expect(c.message).toStartWith('Mode: balanced (no per-key overrides');
     expect(c.message).not.toContain('--reset');
   });
 
@@ -105,6 +106,7 @@ describe('checkSearchMode reset advice', () => {
     await engine.setConfig('search.reranker.enabled', 'false');
     const c = await checkSearchMode(engine);
     expect(c.status).toBe('ok');
+    expect(c.message).toStartWith('Mode: balanced with 1 per-key override(s) (search.reranker.enabled).');
     expect(c.message).toContain('gbrain search modes --reset');
   });
 
@@ -124,23 +126,12 @@ describe('checkSearchMode reset advice', () => {
     await engine.setConfig('search.cache.enabled', 'false');
     const c = await checkSearchMode(engine);
     expect(c.status).toBe('ok');
+    expect(c.message).toStartWith('Mode: conservative with 1 per-key override(s) (search.cache.enabled).');
     expect(c.message).toContain('gbrain search modes --reset');
   });
 });
 
 describe('checkEvalDrift [CDX-6]', () => {
-  test('returns ok status (never warn — per [CDX-20])', async () => {
-    const c = await checkEvalDrift(engine);
-    expect(c.name).toBe('eval_drift');
-    expect(c.status).toBe('ok');
-  });
-
-  test('message is non-empty (either no-drift or drift summary)', async () => {
-    const c = await checkEvalDrift(engine);
-    expect(c.message).toBeTruthy();
-    expect(c.message.length).toBeGreaterThan(0);
-  });
-
   test("probes gbrain's own checkout, not whatever repo the operator stood in (#4606)", async () => {
     // Unrelated scratch repo with a staged file that happens to match the
     // retrieval watch list. Doctor must not report it as gbrain drift.

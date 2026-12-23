@@ -215,6 +215,10 @@
       },
       {
         "category": "ops",
+        "name": "folder_env_names"
+      },
+      {
+        "category": "ops",
         "name": "graduation_interrupted"
       },
       {
@@ -1280,6 +1284,10 @@
       {
         "category": "brain",
         "name": "derived_origin_parked"
+      },
+      {
+        "category": "brain",
+        "name": "claimed_folder_sync"
       },
       {
         "category": "brain",

@@ -457,7 +457,7 @@ export class LocalStorage implements StorageBackend {
     return results;
   }
 
-  async listWithMeta(prefix: string): Promise<StorageObjectMeta[]> {
+  async listWithMeta(prefix: string, opts?: { fileIdentity?: boolean }): Promise<StorageObjectMeta[]> {
     const dir = this.contained(prefix);
     this.assertNoSymlinkSegments(dir, prefix);
     const dirStat = tryLstat(dir);
@@ -475,10 +475,12 @@ export class LocalStorage implements StorageBackend {
           if (PARTIAL_FILE_RE.test(entry.name)) continue;
           const st = tryStat(fullEntry);
           if (!st) continue;
+          const id = opts?.fileIdentity ? statSync(fullEntry, { bigint: true, throwIfNoEntry: false }) : undefined;
           results.push({
             key: cleanPrefix ? `${cleanPrefix}/${entryRel}` : entryRel,
             size: st.size,
             lastModifiedMs: st.mtimeMs,
+            ...(id ? { mtimeNs: id.mtimeNs.toString(), ino: id.ino.toString() } : {}),
           });
         }
       }

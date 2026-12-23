@@ -39,13 +39,13 @@ async function call(name: string, params: Record<string, unknown>) {
   return JSON.parse(res.content[0]!.text!) as Record<string, any>;
 }
 
-const fact = (text: string): ExtractedFact => ({ fact: text, kind: 'fact', confidence: 0.9, entity_slug: null, source: 'test', notability: 'high' } as ExtractedFact);
+const fact = (text: string, entity_slug: string | null = null): ExtractedFact => ({ fact: text, kind: 'fact', confidence: 0.9, entity_slug, source: 'test', notability: 'high' } as ExtractedFact);
 
-async function extract(slugs: string[], facts: Record<string, string[]>) {
+async function extract(slugs: string[], facts: Record<string, string[]>, subject: string | null = null) {
   await disposePersistenceConsumer(engine);
   let i = 0;
   return runExtractConversationFactsCore(engine, { sourceId: 'default', slugs, sleepMs: 0, overrideDisabled: true, workers: 1,
-    extractor: async () => (facts[slugs[Math.min(i++, slugs.length - 1)]!] ?? []).map(fact) });
+    extractor: async () => (facts[slugs[Math.min(i++, slugs.length - 1)]!] ?? []).map(text => fact(text, text === PURGED ? subject : null)) });
 }
 
 async function purge(text: string, subject = '*') {
@@ -90,11 +90,21 @@ for (const backend of testBackends()) {
 
     test('a purge on another subject does not drop the claim', async () => {
       await call('put_page', { slug: 'meetings/run-1', content: transcript('Run 1') });
+      await call('put_page', { slug: 'people/alice-example', content: '---\ntype: person\ntitle: Alice Example\n---\nNotes.\n' });
       await purge(PURGED, 'people/bob-example');
-      const result = await extract(['meetings/run-1'], { 'meetings/run-1': [KEPT, PURGED] });
+      const result = await extract(['meetings/run-1'], { 'meetings/run-1': [KEPT, PURGED] }, 'people/alice-example');
       expect(result.facts_inserted).toBe(2);
       expect(result.facts_skipped_purged ?? 0).toBe(0);
       expect(await active('meetings/run-1')).toEqual([KEPT, PURGED]);
+    });
+
+    test('a claim extracted without a subject is dropped and counted when it was purged for anyone', async () => {
+      await call('put_page', { slug: 'meetings/run-1', content: transcript('Run 1') });
+      await purge(PURGED, 'people/bob-example');
+      const result = await extract(['meetings/run-1'], { 'meetings/run-1': [KEPT, PURGED] });
+      expect(result.facts_inserted).toBe(1);
+      expect(result.facts_skipped_purged).toBe(1);
+      expect(await active('meetings/run-1')).toEqual([KEPT]);
     });
 
     test('a managed batch publishes every page, the purged claim dropped', async () => {
