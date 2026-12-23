@@ -6,7 +6,8 @@
  * from and every place its marker went. The push then goes. drainSpool moves entries into the store under the same id
  * (maintenance and a publish that has the database both run it); an entry stays until the store holds it. A value the
  * store already holds under another id (a redaction elsewhere sealed it first) cannot take a second row, so its file
- * stays and gbrain secrets reveal reads it from here.
+ * stays and gbrain secrets reveal reads it from here. The store then records that id with the value's places, so another
+ * host of the same brain knows what a marker that carries it stands for.
  *
  * A publish seals here first, always: it runs without the database (a child process, or a PGLite brain the owner
  * holds), and the owner drains the spool right after the push. Values the owner restored (store status `allowed`) are
@@ -18,7 +19,10 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFile
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { gbrainPath } from '../config.ts';
+import { flushDirectory, flushFile } from '../fs-durable.ts';
+import { ledgerLocation } from '../git/commit-ledger.ts';
 import { opError } from '../ops/contract.ts';
+import { readManagedMode } from '../persistence/managed-mode.ts';
 import { currentKey, keyById, macKeyOf } from './keyring.ts';
 
 export const spoolDir = () => gbrainPath('secret-store', 'spool');
@@ -28,6 +32,8 @@ export interface SpoolOccurrence { commit: string | null; path: string | null; l
 export interface SpoolEntry {
   v: 1; id: string; root: string; source_id: string | null; rule: string; key_id: string; nonce: string; tag: string; ciphertext: string;
   value_mac: string; occurrences: SpoolOccurrence[]; created_at: string; duplicate_of?: string;
+  /** The store names this id as another one of `duplicate_of` (absent: an older version found the duplicate). */
+  alias_stored?: true;
 }
 
 const aad = (id: string, root: string, rule: string) => Buffer.from(`gbrain-secret-spool-v1\0${id}\0${root}\0${rule}`);
@@ -43,11 +49,29 @@ export function readSpool(): SpoolEntry[] {
   });
 }
 
+/** The store's id for an id a marker names: a publish's marker carries its spool id, also when the store held the value under another. */
+export async function storedIdOf(engine: BrainEngine, id: string): Promise<string> {
+  const here = readSpool().find(entry => entry.id === id)?.duplicate_of;
+  if (here) return here;
+  const [row] = await engine.executeRaw<{ entry_id: string }>('SELECT entry_id FROM secret_store_occurrence WHERE created_by=$1 LIMIT 1', [aliasNote(id)]);
+  return row?.entry_id ?? id;
+}
+const SPOOLED = 'publish redact (spooled)', aliasNote = (id: string) => `${SPOOLED} as ${id}`;
+
+/** Every id a marker of the stored entry can carry. */
+export async function idsOf(engine: BrainEngine, id: string): Promise<string[]> {
+  const rows = await engine.executeRaw<{ created_by: string }>('SELECT DISTINCT created_by FROM secret_store_occurrence WHERE entry_id=$1', [id]);
+  const stored = rows.flatMap(row => /^publish redact \(spooled\) as (ss_[0-9a-f]{12})$/.exec(row.created_by)?.[1] ?? []);
+  return [...new Set([id, ...stored, ...readSpool().flatMap(entry => entry.duplicate_of === id ? [entry.id] : [])])];
+}
+
 function writeEntry(entry: SpoolEntry): void {
   mkdirSync(spoolDir(), { recursive: true, mode: 0o700 });
   const tmp = `${fileOf(entry.id)}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+  flushFile(tmp);
   renameSync(tmp, fileOf(entry.id));
+  flushDirectory(spoolDir(), { bestEffort: true });
 }
 
 /**
@@ -55,11 +79,16 @@ function writeEntry(entry: SpoolEntry): void {
  * when no file can be written (D9a: the caller holds the push).
  */
 export function spoolValue(input: { root: string; sourceId: string | null; rule: string; value: string }): string {
+  return spoolOnce(input).id;
+}
+
+/** `spoolValue` with the rule the entry was first sealed under, which every marker naming it carries. */
+export function spoolOnce(input: { root: string; sourceId: string | null; rule: string; value: string }): { id: string; rule: string } {
   try {
     const key = currentKey({ create: true })!;
     const mac = macOf(key.key, input.value);
     const found = readSpool().find(entry => entry.root === input.root && entry.key_id === key.id && entry.value_mac === mac);
-    if (found) return found.id;
+    if (found) return { id: found.id, rule: found.rule };
     const id = `ss_${randomBytes(6).toString('hex')}`;
     const nonce = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', key.key, nonce, { authTagLength: 16 });
@@ -67,7 +96,7 @@ export function spoolValue(input: { root: string; sourceId: string | null; rule:
     const ciphertext = Buffer.concat([cipher.update(input.value, 'utf8'), cipher.final()]);
     writeEntry({ v: 1, id, root: input.root, source_id: input.sourceId, rule: input.rule, key_id: key.id, nonce: nonce.toString('base64'),
       tag: cipher.getAuthTag().toString('base64'), ciphertext: ciphertext.toString('base64'), value_mac: mac, occurrences: [], created_at: new Date().toISOString() });
-    return id;
+    return { id, rule: input.rule };
   } catch (error) {
     if ((error as { code?: string }).code === 'secret_store_key_missing') throw error;
     throw opError('secret_store_unwritable', `Neither the secret store nor its local spool (${spoolDir()}) could keep an original value, so nothing was redacted or pushed.`,
@@ -75,21 +104,56 @@ export function spoolValue(input: { root: string; sourceId: string | null; rule:
   }
 }
 
-/** Mirrors the store's restored values (key id and value MAC, never a value) for publishes without the database. */
+/** One restored value in allowed.json. `repo`: the Git common dir of that source's checkout here, null without one (absent: an older version wrote the row). */
+interface AllowedRow { key_id: string; value_mac: string; repo?: string | null }
+
+/** Mirrors the store's restored values (key id, value MAC and the source's repository, never a value) for publishes without the database. */
 export async function refreshAllowedCache(engine: BrainEngine): Promise<void> {
-  const rows = await engine.executeRaw<{ key_id: string; value_mac: string }>("SELECT key_id,value_mac FROM secret_store WHERE status='allowed' ORDER BY key_id,value_mac");
+  const rows = await engine.executeRaw<{ key_id: string; value_mac: string; source_id: string }>("SELECT key_id,value_mac,source_id FROM secret_store WHERE status='allowed' ORDER BY key_id,value_mac,source_id");
+  const repos = new Map<string, string | null>();
+  if (rows.length) {
+    // The root a restore on this machine writes to, so another host's checkout path never names a repository here.
+    const { pageFileRoot } = await import('./restore-files.ts');
+    const managed = await readManagedMode(engine, { refusal: { subject: 'secrets restore' } });
+    for (const id of new Set(rows.map(row => row.source_id))) {
+      const root = await pageFileRoot(engine, id, managed);
+      repos.set(id, root ? ledgerLocation(root)?.common ?? null : null);
+    }
+  }
   mkdirSync(gbrainPath('secret-store'), { recursive: true, mode: 0o700 });
   const tmp = `${allowedFile()}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(rows.map(r => ({ key_id: r.key_id, value_mac: r.value_mac })))}\n`, { mode: 0o600 });
+  writeFileSync(tmp, `${JSON.stringify(rows.map((r): AllowedRow => ({ key_id: r.key_id, value_mac: r.value_mac, repo: repos.get(r.source_id) ?? null })))}\n`, { mode: 0o600 });
   renameSync(tmp, allowedFile());
 }
 
-/** True when the owner restored this value (the allowed.json mirror); false when there is no mirror. */
-export function allowedLocally(value: string): boolean {
-  let rows: Array<{ key_id: string; value_mac: string }> = [];
-  try { rows = JSON.parse(readFileSync(allowedFile(), 'utf8')); } catch { return false; }
-  return Array.isArray(rows) && rows.some(row => { const key = keyById(row.key_id); return key !== null && macOf(key, value) === row.value_mac; });
+/** Whether a value is one of the allowed.json rows `takes` accepts, for many values: the mirror and its keys are read once, at the first call. */
+function allowedMatcher(takes: (row: AllowedRow) => boolean): (value: string) => boolean {
+  let macs: Array<{ key: Buffer; mac: string }> | null = null;
+  const read = () => {
+    let rows: AllowedRow[] = [];
+    // silent-read-ok: without the mirror nothing counts as restored, so a push still hides the value
+    try { rows = JSON.parse(readFileSync(allowedFile(), 'utf8')); } catch { return []; }
+    const keys = new Map<string, Buffer | null>();
+    return !Array.isArray(rows) ? [] : rows.filter(takes).flatMap(row => {
+      if (!keys.has(row.key_id)) keys.set(row.key_id, keyById(row.key_id));
+      const key = keys.get(row.key_id);
+      return key ? [{ key, mac: row.value_mac }] : [];
+    });
+  };
+  return value => (macs ??= read()).some(row => macOf(row.key, value) === row.mac);
 }
+
+/**
+ * Whether the owner restored a value in a source of the repository that holds `root`. A row that names no repository
+ * counts only with `unplaced`: a redaction leaves such a value alone, and a push check does not accept it.
+ */
+export function restoredMatcher(root: string, opts: { unplaced?: boolean } = {}): (value: string) => boolean {
+  let repo: string | undefined;
+  return allowedMatcher(row => row.repo === undefined ? opts.unplaced === true : row.repo !== null && row.repo === (repo ??= ledgerLocation(root)?.common ?? ''));
+}
+
+/** True when the owner restored this value in any source (the allowed.json mirror); false when there is no mirror. */
+export const allowedLocally = (value: string): boolean => allowedMatcher(() => true)(value);
 
 /** Adds occurrences (the rebuilt commit and path a marker landed in) to a spooled entry. */
 export function addSpoolOccurrences(id: string, occurrences: SpoolOccurrence[]): void {
@@ -120,6 +184,23 @@ export function openSpooled(id: string): { entry: SpoolEntry; value: string } | 
   }
 }
 
+/** Names every duplicate's id in the store where the drain that found it could not (an older version, or a publish cut short). */
+async function storeAliases(engine: BrainEngine): Promise<void> {
+  for (const entry of readSpool()) {
+    if (!entry.duplicate_of || entry.alias_stored) continue;
+    const [o] = entry.occurrences;
+    const named = await engine.executeRaw(`WITH entry AS (SELECT id, source_id FROM secret_store WHERE id=$1),
+      named AS (UPDATE secret_store_occurrence SET created_by=$2 WHERE entry_id=$1 AND created_by=$3
+        AND commit_sha IS NOT DISTINCT FROM $5 AND path IS NOT DISTINCT FROM $6 AND line IS NOT DISTINCT FROM $7::integer RETURNING 1),
+      added AS (INSERT INTO secret_store_occurrence (entry_id,source_id,field,origin,commit_sha,path,line,created_by)
+      SELECT id,source_id,$4,'publish_rebuild',$5,$6,$7::integer,$2 FROM entry WHERE NOT EXISTS (SELECT 1 FROM named)
+        AND NOT EXISTS (SELECT 1 FROM secret_store_occurrence x WHERE x.entry_id=$1 AND x.created_by=$2))
+      SELECT 1 FROM entry`,
+    [entry.duplicate_of, aliasNote(entry.id), SPOOLED, o?.field ?? 'git', o?.commit ?? null, o?.path ?? null, o?.line ?? null]);
+    if (named.length) writeEntry({ ...entry, alias_stored: true });
+  }
+}
+
 /**
  * Moves every spooled entry whose checkout a source of this brain uses into the store under its own id, with its
  * occurrences, and deletes the file. Returns how many moved and how many stay (a key this host lacks, a checkout no
@@ -127,6 +208,7 @@ export function openSpooled(id: string): { entry: SpoolEntry; value: string } | 
  */
 export async function drainSpool(engine: BrainEngine): Promise<{ moved: number; remaining: number }> {
   const entries = readSpool().filter(entry => !entry.duplicate_of);
+  await storeAliases(engine).catch(() => undefined);
   if (!entries.length) return { moved: 0, remaining: 0 };
   await refreshAllowedCache(engine).catch(() => undefined);
   const { sealWithId, recordOccurrence, entryRow, openEntry } = await import('./store.ts');
@@ -141,14 +223,14 @@ export async function drainSpool(engine: BrainEngine): Promise<{ moved: number; 
     const outcome = await sealWithId(engine, { id: entry.id, sourceId, rule: entry.rule, value: opened.value });
     if (outcome.kind === 'duplicate') {
       for (const o of entry.occurrences) {
-        await recordOccurrence(engine, { entryId: outcome.existing, sourceId, field: o.field, origin: 'publish_rebuild', commit: o.commit, path: o.path, line: o.line, createdBy: 'publish redact (spooled)' });
+        await recordOccurrence(engine, { entryId: outcome.existing, sourceId, field: o.field, origin: 'publish_rebuild', commit: o.commit, path: o.path, line: o.line, createdBy: aliasNote(entry.id) });
       }
-      writeEntry({ ...entry, duplicate_of: outcome.existing });
+      writeEntry({ ...entry, duplicate_of: outcome.existing, ...(entry.occurrences.length ? { alias_stored: true as const } : {}) });
       continue;
     }
     if (outcome.kind === 'inserted') {
       for (const o of entry.occurrences) {
-        await recordOccurrence(engine, { entryId: entry.id, sourceId, field: o.field, origin: 'publish_rebuild', commit: o.commit, path: o.path, line: o.line, createdBy: 'publish redact (spooled)' });
+        await recordOccurrence(engine, { entryId: entry.id, sourceId, field: o.field, origin: 'publish_rebuild', commit: o.commit, path: o.path, line: o.line, createdBy: SPOOLED });
       }
     }
     // The file goes only once the store row reads back and opens to the same original.

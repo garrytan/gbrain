@@ -15,9 +15,9 @@
  * rows that hold a value are deleted and the projection is rebuilt from the
  * redacted body (vectors of unchanged chunk texts are kept); derivation rows and
  * view digests that may hold one are deleted. Fact and take vectors of a
- * rewritten row are cleared. History is kept: page versions, retained segmented
- * generations, write receipts and Git are not rewritten, and the preview counts
- * the retained versions.
+ * rewritten row are cleared. Inline retained versions get the same markers.
+ * Retained segmented generations, write receipts and Git are not rewritten, and
+ * the preview counts the retained versions.
  *
  * Nothing is published: no journal admission, no Git effect, no file write, and
  * a sync hold on the page stays as it is, so a held page is redacted where it is
@@ -54,7 +54,8 @@ import { isQuarantined } from '../quarantine.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { contentHash } from '../utils.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
-import { redactFields, residualMatches, resolveSecretRules, spanCounts, type FieldRedaction, type SecretRuleSet } from '../secret-spans.ts';
+import { planRedaction } from '../secret-scan.ts';
+import { copySpans, outsideMarkers, redactFields, residualMatches, resolveSecretRules, spanCounts, type FieldRedaction, type SecretRuleSet } from '../secret-spans.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { allowedMatcher, markerOf, recordOccurrence, seal } from '../secret-store/store.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairScope } from './core.ts';
@@ -289,13 +290,28 @@ function changeDetail(page: PlannedPage): string {
     + `; originals kept in the secret store; ${page.versions} retained version(s) get the same markers`;
 }
 
-/** The secret values of one page's spans, kept in memory only: chunk and derivation rows holding one are deleted. */
-function valuesOf(planned: Planned): string[] {
-  const values = new Set<string>();
+type Copies = (text: string) => Array<{ start: number; end: number; rule: string }>;
+
+/**
+ * The page's values in another stored text (a chunk, a derivation, a retained version): a whole credential wherever it
+ * stands, a part of a longer match (the `@` after a key in a URL) only where the scanner claims it there too. Matched
+ * here, never in SQL.
+ */
+function copiesOf(planned: Planned, rules: SecretRuleSet): Copies {
+  const values = new Set<string>(), known = new Map<string, string>();
   planned.results.forEach((result, index) => {
-    for (const span of result.spans) values.add(planned.read.fields[index]!.text.slice(span.start, span.end));
+    for (const span of result.spans) {
+      const value = planned.read.fields[index]!.text.slice(span.start, span.end);
+      values.add(value);
+      if (!span.part && !known.has(value)) known.set(value, span.rule);
+    }
   });
-  return [...values];
+  const all = [...values];
+  return text => {
+    if (!all.some(value => text.includes(value))) return [];
+    const own = planRedaction(text, rules.scan).claimed.map(claim => ({ start: claim.abs, end: claim.end, rule: claim.pattern }));
+    return copySpans(text, outsideMarkers(text, own).filter(span => values.has(text.slice(span.start, span.end))), known);
+  };
 }
 
 async function* once(text: string): AsyncIterable<Uint8Array> { if (text) yield Buffer.from(text, 'utf8'); }
@@ -303,8 +319,8 @@ async function* once(text: string): AsyncIterable<Uint8Array> { if (text) yield 
 const receiptKey = (hash: string, pageId: number) => `${hash}:${pageId}`;
 const audit = createAuditWriter<{ ts: string } & Json>({ featureName: 'secret-spans', errorLabel: 'secret-spans-audit', errorTrailer: '; repair continues', fileMode: 0o600 });
 
-/** Rewrites one page's changed fields in the caller's transaction; `unsealed`: a segmented body whose projection is built after commit. */
-async function writePage(tx: BrainEngine, planned: Planned): Promise<{ unsealed: boolean }> {
+/** Rewrites one page's changed fields in the caller's transaction. `holds`: a derived row to drop. `unsealed`: a segmented body whose projection is built after commit. */
+async function writePage(tx: BrainEngine, planned: Planned, holds: (text: string) => boolean): Promise<{ unsealed: boolean }> {
   const { page, text } = planned.read;
   const fieldOf = (index: number) => planned.read.fields[index]!;
   const next = new Map(planned.results.map(result => [result.key, result.next]));
@@ -353,11 +369,9 @@ async function writePage(tx: BrainEngine, planned: Planned): Promise<{ unsealed:
   }
   // Rows holding a value are matched here, never in SQL, so no secret is ever sent as a statement parameter (which a
   // server's slow-statement log would keep).
-  const values = valuesOf(planned);
-  const holds = (text: string | null | undefined) => !!text && values.some(value => text.includes(value));
   if (page.body_storage !== 'segmented') {
     const chunks = await listChunkTextsForRedaction(tx, page.id);
-    const doomed = chunks.filter(chunk => holds(chunk.chunk_text) || holds(chunk.doc_comment)).map(chunk => Number(chunk.id));
+    const doomed = chunks.filter(chunk => holds(chunk.chunk_text) || holds(chunk.doc_comment ?? '')).map(chunk => Number(chunk.id));
     if (doomed.length) await deleteChunksByIds(tx, doomed);
     await queuePageProjection(tx, page.source_id, page.slug, 'secret_spans');
   }
@@ -376,7 +390,7 @@ async function writePage(tx: BrainEngine, planned: Planned): Promise<{ unsealed:
  * and gives the page's inline retained versions the same markers, so the database holds the value only in the store.
  * Runs in the caller's transaction after the plan was rechecked; the proof already ran on the planned spans.
  */
-async function bindToStore(tx: BrainEngine, planned: Planned, createdBy: string, origin: 'repair' | 'publish_rebuild' = 'repair'): Promise<{ entries: Map<string, { id: string; rule: string }>; versions: number; segmented_versions: number }> {
+async function bindToStore(tx: BrainEngine, planned: Planned, copies: Copies, createdBy: string, origin: 'repair' | 'publish_rebuild' = 'repair'): Promise<{ entries: Map<string, { id: string; rule: string }>; versions: number; segmented_versions: number }> {
   const { page } = planned.read;
   const entries = new Map<string, { id: string; rule: string }>();
   for (const [index, result] of planned.results.entries()) {
@@ -388,10 +402,10 @@ async function bindToStore(tx: BrainEngine, planned: Planned, createdBy: string,
       const value = text.slice(span.start, span.end);
       let entry = entries.get(value);
       if (!entry) {
-        entry = { id: (await seal(tx, { sourceId: page.source_id, rule: span.rule, value })).id, rule: span.rule };
+        entry = await seal(tx, { sourceId: page.source_id, rule: span.rule, value });
         entries.set(value, entry);
       }
-      parts.push(text.slice(at, span.start), markerOf(span.rule, entry.id));
+      parts.push(text.slice(at, span.start), markerOf(entry.rule, entry.id));
       at = span.end;
     }
     parts.push(text.slice(at));
@@ -401,10 +415,15 @@ async function bindToStore(tx: BrainEngine, planned: Planned, createdBy: string,
         preFieldSha256: result.old_sha256, createdBy });
     }
   }
-  // Retained versions: every stored copy of a value becomes its marker (longest value first, so a value inside another
-  // keeps the longer one's marker). Matched here, never in SQL.
-  const ordered = [...entries].sort((a, b) => b[0].length - a[0].length);
-  const swap = (text: string) => ordered.reduce((out, [value, entry]) => out.split(value).join(markerOf(entry.rule, entry.id)), text);
+  const swap = (text: string) => {
+    let out = '', at = 0;
+    for (const span of copies(text)) {
+      const entry = entries.get(text.slice(span.start, span.end))!;
+      out += text.slice(at, span.start) + markerOf(entry.rule, entry.id);
+      at = span.end;
+    }
+    return out + text.slice(at);
+  };
   let versions = 0, segmented = 0;
   for (const row of await listVersionBodiesForRedaction(tx, page.id)) {
     if (row.body_storage === 'segmented') { segmented++; continue; }
@@ -427,32 +446,25 @@ async function bindToStore(tx: BrainEngine, planned: Planned, createdBy: string,
  * redaction rewrites) and rebuilds what derives from them. Returns how many markers were replaced, or why the page
  * could not be read. The caller holds the transaction and decides which markers may be restored.
  */
-export async function restoreMarkersOnPage(tx: BrainEngine, sourceId: string, slug: string, originals: ReadonlyMap<string, string>): Promise<{ replaced: number; fields: string[]; unsealed: boolean; storage: string } | Refusal> {
+export async function restoreMarkersOnPage(tx: BrainEngine, sourceId: string, slug: string, marker: RegExp, original: string): Promise<{ replaced: number; fields: string[]; unsealed: boolean; storage: string } | Refusal> {
   await tx.lockPageKeys([{ sourceId, slug }]);
   const read = await readFields(tx, sourceId, slug);
   if (typeof read === 'string') return read;
-  const markers = [...originals.keys()];
   let replaced = 0;
   const results: FieldRedaction[] = read.fields.map(field => {
     const spans: FieldRedaction['spans'] = [];
     let next = '', at = 0;
-    for (;;) {
-      let best = -1, which = '';
-      for (const marker of markers) {
-        const pos = field.text.indexOf(marker, at);
-        if (pos !== -1 && (best === -1 || pos < best)) { best = pos; which = marker; }
-      }
-      if (best === -1) break;
-      spans.push({ start: best, end: best + which.length, rule: 'restore', echo: false });
-      next += field.text.slice(at, best) + originals.get(which)!;
-      at = best + which.length;
+    for (const hit of field.text.matchAll(marker)) {
+      spans.push({ start: hit.index, end: hit.index + hit[0].length, rule: 'restore', echo: false });
+      next += field.text.slice(at, hit.index) + original;
+      at = hit.index + hit[0].length;
     }
     next += field.text.slice(at);
     replaced += spans.length;
     return { key: field.key, next: spans.length ? next : field.text, spans, old_sha256: '', new_sha256: '', spans_sha256: '', proven: true };
   });
   if (!replaced) return { replaced: 0, fields: [], unsealed: false, storage: read.page.body_storage };
-  const { unsealed } = await writePage(tx, { read, results, digest: '' });
+  const { unsealed } = await writePage(tx, { read, results, digest: '' }, text => text.search(marker) !== -1);
   return { replaced, fields: results.filter(r => r.spans.length).map(r => r.key), unsealed, storage: read.page.body_storage };
 }
 
@@ -534,8 +546,9 @@ export async function redactPageForPublish(engine: BrainEngine, sourceId: string
       if (!changedOf(planned).length) return { outcome: 'clean' };
       const refusal = await planRefusal(tx, planned);
       if (refusal) return { outcome: refusal };
-      const bound = await bindToStore(tx, planned, 'publish redact', 'publish_rebuild');
-      const { unsealed } = await writePage(tx, planned);
+      const copies = copiesOf(planned, rules);
+      const bound = await bindToStore(tx, planned, copies, 'publish redact', 'publish_rebuild');
+      const { unsealed } = await writePage(tx, planned, text => copies(text).length > 0);
       audit.log({ ts: new Date().toISOString(), kind: 'publish-redact', source_id: sourceId, slug, page_id: read.page.id, store_entries: [...bound.entries.values()].map(entry => entry.id).sort(),
         fields: changedOf(planned).map(result => result.key), versions_redacted: bound.versions });
       return { outcome: 'redacted', unsealed, storage: read.page.body_storage };
@@ -633,8 +646,9 @@ export const secretSpansRepair: RepairHandler = {
           if (read.page.id !== page.id || planned.digest !== page.digest) return { refused: 'changed_since_preview' };
           const refusal = await planRefusal(tx, planned);
           if (refusal) return { refused: refusal };
-          const bound = await bindToStore(tx, planned, 'repair secret-spans');
-          const { unsealed } = await writePage(tx, planned);
+          const copies = copiesOf(planned, rules);
+          const bound = await bindToStore(tx, planned, copies, 'repair secret-spans');
+          const { unsealed } = await writePage(tx, planned, text => copies(text).length > 0);
           const [after] = await tx.executeRaw<{ revision: string }>('SELECT knowledge_revision::text AS revision FROM pages WHERE id=$1', [page.id]);
           const receipt = { kind: 'secret-spans', hash, source_id: page.source_id, slug: page.slug, page_id: page.id, revision_before: page.revision,
             revision_after: after?.revision ?? null, rules: rules.rules, fields: changedOf(planned).map(result => ({ key: result.key, old_fp: result.old_sha256.slice(0, 16),

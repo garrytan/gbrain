@@ -5,7 +5,7 @@
  * when DATABASE_URL is set.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -100,6 +100,36 @@ describe('secret store on a repo-less brain', () => {
       await engine.executeRaw("UPDATE secret_store SET rule='openai' WHERE id=$1", [a.id]);
       await engine.executeRaw("UPDATE secret_store SET key_id='0000000000000000' WHERE id=$1", [a.id]);
       await expect(reveal(engine, a.id, 'test')).rejects.toMatchObject({ code: 'secret_store_key_missing' });
+      await engine.executeRaw('DELETE FROM secret_store');
+    }
+  }));
+
+  const posix = process.platform !== 'win32';
+  const damages: Array<[string, (file: string) => void]> = [
+    ['empty', (file) => writeFileSync(file, '')],
+    ['cut short', (file) => writeFileSync(file, readFileSync(file, 'utf8').slice(0, 10))],
+    ...(posix ? [['readable by other users', (file: string) => chmodSync(file, 0o644)] as [string, (file: string) => void]] : []),
+    ['gone', (file) => rmSync(file)],
+  ];
+  for (const [damage, apply] of damages) test(`#13547 importing the escrow copy of a key whose file is ${damage} makes the original readable again`, () => withEnv({ GBRAIN_HOME: freshHome(), GBRAIN_SECRET_STORE_KEY: undefined }, async () => {
+    for (const { name, engine } of engines) {
+      const { id, key_id: keyId } = await seal(engine, { sourceId: 'default', rule: 'openai', value: OPENAI });
+      const file = join(keyringDir(), `${keyId}.key`);
+      const escrow = exportKeyEscrow(keyId, 'correct horse battery staple');
+      apply(file);
+      await expect(reveal(engine, id, 'test')).rejects.toMatchObject({ code: 'secret_store_key_missing' });
+      const damaged = existsSync(file) ? readFileSync(file, 'utf8') : null;
+      expect(() => importKeyEscrow(escrow, 'wrong passphrase here')).toThrow(/passphrase/i);
+      expect(existsSync(file) ? readFileSync(file, 'utf8') : null, name).toBe(damaged);
+
+      expect(importKeyEscrow(escrow, 'correct horse battery staple')).toBe(keyId);
+      expect((await reveal(engine, id, 'test')).value, name).toBe(OPENAI);
+      expect(keyringStatus().keys).toEqual([{ id: keyId, readable: true, mode_ok: true }]);
+      const before = statSync(file);
+      if (posix) expect(before.mode & 0o777).toBe(0o600);
+      importKeyEscrow(escrow, 'correct horse battery staple');
+      const after = statSync(file);
+      expect([after.ino, after.mtimeMs], name).toEqual([before.ino, before.mtimeMs]);
       await engine.executeRaw('DELETE FROM secret_store');
     }
   }));

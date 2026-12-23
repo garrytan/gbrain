@@ -2,9 +2,10 @@
  * The secret store's keys (GST-2988). A key never enters the database, the repository or a backup bucket.
  *
  * Self-hosted brains keep a keyring at `~/.gbrain/secret-store/keys/<key_id>.key` (32 random bytes, base64, mode
- * 0600) with `current` naming the key new entries use. A key file is created exclusively and never overwritten:
- * when the current key is missing, unreadable or readable by others, a new key is added and becomes current, and the
- * old file stays where it is, so entries it sealed read again once it is fixed or its escrow copy is imported.
+ * 0600) with `current` naming the key new entries use. When the current key is missing, unreadable or readable by
+ * others, a new key is added and becomes current, and the old file stays where it is, so entries it sealed read again
+ * once it is fixed or its escrow copy is imported. Only that import replaces a key file, with the key the file is
+ * named after, and only while this host cannot use the file (#13547).
  * `GBRAIN_SECRET_STORE_KEY` (32 bytes, base64) overrides the keyring for containers, fleets that share one database
  * and hosted deployments; with it set, the keyring is never written.
  *
@@ -14,7 +15,7 @@
  * N=2^15, r=8, p=1, AES-256-GCM; the parameters of src/core/creds/export.ts).
  */
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, scryptSync } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { atomicWriteFileSync } from '../atomic-write.ts';
@@ -67,16 +68,22 @@ function currentId(): string | null {
   } catch { return null; }
 }
 
-/** Writes a new key file exclusively (never over an existing file) and points `current` at it. */
+/**
+ * Writes a key's file unless the file already gives that key. A file is named after its own key, so one this host
+ * cannot use (empty, cut short, readable by others) holds nothing else. On disk before the caller goes on: the
+ * originals a key seals leave their pages next.
+ */
+function installKeyFile(id: string, key: Buffer): void {
+  if (readKeyFile(id)) return;
+  atomicWriteFileSync(join(keyringDir(), `${id}.key`), `${key.toString('base64')}\n`, { mode: 0o600 });
+}
+
+/** Writes a new key's file and points `current` at it. */
 function addKey(key: Buffer): string {
   const dir = keyringDir();
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const id = keyIdOf(key);
-  const file = join(dir, `${id}.key`);
-  if (!existsSync(file)) {
-    const fd = openSync(file, 'wx', 0o600);
-    try { writeSync(fd, `${key.toString('base64')}\n`); } finally { closeSync(fd); }
-  }
+  installKeyFile(id, key);
   atomicWriteFileSync(join(dir, 'current'), `${id}\n`);
   return id;
 }
@@ -146,7 +153,7 @@ export function escrowExported(): Set<string> {
   try { return new Set(readdirSync(keyringDir()).filter(name => /^[0-9a-f]{16}\.escrowed$/.test(name)).map(name => name.slice(0, 16))); } catch { return new Set(); }
 }
 
-/** Adds an escrowed key to the keyring (never over an existing file) and returns its id; it becomes current only when none is. */
+/** Puts an escrowed key in the keyring, over a file of that key this host cannot use, and returns its id; it becomes current only when none is. */
 export function importKeyEscrow(escrow: KeyEscrow, passphrase: string): string {
   if (escrow?.kind !== ESCROW_KIND || escrow.version !== 1 || !KEY_ID.test(escrow.key_id)) {
     throw opError('invalid_params', 'Not a gbrain secret-store key escrow file; nothing was imported.', 'Pass the file gbrain secrets key export wrote.');
@@ -163,11 +170,7 @@ export function importKeyEscrow(escrow: KeyEscrow, passphrase: string): string {
   if (key.length !== KEY_BYTES || keyIdOf(key) !== escrow.key_id) throw opError('invalid_params', 'The escrow file holds a different key than it names; nothing was imported.', 'Use the original file gbrain secrets key export wrote.');
   const dir = keyringDir();
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = join(dir, `${escrow.key_id}.key`);
-  if (!existsSync(file)) {
-    const fd = openSync(file, 'wx', 0o600);
-    try { writeSync(fd, `${key.toString('base64')}\n`); } finally { closeSync(fd); }
-  }
+  installKeyFile(escrow.key_id, key);
   if (!currentId()) atomicWriteFileSync(join(dir, 'current'), `${escrow.key_id}\n`);
   return escrow.key_id;
 }

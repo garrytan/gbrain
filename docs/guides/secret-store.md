@@ -44,21 +44,35 @@ That file and the `secret-spans` audit log are mode 0600, and a looser existing 
 ## A false positive
 
 ```bash
-gbrain secrets restore <id>                         # preview: the pages that get the original back
+gbrain secrets restore <id>                         # preview: the pages and files that get the original back
 gbrain secrets restore <id> --apply --expect <hash>  # put it back
 ```
 
 The restore replaces the marker with the exact original on every page where the redactor recorded it, rebuilds those
 pages' search chunks, and marks the entry `allowed`, so later redactions leave that value alone.
 
+A publish redaction also puts its marker in the page's Markdown file, so the restore finishes that file too:
+
+- **Nothing else changed in the file:** the original goes back byte for byte. Where gbrain doesn't commit pages itself,
+  the restore prints the `gbrain git commit-push` command that commits the file, and the place where it keeps the file as
+  it was, in case an editor was still writing to it. Delete that copy once you don't need it. On a disk without hard links
+  the file stays as it is, and the restore says how to finish it.
+- **The file holds other edits:** it stays exactly as it is. The restore names the file, says why, and prints the step
+  that finishes it. Do that before the next sync, because importing the file would bring the marker back.
+- **The checkout is on another machine:** the restore says so. Run the same command there to finish the files.
+
+The next push may carry that exact value. Any other secret in the same push, a longer one that contains the value
+included, is still redacted. If a page was already stuck because an earlier version restored only the database, run
+`gbrain secrets restore <id>` again: the preview lists the file and `--apply` finishes it.
+
 ## Keys
 
 Each host keeps a keyring at `~/.gbrain/secret-store/keys/`: one `<key_id>.key` file per key (mode 0600) and
 `current`, the key new entries use. The first redaction makes the key; there is nothing to set up.
 
-- A key file is never overwritten. If the current key is missing, unreadable or readable by other users, gbrain adds a
-  new key and carries on; entries sealed with the old key read again once its file is fixed or its escrow copy is
-  imported.
+- If the current key is missing, unreadable or readable by other users, gbrain adds a new key, leaves the old file in
+  place and carries on. Entries sealed with the old key read again once its file is fixed or its escrow copy is
+  imported. Only that import replaces a key file, and only one this host cannot use.
 - `GBRAIN_SECRET_STORE_KEY` (the base64 of 32 random bytes, for example `openssl rand -base64 32`) replaces the
   keyring. Use it for containers and for several hosts that share one database, so every host seals with the same key.
 - `gbrain secrets key status` lists the keys this host can read and any key entries need that it lacks
@@ -86,7 +100,8 @@ commits. This covers `gbrain git commit-push`, a managed worktree's page-write b
 publish. The details, and what is held back instead, are in
 [shared-checkout-git.md](shared-checkout-git.md#publish_secret_redacted).
 
-- Only the scanner's named rules redact. A value you restored with `gbrain secrets restore` is left alone.
+- Only the scanner's named rules redact. A value you restored with
+  `gbrain secrets restore` is left alone in the repository of the source you restored it in, and hidden in any other.
 - A reader of the remote sees `<REDACTED:<rule>:ss_<12 hex>>` in place of each value, in a file and in a commit message
   alike. Only the value is replaced: an AWS key id inside a presigned link becomes the marker and the rest of the URL
   stays, so the link stays readable (it no longer works, and an expired one did not anyway).

@@ -347,6 +347,18 @@ export async function otherSourceOwning(engine: BrainEngine, sourceId: string, p
 }
 
 /**
+ * The folder `resolvePageWriteTarget` gives a source without a `local_path` of its own: under `sync.repo_path`. Null when
+ * that is not a folder on this machine, undefined when no such folder is set up or it is another source's tree.
+ */
+export async function fallbackSourceRoot(engine: BrainEngine, sourceId: string): Promise<string | null | undefined> {
+  const repo = await engine.getConfig('sync.repo_path');
+  if (!repo) return undefined;
+  if (!isHostAbsolutePath(repo) || !existsSync(repo)) return null;
+  const root = sourceId === 'default' ? repo : join(repo, '.sources', sourceId); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- sourceId names a sources row; every file under it passes isWriteTargetContained before a write
+  return existsSync(root) && await otherSourceOwning(engine, sourceId, root) === null ? root : undefined;
+}
+
+/**
  * Compute the ONE file a (source, slug) pair lives in on disk.
  *
  * #2018: pick the disk target so a page is NEVER written into a different

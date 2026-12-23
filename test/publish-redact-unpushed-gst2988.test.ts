@@ -109,6 +109,24 @@ describe('GST-2988 a publish redacts unpushed secrets', () => {
     expect(JSON.stringify(result)).not.toContain(token);
   }, 60_000);
 
+  test('text beside a claimed credential is not rewritten anywhere else in the unpushed files or messages', async () => {
+    const file = 'photos/file_1234567890abcdef.jpg';
+    const plain = `Ask alice@example.com, read https://docs.example/setup and/or docs/usage, ${file}. Due 2026/12/22.`;
+    for (const line of [`Authorization: Bearer ${token}/`, `Authorization: Bearer ${token}.`, `Authorization: Bearer ${token}/${file}`, `git clone https://user:${token}@git.example/a/b`]) {
+      const r = repo();
+      commit(r.root, 'notes.md', `${plain}\n\n${line}\n`, `notes for docs/setup, ${file}. Token ${token}`);
+      commit(r.root, 'other.md', `${plain}\n\n${token}\n`);
+      writeFileSync(join(r.root, 'notes.md'), `local edit: ${plain}\n${plain}\n\n${line}\n${token}\n`);
+      expect((await publish(r)).outcome).toBe('pushed');
+      const local = readFileSync(join(r.root, 'notes.md'), 'utf8');
+      expect(local.split('\n').slice(0, 2)).toEqual([`local edit: ${plain}`, plain]);
+      expect(local).not.toContain(token);
+      for (const path of ['notes.md', 'other.md']) expect(git(r.remote, 'show', `main:${path}`).split('\n')[0]!).toBe(plain);
+      expect(git(r.remote, 'log', '-1', '--format=%s', 'main~1')).toMatch(/^notes for docs\/setup, photos\/file_1234567890abcdef\.jpg\. Token <REDACTED:[a-z_]+:ss_[0-9a-f]{12}>$/);
+      expect(remoteObjects(r)).not.toContain(token);
+    }
+  }, 120_000);
+
   test('a value in a commit message is redacted in the rebuilt message', async () => {
     const r = repo();
     commit(r.root, 'page.md', 'a page\n', `rotate ${token}`);
@@ -602,7 +620,7 @@ for (const [arm, databaseUrl] of [['pglite', undefined], ...(PG_URL ? [['postgre
         const text = readFileSync(file, 'utf8');
         const key = currentKey({ create: false })!;
         const mac = createHmac('sha256', macKeyOf(key.key)).update(token, 'utf8').digest('hex');
-        expect(JSON.parse(text)).toEqual([{ key_id: sealed.key_id, value_mac: mac }]);
+        expect(JSON.parse(text)).toEqual([{ key_id: sealed.key_id, value_mac: mac, repo: null }]);
         expect(text).not.toContain(token);
         expect(text).not.toContain(createHash('sha256').update(token, 'utf8').digest('hex'));
         expect(text).not.toContain(createHmac('sha256', key.key).update(token, 'utf8').digest('hex'));
