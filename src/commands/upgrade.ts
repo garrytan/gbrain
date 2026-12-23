@@ -970,7 +970,6 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
   } catch (e) {
     const { isForeignDatabaseError } = await import('../core/foreign-database-guard.ts');
     if (isForeignDatabaseError(e)) { if (!json) console.error(e.message + (e.suggestion ? '\n' + e.suggestion : '')); process.exit(finishPostUpgrade(json, report, 1, e)); }
-    // Surface the error but don't throw — post-upgrade is best-effort.
     const msg = e instanceof Error ? e.message : String(e);
     console.error(`\napply-migrations failed: ${msg}`);
     console.error(isThinClient(loadConfig())
@@ -1160,7 +1159,6 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
   // workspace hasn't installed yet. No-op when everything is installed.
   try {
     const { printAdvisoryIfRecommended } = await import('../core/skillpack/post-install-advisory.ts');
-    const { VERSION } = await import('../version.ts');
     printAdvisoryIfRecommended({ version: VERSION, context: 'upgrade' });
   } catch {
     // Best-effort cosmetic surface; never block post-upgrade.
