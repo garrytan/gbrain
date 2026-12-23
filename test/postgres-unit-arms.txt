@@ -328,7 +328,6 @@ test/engine-parity/handover-counts-direct.test.ts
 test/engine-parity/handover-reads-direct.test.ts
 test/engine-parity/hidden-exact-identity.test.ts
 test/engine-parity/idle-probe-direct.test.ts
-test/engine-parity/ignored-privacy-label-reads.test.ts
 test/engine-parity/import-command.test.ts
 test/engine-parity/import-path.test.ts
 test/engine-parity/import-writes.test.ts
@@ -347,6 +346,7 @@ test/engine-parity/lifecycle.test.ts
 test/engine-parity/link-evidence-direct.test.ts
 test/engine-parity/link-refresh.test.ts
 test/engine-parity/links.test.ts
+test/engine-parity/live-page-frontmatter-read.test.ts
 test/engine-parity/live-slug-sources-direct.test.ts
 test/engine-parity/managed-sync-statements-direct.test.ts
 test/engine-parity/mcp-lifetime-direct.test.ts
@@ -696,7 +696,6 @@ test/hook-long-sessions.serial.test.ts
 test/hosted-repo-g7b2.test.ts
 test/household-replace-blank-selector.test.ts
 test/identity-backfill-gst3216.test.ts
-test/ignored-privacy-labels.test.ts
 test/image-sync-keeps-attachments.test.ts
 test/imessage-owned-folder.test.ts
 test/import-calls-deleted-page.test.ts
