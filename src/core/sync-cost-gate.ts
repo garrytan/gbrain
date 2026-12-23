@@ -112,18 +112,47 @@ function estimateLanguageTokens(localPath: string, strategy: 'markdown' | 'code'
   return { tokens, files };
 }
 
-/** Sum tokens for an explicit set of repo-relative paths read at live working-tree content. */
-function estimateDeltaTokens(localPath: string, relPaths: string[]): number {
+/** The byte sizes of the files `commit` holds in the source's folder, by their path in that folder; empty when Git can't list them. */
+function committedSizes(localPath: string, commit: string): Map<string, number> {
+  const sizes = new Map<string, number>();
+  try {
+    // `<mode> <type> <object> <size>\t<path>`. No protocol: the size of a blob a partial clone lacks isn't worth a fetch.
+    for (const entry of git(localPath, ['ls-tree', '-r', '-l', '-z', commit], ['protocol.allow=never'], undefined, { silenceStderr: true }).split('\0')) {
+      const tab = entry.indexOf('\t');
+      const size = Number(entry.slice(0, tab).split(/\s+/)[3]);
+      if (tab > 0 && Number.isFinite(size)) sizes.set(entry.slice(tab + 1), size);
+    }
+  } catch { /* silent-read-ok: the estimate then reads the working tree alone, as it did before #13782 */ }
+  return sizes;
+}
+
+/**
+ * Tokens of the changed files a sync to `commit` imports. The gate runs before the pull, so a file whose working copy is
+ * missing or has another size is priced from its size in `commit`, at 4 bytes a token; any other file from its text.
+ * `commit` is null for a detached source, which imports its working tree. Git names changed files from the root of the
+ * repository, and untracked ones from the source's folder (#13782).
+ */
+function estimateDeltaTokens(localPath: string, relPaths: string[], commit: string | null): number {
+  if (!relPaths.length) return 0;
+  const folder = git(localPath, ['rev-parse', '--show-prefix']);
+  const committed = commit === null ? new Map<string, number>() : committedSizes(localPath, commit);
   let tokens = 0;
   for (const rel of relPaths) {
+    if (!rel.startsWith(folder) && commit !== null) continue; // another folder of the same repository
+    const path = rel.startsWith(folder) ? rel.slice(folder.length) : rel;
+    let size = committed.get(path);
+    let text: string | null = null;
     try {
-      const full = join(localPath, rel);
-      const stat = statSync(full);
-      if (stat.size > 5_000_000) continue; // skip large binaries (matches tree walk)
-      tokens += estimateTokens(readFileSync(full, 'utf-8'));
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- `path` is a file Git lists in the source's own folder, read only to count its tokens
+      const full = join(localPath, path);
+      const onDisk = statSync(full).size;
+      size ??= onDisk;
+      if (size === onDisk && size <= 5_000_000) text = readFileSync(full, 'utf-8');
     } catch {
-      // Listed in the diff but unreadable (e.g. since deleted) → 0, like the tree walk.
+      // Not in the working tree: priced by its committed size, or 0 when the commit lacks it too (e.g. since deleted).
     }
+    if (size === undefined || size > 5_000_000) continue; // skip large binaries (matches tree walk)
+    tokens += text === null ? Math.ceil(size / 4) : estimateTokens(text);
   }
   return tokens;
 }
@@ -217,7 +246,7 @@ export interface InlineEstimate {
  *        commits are caught up imports nothing). kind: unchanged
  *   4. last_commit === null (first sync)      → full-tree CEILING. kind: ceiling_first_sync
  *   5. computeSyncDelta ok                    → price added∪modified∪renamed.to
- *        (syncable, live working-tree content); deletes cost 0. kind: delta
+ *        (syncable, as the target commit holds them); deletes cost 0. kind: delta
  *   6. computeSyncDelta unavailable           → full-tree CEILING. kind: ceiling_git_unavailable
  *
  * The delta rung routes through the SAME `computeSyncDelta` the executor uses
@@ -325,7 +354,7 @@ export function estimateInlineNewTokens(
       ...delta.manifest.modified.filter(p => isSyncable(p, syncOpts)),
       ...delta.manifest.renamed.filter(r => isSyncable(r.to, syncOpts)).map(r => r.to),
     ]);
-    tokens += estimateDeltaTokens(localPath, changedPaths);
+    tokens += estimateDeltaTokens(localPath, changedPaths, resolved.detached ? null : resolved.target);
     changedSources++;
     hadDelta = true;
   }
