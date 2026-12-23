@@ -161,10 +161,15 @@ describe('a serve whose models were changed in the brain (gbrain config set, a d
           if (before == null) await engine.unsetConfig(key); else await engine.setConfig(key, before);
           expect(await ask(), `${key} restored`).toBe('result');
         }
-        // A model the cold CLI would reject at connect is not the serve's model either.
-        await engine.setConfig('models.chat', 'unknown/example');
+        // The same name in a form the cold CLI rejects at connect: the cold path must say so.
+        await engine.setConfig('models.expansion', 'unknown:example');
+        await reconfigureGatewayWithEngine(engine);
+        expect(await ask()).toBe('result');
+        await engine.setConfig('models.expansion', 'unknown/example');
         expect(await ask()).toBe(MODEL_SETTINGS_REFUSAL);
-        await engine.unsetConfig('models.chat');
+        await engine.setConfig('models.expansion', 'litellm:model-old');
+        await reconfigureGatewayWithEngine(engine);
+        expect(await ask()).toBe('result');
 
         // Search settings a process keeps from its first search on.
         const merged = await mergedRequestConfig(engine);
