@@ -207,6 +207,7 @@ export const CLI_ROUTING_FLAGS: Record<string, readonly string[]> = {
   'conversation-parser': ['--brain'],
   'core': ['--brain'],
   'correct': ['--brain', '--source'],
+  'custody': ['--brain'],
   'db-repair': ['--brain'],
   'decide': ['--brain'],
   'dedupe': ['--brain'],
