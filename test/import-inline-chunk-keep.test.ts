@@ -10,11 +10,10 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { importFromContent } from '../src/core/import-file.ts';
-import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
 const DIMS = 1536;
 let embedded: string[] = [];
@@ -39,26 +38,32 @@ for (const kind of ['pglite', 'postgres'] as const) {
   const suite = kind === 'postgres' && !process.env.DATABASE_URL ? describe.skip : describe;
   suite(`${kind}: an inline edit keeps unchanged chunk rows`, () => {
     let engine: BrainEngine;
+    let closeEngine: (() => Promise<void>) | undefined;
     const sourceId = `inline-keep-${kind}-${process.pid}`;
 
     beforeAll(async () => {
       resetGateway();
       gateway();
-      engine = kind === 'postgres' ? new PostgresEngine() : new PGLiteEngine();
-      if (kind === 'postgres') assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!);
-      await engine.connect(kind === 'postgres' ? { database_url: process.env.DATABASE_URL! } : {});
-      await engine.initSchema();
+      if (kind === 'postgres') {
+        ({ engine, close: closeEngine } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+      } else {
+        engine = new PGLiteEngine();
+        await engine.connect({});
+        await engine.initSchema();
+      }
       await engine.executeRaw('INSERT INTO sources(id,name) VALUES($1,$1) ON CONFLICT DO NOTHING', [sourceId]);
     }, 120_000);
 
     afterAll(async () => {
       try {
-        await engine.executeRaw('DELETE FROM pages WHERE source_id=$1', [sourceId]);
-        await engine.executeRaw('DELETE FROM sources WHERE id=$1', [sourceId]);
+        if (!closeEngine) {
+          await engine.executeRaw('DELETE FROM pages WHERE source_id=$1', [sourceId]);
+          await engine.executeRaw('DELETE FROM sources WHERE id=$1', [sourceId]);
+        }
       } finally {
         __setEmbedTransportForTests(null);
         resetGateway();
-        await engine.disconnect();
+        await (closeEngine ? closeEngine() : engine.disconnect());
       }
     }, 60_000);
 
