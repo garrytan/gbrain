@@ -8,6 +8,9 @@
  */
 
 import { createHmac, randomBytes } from 'node:crypto';
+import { settleSavedKeyModels } from '../core/ai/gateway.ts';
+import { otherKeyInUseNotice, providerKeyReport, savedKeyWarning } from '../core/ai/saved-key-report.ts';
+import { isProviderKeyId, SAVED_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { ConnectorClient, probeFailure, type ConnectorFetch } from '../core/connectors/client.ts';
 import {
@@ -85,18 +88,20 @@ import {
   parseExpectedGeneration,
   parseOptionalHttpUrl,
   parseOptionalSameOriginReturnUrl,
-  safeFingerprintLast4,
   type ConnectionKind,
   type ConnectionRecord,
   type ConnectionSource,
   type ConnectionStatus,
   type ConnectionStore,
   type ConnectionsServiceDeps,
+  type KeyTested,
   type ParsedConnectionId,
   type PendingCompletionTicket,
   type PendingOAuthFlow,
+  type ProviderRow,
   type SecretProbeOutcome,
 } from './serve-http-connections-model.ts';
+import { UploadedClients, oauthRedirectUri } from './serve-http-connections-client-file.ts';
 
 export {
   CONNECTIONS_API_VERSION,
@@ -112,6 +117,17 @@ export {
   type ConnectionsServiceDeps,
   type ParsedConnectionId,
   type SecretProbeOutcome,
+};
+
+const PROVIDER_NAMES: ReadonlyArray<readonly [string, string]> = [
+  ...SAVED_KEY_PROVIDERS.map((p) => [p.provider, p.name] as const),
+  ['google', 'Google'], ['slack', 'Slack'], ['fireflies', 'Fireflies'], ['chatgpt', 'ChatGPT'], ['claude', 'Claude'], ['imessage', 'iMessage'],
+  ['exa', 'Exa'], ['github', 'GitHub'],
+];
+
+/** The source setting that names a source's own token variable. */
+const OWN_KEY_FIELDS: Readonly<Record<string, { key: string; provider?: true }>> = {
+  slack: { key: 's_token_env' }, fireflies: { key: 'm_token_env', provider: true }, imessage: { key: 'i_token_env' }, google: { key: 'g_token_env' }, github: { key: 'gh_token_env' },
 };
 
 export class ConnectionsService {
@@ -130,6 +146,7 @@ export class ConnectionsService {
   private readonly completionTicketTtlMs: number;
   private readonly pendingFlows = new Map<string, PendingOAuthFlow>();
   private readonly pendingTickets = new Map<string, PendingCompletionTicket>();
+  readonly clientFiles: UploadedClients;
 
   constructor(deps: ConnectionsServiceDeps) {
     this.gbrainHome = deps.gbrainHome;
@@ -143,6 +160,7 @@ export class ConnectionsService {
     this.probeSecretHook = deps.probeSecret;
     this.probeConnectionHook = deps.probeConnection;
     this.now = deps.now ?? (() => Date.now());
+    this.clientFiles = new UploadedClients(this.issuerUrl, this.now);
     this.log = deps.log ?? ((line) => { console.error(line); });
     this.hmacSecret = randomBytes(32);
     this.oauthStateTtlMs = deps.oauthStateTtlMs ?? DEFAULT_OAUTH_STATE_TTL_MS;
@@ -310,6 +328,90 @@ export class ConnectionsService {
     return out.sort((a, b) => a.credential_id.localeCompare(b.credential_id));
   }
 
+  /** Every provider the page can offer, with the key each one uses now. */
+  async listProviders(filter?: { provider?: string; store?: ConnectionStore }): Promise<ProviderRow[]> {
+    const rows = await Promise.all(PROVIDER_NAMES
+      .filter(([provider]) => (!filter?.provider || filter.provider === provider) && (!filter?.store || (filter.store === 'connector') === isConnectorStoreProvider(provider)))
+      .map(([provider]) => this.providerRow(provider)));
+    return rows.filter((row): row is ProviderRow => row !== null);
+  }
+
+  private async providerRow(provider: string): Promise<ProviderRow | null> {
+    const name = PROVIDER_NAMES.find(([p]) => p === provider)?.[1];
+    if (!name) return null;
+    const ai = await providerKeyReport(provider, this.env, this.engine);
+    if (ai) return { ...ai, input: 'api_key', saved_key_used: true, can_test: false, sources_using_other_keys: [] };
+    const shadow = detectEnvShadow(provider, this.env);
+    const connector = isConnectorStoreProvider(provider);
+    const used = connector || provider === GOOGLE_PROVIDER;
+    const saved = connector ? loadCredential(provider, this.gbrainHome) !== null : (await this.vault.list({ provider })).length > 0;
+    return {
+      provider,
+      display_name: name,
+      input: connector ? connectorKindFromStrategy(null, provider) : provider === GOOGLE_PROVIDER ? 'oauth2' : 'api_key',
+      saved_key_used: used,
+      can_test: used && provider !== 'imessage',
+      key_in_use: shadow.shadowed ? 'environment' : saved && used ? 'saved' : 'none',
+      env_var_name: shadow.envVarName,
+      saved_key: !saved ? 'none' : used ? 'on' : 'off',
+      saved_key_note: !saved ? null
+        : !used ? `Saved, but GBrain doesn't use saved ${name} keys yet.`
+          : shadow.shadowed ? `Saved, but ${shadow.envVarName} is in use.` : null,
+      used_for: [], background_jobs: [], sources: null, spending_limits: [],
+      sources_using_other_keys: await this.sourcesWithOwnKey(provider),
+    };
+  }
+
+  private async sourcesWithOwnKey(provider: string): Promise<ProviderRow['sources_using_other_keys']> {
+    const field = OWN_KEY_FIELDS[provider];
+    if (!this.engine || !field) return [];
+    try {
+      return (await loadAllSources(this.engine)).flatMap((s) => {
+        const cfg = parseSourceConfig(s.config);
+        const name = cfg[field.key];
+        return !s.archived && typeof name === 'string' && name.trim() && (!field.provider || (cfg.m_provider ?? provider) === provider) ? [{ source_id: s.id, env_var_name: name.trim() }] : [];
+      });
+    } catch (err) { // silent-read-ok: null is the answer for "could not check", never an empty list
+      rethrowCapabilityRefusal(err);
+      return null;
+    }
+  }
+
+  /** The running server already reads the new vault; this re-resolves the default models a new key makes available. */
+  private async settleModels(): Promise<void> {
+    if (this.engine) await settleSavedKeyModels(this.engine).catch((err) => this.log(formatSafeConnectionLog('models_resolve_failed', '-', err, [])));
+  }
+
+  /** Lets GBrain call a provider with its saved key, or stops that and keeps the key. */
+  async setKeyUse(rawId: string, body: Record<string, unknown>, correlationId: string): Promise<{
+    api_version: typeof CONNECTIONS_API_VERSION;
+    credential_id: string;
+    grant_generation: number;
+    provider_row: ProviderRow | null;
+    notice: string | null;
+  }> {
+    const parsed = parseConnectionId(rawId, correlationId);
+    if (!isProviderKeyId(parsed.credentialId) || !(this.vault instanceof FileVaultBackend) || typeof body.enabled !== 'boolean') {
+      throw new ConnectionProblemError(buildProblemDetails({
+        code: 'INVALID_REQUEST',
+        detail: `This switch needs { "enabled": true } or { "enabled": false } and one of: ${SAVED_KEY_PROVIDERS.map((p) => `${p.provider}:default`).join(', ')}.`,
+        correlationId,
+      }));
+    }
+    const entry = await this.vault.setProviderKeyUse(parsed.credentialId, body.enabled, body.enabled ? parseExpectedGeneration(body, correlationId) : undefined);
+    if (!entry) {
+      throw new ConnectionProblemError(buildProblemDetails({ code: 'CONNECTION_NOT_FOUND', detail: `No saved key for ${parsed.credentialId}.`, upstream: parsed.provider, correlationId }));
+    }
+    await this.settleModels();
+    return {
+      api_version: CONNECTIONS_API_VERSION,
+      credential_id: parsed.credentialId,
+      grant_generation: entry.meta.grant_generation ?? 0,
+      provider_row: await this.providerRow(parsed.provider),
+      notice: otherKeyInUseNotice(parsed.provider, this.env),
+    };
+  }
+
   async saveSecret(
     rawId: string,
     body: Record<string, unknown>,
@@ -321,6 +423,8 @@ export class ConnectionsService {
     verified: boolean;
     save_mode: 'verify_first' | 'save_unverified';
     prior_secret_replaced: boolean;
+    provider_row: ProviderRow | null;
+    notice: string | null;
   }> {
     const parsed = parseConnectionId(rawId, correlationId);
     if (Object.prototype.hasOwnProperty.call(OAUTH_MANAGED_PROVIDERS, parsed.provider)) {
@@ -362,13 +466,21 @@ export class ConnectionsService {
     }
     const saveMode: 'verify_first' | 'save_unverified' = saveModeRaw;
     const expectedGen = parseExpectedGeneration(body, correlationId);
+    if (body.enabled !== undefined && typeof body.enabled !== 'boolean') {
+      throw new ConnectionProblemError(
+        buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'enabled must be true or false.', correlationId, secrets: secretsOut }),
+      );
+    }
     const label = typeof body.label === 'string' && body.label.trim().length > 0 ? body.label.trim().slice(0, 128) : undefined;
     const scopes = Array.isArray(body.scopes) && body.scopes.every((s) => typeof s === 'string')
       ? body.scopes.map((s) => s.trim()).filter(Boolean)
       : undefined;
-    const expiresAt = typeof body.expires_at === 'string' && Number.isFinite(Date.parse(body.expires_at))
-      ? body.expires_at
-      : undefined;
+    if (body.expires_at !== undefined && body.expires_at !== null && !(typeof body.expires_at === 'string' && Number.isFinite(Date.parse(body.expires_at)))) {
+      throw new ConnectionProblemError(
+        buildProblemDetails({ code: 'INVALID_REQUEST', detail: 'expires_at must be an ISO 8601 date.', correlationId, secrets: secretsOut }),
+      );
+    }
+    const expiresAt = typeof body.expires_at === 'string' ? body.expires_at : undefined;
 
     const shadow = detectEnvShadow(parsed.provider, this.env);
     if (shadow.secretValue) secretsOut.push(shadow.secretValue);
@@ -509,9 +621,11 @@ export class ConnectionsService {
         verified,
         save_mode: saveMode,
         prior_secret_replaced: priorExists,
+        ...(await this.savedAnswer(parsed.provider, shadow.envVarName)),
       };
     }
 
+    // Saving a key lets GBrain use it, except that a key its owner switched off stays off until they say otherwise.
     const vaultKind: CredentialKind = kind === 'bearer' ? 'bearer' : 'api_key';
     const entry: CredentialEntry = {
       id: parsed.credentialId,
@@ -525,6 +639,8 @@ export class ConnectionsService {
       meta: {
         account: parsed.account,
         connected_at: nowIso,
+        ...(isProviderKeyId(parsed.credentialId) && body.enabled !== false ? { use_allowed_at: nowIso } : {}),
+        ...(isProviderKeyId(parsed.credentialId) && body.enabled === false ? { use_declined_at: nowIso } : {}),
         ...(scopes ? { scopes } : {}),
         ...(label ? { label } : {}),
         ...(typeof body.mutating === 'boolean' ? { mutating: body.mutating } : {}),
@@ -537,6 +653,7 @@ export class ConnectionsService {
     if (this.vault instanceof FileVaultBackend) {
       savedEntry = await this.vault.upsertGrant({
         entry,
+        keepSwitchedOff: body.enabled === undefined,
         ...(expectedGen !== undefined ? { expectedGeneration: expectedGen } : {}),
       });
     } else if (isGrantVault(this.vault)) {
@@ -555,7 +672,15 @@ export class ConnectionsService {
       verified,
       save_mode: saveMode,
       prior_secret_replaced: priorExists,
+      ...(await this.savedAnswer(parsed.provider, shadow.envVarName)),
     };
+  }
+
+  /** What the page shows right after a save: `notice` says when another key is still the one in use. */
+  private async savedAnswer(provider: string, envVarName: string | null): Promise<{ provider_row: ProviderRow | null; notice: string | null }> {
+    await this.settleModels();
+    const row = await this.providerRow(provider);
+    return { provider_row: row, notice: savedKeyWarning(provider, this.env) ?? (envVarName ? `Saved, but ${envVarName} is in use.` : row?.saved_key_note ?? null) };
   }
 
   async startOAuth(
@@ -611,7 +736,9 @@ export class ConnectionsService {
     }
 
     const requestedClientId = typeof body.client_id === 'string' && body.client_id.trim() ? body.client_id.trim() : undefined;
-    const client = await this.resolveGoogleClient(parsed.account, requestedClientId);
+    const redirectUri = oauthRedirectUri(body, parsed.provider, this.issuerUrl, correlationId);
+    const uploaded = this.clientFiles.forSignIn(parsed.credentialId, redirectUri, requestedClientId, correlationId);
+    const client = uploaded ?? await this.resolveGoogleClient(parsed.account, requestedClientId);
     if (!client) {
       throw new ConnectionProblemError(
         buildProblemDetails({
@@ -623,8 +750,6 @@ export class ConnectionsService {
       );
     }
 
-    const redirectUri = parseOptionalHttpUrl(body.redirect_uri, 'redirect_uri', correlationId)
-      ?? new URL(`/oauth/callback/${parsed.provider}`, this.issuerUrl).toString();
     const returnUrl = parseOptionalSameOriginReturnUrl(body.return_url, this.issuerUrl, correlationId);
 
     const nowMs = this.now();
@@ -642,6 +767,7 @@ export class ConnectionsService {
       sessionIdHash,
       pkceVerifier: pkce.verifier,
       clientId: client.client_id,
+      ...(uploaded ? { newClient: uploaded } : {}),
       redirectUri,
       returnUrl,
       scopes: requestedScopes,
@@ -839,7 +965,7 @@ export class ConnectionsService {
         );
       }
 
-      client = await this.resolveGoogleClient(parsed.account, ticket.flow.clientId);
+      client = ticket.flow.newClient ?? await this.resolveGoogleClient(parsed.account, ticket.flow.clientId);
       if (!client) {
         throw new ConnectionProblemError(
           buildProblemDetails({
@@ -916,13 +1042,16 @@ export class ConnectionsService {
         },
       };
 
+      const newClient = ticket.flow.newClient;
       let committed: CredentialEntry;
       if (isGrantVault(this.vault)) {
-        committed = await this.vault.commitGrant({ entry, expectedGeneration: expectedGen });
+        committed = await this.vault.commitGrant({ entry, ...(newClient ? { client: newClient } : {}), expectedGeneration: expectedGen });
       } else {
+        if (newClient) await this.vault.putClient(newClient);
         await this.vault.put(entry);
         committed = entry;
       }
+      if (newClient) this.clientFiles.drop(parsed.credentialId, newClient);
 
       const shadow = detectEnvShadow(parsed.provider, this.env);
       return {
@@ -950,6 +1079,8 @@ export class ConnectionsService {
     api_version: typeof CONNECTIONS_API_VERSION;
     ok: true;
     verified: true;
+    /** Which key the provider accepted: the saved one whenever there is one, even while another is in use. */
+    key_tested: KeyTested;
     checked_at: string;
     source: ConnectionSource;
     env_shadowed: boolean;
@@ -979,13 +1110,13 @@ export class ConnectionsService {
       }
       const kind = connectorKindFromStrategy(cred, prov);
       const envNames = connectorEnvVarNames(prov);
-      const probeCred = shadow.shadowed
+      const probeCred = !cred && shadow.shadowed
         ? {
             cookie: shadow.envVarName === envNames.cookieEnv ? (shadow.secretValue ?? undefined) : undefined,
             accessToken: shadow.envVarName === envNames.tokenEnv ? (shadow.secretValue ?? undefined) : undefined,
           }
         : { cookie: cred?.cookie, accessToken: cred?.accessToken };
-      const activeSecret = shadow.secretValue ?? (kind === 'browser_session' ? (cred?.cookie ?? cred?.accessToken) : (cred?.accessToken ?? cred?.cookie)) ?? '';
+      const activeSecret = (kind === 'browser_session' ? (cred?.cookie ?? cred?.accessToken) : (cred?.accessToken ?? cred?.cookie)) ?? shadow.secretValue ?? '';
       try {
         const probeOutcome = this.probeConnectionHook
           ? await this.probeConnectionHook({
@@ -1032,7 +1163,7 @@ export class ConnectionsService {
       }
 
       let updatedCred = cred;
-      if (cred && !shadow.shadowed) {
+      if (cred) {
         const candidate: ConnectorCredential = { ...cred, verificationStatus: 'verified', lastVerifiedAt: nowIso };
         try {
           updatedCred = await commitConnectorCredentialAsync(candidate, {
@@ -1049,6 +1180,7 @@ export class ConnectionsService {
         api_version: CONNECTIONS_API_VERSION,
         ok: true,
         verified: true,
+        key_tested: cred ? 'saved' : 'environment',
         checked_at: nowIso,
         source: record.source,
         env_shadowed: shadow.shadowed,
@@ -1072,7 +1204,7 @@ export class ConnectionsService {
 
     try {
       if (this.probeConnectionHook) {
-        const activeSecret = shadow.secretValue ?? entry.secret.token ?? entry.secret.access_token ?? '';
+        const activeSecret = entry.secret.token ?? entry.secret.access_token ?? '';
         const outcome = await this.probeConnectionHook({
           credentialId: parsed.credentialId,
           provider: parsed.provider,
@@ -1125,7 +1257,7 @@ export class ConnectionsService {
     const probedVaultOAuth = !this.probeConnectionHook && entry.provider === GOOGLE_PROVIDER && entry.kind === 'oauth2';
     const effectiveShadow = probedVaultOAuth ? { shadowed: false, envVarName: null, secretValue: null } : shadow;
     const preProbeGen = grantGeneration(entry);
-    if (!effectiveShadow.shadowed && isGrantVault(this.vault) && preProbeGen !== null) {
+    if (isGrantVault(this.vault) && preProbeGen !== null) {
       await this.vault
         .casUpdateTokens(parsed.credentialId, preProbeGen, {
           secret: {},
@@ -1139,6 +1271,7 @@ export class ConnectionsService {
       api_version: CONNECTIONS_API_VERSION,
       ok: true,
       verified: true,
+      key_tested: 'saved',
       checked_at: nowIso,
       source: record.source,
       env_shadowed: effectiveShadow.shadowed,
@@ -1171,6 +1304,8 @@ export class ConnectionsService {
     retained_sources_degraded: boolean;
     warning: string | null;
     connection: ConnectionRecord;
+    provider_row: ProviderRow | null;
+    notice: string | null;
   }> {
     const parsed = parseConnectionId(rawId, correlationId);
     const expectedGen = parseExpectedGeneration(body, correlationId);
@@ -1247,6 +1382,7 @@ export class ConnectionsService {
       }
 
       collectVaultEntrySecrets(removedEntry, secretsOut);
+      if (body.purge_client === true) this.clientFiles.drop(parsed.credentialId);
       if (parsed.provider === GOOGLE_PROVIDER && removedEntry?.kind === 'oauth2') {
         const tokenToRevoke = removedEntry.secret.refresh_token ?? removedEntry.secret.access_token;
         if (revokeAtProvider && tokenToRevoke) {
@@ -1318,7 +1454,7 @@ export class ConnectionsService {
           source: envStillActive ? 'env' : 'none',
           env_shadowed: envStillActive,
           env_var_name: shadow.envVarName,
-          fingerprint_last4: safeFingerprintLast4(shadow.secretValue),
+          fingerprint_last4: null,
           scopes: [],
           status: envStillActive ? 'ready' : 'revoked',
           connected_at: null,
@@ -1348,6 +1484,8 @@ export class ConnectionsService {
       retained_sources_degraded: retainedCheck.degraded,
       warning,
       connection,
+      provider_row: await this.providerRow(parsed.provider),
+      notice: otherKeyInUseNotice(parsed.provider, this.env) ?? (envStillActive ? `GBrain still uses ${shadow.envVarName}.` : null),
     };
   }
 }

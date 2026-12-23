@@ -1,8 +1,9 @@
 /**
- * Admin SPA serving for `gbrain serve --http` (v0.36.x #1090): the dev
- * admin/dist directory when present next to cwd, otherwise the embedded
+ * Admin SPA serving for `gbrain serve --http` (v0.36.x #1090): admin/dist
+ * from disk when started in gbrain's own checkout, otherwise the embedded
  * asset manifest compiled into the binary.
  */
+import { fileURLToPath } from 'node:url';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import type { ServeHttpContext } from './serve-http.ts';
 
@@ -12,9 +13,9 @@ export async function mountSpa(app: Express, ctx: ServeHttpContext): Promise<voi
   // Admin SPA static files (v0.36.x #1090)
   // ---------------------------------------------------------------------------
   // Two-tier resolution:
-  //   1. Dev path — admin/dist next to cwd. Vite rebuilds land here first,
-  //      so devs hacking on the SPA see changes without re-running
-  //      build-admin-embedded.
+  //   1. Dev path — admin/dist of the checkout this file is in, when gbrain
+  //      is started there. Vite rebuilds land here first, so devs hacking on
+  //      the SPA see changes without re-running build-admin-embedded.
   //   2. Binary path — `src/admin-embedded.ts` exports `ADMIN_ASSETS`, a
   //      manifest of request-path → resolved-path keyed by every file in
   //      admin/dist at generation time. Bun's `with { type: 'file' }` ESM
@@ -26,7 +27,8 @@ export async function mountSpa(app: Express, ctx: ServeHttpContext): Promise<voi
   const path = await import('path');
   const fs = await import('fs');
   const adminDistPath = path.join(process.cwd(), 'admin', 'dist');
-  const useDevPath = fs.existsSync(adminDistPath);
+  const ownFile = path.join(process.cwd(), 'src', 'commands', 'serve-http-spa.ts');
+  const useDevPath = fileURLToPath(import.meta.url) === ownFile && fs.existsSync(adminDistPath);
   if (useDevPath) {
     app.use('/admin', express.static(adminDistPath));
     app.get('/admin/{*path}', (req: Request, res: Response, next: NextFunction) => {

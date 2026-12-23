@@ -118,11 +118,8 @@ describeE2E('gbrain doctor --progress-json (E2E)', () => {
     // contain `[doctor.db_checks]` — that's stderr territory.
     expect(res.stdout).not.toContain('[doctor.db_checks]');
 
-    // Stderr should contain the phase bracket marker at least once.
-    // Skip assertion if the DB had no pages and doctor short-circuits fast.
-    if (res.stderr.length > 0) {
-      expect(res.stderr).toContain('doctor.db_checks');
-    }
+    expect(res.stdout).toContain('Overall health score:');
+    expect(res.stderr).toContain('[doctor.db_checks]');
   }, DOCTOR_PROGRESS_TIMEOUT_MS + 5_000);
 
   test('--quiet suppresses progress entirely', () => {
@@ -135,6 +132,7 @@ describeE2E('gbrain doctor --progress-json (E2E)', () => {
     // With --quiet the reporter emits no start/finish/tick lines on stderr.
     // Stderr may still contain warnings/errors from doctor's own logger,
     // just no progress phases.
+    expect(res.stdout).toContain('Overall health score:');
     expect(res.stderr).not.toContain('[doctor.db_checks]');
     expect(res.stderr).not.toContain('"event":"start"');
   }, DOCTOR_PROGRESS_TIMEOUT_MS + 5_000);

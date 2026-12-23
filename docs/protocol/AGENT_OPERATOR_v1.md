@@ -717,7 +717,7 @@ per-token price), obtain each value as `how` describes and substitute it for
 | `paid` | spends money with a provider | `--yes` (cap derived from the estimate × 1.5, floor $0.25), `--max-usd`/`--max-cost`, `spend.posture=tokenmax`, or the user's per-run preapproval |
 | `destructive` | deletes or rewrites data | `--yes --expect <plan_hash>` only; never preapprovable |
 | `credentials` | creates, stores or sends a credential | `--yes` (or the command's `--apply`/`--trust`) |
-| `egress` | sends brain content off the machine | `--yes` (or `--apply`/`--trust`) |
+| `egress` | sends brain content off the machine. A model the user already set up needs no approval for this, only for its cost (`paid`) | `--yes` (or `--apply`/`--trust`) |
 | `persistent_install` | installs a service, hook, registration or scheduled job | `--yes`, the command's `--apply`, or the user's install preapproval (never covers credentials) |
 
 ### Actors
@@ -1052,10 +1052,9 @@ model's per-token rates (for example by web search) and register them with
   `--remediation-plan`, MCP `run_doctor`, readiness, `features` without
   `--auto-fix` and `onboard --check` make no provider call: the embedding
   provider check reports `configured, not probed` with a fix that runs the
-  live probe (`gbrain doctor --only embedding_provider --probe --yes`,
-  `consent: ["paid", "egress"]`; one tiny request). Run it only after the
-  user agrees. Local providers that bill nothing (ollama, llama-server,
-  LM Studio) need no consent for either.
+  live probe (`gbrain doctor --only embedding_provider --probe`; one tiny
+  request, a fraction of a cent). Asking for the probe is the approval, so it
+  runs without `--yes`.
 
 ### Queued paid jobs
 
