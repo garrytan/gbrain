@@ -303,15 +303,35 @@ for (const kind of testBackends()) {
         );
         expect(obsTombs).toEqual([]);
 
-        // Once Dan's own page is later soft-deleted and retention-purged, the unheld observation about Dan is cleaned up too.
+        // Managed retention expiry of Dan's own page must NOT hard-delete DB-only ontology observations (manual / URI / note provenance).
+        await callLocal(engine, 'ontology_propose', {
+          entity: DAN,
+          dimension: 'role',
+          value: 'Principal Engineer',
+          source: 'manual',
+          confidence: 0.9,
+          visibility: 'world',
+        });
+        await callLocal(engine, 'ontology_propose', {
+          entity: DAN,
+          dimension: 'location',
+          value: 'Portland',
+          source: 'https://example.com/dan',
+          confidence: 0.9,
+          visibility: 'world',
+        });
         await deleteManaged(engine, ctx, DAN, false);
         const purgedDan = await purgeDeletedPagesCoordinated(engine, 0);
         expect(purgedDan.slugs).toContain(DAN);
-        const obsAfterDan = await engine.executeRaw<{ entity_slug: string; value: string }>(
-          "SELECT entity_slug, value FROM facts WHERE source_id = 'default' AND dimension = 'employer' AND entity_slug = $1 AND expired_at IS NULL",
+        const retainedObs = await engine.executeRaw<{ dimension: string; value: string }>(
+          "SELECT dimension, value FROM facts WHERE source_id = 'default' AND entity_slug = $1 AND dimension IN ('employer', 'role', 'location') ORDER BY dimension",
           [DAN],
         );
-        expect(obsAfterDan).toEqual([]);
+        expect(retainedObs).toEqual([
+          { dimension: 'employer', value: 'Acme Example' },
+          { dimension: 'location', value: 'Portland' },
+          { dimension: 'role', value: 'Principal Engineer' },
+        ]);
       }, opts), 180_000);
   });
 }

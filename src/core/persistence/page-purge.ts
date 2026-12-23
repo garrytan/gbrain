@@ -106,11 +106,10 @@ const purgeReceipts = new Map<string, { receipt: Record<string, unknown>; purge:
  * Under retention expiry (`retention: true`), ontology observations (`dimension IS NOT NULL AND row_num IS NULL`) about another
  * entity whose `source_markdown_slug` merely names the expired note are kept, matching unmanaged `expireFactsOfGonePages`. */
 function pageFactsSql(alias: string, slugParam: string, retention = false): string {
-  if (!retention) return `(${alias}.source_markdown_slug=${slugParam} OR ${extractedFromPageSql(alias, slugParam)})`;
-  const filed = `(${alias}.source_markdown_slug=${slugParam} AND NOT (${alias}.dimension IS NOT NULL AND ${alias}.row_num IS NULL AND ${alias}.entity_slug IS DISTINCT FROM ${slugParam}))`;
-  // Match unmanaged EXPIRE_ABOUT_SQL for ontology observations whose provenance note already expired before the entity itself.
-  const unheldOntologyAbout = `(${alias}.dimension IS NOT NULL AND ${alias}.row_num IS NULL AND ${alias}.entity_slug=${slugParam} AND (${alias}.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id=${alias}.source_id AND hp.slug=${alias}.source_markdown_slug AND hp.slug<>${slugParam})))`;
-  return `(${filed} OR ${unheldOntologyAbout} OR ${extractedFromPageSql(alias, slugParam)})`;
+  const filed = retention
+    ? `(${alias}.source_markdown_slug=${slugParam} AND NOT (${alias}.dimension IS NOT NULL AND ${alias}.row_num IS NULL AND ${alias}.entity_slug IS DISTINCT FROM ${slugParam}))`
+    : `${alias}.source_markdown_slug=${slugParam}`;
+  return `(${filed} OR ${extractedFromPageSql(alias, slugParam)})`;
 }
 
 /**
