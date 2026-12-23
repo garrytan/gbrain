@@ -29,7 +29,7 @@ export function connectorDirKey(kind: ConnectorKind): string {
 export function connectorItemKeys(kind: ConnectorKind): ReadonlyArray<readonly string[]> {
   switch (kind) {
     case 'google': return [['thread_id'], ['event_id'], ['google_contact_id']];
-    case 'github': return [['kind', 'repo']];
+    case 'github': return [['kind', 'repo', 'number'], ['kind', 'repo', 'default_branch']];
     case 'meetings': return [['meeting_id']];
     case 'slack': return [['slack_channel_id']];
     case 'imessage': return [['imessage_chat']];

@@ -28,6 +28,7 @@ import { opError, OperationError, type OperationContext } from '../ops/contract.
 import { readFix } from '../ops/op-fix.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { formatFenceDate, type ParsedFact } from '../facts-fence.ts';
+import { isConnectorPage } from '../facts/connector-pages.ts';
 import { strikeFenceRow } from '../facts/forget.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
@@ -46,7 +47,7 @@ export interface LoopFactRetirement {
 
 interface LoopFactState {
   loop: { id: number; source_id: string; status: string; fact_id: number | null } | null;
-  fact: { id: number; source_id: string; expired_at: string | null; row_num: number | null; source_markdown_slug: string | null; fact: string } | null;
+  fact: { id: number; source_id: string; expired_at: string | null; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null; fact: string } | null;
   shared: boolean;
 }
 
@@ -56,8 +57,8 @@ export async function loopFactState(db: BrainEngine, loopId: number, lock = fals
   const [loop] = await db.executeRaw<{ id: number; source_id: string; status: string; fact_id: number | null }>(
     `SELECT id, source_id, status, fact_id FROM open_loops WHERE id=$1${suffix}`, [loopId]);
   if (!loop || loop.fact_id === null) return { loop: loop ? { ...loop, id: Number(loop.id), fact_id: null } : null, fact: null, shared: false };
-  const [fact] = await db.executeRaw<{ id: number; source_id: string; expired_at: string | null; row_num: number | null; source_markdown_slug: string | null; fact: string }>(
-    `SELECT id, source_id, expired_at, row_num, source_markdown_slug, fact FROM facts WHERE id=$1${suffix}`, [loop.fact_id]);
+  const [fact] = await db.executeRaw<{ id: number; source_id: string; expired_at: string | null; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null; fact: string }>(
+    `SELECT id, source_id, expired_at, row_num, source_markdown_slug, entity_slug, fact FROM facts WHERE id=$1${suffix}`, [loop.fact_id]);
   const others = await db.executeRaw(`SELECT 1 FROM open_loops WHERE fact_id=$1 AND id<>$2 AND status='open' LIMIT 1`, [loop.fact_id, loop.id]);
   return {
     loop: { ...loop, id: Number(loop.id), fact_id: Number(loop.fact_id) },
@@ -155,7 +156,8 @@ export async function retireLoopFact(ctx: OperationContext, loopId: number): Pro
     const [source] = await engine.executeRaw<{ incarnation: string; archived: boolean; local_path: string | null; kind: string | null }>(
       "SELECT incarnation, archived, local_path, config->>'kind' AS kind FROM sources WHERE id=$1", [sourceId]);
     if (!source || source.archived) return { fact_expired: false, retryable: false, reason: 'source_changed' };
-    const slug = fact.source_markdown_slug ?? 'memory/unattributed';
+    // A commitment about a page a connector writes has no row; it is retired under the page it is about.
+    const slug = fact.source_markdown_slug ?? (fact.row_num === null && fact.entity_slug && await isConnectorPage(engine, sourceId, fact.entity_slug) ? fact.entity_slug : 'memory/unattributed');
     const snapshot = await engine.readPageSnapshot(slug, { sourceId });
     const target = await resolveFactWriteTarget(engine, sourceId, source, { fileBacked: Boolean(snapshot?.page.source_path), remote: ctx.remote !== false });
     if (target.kind === 'unbound') return { fact_expired: false, retryable: true, reason: 'owner_unavailable' };

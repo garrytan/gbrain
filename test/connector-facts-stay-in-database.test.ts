@@ -13,6 +13,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { retireAllPersonFacts } from '../src/core/apple-contacts/person-facts.ts';
 import { __setChatTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { strictFactsOutsideGitEntry } from '../src/commands/doctor/checks/strict-facts-outside-git.ts';
+import { insertProposal } from '../src/core/ai/decide/proposals-store.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
 import { FACTS_FENCE_BEGIN, parseFactsFence, upsertFactRow } from '../src/core/facts-fence.ts';
@@ -20,7 +21,9 @@ import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { forgetFactInFence } from '../src/core/facts/forget.ts';
 import { writeFactsToFence } from '../src/core/facts/fence-write.ts';
 import { publishManagedEntityFacts } from '../src/core/facts/managed-fact-write.ts';
+import { applyProposalAction } from '../src/core/facts/proposal-supersede.ts';
 import { runFactsRelink } from '../src/core/facts/relink.ts';
+import { connectorFactsSession, retireFactsFromPage } from '../src/core/facts/retire.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { parseGitHubSourceConfig, runGitHubSync } from '../src/core/github-source.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
@@ -32,12 +35,13 @@ import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { applyOwnerAction, previewOwnerAction } from '../src/core/trust/owner-actions.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
-import { durableGitRepo } from './helpers/git-publication.ts';
+import { git } from './helpers/git-publication.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { asUserFolder, contact, githubConfig, githubFetch, googleConfig, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { initStrictCheckout, strictSource } from './helpers/strict-door-census.ts';
 import { enableTrustProtections } from './helpers/trust-protections.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -293,6 +297,19 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(await b.engine.executeRaw('SELECT entity_slug, row_num FROM facts WHERE source_id=$1 AND fact=$2 AND expired_at IS NULL', [id, CLAIM])).toEqual([{ entity_slug: slug, row_num: null }]);
   }), 180_000);
 
+  test('one that came from another page is retired when that page changes or is deleted', brain(async b => {
+    const before = await textOf(b), session = connectorFactsSession(SOURCE, 'meetings/planning');
+    const fact = { ...inputFact(CLAIM), sessionId: session };
+    if (b.managed) await publishManagedEntityFacts(b.engine, SOURCE, SLUG, [fact]);
+    else await b.engine.insertFact({ fact: CLAIM, kind: 'fact', entity_slug: SLUG, visibility: 'private', source: 'chat (synthetic)', source_session: session }, { source_id: SOURCE });
+    await onlyInDatabase(b, before, CLAIM);
+    expect(await retireFactsFromPage(b.engine, { sourceId: SOURCE, slug: 'meetings/planning', reason: 'the meeting changed', managed: b.managed })).toMatchObject({ retired: 1, failed: 0 });
+    expect(await b.stored(CLAIM)).toMatchObject([{ active: false }]);
+    expect(await textOf(b)).toEqual(before);
+    // It was not withdrawn, so the changed meeting can state it again.
+    expect(await b.call('remember', { fact: CLAIM, provenance: 'chat (synthetic)', entity: SLUG })).toMatchObject({ status: 'inserted', database_only: true });
+  }), 180_000);
+
   if (!managed) test('every kind of connector page is one, and a page with only part of the marks is not', brain(async b => {
     const { connectorItemKeys } = await import('../src/core/persistence/connector-kinds.ts');
     const { connectorPages } = await import('../src/core/facts/connector-pages.ts');
@@ -303,21 +320,82 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
       for (const [i, keys] of connectorItemKeys(kind).entries()) {
         await b.engine.putPage(`items/item-${i}`, { title: 'Item', type: 'note', compiled_truth: 'Text.', frontmatter: Object.fromEntries(keys.map(key => [key, 'example'])) }, { sourceId: source });
       }
-      await b.engine.putPage('notes/own', { title: 'Own', type: 'note', compiled_truth: 'Text.', frontmatter: { repo: 'acme-example/app' } }, { sourceId: source });
+      await b.engine.putPage('notes/own', { title: 'Own', type: 'note', compiled_truth: 'Text.', frontmatter: { kind: 'decision', repo: 'acme-example/app' } }, { sourceId: source });
       expect([...await connectorPages(b.engine, source, [...slugs, 'notes/own', 'notes/absent'])].sort()).toEqual(slugs);
     }
   }), 180_000);
 });
 
-for (const backend of testBackends()) test(`[${backend}] a fact held for a page that a connector then writes stays on the holding page, and nothing is reported as unfinished`, () => managedBrain(async ({ engine, ctx }) => {
-  await engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
-  const call = (name: string, params: Record<string, unknown>) => operations.find(o => o.name === name)!.handler(ctx, { request_id: randomUUID(), ...params });
-  expect(await call('remember', { fact: CLAIM, entity: SLUG, provenance: 'chat (synthetic)' })).toMatchObject({ page: 'memory/unattributed', write_through: { held_for: SLUG } });
-  await call('put_page', { slug: SLUG, content: '---\ntype: person\ntitle: Alice Example\ngoogle_contact_id: people/c1\n---\n\nA contact.\n' });
-  await engine.executeRaw(`UPDATE sources SET config = config || '{"kind":"google"}'::jsonb WHERE id='default'`);
-  const result = await runExtractFacts(engine, { sourceId: 'default' });
-  expect(result.heldFactsMoved).toBeUndefined();
-  expect(result.warnings).toEqual([]);
-  expect(await engine.executeRaw('SELECT entity_slug, source_markdown_slug FROM facts WHERE fact=$1 AND expired_at IS NULL', [CLAIM])).toEqual([{ entity_slug: SLUG, source_markdown_slug: 'memory/unattributed' }]);
-  expect(await strictFactsOutsideGitEntry.run({ engine, progress: { heartbeat() {} }, args: [] } as never)).toMatchObject([{ name: 'strict_facts_outside_git', status: 'ok' }]);
-}, { databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined, setup: ({ root }) => { writeFileSync(join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); } }), 240_000);
+for (const backend of testBackends()) describe(`[${backend}, canonical in Git] facts about a page a connector writes`, () => {
+  let template: Awaited<ReturnType<typeof persistencePostgresTemplate>> | undefined;
+  beforeAll(async () => { if (backend === 'postgres') template = await persistencePostgresTemplate(requirePostgresTestDatabase()); }, 60_000);
+  afterAll(() => template?.dispose());
+  const config = { engine: backend, embedding_disabled: true } as never;
+  const page = (visibility: string, extra = '') => `---\ntype: person\ntitle: Alice Example\ngoogle_contact_id: people/c1\nvisibility: ${visibility}\n---\n\nA contact.\n${extra}`;
+  interface Strict { engine: BrainEngine; call(name: string, params: Record<string, unknown>): Promise<any>; active(fact: string): Promise<boolean[]>; file(): string }
+  const strict = (run: (b: Strict) => Promise<void>) => () => managedBrain(async ({ engine, ctx, root }) => {
+    await strictSource(engine);
+    await run({ engine, call: (name, params) => operations.find(o => o.name === name)!.handler(ctx, { request_id: randomUUID(), ...params }) as Promise<any>,
+      active: async fact => (await engine.executeRaw<{ active: boolean }>('SELECT expired_at IS NULL AS active FROM facts WHERE fact=$1 ORDER BY id', [fact])).map(row => row.active),
+      file: () => git(root, 'show', `HEAD:${SLUG}.md`) });
+  }, { ...(template ? { open: () => template!.clone() } : {}), setup: async ({ engine, root }) => {
+    initStrictCheckout(root);
+    await engine.executeRaw("UPDATE sources SET config=$1::text::jsonb WHERE id='default'", [JSON.stringify(googleConfig)]);
+  } });
+
+  test('a connector retires its own, a loose one is linked, and a proposal is accepted and undone', strict(async b => {
+    await b.call('put_page', { slug: SLUG, content: page('world') });
+    const before = b.file(), save = (fact: string, provenance = 'chat (synthetic)') => b.call('remember', { fact, provenance, entity: SLUG });
+    const { id } = await save(CLAIM, 'apple-contacts:contacts-example');
+    expect(await retireConnectorFacts(b.engine, 'default', SLUG, { factSource: 'apple-contacts:contacts-example', factIds: [Number(id)], note: 'removed in Apple Contacts' })).toMatchObject({ facts_retired: 1 });
+    expect(await b.active(CLAIM)).toEqual([false]);
+
+    const loose = `${SLUG} now runs the weekly review`;
+    await b.engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await b.engine.insertFact({ fact: loose, kind: 'fact', entity_slug: null, visibility: 'world', source: 'sweep:corpus', attributed_to: 'user' }, { source_id: 'default' });
+    await b.engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    expect(await runFactsRelink(b.engine, { sourceId: 'default', config, llm: false })).toMatchObject({ linked: 1 });
+    expect(await b.engine.executeRaw('SELECT entity_slug, row_num FROM facts WHERE fact=$1', [loose])).toEqual([{ entity_slug: SLUG, row_num: null }]);
+
+    const older = 'Alice leads research', newer = 'Alice leads design';
+    const o = await save(older), n = await save(newer);
+    const proposal = await insertProposal(b.engine, { source_id: 'default', sweep_id: 'sweep-example', pair_index: 0, new_fact_id: Number(n.id), old_fact_id: Number(o.id), direction: 'new_supersedes_old',
+      p_supersede: 0.8, threshold: 0.8, proposal_floor: 0.5, model_resolved: 'example-model' } as never);
+    expect(await applyProposalAction(b.engine, proposal as never, 'accept', config)).toMatchObject({ status: 'accepted' });
+    expect([await b.active(older), await b.active(newer)]).toEqual([[false], [true]]);
+    expect(await applyProposalAction(b.engine, proposal as never, 'undo', config)).toMatchObject({ status: 'undone' });
+    expect([await b.active(older), await b.active(newer)]).toEqual([[true], [true]]);
+    expect(b.file()).toBe(before);
+  }), 240_000);
+
+  test('a commitment is retired when its loop closes', strict(async b => {
+    await b.call('remember', { fact: OLD, provenance: 'chat (synthetic)' }); // The holding page exists, with a file.
+    await b.call('put_page', { slug: SLUG, content: page('world') });
+    const { id } = await b.call('remember', { fact: CLAIM, provenance: 'email thread (synthetic)', entity: SLUG });
+    const [loop] = await b.engine.executeRaw<{ id: number }>(`INSERT INTO open_loops (source_id, dedup_key, loop_type, summary, detector, fact_id)
+      VALUES ('default', 'loop-example', 'commitment_owed_to_me', 'Signed deck', 'manual', $1) RETURNING id`, [Number(id)]);
+    expect(await b.call('loops_close', { id: Number(loop!.id), status: 'done' })).toMatchObject({ fact_expired: true });
+    expect([await b.active(CLAIM), await b.active(OLD)]).toEqual([[false], [true]]);
+  }), 240_000);
+
+  test('a private page keeps its class when a fact about it is saved, so it can still be opened', strict(async b => {
+    await b.call('put_page', { slug: SLUG, content: page('private') });
+    await b.call('remember', { fact: CLAIM, provenance: 'chat (synthetic)', entity: SLUG, visibility: 'private' });
+    expect(await b.engine.executeRaw('SELECT database_only_reason FROM pages WHERE slug=$1', [SLUG])).toEqual([{ database_only_reason: 'private' }]);
+    const { revision } = (await b.engine.readPageSnapshot(SLUG, { sourceId: 'default' }))!;
+    await b.call('put_page', { slug: SLUG, content: page('world', 'More.\n'), expected_revision: revision });
+    expect(b.file()).toContain('More.');
+    expect(b.file()).not.toContain(CLAIM);
+    expect(await b.active(CLAIM)).toEqual([true]);
+  }), 240_000);
+
+  test('one held for a page that a connector then writes stays on the holding page, and nothing is reported as unfinished', strict(async b => {
+    expect(await b.call('remember', { fact: CLAIM, entity: SLUG, provenance: 'chat (synthetic)' })).toMatchObject({ page: 'memory/unattributed', write_through: { held_for: SLUG } });
+    await b.call('put_page', { slug: SLUG, content: page('world') });
+    const result = await runExtractFacts(b.engine, { sourceId: 'default' });
+    expect(result.heldFactsMoved).toBeUndefined();
+    expect(result.warnings).toEqual([]);
+    expect(await b.engine.executeRaw('SELECT entity_slug, source_markdown_slug FROM facts WHERE fact=$1 AND expired_at IS NULL', [CLAIM])).toEqual([{ entity_slug: SLUG, source_markdown_slug: 'memory/unattributed' }]);
+    expect(await strictFactsOutsideGitEntry.run({ engine: b.engine, progress: { heartbeat() {} }, args: [] } as never)).toMatchObject([{ name: 'strict_facts_outside_git', status: 'ok' }]);
+  }), 240_000);
+});

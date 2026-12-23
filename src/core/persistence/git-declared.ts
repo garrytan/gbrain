@@ -27,6 +27,7 @@ import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { gitChildEnv } from '../git-env.ts';
 import type { Action } from '../agent-output.ts';
+import { isConnectorPage } from '../facts/connector-pages.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { execFile } from '../spawn.ts';
 import { isPrivacyDerivationPrivate, isPrivacyPrivatePage, privacyPartSql, readHonorAliases } from '../search/private-visibility.ts';
@@ -238,6 +239,9 @@ export async function declareStrictPublication(tx: BrainEngine, row: WriteReques
   if (syncRow(row)) return;
   // GBRA-190 G4: a withdrawal writes no page content of its own; the files it strikes are its Git home (forget-prepare.ts).
   if ((row.operation === 'forget' || row.operation === 'forget_fact') && !prepared.file) return;
+  // A fact about a page a connector writes has its home in the database. Saving, linking or retiring one leaves the page
+  // as it was, so there is nothing to declare and the page keeps the class it is stamped with.
+  if (!prepared.file && before?.revision === final.revision && await isConnectorPage(tx, row.source_id, row.slug)) return;
   const [stored] = await tx.executeRaw<{ reason: string | null }>('SELECT database_only_reason AS reason FROM pages WHERE id=$1', [final.page.id]);
   const reason = stored?.reason ?? null;
   const root = join(binding.local_path, binding.relative_path ?? '');
