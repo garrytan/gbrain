@@ -203,8 +203,8 @@ gbrain config set dream.synthesize.exclude_patterns '["project-x","^private:"]'
 ```
 
 Without a list, atom extraction uses every conversation. Synthesis then still
-skips transcripts and conversations with `medical` or `therapy`; your own list
-replaces these two words, and `'[]'` turns them off.
+skips transcripts and conversations with `medical` or `therapy` in the text;
+your own list replaces these two words, and `'[]'` turns them off.
 
 A plain word matches whole words in any case; anything else is a regular
 expression. If a list, or `cycle.extract_atoms.budget_usd`, cannot be read or

@@ -223,6 +223,18 @@ for (const backend of testBackends()) {
       });
     }, 180_000);
 
+    test('synthesize without an own list: the two default words are looked for in the text, not in names or the timeline', async () => {
+      await world(async w => {
+        await w.engine.unsetConfig(EXCLUDE_PATTERNS_KEY);
+        for (const word of ['medical', 'ordinary']) file(w, word);
+        mkdirSync(join(w.corpus, 'therapy'));
+        writeFileSync(join(w.corpus, 'therapy', '2026-12-01-a.txt'), text('inside'));
+        await plainPage(w, 'conversations/medical-visit', 'A therapy talk');
+        await runPhaseSynthesize(w.engine, { brainDir: w.root, dryRun: false, sourceId: 'default' });
+        expect([...new Set(w.sent)].sort()).toEqual(['inside', 'neutral', 'ordinary']);
+      });
+    }, 180_000);
+
     test('dream retriage: the same list, and nothing when it cannot be read', async () => {
       await world(async w => {
         for (const word of ['medical', 'ordinary']) file(w, word);
@@ -712,6 +724,7 @@ describe('#13603 which words are excluded', () => {
     expect(await synthesis(null)).toEqual(['medical', 'therapy']);
     expect(await synthesis('["acmeword"]')).toEqual(['acmeword']);
     expect(await synthesis('[]')).toEqual([]);
+    expect(exclusionRulesId(await synthesis('["medical","therapy"]'))).not.toBe(exclusionRulesId(await synthesis(null))); // an own list covers more than the defaults
     await expect(synthesis('two words, acmeword')).rejects.toThrow('is not a list of patterns');
   });
 
