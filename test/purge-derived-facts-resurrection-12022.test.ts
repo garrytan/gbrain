@@ -1935,6 +1935,7 @@ for (const backend of testBackends()) {
               slug: SOURCE_A,
               recorded_at: new Date().toISOString(),
               purge_epoch: 1,
+              page_id: srcSnap!.page.id,
               content_hashes: [srcSnap!.page.content_hash!],
               facts: [],
               takes: [],

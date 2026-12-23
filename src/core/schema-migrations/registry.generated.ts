@@ -362,6 +362,7 @@ import { v358 } from './v358-derived-coverage-state.ts';
 import { v359 } from './v359-vector-halfvec-index.ts';
 import { v360 } from './v360-libraries.ts';
 import { v361 } from './v361-kept-pages.ts';
+import { v362 } from './v362-keep-closing-marks.ts';
 
 // Array order is historical (see HISTORICAL_ARRAY_ORDER in the generator); the
 // runner sorts by version before applying.
@@ -722,4 +723,5 @@ export const MIGRATIONS: Migration[] = [
   v359,
   v360,
   v361,
+  v362,
 ];

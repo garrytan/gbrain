@@ -12,6 +12,7 @@
  * items at all: the adapter never overwrites, retires or revives them.
  */
 import type { BrainEngine } from '../../engine.ts';
+import { notPurgedMirrorSql } from '../../engine-sql/timeline.ts';
 import type { PageSnapshot } from '../../page-state/types.ts';
 import { isSegmentedPage, pageBodyBytes } from '../../page-body/page-shape.ts';
 import type { BodyStorage } from '../../page-body/types.ts';
@@ -345,7 +346,7 @@ export const chronicleEventAdapter: GenerationAdapter<ChronicleGenerationContext
     const depth = await depthRow(tx, key.sourceId, depthOf(key));
     if (!depth?.live) return;
     for (const projection of (preimage.projection as Projection[] | undefined) ?? []) {
-      await tx.executeRaw(`INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id) VALUES ($1, $2::date, $3, $4, $5, $6)
+      await tx.executeRaw(`INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id) SELECT $1::int, $2::date, $3::text, $4::text, $5::text, $6::int WHERE ${notPurgedMirrorSql('$5::text', '(SELECT source_id FROM pages WHERE id=$1::int)')}
         ON CONFLICT (event_page_id, date) WHERE event_page_id IS NOT NULL DO UPDATE SET summary=EXCLUDED.summary, detail=EXCLUDED.detail, page_id=EXCLUDED.page_id, source=EXCLUDED.source`,
       [depth.id, projection.date, `life-chronicle:event:${itemKey}`, projection.summary, projection.detail, pageId]);
     }

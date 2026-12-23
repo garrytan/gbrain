@@ -64,6 +64,7 @@ test/budget/no-pricing-registration.test.ts	trust boundary: a remote caller cann
 test/build-llms.test.ts	CLAUDE.md restructure content contracts	10	readFileSync
 test/build-llms.test.ts	INSTALL_FOR_AGENTS.md install-canary markers	2	readFileSync
 test/build-llms.test.ts	build-llms generator	7	readFileSync
+test/bun-start-flags.test.ts	a compiled gbrain	1	readFileSync
 test/canonical-writer-inventory.test.ts	(file-level)	4	readFileSync
 test/chat-key-plane.test.ts	#3944 both planner surfaces share the helper (source guard)	2	readFileSync,source-surface-helper
 test/check-bootstrap-guards.test.ts	check-grok-pin.sh	9	readFileSync
@@ -330,6 +331,8 @@ test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: Rust store lines th
 test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2)	2	readFileSync
 test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: the shared-skill membership census line (Part 8)	2	readFileSync
 test/private-visibility.test.ts	shared private predicate lives once (#4352 remediation)	1	readFileSync
+test/purge-replay-identity-and-record.test.ts	fact purge by identity (${kind})	15	readFileSync
+test/purge-replay-identity-and-record.test.ts	the purge record on disk	4	readFileSync
 test/purge-root-metafile-7613.test.ts	(file-level)	3	readFileSync
 test/q2-typing-package.test.ts	(file-level)	3	readFileSync
 test/readers-noncanonical.test.ts	the readers_noncanonical fix text says what the rename does and how to check it	4	readFileSync

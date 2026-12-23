@@ -90,6 +90,7 @@ export async function runCall(
       brain: cli.brain, source: explicitSource, timeoutMs: cli.timeoutMs ?? undefined,
     });
     if (wireParams.request_id !== undefined) params.request_id = wireParams.request_id;
+    if (wireParams.force === undefined) delete params.force;
     if (delegated.handled) {
       await out(JSON.stringify(delegated.result, bigintToStringReplacer, 2) + '\n');
       return;
