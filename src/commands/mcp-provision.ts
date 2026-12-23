@@ -95,7 +95,7 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
     const allowed = isWork ? null : resolved.allowedOperations ?? memoryOperationsOf(existing?.allowedOperations ?? null) ?? held?.allowedOperations;
     if (follow === 'follow') {
       const scopes = resolved.scopes ?? existing?.scopes ?? [];
-      if (patch.allowedOperations !== undefined && (!patch.allowedOperations || FOLLOW_OPERATIONS.some(name => !patch.allowedOperations!.includes(name)))) {
+      if (!isWork && patch.allowedOperations !== undefined && (!patch.allowedOperations || FOLLOW_OPERATIONS.some(name => !patch.allowedOperations!.includes(name)))) {
         throw new Error('Shared following requires its catalog and membership operations in the explicit operation snapshot; choose memory-only or approve those operations.');
       }
       resolved.scopes = [...new Set([...scopes, 'skills_member_self'])];
