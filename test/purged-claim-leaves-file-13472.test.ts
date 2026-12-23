@@ -5,9 +5,11 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performSync } from '../src/commands/sync.ts';
+import { gitResidualCommits } from '../src/core/facts/purge-verify.ts';
 import { FACTS_FENCE_BEGIN as FB, FACTS_FENCE_END as FE } from '../src/core/facts-fence.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
@@ -80,6 +82,20 @@ async function purge(brain: ManagedBrain, claim = 'Door code%'): Promise<Record<
   return done;
 }
 const store = (receipt: Record<string, any>, name: string) => receipt.stores.find((entry: { store: string }) => entry.store === name);
+
+test('the Git history check finds a claim that has <br/> in it, as prose and as a table cell', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'gbrain-purge-history-'));
+  try {
+    const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args], { stdio: 'pipe' });
+    git('init', '-q');
+    for (const text of ['Use <br/> | literal', '| 1 | Use <br/> \\| literal | fact |', 'Use another break | literal']) {
+      writeFileSync(join(root, 'page.md'), `${text}\n`);
+      git('add', 'page.md'); git('commit', '-q', '-m', 'page');
+      git('rm', '-q', 'page.md'); git('commit', '-q', '-m', 'away');
+    }
+    expect((await gitResidualCommits(root, ['page.md'], 'Use <br/> | literal')).remaining).toBe(4);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 for (const backend of testBackends()) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
@@ -163,7 +179,9 @@ for (const backend of testBackends()) {
       expect(await settle(brain)).toEqual([]);
       const draft = `My own draft.\n${facts(BREAK)}\n`;
       writeFileSync(tmp, draft);
-      expect(store(await purge(brain), 'fence_tmp_evidence')).toMatchObject({ status: 'out_of_scope', remaining: 1 });
+      const receipt = await purge(brain);
+      expect(store(receipt, 'fence_tmp_evidence')).toMatchObject({ status: 'out_of_scope', remaining: 1 });
+      expect(receipt.residuals.find((entry: { store: string }) => entry.store === 'fence_tmp_evidence')?.detail).toContain(`${slug}.md.tmp`);
       expect(await settle(brain)).toEqual([]);
       expect(readFileSync(tmp, 'utf8')).toBe(draft);
     }, { databaseUrl, setup }), 120_000);
