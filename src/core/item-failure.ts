@@ -112,7 +112,11 @@ const RUN_ERROR_NAMES: Record<string, string> = { AbortError: 'aborted', LockSto
 /** A model or embedding provider's own failure (the gateway's error classes, an HTTP fetch that failed): never the database connection; a provider outage trips the breaker. */
 const AI_ERROR_NAMES = new Set(['AIServiceError', 'AITransientError', 'AIConfigError']);
 /** Typed refusals of one item raised as plain errors: content, because the item fails the same way until it or its source changes. */
-const ITEM_ERROR_NAMES: Record<string, string> = { PageSourceMissingError: 'unknown_source' };
+const ITEM_ERROR_NAMES: Record<string, string> = {
+  PageSourceMissingError: 'unknown_source',
+  ExtractorTruncatedError: 'output_truncated',
+  ExtractorUnparseableError: 'malformed',
+};
 
 function classifyOne(error: unknown): ClassifiedItemFailure | null {
   const message = error instanceof Error ? error.message : String(error);
