@@ -978,7 +978,7 @@ before writing code; if we accept it, we implement and verify it on current
   storage-engine changes.
 - **Auth and trust boundaries**: OAuth and tokens, remote MCP callers, and
   anything that changes who can read or write what. We take
-  [no new page labels or reader limits](CLAUDE.md#should-this-exist).
+  [no page labels or reader limits beyond the one private mark](CLAUDE.md#should-this-exist).
 - **Schema migrations** and anything that rewrites stored data on upgrade.
 - **CI, release, and install**: `.github/`, `.gstack/`, release and install
   scripts, dependencies, and lockfiles.
