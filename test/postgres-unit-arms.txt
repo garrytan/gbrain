@@ -568,6 +568,7 @@ test/git-gap-direction-evidence-d4.test.ts
 test/google-classic-purged-item-8644.test.ts
 test/google-connector-facts-fence-7292.test.ts
 test/google-withdrawn-fence-carry-8645.test.ts
+test/grade-takes-judged-claim.test.ts
 test/grade-takes-window.test.ts
 test/graduation-copy.test.ts
 test/graduation-digest.test.ts
@@ -964,6 +965,7 @@ test/pathological/w1-write-through-staging-window.serial.test.ts
 test/people-candidates-9906.test.ts
 test/people-promotion-receipts-pre-v347.test.ts
 test/people-synthesize-9906.test.ts
+test/people-synthesize-unusable-answers-12154.test.ts
 test/persistence-background-pause.test.ts
 test/persistence-bounded-read-session.test.ts
 test/persistence-bounded-reads.test.ts
@@ -1202,6 +1204,7 @@ test/speaker-owner-transcripts.test.ts
 test/speaker-owner-trust.test.ts
 test/st-write-move-parity.test.ts
 test/stale-plan-heal.test.ts
+test/standing-questions-removed-source-12599.test.ts
 test/stats-health-source-scope.test.ts
 test/status-snapshot-source-scope.test.ts
 test/strict-background-writers-gst2492.test.ts

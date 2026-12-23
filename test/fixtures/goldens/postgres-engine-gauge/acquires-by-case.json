@@ -15,7 +15,7 @@
       "tx": 1
     },
     "addTakesBatch#default": {
-      "raw": 1
+      "raw": 2
     },
     "addTimelineEntriesBatch#default": {
       "raw": 1

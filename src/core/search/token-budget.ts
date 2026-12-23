@@ -66,6 +66,12 @@ function sliceToTokens(text: string, maxTokens: number): string {
   return text.slice(0, end);
 }
 
+/** `maxChars`, or fewer when the first `maxChars` of `text` cost more than `maxTokens`. Always at least 1. */
+export function charLimitForTokens(text: string, maxChars: number, maxTokens: number): number {
+  const window = text.slice(0, maxChars);
+  return estimateTokens(window) <= maxTokens ? maxChars : Math.max(1, sliceToTokens(window, maxTokens).length);
+}
+
 /**
  * Per-result token cost: title + chunk_text + chain evidence edges (which
  * do enter the assistant context). Slug is metadata and

@@ -81,7 +81,7 @@ import { stampDreamProvenance, summaryProvenanceLines } from './dream-provenance
 import { activateSynthesisGenerations } from './synthesize-generations.ts';
 import { summaryDerivation, withTranscriptTaint } from './dream-taint.ts';
 import { DREAM_SUMMARY_KIND, publishSinglePage } from '../generations/adapters/single-page.ts';
-import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewTranscripts, partitionCompletedSynthesis, resynthesisHold, resynthesisHoldSuffix } from './synthesize-completion.ts';
+import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewTranscripts, partitionCompletedSynthesis, resynthesisHold, resynthesisHoldSuffix, synthV2ChunkSuffixes } from './synthesize-completion.ts';
 
 // Re-exports: the drain was peeled to inline-drain.ts (dream-wave C7), the
 // allow-list loader to filing-rules.ts (#2397); patterns.ts and the
@@ -96,6 +96,7 @@ import { serializeMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import type { Page, PageType } from '../types.ts';
 import { safeSplitIndex, truncateUtf8 } from '../text-safe.ts';
 import { PAGE_SLUG_SEG } from '../cjk.ts';
+import { charLimitForTokens, estimateTokens } from '../search/token-budget.ts';
 import { withChatPhase, estimateChatCostUsd } from '../ai/chat-usage.ts';
 import { verifyAndRepairDreamPages, normForGrounding, readVerifyEpoch, loadChildWriteEpochs, isDreamOwnedPage, type QuoteVerifyStats, type TranscriptForVerify } from './synthesize-verify.ts';
 import { loadDreamBreaker, synthBreakerRefusal } from './dream-breaker.ts';
@@ -232,8 +233,9 @@ function warnUnknownModelOnce(model: string): void {
 // ── Hash-deterministic transcript chunker (D9) ────────────────────────
 
 /**
- * Split content into chunks at most maxChars long, picking boundaries via a
- * 3-tier ladder lifted from PR #748:
+ * Split content into chunks at most maxChars long and at most the tokens that
+ * budget stands for (maxChars / CHARS_PER_TOKEN, by estimateTokens; #12685).
+ * Boundaries come from a 3-tier ladder lifted from PR #748:
  *   1. `## Topic:` separators (matches the daily-aggregated transcript shape)
  *   2. `---` markdown HR markers
  *   3. nearest `\n` newline
@@ -262,26 +264,25 @@ function submitFailedReason(e: unknown): string {
 export function splitTranscriptByBudget(
   content: string,
   contentHash: string,
-  maxChars: number,
+  maxChars: number, maxTokens = Math.ceil(maxChars / CHARS_PER_TOKEN),
 ): string[] {
   if (maxChars <= 0) {
     throw new Error(`splitTranscriptByBudget: maxChars must be > 0, got ${maxChars}`);
   }
-  if (content.length <= maxChars) return [content];
-
   const hashInt = parseHashOffset(contentHash);
-  // Jitter window is the next 10% of budget after the 50% midpoint.
-  const jitterRange = Math.max(1, Math.floor(maxChars * 0.1));
-  const searchStart = Math.floor(maxChars * 0.5) + (hashInt % jitterRange);
-
   const out: string[] = [];
   let remaining = content;
-  while (remaining.length > maxChars) {
-    const split = findBoundary(remaining, maxChars, searchStart);
+  for (;;) {
+    const limit = charLimitForTokens(remaining, maxChars, maxTokens);
+    if (remaining.length <= limit) break;
+    // Jitter window is the next 10% of budget after the 50% midpoint.
+    const jitterRange = Math.max(1, Math.floor(limit * 0.1));
+    const searchStart = Math.floor(limit * 0.5) + (hashInt % jitterRange);
+    const split = findBoundary(remaining, limit, searchStart) || (remaining.codePointAt(0)! > 0xffff ? 2 : 1);
     out.push(remaining.slice(0, split));
     remaining = remaining.slice(split);
   }
-  if (remaining.length > 0) out.push(remaining);
+  if (remaining.length > 0 || !out.length) out.push(remaining);
   return out;
 }
 
@@ -778,7 +779,7 @@ async function runPhaseSynthesizeInner(
           for (const job of completedChildren?.get(t.filePath) ?? []) {
             children.push({ id: job.id, origin: 'reattached' });
             jobRawSource.set(job.id, t.filePath);
-            const chunk = job.idempotency_key.match(/:c(\d+)of\d+$/);
+            const chunk = job.idempotency_key.match(/:c(\d+)of\d+(?:t\d+)?$/);
             if (chunk) chunkInfo.set(job.id, { idx: Number(chunk[1]), hash6 });
           }
           continue;
@@ -795,6 +796,7 @@ async function runPhaseSynthesizeInner(
       const refusal = resynthesisHeld(t.filePath, hash16, synthesisIdentity) || breaker && synthBreakerRefusal(breaker, { synthesisIdentity, sourceId: cycleSourceId, filePath: t.filePath, hash16 });
       if (refusal) { process.stderr.write(`[dream] ${t.basename}: ${refusal}\n`); skipReports.push({ filePath: t.filePath, reason: refusal }); continue; }
       const chunks = splitTranscriptByBudget(t.content, t.contentHash, maxCharsPerChunk);
+      const chunkSuffixes = synthV2ChunkSuffixes(chunks, splitTranscriptByBudget(t.content, t.contentHash, maxCharsPerChunk, Infinity));
 
       // D5 cap hit: log + skip; do NOT write to dream_verdicts. Closes the
       // poison-pill class — next cycle re-attempts under whatever budget
@@ -820,9 +822,8 @@ async function runPhaseSynthesizeInner(
       // and must not be stranded for the rest of the 24h window.
       if (capActive && submittedToday + chunks.length > dailyCap) {
         const fileKeys = chunks.length > 1
-          ? chunks.map((_, i) =>
-              `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}` +
-              `:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}:c${i}of${chunks.length}`)
+          ? chunkSuffixes.map(suffix =>
+              `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}${suffix}`)
           : [`dream:synth-v2:${encodeURIComponent(synthesisIdentity)}` +
               `:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}`];
         let existingKeys = 0;
@@ -901,7 +902,7 @@ async function runPhaseSynthesizeInner(
       const callsPerChild = config.mode === 'agentic' ? config.maxTurns : 1;
       const spend = synthMeter.check(buildBatchSubmitEstimate(
         subagentModel,
-        prompts.map(p => ({ estimatedInputTokens: Math.ceil(p.length / 4), maxOutputTokens: childMaxOutputTokens, calls: callsPerChild })),
+        prompts.map(p => ({ estimatedInputTokens: estimateTokens(p), maxOutputTokens: childMaxOutputTokens, calls: callsPerChild })),
         `synthesize:${basename(t.filePath)}`,
       ));
       if (!spend.allowed) {
@@ -936,7 +937,7 @@ async function runPhaseSynthesizeInner(
           `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}` +
           `:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}`;
         const idempotency_key = isChunked
-          ? `${synthesisKey}:c${i}of${chunks.length}`
+          ? `${synthesisKey}${chunkSuffixes[i]}`
           : synthesisKey;
         // #4168 red-team: the phase is a FAN-OUT and children drain
         // sequentially with claim-time-anchored kill switches, so a single
@@ -2254,14 +2255,14 @@ export interface ParsedSynthV2Key {
 }
 
 /**
- * Parse a `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>]`
+ * Parse a `dream:synth-v2:<source>:filename:<basename>:<hash16>[:c<i>of<n>[t<split>]]`
  * idempotency key. Returns null on anything outside the grammar (including
  * malformed percent-encoding) — retriage treats unparseable keys as
  * unmatched, never cancels on a guess. Lives next to the producer above so
  * the grammar can't drift.
  */
 export function parseSynthV2Key(key: string): ParsedSynthV2Key | null {
-  const m = /^dream:synth-v2:([^:]*):filename:([^:]*):([0-9a-f]{16})(?::c(\d+)of(\d+))?$/.exec(key);
+  const m = /^dream:synth-v2:([^:]*):filename:([^:]*):([0-9a-f]{16})(?::c(\d+)of(\d+)(?:t\d+)?)?$/.exec(key);
   if (!m) return null;
   try {
     const source = decodeURIComponent(m[1]);

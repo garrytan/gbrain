@@ -7,11 +7,11 @@ import { isValidHolder, parseTakesFence, upsertTakeRow, supersedeRow, type Parse
 import { takesPreparation as edit, TakesWriteError } from '../takes-write.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { preparePageMutation } from './page-prepare.ts';
-import { wholeBodySnapshot } from './segmented-apply.ts';
+import { segmentedOverCeiling, wholeBodySnapshot } from './segmented-apply.ts';
 import { authorizeTakeHolder } from './authority.ts';
 import type { WriteRequest } from './model.ts';
 import type { PreparedMutation } from './coordinator.ts';
-import { assertPageRevision } from '../page-state/types.ts';
+import { assertPageRevision, type PageSnapshot } from '../page-state/types.ts';
 import { engineMutationPrecondition, parseMutationPrecondition } from './preconditions.ts';
 import { normalizeTargetFences, storedFenceRows } from '../fence-repair/import-step.ts';
 import { nextFreeRowNum } from '../fence-repair/normalize.ts';
@@ -50,6 +50,19 @@ export async function normalizeTakesIntent(ctx: OperationContext, params: Record
   }
   return { ...params, holder, resolved_by: resolvedBy, resolved_at: date, since: params.since ?? date,
     since_supplied: params.since !== undefined };
+}
+
+/**
+ * The row takes_resolve would grade on this exact page: the active, ungraded take in the table the writer edits, which is
+ * the first one in the page as serialized. None when the write would refuse the page or the row. grade_takes asks before
+ * it pays and again before it saves, so it can't grade a row the writer reads differently.
+ */
+export async function resolvableTake(engine: BrainEngine, stored: PageSnapshot, rowNum: number): Promise<ParsedTake | undefined> {
+  if (segmentedOverCeiling(stored.page)) return undefined;
+  const { page, tags } = (await wholeBodySnapshot(engine, stored, 'takes_resolve'))!;
+  if (scanCanonicalFences(page).defects.some(d => d.fence === 'takes')) return undefined;
+  const parsed = parseTakesFence(serializePageToMarkdown(page, tags));
+  return parsed.warnings.length ? undefined : parsed.takes.find(t => t.rowNum === rowNum && t.active && !t.resolvedAt);
 }
 
 /** A refused takes publication: the journal keeps code and message only, so the suggestion stands alone. */
@@ -282,6 +295,11 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
         await tx.resolveTake(snapshot.page.id,t.rowNum,{quality:t.resolvedQuality!,outcome:t.resolvedOutcome,
           value:t.resolvedValue,unit:t.resolvedUnit,source:t.resolvedEvidence,resolvedBy:t.resolvedBy!});
         await tx.executeRaw('UPDATE takes SET resolved_at=$3::timestamptz WHERE page_id=$1 AND row_num=$2',[snapshot.page.id,t.rowNum,t.resolvedAt]);
+        // A grade_takes verdict is marked applied with the grade it wrote, so a crash cannot leave one without the other.
+        if (Array.isArray(p.graded_verdict) && row.authority.remote === false && !(await tx.executeRaw(`UPDATE take_grade_cache SET applied=true WHERE prompt_version=$3 AND judge_model_id=$4 AND evidence_signature=$5
+          AND take_id=(SELECT id FROM takes WHERE page_id=$1 AND row_num=$2) RETURNING take_id`,[snapshot.page.id,t.rowNum,...p.graded_verdict.slice(1)])).length) {
+          throw takesRefusal('revision_conflict',`The verdict for take row #${t.rowNum} is no longer stored.`,row,`The verdict grade_takes saved for row #${t.rowNum} on ${row.slug} was removed before its grade was written.`);
+        }
       }
       const [written]=allocated!==undefined?await tx.executeRaw<{id:number;trust_tier:string}>('SELECT id,trust_tier FROM takes WHERE page_id=$1 AND row_num=$2',[snapshot.page.id,allocated]):[];
       if (written && contestedOld) result.contested=await recordContestedTake(tx,{sourceId:row.source_id,oldId:contestedOld.id,oldTier:storedTrustTier(contestedOld.tier),

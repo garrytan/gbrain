@@ -148,6 +148,10 @@ the output cap is not retried: the refresh fails with
 again until `cycle.standing_questions.max_output_tokens` is raised. A failed
 refresh never removes the previous answer.
 
+Removing a source removes its pins, their answers and their evidence. While a
+source is archived its pins are kept and not refreshed; they resume when the
+source is restored.
+
 Question pages, synthesis pages, pages that copy a published answer, and
 quarantined pages (with the facts extracted from them) are never used as
 evidence.

@@ -7830,6 +7830,7 @@
           "beforeDateInclusive?: boolean | undefined",
           "eligibility?: ReadEligibility | undefined",
           "excludeDiary?: boolean | undefined",
+          "excludeFacts?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "holder?: string | undefined",
           "kind?: string | undefined",
