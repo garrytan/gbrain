@@ -67,11 +67,6 @@ const ALLOWLIST = [
     test: 'Gate 1 (QUALITY): no statistically significant regression in wrong direction',
     reason: 'the gate fails by throwing a diagnostic above this line; the marker records that it passed',
   },
-  {
-    path: 'test/e2e/sync-credential-preflight.test.ts',
-    test: 'v0.41.6.0 D1 E2E — gbrain sync preflight rejects missing OPENAI_API_KEY > does NOT write 565 identical entries to sync-failures.jsonl',
-    reason: 'an absent sync-failures.jsonl is the correct outcome; the other branch asserts the file contents',
-  },
 ];
 
 function walk(dir, pattern, out = []) {
