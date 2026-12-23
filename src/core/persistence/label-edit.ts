@@ -11,6 +11,7 @@
 import { opError } from '../ops/contract.ts';
 import { ACCESS_ID_RE } from '../access/principals.ts';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
+import { digest } from './digest.ts';
 
 /** The frontmatter keys a label edit may touch: visibility and the privacy aliases (search/private-visibility.ts PRIVACY_ALIASES). */
 export const LABEL_KEYS: readonly string[] = ['visibility', 'access', 'confidentiality'];
@@ -123,5 +124,31 @@ export function spliceLabelLines(text: string, edit: LabelEdit): { text: string;
   const head = bom + lines[0] + kept.join('') + lines[close];
   return { text: head + lines.slice(close + 1).join(''), head };
 }
-/** #13300: whether the file's frontmatter block has a `#` comment: text the page doesn't hold, which rendering the file from the page drops. */
-export const headHasComment = (text: string) => /(?:^|\s)#/m.test(spliceLabelLines(text, { set: {}, remove: [] })?.head ?? '');
+/** Frontmatter lines by top-level key; a comment or blank line between keys stands alone. */
+function headEntries(text: string): { open: string; close: string; body: string; entries: Array<{ key: string | null; lines: string }>; values: Record<string, unknown> } | null {
+  const head = spliceLabelLines(text, { set: {}, remove: [] })?.head;
+  if (!head) return null;
+  const lines = head.split(/(?<=\n)/), entries: Array<{ key: string | null; lines: string }> = [];
+  for (const line of lines.slice(1, -1)) {
+    const key = /^(?:"([^"]+)"|'([^']+)'|([^\s#'"-][^:]*?))[ \t]*:(?=\s|$)/.exec(line);
+    if (key) entries.push({ key: (key[1] ?? key[2] ?? key[3])!, lines: line });
+    else if (!entries.length || /^(?:#.*)?\r?\n$/.test(line)) entries.push({ key: null, lines: line });
+    else entries[entries.length - 1]!.lines += line;
+  }
+  return { open: lines[0]!, close: lines.at(-1)!, body: text.slice(head.length), entries, values: loadBoundedYaml(lines.slice(1, -1).join('')) as Record<string, unknown> };
+}
+/**
+ * #13300: `content`, the file a write renders, with the frontmatter lines of `file` for every key it leaves as it is, so the
+ * `#` comments a person wrote there stay: the page doesn't hold them. Null when the file has none, or a block can't be read by lines.
+ */
+export function withFileComments(file: string, content: string): string | null {
+  try {
+    const mine = headEntries(file), next = mine?.entries.some(entry => /(?:^|\s)#/m.test(entry.lines)) ? headEntries(content) : null;
+    if (!mine || !next) return null;
+    const lines = new Map(next.entries.map(entry => [entry.key, entry.lines]));
+    const kept = mine.entries.map(({ key, lines: own }) => key === null || digest(mine.values[key] ?? null) === digest(next.values[key] ?? null) ? own : lines.get(key) ?? '');
+    const added = next.entries.filter(entry => entry.key !== null && !mine.entries.some(own => own.key === entry.key)).map(entry => entry.lines);
+    return mine.open + kept.join('') + added.join('') + mine.close + next.body;
+    // silent-read-ok: a block that isn't plain YAML leaves the write its own render
+  } catch { return null; }
+}
