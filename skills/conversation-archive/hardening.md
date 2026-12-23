@@ -50,8 +50,8 @@ searchable.
 
 1. **Native Lane (Local CLI — Search Copies):** fastest path for supported
    formats (`claude-code`, `codex`, `openclaw`, `chatgpt`, `claude-export`).
-   - **Important fidelity caveat:** GBrain's native importer truncates very long
-     messages (~4K chars) and summarizes tool activity with placeholders. Label
+   - **Important fidelity caveat:** GBrain's native importer keeps messages
+     whole but summarizes tool activity with placeholders. Label
      native pages truthfully as **search copies** — never recommend deleting the
      user's original full export after a native import.
    - Native harness imports land in `conversations/sessions/YYYY-MM-DD-<harness>-<hash12>`
@@ -59,7 +59,7 @@ searchable.
      lanes for the same provider**, or gap checks will miss existing pages and
      create duplicates.
 2. **Manual Lane (Exact Verbatim Archival, Hosted MCP, or Manual-Only Providers):**
-   required when the user needs exact untruncated preservation, runs on Hosted
+   required when the user needs an exact copy, tool activity included, runs on Hosted
    GBrain MCP, or imports manual-only providers (**Gemini**, **Cursor**, custom
    JSON/Markdown exports).
 
@@ -251,7 +251,7 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 ## Output Format
 
 Report:
-- **Lane & Fidelity:** Native search copy (truncated/placeholder caveat — keep
+- **Lane & Fidelity:** Native search copy (tool activity as placeholders — keep
   original export) vs Manual verbatim archive
 - **Target Brain & Visibility:** personal vs shared workspace
 - **Imported / Updated / Skipped / Split:** exact counts and prefix

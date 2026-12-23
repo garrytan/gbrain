@@ -111,16 +111,14 @@ hyphens between them. Changing or dropping the provider or byte cap starts a
 separate `--since last` checkpoint.
 
 Native-vs-manual delta to know: GBrain saves what you give it, so don't put
-passwords in it. The native lane keeps the text as it is, hides only what your
-`~/.gbrain/harvest-private-patterns.txt` regexes match, and counts
-agent-directed imperatives into frontmatter. If a secret is in a page, rotate
-it first, then remove the page immediately with
-`gbrain delete <slug> --purge` (local CLI only — no 72h tombstone); the
-brain-repo git history or a synced file may still hold it. Two more deltas: the
-native lane caps each message at ~4K characters in the page body (readable
-archive, not verbatim — the session file named in `source_uri` stays the
-verbatim record), and tool/thinking traffic appears only as one-line
-placeholders. Providers without a native adapter (e.g. Perplexity) keep
+passwords in it. By default the native lane keeps the text as it is, hides only
+what your `~/.gbrain/harvest-private-patterns.txt` regexes match, and counts
+agent-directed imperatives into frontmatter. If the user wants a secret gone
+from a page, rotate it first. Only if they agree to lose the whole page, remove
+it with `gbrain delete <slug> --purge` (local CLI only — no 72h tombstone); the
+brain-repo git history or a synced file may still hold it. One more delta:
+messages are kept whole, but tool/thinking traffic appears only as one-line
+placeholders, so the session file named in `source_uri` stays the full record. Providers without a native adapter (e.g. Perplexity) keep
 using the manual conversion below.
 
 ## Hardening notes
@@ -149,7 +147,7 @@ import on the brain host). Limits and costs:
 ## Output Format
 
 Report:
-- **Lane & Fidelity:** Native search copy (truncated/placeholder caveat — keep
+- **Lane & Fidelity:** Native search copy (tool activity as placeholders — keep
   original export) vs Manual verbatim archive
 - **Target Brain & Visibility:** personal vs shared workspace
 - **Imported / Updated / Skipped / Split:** exact counts and prefix
