@@ -10,7 +10,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/commands/relay-v2-webhook.ts", "c0991aa4324702b99701a7615180a07f531f186194ef8e538b04f403d6832ca0"],
   ["src/commands/relay-v2-worker.ts", "c7fc57ebf73589bf8c40177b5285174c77ec6fbb7df4b0b38c858d5b94717a8a"],
   ["src/commands/relay-v2.ts", "1a66935cbd9019f18f1aed50a27e37876858228583cd1e00bf3bae5ce712ff01"],
-  ["src/commands/relay.ts", "db4fbca7747e61ea0f303109f81c5b51155662c6d5fcb814b5cbf150b298beb0"],
+  ["src/commands/relay.ts", "a386979cff6a3a3de8cd7dfd1d64a2c8d9334adf741d5e8a007fd0a89e31ec3c"],
   ["src/core/env-trust.ts", "7d45eece95c8bf11a284e4f6888d8eb1738cc682f38c7cb195744d79b211c5f3"],
   ["src/core/fs-durable.ts", "3cf97c7e94c85053a3430345be0976219b30a4b52e63bc89a0d8b4e97e763c9d"],
   ["src/core/net-guard.ts", "fd1f850eff26b149add042910f7137f98e9db86110ed48b618fe386c4efd0aad"],

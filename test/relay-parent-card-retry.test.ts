@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { buildRelayParentCardsCheck } from '../src/commands/doctor/checks/relay-parent-cards.ts';
 import { OpenClawAdapter } from '../src/relay/harness/openclaw-adapter.ts';
 import { createStoreBackedTransport, RelayListener, type RelayListenerOptions } from '../src/relay/listener.ts';
+import { RELAY_MAX_ACTIVE_MESSAGES_PER_CHILD } from '../src/relay/store-sqlite-messages.ts';
 import { openSqliteRelayStore, type SqliteRelayStore } from '../src/relay/store-sqlite.ts';
 import type { RelayAnyIntentName } from '../src/relay/types.ts';
 
@@ -239,6 +240,26 @@ describe('slow and hung programs', () => {
     const adapter = (listener as unknown as { adapter: OpenClawAdapter }).adapter;
     await adapter.close();
   });
+
+  test('a full queue of undelivered cards never refuses a safety alert', () => {
+    for (let i = 0; i < RELAY_MAX_ACTIVE_MESSAGES_PER_CHILD; i++) chore({ at: t0 + i });
+    expect(() => chore({ at: t0 + 1000 })).toThrow('quota_exceeded');
+    expect(statusOf(alert({ at: t0 + 1000 }).id, t0 + 1000)).toBe('queued');
+  });
+
+  test('stopping `gbrain relay listen` lets a running hand-off finish and records it', async () => {
+    const message = alert({ at: Date.now() });
+    const child = Bun.spawn(
+      [process.execPath, 'src/cli.ts', 'relay', 'listen', '--direct', '--json', '--db-path', dbPath, '--ghome-dir', ghomeDir, '--openclaw-bin', program('sleep 2')],
+      { cwd: join(import.meta.dir, '..'), env: { ...process.env, GBRAIN_HOME: workDir }, stdout: 'ignore', stderr: 'ignore' },
+    );
+    const deadline = Date.now() + 20_000;
+    while (calls().length === 0 && Date.now() < deadline) await Bun.sleep(25);
+    child.kill('SIGTERM');
+    await child.exited;
+    expect(statusOf(message.id, Date.now())).toBe('awaiting_parent');
+    expect(calls()).toHaveLength(1);
+  }, 30_000);
 
   test('alerts are leased before older ordinary cards', () => {
     for (let i = 0; i < 3; i++) chore({ at: t0 + i });

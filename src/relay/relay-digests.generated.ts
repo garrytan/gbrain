@@ -13,7 +13,7 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["harness/types.ts", "9483bfc9b5ad100ff737c255b61aa36ad067db3d66fbe5084670c11139d7ad77"],
 
-  ["listener.ts", "d1e28ddf18f588f2c2e5f9486363750caa95d27f936f397cec34c97cbc92817a"],
+  ["listener.ts", "de51f2c99219c0152d54bfa12040e7f885b45573f187722146cec585f7b39316"],
 
   ["mcp-server.ts", "9479f26eb16e6bcf29e0c7ec9a4ea454b96eeaf1856f155a76474d1aa3853ffb"],
 
@@ -31,7 +31,7 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["schema.ts", "c7657d2f268d873b84ef8ef1cdea675747ad40160e4e83f5263b4175ad2340e9"],
 
-  ["store-sqlite-messages.ts", "d1617b77f0f4ca735aab0a5761304b4b751a28bbf5235d9165965e45955a991a"],
+  ["store-sqlite-messages.ts", "58e6a289e09308089983cef0bca9fc4a2eeae7eb1281cc6b5f13bdcfa11b7a1c"],
 
   ["store-sqlite-open.ts", "ed8217f9610927a08101a4f0f082c6f6497129bedd1e92a9a52f1b9cbc77b721"],
 
