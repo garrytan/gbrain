@@ -24202,6 +24202,80 @@ var init_contract2 = __esm(() => {
   VALID_PRIORITY_CLASSES = new Set(["scoped_correction", "pre_action_check", "project_resume", "decision_record", "situation_analogy", "discovery", "general"]);
 });
 
+// src/core/context/corpus-marks.ts
+import { createHash as createHash15, randomInt } from "node:crypto";
+import { constants as constants3, copyFileSync, lstatSync as lstatSync6, readFileSync as readFileSync16, renameSync as renameSync5, rmSync as rmSync4, writeFileSync as writeFileSync7 } from "node:fs";
+function isOwnMark(path) {
+  try {
+    if (!lstatSync6(path).isFile())
+      return false;
+    const text = readFileSync16(path, "utf8").trim();
+    return !text || marks().find(([suffix]) => path.endsWith(suffix))?.[1](text) === true;
+  } catch (e) {
+    return e.code === "ENOENT";
+  }
+}
+function replaceFile(path, text, lastLook) {
+  const staged = `${path}.tmp-${process.pid}${randomInt(1e9, 10000000000)}`;
+  writeFileSync7(staged, text, { mode: 384, flag: "wx" });
+  try {
+    lastLook?.();
+    renameSync5(staged, path);
+  } catch (e) {
+    rmSync4(staged, { force: true });
+    throw e;
+  }
+}
+function breakStaleLock(path) {
+  if (!isOwnMark(path))
+    return false;
+  if (!readFileSync16(path, "utf8").startsWith("gbrain "))
+    keepCopy(path, "stale");
+  rmSync4(path, { force: true });
+  return true;
+}
+function copyToFreeName(file, copy) {
+  try {
+    copyFileSync(file, copy, constants3.COPYFILE_EXCL);
+    return true;
+  } catch (e) {
+    if (e.code === "EEXIST")
+      return false;
+    throw e;
+  }
+}
+function keepCopy(file, label) {
+  const bytes = readFileSync16(file);
+  const stem = `${file}.${label}-${createHash15("sha256").update(bytes).digest("hex").slice(0, 12)}`;
+  for (let n = 1;; n++) {
+    const copy = n > 1 ? `${stem}-${n}` : stem;
+    if (copyToFreeName(file, copy))
+      return;
+    if (lstatSync6(copy).isFile() && readFileSync16(copy).equals(bytes))
+      return;
+  }
+}
+var isText = (value) => typeof value === "string", isEmpty = (mark) => JSON.stringify(mark) === "{}", isLock = (text) => /^(?:gbrain )?\d+$/.test(text), json2 = (own) => (text) => {
+  const mark = JSON.parse(text);
+  return mark !== null && typeof mark === "object" && own(mark);
+}, versioned = (own) => json2((mark) => mark.version === 1 && own(mark)), marks = () => [
+  [CORPUS_PROGRESS_LOCK_SUFFIX, isLock],
+  [SESSION_SOURCE_LOCK_SUFFIX, isLock],
+  [".ingested", json2((mark) => isText(mark.ingested_at) || isEmpty(mark))],
+  [".in-progress", json2((mark) => isText(mark.claimed_at) || isEmpty(mark))],
+  [CORPUS_PROGRESS_SUFFIX, versioned((mark) => Array.isArray(mark.turns))],
+  [CORPUS_FAILURE_SUFFIX, (text) => parseCorpusFailure(text) !== null],
+  [HARVEST_RECEIPT_SUFFIX, json2((mark) => isText(mark.session_id) && Array.isArray(mark.links))],
+  [SESSION_SOURCE_SUFFIX, versioned((mark) => isText(mark.session_id))],
+  [SEAT_SIDECAR_SUFFIX, versioned((mark) => isText(mark.seat))],
+  [SPEAKER_SIDECAR_SUFFIX, versioned((mark) => isText(mark.principal))],
+  [".ledger.json", json2((mark) => Array.isArray(mark) && mark.every((entry) => isText(entry?.hash) && isText(entry?.ts)))]
+], corpusLockText = () => `gbrain ${process.pid}
+`;
+var init_corpus_marks = __esm(() => {
+  init_corpus_segments();
+});
+
 // src/core/wsl-paths.ts
 var init_wsl_paths = () => {};
 
@@ -24473,7 +24547,7 @@ var init_write_promise_ops = __esm(() => {
 });
 
 // src/libraries/transcript-side-reads.ts
-import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync16, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync6 } from "node:fs";
+import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync17, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync6 } from "node:fs";
 function observeSkippedRange(path, from, to, tracker) {
   if (to <= from || tracker.marked)
     return;
@@ -24576,7 +24650,7 @@ var init_claude_code_jsonl = __esm(() => {
 });
 
 // src/core/voice-ref/identity.ts
-import { createHash as createHash15 } from "node:crypto";
+import { createHash as createHash16 } from "node:crypto";
 function isVoiceRef(value) {
   return typeof value === "string" && VOICE_REF_RE.test(value);
 }
@@ -24692,7 +24766,7 @@ function makeVoiceRef(origin) {
     topic_id: parsed.topic_id ?? null,
     message_id: parsed.message_id
   });
-  return VOICE_REF_PREFIX + createHash15("sha256").update(canonical).digest("hex");
+  return VOICE_REF_PREFIX + createHash16("sha256").update(canonical).digest("hex");
 }
 function readCandidateOrigins(source) {
   const out = [];
@@ -25310,6 +25384,7 @@ __export(exports_corpus_segments, {
   isCorpusSourceStamp: () => isCorpusSourceStamp,
   ledgerFileName: () => ledgerFileName,
   listCorpusFailures: () => listCorpusFailures,
+  parseCorpusFailure: () => parseCorpusFailure,
   parseCorpusProgress: () => parseCorpusProgress,
   parseSegmentFileName: () => parseSegmentFileName,
   parseSessionCorpusFileName: () => parseSessionCorpusFileName,
@@ -25334,15 +25409,15 @@ __export(exports_corpus_segments, {
   writeSegment: () => writeSegment,
   writebackOffSidecarJson: () => writebackOffSidecarJson
 });
-import { createHash as createHash16 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync17, readSync as readSync3, renameSync as renameSync5, rmSync as rmSync4, statSync as statSync7, writeFileSync as writeFileSync7 } from "node:fs";
+import { createHash as createHash17 } from "node:crypto";
+import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync18, readSync as readSync3, rmSync as rmSync5, statSync as statSync7 } from "node:fs";
 import { basename as basename6, join as join20 } from "node:path";
 function safeIdComponent(id) {
   const s = String(id).replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 120);
   return s && !/^\.+$/.test(s) ? s : "unknown";
 }
 function segmentHash(text) {
-  return createHash16("sha256").update(text, "utf8").digest("hex").slice(0, SEGMENT_HASH_LEN);
+  return createHash17("sha256").update(text, "utf8").digest("hex").slice(0, SEGMENT_HASH_LEN);
 }
 function isCorpusSourceStamp(stamp) {
   return typeof stamp === "string" && (stamp === CORPUS_UNRESOLVED_STAMP || SOURCE_STAMP_RE.test(stamp));
@@ -25428,7 +25503,7 @@ async function renderSegmentText(turns) {
 }
 function readSegmentLedger(dir, sessionId) {
   try {
-    const raw = readFileSync17(join20(dir, ledgerFileName(sessionId)), "utf8");
+    const raw = readFileSync18(join20(dir, ledgerFileName(sessionId)), "utf8");
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed))
       return [];
@@ -25438,16 +25513,16 @@ function readSegmentLedger(dir, sessionId) {
   }
 }
 function appendSegmentLedger(dir, sessionId, hash) {
+  const p = join20(dir, ledgerFileName(sessionId));
+  if (!isOwnMark(p))
+    throw new Error("the user has a file with this name");
   const entries = readSegmentLedger(dir, sessionId);
   const existing = entries.findIndex((e) => e.hash === hash);
   if (existing !== -1)
     return existing + 1;
   entries.push({ hash, ts: new Date().toISOString() });
-  const p = join20(dir, ledgerFileName(sessionId));
-  const tmp = `${p}.tmp-${process.pid}`;
-  writeFileSync7(tmp, JSON.stringify(entries) + `
-`, { mode: 384 });
-  renameSync5(tmp, p);
+  replaceFile(p, JSON.stringify(entries) + `
+`);
   return entries.length;
 }
 function writeSegment(dir, sessionId, text, stamp) {
@@ -25455,9 +25530,7 @@ function writeSegment(dir, sessionId, text, stamp) {
   const file = join20(dir, segmentFileName(sessionId, hash, stamp));
   if (existsSync16(file))
     return { file, hash, existed: true };
-  const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync7(tmp, text, { mode: 384 });
-  renameSync5(tmp, file);
+  replaceFile(file, text);
   return { file, hash, existed: false };
 }
 async function coverageComplete(dir, sessionId, turns, boundaryTurnIndexes) {
@@ -25487,7 +25560,7 @@ function readOpenclawBoundaryTail(path, opts = {}) {
   try {
     const size = statSync7(path).size;
     if (size <= maxBytes) {
-      raw = readFileSync17(path, "utf8");
+      raw = readFileSync18(path, "utf8");
     } else {
       const fd = openSync3(path, "r");
       try {
@@ -25634,10 +25707,8 @@ async function bankWritebackTurn(dir, sessionId, normalizedTurn, hash24, stamp) 
     }
     if (!redacted.trim())
       return { status: "wb_empty" };
-    const tmp = `${file}.tmp-${process.pid}`;
-    writeFileSync7(tmp, redacted + `
-`, { mode: 384 });
-    renameSync5(tmp, file);
+    replaceFile(file, redacted + `
+`);
     return { status: "wb_banked", flushCorpusFile: name };
   } catch (e) {
     const name = e instanceof Error ? e.name || "Error" : "Error";
@@ -25693,7 +25764,7 @@ function corpusRetentionDays(cfg) {
 function corpusSidecarState(full) {
   let text;
   try {
-    text = readFileSync17(full + INGESTED_SUFFIX, "utf8");
+    text = readFileSync18(full + INGESTED_SUFFIX, "utf8");
   } catch (e) {
     return e.code === "ENOENT" ? "absent" : "final";
   }
@@ -25738,7 +25809,7 @@ function corpusFileCompletion(full, name) {
   const st = statSync7(full);
   let progress = null;
   try {
-    progress = parseCorpusProgress(readFileSync17(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
+    progress = parseCorpusProgress(readFileSync18(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
   } catch (e) {
     if (e.code !== "ENOENT")
       throw e;
@@ -25765,11 +25836,17 @@ function corpusFailureJson({ count, rearmed, upgrade_retried = false, ...record 
 }
 function readCorpusFailure(full) {
   try {
-    const { attempts, held: _held, ...stored } = JSON.parse(readFileSync17(full + CORPUS_FAILURE_SUFFIX, "utf8"));
-    const r = { ...stored, ...attempts };
-    if (r.version !== 1 || typeof r.key !== "string" || !Number.isSafeInteger(r.count) || r.count < 0 || !Number.isFinite(r.last_at) || !Number.isFinite(r.first_at) || typeof r.last_code !== "string" || !(r.source_incarnation === null || typeof r.source_incarnation === "string") || !(r.fingerprint === null || typeof r.fingerprint === "string") || typeof r.rearmed !== "boolean" || !(r.build === undefined || typeof r.build === "string") || !(r.upgrade_retried === undefined || typeof r.upgrade_retried === "boolean") || !(r.pages === undefined || Array.isArray(r.pages) && r.pages.every((p) => typeof p?.slug === "string" && typeof p.where === "string")))
+    return parseCorpusFailure(readFileSync18(full + CORPUS_FAILURE_SUFFIX, "utf8"));
+  } catch {
+    return null;
+  }
+}
+function parseCorpusFailure(text) {
+  try {
+    const { attempts, held, ...r } = JSON.parse(text);
+    if (!(held === undefined || typeof held === "boolean") || !(attempts === undefined || Number.isSafeInteger(attempts?.count) && attempts.count >= 0 && typeof attempts.rearmed === "boolean" && typeof attempts.upgrade_retried === "boolean") || r.version !== 1 || typeof r.key !== "string" || !Number.isSafeInteger(r.count) || r.count < 0 || !Number.isFinite(r.last_at) || !Number.isFinite(r.first_at) || typeof r.last_code !== "string" || !(r.source_incarnation === null || typeof r.source_incarnation === "string") || !(r.fingerprint === null || typeof r.fingerprint === "string") || typeof r.rearmed !== "boolean" || !(r.build === undefined || typeof r.build === "string") || !(r.upgrade_retried === undefined || typeof r.upgrade_retried === "boolean") || !(r.pages === undefined || Array.isArray(r.pages) && r.pages.every((p) => typeof p?.slug === "string" && typeof p.where === "string")))
       return null;
-    return r;
+    return { ...r, ...attempts };
   } catch {
     return null;
   }
@@ -25779,7 +25856,7 @@ function corpusFailureStopped(record) {
 }
 function readCorpusProgressFile(full) {
   try {
-    return parseCorpusProgress(readFileSync17(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
+    return parseCorpusProgress(readFileSync18(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
   } catch (e) {
     return e.code === "ENOENT" ? undefined : null;
   }
@@ -25804,7 +25881,7 @@ function listCorpusFailures(dir) {
   const present = new Set(names);
   const out = [];
   for (const name of names.filter((n) => n.endsWith(".txt") && present.has(n + CORPUS_FAILURE_SUFFIX)).sort()) {
-    const record = readCorpusFailure(join20(dir, name));
+    const record = isOwnMark(join20(dir, name + CORPUS_FAILURE_SUFFIX)) ? readCorpusFailure(join20(dir, name)) : null;
     if (record)
       out.push({ name, full: join20(dir, name), record });
   }
@@ -25854,7 +25931,7 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
         if (age > ageLimit && (finished || !corpusFileStarted(p)))
-          rmSync4(p, { force: true });
+          rmSync5(p, { force: true });
       } catch {}
     }
   } catch {}
@@ -25876,29 +25953,29 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
         const perSession = [SEAT_SIDECAR_SUFFIX, SPEAKER_SIDECAR_SUFFIX, SESSION_SOURCE_SUFFIX].find((suffix) => name.endsWith(suffix));
         if (perSession) {
           if (!liveSessions.has(name.slice(0, -perSession.length)) && statSync7(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS) {
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           }
           continue;
         }
         if (name.endsWith(SESSION_SOURCE_LOCK_SUFFIX)) {
           if (statSync7(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS)
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           continue;
         }
         const offAt = name.endsWith(".json") ? name.lastIndexOf(CAPTURE_OFF_INFIX) : -1;
         if (offAt > 0) {
           if (!existsSync16(join20(dir, name.slice(0, offAt))) && statSync7(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS)
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           continue;
         }
         if (name.endsWith(".ledger.json")) {
           if (statSync7(p).mtimeMs < cutoff)
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           continue;
         }
         if (/\.tmp-\d+$/.test(name)) {
           if (statSync7(p).mtimeMs < cutoff)
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           continue;
         }
         for (const suffix of sidecarSuffixes) {
@@ -25906,7 +25983,7 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
             continue;
           const base = p.slice(0, -suffix.length);
           if (!existsSync16(base))
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           break;
         }
       } catch {}
@@ -25915,6 +25992,7 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
 }
 var SEGMENT_HASH_LEN = 24, CORPUS_SPOOL_SUBDIR = "sourced", CORPUS_UNRESOLVED_STAMP = "_unresolved", SOURCE_STAMP_RE, SEAT_SIDECAR_SUFFIX = ".seat.json", SPEAKER_SIDECAR_SUFFIX = ".speaker.json", SESSION_SOURCE_SUFFIX = ".source.json", SESSION_SOURCE_LOCK_SUFFIX = ".source.lock", SEAT_ORPHAN_GRACE_MS, HARVEST_RECEIPT_SUFFIX = ".receipt.json", CAPTURE_OFF_SUFFIX = ".capture-off.json", CAPTURE_OFF_INFIX = ".capture-off.", CORPUS_PROGRESS_SUFFIX = ".progress", CORPUS_PROGRESS_LOCK_SUFFIX = ".progress.lock", CORPUS_UNINGESTED_RETENTION_FACTOR = 3, CORPUS_RETENTION_DAYS_DEFAULT = 30, INGESTED_SUFFIX = ".ingested", CLAIM_SUFFIX = ".in-progress", CORPUS_NON_TERMINAL_SKIPS, CORPUS_FAILURE_SUFFIX = ".failures.json", CORPUS_WINDOW_FAILURE_CAP = 5, CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED = "facts_refused";
 var init_corpus_segments = __esm(() => {
+  init_corpus_marks();
   init_claude_code_jsonl();
   init_openclaw();
   init_pasted_content();
@@ -25932,13 +26010,15 @@ var exports_corpus_source = {};
 __export(exports_corpus_source, {
   assignCorpusSessions: () => assignCorpusSessions,
   freezeSessionSource: () => freezeSessionSource,
+  isOwnCorpusFolder: () => isOwnCorpusFolder,
+  isOwnFolder: () => isOwnFolder,
   listCorpusSourceHolds: () => listCorpusSourceHolds,
   openSessionCorpus: () => openSessionCorpus,
   openSessionSource: () => openSessionSource,
   readSessionSource: () => readSessionSource,
   resolveCorpusFileSource: () => resolveCorpusFileSource
 });
-import { mkdirSync as mkdirSync11, readFileSync as readFileSync18, readdirSync as readdirSync5, renameSync as renameSync6, rmSync as rmSync5, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
+import { existsSync as existsSync17, mkdirSync as mkdirSync11, readFileSync as readFileSync19, readdirSync as readdirSync5, realpathSync as realpathSync6, rmSync as rmSync6, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
 import { join as join21 } from "node:path";
 function recordPath(spoolDir, sessionId) {
   return join21(spoolDir, sessionSourceFileName(sessionId));
@@ -25961,7 +26041,7 @@ function parseRecord(raw) {
 }
 function readSessionSource(spoolDir, sessionId) {
   try {
-    return parseRecord(readFileSync18(recordPath(spoolDir, sessionId), "utf8"));
+    return parseRecord(readFileSync19(recordPath(spoolDir, sessionId), "utf8"));
   } catch {
     return null;
   }
@@ -25980,16 +26060,13 @@ function updateSessionSource(spoolDir, sessionId, next) {
   let locked = false;
   for (let i = 0;i < LOCK_ATTEMPTS && !locked; i++) {
     try {
-      writeFileSync8(lock, `${process.pid}
-`, { flag: "wx", mode: 384 });
+      writeFileSync8(lock, corpusLockText(), { flag: "wx", mode: 384 });
       locked = true;
     } catch (e) {
       if (e.code !== "EEXIST")
         return readSessionSource(spoolDir, sessionId);
       try {
-        if (Date.now() - statSync8(lock).mtimeMs > LOCK_STALE_MS2)
-          rmSync5(lock, { force: true });
-        else
+        if (Date.now() - statSync8(lock).mtimeMs <= LOCK_STALE_MS2 || !breakStaleLock(lock))
           sleepSync(LOCK_RETRY_MS);
       } catch {}
     }
@@ -26001,15 +26078,15 @@ function updateSessionSource(spoolDir, sessionId, next) {
     const proposed = next(cur);
     if (!proposed)
       return cur;
-    const tmp = `${path}.tmp-${process.pid}`;
-    writeFileSync8(tmp, JSON.stringify(proposed) + `
-`, { mode: 384 });
-    renameSync6(tmp, path);
+    if (!cur && !isOwnMark(path))
+      return null;
+    replaceFile(path, JSON.stringify(proposed) + `
+`);
     return proposed;
   } catch {
     return readSessionSource(spoolDir, sessionId);
   } finally {
-    rmSync5(lock, { force: true });
+    rmSync6(lock, { force: true });
   }
 }
 function freshRecord(sessionId, cwd, harness) {
@@ -26136,6 +26213,18 @@ async function resolveCorpusFileSource(engine, corpusDir, name, location, opts =
   }
   return { ok: true, sourceId: candidate, incarnation, via };
 }
+function isOwnCorpusFolder(corpusDir, gbrainHome) {
+  const own = join21("transcripts", "corpus");
+  const spool = corpusSpoolDir(corpusDir);
+  return isOwnFolder(corpusDir, gbrainHome, own) && (!existsSync17(spool) || isOwnFolder(spool, gbrainHome, corpusSpoolDir(own)));
+}
+function isOwnFolder(dir, gbrainHome, path) {
+  try {
+    return realpathSync6(dir) === join21(realpathSync6(gbrainHome), path);
+  } catch {
+    return false;
+  }
+}
 function listCorpusSourceHolds(corpusDir, soleSource, opts = {}) {
   const out = { legacy_unstamped: 0, unresolved: 0, sessions: [] };
   const spool = corpusSpoolDir(corpusDir);
@@ -26194,13 +26283,14 @@ function assignCorpusSessions(corpusDir, sessionIds, sourceId) {
 var LOCK_ATTEMPTS = 40, LOCK_RETRY_MS = 25, LOCK_STALE_MS2 = 30000;
 var init_corpus_source = __esm(() => {
   init_sync();
+  init_corpus_marks();
   init_corpus_segments();
   init_session_cwd();
 });
 
 // src/core/context/seat.ts
-import { createHash as createHash17 } from "node:crypto";
-import { readFileSync as readFileSync19, realpathSync as realpathSync6, renameSync as renameSync7, writeFileSync as writeFileSync9 } from "node:fs";
+import { createHash as createHash18 } from "node:crypto";
+import { readFileSync as readFileSync20, realpathSync as realpathSync7 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
 import { basename as basename7, dirname as dirname10, join as join22, resolve as resolve9 } from "node:path";
 function seatReasonHint(reason) {
@@ -26236,11 +26326,11 @@ function harnessHome(opts) {
 function homeSeat(dir) {
   let real;
   try {
-    real = realpathSync6(dir);
+    real = realpathSync7(dir);
   } catch {
     real = resolve9(dir);
   }
-  return `home-${createHash17("sha256").update(real, "utf8").digest("hex").slice(0, 8)}`;
+  return `home-${createHash18("sha256").update(real, "utf8").digest("hex").slice(0, 8)}`;
 }
 function resolveSeat(opts) {
   const raw = opts.env.GBRAIN_SEAT;
@@ -26257,7 +26347,7 @@ function resolveSeat(opts) {
 }
 function readSeatSidecar(dir, sessionId) {
   try {
-    const parsed = JSON.parse(readFileSync19(join22(dir, seatFileName(sessionId)), "utf8"));
+    const parsed = JSON.parse(readFileSync20(join22(dir, seatFileName(sessionId)), "utf8"));
     return parsed?.version === 1 && typeof parsed.seat === "string" && SEAT_LABEL_RE.test(parsed.seat) ? parsed : null;
   } catch {
     return null;
@@ -26280,14 +26370,15 @@ function writeSeatSidecar(dir, sessionId, resolved, meta) {
     first_seen: new Date().toISOString()
   };
   const file = join22(dir, seatFileName(sessionId));
-  const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync9(tmp, JSON.stringify(record) + `
-`, { mode: 384 });
-  renameSync7(tmp, file);
+  if (!isOwnMark(file))
+    throw new Error("the user has a file with this name");
+  replaceFile(file, JSON.stringify(record) + `
+`);
   return reasons;
 }
 var SEAT_LABEL_RE, SEAT_OFF = "off", SEAT_REASON_HINTS;
 var init_seat = __esm(() => {
+  init_corpus_marks();
   init_corpus_segments();
   SEAT_LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
   SEAT_REASON_HINTS = {
@@ -26298,8 +26389,8 @@ var init_seat = __esm(() => {
 });
 
 // src/core/context/hook-heartbeat.ts
-import { createHash as createHash18 } from "node:crypto";
-import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync4, constants as constants3, mkdirSync as mkdirSync12, openSync as openSync4, readFileSync as readFileSync20, readSync as readSync4, renameSync as renameSync8, rmSync as rmSync6, statSync as statSync9, writeFileSync as writeFileSync10 } from "node:fs";
+import { createHash as createHash19 } from "node:crypto";
+import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync4, constants as constants4, mkdirSync as mkdirSync12, openSync as openSync4, readFileSync as readFileSync21, readSync as readSync4, renameSync as renameSync6, rmSync as rmSync7, statSync as statSync9, writeFileSync as writeFileSync9 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { delimiter, join as join23 } from "node:path";
 function relayRefusalHeartbeat(hit) {
@@ -26383,14 +26474,14 @@ async function writeHeartbeat2(entry, opts) {
       size = statSync9(p).size;
     } catch {}
     if (size > HEARTBEAT_COMPACT_CHECK_BYTES) {
-      const lines = readFileSync20(p, "utf8").split(`
+      const lines = readFileSync21(p, "utf8").split(`
 `).filter((l) => l.trim().length > 0);
       if (lines.length > 2 * HEARTBEAT_MAX_LINES) {
         const tmp = `${p}.tmp-${process.pid}`;
-        writeFileSync10(tmp, lines.slice(-HEARTBEAT_MAX_LINES).join(`
+        writeFileSync9(tmp, lines.slice(-HEARTBEAT_MAX_LINES).join(`
 `) + `
 `, { mode: 384 });
-        renameSync8(tmp, p);
+        renameSync6(tmp, p);
       }
     }
   } catch {}
@@ -26464,10 +26555,10 @@ function trimJsonlToNewest(p, lines, opts) {
   }
   kept.reverse();
   const tmp = `${p}.tmp-${process.pid}`;
-  writeFileSync10(tmp, kept.join(`
+  writeFileSync9(tmp, kept.join(`
 `) + `
 `, { mode: 384 });
-  renameSync8(tmp, p);
+  renameSync6(tmp, p);
 }
 async function maybeTrimRelayResults(nowMs = Date.now()) {
   try {
@@ -26478,7 +26569,7 @@ async function maybeTrimRelayResults(nowMs = Date.now()) {
     const stale = nowMs - st.mtimeMs > RELAY_TRIM_STALE_MS;
     if (!stale && st.size <= RELAY_FORCE_TRIM_BYTES)
       return;
-    const lines = readFileSync20(p, "utf8").split(`
+    const lines = readFileSync21(p, "utf8").split(`
 `).filter((l) => l.trim().length > 0);
     trimJsonlToNewest(p, lines, { targetBytes: RELAY_TRIM_TARGET_BYTES });
   } catch {}
@@ -26498,7 +26589,7 @@ async function appendSessionReceipt(entry, opts = {}) {
       size = statSync9(p).size;
     } catch {}
     if (size > RECEIPTS_MAX_BYTES) {
-      const lines = readFileSync20(p, "utf8").split(`
+      const lines = readFileSync21(p, "utf8").split(`
 `).filter((l) => l.trim().length > 0);
       trimJsonlToNewest(p, lines, { targetBytes: RECEIPTS_TARGET_BYTES, maxLines: SESSION_RECEIPTS_MAX_LINES });
     }
@@ -26519,11 +26610,11 @@ async function lastReceiptMatches(sessionId, contentHash) {
   return false;
 }
 function memorableDisclosureSha256() {
-  return createHash18("sha256").update(MEMORABLE_DISCLOSURE_TEXT, "utf8").digest("hex");
+  return createHash19("sha256").update(MEMORABLE_DISCLOSURE_TEXT, "utf8").digest("hex");
 }
 async function readMemorableConsent() {
   try {
-    const raw = JSON.parse(readFileSync20(join23(resolveGbrainHome(), "integrations", "hooks", "memorable-consent.json"), "utf8"));
+    const raw = JSON.parse(readFileSync21(join23(resolveGbrainHome(), "integrations", "hooks", "memorable-consent.json"), "utf8"));
     if (typeof raw?.accepted_disclosure === "string" && typeof raw?.disclosure_sha256 === "string" && Array.isArray(raw?.harnesses))
       return raw;
   } catch {}
@@ -26553,7 +26644,7 @@ function memorableCliConfigPath() {
 }
 function memorableConsentEvidence() {
   try {
-    const raw = JSON.parse(readFileSync20(memorableCliConfigPath(), "utf8"));
+    const raw = JSON.parse(readFileSync21(memorableCliConfigPath(), "utf8"));
     if (raw?.backend === "gbrain")
       return { ok: true };
     if (raw?.backend === "local") {
@@ -26634,7 +26725,7 @@ function runnable(p) {
     if (!statSync9(p).isFile())
       return false;
     if (process.platform !== "win32")
-      accessSync2(p, constants3.X_OK);
+      accessSync2(p, constants4.X_OK);
     return true;
   } catch {
     return false;
@@ -26980,11 +27071,11 @@ __export(exports_session_speaker, {
   bankAsSpeaker: () => bankAsSpeaker,
   speakerOf: () => speakerOf
 });
-import { closeSync as closeSync5, constants as constants4, existsSync as existsSync18, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync21, readSync as readSync5, renameSync as renameSync9, writeFileSync as writeFileSync11 } from "node:fs";
+import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readSync as readSync5 } from "node:fs";
 import { basename as basename8, dirname as dirname11, join as join24 } from "node:path";
 function readSpeakerSidecar(dir, sessionId) {
   try {
-    const parsed = JSON.parse(readFileSync21(join24(dir, speakerFileName(sessionId)), "utf8"));
+    const parsed = JSON.parse(readFileSync22(join24(dir, speakerFileName(sessionId)), "utf8"));
     return parsed?.version === 1 && typeof parsed.principal === "string" && LABEL_RE.test(parsed.principal) && (parsed.source === "env" || parsed.source === "detected") ? parsed : null;
   } catch {
     return null;
@@ -26995,10 +27086,10 @@ function writeSpeakerSidecar(dir, sessionId, speaker, harness) {
     return;
   const record = { version: 1, principal: speaker.principal, source: speaker.source, harness, first_seen: new Date().toISOString() };
   const file = join24(dir, speakerFileName(sessionId));
-  const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync11(tmp, JSON.stringify(record) + `
-`, { mode: 384 });
-  renameSync9(tmp, file);
+  if (!isOwnMark(file))
+    throw new Error("the user has a file with this name");
+  replaceFile(file, JSON.stringify(record) + `
+`);
 }
 function corpusFileSpeaker(full) {
   const sidecar = readSpeakerSidecar(dirname11(full), corpusFileSessionId(basename8(full)));
@@ -27037,6 +27128,7 @@ function bankAsSpeaker(dir, sessionId, speaker, harness) {
 var DETECTED_PRINCIPAL = "agent-launched", LABEL_RE, RESERVED, ANCESTRY_SNAPSHOT_MAX_BYTES, REMOTE_CONTROL_SUBCOMMANDS;
 var init_session_speaker = __esm(() => {
   init_spawn();
+  init_corpus_marks();
   init_corpus_segments();
   LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
   RESERVED = new Set(["off", "owner"]);
@@ -27194,7 +27286,7 @@ var init_writeback_config = __esm(() => {
 });
 
 // src/core/context/corpus-turns.ts
-import { createHash as createHash19 } from "node:crypto";
+import { createHash as createHash20 } from "node:crypto";
 function parseCorpusTurns(raw) {
   const starts = [];
   if (raw.startsWith(`[user]
@@ -27250,7 +27342,7 @@ function parseCorpusTurns(raw) {
   }
   return turns;
 }
-var sha2562 = (text) => createHash19("sha256").update(text).digest("hex");
+var sha2562 = (text) => createHash20("sha256").update(text).digest("hex");
 var init_corpus_turns = __esm(() => {
   init_pasted_content();
 });
@@ -27261,22 +27353,22 @@ __export(exports_capture_consent, {
   gateCorpusFile: () => gateCorpusFile,
   recordCaptureIfOff: () => recordCaptureIfOff
 });
-import { createHash as createHash20 } from "node:crypto";
-import { readFileSync as readFileSync22, realpathSync as realpathSync7, renameSync as renameSync10, rmSync as rmSync7, writeFileSync as writeFileSync12 } from "node:fs";
+import { createHash as createHash21 } from "node:crypto";
+import { readFileSync as readFileSync23, realpathSync as realpathSync8 } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename as basename9 } from "node:path";
 function brainIdentity() {
   const dir = configDir();
   let resolved = dir;
   try {
-    resolved = realpathSync7(dir);
+    resolved = realpathSync8(dir);
   } catch {}
-  return createHash20("sha256").update(resolved).digest("hex").slice(0, 24);
+  return createHash21("sha256").update(resolved).digest("hex").slice(0, 24);
 }
 function readRecord(path) {
   let raw;
   try {
-    raw = readFileSync22(path, "utf8");
+    raw = readFileSync23(path, "utf8");
   } catch (e) {
     return e.code === "ENOENT" ? null : "unreadable";
   }
@@ -27309,15 +27401,8 @@ function recordCaptureIfOff(cfg, file, text, source) {
   for (const t of parseCorpusTurns(text))
     turns.add(t.sha256);
   const record = { version: 1, brain, source: source ?? null, at: new Date().toISOString(), turns: [...turns] };
-  const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync12(tmp, JSON.stringify(record) + `
-`, { mode: 384 });
-  try {
-    renameSync10(tmp, path);
-  } catch (e) {
-    rmSync7(tmp, { force: true });
-    throw e;
-  }
+  replaceFile(path, JSON.stringify(record) + `
+`);
   return true;
 }
 async function resolveCaptureGate(engine) {
@@ -27361,6 +27446,7 @@ var init_capture_consent = __esm(() => {
   init_writeback_config();
   init_corpus_turns();
   init_corpus_segments();
+  init_corpus_marks();
 });
 
 // gbrain-openclaw-slim-stub:sweep-defer
@@ -27370,12 +27456,12 @@ async function acquireCorpusClaim() {
 var deferInlineExtraction = true, CORPUS_CLAIM_SUFFIX = ".in-progress", CORPUS_INGESTED_SUFFIX = ".ingested";
 
 // src/openclaw-context-engine.ts
-import { lstatSync as lstatSync7 } from "node:fs";
+import { lstatSync as lstatSync8 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
 import { isAbsolute as isAbsolute10, join as join26 } from "node:path";
 
 // src/core/context-engine.ts
-import { readFileSync as readFileSync23, existsSync as existsSync19, lstatSync as lstatSync6, statSync as statSync10 } from "fs";
+import { readFileSync as readFileSync24, existsSync as existsSync20, lstatSync as lstatSync7, statSync as statSync10 } from "fs";
 import { join as join25 } from "path";
 
 // src/libraries/openclaw-library-gate.ts
@@ -33207,9 +33293,9 @@ var ENGINE_NAME = "GBrain Context Engine";
 var ENGINE_API_VERSION = "0.3.0";
 function loadJsonFile(filePath) {
   try {
-    if (!existsSync19(filePath))
+    if (!existsSync20(filePath))
       return null;
-    const parsed = JSON.parse(readFileSync23(filePath, "utf8"));
+    const parsed = JSON.parse(readFileSync24(filePath, "utf8"));
     return isPlainObject2(parsed) ? parsed : null;
   } catch {
     return null;
@@ -33453,7 +33539,7 @@ function resolveTodayTasks(workspaceDir) {
     const path = join25(workspaceDir, "ops", "tasks.md");
     if (statSync10(path).size > MAX_TASKS_MD_BYTES)
       return [];
-    const raw = readFileSync23(path, "utf8");
+    const raw = readFileSync24(path, "utf8");
     const todayMatch = raw.match(/^##\s+(?:P\d\s*[—–-]\s*)?Today\b[\s\S]*?(?=\n##\s|$(?![\s\S]))/m);
     if (!todayMatch)
       return [];
@@ -34032,8 +34118,8 @@ function createGBrainContextEngine(ctx) {
         lastCoreIdentityBySession,
         buildLiveContextBlock: () => {
           const base = formatContextBlock(generateLiveContext(workspaceDir));
-          const effSrc = ctx.sourceId ?? resolveDotfileSourceIdFromFs(workspaceDir, { lstatSync: lstatSync6, readFileSync: readFileSync23 }) ?? undefined;
-          const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync: existsSync19, readFileSync: readFileSync23 }, { sourceId: effSrc });
+          const effSrc = ctx.sourceId ?? resolveDotfileSourceIdFromFs(workspaceDir, { lstatSync: lstatSync7, readFileSync: readFileSync24 }) ?? undefined;
+          const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync: existsSync20, readFileSync: readFileSync24 }, { sourceId: effSrc });
           return c ? `${base}
 
 ${c}` : base;
@@ -34172,7 +34258,7 @@ function hasDisabledSentinel(workspaceDir) {
     return false;
   }
   try {
-    lstatSync7(join26(workspaceDir, CONTEXT_DISABLED_SENTINEL));
+    lstatSync8(join26(workspaceDir, CONTEXT_DISABLED_SENTINEL));
     return true;
   } catch (err) {
     const code = err?.code;

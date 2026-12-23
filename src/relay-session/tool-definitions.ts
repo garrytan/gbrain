@@ -78,6 +78,7 @@ export const RELAY_V2_TOOL_DEFINITIONS: readonly RelayV2ToolDefinition[] = Objec
         lane: { type: 'string' },
         workspace: {
           type: 'object',
+          description: 'Where the session runs. A worker target uses the registered checkout as it is and refuses branch, rel_subdir and worktree; register that folder or worktree and pass its repo_handle.',
           properties: {
             repo_handle: { type: 'string' },
             branch: { type: 'string' },
