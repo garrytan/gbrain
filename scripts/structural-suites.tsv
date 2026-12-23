@@ -349,7 +349,7 @@ test/release-workflow.test.ts	release.yml ↔ gbrain engine install rust	3	readF
 test/release-workflow.test.ts	what a release runs never comes from the shared Actions cache	0	readFileSync
 test/release-workflow.test.ts	which release GitHub calls Latest	3	readFileSync
 test/remediation-command-resolution.test.ts	#3697 — remediation text resolves against the live CLI surface	5	readFileSync
-test/rename-carries-purges.test.ts	a rename carries purges and unfiled facts (${backend})	26	readFileSync
+test/rename-carries-purges.test.ts	a rename carries purges and unfiled facts (${backend})	27	readFileSync
 test/reranker-default-seam.test.ts	DEFAULT_RERANKER_MODEL seam (#3657, flipped v0.48.2)	3	readFileSync
 test/resolver.test.ts	RESOLVER.md trigger round-trip (D5/C)	2	readFileSync
 test/resolver.test.ts	Skill example-name validator (D13)	4	readFileSync

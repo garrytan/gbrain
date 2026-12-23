@@ -11,6 +11,7 @@ important: data-loss
 - A rename is refused with `facts_left_behind`, and nothing changes, when the database login can't read and copy every purge record or can't read and change every fact of that source. Run it as the owner of the database tables. A scoped login with the policies from `docs/reference/engines-internals.md` can still rename pages; a page with purged facts also needs an `INSERT` and `UPDATE` policy on `fact_purges` and `take_purges`. An image that facts came from can't be renamed to a name with ` — ` in it, because GBrain would file them under another page.
 - `gbrain sync` keeps retrying a rename whose facts couldn't follow, also with `--skip-failed`. Before, it gave up after three tries and later imported the file as a second page.
 - With `--working-tree`, a file moved in a commit and moved again since then keeps its page.
+- A full sync that holds a renamed file (for example because its `slug:` line names another page) keeps the old page until the file is fixed, then moves it. Before, it deleted the old page and later imported the file as a new one.
 - When a full sync can't move such a page, it holds the renamed file and says why. Before, it imported the file as a second page.
 
 Pages you renamed before this release aren't changed. A fact purged before such a rename can still be saved again under the new name.
