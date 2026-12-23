@@ -58,6 +58,46 @@ Stats are **approximate** by design: "used" means the page's last retrieval
 and unrelated reads of the same page cause false positives. Use the per-arm
 precision to tune `min_confidence`, not as an exact metric.
 
+## Did it help?
+
+An opened page says little about whether a pushed memory helped, so the agent
+can say so itself. When `volunteer_context` returns pages, it also returns
+`report_outcome`: a random id for that delivery and one short line that asks.
+Once the work is done, the agent may answer with the `memory_outcome` tool or
+`gbrain memory-outcome <id> <outcome> [slug]`:
+
+| Outcome | Meaning |
+|---|---|
+| `used` | it changed what the agent did |
+| `knew` | it was right, but the agent had it already |
+| `no_change` | it made no difference |
+| `outdated` | it is wrong now |
+
+`used` and `outdated` need the slug when the block held several pages; `knew`
+and `no_change` may cover the whole block. A later answer replaces the earlier
+one.
+
+- **An answer changes nothing else.** `outdated` does not edit, hide or
+  down-rank the page. An agent that knows what is true now corrects it with
+  `correct`, `remember` or an edit, as before.
+- **No answer means unknown.** It is never counted as `no_change`.
+- **Only the connection that got the memory can answer for it**, from the same
+  session when both name one. An unknown id, another client's id, a deleted
+  page and a page the caller can no longer read all get the same
+  `memory_outcome_not_found`. A connection that cannot call `memory_outcome`,
+  such as a read-only one, is not asked.
+- **No model call.** Answers stay in your own database.
+
+`gbrain volunteer-context --stats` shows, in total and per arm, how many
+entries were delivered, asked about, answered and left unknown, the count of
+each outcome, and the entries most recently called outdated. The opened-later
+figure stays beside them, counted separately. A remote caller's counts cover
+only the pages it can read.
+
+**Say to your agent:** *"Did the memories you got from my brain help?"* runs
+`gbrain volunteer-context --stats`. *"Stop asking whether memories helped"*
+runs `gbrain config set context.memory_outcomes false`.
+
 **PGLite + `gbrain watch`:** PGLite is single-connection, and watch holds its
 connection for the whole session — a concurrent `gbrain serve` or any write
 path blocks until watch exits. On a PGLite brain, run watch in bursts (piped
@@ -212,6 +252,7 @@ used?"* — your agent runs `gbrain volunteer-context --stats`.
 | `retrieval_reflex_lexical_arms` | true | the lowercase-alias + surname recall arms (env: `GBRAIN_RETRIEVAL_REFLEX_LEXICAL_ARMS`); off = disables both arms |
 | `context.hot_memory.session_only` | off | hot facts on the turn and session-start hooks come from the current session only, with no fallback to other sessions' recent facts (DB-plane; see [ambient writeback](ambient-writeback.md#hot-memory-and-other-sessions)) |
 | `context.hot_memory.ranking` | `recency_head` | hot-memory ranking mode on `turn_context` and `context_pack`: `recency_head` (default; 90-day session-first backfill, protected 25% newest-first head, and capture-cluster ACT-R tail scoring), `recent` (opt-out legacy 24h-only fallback), or `reinforced` (reserved for persistent reinforcement; DB-plane; see [ambient writeback](ambient-writeback.md#hot-memory-ranking-contexthot_memoryranking)) |
+| `context.memory_outcomes` | true | ask whether a pushed memory helped, and record the answers ([Did it help?](#did-it-help)); `false` stops both, and pushes are still logged (DB-plane) |
 | `context.proactive_brief` | off | the proactive brief ("Before you start") on the SessionStart and UserPromptSubmit hooks (DB-plane: `gbrain config set context.proactive_brief true`) |
 
 Per-call knobs: `max_pages` + `min_confidence` on both the op and `gbrain watch`
@@ -226,7 +267,10 @@ Volunteered pages log to `context_volunteer_events` (migration v117): slug,
 arm, confidence, channel, optional session/turn — the rationale is a
 deterministic template string, never raw conversation text. Event writes are
 best-effort (fire-and-forget, drained at CLI exit) — the log is a tuning signal,
-not an audit trail. Rows are pruned after 90 days by the dream cycle's purge
+not an audit trail. A delivery that asks for a report also stores its random id,
+the client it went to and a hash of the session id, then the outcome and its
+time once the agent answers. Purging a page or removing its source deletes its
+rows, answers included. Rows are pruned after 90 days by the dream cycle's purge
 phase. Synopses always strip the takes/facts fences — the same strip `get_page`
 applies to untrusted callers, applied unconditionally here so private fence rows
 never reach a prompt regardless of caller trust.

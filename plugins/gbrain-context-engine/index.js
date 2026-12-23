@@ -7573,6 +7573,7 @@ var init_config = __esm(() => {
     "agent.doom_loop.warn",
     "agent.doom_loop.stop",
     "ai.chat.per_turn_timeout_ms",
+    "context.memory_outcomes",
     "context.proactive_brief",
     "push.allow_unverified_remote",
     "hooks.stop_push_debounce_min",
@@ -11547,22 +11548,25 @@ function volunteerEventRowsFrom(pages, opts) {
     rationale: p.rationale,
     channel: opts.channel,
     session_id: opts.session_id ?? null,
-    turn: opts.turn ?? null
+    turn: opts.turn ?? null,
+    ...opts.delivery ? { delivery_id: opts.delivery.id, client_id: opts.delivery.owner } : {}
   }));
 }
 async function insertVolunteerEvents(engine, rows) {
   if (!rows.length || isReadOnlyEngine(engine))
     return;
   const params = [];
+  const stamped = rows.some((r) => r.delivery_id !== undefined);
+  const columns = `source_id, slug, confidence, match_arm, rationale, channel, session_id, turn${stamped ? ", delivery_id, client_id" : ""}`;
   const tuples = rows.map((r) => {
     const base = params.length;
-    params.push(r.source_id, r.slug, r.confidence, r.match_arm, r.rationale, r.channel, r.session_id ?? null, r.turn ?? null);
-    const types = ["text", "text", "float8", "text", "text", "text", "text", "int"];
+    params.push(r.source_id, r.slug, r.confidence, r.match_arm, r.rationale, r.channel, r.session_id ?? null, r.turn ?? null, ...stamped ? [r.delivery_id ?? null, r.client_id ?? null] : []);
+    const types = ["text", "text", "float8", "text", "text", "text", "text", "int", ...stamped ? ["text", "text"] : []];
     return `(${types.map((t, i) => `$${base + i + 1}::${t}`).join(", ")})`;
   });
   await engine.executeRaw(`INSERT INTO context_volunteer_events
-       (source_id, slug, confidence, match_arm, rationale, channel, session_id, turn)
-     SELECT v.* FROM (VALUES ${tuples.join(", ")}) AS v(source_id, slug, confidence, match_arm, rationale, channel, session_id, turn)
+       (${columns})
+     SELECT v.* FROM (VALUES ${tuples.join(", ")}) AS v(${columns})
      WHERE EXISTS (SELECT 1 FROM pages pg WHERE pg.source_id = v.source_id AND pg.slug = v.slug FOR KEY SHARE)`, params);
 }
 function logVolunteerEventsFireAndForget(engine, rows) {
@@ -12238,6 +12242,7 @@ var init_actor_model = __esm(() => {
     "questions_refresh",
     "questions_unpin",
     "rate_answer",
+    "memory_outcome",
     "log_ingest",
     "loops_mute",
     "loops_unmute",
@@ -24474,6 +24479,7 @@ var init_write_promise_ops = __esm(() => {
     "watch_cron",
     "unwatch",
     "rate_answer",
+    "memory_outcome",
     "log_action",
     "policy_reserve",
     "action_propose",

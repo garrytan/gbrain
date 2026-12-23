@@ -1331,6 +1331,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'agent.max_output_tokens', 'agent.doom_loop.enabled', 'agent.doom_loop.window', 'agent.doom_loop.warn', 'agent.doom_loop.stop',
   // #4921: subagent per-turn chat timeout (minions/handler-timeouts.ts, default 30 min).
   'ai.chat.per_turn_timeout_ms',
+  'context.memory_outcomes', // DB-plane, default on: ask the agent whether a pushed memory helped (src/core/context/memory-outcomes.ts)
   'context.proactive_brief', // DB-plane, default off: wave 5 D5 brief (src/core/context/proactive-brief.ts)
   // File-plane bootstrap hook-lane keys (routed to ~/.gbrain/config.json by
   // `config set` — engine-free hook/push children read loadConfigFileOnly).

@@ -67,7 +67,7 @@ const ROWS: readonly Row[] = [
   ['code_traversal_cache', 'out_of_scope', 'no_memory_text', 'symbol_qualified source_id response_json'],
   ['config', 'out_of_scope', 'no_memory_text', 'key value'],
   ['content_chunks', 'swept', 'chunks', 'chunk_text chunk_source embedding model embedded_text_hash embedding_input_hash language symbol_name symbol_type modality embedding_image embedding_multimodal parent_symbol_path doc_comment symbol_name_qualified search_vector'],
-  ['context_volunteer_events', 'swept', 'page_names', 'source_id slug match_arm rationale channel session_id'],
+  ['context_volunteer_events', 'swept', 'page_names', 'source_id slug match_arm rationale channel session_id delivery_id client_id outcome'],
   ['conversation_parser_llm_cache', 'out_of_scope', 'probed_reported', 'content_sha256 model_id call_shape value_json', 'value_json'],
   ['core_edit_notices', 'swept', 'core_notice_base', 'source_id slug revision base_revision base_text actor'],
   ['decide_calibrations', 'out_of_scope', 'no_memory_text', 'slot call_site provider model_resolved metric qualification policy_fingerprint dataset_hash split_hash calibrate_ids_hash pack_shape notes'],

@@ -494,6 +494,8 @@
     "manual_only_skipped",
     "membership_inactive",
     "membership_not_found",
+    "memory_outcome_not_found",
+    "memory_outcomes_off",
     "memory_setting_write_outcome_unknown",
     "merge_recommended",
     "method_not_allowed",

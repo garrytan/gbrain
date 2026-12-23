@@ -41,6 +41,7 @@
       "loops_close",
       "loops_mute",
       "loops_unmute",
+      "memory_outcome",
       "ontology_propose",
       "put_page",
       "put_pages",

@@ -959,7 +959,14 @@ CREATE TABLE IF NOT EXISTS context_volunteer_events (
   channel        TEXT NOT NULL DEFAULT 'op',
   session_id     TEXT,
   turn           INTEGER,
-  volunteered_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  volunteered_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- What the agent said about it (context/memory-outcomes.ts). delivery_id: the id its block carried;
+  -- client_id: who it went to; fact_id: set for a pushed fact; no outcome means unknown.
+  delivery_id    TEXT,
+  client_id      TEXT,
+  fact_id        BIGINT,
+  outcome        TEXT CHECK (outcome IN ('used','knew','no_change','outdated')),
+  outcome_at     TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS context_volunteer_events_src_time_idx
   ON context_volunteer_events (source_id, volunteered_at DESC);

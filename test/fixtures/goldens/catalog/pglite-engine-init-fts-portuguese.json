@@ -88,6 +88,7 @@
       "config.trust_generation_update": "t TRIGGER DEFERRABLE INITIALLY DEFERRED",
       "content_chunks.content_chunks_page_id_fkey": "f FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE",
       "content_chunks.content_chunks_pkey": "p PRIMARY KEY (id)",
+      "context_volunteer_events.context_volunteer_events_outcome_check": "c CHECK ((outcome = ANY (ARRAY['used'::text, 'knew'::text, 'no_change'::text, 'outdated'::text])))",
       "context_volunteer_events.context_volunteer_events_pkey": "p PRIMARY KEY (id)",
       "conversation_parser_llm_cache.conversation_parser_llm_cache_call_shape_check": "c CHECK ((call_shape = ANY (ARRAY['polish'::text, 'fallback'::text])))",
       "conversation_parser_llm_cache.conversation_parser_llm_cache_pkey": "p PRIMARY KEY (content_sha256, model_id, call_shape)",
@@ -2607,7 +2608,12 @@
           "7 channel text/text NOT NULL DEFAULT 'op'::text",
           "8 session_id text/text NULL",
           "9 turn integer/int4 NULL",
-          "10 volunteered_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+          "10 volunteered_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "11 delivery_id text/text NULL",
+          "12 client_id text/text NULL",
+          "13 fact_id bigint/int8 NULL",
+          "14 outcome text/text NULL",
+          "15 outcome_at timestamp with time zone/timestamptz NULL"
         ],
         "flags": "relkind=r rls=false force_rls=false"
       },

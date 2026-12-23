@@ -111,6 +111,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "cache_stats": [load_search, "searchOperations"],
   "search_exact": [load_search_exact, "searchExactOperations"],
   "rate_answer": [load_feedback, "feedbackOperations"],
+  "memory_outcome": [load_feedback, "feedbackOperations"],
   "search_by_image": [load_image, "imageOperations"],
   "add_tag": [load_tags, "tagsOperations"],
   "remove_tag": [load_tags, "tagsOperations"],

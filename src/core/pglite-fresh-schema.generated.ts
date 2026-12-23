@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 360;
+export const PGLITE_FRESH_SCHEMA_VERSION = 361;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -2586,7 +2586,12 @@ CREATE TABLE public."context_volunteer_events" (
   channel text DEFAULT 'op'::text NOT NULL,
   session_id text,
   turn integer,
-  volunteered_at timestamp with time zone DEFAULT now() NOT NULL
+  volunteered_at timestamp with time zone DEFAULT now() NOT NULL,
+  delivery_id text,
+  client_id text,
+  fact_id bigint,
+  outcome text,
+  outcome_at timestamp with time zone
 );
 
 CREATE TABLE public."conversation_parser_llm_cache" (
@@ -5568,7 +5573,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '360');
+INSERT INTO public.config (key, value) VALUES ('version', '361');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -5699,6 +5704,8 @@ ALTER TABLE public.code_traversal_cache ADD CONSTRAINT code_traversal_cache_pkey
 ALTER TABLE public.config ADD CONSTRAINT config_pkey PRIMARY KEY (key);
 
 ALTER TABLE public.content_chunks ADD CONSTRAINT content_chunks_pkey PRIMARY KEY (id);
+
+ALTER TABLE public.context_volunteer_events ADD CONSTRAINT context_volunteer_events_outcome_check CHECK ((outcome = ANY (ARRAY['used'::text, 'knew'::text, 'no_change'::text, 'outdated'::text])));
 
 ALTER TABLE public.context_volunteer_events ADD CONSTRAINT context_volunteer_events_pkey PRIMARY KEY (id);
 

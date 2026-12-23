@@ -94,6 +94,7 @@ export const NON_MEMORY_MUTATING_OPS: ReadonlySet<string> = new Set([
   'watch_cron',
   'unwatch',
   'rate_answer',
+  'memory_outcome',
   'log_action',
   'policy_reserve',
   'action_propose',

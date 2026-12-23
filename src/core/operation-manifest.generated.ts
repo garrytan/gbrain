@@ -2183,6 +2183,48 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "destructive": false
   },
   {
+    "name": "memory_outcome",
+    "area": "search",
+    "outputRedaction": "no_stored_text",
+    "mutating": true,
+    "writeInference": "none",
+    "idempotent": true,
+    "description": "Say whether a memory gbrain pushed to you helped, once the work is done. used: it changed what you did. knew: it was right, but you had it already. no_change: it made no difference. outdated: it is wrong now. Optional, and only a record: it changes no page, fact or ranking.",
+    "scope": "write",
+    "params": {
+      "id": {
+        "type": "string",
+        "required": true,
+        "description": "The mem_… id from the block."
+      },
+      "outcome": {
+        "type": "string",
+        "required": true,
+        "enum": [
+          "used",
+          "knew",
+          "no_change",
+          "outdated"
+        ],
+        "description": "What the memory did for you."
+      },
+      "ref": {
+        "type": "string",
+        "description": "Slug (or source:slug) of the entry you mean. Needed for used and outdated when the block held several."
+      }
+    },
+    "cliHints": {
+      "name": "memory-outcome",
+      "positional": [
+        "id",
+        "outcome",
+        "ref"
+      ]
+    },
+    "effect": "brain",
+    "destructive": false
+  },
+  {
     "name": "search_by_image",
     "mutating": false,
     "idempotent": true,
@@ -7529,7 +7571,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": false,
     "idempotent": true,
     "outputRedaction": "retrieval",
-    "description": "Push-based context: volunteer brain pages relevant to a rolling conversation window WITHOUT being asked. Zero-LLM, confidence-gated (alias 0.9 / exact-title 0.8 / slug-suffix 0.6, +0.05 for multi-turn or newest-turn mentions; default gate 0.7), capped at 3 pages (max 5). Returns pointers with one-line rationales + synopses — open the page (get_page) before relying on details. Pass stats: true for the approximate volunteered-vs-used precision summary (the feedback loop).",
+    "description": "Push-based context: volunteer brain pages relevant to a rolling conversation window WITHOUT being asked. Zero-LLM, confidence-gated (alias 0.9 / exact-title 0.8 / slug-suffix 0.6, +0.05 for multi-turn or newest-turn mentions; default gate 0.7), capped at 3 pages (max 5). Returns pointers with one-line rationales + synopses — open the page (get_page) before relying on details. Pass stats: true for the approximate volunteered-vs-used precision summary (the feedback loop) and what agents reported with memory_outcome.",
     "scope": "read",
     "params": {
       "window": {
@@ -7571,7 +7613,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "stats": {
         "type": "boolean",
-        "description": "Return the volunteered-vs-used precision summary instead of volunteering. APPROXIMATE: \"used\" = pages.last_retrieved_at > volunteered_at."
+        "description": "Return the volunteered-vs-used precision summary instead of volunteering. APPROXIMATE: \"used\" = pages.last_retrieved_at > volunteered_at. `outcomes` holds the agents' own reports."
       },
       "days": {
         "type": "number",

@@ -127,6 +127,7 @@ export const OP_DESTRUCTIVE: Readonly<Record<string, boolean>> = {
   memory_conversation_mode: false,
   think: false,
   rate_answer: false,
+  memory_outcome: false,
   takes_add: false,
   takes_update: false,
   takes_resolve: false,
