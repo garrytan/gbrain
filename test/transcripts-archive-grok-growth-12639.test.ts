@@ -160,8 +160,9 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect(await turns()).toEqual(['day one answer', 'day one question', 'day two answer', 'day two last answer', 'day two later question', 'day two question']);
   }, 120_000);
 
-  /** The ledger rows, by day, as an earlier release wrote them: ids from role, session time and text, and no times. */
+  /** The ledger rows, by day, as an earlier release wrote them: ids from role, session time and text, no times, and no record of the page's words. */
   const asEarlierRelease = async (...days: string[][][]) => {
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.~%'");
     const rows = await engine.executeRaw<{ key: string; value: string }>("SELECT key, value FROM config WHERE key LIKE 'transcripts.archive.ledger.%' ORDER BY key");
     expect(rows).toHaveLength(days.length);
     for (const [i, row] of rows.entries()) {
@@ -204,6 +205,21 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     summary('2026-11-10T10:00:00Z', '2026-11-10T13:00:00Z');
     expect((await statuses('2026-11-10T14:00:00Z')).map(d => d[1])).toEqual(['written']);
     expect(await turns()).toEqual(['a different answer', 'a different question', 'and more', 'first answer', 'first question']);
+  }, 120_000);
+
+  for (const earlier of [true, false]) test(`a note under a message stays, and each turn on its day, when the session goes on later: ${earlier ? 'a day an earlier release archived' : 'a day archived now'}`, async () => {
+    writeFileSync(log, SYSTEM + user('first question') + assistant('yes') + user('second question') + assistant('yes'));
+    summary('2026-11-10T10:00:00Z', '2026-11-10T11:00:00Z');
+    await run('2026-11-10T12:00:00Z');
+    if (earlier) await asEarlierRelease([['user', '2026-11-10T10:00:00.000Z', 'first question'], ['assistant', '2026-11-10T10:00:00.000Z', 'yes'], ['user', '2026-11-10T10:00:00.000Z', 'second question'], ['assistant', '2026-11-10T11:00:00.000Z', 'yes']]);
+    await engine.executeRaw("UPDATE pages SET compiled_truth = replace(compiled_truth, 'second question', E'second question\\n\\nMy own note.') || E'\\n\\nA note at the end.', source_kind = NULL, ingested_via = NULL WHERE slug LIKE 'conversations/grok/2026-11-10/%'");
+    expect(await page('2026-11-10')).toContain('My own note.');
+    appendFileSync(log, user('a later question') + assistant('yes'));
+    summary('2026-11-10T10:00:00Z', '2026-11-12T10:00:00Z');
+    expect((await statuses('2026-11-12T12:00:00Z')).filter(d => d[0] === '2026-11-12')).toEqual([['2026-11-12', 'written', 2]]);
+    expect(await turns()).toEqual(['a later question', 'first question', 'second question', 'yes', 'yes', 'yes']);
+    for (const note of ['My own note.', 'A note at the end.']) expect((await archive()).split(note)).toHaveLength(2);
+    expect(await page('2026-11-12')).not.toContain('note');
   }, 120_000);
 
   test('a log that lost messages keeps the archived turns', async () => {
