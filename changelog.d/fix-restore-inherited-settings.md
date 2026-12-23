@@ -14,7 +14,7 @@ important: security
 ### Do this after a restore
 - Look at the files the restore lists before you open the folder in an agent, an editor or a shell.
 - Confirm your standing rules again. The rule pages are restored, but agents do not get a rule until you approve it, and `gbrain rules list` shows which ones wait.
-- Approve your owner policy again. The page is restored, `gbrain policy show` prints it, and `gbrain policy accept` approves it.
+- Approve your owner policy again. The page is restored, `gbrain policy show` prints it, and `gbrain policy accept` approves it. Until you do, a rule in it that denies something outright asks you instead.
 - If you use always-loaded pages, look at them with `gbrain core list`, then run `gbrain config set memory.core.enabled true`.
 - If you had turned on Apple Contacts changes, sending text to a decision model, or spending without a limit, turn them on again.
 - Read the restore output and set again what you want on this machine, for example `gbrain config set provider_base_urls.openai <address>` if you use your own proxy.
