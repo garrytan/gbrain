@@ -98,6 +98,27 @@ describe('probe 42: the working stat cache follows Git\'s freshness contract', (
     expect(workingChanged(aged.cache, ['a.md']).changed).toEqual([]);
   }, 30_000);
 
+  test('a file too fresh to trust, or still changing, is a change once it is gone (#8527)', async () => {
+    const root = repo({ 'old.md': 'old\n' });
+    await sleep(RACY_WAIT_MS);
+    writeFileSync(join(root, 'fresh.md'), 'fresh\n');
+    writeFileSync(join(root, 'moving.md'), 'text 0\n');
+    const later = Math.floor(Date.now() / 1000) + 3600;
+    utimesSync(join(root, 'fresh.md'), later, later);
+    let n = 0;
+    const { cache } = await hashWorkingLevel(root, root, ['old.md', 'fresh.md', 'moving.md'], await readTreeLevel(root, 'HEAD', ''),
+      { afterHash: () => { sameSizeEdit(join(root, 'moving.md'), `text ${++n}\n`, past + n); } });
+    expect(Object.keys(cache!.entries)).toEqual(['old.md']);
+    for (const path of ['fresh.md', 'moving.md']) unlinkSync(join(root, path));
+    const next = workingChanged(cache, ['old.md']);
+    expect(next.changed).toEqual(['fresh.md', 'moving.md']);
+    expect(workingChanged(next.cache, ['old.md']).changed).toEqual(['fresh.md', 'moving.md']);
+    expect(parseWorkingStatCache(JSON.parse(JSON.stringify(cache)))).toEqual(cache);
+    expect(parseWorkingStatCache({ v: 1, root, entries: {}, unvouched: [7] })).toBeNull();
+    const settled = await hashWorkingLevel(root, root, ['old.md', ...next.changed], await readTreeLevel(root, 'HEAD', ''));
+    expect(workingChanged(settled.cache, ['old.md']).changed).toEqual([]);
+  }, 30_000);
+
   test('new, vanished, replaced and unstat-able paths are changes; uncertainty is never "no change"', async () => {
     const root = repo({ 'a.md': 'alpha\n', 'b.md': 'bravo\n', 'c.md': 'charlie\n' });
     for (const name of ['a.md', 'b.md', 'c.md']) utimesSync(join(root, name), past, past);
@@ -109,7 +130,7 @@ describe('probe 42: the working stat cache follows Git\'s freshness contract', (
     symlinkSync('a.md', join(root, 'c.md'));
     expect(workingChanged(cache, ['a.md', 'new.md', 'a.md/inside']).changed).toEqual(['a.md/inside', 'b.md', 'c.md', 'gone.md', 'new.md']);
     expect(workingChanged(null, ['a.md']).changed).toEqual(['a.md']);
-    expect(parseWorkingStatCache({ v: 1, root, entries: { 'a.md': 7 } })).toBeNull();
+    expect(parseWorkingStatCache({ v: 1, root, entries: { 'a.md': 7 }, unvouched: [] })).toBeNull();
     expect(parseWorkingStatCache('junk')).toBeNull();
     expect(parseWorkingStatCache(JSON.parse(JSON.stringify(cache)))).toEqual(cache);
     expect(workingChanged({ ...cache!, root: join(root, 'elsewhere') }, ['a.md']).changed).toEqual(['a.md']);
