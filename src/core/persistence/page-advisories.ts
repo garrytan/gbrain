@@ -154,10 +154,8 @@ export function copyWriteAdvisoryMarkers<T extends Record<string, unknown>>(hold
  */
 function sanitizeExplicitSourceId(raw: string | undefined): string | undefined {
   if (!raw || !isValidSourceId(raw) || !QUALIFIED_WIKILINK_SOURCE_RE.test(raw)) return undefined;
-  if (!hidesSavedCredentials()) return raw;
-  const plan = planRedaction(raw, { highEntropy: true });
-  if (plan.claimed.length > 0 || applyRedaction(plan) !== raw) return undefined;
-  return raw;
+  const plan = hidesSavedCredentials() ? planRedaction(raw, { highEntropy: true }) : null;
+  return plan && (plan.claimed.length > 0 || applyRedaction(plan) !== raw) ? undefined : raw;
 }
 
 /** True when text holds bytes sanitizeRemoteBody can remove or rewrite (NUL or HTML comment fences/markers). */
