@@ -229,6 +229,28 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       await expectOldKept(old, 'A new file.');
     }, 120_000);
 
+    for (const [first, full] of [['--- draft', false], ['--- draft', true], ['---toml', false]] as const) test(`a new file that starts with ${first} at the name of an undone, held rename is held alone${full ? ' under --full' : ''}`, async () => {
+      const old = await undoneHold('# New\n\nAn unrelated note.\n');
+      write('archive/plan.md', `${first}\n\n# Plan\n\nA new file.\n`);
+      write('archive/notes.md', '# Notes\n\nA second version.\n');
+      commit('a file with an unsupported first line, and an edit');
+      // Before #13849 this threw "Unsupported frontmatter language" and imported nothing, on every later sync too.
+      for (const again of [false, true]) {
+        await sync(archive, 'archive', { full });
+        const holds = (await readGitSourceHolds(engine, { sourceIds: [archive] }))[0]?.holds ?? [];
+        expect({ again, holds: holds.map(hold => [hold.path, hold.code]) }).toEqual({ again, holds: [['plan.md', 'invalid_frontmatter']] });
+        const after = await pages(archive);
+        expect(after.find(page => page.source_path === 'old.md')).toEqual(old);
+        expect(after.find(page => page.source_path === 'plan.md')).toBeUndefined();
+        expect(after.find(page => page.source_path === 'notes.md')?.body).toContain('A second version.');
+      }
+      write('archive/plan.md', '# Plan\n\nA new file.\n');
+      commit('fix its first line');
+      await sync(archive, 'archive', { full });
+      await expectOldKept(old, 'A new file.');
+      expect((await readGitSourceHolds(engine, { sourceIds: [archive] }))[0]?.holds ?? []).toEqual([]);
+    }, 120_000);
+
     test('an entering file that is held first and fixed later does not take the page an undone rename named', async () => {
       const old = await undoneHold('---\nslug: wrong-slug\n---\n# New\n\nAn unrelated note.\n');
       move('projects/new.md', 'archive/plan.md');

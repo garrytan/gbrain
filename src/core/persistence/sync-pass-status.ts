@@ -8,7 +8,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
 import type { SyncAdmissionStatus } from './sync-admission.ts';
 import { digest } from './digest.ts';
-import { EVERY_PASS_RESCREEN_CODES, fileDriftSide, GIT_HOLD_OP, holdRescreenDue, outOfAttemptsHold, type GitHoldRecord } from './sync-holds.ts';
+import { EVERY_PASS_RESCREEN_CODES, fileDriftSide, GIT_HOLD_OP, holdRescreenDue, movedPagesPreviewArgv, outOfAttemptsHold, type GitHoldRecord } from './sync-holds.ts';
 import { HOLD_ATTEMPTS_NEEDS_HUMAN } from './sync-fault-class.ts';
 import { readDeletesWithheld, type DeletesWithheld } from './sync-markers.ts';
 import { ABANDONED_QUIET_MS, ABANDONED_REPORT_STREAK, MANAGED_SYNC_PASS_OP, NOT_CONVERGED_REPORT_STREAK, passHealth, passReadClock, transientEnding, type PassRoundSummary,
@@ -40,7 +40,7 @@ export interface PassConvergence {
   db_ahead: PassRoundSummary['db_ahead']; full_skipped_db_ahead: number;
   legacy_unverified: number; legacy_pageless: number;
   keep_db_admitted: number; keep_db_pending: number;
-  deletes_withheld: { count: number; ratio: number; set_hash: string; samples: string[] } | null;
+  deletes_withheld: ({ count: number; ratio: number; set_hash: string; samples: string[] } & Pick<DeletesWithheld, 'trip' | 'moved'>) | null;
   classes: Record<string, { count: number; action: 'none' | 'owner' | 'repair' }>;
   settle_mismatch: string[];
   episode: { full_id: string | null; opened_at: string; inherited: { noEmbed: boolean; noExtract: boolean; noSchemaPack: boolean; from: string }; selection_fp: string | null;
@@ -70,7 +70,8 @@ export async function passConvergence(engine: Pick<BrainEngine, 'executeRaw'>, i
     converged_target: o.converged?.target ?? null, converged_at: o.converged?.at ?? null, round: t.round, candidates: t.candidates, settled: t.settled, remaining: t.remaining, eta_seconds: null, eta_reason: 'pass_round_local',
     counts: t.counts, decisions, db_ahead: summary.db_ahead, full_skipped_db_ahead: summary.full_skipped_db_ahead, legacy_unverified: summary.legacy_unverified,
     legacy_pageless: summary.legacy_pageless, keep_db_admitted: t.counts.keep_db_admitted ?? 0, keep_db_pending: t.counts.keep_db_pending ?? 0,
-    deletes_withheld: withheld ? { count: withheld.count, ratio: withheld.ratio, set_hash: withheld.set_hash, samples: withheld.samples } : null,
+    deletes_withheld: withheld ? { count: withheld.count, ratio: withheld.ratio, set_hash: withheld.set_hash, samples: withheld.samples,
+      ...(withheld.trip ? { trip: withheld.trip } : {}), ...(withheld.moved ? { moved: withheld.moved } : {}) } : null,
     classes: t.classes ?? {}, settle_mismatch: Object.keys(o.mismatch ?? {}).sort(),
     episode: episode ? { full_id: episode.full_id ?? null, opened_at: episode.opened_at, inherited: episode.inherited, selection_fp: digest(episode.selection),
       reserved_usd: o.cost?.reserved_usd ?? null, approved_usd: o.cost?.approved_usd ?? null } : null,
@@ -165,7 +166,15 @@ export function passStatusState(row: PassRow, withheld: DeletesWithheld | null, 
 }
 
 /** #7130: deleting pages is the user's decision, never an agent's: next is ask_user whatever the actor. */
-export function deletesWithheldNext(sourceId: string): Action {
+export function deletesWithheldNext(sourceId: string, withheld?: Pick<DeletesWithheld, 'count' | 'trip' | 'moved'> | null): Action {
+  // #14041: old pages of moved files: joining them comes before any deletion, which would take their links and history along.
+  if (withheld && (withheld.moved || withheld.trip === 'moved_files')) {
+    const what = withheld.trip === 'moved_files' ? `${withheld.count} old page(s) of files that moved, or that Git can't show were just deleted` : `${withheld.count} page(s) whose files are gone, ${withheld.moved} of them old pages of files that moved`;
+    return { ask_user: true, argv: movedPagesPreviewArgv(sourceId), consent: [], actor: 'user', requires_exclusive: false,
+      verify: { argv: ['gbrain', 'sync', 'status', '--source', sourceId, '--json'] },
+      user_message: `Sync of ${sourceId} kept ${what}. None of them was deleted, and a note may be in the brain twice. Join them with ${movedPagesPreviewArgv(sourceId).join(' ')} (a preview; it lists what it can't join and why). An old page nobody needs goes with gbrain delete <slug>; GBRAIN_ALLOW_MASS_RECONCILE=1 gbrain sync --source ${sourceId} deletes all of them with their links and history.`,
+      why: 'The preview lists each old page with the page its file moved to (read-only); everything else of the source is synced.' };
+  }
   return { ask_user: true, argv: ['gbrain', 'sync', '--source', sourceId, '--dry-run', '--json'], consent: [], actor: 'user', requires_exclusive: false,
     verify: { argv: ['gbrain', 'sync', 'status', '--source', sourceId, '--json'] },
     user_message: `Sync of ${sourceId} withheld a bulk delete (over half of its file-backed pages, or over sync.max_deletes / sync.max_delete_ratio); nothing was deleted. Review the withheld set in the dry run. If the checkout is the wrong one or incomplete, restore it and sync again; if the deletion is intended, run GBRAIN_ALLOW_MASS_RECONCILE=1 gbrain sync --source ${sourceId} on the brain host.`,
@@ -174,19 +183,19 @@ export function deletesWithheldNext(sourceId: string): Action {
 
 /** `SyncResult.deletes_withheld`: the withheld record as `sync status --json` reads it, and status's next step. */
 export interface SyncDeletesWithheld extends Pick<DeletesWithheld,
-  'source_id' | 'count' | 'reconcilable' | 'ratio' | 'set_hash' | 'samples' | 'trip' | 'caps'> {
+  'source_id' | 'count' | 'reconcilable' | 'ratio' | 'set_hash' | 'samples' | 'trip' | 'caps' | 'moved'> {
   /** This run withheld a set no earlier run had (first trip, or the set changed); false: the same set is still withheld. */
   newly_withheld: boolean;
   fix: Action;
 }
 export function syncDeletesWithheld(record: DeletesWithheld, priorSetHash: string | null): SyncDeletesWithheld {
-  const { source_id, count, reconcilable, ratio, set_hash, samples, trip, caps } = record;
-  return { source_id, count, reconcilable, ratio, set_hash, samples, ...(trip ? { trip } : {}), ...(caps ? { caps } : {}),
-    newly_withheld: priorSetHash !== set_hash, fix: deletesWithheldNext(source_id) };
+  const { source_id, count, reconcilable, ratio, set_hash, samples, trip, caps, moved } = record;
+  return { source_id, count, reconcilable, ratio, set_hash, samples, ...(trip ? { trip } : {}), ...(caps ? { caps } : {}), ...(moved ? { moved } : {}),
+    newly_withheld: priorSetHash !== set_hash, fix: deletesWithheldNext(source_id, record) };
 }
 
 /** The next step for a pass reason (`resume`: the plain sync's arguments). */
-export function passStatusNext(sourceId: string, reason: PassStatusReason, row: PassRow, resume: string[], writebackFailed: string | null = null, interrupted?: boolean, banked?: boolean): Action {
+export function passStatusNext(sourceId: string, reason: PassStatusReason, row: PassRow, resume: string[], writebackFailed: string | null = null, interrupted?: boolean, banked?: boolean, withheld: DeletesWithheld | null = null): Action {
   const verify = { argv: ['gbrain', 'sync', 'status', '--source', sourceId, '--json'] };
   const sync: Action = { argv: ['gbrain', 'sync', ...resume], consent: [], actor: 'agent', requires_exclusive: false, verify, why: '' };
   const step = row.value.telemetry.outcome === 'open' ? row.value.telemetry.step : undefined;
@@ -199,7 +208,7 @@ export function passStatusNext(sourceId: string, reason: PassStatusReason, row: 
           why: `The last ${row.value.obligations.not_converged_streak} passes of ${sourceId} ended not converged; another sync will not change that. Report what doctor shows with the gbrain version (read-only).` }
         : { ...sync, why: 'The last pass ran out of rounds before every path settled; the same sync continues from the current level.' };
     case 'deletes_withheld':
-      return deletesWithheldNext(sourceId);
+      return deletesWithheldNext(sourceId, withheld);
     case 'admission_paused':
       return { argv: ['gbrain', 'config', 'set', 'sync.admission', 'normal'], consent: [], actor: 'user', requires_exclusive: false, verify,
         user_message: `sync.admission pauses what sync admits for ${sourceId}; restore it with gbrain config set sync.admission normal when the pause is over.`,

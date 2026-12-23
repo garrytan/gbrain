@@ -729,7 +729,7 @@ describe('grade_takes judge config, diagnostics, and budget alignment (#10938)',
       providerOptions: { anthropic: { thinking: { type: 'adaptive' }, effort: 'low' } },
       budgetedOutputTokens: 4096,
     } as const;
-    const adaptiveOnly = ['anthropic:claude-opus-5-5', 'anthropic:claude-opus-5-5-20261015', 'anthropic:claude-fable-5', 'anthropic:claude-fable-5-1', 'anthropic:claude-fable-5-2'];
+    const adaptiveOnly = ['anthropic:claude-opus-5-5', 'anthropic:claude-opus-5-5-20261015', 'anthropic:claude-opus-5-6', 'anthropic:claude-sonnet-5-6', 'anthropic:claude-fable-5', 'anthropic:claude-fable-5-1', 'anthropic:claude-fable-5-2'];
     for (const model of adaptiveOnly) {
       const callOpts = resolveGradeJudgeCallOptions(model);
       expect(callOpts).toEqual(adaptive);

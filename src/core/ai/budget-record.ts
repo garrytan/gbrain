@@ -88,7 +88,8 @@ export function failedCallUsage(
   };
 }
 
-function failedCallRawUsage(err: unknown): { usage: unknown; providerMetadata?: unknown } | null {
+/** The raw usage object a failed call reports, or null. */
+export function failedCallRawUsage(err: unknown): { usage: unknown; providerMetadata?: unknown } | null {
   for (const layer of wrappedErrorLayers(err)) {
     const rec = layer as Record<string, unknown>;
     const data = rec.data as Record<string, unknown> | undefined;
