@@ -1,7 +1,8 @@
 /**
  * macos-validation.yml on a dispatch (GST-3002): both macOS jobs wait on GitHub's five shared macOS runners, so a
- * dispatch runs them only when its pull request's diff can change macOS behavior (scripts/ci-macos-scope.sh) or the
- * macos input is set; the nightly schedule and a pull request labelled macos-validation always run them. A skipped
+ * dispatch runs the macos-26 job only when its pull request's diff can change macOS behavior (scripts/ci-macos-scope.sh)
+ * or the macos input is set, and the typecheck only with that input; the nightly schedule and a pull request labelled
+ * macos-validation always run both. The typecheck also runs on every release pull request and release commit. A skipped
  * macOS 26 validation is printed as GSTACK_SKIP under the exact name .gstack/pregate.json's profile lists as
  * skippable. Evaluates the jobs' own if expressions and runs the gate step against a fake gh in a git fixture.
  */
@@ -16,40 +17,59 @@ import { load as loadYaml } from 'js-yaml';
 type Job = { name?: string; if?: string; needs?: string | string[]; steps?: Array<{ id?: string; run?: string }> };
 const root = join(import.meta.dir, '../..');
 const WORKFLOW = '.github/workflows/macos-validation.yml';
-const workflow = loadYaml(readFileSync(join(root, WORKFLOW), 'utf8')) as { on: { workflow_dispatch: { inputs: Record<string, { type: string; default: unknown }> } }; jobs: Record<string, Job> };
+const workflow = loadYaml(readFileSync(join(root, WORKFLOW), 'utf8')) as { on: { push: unknown; workflow_dispatch: { inputs: Record<string, { type: string; default: unknown }> } }; jobs: Record<string, Job> };
 const profile = (JSON.parse(readFileSync(join(root, '.gstack/pregate.json'), 'utf8')) as { run_profiles: Record<string, { workflow: string; jobs: string[]; skippable: { jobs: string[]; gate: string; scripts: string[]; dispatch: boolean } }> }).run_profiles['macos-validation.yml/macos-26']!;
 
 /** Whether the job starts for this event: its if, with the gate's output ('' when the gate was skipped or failed). */
-function starts(job: Job, e: { event_name: string; labels?: string[]; macos?: string }): boolean {
+function starts(job: Job, e: { event_name: string; labels?: string[]; macos?: string; input?: boolean; head_ref?: string; fork?: boolean }): boolean {
   const expression = job.if!.trim().replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '');
   const ctx = {
     cancelled: () => false,
     contains: (list: string[], item: string) => list.includes(item),
-    github: { event_name: e.event_name, event: { pull_request: { labels: { '*': { name: e.labels ?? [] } } } } },
+    startsWith: (value: string, prefix: string) => value.startsWith(prefix),
+    inputs: { macos: e.input ?? false },
+    github: {
+      event_name: e.event_name, repository: 'garrytan/gbrain', head_ref: e.head_ref ?? '',
+      event: { pull_request: { labels: { '*': { name: e.labels ?? [] } }, head: { repo: { full_name: e.fork ? 'alice-example/gbrain' : 'garrytan/gbrain' } } } },
+    },
     needs: { changes: { outputs: { macos: e.macos ?? '' } } },
   };
   return runInNewContext(expression.replace(/labels\.\*\.name/g, "labels['*'].name"), ctx, { timeout: 100 }) as boolean;
 }
 
 describe('macos-validation.yml: which events start the macOS jobs', () => {
-  const macos = ['macos-26', 'typecheck'].map(name => workflow.jobs[name]!);
+  const validation = workflow.jobs['macos-26']!;
+  const typecheck = workflow.jobs.typecheck!;
 
-  test('both macOS jobs wait on the gate and share one condition', () => {
-    for (const job of macos) expect(job.needs).toBe('changes');
-    expect(macos[0]!.if).toBe(macos[1]!.if);
+  test('the validation job waits on the dispatch gate; the typecheck does not', () => {
+    expect(validation.needs).toBe('changes');
+    expect(typecheck.needs).toBeUndefined();
     expect(workflow.jobs.changes!.if).toBe("github.event_name == 'workflow_dispatch'");
     expect(workflow.on.workflow_dispatch.inputs.macos).toMatchObject({ type: 'boolean', default: false });
   });
 
-  test('the nightly, a labelled pull request and a dispatch the gate selects (or could not judge) run them; an unlabelled pull request and a skipped dispatch do not', () => {
-    for (const job of macos) {
+  test('both jobs run on the nightly and a labelled pull request, and neither on an unlabelled one', () => {
+    for (const job of [validation, typecheck]) {
       expect(starts(job, { event_name: 'schedule' })).toBe(true);
       expect(starts(job, { event_name: 'pull_request', labels: ['macos-validation'] })).toBe(true);
-      expect(starts(job, { event_name: 'pull_request', labels: ['full-ci'] })).toBe(false);
-      expect(starts(job, { event_name: 'workflow_dispatch', macos: 'run' })).toBe(true);
-      expect(starts(job, { event_name: 'workflow_dispatch', macos: '' })).toBe(true);
-      expect(starts(job, { event_name: 'workflow_dispatch', macos: 'skip' })).toBe(false);
+      expect(starts(job, { event_name: 'pull_request', labels: ['full-ci'], head_ref: 'fix/a' })).toBe(false);
     }
+  });
+
+  test('a dispatch runs the validation job when the gate selects it or could not judge, and the typecheck only when asked', () => {
+    for (const macos of ['run', '']) expect(starts(validation, { event_name: 'workflow_dispatch', macos })).toBe(true);
+    expect(starts(validation, { event_name: 'workflow_dispatch', macos: 'skip' })).toBe(false);
+    for (const macos of ['run', '', 'skip']) expect(starts(typecheck, { event_name: 'workflow_dispatch', macos })).toBe(false);
+    expect(starts(typecheck, { event_name: 'workflow_dispatch', input: true })).toBe(true);
+  });
+
+  test('every release pull request and release commit runs the typecheck, which publishing waits for, and not the validation job', () => {
+    expect(workflow.on.push).toEqual({ branches: ['master'], paths: ['VERSION'] });
+    expect(starts(typecheck, { event_name: 'push' })).toBe(true);
+    expect(starts(validation, { event_name: 'push' })).toBe(false);
+    expect(starts(typecheck, { event_name: 'pull_request', head_ref: 'release/v0.60.900.0' })).toBe(true);
+    expect(starts(typecheck, { event_name: 'pull_request', head_ref: 'release/v0.60.900.0', fork: true })).toBe(false);
+    expect(starts(validation, { event_name: 'pull_request', head_ref: 'release/v0.60.900.0' })).toBe(false);
   });
 
   test('the pregate profile lists the skipped job by its exact name, gated by this workflow\'s changes job, with every gate input', () => {

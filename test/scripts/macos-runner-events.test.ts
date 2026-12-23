@@ -2,7 +2,7 @@
  * Which events start GitHub's macOS runners in test.yml and native-locks.yml (GST-2926, GST-4289).
  * A pull request's cheap tier starts no macOS job. A full-ci dispatch runs the macOS cells only when its pull
  * request's diff can change macOS behavior (scripts/ci-macos-scope.sh) or the macos input is set. A master push runs
- * them unless it reuses a full run whose macOS cells all passed, and then runs only the darwin cells of native-locks;
+ * them unless it reuses a full run whose macOS cells all passed or weren't needed, and then runs only the darwin cells;
  * the nightly schedule and the merge queue always run them. Evaluates the workflows' own matrix exclude, job if and
  * call-input expressions, and runs the planning job's macOS step against a fake gh.
  */
@@ -74,11 +74,11 @@ describe('macOS jobs by event (GST-2926, GST-4289)', () => {
     expect(nativeRun({ event_name: 'pull_request', scope: 'primary' })['heartbeat-finalize']).toBeUndefined();
   });
 
-  test('a full-ci dispatch whose diff cannot change macOS behavior runs every other cell and no macOS one', () => {
+  test('a full-ci dispatch whose diff cannot change macOS behavior runs every other cell, no macOS one and no win32-arm64 one', () => {
     const e = { event_name: 'workflow_dispatch', macos: 'skip' };
     expect(security(e)).toEqual(['ubuntu-latest', 'windows-latest']);
     const run = nativeRun(e);
-    expect(run.native).toEqual(['linux-x64-glibc', 'linux-arm64-glibc', 'win32-x64', 'win32-arm64']);
+    expect(run.native).toEqual(['linux-x64-glibc', 'linux-arm64-glibc', 'win32-x64']);
     expect(run['heartbeat-finalize']).toBeUndefined();
     for (const job of ['openclaw', 'musl']) expect(run[job], job).toBeDefined();
   });
@@ -162,7 +162,7 @@ describe('the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (
   git(fixture, 'clone', '-q', join(fixture, 'origin.git'), 'upstream');
   const base = git(work, 'rev-parse', 'HEAD');
   /** Runs the step with a fake gh; `pulls` answers the open-pull-request lookup, `pr` the pull request's JSON, `files` its file list, `compare` the compare API JSON (or 'exit 1'), `jobs` the reused run's jobs. */
-  const exec = (env: Record<string, string>, gh: { pulls?: string; pullsJson?: unknown; pr?: string; files?: string; compare?: unknown; compareCmd?: string; jobs?: string } = {}) => {
+  const exec = (env: Record<string, string>, gh: { pulls?: string; pullsJson?: unknown; pr?: string; files?: string; compare?: unknown; compareCmd?: string; jobs?: string; extra?: string[] } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-ci-macos-'));
     try {
       let pullsHandler = gh.pulls ?? 'echo 7';
@@ -184,6 +184,7 @@ describe('the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (
         'set -o pipefail',
         'jq_filter=; prev=; for arg in "$@"; do [ "$prev" = --jq ] && jq_filter=$arg; prev=$arg; done',
         'case "$*" in',
+        ...(gh.extra ?? []),
         `  *"/pulls?head="*) ${pullsHandler} ;;`,
         `  *"/pulls/7/files"*) ${gh.files ?? files(['docs/a.md'])} ;;`,
         `  *"/pulls/7 "*|*"/pulls/7") { ${gh.pr ?? pr()}; } | jq -r "$jq_filter" ;;`,
@@ -233,10 +234,11 @@ describe('the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (
     expect(run({ EVENT: 'workflow_dispatch' }, { files: `printf '%s\\t%s\\n' docs/moved.md docs/old.md` })).toBe('macos=skip');
   });
 
-  test('a dispatch that leaves the darwin cells out prints GSTACK_SKIP for each, under the exact names the pregate profile lists as skippable', () => {
+  test('a dispatch that leaves the darwin and win32-arm64 cells out prints GSTACK_SKIP for each, under the exact names the pregate profile lists as skippable', () => {
     const profile = (JSON.parse(readFileSync(join(root, '.gstack/pregate.json'), 'utf8')) as { run_profiles: Record<string, { workflow: string; jobs: string[]; skippable?: { jobs: string[]; gate: string; scripts: string[]; dispatch?: boolean } }> }).run_profiles['native-locks.yml/native']!;
     const matrix = native.jobs.native!.strategy!.matrix as { bun: string[]; target: string[] };
-    const darwinJobs = matrix.target.filter(t => t.startsWith('darwin-')).flatMap(t => matrix.bun.map(bun => `native-locks / ${t} / Bun ${bun}`));
+    const leftOut = matrix.target.filter(t => t.startsWith('darwin-') || t === 'win32-arm64');
+    const darwinJobs = leftOut.flatMap(t => matrix.bun.map(bun => `native-locks / ${t} / Bun ${bun}`));
     expect(profile.skippable).toMatchObject({ jobs: darwinJobs, gate: 'macos-scope', dispatch: true });
     for (const job of darwinJobs) expect(profile.jobs).toContain(job);
     for (const file of profile.skippable!.scripts) expect(existsSync(join(root, file)), file).toBe(true);
@@ -250,7 +252,7 @@ describe('the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (
 
   test('a dispatch skips only when every gate input gstack compares matches master; one that differs on either side runs the cells', () => {
     expect(gateInputs.sort()).toEqual(['.github/workflows/native-locks.yml', '.github/workflows/test.yml', '.gstack/pregate.json', 'scripts/ci-macos-scope.sh', 'scripts/ci-native-scope.sh']);
-    expect(exec({ EVENT: 'workflow_dispatch' }).skips).toHaveLength(2);
+    expect(exec({ EVENT: 'workflow_dispatch' }).skips).toHaveLength(3);
     for (const file of gateInputs) {
       // Master changed it after the branch point: the pull request's file list does not show it.
       git(upstream, 'checkout', '-q', '--detach', base);
@@ -266,7 +268,7 @@ describe('the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (
       expect(exec({ EVENT: 'workflow_dispatch' }, { files: files([file]) }), `head changed ${file}`).toEqual({ output: 'macos=run', skips: [] });
       git(work, 'checkout', '-q', '--detach', base);
     }
-    expect(exec({ EVENT: 'workflow_dispatch' }).skips).toHaveLength(2);
+    expect(exec({ EVENT: 'workflow_dispatch' }).skips).toHaveLength(3);
     // Files outside that set (a release's package.json bump, another lane's CI scripts, the docs) never void the skip (GST-4399).
     for (const file of ['package.json', '.gstack/ship-policy.json', 'scripts/select-e2e.ts', 'scripts/ci-reuse.ts', 'docs/ci-event-parity.md']) {
       git(upstream, 'checkout', '-q', '--detach', base);
@@ -277,7 +279,7 @@ describe('the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (
       git(upstream, 'push', '-q', 'origin', '+HEAD:refs/heads/master');
       const result = exec({ EVENT: 'workflow_dispatch' });
       expect(result.output, `master changed ${file}`).toBe('macos=skip');
-      expect(result.skips, `master changed ${file}`).toHaveLength(2);
+      expect(result.skips, `master changed ${file}`).toHaveLength(3);
       git(upstream, 'push', '-q', 'origin', `+${base}:refs/heads/master`);
     }
     // Master that cannot be fetched is never read as a match.
@@ -302,7 +304,7 @@ describe('the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (
       files: list,
       ...extra,
     });
-    const darwinSkips = ['GSTACK_SKIP native-locks / darwin-arm64 / Bun 1.4.4', 'GSTACK_SKIP native-locks / darwin-x64 / Bun 1.4.4'];
+    const darwinSkips = ['GSTACK_SKIP native-locks / darwin-arm64 / Bun 1.4.4', 'GSTACK_SKIP native-locks / darwin-x64 / Bun 1.4.4', 'GSTACK_SKIP native-locks / win32-arm64 / Bun 1.4.4'];
     const ran = { output: 'macos=run', skips: [] };
 
     // (a) PR-less gbrain-train/* touching only non-macOS files resolves macos=skip and prints both GSTACK_SKIP lines.
@@ -368,11 +370,42 @@ describe('the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (
     }
   });
 
-  test('a reusing master push skips only when the reused run\'s three macOS cells all passed', () => {
+  test('a train is judged by the pull requests it adds, not by the ones in front, and by the whole diff when it cannot read one', () => {
+    const train = (name: string, own: { changed?: number; base?: string; behind?: number; files?: string[] }) => {
+      const ref = `gbrain-train/${name}`;
+      const list = own.files ?? ['docs/a.md'];
+      return exec({ EVENT: 'workflow_dispatch', REF_NAME: ref, GITHUB_REF: `refs/heads/${ref}`, GITHUB_SHA: base }, {
+        pullsJson: [],
+        // The whole train changes a macOS file; only the pull request in front does.
+        compare: { status: 'ahead', ahead_by: 9, behind_by: 0, files: [{ filename: 'src/core/persistence/page-edit.ts' }, { filename: 'docs/a.md' }] },
+        extra: [
+          `  *"/compare/feed...${base}?per_page=1"*) echo ${own.behind ?? 0} ;;`,
+          `  *"/pulls/12345/files"*) ${files(list)} ;;`,
+          `  *"/pulls/12345 "*) { ${pr('feed', own.changed ?? list.length, own.base ?? 'master')}; } | jq -r "$jq_filter" ;;`,
+          '  *"/pulls/99999"*) exit 1 ;;',
+        ],
+      }).output;
+    };
+    expect(train('u4-12345-1a2b3c4d', {})).toBe('macos=skip');
+    expect(train('u4-12345-1a2b3c4d', { files: ['docs/a.md', 'src/core/guarded-http.ts'] })).toBe('macos=run');
+    // Its head isn't in this commit, it goes to another base, its list is short, or one of two can't be read.
+    expect(train('u4-12345-1a2b3c4d', { behind: 1 })).toBe('macos=run');
+    expect(train('u4-12345-1a2b3c4d', { base: 'feature' })).toBe('macos=run');
+    expect(train('u4-12345-1a2b3c4d', { changed: 2 })).toBe('macos=run');
+    expect(train('u4-12345-99999-1a2b3c4d', {})).toBe('macos=run');
+    expect(train('slot-4-pr-12345', {})).toBe('macos=run');
+  });
+
+  test('a reusing master push skips only when the reused run\'s three macOS cells all passed or were not needed', () => {
     expect(run({ EVENT: 'push', REUSE: 'true', SOURCE: '42' }, { jobs: passedJobs() })).toBe('macos=skip');
     expect(run({ EVENT: 'push', REUSE: 'true', SOURCE: '42' }, { jobs: passedJobs('failure') })).toBe('macos=run');
     expect(run({ EVENT: 'push', REUSE: 'true', SOURCE: '42' }, { jobs: `printf '%s\\t%s\\n' 'test (1, 2)' success` })).toBe('macos=run');
     expect(run({ EVENT: 'push', REUSE: 'true', SOURCE: '42' }, { jobs: 'exit 1' })).toBe('macos=run');
+    // No macOS cell in the reused run counts only when its macos-scope job decided that.
+    const scoped = (conclusion: string, cell = '') => `printf '%s\\t%s\\n' 'macos-scope' ${conclusion} 'test (1, 2)' success ${cell}`;
+    expect(run({ EVENT: 'push', REUSE: 'true', SOURCE: '42' }, { jobs: scoped('success') })).toBe('macos=skip');
+    expect(run({ EVENT: 'push', REUSE: 'true', SOURCE: '42' }, { jobs: scoped('failure') })).toBe('macos=run');
+    expect(run({ EVENT: 'push', REUSE: 'true', SOURCE: '42' }, { jobs: scoped('success', "'native-locks / darwin-x64 / Bun 1.4.4' failure") })).toBe('macos=run');
     expect(run({ EVENT: 'push', REUSE: 'true', SOURCE: '' }, { jobs: passedJobs() })).toBe('macos=run');
   });
 });

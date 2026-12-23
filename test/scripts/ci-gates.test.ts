@@ -82,7 +82,7 @@ describe('CI execution evidence', () => {
     const mac = loadWorkflow('macos-validation.yml') as Workflow & { jobs: Record<string, Job & { 'runs-on'?: string }> };
     const job = mac.jobs.typecheck;
     expect(job['runs-on']).toBe('macos-26-intel');
-    expect(job.if).toBe(mac.jobs['macos-26'].if);
+    expect(job.if).toContain("github.event_name == 'schedule' || github.event_name == 'push' ||");
     const tsc = job.steps.find(step => step.run === 'bash scripts/ci-typecheck.sh bun run typecheck')! as Job['steps'][number] & { id?: string };
     expect(tsc.id).toBe('tsc');
     expect(tsc['timeout-minutes']).toBe(27);

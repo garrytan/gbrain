@@ -6,10 +6,11 @@
  *        [--timeout-minutes 110] [--poll-seconds 60] [--output <file>] [--event push|workflow_dispatch]
  *
  * release.yml publishes a release, and moves `latest-stable`, only for a
- * commit whose push-to-master runs of Test and E2E Tests both succeeded.
+ * commit whose push-to-master runs of Test, E2E Tests and macOS 26 validation
+ * (its typecheck job) all succeeded.
  * The gate polls those runs for the release SHA:
  *
- * - both green: publish that SHA;
+ * - all green: publish that SHA;
  * - either failed (failure, timed out, startup failure): no publish; the
  *   job fails naming the run, the master-red issue and the next command;
  * - either cancelled or skipped: no publish; the job fails naming the re-run.
@@ -43,6 +44,8 @@ import { attemptJobs, checkRecord, REUSE_ARTIFACT, REUSE_FILE, REUSE_JOB } from 
 import { fetchArtifactJson, restClient, type GitHubClient } from './lib/gh-issue.ts';
 
 export const GATED = [{ file: 'test.yml', name: 'Test', key: 'test' }, { file: 'e2e.yml', name: 'E2E Tests', key: 'e2e' }] as const;
+/** The macOS typecheck runs nightly instead of on every change, so the release commit's own run (macos-validation.yml, a push that changes VERSION) gates too. */
+export const MACOS = { file: 'macos-validation.yml', name: 'macOS 26 validation', key: 'macos' } as const;
 export const DOCS = 'docs/RELEASING.md#release-ci-gate';
 const RED = new Set(['failure', 'timed_out', 'startup_failure', 'action_required']);
 const RERUN = `re-run this Release run (gh run rerun ${process.env.GITHUB_RUN_ID ?? '<this Release run id>'}), which gates the same release commit; a dispatch on master refuses once master HEAD has moved past it`;
@@ -88,7 +91,7 @@ const newest = (runs: GateRun[]) => [...runs].sort((a, b) => b.run_number - a.ru
 
 /** One evaluation of the gate for a release SHA (pure over its dependencies). */
 export async function evaluate(deps: GateDeps, sha: string, version: string): Promise<Verdict> {
-  const runs = await Promise.all(GATED.map(async wf => ({ wf, run: newest((await deps.runsFor(wf.file, sha)).filter(r => r.event === 'push' && r.head_branch === 'master')) })));
+  const runs = await Promise.all([...GATED, MACOS].map(async wf => ({ wf, run: newest((await deps.runsFor(wf.file, sha)).filter(r => r.event === 'push' && r.head_branch === 'master')) })));
   const failed = runs.find(r => r.run && r.run.status === 'completed' && RED.has(r.run.conclusion ?? ''));
   if (failed) {
     return {
@@ -102,7 +105,7 @@ export async function evaluate(deps: GateDeps, sha: string, version: string): Pr
     return {
       kind: 'fail', sha,
       why: `${cancelled.wf.name} run ${cancelled.run!.id} on ${sha.slice(0, 12)} ended ${cancelled.run!.conclusion}, so v${version} is not published. Master push runs are keyed by commit, so a newer push never cancels them, and a later master commit may carry unreleased changes under the same VERSION, so the gate never publishes one in its place.`,
-      next: `Re-run it (gh run rerun ${cancelled.run!.id}); once Test and E2E Tests are green on ${sha.slice(0, 12)}, ${RERUN}`,
+      next: `Re-run it (gh run rerun ${cancelled.run!.id}); once Test, E2E Tests and macOS 26 validation are green on ${sha.slice(0, 12)}, ${RERUN}`,
     };
   }
   const pending = runs.filter(r => !r.run || r.run.status !== 'completed');
@@ -118,7 +121,7 @@ export async function evaluate(deps: GateDeps, sha: string, version: string): Pr
   }
   const sources: Source[] = proven.map(p => ({ workflow: p.wf.name, key: p.wf.key, run_id: p.run.id, ...('run_id' in p.prov ? { reused: { run_id: p.prov.run_id, run_attempt: p.prov.run_attempt, sha: p.prov.sha } } : {}) }));
   const how = sources.map(s => s.reused ? `${s.workflow} reused full-suite run ${s.reused.run_id} attempt ${s.reused.run_attempt} (pull request head ${s.reused.sha.slice(0, 12)}, identical tree)` : `${s.workflow} ran in full in run ${s.run_id}`).join('; ');
-  return { kind: 'publish', sha, sources, why: `Test and E2E Tests both succeeded on ${sha.slice(0, 12)}: ${how}` };
+  return { kind: 'publish', sha, sources, why: `Test, E2E Tests and the macOS typecheck succeeded on ${sha.slice(0, 12)}: ${how}` };
 }
 
 export function apiDeps(client: GitHubClient): GateDeps & CommitDeps {
@@ -158,7 +161,7 @@ export async function gate(deps: GateDeps, opts: { sha: string; version: string;
     const v = await evaluate(deps, opts.sha, opts.version);
     if (v.kind !== 'wait') return v;
     if (now() >= deadline) {
-      return { kind: 'fail', sha: v.sha, why: `Test and E2E Tests did not finish on ${v.sha.slice(0, 12)} within ${Math.round(opts.timeoutMs / 60_000)} minutes (${v.why})`, next: `When they finish green, ${RERUN}` };
+      return { kind: 'fail', sha: v.sha, why: `Test, E2E Tests and macOS 26 validation did not all finish on ${v.sha.slice(0, 12)} within ${Math.round(opts.timeoutMs / 60_000)} minutes (${v.why})`, next: `When they finish green, ${RERUN}` };
     }
     opts.log(`[release-gate] waiting: ${v.why}`);
     await sleep(opts.pollMs);
@@ -206,7 +209,7 @@ if (import.meta.main) {
       process.exit(1);
     }
   } catch (e) {
-    console.log(`::error::Release v${version} not published: the CI gate could not read the actions API (${e instanceof Error ? e.message : String(e)}). Why: publication waits for Test and E2E Tests success on the release commit. Fix: ${RERUN}. Docs: ${DOCS}`);
+    console.log(`::error::Release v${version} not published: the CI gate could not read the actions API (${e instanceof Error ? e.message : String(e)}). Why: publication waits for Test, E2E Tests and macOS 26 validation success on the release commit. Fix: ${RERUN}. Docs: ${DOCS}`);
     write(false, sha);
     process.exit(1);
   }

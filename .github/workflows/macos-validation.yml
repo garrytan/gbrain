@@ -7,6 +7,8 @@ name: macOS 26 validation
 #     dispatched runs only use the default branch's workflow file, and the
 #     evidence is needed before a change merges).
 #   - Manual workflow_dispatch.
+# The typecheck job also runs on release pull requests and on the release commit, where scripts/release-gate.ts waits
+# for it, and otherwise only on the nightly, with the label or with the `macos` input.
 #
 # Uses no secrets. Checks:
 #   #5604  device-identity re-stamp on real APFS (non-zero birth time, real
@@ -23,7 +25,10 @@ on:
   schedule:
     - cron: '41 9 * * *'  # 09:41 UTC daily, staggered from the other nightlies
   pull_request:
-    types: [labeled, synchronize, reopened]
+    types: [opened, labeled, synchronize, reopened]
+  push:
+    branches: [master]
+    paths: [VERSION]
   workflow_dispatch:
     inputs:
       # A dispatch runs the macOS jobs only when its pull request's diff can change macOS behavior
@@ -37,13 +42,14 @@ on:
 permissions:
   contents: read
 
+# Event parity (docs/TESTING.md#event-parity): grouping only. A release commit keeps a run of its own.
 concurrency:
-  group: macos-validation-${{ github.ref }}
+  group: macos-validation-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  # Named exception (docs/ci-event-parity.md#macos-runners): both jobs below wait on GitHub's five shared macOS
-  # runners, which master's darwin cells also need. A dispatch runs them only when the `macos` input is set or its
+  # Named exception (docs/ci-event-parity.md#macos-runners): the macos-26 job below waits on GitHub's five shared macOS
+  # runners, which master's darwin cells also need. A dispatch runs it only when the `macos` input is set or its
   # open pull request's diff (or, for a PR-less gbrain-train/* shadow branch, its master...HEAD compare diff) can
   # change macOS behavior (scripts/ci-macos-scope.sh, as test.yml's `macos-scope` job does for the darwin cells);
   # any other PR-less ref, multiple open pull requests, a pull request onto another base, a moved head, a
@@ -110,8 +116,26 @@ jobs:
                 && [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
                 && head_sha=$(git rev-parse --verify --quiet HEAD) \
                 && [ "$head_sha" = "$GITHUB_SHA" ]; then
+                # A train tests its own pull requests on top of the ones in front, which have runs of their own, so only its own
+                # files decide: gbrain-train/u<place>-<pull request>[-<pull request>...]-<tree>. When a named pull request can't
+                # be read or its head isn't in this commit, the whole diff against master decides.
+                own_files() {
+                  local n head changed base list
+                  [[ "$REF_NAME" =~ ^gbrain-train/u[0-9]+((-[0-9]{4,6})+)-[0-9a-f]{8}$ ]] || return 1
+                  for n in ${BASH_REMATCH[1]//-/ }; do
+                    read -r head changed base <<< "$(gh api "repos/$REPO/pulls/$n" --jq "$fields")" || return 1
+                    [ "$base" = master ] && [[ "$changed" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$changed" -lt 3000 ] || return 1
+                    [ "$(gh api "repos/$REPO/compare/$head...$GITHUB_SHA?per_page=1" --jq .behind_by)" = 0 ] || return 1
+                    list=$(gh api --paginate "repos/$REPO/pulls/$n/files?per_page=100" --jq '.[] | [.filename, .previous_filename // ""] | @tsv') || return 1
+                    [ "$(printf '%s\n' "$list" | awk 'NF { count++ } END { print count+0 }')" -eq "$changed" ] || return 1
+                    printf '%s\n' "$list"
+                  done
+                }
+                if files=$(own_files); then
+                  macos=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh --validation) || macos=run
+                  echo "train $REF_NAME at $GITHUB_SHA: judged by its own pull requests' files"
                 # PR-less ephemeral merge-train shadow branch: diff master...$GITHUB_SHA via compare API; fail closed on error or >=300-file truncation.
-                if files=$(gh api "repos/$REPO/compare/master...$GITHUB_SHA?per_page=1" --jq 'if (.status != "ahead" and .status != "diverged") or (.ahead_by | type) != "number" or (.ahead_by <= 0) or (.files | type) != "array" or (.files | length) == 0 or (.files | length) >= 300 or any(.files[]; ((.filename // "") | type) != "string" or (.filename // "") == "" or (.previous_filename != null and (.previous_filename | type) != "string")) then error("unusable compare") else .files[] | [.filename, .previous_filename // ""] | @tsv end'); then
+                elif files=$(gh api "repos/$REPO/compare/master...$GITHUB_SHA?per_page=1" --jq 'if (.status != "ahead" and .status != "diverged") or (.ahead_by | type) != "number" or (.ahead_by <= 0) or (.files | type) != "array" or (.files | length) == 0 or (.files | length) >= 300 or any(.files[]; ((.filename // "") | type) != "string" or (.filename // "") == "" or (.previous_filename != null and (.previous_filename | type) != "string")) then error("unusable compare") else .files[] | [.filename, .previous_filename // ""] | @tsv end'); then
                   changed=$(printf '%s\n' "$files" | awk 'NF { count++ } END { print count+0 }')
                   if [ "$changed" -gt 0 ] && [ "$changed" -lt 300 ]; then
                     macos=$(printf '%s\n' "$files" | tr '\t' '\n' | awk 'NF' | bash scripts/ci-macos-scope.sh --validation) || macos=run
@@ -147,7 +171,7 @@ jobs:
     if: |
       !cancelled() && (
         github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos-validation') ||
-        github.event_name != 'pull_request' && needs.changes.outputs.macos != 'skip')
+        (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.macos != 'skip')
     runs-on: macos-26
     timeout-minutes: 90
     steps:
@@ -256,7 +280,8 @@ jobs:
     # measurement, and the incremental state saved on every outcome. Step
     # timeout: 3 x the worst measured run is about 15 minutes (282 s from an
     # older commit's state, run 39168836406; a cold run is no faster).
-    # Same gate as macos-26 (named exception, docs/TESTING.md#event-parity).
+    # Event parity (docs/TESTING.md#event-parity): named exception (docs/ci-event-parity.md#macos-runners); the nightly
+    # covers what the condition below leaves out, and a release waits for it on its own commit.
     # GST-2333: on Intel (4 cores, 14 GB). tsc on this tree peaks near 6.7 GB
     # resident; the 7 GB arm64 runner swapped, and a check from an older state
     # took 7 to 15 minutes (915 s hit the step cap, run 42813311634). Intel,
@@ -274,11 +299,13 @@ jobs:
     # differ up to threefold in speed). A log-normal fit puts 1 run in 7 past
     # 750 s and 1 in 2,000 past 1500 s. One attempt fits the 27-minute step and
     # the 30-minute job.
-    needs: changes
+    # Not on every full run: GitHub gives this account about five macOS machines, and this one failed 20 of 121 times
+    # in December 2026, each near its time limit. Linux checks the same types on every change.
     if: |
-      !cancelled() && (
-        github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos-validation') ||
-        github.event_name != 'pull_request' && needs.changes.outputs.macos != 'skip')
+      github.event_name == 'schedule' || github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' && inputs.macos == true ||
+      github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'macos-validation') ||
+        github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'release/'))
     runs-on: macos-26-intel
     timeout-minutes: 30
     steps:

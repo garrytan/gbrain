@@ -763,8 +763,11 @@ concurrent updaters from clobbering a newer binary (`concurrent_newer`).
 ### Release CI gate
 
 The `ci-gate` job (`scripts/release-gate.ts`) holds build, publication and the
-`latest-stable` move until the push-to-master runs of Test and E2E Tests both
-succeed on the release commit.
+`latest-stable` move until the push-to-master runs of Test, E2E Tests and
+macOS 26 validation all succeed on the release commit. The last one runs only
+the macOS typecheck, which other changes get on the nightly run. It also runs on
+the release pull request (a `release/` branch), so a failure shows before the
+release lands.
 
 - **Failed run:** nothing is published and the job fails with the run and the
   master-red issue. When the failure is outside the release commit (a flake),

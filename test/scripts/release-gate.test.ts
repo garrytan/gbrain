@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { load } from 'js-yaml';
-import { apiDeps, dispatchTarget, evaluate, gate, GATED, reuseOutputs, type CommitDeps, type GateDeps, type GateRun, type Provenance } from '../../scripts/release-gate.ts';
+import { apiDeps, dispatchTarget, evaluate, gate, GATED, MACOS, reuseOutputs, type CommitDeps, type GateDeps, type GateRun, type Provenance } from '../../scripts/release-gate.ts';
 import type { GitHubClient } from '../../scripts/lib/gh-issue.ts';
 
 const A = 'a'.repeat(40);
@@ -18,11 +18,13 @@ const B = 'b'.repeat(40);
 const C = 'c'.repeat(40);
 const run = (id: number, n: number, sha: string, status: string, conclusion: string | null, attempt = 1): GateRun => ({ id, run_number: n, run_attempt: attempt, status, conclusion, head_sha: sha, head_branch: 'master', event: 'push' });
 
+const macGreen = [A, B].map((sha, i) => run(8 + i, 30 + i, sha, 'completed', 'success'));
+/** The macOS run passed unless a test says otherwise. */
 function deps(runs: Record<string, GateRun[]>, reused: Record<number, Provenance> = {}): GateDeps & { calls: string[] } {
   const calls: string[] = [];
   return {
     calls,
-    async runsFor(file, sha) { calls.push(`runs ${file} ${sha.slice(0, 1)}`); return (runs[file] ?? []).filter(r => r.head_sha === sha); },
+    async runsFor(file, sha) { calls.push(`runs ${file} ${sha.slice(0, 1)}`); return (runs[file] ?? (file === MACOS.file ? macGreen : [])).filter(r => r.head_sha === sha); },
     async provenance(_file, r) { return reused[r.id] ?? { reused: false }; },
   };
 }
@@ -36,6 +38,23 @@ describe('release gate', () => {
     expect(await evaluate(pending, A, '0.60.70.0')).toMatchObject({ kind: 'wait' });
     const missing = deps({ 'e2e.yml': [run(2, 20, A, 'completed', 'success')] });
     expect((await evaluate(missing, A, '0.60.70.0')).why).toContain('Test has no push run yet');
+  });
+
+  test('publishes only when the macOS typecheck passed on the exact release commit too', async () => {
+    const linux = { 'test.yml': [run(1, 10, A, 'completed', 'success')], 'e2e.yml': [run(2, 20, A, 'completed', 'success')] };
+    const mac = (...runs: GateRun[]) => evaluate(deps({ ...linux, [MACOS.file]: runs }), A, '0.60.70.0');
+    expect(await mac(run(3, 30, A, 'completed', 'success'))).toMatchObject({ kind: 'publish', sha: A });
+    expect(await mac(run(3, 30, B, 'completed', 'success'))).toMatchObject({ kind: 'wait' });
+    expect(await mac(run(3, 30, A, 'in_progress', null))).toMatchObject({ kind: 'wait' });
+    for (const conclusion of ['failure', 'timed_out', 'cancelled', 'skipped']) {
+      const v = await mac(run(3, 30, A, 'completed', conclusion));
+      expect(v.kind, conclusion).toBe('fail');
+      expect(v.why, conclusion).toContain('macOS 26 validation run 3');
+    }
+    const workflow = load(readFileSync(join(import.meta.dir, '../../.github/workflows', MACOS.file), 'utf8')) as { name: string; on: { push: unknown }; jobs: Record<string, { if?: string }> };
+    expect(workflow.name).toBe(MACOS.name);
+    expect(workflow.on.push).toEqual({ branches: ['master'], paths: ['VERSION'] });
+    expect(workflow.jobs.typecheck!.if).toContain("github.event_name == 'push'");
   });
 
   test('a failed run publishes nothing and names the repair and the re-run of the Release run', async () => {
@@ -69,7 +88,7 @@ describe('release gate', () => {
   test('a publish names the full-suite run each workflow reused, and writes both ids', async () => {
     const d = deps({ 'test.yml': [run(1, 10, A, 'completed', 'success')], 'e2e.yml': [run(2, 20, A, 'completed', 'success')] }, { 1: { reused: true, run_id: 900, run_attempt: 2, sha: B } });
     const v = await evaluate(d, A, '0.60.70.0');
-    expect(v).toMatchObject({ kind: 'publish', sha: A, sources: [{ workflow: 'Test', run_id: 1, reused: { run_id: 900, run_attempt: 2, sha: B } }, { workflow: 'E2E Tests', run_id: 2 }] });
+    expect(v).toMatchObject({ kind: 'publish', sha: A, sources: [{ workflow: 'Test', run_id: 1, reused: { run_id: 900, run_attempt: 2, sha: B } }, { workflow: 'E2E Tests', run_id: 2 }, { workflow: MACOS.name, run_id: 8 }] });
     expect(v.why).toContain('Test reused full-suite run 900 attempt 2');
     expect(v.why).toContain('E2E Tests ran in full in run 2');
     if (v.kind !== 'publish') return;
@@ -95,7 +114,7 @@ describe('release gate', () => {
     const states = [run(1, 10, A, 'queued', null), run(1, 10, A, 'in_progress', null), run(1, 10, A, 'completed', 'success')];
     let i = 0;
     const d: GateDeps = {
-      async runsFor(file) { return file === 'test.yml' ? [states[Math.min(i++, 2)]!] : [run(2, 20, A, 'completed', 'success')]; },
+      async runsFor(file) { return file === MACOS.file ? macGreen : file === 'test.yml' ? [states[Math.min(i++, 2)]!] : [run(2, 20, A, 'completed', 'success')]; },
       async provenance() { return { reused: false }; },
     };
     const v = await gate(d, { sha: A, version: '0.60.70.0', timeoutMs: 10 * 60_000, pollMs: 60_000, log: l => lines.push(l), sleep: async ms => { t += ms; }, now: () => t });

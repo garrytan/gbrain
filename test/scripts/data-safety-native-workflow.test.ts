@@ -24,7 +24,7 @@ const [, windowsMinutes, otherMinutes] = /^\$\{\{ startsWith\(matrix\.target, 'w
 const CONSOLE_PROBE = 'Compare native hidden-window launch behavior';
 const DOTNET_PROBE = 'Compare cmdlet and direct dotnet ACL programs';
 /** Runs on both Windows cells, also after an earlier test failed; never without installed dependencies. */
-const WINDOWS_PROBE_IF = "${{ !cancelled() && steps.install.outcome == 'success' && startsWith(matrix.target, 'win32-') }}";
+const WINDOWS_PROBE_IF = "${{ !cancelled() && steps.install.outcome == 'success' && startsWith(matrix.target, 'win32-')";
 function windowsProbe(name: string): Step {
   const found = workflow.jobs.native.steps.filter(step => step.name === name);
   expect(found).toHaveLength(1);
@@ -94,10 +94,10 @@ describe('data-safety native CI coverage', () => {
     for (const [name, other] of Object.entries(workflow.jobs)) if (name !== 'native') expect([name, JSON.stringify(other)]).toEqual([name, expect.not.stringContaining('windows')]);
   });
 
-  test('the opt-in console diagnostic runs on both Windows cells without filtering the acceptance suites', () => {
+  test('the opt-in console diagnostic runs on both Windows cells of the nightly without filtering the acceptance suites', () => {
     const job = workflow.jobs.native;
     const step = windowsProbe(CONSOLE_PROBE);
-    expect(step.if).toBe(WINDOWS_PROBE_IF);
+    expect(step.if).toBe(`${WINDOWS_PROBE_IF} && github.event_name == 'schedule' }}`);
     expect(step!['continue-on-error']).toBeUndefined();
     expect(step!.shell).toBe('bash');
     expect(step!.env).toEqual({ GBRAIN_CI_DISABLE_TEST_ENV_FILE: '1', GBRAIN_TEST_BACKUP_CONSOLE_PROBE: '1' });
@@ -122,10 +122,10 @@ describe('data-safety native CI coverage', () => {
     } finally { rmSync(temporary, { recursive: true, force: true }); }
   });
 
-  test('the direct dotnet program comparison runs on both Windows cells in its own opt-in step', () => {
+  test('the direct dotnet program comparison runs on both Windows cells in its own opt-in step unless the diff cannot change native behavior', () => {
     const job = workflow.jobs.native;
     const step = windowsProbe(DOTNET_PROBE);
-    expect(step.if).toBe(WINDOWS_PROBE_IF);
+    expect(step.if).toBe(`${WINDOWS_PROBE_IF} && inputs.darwin != 'skip' }}`);
     expect(step!['continue-on-error']).toBeUndefined();
     expect(step!.shell).toBe('bash');
     expect(step!.env).toEqual({ GBRAIN_CI_DISABLE_TEST_ENV_FILE: '1', GBRAIN_TEST_BACKUP_DOTNET_PROBE: '1' });
