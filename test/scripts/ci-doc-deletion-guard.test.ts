@@ -623,7 +623,7 @@ describe('workflow contract (.github/workflows/fix-wave-gate.yml)', () => {
     );
     // test/scripts/ci-text-edit-events.test.ts evaluates the condition for each event.
     expect(job.if).toContain(WAIVER_LABEL);
-    // A failed Rust check must not hide this one; a skipped download must not pass it.
+    // A failed earlier check must not hide this one; without the download it can't run, and the job already failed.
     expect(guard.if).toBe("${{ !cancelled() && steps.history.outcome == 'success' }}");
     expect(guard.env).toEqual({
       PR_HEAD: '${{ github.event.pull_request.head.sha }}',

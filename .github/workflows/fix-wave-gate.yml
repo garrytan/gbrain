@@ -1,7 +1,7 @@
 name: Fix-wave gate
 
 # The one small check every PR into master needs, on one runner. `contributor-gate`
-# fails when any of these fails:
+# runs all three even when one fails, names each failure, and fails with it:
 # - Outside contributions land only through an independent internal implementation
 #   on a garrytan/gbrain branch (docs/RELEASING.md, "Fix-wave gate"): the head
 #   repository must be garrytan/gbrain with a matching repository id; no label or
@@ -64,6 +64,7 @@ jobs:
         with:
           bun-version: 1.4.4
       - name: Decide
+        id: decide
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun scripts/fix-wave-gate.ts
@@ -71,6 +72,7 @@ jobs:
       # contents; git downloads the contents a check reads.
       - name: Fetch master and the PR as Git data
         id: history
+        if: ${{ !cancelled() }}
         shell: bash
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -80,12 +82,14 @@ jobs:
           [[ "$PR_HEAD" =~ ^[a-f0-9]{40}$ ]]
           [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
           cd "$GITHUB_WORKSPACE"
-          git fetch --no-tags --depth=2147483647 --filter=blob:none origin +refs/heads/master:refs/remotes/origin/master
-          git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
+          git fetch --no-tags --no-recurse-submodules --depth=2147483647 --filter=blob:none origin +refs/heads/master:refs/remotes/origin/master
+          git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR_NUMBER/head"
           [[ "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD" ]]
           # Downloads the changed files in one request instead of one each.
           git diff --no-ext-diff --no-textconv --no-renames --numstat origin/master "$PR_HEAD" > /dev/null
       - name: Refuse a Rust PR that undoes master
+        id: rust
+        if: ${{ !cancelled() && steps.history.outcome == 'success' }}
         shell: bash
         env:
           HEAD_BRANCH: ${{ github.head_ref }}
@@ -97,13 +101,27 @@ jobs:
           git -C "$GITHUB_WORKSPACE" show origin/master:scripts/check-master-preserved.ts > "$checker"
           cd "$RUNNER_TEMP"
           bun --no-env-file "$checker" --repo "$GITHUB_WORKSPACE" --head "$PR_HEAD" --no-fetch --branch "$HEAD_BRANCH"
-      # Reports even when the Rust check failed, so one run shows every problem.
       - name: Refuse a large CHANGELOG.md deletion or move
+        id: changelog
         if: ${{ !cancelled() && steps.history.outcome == 'success' }}
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: bun --no-env-file scripts/ci-doc-deletion-guard.ts --base origin/master --head "$PR_HEAD"
+      - name: Name every failed check
+        if: ${{ failure() }}
+        shell: bash
+        env:
+          DECIDE: ${{ steps.decide.outcome }}
+          HISTORY: ${{ steps.history.outcome }}
+          RUST: ${{ steps.rust.outcome }}
+          CHANGELOG: ${{ steps.changelog.outcome }}
+        run: |
+          report() { if [ "$1" != success ]; then echo "::error title=contributor-gate::$2: $1"; fi; }
+          report "$DECIDE" "Outside contribution decision (docs/RELEASING.md#fix-wave-gate)"
+          report "$HISTORY" "Download of the PR's commits; the next two checks need it"
+          report "$RUST" "Rust master preservation (docs/TESTING.md#rust-master-preservation)"
+          report "$CHANGELOG" "CHANGELOG.md deletion or move"
 
   welcome-comment:
     if: github.event.action == 'opened'

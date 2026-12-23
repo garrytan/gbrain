@@ -35,8 +35,7 @@ test('a failed check fails contributor-gate', () => {
     // Only the first checkout attempt may fail; the second one then decides.
     expect(step['continue-on-error'], step.name ?? step.uses).toBe(step.id === 'checkout' ? true : undefined);
   }
-  expect(rust.if).toBeUndefined();
-  expect(history.if).toBeUndefined();
+  expect(job.steps.at(-1)!.if).toBe('${{ failure() }}');
 });
 
 test('fetches the PR as data, with all of master\'s commits and no other branch', () => {
@@ -44,7 +43,7 @@ test('fetches the PR as data, with all of master\'s commits and no other branch'
   expect(history.run).toContain('set -euo pipefail');
   expect(history.run).toContain('refs/pull/$PR_NUMBER/head');
   // test/scripts/check-master-preserved.test.ts runs this step against a server.
-  expect(history.run!.match(/git fetch .*\+refs\/heads\/.*/g)).toEqual(['git fetch --no-tags --depth=2147483647 --filter=blob:none origin +refs/heads/master:refs/remotes/origin/master']);
+  expect(history.run!.match(/git fetch .*\+refs\/heads\/.*/g)).toEqual(['git fetch --no-tags --no-recurse-submodules --depth=2147483647 --filter=blob:none origin +refs/heads/master:refs/remotes/origin/master']);
   expect(job.steps.indexOf(history)).toBeLessThan(job.steps.indexOf(rust));
 });
 
