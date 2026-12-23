@@ -203,7 +203,8 @@ describe('belief ledger restore (pglite archive)', () => {
       resolve(out);
     }));
     await forced(scenario, (r: any) => expect(r).toEqual({ state: 'unverified', outcomes: ['complete', 'unverified'], warned: true,
-      left: ['facts', 'pages', 'belief_events'] }), replayFault('replay_uncommitted'));
+      // The fact is hidden, not deleted, and the page stays readable at its old revision.
+      left: ['facts', 'pages', 'page_versions', 'belief_events'] }), replayFault('replay_uncommitted'));
   }, 300_000);
 
   test('probe 36: backup, soft delete, retention cleanup (page.expired), then restore: no tombstone, no redaction, nothing replayed', async () => {

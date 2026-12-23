@@ -16,8 +16,9 @@ export const HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE = 100;
  * GBRA-217: what a sync import knows about the write a snapshot records: the reason Git gives for it
  * (`page_versions.change_reason`), the commit and repository path that reason came from, and whether the import consumed
  * more than one commit for the page's file, or could not tell (`pages.version_history_gap_at`).
+ * `keepOld` prunes no older inline version.
  */
-export interface VersionHistory { reason?: string | null; reasonSource?: { commit: string; path: string }; historyGap?: boolean }
+export interface VersionHistory { reason?: string | null; reasonSource?: { commit: string; path: string }; historyGap?: boolean; keepOld?: boolean }
 
 /**
  * #8635: a Git reason is read before its publication, so a purge may tombstone its (commit, path) in between. The snapshot
@@ -46,7 +47,7 @@ export async function createPageVersion(engine: BrainEngine, slug: string, sourc
       (page_id,compiled_truth,frontmatter,knowledge_revision,timeline,title,type,tags,is_deleted,source_path,change_reason)
       VALUES ($1,$2,$3::text::jsonb,$4::uuid,$5,$6,$7,$8::text::jsonb,$9,$10,$11) RETURNING *`,
     [page.id, page.compiled_truth, JSON.stringify(page.frontmatter), revision, page.timeline, page.title, page.type, JSON.stringify(tags), page.deleted_at != null, page.source_path ?? null, reason]);
-    if (page.type !== AGENT_POLICY_TYPE && isLargePageBytes(Buffer.byteLength(page.compiled_truth ?? '', 'utf-8') + Buffer.byteLength(page.timeline ?? '', 'utf-8'))) {
+    if (!history.keepOld && page.type !== AGENT_POLICY_TYPE && isLargePageBytes(Buffer.byteLength(page.compiled_truth ?? '', 'utf-8') + Buffer.byteLength(page.timeline ?? '', 'utf-8'))) {
       const pruned = await tx.executeRaw<{ id: number }>(`DELETE FROM page_versions WHERE page_id = $1 AND id IN (SELECT id FROM page_versions WHERE page_id = $1
         AND octet_length(compiled_truth) + octet_length(COALESCE(timeline, '')) > $2 ORDER BY id DESC OFFSET $3) RETURNING id`,
       [page.id, PAGE_INLINE_MAX_BYTES, LARGE_PAGE_VERSIONS_KEPT]);
