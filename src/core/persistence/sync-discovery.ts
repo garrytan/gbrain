@@ -778,13 +778,13 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     if (!winner) continue;
     const { from, identityHead } = renamedFrom.get(gitPath(winner)) ?? {};
     const deletion = from === undefined ? undefined : [...deletions.values()].find(entry => gitPath(entry) === from);
+    if (!company && holdByPath.size && await applyHeldMove(engine, { discovered, selected, identities, deleted, holdByPath, winner, holder, deletionPath: deletion?.path, from, originScope, working, state: heldMoveState, gitPathOf })) continue;
     const moved = !holder && deletion?.pageId != null ? identities.find(page => page.id === deletion.pageId) : undefined;
     if (!holder && deletion && moved && !deleted.has(moved.id) && moved.source_path != null) {
       Object.assign(winner, { pageId: null, revision: null, renameFrom: { sourcePath: moved.source_path, slug: moved.slug, pageId: moved.id, revision: moved.knowledge_revision }, ...(identityHead ? { identityHead } : {}) });
       retired.add(deletion);
       continue;
     }
-    if (!company && holdByPath.size && await applyHeldMove(engine, { discovered, selected, identities, deleted, holdByPath, winner, holder, deletionPath: deletion?.path, from, originScope, working, state: heldMoveState, gitPathOf })) continue;
     if (holder) {
       assertTakeoverIdentity(discovered, winner, holder);
       Object.assign(winner, { pageId: holder.id, revision: holder.knowledge_revision });
@@ -847,6 +847,13 @@ async function rebindHeldOccupied(engine: BrainEngine, input: { discovered: Sync
     Object.assign(entry, { pageId: null, revision: null, renameHeld: hit.rename });
   }
 }
+function heldOriginPresent(discovered: SyncDiscovery, originSourcePath: string, originScope: SyncOriginScope | undefined, working: boolean, gitPathOf: (path: string) => string): boolean {
+  const o = syncOriginPath(originSourcePath);
+  const prefix = originScope?.slugMode === 'source-root' && originScope.scope ? `${originScope.scope}/` : null;
+  const rel = prefix && o.startsWith(prefix) ? o.slice(prefix.length) : o;
+  if (working) { try { readSyncFile(discovered.root, rel); return true; } catch { return false; } }
+  return readTreeBlobs(discovered.gitRoot, discovered.target, [gitPathOf(rel)]).has(gitPathOf(rel));
+}
 async function applyHeldMove(engine: BrainEngine, input: { discovered: SyncDiscovery; selected: SyncEntry[]; identities: HeldIdentity[]; deleted: Set<number>;
   holdByPath: Map<string, GitHoldRecord>; winner: SyncEntry; holder: HeldIdentity | undefined; deletionPath: string | undefined; from: string | undefined;
   originScope: SyncOriginScope | undefined; working: boolean; state: HeldMoveState; gitPathOf: (path: string) => string }): Promise<boolean> {
@@ -856,7 +863,8 @@ async function applyHeldMove(engine: BrainEngine, input: { discovered: SyncDisco
   const origin = identities.find(page => page.id === hit.rename.pageId);
   if (origin && explicitIdVeto(incomingId(discovered, winner), origin.fm_id)) return false;
   const ctx = await heldMoveContext(engine, { discovered, selected, holdByPath, originScope, working, state, gitPathOf });
-  const contested = ctx.pages.has(hit.rename.pageId) || (hit.byPath && ctx.movedOut.has(winner.path));
+  const originPresent = heldOriginPresent(discovered, hit.rename.sourcePath, originScope, working, gitPathOf);
+  const contested = hit.crossHold || originPresent || ctx.pages.has(hit.rename.pageId) || (hit.byPath && ctx.movedOut.has(winner.path));
   const ok = !holder && !contested && origin && !deleted.has(origin.id) && origin.source_path != null
     && sameSyncOrigin(origin.source_path, hit.rename.sourcePath, originScope, origin.slug) && origin.knowledge_revision === hit.rename.revision;
   Object.assign(winner, { pageId: null, revision: null, ...(ok ? { renameFrom: hit.rename } : { renameHeld: hit.rename }) });
@@ -891,27 +899,34 @@ async function heldRowMatchesEntry(engine: BrainEngine, input: { discovered: Syn
   return !sameIncoming(row.path) && !sameIncoming(pathRel(row.meta.rename_from.sourcePath));
 }
 async function heldRenameForMove(engine: BrainEngine, input: { discovered: SyncDiscovery; holdByPath: Map<string, GitHoldRecord>; winner: SyncEntry; deletionPath: string | undefined;
-  from: string | undefined; originScope: SyncOriginScope | undefined; working: boolean; state: HeldMoveState; gitPathOf: (path: string) => string }): Promise<{ rename: SyncRename; byPath: boolean } | undefined> {
+  from: string | undefined; originScope: SyncOriginScope | undefined; working: boolean; state: HeldMoveState; gitPathOf: (path: string) => string }): Promise<{ rename: SyncRename; byPath: boolean; crossHold: boolean } | undefined> {
   const { discovered, holdByPath, winner, deletionPath, from, originScope, working, state, gitPathOf } = input;
   const byPath = holdByPath.get(winner.path)?.meta.rename_from;
-  if (byPath) return { rename: byPath, byPath: true };
-  const direct = (deletionPath ? holdByPath.get(deletionPath)?.meta.rename_from : undefined)
+  const byGit = (deletionPath ? holdByPath.get(deletionPath)?.meta.rename_from : undefined)
     ?? (from === undefined ? undefined : [...holdByPath.values()].find(row => row.meta.rename_from
       && (gitPathOf(row.path) === from || gitPathOf(row.meta.rename_from.sourcePath) === from || sameSyncOrigin(row.meta.rename_from.sourcePath, from, originScope, row.meta.rename_from.slug)))?.meta.rename_from);
-  if (direct) return { rename: direct, byPath: false };
   const renameHolds = [...holdByPath.values()].filter((row): row is GitHoldRecord & { meta: { rename_from: SyncRename } } => !!row.meta.rename_from);
-  if (!renameHolds.length) return undefined;
-  const matches: Array<GitHoldRecord & { meta: { rename_from: SyncRename } }> = [];
-  for (const row of renameHolds) {
-    if (await heldRowMatchesEntry(engine, { discovered, row, winner, renameHolds, originScope, working, state, gitPathOf })) matches.push(row);
+  let byContent: SyncRename | undefined;
+  if (renameHolds.length) {
+    const matches: Array<GitHoldRecord & { meta: { rename_from: SyncRename } }> = [];
+    for (const row of renameHolds) {
+      if (await heldRowMatchesEntry(engine, { discovered, row, winner, renameHolds, originScope, working, state, gitPathOf })) matches.push(row);
+    }
+    if (matches.length) {
+      const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
+      const sameName = matches.filter(row => baseName(row.path) === baseName(winner.path));
+      const pool = sameName.length ? sameName : matches;
+      const chosen = pool.find(row => !state.claimed.has(row.meta.rename_from.pageId)) ?? pool[0]!;
+      state.claimed.add(chosen.meta.rename_from.pageId);
+      byContent = chosen.meta.rename_from;
+    }
   }
-  if (!matches.length) return undefined;
-  const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
-  const sameName = matches.filter(row => baseName(row.path) === baseName(winner.path));
-  const pool = sameName.length ? sameName : matches;
-  const chosen = pool.find(row => !state.claimed.has(row.meta.rename_from.pageId)) ?? pool[0]!;
-  state.claimed.add(chosen.meta.rename_from.pageId);
-  return { rename: chosen.meta.rename_from, byPath: false };
+  const other = (byPath && byContent && byContent.pageId !== byPath.pageId ? byContent : undefined)
+    ?? (byPath && byGit && byGit.pageId !== byPath.pageId ? byGit : undefined);
+  if (other) return { rename: other, byPath: false, crossHold: true };
+  if (byPath) return { rename: byPath, byPath: true, crossHold: false };
+  const resolved = byGit ?? byContent;
+  return resolved ? { rename: resolved, byPath: false, crossHold: false } : undefined;
 }
 
 export type LegacyIdentity = { id: number; slug: string; source_path: string | null; deleted_at: Date | string | null; fm_id: string | null };

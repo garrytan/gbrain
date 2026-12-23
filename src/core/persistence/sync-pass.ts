@@ -1014,6 +1014,13 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     rescreenDue: holds.filter(hold => holdRescreenDue(hold, retry.has(hold.path))).map(hold => toGit(hold.path)), workingCache: hashed?.cache ?? null };
 }
 
+export function heldRenameRowMatches(row: ShadowLevel['heldRenames'][number], winnerPath: string, blobOid: string | null | undefined, workingHash: string | null | undefined): boolean {
+  if (winnerPath === row.path) return false;
+  if (!((blobOid != null && row.blobOids?.includes(blobOid) === true) || (workingHash != null && row.workingHash === workingHash))) return false;
+  const sameAt = (lvl: string | null | undefined, sha: string | null | undefined) => (blobOid != null && lvl === blobOid) || (workingHash != null && sha === workingHash);
+  return !sameAt(row.heldLevel, row.heldSha) && !sameAt(row.originLevel, row.originSha);
+}
+
 function heldRenameLevels(holds: GitHoldRecord[], input: { toGit: (path: string) => string; originGit: (rename: { sourcePath: string; slug: string }) => string;
   levelAt: (gitPath: string) => string | null; shaAt: (gitPath: string) => string | null; originOids: (gitPath: string) => string[] }): ShadowLevel['heldRenames'] {
   return holds.flatMap(hold => {

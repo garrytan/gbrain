@@ -3508,7 +3508,7 @@ for (const backend of testBackends()) {
       }), 240_000);
 
     test('held restricted photo stays hidden across origin replacement, older-version swap, decoy takeover on retry-held, deleted origin, and live destination overwrite', () =>
-      withEnv({ GBRAIN_EMBEDDING_MULTIMODAL: 'true', GBRAIN_EMBEDDING_IMAGE_OCR: 'false', VOYAGE_API_KEY: undefined }, async () => {
+      withEnv({ ...env(), GBRAIN_EMBEDDING_MULTIMODAL: 'true', GBRAIN_EMBEDDING_IMAGE_OCR: 'false', VOYAGE_API_KEY: undefined }, async () => {
         const tag = randomUUID().slice(0, 6);
         const bobAccess = { identity: ['member:bob-example'], restricted: true, hidePrivate: true, privateReadableSources: [] as string[], satisfiedRuleIds: [] as string[], owner: false, ownerReadsRestricted: false, lineage: false };
         const addRule = async (sourceId: string) => {
@@ -3697,6 +3697,189 @@ for (const backend of testBackends()) {
               await retryHeld(engine, sourceId);
               expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
               expect((await engine.getPage(c, { sourceId }))?.content_hash).toBe(origPageC!.content_hash);
+              // Undoing everything (restoring c to its original public bytes and moving a back) clears c's hold.
+              writeFileSync(join(root, a), secretBytes);
+              writeFileSync(join(root, c), publicBytes);
+              if (mode === 'committed') { git(root, 'add', '-A'); commit(root, 'b3 undo move and restore c'); }
+              expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+              const holdsAfterUndo = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? [];
+              expect(holdsAfterUndo.find(h => h.path === c)).toBeUndefined();
+            } finally {
+              if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'false');
+            }
+          }
+        }
+      }), 240_000);
+
+    test('held restricted photo resists move-back decoy takeover (C1), cross-hold byte swap (B2), and DB-deleted destination re-move (B3)', () =>
+      withEnv({ ...env(), GBRAIN_EMBEDDING_MULTIMODAL: 'true', GBRAIN_EMBEDDING_IMAGE_OCR: 'false', VOYAGE_API_KEY: undefined }, async () => {
+        const tag = randomUUID().slice(0, 6);
+        const bobAccess = { identity: ['member:bob-example'], restricted: true, hidePrivate: true, privateReadableSources: [] as string[], satisfiedRuleIds: [] as string[], owner: false, ownerReadsRestricted: false, lineage: false };
+        const addRule = async (sourceId: string, ruleId: string, prefix: string, readers: string[]) => {
+          await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [sourceId]);
+          await engine.executeRaw(
+            'INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, $2, $3, $4::text[], 1)',
+            [sourceId, ruleId, prefix, readers],
+          );
+        };
+
+        for (const mode of ['working', 'committed'] as const) {
+          // C1: move held b back to a while placing an unrelated image at b; after clearing foreign attachment + retry-held, a must keep its visibility:private page and stay hidden.
+          {
+            const a = `private/c1-a-${mode}-${tag}.png`;
+            const b = `public/c1-b-${mode}-${tag}.png`;
+            const secretBytes = pngWithTag(`c1-secret-${mode}-${tag}`);
+            const decoyBytes = pngWithTag(`c1-decoy-${mode}-${tag}`);
+            const sourceId = `mc1${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+            const root = join(home, sourceId);
+            mkdirSync(join(root, 'private'), { recursive: true });
+            mkdirSync(join(root, 'public'), { recursive: true });
+            git(root, 'init', '-q');
+            writeFileSync(join(root, 'README.md'), '# Seed\n');
+            writeFileSync(join(root, a), secretBytes);
+            commit(root, 'c1 initial');
+            await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+            try {
+              await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{}')", [sourceId, root]);
+              await importImageFile(engine, join(root, a), a, { sourceId, noEmbed: true });
+              await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id=$1 AND slug=$2`, [sourceId, a]);
+              await claimWorktree(engine, sourceId, root);
+            } finally {
+              await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+            }
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('first_sync');
+            const origPageA = await engine.getPage(a, { sourceId });
+            expect(origPageA).not.toBeNull();
+            const otherSrc = `oc1${sourceId.slice(3)}`;
+            await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+            try {
+              await engine.executeRaw("INSERT INTO sources(id,name,config) VALUES($1,$1,'{}') ON CONFLICT (id) DO NOTHING", [otherSrc]);
+            } finally {
+              await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+            }
+            const attPath = `c1-att/${otherSrc}.pdf`;
+            await engine.executeRaw(
+              `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, content_hash, metadata)
+               VALUES ($1, $2, NULL, 'x.pdf', $3, 'h', '{"storage":"local"}'::jsonb)`,
+              [otherSrc, a, attPath],
+            );
+            if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'true');
+            try {
+              if (mode === 'working') renameSync(join(root, a), join(root, b));
+              else { git(root, 'mv', a, b); commit(root, 'c1 move a to b'); }
+              expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+              // Move b back to a AND place decoy at b.
+              renameSync(join(root, b), join(root, a));
+              writeFileSync(join(root, b), decoyBytes);
+              if (mode === 'committed') { git(root, 'add', '-A'); commit(root, 'c1 restore a and put decoy at b'); }
+              expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+              await engine.executeRaw('DELETE FROM files WHERE storage_path=$1', [attPath]);
+              await retryHeld(engine, sourceId);
+              expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+              const pageAAfter = await engine.getPage(a, { sourceId });
+              expect(pageAAfter?.id).toBe(origPageA!.id);
+              expect(await engine.getPage(b, { sourceId, includeDeleted: true })).toBeNull();
+              await expect(withCallerAccess(bobAccess, () => callOp('get_page', sourceId, { slug: a }, true))).rejects.toThrow(/Page not found/);
+              await expect(withCallerAccess(bobAccess, () => callOp('get_page', sourceId, { slug: b }, true))).rejects.toThrow(/Page not found/);
+            } finally {
+              await engine.executeRaw('DELETE FROM files WHERE storage_path=$1', [attPath]);
+              if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'false');
+            }
+          }
+
+          // Cross-hold B2: independent held moves A->B (alice-only) and X->Y (bob-only, held by foreign attachment);
+          // B disappears and Y receives A's bytes; X's blocker clears + retry-held; Bob must never read A's bytes at Y.
+          {
+            const a = `partners/alice-example/xh-a-${mode}-${tag}.png`;
+            const b = `public/xh-b-${mode}-${tag}.png`;
+            const x = `partners/bob-example/xh-x-${mode}-${tag}.png`;
+            const y = `partners/bob-example/xh-y-${mode}-${tag}.png`;
+            const aliceBytes = pngWithTag(`xh-alice-${mode}-${tag}`);
+            const bobBytes = pngWithTag(`xh-bob-${mode}-${tag}`);
+            const { sourceId, root } = await setupManagedSource({ [a]: aliceBytes, [x]: bobBytes, 'README.md': '# Seed\n' });
+            await addRule(sourceId, 'alice-only', 'partners/alice-example/', ['member:alice-example']);
+            await addRule(sourceId, 'bob-only', 'partners/bob-example/', ['member:bob-example']);
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('first_sync');
+            const otherSrc = `oxh${sourceId.slice(3)}`;
+            await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+            try {
+              await engine.executeRaw("INSERT INTO sources(id,name,config) VALUES($1,$1,'{}') ON CONFLICT (id) DO NOTHING", [otherSrc]);
+            } finally {
+              await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+            }
+            const attPath = `xh-att/${otherSrc}.pdf`;
+            await engine.executeRaw(
+              `INSERT INTO files (source_id, page_slug, page_id, filename, storage_path, content_hash, metadata)
+               VALUES ($1, $2, NULL, 'x.pdf', $3, 'h', '{"storage":"local"}'::jsonb)`,
+              [otherSrc, x, attPath],
+            );
+            if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'true');
+            try {
+              mkdirSync(join(root, 'public'), { recursive: true });
+              if (mode === 'working') {
+                renameSync(join(root, a), join(root, b));
+                renameSync(join(root, x), join(root, y));
+              } else {
+                git(root, 'mv', a, b);
+                git(root, 'mv', x, y);
+                commit(root, 'xh hold both a->b and x->y');
+              }
+              expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+              // Remove B and put Alice's bytes at Y while clearing X's foreign attachment.
+              renameSync(join(root, b), join(root, y));
+              if (mode === 'committed') { git(root, 'add', '-A'); commit(root, 'xh move b onto y'); }
+              await engine.executeRaw('DELETE FROM files WHERE storage_path=$1', [attPath]);
+              const dry = await discoverManagedSync(engine, { sourceId, noPull: true, dryRun: true });
+              expect(dry.entries.find(e => e.path === y)?.renameHeld?.slug).toBe(a);
+              expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+              expect(await engine.getPage(y, { sourceId, includeDeleted: true })).toBeNull();
+              const holdY = ((await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? []).find(h => h.path === y);
+              expect(holdY).toMatchObject({ path: y, code: 'rename_held', meta: { rename_from: { slug: a } } });
+              await retryHeld(engine, sourceId);
+              expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+              expect(await engine.getPage(y, { sourceId, includeDeleted: true })).toBeNull();
+              await expect(withCallerAccess(bobAccess, () => callOp('get_page', sourceId, { slug: y }, true))).rejects.toThrow(/Page not found/);
+            } finally {
+              await engine.executeRaw('DELETE FROM files WHERE storage_path=$1', [attPath]);
+              if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'false');
+            }
+          }
+
+          // DB-deleted destination B3: mv A->B (held), mv B->C (live public C -> rename_held), DB soft-delete C + sync
+          // (must retain rename_from=A on file_drift/tombstone_edited), then mv C->D (live public D -> must hold D).
+          {
+            const a = `partners/alice-example/dbd-a-${mode}-${tag}.png`;
+            const b = `public/dbd-b-${mode}-${tag}.png`;
+            const c = `public/dbd-c-${mode}-${tag}.png`;
+            const d = `public/dbd-d-${mode}-${tag}.png`;
+            const secretBytes = pngWithTag(`dbd-secret-${mode}-${tag}`);
+            const cBytes = pngWithTag(`dbd-c-${mode}-${tag}`);
+            const dBytes = pngWithTag(`dbd-d-${mode}-${tag}`);
+            const { sourceId, root } = await setupManagedSource({ [a]: secretBytes, [c]: cBytes, [d]: dBytes, 'README.md': '# Seed\n' });
+            await addRule(sourceId, 'alice-only', 'partners/alice-example/', ['member:alice-example']);
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('first_sync');
+            const origPageD = await engine.getPage(d, { sourceId });
+            expect(origPageD).not.toBeNull();
+            if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'true');
+            try {
+              if (mode === 'working') renameSync(join(root, a), join(root, b));
+              else { git(root, 'mv', a, b); commit(root, 'dbd move a to b'); }
+              expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+              renameSync(join(root, b), join(root, c));
+              if (mode === 'committed') { git(root, 'add', '-A'); commit(root, 'dbd move b over c'); }
+              expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+              await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => tx.softDeletePage(c, { sourceId }), TEST_WRITE_ATTRIBUTION));
+              expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+              const holdC = ((await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? []).find(h => h.path === c);
+              expect(holdC?.meta.rename_from?.slug).toBe(a);
+              renameSync(join(root, c), join(root, d));
+              if (mode === 'committed') { git(root, 'add', '-A'); commit(root, 'dbd move c over live d'); }
+              expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+              expect((await engine.getPage(d, { sourceId }))?.content_hash).toBe(origPageD!.content_hash);
+              const holdD = ((await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? []).find(h => h.path === d);
+              expect(holdD).toMatchObject({ path: d, code: 'rename_held', meta: { rename_from: { slug: a } } });
+              const bobD = await withCallerAccess(bobAccess, () => callOp('get_page', sourceId, { slug: d }, true)) as { content_hash?: string } | null;
+              expect(bobD?.content_hash).toBe(origPageD!.content_hash);
             } finally {
               if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'false');
             }

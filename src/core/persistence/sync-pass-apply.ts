@@ -51,7 +51,7 @@ import { clearGitHold, GIT_HOLD_OP, gitHoldFingerprint, readSyncImportProvenance
   type GitHoldCode, type GitHoldMeta, type SyncImportProvenance } from './sync-holds.ts';
 import { assertDrainLease, inFencedSlices } from './sync-lease.ts';
 import { clearDeletesWithheld, deleteSetHash, readDeletesWithheld, readOriginDeletedMarker, retireOriginDeletedMarker, writeDeletesWithheld, type DeletesWithheld } from './sync-markers.ts';
-import { isCompactMatched, type ShadowLevel, type ShadowPath } from './sync-pass.ts';
+import { heldRenameRowMatches, isCompactMatched, type ShadowLevel, type ShadowPath } from './sync-pass.ts';
 import { SETTLE_MISMATCH_STREAK, type ManagedSyncPassValue, type PassRoundSummary } from './sync-pass-row.ts';
 import { syncClassAction, type SyncClassAction } from './sync-classify.ts';
 import type { SyncAdmission } from './sync-admission.ts';
@@ -315,6 +315,14 @@ async function writePassHolds(engine: BrainEngine, level: ShadowLevel, input: Pa
   let spellings: Map<string, string[]> | undefined;
   // A held rename's origin waits for its destination's hold (#5988), whatever its page did meanwhile.
   const heldRenameOrigins = new Set(level.heldRenames.map(held => syncOriginPath(held.rename.sourcePath)));
+  const heldRenameFor = (entry: ShadowPath, sourcePath: string) => {
+    if (!level.heldRenames.length || entry.state.level === null) return undefined;
+    const byPath = level.heldRenames.find(row => row.path === entry.path);
+    const byContent = level.heldRenames.find(row => heldRenameRowMatches(row, entry.path, entry.state.level, entry.state.levelSha256));
+    const chosen = byPath && byContent && byContent.rename.pageId !== byPath.rename.pageId ? byContent : (byPath ?? byContent);
+    if (!chosen || chosen.rename.pageId === entry.pageId || syncOriginPath(sourcePath) === syncOriginPath(chosen.rename.sourcePath)) return undefined;
+    return chosen.rename;
+  };
   const step = loopYield();
   for (const entry of level.paths) {
     if (step.due()) await step.pause();
@@ -326,7 +334,8 @@ async function writePassHolds(engine: BrainEngine, level: ShadowLevel, input: Pa
       if (state.originHeld.has(entry.path)) { settleAs(entry, { cls: 'held', settled: true, action: 'none', classAction: 'repair' }); continue; }
       const held = originConflictHold({ path, sourcePath, working: level.mode === 'working', action: entry.state.level === null ? 'delete' : 'import',
         originConflict: await passOriginConflict(engine, level, entry, path, sourcePath) });
-      pending.push({ entry, code: 'origin_conflict', slug: held.slug, kind: 'origin_conflict', meta: held.meta, message: held.message, pageId: null });
+      const renameFrom = heldRenameFor(entry, sourcePath);
+      pending.push({ entry, code: 'origin_conflict', slug: held.slug, kind: 'origin_conflict', meta: { ...held.meta, ...(renameFrom ? { rename_from: renameFrom } : {}) }, message: held.message, pageId: null });
       continue;
     }
     if (r.settled) continue;
@@ -335,17 +344,19 @@ async function writePassHolds(engine: BrainEngine, level: ShadowLevel, input: Pa
     if (identity) {
       if (state.originHeld.has(entry.path)) { settleAs(entry, { cls: 'held', settled: true, action: 'none', classAction: 'repair' }); continue; }
       const others = identity === 'spelling' ? ((spellings ??= spellingGroups(level)).get(spellingGroupKey(entry, sourcePath)) ?? []).filter(other => other !== sourcePath) : [];
+      const renameFrom = heldRenameFor(entry, sourcePath);
       pending.push(identity === 'spelling'
-        ? { entry, code: 'page_identity_changed', kind: 'page_identity_changed', slug: entry.slug ?? resolveSlugForPath(sourcePath) ?? null, meta: { reason: 'spelling', identity_paths: others },
+        ? { entry, code: 'page_identity_changed', kind: 'page_identity_changed', slug: entry.slug ?? resolveSlugForPath(sourcePath) ?? null, meta: { reason: 'spelling', identity_paths: others, ...(renameFrom ? { rename_from: renameFrom } : {}) },
           message: `${path} and ${others.join(', ') || 'another file'} differ only by letter case or separator, which another platform treats as one file, so sync held them instead of guessing which is the page's; the rest of the source synced.` }
         : { entry, code: 'page_identity_changed', kind: 'page_identity_changed', slug: entry.slug ?? entry.ambiguousOrigin!.slugs[0] ?? null, pageId: null,
-          meta: { reason: 'several_tombstones', identity_slugs: entry.ambiguousOrigin!.slugs },
+          meta: { reason: 'several_tombstones', identity_slugs: entry.ambiguousOrigin!.slugs, ...(renameFrom ? { rename_from: renameFrom } : {}) },
           message: `Deleted pages ${entry.ambiguousOrigin!.slugs.join(', ')} all record ${path} as their origin, so sync held this file instead of guessing which page it is; the rest of the source synced.` });
       continue;
     }
     const streak = input.obligations.mismatch?.[entry.path];
     if (streak && streak.streak >= SETTLE_MISMATCH_STREAK && streak.level === entry.state.level) {
-      pending.push({ entry, code: 'settle_mismatch', slug: entry.slug, kind: 'settle_mismatch', meta: { mismatch_streak: streak.streak },
+      const renameFrom = heldRenameFor(entry, sourcePath);
+      pending.push({ entry, code: 'settle_mismatch', slug: entry.slug, kind: 'settle_mismatch', meta: { mismatch_streak: streak.streak, ...(renameFrom ? { rename_from: renameFrom } : {}) },
         message: `${path}: sync settled this file at the same level in ${streak.streak} passes in a row, but the next round never classified it settled, so sync held it instead of re-importing it every pass; the rest of the source synced.` });
       continue;
     }
@@ -368,10 +379,11 @@ async function writePassHolds(engine: BrainEngine, level: ShadowLevel, input: Pa
       const slug = purged ? (await readStoredMarker(engine, level, passEntryPaths(level, entry.path).sourcePath))?.slug ?? resolveSlugForPath(passEntryPaths(level, entry.path).sourcePath) ?? null : entry.slug;
       // LC-1: a restored file (the deleted page's own bytes back in the checkout) is held the same way, and says so.
       const restored = r.restored === true;
+      const renameFrom = heldRenameFor(entry, sourcePath);
       pending.push({ entry, code: 'file_drift', slug, kind: purged ? 'purged_differs' : 'tombstone_edited', ...(!purged && entry.revision ? { pageId: entry.pageId } : {}), meta: { side: 'deleted', state: purged ? 'purged_differs' : 'tombstone_edited', ...(restored ? { restored: true as const } : {}),
         // LC-1: the tombstone's revision, so a purge or a restore of the page since moves the hold (movedDriftHolds) and the
         // next pass re-screens it instead of keeping a tombstone_edited hold over a page that is gone or live again.
-        ...(!purged && entry.revision ? { page_revision: entry.revision } : {}) },
+        ...(!purged && entry.revision ? { page_revision: entry.revision } : {}), ...(renameFrom ? { rename_from: renameFrom } : {}) },
         message: purged ? (restored ? `${path}: page ${slug ?? path} was purged, and the file is back with the bytes it held, so sync held the file instead of bringing the purged page back without your yes; the rest of the source synced.`
           : `${path}: page ${slug ?? path} was purged, and the file differs from the bytes it held, so sync held the file instead of importing it as a new page; the rest of the source synced.`)
           : restored ? `${path}: page ${slug} was deleted in the database, and the file is back with the bytes it had, so sync held the file instead of restoring the page without your yes; the rest of the source synced.`

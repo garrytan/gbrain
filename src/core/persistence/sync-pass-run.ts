@@ -33,7 +33,7 @@ import { OPEN_AT_STAMP_CAP, passFingerprint, readPassRow, SYNC_ORIGIN_DELETED_OP
   type PassKind, type PassOutcome, type SyncSelection } from './sync-pass-row.ts';
 import { readSyncAdmission, type SyncAdmission } from './sync-admission.ts';
 import { faultPoint } from './fault-points.ts';
-import { passFoldBase, passIdleProbe, readLevelHead, readShadowLevel, workingFileStat, workingIdleChange, type PassLevelCache, type ShadowLevel, type ShadowPath } from './sync-pass.ts';
+import { heldRenameRowMatches, passFoldBase, passIdleProbe, readLevelHead, readShadowLevel, workingFileStat, workingIdleChange, type PassLevelCache, type ShadowLevel, type ShadowPath } from './sync-pass.ts';
 import { ownWritebackCommit, type PassFold } from './sync-pass-fold.ts';
 import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { openPassRequests, settleCarried } from './sync-pass-carried.ts';
@@ -189,14 +189,8 @@ async function readDriftHistories(level: ShadowLevel, chunk: PassEntry[], owed: 
   }
 }
 
-function heldRenameRowMatches(row: ShadowLevel['heldRenames'][number], winnerPath: string, blobOid: string | null | undefined, workingHash: string | null | undefined): boolean {
-  if (winnerPath === row.path) return false;
-  if (!((blobOid != null && row.blobOids?.includes(blobOid) === true) || (workingHash != null && row.workingHash === workingHash))) return false;
-  const sameAt = (lvl: string | null | undefined, sha: string | null | undefined) => (blobOid != null && lvl === blobOid) || (workingHash != null && sha === workingHash);
-  return !sameAt(row.heldLevel, row.heldSha) && !sameAt(row.originLevel, row.originSha);
-}
 function heldRenameByContent(heldRenames: ShadowLevel['heldRenames'], winnerPath: string, blobOid: string | null | undefined,
-  workingHash: string | null | undefined, claimed: Set<number>): { sourcePath: string; slug: string; pageId: number; revision: string } | undefined {
+  workingHash: string | null | undefined, claimed: Set<number>): ShadowLevel['heldRenames'][number] | undefined {
   if (!blobOid && !workingHash) return undefined;
   const matches = heldRenames.filter(row => heldRenameRowMatches(row, winnerPath, blobOid, workingHash));
   if (!matches.length) return undefined;
@@ -205,7 +199,7 @@ function heldRenameByContent(heldRenames: ShadowLevel['heldRenames'], winnerPath
   const pool = sameName.length ? sameName : matches;
   const chosen = pool.find(row => !claimed.has(row.rename.pageId)) ?? pool[0]!;
   claimed.add(chosen.rename.pageId);
-  return chosen.rename;
+  return chosen;
 }
 
 /**
@@ -299,8 +293,8 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     downgrades.push(...manifests.flatMap(manifest => manifest.downgradedRenames ?? []).map(pair => ({ ...pair, from: entryPaths(level, pair.from).sourcePath, to: entryPaths(level, pair.to).sourcePath })));
     return new Map(manifests.flatMap(manifest => manifest.renamed.map(pair => [pair.to, { from: pair.from, ...(pair.identityHead ? { identityHead: pair.identityHead } : {}) }] as const)));
   })();
-  const heldAt = (path: string | undefined) => path === undefined ? undefined : level.heldRenames.find(row => row.path === path)?.rename;
-  const heldFrom = (from: string | undefined) => from === undefined ? undefined : heldAt(from) ?? level.heldRenames.find(row => gitPathOfOrigin(row.rename.sourcePath) === from || syncOriginPath(row.rename.sourcePath) === from)?.rename;
+  const heldAt = (path: string | undefined) => path === undefined ? undefined : level.heldRenames.find(row => row.path === path);
+  const heldFrom = (from: string | undefined) => from === undefined ? undefined : heldAt(from) ?? level.heldRenames.find(row => gitPathOfOrigin(row.rename.sourcePath) === from || syncOriginPath(row.rename.sourcePath) === from);
   const contestedHeldPages = new Set<number>();
   const movedOutHoldPaths = new Set<string>();
   if (level.heldRenames.length) {
@@ -316,13 +310,21 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const resolveHeld = async (entry: ShadowPath, destOccupied = false, holderPageId: number | null = entry.pageId) => {
     if (!level.heldRenames.length) return null;
     const byPath = heldAt(entry.path);
-    const held = byPath ?? heldFrom((await gitRenames())?.get(entry.path)?.from) ?? heldRenameByContent(level.heldRenames, entry.path, entry.state.level, entry.state.levelSha256, claimedHeld);
-    if (!held) return null;
+    const byGit = heldFrom((await gitRenames())?.get(entry.path)?.from);
+    const byContent = heldRenameByContent(level.heldRenames, entry.path, entry.state.level, entry.state.levelSha256, claimedHeld);
+    const other = (byPath && byContent && byContent.rename.pageId !== byPath.rename.pageId ? byContent : undefined)
+      ?? (byPath && byGit && byGit.rename.pageId !== byPath.rename.pageId ? byGit : undefined);
+    const row = other ?? byPath ?? byGit ?? byContent;
+    if (!row) return null;
+    // Restoring a live destination back to its own already-published bytes clears the overwrite hold cleanly.
+    if (!other && !byGit && !byContent && byPath && entry.state.page?.live && entry.state.level !== null && entry.state.record?.blobOids.includes(entry.state.level)) return null;
+    const held = row.rename;
     if (holderPageId === held.pageId || syncOriginPath(entryPaths(level, entry.path).sourcePath) === syncOriginPath(held.sourcePath)) return null;
     const origin = (await engine.executeRaw<{ source_path: string | null; revision: string; deleted: boolean; fm_id: string | null }>(
       "SELECT source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND id=$2", [level.sourceId, held.pageId]))[0];
     if (origin && explicitIdVeto(incomingId(discovery, named(entry)), origin.fm_id)) return null;
-    const contested = contestedHeldPages.has(held.pageId) || (byPath !== undefined && movedOutHoldPaths.has(entry.path));
+    const originPresent = row.originLevel != null || row.originSha != null;
+    const contested = !!other || originPresent || contestedHeldPages.has(held.pageId) || (byPath !== undefined && movedOutHoldPaths.has(entry.path));
     if (!destOccupied && !contested && origin && !origin.deleted && origin.source_path !== null
       && syncOriginPath(origin.source_path) === syncOriginPath(held.sourcePath) && origin.revision === held.revision) {
       return { renameFrom: held };
@@ -662,6 +664,9 @@ async function triageRound(level: ShadowLevel, input: { S: Map<string, string>; 
     const r = entry.result;
     if (r.settled) { settledPaths.push(entryPaths(level, entry.path).path); continue; }
     if (r.inFlight) { inFlight.push(entry); continue; }
+    if ((r.action === 'delete' || r.cls === 'delete_drift') && heldRenameOrigins.has(syncOriginPath(entryPaths(level, entry.path).sourcePath))) {
+      continue;
+    }
     if (S.has(settledKey(entry.path, entry.state.level))) {
       // A hold this pass wrote or re-screened at L, a slug collision it skipped, or the origin deletion an identity hold keeps
       // (GBRA-130 B-4) is that path's fate here, even when its code re-screens every pass or the skipped twin still classifies as an import.
@@ -671,9 +676,6 @@ async function triageRound(level: ShadowLevel, input: { S: Map<string, string>; 
       const again = settledKey(entry.path, entry.state.level);
       if (readmitted.has(again)) { mismatch.push(entry); continue; }
       readmitted.add(again);
-    }
-    if ((r.action === 'delete' || r.cls === 'delete_drift') && heldRenameOrigins.has(syncOriginPath(entryPaths(level, entry.path).sourcePath))) {
-      S.set(settledKey(entry.path, entry.state.level), 'rename_held'); continue;
     }
     if (r.action === 'delete') {
       if (admission !== 'normal') { S.set(settledKey(entry.path, entry.state.level), 'paused_deletes'); counts.pausedDeletes++; continue; }
