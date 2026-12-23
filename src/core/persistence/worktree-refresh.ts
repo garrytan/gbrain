@@ -743,7 +743,10 @@ async function syncMembers(engine: BrainEngine, git: Git, row: WorktreeRefreshRo
       if (status === 'partial') await new Promise(resolve => setTimeout(resolve, DRAIN_POLL_MS));
     }
     await recordUpstreamObservation(engine, sourceId);
-    synced.push({ source_id: sourceId, status, last_commit: await lastCommit(engine, sourceId) });
+    const last_commit = await lastCommit(engine, sourceId);
+    // #14006: another sync holds the member's drain lease, or its own stopped early: that sync or the next one imports the target.
+    if (status === 'partial' && !await reachedTarget(git, root, row, last_commit)) status = 'deferred';
+    synced.push({ source_id: sourceId, status, last_commit });
   }
   let atTarget = true;
   for (const member of synced) if (!await reachedTarget(git, root, row, member.last_commit)) { atTarget = false; break; }
@@ -760,7 +763,7 @@ type MemberSync = { status: string; blocked?: RefreshSyncBlocked };
  * #8072: the member syncs of one refresh run through the governed drain (sync-drain.ts) under each source's drain lease, as
  * `gbrain sync` and a conversion's strict pass do, within one budget: each member gets an equal share of what is left, so no
  * pass outlives its share by more than the drain's grace and a member that never settles cannot starve the ones after it.
- * A member the deadline stopped after it moved is `deferred`; one that committed nothing in its share is blocked
+ * A member the deadline stopped after it moved, or whose drain lease another sync kept, is `deferred`; one that committed nothing in its share is blocked
  * `refresh_sync_timeout`, naming the write it waited on, as is a drain its own rules blocked (`drain_stalled` and the
  * rest). Either way the refresh completes and releases its lock, and the member's next sync resumes from its last_commit.
  */
