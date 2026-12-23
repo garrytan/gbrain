@@ -10,6 +10,7 @@ import { adoptedBy, sameGitHeadPin, type GitCommitNote, type GitHeadPin } from '
 import { persistenceHome } from './identity.ts';
 import { nativeFileTarget } from './native-file-target.ts';
 import { gitChildEnv, literalPathspecs } from '../git-env.ts';
+import { shellQuote } from '../shell-quote.ts';
 import type { Action } from '../agent-output.ts';
 import type { NativeLockHandle } from './native-lock.ts';
 import { proveIndexLockAbandoned, reclaimIndexLock, type IndexLockReclaim } from './index-lock-reclaim.ts';
@@ -198,6 +199,7 @@ async function stagedHere(session: GitSession, path: string, oid: string): Promi
   if (!noted) return false;
   if (noted.oids.has(oid)) return true;
   if (!existsSync(join(session.root, path))) return false;
+  mkdirSync(persistenceHome(), { recursive: true, mode: 0o700 });
   const dir = mkdtempSync(join(persistenceHome(), 'effect-staged-')), copy = join(dir, 'file');
   try {
     copyFileSync(join(session.root, path), copy);
@@ -206,6 +208,27 @@ async function stagedHere(session: GitSession, path: string, oid: string): Promi
     if (hashed.code === 0) noted.oids.add(hashed.stdout.trim());
     return noted.oids.has(oid);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+/** Local only: every push gbrain makes names the one branch it updates. */
+const REPLACED_STAGING_REFS = 'refs/gbrain/replaced-staged/';
+
+/**
+ * #13794: this step's `git add` or `git rm --cached` replaces what is staged at a path. A staged version that is neither
+ * HEAD's (the caller asks only for paths `git status` lists as staged) nor the file on disk was staged by someone else, so
+ * its blob gets a ref first and Git's cleanup never takes it. It is named before it is replaced, so a stop in between hides nothing.
+ */
+async function keepReplacedStaging(session: GitSession, prefix: string, paths: string[]): Promise<void> {
+  if (!paths.length) return;
+  noteStaging(session, paths);
+  for (const [full, entry] of (await indexSnapshot(session, paths)).entries) {
+    const [mode, oid, stage] = entry.split(' ') as [string, string, string], path = full.slice(prefix.length);
+    if (stage !== '0' || !mode.startsWith('1') || mode === '160000' || await stagedHere(session, path, oid)) continue;
+    const ref = `${REPLACED_STAGING_REFS}${oid.slice(0, 12)}`;
+    if ((await git(session, ['update-ref', ref, oid])).code !== 0) throw gitFailure('Cannot keep a staged version of the canonical Git target.', `git update-ref ${ref} failed, so what is staged at ${path} was not replaced.`);
+    console.error(`[gbrain] ${path}: the version staged in Git differs from the file on disk, which gbrain now commits. The staged version is kept: git -C ${shellQuote(session.root)} show ${ref}`);
+  }
+  session.staging = undefined;
 }
 
 /**
@@ -562,8 +585,10 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
     }
     if (atomic && (pinFailed.size > 0 || results.size > 0)) return;
     const tracked = new Set((await list(['ls-files', '-z'])).split('\0').filter(Boolean));
-    const dirty = new Set((await list(['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'])).split('\0').filter(Boolean)
-      .map(entry => entry.slice(3)).map(path => path.startsWith(prefix) ? path.slice(prefix.length) : path));
+    const status = new Map((await list(['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'])).split('\0').filter(Boolean)
+      .map(entry => [entry.slice(3), entry[0]!] as const).map(([path, inIndex]) => [path.startsWith(prefix) ? path.slice(prefix.length) : path, inIndex] as const));
+    const dirty = new Set(status.keys());
+    await keepReplacedStaging(session, prefix, paths.filter(path => !pinFailed.has(path) && tracked.has(path) && !' ?'.includes(status.get(path) ?? ' ')));
     const changed: { requested: string; path: string }[] = [];
     const staged: string[] = [];
     // #6665: a tracked path absent on disk is staged as a removal without trusting status, which can
