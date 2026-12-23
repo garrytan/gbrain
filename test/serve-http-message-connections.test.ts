@@ -175,7 +175,7 @@ describe('/admin/api/v1/message-connections', () => {
     t = await setUp();
     await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: '15550000100' } });
     await until('the link', async () => (await t.call('/whatsapp/pairing')).body.status === 'connected');
-    const second = new MessageCollectors({ root: t.root, log: () => {}, vault: { get: async () => null, put: async () => {}, delete: async () => false }, writer: async () => { throw new Error('not this one'); }, command: { cmd: ['false'], env: {} } });
+    const second = new MessageCollectors({ root: t.root, log: () => {}, reports: { get: async () => null, set: async () => {} }, vault: { get: async () => null, put: async () => {}, delete: async () => false }, writer: async () => { throw new Error('not this one'); }, command: { cmd: ['false'], env: {} } });
     second.start();
     expect(second.connection('whatsapp').state).toBe('working');
     await expect(second.startPairing('whatsapp', { method: 'qr' })).rejects.toThrow('Another gbrain server');
