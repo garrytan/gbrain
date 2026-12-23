@@ -34,9 +34,10 @@ export async function deletedPageRefs(source: BrainEngine): Promise<Array<{ sour
   return source.executeRaw('SELECT source_id, slug FROM pages WHERE deleted_at IS NOT NULL ORDER BY source_id, slug');
 }
 
-/** Puts a copied page in the trash, or takes it out, as on the source. */
-export async function setDeletedAt(tx: BrainEngine, page: { source_id: string; slug: string; deleted_at?: Date | null }): Promise<void> {
-  await tx.executeRaw('UPDATE pages SET deleted_at = $3::timestamptz WHERE source_id = $1 AND slug = $2 AND deleted_at IS DISTINCT FROM $3::timestamptz', [page.source_id, page.slug, page.deleted_at ?? null]);
+/** Puts a copied page in the trash since the moment it was deleted on the source, or takes it out if it was restored meanwhile. */
+export async function copyDeletedAt(source: BrainEngine, tx: BrainEngine, page: { source_id: string; slug: string }): Promise<void> {
+  const [row] = await source.executeRaw<{ deleted_at: string | null }>('SELECT deleted_at::text AS deleted_at FROM pages WHERE source_id = $1 AND slug = $2', [page.source_id, page.slug]);
+  await tx.executeRaw('UPDATE pages SET deleted_at = $3::timestamptz WHERE source_id = $1 AND slug = $2', [page.source_id, page.slug, row?.deleted_at ?? null]);
 }
 
 /** Old names of renamed and merged pages. A row that names its origin by an old slug is judged by the page those lead to. */

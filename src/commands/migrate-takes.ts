@@ -436,11 +436,11 @@ async function copyOwnerOnlyMarks(stx: BrainEngine, tx: BrainEngine, hasTakes: b
 /**
  * What each page, fact, take and timeline row was derived from. A later purge or trust change walks these edges across
  * all four, so copying only the ones that touch a take would end the walk before it reaches the take. An input page is
- * recorded by id or as `source:slug`; one that isn't on the target keeps its name, because its id could come to mean
+ * recorded by id or as `source:slug`; one that is deleted or isn't on the target keeps its name, because its id could come to mean
  * another page there.
  */
 async function copyLineage(stx: BrainEngine, tx: BrainEngine): Promise<void> {
-  const from = (side: 'derived' | 'input') => `CASE d.${side}_table WHEN 'pages' THEN (SELECT jsonb_build_array(p.source_id, p.slug) FROM pages p WHERE p.id = ${NUMERIC_ID(`d.${side}_id`)})
+  const from = (side: 'derived' | 'input') => `CASE d.${side}_table WHEN 'pages' THEN ${side === 'input' ? PAGE_COORDS(NUMERIC_ID('d.input_id')) : `(SELECT jsonb_build_array(p.source_id, p.slug) FROM pages p WHERE p.id = ${NUMERIC_ID('d.derived_id')})`}
       WHEN 'timeline_entries' THEN (SELECT jsonb_build_array(p.source_id, p.slug, te.date::text, te.summary, te.source) FROM timeline_entries te JOIN pages p ON p.id = te.page_id
         WHERE te.id = ${NUMERIC_ID(`d.${side}_id`)}) END`;
   const to = (side: 'derived' | 'input') => `SELECT p.id::text AS id FROM pages p WHERE e.${side}_table = 'pages' AND p.source_id = e.${side}->>0 AND p.slug = e.${side}->>1

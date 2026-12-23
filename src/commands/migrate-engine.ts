@@ -35,7 +35,7 @@ import { normalizeAliasList } from '../core/search/alias-normalize.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
-import { assertReadRulesCanMove, copySlugHistory, deletedPageRefs, setDeletedAt } from './migrate-access.ts';
+import { assertReadRulesCanMove, copyDeletedAt, copySlugHistory, deletedPageRefs } from './migrate-access.ts';
 import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, COPY_RUN_KEY, copyTakesAndSwitch, emptyRefilledTables, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
 import {
   copyMigrationFiles,
@@ -727,7 +727,7 @@ export async function copyMigrationPages(
         const { counts, digest } = await targetEngine.transaction(async tx => {
           await assertCopyUnchanged(sourceEngine, tx, page, digests[key]);
           const counts = await copyPageToTarget(sourceEngine, tx, page);
-          if (deleted) await setDeletedAt(tx, page);
+          if (deleted) await copyDeletedAt(sourceEngine, tx, page);
           return { counts, digest: await pageDigest(tx, page) };
         });
         rowCounts.chunks += counts.chunks;
@@ -1063,8 +1063,8 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     await targetEngine.initSchema();
     await assertUnmanagedCanonicalWriter(targetEngine, 'engine migration', { migration: { side: 'target', ...migration } });
     await assertLegacyEngineMigration(targetEngine, { side: 'target', ...migration });
-    await assertReadRulesCanMove(sourceEngine);
     await assertTakesCanMove(sourceEngine, targetEngine);
+    await assertReadRulesCanMove(sourceEngine);
 
     // Load manifest before the non-empty-target guard: a matching manifest means
     // existing target rows belong to our own resumable migration (#3194).
@@ -1156,7 +1156,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   let pagesToMigrate: MigratePageRef[] = [];
   let migrated = 0;
   let failures: MigratePageFailure[] = [];
-  let deletedCopied = 0;
+  let vanished: MigratePageRef[] = [], deletedCopied = 0;
   // Per-table copy counts for the end-of-run summary (#4350): every table
   // the migration touches reports what actually landed, so an omitted table
   // is visible instead of silent.
@@ -1187,8 +1187,10 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
     progress.start('migrate.copy_pages', pagesToMigrate.length);
 
-    ({ migrated, failures } = await copyMigrationPages(sourceEngine, targetEngine, pagesToMigrate, manifest!, rowCounts, progress));
+    ({ migrated, failures, vanished } = await copyMigrationPages(sourceEngine, targetEngine, pagesToMigrate, manifest!, rowCounts, progress));
     progress.finish();
+
+    if (vanished.length > 0) console.log(`${vanished.length} page(s) were deleted on the source during the copy. They move along as deleted pages.`);
 
     // Listed after the live pages, so one deleted during the copy is here too, and before anything that names a page.
     const deletedPages = await deletedPageRefs(sourceEngine);

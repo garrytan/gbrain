@@ -422,6 +422,9 @@ the agent reruns the command. Details:
 - Postgres to PGLite (`gbrain migrate --to pglite`) always uses the legacy
   copier and refuses brains with history.
 - Postgres to Postgres moves use `pg_dump` or the provider's tooling.
+- The legacy copier brings deleted pages along, still deleted, and refuses a
+  brain with folder rules. Move such a brain to Postgres with graduation. It
+  can't move to PGLite yet.
 
 ## Known limits
 
