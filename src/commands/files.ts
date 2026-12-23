@@ -9,14 +9,22 @@ import { executeRawJsonb, FILES_METADATA_MERGE_SQL, sqlQueryForEngine } from '..
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import {
+  ATTACHMENT_ORIGIN,
+  classifyFileUploadOwnership,
   ensureUnboundOwnerClaimed,
   FILES_OWNERSHIP_UPSERT_WHERE_SQL,
+  fileSyncRoot,
   inspectFileUploadOwnership,
+  inspectStoredPicture,
+  isEarlierReleaseRow,
+  isOwnImagePageRow,
   isStoragePathUnrecorded,
   normalizeFileHash,
   readActivePageId,
+  readFileUploadOwner,
   readUniqueActivePageForSlug,
   releaseUnboundOwnerClaim,
+  resolveSyncedFileTarget,
   storagePathConcurrentClaimError,
   storagePathExistsError,
 } from '../core/engine-sql/file-upload-guard.ts';
@@ -262,7 +270,7 @@ async function upsertGuardedFileRow(
      WHERE ${FILES_OWNERSHIP_UPSERT_WHERE_SQL}
      RETURNING 1`,
     [p.pageSlug, p.filename, p.storagePath, p.mimeType, p.sizeBytes, p.contentHash, p.sourceId, p.targetPageId],
-    [p.metadata],
+    [{ origin: ATTACHMENT_ORIGIN, ...p.metadata }],
   );
   return written.length > 0;
 }
@@ -656,6 +664,8 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
   const resolvedSource = await resolveUploadSourceWithTier(engine, args);
   const defaultSourceId = resolvedSource.source_id;
   const sourcePinned = resolvedSource.tier !== 'seed_default';
+  const sourceNamed = resolvedSource.tier === 'flag' || resolvedSource.tier === 'env';
+  const syncRoot = fileSyncRoot(engine, dir);
 
   console.log(`Found ${files.length} files to sync`);
 
@@ -680,33 +690,52 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
 
     // Infer page slug from normalized directory structure
     const pathParts = storagePath.split('/');
-    const pageSlug = pathParts.length > 1 ? pathParts.slice(0, -1).join('/') : null;
+    const folderSlug = pathParts.length > 1 ? pathParts.slice(0, -1).join('/') : null;
 
-    let sourceId = defaultSourceId;
-    let targetPageId = await readActivePageId(engine, sourceId, pageSlug);
-    if (!sourcePinned && targetPageId === null && pageSlug) {
-      const unique = await readUniqueActivePageForSlug(engine, pageSlug);
+    let runSourceId = defaultSourceId;
+    let runPageId = await readActivePageId(engine, runSourceId, folderSlug);
+    if (!sourcePinned && runPageId === null && folderSlug) {
+      const unique = await readUniqueActivePageForSlug(engine, folderSlug);
       if (unique) {
-        sourceId = unique.sourceId;
-        targetPageId = unique.pageId;
+        runSourceId = unique.sourceId;
+        runPageId = unique.pageId;
       }
     }
 
-    const ownership = await inspectFileUploadOwnership(engine, {
-      storagePath,
-      sourceId,
-      pageSlug,
-      targetPageId,
-      filename,
-      remote: false,
-    });
+    const recorded = await readFileUploadOwner(engine, storagePath);
+    let lostStoredPicture = false;
+    if (recorded && isOwnImagePageRow(recorded, storagePath) && (!sourceNamed || recorded.owner_page_source_id === runSourceId)) {
+      const storedPicture = await inspectStoredPicture(storage, recorded, storagePath);
+      if (storedPicture === 'unknown') {
+        console.error(`  CONFLICT ${storagePath}: storage holds other bytes at this path, or could not be read, and nothing records them as this picture. Nothing was overwritten. Rename the picture or move the stored object, then run the command again.`);
+        conflicts++;
+        continue;
+      }
+      lostStoredPicture = storedPicture === 'lost';
+      // An image page's picture lives in the repo and may never have been uploaded, so an unchanged one has nothing to do.
+      if (!lostStoredPicture && normalizeFileHash(recorded.content_hash) === hash) {
+        skipped++;
+        continue;
+      }
+    }
+
+    const target = await resolveSyncedFileTarget(
+      engine,
+      recorded,
+      { storagePath, sourceId: runSourceId, pageSlug: folderSlug, targetPageId: runPageId, filename, remote: false },
+      { syncRoot, sourceNamed },
+    );
+    const { sourceId, pageSlug, targetPageId } = target;
+    const ownership = classifyFileUploadOwnership(recorded, target);
+    // Such a row stays unmarked: any source may continue it, from any checkout of the folder.
+    const staysUnmarked = recorded !== null && isEarlierReleaseRow(recorded) && (targetPageId === null || isOwnImagePageRow(recorded, storagePath));
     if (ownership.kind === 'conflict') {
       console.error(`  CONFLICT ${storagePath}: ${ownership.error.message}`);
       conflicts++;
       continue;
     }
 
-    if (ownership.kind === 'owned' && normalizeFileHash(ownership.row.content_hash) === hash) {
+    if (ownership.kind === 'owned' && !lostStoredPicture && normalizeFileHash(ownership.row.content_hash) === hash) {
       let inBackend = false;
       try {
         inBackend = await storage.exists(storagePath);
@@ -743,7 +772,7 @@ async function syncFiles(engine: BrainEngine, args: string[]) {
     const conflict = await uploadAndRecordGuarded(engine, storage, {
       filePath, storagePath, pageSlug, filename, mimeType, sizeBytes: stat.size, hash, contentHash: hash,
       sourceId, targetPageId, exclusive: ownership.kind === 'free', claimRollback,
-      metadata: { storage: storageConfig.backend },
+      metadata: { storage: storageConfig.backend, origin: staysUnmarked ? undefined : targetPageId === null ? syncRoot : ATTACHMENT_ORIGIN },
       keepObjectOnDbError: true,
     });
     if (conflict) {
