@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import type { SyncOpts } from '../src/commands/sync.ts';
 import { carryRenameIdentity } from '../src/commands/sync/renames.ts';
 import { runAppleContactsSync } from '../src/core/apple-contacts/apple-contacts-source.ts';
+import { syncPersonFacts } from '../src/core/apple-contacts/person-facts.ts';
 import { parseAppleContactsSourceConfig } from '../src/core/apple-contacts/source-config.ts';
 import { appleContactsHelper } from '../src/core/apple/contacts-client.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -295,6 +296,25 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     expect(await factsOf(id)).toEqual(FACTS.slice(1));
     await run({ full: true });
     expect(await factsOf(id)).toEqual(FACTS);
+  }, 60_000);
+
+  test('a fact line the user deleted by hand stays out although the contact had stopped saying it once before', async () => {
+    await person('odile', 'odile@example.invalid');
+    const { id, run } = await syncedSource(2);
+    stub.upsert('c-odile', worker('odile'));
+    await run();
+    stub.upsert('c-odile', { ...worker('odile'), organization: null });
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS.slice(1));
+    stub.upsert('c-odile', worker('odile'));
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS);
+    await engine.executeRaw('DELETE FROM facts WHERE source=$1 AND fact=$2 AND expired_at IS NULL', [`apple-contacts:${id}`, FACTS[0]!]);
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS.slice(1));
+    stub.upsert('c-odile', { ...worker('odile'), nickname: 'Odie' });
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS.slice(1));
   }, 60_000);
 
   test('a contact with no facts read before one that has them leaves the page to the one that has them', async () => {
@@ -665,7 +685,7 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
   }, 60_000);
 
   for (const full of [false, true]) test(`a contact the owner linked by hand waits for nobody although two people match it, and the sync goes on (${full ? 'full' : 'changes'})`, async () => {
-    const name = full ? 'vera' : 'vito', next = `${name}-next`;
+    const name = full ? 'wanda' : 'zeno', next = `${name}-next`;
     await person(name, `${name}@example.invalid`);
     await person(`${name}-other`, `${name}@example.invalid`, 'people-b');
     await person(next, `${next}@example.invalid`);
@@ -684,6 +704,45 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     await run({ full });
     expect((await readSyncStatus(engine, id)).identity_reviews ?? []).toEqual([]);
     expect((await listEntityIdentities(engine, { slug: page!.slug, slugSourceId: id })).find(m => m.slug === page!.slug)?.entity_id).toBe(entityId);
+  }, 60_000);
+
+  for (const full of [false, true]) test(`facts another gbrain version took off a page two contacts match come back (${full ? 'full' : 'changes'})`, async () => {
+    const name = full ? 'ulla' : 'yves', slug = `people/${name}-example`;
+    await person(name, `${name}@example.invalid`);
+    const { id, run } = await syncedSource(6);
+    stub.upsert('c-first', worker(name));
+    await run();
+    stub.upsert('c-second', { ...worker(name), organization: 'Quarry Example', job_title: 'Advisor', groups: [] });
+    await run();
+    expect(await activeOn(slug)).toEqual(FACTS);
+    await syncPersonFacts(engine, id, { source_id: 'default', slug }, ['Company: Quarry Example', 'Job title: Advisor'], () => {});
+    expect(await activeOn(slug)).toEqual(['Company: Quarry Example', 'Job title: Advisor']);
+    await run({ full });
+    expect(await activeOn(slug)).toEqual(FACTS);
+    await operationsByName.forget!.handler(ctxOf(), { id: await factId(slug, FACTS[1]!), source_id: 'default' });
+    await syncPersonFacts(engine, id, { source_id: 'default', slug }, [], () => {});
+    await run({ full });
+    expect(await activeOn(slug)).toEqual([FACTS[0]!, FACTS[2]!]);
+  }, 60_000);
+
+  for (const away of [false, true]) test(`facts a run took off before it died come back once the person matches again (${away ? 'a run in between' : 'at once'})`, async () => {
+    const name = away ? 'xiomar' : 'ysolde', slug = `people/${name}-example`;
+    await person(name, `${name}@example.invalid`);
+    const { id, run } = await syncedSource(6);
+    stub.upsert(`c-${name}`, worker(name));
+    await run();
+    await operationsByName.remember!.handler(ctxOf(), { fact: 'Job title: Baker', entity: slug, source_id: 'default', provenance: 'user: said on the phone', infer_entity: false, replaces: await factId(slug, FACTS[2]!) });
+    const left = await factsOf(id);
+    expect(left).toEqual([FACTS[0]!, FACTS[1]!]);
+    await person(name, `${name}-new@example.invalid`);
+    await expect(run({ full: true }, dying(async sql => checkpointWrite(sql) && !(await factsOf(id)).length))).rejects.toThrow('synthetic stop');
+    expect(await factsOf(id)).toEqual([]);
+    if (away) await run();
+    await person(name, `${name}@example.invalid`);
+    await run();
+    expect(await factsOf(id)).toEqual(left);
+    await run({ full: true });
+    expect(await factsOf(id)).toEqual(left);
   }, 60_000);
 
   /** Drop one path of the saved state that knows this contact; how many states had it. */

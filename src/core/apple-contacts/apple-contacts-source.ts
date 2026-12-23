@@ -71,6 +71,8 @@ export interface AppleContactsState extends Record<string, unknown> {
   fps: Record<string, string>;
   /** What each person page was last brought to (person-facts.ts), so the next run writes only what a contact says anew. */
   facts?: AppliedFactsByPage;
+  /** When facts was worked out, on the database's clock. */
+  facts_at?: string;
   /** Contacts whose person page is owed until facts is first set: those an earlier gbrain left, and those that changed since; kept through runs that stop. */
   deferred?: string[];
   /** The last complete read of every contact: when it ended and how long it took. */
@@ -433,15 +435,15 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     if (waiting) log(`[apple-contacts] ${sourceId}: ${waiting} contact(s) match two or more people and wait for the owner: gbrain sync status --source ${sourceId}`);
 
     if (contacts && !blocked && !signal?.aborted) {
-      const { applied, ambiguous } = await reconcilePersonFacts(engine, sourceId, {
-        contacts, countryCode, contactsDir: cfg.contactsDir, applied: state.facts, owed: changedSinceUpgrade(), recheck, log, held: new Set(holds.holds.heldKeys().map(k => k.slice(appleContactHoldKey('').length))),
+      const { applied, appliedAt, ambiguous } = await reconcilePersonFacts(engine, sourceId, {
+        contacts, countryCode, contactsDir: cfg.contactsDir, applied: state.facts, appliedAt: state.facts_at, owed: changedSinceUpgrade(), recheck, log, held: new Set(holds.holds.heldKeys().map(k => k.slice(appleContactHoldKey('').length))),
         failed: (slug, error) => {
           if (stopsRun(error)) throw error;
           summary.failedFiles++;
           log('[apple-contacts] ' + sourceId + ': the facts on ' + slug + ' were not updated: ' + (error instanceof Error ? error.message : String(error)));
         },
       });
-      state.facts = applied;
+      Object.assign(state, { facts: applied, facts_at: appliedAt });
       delete state.deferred;
       // A second person page with the contact's email or phone came later: the owner decides, and its facts stay until then.
       for (const id of ambiguous) {
