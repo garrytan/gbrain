@@ -128,7 +128,9 @@ async function settleTail(engine: BrainEngine, sourceId: string, owed: TailOblig
 export async function drainSyncTailBacklog(engine: BrainEngine, sourceId: string, share: TailBacklogShare, signal?: AbortSignal): Promise<ManagedLinkExtraction> {
   const links = await extractManagedStaleLinks(engine, { sourceId, maxPages: share.maxPages, timeBudgetMs: Math.max(1, share.deadlineAtMs - Date.now()), signal, mentions: false });
   const cut = (links.reached ?? 0) >= share.maxPages || Date.now() >= share.deadlineAtMs;
-  if (share.owed && !(cut && links.pages > 0 && links.remaining > links.skipped)) await settleTail(engine, sourceId, share.owed, []);
+  // As in the tail: a drain that reached pages and derived none would reach the same ones again; one out of time before its first page is not done.
+  const unfinished = cut && (links.pages > 0 || !links.reached) && links.remaining > links.skipped;
+  if (share.owed && !unfinished) await settleTail(engine, sourceId, share.owed, []);
   return links;
 }
 

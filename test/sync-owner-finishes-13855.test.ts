@@ -22,6 +22,7 @@ import { submitRememberMutation } from '../src/core/persistence/memory-mutations
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { runAuthenticatedSyncSlice } from '../src/core/persistence/sync-administration.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
+import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { readSyncTail, recordPassTail, SYNC_TAIL_REST } from '../src/core/persistence/sync-tail-record.ts';
 import { drainSyncTailBacklog, runSyncTail } from '../src/core/persistence/sync-tail.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
@@ -147,6 +148,9 @@ describe('links of a sync handed to the server (#13855)', () => {
     const tail = await runSyncTail(engine, 'default', { deferBacklog: true });
     expect(await readSyncTail(engine, 'default')).toMatchObject([{ run_id: SYNC_TAIL_REST }]);
     expect(await linked(engine)).toBe(0);
+    // Out of time before the first page, because another source took it all.
+    await drainSyncTailBacklog(engine, 'default', { ...tail!.backlog!, deadlineAtMs: Date.now() - 1 });
+    expect(await readSyncTail(engine, 'default')).toMatchObject([{ run_id: SYNC_TAIL_REST }]);
     await drainSyncTailBacklog(engine, 'default', tail!.backlog!);
     expect(await linked(engine)).toBe(3);
     expect(await readSyncTail(engine, 'default')).toBeNull();
@@ -237,6 +241,17 @@ for (const [lane, sync] of [['by itself', direct], ['handed to the server', hand
     const result = lane === 'by itself' ? await performSync(engine, options) : await slice(engine, root);
     expect(result).toMatchObject({ status: 'partial', reason: 'admission_paused' });
     expect((await engine.listIdentityDecisions()).decisions).toEqual([]);
+    // Nothing new to import: the sync is up to date, and still paused.
+    await engine.setConfig('sync.admission', 'normal');
+    await sync(engine, root);
+    git(root, 'rm', '-q', '-r', '.gbrain/identity'); git(root, 'commit', '-q', '-m', 'withdraw the decision');
+    await performManagedSync(engine, options);
+    await engine.setConfig('sync.admission', 'classify_only');
+    expect((await sync(engine, root)).result.status).toBe('up_to_date');
+    expect((await engine.listIdentityDecisions()).decisions).toHaveLength(1);
+    await engine.setConfig('sync.admission', 'normal');
+    await sync(engine, root);
+    expect((await engine.listIdentityDecisions()).decisions).toEqual([]);
   }, { setup }), 180_000);
 
   test('a sync that may delete nothing leaves a duplicate page alone, and merges it once deletes are allowed', () => managedBrain(async ({ engine, root }) => {
@@ -253,6 +268,18 @@ for (const [lane, sync] of [['by itself', direct], ['handed to the server', hand
     const deleted = async () => (await engine.executeRaw<{ gone: boolean }>("SELECT deleted_at IS NOT NULL AS gone FROM pages WHERE slug='notes/copy'"))[0]!.gone;
     await engine.setConfig('sync.admission', 'imports_only');
     expect((await sync(engine, root)).result).toMatchObject({ status: 'synced', origin_twins_resolved: { skipped: 'deletes_paused', twins_merged: 0 } });
+    expect(await deleted()).toBe(false);
+    // Paused while the merge waits for its turn: it stops before it publishes.
+    let stopped = 0;
+    installFaultHook(async (point, detail) => {
+      if (point !== 'consumer:prepared' || stopped) return;
+      const [row] = await engine.executeRaw<{ kind: string }>("SELECT intent->>'kind' AS kind FROM persistence_requests WHERE request_id=$1::uuid", [detail.requestId]);
+      if (row?.kind === 'managed_maintenance_resolve_origin_twin') { stopped++; await engine.setConfig('sync.admission', 'imports_only'); }
+    });
+    await engine.setConfig('sync.admission', 'normal');
+    expect((await sync(engine, root)).result).toMatchObject({ origin_twins_resolved: { twins_merged: 0, failed: 0, left_by_reason: { deletes_paused: 1 } } });
+    expect(stopped).toBe(1);
+    installFaultHook(undefined);
     expect(await deleted()).toBe(false);
     await engine.setConfig('sync.admission', 'normal');
     await sync(engine, root);

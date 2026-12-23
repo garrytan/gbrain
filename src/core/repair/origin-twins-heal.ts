@@ -136,7 +136,7 @@ export async function healOriginTwinsAfterManagedSync(engine: BrainEngine, outer
       for (const pair of groupPairs(group)) {
         try {
           const outcome = await resolveOriginTwin(ctx, pair, context.owner,
-            () => repairRequestId(ctx, 'origin-twins', { source_id: sourceId, slug: pair.twin.slug }, `merge:${pair.survivor.revision}:${pair.twin.revision}`));
+            () => repairRequestId(ctx, 'origin-twins', { source_id: sourceId, slug: pair.twin.slug }, `sync-merge:${pair.survivor.revision}:${pair.twin.revision}`), true);
           if (!outcome.applied) { all = false; base.left_by_reason[outcome.outcome] = (base.left_by_reason[outcome.outcome] ?? 0) + 1; break; }
           base.twins_merged++;
           if (base.receipts.length < 20 && outcome.detail) base.receipts.push(outcome.detail);

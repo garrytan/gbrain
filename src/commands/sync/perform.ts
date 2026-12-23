@@ -34,6 +34,7 @@ import { isConnectorSourceKind } from '../../core/persistence/connector-kinds.ts
 import { ignoredPrivacyLabelRunNotice } from '../../core/search/ignored-privacy-labels.ts';
 import { withReadDeadline } from '../../core/read-deadline.ts';
 import { withRequestSignal } from '../../core/request-signal.ts';
+import { readSyncAdmission } from '../../core/persistence/sync-admission.ts';
 import { extractIncrementalF6ForSync, isF6IncrementalEnabled, withF6SyncCommittedTracker, type ExpectedPageRevision } from '../../core/facts/f6-incremental.ts';
 import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
 
@@ -59,7 +60,6 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
   const sourceId = opts.sourceId ?? 'default';
   if (
     isPreBookmarkPartialStop(result)
-    || result.reason === 'admission_paused'
     || baseSignal?.aborted
     || opts.yieldSignal?.aborted
     || result.drain?.stop_reason === 'deadline'
@@ -82,7 +82,7 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
     if (!opts.dryRun && result.status !== 'dry_run') {
       const slugs = result.status === 'first_sync' ? 'all' : await runTail(() => changedSlugs(engine, sourceId, result, since, tailSignal));
       if (stopped()) return result;
-      await runTail(() => syncIdentityDecisions(engine, sourceId, serr, slugs));
+      if (!(await runTail(() => classifyOnly(engine)))) await runTail(() => syncIdentityDecisions(engine, sourceId, serr, slugs));
     }
     if (stopped()) return result;
     const effectiveNoExtract = Boolean(opts.noExtract || result.inherited_options?.includes('noExtract') || currentCompanyBrainSync(sourceId));
@@ -124,6 +124,9 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
     if (tailTimer) clearTimeout(tailTimer);
   }
 }
+
+/** `sync.admission=classify_only`: a sync reads and classifies, and does none of the steps after the import, also when it found nothing to import. */
+const classifyOnly = async (engine: BrainEngine) => await readSyncAdmission(engine) === 'classify_only';
 
 /** The pages a sync changed: its list, or for a managed or plain-folder sync, which keeps none, the source's pages updated since it started. */
 async function changedSlugs(engine: BrainEngine, sourceId: string, result: SyncResult, since: string | null, signal?: AbortSignal): Promise<readonly string[] | 'all'> {
@@ -298,8 +301,9 @@ async function performManagedBranch(engine: BrainEngine, outer: SyncOpts, slice?
   const { currentDrainLease, withDrainLease, leaseHeldResult, readDrainHolder } = await import('../../core/persistence/sync-lease.ts');
   const { deadlinePassed } = await import('../../core/persistence/sync-drain.ts');
   const lockKey = syncLockId(sourceId), remote = currentSubmissionAuthority()?.kind === 'remote_generic';
-  /** A paused sync, and a slice that stopped before the run's end (more to import, a lost lease), settle nothing: the slice or sync that ends the run does. */
-  const unfinished = (result: SyncResult) => result.status === 'partial' && (slice !== undefined || result.reason === 'admission_paused');
+  /** A slice that stopped before the run's end (more to import, a lost lease) settles nothing: the slice or sync that ends the run does. Nor does a paused sync. */
+  const unfinished = (result: SyncResult) => slice !== undefined && result.status === 'partial';
+  let paused = false;
   // GBRA-133: the settles an idle-clear tick leaves nothing to do (persistence/sync-idle-skips.ts), read inside the lease.
   let skips: ReadonlySet<IdleSkip> = new Set();
   const work = async (leaseSignal: AbortSignal | undefined): Promise<SyncResult> => {
@@ -328,6 +332,7 @@ async function performManagedBranch(engine: BrainEngine, outer: SyncOpts, slice?
     }
     printInheritedOptions(result);
     if (opts.dryRun || opts.signal?.aborted || opts.yieldSignal?.aborted || result.drain?.stop_reason === 'deadline' || deadlinePassed(opts.deadlineAtMs) || unfinished(result)) return result;
+    if (paused = await classifyOnly(engine)) return result;
     skips = (await import('../../core/persistence/sync-idle-skips.ts')).idleSkips(sourceId);
     // GBRA-133: the ghost-page scan reads only pages and the source's config, so it runs beside the settles before it; its line still prints after theirs.
     const ghostScan = countSyncGhosts(engine, sourceId);
@@ -362,7 +367,7 @@ async function performManagedBranch(engine: BrainEngine, outer: SyncOpts, slice?
     // GST-2492 (B2): a rule this sync applied moves the held facts it narrows now. It runs once the lease is released only so
     // a follower sync does not wait on the move: the lease is re-entrant and the move's maintenance writes are not sync rows
     // (no claim waits on the lease), so running it inside would not deadlock either.
-    if (outer.signal?.aborted || outer.yieldSignal?.aborted || drained.drain?.stop_reason === 'deadline' || deadlinePassed(outer.deadlineAtMs) || unfinished(drained)) return drained;
+    if (outer.signal?.aborted || outer.yieldSignal?.aborted || drained.drain?.stop_reason === 'deadline' || deadlinePassed(outer.deadlineAtMs) || unfinished(drained) || paused) return drained;
     const moves = await import('../../core/facts/held-fact-move.ts');
     const held = currentDrainLease(sourceId) ? null : await moves.moveRuledSharedHeld(engine, sourceId)
       .catch((error: unknown) => { serr(`[sync] held facts under a new folder rule wait for the next maintenance cycle: ${error instanceof Error ? error.message : String(error)}`); return null; });
@@ -404,7 +409,7 @@ interface OwnerSlice { maxPages: number; maxMs: number; totalMs?: number; timeou
 export async function performOwnerSlice(engine: BrainEngine, opts: SyncOpts, slice: OwnerSlice): Promise<SyncResult> {
   const sourceId = opts.sourceId ?? 'default', deadlineAtMs = Date.now() + (slice.totalMs ?? OWNER_SLICE_MS);
   const result = await performManagedBranch(engine, { ...opts, deadlineAtMs }, slice);
-  if (opts.dryRun || opts.signal?.aborted || result.status === 'partial' || Date.now() >= deadlineAtMs) return result;
+  if (opts.dryRun || opts.signal?.aborted || result.status === 'partial' || Date.now() >= deadlineAtMs || await classifyOnly(engine)) return result;
   await withReadDeadline(deadlineAtMs, async () => syncIdentityDecisions(engine, sourceId, serr, slice.syncedAt ? await updatedSince(engine, sourceId, slice.syncedAt, []) : 'all'), opts.signal);
   return result;
 }
