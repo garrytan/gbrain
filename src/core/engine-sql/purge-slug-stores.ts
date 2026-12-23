@@ -27,7 +27,7 @@ export interface PurgedSlugStoreRows {
 export async function keepDecisionRenames(tx: Raw, sourceId: string, slugs: readonly string[]): Promise<void> {
   const [table] = await tx.executeRaw<{ present: boolean }>("SELECT to_regclass('entity_identity_reviews') IS NOT NULL AS present");
   if (!table?.present) return;
-  await tx.executeRaw(`UPDATE slug_rename_history h SET new_slug = '~purged/' || extract(epoch FROM h.created_at)::text
+  await tx.executeRaw(`UPDATE slug_rename_history h SET new_slug = '~purged/' || gen_random_uuid()
     WHERE h.source_id = $1 AND h.new_slug = ANY($2::text[]) AND EXISTS (
       SELECT 1 FROM entity_identity_reviews r CROSS JOIN LATERAL jsonb_array_elements(r.members) m(member)
        WHERE m.member->>'source_id' = h.source_id AND m.member->>'slug' = h.old_slug)`, [sourceId, [...slugs]]);

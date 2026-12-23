@@ -17,6 +17,7 @@
  *     (#13325).
  */
 import type { BrainEngine } from './engine.ts';
+import { linkPendingDecisions } from './entities/identity-decisions.ts';
 import { recordRenameAlias } from './page-state/rename-alias.ts';
 import { maintenanceAttribution } from './persistence/attribution.ts';
 import { withCoordinatedWrite, withWriteAttribution } from './persistence/context.ts';
@@ -51,7 +52,7 @@ export async function recordContactMove(engine: BrainEngine, sourceId: string, o
     return await managedPersistenceEnabled(tx) ? withCoordinatedWrite(tx, [sourceId], record, attribution) : withWriteAttribution(tx, attribution, record);
   });
   const { pending } = await engine.listIdentityDecisions();
-  if (pending.some(p => p.source_id === sourceId && p.slug === newSlug)) await engine.applyIdentityDecisions({});
+  if (pending.some(p => p.source_id === sourceId && p.slug === newSlug)) await linkPendingDecisions(engine);
 }
 
 /** False when the rendered replacement landed no page: the contact's existing page and decisions stay as they were. */

@@ -30,6 +30,7 @@ import { dirname, join } from 'node:path';
 import { dump, JSON_SCHEMA } from 'js-yaml';
 import { loadBoundedYaml } from '../data-frontmatter.ts';
 import type { BrainEngine } from '../engine.ts';
+import { decisionOrder } from '../engine-sql/identity-decisions.ts';
 import type { ApplyIdentityDecisionsResult, IdentityDecision, IdentityDecisionsRead, IdentityMemberRef, IdentityRename, IdentityVerdict, PendingIdentityMember } from '../engine-sql/identity-decisions.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { isGitWorkTree, sourcePolicyRoot } from '../access/policy-git.ts';
@@ -201,6 +202,12 @@ export async function projectIdentityDecisions(engine: BrainEngine, home: Identi
 
 const PROJECTION_ATTEMPTS = 5;
 
+/** Links the pages a "same" decision waits for; with a home repository through the projection, which knows the renames made before each decision. */
+export async function linkPendingDecisions(engine: BrainEngine): Promise<void> {
+  const home = await identityHome(engine);
+  if (home) await projectIdentityDecisions(engine, home); else await engine.applyIdentityDecisions({});
+}
+
 export interface IdentityProjectionPlan { home: IdentityHome; upsert: Array<Omit<IdentityDecision, 'evidence'> & { evidence?: string[] | null }>; remove: string[]; invalid: string[]; pending: number; revision: string }
 
 /** What a projection of the files committed at `rev` would write, read against the current rows. Writes nothing. */
@@ -213,8 +220,8 @@ export async function planIdentityProjection(engine: BrainEngine, home: Identity
   const read: Array<{ filed: FiledDecision; f: typeof files[number]; row: IdentityDecision | null }> = [];
   for (const f of files) {
     const row = mine.get(f.id)?.git_blob === f.blob ? mine.get(f.id)! : null;
-    // Another source's rename can reach this database after the decision about the page that took the name.
-    if (row && !row.members_now?.some((m, i) => m.source_id !== home.sourceId && m.slug !== row.members[i]!.slug)) continue;
+    // A rename can reach this database after the decision about the page that took the name (another source's sync).
+    if (row && !row.members_now) continue;
     const filed = parseDecisionFile(await git(home.root, ['cat-file', 'blob', f.blob]), f.id);
     if (!filed) { invalid.push(f.path); continue; }
     read.push({ filed, f, row });
@@ -394,7 +401,7 @@ function renamedDecisions(read: IdentityDecisionsRead, decisions: readonly Decis
     if (!to || to === d.decision_id || ids.has(to)) continue;
     const holder = moved.get(to) ?? rows.get(to);
     if (holder && idNow(holder) !== to) queue.push(holder);
-    else if (holder && Date.parse(holder.decided_at) > Date.parse(d.decided_at)) continue;
+    else if (holder && decisionOrder(holder, d) < 0) continue;
     moved.set(to, d);
   }
   return {
@@ -560,16 +567,16 @@ async function databaseOnly(engine: BrainEngine, home: IdentityHome, decisions: 
 }
 
 /**
- * Sync's hook: re-project the home source's decisions after it syncs, retry pending members after any sync, fill the
+ * Sync's hook: re-project the home source's decisions and retry pending members after any sync, fill the
  * fingerprints of "different" decisions recorded before they were kept, then run the company sweep from the pages the
  * sync changed. Never throws.
  */
 export async function syncIdentityDecisions(engine: BrainEngine, sourceId: string, log?: (line: string) => void, changedSlugs?: readonly string[] | 'all'): Promise<void> {
   try {
     const home = await identityHome(engine);
-    if (home && home.sourceId === sourceId) {
+    if (home) {
       const r = await projectIdentityDecisions(engine, home);
-      if (r.invalid.length) log?.(`[dedupe] ${r.invalid.length} decision file(s) in source ${sourceId} do not validate and were skipped: ${r.invalid.slice(0, 5).join(', ')}`);
+      if (r.invalid.length && home.sourceId === sourceId) log?.(`[dedupe] ${r.invalid.length} decision file(s) in source ${sourceId} do not validate and were skipped: ${r.invalid.slice(0, 5).join(', ')}`);
     } else if ((await engine.listIdentityDecisions()).pending.length) {
       await engine.applyIdentityDecisions({});
     }

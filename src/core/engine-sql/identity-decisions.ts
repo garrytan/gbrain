@@ -135,20 +135,22 @@ const desiredCanonicalFragment = (memberPages: SqlFragment) => sqlFragment`SELEC
 const refKey = (m: IdentityMemberRef) => `${m.source_id}\t${m.slug}`;
 const AUTOMATIC = 'dedupe:auto:';
 
+const automatic = (d: { decided_by: string }) => Number(d.decided_by.startsWith(AUTOMATIC));
+
+/** Which of two decisions about the same pages counts (the first in this order): the owner's before an automatic link, then the newer one, then "different". */
+export const decisionOrder = (a: Pick<IdentityDecision, 'verdict' | 'decided_by' | 'decided_at'>, b: Pick<IdentityDecision, 'verdict' | 'decided_by' | 'decided_at'>) =>
+  automatic(a) - automatic(b) || Date.parse(b.decided_at) - Date.parse(a.decided_at) || Number(b.verdict === 'different') - Number(a.verdict === 'different');
+
 /**
  * The decisions that stopped counting because a rename showed another one to be about the same pages (#13325): a "same"
- * two of whose pages a "different" keeps apart, and a "different" whose pages all sit in one "same". The owner's decision
- * beats an automatic link; otherwise the newer one counts, and "different" on a tie. Decisions whose pages kept their
- * names are left as they are.
+ * two of whose pages a "different" keeps apart, and a "different" whose pages all sit in one "same" (decisionOrder says
+ * which counts). Decisions whose pages kept their names are left as they are.
  */
 export function overruledDecisions(decisions: ReadonlyArray<Pick<IdentityDecision, 'decision_id' | 'verdict' | 'members' | 'members_now' | 'decided_by' | 'decided_at'>>): Set<string> {
   const overruled = new Set<string>();
   if (!decisions.some(d => d.members_now)) return overruled;
-  const automatic = (d: { decided_by: string }) => Number(d.decided_by.startsWith(AUTOMATIC));
-  const order = [...decisions].sort((a, b) => automatic(a) - automatic(b) || Date.parse(b.decided_at) - Date.parse(a.decided_at)
-    || Number(b.verdict === 'different') - Number(a.verdict === 'different'));
   const counting = new Map<string, Array<{ verdict: IdentityVerdict; renamed: boolean; pages: Set<string> }>>();
-  for (const d of order) {
+  for (const d of [...decisions].sort(decisionOrder)) {
     const pages = new Set((d.members_now ?? d.members).map(refKey));
     const held = { verdict: d.verdict, renamed: !!d.members_now, pages };
     const others = new Set([...pages].flatMap(k => counting.get(k) ?? []));

@@ -285,6 +285,28 @@ describe('without a repository', () => {
     expect(await engine.executeRaw("SELECT 1 FROM slug_rename_history WHERE new_slug LIKE '%-old'")).toEqual([]);
   });
 
+  test('two pages with one old name, renamed at the same time, can be purged together', async () => {
+    await page(father, 'John Example', phone);
+    await page(son, 'John Example', phone);
+    await recordDecisions(engine, [different([ref(father), ref(son)])], 'test');
+    await engine.executeRaw("INSERT INTO slug_rename_history (source_id, old_slug, new_slug) VALUES ('default', 'people/john-example', 'people/one'), ('default', 'people/john-example', 'people/two')");
+    for (const slug of ['people/one', 'people/two']) await page(slug, 'John Example', {});
+    await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE slug IN ('people/one', 'people/two')");
+    expect((await engine.purgeDeletedPages(72)).slugs.sort()).toEqual(['people/one', 'people/two']);
+  });
+
+  test("the owner's older decision moves on when only an automatic link holds its new id", async () => {
+    await twins('people/a', 'Alex Example', 'alex@example.invalid');
+    await recordDecisions(engine, [different(both('people/a'))], 'test');
+    await renameTwins('people/a', 'people/b');
+    await engine.applyIdentityDecisions({ upsert: [{ ...row({ verdict: 'same', members: both('people/b'), group_id: null, entity_id: 'person-b', canonical: ref('people/b'), decided_by: 'dedupe:auto:C2' }) as object,
+      decided_at: new Date(Date.now() + 60_000).toISOString() } as never] });
+    await twins('people/a', 'Sam Example', 'sam@example.invalid');
+    await recordDecisions(engine, [different(both('people/a'))], 'test: the newcomers');
+    expect(await apart()).toEqual(['people/a', 'people/b']);
+    expect(await identities()).toEqual([]);
+  });
+
   test('rejecting a group again after its pages were merged does not mark the page that is left as not a person', async () => {
     await page(father, 'John Example', phone);
     await page(son, 'John Example', phone);
@@ -451,8 +473,8 @@ describe('with a repository', () => {
     await syncIdentityDecisions(engine, 'default');
     expect(await linked()).toEqual(newcomers);
     await engine.executeRaw("INSERT INTO slug_rename_history (source_id, old_slug, new_slug, created_at) VALUES ('source-b', 'people/alice-example', 'people/alice-b', now() + interval '2 seconds')");
-    await syncIdentityDecisions(engine, 'default');
-    await engine.applyIdentityDecisions({});
+    await engine.executeRaw('DELETE FROM entity_identities');
+    await syncIdentityDecisions(engine, 'source-b');
     expect(await linked()).toEqual(newcomers);
     await engine.executeRaw("INSERT INTO slug_rename_history (source_id, old_slug, new_slug, created_at) VALUES ('source-b', 'people/alice-example', 'people/alice-later', now() + interval '3 seconds')");
     await engine.executeRaw("UPDATE pages SET slug = 'people/alice-later' WHERE source_id = 'source-b' AND slug = 'people/alice-example'");
