@@ -179,9 +179,13 @@ export function unlinkedFactsVerdict(stats: UnlinkedFactsStats | null, opts: { t
   const eligible = recent.facts - judged;
   const unlinkedNew = recent.unlinked - judged;
   const warn = eligible >= UNLINKED_NEW_MIN_FACTS && unlinkedNew / eligible > UNLINKED_NEW_SHARE_WARN;
-  const hint = opts.thinClient
+  const relinkHint = opts.thinClient
     ? 'ask the brain host operator to run: gbrain facts relink --dry-run'
     : 'preview links: gbrain facts relink --dry-run';
+  // #10671: relink never examines a fact in a page's Facts table (a held fact on memory/unattributed among them).
+  const fencedHint = `${w.fence_owned} of these facts are in a page's Facts table, where relink doesn't look: run gbrain extraction-pending, which lists them with the command that links each one once you know what it is about; leave a fact with no known subject where it is`;
+  const relinkable = w.fence_owned === 0 || w.unlinked > w.fence_owned + w.conversation;
+  const hint = [...(relinkable ? [relinkHint] : []), ...(w.fence_owned ? [fencedHint] : [])].join('. ');
   if (w.active === 0 && recent.facts === 0) return { status: 'ok', message: 'No active facts yet; nothing to link.', details: { ...stats, fix: hint } };
   const parts = [
     `${pct(w.unlinked, w.active)} of ${w.active} active facts have no entity (${w.unlinked}${w.capped ? `; newest ${UNLINKED_WINDOW_PER_SOURCE} per source` : ''}; ${w.fence_owned} fence-owned${w.conversation ? `; ${w.conversation} from conversation extraction` : ''})`,
