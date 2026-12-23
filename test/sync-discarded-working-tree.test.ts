@@ -381,6 +381,23 @@ for (const backend of testBackends()) {
       expect((await pages())['notes/idea']).toBe('A saved idea.');
     }, 120_000);
 
+    test('a page saved after a file failed to import stays when its own file is lost', async () => {
+      await sync(); writeFileSync(join(repo, 'notes/idea.md'), '---\ntitle: [unclosed\n---\n\nBroken.\n');
+      await sync({ workingTree: true }); unlinkSync(join(repo, 'notes/idea.md'));
+      await persistSavedIdea(engine, { slug: 'notes/idea', content: '---\ntype: note\ntitle: Idea\n---\n\nA saved idea.\n', sourceId: 'notes', provenanceVia: 'brainstorm' });
+      rmSync(join(repo, 'notes/idea.md'), { force: true }); await sync();
+      expect((await pages())['notes/idea']).toBe('A saved idea.');
+    }, 120_000);
+
+    for (const full of [false, true]) test(`a page saved at the old name of a staged rename is not overwritten when the rename is discarded (${full ? '--full' : 'plain'})`, async () => {
+      await sync(); rename('plan', 'plan-b'); await sync({ workingTree: true });
+      await engine.putPage('notes/plan', { type: 'note', title: 'plan', compiled_truth: 'Saved by an agent.', timeline: '', frontmatter: {} }, { sourceId: 'notes' });
+      git('reset', '-q', '--hard'); await sync({ full });
+      const bodies = await engine.executeRaw<{ body: string }>("SELECT compiled_truth AS body FROM pages WHERE source_id='notes' AND deleted_at IS NULL UNION ALL SELECT compiled_truth FROM page_versions");
+      expect(bodies.map(row => row.body)).toContain('Saved by an agent.');
+      if (!full) expect((await pages())['notes/plan']).toBe('Saved by an agent.');
+    }, 120_000);
+
     test('a sync that also extracts still undoes its import', async () => {
       await sync({ noExtract: false }); write('plan', 'A draft about [[notes/contacts]].'); write('scratch', 'Untracked, see [[notes/plan]].');
       await sync({ workingTree: true, noExtract: false }); discard(); await sync({ noExtract: false });
