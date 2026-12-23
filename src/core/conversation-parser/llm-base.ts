@@ -182,6 +182,7 @@ export async function runLlmCall<TOutput>(
     return llmCache.get(key) as TOutput;
   }
 
+  const cutKey = opts.onCut ? cacheKey(opts.shape, modelStr, `cut at ${opts.maxTokens ?? 4000}\n${opts.content}`) : null;
   // Layer 2: DB cache.
   if (opts.engine) {
     try {
@@ -191,14 +192,14 @@ export async function runLlmCall<TOutput>(
         llmCache.set(key, dbHit);
         return dbHit;
       }
+      if (cutKey && await readDbCache<true>(opts.engine, cutKey)) llmCache.set(cutKey, true);
     } catch {
       // DB cache failures are silently fall-through; in-process work
       // still happens.
     }
   }
 
-  const cutKey = opts.onCut ? cacheKey(opts.shape, modelStr, `cut at ${opts.maxTokens ?? 4000}\n${opts.content}`) : null;
-  if (cutKey && (llmCache.has(cutKey) || (opts.engine && await readDbCache<true>(opts.engine, cutKey).catch(() => null)))) {
+  if (cutKey && llmCache.has(cutKey)) {
     opts.onCut?.();
     return null;
   }
