@@ -27161,12 +27161,123 @@ var init_ttl_parse = __esm(() => {
 });
 
 // src/core/facts/noise-scrubber-config.ts
-var AGENT_NOISE_SCRUBBER_KEY = "facts.agent_noise_scrubber", EXTRACT_CRON_JOBS_KEY = "facts.extract_cron_jobs", NOISE_SCRUBBER_DUAL_PLANE_KEYS;
+var exports_noise_scrubber_config = {};
+__export(exports_noise_scrubber_config, {
+  resolveNoiseScrubberConfig: () => resolveNoiseScrubberConfig,
+  resolveNoiseScrubberConfigFromFile: () => resolveNoiseScrubberConfigFromFile
+});
+function parseNoiseScrubberMode(raw) {
+  if (typeof raw !== "string")
+    return null;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "on" || normalized === "off" || normalized === "shadow")
+    return normalized;
+  return null;
+}
+function parseExtractCronJobs(raw) {
+  if (typeof raw !== "string")
+    return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed)
+    return null;
+  if (trimmed === "none")
+    return { kind: "none", raw: "none" };
+  if (trimmed === "all")
+    return { kind: "all", raw: "all" };
+  const parts = trimmed.split(",").map((s) => s.trim());
+  if (parts.some((p) => p.length === 0))
+    return null;
+  const jobs = [];
+  const seen = new Set;
+  for (const p of parts) {
+    if (p === "none" || p === "all")
+      return null;
+    if (!CRON_JOB_SLUG_RE.test(p))
+      return null;
+    if (!seen.has(p)) {
+      seen.add(p);
+      jobs.push(p);
+    }
+  }
+  if (jobs.length === 0)
+    return null;
+  return { kind: "allowlist", jobs, raw: jobs.join(",") };
+}
+function resolveMode(stored, env) {
+  const envRaw = env[AGENT_NOISE_SCRUBBER_ENV];
+  if (typeof envRaw === "string" && envRaw.trim().length > 0) {
+    const parsedEnv = parseNoiseScrubberMode(envRaw);
+    if (parsedEnv)
+      return { mode: parsedEnv, modeValid: true, fromEnv: true };
+  }
+  if (stored == null || typeof stored === "string" && stored.trim() === "") {
+    return { mode: DEFAULT_NOISE_SCRUBBER_MODE, modeValid: true, fromEnv: false };
+  }
+  const parsed = parseNoiseScrubberMode(stored);
+  if (parsed)
+    return { mode: parsed, modeValid: true, fromEnv: false };
+  return { mode: DEFAULT_NOISE_SCRUBBER_MODE, modeValid: false, fromEnv: false };
+}
+function resolveCronPolicy(stored) {
+  if (stored == null || typeof stored === "string" && stored.trim() === "") {
+    return { extractCronJobs: DEFAULT_EXTRACT_CRON_JOBS, cronJobsValid: true };
+  }
+  const parsed = parseExtractCronJobs(stored);
+  if (parsed)
+    return { extractCronJobs: parsed, cronJobsValid: true };
+  return { extractCronJobs: DEFAULT_EXTRACT_CRON_JOBS, cronJobsValid: false };
+}
+function defaultEnv(env) {
+  return env ?? process.env;
+}
+function resolveNoiseScrubberConfigFromFile(fileCfg, env) {
+  const m = resolveMode(fileCfg?.facts?.agent_noise_scrubber, defaultEnv(env));
+  const c = resolveCronPolicy(fileCfg?.facts?.extract_cron_jobs);
+  return { ...m, ...c };
+}
+async function resolveNoiseScrubberConfig(engine, env) {
+  const resolvedEnv = defaultEnv(env);
+  if (!engine) {
+    return { ...resolveMode(null, resolvedEnv), ...resolveCronPolicy(null) };
+  }
+  let dbMode = null;
+  let dbCron = null;
+  let modeReadError = false;
+  let cronReadError = false;
+  const [modeRes, cronRes] = await Promise.allSettled([
+    engine.getConfig(AGENT_NOISE_SCRUBBER_KEY),
+    engine.getConfig(EXTRACT_CRON_JOBS_KEY)
+  ]);
+  if (modeRes.status === "fulfilled")
+    dbMode = modeRes.value;
+  else {
+    rethrowCapabilityRefusal(modeRes.reason);
+    modeReadError = true;
+  }
+  if (cronRes.status === "fulfilled")
+    dbCron = cronRes.value;
+  else {
+    rethrowCapabilityRefusal(cronRes.reason);
+    cronReadError = true;
+  }
+  const resolvedMode = resolveMode(dbMode, resolvedEnv);
+  const effectiveModeReadError = modeReadError && !resolvedMode.fromEnv;
+  return {
+    ...resolvedMode,
+    ...resolveCronPolicy(dbCron),
+    ...effectiveModeReadError ? { modeReadError: true } : {},
+    ...cronReadError ? { cronReadError: true } : {},
+    ...effectiveModeReadError || cronReadError ? { readError: true } : {}
+  };
+}
+var AGENT_NOISE_SCRUBBER_KEY = "facts.agent_noise_scrubber", EXTRACT_CRON_JOBS_KEY = "facts.extract_cron_jobs", AGENT_NOISE_SCRUBBER_ENV = "GBRAIN_AGENT_NOISE_SCRUBBER", NOISE_SCRUBBER_DUAL_PLANE_KEYS, DEFAULT_NOISE_SCRUBBER_MODE = "on", DEFAULT_EXTRACT_CRON_JOBS, CRON_JOB_SLUG_RE;
 var init_noise_scrubber_config = __esm(() => {
   NOISE_SCRUBBER_DUAL_PLANE_KEYS = new Set([
     AGENT_NOISE_SCRUBBER_KEY,
     EXTRACT_CRON_JOBS_KEY
   ]);
+  DEFAULT_EXTRACT_CRON_JOBS = { kind: "none", raw: "none" };
+  CRON_JOB_SLUG_RE = /^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$/;
 });
 
 // src/core/facts/writeback-config.ts
@@ -33756,15 +33867,8 @@ async function rung3SegmentHold(fullPath, name) {
     return "already_ingested";
   const failing = readCorpusFailure(fullPath);
   if (!failing)
-    return null;
+    return (await (await Promise.resolve().then(() => (init_unused_dynamic_stub(), exports_unused_dynamic_stub))).readCorpusProgress(fullPath))?.windows_done ? "windows_pending" : null;
   return corpusFailureStopped(failing) ? "corpus_window_dead_lettered" : "corpus_window_backoff";
-}
-async function rung3Counted(engine, fullPath, name, incarnation, signal, run) {
-  const windows = await Promise.resolve().then(() => (init_unused_dynamic_stub(), {}));
-  const { extractionConfigFingerprint } = await Promise.resolve().then(() => (init_unused_dynamic_stub(), exports_unused_dynamic_stub));
-  const key = await corpusFrontierKey(fullPath, name) ?? "unreadable@0";
-  const fingerprint = await extractionConfigFingerprint(engine).catch(() => null);
-  return extractUnderFailureCount({ full: fullPath, record: null, key, incarnation, fingerprint, nowMs: Date.now, signal }, run);
 }
 async function rung3WriterHeld(engine, sourceId) {
   try {
@@ -34000,7 +34104,13 @@ function createGBrainContextEngine(ctx) {
         return { status: "banked", reason: "writer_coordinator_required" };
       if (deadlineHit())
         return { status: "banked", reason: "deadline" };
+      const scrubber = await (await Promise.resolve().then(() => (init_noise_scrubber_config(), exports_noise_scrubber_config))).resolveNoiseScrubberConfig(pg);
+      if (scrubber.modeReadError)
+        return { status: "banked", reason: "noise_config_read_error" };
       await Promise.resolve().then(() => init_unused_dynamic_stub());
+      const { extractionConfigFingerprint } = await Promise.resolve().then(() => (init_unused_dynamic_stub(), exports_unused_dynamic_stub));
+      const windows = await Promise.resolve().then(() => (init_unused_dynamic_stub(), {}));
+      const { readFile, stat } = await import("node:fs/promises");
       const speaker = (await Promise.resolve().then(() => (init_session_speaker(), exports_session_speaker))).speakerOf(fullPath);
       const abort = new AbortController;
       const timer = setTimeout(() => abort.abort(), CHECKPOINT_COMPACT_BUDGET_MS);
@@ -34008,28 +34118,44 @@ function createGBrainContextEngine(ctx) {
         if (deadlineHit())
           abort.abort();
       }, 250);
-      let r, refused;
+      let run;
       try {
-        ({ value: r, refused } = await rung3Counted(pg, fullPath, segName(w.hash), fileSource.incarnation, abort.signal, () => runFactsPipeline(rendered.text, {
-          engine: pg,
-          sourceId,
-          sessionId,
-          source: "hook:compact",
-          ...speaker,
-          mode: "inline",
-          remote: false,
-          abortSignal: abort.signal
-        })));
+        run = await undefined({
+          full: fullPath,
+          fileStat: undefined(await stat(fullPath)),
+          raw: await readFile(fullPath, "utf-8"),
+          maxWindows: 1,
+          overBudget: deadlineHit,
+          signal: abort.signal,
+          scrubberMode: scrubber.mode,
+          source: { id: sourceId, incarnation: fileSource.incarnation },
+          failures: { fingerprint: await extractionConfigFingerprint(pg).catch(() => null) },
+          extract: (text) => runFactsPipeline(text, {
+            engine: pg,
+            sourceId,
+            sessionId,
+            source: "hook:compact",
+            ...speaker,
+            mode: "inline",
+            remote: false,
+            abortSignal: abort.signal
+          })
+        });
       } finally {
         clearTimeout(timer);
         clearInterval(deadlinePoll);
       }
-      if (abort.signal.aborted)
+      if (abort.signal.aborted || run.status === "aborted")
         return { status: "banked", reason: "aborted" };
-      if (r.skipped_reason === "chat_unavailable")
+      if (run.status === "unavailable")
         return { status: "banked", reason: "extract_skipped_chat_unavailable" };
-      if (refused)
+      if (run.status === "backoff" || run.status === "dead_lettered")
         return { status: "banked", reason: "facts_refused" };
+      if (run.status === "contended")
+        return { status: "banked", reason: "claimed_elsewhere" };
+      if (run.status === "source_changed")
+        return { status: "banked", reason: "corpus_source_changed" };
+      const r = run.result;
       const verified = [];
       for (const slug of r.entity_slugs) {
         try {
@@ -34046,6 +34172,8 @@ function createGBrainContextEngine(ctx) {
           n: ordinal
         });
       }
+      if (run.status !== "complete")
+        return { status: "harvested", links: verified, reason: "windows_pending" };
       const { writeFileSync: wfs } = await import("node:fs");
       wfs(fullPath + CORPUS_INGESTED_SUFFIX, JSON.stringify({
         ingested_at: new Date().toISOString(),
