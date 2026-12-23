@@ -3,7 +3,7 @@
  *
  * 1. Protects: both brains go on from one backup, so each gives the same next number to a page, fact or take of its own, and both can say
  *    the same. A purge in the first one, replayed in the second, leaves the second one's row there, with its timeline entries. What was in
- *    the backup is still deleted. The dry run names each page it would delete. A purge recorded without the time the page was made deletes
+ *    the backup is still deleted. The purged page itself stays when the second brain wrote more on it since the backup. The dry run names each page it would delete. A purge recorded without the time the page was made deletes
  *    no page by its text: the replay names it.
  * 2. Fails when: a row made after the backup is gone from the second brain, or the purged one from the backup is still there.
  * 3. PGLite, and PostgreSQL when DATABASE_URL is set (test/postgres-unit-arms.txt).
@@ -14,6 +14,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { replayPurgesCli } from '../src/commands/beliefs-replay-purges.ts';
+import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
 import { readOwedReplay } from '../src/core/belief/purge-gate.ts';
 import { PURGE_MIRROR_FILE, purgeLinesFromDatabase, type PurgeMirrorLine, type PurgeReplayResult, readPurgeRecord, replayPurges } from '../src/core/belief/purge-mirror.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -104,6 +105,22 @@ for (const kind of testBackends()) {
       expect(result.replays.map(r => r.withheld ?? [])).toEqual([[], [own[1]!]]);
     });
 
+    used(`by ${way}: an entry about a fact of its own that is gone, and one about a fact it saves later, stay under the purged fact's number`, async engine => { await put(engine, 'people/alice-example'); await put(engine, 'notes/diary'); }, async ({ first, second, archivedAt }) => {
+      const entry = (id: number, summary: string) => second.addTimelineEntriesBatch([{ slug: 'notes/diary', date: '2026-12-22', source: 'event_fact', summary, detail: `fact_id=${id}`, source_id: 'default' }]);
+      const purged = [await remember(first, 'Acme Example sold the NEWBARGE.', 'people/alice-example'), await remember(first, 'Acme Example sold the NEWKITE.', 'people/alice-example')];
+      const gone = await remember(second, 'Bob keeps the spare key at work.', 'people/alice-example');
+      expect(gone).toBe(purged[0]!);
+      await entry(gone, 'Own entry, fact gone');
+      await second.executeRaw('DELETE FROM facts WHERE id = $1', [gone]);
+      for (const id of purged) await purgeFact(first, id);
+      const result: PurgeReplayResult = await replay(second, archivedAt, await purgeLinesFromDatabase(first));
+      const later = await remember(second, 'Bob moved to the ground floor.', 'people/alice-example');
+      expect(later).toBe(purged[1]!);
+      await entry(later, 'Own entry, fact later');
+      expect(await second.executeRaw("SELECT summary FROM timeline_entries WHERE summary LIKE 'Own entry%' ORDER BY id")).toEqual([{ summary: 'Own entry, fact gone' }, { summary: 'Own entry, fact later' }]);
+      expect(result.replays.map(r => r.outcome)).toEqual(['partial', 'partial']);
+    });
+
     used(`by ${way}: a new take with the purged one's number and text stays`, engine => put(engine, 'people/alice-example'), async ({ first, second, archivedAt }) => {
       const claim = 'Acme Example bought the NEWMILL.', [gone] = [await remember(first, claim, 'people/alice-example'), await remember(second, claim, 'people/alice-example')];
       const take = await addTake(second, 'people/alice-example', claim);
@@ -114,6 +131,20 @@ for (const kind of testBackends()) {
       const result: PurgeReplayResult = await replay(second, archivedAt, lines);
       expect(await count(second, 'takes WHERE id = $1 AND claim = $2', [take, claim])).toBe(1);
       expect(result.replays).toMatchObject([{ withheld_takes: [{ id: take, slug: 'people/alice-example' }] }]);
+    });
+
+    used(`by ${way}, with the belief ledger on: the purged page itself stays when this brain wrote more on it, and goes when only the first one did`, async engine => {
+      for (const slug of ['notes/mine', 'notes/theirs']) await put(engine, slug, `Agenda ${slug}.`);
+      await enableBeliefLedger(engine, 'default');
+    }, async ({ first, second, archivedAt }) => {
+      const id = await pageId(second, 'notes/mine');
+      await put(second, 'notes/mine', 'Agenda notes/mine.\n\nThe only account of the visit.');
+      await put(first, 'notes/theirs', 'Agenda notes/theirs.\n\nA later line.');
+      for (const slug of ['notes/mine', 'notes/theirs']) await purgePage(first, slug);
+      const lines = await purgeLinesFromDatabase(first), result: PurgeReplayResult = await replay(second, archivedAt, lines);
+      expect(await second.executeRaw('SELECT slug FROM pages ORDER BY slug')).toEqual([{ slug: 'notes/mine' }]);
+      expect((await call(second, 'get_page', { slug: 'notes/mine' })).compiled_truth).toContain('The only account of the visit.');
+      expect(result.replays.map(r => ({ outcome: r.outcome, open_pages: r.open_pages }))).toEqual([{ outcome: 'partial', open_pages: [{ id, slug: 'notes/mine' }] }, { outcome: 'complete', open_pages: undefined }]);
     });
 
     const kept = 'Acme Example stored the OLDCRATE.';
