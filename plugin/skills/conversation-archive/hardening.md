@@ -91,9 +91,9 @@ Before writing any page on either lane:
    `<REDACTED:api_key>`, `<REDACTED:private_key>`, `<REDACTED:pii>`) so one
    pattern matches both Native and Manual lanes. Never print raw secret values
    into chat logs.
-   - If the Native Lane's built-in scanner cannot cover arbitrary PII present
-     in the export, redact a staged copy locally first or switch to the Manual
-     Lane.
+   - The Native Lane keeps credentials and PII as they are. If the export holds
+     any the user doesn't want saved, redact a staged copy locally first or
+     switch to the Manual Lane.
 
 ## Step 2: Paid-Flow Disclosure, Approval Preview & Canary Receipt Check
 
@@ -261,7 +261,7 @@ If a real credential is found on an already-written page:
 ## Contract
 
 - **Inputs:** exported AI chat files (`conversations.json`, ZIP archives) or local agent session logs.
-- **Guarantees:** checks personal-vs-shared visibility, redacts credentials/PII across every persisted field before writing, discloses real paid-flow eligibility (`auto_chronicle`, backfill, `facts.extraction_enabled`), verifies a canary write receipt before bulk waves, and keeps one page per conversation up to 24 MiB.
+- **Guarantees:** checks personal-vs-shared visibility, scrubs credentials and PII on the manual lane before writing, discloses real paid-flow eligibility (`auto_chronicle`, backfill, `facts.extraction_enabled`), verifies a canary write receipt before bulk waves, and keeps one page per conversation up to 24 MiB.
 
 ## Anti-Patterns
 

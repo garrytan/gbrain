@@ -19,6 +19,12 @@
  * 3. skills/skill-creator/SKILL.md keeps its calibrated BM25F frontmatter and
  *    first-4 KB boundBody prefix intact while carrying its composes: tail
  *    addendum strictly past byte 4,096.
+ *
+ * conversation-archive's body prefix is pinned to its #13927 text, not to
+ * v0.60.781.0: the old prefix told agents that the native importer redacts
+ * secrets, which is no longer true by default. Over every skill's
+ * routing-eval.jsonl (315 intents) the resolver picks the same first skill
+ * with the old text and the new one.
  */
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
@@ -95,7 +101,7 @@ const LOCKED_20_V060781: Record<string, PinnedBm25Prefix> = {
   },
   'conversation-archive': {
     bm25FmSha256: '34bd4c978a03f0c7993e92e0766b29096fdc5d437e0489ac535c3d029137a273',
-    boundBodySha256: 'fc964324796535a41162df7900f35abff1918c0548f7e60eb401a78458736b48',
+    boundBodySha256: '1c13c4a238d19dc3973f940e4a9afd75017b7eb68db8540180e77a639662c90b',
   },
   'daily-task-manager': {
     bm25FmSha256: '673230f31a57525e21702d70c90bbb12df9e2a059511572d39bdc6fff72b95a0',
