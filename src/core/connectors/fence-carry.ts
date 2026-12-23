@@ -1,5 +1,6 @@
 /** Carrying gbrain's own fences into a connector re-render (shared by the unmanaged Google and meetings sweeps). */
-import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, replaceOrInsertFactsFence } from '../facts-fence.ts';
+import type { StoredBody } from '../facts/file-body-guard.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { conceptPreservationHold, preserveCanonicalFences } from '../cycle/concept-publication.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
@@ -35,4 +36,16 @@ export async function carryStoredFences(sourceId: string, slug: string, relPath:
     out = carryOwnerTranscriptFence(existing, out, relPath);
   }
   return out;
+}
+
+/**
+ * GBRA-133 (#7292, #8645): the checkout file with one stored state's `## Facts` fence put back, for `replaceableFile`;
+ * null when it has a fence of its own.
+ */
+export function withStoredFactsFence(fileBytes: string, state: StoredBody): string | null {
+  const body = state.compiled_truth ?? '';
+  const start = body.indexOf(FACTS_FENCE_BEGIN);
+  const stop = start === -1 ? -1 : body.indexOf(FACTS_FENCE_END, start + FACTS_FENCE_BEGIN.length);
+  const block = stop === -1 ? null : body.slice(start, stop + FACTS_FENCE_END.length);
+  return block === null || hasFence(fileBytes) ? null : replaceOrInsertFactsFence(fileBytes, block);
 }
