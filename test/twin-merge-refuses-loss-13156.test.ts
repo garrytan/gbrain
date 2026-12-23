@@ -114,6 +114,12 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
     expect(twin).toEqual({ deleted_at: null, source_path: t.origin });
   });
 
+  /** The pages an automatic purge of v0.60.881.0 keeps: its own query (persistence/sync-delete-tombstones.ts there), unchanged. */
+  const olderPurgeKeeps = async (id: number) => (await engine.executeRaw(`SELECT p.id FROM pages p
+    WHERE p.deleted_at IS NOT NULL AND EXISTS (SELECT 1 FROM op_checkpoints sdt WHERE sdt.op='sync-delete-tombstone'
+        AND sdt.fingerprint=p.id::text AND p.deleted_at=(sdt.completed_keys->0->>'deleted_at')::timestamptz)
+      AND NOT EXISTS (SELECT 1 FROM pages tw WHERE tw.source_id=p.source_id AND tw.deleted_at IS NULL AND tw.content_hash=p.content_hash) AND p.id=$1`, [id])).length === 1;
+
   for (const [restored, older] of [[false, ''], [true, ''], [false, 'merged'], [true, 'merged'], [false, 'merged and imported'], [false, 'merged, under a name the kept page had before, and imported']] as const) test(`a file imported over the hidden copy${restored ? ' after its restore' : ''}${older ? ` that an older version ${older}, then renamed,` : ''} and undone: the copy is a merged page again, so the automatic purge keeps its versions`, async () => {
     const t = await trio();
     await run("INSERT INTO page_versions (page_id,compiled_truth) VALUES ($1,'An older text only the copy had.')", [t.twin.page_id]);
@@ -149,10 +155,33 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
     const purge = await call('delete_page', { purge: true, expected_revision: (await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }))!.revision }, { ...(ctx as object), remote: false, transport: 'cli' } as never)
       .then(() => 'purged', error => (error as Error).message);
     expect(purge).toContain('purge the page it was merged into first');
-    // Once nothing but a person's own delete hides it, it expires as usual.
+    // It still has its history from before the merge, so a later delete doesn't let it expire either.
     await call('restore_page', { force: true });
     await write(tx => tx.softDeletePage(slug, { sourceId }));
-    expect((await readMergedTwinIds(engine, [t.twin.page_id])).size).toBe(0);
+    expect((await readMergedTwinIds(engine, [t.twin.page_id])).has(t.twin.page_id)).toBe(true);
+  });
+
+  for (const [restored, older] of [[false, false], [true, false], [false, true]] as const) test(`a new file under the name of a merged page${older ? ' that an older version made' : ''}${restored ? ' after its restore' : ''} is removed again: the page keeps its versions from before the merge until a person purges it`, async () => {
+    const t = await trio();
+    await run("INSERT INTO page_versions (page_id,compiled_truth) VALUES ($1,'An older text only the copy had.')", [t.twin.page_id]);
+    await merge(t);
+    if (older) await run("DELETE FROM op_checkpoints WHERE op='sync-delete-tombstone' AND fingerprint=$1", [String(t.twin.page_id)]);
+    if (restored) await write(async tx => { await tx.restorePage(t.twin.slug, { sourceId }); });
+    const file = join(mkdtempSync(join(tmpdir(), 'gbrain-twin-import-')), 'copy.md');
+    writeFileSync(file, `---\ntype: note\ntitle: ${t.twin.slug}\n---\n\nText from a new file.\n`);
+    expect((await importFile(engine, file, `${t.twin.slug}.md`, { sourceId, noEmbed: true })).status).toBe('imported');
+    await write(async tx => { await tx.softDeletePages([t.twin.slug], { sourceId }); });
+    await run("UPDATE pages SET deleted_at=now()-interval '10 days' WHERE id=$1", [t.twin.page_id]);
+    for (const pass of [1, 2]) {
+      await purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true });
+      await purgeStaleCheckpoints(engine);
+      expect([pass, await state(t.twin.page_id), await olderPurgeKeeps(t.twin.page_id)]).toEqual([pass, 'hidden', true]);
+    }
+    expect((await engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM page_versions WHERE page_id=$1', [t.twin.page_id])).map(v => v.body)).toContain('An older text only the copy had.');
+    expect(await readMergedCopies(engine, sourceId, t.survivor.page_id)).toEqual([]);
+    const ctx = { engine, sourceId, remote: false, transport: 'cli', dryRun: false, config: { engine: engine.kind, embedding_disabled: true }, logger: { info() {}, warn() {}, error() {} } } as never;
+    await operationsByName.delete_page!.handler(ctx, { slug: t.twin.slug, source_id: sourceId, request_id: randomUUID(), purge: true, expected_revision: (await engine.readPageSnapshot(t.twin.slug, { sourceId, includeDeleted: true }))!.revision });
+    expect([await state(t.twin.page_id), await state(t.survivor.page_id)]).toEqual(['purged', 'live']);
   });
 
   for (const first of ['the other page had the name first', 'the page had the name first'] as const) test(`a page that shared a name with another page and was never merged stays after an undone restore until a person purges it: ${first}`, async () => {
@@ -319,12 +348,6 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
       await run('UPDATE pages SET source_path=NULL WHERE id=$1', [other.page_id]);
     });
   }
-
-  /** The pages an automatic purge of v0.60.881.0 keeps: its own query (persistence/sync-delete-tombstones.ts there), unchanged. */
-  const olderPurgeKeeps = async (id: number) => (await engine.executeRaw(`SELECT p.id FROM pages p
-    WHERE p.deleted_at IS NOT NULL AND EXISTS (SELECT 1 FROM op_checkpoints sdt WHERE sdt.op='sync-delete-tombstone'
-        AND sdt.fingerprint=p.id::text AND p.deleted_at=(sdt.completed_keys->0->>'deleted_at')::timestamptz)
-      AND NOT EXISTS (SELECT 1 FROM pages tw WHERE tw.source_id=p.source_id AND tw.deleted_at IS NULL AND tw.content_hash=p.content_hash) AND p.id=$1`, [id])).length === 1;
 
   for (const since of ['this version', 'an older version'] as const) test(`an older gbrain on the same brain keeps a page that ${since} merged, also when the kept page has the same hash`, async () => {
     const t = await trio(), hash = randomUUID();

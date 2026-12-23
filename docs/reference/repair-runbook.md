@@ -1968,8 +1968,9 @@ pages stay behind in the old brain.
 **Remove a merged page for good.** The copy stays in the database, hidden, as it was at the merge.
 `gbrain delete <kept page> --purge` lists the copies in `merged_copies` with the command for each (`gbrain delete <page> --source-id <id> --purge`). It refuses for a copy while the
 kept page exists, because it would withdraw the kept page's text too. When the kept page is gone, its copies
-stay until you purge them. Two other kinds of deleted page stay too, because gbrain can't always tell them from
-a merged page: one still marked `origin_twin` that was restored and deleted again, and one hidden again by undoing a restore,
+stay until you purge them. Two other kinds of deleted page stay too, because they can hold older versions that no other
+page has: one that came back after a merge (restored, or a new file
+took its name) and was deleted again, and one hidden again by undoing a restore,
 a write or a file import (`revert_version`).
 
 **The index.** Migration v257 builds the partial unique index `pages_live_origin_key` (one live page per recorded

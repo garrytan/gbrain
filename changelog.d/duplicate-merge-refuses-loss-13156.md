@@ -11,8 +11,7 @@ This is a critical fix. A merge could lose data for good. Upgrade to this releas
 - A fact that moves in a merge keeps its trust level and who wrote it.
 
 ### Changed
-- Two other kinds of deleted page also stay until you purge them, because GBrain can't always tell them from a merged page: one that was merged earlier, restored and then deleted, and one that you restored or wrote to and hid again by undoing that. An undo made before the upgrade left no trace, so such a page can still expire after 72 hours.
-- One case still loses data, as before: if a new file reuses a merged page's name and you later delete that file, the page expires after 72 hours together with the older history of the merged page. To keep that history, give the new file another name, or restore the page within 72 hours.
+- Two other kinds of deleted page also stay until you purge them, because they can hold older versions that no other page has: one that was merged earlier and came back since, by a restore or because a new file took its name, and one that you restored or wrote to and hid again by undoing that. An undo made before the upgrade left no trace, so such a page can still expire after 72 hours.
 - `gbrain pages purge-deleted --yes` keeps all of these pages and says how many. Add `--include-merged` to remove them too. Without `--yes`, the command counts them before it asks. It removes only the pages it asked about, not one that expires while you answer.
 - When you purge a page for good with `gbrain delete <page> --purge`, the answer names each hidden copy of pages merged into it and the command that removes it.
 - The hidden copy stays in the database under its old name; `gbrain list --include-deleted` shows it, and once the kept page is purged, `gbrain delete <page> --source-id <id> --purge` removes it.
