@@ -7,3 +7,5 @@
 - After the update, look at the limits of an app you connect again: `gbrain auth rescope --id <id>` shows them. When the install record has no entry for that app, the run prints what its new token may do and the command that narrows it.
 
 Reported by @DaCal90, with a suggested fix.
+
+<!-- behavior-change: harness_run_keeps_other_apps -->
