@@ -268,7 +268,7 @@ export async function listUnfencedFactRows(raw: EngineRawRead, opts: { sourceId?
   const pageExists = fenceable !== undefined ? trustedSql('TRUE') : LIVE_ENTITY_PAGE;
   const { text, params } = withoutCallerAccess(() => renderFragment(sqlFragment`SELECT id, source_id, entity_slug, fact, kind, visibility, notability,
             context, valid_from, valid_until, source, confidence,
-            claim_metric, claim_value, claim_unit, claim_period, attributed_to,
+            claim_metric, claim_value, claim_unit, claim_period, attributed_to, trust_tier, write_origin,
             ${pageExists} AS page_exists
        FROM facts f
       WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
@@ -285,7 +285,7 @@ export type HeldFenceFactRow = FenceRowInput & { id: number; row_num: number; fa
 /** heldFenceFactRows: the live fence rows of a page, in row order, a conversation extractor's own rows apart. */
 export async function listHeldFenceFactRows(raw: EngineRawRead, sourceId: string, slug: string): Promise<HeldFenceFactRow[]> {
   return raw<HeldFenceFactRow>(`SELECT id, row_num, fact, kind, visibility, notability, context,
-      valid_from, valid_until, source, confidence, claim_metric, claim_value, claim_unit, claim_period, attributed_to, entity_slug FROM facts
+      valid_from, valid_until, source, confidence, claim_metric, claim_value, claim_unit, claim_period, attributed_to, trust_tier, write_origin, entity_slug FROM facts
      WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL AND expired_at IS NULL
        AND COALESCE(source,'') NOT LIKE 'cli:extract-conversation-facts%' ORDER BY row_num, id`, [sourceId, slug]);
 }
@@ -481,7 +481,7 @@ export async function heldTargetPageLive(raw: EngineRawRead, sourceId: string, s
 /** planHeldMoves: every live held row on every holding page, in the order the move runs them. */
 export async function listHeldMoveRows(raw: EngineRawRead, sourceId: string): Promise<HeldFactRow[]> {
   const { text } = renderFragment(sqlFragment`SELECT id, source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, valid_until, source, confidence,
-            claim_metric, claim_value, claim_unit, claim_period, attributed_to, true AS page_exists, source_markdown_slug AS from_slug
+            claim_metric, claim_value, claim_unit, claim_period, attributed_to, trust_tier, write_origin, true AS page_exists, source_markdown_slug AS from_slug
        FROM facts f WHERE ${onHolding} AND f.expired_at IS NULL AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))} ORDER BY f.source_markdown_slug COLLATE "C", f.entity_slug COLLATE "C", f.id`);
   return raw<HeldFactRow>(text, [sourceId]);
 }

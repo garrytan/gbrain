@@ -7,6 +7,7 @@ import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { withHeldFactsFence } from '../facts/unfenced-facts.ts';
+import { claimOriginOf } from '../facts/claim-origin.ts';
 import { factsFenceSection, parseFactsFenceFor, formatFenceDate, isHoldingSlug } from '../facts-fence.ts';
 import { factRowEditor, rowHoldsFact } from '../facts/fence-in-place.ts';
 import { getWorktreeBinding } from './ownership.ts';
@@ -319,6 +320,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       claimMetric: fact.claim_metric ?? undefined, claimValue: fact.claim_value ?? undefined,
       claimUnit: fact.claim_unit ?? undefined, claimPeriod: fact.claim_period ?? undefined,
       ...(fact.attributed_to ? { attributedTo: fact.attributed_to } : {}),
+      origin: claimOriginOf(taint?.trust.tier ?? 'unknown'),
       ...(fact.entity_slug && fact.entity_slug !== row.slug ? { entity: fact.entity_slug } : {}) }));
     // Strike the superseded row in this page's fence, as the remember mutation does (#6686: in the section that holds it).
     // #13266: a row that says something else took the number since the fact was indexed, and is left alone.

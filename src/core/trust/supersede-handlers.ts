@@ -29,6 +29,7 @@ import {
 } from './proposals.ts';
 import { tierRaiseFix } from './confirm.ts';
 import { queueTierProjection } from './page-write.ts';
+import { settleClaimOrigins } from './page-handlers.ts';
 import { propagateTierLowering } from './propagation.ts';
 import { compareTrust, effectiveWriteTrust, storedTrustTier, type TrustTier, type WriteTrust } from './tier.ts';
 import { remoteEntityFloorSql } from '../access/member-facts.ts';
@@ -288,6 +289,7 @@ export async function resolveContestedFactOnConfirm(engine: BrainEngine, factId:
   if (!pending) return null;
   const store = pending.related_id === factId ? TRUST_PAIR_STORE : TRUST_REVERSE_PAIR_STORE;
   const result = await applyProposalAction(engine, pending.id, 'accept', ctx.config, store);
+  if (result.status === 'accepted') await settleClaimOrigins(engine, [factId], { confirmation: ctx.confirmation, by: ctx.decidedBy, config: ctx.config });
   return { ref: trustProposalRef(pending.id), status: result.status, ...(result.reason ? { reason: result.reason } : {}) };
 }
 
@@ -296,15 +298,24 @@ function fromPairResult(proposal: TrustProposalRow, decision: TrustDecision, res
   return decisionResult(proposal, decision, status as never, result.reason ? { reason: result.reason } : {});
 }
 
+/** The accept or its undo, then the new fact's row names who made its claim as it is trusted now (facts/claim-origin.ts). */
+async function decidePair(engine: BrainEngine, proposal: TrustProposalRow, action: 'accept' | 'undo', ctx: TrustDecisionContext): Promise<ProposalActionResult> {
+  const result = await applyProposalAction(engine, proposal.id, action, ctx.config, TRUST_PAIR_STORE);
+  if (proposal.related_id !== null && (result.status === 'accepted' || result.status === 'undone')) {
+    await settleClaimOrigins(engine, [proposal.related_id], { confirmation: ctx.confirmation, by: ctx.decidedBy, config: ctx.config });
+  }
+  return result;
+}
+
 /** The actions this module registers handlers for. */
 export const SUPERSEDE_HANDLER_ACTIONS: readonly TrustProposalAction[] = ['supersede_fact', 'supersede_take', 'forget', 'confirm'];
 
 registerTrustProposalHandler('supersede_fact', {
   async accept(engine, proposal, ctx: TrustDecisionContext) {
-    return fromPairResult(proposal, 'accept', await applyProposalAction(engine, proposal.id, 'accept', ctx.config, TRUST_PAIR_STORE));
+    return fromPairResult(proposal, 'accept', await decidePair(engine, proposal, 'accept', ctx));
   },
   async undo(engine, proposal, ctx: TrustDecisionContext) {
-    return fromPairResult(proposal, 'undo', await applyProposalAction(engine, proposal.id, 'undo', ctx.config, TRUST_PAIR_STORE));
+    return fromPairResult(proposal, 'undo', await decidePair(engine, proposal, 'undo', ctx));
   },
 });
 

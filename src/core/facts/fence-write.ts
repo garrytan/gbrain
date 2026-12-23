@@ -53,6 +53,7 @@ import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { addFactRow, factsTableHoldsText } from './fence-in-place.ts';
 import { withHeldFactsFence } from './unfenced-facts.ts';
+import { claimOriginOf } from './claim-origin.ts';
 import { unparsedFenceRefusal } from '../fence-repair/refusal.ts';
 import type { OperationError } from '../ops/contract.ts';
 import { extractFactsFromFenceText, pageFactDate } from './extract-from-fence.ts';
@@ -615,6 +616,7 @@ export async function writeFactsToFence(
           source:      f.source,
           context:     f.context ?? undefined,
           ...(f.attributedTo ? { attributedTo: f.attributedTo } : {}),
+          origin: claimOriginOf(derivation?.trust.tier ?? 'unknown', derivation?.trust.origin?.content_origin),
         };
         body = addsBesideText(target) ? addFactRow(body, row, { slug: target.slug }) : upsertFactRow(body, row, { slug: target.slug }).body;
         assignedRowNums.push(row.rowNum);

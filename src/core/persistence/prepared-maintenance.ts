@@ -503,7 +503,7 @@ export async function readFacts(engine: BrainEngine, sourceId: string, ids: numb
       'source',f.source,'source_session',f.source_session,'confidence',f.confidence,
       'claim_metric',f.claim_metric,'claim_value',f.claim_value,'claim_unit',f.claim_unit,'claim_period',f.claim_period,
       'event_type',f.event_type,'dimension',f.dimension,'value',f.value,'dim_status',f.dim_status,'attributed_to',f.attributed_to
-    ) AS value,f.trust_tier,${activationSuppressedSql('facts', 'f')} AS flagged FROM facts f
+    ) AS value,f.trust_tier,f.write_origin,${activationSuppressedSql('facts', 'f')} AS flagged FROM facts f
     WHERE f.source_id=$1 AND f.id=ANY($2::bigint[])${originFilter} ORDER BY f.id${lock ? ' FOR UPDATE' : ''}`, params);
   };
   const rows = guarded

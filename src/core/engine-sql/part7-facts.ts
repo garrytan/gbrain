@@ -74,7 +74,7 @@ export async function moveKeptFactRows(exec: SqlExecutor, sourceId: string, slug
     WHERE f.id = m.id`, [sourceId, slug, [...ids], [...claimed]]); }
 export async function clearFenceHoldRows(exec: SqlExecutor, key: { sourceId: string; kind: string; ownerKey: string }): Promise<void> { await exec.executeRaw(`DELETE FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='held' AND held_reason IN ('fence_absent','no_proof')`, [key.sourceId, key.kind, key.ownerKey]); }
 export async function scanUnfencedFactRows(exec: SqlExecutor, sourceId: string): Promise<UnfencedFactScanRow[]> { return exec.executeRaw(`SELECT f.id, f.source_id, f.entity_slug, f.fact, f.kind, f.visibility, f.notability, f.context, f.valid_from, f.valid_until, f.source,
-  f.confidence, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period, f.attributed_to, f.dimension, EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NULL) AS page_exists,
+  f.confidence, f.claim_metric, f.claim_value, f.claim_unit, f.claim_period, f.attributed_to, f.trust_tier, f.write_origin, f.dimension, EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NULL) AS page_exists,
     EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.entity_slug AND p.deleted_at IS NOT NULL) AS page_deleted FROM facts f
     WHERE f.source_id=$1 AND f.row_num IS NULL AND f.expired_at IS NULL ORDER BY f.entity_slug NULLS FIRST, f.id`, [sourceId]); }
 export async function placeRelinkedFact(exec: SqlExecutor, sourceId: string, placement: RelinkPlacement): Promise<boolean> {

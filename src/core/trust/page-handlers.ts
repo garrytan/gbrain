@@ -61,6 +61,12 @@ import { OWNER_TIER_FLOOR, compareTrust, effectiveWriteTrust, isTrustTier, minTr
 import { propagateTierLowering } from './propagation.ts';
 import { beliefStreamSlugs, lockedBeliefBatch } from '../belief/writers.ts';
 import { markBeliefCommits } from '../belief/append.ts';
+import { normalizeClaimWhitespace, parseFactsFenceFor } from '../facts-fence.ts';
+import { storedClaimOrigin } from '../facts/claim-origin.ts';
+import { noteFactRow } from '../facts/fence-in-place.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { materializedPage } from '../persistence/segmented-apply.ts';
+import { withPageTierKept } from './fence-append.ts';
 
 /** The journaled operation that publishes an owner page action on a managed brain. */
 export const TRUST_OWNER_PAGE_OPERATION = 'trust_owner_page';
@@ -200,7 +206,9 @@ export interface PageActionResult {
 }
 
 type OwnerPageIntent = {
-  mode: 'confirm' | 'revert' | 'repair_marker' | 'restore_provenance' | 'write_labels';
+  mode: 'confirm' | 'revert' | 'repair_marker' | 'restore_provenance' | 'write_labels' | 'claim_origin';
+  /** claim_origin: the facts whose rows name who made the claim as the fact is stored now. */
+  fact_ids?: number[];
   expected_revision: string;
   /** GST-2518: confirm and write_labels write these privacy labels (null removes a key); write_labels keeps the page at most at `tier`. */
   labels?: Record<string, unknown>;
@@ -260,7 +268,7 @@ export async function confirmPage(engine: BrainEngine, input: PageActionInput): 
 export const repairedMarker = (tier: TrustTier): TrustTier | null => compareTrust(tier, OWNER_TIER_FLOOR) >= 0 ? null : tier;
 
 const ACTION_NAMES: Record<OwnerPageIntent['mode'], string> = { confirm: 'its confirmation', revert: 'the revert', repair_marker: 'the marker repair', restore_provenance: 'the provenance restore',
-  write_labels: 'the label change' };
+  write_labels: 'the label change', claim_origin: 'the confirmation of its fact' };
 /** GST-2518: the keys an owner page intent may write as labels. */
 const LABEL_KEYS = ['visibility', 'access', 'confidentiality', 'readable_by'];
 
@@ -281,6 +289,8 @@ export async function writePageLabels(engine: BrainEngine, input: PageActionInpu
 }
 /** Owner page modes only the trusted local CLI may run. */
 const LOCAL_ONLY_MODES: ReadonlyArray<OwnerPageIntent['mode']> = ['repair_marker', 'restore_provenance'];
+/** Owner page modes that also render the page to its file on an unmanaged checkout. */
+const FILE_MODES: ReadonlyArray<OwnerPageIntent['mode']> = [...LOCAL_ONLY_MODES, 'claim_origin'];
 
 /** #6550: rewrites the page's marker to `repairedMarker(stored tier)`, bound to the previewed revision; the row keeps its tier. */
 export async function repairPageMarker(engine: BrainEngine, input: PageActionInput): Promise<PageActionResult & { marker: TrustTier | null }> {
@@ -292,6 +302,56 @@ export async function repairPageMarker(engine: BrainEngine, input: PageActionInp
   await publishOwnerPage(engine, input, { mode: 'repair_marker', expected_revision: input.expectedRevision, via: input.confirmation.via },
     markdownWithoutMarker(state.snapshot, marker), state.tier);
   return { status: 'repaired', ref, tier: state.tier, prior_tier: state.tier, marker };
+}
+
+/**
+ * The page with the rows of `factIds` naming who made the claim as each fact is stored now (facts/claim-origin.ts), and
+ * the same change made to the text of its file, which keeps everything else there; null when nothing changes.
+ */
+async function claimOriginMarkdown(engine: BrainEngine, state: PageTrustState, factIds: readonly number[]): Promise<{ markdown: string; inFile: (text: string) => string | undefined } | null> {
+  const facts = await engine.executeRaw<{ row_num: number; fact: string; trust_tier: string; write_origin: unknown }>(
+    'SELECT row_num, fact, trust_tier, write_origin FROM facts WHERE id = ANY($1::bigint[]) AND source_id = $2 AND source_markdown_slug = $3 AND row_num IS NOT NULL', [[...factIds], state.sourceId, state.slug]);
+  if (!facts.length) return null;
+  const page = await materializedPage(engine, state.snapshot.page);
+  const text = { compiled_truth: page.compiled_truth ?? '', timeline: page.timeline ?? '' };
+  const changed = new Map<number, ReturnType<typeof storedClaimOrigin>>();
+  for (const fact of facts) {
+    const origin = storedClaimOrigin(fact);
+    for (const key of ['compiled_truth', 'timeline'] as const) {
+      const cell = parseFactsFenceFor(text[key], { slug: state.slug }).facts.find(row => row.rowNum === Number(fact.row_num));
+      if (!cell || cell.origin === origin || normalizeClaimWhitespace(cell.claim) !== normalizeClaimWhitespace(fact.fact)) continue;
+      const next = noteFactRow(text[key], cell.rowNum, origin, { slug: state.slug });
+      if (next === null) continue;
+      text[key] = next;
+      changed.set(cell.rowNum, origin);
+    }
+  }
+  if (!changed.size) return null;
+  const inFile = (file: string) => [...changed].reduce<string | null>((body, [rowNum, origin]) => body && noteFactRow(body, rowNum, origin, { slug: state.slug }), file) ?? undefined;
+  return { markdown: serializePageToMarkdown({ ...page, ...text }, state.snapshot.tags), inFile };
+}
+
+/**
+ * After the owner confirmed facts (or undid it), their rows say who made each claim as it is stored now, in the page and
+ * its file, so a brain rebuilt from its files trusts them as this one does. The decision stands whatever happens here: a
+ * page that cannot be written keeps its note, which can only lower the fact after a rebuild, and stderr names it.
+ */
+export async function settleClaimOrigins(engine: BrainEngine, factIds: readonly number[], ctx: Pick<PageActionInput, 'confirmation' | 'by' | 'config' | 'ctx'>): Promise<void> {
+  const pages = await engine.executeRaw<{ source_id: string; slug: string; ids: Array<number | string> }>(
+    `SELECT source_id, source_markdown_slug AS slug, array_agg(id) AS ids FROM facts
+      WHERE id = ANY($1::bigint[]) AND source_markdown_slug IS NOT NULL AND row_num IS NOT NULL GROUP BY 1, 2`, [[...factIds]]);
+  for (const page of pages) {
+    const ids = page.ids.map(Number);
+    try {
+      const state = await readPageTrustState(engine, page.source_id, page.slug);
+      const noted = state && await claimOriginMarkdown(engine, state, ids);
+      if (!state || !noted) continue;
+      await publishOwnerPage(engine, { ...ctx, sourceId: page.source_id, slug: page.slug, expectedRevision: state.revision },
+        { mode: 'claim_origin', expected_revision: state.revision, via: ctx.confirmation.via, fact_ids: ids }, noted.markdown, state.tier, isSegmentedPage(state.snapshot.page) ? undefined : noted.inFile);
+    } catch (error) {
+      console.error(`[trust] ${page.slug}: the fact's row still says who told the agent, so a brain rebuilt from its files would not count it as confirmed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 }
 
 /** The markdown and tier the provenance restore writes for a page now, refused when it is not the previewed change. */
@@ -339,8 +399,9 @@ export async function revertPageToVersion(engine: BrainEngine, input: PageAction
  * Publishes an owner page write at `tier`. A content rewrite by an owner-tier
  * writer restamps the page (CEO-12); user_confirmed needs the promotion
  * ceiling, and a lower restored tier lowers it (min with the prior tier).
+ * `inFile` makes the change in the text of an unmanaged checkout's file; without it the file is the rendered page.
  */
-async function publishOwnerPage(engine: BrainEngine, input: PageActionInput, intent: OwnerPageIntent, markdown: string, tier: TrustTier): Promise<void> {
+async function publishOwnerPage(engine: BrainEngine, input: PageActionInput, intent: OwnerPageIntent, markdown: string, tier: TrustTier, inFile?: (text: string) => string | undefined): Promise<void> {
   if (await managed(engine)) {
     await submitOwnerPage(engine, input, intent);
     return;
@@ -348,9 +409,9 @@ async function publishOwnerPage(engine: BrainEngine, input: PageActionInput, int
   const { importFromContent } = await import('../import-file.ts');
   const attribution = await attributionFor(engine, input.by);
   const trust = ownerTrust(tier, intent.mode, intent.via);
-  // A repair mode on an unmanaged checkout renders the repaired row to the page's file in the same transaction, so a
+  // A repair mode (or a changed claim note) on an unmanaged checkout renders the repaired row to the page's file in the same transaction, so a
   // re-read of the checkout does not undo it; a file holding an edit the database lacks refuses the page instead.
-  const file = LOCAL_ONLY_MODES.includes(intent.mode) ? await ownerRepairFile(engine, input.sourceId, input.slug) : null;
+  const file = FILE_MODES.includes(intent.mode) ? await ownerRepairFile(engine, input.sourceId, input.slug) : null;
   if (file && !file.ok) {
     if (file.reason === 'file_database_drift') throw changedSincePreview(pageRef(input.sourceId, input.slug), ACTION_NAMES[intent.mode]);
     throw opError('unavailable', `The page file of ${pageRef(input.sourceId, input.slug)} cannot be written (${file.reason}); nothing was changed.`,
@@ -368,10 +429,11 @@ async function publishOwnerPage(engine: BrainEngine, input: PageActionInput, int
         }
         // forceRechunk: the trust_tier marker is hash-ephemeral, so removing it alone would read as unchanged content.
         const prior = intent.mode === 'restore_provenance' ? await readPageTrustState(tx, input.sourceId, input.slug) : null;
-        await importFromContent(tx, input.slug, markdown, { sourceId: input.sourceId, noEmbed: true, householdOwner: async () => true, preserveGateMarkers: intent.mode !== 'revert', forceRechunk: true, allowEmptyOverwrite: intent.mode === 'revert' });
+        const write = () => importFromContent(tx, input.slug, markdown, { sourceId: input.sourceId, noEmbed: true, householdOwner: async () => true, preserveGateMarkers: intent.mode !== 'revert', forceRechunk: true, allowEmptyOverwrite: intent.mode === 'revert' });
+        await (intent.mode === 'claim_origin' ? withPageTierKept(tx, input, write) : write());
         if (prior) await recordAgentPageLowering(tx, { operation: TRUST_OWNER_PAGE_OPERATION, source_id: input.sourceId, slug: input.slug }, { tier: prior.tier, revision: prior.revision }, PROVENANCE_PROPOSER);
         if (writeThrough && file?.ok && file.target) {
-          const written = await writeThrough.writePageThrough(tx, input.slug, { sourceId: input.sourceId, expectedFileBytes: file.target.expectedFileBytes });
+          const written = await writeThrough.writePageThrough(tx, input.slug, { sourceId: input.sourceId, expectedFileBytes: file.target.expectedFileBytes, ...(typeof file.target.expectedFileBytes === 'string' ? { fileText: inFile?.(file.target.expectedFileBytes) } : {}) });
           if (written.skipped === 'file_changed') throw changedSincePreview(pageRef(input.sourceId, input.slug), ACTION_NAMES[intent.mode]);
           if (!written.written) {
             throw opError('unavailable', `The page file of ${pageRef(input.sourceId, input.slug)} could not be written (${written.skipped ?? written.error}); nothing was changed.`,
@@ -476,6 +538,7 @@ export async function prepareTrustOwnerPageMutation(engine: BrainEngine, row: Wr
   const labelsValid = intent?.labels === undefined || (typeof intent.labels === 'object' && intent.labels !== null && Object.keys(intent.labels).every(key => LABEL_KEYS.includes(key)));
   if (row.operation !== TRUST_OWNER_PAGE_OPERATION || !intent || !Object.hasOwn(ACTION_NAMES, intent.mode) || typeof intent.expected_revision !== 'string' || !labelsValid
     || (intent.mode === 'write_labels' && (!intent.labels || !isTrustTier(intent.tier)))
+    || (intent.mode === 'claim_origin' && (!Array.isArray(intent.fact_ids) || !intent.fact_ids.every(Number.isSafeInteger)))
     || (row.authority.remote && (LOCAL_ONLY_MODES.includes(intent.mode) || !(row.authority.scopes ?? []).includes(MEMORY_CONFIRM_SCOPE)))) {
     throw opError('confirmation_required', 'This owner page action is not confirmed by the owner; nothing was changed.',
       'Run the gbrain trust command on the brain host in an interactive terminal.');
@@ -499,6 +562,11 @@ export async function prepareTrustOwnerPageMutation(engine: BrainEngine, row: Wr
   else if (intent.mode === 'write_labels') {
     tier = minTrust(intent.tier!, state.tier);
     content = markdownWithoutMarker(state.snapshot, repairedMarker(tier), intent.labels);
+  } else if (intent.mode === 'claim_origin') {
+    const noted = await claimOriginMarkdown(engine, state, intent.fact_ids!);
+    if (noted === null) throw changedSincePreview(ref, ACTION_NAMES.claim_origin);
+    tier = state.tier;
+    content = noted.markdown;
   } else content = markdownWithoutMarker(state.snapshot, null, intent.labels);
   // The request keeps its own operation, so page-prepare stamps no CEO-21 marker and files no lower_page item for it.
   const { preparePageMutation } = await import('../persistence/page-prepare.ts');
@@ -506,7 +574,7 @@ export async function prepareTrustOwnerPageMutation(engine: BrainEngine, row: Wr
   const apply = page.apply;
   page.trust = ownerTrust(tier, intent.mode, intent.via);
   page.apply = (tx, preimage) => withTrustPromotion(tx, tier, () => withTrustKeep(tx, FENCE_TABLES, async () => {
-    const outcome = await apply(tx, preimage);
+    const outcome = intent.mode === 'claim_origin' ? await withPageTierKept(tx, { sourceId: row.source_id, slug: row.slug }, () => apply(tx, preimage)) : await apply(tx, preimage);
     if (intent.mode === 'restore_provenance') await recordAgentPageLowering(tx, row, { tier: state.tier, revision: state.revision }, PROVENANCE_PROPOSER);
     await closeProposal(tx, intent.proposal, { kind: row.principal_kind as Principal['kind'], id: row.principal_id });
     return { ...outcome, trust_action: intent.mode, trust_tier: tier };

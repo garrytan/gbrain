@@ -170,7 +170,7 @@ export async function planHeldMoves(engine: BrainEngine, sourceId: string, opts:
     AND f.row_num IS NOT NULL AND f.dimension IS NULL AND f.entity_slug IS NOT NULL AND NOT ${holdingSlugSql('f.entity_slug')}`;
   const rows = await engine.executeRaw<HeldRow>(
     `SELECT id, source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, valid_until, source, confidence,
-            claim_metric, claim_value, claim_unit, claim_period, attributed_to, true AS page_exists, source_markdown_slug AS from_slug
+            claim_metric, claim_value, claim_unit, claim_period, attributed_to, trust_tier, write_origin, true AS page_exists, source_markdown_slug AS from_slug
        FROM facts f WHERE ${onHolding} AND f.expired_at IS NULL AND ${projectionEligibleSql('facts', 'f', undefined)} ORDER BY f.source_markdown_slug, f.entity_slug, f.id`, [sourceId]);
   // A struck row keeps its facts row (expired) at its row number; one an active fact reuses is not struck.
   const struck = await engine.executeRaw<{ from_slug: string; entity_slug: string; row_num: number; fact: string }>(

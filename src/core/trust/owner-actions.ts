@@ -32,7 +32,7 @@ import { resolveContestedFactOnConfirm } from './supersede-handlers.ts';
 import { getTrustProposal, pendingTrustProposalsFor, SHARE_HELD_GUARD, trustProposalRef, type TrustDecisionResult, type TrustProposalRow } from './proposals.ts';
 import {
   confirmPage, latestPageVersionId, lowerPageState, readPageTrustState, readPageVersion, revertLoweredPage, revertPageToVersion,
-  setRowTier, versionTier, type PageActionResult,
+  setRowTier, settleClaimOrigins, versionTier, type PageActionResult,
 } from './page-handlers.ts';
 import { formatTrustRef, pageRef, parseTrustRef, resolvePageRef, type TrustRef } from './refs.ts';
 import { storedTrustTier, trustLabel, type TrustTier } from './tier.ts';
@@ -554,6 +554,7 @@ export async function applyOwnerAction(engine: BrainEngine, input: OwnerActionIn
           expect: async tx => (await read(tx, ref.id))?.binding === opts.binding,
           also: async (tx, publicationId) => { released = await releaseSuppressedFields(tx, row.table, row.id, publicationId); } });
         if (!ok) throw opError('preview_changed', `${preview.ref} changed after you approved it; nothing was changed.`, 'Run the command again.');
+        if (row.table === 'facts') await settleClaimOrigins(engine, [row.id], { confirmation, by, config: opts.config, ctx: opts.ctx });
         return { action: input.action, ref: preview.ref, status: 'confirmed', tier: 'user_confirmed', prior_tier: row.tier, ...(released.length ? { detail: { released_redactions: released } } : {}) };
       }
       if (ref?.kind === 'page') {
@@ -563,10 +564,15 @@ export async function applyOwnerAction(engine: BrainEngine, input: OwnerActionIn
       }
       if (ref?.kind === 'proposal') return fromDecision('confirm', await decideTrustProposal(engine, ref.id, 'accept', decision));
       if (ref?.kind === 'hold') {
+        const hold = await holdStore.get(engine, ref.id);
         const released = await holdStore.publish?.(engine, ref.id, principalLabel(by), opts.config, opts.binding)
           ?? await engine.transaction(tx => holdStore.release(tx, ref.id, principalLabel(by),
             async row => holdBinding(row, (await releaseCellOf(tx, row))?.fields ?? null) === opts.binding));
         if (!released) throw opError('preview_changed', `h${ref.id} was decided meanwhile; nothing was changed.`, 'Run gbrain trust review.');
+        if (typeof hold?.payload.row_num === 'number') {
+          const facts = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num = $3', [hold.source_id, hold.slug, hold.payload.row_num]);
+          await settleClaimOrigins(engine, facts.map(f => Number(f.id)), { confirmation, by, config: opts.config, ctx: opts.ctx });
+        }
         return { action: 'release', ref: preview.ref, status: 'released', tier: 'user_confirmed', prior_tier: preview.tier };
       }
       throw unsupported(input.action, ref!);
