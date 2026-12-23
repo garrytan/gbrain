@@ -202,7 +202,7 @@ export async function runReinitPglite(args: string[]): Promise<void> {
     const warning = 'Before you import: the new brain does not know what you purged, withdrew or kept out. '
       + 'Pages you purged come back if their files are still in a folder, and files your old rules left out (sync.exclude, write_gate.external_mode) are read. '
       + 'Members, access rules and private marks that were only in the database are gone too. Remove such files and set those rules again first. '
-      + 'Never add a folder that has a brain, a backup of one or your gbrain config inside it: a sync commits the whole folder to Git.';
+      + 'Never add a folder that has a brain, a backup of one or your gbrain config inside it: the first sync commits every file of a folder that has no Git commit yet.';
     if (opts.jsonOutput) {
       console.log(JSON.stringify({
         status: 'error',

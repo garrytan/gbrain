@@ -275,16 +275,21 @@ describe('reinit-pglite replaces a brain that cannot be read with an empty one',
       mkdirSync(join(home, 'plain'));
       writeFileSync(join(home, 'plain', 'note.md'), '# Never synced\n');
       await addSource(old, 'plain', join(home, 'plain'));
+      mkdirSync(join(home, 'gbrain-backups'));
+      writeFileSync(join(home, 'gbrain-backups', 'old.gbrain-backup'), 'x');
+      expect(spawnSync('git', ['-C', join(home, 'gbrain-backups'), 'init', '-q']).status).toBe(0);
+      await addSource(old, 'backups', join(home, 'gbrain-backups'));
       await addSource(old, 'everything', home);
       await addSource(old, 'work', repo(home, 'work', { 'acme-plan.md': 'Acme plan' }));
     }, damagedPages, { dir });
     const r = await approved(b);
     const inside = expect.stringContaining('would copy them into Git');
-    expect(r.json.folders_found).toEqual([{ source_id: 'default', path: join(b.home, 'notes'), warning: inside }, { source_id: 'everything', path: b.home, warning: inside },
-      { source_id: 'plain', path: join(b.home, 'plain'), warning: expect.stringContaining('is not a Git checkout') }, { source_id: 'work', path: join(b.home, 'work') }]);
+    const noCommit = expect.stringContaining('has no Git commit yet');
+    expect(r.json.folders_found).toEqual([{ source_id: 'backups', path: join(b.home, 'gbrain-backups'), warning: noCommit }, { source_id: 'default', path: join(b.home, 'notes'), warning: inside }, { source_id: 'everything', path: b.home, warning: inside },
+      { source_id: 'plain', path: join(b.home, 'plain'), warning: noCommit }, { source_id: 'work', path: join(b.home, 'work') }]);
     expect(r.json.next).toEqual([expect.stringContaining('gbrain sources add work'), 'gbrain sync --all']);
-    expect(r.json.warning).toContain('a sync commits the whole folder to Git');
-    const commits = () => spawnSync('git', ['-C', join(b.home, 'notes'), 'rev-list', '--all']).stdout.toString();
+    expect(r.json.warning).toContain('the first sync commits every file of a folder that has no Git commit yet');
+    const commits = () => ['notes', 'work', 'gbrain-backups'].map(f => spawnSync('git', ['-C', join(b.home, f), 'rev-list', '--all']).stdout.toString()).join('\n');
     const before = commits();
     for (const command of r.json.next) expect((await cli(b, [...words(command), ...(command.includes('sync') ? ['--no-embed'] : [])])).exit).toBe(0);
     expect(commits()).toBe(before);

@@ -7,11 +7,12 @@ import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } 
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { configPath, gbrainPath } from '../core/config.ts';
+import { hardenedGitSync } from '../core/hardened-git.ts';
 import { relativeEscapesRoot } from '../core/path-confine.ts';
 import { PGLiteEngine } from '../core/pglite-engine.ts';
 import { isConnectorSourceKind } from '../core/persistence/connector-kinds.ts';
 import type { HeldUnmanagedPglite } from '../core/persistence/maintenance.ts';
-import { belongsToGitCheckout, isPlainUnindexedDirectory } from '../core/persistence/root-registry.ts';
+import { belongsToGitCheckout } from '../core/persistence/root-registry.ts';
 import { parseSourceConfig } from '../core/sources-load.ts';
 
 export interface OldFolder { source_id: string; path: string; /** Why the folder should not be added as it is. */ warning?: string }
@@ -40,6 +41,9 @@ const real = (path: string) => { try { return realpathSync(path); } catch { retu
 /** Is `path`, or the file it links to, inside the folder? */
 const holds = (folder: string, path: string) => [path, real(path)].some(p => !relativeEscapesRoot(relative(real(folder), p)));
 
+/** With no commit to start from, sync makes one of everything in the folder. */
+const hasCommit = (folder: string) => hardenedGitSync(folder, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { timeoutMs: 10_000, maxBytes: 4096 }).ok;
+
 async function foldersOf(engine: BrainEngine, dbPath: string): Promise<OldFolder[]> {
   const sources = await engine.executeRaw<{ id: string; local_path: string | null; last_commit: string | null; archived: boolean | null; config: unknown }>('SELECT id, local_path, last_commit, archived, config FROM sources ORDER BY id');
   const [repo] = await engine.executeRaw<{ value: string }>("SELECT value FROM config WHERE key='sync.repo_path'");
@@ -49,7 +53,7 @@ async function foldersOf(engine: BrainEngine, dbPath: string): Promise<OldFolder
     const warning = !existsSync(path) ? 'this folder no longer exists'
       : [dbPath, configPath(), gbrainPath()].some(p => holds(path, p)) ? 'the brain, its backup or your gbrain config is inside this folder, and a sync would copy them into Git; move them out first'
       : s.last_commit && !belongsToGitCheckout(path) ? 'this folder was a Git checkout and no longer is, so files Git ignored would be read too; restore the checkout first'
-      : isPlainUnindexedDirectory(path, null) ? 'this folder is not a Git checkout, so the first sync would commit every file in it to Git; check it for private files first' : undefined;
+      : !hasCommit(path) ? 'this folder has no Git commit yet, so the first sync would commit every file in it to Git; check it for private files first' : undefined;
     return [{ source_id: s.id, path, ...(warning ? { warning } : {}) }];
   });
 }
