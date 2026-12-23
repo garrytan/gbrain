@@ -281,9 +281,11 @@ describe('service connect', () => {
 
   test('it runs with no brain and creates none', async () => {
     writeGrants([grant()]);
+    const files = () => readdirSync(join(home, '.gbrain')).sort();
+    const before = files();
     const { client } = await connect('claude-code');
     expect((await call(client, 'tracker__list_issues')).isError).toBe(false);
-    expect(readdirSync(join(home, '.gbrain')).filter(f => !f.endsWith('.lock')).sort()).toEqual(['credentials.json', 'services.json']);
+    expect(files()).toEqual(before);
     expect(existsSync(join(home, '.gbrain', 'config.json'))).toBe(false);
   });
 });
