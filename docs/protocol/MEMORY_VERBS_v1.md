@@ -446,8 +446,9 @@ Optional response fields; clients must ignore any they do not know.
 Optional response fields; clients must ignore any they do not know.
 
 - `page: string`: the page whose `## Facts` table now holds the fact. It is
-  absent when the fact is on no page: an `entity` slug that has no page, or a
-  fact with no entity on a source that cannot hold `memory/unattributed`.
+  absent when the fact is on no page: an `entity` slug that has no page, a page
+  a connector writes, or a fact with no entity on a source that cannot hold
+  `memory/unattributed`.
   `remember` never creates an entity page.
 - `visibility`: `world` or `private`, as saved.
 - `persistence: { mode }`: `filesystem` when the write changed a page file,
@@ -457,6 +458,7 @@ Optional response fields; clients must ignore any they do not know.
   has no page to take the fact. `no_repo_configured`: the source has no
   checkout, so the database is its record. `disabled_by_config` and
   `subagent_sandbox`: write-through is off for the brain or for this caller.
+  `connector_page`: the entity is a page a connector writes (see below).
   `held_for: string`: on a source whose pages are canonical in Git, the
   entity a fact was saved for while it has no page; the fact is a row of a
   holding page (`page`) whose `entity` column names it, until maintenance
@@ -464,6 +466,14 @@ Optional response fields; clients must ignore any they do not know.
   or for an entity under a folder access rule its folder's
   `<folder>/memory/unattributed`; under a database-only folder that page has
   no file (`persistence.mode` `database`, `skipped: db_only`).
+
+- `database_only: true` and `note: string`: the fact is in the database and in
+  no file, on purpose. `note` says why, that rebuilding the brain from its files
+  would lose the fact, and that a database backup keeps it; relay it to the
+  user. Sent when `entity` is a page a connector writes (Google, GitHub,
+  meetings, Slack, iMessage, Apple Contacts, published works): gbrain adds no
+  fact to such a page's `## Facts` table. `entity_slug` still names the page,
+  and `recall`, `forget` and `replaces` work as for any fact.
 
 A fact saved for an entity with no page is stored and recalled like any
 other. Where the source's pages are in Git, the reply also carries one

@@ -19,11 +19,11 @@ import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/googl
 import { importFromContent } from '../src/core/import-file.ts';
 import { operations } from '../src/core/operations.ts';
 import { retireConnectorFacts } from '../src/core/persistence/connector-fact-retirement.ts';
-import { CONNECTOR_SOURCE_KINDS, connectorItemKeys } from '../src/core/persistence/connector-kinds.ts';
+import { CONNECTOR_SOURCE_KINDS } from '../src/core/persistence/connector-kinds.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
-import { contact, googleConfig, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { asUserFolder, contact, googleConfig, json, options, settleConnectorWrites, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -70,11 +70,8 @@ async function withBrain(databaseUrl: string | undefined, managed: boolean, run:
           remote, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never, params);
         const unguarded: Brain['unguarded'] = async write => { await setManaged(false); await write(); if (managed) await setManaged(true); };
         await run({ engine, managed, path, stored, unguarded, call, sync, body, file: () => readFileSync(path, 'utf8'), change: () => { generation++; },
-          // A table an earlier version wrote: the folder passes for the user's own while the fact is saved.
           tableRow: async () => {
-            await engine.executeRaw("UPDATE sources SET config = config - 'kind' WHERE id=$1", [SOURCE]);
-            await writeSingleFact(engine, SOURCE, { fact: OLD, kind: 'preference', entity: SLUG, visibility: 'private', provenance: 'chat (synthetic)', remote: false });
-            await engine.executeRaw(`UPDATE sources SET config = config || '{"kind":"google"}'::jsonb WHERE id=$1`, [SOURCE]);
+            await asUserFolder(engine, SOURCE, () => writeSingleFact(engine, SOURCE, { fact: OLD, kind: 'preference', entity: SLUG, visibility: 'private', provenance: 'chat (synthetic)', remote: false }));
             const [row] = await stored(OLD);
             expect(row!.row_num).not.toBeNull();
             expect(readFileSync(path, 'utf8')).toContain(OLD);
@@ -218,8 +215,8 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     if (b.managed) expect(readFileSync(own, 'utf8')).toContain(CLAIM);
   }), 180_000);
 
-  test('every kind of connector page is one, and a page with only part of the marks is not', brain(async b => {
-    if (b.managed) return;
+  if (!managed) test('every kind of connector page is one, and a page with only part of the marks is not', brain(async b => {
+    const { connectorItemKeys } = await import('../src/core/persistence/connector-kinds.ts');
     const { connectorPages } = await import('../src/core/facts/connector-pages.ts');
     for (const kind of CONNECTOR_SOURCE_KINDS) {
       const source = `kind-${kind}`;

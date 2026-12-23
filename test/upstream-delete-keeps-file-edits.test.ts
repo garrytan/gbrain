@@ -13,7 +13,7 @@ import { operations } from '../src/core/operations.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
-import { contact, githubConfig, githubFetch, issueFixture, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { asUserFolder, contact, githubConfig, githubFetch, issueFixture, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -128,7 +128,7 @@ async function put(b: Brain): Promise<void> {
   await op('put_page').handler(local(b), { slug: b.slug, content: readFileSync(b.file, 'utf8'), expected_revision: page!.revision });
 }
 const CHANGED = 'someone changed the text of the page with gbrain, and the file may hold their words';
-const saveFact = (b: Brain) => writeSingleFact(b.engine, b.source, { fact: FACT, kind: 'commitment', entity: b.slug, visibility: 'private', provenance: 'chat (synthetic)', remote: false });
+const saveFact = (b: Brain) => asUserFolder(b.engine, b.source, () => writeSingleFact(b.engine, b.source, { fact: FACT, kind: 'commitment', entity: b.slug, visibility: 'private', provenance: 'chat (synthetic)', remote: false }));
 
 async function printedBy<T>(run: () => Promise<T>): Promise<{ out: T; printed: string[] }> {
   const printed: string[] = [];

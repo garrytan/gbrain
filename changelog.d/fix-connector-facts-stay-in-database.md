@@ -1,0 +1,8 @@
+**A fact about a page a connector writes is kept in the database, not in the page's file.**
+
+### Changed
+- gbrain no longer adds facts to a page that a connector writes: a Google contact, event or mail thread, a GitHub issue, a meeting, a Slack day, an iMessage chat, an Apple contact or a published work. This holds for facts you save and for facts gbrain finds itself. A page you wrote yourself keeps its Facts table.
+- `remember` says so in its reply (`database_only` and `note`). `recall`, `forget` and replacing a fact work as before. Rebuilding a brain from its files loses these facts; a database backup keeps them.
+- A Facts table that such a page already has stays and is still read, and `forget` still strikes its rows. Git history keeps earlier versions of a file.
+
+<!-- behavior-change: connector_page_facts_in_database -->

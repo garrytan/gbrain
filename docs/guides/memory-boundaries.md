@@ -483,7 +483,7 @@ mention after the real fence. Pinned by `test/fence-marker-code-context.test.ts`
 
 <a id="full-backup"></a>
 Markdown export is a portable view of pages, **not a full database backup**.
-DB-only facts and pages (extract receipts included), revision history, the belief ledger (what the brain
+DB-only facts and pages (extract receipts included, and [facts about pages a connector writes](entity-scoped-facts.md#facts-about-connector-pages)), revision history, the belief ledger (what the brain
 had recorded, and when; `gbrain beliefs`), withdrawal state, jobs, settings,
 and authentication records may not be recoverable from Markdown. On a brain with
 several sources or members, an import of an export puts every page in one source

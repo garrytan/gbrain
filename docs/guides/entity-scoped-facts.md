@@ -103,6 +103,25 @@ slug that has no page, still saves and still shows up in question recall, but
 it has no file to live in: its only copy is in the database
 ([where your memory lives](where-your-memory-lives.md)). Create the page first.
 
+<a id="facts-about-connector-pages"></a>
+A fact about a page a connector writes is also in the database only. These are
+the contacts, events and mail threads of Google, GitHub issues and pull
+requests, meetings, Slack days, iMessage chats, Apple Contacts and published
+works. The connector rewrites such a page from the service, so gbrain adds no
+facts to its text or its file. This holds for facts you save and for facts
+gbrain finds itself.
+
+- The reply says so: `database_only: true` and a `note`. `recall`, `forget` and
+  a replacement work as usual.
+- Rebuilding the brain from its files loses these facts. A
+  [database backup](memory-boundaries.md#full-backup) keeps them. After a
+  rebuild gbrain can also find a claim again that you had forgotten, if the
+  source still states it.
+- A `## Facts` table that an earlier version put on such a page stays, and is
+  still read. `forget` and a replacement strike its rows as before. Git history
+  keeps the old text of a file, also after a purge.
+- To have a fact in a file, save it about a page you wrote yourself.
+
 The reply tells you when that happened. A fact that landed on a page names it
 in `page`. A fact saved for an entity with no page has no `page`, and its
 `write_through` reads `{"written": false, "skipped": "entity_page_missing"}`;
