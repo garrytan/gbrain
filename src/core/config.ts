@@ -550,6 +550,8 @@ export interface GBrainConfig {
      * Local CLI callers (`ctx.remote === false`) bypass the gate entirely.
      */
     publish_skills?: boolean;
+    /** Lets connections granted only `skills_read` read the published skills. Default OFF everywhere; needs `publish_skills` too. */
+    skills_only_access?: boolean;
     /**
      * Gate for the `advisor` op over a REMOTE transport (#2180). Separate from
      * `publish_skills` because the advisor exposes operational diagnostics
@@ -1684,6 +1686,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // MCP skill-catalog publishing (PR1)
   'mcp.publish_skills',
   'mcp.publish_skills_prompted',
+  'mcp.skills_only_access', // connections granted only skills_read; default off, needs mcp.publish_skills too
   'mcp.skills_dir',
   // MCP advisor publishing (#2180): separate gate from publish_skills because
   // the advisor exposes operational diagnostics (version/jobs/key presence),

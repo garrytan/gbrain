@@ -120,6 +120,10 @@ denies immediately with the machine-readable detail
 `config_key=mcp.publish_skills`. A failed gate READ during tools/list
 resolves to hidden (fail-closed consent posture), never a failed list.
 
+A connection granted only `skills_read` needs a second switch,
+`mcp.skills_only_access`, before it is listed or served anything
+([skills-only access](../guides/shared-brain-skills.md#turn-skills-only-access-on-or-off)).
+
 ## Move 2 — rescope a client's surface
 
 ```bash

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { opError, type OperationContext, type OperationError } from '../ops/contract.ts';
-import { readFix, scopeDeniedError } from '../ops/op-fix.ts';
+import { hostFix, readFix, scopeDeniedError } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { policyFix } from './fixes.ts';
 import { localFederatedScope, sourceScopeOpts } from '../ops/context.ts';
@@ -52,6 +52,15 @@ function accessGone(ctx: OperationContext, message: string, suggestion: string, 
   return skillsReadOnly(ctx.auth?.scopes)
     ? opError('skill_revoked', message, suggestion, { legacy_error: 'permission_denied', fix })
     : opError('permission_denied', message, suggestion, { fix });
+}
+/** A connection whose only live way in is `skills_read` reads nothing until the owner turns `mcp.skills_only_access` on. */
+async function assertSkillsOnlyAccess(ctx: OperationContext, scopes: readonly string[]): Promise<void> {
+  if (!skillsReadOnly(scopes)) return;
+  const { readPublishGate, SKILLS_ONLY_ACCESS_KEY } = await import('../../mcp/publish-gates.ts');
+  if (await readPublishGate(ctx.engine, ctx.config, SKILLS_ONLY_ACCESS_KEY)) return;
+  throw opError('skill_revoked', 'This brain does not share skills with skills-only connections.',
+    `The brain owner has not enabled ${SKILLS_ONLY_ACCESS_KEY}, so a connection granted only skills_read sees no skills. Ask the user whether the owner wants to share them; only the brain host can turn it on.`,
+    { legacy_error: 'permission_denied', fix: hostFix(ctx, ['gbrain', 'config', 'set', SKILLS_ONLY_ACCESS_KEY, 'true'], 'Lets connections granted only skills_read read the published skills their sources and policies already allow.', { consent: ['egress'] }) });
 }
 function intersect(original: string[], live: string[]): string[] { return original.filter(v => live.includes(v)); }
 
@@ -185,6 +194,7 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
     liveOperations = auth.allowedOperations == null ? currentOperations : currentOperations == null ? auth.allowedOperations : intersect(auth.allowedOperations, currentOperations);
     liveSources = parsed.allowedSources ?? [parsed.sourceId];
   }
+  await assertSkillsOnlyAccess(ctx, liveScopes);
   const liveSlugFence = await ctx.engine.readWriterSlugFence(auth.principal);
   liveSources = (await filterOwnerOnlySkillSources(ctx, liveSources, callerMemberId, liveSlugFence != null)) ?? liveSources;
   const scope = sourceScopeOpts(ctx);

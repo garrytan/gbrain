@@ -26,7 +26,7 @@ export function createSkillResources(engine: BrainEngine, context: () => Promise
     if (opts.remote === false) return true;
     if (op.localOnly || !opAllowedForBoundClient(opts.auth, op)) return false;
     if (opts.auth ? !operationScopesAllowed(opts.auth.scopes, op) : opts.transport !== 'stdio' || Boolean(op.requiredScopes?.length)) return false;
-    return !(await disabledOpsForPublishGates(engine, opts.config ?? tryLoadConfig())).has(name);
+    return !(await disabledOpsForPublishGates(engine, opts.config ?? tryLoadConfig(), { auth: opts.auth })).has(name);
   }
   async function call<T>(name: string, params: Record<string, unknown>, opts: DispatchOpts): Promise<T> {
     if (!await permitted(name, opts)) throw new McpError(ErrorCode.InvalidParams, 'Unknown or unavailable skill resource');

@@ -13,7 +13,7 @@ import {
 
 import { redactPgUrl } from '../core/url-redact.ts';
 import { isDefaultSurfaceKey } from '../core/mcp-registration.ts';
-import { PUBLISH_GATE_KEYS } from '../mcp/publish-gates.ts';
+import { PUBLISH_GATE_KEYS, SKILLS_ONLY_ACCESS_KEY } from '../mcp/publish-gates.ts';
 import { isConsentConfigKey, setConsentPreapproval, unsetConsentPreapproval } from '../core/consent-preapproval.ts';
 import { WRITER_ADMIN_LOCK_KEY } from '../core/persistence/admin-contract.ts';
 import { CONFIG_SUBCOMMANDS, ROUTERS, subcommandHelpRequested } from '../cli/subcommands.ts';
@@ -999,7 +999,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     // Publish-gate keys (#5358) are DB-authoritative too: readPublishGate
     // resolves DB > file, so a file-first answer would print a stale mirror
     // while the gate already hides the tools.
-    const dbAuthoritative = MEMORY_DUAL_PLANE_KEYS.has(key) || key === BRAIN_AUDIENCE_KEY || (PUBLISH_GATE_KEYS as ReadonlySet<string>).has(key);
+    const dbAuthoritative = MEMORY_DUAL_PLANE_KEYS.has(key) || key === BRAIN_AUDIENCE_KEY || key === SKILLS_ONLY_ACCESS_KEY || (PUBLISH_GATE_KEYS as ReadonlySet<string>).has(key);
     // File-plane keys have no DB reader: a DB row is a stale pre-routing
     // write, never the answer (#5489).
     const fileOnly = isFilePlaneDottedKey(key);

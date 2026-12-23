@@ -310,7 +310,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     const detachedConfig: string[] = [];
     const config: GBrainConfig = { ...rebaseManagedConfig(state.config, metadata.original_root, root, metadata.managed_paths, detachedConfig), engine: 'pglite', database_path: join(root, '.gbrain', 'brain.pglite') };
     if (sharedSkills) {
-      config.mcp = { ...config.mcp, publish_skills: false };
+      config.mcp = { ...config.mcp, publish_skills: false, skills_only_access: false };
       detachedConfig.push(`${mode === 'recovery' ? 'Recovered the persistent brain identity under operator attestation; external exclusion of the old service remains operator-required and unverified' : 'Restored as a new independent brain'}: archived credentials and enrollments are revoked, publication is disabled, and canonical owners are detached. Review content and policies, claim restored paths through trusted source administration, revalidate writer quiescence, and issue new credentials before publishing. Stale backups cannot establish current revocations or withdrawals.`);
     }
     delete config.database_url;

@@ -70,7 +70,7 @@ export async function quarantineSharedSkillRestore(tx: BrainEngine, restoreId: s
   const state = await tx.executeRaw('UPDATE shared_skill_state SET token_secret=$1,serving_epoch=$2::uuid WHERE singleton=1 RETURNING singleton', [randomBytes(32).toString('hex'), randomUUID()]);
   if (state.length !== 1) throw new AgentInstallError('invalid_backup', 'The archived shared brain has no serving identity.');
   await tx.executeRaw("UPDATE shared_skill_policies SET epoch=gen_random_uuid(),policy=policy||'{\"enabled\":false,\"allow_follow\":false}'::jsonb,updated_at=now()");
-  await tx.executeRaw("INSERT INTO config(key,value) VALUES('mcp.publish_skills','false') ON CONFLICT(key) DO UPDATE SET value='false'");
+  await tx.executeRaw("INSERT INTO config(key,value) VALUES('mcp.publish_skills','false'),('mcp.skills_only_access','false') ON CONFLICT(key) DO UPDATE SET value='false'");
   await tx.executeRaw('UPDATE shared_skill_members SET active=false,epoch=epoch+1,desired_view=NULL,acknowledged_view=NULL');
   await tx.executeRaw('UPDATE shared_skill_revision_leases SET expires_at=LEAST(expires_at,now())');
   await tx.executeRaw('UPDATE access_tokens SET revoked_at=COALESCE(revoked_at,now())');

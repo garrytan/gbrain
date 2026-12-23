@@ -74,6 +74,7 @@ export async function seed(engine: BrainEngine, dir: string, fixture: SkillsRead
   });
   await write(engine, 'UPDATE shared_skill_state SET serving_epoch=$1::uuid', [fixture.brain.serving_epoch]);
   await engine.setConfig('mcp.publish_skills', 'true');
+  await engine.setConfig('mcp.skills_only_access', 'true');
   for (const source of fixture.brain.sources) {
     await write(engine, 'INSERT INTO sources(id,name,incarnation,config) VALUES($1,$1,$2::uuid,$3::text::jsonb)',
       [source.source_id, source.source_incarnation, JSON.stringify({ owner_only: source.owner_only })]);
@@ -137,8 +138,8 @@ export async function hideHead(engine: BrainEngine, name: string): Promise<void>
   await publish(engine, s, randomUUID(), { ...row!.metadata, audience: ['oauth_client:nobody'], file_policy: [{ file_class: 'prose', audience: ['oauth_client:nobody'] }] }, row!.files.map(f => ({ ...f, audience: ['oauth_client:nobody'] })));
 }
 /** Publishes a changed SKILL.md over a skill for the same audience, leaving the old revision retained. Returns the new head's pin fields. */
-export async function republish(engine: BrainEngine, name: string, change: (metadata: any) => any = m => m): Promise<{ revision: string; content_digest: string }> {
-  const s = skill(name); const revision = randomUUID();
+export async function republish(engine: BrainEngine, name: string, change: (metadata: any) => any = m => m, source?: string): Promise<{ revision: string; content_digest: string }> {
+  const s = skill(name, source); const revision = randomUUID();
   const [row] = await engine.executeRaw<{ metadata: any; files: StoredSkillFile[] }>('SELECT r.metadata,r.files FROM shared_skill_heads h JOIN shared_skill_revisions r USING(source_id,source_incarnation,pack_id,name,revision) WHERE h.name=$1 AND h.source_id=$2', [name, s.source_id]);
   const files = row!.files.map(file => {
     if (file.path !== `skills/${name}/SKILL.md`) return file;

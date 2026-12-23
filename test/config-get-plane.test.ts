@@ -182,7 +182,7 @@ describe('#5358 — config get resolves publish-gate keys the way the runtime ga
     expect(errs.join('\n')).toContain('file mirror (no DB row)');
   });
 
-  test.each(gateKeys)('%s: config get reports the value the runtime gate resolves when the planes differ', async (key) => {
+  test.each([...gateKeys, 'mcp.skills_only_access'])('%s: config get reports the value the runtime gate resolves when the planes differ', async (key) => {
     const leaf = key.slice('mcp.'.length);
     writeFileConfig({ engine: 'pglite', mcp: { [leaf]: true } });
     const db = { [key]: 'false' };

@@ -64,7 +64,7 @@ beforeAll(async () => {
   mkdirSync(join(root, '.gbrain'), { recursive: true });
   mkdirSync(join(root, 'memory'));
   writeFileSync(join(root, 'memory', 'note.md'), '# Private memory\nPreserve this source.\n');
-  writeFileSync(join(root, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(root, '.gbrain', 'brain.pglite'), mcp: { publish_skills: true } }));
+  writeFileSync(join(root, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(root, '.gbrain', 'brain.pglite'), mcp: { publish_skills: true, skills_only_access: true } }));
   writeInstallReceipt({ format_version: 1, installation_id: randomUUID(), root, harness: 'grok-bot', source_id: 'default',
     database_path: join(root, '.gbrain', 'brain.pglite'), state: 'ready', initialized: true, adopted: false, managed_paths: ['memory'],
     owned_files: {}, native: { skill_id: 'old-native-id', routine_id: 'old-routine', verification: 'unverified' },
@@ -77,6 +77,7 @@ beforeAll(async () => {
     await activateSharedSkillPersistence(engine, { confirmQuiesced: true });
     localRegistration = await registerLocalWriter(engine, 'cli');
     await engine.setConfig('mcp.publish_skills', 'true');
+    await engine.setConfig('mcp.skills_only_access', 'true');
     ({ incarnation } = (await engine.executeRaw<{ incarnation: string }>("SELECT incarnation FROM sources WHERE id='default'"))[0]);
     const { policy_epoch } = await setSharedSkillPolicy(local(engine), 'default', policy, null);
     await engine.transaction(async tx => {
@@ -249,6 +250,7 @@ test('explicit recovery CLI preserves brain identity but revokes old service aut
     expect((await engine.executeRaw('SELECT * FROM persistence_host_bindings')).length).toBe(0);
     expect((await engine.executeRaw('SELECT * FROM persistence_source_bindings')).length).toBe(0);
     expect(await engine.getConfig('mcp.publish_skills')).toBe('false');
+    expect(await engine.getConfig('mcp.skills_only_access')).toBe('false');
     expect(await engine.executeRaw('SELECT writer_protocol_floor,skill_bundles_enabled FROM persistence_brain')).toEqual([{ writer_protocol_floor: 2, skill_bundles_enabled: false }]);
     expect((await engine.executeRaw('SELECT * FROM shared_skill_revisions')).length).toBe(3);
     expect((await engine.executeRaw("SELECT * FROM facts WHERE fact='Private fixture fact'")).length).toBe(1);

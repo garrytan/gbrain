@@ -2,6 +2,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { AuthInfo } from '../core/ops/contract.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
+import { SKILLS_READ_OPERATIONS, skillsReadOnly } from '../core/scope.ts';
 import { wakeshiftPublished } from '../core/wakeshift/config.ts';
 import {
   EPISODE_QUERY_OP_NAME,
@@ -25,12 +26,18 @@ export const PUBLISH_GATE_KEYS: ReadonlySet<PublishGateKey> = new Set(
   OPERATION_MANIFEST.flatMap(op => (op.publishGateKey && op.publishGateKey !== 'mcp.publish_wakeshift' ? [op.publishGateKey] : [])),
 );
 
+/**
+ * Lets connections granted only `skills_read` list and read published skills. Off unless the owner set it to exactly
+ * `true`; `mcp.publish_skills` must be on too. No install, upgrade or restore turns it on.
+ */
+export const SKILLS_ONLY_ACCESS_KEY = 'mcp.skills_only_access';
+
 const STDIO_DEFAULT_ON: ReadonlySet<PublishGateKey> = new Set<PublishGateKey>(['mcp.publish_advisor']);
 
 export async function readPublishGate(
   engine: BrainEngine,
   config: GBrainConfig | null | undefined,
-  key: PublishGateKey,
+  key: PublishGateKey | typeof SKILLS_ONLY_ACCESS_KEY,
   transport?: string,
 ): Promise<boolean> {
   if (key === 'mcp.publish_wakeshift') return wakeshiftPublished();
@@ -41,12 +48,12 @@ export async function readPublishGate(
   } catch {
     readFailed = true;
   }
-  if (readFailed && key === EPISODES_PUBLISH_GATE_KEY) return false;
+  if (readFailed && (key === EPISODES_PUBLISH_GATE_KEY || key === SKILLS_ONLY_ACCESS_KEY)) return false;
   if (dbVal != null) return dbVal === 'true';
   const mcp = config?.mcp as Record<string, unknown> | undefined;
   const fileVal = mcp?.[key.slice('mcp.'.length)];
   if (typeof fileVal === 'boolean') return fileVal;
-  return !readFailed && transport === 'stdio' && STDIO_DEFAULT_ON.has(key);
+  return !readFailed && transport === 'stdio' && (STDIO_DEFAULT_ON as ReadonlySet<string>).has(key);
 }
 
 export async function disabledOpsForPublishGates(
@@ -71,6 +78,9 @@ export async function disabledOpsForPublishGates(
     if (op.name === EPISODE_QUERY_OP_NAME && enforceEpisodeCaller && !episodesCallerEligible(opts.auth, opts)) {
       disabled.add(op.name);
     }
+  }
+  if (skillsReadOnly(opts.auth?.scopes) && !await readPublishGate(engine, config, SKILLS_ONLY_ACCESS_KEY)) {
+    for (const name of SKILLS_READ_OPERATIONS) disabled.add(name);
   }
   return disabled;
 }

@@ -137,7 +137,7 @@ node scripts/shared-skills-package/proof.mjs --install
 | Permission | What it permits | What it does not permit |
 | --- | --- | --- |
 | `read` plus discovery operation access | Read published content in permitted sources | Enrollment or editing |
-| `skills_read` (profile `skills-reader`) | `list_skills`, `get_skill` and `get_skill_asset` with `schema_version: 2` and the current revision, named exactly, in granted sources | Any memory, connector, write or admin operation, enrollment, or running what a skill describes |
+| `skills_read` (profile `skills-reader`) | `list_skills`, `get_skill` and `get_skill_asset` with `schema_version: 2` and the current revision, named exactly, in granted sources | Any memory, connector, write or admin operation, enrollment, or running what a skill describes. Nothing at all until the owner turns on `mcp.skills_only_access` |
 | `skills_member_self` plus `read` and membership operation access | Join, sync, acknowledge delivery, and leave this principal's membership | Memory writes, editing, or another principal's membership |
 | `skill_editor` plus `write` and explicit `put_skill`/`delete_skill` operation access | Publish permitted skill revisions within source and slug fences | Widening the disclosure or follow policy |
 | `skill_publisher` plus `admin` and explicit policy operation access | Inspect policy with `get_skill_policy`; approve classes, audiences, requirements, and following with `set_skill_policy` | Automatic execution or implicit editor authority |
@@ -162,6 +162,24 @@ means the current revision, so adding `read` never brings a withdrawn skill back
 These named scopes are explicit capabilities, not consequences of `admin` or
 ordinary memory-write access. Standard profiles do not add editor or publisher
 authority, including `operator` and `full`.
+
+### Turn skills-only access on or off
+
+A connection granted only `skills_read` sees no skill and no skill tool until
+the brain owner turns on `mcp.skills_only_access`. It is off on new and upgraded
+brains, and off when it is unset, unreadable or anything but `true`. It does not
+affect connections that hold `read`. `mcp.publish_skills` must be on too, because
+it covers every remote connection; new brains start with it on.
+
+```bash
+gbrain config set mcp.skills_only_access true    # false turns it off again
+```
+
+Both directions apply to the next request, with no restart. While it is off,
+every skill read from such a connection answers `skill_revoked`, whatever it
+asked for, and a client that caches the catalog drops it. Turning it off cannot
+take back text a connection has already read. Restoring a backup of a brain with
+shared skills turns it off.
 
 `mcp.publish_skills` remains the outer remote-publication gate. Migration keeps
 an explicit false disabled, maps true to previously approved SKILL.md prose
