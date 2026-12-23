@@ -88,8 +88,9 @@ removes its row, because the page is the system of record for timeline rows.
 A remote `put_page` never deletes a page's private Facts rows or rewords their claims, the brain owner's included:
 a stored private row its content leaves out comes back, a row it rewords is kept beside the new text, and a row written
 with the same number and claim takes the other cells it writes. So a writer that cannot see those rows cannot lose them,
-whichever view it read, unless either Facts fence fails to parse cleanly: then nothing is merged, rows the content leaves
-out can be lost, and the server logs a warning. The owner withdraws or replaces a claim by naming its row: `recall`
+whichever view it read. When gbrain cannot read the stored Facts table (one damaged row is enough), reads leave the whole
+table out, so a save that does not carry it is [refused](write-refusals.md#unreadable_facts_table) and changes nothing.
+A save whose own Facts table cannot be read is refused when it would drop a stored private row. The owner withdraws or replaces a claim by naming its row: `recall`
 with `entity: <slug>` and `source_id` looks up the facts filed under that entity with their ids,
 `forget_fact` withdraws one along with every row of that entity stating the same claim, and a `put_page` that
 adds a new `private` row with a different statement adds its replacement. `forget_fact` refuses a fact on or
@@ -498,8 +499,11 @@ and verify a restore into a separate location:
   `gbrain init --url <new database>` under a separate `GBRAIN_HOME` then opens it with its
   sources, members, tokens, folder rules and facts. `gbrain backup create` refuses on Postgres.
   The restored brain's sources still name the original's content folders, so keep
-  only one of the two brains writing to them. See [embedding migrations](../embedding-migrations.md)
-  for a quiesced dump with service files that keep the password off the command line.
+  only one of the two brains writing to them. For a planned server cutover using a fresh,
+  quiesced dump (including updating or removing `GBRAIN_DIRECT_DATABASE_URL`), follow
+  [Moving between Postgres servers](move-to-postgres.md#moving-between-postgres-servers);
+  for inspecting or rehearsing an older backup copy alongside a live brain, see
+  [embedding migrations](../embedding-migrations.md#postgresql-dump-into-a-separate-newly-created-database).
 
 Treat database backups as sensitive. See the [system-of-record contract](../architecture/system-of-record.md).
 
@@ -513,9 +517,11 @@ text, just as it keeps the file's earlier contents. Purge records those commits
 so no later sync stores the reason again ([purge and
 reasons](page-history.md#purge-and-reasons)).
 
-`forget` **expires**: the fact stops being recalled, cannot be saved again in
-the same source and visibility, and its row is struck in the page's Markdown.
-The text stays in the row, the file, page history and backups.
+`forget` **expires**: the fact stops being recalled, and its row is struck in
+the page's Markdown. No extraction saves the claim again in that source,
+whatever visibility it would give it, and `remember` refuses it at the
+visibility it was forgotten at. The text stays in the row, the file, page
+history and backups.
 
 The struck rows are written first: every page file that carries the claim is
 published in one write (one Git commit on a source that commits through
@@ -528,12 +534,14 @@ can save that claim again until it is forgotten there. A fact saved without an
 entity is a row of the `memory/unattributed` page, so its withdrawal has a file
 too.
 
-Automatic extraction (sync import, `put_page`, `extract_facts`, the sweep)
-skips a candidate whose exact claim was forgotten in that source and visibility
+Automatic extraction (sync import, `put_page`, `extract_facts`, conversation
+pages, the sweep) skips a candidate whose exact claim was forgotten in that
+source, at either visibility,
 and still saves the other facts it found about the same entity; the entity and
 completion write receipts and the extraction result count the skips as
 `withdrawn_skipped`, and a group of only forgotten claims completes with nothing
-inserted. Explicitly remembering the forgotten claim still refuses with
+inserted. A conversation page whose new extraction finds only such claims keeps
+the facts it already had. Explicitly remembering the forgotten claim still refuses with
 `fact_withdrawn`, and a purge tombstone still refuses the whole write with
 `purged_content`. A claim forgotten after an extraction's facts were prepared
 refuses that entity's write with `revision_conflict` and a detail naming the
@@ -561,8 +569,9 @@ What one purge does, in one transaction:
   visibility and entity (`--all-subjects`: every entity), and verbatim take
   copies (consolidated takes, takes with the same claim);
 - drops the row (not a strike) from the page's facts or takes fence, from the
-  stored page body and from every saved page version, then rebuilds that page's
-  chunks; the canonical file is rewritten by the owner and committed as
+  stored page body and from every saved page version, and leaves every other
+  line there as it is (a note that quotes the claim stays, and the receipt lists
+  the page), then rebuilds that page's chunks; the canonical file is rewritten by the owner and committed as
   `gbrain: purge fact <hash8>` (no claim text in the commit). A purge of a
   fact held on a holding page (`memory/unattributed`, or a folder's
   `<folder>/memory/unattributed`) for an entity with no page also drops every
@@ -579,9 +588,11 @@ What one purge does, in one transaction:
   derivers record) and marks them `needs_rederive`; the receipt reports them as
   `retained_inactive`, not as removed text;
 - records a text-free tombstone: the claim's fingerprint, its source,
-  visibility, entity, request id and reason. Any later write of the same
-  normalized claim is refused with `purged_content`, and a stale file, re-sync
-  or revert drops the row on import. The tombstone applies to the whole brain:
+  visibility, entity, request id and reason. Remembering or extracting the same
+  normalized claim later is refused or skipped at either visibility
+  (`purged_content`), and a stale file, re-sync or revert drops the purged row
+  on import. A row with the other visibility is a separate fact that the purge
+  did not remove, so an import keeps it. The tombstone applies to the whole brain:
   it refuses a member's save on its own member page too, even when that member
   could never read the purged fact, so a member who saves matching text learns
   that a purge exists.
