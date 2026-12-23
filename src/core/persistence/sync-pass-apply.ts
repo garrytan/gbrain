@@ -452,7 +452,17 @@ async function resolveTombstoneRenameTargets(
   };
   const undoes = async (candidate: TombstoneCandidate, originPath: string) => {
     const livePageId = leavingByPath.get(originPath)?.pageId;
-    return candidate.tombstoneId != null && livePageId != null && await undoesRename(engine, level, candidate.tombstoneId, livePageId);
+    if (candidate.tombstoneId == null || livePageId == null || !await undoesRename(engine, level, candidate.tombstoneId, livePageId)) return false;
+    let destDirty = candidate.entry.result.cls === 'dirty';
+    if (!destDirty && level.mode === 'committed' && !level.strict) {
+      const dirty = await probeCommittedPathDirtiness(level, candidate.entry);
+      destDirty = dirty !== null && !CLEAN_TOMBSTONE_DIRTY.has(dirty);
+    }
+    if (destDirty) {
+      const orig = leavingByPath.get(originPath);
+      if (orig) { confirmedOrigins.add(originPath); settleAs(orig, { settled: false, action: 'hold', classAction: 'repair' }); }
+    }
+    return true;
   };
   const claimedOrigins = new Set<string>();
   const isEligibleCandidate = (candidate: TombstoneCandidate): boolean => {

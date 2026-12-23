@@ -58,6 +58,8 @@ export interface SyncEntry { path: string; sourcePath: string; action: 'import' 
   identityHead?: string;
   /** #5565: a deleted file no page records as its origin; its slug's page keeps another origin, so the deletion is a fenced no-op. */
   unownedDeletion?: boolean;
+  /** #13015: delete of a live page superseded by an undone rename; automatic purge holds it even with a live content twin. */
+  keepWithTwin?: boolean;
   /** G3: a strict source's entry; the freeze reads its commit alone and publication never compares the working tree. */
   committedOnly?: true;
   /** #5988: a held rename destination whose source page changed since the rename was recorded; the freeze screen holds it as `rename_held`. */

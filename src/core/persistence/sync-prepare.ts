@@ -98,6 +98,8 @@ export interface SyncIntent extends Record<string, unknown> {
   lineEndingOnly?: boolean;
   /** #5565: the deleted file is no page's origin; publication only re-proves that and commits a no-op. */
   unownedDeletion?: boolean;
+  /** #13015: delete of a live page superseded by an undone rename; automatic purge holds it even with a live content twin. */
+  keepWithTwin?: boolean;
   /** GBRA-133: a held committed deletion `sync.apply_held_deletions` proved: the deleting commit and the blob the page equals. */
   heldDeletion?: { commit: string; blob_oid: string };
   /** G3: a strict source's import or deletion, frozen from its commit alone: publication does not compare the working tree. */

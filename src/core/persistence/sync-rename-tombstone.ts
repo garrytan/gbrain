@@ -124,10 +124,10 @@ async function moveTombstoneOwnedStores(
         SELECT $5, p.id::text, jsonb_build_array(jsonb_build_object(
           'source_id', p.source_id, 'incarnation', sdr.source_incarnation::text, 'page_id', p.id,
           'slug', $3::text, 'source_path', $6::text, 'request_id', sdr.request_id::text, 'deleted_at', p.deleted_at
-        )), now()
+        ) || CASE WHEN sdr.keep_with_twin THEN jsonb_build_object('keep_with_twin', true) ELSE '{}'::jsonb END), now()
         FROM pages p
         JOIN LATERAL (
-          SELECT r.source_incarnation, r.request_id
+          SELECT r.source_incarnation, r.request_id, r.intent->>'keepWithTwin' = 'true' AS keep_with_twin
           FROM persistence_requests r
           WHERE r.source_id = p.source_id AND r.slug = $2 AND r.page_id = p.id
             AND r.intent IS NOT NULL AND NOT r.compacted AND r.state = 'committed'

@@ -451,7 +451,13 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     const held = await matchHeldRename(entry);
     const matched = held ? null : await matchLiveRename(entry);
     if (!held && !matched) return { status: 'none' };
-    if (await undoesRename(engine, level, tombstoneId, (held?.renameFrom ?? held?.renameHeld ?? matched?.gone ?? matched?.deferred)!.pageId!)) return { status: 'none' };
+    const undoneOriginId = (held?.renameFrom ?? held?.renameHeld ?? matched?.gone ?? matched?.deferred)!.pageId!;
+    if (await undoesRename(engine, level, tombstoneId, undoneOriginId)) {
+      const originDel = deletes.find(d => d.pageId === undoneOriginId);
+      const delEntry = originDel ? deleteEntries.get(originDel.path) : undefined;
+      if (delEntry) delEntry.keepWithTwin = true;
+      return { status: 'none' };
+    }
     if (matched?.deferred) return { status: 'deferred', origin: matched.deferred, reserved: matched.reserved };
     if (held) {
       if (await hasExactPageAccessRestriction(engine, level.sourceId, slug, purgedSlug(slug, tombstoneId))) {

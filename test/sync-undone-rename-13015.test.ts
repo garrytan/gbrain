@@ -161,4 +161,103 @@ for (const backend of testBackends()) describe(`${backend}: an undone rename bri
     await b.git('mv', NEW, OLD); await b.land();
     expect(await b.kept('notes/old')).toEqual({ id: other, raw: 1, grades: 1 });
   }), 240_000);
+
+  const attachRaw = async (b: Brain, slug: string, source: string) => {
+    await b.engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await b.engine.executeRaw(`INSERT INTO raw_data (page_id, source, data) SELECT id, $2, '{"kept":1}' FROM pages WHERE slug=$1 AND deleted_at IS NULL`, [slug, source]);
+    await b.engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+  };
+  const survivedById = async (b: Brain, id: number) => (await b.engine.executeRaw<{ n: number; raw: number; grades: number }>(
+    'SELECT (SELECT count(*)::int FROM pages WHERE id=$1) AS n, (SELECT count(*)::int FROM raw_data WHERE page_id=$1) AS raw, (SELECT count(*)::int FROM takes WHERE page_id=$1 AND resolved_outcome) AS grades', [id]))[0]!;
+
+  test('working-tree deletion at baseline does not misclassify an earlier rename as an undo (working-tree and committed)', brain({ [OLD]: PLAN }, async b => {
+    const plan = await idOf(b, 'notes/old');
+    await b.git('mv', OLD, NEW); await b.land();
+    b.write(OLD, OTHER); await b.land();
+    await b.git('rm', '-q', OLD); await b.sync({ workingTree: true });
+    await b.git('mv', NEW, OLD);
+    expect(await b.sync({ workingTree: true })).toMatchObject({ renamed: 1, deleted: 0 });
+    expect(await b.kept('notes/old')).toEqual({ id: plan, raw: 1, grades: 1 });
+  }), 240_000);
+
+  test('working-tree deletion at baseline followed by committed rename back keeps the renamed page', brain({ [OLD]: PLAN }, async b => {
+    const plan = await idOf(b, 'notes/old');
+    await b.git('mv', OLD, NEW); await b.land();
+    b.write(OLD, OTHER); await b.land();
+    await b.git('rm', '-q', OLD); await b.sync({ workingTree: true });
+    await b.git('mv', NEW, OLD); await b.commit();
+    expect(await b.sync()).toMatchObject({ renamed: 1, deleted: 0 });
+    expect(await b.kept('notes/old')).toEqual({ id: plan, raw: 1, grades: 1 });
+  }), 240_000);
+
+  test('reusing an intermediate path after the original note moved away is not treated as an undo', brain({ [OLD]: PLAN, [NEW]: OTHER }, async b => {
+    const BRAND_NEW = note('Brand new', 'An unrelated note that reused notes/new.md later.');
+    await b.git('mv', '-f', OLD, NEW); await b.land();
+    await b.git('mv', NEW, NEWER); await b.land();
+    b.write(NEW, BRAND_NEW); await b.land();
+    const fresh = await idOf(b, 'notes/new');
+    await attachRaw(b, 'notes/new', 'fresh');
+    await b.git('mv', NEW, OLD); await b.commit();
+    expect(await b.sync()).toMatchObject({ renamed: 1, deleted: 0 });
+    expect(await b.kept('notes/old')).toEqual({ id: fresh, raw: 1, grades: 0 });
+  }), 240_000);
+
+  test('a newer note created with different text and later edited to match a deleted note is not treated as a copy undo', brain({ [OLD]: PLAN }, async b => {
+    await b.git('rm', '-q', OLD); await b.land();
+    b.write(NEW, OTHER); await b.land();
+    const fresh = await idOf(b, 'notes/new');
+    await attachRaw(b, 'notes/new', 'converged');
+    b.write(NEW, PLAN); await b.land();
+    await b.git('mv', NEW, OLD); await b.commit();
+    expect(await b.sync()).toMatchObject({ renamed: 1, deleted: 0 });
+    expect(await b.kept('notes/old')).toEqual({ id: fresh, raw: 1, grades: 0 });
+  }), 240_000);
+
+  test('a newer note created with different text in Git then edited to match before first sync is not treated as a copy undo', brain({ [OLD]: PLAN }, async b => {
+    await b.git('rm', '-q', OLD); await b.land();
+    b.write(NEW, OTHER); await b.commit();
+    b.write(NEW, PLAN); await b.land();
+    const fresh = await idOf(b, 'notes/new');
+    await attachRaw(b, 'notes/new', 'unsynced-converged');
+    await b.git('mv', NEW, OLD); await b.commit();
+    expect(await b.sync()).toMatchObject({ renamed: 1, deleted: 0 });
+    expect(await b.kept('notes/old')).toEqual({ id: fresh, raw: 1, grades: 0 });
+  }), 240_000);
+
+  test('genuine copy undo and upgrade undo both keep records saved on the superseded live page out of automatic purge', brain({ [OLD]: PLAN }, async b => {
+    const old = await idOf(b, 'notes/old');
+    await b.git('rm', '-q', OLD); await b.land();
+    b.write(NEW, PLAN); await b.land();
+    const live = await idOf(b, 'notes/new');
+    await attachRaw(b, 'notes/new', 'later');
+    await b.git('mv', NEW, OLD); await b.land();
+    expect(await b.kept('notes/old')).toEqual({ id: old, raw: 1, grades: 1 });
+    expect(await survivedById(b, live)).toEqual({ n: 1, raw: 1, grades: 0 });
+  }), 240_000);
+
+  test('upgrade undo preserves added records on both the revived page and the superseded live page (remote=true)', brain({ [OLD]: PLAN, [NEW]: OTHER }, async b => {
+    const old = await idOf(b, 'notes/old'), newer = await idOf(b, 'notes/new'), client = `remote-${randomUUID()}`;
+    await damagedByOlderGbrain(b, PLAN);
+    await attachRaw(b, 'notes/new', 'post-upgrade');
+    await b.git('mv', NEW, OLD); await b.commit();
+    await b.engine.executeRaw(`INSERT INTO oauth_clients (client_id, client_name, client_secret_hash, scope, source_id, allowed_operations)
+      VALUES ($1, 'example-remote', 'test-only', 'admin', 'default', ARRAY['submit_job'])`, [client]);
+    const ctx = { engine: b.engine, remote: true, sourceId: 'default', auth: { clientId: client, principal: { kind: 'oauth_client', id: client }, scopes: ['admin'], sourceId: 'default', allowedOperations: ['submit_job'] } } as unknown as OperationContext;
+    const job = await prepareRemoteJob(ctx, 'sync', { noPull: true });
+    expect(await withSubmissionAuthority(job.authority, () => b.sync(job.data as object))).toMatchObject({ renamed: 0, deleted: 1 });
+    expect(await b.kept('notes/old')).toEqual({ id: old, raw: 1, grades: 1 });
+    expect(await survivedById(b, newer)).toEqual({ n: 1, raw: 2, grades: 1 });
+  }), 240_000);
+
+  test('committed undone rename with an uncommitted edit at the destination keeps the live page until committed', brain({ [OLD]: PLAN, [NEW]: OTHER }, async b => {
+    const old = await idOf(b, 'notes/old'), newer = await idOf(b, 'notes/new');
+    await damagedByOlderGbrain(b, PLAN);
+    await b.git('mv', NEW, OLD); await b.commit();
+    b.write(OLD, EDITED);
+    await b.sync();
+    expect(await b.pages()).toContain(`${newer} notes/new`);
+    await b.land();
+    expect(await b.kept('notes/old')).toEqual({ id: old, raw: 1, grades: 1 });
+    expect(await survivedById(b, newer)).toEqual({ n: 1, raw: 1, grades: 1 });
+  }), 240_000);
 });
