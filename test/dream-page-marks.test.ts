@@ -255,6 +255,17 @@ for (const managed of [false, true]) describe(managed ? 'managed' : 'unmanaged',
     }, { 'dream.synthesize.link_manifest': 'true' });
   }, 240_000);
 
+  test('a link candidate marked private while the child runs: what the child writes is private', async () => {
+    await fixture(managed, async f => {
+      await putPage(f, 'people/hidden-example', `${header({ title: 'Hidden Example', type: 'person' })}Hidden Example plans a move.`);
+      await chat(f, 'conversations/open', 'zebralate');
+    }, async f => {
+      stubSynthesis(async (_word, prompt) => { expect(prompt).toContain('plans a move'); await mark(f, 'people/hidden-example', { visibility: 'private' }); });
+      expect((await synthesize(f)).status).toBe('ok');
+      await expectMark(f, 'zebralate', true);
+    }, { 'dream.synthesize.link_manifest': 'true' });
+  }, 240_000);
+
   test('a brain whose stdio connection acts for a member finishes private output', async () => {
     await fixture(managed, f => chat(f, 'conversations/closed', 'zebramember', { visibility: 'private' }), async f => {
       await f.engine.setConfig(STDIO_MEMBER_KEY, 'bob-example');
@@ -316,7 +327,7 @@ for (const managed of [false, true]) describe(managed ? 'managed' : 'unmanaged',
       const open = { ...page('open'), request_id: randomUUID() };
       await call('brain_put_page', open);
       await mark(f, 'conversations/closed', { visibility: 'private' });
-      const single = { ...page('single'), request_id: randomUUID() }, batch = { request_id: randomUUID(), pages: [page('first'), page('second')] };
+      const single = { ...page('single'), request_id: 'any-id-1' }, batch = { request_id: randomUUID(), pages: [page('first'), page('second')] };
       await call('brain_put_page', single);
       await call('brain_put_pages', batch);
       expect((await outputs(f)).map(p => [p.slug.split('/').pop(), p.visibility])).toEqual([['first', 'private'], ['open', null], ['second', 'private'], ['single', 'private']]);
@@ -338,10 +349,10 @@ for (const managed of [false, true]) describe(managed ? 'managed' : 'unmanaged',
     });
     for (const content of ['Body only words', '# A heading\n\nBody', '---\r\ntitle: T\r\nvisibility: world\r\n---\r\nBody', '---\ntitle: T\naccess: open\nvisibility: >\n  world\n---\nBody', '---\ntitle: Call: part one: notes\n---\nBody',
       '---\nNo header, a rule.\n\n---\n\nBody']) {
-      const marked = withPrivateMark(content), [before, after] = [parseMarkdown(content), parseMarkdown(marked)];
+      const marked = withPrivateMark(content, 'people/x'), [before, after] = [content, marked].map(text => parseMarkdown(text, 'people/x.md')) as [ReturnType<typeof parseMarkdown>, ReturnType<typeof parseMarkdown>];
       expect([after.frontmatter.visibility, after.title, after.type]).toEqual(['private', before.title, before.type]);
       expect(after.compiled_truth).toContain('Body');
-      expect(withPrivateMark(marked)).toBe(marked);
+      expect(withPrivateMark(marked, 'people/x')).toBe(marked);
     }
   }, 240_000);
 

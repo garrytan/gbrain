@@ -875,7 +875,7 @@ async function stampPatternOutputs(engine: BrainEngine, maintenance: Maintenance
   // A staged page outside the output prefix is neither grounded nor stamped: it publishes as the child wrote it.
   const elsewhere = maintenance ? [...staged].filter(([slug]) => !slug.startsWith(`${config.outputSlugPrefix}/`)) : [];
   if (elsewhere.length) {
-    const pages = await Promise.all(elsewhere.map(async ([slug, content]) => ({ slug, content: stamp.private ? withPrivateMark(content) : content, derivation: derivation.declaration,
+    const pages = await Promise.all(elsewhere.map(async ([slug, content]) => ({ slug, content: stamp.private ? withPrivateMark(content, slug) : content, derivation: derivation.declaration,
       expectedRevision: (await engine.readPageSnapshot(slug, { sourceId }))?.revision ?? null })));
     (await publishMaintenancePages(engine, maintenance!, pages)).forEach((outcome, i) => {
       if (!('error' in outcome)) return;

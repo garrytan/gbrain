@@ -864,14 +864,13 @@ async function runPhaseSynthesizeInner(
       const triageVerdict = pass.byPath.get(t.filePath);
       // #4216: per-transcript LINK CANDIDATES manifest (zero-embed; entities/
       // segment notes come from the cached triage verdict).
-      let manifestBlock = '';
+      let manifestBlock = '', candidates: string[] = [];
       if (manifestCtx) {
         const manifest = await buildLinkManifest(
           engine, manifestCtx, triageVerdict, t.basename,
           { outputRoot: config.outputRoot, sourceId: cycleSourceId, openOnly: !privatePaths.has(t.filePath) },
         );
-        manifestBlock = manifest.block;
-        if (!privatePaths.has(t.filePath) && (await closedSlugs(engine, manifest.slugs, cycleSourceId)).size) privatePaths.add(t.filePath);
+        [manifestBlock, candidates] = [manifest.block, manifest.slugs];
       }
       // Fresh (non-coalesced) chunk submissions for THIS transcript — rolled
       // back if a later chunk hits the admission quota, so a transcript never
@@ -927,7 +926,7 @@ async function runPhaseSynthesizeInner(
             : t.contentHash.slice(0, 6),
           oneshot_task_prefixes: [config.reflectionsPrefix, config.originalsPrefix], // #6160: oneshot task shapes
           ...(maintenance ? { dream_output: { raw_source: t.filePath, transcript_hash: t.contentHash, cycle_date: summaryDate, quote_verify: config.quoteVerify, ...(t.seat ? { seat: t.seat } : {}) } } : {}), // GBRA-60
-          made_from: { transcript: t.filePath }, ...(privatePaths.has(t.filePath) ? { private_output: true } : {}),
+          made_from: { transcript: t.filePath, candidates }, ...(privatePaths.has(t.filePath) ? { private_output: true } : {}),
           require_writes: true, ...(t.corpusSource ? { corpus_source: t.corpusSource } : {}), // #7850: re-resolved when the child runs
           // #1586: scope every child tool call to the cycle's resolved source
           // so put_page writes land there instead of the hardcoded 'default'.

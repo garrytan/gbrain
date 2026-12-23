@@ -15,6 +15,7 @@ import { getWriteRequest } from '../persistence/journal.ts';
 import { spliceLabelLines, withStoredLabels } from '../persistence/label-edit.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { initializeLocalPersistence, requestPrincipalForContext } from '../persistence/page-mutations.ts';
+import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { isDerivationPrivate } from '../search/private-visibility.ts';
 import { executeRawJsonb } from '../sql-query.ts';
 import { slugifyPath } from '../sync.ts';
@@ -140,10 +141,11 @@ export async function closedReflections(engine: BrainEngine, reflections: readon
 }
 
 /** What a dream child writes from (SubagentHandlerData.made_from): read again at each write, since a page can be marked private while the child runs. */
-export interface MadeFrom { transcript?: string; reflections?: ReflectionInput[] }
+export interface MadeFrom { transcript?: string; reflections?: ReflectionInput[]; /** Pages its prompt names as links, in the job's source. */ candidates?: string[] }
 
-export async function madeFromPrivate(engine: BrainEngine, from: MadeFrom): Promise<boolean> {
+export async function madeFromPrivate(engine: BrainEngine, from: MadeFrom, sourceId: string): Promise<boolean> {
   if (from.transcript && (await privateTranscripts(engine, [{ filePath: from.transcript }], { missing: 'private' })).size) return true;
+  if (from.candidates?.length && (await closedSlugs(engine, from.candidates, sourceId)).size) return true;
   return !!from.reflections?.length && (await closedReflections(engine, from.reflections)).size > 0;
 }
 
@@ -163,10 +165,11 @@ export async function markPagesPrivate(engine: BrainEngine, refs: ReadonlyArray<
 const isMarked = (content: string) => parseMarkdown(content).frontmatter.visibility === PRIVATE_MARK.visibility;
 
 /** Whether this job already sent the write `requestId` with the private mark; undefined when it didn't send it, or its text is no longer kept. */
-export async function sentPrivate(ctx: OperationContext, requestId: string | undefined): Promise<boolean | undefined> {
-  if (!requestId) return undefined;
+export async function sentPrivate(ctx: OperationContext, requestId: unknown): Promise<boolean | undefined> {
+  const id = parseWriteRequestId(requestId);
+  if (!id) return undefined;
   await initializeLocalPersistence(ctx);
-  const sent = await getWriteRequest(ctx.engine, await requestPrincipalForContext(ctx), requestId);
+  const sent = await getWriteRequest(ctx.engine, await requestPrincipalForContext(ctx), id);
   return typeof sent?.intent?.content === 'string' ? writtenPrivate(sent) : undefined;
 }
 
@@ -174,11 +177,11 @@ export async function sentPrivate(ctx: OperationContext, requestId: string | und
 export const writtenPrivate = (request: WriteRequest): boolean => typeof request.intent?.content === 'string' && isMarked(request.intent.content);
 
 /** `content` (a page's whole Markdown) with the private mark in its header, which otherwise stays as it was sent. */
-export function withPrivateMark(content: string): string {
+export function withPrivateMark(content: string, slug: string): string {
   if (isMarked(content)) return content;
   const edited = spliceLabelLines(content, { set: { ...PRIVATE_MARK }, remove: [] })?.text ?? withStoredLabels(content, PRIVATE_MARK, {});
   if (edited && isMarked(edited)) return edited;
-  const page = parseMarkdown(content);
+  const page = parseMarkdown(content, `${slug}.md`);
   return serializeMarkdown({ ...page.frontmatter, ...PRIVATE_MARK }, page.compiled_truth, page.timeline ?? '', { type: page.type, title: page.title, tags: page.tags });
 }
 

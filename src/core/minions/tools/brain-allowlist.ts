@@ -288,17 +288,18 @@ const DREAM_WRITES = new Set(['put_page', 'put_pages', 'add_timeline_entry']);
 async function markPrivate(ctx: OperationContext, opName: string, params: Record<string, unknown>, opts: BuildBrainToolsOpts): Promise<void> {
   if (!DREAM_WRITES.has(opName) || !(opts.privateOutput || opts.madeFrom)) return;
   const { madeFromPrivate, sentPrivate, withPrivateMark } = await import('../../cycle/dream-visibility.ts');
-  const isPrivate = opts.privateOutput || await madeFromPrivate(ctx.engine, opts.madeFrom!);
+  const isPrivate = opts.privateOutput || await madeFromPrivate(ctx.engine, opts.madeFrom!, ctx.sourceId ?? 'default');
   if (opName === 'add_timeline_entry') {
     if (isPrivate) throw new Error('This job writes from a page that was marked private, so it adds no timeline entry to another page. Write the point on a page of its own with put_page, or leave it out.');
     return;
   }
   // A write sent before goes out as it did then, so its request id still names the same write.
   const { pageBatchChildRequestId } = await import('../../persistence/page-batch-id.ts');
-  const id = typeof params.request_id === 'string' ? params.request_id : undefined;
-  const marked = async (content: unknown, requestId?: string) => (await sentPrivate(ctx, requestId) ?? isPrivate) ? withPrivateMark(String(content)) : content;
-  if (opName === 'put_page') params.content = await marked(params.content, id);
-  else params.pages = await Promise.all((params.pages as Array<Record<string, unknown>>).map(async (page, i) => ({ ...page, content: await marked(page.content, id && pageBatchChildRequestId(id, i)) })));
+  const { parseWriteRequestId } = await import('../../persistence/preconditions.ts');
+  const marked = async (page: Record<string, unknown>, requestId: unknown) => (await sentPrivate(ctx, requestId) ?? isPrivate) ? withPrivateMark(String(page.content), String(page.slug)) : page.content;
+  if (opName === 'put_page') { params.content = await marked(params, params.request_id); return; }
+  const batchId = parseWriteRequestId(params.request_id);
+  params.pages = await Promise.all((params.pages as Array<Record<string, unknown>>).map(async (page, i) => ({ ...page, content: await marked(page, batchId && pageBatchChildRequestId(batchId, i)) })));
 }
 
 /** One subagent tool: `op` under a subagent-tagged OperationContext, with a namespace-wrapped schema for put_page. */
