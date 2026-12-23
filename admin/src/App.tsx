@@ -5,16 +5,17 @@ import { AgentsPage } from './pages/Agents';
 import { RequestLogPage } from './pages/RequestLog';
 import { CalibrationPage } from './pages/Calibration';
 import { JobsWatchPage } from './pages/JobsWatch';
+import { KeysPage } from './pages/Keys';
 import { OAuthConsentPage } from './pages/OAuthConsent';
 import { pendingOAuthRequest } from './lib/oauth-request';
-import { api } from './api';
+import { api, pageBeforeLogin } from './api';
 
-type Page = 'login' | 'dashboard' | 'agents' | 'log' | 'calibration' | 'jobs' | 'oauth-consent';
+type Page = 'login' | 'dashboard' | 'agents' | 'keys' | 'log' | 'calibration' | 'jobs' | 'oauth-consent';
 
 function getPage(): Page {
-  const hash = window.location.hash.replace('#', '') || 'dashboard';
+  const hash = window.location.hash.replace('#', '').split('?')[0] || 'dashboard';
   if (pendingOAuthRequest() && hash === 'dashboard') return 'oauth-consent';
-  if (['login', 'dashboard', 'agents', 'log', 'calibration', 'jobs', 'oauth-consent'].includes(hash)) return hash as Page;
+  if (['login', 'dashboard', 'agents', 'keys', 'log', 'calibration', 'jobs', 'oauth-consent'].includes(hash)) return hash as Page;
   return 'dashboard';
 }
 
@@ -33,7 +34,7 @@ export function App() {
   };
 
   if (page === 'login') {
-    return <LoginPage onLogin={() => navigate(pendingOAuthRequest() ? 'oauth-consent' : 'dashboard')} />;
+    return <LoginPage onLogin={() => { const back = pageBeforeLogin(); if (back) window.location.hash = back; else navigate(pendingOAuthRequest() ? 'oauth-consent' : 'dashboard'); }} />;
   }
 
   const handleSignOutEverywhere = async () => {
@@ -57,6 +58,8 @@ export function App() {
              onClick={() => navigate('dashboard')}>Dashboard</a>
           <a className={`nav-item ${page === 'agents' ? 'active' : ''}`}
              onClick={() => navigate('agents')}>Agents</a>
+          <a className={`nav-item ${page === 'keys' ? 'active' : ''}`}
+             onClick={() => navigate('keys')}>Keys</a>
           <a className={`nav-item ${page === 'log' ? 'active' : ''}`}
              onClick={() => navigate('log')}>Request Log</a>
           <a className={`nav-item ${page === 'calibration' ? 'active' : ''}`}
@@ -86,6 +89,7 @@ export function App() {
       <main className="main">
         {page === 'dashboard' && <DashboardPage />}
         {page === 'agents' && <AgentsPage />}
+        {page === 'keys' && <KeysPage />}
         {page === 'log' && <RequestLogPage />}
         {page === 'calibration' && <CalibrationPage />}
         {page === 'jobs' && <JobsWatchPage />}

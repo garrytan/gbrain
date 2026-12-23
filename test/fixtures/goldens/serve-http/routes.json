@@ -686,6 +686,17 @@
         "<inline>"
       ],
       "method": "post",
+      "path": "/admin/api/v1/connections/:id/show",
+      "when": []
+    },
+    {
+      "handlers": [
+        "requireAdmin",
+        "connectionsLimit",
+        "guardMutation",
+        "<inline>"
+      ],
+      "method": "post",
       "path": "/admin/api/v1/connections/:id/secret",
       "when": []
     },

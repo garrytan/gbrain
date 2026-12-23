@@ -1,0 +1,167 @@
+/**
+ * Showing a saved key: POST /admin/api/v1/connections/:id/show, and the log of what was done with saved keys.
+ * Only the owner's web sign-in gets the key, every look is written down first, and the key stays out of errors and logs.
+ * Made-up keys; no provider is called.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import cookieParser from 'cookie-parser';
+import express from 'express';
+import { mkdtempSync, rmSync } from 'node:fs';
+import type { AddressInfo, Server } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequireAdmin } from '../src/commands/serve-http-admin-api.ts';
+import { createAdminLimiters } from '../src/commands/serve-http-admin-limits.ts';
+import { mountAdminConnections } from '../src/commands/serve-http-connections.ts';
+import { mayShowKeys } from '../src/commands/serve-http-key-view.ts';
+import { FileVaultBackend } from '../src/core/creds/vault.ts';
+import { AUDIT_LOG_OPERATIONS } from '../src/core/mcp-usage.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+
+const KEY = 'fake shown key $1 "quoted" 0000';
+const REPLACED = 'fake-shown-key-replacement-1111';
+const SESSION = 'a'.repeat(64);
+const COOKIE = `gbrain_admin=${SESSION}`;
+
+let engine: PGLiteEngine;
+let home: string;
+let server: Server;
+let base: string;
+let logs: string[];
+let env: Record<string, string | undefined>;
+
+async function open(issuer?: string): Promise<void> {
+  const app = express();
+  app.use(cookieParser());
+  await new Promise<void>(resolve => { server = app.listen(0, '127.0.0.1', () => resolve()); });
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  mountAdminConnections(app, {
+    engine, issuerUrl: new URL(issuer ?? base), requireAdmin: createRequireAdmin(new Map([[SESSION, Date.now() + 3_600_000]])), adminLimits: createAdminLimiters(), usageGbrainHome: home,
+  } as unknown as Parameters<typeof mountAdminConnections>[1], { gbrainHome: home, env, log: line => { logs.push(line); }, probeSecret: async () => ({ ok: true }) });
+}
+const close = () => new Promise<void>(resolve => server.close(() => resolve()));
+
+beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); });
+afterAll(async () => { await engine.disconnect(); });
+beforeEach(async () => {
+  home = mkdtempSync(join(tmpdir(), 'key-view-'));
+  logs = [];
+  env = {};
+  await engine.executeRaw('DELETE FROM mcp_request_log');
+  await open();
+});
+afterEach(async () => { await close(); rmSync(home, { recursive: true, force: true }); });
+
+const csrf = async (): Promise<string> => ((await (await fetch(`${base}/admin/api/v1/connections`, { headers: { cookie: COOKIE } })).json()) as { csrf_token: string }).csrf_token;
+const post = async (path: string, body: unknown = {}, headers: Record<string, string> = {}): Promise<{ status: number; body: Record<string, any>; text: string; headers: Headers }> => {
+  const res = await fetch(`${base}/admin/api/v1/connections/${path}`, { method: 'POST', headers: { cookie: COOKIE, origin: base, 'content-type': 'application/json', 'x-gbrain-csrf': await csrf(), ...headers }, body: JSON.stringify(body) });
+  const text = await res.text();
+  return { status: res.status, body: JSON.parse(text), text, headers: res.headers };
+};
+const save = (id: string, secret: string, generation: number | null = null) => post(`${id}/secret`, { secret, save_mode: 'save_unverified', expected_generation: generation });
+const rows = () => engine.executeRaw<{ token_name: string; operation: string; params: Record<string, unknown> }>('SELECT token_name, operation, params FROM mcp_request_log ORDER BY id');
+
+describe('showing a saved key', () => {
+  test('gives the owner the exact key, not cached, and writes down who looked at which key', async () => {
+    expect((await save('router:default', KEY)).status).toBe(200);
+    const shown = await post('router:default/show');
+    expect(shown.status).toBe(200);
+    expect(shown.body).toEqual({ api_version: 'v1', credential_id: 'router:default', grant_generation: 1, secret: KEY });
+    expect(shown.headers.get('cache-control')).toContain('no-store');
+    const log = await rows();
+    expect(log.map(row => [row.token_name, row.operation, row.params.action, row.params.saved_key])).toEqual([
+      ['web-admin', 'saved_key', 'save', 'router:default'], ['web-admin', 'saved_key', 'show', 'router:default'],
+    ]);
+    expect(JSON.stringify(log)).not.toContain('fake shown key');
+    expect(JSON.stringify(log)).not.toContain(SESSION);
+    expect(logs.join('\n')).not.toContain('fake shown key');
+    expect(AUDIT_LOG_OPERATIONS.has('saved_key')).toBe(true);
+  });
+
+  test('gives nothing without the web sign-in, also to an MCP login, and without the page token', async () => {
+    await save('router:default', KEY);
+    const token = await csrf();
+    for (const headers of [{}, { authorization: 'Bearer gbrain_admin_token_example' }, { cookie: `gbrain_admin=${'b'.repeat(64)}` }] as Record<string, string>[]) {
+      const res = await fetch(`${base}/admin/api/v1/connections/router:default/show`, { method: 'POST', headers: { origin: base, 'content-type': 'application/json', 'x-gbrain-csrf': token, ...headers }, body: '{}' });
+      expect(res.status).toBe(401);
+      expect(await res.text()).not.toContain('fake shown key');
+    }
+    expect((await post('router:default/show', {}, { 'x-gbrain-csrf': 'wrong' })).status).toBe(403);
+    expect((await post('router:default/show', {}, { origin: 'https://elsewhere.example' })).status).toBe(403);
+    expect((await rows()).filter(row => row.params.action === 'show')).toEqual([]);
+  });
+
+  test('keeps the key hidden when the look cannot be written down', async () => {
+    await save('router:default', KEY);
+    const broken = spyOn(engine, 'executeRaw').mockImplementation((async () => { throw new Error('postgres://user:db-password@host is away'); }) as never);
+    try {
+      const res = await post('router:default/show');
+      expect(res.status).toBe(503);
+      expect(res.body.code).toBe('KEY_VIEW_NOT_LOGGED');
+      expect(res.text + logs.join('\n')).not.toMatch(/fake shown key|db-password/);
+    } finally { broken.mockRestore(); }
+  });
+
+  test('refuses at a public address and through Tailscale Funnel, unless the owner allows it', async () => {
+    await save('router:default', KEY);
+    const funnel = await post('router:default/show', {}, { 'tailscale-funnel-request': '?1' });
+    expect([funnel.status, funnel.body.code]).toEqual([403, 'KEY_VIEW_PRIVATE_ONLY']);
+    await close();
+    await open('https://brain.example.com');
+    const refused = await post('router:default/show', {}, { origin: 'https://brain.example.com' });
+    expect([refused.status, refused.body.code]).toEqual([403, 'KEY_VIEW_PRIVATE_ONLY']);
+    expect(refused.text).not.toContain('fake shown key');
+    expect(((await (await fetch(`${base}/admin/api/v1/connections`, { headers: { cookie: COOKIE } })).json()) as { can_show_keys: boolean }).can_show_keys).toBe(false);
+    env.GBRAIN_ADMIN_SHOW_KEYS_PUBLICLY = '1';
+    expect((await post('router:default/show', {}, { origin: 'https://brain.example.com' })).body.secret).toBe(KEY);
+  });
+
+  test('does not show Google or chat sign-ins, or a name that is not saved', async () => {
+    await new FileVaultBackend(join(home, '.gbrain', 'credentials.json')).put({
+      id: 'google:default', provider: 'google', kind: 'oauth2', account: 'default', secret: { access_token: 'fake-google-access', refresh_token: 'fake-google-refresh' }, meta: { connected_at: '2026-01-01T00:00:00.000Z' },
+    });
+    for (const id of ['google:default', 'connector:slack', 'nothing:default']) {
+      const res = await post(`${encodeURIComponent(id)}/show`);
+      expect(res.status).toBe(404);
+      expect(res.text).not.toContain('fake-google');
+    }
+    expect(await rows()).toEqual([]);
+  });
+});
+
+describe('the log of saved keys', () => {
+  test('records replacing, switching and removing, and nothing for a refused save', async () => {
+    await save('openai:default', KEY);
+    expect((await save('openai:default', REPLACED)).status).toBe(409);
+    expect((await post('openai:default/show')).body.secret).toBe(KEY);
+    expect((await save('openai:default', REPLACED, 1)).status).toBe(200);
+    expect((await post('openai:default/use', { enabled: false, expected_generation: 2 })).status).toBe(200);
+    expect((await post('openai:default/use', { enabled: true, expected_generation: 3 })).status).toBe(200);
+    expect((await post('openai:default/show')).body.secret).toBe(REPLACED);
+    expect((await post('openai:default/revoke', { expected_generation: 4 })).status).toBe(200);
+    const log = await rows();
+    expect(log.map(row => row.params.action)).toEqual(['save', 'show', 'replace', 'switch_off', 'switch_on', 'show', 'remove']);
+    expect(JSON.stringify(log) + logs.join('\n')).not.toMatch(/fake.shown.key/);
+  });
+
+  test('a save that worked is not undone or reported as failed when its row cannot be written', async () => {
+    const real = engine.executeRaw;
+    const broken = spyOn(engine, 'executeRaw').mockImplementation((async (sql: string, ...rest: unknown[]) => {
+      if (/INSERT INTO mcp_request_log/.test(sql)) throw new Error('postgres://user:db-password@host is away');
+      return (real as (...args: unknown[]) => unknown).call(engine, sql, ...rest);
+    }) as never);
+    try { expect((await save('router:default', KEY)).status).toBe(200); } finally { broken.mockRestore(); }
+    expect(logs.join('\n')).toContain('save of router:default is done, but its log row could not be written');
+    expect(logs.join('\n')).not.toMatch(/db-password|fake shown key/);
+    expect((await post('router:default/show')).body.secret).toBe(KEY);
+  });
+});
+
+test('which addresses count as private', () => {
+  const may = (url: string, headers: Record<string, string> = {}) => mayShowKeys({ headers: { host: new URL(url).host, ...headers } }, new URL(url), {});
+  for (const url of ['http://localhost:3131', 'http://127.0.0.1:3131', 'http://[::1]:3131', 'http://192.168.1.20', 'http://10.0.0.4', 'http://172.20.0.2', 'http://100.101.2.3', 'http://[fd7a:115c:a1e0::1]', 'https://brain.tail1234.ts.net', 'http://brain.local']) expect([url, may(url)]).toEqual([url, true]);
+  for (const url of ['https://brain.example.com', 'https://8.8.8.8', 'http://172.32.0.1', 'http://100.128.0.1', 'https://localhost.example.com', 'https://10.example.com', 'https://ts.net.example.com', 'http://[2606:4700::1111]']) expect([url, may(url)]).toEqual([url, false]);
+  expect(may('https://brain.tail1234.ts.net', { 'tailscale-funnel-request': '?1' })).toBe(false);
+  expect(may('http://127.0.0.1:3131', { host: 'example-tunnel.example.com' })).toBe(false);
+  expect(may('http://127.0.0.1:3131', { host: '' })).toBe(false);
+});

@@ -826,6 +826,16 @@
             "<anonymous>"
           ],
           "method": "post",
+          "path": "/admin/api/v1/connections/:id/show"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
           "path": "/admin/api/v1/connections/:id/secret"
         },
         {
@@ -2002,6 +2012,16 @@
           ],
           "method": "get",
           "path": "/admin/api/v1/connections"
+        },
+        {
+          "handlers": [
+            "requireAdmin#4",
+            "rateLimit#7",
+            "guardMutation#8",
+            "<anonymous>"
+          ],
+          "method": "post",
+          "path": "/admin/api/v1/connections/:id/show"
         },
         {
           "handlers": [

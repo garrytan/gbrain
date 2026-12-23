@@ -369,3 +369,4 @@ label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 6px; }
 .oauth-consent-details dt { color: var(--text-secondary); }
 .oauth-consent-details dd { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 640px) { .oauth-consent-details { grid-template-columns: 1fr; gap: 8px; } .oauth-consent-details dd { margin-bottom: 12px; } }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }

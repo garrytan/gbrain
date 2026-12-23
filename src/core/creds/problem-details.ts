@@ -58,6 +58,8 @@ export type ConnectionErrorCode =
   | 'IDEMPOTENCY_IN_FLIGHT'
   | 'GENERATION_CONFLICT'
   | 'CONNECTION_NOT_FOUND'
+  | 'KEY_VIEW_PRIVATE_ONLY'
+  | 'KEY_VIEW_NOT_LOGGED'
   | 'PROBE_FAILED'
   | 'PROBE_UNSUPPORTED'
   | 'WRITE_SCOPE_REFUSED'
@@ -320,6 +322,26 @@ const PROBLEM_CATALOG: Readonly<Record<ConnectionErrorCode, ProblemTemplate>> = 
     defaultRetryAfter: null,
     defaultReconcileHint: null,
     defaultNextAction: 'Check GET /admin/api/v1/connections for configured connections.',
+    anchor: 'connections-api',
+  },
+  KEY_VIEW_PRIVATE_ONLY: {
+    status: 403,
+    title: 'Keys are not shown at this address',
+    retryable: false,
+    defaultSideEffects: 'none',
+    defaultRetryAfter: null,
+    defaultReconcileHint: null,
+    defaultNextAction: 'Open the page over your private network, or start the server with GBRAIN_ADMIN_SHOW_KEYS_PUBLICLY=1.',
+    anchor: 'connections-api',
+  },
+  KEY_VIEW_NOT_LOGGED: {
+    status: 503,
+    title: 'Key not shown',
+    retryable: true,
+    defaultSideEffects: 'none',
+    defaultRetryAfter: 5,
+    defaultReconcileHint: null,
+    defaultNextAction: 'Check that the database works with gbrain doctor, then try again.',
     anchor: 'connections-api',
   },
   PROBE_FAILED: {

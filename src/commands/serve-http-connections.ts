@@ -26,11 +26,13 @@ import {
   CONNECTIONS_CONTRACT_SCHEMA_VERSION,
   ConnectionsService,
   hashSessionId,
+  parseConnectionId,
   type ConnectionStore,
   type ConnectionsServiceDeps,
 } from './serve-http-connections-service.ts';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
 import { getOrCreateAdminCsrfForSession } from './serve-http-admin-csrf.ts';
+import { logSavedKeyAction, mayShowKeys, mountShowSavedKey, type SavedKeyAction } from './serve-http-key-view.ts';
 import type { ServeHttpContext } from './serve-http.ts';
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -430,6 +432,7 @@ export function mountAdminConnections(
           save_unverified: true,
           oauth_completion_ticket: true,
           idempotency_key: true,
+          show_saved_key: true,
           cas_expected_generation: true,
           rfc9457_errors: true,
         },
@@ -483,6 +486,7 @@ export function mountAdminConnections(
           csrf_token: csrfForSession(sessionFromReq(req)),
           connections,
           providers,
+          can_show_keys: mayShowKeys(req, issuerUrl, depsOverride.env ?? process.env),
         },
         correlationId,
         [],
@@ -551,13 +555,34 @@ export function mountAdminConnections(
     }
   };
 
+  /** Writes down what was done with a saved key once it is done. A log that can't be written doesn't undo it. */
+  const logged = async <T>(req: Request, id: string, action: (result: T) => SavedKeyAction | null, run: Promise<T>): Promise<T> => {
+    const result = await run;
+    const { credentialId, store } = parseConnectionId(id);
+    const done = store === 'vault' ? action(result) : null;
+    if (done) {
+      try { await logSavedKeyAction(ctx.engine, done, credentialId, sessionFromReq(req)); }
+      catch { log(`[connections] ${done} of ${credentialId} is done, but its log row could not be written`); }
+    }
+    return result;
+  };
+
+  mountShowSavedKey(app, {
+    requireAdmin, connectionsLimit, guardMutation, vault: service.vault, engine: ctx.engine, issuerUrl, env: depsOverride.env ?? process.env,
+    sessionOf: sessionFromReq, setSecurityHeaders,
+    fail: (res, err, correlationId) => {
+      if (!isConnectionProblemError(err)) log(formatSafeConnectionLog('show_failed', correlationId, err, []));
+      sendProblem(res, normalizeConnectionError(err, { correlationId, upstream: 'vault' }));
+    },
+  });
+
   app.post('/admin/api/v1/connections/:id/secret', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'secret', pathSuffix: 'secret', allowEmpty: false, requireIdempotencyKey: false },
-      ({ id, body, correlationId, secrets }) => service.saveSecret(id, body, correlationId, secrets)));
+      ({ id, body, correlationId, secrets }) => logged(req, id, result => result.prior_secret_replaced ? 'replace' : 'save', service.saveSecret(id, body, correlationId, secrets))));
 
   app.post('/admin/api/v1/connections/:id/use', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'use', pathSuffix: 'use', allowEmpty: false, requireIdempotencyKey: false },
-      ({ id, body, correlationId }) => service.setKeyUse(id, body, correlationId)));
+      ({ id, body, correlationId }) => logged(req, id, () => body.enabled ? 'switch_on' : 'switch_off', service.setKeyUse(id, body, correlationId))));
 
   app.post('/admin/api/v1/connections/:id/oauth/start', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'oauth_start', pathSuffix: 'oauth/start', allowEmpty: true, requireIdempotencyKey: false },
@@ -573,7 +598,7 @@ export function mountAdminConnections(
 
   app.post('/admin/api/v1/connections/:id/revoke', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'revoke', pathSuffix: 'revoke', allowEmpty: true, requireIdempotencyKey: false },
-      ({ id, body, correlationId, secrets }) => service.revokeConnection(id, body, correlationId, secrets)));
+      ({ id, body, correlationId, secrets }) => logged(req, id, result => result.file_deleted ? 'remove' : null, service.revokeConnection(id, body, correlationId, secrets))));
 
   // Cookie-less two-step OAuth callback: validates 10-min HMAC state and issues
   // a 60-second single-use completion_ticket without reading/setting admin cookies

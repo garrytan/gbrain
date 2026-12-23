@@ -14,6 +14,18 @@ export function mutationOutcomeUnknown(cause: unknown): boolean {
 // bootstrap token in browser JS state. On 401, redirect to login —
 // no auto-reauth via saved token, no localStorage/sessionStorage read.
 // The HttpOnly cookie set by /admin/login is the only session credential.
+let beforeLogin: string | null = null;
+function goToLogin(): void {
+  if (window.location.hash.startsWith('#keys?')) beforeLogin = window.location.hash;
+  window.location.hash = '#login';
+}
+/** The link to a key form that was opened while signed out, once. */
+export function pageBeforeLogin(): string | null {
+  const back = beforeLogin;
+  beforeLogin = null;
+  return back;
+}
+
 async function apiFetch(path: string, options?: RequestInit) {
   const res = await fetch(`${BASE}${path}`, {
     ...options,
@@ -22,10 +34,11 @@ async function apiFetch(path: string, options?: RequestInit) {
   });
   if (!res.ok) {
     const body = await res.json().catch(() => null);
-    if (res.status === 401) window.location.hash = '#login';
+    if (res.status === 401) goToLogin();
     const retry = res.status === 429 ? ` Wait ${res.headers.get('retry-after') || '60'} seconds before retrying.` : '';
-    const message = typeof body?.message === 'string' ? body.message : typeof body?.error === 'string' ? body.error : `HTTP ${res.status}`;
-    const remedy = typeof body?.next_action === 'string' ? ` ${body.next_action}` : '';
+    const message = typeof body?.message === 'string' ? body.message : typeof body?.detail === 'string' ? body.detail : typeof body?.error === 'string' ? body.error : `HTTP ${res.status}`;
+    const next = body?.next_action ?? body?.fix;
+    const remedy = typeof next === 'string' ? ` ${next}` : '';
     const outcome = body?.outcome === 'unknown' || body?.outcome === 'failed' ? body.outcome : undefined;
     throw new ApiError(message + remedy + retry, res.status, outcome);
   }
@@ -36,12 +49,15 @@ async function apiFetch(path: string, options?: RequestInit) {
 async function apiFetchText(path: string) {
   const res = await fetch(`${BASE}${path}`, { credentials: 'same-origin' });
   if (res.status === 401) {
-    window.location.hash = '#login';
+    goToLogin();
     throw new Error('Unauthorized');
   }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.text();
 }
+
+const savedKeyPost = (id: string, action: 'secret' | 'use' | 'revoke' | 'show', body: Record<string, unknown>, csrf: string) =>
+  apiFetch(`/admin/api/v1/connections/${encodeURIComponent(id)}/${action}`, { method: 'POST', headers: { 'X-GBrain-CSRF': csrf }, body: JSON.stringify(body) });
 
 export const api = {
   oauthRequest: (id: string) => apiFetch(`/admin/api/oauth-requests/${encodeURIComponent(id)}`),
@@ -88,4 +104,9 @@ export const api = {
     apiFetchText(`/admin/api/calibration/charts/${encodeURIComponent(type)}${holder ? `?holder=${encodeURIComponent(holder)}` : ''}`),
   // v0.41 D2 — live minion-jobs dashboard snapshot.
   jobsWatch: () => apiFetch('/admin/api/jobs/watch'),
+  savedKeys: () => apiFetch('/admin/api/v1/connections?store=vault'),
+  saveKey: (id: string, body: Record<string, unknown>, csrf: string) => savedKeyPost(id, 'secret', body, csrf),
+  useSavedKey: (id: string, enabled: boolean, generation: number, csrf: string) => savedKeyPost(id, 'use', { enabled, expected_generation: generation }, csrf),
+  removeSavedKey: (id: string, generation: number, csrf: string) => savedKeyPost(id, 'revoke', { expected_generation: generation }, csrf),
+  showSavedKey: (id: string, csrf: string) => savedKeyPost(id, 'show', {}, csrf),
 };

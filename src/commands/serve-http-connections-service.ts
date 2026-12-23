@@ -130,7 +130,7 @@ const OWN_KEY_FIELDS: Readonly<Record<string, { key: string; provider?: true }>>
 };
 
 export class ConnectionsService {
-  private readonly vault: CredentialVault;
+  readonly vault: CredentialVault;
   private readonly gbrainHome?: string;
   private readonly engine?: BrainEngine;
   private readonly issuerUrl: URL;
