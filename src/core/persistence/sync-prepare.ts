@@ -929,15 +929,10 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   if (typeof p.content !== 'string' || typeof p.sourcePath !== 'string' || typeof p.path !== 'string') throw syncPublicationRefusal('storage_error', 'The frozen import content is missing.', row, p,
     'The stored intent has no frozen file content to import.');
   // #6529: an image entry (frozen as base64 bytes) takes the coordinated image importer; its text embedding waits for embed --stale.
-  if (isImageFilePath(p.sourcePath)) {
-    return prepareManagedSyncImage(engine, row, { content: p.content, sourcePath: p.sourcePath, path: p.path, rawHash: p.rawHash, lineEndingOnly: p.lineEndingOnly },
-      { root, snapshot, ...(moved && moved.slug !== row.slug ? { renamedFrom: { slug: moved.slug, sourcePath: moved.sourcePath, pageId: moved.pageId, revision: moved.revision } } : {}), noEmbed: p.processingOptions?.noEmbed === true || p.embedDeferred === true, companyApproval: !!p.companyApproval, validate, releaseHold, clock, screening: !!screening,
-        recordProvenance: syncFileProvenance(row, p, root, Buffer.from(p.content, 'base64')),
-        refuse: (code, message, cause, detail) => {
-          const error = syncPublicationRefusal(code, message, row, p, cause);
-          return detail ? withSyncRefusal(error, detail) : error;
-        } });
-  }
+  if (isImageFilePath(p.sourcePath)) return prepareManagedSyncImage(engine, row, { content: p.content, sourcePath: p.sourcePath, path: p.path, rawHash: p.rawHash, lineEndingOnly: p.lineEndingOnly },
+    { root, snapshot, ...(moved && moved.slug !== row.slug ? { renamedFrom: { slug: moved.slug, sourcePath: moved.sourcePath, pageId: moved.pageId, revision: moved.revision } } : {}), noEmbed: p.processingOptions?.noEmbed === true || p.embedDeferred === true, companyApproval: !!p.companyApproval, validate, releaseHold, clock, screening: !!screening,
+      recordProvenance: syncFileProvenance(row, p, root, Buffer.from(p.content, 'base64')),
+      refuse: (code, message, cause, detail) => detail ? withSyncRefusal(syncPublicationRefusal(code, message, row, p, cause), detail) : syncPublicationRefusal(code, message, row, p, cause) });
   if (isCodeFilePath(p.sourcePath)) return prepareManagedSyncCode(engine, row, { content: p.content, sourcePath: p.sourcePath, rawHash: p.rawHash, lineEndingOnly: p.lineEndingOnly, companyApproval: !!p.companyApproval },
     { snapshot, validate, history, releaseHold, recordProvenance: syncFileProvenance(row, p, root, Buffer.from(p.content)), clock, refuse: (code, message, cause) => syncPublicationRefusal(code, message, row, p, cause), contentRefusal: refusal => syncContentRefusal(refusal, row, p) });
   const schema = p.companyApproval?.schema;
