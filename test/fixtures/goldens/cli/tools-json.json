@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366180,
-    "stdoutSha256": "5c0b210d743adbd77c18efc78d6b6b19ab6bc01b6174a8ab21c2af964b377035",
+    "stdoutBytes": 366664,
+    "stdoutSha256": "c0b60b5d9218468d3d9757167f6894eecf93b332e032b9969f28b769f6c83ac9",
     "toolNames": [
       "remember",
       "entity",
@@ -8608,6 +8608,7 @@
         "mutating": false,
         "name": "recall",
         "parameters": {
+          "after_fact_id": "integer?",
           "budget_policy": "string?",
           "budget_tokens": "number?",
           "entity": "string?",
@@ -8628,6 +8629,7 @@
           "return_window": "number?",
           "session_id": "string?",
           "since": "string?",
+          "since_by": "string?",
           "source_id": "string?",
           "source_ids": "array?",
           "supersessions": "boolean?"
@@ -8635,6 +8637,10 @@
         "required_scopes": [],
         "schema": {
           "properties": {
+            "after_fact_id": {
+              "description": "resume_after.after_fact_id of the previous since_by saved page.",
+              "type": "integer"
+            },
             "budget_policy": {
               "description": "Default facts_first.",
               "enum": [
@@ -8738,6 +8744,14 @@
             },
             "since": {
               "description": "ISO 8601 or \"8 hours ago\".",
+              "type": "string"
+            },
+            "since_by": {
+              "description": "With since: event time (default) or save time, oldest page first; resume_after gives the next page.",
+              "enum": [
+                "event",
+                "saved"
+              ],
               "type": "string"
             },
             "source_id": {

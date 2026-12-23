@@ -17,7 +17,7 @@
  */
 
 import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
@@ -34,6 +34,10 @@ const ENV = {
 
 function cursorDir(home: string): string {
   return join(home, '.gbrain', 'recall-cursors');
+}
+/** The source each saved position belongs to: the file name up to its first dot. */
+function cursorSources(home: string): string[] {
+  return readdirSync(cursorDir(home)).map(name => name.split('.')[0]!);
 }
 
 describe('#5535 explicit --source default (local engine)', () => {
@@ -72,7 +76,7 @@ describe('#5535 explicit --source default (local engine)', () => {
       home, cwd: home, timeoutMs: 60_000, env: { ...ENV, GBRAIN_SOURCE: 'other' },
     });
     expect(unscoped.exitCode).toBe(0);
-    expect(existsSync(join(cursorDir(home), 'other.json'))).toBe(true);
+    expect(cursorSources(home)).toEqual(['other']);
     rmSync(cursorDir(home), { recursive: true, force: true });
 
     // 2. Explicit --source default: the literal id wins over the env tier.
@@ -82,8 +86,7 @@ describe('#5535 explicit --source default (local engine)', () => {
     });
     expect(explicit.exitCode).toBe(0);
     expect(explicit.stderr).not.toContain('source not registered');
-    expect(existsSync(join(cursorDir(home), 'default.json'))).toBe(true);
-    expect(existsSync(join(cursorDir(home), 'other.json'))).toBe(false);
+    expect(cursorSources(home)).toEqual(['default']);
     rmSync(cursorDir(home), { recursive: true, force: true });
 
     // 3. Explicit --source-id default (the sibling spelling) behaves the same.
@@ -91,7 +94,7 @@ describe('#5535 explicit --source default (local engine)', () => {
       home, cwd: home, timeoutMs: 60_000, env: { ...ENV, GBRAIN_SOURCE: 'other' },
     });
     expect(byId.exitCode).toBe(0);
-    expect(existsSync(join(cursorDir(home), 'default.json'))).toBe(true);
+    expect(cursorSources(home)).toEqual(['default']);
   }, 180_000);
 });
 

@@ -93,7 +93,7 @@ test.each([
 test('a query value spelling the policy flag is forwarded as query without manufacturing budget_policy', async () => {
   const result = await thinCall('postgres', ['--query', '--budget-policy', '--json']);
   expect(result.exitCode).toBe(0);
-  expect(result.calls).toEqual([{ name: 'recall', arguments: { query: '--budget-policy', include_expired: false, limit: 50 } }]);
+  expect(result.calls).toEqual([{ name: 'recall', arguments: { query: '--budget-policy', limit: 50 } }]);
   expect(result.localStoreCreated).toBe(false);
 });
 
@@ -241,7 +241,7 @@ describe('actual remote source selection', () => {
     }
   }, 60_000);
 
-  test('#6945 thin --since-last-run warns to raise --limit when the window is full, and only then', async () => {
+  test('#6945 thin --since-last-run says a full page continues on the next run, and only then', async () => {
     const entity = 'people/thin-window-example';
     for (const fact of ['thin window fact one', 'thin window fact two', 'thin window fact three']) {
       await remote.insertFact({ fact, source: 'synthetic', entity_slug: entity, visibility: 'world' }, { source_id: 'default' });
@@ -252,8 +252,7 @@ describe('actual remote source selection', () => {
     const full = await thinCall('postgres', [entity, '--since-last-run', '--limit', '2', '--source', 'default', '--json'], { dispatch });
     expect({ code: full.exitCode, stderr: full.stderr }).toMatchObject({ code: 0 });
     expect(JSON.parse(full.stdout).facts).toHaveLength(2);
-    expect(full.stderr).toContain('2 facts filled the --limit window; older facts since the last run may not be shown');
-    expect(full.stderr).toContain('(thin-client recall cannot page the cursor). Re-run with a larger --limit.');
+    expect(full.stderr).toContain('2 facts filled the --limit window; the next run continues after them.');
     expect(full.localStoreCreated).toBe(false);
 
     const roomy = await thinCall('postgres', [entity, '--since-last-run', '--limit', '5', '--source', 'default', '--json'], { dispatch });

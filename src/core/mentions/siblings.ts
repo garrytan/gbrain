@@ -144,10 +144,11 @@ export async function factEntitySlugs(engine: BrainEngine, sourceId: string, slu
   const cutoffSql = opts.beforeDate
     ? (pageParams.push(opts.beforeDate), ` AND COALESCE(effective_date, updated_at, created_at) ${opts.beforeDateInclusive ? '<=' : '<'} $${pageParams.length}::text::timestamptz`)
     : '';
+  const readable = opts.excludePrivate ? ` AND ${(await import('../search/private-visibility.ts')).privatePagesFilterForCaller('pages')}` : '';
   const [page] = !opts.beforeDate && lacksRawSql(engine)
     ? []
     : await engine.executeRaw<{ title: string | null }>(
-      `SELECT title FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL${cutoffSql}`, pageParams).catch((err) => { // silent-read-ok: fallback to slug-only facts if title probe fails
+      `SELECT title FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL${cutoffSql}${readable}`, pageParams, opts.excludePrivate ? { jitOff: true } : undefined).catch((err) => { // silent-read-ok: fallback to slug-only facts if title probe fails
       if (opts.beforeDate) rethrowCapabilityRefusal(err);
       return [] as Array<{ title: string | null }>;
     });
