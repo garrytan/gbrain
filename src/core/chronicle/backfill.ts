@@ -99,6 +99,13 @@ function quote(value: string): string {
 }
 
 export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleBackfillOpts): Promise<ChronicleBackfillResult> {
+  if (opts.since?.trim() === '') {
+    throw opError('invalid_params', '--since needs a date. Nothing was queued.', 'Pass the update cutoff as YYYY-MM-DD.');
+  }
+  const datedSinceMs = opts.datedSince === undefined ? null : Date.parse(opts.datedSince);
+  if (Number.isNaN(datedSinceMs)) {
+    throw opError('invalid_params', '--dated-since needs a readable date. Nothing was queued.', 'Pass the page date cutoff as YYYY-MM-DD.');
+  }
   const dryRun = opts.dryRun === true;
   const limit = opts.limit && opts.limit > 0 ? Math.floor(opts.limit) : DEFAULT_LIMIT;
   const now = opts.now ?? new Date();
@@ -115,7 +122,6 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
   const perPage = ceiling === null ? null : campaignPageWorstCaseUsd({ attemptCapUsd: settings.jobBudgetUsd, maxAttempts }, ceiling);
   const stamp: ChronicleCampaignStamp | null = maxUsd !== null && !dryRun && opts.yes
     ? { campaignId: randomUUID(), attemptCapUsd: settings.jobBudgetUsd, maxAttempts, maxUsd } : null;
-  const datedSince = opts.datedSince ? new Date(opts.datedSince) : null;
   const batch = {
     types: [...CHRONICLE_TYPES], slugPatterns: RESCUE_SLUG_PREFIXES.map((p) => `${p}%`), extractorVersion: CHRONICLE_EXTRACTOR_VERSION,
     sourceIds: opts.sourceIds, sourceId: opts.sourceId, since: opts.since,
@@ -145,9 +151,9 @@ export async function runChronicleBackfill(engine: BrainEngine, opts: ChronicleB
         effectiveDateSource: page.effective_date_source, frontmatter: page.frontmatter,
       }, { now, recentDays: opts.recent ? settings.recentDays : null });
       if (!eligible.ok) { skip(eligible.reason.startsWith('kind:') ? 'not_chronicle_shaped' : eligible.reason); continue; }
-      if (datedSince) {
+      if (datedSinceMs !== null) {
         const dated = chroniclePageDate({ effectiveDate: page.effective_date, effectiveDateSource: page.effective_date_source, frontmatter: page.frontmatter });
-        if (!dated || dated.getTime() < datedSince.getTime()) { skip('before_dated_since'); continue; }
+        if (!dated || dated.getTime() < datedSinceMs) { skip('before_dated_since'); continue; }
       }
       if (!page.content_hash) { skip('no_content_hash'); continue; }
       result.eligible++;
