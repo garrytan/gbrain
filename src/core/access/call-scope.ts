@@ -20,7 +20,8 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { Action, Notice } from '../agent-output.ts';
-import { readServesPolicy, REQUESTER_SCOPE_GRACE_DAYS, SERVES_KEY } from '../search/private-visibility.ts';
+import { readServesPolicy, SERVES_KEY } from '../search/private-visibility.ts';
+import { REQUESTER_SCOPE_GRACE_DAYS } from './unbound-read-rule.ts';
 import { listMembers, type MemberRecord } from './members.ts';
 import { ownerView } from './owner.ts';
 import { unscopedConnections } from './requester-scope.ts';

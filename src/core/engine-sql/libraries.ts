@@ -9,7 +9,8 @@ import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { isReadOnlyEngine, ReadOnlyEngineViolationError } from '../read-only-state.ts';
-import { readServesPolicy, unboundReadRule } from '../search/private-visibility.ts';
+import { unboundReadRule } from '../access/unbound-read-rule.ts';
+import { readServesPolicy } from '../search/private-visibility.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 
 export type LibrarySqlExec = Pick<BrainEngine, 'executeRaw'>;

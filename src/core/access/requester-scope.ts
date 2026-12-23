@@ -22,7 +22,8 @@ import { opError, type AuthInfo, type Operation, type OperationError } from '../
 import type { Action } from '../agent-output.ts';
 import { directiveBlock } from '../agent-markers.ts';
 import { isHumanStdout } from '../interaction.ts';
-import { readServesPolicy, REQUESTER_SCOPE_GRACE_DAYS, type CallerAccess, type ServesPolicy } from '../search/private-visibility.ts';
+import { REQUESTER_SCOPE_GRACE_DAYS } from './unbound-read-rule.ts';
+import { readServesPolicy, type CallerAccess, type ServesPolicy } from '../search/private-visibility.ts';
 import type { BindingPatch } from './members.ts';
 import { hostFix, hostOnlyError } from '../ops/op-fix.ts';
 import { hasScope } from '../scope.ts';
