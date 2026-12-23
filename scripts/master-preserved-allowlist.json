@@ -7,5 +7,104 @@
     "headMode": null,
     "masterCommit": "72efafbb62550039ae0c3ed3317c838767e2cb9a",
     "reason": "Retire duplicate advisory pull_request workflow covered by required Rust master preserved (base)."
+  },
+  {
+    "path": ".github/workflows/rust-master-preserved-base.yml",
+    "masterBlob": "3f164ae9db1b7346fbae1950fdcfb699857dd3af",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "d12bb0d390833b59262e71c9969145e5b8b878bc",
+    "reason": "contributor-gate (fix-wave-gate.yml) runs this check."
+  },
+  {
+    "path": ".github/workflows/doc-deletion-guard.yml",
+    "masterBlob": "26e26513c6fed8eb1f9080f926b7002e3194af6d",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "d12bb0d390833b59262e71c9969145e5b8b878bc",
+    "reason": "contributor-gate (fix-wave-gate.yml) runs this check."
+  },
+  {
+    "path": "docs/architecture/key-files/core-utilities-2-continued.md",
+    "masterBlob": "9dac454c11b5367aa3f0156d1536cedcb615ff86",
+    "masterMode": "100644",
+    "headBlob": "bfb4e2bb6411efb6fcf0bc4242d86d3ed0f9d604",
+    "headMode": "100644",
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
+  },
+  {
+    "path": "docs/architecture/key-files/memory-purge.md",
+    "masterBlob": "2d461fdb5479065004ad70aa61a943015e9a9772",
+    "masterMode": "100644",
+    "headBlob": "2a9ed024484e7e881a309cbed3d72e0d5601a1ff",
+    "headMode": "100644",
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
+  },
+  {
+    "path": "src/commands/doctor/checks/atom-fence-rows.ts",
+    "masterBlob": "2e4b2640464b34156db251161e29d9e699e212cd",
+    "masterMode": "100644",
+    "headBlob": "c61a2e42ae1d3ebdce10c4538ee5e98315343320",
+    "headMode": "100644",
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
+  },
+  {
+    "path": "src/commands/doctor/wave-checks.ts",
+    "masterBlob": "2e0c0922fe6e41e7f5626b8d6f62c980682ac60a",
+    "masterMode": "100644",
+    "headBlob": "4a84b05bc5afc8d780552964f5aabaad0b8b21ca",
+    "headMode": "100644",
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
+  },
+  {
+    "path": "src/core/brainstorm/orchestrator.ts",
+    "masterBlob": "89c2d03994085aae96a0d496f3ccbc6f656a43e0",
+    "masterMode": "100644",
+    "headBlob": "7553e3cdfdd1c9d8f7750bb66e6922c59924e745",
+    "headMode": "100644",
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
+  },
+  {
+    "path": "src/core/repair/atom-fence-rows.ts",
+    "masterBlob": "4b11fc48c9dd7029b96cb2a4b0b1cd0e786cbbbe",
+    "masterMode": "100644",
+    "headBlob": "860ed1e350b4ec830e68312e9a07052a29051026",
+    "headMode": "100644",
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
+  },
+  {
+    "path": "src/core/repair/registry.ts",
+    "masterBlob": "639d2ae39c32c3a1edbf3e0cc4d92e0464c160e3",
+    "masterMode": "100644",
+    "headBlob": "5408569df6cc43d0ee1d95005087f3a76a29041b",
+    "headMode": "100644",
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
+  },
+  {
+    "path": "src/core/trust/hidden-inputs.ts",
+    "masterBlob": "cffe2c09730ef212a5e947a3e47d3095b4c5b7de",
+    "masterMode": "100644",
+    "headBlob": null,
+    "headMode": null,
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
+  },
+  {
+    "path": "test/repair-atom-fence-rows.test.ts",
+    "masterBlob": "399c4c49f4e9ae8906a5f3e5829bc4ed8e03e9f0",
+    "masterMode": "100644",
+    "headBlob": "d738adc12c1d353af0d710450afa66fde0174292",
+    "headMode": "100644",
+    "masterCommit": "7e01c1028599d081b577048f3166f3a2e5ec2556",
+    "reason": "#14158 takes out the automatic private label of #13925 on purpose; the owner approved it."
   }
 ]

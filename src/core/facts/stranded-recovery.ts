@@ -27,7 +27,6 @@ import { readFactsBackstopJobPage } from '../persistence/effect-facts.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { WRITE_DEFERRED_UNADMITTED } from './absorb-log.ts';
 import { FACTS_ABSORB_RETRY_STATE_KEY } from './dead-absorb-retry.ts';
-import { hasBlockedDerivedCoverageForStrandedRetrySql, isMissingDerivedCoverageSchemaError } from './durable-coverage.ts';
 
 export type StrandedCategory =
   | 'sync_collision'
@@ -512,12 +511,6 @@ async function classifyDeadJob(
   }
   if ('error' in pageCheck) return { ...base, category: 'unknown', disposition: 'unknown', reason: 'revision_check_error' };
   if ('skipped' in pageCheck) return { ...base, category: 'stale_superseded', disposition: 'stale', reason: pageCheck.skipped ?? 'stale_superseded' };
-  const resolvedPageId = pageId ?? Number(pageCheck.page.id);
-  const coverageBlocked = await hasBlockedDerivedCoverageForStrandedRetrySql(engine, resolvedPageId, revision)
-    .catch(err => (isMissingDerivedCoverageSchemaError(err) ? false : Promise.reject(err)));
-  if (coverageBlocked) {
-    return { ...base, pageId: resolvedPageId, category: 'unknown', disposition: 'unknown', reason: 'durable_coverage_blocked' };
-  }
   if (revision === null && (ctx.latestCompletionBySlug.get(sKey) ?? -Infinity) >= createdMs) {
     return { ...base, category: 'already_completed', disposition: 'completed', reason: 'later_completion_exists' };
   }
@@ -598,13 +591,7 @@ async function guardStrandedRetryInTx(
       LIMIT 1`,
     [sourceId, jobId, slug, pageIdText, revision, createdAtIso],
   );
-  if (blocked.length > 0) return false;
-  if (pageId !== null) {
-    const coverageBlocked = await hasBlockedDerivedCoverageForStrandedRetrySql(tx, pageId, revision)
-      .catch(err => (isMissingDerivedCoverageSchemaError(err) ? false : Promise.reject(err)));
-    if (coverageBlocked) return false;
-  }
-  return true;
+  return blocked.length === 0;
 }
 
 export async function recoverStrandedFactsAbsorb(

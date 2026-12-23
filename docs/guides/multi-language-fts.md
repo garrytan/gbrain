@@ -50,7 +50,7 @@ Use the explicit command:
 ```bash
 export GBRAIN_FTS_LANGUAGE=portuguese
 gbrain reindex-search-vector --dry-run    # preview: language + row counts
-gbrain reindex-search-vector --yes        # recreate triggers + backfill + rebuild the facts keyword index
+gbrain reindex-search-vector              # recreate triggers + backfill + rebuild the facts keyword index
 ```
 
 The stamp survives later schema work: `initSchema()` — including the replay
@@ -90,7 +90,7 @@ Then point GBrain at it:
 
 ```bash
 export GBRAIN_FTS_LANGUAGE=pt_br
-gbrain reindex-search-vector --yes
+gbrain reindex-search-vector
 ```
 
 Note: custom configurations require a real Postgres instance (e.g. the
