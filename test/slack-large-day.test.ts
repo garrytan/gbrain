@@ -3,11 +3,13 @@
  * must read that copy whole, to carry its facts table over and to rewrite a day it no longer reads from Slack.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { publishConnectorPage } from '../src/core/connectors/api-source.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../src/core/ai/gateway.ts';
 import { getFactsQueue } from '../src/core/facts/queue.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
@@ -192,6 +194,29 @@ for (const kind of testBackends()) describe(`a Slack day over 1 MiB (${kind})`, 
       execFileSync('git', ['-C', dir!, 'checkout', '-q', '--', file]);
       expect(await sync()).toMatchObject({ status: 'synced' });
       if (change === 'a new message') expect(readFileSync(file, 'utf8')).toContain(LAST); else expect(existsSync(file)).toBe(false);
+    });
+
+    if (git && !managed) for (const large of [false, true]) scenario(`${brain}: a file saved while the sync waits for the commit lock stays (${large ? 'a day over 1 MiB whose file was gone' : 'a short day'})`, async () => {
+      const { id, dir } = await slackBrain(managed, { git });
+      const relPath = 'slack/CGENERAL01/2026-12-20.md';
+      const file = join(dir!, relPath);
+      const day = (last: string) => `---\ntype: slack\ntitle: General\ndate: 2026-12-20\nslack_channel_id: CGENERAL01\n---\n\n${EARLY}\n\n${large ? `${LONG}\n\n`.repeat(60) : ''}${last}\n`;
+      const publish = (last: string) => publishConnectorPage({ engine, sourceId: id, managed: undefined, label: 'Slack', tag: 'slack', record: 'git', dir,
+        summary: { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 } },
+      { relPath, markdown: day(last), commitMessage: `slack(${id}): day`, privateMessage: `slack(${id}): private`, retireReason: 'the Slack day changed upstream' });
+      await publish(LATE);
+      const saved = large ? day(LAST) : `${readFileSync(file, 'utf8')}\nA note written by hand.\n`;
+      writeFileSync(join(home, `${id}.md`), saved);
+      if (large) rmSync(file);
+      const other = spawn(process.execPath, ['-e', `import { copyFileSync } from 'node:fs'; const { acquireCommitLock, checkoutRoot } = await import(process.env.MODULE);
+        const lock = acquireCommitLock(checkoutRoot(process.env.DIR)); console.log('locked');
+        await Bun.sleep(3_000); copyFileSync(process.env.SAVED, process.env.FILE); lock.release();`],
+      { env: { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home, MODULE: join(import.meta.dir, '../src/core/git/commit-push.ts'), DIR: dir!, FILE: file, SAVED: join(home, `${id}.md`) }, stdio: ['ignore', 'pipe', 'inherit'] });
+      const ended = once(other, 'exit');
+      await once(other.stdout!, 'data');
+      await expect(publish(LAST)).rejects.toMatchObject({ code: 'revision_conflict' });
+      expect(await ended).toEqual([0, null]);
+      expect(readFileSync(file, 'utf8')).toBe(saved);
     });
 
     // A managed brain wrote such a day before this change, too; what it keeps of `readable_by` is not part of it.

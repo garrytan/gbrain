@@ -447,11 +447,14 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         await assertReplaceableWorkingFile(ctx, root, relPath, disk, markdown, existing?.content_hash, !!existing);
       }
       const { commitPathsLocked } = await import('../git/commit-push.ts');
+      // The commit lock can take up to 30 s: an edit saved in that time stays, and only a file this sync wrote is put back.
+      let changed = false;
       const change = (apply: () => void) => () => {
-        if (existing?.body_bytes && sha256FileIfExists(filePath) !== (disk?.sha ?? null)) {
+        if (sha256FileIfExists(filePath) !== (disk?.sha ?? null)) {
           throw new OperationError('revision_conflict', `Working-tree file ${relPath} changed while the sync was writing it.`, `Import or discard local edits to ${relPath} before re-running gbrain sync --source ${sourceId}.`);
         }
         apply();
+        changed = true;
       };
       if (isPrivate) {
         if (existsSync(filePath)) commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.privateMessage, { lockWaitMs: 30_000, beforeCommit: change(() => rmSync(filePath)) });
@@ -462,7 +465,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
             atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
           }) });
         } catch (error) {
-          if (readWorkingFile(filePath)?.text === markdown) {
+          if (changed && readWorkingFile(filePath)?.text === markdown) {
             if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
             else try { rmSync(filePath); } catch { /* already gone */ }
           }
