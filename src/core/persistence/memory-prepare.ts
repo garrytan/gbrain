@@ -23,7 +23,7 @@ import { lexicalContestCandidate, recordContestedFact, recordHeldShare, restated
 import { storedTrustTier } from '../trust/tier.ts';
 import { fenceAppendPendingTier } from '../eligibility/fence-overlay.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
-import { databaseOnlyNote } from './database-only-note.ts';
+import { CONNECTOR_PAGE_FACT_NOTE } from '../facts/connector-pages.ts';
 import { prepareFenceFactAppend, prepareFenceFactCreate, prepareFenceRowRetirement, requestReceiptFix, type FenceFactAppend } from '../facts/fence-fact-append.ts';
 import { resolveExcludePrivatePages, withCallerAccess, withFolderRestricted } from '../search/private-visibility.ts';
 import { tightenToPage } from '../facts/visibility.ts';
@@ -250,7 +250,7 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
     const superseded = status === 'superseded' ? decision.candidate! : undefined;
     return { ...outcome(id, status, input.entity_slug, validUntil, degraded, p, superseded?.id,
       superseded !== undefined && superseded.entity_slug == null && input.entity_slug !== null), ...claimColumns(p), ...fence?.fencesNormalized,
-      ...(databaseOnly ? { database_only: true, note: databaseOnlyNote('it is about a page a connector writes', 'fact') } : {}),
+      ...(databaseOnly ? { database_only: true, note: CONNECTOR_PAGE_FACT_NOTE } : {}),
       ...(contestedBy ?? widenedBy ? { contested: contestedBy ?? widenedBy } : {}), ...(flagged ? { gate: flagged } : {}),
       ...(held ? { status_text: `held as fact #${id}: it is about member ${held.member}, so it stays private until the brain owner shares it (gbrain trust confirm ${held.proposal_ref})`, held } : {}),
       ...(pageReceipt?.size_state ? { size_state: pageReceipt.size_state } : {}) };

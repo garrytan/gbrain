@@ -6,6 +6,9 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { connectorPageSql } from '../persistence/connector-kinds.ts';
+import { databaseOnlyNote } from '../persistence/database-only-note.ts';
+
+export const CONNECTOR_PAGE_FACT_NOTE = databaseOnlyNote('it is about a page a connector writes', 'fact');
 
 /** Which of `slugs` are live pages of the source that its connector writes. */
 export async function connectorPages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: readonly string[]): Promise<Set<string>> {
