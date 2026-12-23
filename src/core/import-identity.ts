@@ -18,6 +18,7 @@ import {
 } from './persistence/source-storage.ts';
 import { slugifyPath } from './sync.ts';
 import { normalizeSlug } from './utils.ts';
+import { LABEL_KEYS, READERS_KEY } from './persistence/label-edit.ts';
 
 export interface ImportIdentityInput {
   sourceId: string;
@@ -82,11 +83,70 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
   }
   if (evidence === 'move') return { kind: 'move', dupSlug: dup.slug, dupSourcePath: dupSourcePath! };
   if (sameContent) return { kind: 'duplicate', dupSlug: dup.slug };
+  const inheritLabelsFrom = input.sourceRoot !== undefined && input.sourcePath !== undefined && input.frontmatterId !== null
+    ? await collectProtectedAbsentIdLabels(engine, input.sourceId, input.frontmatterId, input.slug, input.sourceRoot, input.sourcePath, input.dbOnlyScope)
+    : undefined;
   return {
     kind: 'shared_id',
     dupSlug: dup.slug,
-    ...(evidence === 'db_only_absent' && dupPage?.frontmatter ? { inheritLabelsFrom: dupPage.frontmatter as Record<string, unknown> } : {}),
+    ...(inheritLabelsFrom ? { inheritLabelsFrom } : {}),
   };
+}
+
+function mergeInheritedLabels(target: Record<string, unknown>, fm: Record<string, unknown>): boolean {
+  let found = false;
+  for (const key of LABEL_KEYS) {
+    const val = fm[key];
+    if (val === undefined || val === null || val === '') continue;
+    found = true;
+    const prev = target[key];
+    if (prev === undefined || String(val).toLowerCase() === 'private') target[key] = val;
+  }
+  const readers = fm[READERS_KEY];
+  if (Array.isArray(readers) && readers.length > 0) {
+    found = true;
+    if (target[READERS_KEY] === undefined) {
+      target[READERS_KEY] = readers;
+    } else if (Array.isArray(target[READERS_KEY])) {
+      const prevSet = new Set((target[READERS_KEY] as unknown[]).map(String));
+      const inter = readers.filter(r => prevSet.has(String(r)));
+      if (inter.length > 0) target[READERS_KEY] = inter;
+      else { delete target[READERS_KEY]; target.visibility = 'private'; }
+    }
+  }
+  return found;
+}
+
+async function collectProtectedAbsentIdLabels(
+  engine: BrainEngine,
+  sourceId: string,
+  frontmatterId: string,
+  excludeSlug: string,
+  sourceRoot: string,
+  sourcePath: string,
+  dbOnlyScope?: ClassicDbOnlyScope,
+): Promise<Record<string, unknown> | undefined> {
+  const rows = await engine.executeRaw<Pick<Page, 'slug' | 'source_path' | 'source_uri' | 'frontmatter'>>(
+    `SELECT slug, source_path, source_uri, frontmatter FROM pages
+      WHERE source_id = $1 AND deleted_at IS NULL AND frontmatter->>'id' = $2 AND slug <> $3
+      ORDER BY id DESC`,
+    [sourceId, frontmatterId, excludeSlug],
+  );
+  const merged: Record<string, unknown> = {};
+  let anyLabel = false;
+  let sawUnrestrictedPrivate = false;
+  for (const row of rows) {
+    if (!row.source_path || row.source_path === sourcePath || !row.frontmatter) continue;
+    const origin = await recordedOrigin(engine, sourceId, row as Page, row.source_path);
+    if (!origin || existsSync(origin.file) || canonicalPath(origin.root) !== canonicalPath(sourceRoot)) continue;
+    const scope = await resolveSourceDbOnlyScope(engine, sourceId, origin.root, dbOnlyScope);
+    if (!scope || !hasClassicDbOnlyConfig(scope) || classicDbOnlyVerdict(scope, row.slug, { recordedPath: row.source_path }) === false) continue;
+    const fm = row.frontmatter as Record<string, unknown>;
+    if (String(fm.visibility ?? '').toLowerCase() === 'private' && fm[READERS_KEY] == null) sawUnrestrictedPrivate = true;
+    if (mergeInheritedLabels(merged, fm)) anyLabel = true;
+  }
+  if (sawUnrestrictedPrivate) delete merged[READERS_KEY];
+  return anyLabel ? merged : undefined;
 }
 
 /**
@@ -134,7 +194,7 @@ async function recordedOrigin(engine: BrainEngine, sourceId: string, page: Page,
     const root = resolve(file, ...sourcePath.split(/[\\/]/).map(() => '..'));
     if (pathUnderRoot(root, sourcePath) === file) return { root, file };
   }
-  const [source] = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id = $1', [sourceId]);
+  const source = await engine.getSource(sourceId);
   const configured = source?.local_path || (sourceId === 'default' ? await engine.getConfig('sync.repo_path') : null);
   if (!configured) return null;
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the operator's configured source root (sources.local_path or sync.repo_path); every probe under it goes through pathUnderRoot confinement

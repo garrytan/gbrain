@@ -309,9 +309,11 @@ async function applyRename(
     }
   }
   let renameApplied = false;
+  let renameOutcome: Awaited<ReturnType<typeof renamePageOntoSlug>> | undefined;
   if (oldSlug !== undefined && !originProtected) {
     try {
-      renameApplied = await renamePageOntoSlug(engine, { sourceId: renameOpts?.sourceId ?? DEFAULT_SOURCE_ID, oldSlug, newSlug, to }) === 'renamed';
+      renameOutcome = await renamePageOntoSlug(engine, { sourceId: renameOpts?.sourceId ?? DEFAULT_SOURCE_ID, oldSlug, newSlug, to });
+      renameApplied = renameOutcome === 'renamed';
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       failedFiles.push({ path: to, error: `rename ${from} -> ${to} failed before any row moved: ${msg}` });
@@ -319,6 +321,14 @@ async function applyRename(
       progress.tick(1, newSlug);
       return undefined;
     }
+  }
+  if (renameOutcome === 'live_destination' && oldSlug !== undefined && !plan.company && hasClassicDbOnlyConfig(plan.dbOnlyScope)
+    && classicDbOnlyVerdict(plan.dbOnlyScope, oldSlug, { recordedPath: from }) === true) {
+    if (!(await holdStorageInvalidRename(engine, holds, { root: syncImportRoot, from, to, oldSlug, reason: 'origin_unknown' }))) {
+      failedFiles.push(storageInvalidRenameFailure({ from, to, oldSlug, reason: 'origin_unknown' }));
+    }
+    progress.tick(1, newSlug);
+    return undefined;
   }
   // Reimport at new path (picks up content changes). Wrapped to match the
   // deletes/adds loops: a malformed renamed file is recorded to failedFiles

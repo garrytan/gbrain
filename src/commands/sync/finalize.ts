@@ -501,7 +501,7 @@ async function applyBookmarkGate(
 
   let gate: Awaited<ReturnType<typeof applySyncFailureGate>>;
   try {
-    const hasStorageInvalidFailure = (plan.storageInvalidFailures?.length ?? 0) > 0 || (run.storageInvalidKeptPaths.size > 0 && !(plan.holds?.active));
+    const hasStorageInvalidFailure = (plan.storageInvalidFailures?.some(f => f.storageInvalid !== false) ?? false) || (run.storageInvalidKeptPaths.size > 0 && !(plan.holds?.active));
     gate = await applySyncFailureGate({
       sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID,
       failedFiles,

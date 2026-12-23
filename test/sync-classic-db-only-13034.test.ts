@@ -2922,5 +2922,415 @@ for (const backend of testBackends()) {
         await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/c', source_id: sourceId })).rejects.toThrow('Page not found');
       }
     }, 150_000);
+    test('Pass 7 B1 + P7-RT-4 + B4: two-batch copy+edit keeps edited original private and rounded-50 edited chain stays confirmed', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
+
+      // B1 / P7-RT-4: commit a -> b, then stage exact copy b -> c plus edit to still-present b, then sync --full.
+      {
+        const { sourceId, repo, home } = await makeClassicSource('p7-b1-twobatch-copy');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/a.md', 'Plan', '', 'Short confidential plan for acme-example.');
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+        commitAll(repo, 'seed a');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+        commitAll(repo, 'commit a -> b');
+        copyFileSync(join(repo, 'meetings/b.md'), join(repo, 'meetings/c.md'));
+        writeMd(repo, 'meetings/b.md', 'Plan', '', 'Short confidential plan for acme-example.\nNEW SECRET LINE ON B.');
+        git(repo, 'add', '-f', 'meetings/b.md', 'meetings/c.md');
+
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+        expect(await liveSlugs(engine, sourceId)).toContain('meetings/b');
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/b', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+
+      // B4: edited chain where 26 tokens retained + 53 appended (200*26/105 = 49.52 -> rounds to 50) must stay confirmed.
+      {
+        const { sourceId, repo, home } = await makeClassicSource('p7-b4-rounding-50');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        const baseWords = Array.from({ length: 22 }, (_, i) => `tok${i}`).join(' ');
+        const extraWords = Array.from({ length: 53 }, (_, i) => `add${i}`).join(' ');
+        writeMd(repo, 'meetings/a.md', 'Chain A', '', 'Short distinct alpha note body.');
+        writeMd(repo, 'meetings/b.md', 'Chain B', '', baseWords);
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md', 'meetings/b.md');
+        commitAll(repo, 'seed b4 chain');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug IN ('meetings/a', 'meetings/b')`, [sourceId]);
+
+        git(repo, 'mv', 'meetings/b.md', 'meetings/c.md');
+        git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+        writeMd(repo, 'meetings/c.md', 'Chain B', '', `${baseWords} ${extraWords}`);
+        git(repo, 'add', '-f', 'meetings/b.md', 'meetings/c.md');
+        commitAll(repo, 'exact a->b and rounding-50 edited b->c');
+
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+        expect(await liveSlugs(engine, sourceId)).toContain('meetings/b');
+        expect(await liveSlugs(engine, sourceId)).toContain('meetings/c');
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/b', source_id: sourceId })).rejects.toThrow('Page not found');
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/c', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+    }, 150_000);
+
+    test('Pass 7 B2 + B3: switching to sync.holds=fail honors existing holds, and already-applied valid move recovers cleanly', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
+      const body = 'Confidential private body for acme-example.\n'.repeat(8);
+      const validYml = 'storage:\n  db_only:\n    - meetings/\n';
+      const badYml = 'storage:\n  db_tracked:\n    - meetings/\n  db_only:\n    - meetings/\n';
+
+      // B2: hold a -> b under hold mode, then switch to sync.holds=fail and run sync --full.
+      {
+        const { sourceId, repo, home } = await makeClassicSource('p7-b2-switch-fail');
+        writeFileSync(join(repo, 'gbrain.yml'), validYml);
+        writeMd(repo, 'meetings/a.md', 'Private A', '', body);
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+        commitAll(repo, 'seed b2');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        writeFileSync(join(repo, 'gbrain.yml'), badYml);
+        git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+        git(repo, 'add', 'gbrain.yml');
+        commitAll(repo, 'mv under invalid config');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        await engine.setConfig('sync.holds', 'fail');
+        try {
+          const blocked = await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+          expect(blocked.status).toBe('blocked_by_failures');
+          expect(await liveSlugs(engine, sourceId)).not.toContain('meetings/b');
+
+          writeFileSync(join(repo, 'gbrain.yml'), validYml);
+          git(repo, 'add', 'gbrain.yml');
+          commitAll(repo, 'fix b2 config');
+          const recovered = await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+          expect(recovered.status).not.toBe('blocked_by_failures');
+          expect(await liveSlugs(engine, sourceId)).toContain('meetings/b');
+          await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/b', source_id: sourceId })).rejects.toThrow('Page not found');
+        } finally {
+          await engine.executeRaw(`DELETE FROM config WHERE key = 'sync.holds'`);
+        }
+      }
+
+      // B3: under sync.holds=fail, valid a -> b applies before an unrelated import failure blocks anchor; fixing the unrelated file must recover cleanly.
+      await engine.setConfig('sync.holds', 'fail');
+      try {
+        const { sourceId, repo, home } = await makeClassicSource('p7-b3-noop-recover');
+        writeFileSync(join(repo, 'gbrain.yml'), validYml);
+        writeMd(repo, 'meetings/a.md', 'Private A', '', body);
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+        commitAll(repo, 'seed b3');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+        writeFileSync(join(repo, 'broken.md'), '---\ntitle: [unclosed\n---\nBody\n');
+        git(repo, 'add', '-f', 'broken.md');
+        commitAll(repo, 'valid move plus unrelated broken frontmatter');
+        const firstTry = await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+        expect(firstTry.status).toBe('blocked_by_failures');
+
+        writeMd(repo, 'broken.md', 'Fixed Broken', '', 'Fixed body.');
+        git(repo, 'add', '-f', 'broken.md');
+        commitAll(repo, 'fix unrelated file');
+        const secondTry = await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+        expect(secondTry.status).not.toBe('blocked_by_failures');
+        expect(await liveSlugs(engine, sourceId)).toContain('meetings/b');
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/b', source_id: sourceId })).rejects.toThrow('Page not found');
+      } finally {
+        await engine.executeRaw(`DELETE FROM config WHERE key = 'sync.holds'`);
+      }
+    }, 150_000);
+
+    test('Pass 7 B5: incremental --working-tree composes committed a->b and staged b->c keeping visibility: private', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
+      const body = 'Confidential private working-tree body for acme-example.\n'.repeat(8);
+      const { sourceId, repo, home } = await makeClassicSource('p7-b5-wt-twostep');
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+      writeMd(repo, 'meetings/a.md', 'WT Alpha', '', body);
+      git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+      commitAll(repo, 'seed b5');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+      git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+      commitAll(repo, 'commit a -> b');
+      git(repo, 'mv', 'meetings/b.md', 'meetings/c.md');
+
+      await runClassicSync(home, { repoPath: repo, sourceId, workingTree: true });
+      expect(await liveSlugs(engine, sourceId)).toContain('meetings/c');
+      expect(await liveSlugs(engine, sourceId)).not.toContain('meetings/a');
+      await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/c', source_id: sourceId })).rejects.toThrow('Page not found');
+    }, 150_000);
+
+    test('Pass 7 P7-RT-1: edited second rename of a held destination stays private while invalid and after config fix', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
+      const body = Array.from({ length: 20 }, (_, i) => `Confidential board paragraph ${i} for acme-example.`).join('\n');
+      const validYml = 'storage:\n  db_only:\n    - meetings/\n';
+      const badYml = 'storage:\n  db_tracked:\n    - meetings/\n  db_only:\n    - meetings/\n';
+
+      for (const full of [false, true]) {
+        // Still invalid on edited second rename b -> c, then fix.
+        {
+          const { sourceId, repo, home } = await makeClassicSource(`p7-rt1-still-bad-${full}`);
+          writeFileSync(join(repo, 'gbrain.yml'), validYml);
+          writeMd(repo, 'meetings/a.md', 'Board Secret', '', body);
+          git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+          commitAll(repo, 'seed');
+          await runClassicSync(home, { repoPath: repo, sourceId });
+          await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+          writeFileSync(join(repo, 'gbrain.yml'), badYml);
+          git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+          git(repo, 'add', 'gbrain.yml');
+          commitAll(repo, 'mv1 bad');
+          await runClassicSync(home, { repoPath: repo, sourceId, full });
+
+          git(repo, 'mv', 'meetings/b.md', 'meetings/c.md');
+          writeMd(repo, 'meetings/c.md', 'Board Secret', '', `${body}\nOne appended secret line.`);
+          git(repo, 'add', '-f', 'meetings/c.md');
+          commitAll(repo, 'edited mv2 while still bad');
+          await runClassicSync(home, { repoPath: repo, sourceId, full });
+          expect(await liveSlugs(engine, sourceId)).not.toContain('meetings/c');
+
+          writeFileSync(join(repo, 'gbrain.yml'), validYml);
+          git(repo, 'add', 'gbrain.yml');
+          commitAll(repo, 'fix config');
+          await runClassicSync(home, { repoPath: repo, sourceId, full });
+          expect(await liveSlugs(engine, sourceId)).toContain('meetings/c');
+          await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/c', source_id: sourceId })).rejects.toThrow('Page not found');
+        }
+
+        // Edited second rename in the same commit that fixes gbrain.yml.
+        {
+          const { sourceId, repo, home } = await makeClassicSource(`p7-rt1-fix-same-${full}`);
+          writeFileSync(join(repo, 'gbrain.yml'), validYml);
+          writeMd(repo, 'meetings/a.md', 'Board Secret', '', body);
+          git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+          commitAll(repo, 'seed');
+          await runClassicSync(home, { repoPath: repo, sourceId });
+          await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+          writeFileSync(join(repo, 'gbrain.yml'), badYml);
+          git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+          git(repo, 'add', 'gbrain.yml');
+          commitAll(repo, 'mv1 bad');
+          await runClassicSync(home, { repoPath: repo, sourceId });
+
+          writeFileSync(join(repo, 'gbrain.yml'), validYml);
+          git(repo, 'mv', 'meetings/b.md', 'meetings/c.md');
+          writeMd(repo, 'meetings/c.md', 'Board Secret', '', `${body}\nAppended in fix commit.`);
+          git(repo, 'add', '-f', 'gbrain.yml', 'meetings/c.md');
+          commitAll(repo, 'fix + edited mv2');
+          await runClassicSync(home, { repoPath: repo, sourceId, full });
+          expect(await liveSlugs(engine, sourceId)).toContain('meetings/c');
+          await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/c', source_id: sourceId })).rejects.toThrow('Page not found');
+        }
+      }
+    }, 150_000);
+
+    test('Pass 7 P7-RT-2 + P7-RT-3: chained invalid-config holds recover cleanly on sync --full, and reusing a held path never mixes pages', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
+      const validYml = 'storage:\n  db_only:\n    - meetings/\n';
+      const badYml = 'storage:\n  db_tracked:\n    - meetings/\n  db_only:\n    - meetings/\n';
+
+      // P7-RT-2: chain b -> c and a -> b under invalid config, both held, fix config + sync --full.
+      {
+        const { sourceId, repo, home } = await makeClassicSource('p7-rt2-chain-recover');
+        writeFileSync(join(repo, 'gbrain.yml'), validYml);
+        writeMd(repo, 'meetings/a.md', 'Chain One', '', 'Confidential body for A.\n'.repeat(8));
+        writeMd(repo, 'meetings/b.md', 'Chain Two', '', 'Confidential body for B.\n'.repeat(8));
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md', 'meetings/b.md');
+        commitAll(repo, 'seed rt2');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug IN ('meetings/a', 'meetings/b')`, [sourceId]);
+
+        writeFileSync(join(repo, 'gbrain.yml'), badYml);
+        git(repo, 'mv', 'meetings/b.md', 'meetings/c.md');
+        git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+        git(repo, 'add', 'gbrain.yml');
+        commitAll(repo, 'chain under invalid config');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        writeFileSync(join(repo, 'gbrain.yml'), validYml);
+        git(repo, 'add', 'gbrain.yml');
+        commitAll(repo, 'fix rt2 config');
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+
+        expect(await liveSlugs(engine, sourceId)).toContain('meetings/b');
+        expect(await liveSlugs(engine, sourceId)).toContain('meetings/c');
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/b', source_id: sourceId })).rejects.toThrow('Page not found');
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/c', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+
+      // P7-RT-3: a -> b held; next commit does b -> c and x -> b (both fix-same and fix-later, incremental and full).
+      for (const full of [false, true]) {
+        for (const fixSame of [true, false]) {
+          const { sourceId, repo, home } = await makeClassicSource(`p7-rt3-reuse-${full}-${fixSame}`);
+          writeFileSync(join(repo, 'gbrain.yml'), validYml);
+          writeMd(repo, 'meetings/a.md', 'Page A', '', 'SECRET BODY ALPHA.\n'.repeat(8));
+          writeMd(repo, 'meetings/x.md', 'Page X', '', 'SECRET BODY XRAY.\n'.repeat(8));
+          git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md', 'meetings/x.md');
+          commitAll(repo, 'seed rt3');
+          await runClassicSync(home, { repoPath: repo, sourceId });
+          await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug IN ('meetings/a', 'meetings/x')`, [sourceId]);
+          const [beforeA] = await engine.executeRaw<{ id: number | string }>(`SELECT id FROM pages WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+          const [beforeX] = await engine.executeRaw<{ id: number | string }>(`SELECT id FROM pages WHERE source_id = $1 AND slug = 'meetings/x'`, [sourceId]);
+
+          writeFileSync(join(repo, 'gbrain.yml'), badYml);
+          git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+          git(repo, 'add', 'gbrain.yml');
+          commitAll(repo, 'hold a -> b');
+          await runClassicSync(home, { repoPath: repo, sourceId, full });
+
+          if (fixSame) {
+            writeFileSync(join(repo, 'gbrain.yml'), validYml);
+            git(repo, 'add', 'gbrain.yml');
+          }
+          git(repo, 'mv', 'meetings/b.md', 'meetings/c.md');
+          git(repo, 'mv', 'meetings/x.md', 'meetings/b.md');
+          commitAll(repo, 'move b->c and x->b');
+          await runClassicSync(home, { repoPath: repo, sourceId, full });
+
+          if (!fixSame) {
+            expect(await liveSlugs(engine, sourceId)).not.toContain('meetings/c');
+            expect(await liveSlugs(engine, sourceId)).not.toContain('meetings/b');
+            writeFileSync(join(repo, 'gbrain.yml'), validYml);
+            git(repo, 'add', 'gbrain.yml');
+            commitAll(repo, 'fix later');
+            await runClassicSync(home, { repoPath: repo, sourceId, full });
+          }
+
+          const rows = await engine.executeRaw<{ id: number | string; slug: string; compiled_truth: string; vis: string | null }>(
+            `SELECT id, slug, compiled_truth, frontmatter->>'visibility' AS vis FROM pages WHERE source_id = $1 AND slug IN ('meetings/b', 'meetings/c') AND deleted_at IS NULL ORDER BY slug`,
+            [sourceId],
+          );
+          expect(rows.map(r => r.slug)).toEqual(['meetings/b', 'meetings/c']);
+          expect(Number(rows[0]!.id)).toBe(Number(beforeX!.id));
+          expect(rows[0]!.compiled_truth).toContain('SECRET BODY XRAY');
+          expect(rows[0]!.vis).toBe('private');
+          expect(Number(rows[1]!.id)).toBe(Number(beforeA!.id));
+          expect(rows[1]!.compiled_truth).toContain('SECRET BODY ALPHA');
+          expect(rows[1]!.vis).toBe('private');
+          await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/b', source_id: sourceId })).rejects.toThrow('Page not found');
+          await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/c', source_id: sourceId })).rejects.toThrow('Page not found');
+        }
+      }
+    }, 150_000);
+
+    test('Pass 7 B6 + P7-RT-5 + B7: out-of-Git db_only move inherits privacy across tombstones and multi-holder ID chains', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
+      const body = 'Confidential private out-of-git body for acme-example.\n'.repeat(8);
+
+      // B6 / P7-RT-5: soft-deleted tombstone at destination slug must still inherit privacy labels.
+      {
+        const { sourceId, repo, home } = await makeClassicSource('p7-b6-tombstone');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeFileSync(join(repo, '.gitignore'), 'meetings/\n');
+        writeMd(repo, 'people/alice-example.md', 'Alice Example');
+        git(repo, 'add', 'gbrain.yml', '.gitignore', 'people/alice-example.md');
+        commitAll(repo, 'seed b6');
+
+        writeMd(repo, 'meetings/a.md', 'Weekly', 'id: mtg-tomb-1', body);
+        writeMd(repo, 'meetings/b.md', 'Old Tombstone', '', 'Old public text.');
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true, includeGitignored: true });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+        await engine.executeRaw(`UPDATE pages SET deleted_at = NOW() WHERE source_id = $1 AND slug = 'meetings/b'`, [sourceId]);
+        unlinkSync(join(repo, 'meetings/b.md'));
+
+        renameSync(join(repo, 'meetings/a.md'), join(repo, 'meetings/b.md'));
+        writeMd(repo, 'meetings/b.md', 'Weekly', 'id: mtg-tomb-1', `${body}\nSecret revival line.`);
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true, includeGitignored: true });
+
+        expect(await liveSlugs(engine, sourceId)).toContain('meetings/b');
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/b', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+
+      // B7: public a -> moved+edited to b -> mark b private -> moved+edited to c (same id): c must inherit private from b.
+      {
+        const { sourceId, repo } = await makeClassicSource('p7-b7-multi-holder');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/a.md', 'Chain Note', 'id: mtg-chain-7', body);
+        await runImport(engine, [repo, '--no-embed', '--source-id', sourceId], { sourceId });
+
+        renameSync(join(repo, 'meetings/a.md'), join(repo, 'meetings/b.md'));
+        writeMd(repo, 'meetings/b.md', 'Chain Note', 'id: mtg-chain-7', `${body}\nEdit one.`);
+        await runImport(engine, [repo, '--no-embed', '--source-id', sourceId], { sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/b'`, [sourceId]);
+
+        renameSync(join(repo, 'meetings/b.md'), join(repo, 'meetings/c.md'));
+        writeMd(repo, 'meetings/c.md', 'Chain Note', 'id: mtg-chain-7', `${body}\nEdit two secret.`);
+        await runImport(engine, [repo, '--no-embed', '--source-id', sourceId], { sourceId });
+
+        expect(await liveSlugs(engine, sourceId)).toContain('meetings/c');
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/c', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+    }, 150_000);
+
+    test('Pass 7 Warning 1 + Warning 3 + exclude: valid-config ambiguous tie honors --skip-failed, symlinked monorepo root resolves Git-root gbrain.yml, and sync --full --exclude skips excluded destinations', async () => {
+      // Warning 1: ambiguous tie under VALID gbrain.yml + sync.holds=fail does not falsely blame gbrain.yml and honors --skip-failed.
+      {
+        const { sourceId, repo, home } = await makeClassicSource('p7-w1-valid-tie');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:
+  db_only:
+    - meetings/
+');
+        writeMd(repo, 'meetings/t1.md', 'Tpl', '', 'red orange yellow green blue indigo violet one');
+        writeMd(repo, 'meetings/t2.md', 'Tpl', '', 'red orange yellow green blue indigo violet two');
+        writeMd(repo, 'meetings/m.md', 'Tpl', '', 'north south east west up down left right');
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/t1.md', 'meetings/t2.md', 'meetings/m.md');
+        commitAll(repo, 'seed valid tie');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(
+          `UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug LIKE 'meetings/%'`,
+          [sourceId],
+        );
+        git(repo, 'rm', '-q', 'meetings/t1.md', 'meetings/t2.md');
+        writeMd(repo, 'meetings/m.md', 'Tpl', '', 'red orange yellow green blue indigo violet three');
+        git(repo, 'add', '-f', 'meetings/m.md');
+        commitAll(repo, 'ambiguous tie under valid config');
+
+        await engine.setConfig('sync.holds', 'fail');
+        try {
+          const blocked = await runClassicSync(home, { repoPath: repo, sourceId });
+          expect(blocked.status).toBe('blocked_by_failures');
+          const unblocked = await runClassicSync(home, { repoPath: repo, sourceId, skipFailed: true });
+          expect(unblocked.status).not.toBe('blocked_by_failures');
+          for (const slug of ['meetings/m', 'meetings/t1', 'meetings/t2']) {
+            await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug, source_id: sourceId })).rejects.toThrow('Page not found');
+          }
+        } finally {
+          await engine.executeRaw(`DELETE FROM config WHERE key = 'sync.holds'`);
+        }
+      }
+
+      // Warning 3: symlinked src/ path still resolves enclosing Git-root gbrain.yml.
+      {
+        const { repo } = await makeClassicSource('p7-w3-symlink');
+        const subDir = join(repo, 'src');
+        mkdirSync(join(subDir, 'people'), { recursive: true });
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - src/meetings/\n');
+        const linkDir = join(workDir, `p7-link-${++seq}`);
+        symlinkSync(subDir, linkDir);
+        expect(storageWriteVerdict(linkDir, 'meetings/z', 'meetings/z.md')).toBe(true);
+      }
+
+      // --exclude: full replay must not rekey onto an explicitly --exclude'd destination.
+      {
+        const { sourceId, repo, home } = await makeClassicSource('p7-exclude-full');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/keep.md', 'Keep', 'id: exc-id-1', 'Confidential body.\n'.repeat(6));
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/keep.md');
+        commitAll(repo, 'seed exclude');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        git(repo, 'mv', 'meetings/keep.md', 'meetings/ignored-dest.md');
+        commitAll(repo, 'move to excluded destination');
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true, exclude: ['meetings/ignored-*'] });
+        expect(await liveSlugs(engine, sourceId)).toContain('meetings/keep');
+        expect(await liveSlugs(engine, sourceId)).not.toContain('meetings/ignored-dest');
+      }
+    }, 150_000);
   });
 }

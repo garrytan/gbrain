@@ -610,7 +610,7 @@ export async function importFromContent(
       return { slug: identity.dupSlug, status: 'skipped', chunks: 0, parsedPage, ...fenceFields };
     }
     if (identity.kind === 'shared_id') {
-      if (identity.inheritLabelsFrom && !existing) { carryStoredDbOnlyLabels(parsed.frontmatter, identity.inheritLabelsFrom); hash = contentHash(parsedPage); }
+      if (identity.inheritLabelsFrom && (!existing || existing.deleted_at)) { carryStoredDbOnlyLabels(parsed.frontmatter, identity.inheritLabelsFrom); hash = contentHash(parsedPage); }
       process.stderr.write(
         `[import] WARNING: ${opts.sourcePath ?? slug} shares frontmatter.id=${fmIdStr} with ${identity.dupSlug} ` +
         `but its content differs. Indexing both.\n`

@@ -71,14 +71,48 @@ function unique<T>(items: T[]): T[] {
   return [...new Set(items)];
 }
 
-/** Merges a working-tree manifest into a commit-range manifest (paths deduplicated; renames and #6729 downgrades appended). */
+/** Merges a sequential working-tree manifest onto a commit-range manifest (composing two-step renames `a -> b` + `b -> c` into `a -> c`). */
 export function mergeSyncManifests(into: SyncManifest, from: SyncManifest): SyncManifest {
   const downgradedRenames = [...(into.downgradedRenames ?? []), ...(from.downgradedRenames ?? [])];
+  const intoByTo = new Map(into.renamed.map((r, i) => [r.to, { r, i }]));
+  const consumedInto = new Set<number>();
+  const composedFrom: SyncManifest['renamed'] = [];
+  const cancelledModified: string[] = [];
+  const consumedIntermediate = new Set<string>();
+  const extraDeleted: string[] = [];
+  const fromDeletedSet = new Set(from.deleted);
+  for (const r of from.renamed) {
+    const prev = intoByTo.get(r.from);
+    if (!prev) { composedFrom.push(r); continue; }
+    consumedInto.add(prev.i);
+    consumedIntermediate.add(r.from);
+    if (prev.r.from === r.to) {
+      cancelledModified.push(r.to);
+    } else {
+      const sim = prev.r.similarity !== undefined || r.similarity !== undefined
+        ? Math.min(prev.r.similarity ?? 100, r.similarity ?? 100) : undefined;
+      composedFrom.push({
+        from: prev.r.from,
+        to: r.to,
+        ...(sim !== undefined ? { similarity: sim } : {}),
+        ...(r.identityHead !== undefined ? { identityHead: r.identityHead } : {}),
+      });
+    }
+  }
+  const keptInto = into.renamed.filter((r, i) => {
+    if (consumedInto.has(i)) return false;
+    if (fromDeletedSet.has(r.to)) {
+      consumedIntermediate.add(r.to);
+      extraDeleted.push(r.from);
+      return false;
+    }
+    return true;
+  });
   return {
-    added: unique([...into.added, ...from.added]),
-    modified: unique([...into.modified, ...from.modified]),
-    deleted: unique([...into.deleted, ...from.deleted]),
-    renamed: [...into.renamed, ...from.renamed],
+    added: unique([...into.added.filter(p => !consumedIntermediate.has(p)), ...from.added]),
+    modified: unique([...into.modified.filter(p => !consumedIntermediate.has(p)), ...from.modified.filter(p => !consumedIntermediate.has(p)), ...cancelledModified]),
+    deleted: unique([...into.deleted, ...from.deleted.filter(p => !consumedIntermediate.has(p)), ...extraDeleted]),
+    renamed: [...keptInto, ...composedFrom],
     ...(downgradedRenames.length ? { downgradedRenames } : {}),
   };
 }

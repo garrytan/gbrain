@@ -125,10 +125,14 @@ export async function performFullSync(
   serr(`[gbrain phase] sync.fullsync.import start strategy=${opts.strategy ?? 'markdown'}`);
   opts.onProgress?.({ phase: 'full_import' });
   const fullDbOnlyScope: ClassicDbOnlyScope | undefined = !company ? { gitContextRoot, syncScopeRoot, slugRootMode } : undefined;
-  await moveHeldRenames(engine, holds, holdRoot, gitContextRoot, fullDbOnlyScope);
+  const fullExcluded = opts.exclude?.length ? (p: string) => matchesAnyGlob(p, opts.exclude!) : undefined;
   const replayDbOnly = fullDbOnlyScope
-    ? await replayFullSyncDbOnlyRenames(engine, { sourceId: opts.sourceId, gitContextRoot, syncScopeRoot, slugRootMode, headCommit, dbOnlyScope: fullDbOnlyScope, holds })
-    : { heldPaths: [], storageInvalidKept: 0, failedFiles: [] };
+    ? await replayFullSyncDbOnlyRenames(engine, { sourceId: opts.sourceId, gitContextRoot, syncScopeRoot, slugRootMode, headCommit, dbOnlyScope: fullDbOnlyScope, holds, exclude: opts.exclude })
+    : { heldPaths: [], handledPaths: [], storageInvalidKept: 0, failedFiles: [], hasStorageInvalidFailure: false };
+  const heldMoves = await moveHeldRenames(engine, holds, holdRoot, gitContextRoot, fullDbOnlyScope, {
+    skipPaths: new Set(replayDbOnly.handledPaths),
+    excluded: fullExcluded,
+  });
   // GBRA-217: a re-import of a source that already has pages reads its reasons from the whole history (a first sync creates
   // every page, so it archives no snapshot to annotate and runs no scan).
   const [known] = await engine.executeRaw<{ any: boolean }>('SELECT EXISTS (SELECT 1 FROM pages WHERE source_id = $1) AS any', [opts.sourceId ?? 'default']);
@@ -163,7 +167,7 @@ export async function performFullSync(
       noExtract: true,
       noticeRun: 'sync',
       // #5988 / #13034: held rename destinations (including storage_invalid) are skipped, never imported as unlabelled pages.
-      heldPaths: new Set([...(holds?.heldPaths ?? []), ...replayDbOnly.heldPaths]),
+      heldPaths: new Set([...(holds?.heldPaths ?? []), ...replayDbOnly.heldPaths, ...heldMoves.heldPaths]),
       // #5988: content refusals are held, not failed (never gating the bookmark).
       onFileResult: async (path, filePath, fileResult) => {
         noteScreenedImport(holds, path, fileResult);
@@ -197,6 +201,7 @@ export async function performFullSync(
   // failures still climb their attempts.
   const fullSourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
   if (replayDbOnly.failedFiles.length > 0) result.failures.push(...replayDbOnly.failedFiles);
+  if (heldMoves.failedFiles.length > 0) result.failures.push(...heldMoves.failedFiles);
   const fullFailureSet = new Set(result.failures.map(f => f.path));
   const holdScopePrefix = holdRoot !== syncScopeRoot ? relative(holdRoot, syncScopeRoot).replace(/\\/g, '/') : '';
   const holdUnreadable: UncheckablePath[] = holdScopePrefix
@@ -238,7 +243,7 @@ export async function performFullSync(
 
   let fullGate: Awaited<ReturnType<typeof applySyncFailureGate>>;
   try {
-    const hasStorageInvalidFailure = replayDbOnly.failedFiles.length > 0;
+    const hasStorageInvalidFailure = replayDbOnly.hasStorageInvalidFailure || heldMoves.storageInvalidFailure;
     fullGate = await applySyncFailureGate({
       sourceId: fullSourceId,
       failedFiles: result.failures,

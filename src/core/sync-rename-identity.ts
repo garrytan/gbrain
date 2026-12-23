@@ -204,6 +204,8 @@ export interface RenameIdentityInputs {
   sourcePathOf?: (gitPath: string) => string;
   /** Where the target side was read (the base side is always a committed blob); defaults to `commit`. */
   targetSource?: RenameSideSource;
+  /** Held rename origins keyed by held destination path, so the still-live origin page is not treated as a competitor when the held path is renamed again. */
+  heldRenameOrigins?: ReadonlyMap<string, { sourcePath: string; slug: string }>;
 }
 
 /** Inexact pairs, or an add/delete pool rule (c) can pair; with neither the manifest passes through untouched. */
@@ -238,6 +240,14 @@ export function decideRenameIdentities(manifest: SyncManifest, inputs: RenameIde
   // A live page belonging to a path this range removes or rewrites is the page being decided, not a competitor.
   const rangeOrigins = new Set([...baseSide, ...targetSide].flatMap(path => [path, sourcePathOf(path)]));
   const rangeSlugs = new Set([...rangeOrigins].map(path => resolveSlugForPath(path)).filter(Boolean));
+  if (inputs.heldRenameOrigins?.size) {
+    for (const path of baseSide) {
+      const held = inputs.heldRenameOrigins.get(path) ?? inputs.heldRenameOrigins.get(sourcePathOf(path));
+      if (!held) continue;
+      rangeOrigins.add(held.sourcePath);
+      if (held.slug) rangeSlugs.add(held.slug);
+    }
+  }
   const competitors = inputs.live.filter(page => page.source_path !== null ? !rangeOrigins.has(page.source_path) : !rangeSlugs.has(page.slug));
   const liveIds = new Set(competitors.flatMap(page => page.fm_id ? [page.fm_id] : []));
   const liveTitles = new Set(competitors.flatMap(page => page.title ? [page.title] : []));
@@ -313,6 +323,8 @@ export interface ConfirmRenameOpts {
   sourcePathOf?: (gitPath: string) => string;
   /** The caller holds `heldRenames`; without it a pair the database refused to read still throws its error. */
   holdUnreadable?: boolean;
+  /** See `RenameIdentityInputs.heldRenameOrigins`. */
+  heldRenameOrigins?: ReadonlyMap<string, { sourcePath: string; slug: string }>;
 }
 
 /**
@@ -351,11 +363,17 @@ export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'execute
       return rows;
     }
   };
+  const heldOriginOf = (path: string) => opts.heldRenameOrigins?.get(path) ?? opts.heldRenameOrigins?.get(sourcePathOf(path));
   const stored = await perPath(titled, paths => engine.executeRaw<{ slug: string; source_path: string | null; title: string | null }>(
     `SELECT slug, source_path, title FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND (source_path = ANY($2::text[]) OR slug = ANY($3::text[]))`,
-    [opts.sourceId, [...new Set(paths.flatMap(path => [path, sourcePathOf(path)]))], paths.map(path => resolveSlugForPath(sourcePathOf(path)))]));
+    [
+      opts.sourceId,
+      [...new Set(paths.flatMap(path => { const h = heldOriginOf(path); return h ? [path, sourcePathOf(path), h.sourcePath] : [path, sourcePathOf(path)]; }))],
+      [...new Set(paths.flatMap(path => { const h = heldOriginOf(path); const s = resolveSlugForPath(sourcePathOf(path)); return h?.slug ? [s, h.slug] : [s]; }))],
+    ]));
   for (const path of titled) {
-    const row = stored.find(page => page.source_path === path || page.source_path === sourcePathOf(path))
+    const h = heldOriginOf(path);
+    const row = stored.find(page => page.source_path === path || page.source_path === sourcePathOf(path) || (h !== undefined && (page.source_path === h.sourcePath || page.slug === h.slug)))
       ?? stored.find(page => page.source_path === null && page.slug === resolveSlugForPath(sourcePathOf(path)));
     if (row) baseIdentity.set(path, { ...baseIdentity.get(path)!, title: row.title?.trim() || null });
   }
@@ -381,6 +399,7 @@ export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'execute
     base: path => baseIdentity.get(path) ?? NO_IDENTITY,
     target: path => targetIdentity.get(path) ?? NO_IDENTITY,
     live, sourcePathOf: opts.sourcePathOf, targetSource: target === null ? 'working_tree' : 'commit',
+    ...(opts.heldRenameOrigins?.size ? { heldRenameOrigins: opts.heldRenameOrigins } : {}),
   });
   if (held.length && !opts.holdUnreadable) throw held[0]!.cause;
   if (held.length) decided.heldRenames = held;

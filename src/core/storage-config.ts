@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync } from 'fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'fs';
 import { dirname, join, relative, resolve } from 'path';
 import yaml from 'js-yaml';
 import { relativeEscapesRoot } from './path-confine.ts';
@@ -481,13 +481,22 @@ export function hasUnresolvedDbOnlyDeclaration(repoPath: string, config: Storage
  *   - `'unknown'`: `gbrain.yml` is unreadable/dangling symlink, overlapping, unresolved, or ambiguous (`ignored_db_only`)
  *   - `false`: not database-only
  */
+function realpathOrResolved(dir: string): string {
+  try {
+    return realpathSync(dir);
+  } catch { // silent-read-ok: missing or unresolvable root falls back to normalized path
+    return resolve(dir);
+  }
+}
+
 function findEnclosingGitRoot(startDir: string): string {
-  let cursor = resolve(startDir);
+  const start = realpathOrResolved(startDir);
+  let cursor = start;
   while (true) {
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- startDir is resolved and '.git' is a constant probe
     if (existsSync(join(cursor, '.git'))) return cursor;
     const parent = dirname(cursor);
-    if (parent === cursor) return resolve(startDir);
+    if (parent === cursor) return start;
     cursor = parent;
   }
 }
@@ -522,7 +531,7 @@ export function storageWriteVerdict(
   if (typeof repoPath !== 'string' || repoPath.length === 0) return false;
   const cleanSlug = stripLeadingSlash(slug);
   const cleanRel = relPath ? stripLeadingSlash(relPath) : '';
-  const resolvedRoot = resolve(repoPath);
+  const resolvedRoot = realpathOrResolved(repoPath);
   const localCandidates = [cleanSlug, ...(cleanRel ? [cleanRel] : [])];
   let verdict = evalWriteVerdictAtRoot(resolvedRoot, localCandidates);
   if (verdict === true) return true;

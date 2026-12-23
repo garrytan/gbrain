@@ -31,11 +31,11 @@ import {
   refusedRemovedPathMessage,
   resolveSlugsForRemovedPaths,
 } from '../../core/sync-git.ts';
-import { confirmRenameIdentities, frontmatterIdentity } from '../../core/sync-rename-identity.ts';
-import { DEFAULT_SOURCE_ID, resolveSlugForPath, slugifyPath } from '../../core/sync.ts';
+import { catFileHeads, confirmRenameIdentities, frontmatterIdentity } from '../../core/sync-rename-identity.ts';
+import { DEFAULT_SOURCE_ID, matchesAnyGlob, resolveSlugForPath, slugifyPath } from '../../core/sync.ts';
 import { normalizeSlug } from '../../core/utils.ts';
 import type { SyncRename } from '../../core/persistence/sync-discovery.ts';
-import { holdStorageInvalidRename, isHeldRenameCurrent, owedRename, storageInvalidRenameFailure, type LegacyHolds } from './holds.ts';
+import { heldRenameOriginsMap, holdStorageInvalidRename, isHeldRenameCurrent, owedRename, storageInvalidRenameFailure, type LegacyHolds } from './holds.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
 
 export {
@@ -283,9 +283,9 @@ export async function filterPreflightDbOnlyRenames<T extends { readonly from: st
   destScope: ClassicDbOnlyScope = originScope,
   importRoot?: string,
   holds?: LegacyHolds | null,
-): Promise<{ partition: ClassicDbOnlyPartition<T>; storedSlugs: Map<string, string> }> {
+): Promise<{ partition: ClassicDbOnlyPartition<T>; storedSlugs: Map<string, string>; vacated: ReadonlySet<string> }> {
   if (renames.length === 0 || !hasClassicDbOnlyConfig(originScope)) {
-    return { partition: { remaining: [...renames], dbOnlyKept: [], storageInvalidKept: [] }, storedSlugs: new Map() };
+    return { partition: { remaining: [...renames], dbOnlyKept: [], storageInvalidKept: [] }, storedSlugs: new Map(), vacated: new Set() };
   }
   const resolved = await resolveSlugsForRemovedPaths(engine, renames.map(r => r.from), sourceId ?? DEFAULT_SOURCE_ID);
   const storedSlugs = new Map(resolved.slugs);
@@ -316,13 +316,14 @@ export async function filterPreflightDbOnlyRenames<T extends { readonly from: st
     dbOnlyKept.map(r => r.from),
     storageInvalidKept.map(r => r.from),
   );
-  return { partition: { remaining, dbOnlyKept, storageInvalidKept }, storedSlugs };
+  return { partition: { remaining, dbOnlyKept, storageInvalidKept }, storedSlugs, vacated };
 }
 
 export interface StorageInvalidRename {
   readonly from: string;
   readonly to: string;
   readonly oldSlug: string;
+  readonly reason?: 'storage_invalid' | 'origin_unknown';
 }
 
 export interface PreflightDbOnlyOutcome {
@@ -383,7 +384,8 @@ function prepareChainText(text: string): PreparedChainText {
 function bagSimilarityScore(a: PreparedChainText, b: PreparedChainText): number {
   if (a.text === b.text) return 100;
   if (a.total === 0 || b.total === 0) return 0;
-  if (Math.min(a.total, b.total) * 3 < Math.max(a.total, b.total)) return 0;
+  // Exact rounding bound: Math.round(200 * min / (min + max)) >= 50 iff 301 * min >= 99 * max.
+  if (Math.min(a.total, b.total) * 301 < Math.max(a.total, b.total) * 99) return 0;
   const [small, big] = a.bag.size <= b.bag.size ? [a.bag, b.bag] : [b.bag, a.bag];
   let overlap = 0;
   for (const [k, c] of small) {
@@ -393,43 +395,83 @@ function bagSimilarityScore(a: PreparedChainText, b: PreparedChainText): number 
   return Math.round((200 * overlap) / (a.total + b.total));
 }
 
-async function readGitTextAt(gitRoot: string, commit: string | null, gitPath: string): Promise<string | null> {
+async function ensurePreparedTexts(
+  cache: Map<string, PreparedChainText | null>,
+  gitRoot: string,
+  commit: string | null,
+  paths: readonly string[],
+): Promise<void> {
+  const missing = [...new Set(paths)].filter(p => !cache.has(p));
+  if (missing.length === 0) return;
   if (commit === null) {
-    try {
-      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- gitPath is from git diff-index and confined by isPathContained
-      const abs = join(gitRoot, gitPath);
-      return isPathContained(abs, gitRoot) ? readSourceFileSync(abs, 'utf-8') : null;
-    } catch { // silent-read-ok: missing working-tree file simply yields no chain candidate
-      return null;
+    for (const p of missing) {
+      try {
+        // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- gitPath is from git diff-index and confined by isPathContained
+        const abs = join(gitRoot, p);
+        const t = isPathContained(abs, gitRoot) ? readSourceFileSync(abs, 'utf-8') : null;
+        cache.set(p, t !== null ? prepareChainText(t) : null);
+      } catch { // silent-read-ok: missing working-tree file simply yields no chain candidate
+        cache.set(p, null);
+      }
     }
+    return;
   }
-  try {
-    return await gitAsync(gitRoot, ['show', `${commit}:${gitPath}`], { silenceStderr: true, raw: true });
-  } catch { // silent-read-ok: missing git blob simply yields no chain candidate
-    return null;
-  }
+  const readable = missing.filter(p => !p.includes('\n'));
+  const heads = readable.length ? await catFileHeads(gitRoot, readable.map(p => `${commit}:${p}`)) : [];
+  for (const p of missing) cache.set(p, null);
+  readable.forEach((p, idx) => {
+    const buf = heads[idx];
+    if (buf) cache.set(p, prepareChainText(buf.toString('utf8')));
+  });
 }
 
-async function readPreparedTexts(gitRoot: string, commit: string | null, paths: readonly string[]): Promise<Map<string, PreparedChainText>> {
-  const out = new Map<string, PreparedChainText>();
-  const unique = [...new Set(paths)];
-  const CONCURRENCY = 32;
-  for (let i = 0; i < unique.length; i += CONCURRENCY) {
-    const slice = unique.slice(i, i + CONCURRENCY);
-    await Promise.all(slice.map(async (p) => {
-      const t = await readGitTextAt(gitRoot, commit, p);
-      if (t !== null) out.set(p, prepareChainText(t));
-    }));
+function advanceChainOidStep(
+  frontier: readonly string[],
+  entries: ParsedDiffEntries,
+  modSet: ReadonlySet<string>,
+  oldOidByPath: ReadonlyMap<string, string>,
+  usedFrom: Set<string>,
+  usedTo: Set<string>,
+  pairs: Array<{ from: string; to: string; similarity: number }>,
+  ambiguous: Array<{ from: string; to: string }>,
+  visited: Set<string>,
+  nextFrontier: string[],
+): void {
+  const oldByOid = new Map<string, string[]>();
+  for (const f of frontier) {
+    const oid = oldOidByPath.get(f);
+    if (oid && !usedFrom.has(f)) oldByOid.set(oid, [...(oldByOid.get(oid) ?? []), f]);
   }
-  return out;
+  if (oldByOid.size === 0) return;
+  const newByOid = new Map<string, string[]>();
+  for (const m of entries.modified) if (m.newOid && !usedTo.has(m.path)) newByOid.set(m.newOid, [...(newByOid.get(m.newOid) ?? []), m.path]);
+  for (const a of entries.added) if (a.newOid && !usedTo.has(a.path)) newByOid.set(a.newOid, [...(newByOid.get(a.newOid) ?? []), a.path]);
+  for (const [oid, olds] of oldByOid) {
+    const news = (newByOid.get(oid) ?? []).filter(t => olds.some(f => f !== t && (modSet.has(f) || modSet.has(t))));
+    if (news.length === 0) continue;
+    if (olds.length === 1 && news.length === 1) {
+      const f = olds[0]!;
+      const t = news[0]!;
+      pairs.push({ from: f, to: t, similarity: 100 });
+      usedFrom.add(f);
+      usedTo.add(t);
+      if (modSet.has(t) && !visited.has(t)) { visited.add(t); nextFrontier.push(t); }
+    } else {
+      for (const t of news) {
+        if (!ambiguous.some(a => a.to === t)) ambiguous.push({ from: olds[0]!, to: t });
+        if (modSet.has(t) && !visited.has(t)) { visited.add(t); nextFrontier.push(t); }
+      }
+    }
+  }
 }
 
 /**
  * Matches chained renames Git's `-B` did not break (e.g. exact OID swaps or
- * small <400B edited files where Git skips break detection). Pre-tokenizes each
- * candidate once with no arbitrary candidate-count cutoff; requires unique 1:1
- * matching strictly stronger than in-place self-similarity for any modified
- * path involved, and callers still pass every pair through `confirmRenameIdentities`.
+ * small <400B edited files where Git skips break detection). Uses frontier BFS
+ * starting strictly from vacated `entries.deleted` origins (never firing on
+ * copy+edit when no origin left, and avoiding O(N^2) scans across unrelated
+ * modified files). Reads blobs in batched `git cat-file --batch` calls and
+ * computes `selfSim` lazily only for candidates hitting similarity >= 50.
  */
 async function matchUnbrokenChainPairs(
   gitRoot: string,
@@ -439,72 +481,83 @@ async function matchUnbrokenChainPairs(
 ): Promise<{ pairs: Array<{ from: string; to: string; similarity: number }>; ambiguous: Array<{ from: string; to: string }> }> {
   const pairs: Array<{ from: string; to: string; similarity: number }> = [];
   const ambiguous: Array<{ from: string; to: string }> = [];
-  if (entries.modified.length === 0 || (entries.deleted.length === 0 && entries.added.length === 0)) return { pairs, ambiguous };
+  if (entries.deleted.length === 0 || entries.modified.length === 0) return { pairs, ambiguous };
   const usedFrom = new Set<string>();
   const usedTo = new Set<string>();
-  const oldByOid = new Map<string, string[]>();
-  const newByOid = new Map<string, string[]>();
-  for (const d of entries.deleted) if (d.oldOid) oldByOid.set(d.oldOid, [...(oldByOid.get(d.oldOid) ?? []), d.path]);
-  for (const m of entries.modified) {
-    if (m.oldOid) oldByOid.set(m.oldOid, [...(oldByOid.get(m.oldOid) ?? []), m.path]);
-    if (m.newOid) newByOid.set(m.newOid, [...(newByOid.get(m.newOid) ?? []), m.path]);
-  }
-  for (const a of entries.added) if (a.newOid) newByOid.set(a.newOid, [...(newByOid.get(a.newOid) ?? []), a.path]);
-  for (const [oid, olds] of oldByOid) {
-    const news = newByOid.get(oid);
-    if (olds.length === 1 && news?.length === 1 && olds[0] !== news[0]) {
-      pairs.push({ from: olds[0]!, to: news[0]!, similarity: 100 });
-      usedFrom.add(olds[0]!);
-      usedTo.add(news[0]!);
-    }
-  }
-  const remFrom = [...entries.deleted.map(d => d.path), ...entries.modified.map(m => m.path)].filter(p => !usedFrom.has(p));
-  const remTo = [...entries.modified.map(m => m.path), ...entries.added.map(a => a.path)].filter(p => !usedTo.has(p));
   const modSet = new Set(entries.modified.map(m => m.path));
-  const hasMod = remFrom.some(p => modSet.has(p)) || remTo.some(p => modSet.has(p));
-  if (!hasMod || remFrom.length === 0 || remTo.length === 0) return { pairs, ambiguous };
-
-  const [oldPrep, newPrep] = await Promise.all([
-    readPreparedTexts(gitRoot, baseCommit, [...remFrom, ...remTo.filter(p => modSet.has(p))]),
-    readPreparedTexts(gitRoot, targetCommit, [...remTo, ...remFrom.filter(p => modSet.has(p))]),
-  ]);
-
+  const oldOidByPath = new Map<string, string>();
+  for (const d of entries.deleted) if (d.oldOid) oldOidByPath.set(d.path, d.oldOid);
+  for (const m of entries.modified) if (m.oldOid) oldOidByPath.set(m.path, m.oldOid);
+  const oldPrep = new Map<string, PreparedChainText | null>();
+  const newPrep = new Map<string, PreparedChainText | null>();
   const selfSim = new Map<string, number>();
-  for (const m of modSet) {
-    const o = oldPrep.get(m);
-    const n = newPrep.get(m);
-    selfSim.set(m, o && n ? bagSimilarityScore(o, n) : 100);
-  }
-  const modTo = remTo.filter(p => modSet.has(p));
-  const scored: Array<{ from: string; to: string; similarity: number }> = [];
-  for (const f of remFrom) {
-    const o = oldPrep.get(f);
-    if (!o) continue;
-    const targets = modSet.has(f) ? remTo : modTo;
-    for (const t of targets) {
-      if (f === t) continue;
-      const n = newPrep.get(t);
-      if (!n) continue;
-      if (o.fmId && n.fmId && o.fmId !== n.fmId) continue;
-      const sim = o.fmId && o.fmId === n.fmId ? Math.max(85, bagSimilarityScore(o, n)) : bagSimilarityScore(o, n);
-      if (sim < 50) continue;
-      if (modSet.has(f) && sim <= (selfSim.get(f) ?? 100)) continue;
-      if (modSet.has(t) && sim <= (selfSim.get(t) ?? 100)) continue;
-      scored.push({ from: f, to: t, similarity: sim });
+  const visited = new Set<string>(entries.deleted.map(d => d.path));
+  let frontier: string[] = entries.deleted.map(d => d.path);
+
+  while (frontier.length > 0) {
+    const nextFrontier: string[] = [];
+    advanceChainOidStep(frontier, entries, modSet, oldOidByPath, usedFrom, usedTo, pairs, ambiguous, visited, nextFrontier);
+    const remFrontier = frontier.filter(p => !usedFrom.has(p));
+    if (remFrontier.length > 0) {
+      const remModTo = entries.modified.map(m => m.path).filter(p => !usedTo.has(p));
+      const remAddTo = entries.added.map(a => a.path).filter(p => !usedTo.has(p));
+      const hasVacatedMod = remFrontier.some(p => modSet.has(p));
+      const candTo = hasVacatedMod ? [...remModTo, ...remAddTo] : remModTo;
+      if (candTo.length > 0) {
+        await Promise.all([
+          ensurePreparedTexts(oldPrep, gitRoot, baseCommit, remFrontier),
+          ensurePreparedTexts(newPrep, gitRoot, targetCommit, candTo),
+        ]);
+        const raw: Array<{ from: string; to: string; similarity: number }> = [];
+        const needSelf = new Set<string>();
+        for (const f of remFrontier) {
+          const o = oldPrep.get(f);
+          if (!o) continue;
+          const targets = modSet.has(f) ? candTo : remModTo;
+          for (const t of targets) {
+            if (f === t) continue;
+            const n = newPrep.get(t);
+            if (!n) continue;
+            if (o.fmId && n.fmId && o.fmId !== n.fmId) continue;
+            const sim = o.fmId && o.fmId === n.fmId ? Math.max(85, bagSimilarityScore(o, n)) : bagSimilarityScore(o, n);
+            if (sim < 50) continue;
+            raw.push({ from: f, to: t, similarity: sim });
+            if (modSet.has(f) && !selfSim.has(f)) needSelf.add(f);
+            if (modSet.has(t) && !selfSim.has(t)) needSelf.add(t);
+          }
+        }
+        if (needSelf.size > 0) {
+          const needList = [...needSelf];
+          await Promise.all([
+            ensurePreparedTexts(oldPrep, gitRoot, baseCommit, needList),
+            ensurePreparedTexts(newPrep, gitRoot, targetCommit, needList),
+          ]);
+          for (const m of needList) {
+            const o = oldPrep.get(m);
+            const n = newPrep.get(m);
+            selfSim.set(m, o && n ? bagSimilarityScore(o, n) : 100);
+          }
+        }
+        const scored = raw
+          .filter(c => (!modSet.has(c.from) || c.similarity > (selfSim.get(c.from) ?? 100)) && (!modSet.has(c.to) || c.similarity > (selfSim.get(c.to) ?? 100)))
+          .sort((a, b) => b.similarity - a.similarity);
+        for (const cand of scored) {
+          if (usedFrom.has(cand.from) || usedTo.has(cand.to)) continue;
+          const tiedFrom = scored.some(o => o !== cand && o.from === cand.from && !usedTo.has(o.to) && o.similarity === cand.similarity);
+          const tiedTo = scored.some(o => o !== cand && o.to === cand.to && !usedFrom.has(o.from) && o.similarity === cand.similarity);
+          if (tiedFrom || tiedTo) {
+            if (!ambiguous.some(a => a.to === cand.to)) ambiguous.push({ from: cand.from, to: cand.to });
+            if (modSet.has(cand.to) && !visited.has(cand.to)) { visited.add(cand.to); nextFrontier.push(cand.to); }
+            continue;
+          }
+          pairs.push(cand);
+          usedFrom.add(cand.from);
+          usedTo.add(cand.to);
+          if (modSet.has(cand.to) && !visited.has(cand.to)) { visited.add(cand.to); nextFrontier.push(cand.to); }
+        }
+      }
     }
-  }
-  scored.sort((a, b) => b.similarity - a.similarity);
-  for (const cand of scored) {
-    if (usedFrom.has(cand.from) || usedTo.has(cand.to)) continue;
-    const tiedFrom = scored.some(o => o !== cand && o.from === cand.from && !usedTo.has(o.to) && o.similarity === cand.similarity);
-    const tiedTo = scored.some(o => o !== cand && o.to === cand.to && !usedFrom.has(o.from) && o.similarity === cand.similarity);
-    if (tiedFrom || tiedTo) {
-      if (!ambiguous.some(a => a.to === cand.to)) ambiguous.push({ from: cand.from, to: cand.to });
-      continue;
-    }
-    pairs.push(cand);
-    usedFrom.add(cand.from);
-    usedTo.add(cand.to);
+    frontier = nextFrontier;
   }
   return { pairs, ambiguous };
 }
@@ -518,6 +571,7 @@ async function detectConfirmedGitRenames(
     rawDiff: string;
     sourceId: string;
     sourcePathOf: (gitPath: string) => string;
+    heldRenameOrigins?: ReadonlyMap<string, { sourcePath: string; slug: string }>;
   },
 ): Promise<{
   renames: Array<{ from: string; to: string; similarity: number }>;
@@ -539,12 +593,20 @@ async function detectConfirmedGitRenames(
     input.baseCommit,
     input.targetCommit,
     { added: unmatchedAdded, modified: [], deleted: unmatchedDeleted, renamed: all },
-    { sourceId: input.sourceId, sourcePathOf: input.sourcePathOf, holdUnreadable: true },
+    {
+      sourceId: input.sourceId,
+      sourcePathOf: input.sourcePathOf,
+      holdUnreadable: true,
+      ...(input.heldRenameOrigins?.size ? { heldRenameOrigins: input.heldRenameOrigins } : {}),
+    },
   );
   const heldAmbiguous = (confirmed.heldRenames ?? []).map(h => ({ from: h.from, to: h.to }));
+  const downgradedHeld = (confirmed.downgradedRenames ?? [])
+    .filter(d => input.heldRenameOrigins?.has(d.from) || input.heldRenameOrigins?.has(input.sourcePathOf(d.from)))
+    .map(d => ({ from: d.from, to: d.to }));
   return {
     renames: confirmed.renamed.map(r => ({ from: r.from, to: r.to, similarity: r.similarity ?? 100 })),
-    ambiguous: [...ambiguous, ...heldAmbiguous],
+    ambiguous: [...ambiguous, ...heldAmbiguous, ...downgradedHeld],
   };
 }
 
@@ -595,6 +657,7 @@ async function promoteChainedDbOnlyRenames(
     rawDiff,
     sourceId: sid,
     sourcePathOf: toMode,
+    heldRenameOrigins: heldRenameOriginsMap(holds),
   });
   if (confirmedGit.length === 0 && ambiguousGit.length === 0) return [];
 
@@ -632,8 +695,9 @@ async function promoteChainedDbOnlyRenames(
     const origin = resolveRenameOrigin(resolved.slugs, holds, r.from);
     if (!origin) continue;
     if (!(chainVacated.has(r.from) || isOriginAbsentOnDisk(originRoot, r.from))) continue;
-    if (classicDbOnlyVerdict(scope, origin.oldSlug, { recordedPath: origin.recordedPath }) !== false) {
-      invalidHeld.push({ from: r.from, to: r.to, oldSlug: origin.oldSlug });
+    const verdict = classicDbOnlyVerdict(scope, origin.oldSlug, { recordedPath: origin.recordedPath });
+    if (verdict !== false) {
+      invalidHeld.push({ from: r.from, to: r.to, oldSlug: origin.oldSlug, reason: verdict === 'unknown' ? 'storage_invalid' : 'origin_unknown' });
     }
   }
   const handledFrom = new Set([...promoted.map(r => r.from), ...invalidHeld.map(r => r.from)]);
@@ -658,6 +722,7 @@ export async function applyPreflightDbOnlyProtection<R extends { readonly from: 
   importRoot?: string,
   gitRange?: { lastCommit: string; pin: string },
   holds?: LegacyHolds | null,
+  downgradedRenames?: ReadonlyArray<{ readonly from: string; readonly to: string }>,
 ): Promise<PreflightDbOnlyOutcome> {
   const storageInvalidRenames: StorageInvalidRename[] = [];
   let storageInvalidKeptCount = 0;
@@ -673,9 +738,29 @@ export async function applyPreflightDbOnlyProtection<R extends { readonly from: 
       holds,
     );
     if (chainInvalid.length > 0) {
-      emitClassicDbOnlyNotices([], chainInvalid.map(r => r.from));
+      const invalidConfigOnly = chainInvalid.filter(r => r.reason !== 'origin_unknown');
+      if (invalidConfigOnly.length > 0) emitClassicDbOnlyNotices([], invalidConfigOnly.map(r => r.from));
       storageInvalidRenames.push(...chainInvalid);
-      storageInvalidKeptCount += chainInvalid.length;
+      storageInvalidKeptCount += invalidConfigOnly.length;
+    }
+  }
+  if (downgradedRenames?.length && holds && hasClassicDbOnlyConfig(scope)) {
+    const sourceRootMode = scope.slugRootMode === 'source-root';
+    const originRoot = sourceRootMode ? scope.syncScopeRoot : scope.gitContextRoot;
+    const heldTo = new Set(storageInvalidRenames.map(r => r.to));
+    for (const d of downgradedRenames) {
+      const mf = mapGitPathToMode(d.from, scope.gitContextRoot, scope.syncScopeRoot, sourceRootMode);
+      const mt = mapGitPathToMode(d.to, scope.gitContextRoot, scope.syncScopeRoot, sourceRootMode);
+      if (!mf || !mt || mf === mt || heldTo.has(mt)) continue;
+      const heldOrigin = owedRename(holds, mf);
+      if (!heldOrigin || !isOriginAbsentOnDisk(originRoot, mf)) continue;
+      const verdict = classicDbOnlyVerdict(scope, heldOrigin.slug, { recordedPath: heldOrigin.sourcePath });
+      if (verdict === false) continue;
+      heldTo.add(mt);
+      storageInvalidRenames.push({ from: mf, to: mt, oldSlug: heldOrigin.slug, reason: verdict === 'unknown' ? 'storage_invalid' : 'origin_unknown' });
+      if (verdict === 'unknown') storageInvalidKeptCount++;
+      filtered.added = filtered.added.filter(p => p !== mt);
+      filtered.deleted = filtered.deleted.filter(p => p !== mf);
     }
   }
   if (filtered.deleted.length > 0) {
@@ -698,20 +783,20 @@ export async function applyPreflightDbOnlyProtection<R extends { readonly from: 
         importRoot,
         holds,
       )
-      : { partition: { remaining: outOfScopeRenames, dbOnlyKept: [], storageInvalidKept: [] }, storedSlugs: new Map<string, string>() };
+      : { partition: { remaining: outOfScopeRenames, dbOnlyKept: [], storageInvalidKept: [] }, storedSlugs: new Map<string, string>(), vacated: new Set<string>() };
     const protectedRenames = [
-      ...inScopeRes.partition.dbOnlyKept.map(r => ({ r, slug: inScopeRes.storedSlugs.get(r.from) ?? resolveSlugForPath(r.from), invalid: false, originRoot: inScopeOriginRoot })),
-      ...inScopeRes.partition.storageInvalidKept.map(r => ({ r, slug: inScopeRes.storedSlugs.get(r.from) ?? resolveSlugForPath(r.from), invalid: true, originRoot: inScopeOriginRoot })),
-      ...outScopeRes.partition.dbOnlyKept.map(r => ({ r, slug: outScopeRes.storedSlugs.get(r.from) ?? resolveSlugForPath(r.from), invalid: false, originRoot: scope.gitContextRoot })),
-      ...outScopeRes.partition.storageInvalidKept.map(r => ({ r, slug: outScopeRes.storedSlugs.get(r.from) ?? resolveSlugForPath(r.from), invalid: true, originRoot: scope.gitContextRoot })),
+      ...inScopeRes.partition.dbOnlyKept.map(r => ({ r, slug: inScopeRes.storedSlugs.get(r.from) ?? resolveSlugForPath(r.from), invalid: false, originRoot: inScopeOriginRoot, vacated: inScopeRes.vacated.has(r.from) })),
+      ...inScopeRes.partition.storageInvalidKept.map(r => ({ r, slug: inScopeRes.storedSlugs.get(r.from) ?? resolveSlugForPath(r.from), invalid: true, originRoot: inScopeOriginRoot, vacated: inScopeRes.vacated.has(r.from) })),
+      ...outScopeRes.partition.dbOnlyKept.map(r => ({ r, slug: outScopeRes.storedSlugs.get(r.from) ?? resolveSlugForPath(r.from), invalid: false, originRoot: scope.gitContextRoot, vacated: outScopeRes.vacated.has(r.from) })),
+      ...outScopeRes.partition.storageInvalidKept.map(r => ({ r, slug: outScopeRes.storedSlugs.get(r.from) ?? resolveSlugForPath(r.from), invalid: true, originRoot: scope.gitContextRoot, vacated: outScopeRes.vacated.has(r.from) })),
     ];
     if (protectedRenames.length > 0) {
       filtered.renamed = [...inScopeRes.partition.remaining, ...outScopeRes.partition.remaining];
       storageInvalidKeptCount += inScopeRes.partition.storageInvalidKept.length + outScopeRes.partition.storageInvalidKept.length;
       const addedSet = new Set(filtered.added);
-      for (const { r, slug, invalid, originRoot } of protectedRenames) {
-        if (invalid && isOriginAbsentOnDisk(originRoot, r.from)) {
-          storageInvalidRenames.push({ from: r.from, to: r.to, oldSlug: slug });
+      for (const { r, slug, invalid, originRoot, vacated } of protectedRenames) {
+        if (invalid && (vacated || isOriginAbsentOnDisk(originRoot, r.from))) {
+          storageInvalidRenames.push({ from: r.from, to: r.to, oldSlug: slug, reason: 'storage_invalid' });
           serr(`\n  WARNING: held renamed destination ${r.to} (from ${r.from}) because gbrain.yml's storage config is invalid or ambiguous about db_only; keeping the existing page and labels intact until gbrain.yml is fixed.`);
           continue;
         }
@@ -731,49 +816,55 @@ export async function applyPreflightDbOnlyProtection<R extends { readonly from: 
 
 export interface ReplayFullSyncDbOnlyResult {
   readonly heldPaths: string[];
+  readonly handledPaths: string[];
   readonly storageInvalidKept: number;
-  readonly failedFiles: Array<{ path: string; error: string }>;
+  readonly failedFiles: Array<{ path: string; error: string; storageInvalid?: boolean }>;
+  readonly hasStorageInvalidFailure: boolean;
 }
 
 /**
  * Composes sequential rename batches (e.g. committed `a -> b` followed by
- * staged `b -> c`) into end-to-end `a -> c` renames before DB replay so
- * intermediate paths absent from disk are never dropped between batches.
+ * staged `b -> c`) into end-to-end `a -> c` renames before DB replay, only
+ * consuming an earlier destination when the later batch genuinely vacates it.
  */
 function composeScopedRenameBatches(
   batches: ReadonlyArray<{ confirmed: ReadonlyArray<{ from: string; to: string }>; ambiguous: ReadonlyArray<{ from: string; to: string }> }>,
+  originRoot: string,
 ): { scoped: Array<{ from: string; to: string }>; scopedAmbiguous: Array<{ from: string; to: string }> } {
   let confirmedByTo = new Map<string, string>();
   let ambiguousList: Array<{ from: string; to: string }> = [];
-  for (const batch of batches) {
+  for (let idx = 0; idx < batches.length; idx++) {
+    const batch = batches[idx]!;
     const prevByTo = confirmedByTo;
     const prevAmbByTo = new Map<string, string[]>();
     for (const a of ambiguousList) prevAmbByTo.set(a.to, [...(prevAmbByTo.get(a.to) ?? []), a.from]);
     const consumedPrevTo = new Set<string>();
     const nextByTo = new Map<string, string>();
     const nextAmb: Array<{ from: string; to: string }> = [];
+    const batchVacated = idx > 0 ? chainVacatedOrigins(batch.confirmed, originRoot) : null;
+    const isVacated = (p: string) => batchVacated === null || batchVacated.has(p) || isOriginAbsentOnDisk(originRoot, p);
 
     for (const { from, to } of batch.confirmed) {
-      if (prevByTo.has(from)) {
+      if (prevByTo.has(from) && isVacated(from)) {
         const orig = prevByTo.get(from)!;
         consumedPrevTo.add(from);
         if (orig !== to) nextByTo.set(to, orig);
-      } else if (prevAmbByTo.has(from)) {
+      } else if (prevAmbByTo.has(from) && isVacated(from)) {
         consumedPrevTo.add(from);
         for (const orig of prevAmbByTo.get(from)!) if (orig !== to) nextAmb.push({ from: orig, to });
-      } else {
+      } else if (!prevByTo.has(from) && !prevAmbByTo.has(from)) {
         nextByTo.set(to, from);
       }
     }
     for (const { from, to } of batch.ambiguous) {
-      if (prevByTo.has(from)) {
+      if (prevByTo.has(from) && isVacated(from)) {
         const orig = prevByTo.get(from)!;
         consumedPrevTo.add(from);
         if (orig !== to) nextAmb.push({ from: orig, to });
-      } else if (prevAmbByTo.has(from)) {
+      } else if (prevAmbByTo.has(from) && isVacated(from)) {
         consumedPrevTo.add(from);
         for (const orig of prevAmbByTo.get(from)!) if (orig !== to) nextAmb.push({ from: orig, to });
-      } else {
+      } else if (!prevByTo.has(from) && !prevAmbByTo.has(from)) {
         nextAmb.push({ from, to });
       }
     }
@@ -810,18 +901,22 @@ export async function replayFullSyncDbOnlyRenames(
     headCommit: string;
     dbOnlyScope: ClassicDbOnlyScope;
     holds?: LegacyHolds | null;
+    exclude?: string[];
   },
 ): Promise<ReplayFullSyncDbOnlyResult> {
-  const { sourceId, gitContextRoot, syncScopeRoot, slugRootMode, headCommit, dbOnlyScope, holds = null } = input;
+  const { sourceId, gitContextRoot, syncScopeRoot, slugRootMode, headCommit, dbOnlyScope, holds = null, exclude } = input;
   const heldPaths: string[] = [];
-  const failedFiles: Array<{ path: string; error: string }> = [];
+  const handledPaths: string[] = [];
+  const failedFiles: Array<{ path: string; error: string; storageInvalid?: boolean }> = [];
   let storageInvalidKept = 0;
-  if (!hasClassicDbOnlyConfig(dbOnlyScope)) return { heldPaths, storageInvalidKept, failedFiles };
+  let hasStorageInvalidFailure = false;
+  if (!hasClassicDbOnlyConfig(dbOnlyScope)) return { heldPaths, handledPaths, storageInvalidKept, failedFiles, hasStorageInvalidFailure };
 
   const sourceRootMode = slugRootMode === 'source-root';
   const syncImportRoot = sourceRootMode ? syncScopeRoot : gitContextRoot;
   const sid = sourceId ?? DEFAULT_SOURCE_ID;
   const toMode = (gp: string) => mapGitPathToMode(gp, gitContextRoot, syncScopeRoot, sourceRootMode) ?? gp;
+  const isExcluded = (p: string): boolean => !!(exclude?.length && matchesAnyGlob(p, exclude));
   const rawBatches: Array<{ base: string; target: string | null; raw: string }> = [];
   const lastCommit = await readSyncAnchor(engine, sourceId, 'last_commit');
   if (lastCommit && lastCommit !== headCommit) {
@@ -840,10 +935,11 @@ export async function replayFullSyncDbOnlyRenames(
   const scopePairs = (list: ReadonlyArray<{ from: string; to: string }>) => list.flatMap(({ from, to }) => {
     const mf = mapGitPathToMode(from, gitContextRoot, syncScopeRoot, sourceRootMode);
     const mt = mapGitPathToMode(to, gitContextRoot, syncScopeRoot, sourceRootMode);
-    if (!mf || !mt || mf === mt) return [];
+    if (!mf || !mt || mf === mt || isExcluded(mt)) return [];
     return [{ from: mf, to: mt }];
   });
 
+  const heldOrigins = heldRenameOriginsMap(holds);
   const scopedBatches: Array<{ confirmed: Array<{ from: string; to: string }>; ambiguous: Array<{ from: string; to: string }> }> = [];
   for (const batch of rawBatches) {
     const { renames: confirmedGit, ambiguous: ambiguousGit } = await detectConfirmedGitRenames(engine, {
@@ -853,32 +949,54 @@ export async function replayFullSyncDbOnlyRenames(
       rawDiff: batch.raw,
       sourceId: sid,
       sourcePathOf: toMode,
+      heldRenameOrigins: heldOrigins,
     });
     scopedBatches.push({ confirmed: scopePairs(confirmedGit), ambiguous: scopePairs(ambiguousGit) });
   }
-  const composed = composeScopedRenameBatches(scopedBatches);
-  const notAlreadyHeld = (r: { from: string; to: string }) => !(holds && (holds.heldPaths.includes(r.to) || owedRename(holds, r.to)));
-  const scoped = composed.scoped.filter(notAlreadyHeld);
-  const scopedAmbiguous = composed.scopedAmbiguous.filter(notAlreadyHeld);
-  if (scoped.length === 0 && scopedAmbiguous.length === 0) return { heldPaths, storageInvalidKept, failedFiles };
+  const composed = composeScopedRenameBatches(scopedBatches, syncImportRoot);
+  const movedFrom = new Set([...composed.scoped, ...composed.scopedAmbiguous].map(r => r.from));
+  const keepForReplay = (r: { from: string; to: string }) => {
+    if (!holds) return true;
+    if (holds.heldPaths.includes(r.to)) return false;
+    const owed = owedRename(holds, r.to);
+    return !owed || movedFrom.has(r.to);
+  };
+  const scoped = composed.scoped.filter(keepForReplay);
+  const scopedAmbiguous = composed.scopedAmbiguous.filter(keepForReplay);
+  if (scoped.length === 0 && scopedAmbiguous.length === 0) return { heldPaths, handledPaths, storageInvalidKept, failedFiles, hasStorageInvalidFailure };
 
-  const recordInvalidOrFail = async (pair: { from: string; to: string; oldSlug: string }): Promise<void> => {
+  const recordInvalidOrFail = async (pair: { from: string; to: string; oldSlug: string; reason?: 'storage_invalid' | 'origin_unknown'; renameFromOverride?: SyncRename }): Promise<void> => {
     const recorded = await holdStorageInvalidRename(engine, holds, { root: syncImportRoot, ...pair });
-    if (!recorded) failedFiles.push(storageInvalidRenameFailure(pair));
+    if (!recorded) {
+      const fail = storageInvalidRenameFailure(pair);
+      failedFiles.push(fail);
+      if (fail.storageInvalid) hasStorageInvalidFailure = true;
+    }
     heldPaths.push(pair.to);
+    handledPaths.push(pair.to);
+    if (pair.renameFromOverride && pair.from !== pair.to) handledPaths.push(pair.from);
   };
 
   const resolved = await resolveSlugsForRemovedPaths(engine, [...new Set([...scoped, ...scopedAmbiguous].map(r => r.from))], sid);
   const chainVacated = chainVacatedOrigins(scoped, syncImportRoot);
+  const invalidToHold: Array<{ from: string; to: string; oldSlug: string; reason: 'storage_invalid' | 'origin_unknown'; renameFromOverride?: SyncRename; emitNotice: boolean }> = [];
   for (const r of scopedAmbiguous) {
     const origin = resolveRenameOrigin(resolved.slugs, holds, r.from);
     if (!origin || !(chainVacated.has(r.from) || isOriginAbsentOnDisk(syncImportRoot, r.from))) continue;
-    if (classicDbOnlyVerdict(dbOnlyScope, origin.oldSlug, { recordedPath: origin.recordedPath }) === false) continue;
-    await recordInvalidOrFail({ from: r.from, to: r.to, oldSlug: origin.oldSlug });
+    const verdict = classicDbOnlyVerdict(dbOnlyScope, origin.oldSlug, { recordedPath: origin.recordedPath });
+    if (verdict === false) continue;
+    invalidToHold.push({
+      from: r.from,
+      to: r.to,
+      oldSlug: origin.oldSlug,
+      reason: verdict === 'unknown' ? 'storage_invalid' : 'origin_unknown',
+      renameFromOverride: origin.heldOrigin ?? undefined,
+      emitNotice: verdict === 'unknown',
+    });
   }
   for (const r of resolved.refused) serr(refusedRemovedPathMessage(r));
 
-  const eligible: Array<{ from: string; to: string; oldSlug: string; heldFrom: string | null }> = [];
+  const eligible: Array<{ from: string; to: string; oldSlug: string; heldFrom: string | null; heldOrigin: SyncRename | null }> = [];
   for (const r of scoped) {
     const origin = resolveRenameOrigin(resolved.slugs, holds, r.from);
     if (!origin) continue;
@@ -886,25 +1004,28 @@ export async function replayFullSyncDbOnlyRenames(
     const vacated = chainVacated.has(r.from);
     if (verdict === 'unknown') {
       if (vacated || isOriginAbsentOnDisk(syncImportRoot, r.from)) {
-        emitClassicDbOnlyNotices([], [origin.oldSlug]);
-        await recordInvalidOrFail({ from: r.from, to: r.to, oldSlug: origin.oldSlug });
+        invalidToHold.push({ from: r.from, to: r.to, oldSlug: origin.oldSlug, reason: 'storage_invalid', renameFromOverride: origin.heldOrigin ?? undefined, emitNotice: true });
         storageInvalidKept++;
       }
       continue;
     }
     if (verdict !== true) continue;
     if (!isWithinDbOnlyMove(verdict, origin.oldSlug, dbOnlyScope, r.to, syncImportRoot, r.from, syncImportRoot, vacated)) {
-      if (destinationSlugOf(syncImportRoot, r.to) === normalizeSlug(origin.oldSlug)) heldPaths.push(r.to);
+      if (destinationSlugOf(syncImportRoot, r.to) === normalizeSlug(origin.oldSlug)) { heldPaths.push(r.to); handledPaths.push(r.to); }
       continue;
     }
     if (origin.heldOrigin && !(await isHeldRenameCurrent(engine, sid, origin.heldOrigin))) {
-      await recordInvalidOrFail({ from: r.from, to: r.to, oldSlug: origin.oldSlug });
+      invalidToHold.push({ from: r.from, to: r.to, oldSlug: origin.oldSlug, reason: 'storage_invalid', renameFromOverride: origin.heldOrigin, emitNotice: false });
       continue;
     }
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- confined by isPathSafe below before any read
     const destFull = join(syncImportRoot, r.to);
     if (!isPathSafe(destFull, gitContextRoot) || classifyClassicFile(syncImportRoot, r.to, gitContextRoot)) continue;
-    eligible.push({ from: r.from, to: r.to, oldSlug: origin.oldSlug, heldFrom: origin.heldOrigin ? r.from : null });
+    eligible.push({ from: r.from, to: r.to, oldSlug: origin.oldSlug, heldFrom: origin.heldOrigin ? r.from : null, heldOrigin: origin.heldOrigin });
+  }
+  for (const item of orderChainedRenames(invalidToHold)) {
+    if (item.emitNotice) emitClassicDbOnlyNotices([], [item.oldSlug]);
+    await recordInvalidOrFail(item);
   }
   for (const r of orderChainedRenames(eligible)) {
     const newSlug = destinationSlugOf(syncImportRoot, r.to);
@@ -912,15 +1033,24 @@ export async function replayFullSyncDbOnlyRenames(
     try {
       const outcome = await renamePageOntoSlug(engine, { sourceId: sid, oldSlug: r.oldSlug, newSlug, to: r.to });
       if (outcome === 'renamed') {
-        if (r.heldFrom && holds && !holds.gone.includes(r.heldFrom)) holds.gone.push(r.heldFrom);
+        handledPaths.push(r.to);
+        if (r.heldFrom && holds) {
+          holds.undone.add(r.heldFrom);
+          if (!holds.gone.includes(r.heldFrom)) holds.gone.push(r.heldFrom);
+          handledPaths.push(r.heldFrom);
+        }
       } else if (outcome === 'live_destination') {
         heldPaths.push(r.to);
+        handledPaths.push(r.to);
       } else {
-        await recordInvalidOrFail({ from: r.from, to: r.to, oldSlug: r.oldSlug });
+        const stillOld = await engine.getPage(r.oldSlug, { sourceId: sid });
+        if (stillOld) await recordInvalidOrFail({ from: r.from, to: r.to, oldSlug: r.oldSlug, renameFromOverride: r.heldOrigin ?? undefined });
+        else handledPaths.push(r.to);
       }
     } catch { // silent-read-ok: hold destination rather than publishing unlabelled copy on move failure
       heldPaths.push(r.to);
+      handledPaths.push(r.to);
     }
   }
-  return { heldPaths, storageInvalidKept, failedFiles };
+  return { heldPaths, handledPaths, storageInvalidKept, failedFiles, hasStorageInvalidFailure };
 }
