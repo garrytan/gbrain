@@ -83,19 +83,25 @@ foreach ($brain in $brains) {
   foreach ($version in 'before', 'after') {
     $script = if ($version -eq 'before') { 'before/scripts/recover-rust-brain.ts' } else { 'scripts/recover-rust-brain.ts' }
     $out = "$shared\$version-$($brain -replace '\.gz$', '')"
-    [OtherUser]::Watch("$out.partial")
     bun $script $from --to $out *> "$env:RUNNER_TEMP\export.log"
-    $code = $LASTEXITCODE
+    if ($LASTEXITCODE -ne 0) { Get-Content "$env:RUNNER_TEMP\export.log"; throw "$version export of $brain exited $LASTEXITCODE" }
+    # A second export while the other user keeps trying to open its files. Before the fix those open files can make the
+    # last rename fail, so only the export after the fix has to succeed here.
+    $watched = "$out-watched"
+    [OtherUser]::Watch("$watched.partial")
+    bun $script $from --to $watched *> "$env:RUNNER_TEMP\watched.log"
+    $watchedExit = $LASTEXITCODE
     $during = [OtherUser]::StopWatching()
-    if ($code -ne 0) { Get-Content "$env:RUNNER_TEMP\export.log"; throw "$version export of $brain exited $code" }
+    if ($version -eq 'after' -and $watchedExit -ne 0) { Get-Content "$env:RUNNER_TEMP\watched.log"; $failures += "after ${brain}: the watched export exited $watchedExit" }
     $files = @(Get-ChildItem $out -Recurse -File -Force | ForEach-Object FullName)
     foreach ($f in $files) { [IO.File]::ReadAllBytes($f) | Out-Null }
     $answers = $files | ForEach-Object { [OtherUser]::Read($_) } | Group-Object -AsHashTable -AsString
     $read = @($answers['read']).Where({ $_ }).Count
     $denied = @($answers['denied']).Where({ $_ }).Count
     $listing = [OtherUser]::List($out)
-    $rows += [pscustomobject]@{ brain = $brain; code = $version; files = $files.Count; other_user_read = $read; other_user_denied = $denied; folder = $listing; read_while_exporting = $during[0]; looks_while_exporting = $during[1] }
+    $rows += [pscustomobject]@{ brain = $brain; code = $version; files = $files.Count; other_user_read = $read; other_user_denied = $denied; folder = $listing; read_while_exporting = $during[0]; looks_while_exporting = $during[1]; watched_exit = $watchedExit }
     if ($files.Count -eq 0) { $failures += "$version $brain exported no files" }
+    if ($version -eq 'before' -and $during[0] -eq 0) { $failures += "before ${brain}: the watcher read nothing, so its zero after the fix proves nothing" }
     if ($version -eq 'before' -and $read -ne $files.Count) { $failures += "before ${brain}: expected the other user to read all $($files.Count) files, read $read" }
     if ($version -eq 'after' -and ($denied -ne $files.Count -or $listing -ne 'denied' -or $during[0] -ne 0)) { $failures += "after ${brain}: $read read, $denied denied of $($files.Count), folder $listing, $($during[0]) read while exporting" }
     "--- permissions of $out"

@@ -32,4 +32,4 @@ jobs:
         if: always()
         continue-on-error: true
         shell: bash
-        run: bun --no-env-file test --timeout=180000 test/recover-rust-brain.test.ts
+        run: bun --no-env-file test --timeout=180000 ./test/recover-rust-brain.test.ts
