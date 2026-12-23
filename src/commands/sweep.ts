@@ -27,6 +27,8 @@ Usage:
   gbrain sweep --once [--source <id>] [--budget-ms <n>] [--batch-limit <n>] [--json]
   gbrain sweep --assign-corpus <source> [--session <id>] [--apply] [--json]
   gbrain sweep --retry-failed [--apply] [--json]
+  gbrain sweep --read-dropped-commands [--apply] [--json]
+  gbrain sweep --discard-dropped-commands [--apply] [--json]
 
 Runs the three bounded sweep passes against the connected brain:
   1. facts-fence reconciliation (zero-LLM): recently-modified pages with a
@@ -62,6 +64,15 @@ for: the sweep skips it as corpus_window_dead_lettered. An extraction-config cha
 key presence) retries it once more. --retry-failed lists the files waiting
 or stopped; --apply clears their failure counts so the next sweep pays to
 extract those windows again.
+
+Dropped slash-command text (#13131): from v0.60.817.0 the sweep cut out what
+was typed after a Claude Code slash command and still marked the session
+file as extracted. Such files are kept past the corpus retention until that
+text has been read or released. --read-dropped-commands lists the files,
+the model calls and an estimate of the cost, and calls no model; --apply
+reads only those messages (paid). --discard-dropped-commands --apply says
+the text can go: nothing is read, and the files are deleted at the normal
+retention again.
 
 Exit codes: 0 = success or partial (see "skipped" in the report);
 1 = total failure (every pass errored). Local-only; never runs over MCP.
@@ -100,6 +111,10 @@ export async function runSweep(engine: BrainEngine, args: string[]): Promise<voi
   }
   if (args.includes('--retry-failed')) {
     await runRetryFailed(engine, args);
+    return;
+  }
+  if (args.includes('--read-dropped-commands') || args.includes('--discard-dropped-commands')) {
+    await runDroppedCommands(engine, args);
     return;
   }
   if (!args.includes('--once')) {
@@ -203,6 +218,50 @@ async function runRetryFailed(engine: BrainEngine, args: string[]): Promise<void
     console.log(`  ${r.file}: ${r.attempts} failed attempt(s), last ${r.last_code} at ${r.last_failed_at}${r.stopped ? ' (stopped)' : ' (retrying with backoff)'}`);
   }
   if (!apply) console.log('Fix the cause first (the last code names it), then retry them (paid): gbrain sweep --retry-failed --apply');
+}
+
+/** #13131: preview (default), read (paid) or release the slash-command text finished session files still hold unread. */
+async function runDroppedCommands(engine: BrainEngine, args: string[]): Promise<void> {
+  const read = args.includes('--read-dropped-commands');
+  if (read && args.includes('--discard-dropped-commands')) {
+    console.error('gbrain sweep: use either --read-dropped-commands or --discard-dropped-commands, not both.');
+    setCliExitVerdict(2);
+    return;
+  }
+  const json = jsonRequested(args);
+  const apply = args.includes('--apply');
+  const { droppedCommandsRefusal, planDroppedCommands, readDroppedCommands, releaseDroppedCommands } = await import('../core/context/dropped-command-read.ts');
+  const dir = await sessionCorpusDir(engine);
+  const { files, ...plan } = await planDroppedCommands(engine, dir);
+  const rows = files.map(({ file, turns, model_calls }) => ({ file, turns, model_calls }));
+  const estimate = plan.estimated_max_usd === null ? `no price is known for ${plan.model}` : `at most about $${plan.estimated_max_usd.toFixed(2)} with ${plan.model}`;
+  const summary = [
+    files.length ? `${files.length} session file(s) hold ${plan.turns} slash-command message(s) whose text was never read; they are kept until it is.` : 'No session file holds slash-command text that was never read.',
+    ...(read && files.length ? [`Reading them takes ${plan.model_calls} model call(s), ${estimate} (retries not included).`] : []),
+    ...rows.map((r) => `  ${r.file}: ${r.turns} message(s), ${r.model_calls} model call(s)`),
+    ...(plan.unchecked.length ? [`${plan.unchecked.length} session file(s) could not be checked and are kept too: ${plan.unchecked.join(', ')}`] : []),
+  ];
+  // Shown before the first model call, also with --json (stdout stays one JSON document).
+  if (!json || (apply && read)) for (const line of summary) (json ? console.error : console.log)(line);
+
+  let refused: string | null = null;
+  let outcome: Awaited<ReturnType<typeof readDroppedCommands>> | Awaited<ReturnType<typeof releaseDroppedCommands>> | null = null;
+  if (apply && files.length) {
+    refused = read ? await droppedCommandsRefusal(engine) : null;
+    if (!refused) outcome = read ? await readDroppedCommands(engine, dir, files, (line) => process.stderr.write(line + '\n')) : await releaseDroppedCommands(files);
+  }
+  if (json) console.log(JSON.stringify({ action: read ? 'read' : 'discard', applied: apply, ...plan, files: rows, ...(refused ? { refused } : {}), ...(outcome ? { outcome } : {}) }, null, 2));
+  else if (!apply && files.length) {
+    console.log(read ? 'Read them (paid): gbrain sweep --read-dropped-commands --apply' : 'Let the text go: gbrain sweep --discard-dropped-commands --apply');
+  } else if (refused) {
+    console.error(refused === 'keyless' ? 'Nothing was read: this brain has no usable extraction model.' : 'Nothing was read: fact extraction is turned off (facts.extraction_enabled).');
+  } else if (outcome) {
+    console.log('facts_inserted' in outcome
+      ? `Read ${outcome.turns} message(s) with ${outcome.model_calls} model call(s): ${outcome.facts_inserted} new fact(s), ${outcome.facts_duplicate} already known.`
+      : `Released ${outcome.turns} message(s); their files are deleted at the normal retention.`);
+    for (const l of outcome.left) console.log(`  still kept: ${l.file} (${l.reason})`);
+  }
+  if (refused || (outcome && outcome.turns === 0 && outcome.left.length)) setCliExitVerdict(1);
 }
 
 /** #6268: preview (default) or apply the operator's source mapping for held session files. */

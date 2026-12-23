@@ -40,7 +40,7 @@ import { classifyBrainAudience } from '../../../core/facts/writeback-audience.ts
 import { readVerbUsage } from '../../../core/verbs/usage-log.ts';
 import { readClientOpUsage } from '../../../core/mcp-usage.ts';
 import { OPENCLAW_COMPACT_EVENT, readHeartbeatTail } from '../../../core/context/hook-heartbeat.ts';
-import { CORPUS_UNINGESTED_RETENTION_FACTOR, CORPUS_UNRESOLVED_STAMP, CORPUS_WINDOW_FAILURE_CAP, corpusBacklog, corpusFileAwaitsExtraction, corpusFileSessionId, corpusFileStamp, corpusFailureHeld, corpusSpoolDir, isCorpusSourceStamp, listCorpusFailures, parseWbFileName, readCorpusFailure } from '../../../core/context/corpus-segments.ts';
+import { CORPUS_UNINGESTED_RETENTION_FACTOR, CORPUS_UNRESOLVED_STAMP, CORPUS_WINDOW_FAILURE_CAP, corpusBacklog, corpusFileAwaitsExtraction, corpusFileSessionId, corpusFileStamp, corpusFailureHeld, corpusSpoolDir, isCorpusSourceStamp, listCorpusFailures, listDroppedCommandFiles, parseWbFileName, readCorpusFailure } from '../../../core/context/corpus-segments.ts';
 import { listCorpusSourceHolds, readSessionSource, type SessionSourceRecord } from '../../../core/context/corpus-source.ts';
 import { readHarnessReceiptState } from '../../../core/bootstrap/format.ts';
 import { mutedFirstRunDecisionsNotice } from '../../../core/onboard/mcp-onboarding.ts';
@@ -325,6 +325,39 @@ const CORPUS_RETRY_FIX = {
   verify: { argv: ['gbrain', 'doctor', '--only', MEMORY_WRITEBACK_CHECK_NAME, '--json'] },
 };
 
+const DROPPED_COMMANDS_READ_COMMAND = 'gbrain sweep --read-dropped-commands --apply';
+
+/**
+ * #13131: session files recorded as extracted although the text typed after a slash command was cut out first.
+ * Retention keeps them until the owner has it read (paid) or lets it go. Records `details.corpus_dropped_commands`.
+ */
+async function droppedCommandsProblem(engine: BrainEngine, fileCfg: ReturnType<typeof tryLoadConfig>, details: Record<string, unknown>, captureOff = false): Promise<string | null> {
+  const dir = await sessionCorpusDir(engine, fileCfg);
+  const [spool, top] = [listDroppedCommandFiles(corpusSpoolDir(dir)), listDroppedCommandFiles(dir)];
+  const files = [...spool.files, ...top.files];
+  const unchecked = spool.unchecked.length + top.unchecked.length;
+  if (!files.length && !unchecked) return null;
+  const messages = files.reduce((n, f) => n + f.turns.length, 0);
+  details.corpus_dropped_commands = { files: files.length, messages, unchecked };
+  const parts: string[] = [];
+  if (files.length) {
+    parts.push(`${files.length} session file(s) hold ${messages} message(s) typed after a slash command that an earlier gbrain left out when it read the file; `
+      + 'they are kept past the corpus retention until that text is read. See how many model calls it takes and what they cost: gbrain sweep --read-dropped-commands '
+      + `(then ${DROPPED_COMMANDS_READ_COMMAND}${captureOff ? ', which reads nothing while memory.auto_writeback is off' : ''}), or let the text go: gbrain sweep --discard-dropped-commands --apply`);
+  }
+  if (unchecked) parts.push(`${unchecked} session file(s) could not be checked for such text and are kept too (gbrain sweep --read-dropped-commands names them)`);
+  return parts.join('. ');
+}
+
+const holdsDroppedCommands = (details: Record<string, unknown>): boolean => ((details.corpus_dropped_commands as { files?: number } | undefined)?.files ?? 0) > 0;
+
+const DROPPED_COMMANDS_FIX = {
+  argv: DROPPED_COMMANDS_READ_COMMAND.split(' '), consent: ['paid'] as Effect[], actor: 'agent' as const, requires_exclusive: false,
+  why: 'Reads only the slash-command messages an earlier gbrain left out, so their facts are saved and the session files can age out again.',
+  user_message: 'An earlier gbrain skipped what you typed after slash commands in some sessions. The text is still there. Reading it costs model calls (`gbrain sweep --read-dropped-commands` shows how many and what they cost). OK to read it?',
+  verify: { argv: ['gbrain', 'doctor', '--only', MEMORY_WRITEBACK_CHECK_NAME, '--json'] },
+};
+
 export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Promise<Check> {
   try {
     const fileCfg = tryLoadConfig();
@@ -434,10 +467,13 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
       if (offCompactProblem) offProblems.push(offCompactProblem);
       const offFailureProblem = explicitOff ? null : await corpusFailureProblem(engine, fileCfg, details).catch(() => null);
       if (offFailureProblem) offProblems.push(offFailureProblem);
+      const offDroppedProblem = await droppedCommandsProblem(engine, fileCfg, details, explicitOff).catch(() => null);
+      if (offDroppedProblem) offProblems.push(offDroppedProblem);
       if (explicitOff) details.restart_after_off = WRITEBACK_RESTART_AFTER_OFF;
       return {
         name: MEMORY_WRITEBACK_CHECK_NAME,
-        ...(offFailureProblem && !lingering.length ? { fix: CORPUS_RETRY_FIX } : {}),
+        ...(offFailureProblem && !lingering.length ? { fix: CORPUS_RETRY_FIX }
+          : holdsDroppedCommands(details) && !explicitOff && offProblems.length === 1 ? { fix: DROPPED_COMMANDS_FIX } : {}),
         status: offProblems.length ? 'warn' : 'ok',
         message: offProblems.length
           ? `ambient writeback off: ${offProblems.join('; ')}`
@@ -459,6 +495,8 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
     if (compactProblem) problems.push(compactProblem);
     const failureProblem = await corpusFailureProblem(engine, fileCfg, details).catch(() => null);
     if (failureProblem) problems.push(failureProblem);
+    const droppedProblem = await droppedCommandsProblem(engine, fileCfg, details).catch(() => null);
+    if (droppedProblem) problems.push(droppedProblem);
     if (!wb.ttl_valid) {
       problems.push(`memory.auto_writeback_transient_ttl is invalid — using '${wb.transient_ttl}'`);
     }
@@ -601,6 +639,7 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
           user_message: "gbrain's memory instructions in your agent app's config are missing or out of date. OK if I reinstall them?",
           verify: { argv: ['gbrain', 'doctor', '--only', MEMORY_WRITEBACK_CHECK_NAME, '--json'] } } }
         : failureProblem ? { fix: CORPUS_RETRY_FIX }
+        : holdsDroppedCommands(details) && problems.length === 1 ? { fix: DROPPED_COMMANDS_FIX }
         : problems.length ? { fix_unavailable_reason: 'operator_judgement' as const } : {}),
     };
   } catch (e) {

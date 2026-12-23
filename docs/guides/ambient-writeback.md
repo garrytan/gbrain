@@ -222,6 +222,26 @@ the file's claim and before any provider call:
    With no usable extraction model, files stay pending instead of being
    marked done with zero facts.
 
+   **Text typed after a slash command that was left out.** From v0.60.817.0
+   the sweep left out what you typed after a Claude Code slash command
+   (`/note Alice Example moved to Acme Example`) and still marked the session
+   file as extracted. Newer versions read that text, but not in files that
+   were already marked. gbrain keeps those files, whatever their age, until
+   the text is read or you let it go, and `gbrain doctor` (`memory_writeback`)
+   counts them. A file that can't be checked is kept too; files without such
+   text are deleted as usual. Nothing is read, and nothing paid, until you ask:
+
+   ```bash
+   gbrain sweep --read-dropped-commands            # files, model calls and an estimate; no model call
+   gbrain sweep --read-dropped-commands --apply    # reads only those messages (paid)
+   gbrain sweep --discard-dropped-commands --apply # lets the text go; the files age out as usual
+   ```
+
+   If a read fails, its messages stay unread and the next run tries them
+   again. While `memory.auto_writeback` is `off`, nothing is read. The
+   [conversation archive](conversation-archive.md) keeps the same text on its
+   pages, but saves no facts from it by itself.
+
    **Say to your agent:** *"Make sure the turns my brain could not extract
    are swept."* (the agent runs `gbrain sweep --once --budget-ms 600000` on
    the brain host) or *"Why are my writeback harvests

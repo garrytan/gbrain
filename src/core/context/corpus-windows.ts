@@ -34,7 +34,7 @@ import { MAX_TURN_TEXT_CHARS } from '../facts/extract.ts';
 import type { runFactsPipeline } from '../facts/backstop.ts';
 import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
 import { parseCorpusTurns, type CorpusTurn } from './corpus-turns.ts';
-import { classifyNoiseTurn, projectSpansOntoSlice, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
+import { classifyNoiseTurn, hasCommandArgsText, projectSpansOntoSlice, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
 import { findSessionStartPullSpans, projectTextSpans } from './ambient-recall-strip.ts';
 import { VERSION } from '../../version.ts';
 import {
@@ -90,6 +90,8 @@ export interface CorpusProgress {
   skipped_reason?: string;
   /** #6091: hashes of turns captured or retired under writeback off; never extracted wherever they sit. */
   retired_turns?: string[];
+  /** #13131: hashes of slash-command turns whose typed text was read, or that the owner released (droppedCommandTurns). */
+  command_args_read?: string[];
   /**
    * #6268: the source (and its incarnation) this file's windows were
    * extracted into, bound by the first window run. A resume under another
@@ -455,6 +457,18 @@ export function retiredTurns(progress: CorpusProgress | null): ReadonlySet<strin
   return new Set(progress?.retired_turns ?? []);
 }
 
+function mergeCommandArgsRead(cur: CorpusProgress, hashes: readonly string[]): Pick<CorpusProgress, 'command_args_read'> {
+  return hashes.length ? { command_args_read: [...new Set([...(cur.command_args_read ?? []), ...hashes])].slice(-MAX_RECORDED_TURNS) } : {};
+}
+
+/**
+ * #13131: record slash-command turns of a file with `.progress` as read (or released by the owner), so retention no
+ * longer keeps the file for them. Touches nothing else. False when there is no progress or its lock stayed busy.
+ */
+export async function markCommandArgsRead(full: string, hashes: readonly string[]): Promise<boolean> {
+  return await updateProgress(full, (cur) => cur && { ...cur, ...mergeCommandArgsRead(cur, hashes) }) !== null;
+}
+
 function mergeTurns(recorded: CorpusProgress['turns'], turns: CorpusTurn[]): CorpusProgress['turns'] {
   const known = new Set(recorded.map((t) => t.sha256));
   const added = turns.filter((t) => !known.has(t.sha256)).map(({ start, end, sha256: h }) => ({ start, end, sha256: h }));
@@ -722,7 +736,8 @@ export async function runCorpusWindows(opts: {
   }
 
   let cursor = resumePoint(turns, state);
-  const windows = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retiredTurns(state), scrubOpts);
+  const retired = retiredTurns(state);
+  const windows = planCorpusWindows(turns, cursor, MAX_TURN_TEXT_CHARS, retired, scrubOpts);
   let failure = readCorpusFailure(full);
   let done = 0;
   let shadowWouldSkip = 0;
@@ -751,6 +766,9 @@ export async function runCorpusWindows(opts: {
       }
       if (signal.aborted) { status = 'aborted'; break; }
       const finishedTurns = turns.slice(cursor.turn, win.endOffset === null ? win.endTurn + 1 : win.endTurn);
+      // #13131: the slash-command turns this window starts; a turn an earlier build began was cut by its rules and is not one.
+      const commandTurns = turns.slice(cursor.offset > 0 ? cursor.turn + 1 : cursor.turn, win.endTurn + 1)
+        .filter((t) => t.role === 'user' && !retired.has(t.sha256) && hasCommandArgsText(t.body)).map((t) => t.sha256);
       const isLast = w === windows.length - 1;
       const expectGen = state.generation;
       const expectLast = lastSha(state);
@@ -768,6 +786,7 @@ export async function runCorpusWindows(opts: {
             ? { inserted: cur.totals.inserted + r.inserted, duplicate: cur.totals.duplicate + r.duplicate, superseded: cur.totals.superseded + r.superseded }
             : cur.totals,
           entity_slugs: slugs,
+          ...mergeCommandArgsRead(cur, commandTurns),
           ...(r?.skipped_reason ? { skipped_reason: r.skipped_reason } : {}),
           lease: isLast ? null : { owner, at: Date.now() },
         };

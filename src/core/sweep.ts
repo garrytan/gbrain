@@ -152,7 +152,7 @@ export interface SweepReport {
  * undefined when the file time is not trusted (logged; the facts are then
  * dated at extraction).
  */
-function corpusTurnAt(name: string, factTime: CorpusFactTime, log: (line: string) => void): Date | undefined {
+export function corpusTurnAt(name: string, factTime: CorpusFactTime, log: (line: string) => void): Date | undefined {
   if ('at' in factTime) return factTime.at;
   log(`[sweep] ${name}: file time not trusted (${factTime.rejected}); its facts are dated at extraction time.`);
   return undefined;
@@ -1061,7 +1061,7 @@ async function bankSegmentLinks(engine: BrainEngine, base: string, name: string,
  * worktree refuses the fence write AFTER extraction, which every later sweep
  * would pay for again. Returns whether the source is held.
  */
-async function corpusWriterPreflight(engine: BrainEngine, log: (msg: string) => void): Promise<(sourceId: string) => Promise<boolean>> {
+export async function corpusWriterPreflight(engine: BrainEngine, log: (msg: string) => void): Promise<(sourceId: string) => Promise<boolean>> {
   const { assertSourceLegacyWriter } = await import('./persistence/filesystem-guard.ts');
   const held = new Map<string, boolean>();
   return async (sourceId) => {

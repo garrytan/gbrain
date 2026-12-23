@@ -460,6 +460,14 @@ export function findEnvelopeExclusionSpans(text: string, opts?: EnvelopeScrubOpt
   return spans;
 }
 
+/**
+ * #13131: whether `text` opens with a slash command whose `<command-args>` hold text. Scrubber rules version 1
+ * dropped exactly that text, so a turn it read is not fully read. Exact: it asks the same preamble matcher.
+ */
+export function hasCommandArgsText(text: string): boolean {
+  return text.includes(COMMAND_ARGS_OPEN) && findEnvelopeExclusionSpans(text).some((s) => text.slice(s.start, s.end).endsWith(COMMAND_ARGS_OPEN));
+}
+
 /** Remove sorted non-overlapping exclusion spans from text. Returns exact input on empty spans. */
 export function applyExclusionSpans(text: string, spans: readonly ExclusionSpan[]): string {
   if (spans.length === 0) return text;

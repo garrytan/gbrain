@@ -38,7 +38,8 @@ import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-js
 import type { EchoDictionary, RedactOpts, redactFindings } from '../secret-scan.ts';
 import { mapOpenclawLine } from '../transcripts/openclaw.ts';
 import { stripPastedContent, stripPastedContentFromCorpus } from '../transcripts/pasted-content.ts';
-import { classifyNoiseTurn, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
+import { classifyNoiseTurn, hasCommandArgsText, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
+import { parseCorpusTurns, type CorpusTurn } from './corpus-turns.ts';
 import { LibraryMarkTracker, withheldText } from '../libraries/session-mark.ts';
 import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
@@ -872,13 +873,76 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
   return backlog;
 }
 
+/** #13131: the first gbrain that dropped slash-command text was released on this day; a file finished before it lost nothing. */
+const COMMAND_TEXT_DROPPED_SINCE_MS = Date.UTC(2026, 11, 7);
+/** `.ingested` skips of files whose text was never meant to be extracted. */
+const NEVER_EXTRACTED_SKIPS: readonly unknown[] = ['writeback_off', 'self_capture', 'dream_output'];
+
+/**
+ * #13131: the user turns of corpus file `full` that count as extracted although the text typed after their slash
+ * command never reached the extractor (scrubber rules version 1). Every such turn of a finished file, or the ones
+ * `.progress` records in a file that still waits, except turns retired under writeback off and turns in
+ * `command_args_read` (read by a build that keeps the text, by `gbrain sweep --read-dropped-commands`, or released
+ * by the owner). Errors throw: a file that cannot be checked is not known to be fully read.
+ */
+export function droppedCommandTurns(full: string, name: string): CorpusTurn[] {
+  if (parseWbFileName(name)) return [];
+  const finished = corpusFileFinished(corpusFileCompletion(full, name));
+  if (finished) {
+    let sidecar: { ingested_at?: unknown; skipped?: unknown } | null = null;
+    try { sidecar = JSON.parse(readFileSync(full + INGESTED_SUFFIX, 'utf8')) as typeof sidecar; } catch { /* no usable date: the file counts as affected */ }
+    if (NEVER_EXTRACTED_SKIPS.includes(sidecar?.skipped)) return [];
+    if (typeof sidecar?.ingested_at === 'string' && Date.parse(sidecar.ingested_at) < COMMAND_TEXT_DROPPED_SINCE_MS) return [];
+  }
+  let progress: CorpusProgress | null = null;
+  try {
+    progress = parseCorpusProgress(readFileSync(full + CORPUS_PROGRESS_SUFFIX, 'utf8'));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+  }
+  if (!finished && (!progress || CORPUS_NON_TERMINAL_SKIPS.includes(progress.skipped_reason ?? ''))) return []; // read again from the start
+  const raw = readFileSync(full, 'utf8');
+  if (!raw.includes('<command-args>')) return [];
+  const settled = new Set([...(progress?.retired_turns ?? []), ...(progress?.command_args_read ?? [])]);
+  const recorded = finished ? null : new Set([...progress!.turns.map((t) => t.sha256), progress!.continuation?.turn_sha256]);
+  return parseCorpusTurns(raw).filter((t) => t.role === 'user' && !settled.has(t.sha256) && (!recorded || recorded.has(t.sha256)) && hasCommandArgsText(t.body));
+}
+
+export interface DroppedCommandFiles {
+  files: Array<{ name: string; full: string; turns: CorpusTurn[] }>;
+  /** Files that could not be read or checked; retention keeps them too. */
+  unchecked: string[];
+}
+
+/** #13131: every corpus `.txt` in `dir` with slash-command text nothing has read. Missing dir = empty; never throws. */
+export function listDroppedCommandFiles(dir: string): DroppedCommandFiles {
+  const out: DroppedCommandFiles = { files: [], unchecked: [] };
+  let names: string[];
+  try {
+    names = readdirSync(dir).filter((n) => n.endsWith('.txt')).sort();
+  } catch {
+    return out;
+  }
+  for (const name of names) {
+    const full = join(dir, name);
+    try {
+      const turns = droppedCommandTurns(full, name);
+      if (turns.length) out.files.push({ name, full, turns });
+    } catch {
+      if (existsSync(full)) out.unchecked.push(name);
+    }
+  }
+  return out;
+}
+
 /**
  * Retention GC for corpus turn files: a finished file (corpusFileCompletion
  * 'done' or 'legacy') goes at `retentionMs`; one nothing has finished
  * extracting (no sidecar, a non-terminal skip such as `chat_unavailable`
  * #6786, windows still pending, or rewritten since) stays until
  * `CORPUS_UNINGESTED_RETENTION_FACTOR` x `retentionMs` (E-N1); one held by a deterministic failure
- * (corpusFailureHeld, #9279) is never extracted until a retry, so it stays. Best-effort per file; never throws.
+ * (corpusFailureHeld, #9279) is never extracted until a retry, so it stays. A file with slash-command text nothing
+ * has read (droppedCommandTurns, #13131), or one that cannot be checked for it, stays at any age. Best-effort per file; never throws.
  */
 export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now()): void {
   try {
@@ -890,7 +954,8 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
         if (age <= retentionMs) continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFailureHeld(readCorpusFailure(p)))) rmSync(p, { force: true });
+        if (age <= ageLimit || (!finished && corpusFailureHeld(readCorpusFailure(p)))) continue;
+        if (droppedCommandTurns(p, name).length === 0) rmSync(p, { force: true });
       } catch {
         /* per-file best effort */
       }
