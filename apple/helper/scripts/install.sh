@@ -228,7 +228,7 @@ else
   [ "$answered" = 1 ] || die "GBrain Helper is installed but isn't answering on 127.0.0.1:$port. Read ~/Library/Logs/$program.log and run: launchctl print $label" 1
   say "GBrain Helper is answering on 127.0.0.1:$port."
 fi
-if ! limited "$app/Contents/MacOS/$program" send-key allow; then
+if ! { limited "$app/Contents/MacOS/$program" send-key allow; } 2>/dev/null; then
   say "GBrain Helper can't send until you allow this at the Mac: \"$app/Contents/MacOS/$program\" send-key allow"
 fi
 
