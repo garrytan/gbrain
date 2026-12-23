@@ -224,7 +224,7 @@ export async function importFromContent(
   content: string,
   opts: {
     /** Coordinator seam: prepare without publishing, then commit under its guarded transaction. */
-    prepare?: (prepared: import('./persistence/prepared-import.ts').PreparedContentImport) => Promise<ImportResult>;
+    prepare?: (prepared: import('./persistence/prepared-import.ts').PreparedContentImport) => Promise<ImportResult>; /** With `prepare`, for a caller that only asks whether the content changed: a segmented body is not staged, so the result cannot be applied. */ screening?: boolean;
     /** GBRA-217: a sync import's reason from Git and history-gap marker, stamped on the snapshot this import archives. */ history?: import('./page-state/versions.ts').VersionHistory;
     /** #5984, with `prepare`: the coordinator proves the base revision under its page guard, and the caller seals the text projection and checks the read-back (`contentHash`) from its own read after apply; apply skips all three. */
     coordinated?: boolean;
@@ -302,8 +302,8 @@ export async function importFromContent(
     reuseSegments?: SegmentedImport;
     /** Untrusted caller (remote MCP put_page: `ctx.remote !== false`); drives the remote fence merge and hidden rows. */
     remote?: boolean;
-    /** GST-2891: with `remote`, the writer read the page without its held fence rows (worldOnlyFacts), so the merge restores them as stored. */
-    restoreHeldRows?: boolean;
+    /** GST-2891: with `remote`, `restoreHeldRows` restores held rows; `ownerRemoteWriter` allows owner raw-fence repair; `preserveStoredFactsVerbatim` marks server-constructed writes carrying stored facts verbatim. */
+    restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean;
     /** With `remote`: whether a stored remote write is the owner's own; set by the stored-write paths, which the household non-owner rule binds. */
     householdOwner?: () => Promise<boolean>;
     /**
@@ -465,8 +465,8 @@ export async function importFromContent(
     if (carried?.unbalancedKinds.length) return unbalancedStoredFenceRefusal(slug, carried.unbalancedKinds);
     if (carried) { parsed.compiled_truth = carried.body; parsed.timeline = carried.tail; }
     const beforeOverlay = { compiled_truth: parsed.compiled_truth, timeline: parsed.timeline };
-    const kept = opts.remote === true && existing && !(carried?.preservedKinds.includes('facts') && !carried.unbalancedKinds.includes('facts'))
-      ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows, sent) : null;
+    const kept = opts.remote === true && existing && (!opts.preserveStoredFactsVerbatim || bodyUnread(existing)) && !(carried?.preservedKinds.includes('facts') && !carried.unbalancedKinds.includes('facts'))
+      ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows, opts.ownerRemoteWriter, sent) : null;
     const fenceFields = { ...fences.fields, ...(kept?.count ? { privateRowsKept: kept } : {}) };
     const { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } = await import('./facts/withdrawal.ts');
     for (const part of ['compiled_truth', 'timeline'] as const) parsed[part] = (await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed[part], slug)).trim();
@@ -651,7 +651,7 @@ export async function importFromContent(
     // inline path demotes per_chunk_synopsis to the free title tier.
     const { mode: effectiveCRMode, corpusGeneration } = await resolveImportContextualMode(engine, sourceId ?? 'default', parsed.frontmatter, opts.prepare !== undefined);
     // Wave B: a body staged as segments publishes with the generation flip instead of putPage and the chunk replacement.
-    const segmented = storage.policy && storage.storage === 'segmented' ? await stageSegmentedImport(engine, { slug, sourceId: sourceId ?? 'default', existing,
+    const segmented = !opts.screening && storage.policy && storage.storage === 'segmented' ? await stageSegmentedImport(engine, { slug, sourceId: sourceId ?? 'default', existing,
       page: parsedPage, policy: storage.policy, owner: opts.segmentedOwner, reuse: opts.reuseSegments, baseRevision: (existing as { knowledge_revision?: string } | null)?.knowledge_revision ?? null,
       chunking: { quarantined: pageQuarantined, corpusGeneration, tier: effectiveCRMode === 'title' ? 'title' : 'none' } }) : null;
 

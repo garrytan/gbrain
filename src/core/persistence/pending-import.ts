@@ -127,12 +127,12 @@ export async function headBlob(root: string, path: string, signal?: AbortSignal)
 const HEAD_ABSENT_TIMEOUT_MS = 3_000;
 
 /**
- * #11404: fail-closed check for whether `path` (inside `root`) is absent from `HEAD`.
+ * #11404: fail-closed check for whether `path` (inside `root`) is absent from `HEAD` (or from `commit`).
  * Compares against `git ls-tree -r -z --name-only HEAD` using both exact and NFC case-folded
  * matching so case-insensitive / NFD-normalizing filesystems (APFS) never treat a HEAD-tracked
  * alias as absent. Bounded by a short timeout and fails closed on any git error.
  */
-export async function isHeadPathAbsent(root: string, path: string, signal?: AbortSignal): Promise<boolean> {
+export async function isHeadPathAbsent(root: string, path: string, signal?: AbortSignal, commit = 'HEAD'): Promise<boolean> {
   const rawRel = relative(root, path);
   if (!rawRel || rawRel === '.' || relativeEscapesRoot(rawRel)) return false;
   const rel = rawRel.split(sep).join('/');
@@ -140,7 +140,7 @@ export async function isHeadPathAbsent(root: string, path: string, signal?: Abor
   const timer = AbortSignal.timeout(HEAD_ABSENT_TIMEOUT_MS);
   const effective = signal ? AbortSignal.any([signal, timer]) : timer;
   try {
-    const out = await gitRead(root, ['ls-tree', '-r', '-z', '--name-only', 'HEAD'], effective);
+    const out = await gitRead(root, ['ls-tree', '-r', '-z', '--name-only', commit], effective);
     if (!out) return true;
     for (const entry of out.split('\0')) {
       if (!entry) continue;
