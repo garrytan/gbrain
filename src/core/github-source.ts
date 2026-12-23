@@ -58,6 +58,7 @@ import { isSourceDbOnlySlug } from './persistence/source-storage.ts';
 import { neutralizeOutsideText } from './outside-content.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from './persistence/content-author-schema.ts';
 import { softDeleteSourcePages } from './persistence/source-delete-tombstones.ts';
+import { markUnclearText } from './persistence/source-delete-hold.ts';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -990,11 +991,9 @@ async function importPage(
 ): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped' }> {
   const { importFile, importFromContent } = await import('./import-file.ts');
   const rel = relPathOverride ?? relative(deps.cfg.dir, filePath).replace(/\\/g, '/');
-  const opts = {
-    noEmbed: true, // embeddings handled by the size gate below, like sync
-    sourceId: deps.sourceId,
-    activePack,
-  };
+  const opts = { noEmbed: true, sourceId: deps.sourceId, activePack }; // embeddings handled by the size gate below, like sync
+  // importFile names no connector, so it can't tell that a source is about to replace this text.
+  if (content === undefined) await markUnclearText(deps.engine, deps.sourceId, slugifyPath(rel));
   const result = content === undefined ? await importFile(deps.engine, filePath, rel, opts)
     : await importFromContent(deps.engine, slugifyPath(rel), content, { ...opts, content_author: `${CONNECTOR_AUTHOR_PREFIX}github`, sourcePath: rel, preserveGateMarkers: true, holdNoncanonicalPrivate: true });
   if (result.status === 'error' || result.error) {

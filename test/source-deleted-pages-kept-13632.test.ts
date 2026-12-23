@@ -6,7 +6,7 @@
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { deleteConnectorPage, type ConnectorPublishCtx } from '../src/core/connectors/api-source.ts';
@@ -15,7 +15,7 @@ import { connectorFactsSession, retireFactsFromPage } from '../src/core/facts/re
 import { applyHistoryPrune, planHistoryPrune } from '../src/core/page-state/history-prune.ts';
 import { compactWriteReceipts } from '../src/core/persistence/journal.ts';
 import { runPages } from '../src/commands/pages.ts';
-import { parseGitHubSourceConfig, runGitHubSync } from '../src/core/github-source.ts';
+import { itemPagePath, parseGitHubSourceConfig, runGitHubSync } from '../src/core/github-source.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
@@ -400,7 +400,11 @@ describe('the owner\'s additions count however they were saved', () => {
     await engine.putPage(slug, { type: 'note', title: 'Example issue', compiled_truth: 'My own note about this item.', timeline: '', frontmatter: {} }, { sourceId: f.id });
     await engine.executeRaw('DELETE FROM page_versions WHERE page_id=(SELECT id FROM pages WHERE source_id=$1 AND slug=$2)', [f.id, slug]);
     await unrecorded(engine, f.id, isManaged, false);
-    if (way === 'changed') await f.change();
+    if (way === 'changed') {
+      rmSync(itemPagePath(f.dir, 'acme-example/app', 1), { force: true });
+      await f.change();
+      expect((await engine.getPage(slug, { sourceId: f.id }))!.compiled_truth).toContain(changedItem.body);
+    }
     await f.deleteItem();
     expect(await keptAfterPurge(engine, f.id, isManaged)).toEqual([{ ...NONE, edited_text: true }]);
     expect((await engine.executeRaw(`SELECT 1 FROM pages p LEFT JOIN page_versions v ON v.page_id=p.id WHERE p.source_id=$1 AND p.slug=$2
