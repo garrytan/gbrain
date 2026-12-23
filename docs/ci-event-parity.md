@@ -109,9 +109,15 @@ Pushes to master, the merge queue and schedules always run the full profile.
 ## Description edits
 
 A pull request's title or description edit starts no full run and restarts no
-check. `contributor-gate`, `doc-deletion-guard` and
-`Rust master preserved (base)` listen to `edited` because a change of base
-branch arrives as that event, so each runs on it only when the base branch
+check. GitHub counts a required check only from its workflow's newest run: a run
+that skips the job blocks the pull request, even when an earlier run passed. So
+no workflow with a required check, `contributor-gate` included, starts on an
+edit or a label. After a pull request moves to `master` from another base
+branch, push (or close and reopen it) to start them. `contributor-gate` alone
+runs for every base branch, so its result is there before such a move.
+
+`doc-deletion-guard` and `Rust master preserved (base)`, which GitHub doesn't
+require, also listen to `edited` and run on it only when the base branch
 changed. For any other edit the job is skipped without a runner, in its own
 concurrency group so it cancels nothing, and under another name so a skipped
 job can't replace a failed check. `doc-deletion-guard` treats a label the same
