@@ -31,7 +31,6 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
-import { materializedPage } from '../persistence/segmented-apply.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
@@ -336,7 +335,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     status = result.status; created = result.created;
     summary.chunksCreated += result.chunks;
   } else if (ctx.stagedGit) {
-    const existing = await materializedPage(engine, await engine.getPage(slug, { sourceId }));
+    const existing = await engine.getPage(slug, { sourceId });
     if (existing) assertInlineBody(existing, `${ctx.tag} staged connector publish`);
     markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
     const parsed = parseMarkdown(markdown, relPath);
@@ -429,7 +428,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
       await page.onStage?.('imported');
     }
   } else {
-    const existing = await materializedPage(engine, await engine.getPage(slug, { sourceId }));
+    const existing = await engine.getPage(slug, { sourceId });
     markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
     const isPrivate = /^visibility: private$/m.test(markdown.split('\n---\n')[0] ?? '');
     if (ctx.record === 'git') {
@@ -462,18 +461,6 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed });
   summary.factsRetired += retired.retired;
   return 'modified';
-}
-
-/** Remove a connector page's committed Git file on an unmanaged Git-recorded source when it stays database-only. */
-export async function removePrivateConnectorFile(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string): Promise<void> {
-  if (ctx.managed || ctx.record !== 'git') return;
-  const root = await gitCheckoutOf(ctx.dir);
-  if (!root || !ctx.dir) return;
-  const filePath = join(ctx.dir, relPath);
-  if (!isWriteTargetContained(filePath, ctx.dir) || !existsSync(filePath)) return;
-  const { commitPathsLocked } = await import('../git/commit-push.ts');
-  rmSync(filePath);
-  commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], commitMessage, { lockWaitMs: 30_000 });
 }
 
 /**
