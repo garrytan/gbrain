@@ -2332,6 +2332,7 @@
     "think.since",
     "think.take",
     "think.until",
+    "think.visibility",
     "traverse_graph.all_sources",
     "traverse_graph.depth",
     "traverse_graph.direction",

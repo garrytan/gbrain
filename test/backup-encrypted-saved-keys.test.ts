@@ -5,11 +5,15 @@ import { join } from 'node:path';
 import { privateWrite } from '../src/core/agent-install/state.ts';
 import { readBackupArchive, writeBackupArchive } from '../src/core/backup/archive.ts';
 import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
-import { FileVaultBackend } from '../src/core/creds/vault.ts';
+import { FileVaultBackend, type CredentialEntry } from '../src/core/creds/vault.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { cleanMachines, machine, owner, piped, type Machine } from './helpers/custody-home.ts';
 
 const KEY = 'fake-backup-openai-key-000000';
+/** What 0.60.875.0 wrote: 18 entries, each with a website, a user name, a title and how it was saved. The OpenAI one gets another name, because KEY has that. */
+const OLDER = Object.values<CredentialEntry>(JSON.parse(readFileSync(join(import.meta.dir, 'fixtures', 'credentials-0.60.875.json'), 'utf8')).credentials)
+  .map(entry => entry.id === 'openai:default' ? { ...entry, id: 'anthropic:default', provider: 'anthropic' } : entry);
+const details = ({ meta }: { meta: object }) => { const { url, username, title, saved_as } = meta as Record<string, unknown>; return [url, username, title, saved_as]; };
 let a: Machine;
 const file = (home: string) => join(home, '.gbrain', 'credentials.json');
 
@@ -22,6 +26,7 @@ beforeAll(async () => {
   await engine.connect({ engine: 'pglite', database_path });
   try { await engine.initSchema(); } finally { await engine.disconnect(); }
   await new FileVaultBackend(file(a.home)).put({ id: 'openai:default', provider: 'openai', kind: 'api_key', client_ref: 'byo', secret: { token: KEY }, meta: { connected_at: '2026-01-01T00:00:00.000Z' } });
+  for (const entry of OLDER) await new FileVaultBackend(file(a.home)).put(entry);
 });
 afterAll(cleanMachines);
 
@@ -64,7 +69,13 @@ test('encrypted saved keys come back on another computer with the recovery key a
   const accept = ['accept', 'saved-keys', '--bundle-sha256', bundle_sha256];
   const preview = (await b.run(accept)).json;
   expect((await b.run([...accept, '--apply', '--expect', preview.hash], owner)).exit).toBe(0);
-  expect((await new FileVaultBackend(file(b.home)).get('openai:default'))!.secret.token).toBe(KEY);
+  const there = new FileVaultBackend(file(b.home));
+  expect((await there.get('openai:default'))!.secret.token).toBe(KEY);
+  expect(OLDER.filter(entry => details(entry).every(value => typeof value === 'string'))).toHaveLength(18);
+  for (const entry of OLDER) {
+    const back = (await there.get(entry.id))!;
+    expect([entry.id, back.secret, details(back)]).toEqual([entry.id, entry.secret, details(entry)]);
+  }
 }, 180_000);
 
 test('an archive with changed saved keys is refused', async () => {
