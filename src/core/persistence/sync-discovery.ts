@@ -626,7 +626,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   const released: string[] = [], retryTaken = [...retry];
   if (holds.length || retry.size) {
     const candidates = [...new Set([...holds.map(hold => hold.path), ...retry])].filter(path => !entries.has(toGitPath(path)));
-    for (const path of candidates.filter(path => holdByPath.has(path) && !eligible(toGitPath(path)))) released.push(path);
+    for (const path of candidates.filter(path => holdByPath.has(path) && !holdByPath.get(path)?.meta.rename_from && !eligible(toGitPath(path)))) released.push(path);
     const checked = candidates.filter(path => eligible(toGitPath(path)));
     const blobs = readTreeBlobs(gitRoot, target, checked.map(toGitPath));
     const unversioned = checked.flatMap(path => {
@@ -849,7 +849,7 @@ async function rebindHeldOccupied(engine: BrainEngine, input: { discovered: Sync
 }
 function heldOriginPresent(discovered: SyncDiscovery, originSourcePath: string, originScope: SyncOriginScope | undefined, working: boolean, gitPathOf: (path: string) => string): boolean {
   const o = syncOriginPath(originSourcePath);
-  const prefix = originScope?.slugMode === 'source-root' && originScope.scope ? `${originScope.scope}/` : null;
+  const prefix = originScope?.scope ? `${originScope.scope}/` : null;
   const rel = prefix && o.startsWith(prefix) ? o.slice(prefix.length) : o;
   if (working) return workingTreeFilePresent(discovered.root, rel);
   return readTreeBlobs(discovered.gitRoot, discovered.target, [gitPathOf(rel)]).has(gitPathOf(rel));

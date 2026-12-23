@@ -3886,5 +3886,104 @@ for (const backend of testBackends()) {
           }
         }
       }), 240_000);
+
+    test('held restricted photo keeps its hold across out-of-selection syncs (--exclude and multimodal-off) and releases once removed in-selection', () =>
+      withEnv({ ...env(), GBRAIN_EMBEDDING_MULTIMODAL: 'true', GBRAIN_EMBEDDING_IMAGE_OCR: 'false', VOYAGE_API_KEY: undefined }, async () => {
+        const tag = randomUUID().slice(0, 6);
+        const bobAccess = { identity: ['member:bob-example'], restricted: true, hidePrivate: true, privateReadableSources: [] as string[], satisfiedRuleIds: [] as string[], owner: false, ownerReadsRestricted: false, lineage: false };
+        const addRule = async (sourceId: string) => {
+          await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [sourceId]);
+          await engine.executeRaw(
+            'INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, $2, $3, $4::text[], 1)',
+            [sourceId, 'alice-only', 'partners/alice-example/', ['member:alice-example']],
+          );
+        };
+
+        for (const mode of ['working', 'committed'] as const) {
+          const a = `partners/alice-example/h1-a-${mode}-${tag}.png`;
+          const b = `public/h1-b-${mode}-${tag}.png`;
+          const c = `public/h1-c-${mode}-${tag}.png`;
+          const secretBytes = pngWithTag(`h1-secret-${mode}-${tag}`);
+          const publicBytes = pngWithTag(`h1-public-${mode}-${tag}`);
+
+          // R1b + R2 + R5: hold at live c survives env-less sync + unrelated edit, --exclude c, and --exclude public/**.
+          {
+            const { sourceId, root } = await setupManagedSource({ [a]: secretBytes, [c]: publicBytes, 'README.md': '# Seed\n' });
+            await addRule(sourceId);
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('first_sync');
+            const origPageC = await engine.getPage(c, { sourceId });
+            expect(origPageC).not.toBeNull();
+            if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'true');
+            try {
+              if (mode === 'working') renameSync(join(root, a), join(root, b));
+              else { git(root, 'mv', a, b); commit(root, 'h1 move a to b'); }
+              expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+              renameSync(join(root, b), join(root, c));
+              if (mode === 'committed') { git(root, 'add', '-A'); commit(root, 'h1 move b over c'); }
+              expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+
+              // Env-less sync (GBRAIN_EMBEDDING_MULTIMODAL unset) + unrelated edit + normal sync.
+              await withEnv({ ...env(), GBRAIN_EMBEDDING_MULTIMODAL: undefined, GBRAIN_EMBEDDING_IMAGE_OCR: 'false', VOYAGE_API_KEY: undefined }, async () => {
+                expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+              });
+              writeFileSync(join(root, 'README.md'), '# Edited\n');
+              if (mode === 'committed') { git(root, 'add', 'README.md'); commit(root, 'h1 edit readme'); }
+              expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+              expect((await engine.getPage(c, { sourceId }))?.content_hash).toBe(origPageC!.content_hash);
+
+              // --exclude exact path and --exclude directory glob.
+              expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true, exclude: [c] })).status);
+              expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+              expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true, exclude: ['public/**'] })).status);
+              expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+              expect((await engine.getPage(c, { sourceId }))?.content_hash).toBe(origPageC!.content_hash);
+              expect(await engine.getPage(a, { sourceId })).not.toBeNull();
+              const holdC = ((await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? []).find(h => h.path === c);
+              expect(holdC).toMatchObject({ path: c, code: 'rename_held', meta: { rename_from: { slug: a } } });
+              const bobC = await withCallerAccess(bobAccess, () => callOp('get_page', sourceId, { slug: c }, true)) as { content_hash?: string } | null;
+              expect(bobC?.content_hash).toBe(origPageC!.content_hash);
+            } finally {
+              if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'false');
+            }
+          }
+
+          // R6 + moved-while-unselected + R8: hold at b survives --exclude b AND survives mv b->c followed by env-less sync; restore clears once back in selection.
+          {
+            const { sourceId, root } = await setupManagedSource({ [a]: secretBytes, [c]: publicBytes, 'README.md': '# Seed\n' });
+            await addRule(sourceId);
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('first_sync');
+            const origPageC = await engine.getPage(c, { sourceId });
+            expect(origPageC).not.toBeNull();
+            if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'true');
+            try {
+              if (mode === 'working') renameSync(join(root, a), join(root, b));
+              else { git(root, 'mv', a, b); commit(root, 'h1b move a to b'); }
+              expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+              expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true, exclude: [b] })).status);
+              renameSync(join(root, b), join(root, c));
+              if (mode === 'committed') { git(root, 'add', '-A'); commit(root, 'h1b move b over c'); }
+              // Even when b is already gone from disk, an env-less sync must not drop b's rename_from hold before normal sync sees c.
+              await withEnv({ ...env(), GBRAIN_EMBEDDING_MULTIMODAL: undefined, GBRAIN_EMBEDDING_IMAGE_OCR: 'false', VOYAGE_API_KEY: undefined }, async () => {
+                expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+              });
+              writeFileSync(join(root, 'README.md'), '# After env-less\n');
+              if (mode === 'committed') { git(root, 'add', 'README.md'); commit(root, 'h1b edit readme after env-less'); }
+              expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+              expect((await engine.getPage(c, { sourceId }))?.content_hash).toBe(origPageC!.content_hash);
+              const holdC = ((await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? []).find(h => h.path === c);
+              expect(holdC).toMatchObject({ path: c, code: 'rename_held', meta: { rename_from: { slug: a } } });
+              // Restore c to its original public bytes and move a back; after --exclude b, a normal sync leaves zero holds.
+              writeFileSync(join(root, a), secretBytes);
+              writeFileSync(join(root, c), publicBytes);
+              if (mode === 'committed') { git(root, 'add', '-A'); commit(root, 'h1b restore a and c'); }
+              expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true, exclude: [b] })).status);
+              expect(['synced', 'up_to_date']).toContain((await performManagedSync(engine, { sourceId, noPull: true })).status);
+              expect(((await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? [])).toEqual([]);
+            } finally {
+              if (mode === 'working') await engine.setConfig('sync.include_working_tree', 'false');
+            }
+          }
+        }
+      }), 240_000);
   });
 }

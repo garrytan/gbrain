@@ -698,8 +698,8 @@ async function reclassifyByOrigin(gitRoot: string, tips: Array<string | null | u
  * loads and resolves its folder (#8007), and (GST-2568) a live page whose file is gone once gbrain.yml declares its folder
  * database-only, which is no drift.
  */
-function releasableHold(hold: GitHoldRecord, inDomain: boolean, dbOnlyUnknown: boolean, storage: Parameters<typeof dbOnlyVerdict>[1]): boolean {
-  if (!inDomain) return true;
+function releasableHold(hold: GitHoldRecord, inDomain: boolean, inSelection: boolean, present: boolean, dbOnlyUnknown: boolean, storage: Parameters<typeof dbOnlyVerdict>[1]): boolean {
+  if (!inDomain) return !(hold.meta.rename_from && (!inSelection || present));
   if (dbOnlyUnknown || hold.code !== 'file_drift') return false;
   if (hold.meta.reason === 'storage_invalid') return !hold.slug || dbOnlyVerdict(hold.slug, storage) !== 'unknown';
   return hold.meta.state === 'file_gone' && !!hold.slug && dbOnlyVerdict(hold.slug, storage) === true;
@@ -1005,7 +1005,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     if (!colonRefused.size) cache.domain = domainCache(levelD, treeKey);
   }
   return { sourceId, incarnation, root, gitRoot, scope, slugMode, mode, strict, head, baselineCommit, full: input.full === true, kind: kind.kind, kindBlockers: kind.blockers, heldRenames,
-    releasableHolds: holds.filter(hold => releasableHold(hold, domain.has(toGit(hold.path)), dbOnlyUnknown, storage)).map(hold => hold.path),
+    releasableHolds: holds.filter(hold => releasableHold(hold, domain.has(toGit(hold.path)), eligible(toGit(hold.path)), readPresent(root, toGit(hold.path), scope), dbOnlyUnknown, storage)).map(hold => hold.path),
     deletionCandidates: deletionCandidates(holds, path => domain.has(path) && !tree.has(path)
       && !(mode === 'working' && (untracked.has(path) || index.has(path))) && !readPresent(root, path, scope), toGit),
     paths, reconcilable, openWrites: open.writes, ...removalPendingField(mode, paths as Iterable<ShadowPath>, path => workingFileStat(gitRoot, path), observed), ...(colon.refusals.size ? { fileRefusals: [...colon.refusals.values()] } : {}), timings_ms: timings, statements: statements + attestationStatements + 3,
