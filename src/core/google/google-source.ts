@@ -59,7 +59,7 @@ import { GbrainioGmailReader } from './gbrainio-gmail.ts';
 import { applyTierFrontmatter, classifyThreadTier, entryHash, isPrivateThread, type IngestTier, type PrivateSenders } from './ingest-tiers.ts';
 import { renderThreadPage, threadRelPath } from './google-render.ts';
 import { gmailRedactionOn, redactThreadBodies } from './gmail-redact.ts';
-import { googleHiddenPageSql } from '../engine-sql/google-hidden.ts';
+import { googleHiddenRecordSql } from '../engine-sql/google-hidden.ts';
 import { READERS_ASIDE } from '../engine-sql/google-hidden.ts';
 import { closeForRemovedMail, frontmatterOf, holdHiddenGmailPages, mayShowRemovedMail, showsRemovedMail, threadPagePath, threadPages, withThreadAccess, type ThreadPage } from './hidden-pages.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -1037,9 +1037,10 @@ async function reconcileGmailDeletes(
     ...(deps.opts.signal ? { signal: deps.opts.signal } : {}),
   });
   const liveThreads = new Set(ids.map((m) => m.threadId));
+  // A hidden page whose mail was seen gone is done with: it must not use up the limit below.
   const rows = await deps.engine.executeRaw<{ slug: string; source_path: string | null; frontmatter: unknown; live: boolean }>(
     `SELECT slug, source_path, frontmatter, deleted_at IS NULL AS live FROM pages p WHERE source_id = $1 AND slug LIKE 'emails/%'
-       AND (deleted_at IS NULL OR ${googleHiddenPageSql('p')})`,
+       AND (deleted_at IS NULL OR EXISTS (SELECT 1 FROM op_checkpoints ghp WHERE ${googleHiddenRecordSql('p')} AND COALESCE(ghp.completed_keys->0->>'removed_at', ghp.completed_keys->0->>'gone_at') IS NULL))`,
     [deps.sourceId],
   );
   const stale: Array<{ slug: string; source_path: string | null; live: boolean }> = [];

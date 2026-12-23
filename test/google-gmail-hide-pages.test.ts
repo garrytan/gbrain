@@ -22,6 +22,10 @@ import type { GoogleSourceState } from '../src/core/google/types.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { runCycle } from '../src/core/cycle.ts';
+import { recordHiddenGooglePages } from '../src/core/google/hidden-pages.ts';
+import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
+import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
+import type { ExtractedFact } from '../src/core/facts/extract.ts';
 import { runPages } from '../src/commands/pages.ts';
 import { printSyncResult } from '../src/commands/sync.ts';
 import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
@@ -1704,4 +1708,98 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     await box.sync([box.item('one')]);
     await box.expectAdditions(slug);
   }), 120_000);
+  const factRow = { kind: 'fact' as const, visibility: 'private' as const, confidence: 1, embedding: null };
+  /** Adds a fact to the page's index alone: neither the page nor its file changes. */
+  const indexFact = (engine: BrainEngine, sourceId: string, slug: string, fact: { source: string; source_session: string | null }) => direct(engine, async () => {
+    const { id } = await engine.insertFact({ ...factRow, fact: 'The owner prefers tulips', entity_slug: slug, source: 'user said' }, { source_id: sourceId });
+    await engine.executeRaw('UPDATE facts SET source_markdown_slug=$2, source=$3, source_session=$4 WHERE id=$1', [id, slug, fact.source, fact.source_session]);
+  });
+  const EXTRACTOR = 'cli:extract-conversation-facts';
+  /** The nightly extraction of facts from the thread's mail, with a made-up answer of the model. */
+  const extractFacts = async (engine: BrainEngine, sourceId: string, slug: string) => {
+    await runExtractConversationFactsCore(engine, { sourceId, slugs: [slug], sleepMs: 0, overrideDisabled: true, noEmbed: true,
+      extractor: async () => [{ fact: 'Foxgloves go by the wall', kind: 'fact', confidence: 0.9, entity_slug: null, source: 'test', notability: 'high' } as ExtractedFact] });
+    if (mode === 'managed') await settleConnectorWrites(engine, sourceId);
+    return (await engine.executeRaw<{ source: string }>('SELECT source FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 ORDER BY source', [sourceId, slug])).map((row) => row.source);
+  };
+  /** What a sync does with a page whose item is gone: the page is given up, or kept for what a person added. */
+  const outcome = async (engine: BrainEngine, box: { id: string; dir: string; rows: () => Promise<Row[]> }, result: { kept_for_additions?: unknown }) => {
+    const left = (await box.rows()).length;
+    await age(engine, box.id);
+    await cleanup(engine, box);
+    return { named: result.kept_for_additions !== undefined, left, afterCleanup: (await box.rows()).length };
+  };
+  const GIVEN_UP = { named: false, left: mode === 'managed' ? 1 : 0, afterCleanup: 0 };
+  const KEPT = { named: true, left: 1, afterCleanup: 1 };
+
+  for (const messages of ['a conversation', 'one message'] as const) for (const added of [false, true]) test(`facts gbrain took from the mail (${messages}) ${added ? 'do not hide what a person added' : 'do not keep its page'}`, () => each(mode, async (engine) => {
+    const mail = messages === 'one message' ? [m1({ to: OWNER })] : [m1({ to: OWNER }), m2({ from: OWNER, to: ALICE, ms: NOW - 6 * DAY + 60_000 })];
+    const box = await mailbox(engine, mode, [...mail, PEER]);
+    await box.sync();
+    const { slug } = await box.only();
+    expect(await extractFacts(engine, box.id, slug)).toEqual(messages === 'one message' ? [`${EXTRACTOR}:non-extractable:v2`] : [EXTRACTOR, `${EXTRACTOR}:terminal:v2`]);
+    if (added) await box.op('add_tag', { slug, tag: 'keep-me' });
+    expect(await outcome(engine, box, await box.sync([PEER], true))).toEqual(added ? KEPT : GIVEN_UP);
+  }), 120_000);
+
+  for (const [name, fact] of Object.entries({
+    'that names the extraction as its source': { source: EXTRACTOR, source_session: null },
+    'whose source begins like the extraction': { source: `${EXTRACTOR} was wrong, she said so`, source_session: 'chat-1' },
+  })) test(`a fact ${name} keeps the page, since a person may have saved it`, () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m1({ to: OWNER }), PEER]);
+    await box.sync();
+    const { slug } = await box.only();
+    await indexFact(engine, box.id, slug, fact);
+    expect(await outcome(engine, box, await box.sync([PEER], true))).toEqual(KEPT);
+  }), 120_000);
+
+  for (const added of [false, true]) test(`the nightly entry for a past event ${added ? 'does not hide what a person added' : 'does not keep its page'}`, () => each(mode, async (engine) => {
+    const box = await directory(engine, 'event');
+    await direct(engine, () => engine.setConfig('auto_chronicle', 'true'));
+    try {
+      const at = (ms: number) => ({ dateTime: new Date(ms).toISOString() });
+      await box.sync([{ ...box.item('one', 'Marigolds go by the gate and foxgloves by the wall; bring the plan and the list of plants to order.') as object, start: at(NOW - 3 * 3_600_000), end: at(NOW - 2 * 3_600_000) }]);
+      const { slug } = await box.only();
+      await direct(engine, () => engine.setConfig('chronicle.activated_at', new Date(NOW - DAY).toISOString()));
+      for (let night = 0; night < 2; night++) {
+        await engine.executeRaw("UPDATE chronicle_page_state SET next_attempt_at=now()-interval '1 second' WHERE state='pending'");
+        await runPhaseChronicle(engine, { judge: async () => { throw new Error('no model reads an invite'); }, now: () => new Date(Date.now() + 3_600_000) });
+      }
+      expect((await engine.getTimeline(slug, { sourceId: box.id })).map((entry) => entry.summary)).toEqual(['Scheduled: Garden planning']);
+      if (added) await direct(engine, () => engine.addTimelineEntry(slug, { date: '2026-05-01', source: 'user said', summary: 'Planted the beds' }, { sourceId: box.id }));
+      expect(await outcome(engine, box, await box.sync([box.gone('one')]))).toEqual(added ? KEPT : GIVEN_UP);
+    } finally {
+      await direct(engine, () => engine.setConfig('auto_chronicle', 'false'));
+    }
+  }), 120_000);
+
+  test('pages a sync gave up already do not stop it from hiding the next one', () => each(mode, async (engine) => {
+    const many = (from: number, count: number) => Array.from({ length: count }, (_, i) => String(from + i).padStart(4, '0')).map((n) =>
+      m1({ to: OWNER, tid: `17ffc0000000${n}`, id: `18ffc0000000${n}`, ms: NOW - 6 * DAY, subject: `Garden plan ${n}` }));
+    const [first, second] = [many(0, 101), many(101, 101)];
+    const box = await mailbox(engine, mode, [...first, ...second, m1({ to: OWNER }), PEER]);
+    await box.sync(undefined, true);
+    const count = async (where: string) => (await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND type='email' AND ${where}`, [box.id]))[0]!.n;
+    expect(await count('deleted_at IS NULL')).toBe(204);
+    if (mode === 'unmanaged') await engine.executeRaw("INSERT INTO tags (page_id, tag, tag_source) SELECT id, 'keep-me', 'added' FROM pages WHERE source_id=$1 AND type='email'", [box.id]);
+    await box.sync([...second, m1({ to: OWNER }), PEER], true);
+    await box.sync([m1({ to: OWNER }), PEER], true);
+    expect(await count('deleted_at IS NOT NULL')).toBe(202);
+    await box.sync([PEER], true);
+    expect(await box.live()).toEqual([]);
+    expect(await count('deleted_at IS NULL')).toBe(1);
+  }), 900_000);
+
+  test('a sync still refuses to hide more than 200 pages at once, hidden ones whose mail was there included', () => each(mode, async (engine) => {
+    const many = Array.from({ length: 202 }, (_, i) => String(i).padStart(4, '0')).map((n) => m1({ to: OWNER, tid: `17ffc0000000${n}`, id: `18ffc0000000${n}`, subject: `Garden plan ${n}` }));
+    const box = await mailbox(engine, mode, [...many, PEER]);
+    await box.sync(undefined, true);
+    const hidden = (await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND type='email' AND frontmatter->>'thread_id' BETWEEN '17ffc' AND '17ffc00000000100'", [box.id])).map((row) => row.slug);
+    expect(hidden).toHaveLength(101);
+    await direct(engine, () => engine.transaction(async (tx) => { await tx.softDeletePages(hidden, { sourceId: box.id }); await recordHiddenGooglePages(tx, box.id, hidden, true); }));
+    const live = async () => (await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND type='email' AND deleted_at IS NULL", [box.id]))[0]!.n;
+    expect(await live()).toBe(102);
+    await box.sync([PEER], true);
+    expect(await live()).toBe(102);
+  }), 900_000);
 });

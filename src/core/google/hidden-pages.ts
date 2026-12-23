@@ -16,6 +16,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
+import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { hasExcludedGmailPageLabel, isExcludedGmailMessage, type GmailThreadData } from './types.ts';
 import { pageLabelIds } from './loops-exclusion.ts';
@@ -50,12 +51,17 @@ async function keepFromOlderPurge(exec: Pick<BrainEngine, 'executeRaw'>, sourceI
       WHERE op_checkpoints.completed_keys->0->>'deleted_at' IS DISTINCT FROM EXCLUDED.completed_keys->0->>'deleted_at'`, [sourceId, slugs]);
 }
 
-/** SQL: the page `p` holds something its connector does not write: a fact, a take, a dated entry, a tag or a link, or text another writer saved, carried by a later render or not. */
+/**
+ * SQL: the page `p` holds something its connector does not write: a fact, a take, a dated entry, a tag or a link, or text another writer saved, carried by a later render or not.
+ * What gbrain made from the page itself does not count: the entry of an ended event (`event_page_id`), and the rows of extract-conversation-facts.
+ * The source of a fact is free text of whoever saved it, so it counts unless its session is the extractor's too.
+ */
 const ADDED_SQL = `((p.content_author IS DISTINCT FROM 'connector:google' AND NOT ${untouchedRenderSql('p')})
   OR CASE WHEN p.body_storage = 'segmented' THEN p.body_flags->>'has_protected' IS DISTINCT FROM 'false' ELSE strpos(p.compiled_truth, '${FACTS_FENCE_BEGIN}') > 0 OR strpos(p.compiled_truth, '${TAKES_FENCE_BEGIN}') > 0 OR strpos(p.compiled_truth, '${OWN_TEXT_BEGIN}') > 0 END
   OR btrim(COALESCE(p.timeline, p.timeline_lead, '')) <> ''
-  OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug)
-  OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = p.id) OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id)
+  OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug
+    AND NOT (starts_with(f.source, '${CONVERSATION_FACTS_SOURCE_PREFIX}') AND starts_with(COALESCE(f.source_session, ''), '${CONVERSATION_FACTS_SOURCE_PREFIX}:')))
+  OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = p.id) OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id AND te.event_page_id IS NULL)
   OR EXISTS (SELECT 1 FROM tags t WHERE t.page_id = p.id AND t.tag_source IS DISTINCT FROM 'frontmatter')
   OR EXISTS (SELECT 1 FROM links l WHERE p.id IN (l.from_page_id, l.to_page_id) AND l.link_source = 'manual'))`;
 
