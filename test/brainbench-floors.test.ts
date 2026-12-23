@@ -77,10 +77,10 @@ describe('pre-registered absolute floors (v0.46.15) hold in the committed baseli
  * that exceeds one must consciously re-register the ceiling here, same
  * convention as the recall floors.
  *
- * Re-registered with the GST-7076 rebank: the previous baseline predated
- * the verification and completeness cues and longer trust labels, and master
- * at cd4bc5aa already measured 84-182 (257 for codex/continuity) before that
- * change, which only lowers it. Each ceiling is master's value plus ~10%.
+ * Re-registered with the GST-7076 rebank: injected text had grown on master
+ * since the previous baseline, to 84-182 (257 for codex/continuity) at
+ * cd4bc5aa. GST-7076 itself only lowers it. Each ceiling is that master value
+ * plus ~10%.
  */
 const TOKEN_CEILINGS: Record<string, number> = {
   'openclaw/push': 134,
