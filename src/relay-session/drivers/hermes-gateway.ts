@@ -146,7 +146,7 @@ function resolveHermesGatewayUrl(opts: { url?: string; env?: Record<string, stri
   return { url: null, source: 'missing' };
 }
 
-function resolveHermesGatewayToken(opts: { token?: string; tokenFile?: string; disableEnvCredentialFallback?: boolean; env?: Record<string, string | undefined> }): string | null {
+export function resolveHermesGatewayToken(opts: { token?: string; tokenFile?: string; disableEnvCredentialFallback?: boolean; env?: Record<string, string | undefined> }): string | null {
   if (typeof opts.token === 'string' && opts.token.trim().length > 0) return opts.token.trim();
   if (opts.tokenFile && opts.tokenFile.trim().length > 0) return readPrivateGatewaySecretFile(opts.tokenFile.trim(), 'Hermes gateway token');
   if (opts.disableEnvCredentialFallback) return null;

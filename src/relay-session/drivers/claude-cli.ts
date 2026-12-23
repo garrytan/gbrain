@@ -233,6 +233,7 @@ export class ClaudeCliSession implements RelayV2ManagedSession {
     this.baseSanOpts = {
       ...(opts.sanitizeOpts ?? {}),
       allowedWorkspaceRoots: opts.sanitizeOpts?.allowedWorkspaceRoots ?? [opts.cwd],
+      extraNeedles: [...(opts.sanitizeOpts?.extraNeedles ?? []), ...(hookBridge ? [hookBridge.hookToken] : [])],
     };
     this.stdoutSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);
     this.thoughtSanitizer = new RelayV2StreamSanitizer(this.baseSanOpts);

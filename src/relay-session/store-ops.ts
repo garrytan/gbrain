@@ -1051,7 +1051,7 @@ export function storeVerifiedArtifactInStore(
 ): { artifact_ref: string; total_parts: number; whole_sha256: string; total_bytes: number } {
   if (input.parts.length === 0) throw new Error('Artifact must contain at least one part');
   const baseSanitizeOpts = store.getSanitizeOptsForSession(input.session_id);
-  const sanitizeOpts = input.kind === 'handoff_manifest' ? { ...baseSanitizeOpts, detectOnly: true } : baseSanitizeOpts;
+  const sanitizeOpts = input.kind === 'handoff_manifest' ? { ...baseSanitizeOpts, detectOnly: true, blockLikelyKeys: true } : baseSanitizeOpts;
   const fullContent = input.parts.join('');
   const san = relayV2Sanitize(fullContent, sanitizeOpts);
   if (!san.ok) throw relaySecretBlockedError('artifact blocked before persistence: ' + san.reason);
@@ -1097,7 +1097,7 @@ export function readVerifiedArtifactPartFromStore(
     if (!partRow) return null;
     const rawContent = String(partRow.content);
     const baseSanOpts = store.getSanitizeOptsForSession(sessionId);
-    const sanOpts = String(meta.kind) === 'handoff_manifest' ? { ...baseSanOpts, detectOnly: true } : baseSanOpts;
+    const sanOpts = String(meta.kind) === 'handoff_manifest' ? { ...baseSanOpts, detectOnly: true, blockLikelyKeys: true } : baseSanOpts;
     const san = relayV2Sanitize(rawContent, sanOpts);
     if (!san.ok) throw relaySecretBlockedError('artifact outbound rescan blocked: ' + san.reason);
     return {

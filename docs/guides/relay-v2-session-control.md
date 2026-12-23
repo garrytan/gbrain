@@ -40,7 +40,7 @@ Relay v2 speaks both MCP Era 1 (`2025-11-25`, `2025-06-18`, `2025-03-26`) and MC
 - `?view=compact` suppresses raw `message.delta` frames and emits synthetic `message.in_progress` frames (`synthetic: true, upsert: true`) keyed by `item_id` so clients replace text in place when `message.complete` arrives.
 - `?mode=poll&wait_ms=5000` (or `Accept: application/json`) provides a bounded long-poll JSON fallback.
 - Revoking a grant terminates its active SSE streams promptly with `event: revoked` via in-process wake and `PRAGMA data_version` cross-process detection.
-- Every event and artifact read is re-scanned through `relayV2Sanitize()` before leaving the server. The scan blocks what belongs to the relay's host: GBrain's own tokens and webhook secrets, the values of its secret environment variables, and its credential paths. Other text passes as written, also when it is shaped like a key; a session belongs to the owner, and so does what it prints. Peer mail and git handoffs still refuse text shaped like a key.
+- Every event and artifact read is re-scanned through `relayV2Sanitize()` before leaving the server. The scan blocks what belongs to the relay's host: GBrain's own tokens, webhook secrets and relay keys, the TLS key it serves with, the logins of the worker's gateways and of the brain's database, the values of its secret environment variables, and its credential paths. Other text passes as written, also when it is shaped like a key; a session belongs to the owner, and so does what it prints. Peer mail and git handoffs still refuse text shaped like a key.
 
 ## Single-Port Coexistence (`--surface both`)
 
