@@ -466,6 +466,7 @@ export function pendingConnectorResult(result: SyncResult | null, session: Manag
 }
 
 export class ManagedConnectorSync {
+  private yieldedAt = Date.now();
   /** The cursor this run resumes from and advances (the stable row, or a #6561 alias row the loader chose). */
   private checkpoint: unknown[] = [];
   /** What the stable key holds: every checkpoint and page write compares against it, and writes go only there. */
@@ -1206,8 +1207,12 @@ export class ManagedConnectorSync {
     const mayRetry = (row: WriteRequest | null) => (this.retryFailed || automatic) && row && ['failed', 'conflict'].includes(row.state) &&
       row.request_id === (this.retryApprovals.get(baseRequestId) ?? baseRequestId);
     let admitted = false;
-    // A stop that came due while a page's preparation held the event loop fires here, before the page is admitted.
-    if (this.lease) { await yieldToEventLoop(); this.lease.signal.throwIfAborted(); }
+    // A stop that came due while a page's preparation held the event loop fires here, before the page is admitted. Once a
+    // second is enough: a hold long enough to lose a stop is longer, and each turn lets the owner's consumer read again.
+    if (this.lease) {
+      if (Date.now() - this.yieldedAt >= 1_000) { await yieldToEventLoop(); this.yieldedAt = Date.now(); }
+      this.lease.signal.throwIfAborted();
+    }
     if (mayRetry(row)) {
       const failedRow = row!;
       const lock = this.binding ? await acquireWorktree(this.binding, 1000, undefined, this.engine) : null;
