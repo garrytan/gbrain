@@ -428,6 +428,20 @@ for (const kind of testBackends()) {
       expect(JSON.parse(evidence)).toEqual([{ page_slug: MAIL, quote: '' }, { owner_only: true }]);
     }, 120_000);
 
+    test('the repair keeps a loop that was written anew after its check', async () => {
+      const id = await loop(`I check: ${PRIVATE_ROW}`);
+      const { apply_command } = await repair();
+      const run = engine.executeRaw;
+      engine.executeRaw = async function (this: BrainEngine, ...args: Parameters<BrainEngine['executeRaw']>) {
+        if (args[0].includes('UPDATE open_loops l SET evidence') && args[1]?.[0] === id) await run.call(this, "UPDATE open_loops SET summary='I send the checklist' WHERE id=$1", [id]);
+        return run.apply(this, args);
+      } as typeof engine.executeRaw;
+      try {
+        expect((await repair('--apply', '--expect', apply_command.match(/--expect ([0-9a-f]+)/)![1]!)).applied).toBe(0);
+      } finally { engine.executeRaw = run; }
+      expect(await read('open_loops')).toContain('I send the checklist');
+    }, 60_000);
+
     test('a hidden loop comes back when its page is read again', async () => {
       const id = await loop(`I check: ${PRIVATE_ROW}`);
       await quiet(() => runLoops(engine, ['hide', String(id), '--json']));

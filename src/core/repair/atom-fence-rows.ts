@@ -24,7 +24,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { publicBody } from '../mentions/aliases.ts';
-import { ownerOnlyLoopSql, setLoopOwnerOnly } from '../loops/loops-store.ts';
+import { loopRevisionSql, ownerOnlyLoopSql, setLoopOwnerOnly } from '../loops/loops-store.ts';
 import { privateSnapshotFilterFragment } from '../search/private-visibility.ts';
 import { asOtherReader, foldClaim as fold, hiddenFenceRows, hiddenInputSql, namesFenceSql, type HiddenFenceRow } from '../trust/hidden-inputs.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
@@ -139,7 +139,7 @@ async function scanFenceRows(engine: BrainEngine, sourceIds: string[], opts: Sca
     });
 
   await scan<Origin & { id: number; summary: string; quotes: string[] | string | null }>('loop',
-    `SELECT l.id::int AS id, l.source_id, l.summary, md5(l.summary||l.evidence::text) AS revision, o.id AS origin_id, o.slug AS origin_slug, o.content_hash AS origin_hash,
+    `SELECT l.id::int AS id, l.source_id, l.summary, ${loopRevisionSql('l')} AS revision, o.id AS origin_id, o.slug AS origin_slug, o.content_hash AS origin_hash,
             o.compiled_truth IS NULL AS origin_unread, jsonb_path_query_array(l.evidence, '$[*].quote') AS quotes
        FROM open_loops l JOIN pages o ON o.source_id=l.source_id AND o.slug=l.page_slug
       WHERE l.source_id=ANY($1::text[]) AND l.detector='llm_extract' AND NOT ${ownerOnlyLoopSql('l')}
@@ -257,7 +257,7 @@ export const atomFenceRowsRepair: RepairHandler = {
       const changed = (reason: string): RepairItemOutcome => ({ applied: false, outcome: 'changed_since_preview', reason });
       if (!sameAtom((await findAtomFenceRows(ctx.engine, [atom.source_id], { only: atom })).atoms[0], atom)) return changed('it, its source page or the rows it carries changed');
       if (atom.target === 'loop') {
-        return await setLoopOwnerOnly(ctx.engine, atom.id, true) ? { applied: true, outcome: 'narrowed', detail: { undo_command: `gbrain loops share ${atom.id}` } } : changed('the loop changed');
+        return await setLoopOwnerOnly(ctx.engine, atom.id, true, atom.revision) ? { applied: true, outcome: 'narrowed', detail: { undo_command: `gbrain loops share ${atom.id}` } } : changed('the loop changed');
       }
       const snapshot = await ctx.engine.readPageSnapshot(atom.slug, { sourceId: atom.source_id });
       if (!snapshot || Number(snapshot.page.id) !== atom.id || snapshot.revision !== atom.revision) return changed('the atom changed');
