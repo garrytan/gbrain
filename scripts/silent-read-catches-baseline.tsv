@@ -1900,7 +1900,6 @@ src/core/sync-metafile-pages.ts#metafileBackfillDue	catch_empty	1
 src/core/sync-pending.ts#readFirstDue	capability_refusal_swallowed	1
 src/core/sync-pending.ts#readPendingCommits<anon@2>	promise_catch_empty	1
 src/core/sync-pending.ts#readTail	catch_empty	1
-src/core/sync-policy.ts#loadActivationPendingSourceIds	capability_refusal_swallowed	1
 src/core/sync-policy.ts#loadActivationPendingSourceIds	catch_empty	1
 src/core/sync-rename-identity.ts#redecideHeldRename	capability_refusal_swallowed	1
 src/core/sync-rename-identity.ts#workingTreeHead	catch_empty	1
