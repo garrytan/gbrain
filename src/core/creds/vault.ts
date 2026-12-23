@@ -438,14 +438,27 @@ function stealStaleLock(lockPath: string, judged: LockOwner | null, mtimeMs: num
   }
 }
 
+class VaultLockLost extends CredentialError {}
+
+/**
+ * Refuses a write whose lock was taken over, for example while the computer
+ * slept: what it read may be older than what is saved now.
+ */
+function assertLockHeld(lockPath: string, nonce: string): void {
+  if (readLockOwner(lockPath)?.nonce !== nonce) {
+    throw new VaultLockLost('vault_lock_busy', ` (${lockPath} was taken over while this save was paused; nothing was changed)`);
+  }
+}
+
 /**
  * Cross-process mutation lock for the vault's read-modify-write. It fails
  * closed: when the lock cannot be taken within LOCK_WAIT_MS, or the lock file
  * cannot be created at all, the write is refused with vault_lock_busy and
  * nothing is written or issued unlocked. Only a lock whose holder process is
- * gone, or one older than LOCK_STALE_MS, is taken over. Exported for tests.
+ * gone, or one older than LOCK_STALE_MS, is taken over. `fn` calls
+ * `assertHeld` right before it changes the file. Exported for tests.
  */
-export function withVaultLock<T>(vaultPath: string, fn: () => T, waitMs: number = LOCK_WAIT_MS): T {
+export function withVaultLock<T>(vaultPath: string, fn: (assertHeld: () => void) => T, waitMs: number = LOCK_WAIT_MS): T {
   const lockPath = `${vaultPath}.lock`;
   mkdirSync(dirname(vaultPath), { recursive: true });
   const me: LockOwner = { pid: process.pid, nonce: randomBytes(8).toString('hex'), at: Date.now() };
@@ -488,7 +501,7 @@ export function withVaultLock<T>(vaultPath: string, fn: () => T, waitMs: number 
     break;
   }
   try {
-    return fn();
+    return fn(() => assertLockHeld(lockPath, me.nonce));
   } finally {
     if (readLockOwner(lockPath)?.nonce === me.nonce) rmSync(lockPath, { force: true });
   }
@@ -543,7 +556,7 @@ async function stealStaleLockAsync(lockPath: string, judged: LockOwner | null, m
  */
 export async function withVaultLockAsync<T>(
   vaultPath: string,
-  fn: () => Promise<T> | T,
+  fn: (assertHeld: () => void) => Promise<T> | T,
   waitMs: number = LOCK_WAIT_MS,
 ): Promise<T> {
   const lockPath = `${vaultPath}.lock`;
@@ -596,7 +609,7 @@ export async function withVaultLockAsync<T>(
     break;
   }
   try {
-    return await fn();
+    return await fn(() => assertLockHeld(lockPath, me.nonce));
   } finally {
     if (readLockOwner(lockPath)?.nonce === me.nonce) {
       try { rmSync(lockPath, { force: true }); } catch { /* silent-read-ok: lock already removed */ }
@@ -725,7 +738,7 @@ export class FileVaultBackend implements GrantVault {
    * fsyncs, and atomically renames over this.path — no empty-file window and
    * no world/group-readable window.
    */
-  private async write(shape: VaultFileShape): Promise<void> {
+  private async write(shape: VaultFileShape, assertHeld: () => void): Promise<void> {
     mkdirSync(dirname(this.path), { recursive: true });
     const out: VaultFileShape = { ...shape, version: vaultVersionFor(shape) };
     const text = JSON.stringify(out, null, 2) + '\n';
@@ -741,14 +754,14 @@ export class FileVaultBackend implements GrantVault {
     const allowed = Object.values(shape.credentials).flatMap(e => e.meta.use_allowed_at ? [[e.id, e.meta.use_allowed_at]] : []);
     if (allowed.length > 0) {
       const used = usedKeysOrNull(this.path);
-      if (used && allowed.some(([id]) => !used[id!])) atomicWriteFileSync(usedKeysPath(this.path), JSON.stringify({ ...Object.fromEntries(allowed), ...used }, null, 2) + '\n', { mode: 0o600 });
+      if (used && allowed.some(([id]) => !used[id!])) atomicWriteFileSync(usedKeysPath(this.path), JSON.stringify({ ...Object.fromEntries(allowed), ...used }, null, 2) + '\n', { mode: 0o600, afterStagingFlush: assertHeld });
     }
-    replaceFile(this.path, next);
+    replaceFile(this.path, next, assertHeld);
     if (seal) removeStoppedWrites(this.path);
   }
 
   /** Runs a change under the vault lock. A key that is in no backup of the encrypted store yet is backed up after the lock is free. */
-  private async locked<T>(change: () => Promise<T>): Promise<T> {
+  private async locked<T>(change: (assertHeld: () => void) => Promise<T>): Promise<T> {
     const done = await withVaultLockAsync(this.path, change);
     await backUpStoredKey(this.path);
     return done;
@@ -756,12 +769,12 @@ export class FileVaultBackend implements GrantVault {
 
   /** Encrypts the file, and brings its keys up to date after the machine or recovery key changed. */
   encrypt(when: EncryptWhen): Promise<EncryptResult> {
-    return withVaultLockAsync(this.path, () => encryptVaultFile(this.path, when));
+    return withVaultLockAsync(this.path, (assertHeld) => encryptVaultFile(this.path, when, assertHeld));
   }
 
   /** Writes the file back as an older gbrain reads it. */
   decrypt(): Promise<'decrypted' | 'not_encrypted'> {
-    return withVaultLockAsync(this.path, () => decryptVaultFile(this.path));
+    return withVaultLockAsync(this.path, (assertHeld) => decryptVaultFile(this.path, assertHeld));
   }
 
   async get(id: string): Promise<CredentialEntry | null> {
@@ -770,10 +783,10 @@ export class FileVaultBackend implements GrantVault {
 
   async put(entry: CredentialEntry): Promise<void> {
     assertSecretFileUncommitted(this.path);
-    await this.locked(async () => {
+    await this.locked(async (assertHeld) => {
       const shape = await this.read();
       setEntry(shape, entry.id, entry);
-      await this.write(shape);
+      await this.write(shape, assertHeld);
     });
   }
 
@@ -794,13 +807,13 @@ export class FileVaultBackend implements GrantVault {
 
   /** Deletes the entry; its generation stays recorded so a late refresh can't write a reconnect's slot. */
   async delete(id: string): Promise<boolean> {
-    return this.locked(async () => {
+    return this.locked(async (assertHeld) => {
       const shape = await this.read();
       const existing = shape.credentials[id];
       if (!existing) return false;
       shape.grant_generations = { ...(shape.grant_generations ?? {}), [id]: Math.max(existing.meta.grant_generation ?? 0, shape.grant_generations?.[id] ?? 0) };
       setEntry(shape, id, null);
-      await this.write(shape);
+      await this.write(shape, assertHeld);
       return true;
     });
   }
@@ -823,33 +836,33 @@ export class FileVaultBackend implements GrantVault {
   /** Stores `rec` without dropping provider-wide clients still referenced by existing credentials or other accounts' clients. */
   async putClient(rec: ProviderClientRecord): Promise<void> {
     assertSecretFileUncommitted(this.path);
-    await this.locked(async () => {
+    await this.locked(async (assertHeld) => {
       const shape = await this.read();
       upsertClientRecord(shape, rec);
-      await this.write(shape);
+      await this.write(shape, assertHeld);
     });
   }
 
   /** Deletes the provider-wide client; per-account records go with their account (deleteAccountClient). */
   async deleteClient(provider: string): Promise<boolean> {
-    return this.locked(async () => {
+    return this.locked(async (assertHeld) => {
       const shape = await this.read();
       const before = shape.clients.length;
       shape.clients = shape.clients.filter((c) => !(c.provider === provider && !c.account));
       if (shape.clients.length === before) return false;
-      await this.write(shape);
+      await this.write(shape, assertHeld);
       return true;
     });
   }
 
   async deleteAccountClient(provider: string, account: string): Promise<boolean> {
     const acct = account.trim().toLowerCase();
-    return this.locked(async () => {
+    return this.locked(async (assertHeld) => {
       const shape = await this.read();
       const before = shape.clients.length;
       shape.clients = shape.clients.filter((c) => !(c.provider === provider && c.account === acct));
       if (shape.clients.length === before) return false;
-      await this.write(shape);
+      await this.write(shape, assertHeld);
       return true;
     });
   }
@@ -878,7 +891,7 @@ export class FileVaultBackend implements GrantVault {
     expectedGeneration?: number | null,
   ): Promise<{ disconnected: boolean; purgedClient: boolean; removed: CredentialEntry | null }> {
     const acct = account.trim().toLowerCase();
-    return this.locked(async () => {
+    return this.locked(async (assertHeld) => {
       const shape = await this.read();
       const removed = shape.credentials[id];
       if (expectedGeneration !== undefined) {
@@ -924,14 +937,14 @@ export class FileVaultBackend implements GrantVault {
         });
         purgedClient = shape.clients.length < clientsBefore;
       }
-      if (removed || purgedClient) await this.write(shape);
+      if (removed || purgedClient) await this.write(shape, assertHeld);
       return { disconnected: Boolean(removed), purgedClient, removed: removed ?? null };
     });
   }
 
   async commitGrant(input: { entry: CredentialEntry; client?: ProviderClientRecord; expectedGeneration: number | null }): Promise<CredentialEntry> {
     assertSecretFileUncommitted(this.path);
-    return this.locked(async () => {
+    return this.locked(async (assertHeld) => {
       const shape = await this.read();
       const current = shape.credentials[input.entry.id] ?? null;
       const currentGen = grantGeneration(current);
@@ -945,7 +958,7 @@ export class FileVaultBackend implements GrantVault {
       }
       setEntry(shape, entry.id, entry);
       shape.grant_generations = { ...(shape.grant_generations ?? {}), [entry.id]: next };
-      await this.write(shape);
+      await this.write(shape, assertHeld);
       return entry;
     });
   }
@@ -958,7 +971,7 @@ export class FileVaultBackend implements GrantVault {
   /** `keepSwitchedOff`: a key its owner switched off, or said no to, stays off although `entry` allows it (decided under the lock). */
   async upsertGrant(input: { entry: CredentialEntry; expectedGeneration?: number | null; keepSwitchedOff?: boolean }): Promise<CredentialEntry> {
     assertSecretFileUncommitted(this.path);
-    return this.locked(async () => {
+    return this.locked(async (assertHeld) => {
       const shape = await this.read();
       const current = shape.credentials[input.entry.id] ?? null;
       const currentGen = grantGeneration(current);
@@ -975,7 +988,7 @@ export class FileVaultBackend implements GrantVault {
       const entry: CredentialEntry = { ...input.entry, meta: { ...meta, ...(use_allowed_at && !off ? { use_allowed_at } : {}), grant_generation: next } };
       setEntry(shape, entry.id, entry);
       shape.grant_generations = { ...(shape.grant_generations ?? {}), [entry.id]: next };
-      await this.write(shape);
+      await this.write(shape, assertHeld);
       return entry;
     });
   }
@@ -985,7 +998,7 @@ export class FileVaultBackend implements GrantVault {
    * `expectedGeneration` before removing.
    */
   async deleteCasWithEntry(id: string, expectedGeneration?: number | null): Promise<{ deleted: boolean; removed: CredentialEntry | null }> {
-    return this.locked(async () => {
+    return this.locked(async (assertHeld) => {
       const shape = await this.read();
       const existing = shape.credentials[id] ?? null;
       const currentGen = grantGeneration(existing);
@@ -1001,7 +1014,7 @@ export class FileVaultBackend implements GrantVault {
         [id]: Math.max(existing.meta.grant_generation ?? 0, shape.grant_generations?.[id] ?? 0),
       };
       setEntry(shape, id, null);
-      await this.write(shape);
+      await this.write(shape, assertHeld);
       return { deleted: true, removed: existing };
     });
   }
@@ -1016,7 +1029,7 @@ export class FileVaultBackend implements GrantVault {
    * yes that was given for a key replaced since.
    */
   async setProviderKeyUse(id: string, allowed: boolean, expectedGeneration?: number | null): Promise<CredentialEntry | null> {
-    return this.locked(async () => {
+    return this.locked(async (assertHeld) => {
       const shape = await this.read();
       const current = shape.credentials[id];
       if (!current) return null;
@@ -1029,13 +1042,14 @@ export class FileVaultBackend implements GrantVault {
       const entry: CredentialEntry = { ...current, meta: { ...meta, [allowed ? 'use_allowed_at' : 'use_declined_at']: new Date().toISOString(), grant_generation: next } };
       setEntry(shape, id, entry);
       shape.grant_generations = { ...(shape.grant_generations ?? {}), [id]: next };
-      await this.write(shape);
+      await this.write(shape, assertHeld);
       return entry;
     });
   }
 
   async casUpdateTokens(id: string, expectedGeneration: number, patch: { secret: Partial<CredentialSecret>; meta: Partial<CredentialMetaFields> }): Promise<CredentialEntry> {
-    return this.locked(async () => {
+    let seen: string | undefined;
+    const save = () => this.locked(async (assertHeld) => {
       const shape = await this.read();
       const current = shape.credentials[id];
       if (!current) throw new CredentialError('not_connected', ` for ${id} (removed mid-refresh)`);
@@ -1043,6 +1057,9 @@ export class FileVaultBackend implements GrantVault {
       if (gen !== expectedGeneration) {
         throw new CredentialError('vault_generation_changed', ` for ${id} (read ${expectedGeneration}, now ${String(gen)})`);
       }
+      const secret = JSON.stringify(current.secret);
+      if (seen !== undefined && seen !== secret) return current;
+      seen = secret;
       const updated: CredentialEntry = {
         ...current,
         secret: { ...current.secret, ...patch.secret },
@@ -1050,9 +1067,11 @@ export class FileVaultBackend implements GrantVault {
       };
       if (current.meta.grant_generation === undefined) delete (updated.meta as { grant_generation?: number }).grant_generation;
       shape.credentials[id] = updated;
-      await this.write(shape);
+      await this.write(shape, assertHeld);
       return updated;
     });
+    // Google may have replaced the refresh token already, so this save is tried once more, unless a newer refresh was saved in the meantime.
+    return save().catch((e: unknown) => { if (e instanceof VaultLockLost) return save(); throw e; });
   }
 }
 

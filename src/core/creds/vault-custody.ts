@@ -181,14 +181,14 @@ export type EncryptWhen = 'asked' | 'first' | 'repair';
  * Encrypts the file, or repairs the keys of one that is encrypted already. Call only under the vault lock. The old file
  * stays until its encrypted copy was written beside it, read back and compared, and one rename puts that in its place.
  */
-export async function encryptVaultFile(vaultPath: string, when: EncryptWhen): Promise<EncryptResult> {
+export async function encryptVaultFile(vaultPath: string, when: EncryptWhen, assertHeld: () => void): Promise<EncryptResult> {
   const raw = readFile(vaultPath), blank = raw.trim() === '';
   const file = parseSealedVault(raw);
   if (file) {
     const open = await openSealed(vaultPath, file);
     const seal = await ensureStoredKey(vaultPath, open.key);
     if (vaultKeyId(seal.key) !== file.key_id) throw unavailable('the store of encrypted credentials holds the key of another file');
-    if (open.moved || seal.machine_key.id !== file.machine_key.id || seal.machine_key.path !== file.machine_key.path) replaceFile(vaultPath, sealVault(open.text, seal));
+    if (open.moved || seal.machine_key.id !== file.machine_key.id || seal.machine_key.path !== file.machine_key.path) replaceFile(vaultPath, sealVault(open.text, seal), assertHeld);
     removeStoppedWrites(vaultPath);
     if (when === 'asked') rmSync(readableMark(vaultPath), { force: true }); // left by a decrypt that was stopped
     return 'already_encrypted';
@@ -202,9 +202,9 @@ export async function encryptVaultFile(vaultPath: string, when: EncryptWhen): Pr
   rmSync(readableMark(vaultPath), { force: true });
   if (blank) return 'nothing_saved';
   const seal = await ensureStoredKey(vaultPath, newVaultKey());
-  replaceFile(vaultPath, sealVault(raw, seal));
+  replaceFile(vaultPath, sealVault(raw, seal), assertHeld);
   if (!await storedKey(vaultPath)) {
-    replaceFile(vaultPath, raw);
+    replaceFile(vaultPath, raw, assertHeld);
     throw unavailable('its key was removed at the same moment, so the file was left readable');
   }
   removeStoppedWrites(vaultPath);
@@ -230,21 +230,25 @@ export async function savedKeysProblem(vaultPath: string): Promise<{ code: strin
 }
 
 /** Writes the file back exactly as it was before encryption. The key stays in the store, because older backups need it. */
-export async function decryptVaultFile(vaultPath: string): Promise<'decrypted' | 'not_encrypted'> {
+export async function decryptVaultFile(vaultPath: string, assertHeld: () => void): Promise<'decrypted' | 'not_encrypted'> {
   const file = parseSealedVault(readFile(vaultPath));
   if (!file) return 'not_encrypted';
   const { text } = await openSealed(vaultPath, file);
   assertSecretFileUncommitted(vaultPath);
+  assertHeld();
   removeStoppedWrites(vaultPath);
   atomicWriteFileSync(readableMark(vaultPath), JSON.stringify({ since: new Date().toISOString(), until: 'gbrain creds encrypt' }) + '\n', { mode: 0o600 });
-  replaceFile(vaultPath, text);
+  replaceFile(vaultPath, text, assertHeld);
   return 'decrypted';
 }
 
-/** Replaces the file in one step, after its copy on disk was read back and compared. */
-export function replaceFile(path: string, next: string): void {
+/** Replaces the file in one step, after its copy on disk was read back and compared, and only while this change still holds the vault lock. */
+export function replaceFile(path: string, next: string, assertHeld: () => void): void {
   // Named after the file and not after its path, so that a rest of a killed write is still known after the folder moved.
-  atomicWriteFileSync(path, next, { mode: 0o600, stagingPath: `${path}.tmp.${randomUUID()}`, verify: onDisk => { if (onDisk !== next) throw new CredentialError('creds_internal', ' (the new file did not read back as it was written, so the old one stays)'); } });
+  atomicWriteFileSync(path, next, { mode: 0o600, stagingPath: `${path}.tmp.${randomUUID()}`, verify: onDisk => {
+    if (onDisk !== next) throw new CredentialError('creds_internal', ' (the new file did not read back as it was written, so the old one stays)');
+    assertHeld();
+  } });
 }
 
 /**
