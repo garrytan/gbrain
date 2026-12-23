@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366180,
-    "stdoutSha256": "5c0b210d743adbd77c18efc78d6b6b19ab6bc01b6174a8ab21c2af964b377035",
+    "stdoutBytes": 366363,
+    "stdoutSha256": "b8998d2e5a7094068118d7e7cfa9e187a5030efbfb0c0c00ce9ea4d03cc219fe",
     "toolNames": [
       "remember",
       "entity",
@@ -7244,7 +7244,7 @@
         "scope": "write"
       },
       {
-        "description": "Rebuild one page's takes index from the takes fence the page holds. Local-only. Rows whose number and claim still match keep their resolution; rows the index and the fence disagree on are re-inserted from the fence. CLI: `gbrain takes rebuild <slug>`.",
+        "description": "Rebuild one page's takes index from the takes fence the page holds. Local-only. Rows whose number and claim still match keep their resolution; rows the index and the fence disagree on are re-inserted from the fence. A take stored only in the database, which the fence never listed, is kept; a fence row that has its number is not stored, and `takesNotStored` names the row and a free number for it. CLI: `gbrain takes rebuild <slug>`.",
         "idempotent": true,
         "local_only": true,
         "mutating": true,

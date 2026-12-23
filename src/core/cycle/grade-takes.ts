@@ -55,6 +55,8 @@ import type { BrainEngine, Take, TakeResolution } from '../engine.ts';
 import type { PhaseStatus, CyclePhase } from '../cycle.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { parseTakesFence } from '../takes-fence.ts';
+import { takeRowIdentity } from '../generations/fence.ts';
+import { fenceTakeIdentity } from '../generations/fence-evidence.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { utcDate } from './cycle-date.ts';
@@ -617,6 +619,43 @@ function listGradeWindow(engine: BrainEngine, opts: { minAgeMonths: number; prom
   });
 }
 
+const MOVED_DURING_GRADING = 'the judged take moved or changed during grading; it is graded again next run';
+
+/**
+ * Writes the verdict to the take that was judged, and throws when another take has its number by now or its claim, kind or
+ * holder changed while it was judged (#13283): a grade is final. `onRefusing` is called when the page refuses every such write.
+ */
+async function gradeJudgedTake(engine: BrainEngine, managed: boolean, take: Take, resolution: TakeResolution, evidenceSig: string, onRefusing: () => void): Promise<void> {
+  const judged = [take.id, take.page_id, take.row_num, take.claim, take.kind, take.holder];
+  if (!managed) {
+    await maintenanceTransaction(engine, async tx => {
+      // Under the lock every numbering writer holds.
+      await tx.executeRaw('SELECT 1 FROM pages WHERE id=$1 FOR NO KEY UPDATE', [take.page_id]);
+      if ((await tx.executeRaw('SELECT 1 FROM takes WHERE page_id=$2 AND row_num=$3 AND NOT (id=$1 AND claim=$4 AND kind=$5 AND holder=$6 AND active) FOR UPDATE', judged)).length) throw new Error(MOVED_DURING_GRADING);
+      await tx.resolveTake(take.page_id, take.row_num, resolution);
+    });
+    return;
+  }
+  // Resolve the judged take by page identity, not the cached slug: a
+  // rename during judging must not redirect the resolution to another page.
+  const [page] = await engine.executeRaw<{ slug: string; source_id: string }>('SELECT slug, source_id FROM pages WHERE id=$1 AND deleted_at IS NULL', [take.page_id]);
+  const snapshot = page ? await engine.readPageSnapshot(page.slug, { sourceId: page.source_id }) : null;
+  // Read after the snapshot: the resolution publishes against this exact revision, so a take that changes later is refused there.
+  if (!page || !(await engine.executeRaw('SELECT 1 FROM takes WHERE id=$1 AND page_id=$2 AND row_num=$3 AND claim=$4 AND kind=$5 AND holder=$6 AND active', judged)).length) throw new Error(MOVED_DURING_GRADING);
+  // The judged take must also be the row this revision's fence holds.
+  const table = snapshot ? parseTakesFence(`${snapshot.page.compiled_truth ?? ''}\n${snapshot.page.timeline ?? ''}`) : undefined;
+  const fenced = table?.takes.find(t => t.rowNum === take.row_num);
+  if (!snapshot || snapshot.page.id !== take.page_id || !fenced || fenceTakeIdentity(fenced) !== takeRowIdentity(take)) {
+    throw new Error('the judged page changed during grading; it is graded again next run');
+  }
+  if (table!.warnings.length > 0 || (table!.rewriteWarnings?.length ?? 0) > 0 || fenced.resolvedAt || fenced.resolvedQuality) onRefusing();
+  await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: page.source_id,
+    dryRun: false, logger: { info() {}, warn() {}, error() {} } }, { operation: 'takes_resolve', params: {
+    slug: page.slug, source_id: page.source_id, expected_revision: snapshot.revision, row_num: take.row_num, quality: resolution.quality,
+    evidence: resolution.source, resolved_by: resolution.resolvedBy,
+    request_id: createHash('sha256').update(`grade_takes:${take.id}:${evidenceSig}:${snapshot.revision}`).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*/, '$1-$2-4$3-a$4-$5') } });
+}
+
 /**
  * Revalidate immediately before retrieval and before each judge dispatch so a page deleted, quarantined, or marked
  * needs_rederive mid-run never leaks (#10923). Reads the page's eligible takes oldest-first, as the window does, and
@@ -702,7 +741,7 @@ function verdictToResolution(verdict: JudgeVerdict, resolvedByLabel: string): Ta
 const GRADE_TAKES_PHASE_DEADLINE_MS = 30 * 60 * 1000;
 
 /**
- * A managed write of a verdict failed: drop the cached verdict so the next run grades the take again instead of skipping
+ * The write of a verdict failed: drop the cached verdict so the next run grades the take again instead of skipping
  * it as already applied. Where the next run would be refused too, keep the paid verdict for `gbrain takes grades`
  * instead of buying it again every run (#13031).
  */
@@ -1057,39 +1096,18 @@ class GradeTakesPhase extends BaseCyclePhase {
         // A note, a row gbrain can't read or a grade already on the page refuses every write until someone changes it.
         let refuses = false;
         try {
-          if (managed) {
-            // Resolve the judged take by page identity, not the cached slug: a
-            // rename during judging must not redirect the resolution to another page.
-            const [page] = await engine.executeRaw<{ slug: string; source_id: string }>(
-              `SELECT p.slug, p.source_id FROM pages p JOIN takes t ON t.page_id=p.id
-                WHERE p.id=$1 AND p.deleted_at IS NULL AND t.row_num=$2 AND t.claim=$3`, [take.page_id, take.row_num, take.claim]);
-            if (!page) throw new Error('the judged take moved or changed during grading; it is graded again next run');
-            const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
-            // The resolution publishes against this exact revision, so the judged
-            // claim must be the row this revision's fence holds.
-            const table = snapshot ? parseTakesFence(`${snapshot.page.compiled_truth ?? ''}\n${snapshot.page.timeline ?? ''}`) : undefined;
-            const fenced = table?.takes.find(t => t.rowNum === take.row_num);
-            if (!snapshot || snapshot.page.id !== take.page_id || fenced?.claim !== take.claim) {
-              throw new Error('the judged page changed during grading; it is graded again next run');
-            }
-            refuses = table!.warnings.length > 0 || (table!.rewriteWarnings?.length ?? 0) > 0 || !!(fenced.resolvedAt || fenced.resolvedQuality);
-            await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId: page.source_id,
-              dryRun: false, logger: { info() {}, warn() {}, error() {} } }, { operation: 'takes_resolve', params: {
-              slug: page.slug, source_id: page.source_id, expected_revision: snapshot.revision, row_num: take.row_num, quality: resolution.quality,
-              evidence: resolution.source, resolved_by: resolution.resolvedBy,
-              request_id: createHash('sha256').update(`grade_takes:${take.id}:${recordedSig}:${snapshot.revision}`).digest('hex').replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*/, '$1-$2-4$3-a$4-$5') } });
-          } else {
-            await maintenanceTransaction(engine, tx => tx.resolveTake(take.page_id, take.row_num, resolution));
-          }
+          await gradeJudgedTake(engine, managed, take, resolution, recordedSig, () => { refuses = true; });
           result.auto_applied += 1;
 
           if (opts.writeGstackLearnings === true) {
             await maybeWriteGstackCoupling(take, recordedVerdict, result.warnings);
           }
         } catch (err) {
+          rethrowCapabilityRefusal(err);
           const msg = err instanceof Error ? err.message : String(err);
           result.warnings.push(`auto-apply failed on take ${take.id}: ${msg}`);
-          if (managed) await releaseUnappliedVerdict(engine, refuses, [take.id, promptVersion, recordedJudgeModelId, recordedSig]);
+          // Managed, or a take that moved or changed while it was judged.
+          if (managed || msg === MOVED_DURING_GRADING || msg.includes('TAKE_ROW_NOT_FOUND')) await releaseUnappliedVerdict(engine, refuses, [take.id, promptVersion, recordedJudgeModelId, recordedSig]);
         }
       }
 

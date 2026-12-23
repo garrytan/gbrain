@@ -82,6 +82,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'generation_held',
   'generation_pending',
   'generation_retirements',
+  // #13283: takes section rows not stored because another stored take has their number (doctor/checks/generations.ts).
+  'takes_not_stored',
   // #5575: stored trust tier counts, the legacy-row backfill, scan and source claims.
   'trust_tiers',
   'trust_scan',

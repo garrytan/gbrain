@@ -185,6 +185,8 @@ export function scanCanonicalFences(page: { compiled_truth: string; timeline?: s
         if (sections[fence].has(row.rowNum)) duplicates.push(row.rowNum); else sections[fence].set(row.rowNum, section);
       }
     }
+    // A number one section reserves for a removed take names no row of the other section, as within one section.
+    if (fence === 'takes') for (const { section, takes } of parsed) duplicates.push(...takes.reservedRowNums.filter(row => sections.takes.has(row) && sections.takes.get(row) !== section));
     if (duplicates.length) defects.push(at('row_collision', fence, 'timeline', null, [...new Set(duplicates)]));
   }
   return { defects, lossy, facts: parsed.flatMap(p => p.facts.facts), takes: parsed.flatMap(p => p.takes.takes), quoting, sections };

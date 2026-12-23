@@ -1,6 +1,7 @@
 import type { SyncResult } from './sync.ts';
 import type { GitHoldItem } from '../core/persistence/sync-holds.ts';
 import { fenceWhere } from '../core/fence-repair/refusal.ts';
+import { unstoredTakeLine } from '../core/generations/fence-evidence.ts';
 import { sizeStateLines } from '../core/page-embedding-budget.ts';
 import { DEFAULT_SYNC_MAX_DELETES, DEFAULT_SYNC_MAX_DELETE_RATIO, syncDeleteTripText } from '../core/sync-reconcile.ts';
 
@@ -54,6 +55,8 @@ export function printHoldNotes(result: SyncResult, write: (line: string) => void
   // #6188: lossless fence rewrites (committed), and in a dry run the ones a real run would make.
   if (result.fences_normalized) write(`  Normalized fences in ${result.fences_normalized.count} file(s) (${classList(result.fences_normalized.by_class)}). ${result.fences_normalized.fix.why}`);
   if (result.fence_issues) write(`  ${result.fence_issues.why} ${result.fence_issues.sample.slice(0, 5).map(item => item.path).join(', ')}`);
+  for (const row of (result.takes_not_stored?.rows ?? []).slice(0, HOLD_LINES)) write(`  ${unstoredTakeLine(row.slug, row.source_id, row)}`);
+  if ((result.takes_not_stored?.count ?? 0) > HOLD_LINES) write(`  ... and ${result.takes_not_stored!.count - HOLD_LINES} more takes row(s) are not stored (gbrain doctor --only takes_not_stored lists them).`);
   for (const line of sizeStateLines(result.size_states)) write(line);
   for (const item of (result.would_normalize ?? []).slice(0, HOLD_LINES)) write(`  Would normalize ${item.path}: ${item.classes.join(', ')} (rewritten losslessly, and committed where sync writes the file back; preparation may pick other new row numbers).`);
   if ((result.would_normalize_count ?? 0) > HOLD_LINES) write(`  ... and ${result.would_normalize_count! - HOLD_LINES} more would be normalized (--json lists them).`);

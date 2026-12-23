@@ -157,7 +157,7 @@ export interface SyncResult {
   /** Requests of a blocked cursor this run converted in place (held, or re-frozen after the file was fixed). */
   converted_from_failed?: string[];
   /** Files imported by quoting unquoted frontmatter values, and (#6188) files whose fences Tier 1 rewrote, cumulative for the run. */
-  recovered_frontmatter?: import('../core/persistence/sync-holds.ts').RecoveredFrontmatter; fences_normalized?: import('../core/fence-repair/report.ts').FencesNormalized; fence_issues?: ReturnType<ReturnType<typeof import('../core/fence-repair/report.ts').importFenceTally>['fields']>['fence_issues'];
+  recovered_frontmatter?: import('../core/persistence/sync-holds.ts').RecoveredFrontmatter; fences_normalized?: import('../core/fence-repair/report.ts').FencesNormalized; /** #13283: takes section rows of the source that are not stored, until they are settled. */ takes_not_stored?: Awaited<ReturnType<typeof import('../core/generations/fence-evidence.ts').listUnstoredTakes>>; fence_issues?: ReturnType<ReturnType<typeof import('../core/fence-repair/report.ts').importFenceTally>['fields']>['fence_issues'];
   /** Dry run: files the run would hold or (#6188) normalize, and entries the screen could not judge (never holds). */
   dry_run?: true; would_normalize?: Array<{ path: string; classes: string[] }>; would_normalize_count?: number;
   would_hold?: import('../core/persistence/sync-holds.ts').GitHoldItem[];

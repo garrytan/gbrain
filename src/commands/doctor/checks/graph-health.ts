@@ -383,6 +383,7 @@ export const timelineHistoryEntry: DoctorEntry = {
     'atom_fence_rows',
     'generation_retirements',
     'generation_held',
+    'takes_not_stored',
     'generation_pending',
     'extractor_facts_expired',
     'unwithdrawn_facts',
