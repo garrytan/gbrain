@@ -61,7 +61,7 @@ import type { PreparedContentImport } from './prepared-import.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import { requestPrincipal, type SqlEngine, type WriteRequest } from './model.ts';
 import { isUnboundSourcePage } from './unbound-source.ts';
-import { fileIsOldRendering, knownFileBytes, mirrorWroteBytes } from './unimported-file.ts';
+import { fileIsOldRendering, knownFileBytes } from './unimported-file.ts';
 import { slugPathFile } from './unbound-pages.ts';
 import { isOriginTwinPage } from './origin-twins.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
@@ -306,7 +306,7 @@ export async function fileSnapshotDifference(engine: BrainEngine, slug: string, 
     if (compiled_truth === parsed.compiled_truth && timeline === (parsed.timeline ?? '')) return keys;
     const raw = Buffer.from(bytes);
     const pins = { source_id, source_incarnation: snapshot.sourceIncarnation, slug: snapshot.page.slug, page_id: id, raw_file_hash: sha256(raw) };
-    if (!(await knownFileBytes(engine, pins, raw)).known && !await mirrorWroteBytes(engine, pins)) return keys;
+    if (!(await knownFileBytes(engine, pins, raw, { mirrors: true })).known) return keys;
     const purged = await compare({ ...parsed, compiled_truth, timeline }, inferred);
     return purged.length < keys.length ? purged : keys;
   };

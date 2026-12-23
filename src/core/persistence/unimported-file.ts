@@ -59,10 +59,12 @@ export function discardedFilePaths(file: unknown, database: unknown, decisions: 
 
 /**
  * Whether a Git effect of one of the page's own writes put exactly these bytes in its file for a revision the page has
- * held: its live revision, or (unless `revisionOnly` is passed) one its version history keeps.
+ * held: its live revision, or (unless `revisionOnly` is passed) one its version history keeps. With `mirrorsOf` (the
+ * source's incarnation), bytes a forget or purge left in the file count too. Those can carry a person's frontmatter the
+ * database lacks, like `fileIsLastWrite`, so compare the content too.
  */
 export async function gbrainWroteHeldBytes(engine: BrainEngine, pins: Pick<ReconcileState['pins'], 'source_id' | 'slug' | 'raw_file_hash' | 'page_id'>,
-  opts: { revisionOnly?: string; committedOnly?: boolean; sourcePath?: string } = {}): Promise<boolean> {
+  opts: { revisionOnly?: string; committedOnly?: boolean; sourcePath?: string; mirrorsOf?: string } = {}): Promise<boolean> {
   if (opts.revisionOnly) {
     const rows = await engine.executeRaw<{ found: number }>(`SELECT 1 AS found FROM persistence_requests r
       JOIN persistence_effects e ON e.request_id=r.id AND e.kind='git' AND e.revision=$5
@@ -77,7 +79,10 @@ export async function gbrainWroteHeldBytes(engine: BrainEngine, pins: Pick<Recon
     JOIN pages p ON p.id=$4 AND p.source_id=r.source_id
     WHERE r.source_id=$1 AND r.slug=$2 AND e.data->>'expected_hash'=$3
       AND (e.revision=p.knowledge_revision OR EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id=p.id AND v.knowledge_revision=e.revision))
-    LIMIT 1`, [pins.source_id, pins.slug, pins.raw_file_hash, Number(pins.page_id)]);
+    UNION ALL
+    SELECT 1 FROM persistence_effects m WHERE $5::uuid IS NOT NULL AND m.source_id=$1 AND m.source_incarnation=$5::uuid AND m.kind='withdrawal-mirror'
+      AND m.data#>>ARRAY['published_files',$2::text,'hash']=$3
+    LIMIT 1`, [pins.source_id, pins.slug, pins.raw_file_hash, Number(pins.page_id), opts.mirrorsOf ?? null]);
   return rows.length > 0;
 }
 
@@ -130,21 +135,12 @@ export async function fileIsOldRendering(engine: BrainEngine, pins: PagePins, te
 }
 
 /** Whether gbrain imported or wrote exactly these bytes of the page's file (see the module comment), so they hold no edit it never saw. */
-export async function knownFileBytes(engine: BrainEngine, pins: PagePins & Pick<ReconcileState['pins'], 'source_incarnation'>, raw: Buffer) {
+export async function knownFileBytes(engine: BrainEngine, pins: PagePins & Pick<ReconcileState['pins'], 'source_incarnation'>, raw: Buffer, opts: { mirrors?: boolean } = {}) {
   const record = await readSyncImportProvenance(engine, pins.source_id, pins.source_incarnation, Number(pins.page_id));
   const known = !!record && (record.raw_sha256 === pins.raw_file_hash || record.disk_sha256 === pins.raw_file_hash
     || [record.blob_oid, record.disk_blob_oid].some(oid => oid && gitBlobOid(raw, oid.length === 64 ? 'sha256' : 'sha1') === oid))
-    || await gbrainWroteHeldBytes(engine, pins);
+    || await gbrainWroteHeldBytes(engine, pins, opts.mirrors ? { mirrorsOf: pins.source_incarnation } : {});
   return { known, record };
-}
-
-/**
- * Whether a forget or purge left exactly these bytes in the page's file. Like `fileIsLastWrite`, they can carry a person's
- * frontmatter the database lacks, so compare the content too.
- */
-export async function mirrorWroteBytes(engine: BrainEngine, pins: Pick<PagePins, 'source_id' | 'slug' | 'raw_file_hash'> & Pick<ReconcileState['pins'], 'source_incarnation'>): Promise<boolean> {
-  return (await engine.executeRaw<{ found: number }>(`SELECT 1 AS found FROM persistence_effects WHERE source_id=$1 AND source_incarnation=$2::uuid AND kind='withdrawal-mirror'
-    AND data#>>ARRAY['published_files',$3::text,'hash']=$4 LIMIT 1`, [pins.source_id, pins.source_incarnation, pins.slug, pins.raw_file_hash])).length > 0;
 }
 
 /** The canonical file of a reconcile state when its bytes are not ones gbrain imported or wrote; null when they are, or when the file is absent. */
