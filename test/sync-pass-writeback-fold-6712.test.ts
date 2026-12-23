@@ -37,6 +37,7 @@ import { readWriterDiagnostics } from '../src/core/persistence/diagnostics.ts';
 import { refreshWorktree } from '../src/core/persistence/worktree-refresh.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { REPAIRED_BY_IMPORT } from './helpers/repaired-note.ts';
 import { waitFor } from './helpers/wait-for.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -50,8 +51,8 @@ const setup = ({ root }: { root: string }) => {
   for (const slug of ['a', 'b']) writeFileSync(join(root, `notes/${slug}.md`), note(`notes/${slug}`, `The committed body of notes/${slug}.`));
   commit(root, 'notes');
 };
-/** A one-file commit whose file is not canonical: its import rewrites it (a writeback). */
-const writebackCommit = (root: string) => { writeFileSync(join(root, 'notes/a.md'), '---\ntitle: notes/a\n---\nA committed change of notes/a.\n'); commit(root, 'change a, not canonical'); };
+/** A one-file commit whose file its import corrects (a writeback). */
+const writebackCommit = (root: string) => { writeFileSync(join(root, 'notes/a.md'), REPAIRED_BY_IMPORT); commit(root, 'change a, one cell to correct'); };
 const lastSequence = async (engine: BrainEngine) => Number((await engine.executeRaw<{ s: number }>('SELECT COALESCE(max(sequence),0) AS s FROM persistence_requests'))[0]!.s);
 /** The newest import of notes/a and its Git effect. */
 async function writebackEffect(engine: BrainEngine): Promise<{ request_id: string; write_id: string; effect_id: string; state: string; data: Record<string, unknown>; updated: string } | undefined> {
