@@ -38,6 +38,10 @@ async function servedPolicyNotEnforced(): Promise<boolean> {
   return served.state === 'ok' && !served.snapshot.enforcement.unverified && served.snapshot.enforcement.mode !== 'enforced';
 }
 
+const mountFor = (brainId: string, mounts: readonly MountEntry[]) => mounts.find(m => m.id === brainId) ?? mounts.find(m => m.alias === brainId);
+/** The mount id `brainId` selects, the name gbrain prints for that brain. */
+export const mountIdOf = (brainId: string, mounts: readonly MountEntry[]): string => mountFor(brainId, mounts)?.id ?? brainId;
+
 /** The brain axis must be resolved before inspecting any host lock/socket. */
 export function persistenceConfigForBrain(
   hostConfig: GBrainConfig | null,
@@ -45,7 +49,7 @@ export function persistenceConfigForBrain(
   mounts: readonly MountEntry[],
 ): GBrainConfig | null {
   if (brainId === 'host') return hostConfig;
-  const mount = mounts.find(candidate => candidate.id === brainId) ?? mounts.find(candidate => candidate.alias === brainId);
+  const mount = mountFor(brainId, mounts);
   if (!mount || mount.enabled === false) {
     throw opError('invalid_params', `Brain '${brainId}' is not an enabled mount.`,
       'Pass --brain host or the id or alias of an enabled mount (`gbrain mounts list --json` shows them); re-enabling a disabled mount is the user\'s call.',
@@ -190,9 +194,12 @@ export async function maybeDelegateLocalOperation(
   }
   const cwd = options.cwd ?? process.cwd();
   const brainId = resolveBrainId(options.brain, cwd);
-  noteResolvedBrain(brainId);
   let config: GBrainConfig | null;
-  try { config = persistenceConfigForBrain(hostConfig, brainId, brainId === 'host' ? [] : loadMounts()); }
+  try {
+    const mounts = brainId === 'host' ? [] : loadMounts();
+    noteResolvedBrain(mountIdOf(brainId, mounts));
+    config = persistenceConfigForBrain(hostConfig, brainId, mounts);
+  }
   catch (error) {
     // known_names never falls back to opening the brain beside a serve: the config error is the answer.
     if (PERSISTENCE_IPC_READ_EXTENSIONS.includes(operation) && operation !== 'known_names') return { handled: false };

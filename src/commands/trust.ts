@@ -323,11 +323,12 @@ export async function maybeDelegateTrust(hostConfig: GBrainConfig | null, args: 
   const { resolveBrainId } = await import('../core/brain-resolver.ts');
   const { getCliOptions } = await import('../core/cli-options.ts');
   const { loadMounts } = await import('../core/brain-registry.ts');
-  const { maybeDelegateLocalAdministration, persistenceConfigForBrain } = await import('../core/persistence/local-client.ts');
+  const { maybeDelegateLocalAdministration, mountIdOf, persistenceConfigForBrain } = await import('../core/persistence/local-client.ts');
   const { inspectLockHolder } = await import('../core/pglite-lock.ts');
   const brainId = resolveBrainId(getCliOptions().brain, process.cwd());
-  noteResolvedBrain(brainId);
-  const config = persistenceConfigForBrain(hostConfig, brainId, brainId === 'host' ? [] : loadMounts());
+  const mounts = brainId === 'host' ? [] : loadMounts();
+  noteResolvedBrain(mountIdOf(brainId, mounts));
+  const config = persistenceConfigForBrain(hostConfig, brainId, mounts);
   const { inspectPgliteDatabasePath } = await import('../core/pglite-path-inspect.ts');
   if (config?.engine !== 'pglite' || typeof config.database_path !== 'string' || config.database_url || inspectPgliteDatabasePath(config.database_path) !== null || !inspectLockHolder(config.database_path.trim()).held) return false;
   const call = async (operation: 'trust_read' | 'trust_preview' | 'trust_apply', params: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>> => {

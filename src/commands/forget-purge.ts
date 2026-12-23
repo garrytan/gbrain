@@ -20,7 +20,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { loadConfig, isThinClient } from '../core/config.ts';
 import { commandOnThisBrain, onThisBrain } from '../core/agent-output.ts';
 export { commandOnThisBrain } from '../core/agent-output.ts';
-import { opError } from '../core/ops/contract.ts';
+import { opError, OperationError } from '../core/ops/contract.ts';
 import { isInteractive, readLine } from '../core/interaction.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { CONFIRMATION_REQUIRED_EXIT_CODE } from '../core/exit-codes.ts';
@@ -70,12 +70,27 @@ function invoker(engine: BrainEngine | (() => Promise<BrainEngine>), source: str
   };
 }
 
+const PRINTED_COMMAND = /\bgbrain (?:forget|doctor)(?: (?:--[a-z-]+|<[a-z_-]+>|[0-9a-f-]{8,}|\d+))+/g;
+const namingBrain = (text: string) => text.replace(PRINTED_COMMAND, command => onThisBrain(command.split(' ')).join(' '));
+
+/**
+ * A purge result for this terminal: its `next` commands name the brain, and `brain` does when this machine has more than one.
+ * Done here because the result can come from a running serve, which doesn't know which name this machine gave the brain.
+ */
+async function onChosenBrain(result: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const { chosenBrain } = await import('../cli/fix-routing-provider.ts');
+  const brain = chosenBrain(), { next } = result;
+  return { ...onThisBrain(result), ...(brain ? { brain } : {}),
+    ...(typeof next === 'string' ? { next: namingBrain(next) } : Array.isArray(next) ? { next: next.map(n => namingBrain(String(n))) } : {}) };
+}
+const inBrain = (result: Record<string, unknown>) => result.brain ? ` in brain ${result.brain}` : '';
+
 type Report = { store: string; status: string; removed?: number; remaining?: number; reason?: string; detail?: string };
 
 /** Human receipt: residuals first, then each swept store. Never prints claim text. */
 export function renderPurgeReceipt(r: Record<string, unknown>): string {
   const lines: string[] = [];
-  lines.push(`${r.dry_run ? 'Purge dry run' : 'Purge'} for fact ${r.fact_id} (hash ${r.hash8}, subject ${r.subject}, ${r.visibility})`);
+  lines.push(`${r.dry_run ? 'Purge dry run' : 'Purge'} for fact ${r.fact_id}${inBrain(r)} (hash ${r.hash8}, subject ${r.subject}, ${r.visibility})`);
   if (typeof r.summary === 'string') lines.push(r.summary);
   lines.push('', 'Residuals (not removed by purge):');
   for (const s of (r.residuals as Report[] | undefined) ?? []) {
@@ -121,11 +136,12 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
     const cfg = loadConfig();
     if (isThinClient(cfg)) throw purgeHostOnly(idArg);
     const requestId = parseWriteRequestId(flagValue(args, '--request-id'));
-    const invoke = invoker(engine, flagValue(args, '--source') ?? null);
+    const run = invoker(engine, flagValue(args, '--source') ?? null);
+    const invoke: Invoke = async params => await onChosenBrain(await run(params));
     if (args.includes('--status')) {
       if (!requestId) throw opError('invalid_params', '--status needs --request-id.', 'Pass the request id the purge printed.');
       const status = await invoke({ status: true, request_id: requestId, ...(args.includes('--continue') ? { continue: true } : {}) });
-      out(status, `Purge ${requestId}: ${status.completion} (${status.state})\n${((status.effects as Array<{ kind: string; state: string }>) ?? []).map(e => `  effect ${e.kind}: ${e.state}`).join('\n')}\n${((status.next as string[] | undefined) ?? []).map(n => `Next: ${n}\n`).join('')}`);
+      out(status, `Purge ${requestId}${inBrain(status)}: ${status.completion} (${status.state})\n${((status.effects as Array<{ kind: string; state: string }>) ?? []).map(e => `  effect ${e.kind}: ${e.state}`).join('\n')}\n${((status.next as string[] | undefined) ?? []).map(n => `Next: ${n}\n`).join('')}`);
       setCliExitVerdict(Number(status.exit_code ?? 0));
       return;
     }
@@ -146,7 +162,7 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
     const token = String(dry.confirm_token);
     if ((io.interactive ?? isInteractive)() && !args.includes('--yes')) {
       process.stdout.write(renderPurgeReceipt(dry));
-      const prompt = `\nType ${token} to purge fact ${idArg} from live stores (anything else cancels): `;
+      const prompt = `\nType ${token} to purge fact ${idArg}${inBrain(dry)} from live stores (anything else cancels): `;
       const answer = io.readToken ? await io.readToken(prompt) : await readLine({ prompt, output: process.stderr }).then(r => r.kind === 'line' ? r.text : null);
       if (answer === null || answer.trim() !== token) {
         process.stderr.write('Not purged.\n');
@@ -168,6 +184,7 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
     }
     setCliExitVerdict(Number(done.exit_code ?? 0));
   } catch (error) {
+    if (error instanceof OperationError && error.suggestion) error.suggestion = namingBrain(error.suggestion);
     if (!await reportPersistenceCliError(error, json)) throw error;
     // Not confirmed: 3 (ask the user). A pending write blocks the sweep: 75 (retry later with the same request id).
     const code = (error as { canonical?: string; code?: string }).canonical ?? (error as { code?: string }).code;

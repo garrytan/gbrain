@@ -2,7 +2,7 @@
  * Printed commands name the brain they are for.
  *
  * Protects: every command `gbrain trust review`, an owner confirmation, a refused or previewed `gbrain forget` and the stuck-proposal line of `gbrain doctor` print carries `--brain <id>`, in text and in --json, and
- * `gbrain forget` says which brain it changed when more than one is registered. The brain is the one the command opened. Fails when one of them prints a command that leaves the brain to the reader's shell.
+ * `gbrain forget`, a purge included, says which brain it changes when more than one is registered. The brain is the one the command opened, by its id. Fails when one of them prints a command that leaves the brain to the reader's shell.
  */
 import { afterAll, afterEach, beforeAll, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as cliForceExit from '../src/core/cli-force-exit.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { installCliRouting, noteResolvedBrain, __resetCliRoutingForTests } from '../src/core/fix-routing.ts';
+import { installCliRouting, noteResolvedBrain, recordedBrain, __resetCliRoutingForTests } from '../src/core/fix-routing.ts';
 import { cliRoutingProvider } from '../src/cli/fix-routing-provider.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { privateFactNotice } from '../src/core/interop-notices.ts';
@@ -18,7 +18,12 @@ import { purgeHostOnly } from '../src/core/facts/purge.ts';
 import { operations } from '../src/core/operations.ts';
 import { computeDoctorReport, type Check } from '../src/commands/doctor.ts';
 import { lastKnownCheck } from '../src/commands/doctor/last-known.ts';
-import { confirmTierCrossingAccepts, localTrustBackend, runTrustOwnerCommand } from '../src/commands/trust.ts';
+import { confirmTierCrossingAccepts, localTrustBackend, maybeDelegateTrust, runTrustOwnerCommand } from '../src/commands/trust.ts';
+import { runForgetPurge } from '../src/commands/forget-purge.ts';
+import { maybeDelegateLocalOperation } from '../src/core/persistence/local-client.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { opError } from '../src/core/ops/contract.ts';
+import { getCliOptions, setCliOptions } from '../src/core/cli-options.ts';
 import { runForget } from '../src/commands/recall.ts';
 import { decideHealthEntry } from '../src/commands/doctor/checks/decide.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -123,4 +128,45 @@ test('forget says which brain it changed when more than one is registered', asyn
   writeFileSync(join(home, '.gbrain', 'mounts.json'), JSON.stringify({ version: 1, mounts: [{ id: 'work-brain', path: home, engine: 'pglite', database_path: join(home, 'x.pglite'), enabled: true }] }));
   expect(await forget('--source', 'default')).toMatch(/^Forgot fact id=\d+ in brain work-brain$/m);
   expect(JSON.parse(await forget('--source', 'default', '--json'))).toMatchObject({ expired: true, brain: 'work-brain' });
+}));
+
+test('what a purge prints, and the question it asks', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+  await registerLocalWriter(engine, 'cli');
+  writeFileSync(join(home, '.gbrain', 'mounts.json'), JSON.stringify({ version: 1, mounts: [{ id: 'work-brain', path: home, engine: 'pglite', database_path: join(home, 'x.pglite'), enabled: true }] }));
+  const id = String(await fact('Alice restores clocks'));
+  const purge = (args: string[], io = {}) => output(() => runForgetPurge(engine, ['--purge', ...args], io));
+  const commands = (text: string) => [...text.matchAll(/gbrain (?:forget|doctor) [^.;)\n"]*/g)].map(m => m[0]);
+  const allNamed = (text: string) => { expect(commands(text).length).toBeGreaterThan(0); for (const c of commands(text)) expect(c).toContain('--brain work-brain'); };
+
+  allNamed(await purge(['--match', 'restores clocks']));
+  const found = await purge(['--match', 'restores clocks', '--json']);
+  allNamed(found);
+  expect(JSON.parse(found)).toMatchObject({ brain: 'work-brain', next: 'Pick one id and run gbrain forget <id> --purge --brain work-brain; --match never purges.' });
+  const receipt = await purge([id, '--dry-run']);
+  allNamed(receipt);
+  expect(receipt).toContain(`Purge dry run for fact ${id} in brain work-brain (`);
+  const dry = await purge([id, '--dry-run', '--json']);
+  allNamed(dry);
+  expect(JSON.parse(dry).brain).toBe('work-brain');
+
+  let prompt = '';
+  const done = await purge([id, '--request-id', '11111111-1111-4111-8111-111111111111'], { interactive: () => true, readToken: async (p: string) => { prompt = p; return /Type ([0-9a-f]{8})/.exec(p)![1]!; } });
+  expect(prompt).toContain(`purge fact ${id} in brain work-brain from`);
+  expect(done).toContain(`Purge for fact ${id} in brain work-brain (`);
+  allNamed(done);
+  expect(await purge(['--status', '--request-id', '11111111-1111-4111-8111-111111111111'])).toContain('Purge 11111111-1111-4111-8111-111111111111 in brain work-brain: ');
+
+  // A running serve answers without knowing the name this machine gave the brain.
+  const owner = async () => { throw opError('confirmation_required', 'Purge needs a confirmation bound to this fact.', `Run the dry run first (gbrain forget ${id} --purge --dry-run), then confirm.`); };
+  expect(await output(() => runForgetPurge(owner, ['--purge', id, '--dry-run']))).toContain(`Run the dry run first (gbrain forget ${id} --purge --dry-run --brain work-brain), then confirm.`);
+}));
+
+test('a brain is named by its id', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+  const database_path = join(home, 'x.pglite'), previous = getCliOptions();
+  writeFileSync(join(home, '.gbrain', 'mounts.json'), JSON.stringify({ version: 1, mounts: [{ id: 'work-brain', alias: 'work', path: home, engine: 'pglite', database_path, enabled: true }] }));
+  const chosen = async (run: () => Promise<unknown>) => { __resetCliRoutingForTests(); await run(); return recordedBrain(); };
+  expect(await chosen(() => maybeDelegateLocalOperation('forget', { id: 1 }, null, { brain: 'work' }))).toBe('work-brain');
+  setCliOptions({ ...previous, brain: 'work' });
+  try { expect(await chosen(() => maybeDelegateTrust(null, ['review']))).toBe('work-brain'); } finally { setCliOptions(previous); }
+  expect(await chosen(() => maybeDelegateLocalOperation('forget', { id: 1 }, null, { brain: 'host' }))).toBe('host');
 }));
