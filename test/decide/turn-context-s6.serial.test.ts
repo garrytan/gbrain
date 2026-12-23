@@ -34,10 +34,11 @@ import { SLOT_SPECS } from '../../src/core/ai/decide/slots.ts';
 let engine: PGLiteEngine;
 let home: string;
 let prevHome: string | undefined;
+let prevSurnamePush: string | undefined;
 
 /** Reflex resolves nothing (lowercase, indirect reference). */
 const INDIRECT = 'what did the kelp farming founder want before committing?';
-/** Reflex fires on the surname arm (not an identity hit). */
+/** Reflex fires on the surname arm (not an identity hit); surname push is off by default, so this file turns it on. */
 const SURNAME = 'Any update from Glimmerton on the round?';
 /** Reflex fires on the exact-title arm (identity hit). */
 const EXACT = 'Mateo Glimmerton emailed again';
@@ -93,6 +94,8 @@ beforeAll(async () => {
   prevHome = process.env.GBRAIN_HOME;
   home = mkdtempSync(join(tmpdir(), 'gbrain-decide-s6-'));
   process.env.GBRAIN_HOME = home;
+  prevSurnamePush = process.env.GBRAIN_RETRIEVAL_REFLEX_SURNAME_PUSH;
+  process.env.GBRAIN_RETRIEVAL_REFLEX_SURNAME_PUSH = 'true';
   engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();
@@ -109,6 +112,8 @@ afterAll(async () => {
   await engine.disconnect();
   if (prevHome === undefined) delete process.env.GBRAIN_HOME;
   else process.env.GBRAIN_HOME = prevHome;
+  if (prevSurnamePush === undefined) delete process.env.GBRAIN_RETRIEVAL_REFLEX_SURNAME_PUSH;
+  else process.env.GBRAIN_RETRIEVAL_REFLEX_SURNAME_PUSH = prevSurnamePush;
   rmSync(home, { recursive: true, force: true });
 });
 
