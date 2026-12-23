@@ -87,6 +87,16 @@ const GENERIC_HEADINGS = new Set([
   'notes', 'note', 'summary', 'timeline', 'context', 'overview', 'details', 'detail',
   'references', 'reference', 'links', 'background', 'actions', 'tasks', 'open', 'closed',
   'facts', 'takes', 'sources', 'history', 'metadata', 'related', 'misc', 'other',
+  'action items', 'next steps', 'key takeaways', 'takeaways', 'open questions', 'questions',
+  'follow up', 'follow-up', 'follow ups', 'decisions', 'highlights', 'agenda',
+  'meeting notes', 'status', 'updates', 'update', 'goals', 'todos', 'todo',
+  'blockers', 'risks', 'metrics', 'people', 'log', 'journal', 'reflections',
+]);
+
+const BOILERPLATE_CELL_VALUES = new Set([
+  'yes', 'no', 'true', 'false', 'n/a', 'na', 'none', 'null', 'active', 'inactive',
+  'open', 'closed', 'done', 'pending', 'draft', 'high', 'medium', 'low', 'world',
+  'private', 'public', 'fact', 'preference', 'commitment', 'inferred', 'note',
 ]);
 
 const SYSTEM_FRONTMATTER_KEYS = new Set([
@@ -98,7 +108,8 @@ const SYSTEM_FRONTMATTER_KEYS = new Set([
   'imported_at', 'synced_at', 'schema_version', 'gbrain_id',
 ]);
 
-const WIKILINK_TARGET_RE = /\[\[([^\[\]|#]+)(?:[|#][^\[\]]*)?\]\]/g;
+// Capture BOTH the target (group 1) and optional display label after '|' (group 2).
+const WIKILINK_TARGET_RE = /\[\[([^\[\]|#]+)(?:#[^\[\]|]*)?(?:\|([^\[\]]+))?\]\]/g;
 const UNICODE_WORD_RE = /[\p{L}\p{M}\p{N}]+(?:['-][\p{L}\p{M}\p{N}]+)*/gu;
 // True non-Latin scripts only (accented Latin letters like é, ü, ñ stay in Script=Latin).
 const NON_LATIN_LETTER_RE = /(?!\p{Script=Latin})\p{L}/u;
@@ -111,22 +122,48 @@ const DIGIT_TOKEN_RE = /(?<![\p{L}\p{M}\p{N}])(?=[A-Za-z0-9_.:/-]*\d)[A-Za-z0-9]
 const PLAIN_YEAR_RE = /^(?:19|20)\d{2}$/;
 const PLAIN_DATE_RE = /^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[t ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?z?)?|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})$/i;
 const PLAIN_TIME_RE = /^\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?z?$/i;
+const SENSITIVE_CODE_CONTEXT_RE = /\b(?:pin|passcode|pass\s*code|access\s*code|door\s*code|gate\s*code|lock\s*code|alarm\s*code|entry\s*code|security\s*code|code|keypad|combo|combination|vault|safe|otp|2fa|mfa|secret|password|badge|locker|ssn|last\s*(?:4|four))\b/i;
 const TABLE_SEP_RE = /^\|?[\s:|-]+\|?$/;
 const HR_RE = /^[-*_]{3,}$/;
+const GBRAIN_FENCE_BEGIN_RE = /^<!---?\s*gbrain:(facts|takes|timeline):begin\s*-->$/i;
+const GBRAIN_FENCE_END_RE = /^<!---?\s*gbrain:(facts|takes|timeline):end\s*-->$/i;
 
-function normalizeText(text: string): string {
-  return text.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+function foldQuotes(text: string): string {
+  return text
+    .replace(/[\u2018\u2019\u2032\u02BC]/g, "'")
+    .replace(/[\u201C\u201D\u2033\u00AB\u00BB]/g, '"');
+}
+
+function canonicalizeForMatch(text: string): string {
+  return foldQuotes(text.normalize('NFC'))
+    .replace(WIKILINK_TARGET_RE, (_, _slug: string, label?: string) => (label ? ' ' + label + ' ' : ' '))
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, ' $1 ')
+    .replace(/^\s*(?:>\s*)+/gm, '')
+    .replace(/^\s*[-*+]\s*\[[ xX]\]\s*/gm, '')
+    .replace(/^\s*(?:[-*+]|\d+[.)])\s+/gm, '')
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/(\*\*|__|~~|\x60|\*|_)/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isDateOrTimeOnly(norm: string): boolean {
+  const compact = norm.replace(/\s+/g, '');
+  return !compact || PLAIN_DATE_RE.test(compact) || PLAIN_TIME_RE.test(compact) || PLAIN_YEAR_RE.test(compact);
 }
 
 function compactNonLatin(text: string): string {
-  return text.normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
+  return foldQuotes(text.normalize('NFC')).toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
 }
 
 function stripWikilinksAndMarkdown(text: string): string {
-  return text
-    .normalize('NFC')
-    .replace(WIKILINK_TARGET_RE, (_, slug: string, label?: string) => ` ${label || slug} `)
-    .replace(/[#*_~>`()\[\]{}|]/g, ' ');
+  return foldQuotes(text.normalize('NFC'))
+    .replace(WIKILINK_TARGET_RE, (_, _slug: string, label?: string) => (label ? ' ' + label + ' ' : ' '))
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, ' $1 ')
+    .replace(/^\s*(?:>\s*)+/gm, '')
+    .replace(/^\s*[-*+]\s*\[[ xX]\]\s*/gm, '')
+    .replace(/[#*_~>\x60()\[\]{}|]/g, ' ');
 }
 
 function tokenizeWords(text: string): string[] {
@@ -155,11 +192,13 @@ function extractWordShingles(text: string): Set<string> {
 /**
  * Extract 5-codepoint sliding shingles ONLY over true non-Latin script spans
  * (CJK, Japanese, spaced Korean, Hindi/Devanagari with combining marks, Thai, Arabic, etc.),
- * keeping accented Latin words out of character shingling, plus 2..4 codepoint short non-Latin spans.
+ * keeping accented Latin words out of character shingling, plus 2..4 codepoint short non-Latin spans
+ * and a flag for untestable 1-codepoint non-Latin spans.
  */
-function extractNonLatinSignatures(text: string): { shingles: Set<string>; shortSpans: Set<string> } {
+function extractNonLatinSignatures(text: string): { shingles: Set<string>; shortSpans: Set<string>; hasSingleChar: boolean } {
   const shingles = new Set<string>();
   const shortSpans = new Set<string>();
+  let hasSingleChar = false;
   const cleaned = stripWikilinksAndMarkdown(text);
   for (const part of cleaned.split(SENTENCE_SPLIT_RE)) {
     for (const m of part.matchAll(NON_LATIN_SPAN_RE)) {
@@ -171,25 +210,27 @@ function extractNonLatinSignatures(text: string): { shingles: Set<string>; short
         }
       } else if (chars.length >= 2) {
         shortSpans.add(compact);
+      } else if (chars.length === 1) {
+        hasSingleChar = true;
       }
     }
   }
-  return { shingles, shortSpans };
+  return { shingles, shortSpans, hasSingleChar };
 }
 
 function extractQuotedSpans(text: string): string[] {
   const quotes: string[] = [];
   for (const m of text.normalize('NFC').matchAll(/["\u201c\u300c\u300e\u00ab]([^"\u201c\u201d\u300c\u300d\u300e\u300f\u00ab\u00bb\n]{4,240})["\u201d\u300d\u300f\u00bb]/g)) {
-    const norm = normalizeText(m[1] ?? '');
-    if (norm.length >= 4) quotes.push(norm);
+    const norm = canonicalizeForMatch(m[1] ?? '');
+    if (norm.length >= 4 && !isDateOrTimeOnly(norm)) quotes.push(norm);
   }
   return quotes;
 }
 
 function extractDistinctiveTokens(text: string): string[] {
   const tokens = new Set<string>();
-  // Strip wikilinks so references to unrelated live pages inside a cascaded sibling never become distinctive tokens.
-  const prose = text.normalize('NFC').replace(WIKILINK_TARGET_RE, ' ');
+  // Preserve aliased display labels while dropping target slugs of unrelated live pages.
+  const prose = foldQuotes(text.normalize('NFC')).replace(WIKILINK_TARGET_RE, (_, _slug: string, label?: string) => (label ? ' ' + label + ' ' : ' '));
   for (const m of prose.matchAll(EMAIL_RE)) tokens.add(m[0].toLowerCase());
   for (const m of prose.matchAll(URL_RE)) tokens.add(m[0].toLowerCase().replace(/[.,;:!?)]+$/, ''));
   for (const m of prose.matchAll(HASHTAG_RE)) {
@@ -200,7 +241,12 @@ function extractDistinctiveTokens(text: string): string[] {
     // Trim leading/trailing punctuation so sentence-final codes like "4829." normalize to "4829".
     const tok = m[0].toLowerCase().replace(/^[:/.-]+/, '').replace(/[.,;:!?/-]+$/, '');
     if (tok.length < 4 || !/\d/.test(tok)) continue;
-    if (PLAIN_YEAR_RE.test(tok) || PLAIN_DATE_RE.test(tok) || PLAIN_TIME_RE.test(tok)) continue;
+    if (PLAIN_DATE_RE.test(tok) || PLAIN_TIME_RE.test(tok)) continue;
+    if (PLAIN_YEAR_RE.test(tok)) {
+      const idx = m.index ?? 0;
+      const win = prose.slice(Math.max(0, idx - 40), idx + m[0].length + 20);
+      if (!SENSITIVE_CODE_CONTEXT_RE.test(win)) continue;
+    }
     tokens.add(tok);
   }
   return [...tokens];
@@ -208,12 +254,16 @@ function extractDistinctiveTokens(text: string): string[] {
 
 function hasBoundaryMatch(haystackLower: string, needleLower: string): boolean {
   if (!needleLower || !haystackLower) return false;
+  const firstChar = [...needleLower][0] ?? '';
+  const lastChar = [...needleLower].pop() ?? '';
+  const firstNonLatin = NON_LATIN_LETTER_RE.test(firstChar);
+  const lastNonLatin = NON_LATIN_LETTER_RE.test(lastChar);
   let idx = haystackLower.indexOf(needleLower);
   while (idx >= 0) {
     const before = idx > 0 ? haystackLower[idx - 1]! : '';
     const after = idx + needleLower.length < haystackLower.length ? haystackLower[idx + needleLower.length]! : '';
-    const okBefore = !before || !/[\p{L}\p{M}\p{N}_/-]/u.test(before);
-    const okAfter = !after || !/[\p{L}\p{M}\p{N}_/-]/u.test(after);
+    const okBefore = firstNonLatin || !before || !/[\p{L}\p{M}\p{N}_/-]/u.test(before);
+    const okAfter = lastNonLatin || !after || !/[\p{L}\p{M}\p{N}_/-]/u.test(after);
     if (okBefore && okAfter) return true;
     idx = haystackLower.indexOf(needleLower, idx + 1);
   }
@@ -258,15 +308,18 @@ interface PurgedSignature {
   timelineIds: Set<number>;
   slugsLower: Set<string>;
   basenamesLower: Set<string>;
-  titlesLower: Set<string>;
-  nonLatinNames: Set<string>;
+  strongTitlesLower: Set<string>;
+  weakTitlesLower: Set<string>;
+  strongNonLatinNames: Set<string>;
+  weakNonLatinSpans: Set<string>;
   distinctiveTokens: Set<string>;
   claimsLower: Set<string>;
   quotesLower: Set<string>;
   clausesLower: Set<string>;
+  weakClausesLower: Set<string>;
+  weakWordsLower: Set<string>;
   wordShingles: Set<string>;
   charShingles: Set<string>;
-  shortNonLatinSpans: Set<string>;
 }
 
 interface PageRow {
@@ -311,19 +364,32 @@ function isSynthesizedConceptRow(row: Pick<PageRow, 'type' | 'frontmatter'>): bo
 
 function addNameOrAlias(sig: PurgedSignature, raw: string | null | undefined): void {
   if (!raw) return;
-  const norm = normalizeText(raw);
-  if (!norm) return;
-  if (NON_LATIN_LETTER_RE.test(norm)) {
-    const compact = compactNonLatin(norm);
-    const len = [...compact].length;
-    if (len >= 2) sig.nonLatinNames.add(compact);
-    else if (len === 1) sig.unreadable = true;
+  const norm = canonicalizeForMatch(raw);
+  if (!norm || isDateOrTimeOnly(norm)) return;
+  const words = tokenizeWords(raw);
+  const chars = [...norm.replace(/\s+/g, '')];
+  if (chars.length < 2) {
+    sig.unreadable = true;
     return;
   }
-  if (norm.length >= 2) {
-    sig.titlesLower.add(norm);
-  } else {
-    sig.unreadable = true;
+  if (NON_LATIN_LETTER_RE.test(norm)) {
+    // Always keep exact canonical form (handles mixed-script like "Project 蓝鸟" and "项目42")!
+    if (words.length >= 2 || chars.length >= 3) sig.strongTitlesLower.add(norm);
+    else sig.weakTitlesLower.add(norm);
+    // Also add pure non-Latin spans for unspaced CJK/Indic/Korean substring matching.
+    const nl = extractNonLatinSignatures(raw);
+    for (const cs of nl.shingles) sig.charShingles.add(cs);
+    for (const sp of nl.shortSpans) {
+      if ([...sp].length >= 3) sig.strongNonLatinNames.add(sp);
+      else sig.weakNonLatinSpans.add(sp);
+    }
+    return;
+  }
+  if (words.length >= 2 && !GENERIC_HEADINGS.has(norm)) {
+    sig.strongTitlesLower.add(norm);
+  } else if (!GENERIC_HEADINGS.has(norm)) {
+    // Single-word titles (e.g. "Health", "Visibility") still hide on match, as weak/uncertain so concepts keep 72h hold.
+    sig.weakTitlesLower.add(norm);
   }
 }
 
@@ -338,22 +404,25 @@ function extractFrontmatterAliases(fm: Record<string, unknown> | null): string[]
 function ingestSegmentIntoSignature(
   sig: PurgedSignature,
   segment: string,
-  opts: { allowGenericHeading?: boolean } = {},
+  opts: { isHeading?: boolean; isTableCell?: boolean } = {},
 ): void {
   const trimmed = segment.trim();
   if (!trimmed) return;
-  const normWhole = normalizeText(trimmed);
-  if (opts.allowGenericHeading && GENERIC_HEADINGS.has(normWhole)) return;
+  const normWhole = canonicalizeForMatch(trimmed);
+  if (!normWhole || isDateOrTimeOnly(normWhole)) return;
+  if (opts.isHeading && GENERIC_HEADINGS.has(normWhole)) return;
+  if (opts.isTableCell && BOILERPLATE_CELL_VALUES.has(normWhole)) return;
 
   for (const q of extractQuotedSpans(trimmed)) sig.quotesLower.add(q);
-  const segTokens = extractDistinctiveTokens(trimmed);
-  for (const tok of segTokens) sig.distinctiveTokens.add(tok);
+  for (const tok of extractDistinctiveTokens(trimmed)) sig.distinctiveTokens.add(tok);
 
   for (const sent of trimmed.split(SENTENCE_SPLIT_RE)) {
     const sTrim = sent.trim();
     if (!sTrim) continue;
-    const nonWsLen = sTrim.replace(/\s+/g, '').length;
-    if (nonWsLen === 0) continue;
+    const norm = canonicalizeForMatch(sTrim);
+    if (!norm || isDateOrTimeOnly(norm)) continue;
+    if (opts.isHeading && GENERIC_HEADINGS.has(norm)) continue;
+    if (opts.isTableCell && BOILERPLATE_CELL_VALUES.has(norm)) continue;
 
     let sentAdded = 0;
     for (const tok of extractDistinctiveTokens(sTrim)) { sig.distinctiveTokens.add(tok); sentAdded++; }
@@ -361,21 +430,33 @@ function ingestSegmentIntoSignature(
     for (const s of extractWordShingles(sTrim)) { sig.wordShingles.add(s); sentAdded++; }
     const nl = extractNonLatinSignatures(sTrim);
     for (const cs of nl.shingles) { sig.charShingles.add(cs); sentAdded++; }
-    for (const sp of nl.shortSpans) { sig.shortNonLatinSpans.add(sp); sentAdded++; }
+    for (const sp of nl.shortSpans) {
+      if ([...sp].length >= 3) sig.strongNonLatinNames.add(sp);
+      else sig.weakNonLatinSpans.add(sp);
+      sentAdded++;
+    }
+    if (nl.hasSingleChar && sentAdded === 0) {
+      // Untestable 1-codepoint non-Latin sentence/cell/heading (e.g. "癌") -> fail closed!
+      sig.unreadable = true;
+      continue;
+    }
 
     if (sentAdded === 0) {
-      const norm = normalizeText(sTrim);
-      const compactLen = norm.replace(/\s+/g, '').length;
+      const compactLen = [...norm.replace(/\s+/g, '')].length;
       const words = tokenizeWords(sTrim);
-      if (opts.allowGenericHeading && GENERIC_HEADINGS.has(norm)) continue;
       if (words.length >= 2 && compactLen >= 6) {
-        sig.clausesLower.add(norm);
-        sentAdded++;
-      } else if (compactLen >= 10) {
-        sig.clausesLower.add(norm);
-        sentAdded++;
-      } else if (!opts.allowGenericHeading && compactLen >= 2) {
-        // Short single-word prose/cell/value (e.g. "Canceled") cannot be safely matched without false positives -> fail closed.
+        // Headings and short 2-word cells match as weak (still hide; concepts keep 72h hold);
+        // substantive 3+ word clauses match as strong.
+        if (opts.isHeading || words.length < 3) sig.weakClausesLower.add(norm);
+        else sig.clausesLower.add(norm);
+      } else if (words.length === 1 && !STOPWORDS.has(words[0]!) && [...words[0]!].length >= 4 && !/^\d+$/.test(words[0]!)) {
+        // Single-word data cell or non-generic heading (e.g. "Leukemia", "Melanoma"): match on word boundary as weak
+        // (hides copies without stripping unrelated concepts' 72h hold or poisoning rich notes with sig.unreadable).
+        // Standalone 1-word prose/value (e.g. "Canceled") ALSO fails closed as uncertain.
+        sig.weakWordsLower.add(words[0]!);
+        if (!opts.isHeading && !opts.isTableCell) sig.unreadable = true;
+      } else if (compactLen >= 2) {
+        // Shorter untestable prose/cell/heading -> fail closed!
         sig.unreadable = true;
       }
     }
@@ -384,53 +465,101 @@ function ingestSegmentIntoSignature(
 
 function ingestBodyTextIntoSignature(sig: PurgedSignature, body: string): void {
   const nfc = body.normalize('NFC');
-  for (const rawLine of nfc.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || HR_RE.test(line) || TABLE_SEP_RE.test(line)) continue;
+  const lines = nfc.split(/\r?\n/);
+  let inGbrainFence: string | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!.trim();
+    if (!line || HR_RE.test(line)) continue;
+
+    const beginMatch = line.match(GBRAIN_FENCE_BEGIN_RE);
+    if (beginMatch) {
+      inGbrainFence = beginMatch[1]!.toLowerCase();
+      continue;
+    }
+    if (GBRAIN_FENCE_END_RE.test(line)) {
+      inGbrainFence = null;
+      continue;
+    }
+
+    if (TABLE_SEP_RE.test(line)) continue;
 
     // Markdown headings: strip leading # markers and ingest heading text.
     const headingMatch = line.match(/^#{1,6}\s+(.+)$/);
     if (headingMatch) {
-      ingestSegmentIntoSignature(sig, headingMatch[1]!, { allowGenericHeading: true });
+      ingestSegmentIntoSignature(sig, headingMatch[1]!, { isHeading: true });
       continue;
     }
 
-    // Markdown table rows: split into individual cells and ingest each substantive cell.
+    // Markdown table rows.
     if (line.includes('|') && (line.startsWith('|') || line.endsWith('|'))) {
-      const cells = line.split('|').map(c => c.trim()).filter(Boolean);
-      for (const cell of cells) {
-        if (TABLE_SEP_RE.test(cell)) continue;
-        // Skip 1-word generic table headers like "Topic" / "Detail" when the cell is a single short English word?
-        // Only treat table cells with >= 2 words, digits, non-Latin, or >= 10 chars as content; short single-word table headers don't poison sig.unreadable.
-        const words = tokenizeWords(cell);
-        if (words.length <= 1 && !NON_LATIN_LETTER_RE.test(cell) && !/\d/.test(cell) && cell.length < 10) continue;
-        ingestSegmentIntoSignature(sig, cell);
+      // Skip actual header row (the row immediately preceding a | --- | separator row).
+      const nextLine = i + 1 < lines.length ? lines[i + 1]!.trim() : '';
+      if (nextLine && TABLE_SEP_RE.test(nextLine)) {
+        i++;
+        continue;
+      }
+      const rawCells = line.replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+      if (inGbrainFence === 'facts' || inGbrainFence === 'takes') {
+        // GBrain facts/takes fence: | # | claim | kind | confidence | visibility | notability | ... | context |
+        // Ingest ONLY the claim cell (index 1, stripping ~~strikethrough~~) and non-boilerplate context cell.
+        const claimCell = (rawCells[1] ?? '').replace(/^~~|~~$/g, '').trim();
+        if (claimCell) {
+          const canonClaim = canonicalizeForMatch(claimCell);
+          if (canonClaim.length >= 6 && !isDateOrTimeOnly(canonClaim)) sig.claimsLower.add(canonClaim);
+          ingestSegmentIntoSignature(sig, claimCell);
+        }
+        const ctxCell = (rawCells[9] ?? '').trim();
+        if (ctxCell && !/^(?:superseded by #\d+|forgotten:.*)$/i.test(ctxCell)) {
+          ingestSegmentIntoSignature(sig, ctxCell, { isTableCell: true });
+        }
+        continue;
+      }
+      for (const cell of rawCells) {
+        if (!cell || TABLE_SEP_RE.test(cell)) continue;
+        ingestSegmentIntoSignature(sig, cell, { isTableCell: true });
       }
       continue;
     }
 
-    const stripped = line.replace(/^[-*+]\s+/, '').trim();
-    if (!stripped) continue;
-    ingestSegmentIntoSignature(sig, stripped);
+    ingestSegmentIntoSignature(sig, line);
   }
 }
 
-function matchesSignature(sig: PurgedSignature, textRaw: string): boolean {
+function matchesSignature(sig: PurgedSignature, textRaw: string): 'strong' | 'weak' | null {
   const nfc = textRaw.normalize('NFC');
-  const lower = nfc.toLowerCase();
-  const norm = normalizeText(nfc);
+  const lower = foldQuotes(nfc).toLowerCase();
+  const canon = canonicalizeForMatch(nfc);
   for (const slug of sig.slugsLower) {
-    if (hasBoundaryMatch(lower, slug)) return true;
+    if (hasBoundaryMatch(lower, slug)) return 'strong';
   }
   for (const m of nfc.matchAll(WIKILINK_TARGET_RE)) {
     const target = (m[1] ?? '').trim().replace(/\.md$/i, '').toLowerCase();
     if (!target) continue;
-    if (sig.slugsLower.has(target) || sig.basenamesLower.has(target)) return true;
+    if (sig.slugsLower.has(target) || sig.basenamesLower.has(target)) return 'strong';
   }
-  for (const title of sig.titlesLower) {
-    if (hasBoundaryMatch(norm, title)) return true;
+  for (const tok of sig.distinctiveTokens) {
+    if (hasBoundaryMatch(lower, tok)) return 'strong';
   }
-  if (sig.nonLatinNames.size > 0 || sig.shortNonLatinSpans.size > 0 || sig.charShingles.size > 0) {
+  for (const claim of sig.claimsLower) {
+    if (canon.includes(claim)) return 'strong';
+  }
+  for (const quote of sig.quotesLower) {
+    if (canon.includes(quote)) return 'strong';
+  }
+  for (const clause of sig.clausesLower) {
+    if (canon.includes(clause)) return 'strong';
+  }
+  for (const title of sig.strongTitlesLower) {
+    if (hasBoundaryMatch(canon, title)) return 'strong';
+  }
+  if (sig.wordShingles.size > 0) {
+    const candidateShingles = extractWordShingles(nfc);
+    for (const shingle of candidateShingles) {
+      if (sig.wordShingles.has(shingle)) return 'strong';
+    }
+  }
+  let matchedWeak = false;
+  if (sig.strongNonLatinNames.size > 0 || sig.weakNonLatinSpans.size > 0 || sig.charShingles.size > 0) {
     const stripped = stripWikilinksAndMarkdown(nfc);
     const nonLatinCompacts: string[] = [];
     for (const m of stripped.matchAll(NON_LATIN_SPAN_RE)) {
@@ -438,39 +567,31 @@ function matchesSignature(sig: PurgedSignature, textRaw: string): boolean {
       if (c) nonLatinCompacts.push(c);
     }
     for (const candCompact of nonLatinCompacts) {
-      for (const name of sig.nonLatinNames) {
-        if (candCompact.includes(name)) return true;
-      }
-      for (const span of sig.shortNonLatinSpans) {
-        if (candCompact.includes(span)) return true;
+      for (const name of sig.strongNonLatinNames) {
+        if (candCompact.includes(name)) return 'strong';
       }
       if (sig.charShingles.size > 0) {
         const chars = [...candCompact];
         for (let i = 0; i + 5 <= chars.length; i++) {
-          if (sig.charShingles.has(chars.slice(i, i + 5).join(''))) return true;
+          if (sig.charShingles.has(chars.slice(i, i + 5).join(''))) return 'strong';
         }
+      }
+      for (const span of sig.weakNonLatinSpans) {
+        if (candCompact.includes(span)) matchedWeak = true;
       }
     }
   }
-  for (const tok of sig.distinctiveTokens) {
-    if (hasBoundaryMatch(lower, tok)) return true;
+  if (matchedWeak) return 'weak';
+  for (const title of sig.weakTitlesLower) {
+    if (hasBoundaryMatch(canon, title)) return 'weak';
   }
-  for (const claim of sig.claimsLower) {
-    if (norm.includes(claim)) return true;
+  for (const clause of sig.weakClausesLower) {
+    if (canon.includes(clause)) return 'weak';
   }
-  for (const quote of sig.quotesLower) {
-    if (norm.includes(quote)) return true;
+  for (const word of sig.weakWordsLower) {
+    if (hasBoundaryMatch(canon, word)) return 'weak';
   }
-  for (const clause of sig.clausesLower) {
-    if (norm.includes(clause)) return true;
-  }
-  if (sig.wordShingles.size > 0) {
-    const candidateShingles = extractWordShingles(nfc);
-    for (const shingle of candidateShingles) {
-      if (sig.wordShingles.has(shingle)) return true;
-    }
-  }
-  return false;
+  return null;
 }
 
 /** Resolve up to 50 spared derived page slugs for explicit-purge review receipts (#13501). */
@@ -516,21 +637,24 @@ export function createExplicitDerivedPageFilter(
     timelineIds: new Set<number>(),
     slugsLower: new Set<string>(),
     basenamesLower: new Set<string>(),
-    titlesLower: new Set<string>(),
-    nonLatinNames: new Set<string>(),
+    strongTitlesLower: new Set<string>(),
+    weakTitlesLower: new Set<string>(),
+    strongNonLatinNames: new Set<string>(),
+    weakNonLatinSpans: new Set<string>(),
     distinctiveTokens: new Set<string>(),
     claimsLower: new Set<string>(),
     quotesLower: new Set<string>(),
     clausesLower: new Set<string>(),
+    weakClausesLower: new Set<string>(),
+    weakWordsLower: new Set<string>(),
     wordShingles: new Set<string>(),
     charShingles: new Set<string>(),
-    shortNonLatinSpans: new Set<string>(),
   };
   const uncertainPageIds = new Set<number>();
 
   for (const n of opts.needles ?? []) {
-    const norm = normalizeText(n);
-    if (norm.length >= 6) sig.claimsLower.add(norm);
+    const norm = canonicalizeForMatch(n);
+    if (norm.length >= 6 && !isDateOrTimeOnly(norm)) sig.claimsLower.add(norm);
     ingestBodyTextIntoSignature(sig, n);
   }
 
@@ -594,8 +718,8 @@ export function createExplicitDerivedPageFilter(
     for (const te of ownedTimelines) {
       sig.timelineIds.add(Number(te.id));
       for (const field of [te.summary, te.detail]) {
-        const norm = normalizeText(field ?? '');
-        if (norm.length >= 6) sig.claimsLower.add(norm);
+        const norm = canonicalizeForMatch(field ?? '');
+        if (norm.length >= 6 && !isDateOrTimeOnly(norm)) sig.claimsLower.add(norm);
         if (field) ingestBodyTextIntoSignature(sig, field);
       }
     }
@@ -626,8 +750,8 @@ export function createExplicitDerivedPageFilter(
       [fresh],
     );
     for (const f of extraFacts) {
-      const norm = normalizeText(f.fact ?? '');
-      if (norm.length >= 6) sig.claimsLower.add(norm);
+      const norm = canonicalizeForMatch(f.fact ?? '');
+      if (norm.length >= 6 && !isDateOrTimeOnly(norm)) sig.claimsLower.add(norm);
       ingestBodyTextIntoSignature(sig, f.fact ?? '');
     }
   }
@@ -645,8 +769,8 @@ export function createExplicitDerivedPageFilter(
         [freshFacts],
       );
       for (const r of rows) {
-        const norm = normalizeText(r.fact ?? '');
-        if (norm.length >= 6) sig.claimsLower.add(norm);
+        const norm = canonicalizeForMatch(r.fact ?? '');
+        if (norm.length >= 6 && !isDateOrTimeOnly(norm)) sig.claimsLower.add(norm);
         ingestBodyTextIntoSignature(sig, r.fact ?? '');
       }
     }
@@ -658,8 +782,8 @@ export function createExplicitDerivedPageFilter(
         [freshTakes],
       );
       for (const r of rows) {
-        const norm = normalizeText(r.claim ?? '');
-        if (norm.length >= 6) sig.claimsLower.add(norm);
+        const norm = canonicalizeForMatch(r.claim ?? '');
+        if (norm.length >= 6 && !isDateOrTimeOnly(norm)) sig.claimsLower.add(norm);
         ingestBodyTextIntoSignature(sig, r.claim ?? '');
       }
     }
@@ -672,8 +796,8 @@ export function createExplicitDerivedPageFilter(
       );
       for (const r of rows) {
         for (const field of [r.summary, r.detail]) {
-          const norm = normalizeText(field ?? '');
-          if (norm.length >= 6) sig.claimsLower.add(norm);
+          const norm = canonicalizeForMatch(field ?? '');
+          if (norm.length >= 6 && !isDateOrTimeOnly(norm)) sig.claimsLower.add(norm);
           if (field) ingestBodyTextIntoSignature(sig, field);
         }
       }
@@ -850,10 +974,17 @@ export function createExplicitDerivedPageFilter(
       const currentText = unreadable ? [page.title ?? '', fmText].join('\n') : [page.title ?? '', body, fmText].join('\n');
       const combined = [currentText, ...(candidateExtraTexts.get(cid) ?? [])].join('\n');
 
-      // Check proven content match first so any page carrying purged text/names/tokens is marked proven match.
-      if (matchesSignature(sig, combined)) {
+      // Strong content match -> proven match; weak match (1-word title/cell/heading, 2-char span) still hides
+      // immediately while preserving the #9653 72h hold on concepts as uncertain.
+      const matchStrength = matchesSignature(sig, combined);
+      if (matchStrength === 'strong') {
         hide.add(cid);
         uncertainPageIds.delete(cid);
+        continue;
+      }
+      if (matchStrength === 'weak') {
+        hide.add(cid);
+        uncertainPageIds.add(cid);
         continue;
       }
 

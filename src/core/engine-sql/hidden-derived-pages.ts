@@ -221,8 +221,42 @@ export async function scanHiddenDerivedPages(
   for (const r of retentionPageRows) provenRetentionPageIds.add(Number(r.page_id));
   const explicitPurgeMomentPageIds = new Set(explicitMomentRows.map(r => Number(r.page_id)));
 
-  // Explicit page_purges slugs across ALL sources (retention purges never write page_purges).
-  const pagePurgeRows = await db.executeRaw<{ slug: string }>('SELECT DISTINCT slug FROM page_purges');
+  // Explicit page_purges slugs AND sources across ALL sources (retention purges never write page_purges).
+  const [pagePurgeRows, explicitPurgeSourceRows, missingInputRows] = await Promise.all([
+    db.executeRaw<{ slug: string }>('SELECT DISTINCT slug FROM page_purges'),
+    db.executeRaw<{ source_id: string }>(
+      `SELECT DISTINCT source_id FROM page_purges
+        UNION
+       SELECT DISTINCT source_id FROM fact_purges WHERE COALESCE(reason, '') <> 'retention purge'
+        UNION
+       SELECT DISTINCT source_id FROM take_purges`,
+    ),
+    // Any candidate with a missing derivation input (page/fact/take already hard-deleted) cannot be safely
+    // auto-restored from a legacy 'page purge' mark when another source recorded an explicit purge: on base
+    // releases a cross-source explicit purge left deleted_at NULL, allowing a later local retention purge to
+    // overwrite both request_id and marked_at.
+    db.executeRaw<{ derived_id: string }>(
+      `SELECT DISTINCT d.derived_id
+         FROM derivation_inputs d
+         LEFT JOIN pages ip
+           ON d.input_table = 'pages'
+          AND ip.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+         LEFT JOIN facts inf
+           ON d.input_table = 'facts'
+          AND inf.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+         LEFT JOIN takes intk
+           ON d.input_table = 'takes'
+          AND intk.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+        WHERE d.derived_table = 'pages'
+          AND d.derived_id = ANY($1::text[])
+          AND (
+            (d.input_table = 'pages' AND d.input_id <> d.derived_id AND ip.id IS NULL)
+            OR (d.input_table = 'facts' AND inf.id IS NULL)
+            OR (d.input_table = 'takes' AND intk.id IS NULL)
+          )`,
+      [candidateIds.map(String)],
+    ),
+  ]);
   const allPurgedSlugs = new Set<string>();
   const allPurgedBasenames = new Set<string>();
   for (const r of pagePurgeRows) {
@@ -231,6 +265,8 @@ export async function scanHiddenDerivedPages(
     const base = lower.split('/').pop() ?? '';
     if (base.length >= 3) allPurgedBasenames.add(base);
   }
+  const explicitPurgeSources = new Set(explicitPurgeSourceRows.map(r => r.source_id));
+  const candidatesWithMissingInputs = new Set(missingInputRows.map(r => Number(r.derived_id)));
 
   // Count live page inputs per candidate for preview diagnostics.
   const liveInputRows = await db.executeRaw<{ derived_id: string; n: number }>(
@@ -351,6 +387,21 @@ export async function scanHiddenDerivedPages(
     } else if (!row.mark_reason.startsWith('retention purge')) {
       kept.explicit_purge_held++;
       continue;
+    }
+
+    // Legacy cross-source overwrite guard: on base releases, an explicit purge in another source wrote a
+    // mark-only needs_rederive row (deleted_at IS NULL), so a later local retention purge could set
+    // deleted_at and replace both request_id and marked_at. Hold any legacy-marked page with missing
+    // derivation inputs whenever another source has recorded an explicit purge.
+    if (!row.mark_reason.startsWith('retention purge') && candidatesWithMissingInputs.has(pid)) {
+      let hasOtherSourceExplicitPurge = false;
+      for (const s of explicitPurgeSources) {
+        if (s !== row.source_id) { hasOtherSourceExplicitPurge = true; break; }
+      }
+      if (hasOtherSourceExplicitPurge) {
+        kept.explicit_purge_held++;
+        continue;
+      }
     }
 
     if (pagesWithFactPurgeConflict.has(pid)) {

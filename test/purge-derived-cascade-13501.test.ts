@@ -1345,3 +1345,224 @@ describe('#13501 Pass 4 regression tests for all Pass 3 blocking findings (pglit
     }, 300_000);
   }
 });
+
+describe('#13501 Pass 5 regression tests for all Pass 4 blocking findings (pglite + postgres)', () => {
+  for (const backend of testBackends()) {
+    const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+
+    test(`[${backend}] p4/red-team#1, #2, #3 & p4/outside-voice#3, #4, #5, #6: explicit --purge catches formatted short clauses, short table cells/headings, 1-char CJK, mixed-script titles/aliases, aliased wikilink labels, and year-range PINs`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/live-p5', 'Live reflection about alpine climbing routes and gear checklists.', { title: 'Alpine Live' });
+        const liveId = await pageIdOf(engine, 'notes/live-p5');
+
+        const cases: Array<{ name: string; title: string; fm?: string; rootBody: string; candBody: string }> = [
+          { name: 'leak-task', title: 'Task Src', rootBody: '- [ ] Terminate Dana Friday', candBody: 'Note citing [[notes/live-p5]]: Terminate Dana Friday.' },
+          { name: 'leak-bold', title: 'Bold Src', rootBody: '**Terminate Dana Friday**', candBody: 'Note citing [[notes/live-p5]]: Terminate Dana Friday.' },
+          { name: 'leak-quote', title: 'Quote Src', rootBody: '> Terminate Dana Friday', candBody: 'Note citing [[notes/live-p5]]: Terminate Dana Friday.' },
+          { name: 'leak-apos', title: 'Apos Src', rootBody: 'Dana’s secret handover', candBody: "Note citing [[notes/live-p5]]: Dana's secret handover." },
+          { name: 'leak-cell', title: 'Cell Src', rootBody: '| Diagnosis | Leukemia |', candBody: 'Note citing [[notes/live-p5]]: the diagnosis is leukemia.' },
+          { name: 'leak-heading', title: 'Heading Src', rootBody: '## Melanoma\nOrdinary follow-up planning notes about spring travel.', candBody: 'Note citing [[notes/live-p5]]: patient screened for melanoma.' },
+          { name: 'leak-onechar', title: 'OneChar Src', rootBody: '癌', candBody: 'Note citing [[notes/live-p5]]: 关于癌的记录。' },
+          { name: 'leak-mixed-title', title: 'Project 蓝鸟', rootBody: 'Ordinary planning notes about hiking boots and trail maps.', candBody: 'Note citing [[notes/live-p5]]: We discussed Project 蓝鸟 yesterday.' },
+          { name: 'leak-mixed-alias', title: 'Alias Host', fm: 'aliases:\n  - "Project 蓝鸟"', rootBody: 'Ordinary planning notes about hiking boots and trail maps.', candBody: 'Note citing [[notes/live-p5]]: Notes on Project 蓝鸟 launch.' },
+          { name: 'leak-mixed-digits', title: '项目42', rootBody: 'Ordinary planning notes about hiking boots and trail maps.', candBody: 'Note citing [[notes/live-p5]]: 关于项目42的计划。' },
+          { name: 'leak-aliased-wikilink', title: 'Aliased Link Src', rootBody: 'The conclusion was [[notes/live-p5|Project Dragonfly announced closures in all offices]].', candBody: 'Note citing [[notes/live-p5]]: Project Dragonfly announced closures in all offices.' },
+          { name: 'leak-year-pin', title: 'Pin Src', rootBody: 'Door PIN is 2007. Keep this note private.', candBody: 'Note citing [[notes/live-p5]]: use 2007 when arriving early.' },
+        ];
+
+        for (const c of cases) {
+          const rSlug = `notes/p5-${c.name}`;
+          const cSlug = `wiki/personal/patterns/p5-${c.name}`;
+          await put(ctx, rSlug, c.rootBody, { title: c.title, extraFrontmatter: c.fm });
+          await put(ctx, cSlug, c.candBody, { type: 'concept', title: `Cand ${c.name}`, extraFrontmatter: 'dream_generated: true' });
+          const rId = await pageIdOf(engine, rSlug);
+          const cId = await pageIdOf(engine, cSlug);
+          await recordDerivationInputs(engine, { table: 'pages', id: cId, sourceId: 'default' }, [
+            { table: 'pages', id: rId },
+            { table: 'pages', id: liveId },
+          ]);
+        }
+        await settleManagedGitEffects(engine);
+
+        for (const c of cases) {
+          const rSlug = `notes/p5-${c.name}`;
+          const snap = await engine.readPageSnapshot(rSlug, { sourceId: 'default' });
+          await submitPageMutation(ctx, {
+            operation: 'delete_page',
+            params: { slug: rSlug, expected_revision: snap!.revision, purge: true, request_id: randomUUID() },
+          });
+        }
+        await settleManagedGitEffects(engine);
+
+        for (const c of cases) {
+          const cSlug = `wiki/personal/patterns/p5-${c.name}`;
+          expect(await isVisibleViaGetPage(ctx, cSlug), `case ${c.name} must be hidden`).toBe(false);
+        }
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] p4/red-team#4, #5 & p4/outside-voice#2: standalone dates, GBrain facts-fence headers, boilerplate headings, and 1-word titles never cause unrelated concepts to lose their 72h hold`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/live-fp', 'Live reflection about rowing cadence and boat rigging.', { title: 'Rowing Cadence' });
+        const liveId = await pageIdOf(engine, 'notes/live-fp');
+
+        // 1. Standalone date in frontmatter & heading -> unrelated concept with same date MUST stay spared (live)!
+        await put(ctx, 'notes/fp-date-src', '## 2026-04-12\nPrivate chess endgame notes about rook pawns.', {
+          title: 'Chess Log', extraFrontmatter: 'date: 2026-06-15',
+        });
+        await put(ctx, 'wiki/personal/patterns/fp-date-concept', 'Rowing sessions on 2026-04-12 and 2026-06-15 grounded in [[notes/live-fp]].', {
+          type: 'concept', title: 'Rowing Dates', extraFrontmatter: 'dream_generated: true',
+        });
+
+        // 2. GBrain facts fence & template heading -> unrelated concept with facts fence / "confidence" / "## Action items" MUST stay spared (live)!
+        const fencedBody = [
+          '## Action items',
+          'Private errand list about buying winter gloves.',
+          '',
+          '## Facts',
+          '<!--- gbrain:facts:begin -->',
+          '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
+          '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|',
+          '| 1 | Secret obsidian cipher lives in drawer seven | fact | 1.0 | world | high | 2026-04-12 | | note | |',
+          '<!--- gbrain:facts:end -->',
+        ].join('\n');
+        await put(ctx, 'notes/fp-fence-src', fencedBody, { title: 'Fenced Source' });
+        const unrelatedFenced = [
+          '## Action items',
+          'High confidence rowing drills grounded in [[notes/live-fp]].',
+          '',
+          '## Facts',
+          '<!--- gbrain:facts:begin -->',
+          '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
+          '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|',
+          '| 1 | Keeps steady stroke rate on calm water | fact | 0.9 | world | high | 2026-04-12 | | log | |',
+          '<!--- gbrain:facts:end -->',
+        ].join('\n');
+        await put(ctx, 'wiki/personal/patterns/fp-fence-concept', unrelatedFenced, {
+          type: 'concept', title: 'Rowing Fenced', extraFrontmatter: 'dream_generated: true',
+        });
+
+        // 3. One-word generic title ("Health") -> even if hidden as uncertain, concept MUST keep #9653 72h hold!
+        await put(ctx, 'notes/fp-title-src', 'Private blood panel results with cobalt marker elevation.', { title: 'Health' });
+        await put(ctx, 'wiki/personal/patterns/fp-title-concept', 'Rowing builds cardiovascular health per [[notes/live-fp]].', {
+          type: 'concept', title: 'Rowing Cardio', extraFrontmatter: 'dream_generated: true',
+        });
+
+        const pairs: Array<[string, string]> = [
+          ['notes/fp-date-src', 'wiki/personal/patterns/fp-date-concept'],
+          ['notes/fp-fence-src', 'wiki/personal/patterns/fp-fence-concept'],
+          ['notes/fp-title-src', 'wiki/personal/patterns/fp-title-concept'],
+        ];
+        for (const [srcSlug, candSlug] of pairs) {
+          const sId = await pageIdOf(engine, srcSlug);
+          const cId = await pageIdOf(engine, candSlug);
+          await recordDerivationInputs(engine, { table: 'pages', id: cId, sourceId: 'default' }, [
+            { table: 'pages', id: sId },
+            { table: 'pages', id: liveId },
+          ]);
+        }
+        await settleManagedGitEffects(engine);
+
+        for (const [srcSlug] of pairs) {
+          const snap = await engine.readPageSnapshot(srcSlug, { sourceId: 'default' });
+          await submitPageMutation(ctx, {
+            operation: 'delete_page',
+            params: { slug: srcSlug, expected_revision: snap!.revision, purge: true, request_id: randomUUID() },
+          });
+        }
+        await settleManagedGitEffects(engine);
+
+        // Date and facts-fence/template-heading concepts MUST stay spared (live)!
+        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/fp-date-concept')).toBe(true);
+        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/fp-fence-concept')).toBe(true);
+
+        // Age fp-title-concept (if hidden) past 72h and verify automatic expiry NEVER hard-deletes it!
+        const titleConcId = await pageIdOf(engine, 'wiki/personal/patterns/fp-title-concept');
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE id=$1::int AND deleted_at IS NOT NULL`, [titleConcId]);
+          await engine.executeRaw(
+            `UPDATE needs_rederive SET marked_at = (SELECT deleted_at FROM pages WHERE id=$1::int)
+              WHERE derived_table='pages' AND derived_id=$2::text AND EXISTS (SELECT 1 FROM pages WHERE id=$1::int AND deleted_at IS NOT NULL)`,
+            [titleConcId, String(titleConcId)],
+          );
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+        const expired = await runAutomaticPurge(engine);
+        expect(expired).not.toContain('wiki/personal/patterns/fp-title-concept');
+        const stillExists = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE id=$1::int`, [titleConcId]);
+        expect(stillExists.length).toBe(1);
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] p4/red-team#6, #7 & p4/outside-voice#1: repair holds legacy cross-source explicit-purge copy even after a local retention purge overwrites deleted_at, request_id, and marked_at`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        // Create copy P in 'default' referencing an explicitly purged page A (missing id 999991 from 'source-a')
+        // and a local retention-purged page B in 'default'.
+        await put(ctx, 'notes/local-ret-b', 'Local temporary note scheduled to expire.', { title: 'Local Ret B' });
+        await put(ctx, 'notes/live-c', 'Live local note.', { title: 'Live C' });
+        await put(ctx, 'wiki/personal/patterns/xsrc-copy', 'Copied secret prose from Source A with no slug mention, citing [[notes/live-c]].', {
+          type: 'concept', title: 'Xsrc Copy', extraFrontmatter: 'dream_generated: true',
+        });
+        const localBId = await pageIdOf(engine, 'notes/local-ret-b');
+        const liveCId = await pageIdOf(engine, 'notes/live-c');
+        const copyId = await pageIdOf(engine, 'wiki/personal/patterns/xsrc-copy');
+
+        // Record derivation edges: copy P derived from missing cross-source A (999991), local B, and live C.
+        await recordDerivationInputs(engine, { table: 'pages', id: copyId, sourceId: 'default' }, [
+          { table: 'pages', id: 999991 },
+          { table: 'pages', id: localBId },
+          { table: 'pages', id: liveCId },
+        ]);
+        await settleManagedGitEffects(engine);
+
+        // Register 'source-a' and simulate legacy cross-source explicit purge of A in 'source-a'.
+        const explicitReqId = randomUUID();
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('source-a', 'Source A') ON CONFLICT (id) DO NOTHING`);
+          await engine.executeRaw(
+            `INSERT INTO page_purges(source_id, content_hash, slug, request_id, purged_at)
+             VALUES ('source-a', 'deadbeef00000001', 'notes/secret-a', $1::uuid, now() - interval '120 hours')`,
+            [explicitReqId],
+          );
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        // Now run a genuine local retention purge on local-ret-b in 'default'.
+        await softDelete(engine, ctx, 'notes/local-ret-b');
+        await ageTombstone(engine, 'notes/local-ret-b');
+        expect(await runAutomaticPurge(engine)).toEqual(['notes/local-ret-b']);
+        const [retReq] = await engine.executeRaw<{ id: string; created_at: string }>(
+          `SELECT id::text AS id, created_at::text AS created_at FROM persistence_requests
+            WHERE source_id='default' AND slug='notes/local-ret-b' AND operation='delete_page' AND intent->>'retention'='true'
+            ORDER BY created_at DESC LIMIT 1`,
+        );
+
+        // Simulate legacy base hideDerivedRows overwrite: sets P.deleted_at AND replaces BOTH request_id and marked_at with retReq!
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          await engine.executeRaw(`UPDATE pages SET deleted_at = $2::timestamptz WHERE id=$1::int`, [copyId, retReq!.created_at]);
+          await engine.executeRaw(
+            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, request_id, reason, marked_at)
+             VALUES ('pages', $1::text, 'default', $2::uuid, 'page purge', $3::timestamptz)
+             ON CONFLICT (derived_table, derived_id) DO UPDATE SET request_id=EXCLUDED.request_id, reason=EXCLUDED.reason, marked_at=EXCLUDED.marked_at`,
+            [String(copyId), retReq!.id, retReq!.created_at],
+          );
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        const scope = await resolveRepairScope(engine, 'default');
+        const preview = await runRepair(ctx, hiddenDerivedPagesRepair, scope, { apply: false, explicit: true });
+        expect(preview.residuals?.restorable).toBe(0);
+        expect(preview.residuals?.explicit_purge_held).toBe(1);
+      }, { databaseUrl });
+    }, 300_000);
+  }
+});
