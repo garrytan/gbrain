@@ -1560,7 +1560,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
   };
 
   for (const kind of ['contact', 'event'] as const) {
-    test(`a removed ${kind} is hidden from every reader but the owner, comes back with its additions, and is purged when it stays away`, () => each(mode, async (engine) => {
+    test(`a removed ${kind} is hidden from every reader but the owner, comes back with its additions, and is purged when it stays away`, () => each(mode, (engine) => members(engine, 'alice-example', async () => {
       const box = await directory(engine, kind);
       await box.sync([box.item('one'), box.item('other', 'Roses')].slice(0, kind === 'contact' ? 1 : 2));
       const page = (await box.live()).find((row) => row.compiled_truth.includes('Marigolds'))!;
@@ -1570,7 +1570,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
         expect((await box.live()).map((row) => row.slug)).not.toContain(page.slug);
         expect(box.fileText(page)).toBeNull();
         for (const who of [undefined, bob, grantee(box.id)]) expect(await shows(box, page.slug, 'Marigolds', who)).toEqual([]);
-        expect(await shows(box, page.slug, 'Marigolds', { owner: true, hidePrivate: true })).toEqual(['get_page+include_deleted', 'get_versions', 'list_pages']);
+        expect(await shows(box, page.slug, 'Marigolds', { identity: ['member:alice-example'], owner: true, hidePrivate: true })).toEqual(['get_page+include_deleted', 'get_versions', 'list_pages']);
         if (back === 'sync') await box.sync([box.item('one')]);
         else await box.op('restore_page', { slug: page.slug, ...(mode === 'unmanaged' ? { detach: true } : {}) });
         await box.expectAdditions(page.slug, back === 'sync' || mode === 'managed');
@@ -1580,7 +1580,7 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
       await age(engine, box.id);
       await cleanup(engine, box);
       expect((await box.rows()).map((row) => row.slug)).not.toContain(page.slug);
-    }), 120_000);
+    })), 120_000);
 
     for (const added of [true, false]) test(`a removed ${kind} that stays away ${added && kind === 'event' ? 'is kept with what was added to it' : added || mode === 'managed' ? 'is purged after the retention window' : 'is erased at once'} (${added ? 'with' : 'without'} additions)`, () => each(mode, async (engine) => {
       const box = await directory(engine, kind);
