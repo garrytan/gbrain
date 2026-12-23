@@ -931,7 +931,7 @@ export class PGLiteEngine implements BrainEngine {
     return () => { this._beforeDisconnect.delete(stop); };
   }
   private _attachDatabase(database: PGLiteDB): PGLiteDB {
-    this._statements = new PgliteStatementCache(database);
+    this._statements = new PgliteStatementCache(database, undefined, this);
     this._dbWork = trackPgliteDatabase(this._statements.attach(database, false));
     this._checkpointGuard = undefined;
     return this._dbWork.database;
@@ -1297,6 +1297,8 @@ export class PGLiteEngine implements BrainEngine {
     // Tier 3: snapshot was loaded into PGlite — schema + migrations already
     // applied. Only record the schema version, as a cold init does.
     if (this._snapshotLoaded) return noteSchemaVersion(this, parseInt(await this.getConfig('version') ?? '', 10));
+    const { assertTableNamesFree } = await import('./taken-table-names.ts'); // engine-dynamic-import-ok: initSchema only, loads the graduation inventory and migrate.ts
+    await assertTableNamesFree('pglite', async q => (await this.db.query<Record<string, unknown>>(q)).rows); // #13352: before this reads `config`, which may be another application's
     let dims: number = DEFAULT_EMBEDDING_DIMENSIONS;
     let model: string = DEFAULT_EMBEDDING_MODEL;
     const embedded = embeddedSchemaEmbedding(this); // settings.embedding, never the process gateway
