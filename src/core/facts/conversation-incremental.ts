@@ -210,6 +210,10 @@ async function countDryRunWindows(
 }
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 
+/** The oldest rules any noise window of a page was read under: doctor counts the page until all are current. */
+const oldestNoiseRules = (windows: ReadonlyArray<{ noiseSkipped: boolean; noiseScrubbed: boolean; noiseV?: number }>): number =>
+  windows.reduce((v, w) => (w.noiseSkipped || w.noiseScrubbed) && w.noiseV !== undefined ? Math.min(v, w.noiseV) : v, AGENT_NOISE_SCRUBBER_RULES_VERSION);
+
 /** True when a prior noise record must reopen: another scrubber mode, a rules version that no longer stands, or any older one under --force. */
 function isStaleNoiseRecord(w: WindowRecord, scrubberMode: 'on' | 'off' | 'shadow', force: boolean): boolean {
   const old = force ? w.noise_scrubber_v !== AGENT_NOISE_SCRUBBER_RULES_VERSION : !isSettledNoiseRulesVersion(w.noise_scrubber_v);
@@ -494,8 +498,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
       const settled = final && unchanged && stop === null && !opts.sinceIso && streamedFrom <= from;
       const liveKeys = settled ? settledWindows.map(w => w.key) : null;
       const noiseSkippedCount = settledWindows.filter(w => w.noiseSkipped).length, noiseScrubbedCount = settledWindows.filter(w => w.noiseScrubbed).length;
-      // The oldest rules any noise window of the page was read under: doctor counts the page until all are current.
-      const noiseRulesVersion = settledWindows.reduce((v, w) => (w.noiseSkipped || w.noiseScrubbed) && w.noiseV !== undefined ? Math.min(v, w.noiseV) : v, AGENT_NOISE_SCRUBBER_RULES_VERSION);
+      const noiseRulesVersion = oldestNoiseRules(settledWindows);
       const allNoise = settledWindows.length > 0 && noiseSkippedCount === settledWindows.length;
       const collect = settled && !settledWindows.some(w => w.failed) && !allNoise;
       const outcome = !liveKeys ? null : !liveKeys.length ? nonExtractableAuditFact(page.slug, 0, versionToken, pattern ? 'fewer than two eligible messages' : 'no conversation messages found')
