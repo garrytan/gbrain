@@ -510,8 +510,8 @@ async function handleClaim(
   }
   const work = await lockPermitted(tx, permit);
   const obj = work.row;
-  if (assignee !== principal.principal_id && !(await canWorkerTakeWork(tx, work, [assignee, nowIso]))) {
-    throw new WorkGraphError('ERR_NOT_FOUND_OR_DENIED', 'assign_to_principal is not an active worker in this project whose login may open this work.');
+  if (assignee !== principal.principal_id && !(await canWorkerTakeWork(tx, work, [assignee, nowIso, threadId]))) {
+    throw new WorkGraphError('ERR_NOT_FOUND_OR_DENIED', 'assign_to_principal is not an active worker in this project whose login may open this work and is not held to another thread_id.');
   }
 
   const replay = await storedReply(tx, principal, work, idemKey);

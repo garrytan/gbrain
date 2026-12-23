@@ -932,11 +932,11 @@ export function insertWorkRouteIfAbsent(
   );
 }
 
-/** Whether a worker has an active login that can open this work and report on it. */
+/** Whether a worker has an active login that can open this work and report on it in this thread. */
 export async function canWorkerTakeWork(
   exec: WorkGraphSqlExec,
   work: WorkHandle,
-  [principalId, serverNow]: [principalId: string, serverNow: string],
+  [principalId, serverNow, threadId]: [principalId: string, serverNow: string, threadId: string],
 ): Promise<boolean> {
   const rows = await exec.executeRaw(
     `SELECT 1 FROM work_principals p JOIN work_objectives o ON o.project_id = p.project_id
@@ -945,9 +945,10 @@ export async function canWorkerTakeWork(
         AND (p.expires_at IS NULL OR p.expires_at > $4::timestamptz)
         AND (p.task_id IS NULL OR p.task_id = o.task_id)
         AND (p.objective_id IS NULL OR p.objective_id = o.objective_id)
+        AND (p.thread_id IS NULL OR p.thread_id = $5)
         AND (cardinality(p.isolation_domains) = 0 OR o.isolation_domain = ANY (p.isolation_domains))
       LIMIT 1`,
-    [principalId, work.project_id, work.objective_id, serverNow],
+    [principalId, work.project_id, work.objective_id, serverNow, threadId],
   );
   return rows.length > 0;
 }

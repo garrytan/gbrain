@@ -89,7 +89,7 @@ export const WORK_MCP_TOOL_DEFS: readonly WorkToolDef[] = Object.freeze([
         event_id: { type: 'string', minLength: 1 },
         isolation_domain: { type: 'string', minLength: 1 },
         state_update: { type: 'string', enum: ['queued', 'claimed', 'assigned', 'acked'] },
-        thread_id: { type: 'string', minLength: 1 },
+        thread_id: { type: 'string', minLength: 1, description: 'The work belongs to this thread until it is released. A login held to another thread can read it but not change it, and cannot be assigned to it.' },
         worker_operation_id: { type: 'string' },
         pinned_skill_refs: { type: 'array', items: PINNED_SKILL_REF_SCHEMA },
         next_action_owner: { type: 'string', minLength: 1 },

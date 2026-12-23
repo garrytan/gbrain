@@ -17,7 +17,7 @@ import {
   type WorkGraphSqlExec,
 } from '../engine-sql/work-graph.ts';
 import { randomUUID } from 'node:crypto';
-import { lockWork, readWork, storedReply, type WorkHandle } from './access.ts';
+import { lockWork, openWorkForNotice, storedReply, type WorkHandle } from './access.ts';
 import { handleDurableCopy } from './evidence.ts';
 import { handleExternalAlert, handleMessageEvent, MESSAGE_EVENT_KINDS, type WakeContext } from './inbox.ts';
 import {
@@ -59,7 +59,7 @@ async function handleNotice(
   args: Record<string, unknown>,
   ctx: WakeContext,
 ): Promise<Record<string, unknown>> {
-  const work = await readWork(tx, principal, ctx.projectId, ctx.objectiveId);
+  const work = await openWorkForNotice(tx, principal, ctx.projectId, ctx.objectiveId);
   const obj = work.row;
   const idemKey = buildIdempotencyKey(obj.project_id, obj.isolation_domain, ctx.objectiveId, ctx.revision, ctx.eventId);
   const seen = await storedReply(tx, principal, work, idemKey);

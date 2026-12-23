@@ -7,13 +7,14 @@
  * to list. Every statement about a work item takes a value only this module can
  * make, so a handler that skips the check does not compile.
  *
- *   WorkHandle       a work item this login may read and change
+ *   WorkHandle       a work item this login may read, and change if it was opened for that
  *   WorkPermit       a work item this login may create
  *   WorkLimits       what a listing may return
  *   UnresolvedWork   an alert about work this login cannot see, or that is not there
  *   SweepScope       the sweeper, which has no login
  *
  * Work outside the limits is refused exactly like work that does not exist.
+ * Work that belongs to another thread than the login's can be read, not changed.
  */
 import { randomUUID } from 'node:crypto';
 import {
@@ -44,6 +45,8 @@ class WorkLimits {
     readonly task_id: string | null,
     readonly objective_id: string | null,
     readonly isolation_domains: string[],
+    /** Limits what the login may change, not what it may see. */
+    readonly thread_id: string | null,
   ) {}
 
   /** Limited to less than the whole project. */
@@ -103,7 +106,7 @@ export type { SweepScope, UnresolvedWork, WorkHandle, WorkLimits, WorkPermit };
 /** What the login may list in the project it asks for. A login that names no project gets nothing. */
 export function limitsFor(principal: WorkPrincipal, projectId: unknown): WorkLimits {
   if (!principal.project_id || principal.project_id !== projectId) throw zeroDisclosureError();
-  return new WorkLimits(principal.project_id, principal.task_id, principal.objective_id, principal.isolation_domains);
+  return new WorkLimits(principal.project_id, principal.task_id, principal.objective_id, principal.isolation_domains, principal.thread_id);
 }
 
 function opened(row: RawWorkObjectiveRow | undefined): WorkHandle {
@@ -111,13 +114,30 @@ function opened(row: RawWorkObjectiveRow | undefined): WorkHandle {
   return new WorkHandle(row);
 }
 
-/** Takes no lock. A state change needs lockWork. */
+/** Taken work belongs to its thread until it is released. A released item keeps the thread's name and belongs to nobody. */
+function openedForChange(row: RawWorkObjectiveRow | undefined, limits: WorkLimits): WorkHandle {
+  const work = opened(row);
+  const { state, thread_id } = work.row;
+  if (limits.thread_id !== null && thread_id !== null && thread_id !== limits.thread_id && state !== 'unclaimed') {
+    throw new WorkGraphError('ERR_NOT_FOUND_OR_DENIED', 'This work belongs to another thread. This login is held to one thread, so it cannot change it.');
+  }
+  return work;
+}
+
+/** For reading only. A change needs lockWork. */
 export async function readWork(exec: WorkGraphSqlExec, principal: WorkPrincipal, projectId: string, objectiveId: string): Promise<WorkHandle> {
   return opened((await selectWorkObjective(exec, limitsFor(principal, projectId), objectiveId))[0]);
 }
 
 export async function lockWork(exec: WorkGraphSqlExec, principal: WorkPrincipal, projectId: string, objectiveId: string): Promise<WorkHandle> {
-  return opened((await selectWorkObjectiveForUpdate(exec, limitsFor(principal, projectId), objectiveId))[0]);
+  const limits = limitsFor(principal, projectId);
+  return openedForChange((await selectWorkObjectiveForUpdate(exec, limits, objectiveId))[0], limits);
+}
+
+/** For a notice, which adds a line to the history and changes nothing else. Takes no lock. */
+export async function openWorkForNotice(exec: WorkGraphSqlExec, principal: WorkPrincipal, projectId: string, objectiveId: string): Promise<WorkHandle> {
+  const limits = limitsFor(principal, projectId);
+  return openedForChange((await selectWorkObjective(exec, limits, objectiveId))[0], limits);
 }
 
 /** The prerequisites of a work item that this login may open. Nothing says that there are others. */
@@ -133,8 +153,9 @@ export async function lockWorkForAlert(
   projectId: string,
   objectiveId: string,
 ): Promise<WorkHandle | UnresolvedWork> {
-  const row = (await selectWorkObjectiveForUpdate(exec, limitsFor(principal, projectId), objectiveId))[0];
-  return row ? new WorkHandle(row) : new UnresolvedWork(projectId);
+  const limits = limitsFor(principal, projectId);
+  const row = (await selectWorkObjectiveForUpdate(exec, limits, objectiveId))[0];
+  return row ? openedForChange(row, limits) : new UnresolvedWork(projectId);
 }
 
 /** Where new work goes: a project and domain the caller names, or the operator's route for a repository. */
@@ -183,7 +204,7 @@ async function judgeRequest(
     const route = (await selectWorkRoute(exec, target.source_repo))[0];
     if (!route || !principal.project_id || (principal.role !== 'liaison' && route.project_id !== principal.project_id)) throw noRouteError(principal);
     if (target.project_id !== undefined && target.project_id !== route.project_id) throw zeroDisclosureError();
-    limits = new WorkLimits(route.project_id, principal.task_id, principal.objective_id, principal.isolation_domains);
+    limits = new WorkLimits(route.project_id, principal.task_id, principal.objective_id, principal.isolation_domains, principal.thread_id);
     domain = route.isolation_domain;
     owner = route.captain_principal;
   }
@@ -250,9 +271,9 @@ export async function permitClaim(
 
 /** The work a permitted claim is about. A claim names the domain the work is stored in. */
 export async function lockPermitted(exec: WorkGraphSqlExec, permit: WorkPermit): Promise<WorkHandle> {
-  const work = opened((await selectWorkObjectiveForUpdate(exec, permit.limits, permit.objective_id))[0]);
-  if (work.isolation_domain !== permit.isolation_domain) throw zeroDisclosureError();
-  return work;
+  const row = (await selectWorkObjectiveForUpdate(exec, permit.limits, permit.objective_id))[0];
+  if (row?.isolation_domain !== permit.isolation_domain) throw zeroDisclosureError();
+  return openedForChange(row, permit.limits);
 }
 
 /** What this login was told when it first made this request about this work. */

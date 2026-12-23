@@ -755,6 +755,71 @@ for (const kind of testBackends()) {
       expect([made.result.code, made.added]).toEqual([NOT_FOUND, []]);
     }, TIMEOUT);
 
+    describe('work that belongs to a thread', () => {
+      const AWAY = 'thr-elsewhere';
+      const READS = ['work_get_status', 'work_get_decision_context', 'work_shadow_diff'];
+      const taken = ALL_CASES.filter((c) => c.stage && c.stage !== 'created' && !c.early);
+      /** A claim names its login's own thread. */
+      const askedBy = (c: Case, r: Request, own: string) => { const args = c.args(r); return args.thread_id === undefined ? args : { ...args, thread_id: own }; };
+
+      for (const [index, c] of taken.entries()) {
+        const label = [c.tool, c.label].filter(Boolean).join(' ');
+        test(`${label}: a login held to another thread ${READS.includes(c.tool) ? 'may still read it' : 'is refused and stores nothing'}`, async () => {
+          const id = `obj-thread-${index}-${RUN}`;
+          await g.prepare(id, true, c.stage!);
+          await c.prepare?.(g, id);
+          for (const own of [AWAY, thread]) {
+            const who = `thread-${index}-${own}`;
+            await g.seed(who, c.role, { thread_id: own });
+            const { result, added, removed } = await g.changed(() => g.call(who, c.tool, askedBy(c, g.request(id), own)));
+            if (own === AWAY && !READS.includes(c.tool)) {
+              expect([result.code, result.message, added, removed]).toEqual([NOT_FOUND, expect.stringContaining('belongs to another thread'), [], []]);
+            } else expect([own, result.code ?? result.ok]).toEqual([own, c.answer ?? true]);
+          }
+        }, TIMEOUT);
+      }
+
+      for (const how of ['a rejected close', 'a missed pickup']) {
+        test(`${how} hands it back, so a login held to another thread may claim it`, async () => {
+          const id = `obj-released-${how.replaceAll(' ', '-')}-${RUN}`;
+          if (how === 'a rejected close') {
+            await g.prepare(id, true, 'submitted');
+            await g.ok('verifier', 'work_verify_close', { ...closing(g.request(id)), verdict: 'failed', defect_reason: 'x' });
+          } else {
+            await g.prepare(id, true, 'claimed', { state_update: 'assigned' });
+            await g.sql(`UPDATE work_objectives SET dispatched_at = now() - interval '1 hour' WHERE objective_id = $1`, [id]);
+            await sweepWorkGraph(g.engine);
+          }
+          await g.seed(`next-${how}`, 'worker', { thread_id: AWAY });
+          const claimed = await g.call(`next-${how}`, 'work_claim', { ...taking(g.request(id), 3), thread_id: AWAY });
+          expect([claimed.message, claimed.revision, claimed.thread_id]).toEqual([undefined, 4, AWAY]);
+        }, TIMEOUT);
+      }
+
+      test('it is assigned only to a worker whose login may work in that thread', async () => {
+        const id = `obj-assign-thread-${RUN}`;
+        await g.prepare(id, true, 'created');
+        const seedAssignee = (name: string, thread_id: string | null) => g.seed(`assignee-${name}`, 'worker', { principal_id: `assignee-${name}`, thread_id });
+        await seedAssignee('away', AWAY);
+        await seedAssignee('free', null);
+        const assign = (name: string, thread_id: string, expected_revision: number, extra: Body = {}) => g.changed(() => g.call('whole-captain', 'work_claim', {
+          ...taking(g.request(id), expected_revision), thread_id, state_update: 'assigned', assign_to_principal: `assignee-${name}`, ...extra,
+        }));
+        const refused = await assign('away', thread, 1);
+        expect([refused.result.code, refused.added, refused.removed]).toEqual([NOT_FOUND, [], []]);
+        expect((await assign('away', AWAY, 1)).result.worker_principal).toBe('assignee-away');
+        expect((await assign('free', thread, 2, { claim_mode: 'supersede_instruction' })).result.worker_principal).toBe('assignee-free');
+
+        const make = (name: string) => g.changed(() => g.call('whole-captain', 'work_create_objective', {
+          project_id: HOME, isolation_domain: DOMAIN, event_id: `evt-made-${name}`, assign_to_principal: `assignee-${name}`, next_deadline_utc: iso(HOUR),
+        }));
+        const unmade = await make('away');
+        expect([unmade.result.code, unmade.added]).toEqual([NOT_FOUND, []]);
+        await seedAssignee('usual', 'thr-assignee-usual');
+        expect((await make('usual')).result.worker_principal).toBe('assignee-usual');
+      }, TIMEOUT);
+    });
+
     test('a login revoked while its call is running gets nothing and leaves nothing behind', async () => {
       const id = `obj-revoked-${RUN}`;
       await g.prepare(id, true, 'claimed');
