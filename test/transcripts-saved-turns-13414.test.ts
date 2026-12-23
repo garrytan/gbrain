@@ -203,6 +203,21 @@ describe('lining up a saved page with a shorter chat file', () => {
     expect(keepSavedTurns(page, whole, stricter(whole), stricter)).toBeNull();
   });
 
+  test('a rule that matches the words User and Assistant leaves the turns without a name as they are', () => {
+    const rule = (s: ParsedSession) => redactSession(s, { patterns: [{ regex: /ser|tan/g, source: 'ser|tan' }] });
+    const before = [say(0, 'Is the launch on Monday?', 'user'), say(1, 'Yes, on Monday.', 'assistant'), say(2, 'And the party?', 'user'), say(3, 'On Friday.', 'assistant')];
+    const words = before.map(m => m.text);
+    let page = saved(bodies(chat(before)));
+    for (let run = 0; run < 3; run++) {
+      const file = chat(before.slice(1));
+      const { messages } = keepSavedTurns(page, file, rule(file), rule)!.redacted.session;
+      expect(messages.map(m => m.text)).toEqual(words);
+      expect(messages.map(m => m.speaker)).toEqual(before.map(() => undefined));
+      expect(sameWords(page, messages)).toBe(true);
+      page = saved(bodies(chat(messages)));
+    }
+  });
+
   test('a short turn with a redacted secret stays redacted when the chat is restamped, very long or without times', () => {
     const start = (m: TranscriptMessage) => ({ ...m, timestamp: at(0) });
     const use = say(10, `Use ${SECRET}`);
