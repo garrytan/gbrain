@@ -104,11 +104,15 @@ for (const backend of testBackends()) describe(`the purge window on ${backend}`,
   });
 
   test('a setting of more than 100 years is used as it is', async () => {
-    await engine.setConfig('purge.retention_hours', '1000000');
-    await age(900_000);
-    expect(await pages('purge-deleted', '--yes')).toMatchObject({ older_than_hours: 1_000_000, count: 0 });
-    expect(await op({ yes: true })).toMatchObject({ count: 0 });
-    expect(await restorable()).toBe(true);
+    for (const [hours, deleted] of [[876_000, 4_000], [1_000_000, 900_000]] as const) {
+      expect(deleteSafetyConfigRefusal('purge.retention_hours', String(hours))).toBeNull();
+      await engine.setConfig('purge.retention_hours', String(hours));
+      await age(deleted);
+      expect(await doctor()).toMatchObject({ details: { deleted_page_chunks: { within_window: 1, past_window: 0, window_hours: hours } } });
+      expect(await pages('purge-deleted', '--yes')).toMatchObject({ older_than_hours: hours, count: 0 });
+      expect(await op({ yes: true })).toMatchObject({ count: 0 });
+      expect(await restorable()).toBe(true);
+    }
   });
 
   test('without the setting the window stays 72 hours', async () => {
