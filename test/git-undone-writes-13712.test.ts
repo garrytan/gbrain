@@ -200,7 +200,7 @@ for (const backend of testBackends()) describe(`a write a commit undid (${backen
       await stays(NEXT);
     }), 180_000);
 
-    test('stays closed when a commit takes the older file from an index left behind, and nobody touched the file', () => closing('visibility: private', async ({ root, git, sync, close, stays, heldUntilRemoved }) => {
+    for (const label of ['visibility: private', 'readable_by: [member:alice-example]'] as const) test(`stays closed when a commit takes the older file from an index left behind, and nobody touched the file (${label})`, () => closing(label, async ({ root, git, sync, close, stays, holds, heldUntilRemoved }) => {
       const old = git('rev-parse', `HEAD:${FILE}`);
       expect(await close()).toBe('committed');
       await sync();
@@ -209,7 +209,7 @@ for (const backend of testBackends()) describe(`a write a commit undid (${backen
       expect(git('rev-parse', `HEAD:${FILE}`)).toBe(old);
       await sync(); await stays();
       await sync(true); await stays();
-      await heldUntilRemoved();
+      if (label === 'visibility: private') await heldUntilRemoved(); else expect(await holds()).toEqual([]);
     }), 180_000);
 
     test('stays closed when it was edited after it was closed, and the closing commit is reverted later', () => closing('visibility: private', async ({ git, sync, put, close, stays, heldUntilRemoved }) => {
@@ -222,7 +222,7 @@ for (const backend of testBackends()) describe(`a write a commit undid (${backen
       await heldUntilRemoved();
     }), 180_000);
 
-    test('stays closed when the checkout is replaced by one that never had the edit', () => closing('visibility: private', async ({ root, git, sync, close, stays, heldUntilRemoved }) => {
+    for (const label of ['visibility: private', 'readable_by: [member:alice-example]'] as const) test(`stays closed when the checkout is replaced by one that never had the edit (${label})`, () => closing(label, async ({ root, git, sync, close, stays, holds, heldUntilRemoved }) => {
       cpSync(join(root, '.git'), join(root, '../git-before'), { recursive: true });
       expect(await close()).toBe('committed');
       await sync();
@@ -231,7 +231,7 @@ for (const backend of testBackends()) describe(`a write a commit undid (${backen
       expect(readFileSync(join(root, FILE), 'utf8')).toBe(note(OLD));
       await sync(); await stays();
       await sync(true); await stays();
-      await heldUntilRemoved();
+      if (label === 'visibility: private') await heldUntilRemoved(); else expect(await holds()).toEqual([]);
     }), 180_000);
 
     test('stays closed when it was never committed and the source becomes git-canonical', () => closing('visibility: private', async ({ engine, git, sync, close, stays }) => {
