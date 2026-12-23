@@ -883,7 +883,7 @@ async function initMigrateOnly(opts: { jsonOutput: boolean }) {
     }
   } catch (e) {
     // Preserve the CLI's shared retryable busy envelope for migration callers.
-    if (e instanceof PgliteBusyError || (e as { code?: unknown }).code === 'client_behind' || (e as { reason?: unknown }).reason === 'foreign_database') throw e;
+    if (e instanceof PgliteBusyError || (e as { code?: unknown }).code === 'client_behind' || (e as { code?: unknown }).code === 'foreign_table' || (e as { reason?: unknown }).reason === 'foreign_database') throw e;
     const isNoConfig = e instanceof MigrateOnlyError && e.message.startsWith('No brain configured');
     const msg = e instanceof Error ? e.message : String(e);
     if (opts.jsonOutput) process.exit(initJsonError({ status: 'error', reason: isNoConfig ? 'no_config' : 'migrate_failed', message: msg },
@@ -1163,6 +1163,7 @@ export async function initPGLite(opts: {
   const engine = await createEngine({ engine: 'pglite' });
   try {
     await engine.connect({ database_path: dbPath, engine: 'pglite' });
+    await (await import('../core/taken-table-names.ts')).assertEngineTableNamesFree('pglite', engine); // #13352
     const freshContentDatabase = await isNewContentDatabase(engine);
     await assertInitEmbeddingIdentity(engine, resolvedModel);
     const kept = await keptEmbeddingIdentity(engine, opts.aiOpts, freshContentDatabase);
@@ -1449,6 +1450,7 @@ export async function initPostgresCore(opts: {
     }
 
     await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(engine, { source: opts.urlSource ?? null });
+    await (await import('../core/taken-table-names.ts')).assertEngineTableNamesFree('postgres', engine); // #13352
     const freshContentDatabase = await isNewContentDatabase(engine);
     await assertInitEmbeddingIdentity(engine, resolvedModel);
     const kept = await keptEmbeddingIdentity(engine, opts.aiOpts, freshContentDatabase);

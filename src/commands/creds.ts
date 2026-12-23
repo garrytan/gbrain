@@ -21,6 +21,9 @@
  * travels with the tokens).
  */
 
+import { consentGate } from '../core/consent-cli.ts';
+import { otherKeyInUseNotice, savedKeySavedNotice } from '../core/ai/saved-key-report.ts';
+import { isProviderKeyId, savedKeyId, SAVED_KEY_PROVIDERS } from '../core/ai/saved-provider-keys.ts';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
@@ -40,6 +43,7 @@ import {
   validateSecretValue,
 } from '../core/creds/redact.ts';
 import {
+  FileVaultBackend,
   credentialId,
   grantGeneration,
   isGrantVault,
@@ -458,14 +462,18 @@ async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number>
         ...(parsed.scopes ? { scopes: parsed.scopes } : {}),
         ...(parsed.label ? { label: parsed.label } : {}),
         connected_at: nowIso,
+        ...(isProviderKeyId(id) ? { use_allowed_at: nowIso } : {}),
         mutating: parsed.mutating,
         offline_capable: parsed.offlineCapable,
       },
     };
 
-    const saved = await rt.vault.commitGrant({ entry: draft, expectedGeneration });
+    const saved = rt.vault instanceof FileVaultBackend
+      ? await rt.vault.upsertGrant({ entry: draft, expectedGeneration, keepSwitchedOff: true })
+      : await rt.vault.commitGrant({ entry: draft, expectedGeneration });
 
     const meta = redactEntry(saved);
+    const use = isProviderKeyId(id) ? savedKeySavedNotice(parsed.provider, rt.env) : null;
     if (parsed.json) {
       const out = {
         ok: true,
@@ -473,6 +481,7 @@ async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number>
         replaced,
         revokes_device_copies: replaced,
         credential: meta,
+        ...(use ? { notice: use } : {}),
       };
       rt.stdout(JSON.stringify(out, null, 2) + '\n');
     } else {
@@ -482,7 +491,7 @@ async function runSet(args: string[], rt: ResolvedCredsRuntime): Promise<number>
         : '';
       const line =
         `${verb} ${meta.id} (kind=${meta.kind}, generation=${meta.grant_generation ?? 0}, ` +
-        `mutating=${meta.mutating === true}, offline_capable=${meta.offline_capable === true}).${consequence}\n`;
+        `mutating=${meta.mutating === true}, offline_capable=${meta.offline_capable === true}).${consequence}${use ? ` ${use}` : ''}\n`;
       rt.stdout(line);
     }
     return 0;
@@ -676,6 +685,41 @@ async function runList(args: string[], rt: ResolvedCredsRuntime): Promise<number
     );
   }
   return 0;
+}
+
+async function runUse(args: string[], rt: ResolvedCredsRuntime): Promise<number> {
+  const json = args.includes('--json');
+  const [name, mode, extra] = args.filter(a => !a.startsWith('--'));
+  const provider = SAVED_KEY_PROVIDERS.find(p => p.provider === name);
+  try {
+    if (!provider || (mode !== 'on' && mode !== 'off') || extra !== undefined) {
+      throw new CredentialError('creds_input_invalid', ` (usage: gbrain creds use <${SAVED_KEY_PROVIDERS.map(p => p.provider).join('|')}> on|off)`);
+    }
+    const id = savedKeyId(provider.provider);
+    if (!(rt.vault instanceof FileVaultBackend)) throw new CredentialError('creds_internal', ' (this vault has no switch)');
+    const entry = await rt.vault.get(id);
+    if (!entry) throw new CredentialError('not_connected', ` for ${id}`);
+    if (mode === 'on' && !entry.meta.use_allowed_at) {
+      const consent = await consentGate({
+        command: 'creds use', effects: ['credentials'], actor: 'user',
+        what: `Let GBrain call ${provider.name} with the saved key ${id}`,
+        why: `${provider.name} calls that need a key fail until one is available.`,
+        risk: `Searches, imports and background jobs may then spend money on this ${provider.name} account, within the spending limits set in GBrain. Money already spent can't be taken back.`,
+        user_message: `May GBrain use your saved ${provider.name} key? Background jobs may spend money with it. You can stop it later with: gbrain creds use ${provider.provider} off`,
+        argv: ['gbrain', 'creds', 'use', provider.provider, 'on'], args,
+      }, { json, env: { preapprovals: {} } });
+      if (!consent) return 3;
+    }
+    if (mode === 'off' || !entry.meta.use_allowed_at) await rt.vault.setProviderKeyUse(id, mode === 'on', mode === 'on' ? grantGeneration(entry) : undefined);
+    const notice = otherKeyInUseNotice(provider.provider, rt.env);
+    if (json) rt.stdout(JSON.stringify({ ok: true, credential_id: id, use: mode, notice }, null, 2) + '\n');
+    else rt.stdout(mode === 'on'
+      ? `GBrain now uses the saved ${provider.name} key (${id}), background jobs included.${notice ? ` ${notice}` : ''}\n`
+      : `GBrain no longer uses the saved ${provider.name} key (${id}). The key is still saved.${notice ? ` ${notice}` : ''}\n`);
+    return 0;
+  } catch (err) {
+    return handleUnexpectedCredsError(err, { command: 'creds use', json, secrets: [], rt });
+  }
 }
 
 async function runRemove(args: string[]): Promise<void> {
@@ -878,6 +922,7 @@ async function runImport(args: string[]): Promise<void> {
   // its resolved issuing client (bundle or destination) so multi-client imports
   // never prune a destination issuer validated during preflight.
   for (const e of payload.credentials) {
+    delete e.meta.use_allowed_at;
     const matchingClient = resolvedClients.get(e.id);
     if (isGrantVault(vault)) {
       await vault.commitGrant({
@@ -897,6 +942,8 @@ async function runImport(args: string[]): Promise<void> {
   for (const c of payload.clients) {
     if (!committedClients.has(c)) await vault.putClient(c);
   }
+  const off = payload.credentials.map(c => c.id).filter(isProviderKeyId);
+  if (off.length > 0) process.stderr.write(`GBrain doesn't use imported provider keys until you allow it: ${off.map(id => `gbrain creds use ${id.split(':')[0]} on`).join(', ')}\n`);
   if (json) {
     process.stdout.write(
       JSON.stringify({
@@ -922,6 +969,9 @@ const HELP = `gbrain creds — the credential vault (provider-agnostic)
                                           store an API key or bearer token (fail-closed)
   status   [--provider <p> | --ids <csv>] [--json]
                                           secret-free authoritative readiness snapshot
+  use      <openai|anthropic|gemini|voyage> on|off [--yes] [--json]
+                                          let GBrain call that provider with the saved key
+                                          (background jobs included), or stop it and keep the key
   remove   <id> [--json]                  delete one credential
   export   --out <file> [--ids a,b] [--passphrase-env VAR] [--json]
                                           encrypted transfer bundle (hosted upgrade)
@@ -932,6 +982,7 @@ Secrets live in ~/.gbrain/credentials.json (0600). Provider connect flows:
 
 const SUBCOMMAND_FLAGS: Record<string, { booleans: readonly string[]; valued: readonly string[] }> = {
   list: { booleans: ['--json', '--help', '-h'], valued: ['--provider'] },
+  use: { booleans: ['--json', '--yes', '--help', '-h'], valued: [] },
   remove: { booleans: ['--json', '--help', '-h'], valued: [] },
   export: { booleans: ['--json', '--help', '-h'], valued: ['--out', '--ids', '--passphrase-env'] },
   import: { booleans: ['--json', '--help', '-h'], valued: ['--passphrase-env'] },
@@ -992,6 +1043,7 @@ export async function executeCreds(args: string[], deps?: CredsRuntimeDeps): Pro
       return 0;
     }
     if (sub === 'list') return runList(rest, rt);
+    if (sub === 'use') return runUse(rest, rt);
     if (sub === 'remove') {
       await runRemove(rest);
       return 0;

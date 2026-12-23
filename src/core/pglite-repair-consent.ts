@@ -63,7 +63,7 @@ export function repairFailedRefusal(dataDir: string, marker: RepairFailedMarker,
       + `so every command now refuses to open it and nothing writes to it until the user decides how to recover.${backup} `
       + `${recheck ? `If the disk was full or read-only then, the brain may be fine: make sure it has space, then run \`${recheck}\` first. It needs no approval, opens only a copy, and lifts this block if the copy opens. ` : ''}${HANDS_OFF_BRAIN_FILES}`,
     risk: `The repair rewrites the brain's write-ahead log. ${WAL_REPAIR_RISK} If the damage is in the catalog, WAL repair may not be enough; `
-      + 'the other recoveries (restoring a backup the user has, or `gbrain reinit-pglite`, which rebuilds the brain and can lose database-only pages and facts) are also the user\'s decision.',
+      + 'the other recoveries (restoring a backup the user has, or `gbrain reinit-pglite`, which moves the brain aside and starts an empty one without its database-only pages and facts) are also the user\'s decision.',
     user_message: `Your gbrain brain at ${dataDir} did not open and gbrain's automatic repair did not fix it, so gbrain has stopped opening it to keep it from getting worse. `
       + (recheck ? `If the disk was full or read-only when this happened, the brain may be fine: I can check a copy of it first (\`${recheck}\`), which changes nothing in the brain. ` : '')
       + 'I can run gbrain\'s repair (it keeps a backup, but changes from just before the crash may be lost), or you can restore it from a backup you have. '
