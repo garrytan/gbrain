@@ -137,6 +137,7 @@ export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slu
   [sourceId, purge.slug, purge.pageId ?? null, then, [...purge.hashes], ...purge.lifetimes ? [purge.lifetimes] : []])).map(copy => ({ ...copy, id: Number(copy.id), page_id: Number(copy.page_id) }));
   // A copy brought back carries the number its page has now, so a copy made of that page later has it too. A move to another engine leaves 0.
   const purged = new Set(copies.filter(copy => copy.purged && copy.page_id).map(copy => copy.page_id));
+  if (purge.restoredId !== undefined) purged.add(purge.restoredId);
   const stood = copies.filter(copy => copy.stood), gone: typeof copies = [];
   for (const copy of copies) {
     const earlier = stood.filter(old => old.page_id === copy.page_id && old.page_id).map(old => old.id);

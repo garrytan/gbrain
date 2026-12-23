@@ -146,6 +146,21 @@ for (const backend of testBackends()) {
     expect((await copies(restored)).length).toBe(0);
   });
 
+  it('a page purge replayed after a restore drops the copy the purged page has under an earlier name', async (brain, replay) => {
+    await put(brain.engine, LIST, 'The first plan.');
+    await night(brain.engine, LIST);
+    await bringBack(brain.engine, (await listKeptPages(brain.engine))[0]!.id);
+    await brain.engine.updateSlug(LIST, PLAN, { sourceId: 'default' });
+    await put(brain.engine, PLAN, 'The old plan.');
+    // Only the copy still has the first text: the history was pruned.
+    await brain.engine.executeRaw('DELETE FROM page_versions WHERE page_id = $1', [await pageId(brain.engine, PLAN)]);
+    const archivedAt = new Date().toISOString(), restored = await brain.copy();
+    await purgePage(brain.engine, PLAN);
+    expect((await copies(brain.engine)).length).toBe(0);
+    await replay(restored, archivedAt);
+    expect((await copies(restored)).length).toBe(0);
+  });
+
   it('a page purge replayed after a restore drops the second copy of a page brought back unchanged', async (brain, replay) => {
     const { restored, archivedAt } = await broughtBack(brain);
     await night(restored, PLAN);
