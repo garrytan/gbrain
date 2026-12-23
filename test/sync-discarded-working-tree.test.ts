@@ -242,19 +242,34 @@ for (const backend of testBackends()) {
       expect(await pages()).toEqual({ ...COMMITTED, 'media/posts/launch': 'A saved post.' });
     }, 120_000);
 
-    test('so does one a subfolder source declares in its own gbrain.yml, and one whose gbrain.yml cannot be read', async () => {
+    const areaPages = async (engine: BrainEngine) => (await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id='area' AND deleted_at IS NULL ORDER BY slug")).map(row => row.slug);
+    test('so does one a subfolder source declares in its own gbrain.yml, and the same folder of another root does not count', async () => {
       const area = join(repo, 'Area');
-      databaseOnly(area, 'posts'); await runSources(engine, ['add', 'area', '--no-federated']);
-      const syncArea = () => sync({ repoPath: area, sourceId: 'area' });
-      const live = async () => (await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id='area' AND deleted_at IS NULL AND slug LIKE '%posts/launch'")).length;
-      await syncArea(); unlinkSync(join(area, 'posts/launch.md')); await syncArea();
-      expect(await live()).toBe(1);
-      databaseOnly(repo, 'media/posts'); await sync();
+      databaseOnly(repo, 'media'); databaseOnly(area, 'Local Posts');
+      mkdirSync(join(area, 'media')); writeFileSync(join(area, 'media/draft.md'), '# draft\n\nUntracked.\n'); await runSources(engine, ['add', 'area', '--no-federated']);
+      const syncArea = () => sync({ repoPath: area, sourceId: 'area', workingTree: true });
+      await syncArea(); const before = await areaPages(engine);
+      unlinkSync(join(area, 'Local Posts/launch.md')); unlinkSync(join(area, 'media/draft.md')); await syncArea();
+      expect(before.filter(slug => /launch|draft/.test(slug))).toHaveLength(2);
+      expect((await areaPages(engine)).filter(slug => /launch|draft/.test(slug))).toEqual(before.filter(slug => slug.includes('launch')));
+    }, 120_000);
+
+    test('and it stays when the folder is no longer declared later', async () => {
+      databaseOnly(repo, 'media/posts'); write('declared', 'Imported before its folder was database-only.'); await sync({ workingTree: true });
+      const undeclare = async () => { writeFileSync(join(repo, 'gbrain.yml'), ''); git('commit', '-qam', 'no database-only folder'); await sync(); };
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - media/posts/\n    - notes/\n'); git('commit', '-qam', 'both'); await sync();
+      unlinkSync(join(repo, 'notes/declared.md')); expect(await sync()).toBe('up_to_date');
+      unlinkSync(join(repo, 'media/posts/launch.md')); await undeclare();
+      expect(Object.keys(await pages())).toEqual(['media/posts/launch', 'notes/contacts', 'notes/declared', 'notes/plan']);
+    }, 120_000);
+
+    test('while gbrain.yml cannot be read, a page waits for the decision', async () => {
+      databaseOnly(repo, 'media/posts'); write('scratch', 'Untracked.'); await sync({ workingTree: true });
       writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only: [media/posts/,\n    other/]\n');
-      unlinkSync(join(repo, 'media/posts/launch.md')); await sync();
-      expect((await pages())['media/posts/launch']).toBe('A saved post.');
-      git('checkout', '--', 'gbrain.yml'); writeFileSync(join(repo, 'gbrain.yml'), ''); git('commit', '-qam', 'no database-only folder'); await sync();
-      expect(await pages()).toEqual(expect.not.objectContaining({ 'media/posts/launch': 'A saved post.' }));
+      unlinkSync(join(repo, 'media/posts/launch.md')); unlinkSync(join(repo, 'notes/scratch.md')); await sync();
+      expect(await pages()).toEqual({ ...COMMITTED, 'media/posts/launch': 'A saved post.', 'notes/scratch': 'Untracked.' });
+      git('checkout', '--', 'gbrain.yml'); await sync();
+      expect(await pages()).toEqual({ ...COMMITTED, 'media/posts/launch': 'A saved post.' });
     }, 120_000);
 
     test('a page whose file is behind a symlink that no longer resolves stays', async () => {

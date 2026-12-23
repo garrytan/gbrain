@@ -60,7 +60,7 @@ import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from 
 import { applyHoldsToManifest, markUndoneRenames, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import type { SyncPlan, SyncActivePack } from './sync-run.ts';
-import { deletableGonePaths, manifestPaths, openWorkingTreePaths, undoPaths, type WorkingTreePaths } from './working-tree-paths.ts';
+import { deletableGonePaths, manifestPaths, openWorkingTreePaths, settleWorkingTreePaths, undoPaths, type WorkingTreePaths } from './working-tree-paths.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
 import { syncAccessPolicyAt } from '../../core/access/policy-git.ts';
@@ -214,6 +214,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   };
 
   if (lastCommit === headCommit && !versionMismatch && !versionNeverSet && !(importWorkingTree && hasWorkingTreeChanges) && !holdWork && !metafileBackfill && !discarded) {
+    if (workingTreePaths?.kept.length && !opts.dryRun) await settleWorkingTreePaths(engine, workingTreePaths, new Set());
     // #3068: the pull failed and nothing local advanced — this run imported
     // NOTHING and the remote may hold commits we could not fetch. Reporting
     // `up_to_date` here (and bumping the heartbeat below) is exactly the

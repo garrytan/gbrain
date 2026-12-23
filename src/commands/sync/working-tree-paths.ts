@@ -25,7 +25,7 @@ import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
 import { sourceDbOnlyVerdict } from '../../core/persistence/source-storage.ts';
 import { massReconcileAllowed, MASS_RECONCILE_RATIO, readSyncDeleteCaps, syncDeleteTrip } from '../../core/sync-reconcile.ts';
 import type { ImportResult, OnStored } from '../../core/import-file.ts';
-import type { SyncManifest } from '../../core/sync.ts';
+import { resolveSlugForPath, type SyncManifest } from '../../core/sync.ts';
 import { isConfirmedMissingError } from './uncheckable.ts';
 
 const recordKey = (sourceId: string) => `sync.working_tree_paths.${sourceId}`;
@@ -48,6 +48,7 @@ export interface WorkingTreePaths {
   readonly uncommitted: readonly string[];
   readonly renamed: ReadonlySet<string>;
   readonly checkout: string;
+  readonly dbOnly: (path: string) => boolean | 'unknown';
   record: PathRecord;
   /** Git-root path to the path the source's pages record. */
   readonly pagePath: (path: string) => string;
@@ -99,11 +100,15 @@ const pageRows = async (exec: Pick<BrainEngine, 'executeRaw'>, sourceId: string,
 const isLeft = (receipt: Receipt, page: Pick<PageRow, 'id' | 'revision'> | undefined | null): boolean => !!page && Number(page.id) === receipt.page && page.revision === receipt.revision;
 
 /**
- * Whether a path is in a `storage.db_only` folder of the Git root's or the source's gbrain.yml, `unknown` when one of them
- * cannot be read. Such a file is a local cache that Git ignores, and the database holds the only copy of its page.
+ * Whether a path is in a `storage.db_only` folder of the Git root's or the source's gbrain.yml, as a folder or as a slug under
+ * that root, `unknown` when one of them cannot be read. Such a file is a local cache that Git ignores, and the database holds
+ * the only copy of its page.
  */
-function dbOnlyFile(roots: ReadonlySet<string>, gitRoot: string, path: string, slug: string): boolean | 'unknown' {
-  const verdicts = [...roots].flatMap(root => [slug, relative(root, join(gitRoot, path)).split(sep).join('/').toLowerCase()].map(name => sourceDbOnlyVerdict(root, name)));
+function dbOnlyFile(roots: ReadonlySet<string>, gitRoot: string, path: string): boolean | 'unknown' {
+  const verdicts = [...roots].flatMap(root => {
+    const name = relative(root, join(gitRoot, path)).split(sep).join('/');
+    return [name.toLowerCase(), resolveSlugForPath(name)].map(slug => sourceDbOnlyVerdict(root, slug));
+  });
   return verdicts.includes(true) || (verdicts.includes('unknown') && 'unknown');
 }
 
@@ -112,7 +117,7 @@ export async function openWorkingTreePaths(engine: BrainEngine, input: {
   sourceId: string; gitRoot: string; sourceRoot: string; manifest: SyncManifest | null; selected: (path: string) => boolean; pagePath: (path: string) => string;
 }): Promise<WorkingTreePaths> {
   const { sourceId, gitRoot, sourceRoot, manifest, selected, pagePath } = input;
-  const roots = new Set([gitRoot, sourceRoot]);
+  const roots = new Set([gitRoot, sourceRoot]), dbOnly = (path: string) => dbOnlyFile(roots, gitRoot, path);
   const checkout = checkoutId(gitRoot), record = await readRecord(engine, sourceId);
   const dirty = new Set(manifest ? manifestPaths(manifest) : []);
   const present: string[] = [], gone: string[] = [], kept: string[] = [];
@@ -125,13 +130,13 @@ export async function openWorkingTreePaths(engine: BrainEngine, input: {
       if (there && inHead.has(path)) (isLeft(receipt, page) || (receipt.deleted && !page) ? present : kept).push(path);
       else if (there === false && !inHead.has(path)) {
         const ours = receipt.created && isLeft(receipt, page) && page!.source_path === pagePath(path) && (!page!.source_kind || page!.source_kind === 'code');
-        const dbOnly = ours && dbOnlyFile(roots, gitRoot, path, page!.slug);
-        if (dbOnly !== 'unknown') (ours && !dbOnly ? gone : kept).push(path);
+        const only = ours && dbOnly(path);
+        if (only !== 'unknown') (ours && !only ? gone : kept).push(path);
       }
     }
   }
   return { sourceId, gitRoot, present, gone, kept, uncommitted: [...dirty].filter(selected), renamed: new Set(manifest?.renamed.flatMap(rename => [rename.from, rename.to])),
-    checkout, record, pagePath, tracked: new Map(), undo: new Map(), receipts: new Map(), written: new Set() };
+    checkout, record, dbOnly, pagePath, tracked: new Map(), undo: new Map(), receipts: new Map(), written: new Set() };
 }
 
 /** The run undoes these: their writes re-check that the page is still what the receipt names. */
@@ -211,7 +216,8 @@ class PageChangedSinceImport extends Error {
 /**
  * Imports one file with its receipt or, for an undo, its check. An untracked file leaves a receipt only when this
  * checkout's writes made its page live: gbrain also writes files for pages the database already had (the `sync --full`
- * re-export, a saved idea), and losing such a file must not delete the page.
+ * re-export, a saved idea), and losing such a file must not delete the page. Nor does one in a `storage.db_only` folder leave
+ * any, so the page also stays when the folder is no longer declared.
  */
 export async function importWithReceipt(paths: WorkingTreePaths | null | undefined, pagePath: string, run: (onStored?: OnStored) => Promise<ImportResult>): Promise<ImportResult> {
   if (!paths) return run();
@@ -225,7 +231,7 @@ export async function importWithReceipt(paths: WorkingTreePaths | null | undefin
       const [page] = tracked ? await pageRows(tx, paths.sourceId, { slug }) : [];
       if (!tracked || !page || page.revision === before?.revision) return;
       const prior = paths.receipts.get(tracked.path) ?? paths.record[paths.checkout]?.[tracked.path];
-      const created = !base || !!base.deleted_at || (!!prior?.created && isLeft(prior, before));
+      const created = (tracked.inHead || paths.dbOnly(tracked.path) === false) && (!base || !!base.deleted_at || (!!prior?.created && isLeft(prior, before)));
       paths.receipts.set(tracked.path, tracked.inHead || created ? { page: Number(page.id), revision: page.revision, ...(created ? { created: true as const } : {}) } : null);
     });
   } catch (error) {
