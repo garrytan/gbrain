@@ -422,12 +422,12 @@ shasum -a 256 open-custody-backup.py
 ```
 
 The script that belongs to this guide has the SHA-256
-`273e0855bc59867dc90bb4e0372ce425ca112f07b3768a837af213a448a773f6`. **Save the script and this page with
+`9f5b93f8047d7ff5d82901d6b3d8110947d802f3a2ee7c382db6ab46850a70ba`. **Save the script and this page with
 your recovery key,** so you never depend on a download.
 
 **3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved
-when you made the backup. **Choose a folder on this computer's own disk, never on a network drive.** The script can't see who
-else can open it there.
+when you made the backup. **Choose a folder on this computer's own disk.** The script stops before it writes anything when others could
+read the files there whatever their permissions say, such as on a network disk. When it can't tell, it says so and goes on.
 
 **Run it only in a folder that nobody else can change,** such as one in your home folder, as above. The same goes for each
 folder that yours is in. Otherwise another user of the computer can make the readable files land in a different folder of
