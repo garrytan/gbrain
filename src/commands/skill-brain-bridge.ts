@@ -47,6 +47,7 @@ import { publicationEnabled, setSharedSkillPolicy } from '../core/shared-skills/
 import type { SharedSkillPolicy } from '../core/shared-skills/model.ts';
 import { resolverHome } from '../core/skills/resolver/paths.ts';
 import { PERSONAL_SKILLS_SOURCE_DEFAULT, SKILL_SOURCE_ID_RE } from '../core/skills/sync-bundle.ts';
+import { redactedErrorMessage } from '../core/audit/redact-connection-info.ts';
 
 export interface SkillBrainCallResult<T = Record<string, unknown>> {
   result: T;
@@ -224,7 +225,7 @@ export async function fetchKnownNamesFromBrain(
     return {
       ok: false,
       code: err instanceof OperationError ? err.code : 'no_brain',
-      message: err instanceof Error ? err.message : String(err),
+      message: redactedErrorMessage(err),
     };
   }
   try {
@@ -258,7 +259,7 @@ export async function fetchKnownNamesFromBrain(
     return {
       ok: false,
       code: err instanceof OperationError ? err.code : 'known_names_unavailable',
-      message: err instanceof Error ? err.message : String(err),
+      message: redactedErrorMessage(err),
     };
   } finally {
     await client.close();
