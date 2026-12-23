@@ -120,6 +120,7 @@ test/conversation-facts-oversized-sidecar.test.ts
 test/conversation-facts-purged-claim-7438.test.ts
 test/conversation-facts-soft-expire-10443.test.ts
 test/conversation-owner-guard-gst3216.test.ts
+test/conversation-reextract-facts.test.ts
 test/cycle-synthesize-reattach-batched-11044.test.ts
 test/cycle-synthesize-summary-derivation-10662.test.ts
 test/cycle-world-fence-rows.test.ts
@@ -497,6 +498,7 @@ test/fact-fence-adoption-exits.test.ts
 test/fact-fingerprint-corpus.test.ts
 test/fact-purge-lookup-timeout-6511.test.ts
 test/fact-reads-page-access.test.ts
+test/fact-words-indic-scripts-13236.test.ts
 test/facts-absorb-defer-contention-6991.test.ts
 test/facts-absorb-destination-doctor-6991.test.ts
 test/facts-absorb-refresh-fence-6991.test.ts
@@ -618,6 +620,7 @@ test/imessage-owned-folder.test.ts
 test/import-file-result-callback-gbra130.test.ts
 test/import-frontmatter-key-order-5158.test.ts
 test/import-inline-chunk-keep.test.ts
+test/import-keeps-file-bytes-13398.test.ts
 test/import-revision-concurrency.test.ts
 test/import-write-barrier.test.ts
 test/importer-trust-spoof-gst4056.test.ts
@@ -1026,6 +1029,7 @@ test/persistence-write-stall.test.ts
 test/persistence-writer-fences.test.ts
 test/pglite-leftover-proof-12630.test.ts
 test/pglite-timestamptz-utc-binding.test.ts
+test/phantom-redirect-residue-protection.test.ts
 test/physical-root-birth-tolerance-6501.test.ts
 test/physical-root-container-copy.test.ts
 test/physical-root-copied-brain-fix-7671.test.ts
@@ -1105,6 +1109,7 @@ test/remember-share-gst2243.test.ts
 test/remember-strict-held-gst2492.test.ts
 test/remote-bridge-errors.test.ts
 test/remote-round-trips-13054.test.ts
+test/remote-save-unreadable-facts.test.ts
 test/remove-link-strict-optional-13044.test.ts
 test/removed-text-stays-13300.test.ts
 test/rename-atom-lineage-7462.test.ts
@@ -1242,6 +1247,7 @@ test/sync-drain-write-capacity.test.ts
 test/sync-drift-history-gst3328.test.ts
 test/sync-drift-rescreen-progress-gst2515.test.ts
 test/sync-dry-run-drain-7167.test.ts
+test/sync-edited-rename-valve-13107.test.ts
 test/sync-exits-l4-6712.test.ts
 test/sync-extract-sparse-symlink-links-13032.test.ts
 test/sync-fence-trend-open-9646.test.ts

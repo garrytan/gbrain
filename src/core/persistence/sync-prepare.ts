@@ -36,6 +36,8 @@ import { sliceMemo } from './slice-memo.ts';
 import { foreignCheckout } from './git-durability-policy.ts';
 import { sealAfterTagsLost, tagsFileLost, takeLostTags } from './removed-tags.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
+import { keptImportFile, lacksTag, secretOnlyInRawText, withCheckoutLineEndings, type KeptImport } from './kept-import-file.ts';
+import { recordImportedFile } from './plain-directory-drift.ts';
 import { digest, sha256 } from './digest.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
 import { getWorktreeBinding } from './ownership.ts';
@@ -779,6 +781,20 @@ async function householdOwnerOf(engine: BrainEngine, authority: WriteRequest['au
   return async () => owner;
 }
 
+/** Whether nothing on this host commits the checkout (foreignCheckout), and the page's tags its file lost there (#13300). */
+async function foreignAndLostTags(unbounded: BrainEngine, engine: BrainEngine, row: WriteRequest, binding: Awaited<ReturnType<typeof getWorktreeBinding>>,
+  at: { root: string; path: string; commit: string; base: Snapshot; fileTags: readonly string[] }): Promise<{ foreign: boolean; lost: string[]; checked: boolean }> {
+  const { base } = at, foreign = await sliceMemo(unbounded, `foreign\0${row.source_id}`, () => foreignCheckout(engine, row.source_id, binding));
+  return { foreign, ...(foreign && base ? await tagsFileLost(engine, { ...at, base, sourceId: row.source_id, incarnation: row.source_incarnation }) : { lost: [], checked: foreign }) };
+}
+
+/** #13398: the note keeps its bytes; only what the page alone holds is added. An uncommitted file with a secret only its raw text shows stays for its owner to commit. */
+function importedFile(p: SyncIntent, content: string, input: KeptImport, rendered: Page): { kept: ReturnType<typeof keptImportFile>; canonicalFile: string | null } {
+  const kept = keptImportFile(Buffer.from(content), input);
+  if (typeof kept !== 'string' || (p.working && secretOnlyInRawText(kept, serializePageToMarkdown(rendered, input.tags)))) return { kept, canonicalFile: null };
+  return { kept, canonicalFile: p.lineEndingOnly ? withCheckoutLineEndings(kept, content, p.rawHash, input) : kept };
+}
+
 async function validateCompanyApproval(tx: BrainEngine, row: WriteRequest, p: SyncIntent): Promise<void> {
   if (!p.companyApproval) return;
   const [source] = await tx.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id=$1', [row.source_id]);
@@ -1004,8 +1020,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     parsed.compiled_truth = carried.body; parsed.timeline = carried.tail;
   }
   keepStoredStamps(parsed, base?.page);
-  const foreign = await sliceMemo(unbounded, `foreign\0${row.source_id}`, () => foreignCheckout(engine, row.source_id, binding));
-  const { lost: lostTags, checked: tagsChecked } = foreign && base ? await tagsFileLost(engine, { sourceId: row.source_id, incarnation: row.source_incarnation, root, path: p.path, commit: p.target, base, fileTags: ready.parsedPage.tags }) : { lost: [], checked: foreign };
+  const { foreign, lost: lostTags, checked: tagsChecked } = await foreignAndLostTags(unbounded, engine, row, binding, { root, path: p.path, commit: p.target, base, fileTags: ready.parsedPage.tags });
   const noop = ready.noop && !lostTags.length;
   const tags = [...new Set([...(base?.tags ?? []), ...ready.parsedPage.tags])].filter(tag => !lostTags.includes(tag)).sort();
   const renderedPage = { ...(base ? withoutBody(base.page) : { id: 0, source_id: row.source_id, created_at: new Date(), updated_at: new Date() }), ...ready.parsedPage } as Page;
@@ -1020,7 +1035,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   // #5409: a read-only mirror keeps its canonical metadata in the database only; its checkout stays the remote's bytes. GST-3743: so does every import of a checkout nothing on this host commits (foreignCheckout).
   enterClaimStep(clock, 'mirror_check', undefined, 'db');
   const databaseOnlyReason = overlay && dbOnly ? 'db_only' as const : overlay && await sourceMirrorReadOnly(engine, row.source_id) ? 'mirror_read_only' as const : foreign ? 'foreign_checkout' as const : undefined;
-  const canonicalFile = overlay && !databaseOnlyReason && writeThroughConfigured(await engine.getConfig('sync.write_through')) ? serializePageToMarkdown(renderedPage, tags) : null;
+  const { kept, canonicalFile } = overlay && !databaseOnlyReason && writeThroughConfigured(await engine.getConfig('sync.write_through')) ? importedFile(p, p.content, { sourcePath: p.sourcePath, slug: row.slug, page: ready.parsedPage, beforeOverlay: ready.beforeOverlay, tags, snapshot: base, activePack, infers: false }, renderedPage) : { kept: null, canonicalFile: null };
   const writeback = canonicalWritebackNeeded(row, p, p.content, canonicalFile);
   // A rename projects against the moved page (same id), so its pinned timeline rows carry over.
   enterClaimStep(clock, 'canonical_projections', undefined, 'db');
@@ -1083,6 +1098,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
         () => releaseHold(tx),
         async () => { if (final) await recordSyncImportProvenance(tx, { ...importProvenance, page_id: Number(final.page.id), revision: final.revision,
           ...syncDiskProvenance(writeback ? Buffer.from(canonicalFile) : syncDiskBytes(root, p.path!, Buffer.from(p.content!), p.rawHash), p.target) }); },
+        async () => { if (final && p.working && kept !== null && !writeback && lacksTag(Buffer.from(p.content!), tags)) await recordImportedFile(tx, row.source_id, row.source_incarnation, final.page.id, sha256(p.content!)); },
       ]);
       preparedImport.postimage = final;
       const writeState = applied.noop ? {} : await syncWriteState(tx, row, live?.page, installed?.segmented, applied.parsedPage?.frontmatter);

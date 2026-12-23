@@ -21,6 +21,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 bundle_id="io.gbrain.apple-helper"
 program="gbrain-apple-helper"
+reader="Contents/Helpers/gbrain-attachment-reader"
 app="$HOME/Applications/GBrain Helper.app"
 support="$HOME/Library/Application Support/GBrain Helper"
 keychain="$HOME/Library/Keychains/gbrain-helper-signing.keychain-db"
@@ -147,8 +148,9 @@ else
     die "the Swift build failed (last lines above). Nothing was installed." 1
   fi
   bin_dir="$(swift build -c release --package-path "$here" --show-bin-path)"
-  mkdir -p "$staged/Contents/MacOS" "$staged/Contents/Library/LaunchAgents"
+  mkdir -p "$staged/Contents/MacOS" "$staged/Contents/Helpers" "$staged/Contents/Library/LaunchAgents"
   cp "$bin_dir/$program" "$staged/Contents/MacOS/$program"
+  cp "$bin_dir/$program" "$staged/$reader"
   cp "$here/Bundle/Info.plist" "$staged/Contents/Info.plist"
   cp "$here/Bundle/$bundle_id.plist" "$staged/Contents/Library/LaunchAgents/$bundle_id.plist"
 fi
@@ -164,6 +166,12 @@ KEYCHAINS
 on_search_list=1
 security list-keychains -d user -s "$keychain" ${saved_keychains[@]+"${saved_keychains[@]}"}
 security unlock-keychain -p "$password" "$keychain"
+# The copy that reads attachments gets its own identifier and none of the app's entitlements.
+if [ -e "$staged/$reader" ] && ! limited codesign --force --keychain "$keychain" --sign "$leaf" --options runtime --timestamp=none \
+  --identifier "$bundle_id.attachment-reader" "$staged/$reader" 2>"$work/codesign.err"; then
+  cat "$work/codesign.err" >&2
+  die "codesign failed. Nothing was installed." 1
+fi
 if ! limited codesign --force --keychain "$keychain" --sign "$leaf" --options runtime --timestamp=none \
   --entitlements "$here/Bundle/$program.entitlements" "-r=designated => $requirement" "$staged" 2>"$work/codesign.err"; then
   cat "$work/codesign.err" >&2
@@ -228,6 +236,6 @@ General > Login Items & Extensions, and in the Privacy lists you allow it in. To
   3. rm -rf "$app"
   4. security delete-generic-password -s $bundle_id -a send-keys
      security delete-keychain "$keychain"
-  5. rm -rf "$support" ~/Library/Logs/$program.log
+  5. rm -rf "$support" ~/Library/Logs/$program.log ~/Library/Caches/$bundle_id.attachments
   6. tccutil reset All $bundle_id   (clears its Full Disk Access, Automation and Contacts grants)
 EOF
