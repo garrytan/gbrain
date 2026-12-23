@@ -207,6 +207,13 @@
       "learning_items.learning_items_state_check": "c CHECK ((state = ANY (ARRAY['pending'::text, 'kept'::text, 'undone'::text, 'answered'::text, 'expired'::text])))",
       "learning_items.learning_items_target_table_check": "c CHECK ((target_table = ANY (ARRAY['facts'::text, 'decide_proposals'::text, 'open_loops'::text, 'page_versions'::text, 'pages'::text])))",
       "learning_items.learning_items_target_uniq": "u UNIQUE (kind, target_table, target_id)",
+      "libraries.libraries_backend_check": "c CHECK ((backend = ANY (ARRAY['s3'::text, 'local'::text])))",
+      "libraries.libraries_library_slug_key": "u UNIQUE (library_slug)",
+      "libraries.libraries_pkey": "p PRIMARY KEY (library_id)",
+      "libraries.libraries_status_check": "c CHECK ((status = ANY (ARRAY['attached'::text, 'disconnected'::text])))",
+      "library_grants.library_grants_library_id_fkey": "f FOREIGN KEY (library_id) REFERENCES libraries(library_id) ON DELETE CASCADE",
+      "library_grants.library_grants_pkey": "p PRIMARY KEY (library_id, principal)",
+      "library_session_taint.library_session_taint_pkey": "p PRIMARY KEY (session_id, library_slug)",
       "link_edge_proposals.link_edge_proposals_a_to_page_id_fkey": "f FOREIGN KEY (a_to_page_id) REFERENCES pages(id) ON DELETE CASCADE",
       "link_edge_proposals.link_edge_proposals_b_to_page_id_fkey": "f FOREIGN KEY (b_to_page_id) REFERENCES pages(id) ON DELETE CASCADE",
       "link_edge_proposals.link_edge_proposals_ending_to_page_id_fkey": "f FOREIGN KEY (ending_to_page_id) REFERENCES pages(id) ON DELETE SET NULL",
@@ -1006,6 +1013,15 @@
       "learning_items": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
+      "libraries": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "library_grants": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "library_session_taint": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
       "link_edge_proposals": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
@@ -1628,6 +1644,9 @@
       "idx_files_page_id": "CREATE INDEX idx_files_page_id ON public.files USING btree (page_id)",
       "idx_files_source_id": "CREATE INDEX idx_files_source_id ON public.files USING btree (source_id)",
       "idx_ingest_log_source_type_created": "CREATE INDEX idx_ingest_log_source_type_created ON public.ingest_log USING btree (source_id, source_type, created_at DESC)",
+      "idx_libraries_status": "CREATE INDEX idx_libraries_status ON public.libraries USING btree (status)",
+      "idx_library_grants_principal_active": "CREATE INDEX idx_library_grants_principal_active ON public.library_grants USING btree (principal, library_id) WHERE (revoked_at IS NULL)",
+      "idx_library_session_taint_slug": "CREATE INDEX idx_library_session_taint_slug ON public.library_session_taint USING btree (library_slug, tainted_from_ts)",
       "idx_links_from": "CREATE INDEX idx_links_from ON public.links USING btree (from_page_id)",
       "idx_links_origin": "CREATE INDEX idx_links_origin ON public.links USING btree (origin_page_id)",
       "idx_links_source": "CREATE INDEX idx_links_source ON public.links USING btree (link_source)",
@@ -1715,6 +1734,10 @@
       "learning_items_pkey": "CREATE UNIQUE INDEX learning_items_pkey ON public.learning_items USING btree (id)",
       "learning_items_source_state_created_idx": "CREATE INDEX learning_items_source_state_created_idx ON public.learning_items USING btree (source_id, state, created_at)",
       "learning_items_target_uniq": "CREATE UNIQUE INDEX learning_items_target_uniq ON public.learning_items USING btree (kind, target_table, target_id)",
+      "libraries_library_slug_key": "CREATE UNIQUE INDEX libraries_library_slug_key ON public.libraries USING btree (library_slug)",
+      "libraries_pkey": "CREATE UNIQUE INDEX libraries_pkey ON public.libraries USING btree (library_id)",
+      "library_grants_pkey": "CREATE UNIQUE INDEX library_grants_pkey ON public.library_grants USING btree (library_id, principal)",
+      "library_session_taint_pkey": "CREATE UNIQUE INDEX library_session_taint_pkey ON public.library_session_taint USING btree (session_id, library_slug)",
       "link_edge_proposals_from_page_id_a_to_page_id_b_to_page_id__key": "CREATE UNIQUE INDEX link_edge_proposals_from_page_id_a_to_page_id_b_to_page_id__key ON public.link_edge_proposals USING btree (from_page_id, a_to_page_id, b_to_page_id, link_type, evidence_hash)",
       "link_edge_proposals_pkey": "CREATE UNIQUE INDEX link_edge_proposals_pkey ON public.link_edge_proposals USING btree (id)",
       "link_edge_proposals_status_idx": "CREATE INDEX link_edge_proposals_status_idx ON public.link_edge_proposals USING btree (source_id, status, created_at)",
@@ -3347,6 +3370,51 @@
           "13 decided_at timestamp with time zone/timestamptz NULL",
           "14 decided_by text/text NULL",
           "15 member_id text/text NULL"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "libraries": {
+        "columns": [
+          "1 library_id text/text NOT NULL",
+          "2 library_slug text/text NOT NULL",
+          "3 title text/text NOT NULL",
+          "4 backend text/text NOT NULL",
+          "5 endpoint text/text NULL",
+          "6 region text/text NULL",
+          "7 bucket text/text NULL",
+          "8 prefix text/text NOT NULL DEFAULT ''::text",
+          "9 local_path text/text NULL",
+          "10 credential_ref text/text NULL",
+          "11 adapter_id text/text NOT NULL",
+          "12 manifest_path text/text NULL",
+          "13 status text/text NOT NULL DEFAULT 'attached'::text",
+          "14 access_epoch bigint/int8 NOT NULL DEFAULT 1",
+          "15 disconnect_epoch bigint/int8 NOT NULL DEFAULT 0",
+          "16 active_snapshot_id text/text NULL",
+          "17 metadata_json jsonb/jsonb NOT NULL DEFAULT '{}'::jsonb",
+          "18 attached_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "19 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "20 disconnected_at timestamp with time zone/timestamptz NULL"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "library_grants": {
+        "columns": [
+          "1 library_id text/text NOT NULL",
+          "2 principal text/text NOT NULL",
+          "3 granted_by text/text NULL",
+          "4 granted_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "5 revoked_at timestamp with time zone/timestamptz NULL",
+          "6 revoked_by text/text NULL"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "library_session_taint": {
+        "columns": [
+          "1 session_id text/text NOT NULL",
+          "2 library_slug text/text NOT NULL",
+          "3 tainted_from_ts timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "4 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
