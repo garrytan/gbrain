@@ -12,7 +12,7 @@ important: security
 - A session counts as one conversation: an excluded word in any of its saved files keeps all of them out. They wait, unsent, and are read once the exclusions allow it. (#13603)
 - A page whose `derived_from` or `source_slug` names an excluded conversation gives no automatic facts either. If a note doesn't say what it was made from, gbrain can't tell, and it's used as before. (#13603)
 - If the exclusions can't be read, no text is sent for facts, and the page or session waits. (#13603)
-- Sessions that waited while `facts.extraction_enabled` was `false` go through the exclusions once it's on again. While it's off, session files that haven't been read are no longer deleted, and afterwards each one gets the full waiting time again. (#13603)
+- Sessions that waited while `facts.extraction_enabled` was `false` go through the exclusions once it's on again. While it's off, session files that haven't been read are no longer deleted, and afterwards each one gets the full waiting time again, counted from the first sweep that finds extraction on. On a machine where no sweep runs, they stay. (#13603)
 
 ### Added
 
