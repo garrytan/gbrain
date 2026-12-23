@@ -769,6 +769,7 @@
     "service_grants_invalid",
     "service_login_expired",
     "service_login_failed",
+    "service_login_not_enabled",
     "service_login_other_address",
     "service_not_connected",
     "service_not_granted",
