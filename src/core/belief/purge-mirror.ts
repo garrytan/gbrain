@@ -504,8 +504,8 @@ async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolea
   if (ledger) await bumpPurgeEpoch(tx, src);
   const fact = intent.scope === 'fact' ? await readReplayedFact(tx, intent) : null, tombstones = fact?.tombstones ?? intent.facts;
   const onPage = intent.scope === 'page' && intent.slug ? await replayedPage(tx, intent, ledger) : null;
-  // With nothing proven to be what was purged, what has the same words elsewhere (held writes, proposals, history) stays too.
-  const unknown = fact ? !fact.own.length && !fact.takes.length && (!intent.fresh || fact.maybe.length + fact.maybeTakes.length > 0) : !!onPage && !onPage.page && !intent.fresh;
+  // With nothing proven to be what was purged and something here that may be, what has the same words elsewhere (held writes, proposals, history) stays too.
+  const unknown = fact ? !fact.own.length && !fact.takes.length && fact.maybe.length + fact.maybeTakes.length > 0 : !!onPage?.similar.length && !intent.fresh;
   for (const f of tombstones) {
     await tx.insertFactPurge({ sourceId: src, visibility: f.visibility, subject: f.subject, factHash: f.fact_hash, requestId: intent.request, actor, reason: 'restore replay' });
   }

@@ -115,6 +115,7 @@ for (const kind of testBackends()) {
       await second.executeRaw('DELETE FROM facts WHERE id = $1', [gone]);
       for (const id of purged) await purgeFact(first, id);
       const result: PurgeReplayResult = await replay(second, archivedAt, await purgeLinesFromDatabase(first));
+      expect(await count(second, "timeline_entries WHERE summary = 'Own entry, fact gone'", [])).toBe(1);
       const later = await remember(second, 'Bob moved to the ground floor.', 'people/alice-example');
       expect(later).toBe(purged[1]!);
       await entry(later, 'Own entry, fact later');
