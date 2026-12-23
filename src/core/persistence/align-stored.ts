@@ -1,5 +1,6 @@
-import { withoutIndentation } from '../trim-body.ts';
-import { inferTypeFromPack, resolveParsedSubtype, type ParsedMarkdown } from '../markdown.ts';
+import type { Page } from '../types.ts';
+import { trimBody, withoutIndentation } from '../trim-body.ts';
+import { inferTypeFromPack, needsEmptyTimelineSentinel, resolveParsedSubtype, splitBody, type ParsedMarkdown } from '../markdown.ts';
 
 /**
  * Aligns a canonical file's parse with what its import over `stored` keeps (#1035, #5521): a file without an explicit
@@ -32,6 +33,18 @@ export function keepStoredFlushStart<T extends { compiled_truth: string; timelin
     if (typeof kept === 'string' && typeof file === 'string' && kept !== file && withoutIndentation(file) === (either ? withoutIndentation(kept) : kept)) parsed[region] = kept;
   }
   return parsed;
+}
+
+/**
+ * The stored page, then, when its body splits today, the stored page as today's parser reads its body. An import before
+ * v0.46.25.0 (#2225) kept a body's bare dated `## Timeline` section in compiled_truth with an empty timeline, and a file
+ * rendered from such a row before #7738 has no sentinel to keep it there, so today's parse of that unchanged file moves the
+ * section to the timeline. The text is the same, split at another line: a file that matches either reading holds the page.
+ */
+export function storedReadings<T extends Pick<Page, 'compiled_truth' | 'timeline'>>(page: T): T[] {
+  if ((page.timeline ?? '').trim() || !needsEmptyTimelineSentinel(page.compiled_truth)) return [page];
+  const split = splitBody(page.compiled_truth);
+  return [page, { ...page, compiled_truth: trimBody(split.compiled_truth), timeline: trimBody(split.timeline) }];
 }
 
 /** Sync's reading of a file over the stored page (sync-prepare.ts): the retype stamp, the subtype and the database-only stamps kept as `alignWithStored` keeps them; an explicit file type is otherwise read as written. */

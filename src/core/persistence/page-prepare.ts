@@ -11,9 +11,8 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { Page, PageVersion } from '../types.ts';
 import { importFromContent, verifyPageReadable, type ParsedPage } from '../import-file.ts';
-import { classifyImportHold, comparableFrontmatter, frontmatterBodyOffset, frontmatterHoldMessageWithoutKeys, needsEmptyTimelineSentinel, parseMarkdown, resolveParsedSubtype, splitBody, serializePageToMarkdown, resolveSourceLocalFilePath, type ParsedMarkdown, type ParseOpts } from '../markdown.ts';
-import { trimBody } from '../trim-body.ts';
-import { alignWithStored, keepStoredFlushStart, type FlushStart } from './align-stored.ts';
+import { classifyImportHold, comparableFrontmatter, frontmatterBodyOffset, frontmatterHoldMessageWithoutKeys, parseMarkdown, resolveParsedSubtype, serializePageToMarkdown, resolveSourceLocalFilePath, type ParsedMarkdown, type ParseOpts } from '../markdown.ts';
+import { alignWithStored, keepStoredFlushStart, storedReadings, type FlushStart } from './align-stored.ts';
 import { assertLargePageReplacement, emptyOverwriteRefusal } from './large-page-guard.ts';
 import { applyInference } from '../frontmatter-inference.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -309,17 +308,6 @@ export async function fileSnapshotDifference(engine: BrainEngine, slug: string, 
   if (!reading.inferred) return raw;
   const inferred = await difference(reading.content, true);
   return inferred.length < raw.length ? inferred : raw;
-}
-/**
- * The stored page, then, when its body splits today, the stored page as today's parser reads its body. An import before
- * v0.46.25.0 (#2225) kept a body's bare dated `## Timeline` section in compiled_truth with an empty timeline, and a file
- * rendered from such a row before #7738 has no sentinel to keep it there, so today's parse of that unchanged file moves the
- * section to the timeline. The text is the same, split at another line: a file that matches either reading holds the page.
- */
-function storedReadings<T extends Pick<Page, 'compiled_truth' | 'timeline'>>(page: T): T[] {
-  if ((page.timeline ?? '').trim() || !needsEmptyTimelineSentinel(page.compiled_truth)) return [page];
-  const split = splitBody(page.compiled_truth);
-  return [page, { ...page, compiled_truth: trimBody(split.compiled_truth), timeline: trimBody(split.timeline) }];
 }
 /**
  * #8109: the file a write publishes over a canonical file that differs from the database only in frontmatter, or null
