@@ -68,6 +68,7 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
   const run = createSyncRun(engine, {
     ckptPaths: ckpt.paths, onProgress: opts.onProgress, completedPaths: plan.completedPaths, checkpointEvery: plan.checkpointEvery, swept, sweptStorageInvalidKept,
   });
+  if (plan.storageInvalidFailures?.length) run.failedFiles.push(...plan.storageInvalidFailures);
   const start = Date.now();
 
   if (!pinPersisted) return await abortUnpersistedPin(run, plan);

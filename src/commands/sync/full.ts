@@ -128,7 +128,7 @@ export async function performFullSync(
   await moveHeldRenames(engine, holds, holdRoot, gitContextRoot, fullDbOnlyScope);
   const replayDbOnly = fullDbOnlyScope
     ? await replayFullSyncDbOnlyRenames(engine, { sourceId: opts.sourceId, gitContextRoot, syncScopeRoot, slugRootMode, headCommit, dbOnlyScope: fullDbOnlyScope, holds })
-    : { heldPaths: [], storageInvalidKept: 0 };
+    : { heldPaths: [], storageInvalidKept: 0, failedFiles: [] };
   // GBRA-217: a re-import of a source that already has pages reads its reasons from the whole history (a first sync creates
   // every page, so it archives no snapshot to annotate and runs no scan).
   const [known] = await engine.executeRaw<{ any: boolean }>('SELECT EXISTS (SELECT 1 FROM pages WHERE source_id = $1) AS any', [opts.sourceId ?? 'default']);
@@ -196,6 +196,7 @@ export async function performFullSync(
   // now has been resolved → clear it (resets its auto-skip streak); current
   // failures still climb their attempts.
   const fullSourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
+  if (replayDbOnly.failedFiles.length > 0) result.failures.push(...replayDbOnly.failedFiles);
   const fullFailureSet = new Set(result.failures.map(f => f.path));
   const holdScopePrefix = holdRoot !== syncScopeRoot ? relative(holdRoot, syncScopeRoot).replace(/\\/g, '/') : '';
   const holdUnreadable: UncheckablePath[] = holdScopePrefix
@@ -237,13 +238,14 @@ export async function performFullSync(
 
   let fullGate: Awaited<ReturnType<typeof applySyncFailureGate>>;
   try {
+    const hasStorageInvalidFailure = replayDbOnly.failedFiles.length > 0;
     fullGate = await applySyncFailureGate({
       sourceId: fullSourceId,
       failedFiles: result.failures,
       succeededPaths: fullSucceeded,
       commit: headCommit,
-      skipFailed: !company && opts.skipFailed === true,
-      ...(company ? { threshold: 0 } : {}),
+      skipFailed: !company && !hasStorageInvalidFailure && opts.skipFailed === true,
+      ...(company || hasStorageInvalidFailure ? { threshold: 0 } : {}),
       advance: advanceFull,
     });
   } catch (err) {

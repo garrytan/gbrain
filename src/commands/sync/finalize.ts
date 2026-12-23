@@ -41,13 +41,13 @@ import type { SyncPlan, SyncRun } from './sync-run.ts';
 
 export async function finishWithoutChanges(
   engine: BrainEngine,
-  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'lastCommit' | 'pin' | 'pullFailed' | 'ckpt' | 'malformedSkipped' | 'totalChanges' | 'holds' | 'gitlinks' | 'metafilePages' | 'workingTreeUncheckable' | 'storageInvalidKeptCount' | 'upgradeRechunk'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'lastCommit' | 'pin' | 'pullFailed' | 'ckpt' | 'malformedSkipped' | 'totalChanges' | 'holds' | 'gitlinks' | 'metafilePages' | 'workingTreeUncheckable' | 'storageInvalidKeptCount' | 'storageInvalidFailures' | 'upgradeRechunk'>,
   swept: number,
   sweptStorageInvalidKept = 0,
 ): Promise<SyncResult | undefined> {
   const { opts, company, gitContextRoot, lastCommit, pin, pullFailed, ckpt, malformedSkipped, totalChanges, metafilePages, upgradeRechunk } = plan;
   const storageInvalidKept = plan.storageInvalidKeptCount + sweptStorageInvalidKept;
-  if (totalChanges === 0) {
+  if (totalChanges === 0 && !(plan.storageInvalidFailures?.length)) {
     const rechunkPages = upgradeRechunk ? [...upgradeRechunk.pagesAffected] : [];
     const rechunkChunks = upgradeRechunk?.chunksCreated ?? 0;
     const rechunkPendingChars = upgradeRechunk?.pendingChars ?? 0;
@@ -435,7 +435,7 @@ export function buildExtractTreeFilter(
 
 async function applyBookmarkGate(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'anchorPath' | 'lastCommit' | 'pin' | 'ckpt' | 'filtered' | 'holds' | 'metafilePages' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts' | 'storageInvalidKeptCount'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'anchorPath' | 'lastCommit' | 'pin' | 'ckpt' | 'filtered' | 'holds' | 'metafilePages' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts' | 'storageInvalidKeptCount' | 'storageInvalidFailures'>,
   headVerificationSucceeded: boolean,
   extractSlugs: string[],
 ): Promise<{ done: SyncResult } | { gate: Awaited<ReturnType<typeof applySyncFailureGate>>; prefetchedTree?: MarkdownTree }> {
@@ -501,13 +501,14 @@ async function applyBookmarkGate(
 
   let gate: Awaited<ReturnType<typeof applySyncFailureGate>>;
   try {
+    const hasStorageInvalidFailure = (plan.storageInvalidFailures?.length ?? 0) > 0 || (run.storageInvalidKeptPaths.size > 0 && !(plan.holds?.active));
     gate = await applySyncFailureGate({
       sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID,
       failedFiles,
       succeededPaths: resolvedPaths,
       commit: pin,
-      skipFailed: !company && opts.skipFailed === true,
-      ...(company ? { threshold: 0 } : {}),
+      skipFailed: !company && !hasStorageInvalidFailure && opts.skipFailed === true,
+      ...(company || hasStorageInvalidFailure ? { threshold: 0 } : {}),
       // GBRA-130 A-18: files of this drain imported this run or banked by an
       // earlier run of it (an infra code on one file while others import goes
       // chronic, also across resumes) and the import breaker's verdict (a run

@@ -506,7 +506,7 @@ export async function importFromContent(
     if (parsed.type === 'household' || existing?.type === 'household' || existing?.frontmatter?.household_role !== undefined || parsed.frontmatter.household_role !== undefined) await (await import('./household/placement.ts')).householdWriteAdmission(engine, sourceId ?? 'default', slug, parsed, existing, opts.remote !== false, opts.householdOwner); if (parsed.type === 'rule' || existing?.type === 'rule') (await import('./rules/admission.ts')).ruleWriteAdmission(slug, parsed, existing);
     if (opts.prepare) opts.prepareFrontmatter?.(parsed);
     parsed.tags.sort();
-    const hash = contentHash({
+    let hash = contentHash({
       title: parsed.title,
       type: parsed.type,
       compiled_truth: parsed.compiled_truth,
@@ -610,6 +610,7 @@ export async function importFromContent(
       return { slug: identity.dupSlug, status: 'skipped', chunks: 0, parsedPage, ...fenceFields };
     }
     if (identity.kind === 'shared_id') {
+      if (identity.inheritLabelsFrom && !existing) { carryStoredDbOnlyLabels(parsed.frontmatter, identity.inheritLabelsFrom); hash = contentHash(parsedPage); }
       process.stderr.write(
         `[import] WARNING: ${opts.sourcePath ?? slug} shares frontmatter.id=${fmIdStr} with ${identity.dupSlug} ` +
         `but its content differs. Indexing both.\n`

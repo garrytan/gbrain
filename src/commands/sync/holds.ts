@@ -412,19 +412,33 @@ const UNREADABLE_RENAME = 'rename_identity_unreadable';
  * so subsequent edits, `sync --full`, and post-fix replays preserve identity and
  * DB-only privacy labels instead of publishing unlabelled copies.
  */
+export function storageInvalidRenameFailure(pair: { from: string; to: string; oldSlug?: string }): { path: string; error: string } {
+  return {
+    path: pair.to,
+    error: `${pair.to} (renamed from ${pair.oldSlug ?? pair.from}) could not be durably held while gbrain.yml's storage config is invalid or ambiguous about db_only (sync.holds=fail); fix gbrain.yml and sync again.`,
+  };
+}
+
+export async function isHeldRenameCurrent(engine: BrainEngine, sourceId: string, origin: SyncRename): Promise<boolean> {
+  const current = await currentPage(engine, sourceId, { id: origin.pageId });
+  return !!current && current.slug === origin.slug && current.revision === origin.revision;
+}
+
 export async function holdStorageInvalidRename(
   engine: BrainEngine,
   holds: LegacyHolds | null,
   input: { root: string; from: string; to: string; oldSlug?: string },
 ): Promise<boolean> {
   if (!holds?.active) return false;
-  const pending = owedRename(holds, input.to);
+  const chainedFrom = owedRename(holds, input.from);
+  const pending = owedRename(holds, input.to) ?? chainedFrom ?? pendingRename(holds, input.from, input.to);
   const page = pending
     ? undefined
     : input.oldSlug
       ? await currentPage(engine, holds.sourceId, { slug: input.oldSlug })
       : undefined;
   const renameFrom = pending ?? (page ? { sourcePath: input.from, slug: page.slug, pageId: page.id, revision: page.revision } : undefined);
+  if (chainedFrom && input.from !== input.to && !holds.gone.includes(input.from)) holds.gone.push(input.from);
   const filePath = fileUnderRoot(input.root, input.to);
   await recordLegacyHold(engine, holds, {
     path: input.to,
@@ -444,8 +458,14 @@ export async function holdStorageInvalidRenames(
   holds: LegacyHolds | null,
   root: string,
   pairs: ReadonlyArray<{ from: string; to: string; oldSlug?: string }>,
-): Promise<void> {
-  for (const pair of pairs) await holdStorageInvalidRename(engine, holds, { root, ...pair });
+): Promise<Array<{ path: string; error: string }>> {
+  const failed: Array<{ path: string; error: string }> = [];
+  for (const pair of pairs) {
+    if (!(await holdStorageInvalidRename(engine, holds, { root, ...pair }))) {
+      failed.push(storageInvalidRenameFailure(pair));
+    }
+  }
+  return failed;
 }
 
 export async function holdUnreadableRenames(engine: BrainEngine, holds: LegacyHolds, root: string, pairs: Array<{ from: string; to: string; cause: unknown }>): Promise<void> {

@@ -36,7 +36,7 @@ export type ImportIdentityDecision =
   | { kind: 'none' }
   | { kind: 'move'; dupSlug: string; dupSourcePath: string }
   | { kind: 'duplicate'; dupSlug: string }
-  | { kind: 'shared_id'; dupSlug: string }
+  | { kind: 'shared_id'; dupSlug: string; inheritLabelsFrom?: Record<string, unknown> }
   | { kind: 'shared_hash'; dupSlug: string };
 
 /**
@@ -76,11 +76,17 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
   if (!sameExternalId) return { kind: 'shared_hash', dupSlug: dup.slug };
   const sameContent = dupPage?.content_hash === input.hash || (!!dupPage && dupPage.title === input.body.title
     && dupPage.compiled_truth === input.body.compiled_truth && (dupPage.timeline ?? '') === input.body.timeline);
-  if (dupPage && dupSourcePath !== null && input.sourceRoot !== undefined && input.sourcePath !== undefined && dupSourcePath !== input.sourcePath
-    && await hasMoveEvidence(engine, input.sourceId, dupPage, dupSourcePath, input.slug, input.sourceRoot, input.sourcePath, sameContent, input.body.title, input.dbOnlyScope)) {
-    return { kind: 'move', dupSlug: dup.slug, dupSourcePath };
+  let evidence: 'move' | 'db_only_absent' | 'none' = 'none';
+  if (dupPage && dupSourcePath !== null && input.sourceRoot !== undefined && input.sourcePath !== undefined && dupSourcePath !== input.sourcePath) {
+    evidence = await classifyMoveEvidence(engine, input.sourceId, dupPage, dupSourcePath, input.slug, input.sourceRoot, input.sourcePath, sameContent, input.body.title, input.dbOnlyScope);
   }
-  return sameContent ? { kind: 'duplicate', dupSlug: dup.slug } : { kind: 'shared_id', dupSlug: dup.slug };
+  if (evidence === 'move') return { kind: 'move', dupSlug: dup.slug, dupSourcePath: dupSourcePath! };
+  if (sameContent) return { kind: 'duplicate', dupSlug: dup.slug };
+  return {
+    kind: 'shared_id',
+    dupSlug: dup.slug,
+    ...(evidence === 'db_only_absent' && dupPage?.frontmatter ? { inheritLabelsFrom: dupPage.frontmatter as Record<string, unknown> } : {}),
+  };
 }
 
 /**
@@ -95,22 +101,23 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
  *     a new note that reuses a deleted note's template id stays its own page,
  *     and an origin that is gone, not hidden by a sparse checkout or a symlink (#12406).
  */
-async function hasMoveEvidence(engine: BrainEngine, sourceId: string, dup: Page, dupSourcePath: string,
-  _destSlug: string, sourceRoot: string, sourcePath: string, sameContent: boolean, title: string, dbOnlyScope?: ClassicDbOnlyScope): Promise<boolean> {
+async function classifyMoveEvidence(engine: BrainEngine, sourceId: string, dup: Page, dupSourcePath: string,
+  _destSlug: string, sourceRoot: string, sourcePath: string, sameContent: boolean, title: string, dbOnlyScope?: ClassicDbOnlyScope): Promise<'move' | 'db_only_absent' | 'none'> {
   const origin = await recordedOrigin(engine, sourceId, dup, dupSourcePath);
   const incoming = pathUnderRoot(sourceRoot, sourcePath);
-  if (!origin || !incoming) return false;
-  if (existsSync(origin.file)) return canonicalPath(origin.file) === canonicalPath(incoming);
-  if (canonicalPath(origin.root) !== canonicalPath(sourceRoot)) return false;
+  if (!origin || !incoming) return 'none';
+  if (existsSync(origin.file)) return canonicalPath(origin.file) === canonicalPath(incoming) ? 'move' : 'none';
+  if (canonicalPath(origin.root) !== canonicalPath(sourceRoot)) return 'none';
   // #13034: an absent file under a declared storage.db_only or invalid-config
   // directory is the normal steady state of a DB-only page, never move evidence
-  // (real Git moves are replayed from Git diffs before import).
+  // (preserving the existing page from template-id hijacks). Still tag the
+  // absent protected origin so shared_id inherits stored privacy labels.
   const scope = await resolveSourceDbOnlyScope(engine, sourceId, origin.root, dbOnlyScope);
   if (scope && hasClassicDbOnlyConfig(scope) && classicDbOnlyVerdict(scope, dup.slug, { recordedPath: dupSourcePath }) !== false) {
-    return false;
+    return 'db_only_absent';
   }
-  if (sameContent) return true;
-  return (basename(dupSourcePath) === basename(sourcePath) || dup.title === title) && !classifyPreservedSourcePath(origin.root, dupSourcePath);
+  if (sameContent) return 'move';
+  return (basename(dupSourcePath) === basename(sourcePath) || dup.title === title) && !classifyPreservedSourcePath(origin.root, dupSourcePath) ? 'move' : 'none';
 }
 
 /**

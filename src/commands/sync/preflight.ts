@@ -313,17 +313,20 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   });
   if ('done' in delta) return delta;
   const { manifest, filtered, malformedSkipped, syncImportRoot, modePath, heldRenames, bytePaths, dbOnlyScope, storageInvalidKeptCount, storageInvalidRenames } = delta;
+  let storageInvalidFailures: Array<{ path: string; error: string }> = [];
   if (holds) {
     const touched = new Set([...filtered.added, ...filtered.modified, ...filtered.deleted, ...filtered.renamed.flatMap(r => [r.from, r.to])]);
     for (let i = holds.rescreen.length - 1; i >= 0; i--) if (touched.has(holds.rescreen[i]!)) holds.rescreen.splice(i, 1);
     await markUndoneRenames(engine, holds, syncImportRoot);
     if (!opts.dryRun) {
       await holdUnreadableRenames(engine, holds, syncImportRoot, heldRenames);
-      await holdStorageInvalidRenames(engine, holds, syncImportRoot, storageInvalidRenames);
+      storageInvalidFailures = await holdStorageInvalidRenames(engine, holds, syncImportRoot, storageInvalidRenames);
       await redecideUnreadableRenames(engine, holds, syncImportRoot, filtered, pair => redecideHeldRename(engine, gitContextRoot, pin,
         { ...pair, gitTo: sourceRootMode ? `${syncScopeRelPath}/${pair.to}` : pair.to }, { sourceId: holds.sourceId, sourcePathOf: scopeRel }));
     }
     applyHoldsToManifest(holds, filtered);
+  } else if (!opts.dryRun && storageInvalidRenames.length > 0) {
+    storageInvalidFailures = await holdStorageInvalidRenames(engine, null, syncImportRoot, storageInvalidRenames);
   }
   const totalChanges = filtered.added.length + filtered.modified.length + filtered.deleted.length + filtered.renamed.length + (holds?.rescreen.length ?? 0);
 
@@ -344,7 +347,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
       opts, company, repoPath, gitContextRoot, anchorPath, syncImportRoot, syncActivePack, lastCommit, headCommit, pin,
       pullFailed, ckpt, completedPaths, checkpointEvery, manifest, filtered, malformedSkipped, totalChanges,
       uncommittedDrift, inScope, scopeRel, excluded, syncScopeRelPath, isSelectedForRun, syncOpts, modePath, holds, gitlinks: bytePaths.gitlinks, metafilePages,
-      dbOnlyScope, storageInvalidKeptCount,
+      dbOnlyScope, storageInvalidKeptCount, ...(storageInvalidFailures.length > 0 ? { storageInvalidFailures } : {}),
       ...(importWorkingTree && workingTreeUncheckable.length > 0 ? { workingTreeUncheckable } : {}),
       ...(upgradeRechunk ? { upgradeRechunk } : {}),
     },
@@ -1275,7 +1278,7 @@ async function computeFilteredDelta(
   // #13034 (#7324/#8007 parity): protect db_only deletes/renames before working-tree valve.
   const dbOnlyScope: ClassicDbOnlyScope = { gitContextRoot, syncScopeRoot, slugRootMode };
   const { storageInvalidKeptCount, storageInvalidRenames } = !company
-    ? await applyPreflightDbOnlyProtection(engine, filtered, renameOriginInScope, opts.sourceId, dbOnlyScope, syncImportRoot, { lastCommit, pin })
+    ? await applyPreflightDbOnlyProtection(engine, filtered, renameOriginInScope, opts.sourceId, dbOnlyScope, syncImportRoot, { lastCommit, pin }, holds)
     : { storageInvalidKeptCount: 0, storageInvalidRenames: [] };
 
   // Working-tree mass-delete valve: merged working-tree deletes bypass the

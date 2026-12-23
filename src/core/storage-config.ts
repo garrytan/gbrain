@@ -1,6 +1,8 @@
-import { lstatSync, readFileSync } from 'fs';
-import { join } from 'path';
+import { existsSync, lstatSync, readFileSync } from 'fs';
+import { dirname, join, relative, resolve } from 'path';
 import yaml from 'js-yaml';
+import { relativeEscapesRoot } from './path-confine.ts';
+import { slugifyPath } from './sync.ts';
 
 /**
  * Storage tier configuration loaded from gbrain.yml.
@@ -415,9 +417,23 @@ export function isDbOnly(slug: string, config: StorageConfig): boolean {
  * `effectiveDbOnlyDirs`, issue #3766). Only declared dirs count: the
  * derive-phase defaults may be file-backed on some brains.
  */
+function stripLeadingSlash(value: string): string {
+  return value.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '');
+}
+
+function normalizedTierDir(dir: string): string {
+  return stripLeadingSlash(dir).normalize('NFC').toLowerCase();
+}
+
 function ignoredDbOnly(ignored: string[] | undefined, dbOnly: string[]): { ignored_db_only?: string[] } {
   const uncovered = (ignored ?? []).map((dir) => (dir.endsWith('/') ? dir : dir + '/'))
-    .filter((dir) => !dbOnly.some((declared) => dir.toLowerCase() === declared.toLowerCase() || matchesTierDir(dir.toLowerCase(), declared.toLowerCase())));
+    .filter((dir) => {
+      const nd = normalizedTierDir(dir);
+      return !dbOnly.some((declared) => {
+        const dec = normalizedTierDir(declared);
+        return nd === dec || (dec.length > 0 && matchesTierDir(nd, dec));
+      });
+    });
   return uncovered.length ? { ignored_db_only: uncovered } : {};
 }
 
@@ -426,7 +442,12 @@ function ignoredDbOnly(ignored: string[] | undefined, dbOnly: string[]): { ignor
  * db_only dir, `unknown` under an ignored deprecated `supabase_only` dir that db_only does not cover, false otherwise.
  */
 function matchesDeclaredTierDir(slug: string, dir: string): boolean {
-  return matchesTierDir(slug.normalize('NFC').toLowerCase(), dir.normalize('NFC').toLowerCase());
+  const cleanSlug = stripLeadingSlash(slug).normalize('NFC').toLowerCase();
+  const cleanDir = normalizedTierDir(dir);
+  if (!cleanDir.endsWith('/')) return false;
+  if (matchesTierDir(cleanSlug, cleanDir)) return true;
+  const slugDir = slugifyPath(cleanDir);
+  return slugDir.length > 0 && matchesTierDir(cleanSlug, `${slugDir}/`);
 }
 
 export function dbOnlyVerdict(slug: string, config: StorageConfig | null): boolean | 'unknown' {
@@ -464,25 +485,67 @@ export function hasUnresolvedDbOnlyDeclaration(repoPath: string, config: Storage
  *   - `'unknown'`: `gbrain.yml` is unreadable/dangling symlink, overlapping, unresolved, or ambiguous (`ignored_db_only`)
  *   - `false`: not database-only
  */
+function findEnclosingGitRoot(startDir: string): string {
+  let cursor = resolve(startDir);
+  while (true) {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- startDir is resolved and '.git' is a constant probe
+    if (existsSync(join(cursor, '.git'))) return cursor;
+    const parent = dirname(cursor);
+    if (parent === cursor) return resolve(startDir);
+    cursor = parent;
+  }
+}
+
+function mergeWriteVerdict(a: boolean | 'unknown', b: boolean | 'unknown'): boolean | 'unknown' {
+  if (a === true || b === true) return true;
+  return a === 'unknown' || b === 'unknown' ? 'unknown' : false;
+}
+
+function evalWriteVerdictAtRoot(root: string, candidates: readonly string[]): boolean | 'unknown' {
+  let config: StorageConfig | null;
+  try {
+    config = loadStorageConfig(root);
+    if (hasUnresolvedDbOnlyDeclaration(root, config)) return 'unknown';
+  } catch {
+    return 'unknown';
+  }
+  let verdict: boolean | 'unknown' = false;
+  for (const cand of candidates) {
+    if (!cand) continue;
+    verdict = mergeWriteVerdict(verdict, dbOnlyVerdict(cand, config));
+    if (verdict === true) return true;
+  }
+  return verdict;
+}
+
 export function storageWriteVerdict(
   repoPath: string | null | undefined,
   slug: string,
   relPath?: string | null,
 ): boolean | 'unknown' {
   if (typeof repoPath !== 'string' || repoPath.length === 0) return false;
-  let config: StorageConfig | null;
-  try {
-    config = loadStorageConfig(repoPath);
-    if (hasUnresolvedDbOnlyDeclaration(repoPath, config)) return 'unknown';
-  } catch {
-    return 'unknown';
+  const cleanSlug = stripLeadingSlash(slug);
+  const cleanRel = relPath ? stripLeadingSlash(relPath) : '';
+  const resolvedRoot = resolve(repoPath);
+  const localCandidates = [cleanSlug, ...(cleanRel ? [cleanRel] : [])];
+  let verdict = evalWriteVerdictAtRoot(resolvedRoot, localCandidates);
+  if (verdict === true) return true;
+
+  const gitRoot = findEnclosingGitRoot(resolvedRoot);
+  if (gitRoot !== resolvedRoot) {
+    const rawPrefix = relative(gitRoot, resolvedRoot);
+    const prefix = rawPrefix.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (prefix && !relativeEscapesRoot(rawPrefix)) {
+      const prefixSlash = `${prefix}/`;
+      const lowerPrefix = prefixSlash.normalize('NFC').toLowerCase();
+      const hasPrefix = (v: string) => v.normalize('NFC').toLowerCase().startsWith(lowerPrefix);
+      const gitCandidates: string[] = [];
+      if (cleanRel) gitCandidates.push(`${prefixSlash}${cleanRel}`);
+      if (cleanSlug) gitCandidates.push(hasPrefix(cleanSlug) ? cleanSlug : `${prefixSlash}${cleanSlug}`);
+      verdict = mergeWriteVerdict(verdict, evalWriteVerdictAtRoot(gitRoot, gitCandidates));
+    }
   }
-  const bySlug = dbOnlyVerdict(slug, config);
-  if (bySlug === true || !relPath) return bySlug;
-  const cleanRel = relPath.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '');
-  const byPath = cleanRel ? dbOnlyVerdict(cleanRel, config) : false;
-  if (byPath === true) return true;
-  return bySlug === 'unknown' || byPath === 'unknown' ? 'unknown' : false;
+  return verdict;
 }
 
 /**
@@ -539,9 +602,9 @@ function yamlStorageDisagrees(content: string, config: StorageConfig | null): bo
   const yGitTracked = extractYamlStringDirs(storage.git_tracked);
   if (yDbOnly === null || ySupaOnly === null || yDbTracked === null || yGitTracked === null) return true;
   const hasCanonical = storage.db_tracked !== undefined || storage.db_only !== undefined;
-  const effectiveTracked = new Set(hasCanonical ? yDbTracked : yGitTracked);
+  const effectiveTracked = new Set((hasCanonical ? yDbTracked : yGitTracked).map(normalizedTierDir));
   for (const dir of hasCanonical ? yDbOnly : ySupaOnly) {
-    if (effectiveTracked.has(dir)) return true;
+    if (effectiveTracked.has(normalizedTierDir(dir))) return true;
   }
   const resolvedDbOnly = new Set((config?.db_only ?? []).map(withTrailingSlash));
   const resolvedIgnored = new Set((config?.ignored_db_only ?? []).map(withTrailingSlash));
