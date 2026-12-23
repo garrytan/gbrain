@@ -1367,7 +1367,7 @@
         {
           "category": "ops",
           "elapsed_ms": "<volatile>",
-          "message": "RLS enabled on 222/222 public tables",
+          "message": "RLS enabled on 225/225 public tables",
           "name": "rls",
           "priority": "p0",
           "status": "ok"
@@ -1426,7 +1426,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "1708 column(s) verified against live schema",
+          "message": "1738 column(s) verified against live schema",
           "name": "schema_columns",
           "priority": "hygiene",
           "status": "ok"
@@ -1434,7 +1434,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "All 222 table(s) the applied migrations create exist.",
+          "message": "All 225 table(s) the applied migrations create exist.",
           "name": "schema_missing_tables",
           "priority": "p0",
           "status": "ok"
@@ -4461,6 +4461,19 @@
         },
         {
           "category": "brain",
+          "details": {
+            "docs": "docs/guides/libraries.md#doctor"
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "No external reference libraries attached on this brain.",
+          "name": "libraries",
+          "priority": "hygiene",
+          "readiness_state": "not_applicable",
+          "severity": "info",
+          "status": "ok"
+        },
+        {
+          "category": "brain",
           "elapsed_ms": "<volatile>",
           "message": "Every fact line on 0 facts page(s) carries a date.",
           "name": "facts_undated_lines",
@@ -4641,7 +4654,7 @@
         {
           "category": "brain",
           "elapsed_ms": "<volatile>",
-          "message": "No retrieval-affecting files changed in working tree.",
+          "message": "1 retrieval-affecting file(s) changed since HEAD: src/core/operations.ts. Re-run `gbrain eval run-all` after committing these changes.",
           "name": "eval_drift",
           "priority": "hygiene",
           "status": "ok"

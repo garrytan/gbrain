@@ -965,8 +965,7 @@ async function rescopeClientWith(engine: BrainEngine, clientId: string, parsed: 
   console.log(`OAuth client ${parsed.dryRun ? 'grant preview' : 'rescoped'}: ${result.after.clientName} (${clientId})`);
   console.log(`  Revision: ${result.before.revision} -> ${result.after.revision}`);
   printClientGrantAxes(result.after, parsed.dryRun ? result.before : undefined);
-  for (const line of moved.notices ?? []) console.log(line);
-  for (const line of readsChangeLines(reads, result.before.readShared === true, result.after.readShared === true, `--client ${clientId}`)) console.log(line);
+  for (const line of [...moved.notices ?? [], ...readsChangeLines(reads, result.before.readShared === true, result.after.readShared === true, `--client ${clientId}`)]) console.log(line);
   if (bound) console.log(bindingLine(bound, parsed.dryRun));
   console.log('Restrictions apply on the next request. Added scopes require a new access token; the client secret is unchanged.');
 }

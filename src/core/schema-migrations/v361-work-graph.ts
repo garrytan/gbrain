@@ -6,8 +6,8 @@ import { WORK_GRAPH_SCHEMA_SQL } from '../work-graph/schema.ts';
 //
 // The work graph: ten work_* tables that record who owns a piece of work, what
 // proves it, and what blocks it. src/core/work-graph/schema.ts describes each.
-export const v360: Migration = {
-  version: 360,
+export const v361: Migration = {
+  version: 361,
   name: 'work_graph',
   idempotent: true,
   sql: WORK_GRAPH_SCHEMA_SQL,

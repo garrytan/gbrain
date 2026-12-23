@@ -2,7 +2,7 @@
  * Work graph core rules and the narrow work MCP server.
  *
  * Verifies:
- *   - v360 schema migration & zero brain-page storage (pages count stays 0)
+ *   - v361 schema migration & zero brain-page storage (pages count stays 0)
  *   - Every hard denial, in an AGENT_OPERATOR_v1 error envelope
  *   - Official @modelcontextprotocol/sdk Client + StdioClientTransport interop (invalid_union === 0)
  *   - Shared src/mcp/dispatch.ts blocks work_* tokens (alone or with read) from memory ops & suppresses _meta.brain_hot_memory

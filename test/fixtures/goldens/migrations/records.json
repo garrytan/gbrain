@@ -5975,10 +5975,10 @@
       {
         "handler": "absent",
         "idempotent": true,
-        "name": "work_graph",
+        "name": "libraries",
         "sql": {
-          "length": 9681,
-          "sha256": "2e30ed2be6cb1621501b6bfbaa9bf7d759023f9e724bc5cb08e126e7b27ac13e"
+          "length": 2259,
+          "sha256": "8f62f6f463ea43c421d680e80a74c4a0a961f2cde346cbe0a32005f56741df1b"
         },
         "sqlFor": "absent",
         "transaction": "absent",

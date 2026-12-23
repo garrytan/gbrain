@@ -352,7 +352,9 @@ for (const kind of testBackends()) {
         const minted = await mintLegacyToken(engine, { name: `token-${++n}`, scopes: ['read', 'write'], takesHolders: ['alice-example'], sourceGrant: ['default', 'board-example'], readShared: true });
         const rescope = (more: Partial<Parameters<typeof rescopeLegacyToken>[1]>) => rescopeLegacyToken(engine, { target: { id: minted.id }, reset: [], refreshOperations: false, allNew: false, dryRun: false, json: false, ...more });
         await rescope({ operations: ['search', 'get_page'], privatePages: 'granted_sources', privateFacts: 'granted_sources' });
+        await expect(rescope({ operations: ['work_get_status'] })).rejects.toThrow('operations_unavailable');
         await rescope({ scopes: ['work_read'] });
+        expect((await rescope({ operations: ['work_get_status'], dryRun: true })).after.operations).toEqual(['work_get_status']);
         const { after } = await rescope({ scopes: ['read', 'write'] });
         expect(after).toEqual({ sources: [], takesHolders: ['alice-example'], operations: ['search', 'get_page'] });
         expect(await reach(minted.token)).toMatchObject({ page: false });

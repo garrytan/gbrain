@@ -1,5 +1,5 @@
 /**
- * Transactional GBrain Work Graph schema (v360).
+ * Transactional GBrain Work Graph schema (v361).
  *
  * A work item is named by its project and objective_id together: two projects may
  * use the same id for different work. Every row about a work item is tied to that
