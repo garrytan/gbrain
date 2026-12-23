@@ -979,6 +979,7 @@ src/core/persistence/sync-stop-class.ts	execute_raw	1
 src/core/persistence/sync-streamed.ts	execute_raw	1
 src/core/persistence/sync-tail-record.ts	execute_raw	3
 src/core/persistence/sync-tail.ts	execute_raw	2
+src/core/persistence/sync-undone-rename.ts	execute_raw	1	#13015: one read of the deleted page and the renamed one, whether the file only goes back to its deleted page; moves with the persistence engine-sql conversion
 src/core/persistence/sync-waivers.ts	execute_raw	8
 src/core/persistence/sync-window.ts	execute_raw	2
 src/core/persistence/takes-prepare.ts	execute_raw	9

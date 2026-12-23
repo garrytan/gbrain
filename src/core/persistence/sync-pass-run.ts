@@ -19,6 +19,7 @@ import type { DowngradedRename } from '../sync.ts';
 import { purgedSlug } from '../page-state/rename-alias.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
 import { hasExactPageAccessRestriction, isMarkdownTombstoneRenamePath } from './sync-rename-tombstone.ts';
+import { undoesRename } from './sync-undone-rename.ts';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
@@ -450,6 +451,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     const held = await matchHeldRename(entry);
     const matched = held ? null : await matchLiveRename(entry);
     if (!held && !matched) return { status: 'none' };
+    if (await undoesRename(engine, level, tombstoneId, (held?.renameFrom ?? held?.renameHeld ?? matched?.gone ?? matched?.deferred)!.pageId!)) return { status: 'none' };
     if (matched?.deferred) return { status: 'deferred', origin: matched.deferred, reserved: matched.reserved };
     if (held) {
       if (await hasExactPageAccessRestriction(engine, level.sourceId, slug, purgedSlug(slug, tombstoneId))) {

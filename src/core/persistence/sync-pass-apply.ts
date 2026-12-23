@@ -65,6 +65,7 @@ import { confirmedSyncDelta, confirmRenameIdentities, explicitIdVeto, frontmatte
 import { buildDetachedWorkingTreeManifest } from '../sync-delta.ts';
 import type { DowngradedRename, SyncManifest } from '../sync.ts';
 import { isMarkdownTombstoneRenamePath, tombstoneAccessRuleMessage } from './sync-rename-tombstone.ts';
+import { undoesRename } from './sync-undone-rename.ts';
 import { applyHeldDeletions, newHeldDeletionState, type HeldDeletionState } from './sync-held-deletions.ts';
 
 /** Legacy pages the sweep screens per pass after the incarnation's first full round (design §2.7, [estimated]). */
@@ -437,7 +438,7 @@ async function resolveTombstoneRenameTargets(
   for (const gone of leavingByPath.values()) for (const oid of new Set(gone.state.record?.blobOids ?? [])) {
     const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]);
   }
-  const hasLiveHeldRename = async (entry: ShadowPath): Promise<boolean> => {
+  const hasLiveHeldRename = async (entry: ShadowPath, tombstoneId?: number | null): Promise<boolean> => {
     if (!level.heldRenames.length) return false;
     const heldAt = (path: string | undefined) => path === undefined ? undefined : level.heldRenames.find(row => row.path === path)?.rename;
     const held = heldAt(entry.path) ?? heldAt((await readPassGitRenames(engine, level)).map?.get(entry.path)?.from);
@@ -447,7 +448,11 @@ async function resolveTombstoneRenameTargets(
     if (syncOriginPath(origin.page.source_path) !== syncOriginPath(held.sourcePath)) return false;
     const rawId = (origin.page.frontmatter as Record<string, unknown> | null)?.id;
     const fmId = typeof rawId === 'string' ? rawId : typeof rawId === 'number' || typeof rawId === 'boolean' ? String(rawId) : null;
-    return !explicitIdVeto(incomingId(discovery, named(entry)), fmId);
+    return !explicitIdVeto(incomingId(discovery, named(entry)), fmId) && !(tombstoneId != null && await undoesRename(engine, level, tombstoneId, held.pageId));
+  };
+  const undoes = async (candidate: TombstoneCandidate, originPath: string) => {
+    const livePageId = leavingByPath.get(originPath)?.pageId;
+    return candidate.tombstoneId != null && livePageId != null && await undoesRename(engine, level, candidate.tombstoneId, livePageId);
   };
   const claimedOrigins = new Set<string>();
   const isEligibleCandidate = (candidate: TombstoneCandidate): boolean => {
@@ -529,11 +534,11 @@ async function resolveTombstoneRenameTargets(
     for (const candidate of group) {
       if (!isEligibleCandidate(candidate)) continue;
       const { entry } = candidate;
-      if (await hasLiveHeldRename(entry)) { await applyMatch(candidate); continue; }
+      if (await hasLiveHeldRename(entry, candidate.tombstoneId)) { await applyMatch(candidate); continue; }
       if (!leavingByPath.size) continue;
       const inexact = gitMap?.get(entry.path);
       if (inexact && leavingByPath.has(inexact.from) && !claimedOrigins.has(inexact.from)) {
-        await applyMatch(candidate, inexact.from);
+        if (!await undoes(candidate, inexact.from)) await applyMatch(candidate, inexact.from);
         continue;
       }
       unmatched.push(candidate);
@@ -543,7 +548,7 @@ async function resolveTombstoneRenameTargets(
       if (!isEligibleCandidate(candidate)) continue;
       const { entry } = candidate;
       const exact = leavingAt.get(entry.state.level ?? '') ?? [];
-      if (exact.length === 1 && !claimedOrigins.has(exact[0]!.path) && (twinsAt.get(entry.state.level) ?? 0) === 1) {
+      if (exact.length === 1 && !claimedOrigins.has(exact[0]!.path) && (twinsAt.get(entry.state.level) ?? 0) === 1 && !await undoes(candidate, exact[0]!.path)) {
         const reserved = gitReservedDest.get(exact[0]!.path);
         if (!reserved || reserved === entry.path || losingClaimPaths.has(reserved)) await applyMatch(candidate, exact[0]!.path);
         else deferredReserved.push({ candidate, originPath: exact[0]!.path, reserved });
