@@ -128,7 +128,7 @@ for (const backend of testBackends()) {
       for (const made of ['reports/open', 'reports/closed']) await unmanagedWhile(engine, true, async () => recordDerivationInputs(engine, { table: 'pages', id: await id(made), sourceId: 'default' },
         [{ table: 'pages', id: await id(PLAN) }, { table: 'pages', id: await id('notes/second') }]));
       const mine = await call(brain, 'delete_page', { slug: PLAN });
-      expect(mine.made_from_it).toEqual({ count: 2, pages: ['reports/closed', 'reports/open'], note: 'Pages gbrain made from it stay until you delete it for good.', delete_for_good: `gbrain delete ${PLAN} --purge --source-id default` });
+      expect(mine.made_from_it).toEqual({ count: 2, pages: ['reports/closed', 'reports/open'], note: 'Pages gbrain made from it stay until you delete it for good.', delete_for_good: `gbrain delete ${PLAN} --purge --source-id default --expected-revision ${await revisionOf(engine, PLAN)}` });
       const theirs = await ask('delete_page', { slug: 'notes/second', request_id: randomUUID(), expected_revision: await revisionOf(engine, 'notes/second') });
       expect(JSON.parse(theirs).made_from_it).toMatchObject({ count: 1, pages: ['reports/open'] });
       expect(theirs).not.toContain('closed');

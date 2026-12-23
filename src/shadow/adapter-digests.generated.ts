@@ -225,7 +225,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/op-checkpoint.ts", "3d5acbd6bf2b5c6a16346d3cce68aaf22ea13df4d2fcab572f92209dadf4ef89"],
 
-  ["store-members/open-loops.ts", "199680af0160445904cdc2d96ee8e8f5f47147eebb5ee2a245c43c4402a67d30"],
+  ["store-members/open-loops.ts", "69ac29cd2ed16035bd702fb54045819adc58358a4edb904c60dd5b568c79b721"],
 
   ["store-members/origin-purge-reads.ts", "a926c8d3c093c5f1d4857d073f4745dba6413b64e1635b0efc68a1d6d63de5c0"],
 

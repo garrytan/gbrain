@@ -14,8 +14,9 @@ import { federatedSearchScope } from './context.ts';
 
 const LISTED = 20;
 
-/** The command that deletes the page for good; it runs only on the brain's own machine. */
-export const purgeCommand = (sourceId: string, slug: string): string => `gbrain delete ${shellQuote(slug)} --purge --source-id ${shellQuote(sourceId)}`;
+/** The command that deletes this deletion for good, on the brain's own machine; it refuses once the page was restored or saved again. */
+export const purgeCommand = (sourceId: string, slug: string, revision: unknown): string =>
+  `gbrain delete ${shellQuote(slug)} --purge --source-id ${shellQuote(sourceId)}${typeof revision === 'string' ? ` --expected-revision ${shellQuote(revision)}` : ''}`;
 
 export interface MadeFromPage { count: number; pages: string[]; more?: true }
 
@@ -53,5 +54,5 @@ export async function withMadeFromPage(ctx: OperationContext, sourceId: string, 
   const result = await run();
   if (!slug || (result.status !== 'soft_deleted' && result.status !== 'purged')) return result;
   if (result.status === 'purged') return { ...result, made_from_it: { ...before, note: 'The pages gbrain made from it are hidden. Events copied to other pages and pages that name it as their source stay.' } };
-  return { ...result, made_from_it: { ...await made(), note: 'Pages gbrain made from it stay until you delete it for good.', delete_for_good: purgeCommand(sourceId, slug) } };
+  return { ...result, made_from_it: { ...await made(), note: 'Pages gbrain made from it stay until you delete it for good.', delete_for_good: purgeCommand(sourceId, slug, result.revision) } };
 }

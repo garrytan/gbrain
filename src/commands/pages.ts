@@ -140,7 +140,7 @@ Subcommands:
                                     purge is not supported). Cascades to chunks/links/edges.
                                     Asks first: a TTY prompt, --yes, or exit 3 with the
                                     consent payload. Preview with --dry-run --json.
-                                    Mirror of the autopilot purge phase. On a managed brain a
+                                    Nothing deletes them on its own. On a managed brain a
                                     page whose purge failed ${PURGE_PARK_LIMIT} times is parked;
                                     --retry-parked tries each parked page once more.
   prune-history <slug> | --prefix <p> | --type <t> | --all [--source <id>]
