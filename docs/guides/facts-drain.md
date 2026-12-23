@@ -11,7 +11,15 @@ job that extracts the page's facts with a chat model. A Postgres brain runs
 those jobs on its job worker (`gbrain jobs supervisor`). If no worker runs them
 there, `gbrain dream` warns in its `facts_drain` line once a job has waited
 longer than `GBRAIN_QUEUE_NO_WORKER_WARN_HOURS` (default 1) with no job started
-in that time, and names the fix: `gbrain jobs supervisor start`. A PGLite brain has no
+in that time, and names the fix: `gbrain jobs supervisor start`. A sync or
+connector run inside a long-lived process such as `gbrain serve` queues its jobs
+only when something will run them. With no job worker registered on this host (or
+on PGLite with `GBRAIN_SWEEP=0`), that process extracts the facts itself.
+Closing it mid-extraction does not lose them. Each page stays recorded as
+pending, and the next `gbrain dream` or PGLite drain queues it again. A later
+sync of unchanged files does not. Text stored without extraction
+(`gbrain sync --no-extract`, `gbrain import`) is never queued this way. A PGLite
+brain has no
 background worker, so gbrain runs them inside the processes that already own
 the brain:
 
@@ -47,8 +55,19 @@ delegated sync. The cycle phase runs once per cycle. Each run takes one job at
 a time with a short pause between jobs, so foreground MCP calls interleave
 with it.
 
+When a sync or a connector run inside that serve queues jobs, one extra drain
+starts about 5 seconds later instead of waiting for the next check, so those
+facts usually land within a minute. The spend caps below apply to it too.
+
 On shutdown the in-flight job is stopped and returned to the queue without
-counting an attempt.
+counting an attempt. If its model call had already been sent, the next run sends
+it once more, because the answer was lost with the process. That is one
+automatic extraction retry per page version, under the usual provider retries and
+spend caps. If that repeat is also cut off, or the process was killed outright
+(`kill -9`, power loss) during a call, the page is held instead of paid for
+again, and `gbrain doctor --only facts_extraction_health` names it with the
+`gbrain jobs retry <id>` that releases it. Editing the page's tags or timeline
+does not release it; saving new text does.
 
 ## Spend caps
 

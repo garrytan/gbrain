@@ -2,8 +2,10 @@ name: Apple helper
 
 # Builds and tests the macOS helper under apple/helper/ (Swift), then runs the
 # headless signing probe (apple/helper/scripts/signing-probe.sh), whose answer
-# lands in the job summary. Not a required check, and kept out of test.yml so
-# full-suite reuse is unchanged for every other change. Uses no secrets.
+# lands in the job summary, then installs the signed app and reads made-up
+# attachments through it (apple/helper/scripts/attachment-e2e.sh). Not a
+# required check, and kept out of test.yml so full-suite reuse is unchanged for
+# every other change. Uses no secrets.
 
 on:
   pull_request:
@@ -30,7 +32,7 @@ jobs:
   helper:
     name: Apple helper (macOS 26)
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: apple/helper
@@ -83,3 +85,14 @@ jobs:
           mv "$RUNNER_TEMP/kept-password" "$password_file"
           bash apple/helper/scripts/install.sh --repair
           [ "$(designated)" = "$first" ]
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        working-directory: .
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Attachment reading, end to end
+        timeout-minutes: 20
+        working-directory: .
+        run: bash apple/helper/scripts/attachment-e2e.sh

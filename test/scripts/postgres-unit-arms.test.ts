@@ -7,13 +7,14 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ARM_SHARD_BUDGET_MS, ARM_SHARDS, ARM_STEP_TIMEOUT_MS, ARM_TEST_COMMAND, ARM_WORKERS,
   armMakespan, armShards, armWeights, mineArmWeights, parseArmsList, readArmsList,
 } from '../../scripts/postgres-unit-arms.ts';
+import { keepsBothSides } from '../../scripts/postgres-side-files.ts';
 import { computeQuantile } from '../../scripts/sharding.ts';
 import { withEnv } from '../helpers/with-env.ts';
 
@@ -64,7 +65,7 @@ describe('postgres-unit-arms list', () => {
     const shards = Array.from({ length: ARM_SHARDS }, (_, i) => i + 1);
     expect(job).toContain(`shard: [${shards.join(', ')}]`);
     expect(job).toContain(`Unit-lane PostgreSQL arms \${{ matrix.shard }}/${ARM_SHARDS}`);
-    expect(job).toContain(`run: bun scripts/postgres-unit-arms.ts run \${{ matrix.shard }} ${ARM_SHARDS}\n`);
+    expect(job).toContain(`run: bun scripts/postgres-unit-arms.ts run \${{ matrix.shard }} ${ARM_SHARDS} --skip-repeated-pglite\n`);
     expect(job).toMatch(new RegExp(`- name: Require PostgreSQL arms of unit-lane suites\\n\\s+timeout-minutes: ${ARM_STEP_TIMEOUT_MS / 60_000}\\n`));
     const ports = [...job.matchAll(/ports: \['(\d+):5432'\]/g)].map(m => m[1]);
     const urls = [...job.matchAll(/postgres:\/\/gbrain_test:gbrain_test@127\.0\.0\.1:(\d+)\/gbrain_test/g)].map(m => m[1]);
@@ -84,13 +85,17 @@ describe('postgres-unit-arms list', () => {
     }
   });
 
-  test('the job runs both arms: the unit shards skip *.slow.test.ts, so it is the only GitHub lane for the PGLite side of listed slow suites', () => {
-    const slow = readArmsList(REPO).files.filter(f => f.endsWith('.slow.test.ts'));
-    expect(slow.length).toBeGreaterThan(0);
-    expect(readFileSync(join(REPO, 'scripts', 'run-unit-shard.sh'), 'utf8')).toContain("-not -name '*.slow.test.ts'");
+  test('the job leaves out a PGLite side only with --skip-repeated-pglite, and the unit or serial lane runs every listed file', () => {
     const workflow = readFileSync(join(REPO, '.github', 'workflows', 'persistence-validation.yml'), 'utf8');
     const job = workflow.slice(workflow.indexOf('  unit-postgres-arms:'), workflow.indexOf('\n  invariants:'));
     expect(job).not.toContain('--postgres-only');
+    const lane = (script: string, ...args: string[]) => {
+      const r = spawnSync('bash', [join(REPO, 'scripts', script), ...args], { encoding: 'utf8', cwd: REPO });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout.trim().split('\n').map(f => f.trim().replace(/^\.\//, ''));
+    };
+    const elsewhere = new Set([...lane('test-shard.sh', '--dry-run-list', '1', '1'), ...lane('run-serial-tests.sh', '--dry-run-list')]);
+    expect(readArmsList(REPO).files.filter(f => !elsewhere.has(f))).toEqual([]);
   });
 
   test('a shard\'s makespan is the busiest worker when each takes the next heaviest file as it frees up', () => {
@@ -235,6 +240,29 @@ test('${name}', async () => {
     }
   }, 60_000);
 
+  test('--skip-repeated-pglite runs the PostgreSQL side alone only for a file whose tests have one engine each', () => {
+    const loop = (body: string) => `import { test, expect } from 'bun:test';\nconst testBackends = () => ['postgres'];\n${body}\n`;
+    const saw = "console.log('saw ' + JSON.stringify({ backend: process.env.GBRAIN_TEST_BACKEND ?? '' }));";
+    const root = scratchRepo({
+      'test/a.test.ts': loop(`for (const kind of testBackends()) test(kind, () => { ${saw} });`),
+      'test/b.test.ts': loop(`const seen = new Map();\nfor (const kind of testBackends()) test(kind, () => { seen.set(kind, 1); ${saw} });\ntest('engines agree', () => expect(seen.size).toBe(testBackends().length));`),
+      'test/c.test.ts': probe('c'),
+    });
+    try {
+      copyFileSync(join(REPO, 'scripts', 'postgres-side-files.ts'), join(root, 'scripts', 'postgres-side-files.ts'));
+      symlinkSync(join(REPO, 'node_modules'), join(root, 'node_modules'));
+      const r = spawnSync(process.execPath, [join(root, 'scripts', 'postgres-unit-arms.ts'), 'run', '1', '1', '--skip-repeated-pglite'], {
+        cwd: root, encoding: 'utf8', env: { ...process.env, GBRAIN_ARM_DATABASE_URLS: 'postgres://one/db', GBRAIN_TEST_BACKEND: undefined },
+      });
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain('3 files, 1 workers, 1 on the PostgreSQL side only');
+      const backends = Object.fromEntries([...r.stdout.matchAll(/::group::(\S+)\n[\s\S]*?saw (\{.*\})/g)].map(m => [m[1]!, JSON.parse(m[2]!).backend]));
+      expect(backends).toEqual({ 'test/a.test.ts': 'postgres', 'test/b.test.ts': '', 'test/c.test.ts': '' });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   test('GBRAIN_ARM_TIMINGS_OUT writes sorted per-file timings on green shards, omits on failure, and scrubs env vars from child tests', () => {
     const envProbe = (extra = '') => `import { test, expect } from 'bun:test';
 test('env', () => {
@@ -272,4 +300,29 @@ test('env', () => {
       rmSync(failRoot, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+describe('keepsBothSides', () => {
+  const read = (file: string) => keepsBothSides(readFileSync(join(REPO, file), 'utf8'), file);
+
+  test('a file whose tests each run on one engine may leave its PGLite side to the unit lane', () => {
+    expect(keepsBothSides("for (const kind of testBackends()) describe(kind, () => { test('a', () => {}); });")).toBeNull();
+    expect(keepsBothSides("const kinds = testBackends();\ndescribe.each(kinds)('%s', kind => { test('a', () => {}); });\ntest('no engine', () => {});")).toBeNull();
+  });
+
+  test('a test that could see both engines keeps both sides', () => {
+    expect(keepsBothSides("test('a', async () => { for (const kind of testBackends()) await run(kind); });")).toContain('outside a module-level loop');
+    expect(keepsBothSides("const kinds = testBackends();\nfor (const kind of kinds) test(kind, () => {});\ntest.skipIf(kinds.length < 2)('agree', () => {});")).toContain('outside a module-level loop');
+    expect(keepsBothSides("const seen: Record<string, number> = {};\nfor (const kind of testBackends()) test(kind, () => { seen[kind] = 1; });")).toContain("which both engines' tests share");
+    expect(keepsBothSides("import { parityArms } from './harness.ts';\nconst { parityTest } = parityArms(testBackends());")).toBe('uses the engine-parity harness');
+    expect(keepsBothSides('const url = process.env.DATABASE_URL;')).toBe('has no testBackends() loop');
+  });
+
+  test('every listed suite that compares the engines keeps both sides', () => {
+    const files = readArmsList(REPO).files;
+    const compares = files.filter(f => /parityArms\(|\bbackends\.length\b|includes\('pglite'\) && \w+\.includes\('postgres'\)/i.test(readFileSync(join(REPO, f), 'utf8')));
+    expect(compares.length).toBeGreaterThan(250);
+    expect(compares.filter(f => read(f) === null)).toEqual([]);
+    for (const file of ['test/code-edges-parity.test.ts', 'test/vector-embedding-parity.test.ts', 'test/ingest-pages-updated-validation.test.ts']) expect(read(file), file).not.toBeNull();
+  });
 });
