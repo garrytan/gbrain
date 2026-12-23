@@ -80,6 +80,8 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
   const empty = { fromCommit: null, toCommit: '', modified: 0, deleted: 0, renamed: 0, chunksCreated: 0, embedded: 0, pagesAffected: [] };
   serr(`[sync] ${root} is a plain directory, not a Git checkout, so sync imports its files into source ${sourceId}; a file removed from it keeps its page.`);
   const { runImport, collectSyncableFiles, ImportAbortError } = await import('../import.ts');
+  // #13297: a caller's deadline stops the import where a cancel would, so it ends partial instead of overrunning its slice.
+  const signal = composeAbortSignals(opts.signal, opts.deadlineAtMs === undefined ? undefined : AbortSignal.timeout(Math.max(0, opts.deadlineAtMs - Date.now())));
   const firstSync = (await engine.getSource(sourceId))?.last_sync_at == null;
   if (opts.dryRun) {
     const partialExport = firstSync ? incompleteExportRefusal(root) : null;
@@ -91,8 +93,6 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
     if (unreadable.report() > 0) return { ...empty, status: 'blocked_by_failures', added: files.length, failedFiles: unreadable.failures.length };
     return { ...empty, status: 'dry_run', added: files.length };
   }
-  // #13297: a caller's deadline stops the import where a cancel would, so it ends partial instead of overrunning its slice.
-  const signal = composeAbortSignals(opts.signal, opts.deadlineAtMs === undefined ? undefined : AbortSignal.timeout(Math.max(0, opts.deadlineAtMs - Date.now())));
   const keyless = tryLoadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
   let result: Awaited<ReturnType<typeof runImport>>;
   try {

@@ -27,8 +27,8 @@ const STOP_TIMEOUT_MS = 2_000;
 const QUESTION_BEAT_MS = 10_000;
 
 export async function maybeHostSourceSync(args: string[], config: GBrainConfig, owner: ResidentOwner, brainId: string): Promise<boolean> {
-  const call = async (params: Record<string, unknown>, timeoutMs = POLL_TIMEOUT_MS) => {
-    const answer = await maybeDelegateLocalAdministration('writer_source_sync', params, config, { timeoutMs });
+  const call = async (params: Record<string, unknown>, timeoutMs = POLL_TIMEOUT_MS, unless?: AbortSignal) => {
+    const answer = await maybeDelegateLocalAdministration('writer_source_sync', params, config, { timeoutMs, unless });
     if (!answer.handled) throw ownerGone(args);
     return answer.result as Record<string, unknown>;
   };
@@ -40,7 +40,7 @@ export async function maybeHostSourceSync(args: string[], config: GBrainConfig, 
   if (start.hosted !== true) return false;
   process.stderr.write(`[sync] Running inside the registered ${engineLabel(owner.engine)} owner (PID ${owner.holder.pid}), which holds this brain.\n`);
   const { renderSyncRefusals } = await import('../cli/commands/sync.ts');
-  await renderSyncRefusals(args, () => follow(args, owner, params => call({ run_id, ...params }, params.action === 'stop' ? STOP_TIMEOUT_MS : undefined)));
+  await renderSyncRefusals(args, () => follow(args, owner, (params, unless) => call({ run_id, ...params }, params.action === 'stop' ? STOP_TIMEOUT_MS : undefined, unless)));
   return true;
 }
 
@@ -55,19 +55,21 @@ async function hosts(owner: ResidentOwner): Promise<boolean> {
   }
 }
 
-async function follow(args: string[], owner: ResidentOwner, send: (params: Record<string, unknown>) => Promise<Record<string, unknown>>): Promise<void> {
+async function follow(args: string[], owner: ResidentOwner, send: (params: Record<string, unknown>, unless?: AbortSignal) => Promise<Record<string, unknown>>): Promise<void> {
+  const interrupt = new AbortController();
   let interrupted = false, stopped = false, asking = false;
   // The first Ctrl-C stops the run and waits for what it reports; at the question, or a second time, it ends this process.
   const onSigint = () => {
     if (interrupted) process.exit(130);
     interrupted = true;
+    interrupt.abort();
     const told = send({ action: 'stop' }).then(() => { stopped = true; }, () => undefined);
     if (asking) void told.then(() => process.exit(130));
   };
   process.on('SIGINT', onSigint);
   // SIGTERM, SIGHUP and the hard deadline's own exit end this process at once, as they end a direct connector sync. An
   // owner too busy to take the stop sees that this process is gone.
-  const release = registerCleanup('hosted-source-sync', async () => { await send({ action: 'stop' }).catch(() => undefined); });
+  const release = registerCleanup('hosted-source-sync', async () => { interrupt.abort(); await send({ action: 'stop' }).catch(() => undefined); });
   try {
     let after = 0, committed = 0, progressed = 0;
     for (;;) {
@@ -75,7 +77,8 @@ async function follow(args: string[], owner: ResidentOwner, send: (params: Recor
       try {
         // A stop the owner was too busy to take is sent again before the next poll.
         if (interrupted && !stopped) { await send({ action: 'stop' }); stopped = true; }
-        poll = await send({ action: 'poll', after }) as unknown as SourceSyncPoll;
+        // The first poll starts the run, so one still waiting for room when Ctrl-C comes is not sent before the stop.
+        poll = await send({ action: 'poll', after }, stopped ? undefined : interrupt.signal) as unknown as SourceSyncPoll;
       } catch (error) {
         // The owner had no room for the call for as long as it could wait, and the run goes on there.
         if (refusedAttempt(error)) continue;
