@@ -48,12 +48,14 @@ export interface ExactIdentityStatementOpts {
   probes: ExactIdentityProbes;
   /** Every probe and every returned page stays inside these sources. */
   sourceIds: string[];
-  /** The page's type must match; an empty filter matches nothing. */
-  types: EntityTypeFilter;
+  /** The page's type must match; an empty filter matches nothing. Left out, a page of any type is a candidate. */
+  types?: EntityTypeFilter;
   /** Untrusted caller: quarantined and (with excludePrivate) private pages are never candidates. */
   remote?: { excludePrivate: boolean };
   /** Probe only the email arms (the owner identity proves a page by its email alone, so title matches never take the limit). */
   emailsOnly?: boolean;
+  /** Compare stored addresses without regard to case: `emails` are lowercase, and each page with an `email` / `emails` key is read. */
+  anyCaseEmails?: boolean;
   /** Internal write-path callers (contact identity linking) include needs_rederive pages so links are not dropped. */
   includeMarked?: boolean;
   /** Owner identity resolution (#10936): also project copy-stub pointers and entity_identities links. */
@@ -91,14 +93,17 @@ function emailArms(sourceIds: string[], emails: string[]): SqlFragment[] {
   ]).map((shape) => sqlFragment`SELECT p.id FROM pages p WHERE p.source_id = ANY(${sourceIds}::text[]) AND p.frontmatter @> ${shape}`);
 }
 
-/** One arm per key (`phone`, `phones`): a scalar or a list, each element reduced to its digits. */
-function phoneArms(sourceIds: string[], digits: string[]): SqlFragment[] {
-  return (['phone', 'phones'] as const).map((key) => sqlFragment`SELECT p.id FROM pages p
+/** One arm per key, a scalar or a list: each element, reduced by `value`, equals one of `wanted`. */
+function valueArms(sourceIds: string[], keys: readonly string[], value: SqlFragment, wanted: string[]): SqlFragment[] {
+  return keys.map((key) => sqlFragment`SELECT p.id FROM pages p
        CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(p.frontmatter->${key}::text) = 'array'
          THEN p.frontmatter->${key}::text ELSE jsonb_build_array(p.frontmatter->${key}::text) END) v(value)
        WHERE p.source_id = ANY(${sourceIds}::text[]) AND p.frontmatter ? ${key}::text
-         AND regexp_replace(v.value, '[^0-9]', '', 'g') = ANY(${digits}::text[])`);
+         AND ${value} = ANY(${wanted}::text[])`);
 }
+
+const phoneArms = (sourceIds: string[], digits: string[]) =>
+  valueArms(sourceIds, ['phone', 'phones'], sqlFragment`regexp_replace(v.value, '[^0-9]', '', 'g')`, digits);
 
 export function exactIdentityStatement(opts: ExactIdentityStatementOpts): { text: string; params: unknown[] } {
   const { probes, sourceIds } = opts;
@@ -112,7 +117,8 @@ export function exactIdentityStatement(opts: ExactIdentityStatementOpts): { text
     arms.push(sqlFragment`SELECT p.id FROM page_aliases a JOIN pages p ON p.source_id = a.source_id AND p.slug = a.slug
        WHERE a.source_id = ANY(${sourceIds}::text[]) AND a.alias_norm = ANY(${probes.aliasKeys}::text[])`);
   }
-  arms.push(...emailArms(sourceIds, probes.emails));
+  if (!opts.anyCaseEmails) arms.push(...emailArms(sourceIds, probes.emails));
+  else if (probes.emails.length) arms.push(...valueArms(sourceIds, ['email', 'emails'], sqlFragment`lower(btrim(v.value))`, probes.emails));
   if (!opts.emailsOnly && probes.phones?.length) arms.push(...phoneArms(sourceIds, probes.phones));
   if (!arms.length) arms.push(sqlFragment`SELECT p.id FROM pages p WHERE false`);
   const privacy = opts.remote?.excludePrivate ? trustedSql(` AND ${privatePagesFilterForCaller('p')}`) : sqlFragment``;
@@ -129,8 +135,8 @@ export function exactIdentityStatement(opts: ExactIdentityStatementOpts): { text
       FROM cand JOIN pages p ON p.id = cand.id
      WHERE p.deleted_at IS NULL${opts.includeMarked ? sqlFragment`` : sqlFragment`
        AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}`}
-       AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived IS NOT TRUE)
-       AND ${entityTypePredicateSql('p', opts.types)}${remote}
+       AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived IS NOT TRUE)${opts.types ? sqlFragment`
+       AND ${entityTypePredicateSql('p', opts.types)}` : sqlFragment``}${remote}
      ORDER BY p.source_id COLLATE "C", p.slug COLLATE "C"
      LIMIT ${opts.limit}::int`);
 }

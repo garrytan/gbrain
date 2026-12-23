@@ -95,9 +95,28 @@ decisions. One extractor, three projections per item:
 The person page a loop points at may live in another source than the mail:
 on a federated brain the Gmail source holds the threads while
 `people/<slug>` lives in `default`. Both detectors resolve the counterparty
-in the mail's own source first and then across sources by identity only:
-the exact email address as an alias of one page in one other source, or an
-`entity_identities` group whose canonical member sits elsewhere. A display
+in the mail's own source first and then across sources by identity only. In
+the mail's own source the address decides: the promise goes to the one page
+that has it in `email`, `emails` or `aliases`. Several pages count as one when
+they are one person's: you confirmed them as one (`gbrain dedupe confirm`), or
+one contact was saved twice, with exactly the same name, an address of their
+own on both (not `team@` or `support@`) and nothing that contradicts it. Pages
+you recorded as different people (`gbrain dedupe reject`), also before a rename
+or a merge, never do. When it is unclear, the promise goes to nobody. A
+contact you marked as not a person (`ignore` in `gbrain dedupe decide`) gets
+no promises. A shared mailbox such as `home@` on one person's page doesn't take
+the promises of someone who has a page of their own. The name is used only when no
+address was given and only one person has it, however it is accented or
+punctuated, so of two contacts called Alex
+Example each gets their own promises, and a stranger who signs "Robin" never
+lands on the card of the Robin you know. A promise that matches nobody keeps
+the address or the name it was given, and `gbrain waiting` shows it. When a
+later mail names someone else for the same promise, by another address or only
+by a name, the loop takes that person as a whole and its link to the first one
+goes away. A remote reader that cannot open the person's page
+sees the address in `open_loops` and no person in `learned`. Across
+sources a page is found by the exact email address as an alias of one page in
+one other source, or an `entity_identities` group whose canonical member sits elsewhere. A display
 name alone never crosses a source and a tie stays unresolved, so a loop is
 either attached to a real page or carries no counterparty page at all. The
 loop row records which source that page is in (`counterparty_source_id`),

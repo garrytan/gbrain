@@ -32,7 +32,7 @@ import { isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
 import { hasBulkCategory } from './gmail-categories.ts';
 import { isExcludedByLabels, loadLoopsExclusionPolicy, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { bareAddress, hasExcludedGmailPageLabel, isExcludedGmailMessage, isUnsentGmailDraft, type GmailMessageMeta, type GmailThreadData } from './types.ts';
-import { resolveCounterparty, type ResolvedCounterparty } from './counterparty.ts';
+import { givenAddress, ownSourceCounterparty, resolveCounterparty, type OwnSourceMatch, type ResolvedCounterparty } from './counterparty.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { deriveTrust } from '../trust/taint.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput } from '../trust/derived-gate.ts';
@@ -352,6 +352,8 @@ interface ExistingThreadLoop {
   dedup_key: string;
   quote: string | null;
   last_activity_at: string | Date | null;
+  counterparty_slug: string | null;
+  counterparty_source_id: string;
 }
 
 function toEpochMs(value: string | Date | null | undefined): number {
@@ -361,7 +363,8 @@ function toEpochMs(value: string | Date | null | undefined): number {
 
 async function loadThreadLlmLoops(engine: BrainEngine, sourceId: string, threadId: string, forUpdate = false): Promise<ExistingThreadLoop[]> {
   const rows = await engine.executeRaw<ExistingThreadLoop>(
-    `SELECT id, loop_type, status, dedup_key, evidence->0->>'quote' AS quote, last_activity_at FROM open_loops
+    `SELECT id, loop_type, status, dedup_key, evidence->0->>'quote' AS quote, last_activity_at,
+            counterparty_slug, COALESCE(counterparty_source_id, source_id) AS counterparty_source_id FROM open_loops
       WHERE source_id = $1 AND thread_id = $2 AND detector = 'llm_extract'
         AND loop_type IN ('commitment_owed_by_me', 'commitment_owed_to_me', 'decision_pending')
       ORDER BY (status = 'open') DESC, id${forUpdate ? ' FOR UPDATE' : ''}`,
@@ -418,6 +421,23 @@ interface PendingLoopLink {
   rel: 'owes_to' | 'awaiting_reply_from';
 }
 
+/** A passing database error retries the job; any other is logged, and the caller goes on without the answer. */
+function throwIfPassing(err: unknown, doing: string, failed: string): void {
+  const code = (err as { code?: unknown })?.code;
+  if (!transientDatabaseFailure(err) && !transientInterruption(err) && !(typeof code === 'string' && DOOR_TRANSIENT_CODES.has(code))) {
+    console.warn(`[loops_extract] ${failed} (${typeof code === 'string' ? code : err instanceof Error ? err.name : 'error'}): ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
+    return;
+  }
+  throw new LoopsExtractRetryableError('fact_transient',
+    `loops_extract: a passing database error (${typeof code === 'string' ? code : 'transient'}) while ${doing} — retryable`);
+}
+
+/** The slug, when the fact writer's own resolver reads it back as the same page; null when it would pick another (`people/a.b` reads as `people/a-b`). */
+async function factEntity(engine: BrainEngine, sourceId: string, slug: string): Promise<string | null> {
+  const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
+  return (await resolveEntitySlugWithSource(engine, sourceId, slug))?.slug === slug ? slug : null;
+}
+
 async function projectCommitmentFact(
   engine: BrainEngine,
   opts: {
@@ -449,36 +469,50 @@ async function projectCommitmentFact(
     const { writeSingleFact } = await import('../facts/write-single.ts');
     return (await writeSingleFact(engine, opts.sourceId, { ...fact, derivation: opts.derivation, gate, remote: false })).id;
   } catch (err) {
-    const code = (err as { code?: unknown })?.code;
-    if (transientDatabaseFailure(err) || transientInterruption(err) || (typeof code === 'string' && DOOR_TRANSIENT_CODES.has(code))) {
-      throw new LoopsExtractRetryableError('fact_transient',
-        `loops_extract: a passing database error (${typeof code === 'string' ? code : 'transient'}) while saving a commitment fact of ${opts.slug} — retryable`);
-    }
-    console.warn(`[loops_extract] fact projection failed slug=${opts.slug} source=${opts.sourceId}` +
-      ` (${typeof code === 'string' ? code : err instanceof Error ? err.name : 'error'}): ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`);
+    throwIfPassing(err, `saving a commitment fact of ${opts.slug}`, `fact projection failed slug=${opts.slug} source=${opts.sourceId}`);
     return null;
   }
 }
 
+const linkRel = (loopType: LoopType): PendingLoopLink['rel'] => loopType === 'commitment_owed_by_me' ? 'owes_to' : 'awaiting_reply_from';
+
+/** The edge a promise stands for, as one comparable key; null when it names no page. */
+const loopEdge = (row: ExistingThreadLoop): string | null => row.counterparty_slug && JSON.stringify([linkRel(row.loop_type), row.counterparty_source_id, row.counterparty_slug]);
+
+/** Takes this extractor's edge to a person a promise has left, unless another promise of the thread still names them. */
+async function dropLeftLoopLinks(tx: BrainEngine, sourceId: string, slug: string, before: readonly ExistingThreadLoop[], after: readonly ExistingThreadLoop[]): Promise<void> {
+  const named = new Set(after.map(loopEdge));
+  for (const row of before) {
+    if (!row.counterparty_slug || named.has(loopEdge(row))) continue;
+    await tx.removeLink(slug, row.counterparty_slug, linkRel(row.loop_type), 'google-loops', { fromSourceId: sourceId, toSourceId: row.counterparty_source_id });
+  }
+}
+
+/** Under the thread's row locks, and only while a promise still names the person: a newer read may have moved it since this one committed. */
 async function writePendingLoopLinks(
   engine: BrainEngine,
   sourceId: string,
   slug: string,
+  threadId: string,
   links: readonly PendingLoopLink[],
 ): Promise<void> {
   for (const link of links) {
     try {
-      await engine.addLink( // gbrain-allow-direct-insert: loops-extract writes its own provenance-tagged edges (link_source google-loops); auto-link reconciliation never manages these
-        slug,
-        link.counterparty.slug,
-        link.context,
-        link.rel,
-        'google-loops',
-        undefined,
-        undefined,
-        { fromSourceId: sourceId, toSourceId: link.counterparty.sourceId },
-      );
-    } catch {
+      await engine.transaction(async (tx) => {
+        const named = (await loadThreadLlmLoops(tx, sourceId, threadId, true)).map(loopEdge);
+        if (!named.includes(JSON.stringify([link.rel, link.counterparty.sourceId, link.counterparty.slug]))) return;
+        await tx.addLink( // gbrain-allow-direct-insert: loops-extract writes its own provenance-tagged edges (link_source google-loops); auto-link reconciliation never manages these
+          slug,
+          link.counterparty.slug,
+          link.context,
+          link.rel,
+          'google-loops',
+          undefined,
+          undefined,
+          { fromSourceId: sourceId, toSourceId: link.counterparty.sourceId },
+        );
+      });
+    } catch { // silent-read-ok: the loop this edge repeats is already saved
       /* edge is best-effort */
     }
   }
@@ -526,6 +560,7 @@ async function commitThreadLoopRevision(
       loopIds.push(id);
       freshLoopIds.add(id);
     }
+    await dropLeftLoopLinks(tx, opts.sourceId, opts.slug, liveLoops, await loadThreadLlmLoops(tx, opts.sourceId, opts.threadId));
 
     if (!opts.incompleteThread) {
       for (const prior of opts.priorLoops) {
@@ -726,7 +761,13 @@ export async function runLoopsExtract(
     rethrowIfAborted(signal, 'loops_extract aborted');
     const loopType: LoopType =
       c.direction === 'owed_by_me' ? 'commitment_owed_by_me' : 'commitment_owed_to_me';
-    const counterpartyRef = c.counterparty_name || c.counterparty_email || null;
+    const person = { name: c.counterparty_name.trim(), email: givenAddress(c.counterparty_email) };
+    // The fact goes to the page the loop goes to in this source. An address no page has names nobody: handing the
+    // address or the name to the fact writer would let its looser match pick another person (#13293).
+    const lookupFailed = (err: unknown): void =>
+      throwIfPassing(err, `looking up the person of a promise of ${payload.slug}`, `person lookup failed slug=${payload.slug} source=${payload.sourceId}`);
+    const own: OwnSourceMatch = await ownSourceCounterparty(engine, payload.sourceId, person).catch((err) => { lookupFailed(err); return { slug: null, tied: true }; });
+    const counterpartyRef = own.slug ? await factEntity(engine, payload.sourceId, own.slug).catch((err) => { lookupFailed(err); return null; }) : own.tied || person.email ? null : person.name || null;
 
     // Projection 1 — facts row (fence-first, deduped/superseding).
     const factId = await projectCommitmentFact(engine, {
@@ -745,13 +786,15 @@ export async function runLoopsExtract(
     // phantom slug on the loop row would group `gbrain waiting` under a
     // person that doesn't exist and miss every entity-card lookup.
     let counterparty: ResolvedCounterparty | null = null;
-    if (counterpartyRef) {
+    if (person.email || person.name) {
       try {
-        counterparty = await resolveCounterparty(engine, payload.sourceId, { name: c.counterparty_name, email: c.counterparty_email });
-      } catch {
-        /* resolution is best-effort */
+        counterparty = await resolveCounterparty(engine, payload.sourceId, person, own);
+      } catch (err) {
+        lookupFailed(err);
       }
     }
+
+    const nameOnly = !counterparty && !person.email ? person.name : '';
 
     pendingUpserts.push({
       loopType,
@@ -763,9 +806,9 @@ export async function runLoopsExtract(
         loopType,
         counterpartySlug: counterparty?.slug ?? null,
         counterpartySourceId: counterparty?.sourceId ?? null,
-        counterpartyEmail: c.counterparty_email || null,
+        counterpartyEmail: person.email,
         summary: c.text,
-        evidence: [{ page_slug: payload.slug, ...(c.quote ? { quote: c.quote } : {}) }],
+        evidence: [{ page_slug: payload.slug, ...(c.quote ? { quote: c.quote } : {}), ...(nameOnly ? { name: nameOnly.slice(0, 200) } : {}) }],
         threadId,
         pageSlug: payload.slug,
         dueAt: c.due_iso ? `${c.due_iso}T23:59:59Z` : null,
@@ -779,7 +822,7 @@ export async function runLoopsExtract(
       pendingLinks.push({
         counterparty,
         context: (c.quote || c.text).slice(0, 200),
-        rel: c.direction === 'owed_by_me' ? 'owes_to' : 'awaiting_reply_from',
+        rel: linkRel(loopType),
       });
     }
   }
@@ -822,7 +865,7 @@ export async function runLoopsExtract(
 
   // Projection 3 — typed edge thread-page → person-page (#5504).
   rethrowIfAborted(signal, 'loops_extract aborted');
-  await writePendingLoopLinks(engine, payload.sourceId, payload.slug, pendingLinks);
+  await writePendingLoopLinks(engine, payload.sourceId, payload.slug, threadId, pendingLinks);
 
   return {
     status: 'extracted',

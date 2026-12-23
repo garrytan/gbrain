@@ -114,8 +114,8 @@ beforeAll(async () => {
     },
     { sourceId: SRC },
   );
-  // Person page + curated alias so resolveEntitySlug('Alice Example') hits
-  // the alias-exact arm and the typed edge has a live target page.
+  // Person page + its address and curated alias, so the counterparty lookup
+  // finds it by the address (#13293) and the typed edge has a live target page.
   await engine.putPage(
     PERSON_SLUG,
     { type: 'person', title: 'Alice Example', compiled_truth: 'A synthetic person page.' },
@@ -137,9 +137,9 @@ beforeAll(async () => {
     { sourceId: SRC },
   );
   await engine.executeRaw(
-    `INSERT INTO page_aliases (source_id, alias_norm, slug) VALUES ($1, $2, $3)
+    `INSERT INTO page_aliases (source_id, alias_norm, slug) VALUES ($1, $2, $4), ($1, $3, $4)
      ON CONFLICT DO NOTHING`,
-    [SRC, normalizeAlias('Alice Example'), PERSON_SLUG],
+    [SRC, normalizeAlias('Alice Example'), normalizeAlias('alice@example.com'), PERSON_SLUG],
   );
 }, 120_000);
 

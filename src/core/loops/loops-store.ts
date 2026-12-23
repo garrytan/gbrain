@@ -32,6 +32,8 @@ export interface LoopEvidence {
   message_id?: string;
   page_slug?: string;
   quote?: string;
+  /** The other person's name as the mail gave it, kept when the loop has neither a page nor an address. */
+  name?: string;
   /** Its own last element, set by `setLoopOwnerOnly`: remote readers don't get the loop. A new extraction writes the evidence anew. */
   owner_only?: true;
 }
@@ -148,6 +150,27 @@ function normalizeRow(r: Record<string, unknown>): OpenLoopRow {
   };
 }
 
+type LoopPerson = Pick<OpenLoopRow, 'counterparty_slug' | 'counterparty_source_id' | 'counterparty_email'>;
+
+/**
+ * The upsert keeps an old page or address when none is given, so a mail that names someone else by only one of them, or
+ * by a bare name, would leave two people on one loop. Here the person is replaced as a whole (#13293).
+ */
+async function upsertForPerson(tx: BrainEngine, loop: OpenLoopUpsert): Promise<{ id: number; created: boolean; applied: boolean }> {
+  const [before] = await tx.executeRaw<LoopPerson>(
+    `SELECT counterparty_slug, counterparty_source_id, counterparty_email FROM open_loops WHERE source_id = $1 AND dedup_key = $2 FOR UPDATE`, [loop.sourceId, loop.dedupKey]);
+  const result = await tx.upsertOpenLoop(loop);
+  if (!before || !result.applied) return result;
+  const { counterpartyEmail: email = null, counterpartySlug: slug = null, counterpartySourceId = null } = loop;
+  const same = email ? before.counterparty_email?.toLowerCase() === email.toLowerCase()
+    : slug !== null && before.counterparty_slug === slug && (before.counterparty_source_id ?? loop.sourceId) === (counterpartySourceId ?? loop.sourceId);
+  if (!same) {
+    await tx.executeRaw(`UPDATE open_loops SET counterparty_slug = $3, counterparty_source_id = $4, counterparty_email = $5 WHERE source_id = $1 AND dedup_key = $2`,
+      [loop.sourceId, loop.dedupKey, slug, slug ? counterpartySourceId : null, email]);
+  }
+  return result;
+}
+
 export async function upsertOpenLoop(
   engine: BrainEngine,
   loop: OpenLoopUpsert,
@@ -155,6 +178,8 @@ export async function upsertOpenLoop(
   // The statement and its manual-close guard live in engine-sql/open-loops.ts. Master ran it through executeRaw, which
   // refuses a request that was already cancelled; the member does not, so the check stays here.
   throwIfRequestAborted();
+  const namesSomeone = loop.counterpartyEmail || loop.counterpartySlug || loop.evidence.some((e) => e.name);
+  if (namesSomeone && !(loop.counterpartyEmail && loop.counterpartySlug)) return engine.transaction((tx) => upsertForPerson(tx, loop));
   return engine.upsertOpenLoop(loop);
 }
 

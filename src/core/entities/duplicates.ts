@@ -542,7 +542,8 @@ function classOf(d: Draft, carriers: Map<string, EntityPage[]>): { cls: Duplicat
 
 const hasDistinctPair = (members: EntityPage[]) => members.some(a => a.distinctFrom.size > 0 && members.some(b => a !== b && a.distinctFrom.has(b.slug)));
 
-function decidedChecks(decided: FindDuplicatesOptions['decided']) {
+/** The owner's decisions as checks on a group of pages; each page brings its own distinct_from and fingerprint. */
+export function decidedChecks(decided: FindDuplicatesOptions['decided']) {
   const apartOf = new Map<string, Set<string>>();
   for (const set of decided?.apart ?? []) for (const a of set) {
     const others = apartOf.get(pageKey(a)) ?? new Set<string>();

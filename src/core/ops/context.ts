@@ -981,6 +981,17 @@ function explicitReadAdmission(ctx: OperationContext): readonly string[] {
   return ctx.explicitReadBinding?.sourceIds ?? ctx.localFederatedSourceIds ?? [];
 }
 
+/** Whether this caller may open a page of the source by naming it: its scope plus what explicit reads admit, or, for a local preview of another reader, every source not hidden from that reader. */
+export function sourceOpenTo(ctx: OperationContext): (sourceId: string) => boolean {
+  if (ctx.remote === false) {
+    const hidden = new Set(appliesRemoteReadPolicy(ctx.remote) ? (currentCallerAccess().hiddenSources ?? []) : []);
+    return (id) => !hidden.has(id);
+  }
+  const scope = sourceScopeOpts(ctx);
+  const open = new Set([...(scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : [])), ...explicitReadAdmission(ctx)]);
+  return (id) => open.has(id);
+}
+
 /**
  * #4329: parse a per-call `source_id` param. Pre-fix, get_page / delete_page /
  * restore_page had NO source_id in their contracts, so an agent-passed

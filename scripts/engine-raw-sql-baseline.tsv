@@ -558,7 +558,7 @@ src/core/git/redact-finish.ts	execute_raw	8	GST-2988 PR 2 publish redaction fini
 src/core/git/untrack-admission.ts	execute_raw	3	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut
 src/core/github-source.ts	execute_raw	3
 src/core/google/attachment-backfill.ts	execute_raw	2
-src/core/google/counterparty.ts	execute_raw	2
+src/core/google/counterparty.ts	execute_raw	6	#13293: the owner's not-a-person marks and distinct_from marks for the pages compared, and the titles of one source's entity pages, each one read; and the exactIdentityStatement candidate read (engine-sql/exact-identity.ts, the whois read), as apple-contacts/identity-match.ts does; no typed engine method exists yet
 src/core/google/file-modes.ts	execute_raw	2
 src/core/google/google-source.ts	execute_raw	5	+1 GST-3452: re-tier pages whose participants joined the private-senders list (one read of connector email pages, until the Google connector moves behind engine methods)
 src/core/google/ingest-tiers.ts	execute_raw	1	GST-3452: which participants have a person page (one alias read per thread, as counterparty.ts does, until the Google connector moves behind engine methods)
@@ -616,7 +616,7 @@ src/core/link-single-value.ts	execute_raw	2
 src/core/link-source-check-repair.ts	execute_raw	3
 src/core/link-temporal-apply.ts	execute_raw	8
 src/core/links-fence-projection.ts	execute_raw	8
-src/core/loops/loops-store.ts	execute_raw	12	setLoopOwnerOnly: one guarded UPDATE of a loop row beside the other raw statements of this store; it converts with the store
+src/core/loops/loops-store.ts	execute_raw	14	#13293: the upsert keeps an old page or address when none is given (pinned by both engines), so the store reads the old person and replaces it as a whole when a mail names someone else; setLoopOwnerOnly: one guarded UPDATE of a loop row beside the other raw statements of this store; it converts with the store
 src/core/maintenance/run.ts	execute_raw	1
 src/core/maintenance/status.ts	execute_raw	1
 src/core/mcp-request-log-retention.ts	execute_raw	4

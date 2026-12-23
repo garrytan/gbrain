@@ -22,7 +22,7 @@
 import { opError, type Operation, type OperationContext, type OperationError } from './contract.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import { hostFix, invalidParam, opTransport, paramUse, readFix } from './op-fix.ts';
-import { resolveRequestedScope, sourceScopeOpts } from './context.ts';
+import { resolveRequestedScope, sourceOpenTo, sourceScopeOpts } from './context.ts';
 import { appliesRemoteReadPolicy, worldOnlyFacts } from '../search/private-visibility.ts';
 import { remotePageAccess } from '../persistence/page-visibility.ts';
 import { validateSourceId } from '../utils.ts';
@@ -37,6 +37,7 @@ import {
   listOpenLoops,
   removeSuppression,
   requeueMutedLoops,
+  type ListLoopsOpts,
   type LoopStatus,
   type LoopType,
   type OpenLoopRow,
@@ -251,6 +252,8 @@ interface LoopView {
   last_activity_at: string;
   counterparty_slug: string | null;
   counterparty_email: string | null;
+  /** Trusted-local only: the name the mail gave, when the loop has neither a page nor an address. */
+  counterparty_name?: string;
   detector: string;
   confidence: number;
   page_slug: string | null;
@@ -277,6 +280,8 @@ function loopView(l: OpenLoopRow, trusted: boolean, deepLinks: Map<string, strin
     page_slug: l.page_slug,
   };
   if (trusted) {
+    const name = l.counterparty_slug || l.counterparty_email ? undefined : l.evidence.find((e) => e.name)?.name;
+    if (name) base.counterparty_name = name;
     const q = l.evidence.find((e) => e.quote)?.quote;
     if (q) base.quote = q;
     const link = deepLinks.get(`${l.id}`);
@@ -284,6 +289,48 @@ function loopView(l: OpenLoopRow, trusted: boolean, deepLinks: Map<string, strin
     if (isOwnerOnlyLoop(l)) base.owner_only = true;
   }
   return base;
+}
+
+const pageKey = (sourceId: string, slug: string): string => `${sourceId}\u0000${slug}`;
+
+/** The pages of the list the remote caller can open: in a source it may read, and readable to it there. */
+async function openablePages(ctx: OperationContext, pages: Array<{ source_id: string; slug: string }>): Promise<Set<string>> {
+  const open = sourceOpenTo(ctx);
+  return (await remotePageAccess(ctx.engine, pages.filter((p) => open(p.source_id)))).readable;
+}
+
+/** The sources where the remote caller can open the page `slug`. */
+async function readableSources(ctx: OperationContext, slug: string): Promise<string[]> {
+  const ids = (await ctx.engine.listAllSources()).map((s) => s.id);
+  const readable = await openablePages(ctx, ids.map((source_id) => ({ source_id, slug })));
+  return ids.filter((id) => readable.has(pageKey(id, slug)));
+}
+
+/** No source has this id: as the page's source it leaves only the loops whose address is the filter. */
+const NO_PAGE_SOURCE = '';
+
+/** The newest loops whose counterparty page is in one of `sources`, one read per source so that no other source's loops use up the limit. */
+async function loopsNamingPageIn(ctx: OperationContext, query: ListLoopsOpts & { limit: number }, sources: string[]): Promise<OpenLoopRow[]> {
+  const byId = new Map<number, OpenLoopRow>();
+  for (const counterpartySourceId of sources) {
+    for (const l of await listOpenLoops(ctx.engine, { ...query, counterpartySourceId })) byId.set(l.id, l);
+  }
+  return [...byId.values()]
+    .sort((a, b) => Date.parse(b.last_activity_at) - Date.parse(a.last_activity_at) || b.id - a.id)
+    .slice(0, query.limit);
+}
+
+/**
+ * #13293: a remote caller sees a loop's counterparty page only when it can open
+ * it; otherwise the mail's own address stays, and the loop is no answer to a
+ * `counterparty` filter that names the page.
+ */
+async function withoutHiddenCounterparties(ctx: OperationContext, loops: OpenLoopRow[], filter: string | undefined): Promise<OpenLoopRow[]> {
+  const readable = await openablePages(ctx, loops.flatMap((l) => l.counterparty_slug === null ? [] : [{ source_id: l.counterparty_source_id ?? l.source_id, slug: l.counterparty_slug }]));
+  return loops.flatMap((l) => {
+    if (l.counterparty_slug === null || readable.has(pageKey(l.counterparty_source_id ?? l.source_id, l.counterparty_slug))) return [l];
+    return filter !== undefined && filter !== l.counterparty_email ? [] : [{ ...l, counterparty_slug: null, counterparty_source_id: null }];
+  });
 }
 
 /** The loops a remote reader gets: not one the owner hid, nor one whose page is gone or closed to that reader. The owner keeps hidden ones and those of a page that is gone. */
@@ -355,7 +402,8 @@ function renderLoopLine(lines: string[], l: LoopView, nowMs: number): void {
   // deliberately carry no age (it would freeze at detection time).
   const ageDays = Math.max(0, Math.floor((nowMs - Date.parse(l.last_activity_at)) / 86_400_000));
   const age = Number.isFinite(ageDays) ? ` (${ageDays}d)` : '';
-  lines.push(`- [${l.loop_type}] ${l.summary}${age}${due}`);
+  const name = l.counterparty_name ? ` (name given: ${l.counterparty_name})` : '';
+  lines.push(`- [${l.loop_type}] ${l.summary}${name}${age}${due}`);
   if (l.quote) lines.push(`  > "${l.quote}"`);
   if (l.deep_link) lines.push(`  ${l.deep_link}`);
 }
@@ -540,16 +588,20 @@ const open_loops: Operation = {
         { fix: sourcesFix('Lists the sources this connection can read.') },
       );
     }
-    const listed = await listOpenLoops(ctx.engine, {
+    // A slug the caller cannot open answers like one that does not exist, before the row cap can tell them apart.
+    const filter = (p.counterparty as string | undefined) || undefined;
+    const filterSources = trusted || filter === undefined ? null : [...await readableSources(ctx, filter), ...(filter.includes('@') ? [NO_PAGE_SOURCE] : [])];
+    const query = {
       ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : {}),
       ...(scope.sourceId ? { sourceIds: [scope.sourceId] } : {}),
       status,
       ...(p.loop_type ? { loopType: p.loop_type as LoopType } : {}),
-      ...(p.counterparty ? { counterparty: p.counterparty as string } : {}),
+      ...(filter ? { counterparty: filter } : {}),
       ...(loopId === undefined ? {} : { loopId }),
       limit: trusted ? OPEN_LOOPS_ROW_CAP + 1 : LISTED_LOOPS_MAX,
-    });
-    const loops = trusted ? listed : await loopsForOthers(ctx, listed);
+    };
+    const listed = filterSources === null ? await listOpenLoops(ctx.engine, query) : await loopsNamingPageIn(ctx, query, filterSources);
+    const loops = trusted ? listed : await withoutHiddenCounterparties(ctx, await loopsForOthers(ctx, listed), filter);
     const capped = loops.length > OPEN_LOOPS_ROW_CAP || listed.length === LISTED_LOOPS_MAX;
     if (loops.length > OPEN_LOOPS_ROW_CAP) loops.length = OPEN_LOOPS_ROW_CAP;
     const freshness = await googleSourceFreshness(ctx, scope);
