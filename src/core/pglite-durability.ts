@@ -5,7 +5,7 @@
  * PGLite's runtime) and gives the filesystem a sync call that reaches the disk. In-memory brains keep PGLite's defaults.
  */
 import type { Extension } from '@electric-sql/pglite';
-import { closeSync, existsSync, fsyncSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from './engine.ts';
 import type { EmbeddedPgliteOptions } from './pglite-embedded-assets.ts';
@@ -165,11 +165,12 @@ export function syncDataDir(dataDir: string): void {
   try { if (readFileSync(join(dataDir, SYNCED_MARKER), 'utf8') === controlFileId(dataDir)) return; } catch { /* no marker */ }
   const sync = (path: string, directory: boolean): void => {
     try { syncPath(path, directory); } catch (error) {
-      if (!['EACCES', 'EPERM', 'EROFS'].includes((error as NodeJS.ErrnoException).code ?? '')) stopAfterFailedSync(path, error as Error);
+      if (!['EACCES', 'EPERM', 'EROFS', 'ENOENT'].includes((error as NodeJS.ErrnoException).code ?? '')) stopAfterFailedSync(path, error as Error);
     }
   };
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === '.gbrain-lock') continue; // rewritten all the time by the lock's heartbeat
       if (entry.isDirectory()) walk(join(dir, entry.name));
       else if (entry.isFile()) sync(join(dir, entry.name), false);
     }
@@ -187,7 +188,8 @@ export function syncDataDir(dataDir: string): void {
  */
 export function preparePgliteDirAfterPowerCut(dataDir: string): void {
   const file = join(dataDir, 'postmaster.pid');
-  if (!existsSync(file) || statSync(file).size !== 0) return;
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.size !== 0) return;
   unlinkSync(file);
   console.warn([
     'gbrain opened this brain after it was cut off, probably by a power failure or a system crash.',

@@ -115,6 +115,22 @@ describe('a brain on disk', () => {
     finally { await after.disconnect(); }
   }, 120_000);
 
+  test.if(onLinux)('a checkpoint that cannot sync a folder stops the process, and every earlier save is still there', async () => {
+    const dir = newDir();
+    const run = runScript(dir, `
+      await engine.executeRaw('CREATE TABLE cut_probe (n int)'); await engine.executeRaw('INSERT INTO cut_probe VALUES (1)');
+      const real = fs.fsyncSync;
+      spyOn(fs, 'fsyncSync').mockImplementation(fd => { if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' }); real(fd); });
+      try { await engine.executeRaw('CHECKPOINT'); } catch {}
+      await engine.transaction(async tx => { await tx.executeRaw('INSERT INTO cut_probe VALUES (2)'); });
+      console.log('CONFIRMED');`);
+    expect(run.exitCode).toBe(1);
+    expect(run.stdout.toString()).not.toContain('CONFIRMED');
+    const after = await open(dir);
+    try { expect(await after.executeRaw<{ n: number }>('SELECT n FROM cut_probe')).toEqual([{ n: 1 }]); }
+    finally { await after.disconnect(); }
+  }, 60_000);
+
   test('a full sync that fails is an error, one the drive does not know falls back to the plain sync, an interrupted one runs again', () => {
     const dir = newDir();
     mkdirSync(join(dir, 'pg_wal'), { recursive: true });
