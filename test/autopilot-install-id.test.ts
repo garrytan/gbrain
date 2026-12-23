@@ -233,7 +233,7 @@ describe('#5195 non-default brains get their own names from the install id', () 
 });
 
 describe('#5195 crontab line ownership', () => {
-  test('marked lines belong to their suffix; unmarked lines to the brain whose wrapper they name, else the default brain', async () => {
+  test('marked lines belong to their suffix; unmarked lines to the brain whose wrapper they name; a direct line to nobody', async () => {
     await withHosts(async (root) => {
       const home = join(root, 'home');
       const def = jobIn({ HOME: home, GBRAIN_HOME: undefined });
@@ -257,7 +257,7 @@ describe('#5195 crontab line ownership', () => {
       expect(cronLineBelongsToBrain(legacyDefault, def)).toBe(true);
       expect(cronLineBelongsToBrain(legacyDefault, a)).toBe(false);
 
-      expect(cronLineBelongsToBrain(direct, def)).toBe(true);
+      expect(cronLineBelongsToBrain(direct, def)).toBe(false);
       expect(cronLineBelongsToBrain(direct, a)).toBe(false);
 
       expect(cronLineBelongsToBrain(monitor, def)).toBe(false);

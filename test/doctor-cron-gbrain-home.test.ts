@@ -108,3 +108,18 @@ test('#11974: unrelated >64 KiB binary executables in crontab do not trigger fal
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('#12798: a line gbrain wrote before this brain moved is named by number, on its own or beside another finding', () => {
+  const brain = { homeDir: '/srv/now/.gbrain', suffix: '0a1b2c3d' };
+  const line = (home: string, id: string, job = 'autopilot') => `*/5 * * * * '${home}/${job}-run.sh' >> '${home}/${job}.log' 2>&1 # gbrain-${job}:${id}`;
+  const crontab = ['MAILTO=""', line('/srv/now/.gbrain', '0a1b2c3d'), line('/srv/before/.gbrain', '0a1b2c3d'), line('/srv/other/.gbrain', 'ffffffff'), line("/srv/o'\\''brien/.gbrain", '0a1b2c3d', 'maintain'), `# ${line('/srv/before/.gbrain', '0a1b2c3d')}`].join('\n');
+  const check = cronGbrainHomeCheck(crontab, undefined, read, brain)!;
+  expect(check).toMatchObject({ name: 'cron_gbrain_home', status: 'warn', details: { moved_lines: [3, 5] }, fix: { argv: ['crontab', '-e'], actor: 'user' } });
+  expect(check.message).toStartWith('Crontab lines 3, 5 carry');
+  expect(check.message).toContain('crontab -e');
+  const both = cronGbrainHomeCheck(`${crontab}\n0 * * * * gbrain sync --all\n`, '/srv/now', read, brain)!;
+  expect(both.message).toContain('without GBRAIN_HOME');
+  expect(both.message).toContain('Crontab lines 3, 5 carry');
+  expect(cronGbrainHomeCheck(crontab, undefined, read, { ...brain, suffix: null })).toMatchObject({ status: 'ok' });
+  expect(cronGbrainHomeCheck(line('/srv/now/.gbrain', '0a1b2c3d'), undefined, read, brain)).toMatchObject({ status: 'ok' });
+});

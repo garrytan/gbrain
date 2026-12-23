@@ -7,10 +7,12 @@
  * Read-only and bounded: `crontab -l` (5 s, or the entry deadline when sooner: local-audits.ts `localProbe`; no check unless the crontab mentions gbrain or src/cli.ts), plus at most 20 scripts the lines name (64 KiB
  * each). A line or script counts as setting the home when it assigns GBRAIN_HOME (on the line, in the crontab's
  * environment lines, or anywhere in the script). Warns, never fails; the user edits the crontab.
+ * It also names the line gbrain wrote before this brain moved (#12798): install and uninstall leave that one alone.
  */
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { canonicalDir } from '../../../core/autopilot-paths.ts';
 import type { Check } from '../../doctor.ts';
 import { boundUnknownDetails } from '../bounded-unknown.ts';
 import { doctorVerify } from '../check-fix.ts';
@@ -112,7 +114,29 @@ function scanCron(crontab: string, customHome: string | undefined, read: (path: 
   return { findings, skipped, unread: unreadPaths.length, unreadPaths };
 }
 
-export function cronGbrainHomeCheck(crontab: string | null, customHome: string | undefined, read?: (path: string) => string | null): Check | null {
+/** Pure: the numbers of the lines that carry this brain's install id but run a gbrain script outside its home. */
+export function movedBrainCronLines(crontab: string, brain: { homeDir: string; suffix: string | null }): number[] {
+  if (brain.suffix === null) return [];
+  return crontab.split('\n').flatMap((line, index) => {
+    const command = cronCommand(line) ?? '';
+    const home = /'((?:[^']|'\\'')*)\/(?:autopilot|maintain)-run\.sh'/.exec(command)?.[1]?.replaceAll("'\\''", "'");
+    const id = /# gbrain-(?:autopilot|maintain):([A-Za-z0-9]+)$/.exec(command)?.[1];
+    return home !== undefined && id === brain.suffix && canonicalDir(home) !== canonicalDir(brain.homeDir) ? [index + 1] : [];
+  });
+}
+
+export function cronGbrainHomeCheck(crontab: string | null, customHome: string | undefined, read?: (path: string) => string | null, brain?: { homeDir: string; suffix: string | null }): Check | null {
+  const check = commandsCheck(crontab, customHome, read);
+  const moved = check && brain ? movedBrainCronLines(crontab!, brain) : [];
+  if (!check || moved.length === 0) return check;
+  const says = `${moved.length > 1 ? 'Crontab lines' : 'Crontab line'} ${moved.join(', ')} ${moved.length > 1 ? 'carry' : 'carries'} this brain's id but ${moved.length > 1 ? 'run scripts' : 'runs a script'} at another path, as gbrain's own line does after the brain moved. gbrain does not remove ${moved.length > 1 ? 'them' : 'it'}: use \`crontab -e\`.`;
+  const user_message = `${check.fix && 'user_message' in check.fix && check.fix.user_message ? `${check.fix.user_message} ` : ''}${says}`;
+  return { ...check, status: 'warn', message: check.status === 'ok' ? says : `${check.message} ${says}`, details: { ...check.details, moved_lines: moved },
+    fix: { argv: ['crontab', '-e'], consent: [], actor: 'user', requires_exclusive: false, why: check.fix?.why ?? 'gbrain changes only the line at the brain\'s current path; only the user removes the old one.',
+      user_message, verify: doctorVerify('cron_gbrain_home') } };
+}
+
+function commandsCheck(crontab: string | null, customHome: string | undefined, read?: (path: string) => string | null): Check | null {
   if (crontab === null || !/gbrain|src\/cli\.ts/.test(crontab)) return null;
   const { findings, skipped, unread, unreadPaths } = scanCron(crontab, customHome, read ?? readScript);
   if (!findings.length && (skipped || unread)) {

@@ -826,7 +826,9 @@ and `--uninstall` act only on that brain's job.
 - **Moving a brain** keeps its id and job. `--status` reports
   `needs_reinstall: wrapper_missing` until you run
   `GBRAIN_HOME=<new parent> gbrain autopilot --install`, which repoints the
-  same job.
+  same job. With cron, `--status` reports no install until then, and the line
+  for the old path stays: `--install`, `--uninstall` and `gbrain doctor` print
+  its number, and you remove it with `crontab -e`.
 - **Copying a brain** (`cp -r`) gives the copy a new id on its first
   `--install`, so the original brain keeps its job.
 - **Upgrading from an older gbrain**: a non-default brain installed before

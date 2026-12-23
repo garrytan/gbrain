@@ -527,10 +527,10 @@ async function runHomeDirInWorktree(ctx: DoctorContext): Promise<Check[]> {
   // No environment gate: a container can run cron too; without a crontab the check emits nothing.
   try {
     const { cronGbrainHomeCheck } = await import('./cron-gbrain-home.ts');
-    const cron = cronGbrainHomeCheck(await localProbe(entryDeadlineAt, 'crontab', ['-l']), process.env.GBRAIN_HOME || undefined);
+    const { resolveAutopilotJob } = await import('../../../core/autopilot-paths.ts');
+    const cron = cronGbrainHomeCheck(await localProbe(entryDeadlineAt, 'crontab', ['-l']), process.env.GBRAIN_HOME || undefined, undefined, resolveAutopilotJob());
     if (cron) checks.push(cron);
-  } catch {
-    // Best-effort: an unreadable crontab never blocks doctor.
+  } catch { // silent-read-ok: best-effort, an unreadable crontab or install id never blocks doctor
   }
   // Engine graduation state (filesystem only; src/commands/doctor/checks/engine-graduation.ts).
   try {

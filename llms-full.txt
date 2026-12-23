@@ -2974,7 +2974,8 @@ would otherwise point it at another repository); see
 [shared-checkout git](shared-checkout-git.md#scripts-and-the-managed-checkout).
 `gbrain doctor --only cron_gbrain_home --json` reads the crontab and the scripts
 it names and warns about a line that runs `src/cli.ts` straight from a checkout,
-or calls gbrain without the brain's `GBRAIN_HOME`.
+or calls gbrain without the brain's `GBRAIN_HOME`. After you move a brain, it also
+names the crontab line gbrain wrote at the old path, which only you can remove.
 
 ### Quiet Hours Gate (MANDATORY)
 

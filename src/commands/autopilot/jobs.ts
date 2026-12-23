@@ -6,8 +6,10 @@
  * out of src/commands/autopilot.ts, which installs, uninstalls and reports.
  */
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
-import { dirname, join, resolve as resolvePath } from 'path';
+import { homedir } from 'os';
+import { dirname, isAbsolute, join, resolve as resolvePath } from 'path';
 import { execSync } from '../../core/spawn.ts';
+import { linesLeftNotice, planCronInstall, readUserCrontab, selectedCronBrain, splitCronLine } from '../crontab.ts';
 import {
   autopilotLaunchdLabel,
   autopilotWrapperOwner,
@@ -54,19 +56,87 @@ export function scriptWrapperPath(text: string): string | null {
   return /(\S*autopilot-run\.sh)/.exec(text)?.[1] ?? null;
 }
 
+/** The schedule every release has written. */
+export const AUTOPILOT_CRON_SCHEDULE = '*/5 * * * *';
+
+/** Every command a release has written after the schedule for the brain at `brainHome`, the current one first. */
+function autopilotCronCommands(job: AutopilotJob, brainHome: string): string[] {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- builds the text of a crontab line for the operator's own brain home; the path is shell-quoted and never opened here
+  const command = (log: string, marker: string | null) => `${shellQuote(join(brainHome, 'autopilot-run.sh'))} >> ${shellQuote(log)} 2>&1${marker ? ` ${marker}` : ''}`;
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- as above: text to compare with a crontab line, under the operator's own brain home
+  const log = join(brainHome, 'autopilot.log');
+  return [
+    ...(brainHome === job.homeDir ? [command(job.logPath, job.cronMarker)] : []),
+    command(log, job.cronMarker),
+    // A brain on another volume than the home logs under ~/Library on macOS (#8017).
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- launchdLabel is grammar-checked by autopilotLaunchdLabel() (no slash or dot-dot), under the operator's own home
+    command(join(homedir(), 'Library', 'Logs', 'gbrain', `${job.launchdLabel}.log`), job.cronMarker),
+    // Before per-brain names (#5195) no line had a marker, and every brain logged under $HOME, which for the default brain is its own.
+    command(log, null),
+    command(`${process.env.HOME || ''}/.gbrain/autopilot.log`, null),
+  ];
+}
+
+/** The line `--install` writes for this brain. */
+const autopilotCronLine = (job: AutopilotJob): string => `${AUTOPILOT_CRON_SCHEDULE} ${autopilotCronCommands(job, job.homeDir)[0]}`;
+
 /**
- * #5195: does this crontab line belong to this brain's job? A marked line
- * (`# gbrain-autopilot:<suffix>`) belongs to the brain with that suffix. An
- * unmarked line predates per-brain names: it belongs to the brain whose
- * wrapper it names, and to the default brain when it names none.
+ * What a crontab line is to this brain (#5195, #12798). `written`: byte for
+ * byte a line a release wrote for it, the only kind gbrain replaces or
+ * deletes. `rescheduled`: the same with the user's own schedule, which still
+ * runs this brain. Null: anything else, however much it looks like autopilot,
+ * the line of this brain's old path after a move included.
  */
+export function autopilotCronLineOf(line: string, job: AutopilotJob): 'written' | 'rescheduled' | null {
+  const cron = splitCronLine(line);
+  const wrapper = /^'(?:[^']|'\\'')*\/autopilot-run\.sh' >> /.test(cron?.command ?? '') ? scriptWrapperPath(cron!.command) : null;
+  if (!wrapper || !isAbsolute(wrapper) || autopilotWrapperOwner(wrapper, job.homeDir).owner !== 'own') return null;
+  if (!autopilotCronCommands(job, dirname(wrapper)).includes(cron!.command)) return null;
+  return line === `${AUTOPILOT_CRON_SCHEDULE} ${cron!.command}` ? 'written' : 'rescheduled';
+}
+
+/** Does this crontab line run this brain's autopilot the way gbrain sets it up, on any schedule? */
 export function cronLineBelongsToBrain(line: string, job: AutopilotJob): boolean {
-  if (!crontabIndicatesAutopilotInstall(line)) return false;
-  const marker = /#\s*gbrain-autopilot:([A-Za-z0-9]+)\s*$/.exec(line);
-  if (marker) return job.suffix !== null && marker[1] === job.suffix;
-  const wrapper = scriptWrapperPath(line);
-  if (!wrapper) return job.kind === 'default';
-  return autopilotWrapperOwner(wrapper, job.homeDir).owner === 'own';
+  return autopilotCronLineOf(line, job) !== null;
+}
+
+/**
+ * Does this crontab line start this brain's autopilot, whatever the user put
+ * around the wrapper (`nice`, `flock`, a variable)? An id at the end decides
+ * (#5195), unless the line's script is gone; without one, the wrapper's path
+ * does. Enough to know that cron starts autopilot again after an upgrade, never
+ * to replace or delete the line.
+ */
+export function cronLineStartsAutopilot(line: string, job: AutopilotJob): boolean {
+  const command = splitCronLine(line)?.command.replaceAll('\\%', '%') ?? '';
+  const wrappers = [scriptWrapperPath(command), /"(\/[^"]*autopilot-run\.sh)"/.exec(command)?.[1]].filter(path => typeof path === 'string');
+  const own = wrappers.some(path => autopilotWrapperOwner(path, job.homeDir).owner === 'own');
+  const id = /#\s*gbrain-autopilot:([A-Za-z0-9]+)\s*$/.exec(command)?.[1];
+  if (id === undefined || wrappers.length === 0) return own;
+  return id === job.suffix && (own || !wrappers.some(path => isAbsolute(path) && !existsSync(path)));
+}
+
+/** The crontab `--install` leaves, what to tell the user first, and, when it changes nothing, the line already there. Throws when a line could not run this brain. */
+export function autopilotCronInstall(table: string, job: AutopilotJob): { table: string; notes: string[]; exists: { line: number; rescheduled: boolean } | null } {
+  const cronLine = autopilotCronLine(job);
+  if (/[\r\n]/.test(cronLine)) throw new Error('the path of this brain or its log contains a line break, which a crontab line cannot hold. Move the brain to a path without one');
+  const runs = (l: string) => cronLineBelongsToBrain(l, job);
+  // A line a release wrote for this brain is stale when it predates the brain's
+  // marker (a pre-#5195 shared line): it is replaced, never duplicated. A line
+  // whose schedule the user changed is theirs to keep.
+  const stale = (l: string) => l !== cronLine && autopilotCronLineOf(l, job) === 'written';
+  const plan = planCronInstall(table, cronLine, { runs, stale }, selectedCronBrain(job.homeDir));
+  const replaced = table.split('\n').filter(stale).length;
+  const notes = [
+    ...(replaced > 0 ? [`Replacing ${replaced} crontab line(s) that ran this brain from an older install with its current line.`] : []),
+    ...[autopilotLinesLeftNotice(plan.table, runs)].filter(note => note !== null),
+  ];
+  return { table: plan.table, notes, exists: plan.table === table ? { line: plan.running, rescheduled: table.split('\n')[plan.running - 1] !== cronLine } : null };
+}
+
+/** Names, by number, the lines of `table` that mention autopilot and are not `ours`. Null when there are none. */
+export function autopilotLinesLeftNotice(table: string, ours: (line: string) => boolean = () => false): string | null {
+  return linesLeftNotice(table, line => /autopilot-run\.sh|gbrain\S*\s+autopilot/.test(line) && !ours(line), 'autopilot');
 }
 
 /** `GBRAIN_HOME=<parent> gbrain autopilot <verb>` for the brain whose home is `brainHome`. */
@@ -232,13 +302,13 @@ export function detectInstalledJob(job: AutopilotJob): { installed: InstalledJob
   if (job.kind !== 'default') candidates.push(() => consider('ephemeral-container', legacyStartScriptPath(), readIfExists(legacyStartScriptPath()), scriptWrapperPath, true));
   candidates.push(() => {
     try {
-      const crontab = execSync('crontab -l 2>/dev/null || true', { encoding: 'utf-8' });
+      const crontab = readUserCrontab();
       if (!crontabIndicatesAutopilotInstall(crontab)) return null;
       const line = crontab.split('\n').find(l => cronLineBelongsToBrain(l, job));
       if (!line) return null;
       const legacy = job.cronMarker !== null && !line.includes(job.cronMarker);
       return { target: 'linux-cron', name: job.cronMarker ?? 'crontab entry', wrapperPath: scriptWrapperPath(line), legacy };
-    } catch { return null; /* no crontab */ }
+    } catch { return null; } // silent-read-ok: the status answer has no unread state; install and uninstall report a failed read
   });
   for (const candidate of candidates) {
     const installed = candidate();
@@ -248,12 +318,11 @@ export function detectInstalledJob(job: AutopilotJob): { installed: InstalledJob
 }
 
 /**
- * Does this crontab contain an autopilot INSTALL line? The installed line
- * invokes the generated wrapper (autopilot-run.sh); older installs called
- * `gbrain autopilot` directly — match either. But the docs also recommend
- * cron-ing `gbrain autopilot --status` as a health monitor, and counting THAT
- * line as an install makes a monitor-only machine report installed/never_run
- * with exit 1 forever. Comments never count. Pure and exported for tests.
+ * A quick look before the per-brain check: can this crontab hold an autopilot
+ * install at all? The docs also recommend cron-ing `gbrain autopilot --status`
+ * as a health monitor, and counting THAT line would make a monitor-only machine
+ * report installed/never_run with exit 1 forever. Comments never count.
+ * `cronLineBelongsToBrain` decides. Pure and exported for tests.
  */
 export function crontabIndicatesAutopilotInstall(crontab: string): boolean {
   return crontab.split('\n').some((line) => {

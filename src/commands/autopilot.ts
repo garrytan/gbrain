@@ -26,6 +26,7 @@ import { readAutopilotStatusHeartbeat } from '../core/autopilot-heartbeat.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { join, dirname, isAbsolute, resolve as resolvePath } from 'path';
 import { execSync } from '../core/spawn.ts';
+import { updateCrontab, withoutCronLines } from './crontab.ts';
 import { defaultRelaunchDeps, relaunchAfterSwap, type RelaunchDeps } from './autopilot/relaunch.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfigFileOnly, saveConfig, gbrainPath as gbrainHomePath } from '../core/config.ts';
@@ -78,6 +79,9 @@ import {
 import {
   BOOTSTRAP_MARKER,
   brainCommand,
+  autopilotCronInstall,
+  autopilotCronLineOf,
+  autopilotLinesLeftNotice,
   cronLineBelongsToBrain,
   crontabIndicatesAutopilotInstall,
   autopilotJobStatus,
@@ -946,21 +950,27 @@ async function installDaemon(engine: BrainEngine, args: string[]) {
 
   if (args.includes('--dry-run')) { console.log(renderInstallDryRun({ target, repoPath, job })); return; }
   if (!await autopilotInstallConsent(engine, args, { target, repoPath, job })) return;
-  const wrapperPath = writeWrapperScript(repoPath, target, job);
-  // #2608: tell the operator about the deterministic key channel — launchd/
-  // systemd don't inherit the login shell env, and rc-file interactive guards
-  // routinely swallow exports, so "it works in my terminal" keys often never
-  // reach the daemon.
-  console.log(
-    `API keys: the daemon sources ${join(gbrainHomePath(), 'env')} (plain KEY=value lines, ` +
-    `auto-exported) in addition to your shell profile. If LLM phases report no provider, put ` +
-    'ANTHROPIC_API_KEY=... (or KEY="$(your-secret-manager get KEY)" to keep it off disk) there and re-run `gbrain autopilot --install`.',
-  );
-  // A fresh install clears any prior self-disable AND any leaked pause, so a
-  // reinstall does not report "disabled" forever or park itself from day one
-  // on a marker some dead migration left behind.
-  try { unlinkSync(autopilotDisabledMarkerPath()); } catch { /* not disabled */ }
-  try { unlinkSync(autopilotPausedMarkerPath()); } catch { /* not paused */ }
+  const prepareHome = () => {
+    const wrapperPath = writeWrapperScript(repoPath, target, job);
+    // #2608: tell the operator about the deterministic key channel — launchd/
+    // systemd don't inherit the login shell env, and rc-file interactive guards
+    // routinely swallow exports, so "it works in my terminal" keys often never
+    // reach the daemon.
+    console.log(
+      `API keys: the daemon sources ${join(gbrainHomePath(), 'env')} (plain KEY=value lines, ` +
+      `auto-exported) in addition to your shell profile. If LLM phases report no provider, put ` +
+      'ANTHROPIC_API_KEY=... (or KEY="$(your-secret-manager get KEY)" to keep it off disk) there and re-run `gbrain autopilot --install`.',
+    );
+    // A fresh install clears any prior self-disable AND any leaked pause, so a
+    // reinstall does not report "disabled" forever or park itself from day one
+    // on a marker some dead migration left behind.
+    try { unlinkSync(autopilotDisabledMarkerPath()); } catch { /* not disabled */ }
+    try { unlinkSync(autopilotPausedMarkerPath()); } catch { /* not paused */ }
+    return wrapperPath;
+  };
+  // On cron only after the crontab check: a line already there would run the script on the brain it refused.
+  if (target === 'linux-cron') return installCrontab(prepareHome, job);
+  const wrapperPath = prepareHome();
   const home = process.env.HOME || '';
 
   switch (target) {
@@ -972,9 +982,6 @@ async function installDaemon(engine: BrainEngine, args: string[]) {
       break;
     case 'ephemeral-container':
       installEphemeralContainer(wrapperPath, home, repoPath, { injectBootstrap, noInject }, job);
-      break;
-    case 'linux-cron':
-      installCrontab(wrapperPath, home, job);
       break;
     default: {
       console.error(`Unknown --target "${forcedTarget}". Allowed: macos, linux-systemd, ephemeral-container, linux-cron.`);
@@ -1287,24 +1294,20 @@ echo \$! > ${shellQuote(pidPath)}
   console.log('  Uninstall: gbrain autopilot --uninstall');
 }
 
-function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
-  // Linux/WSL without systemd — crontab runs the wrapper every 5 minutes.
-  // #5195: a non-default brain's line carries its marker; the default brain's
-  // line is unchanged.
-  const cronLine = `*/5 * * * * ${shellQuote(wrapperPath)} >> ${shellQuote(job.logPath)} 2>&1${job.cronMarker ? ` ${job.cronMarker}` : ''}`;
+function installCrontab(prepareHome: () => void, job: AutopilotJob) {
+  // Linux/WSL without systemd: cron runs the wrapper every 5 minutes; a non-default brain's line carries its marker (#5195).
   try {
-    let existing = execSync('crontab -l 2>/dev/null || true', { encoding: 'utf-8' });
-    // A line of this brain is stale when it predates the brain's marker (a
-    // pre-#5195 shared line) or runs a wrapper that is not this brain's
-    // current one (the brain moved): either is replaced, never duplicated.
-    const ownLines = existing.split('\n').filter(l => cronLineBelongsToBrain(l, job));
-    const staleLines = ownLines.filter(l =>
-      (job.cronMarker !== null && !l.includes(job.cronMarker)) || (scriptWrapperPath(l) !== null && scriptWrapperPath(l) !== wrapperPath));
-    if (staleLines.length > 0) {
-      existing = existing.split('\n').filter(l => !staleLines.includes(l)).join('\n');
-      console.log(`Replacing ${staleLines.length} crontab line(s) that ran this brain from an older install with its current line.`);
-    } else if (ownLines.length > 0) {
-      console.log('Crontab entry already exists. Remove with: gbrain autopilot --uninstall');
+    let exists: string | null = null;
+    updateCrontab(process.env, (table) => {
+      const plan = autopilotCronInstall(table, job);
+      prepareHome();
+      for (const note of plan.notes) console.log(note);
+      exists = plan.exists && (plan.exists.rescheduled ? `Crontab entry already exists on line ${plan.exists.line}, with your own schedule. Remove it with: crontab -e`
+        : 'Crontab entry already exists. Remove with: gbrain autopilot --uninstall');
+      return plan.table;
+    });
+    if (exists) {
+      console.log(exists);
       // The wrapper (and env template) were regenerated above, but cron
       // cannot reload a loop that is already running — it keeps its old
       // environment until it exits. Never auto-kill a user process; tell
@@ -1314,13 +1317,6 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
       console.log('  The next cron tick relaunches it with the refreshed wrapper and env file.');
       return;
     }
-    // Use a temp file instead of echo pipe to avoid shell escaping issues (#1)
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- homeDir is configDir() of the local operator's own brain
-    const tmpFile = join(job.homeDir, 'crontab.tmp');
-    mkdirSync(job.homeDir, { recursive: true });
-    writeFileSync(tmpFile, existing.trimEnd() + '\n' + cronLine + '\n');
-    execSync(`crontab '${tmpFile.replace(/'/g, "'\\''")}'`, { stdio: 'pipe' });
-    try { unlinkSync(tmpFile); } catch { /* best-effort */ }
     console.log('Installed crontab entry for gbrain autopilot (every 5 minutes)');
     console.log('  Uninstall: gbrain autopilot --uninstall');
   } catch (e: unknown) {
@@ -1429,31 +1425,47 @@ export function uninstallDaemon() {
 
   // Linux crontab (don't gate on platform — the user may have run `--install
   // --target linux-cron` on a different machine that now has the crontab).
+  let left: string | null = null;
+  let found = false;
+  let unread = false;
   try {
-    const existing = execSync('crontab -l 2>/dev/null || true', { encoding: 'utf-8' });
-    const lines = existing.split('\n');
-    const filtered = lines.filter(l => !cronLineBelongsToBrain(l, job));
-    if (filtered.length !== lines.length) {
-      const tmpFile = join(job.homeDir, 'crontab.tmp');
-      mkdirSync(job.homeDir, { recursive: true });
-      writeFileSync(tmpFile, filtered.join('\n'));
-      execSync(`crontab '${tmpFile.replace(/'/g, "'\\''")}' 2>/dev/null || true`, { stdio: 'pipe' });
-      try { unlinkSync(tmpFile); } catch { /* best-effort */ }
-      console.log('Removed crontab entry for gbrain autopilot');
-      removed++;
-    }
+    updateCrontab(process.env, (table) => {
+      const kept = withoutCronLines(table, l => autopilotCronLineOf(l, job) === 'written');
+      found = kept !== table;
+      left = autopilotLinesLeftNotice(kept);
+      return kept;
+    });
   } catch (e) {
-    console.error(`  [warn] crontab: ${e instanceof Error ? e.message : e}`);
+    const why = e instanceof Error ? e.message : e;
+    // An account that may not use `crontab` never passes this read, and a gbrain line runs nothing without the wrapper.
+    unread = !found && (removed > 0 || !existsSync(wrapperPath));
+    if (found) console.error(`Autopilot is still in your crontab: ${why}. Run \`gbrain autopilot --uninstall\` again, or remove the line with \`crontab -e\`.`);
+    else console.error(`  [warn] ${why}. If it has a gbrain autopilot line, that line ${unread ? 'stays but runs nothing without its script' : 'is still there: check with `crontab -l`'}.`);
+    if (!unread) {
+      if (!found) console.error('The uninstall is not finished. Run `gbrain autopilot --uninstall` again once `crontab -l` works.');
+      setCliExitVerdict(1);
+      return;
+    }
   }
+  if (found) {
+    console.log('Removed crontab entry for gbrain autopilot');
+    removed++;
+  }
+  if (left) console.log(left);
 
   // Wrapper script — shared by all targets
   if (existsSync(wrapperPath)) {
     try {
       unlinkSync(wrapperPath);
-    } catch { /* best-effort */ }
+    } catch { /* best-effort; checked below when a crontab line may still run it */ }
+  }
+  if (unread && existsSync(wrapperPath)) {
+    console.error(`Could not remove ${wrapperPath}. Delete it, then run \`gbrain autopilot --uninstall\` again.`);
+    setCliExitVerdict(1);
+    return;
   }
 
-  if (removed === 0) {
+  if (removed === 0 && !left && !unread) {
     console.log('No autopilot install found for this brain. Nothing to uninstall.');
   }
 

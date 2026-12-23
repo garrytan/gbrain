@@ -993,7 +993,7 @@ async function mirrorFiles(args: string[]) {
     prefix = computeMirrorPrefix(dir);
   }
 
-  const files = collectFiles(dir).filter(f => !isRedirectBreadcrumb(f));
+  const files = collectFiles(dir);
   console.log(`Found ${files.length} files to mirror`);
 
   if (dryRun) {
@@ -1115,7 +1115,7 @@ async function redirectFiles(args: string[]) {
   const marker = parseYaml(readFileSync(markerPath, 'utf-8'));
   const prefix = readMirrorPrefix(marker);
   const isLegacyMarker = marker.key_version !== '2';
-  const files = collectFiles(dir).filter(f => !isRedirectBreadcrumb(f));
+  const files = collectFiles(dir);
 
   // Verify remote files exist AND match SHA-256 before deleting locals (and under --dry-run).
   const { storage, storageConfig } = await requireStorageBackend('redirect');
@@ -1270,7 +1270,7 @@ async function restoreFiles(args: string[]) {
       }
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) findRedirects(full);
-      else if (entry.endsWith('.redirect.yaml') || entry.endsWith('.redirect')) redirectFiles.push(full);
+      else if (isRedirectBreadcrumb(entry)) redirectFiles.push(full);
     }
   }
   findRedirects(dir);
@@ -1285,15 +1285,25 @@ async function restoreFiles(args: string[]) {
   const { parse: parseYaml } = await import('../core/yaml-lite.ts');
   const { storage } = await requireStorageBackend('restore');
 
-  let restored = 0;
-  let failed = 0;
+  const restoredPaths = new Set<string>();
+  const failed = new Set<string>();
+  // #12648: older versions mirrored pointers as files, so a pointer can stand for another pointer. Restoring one
+  // queues the pointer it brought back, and only the original at the end of the chain counts as restored.
+  const queued = new Set(redirectFiles);
+  const markRestored = (path: string) => {
+    if (!isRedirectBreadcrumb(path)) { restoredPaths.add(path); return; }
+    if (queued.has(path) || failed.has(path)) return;
+    redirectFiles.push(path);
+    queued.add(path);
+  };
   for (const redirectPath of redirectFiles) {
+    queued.delete(redirectPath);
     const info = parseYaml(readFileSync(redirectPath, 'utf-8'));
     const originalPath = redirectPath.replace(/\.redirect(\.yaml)?$/, '');
     const rawStoragePath = info.storage_path || info.path; // v0.9 or legacy format
     if (!rawStoragePath) {
       console.error(`  Failed to restore ${originalPath}: redirect pointer ${redirectPath} has no storage_path`);
-      failed++;
+      failed.add(redirectPath);
       continue;
     }
     let storagePath: string;
@@ -1302,13 +1312,13 @@ async function restoreFiles(args: string[]) {
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error(`  Failed to restore ${rawStoragePath}: ${msg}`);
-      failed++;
+      failed.add(redirectPath);
       continue;
     }
     const recordedHash = parseRecordedSha256(info.hash || info.original_hash);
     if (recordedHash.state === 'invalid') {
       console.error(`  Failed to restore ${storagePath}: invalid recorded hash "${recordedHash.raw}" in ${redirectPath} — keeping breadcrumb intact`);
-      failed++;
+      failed.add(redirectPath);
       continue;
     }
     assertManagedFilesystemWrite(originalPath);
@@ -1321,7 +1331,7 @@ async function restoreFiles(args: string[]) {
           `  Failed to restore ${storagePath}: SHA-256 mismatch ` +
           `(expected sha256:${recordedHash.hex.slice(0, 12)}, got sha256:${actualHash.slice(0, 12)}) — keeping ${redirectPath} intact`,
         );
-        failed++;
+        failed.add(redirectPath);
         continue;
       }
       let existingOriginal = null;
@@ -1332,7 +1342,7 @@ async function restoreFiles(args: string[]) {
         if ((statErr as NodeJS.ErrnoException)?.code !== 'ENOENT') {
           const msg = statErr instanceof Error ? statErr.message : String(statErr);
           console.error(`  Failed to restore ${storagePath || originalPath}: ${msg}`);
-          failed++;
+          failed.add(redirectPath);
           statFailed = true;
         }
       }
@@ -1342,27 +1352,27 @@ async function restoreFiles(args: string[]) {
           console.error(
             `  CONFLICT ${originalPath}: local path already exists with different content — refusing to overwrite (keeping ${redirectPath} intact)`,
           );
-          failed++;
+          failed.add(redirectPath);
           continue;
         }
         assertManagedFilesystemWrite(redirectPath);
         unlinkSync(redirectPath);
-        restored++;
+        markRestored(originalPath);
         continue;
       }
       atomicWriteFileSync(originalPath, data);
       assertManagedFilesystemWrite(redirectPath);
       unlinkSync(redirectPath);
-      restored++;
+      markRestored(originalPath);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error(`  Failed to restore ${storagePath || originalPath}: ${msg}`);
-      failed++;
+      failed.add(redirectPath);
     }
   }
 
-  console.log(`Restored ${restored} files.${failed > 0 ? ` ${failed} failed.` : ''}`);
-  if (failed > 0) {
+  console.log(`Restored ${restoredPaths.size} files.${failed.size > 0 ? ` ${failed.size} failed.` : ''}`);
+  if (failed.size > 0) {
     process.exit(1);
   }
 }
@@ -1394,7 +1404,7 @@ async function cleanFiles(args: string[]) {
       }
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) findAndClean(full);
-      else if (entry.endsWith('.redirect.yaml') || entry.endsWith('.redirect')) {
+      else if (isRedirectBreadcrumb(entry)) {
         if (!dryRun) {
           assertManagedFilesystemWrite(full);
           unlinkSync(full);
@@ -1431,7 +1441,7 @@ async function filesStatus(args: string[]) {
       }
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) scan(full);
-      else if (entry.endsWith('.redirect.yaml') || entry.endsWith('.redirect')) redirected++;
+      else if (isRedirectBreadcrumb(entry)) redirected++;
       else if (!entry.endsWith('.md')) local++;
     }
   }
@@ -1468,8 +1478,8 @@ export function collectFiles(dir: string): string[] {
 
       if (stat.isDirectory()) {
         walk(full);
-      } else if (!entry.endsWith('.md')) {
-        // Non-markdown files are candidates for storage
+      } else if (!entry.endsWith('.md') && !isRedirectBreadcrumb(entry)) {
+        // Non-markdown files are candidates for storage; a pointer stands for a file already there (#12648)
         files.push(full);
       }
     }

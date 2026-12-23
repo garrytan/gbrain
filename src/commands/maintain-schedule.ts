@@ -21,13 +21,14 @@
  * src/core/serve-service.ts, whose wrapper and escaping helpers this reuses.
  */
 import { chmodSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { gbrainPath, isThinClient, loadConfig } from '../core/config.ts';
-import { resolveAutopilotJob } from '../core/autopilot-paths.ts';
+import { canonicalDir, resolveAutopilotJob } from '../core/autopilot-paths.ts';
 import { detectExecutionEnvironment, type ExecutionEnvironment } from '../core/execution-env.ts';
 import { escapeXml, refuseSymlink, resolveServeGbrainCommand, systemdArg, systemdSpecifierEscape } from '../core/serve-service.ts';
 import { defaultCommandRunner, type CommandRunner } from '../core/tailscale.ts';
 import { isConsentRefusal, printConsentRefusal, requireConsent } from '../core/consent.ts';
+import { crontabFromListing, decodeCrontab, encodeCrontab, linesLeftNotice, lockCrontab, planCronInstall, splitCronLine, withoutCronLines } from './crontab.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { writeCliError } from '../cli/cli-error.ts';
 import { opError } from '../core/ops/contract.ts';
@@ -145,9 +146,23 @@ export function windowsScheduleCommand(gbrainCommand: string[]): string {
   return `schtasks /Create /SC HOURLY /MO ${SCHEDULE_INTERVAL_HOURS} /TN gbrain-maintain /TR "${run}"`;
 }
 
-/** Whether a cron line is this brain's schedule line: it ends with exactly this marker. */
-export function isScheduleCronLine(line: string, marker: string): boolean {
-  return line.trimEnd().endsWith(marker);
+/**
+ * Whether a cron line is, byte for byte, one a release wrote for this brain: the
+ * only kind gbrain replaces or deletes. The line must run the script under `dir`,
+ * the brain's home.
+ */
+export function isScheduleCronLine(line: string, marker: string, dir?: string): boolean {
+  const command = splitCronLine(line)?.command ?? '';
+  const home = /^'((?:[^']|'\\'')*)\/maintain-run\.sh' >> /.exec(command)?.[1]?.replaceAll("'\\''", "'");
+  if (!home || !isAbsolute(home)) return false;
+  if (dir !== undefined && canonicalDir(home) !== canonicalDir(dir)) return false;
+  return line === scheduleCronLine({ wrapperPath: join(home, 'maintain-run.sh'), logPath: join(home, 'maintain.log'), marker });
+}
+
+/** Names, by number, the lines that mention the upkeep job and are not `ours`. */
+function upkeepLinesLeft(table: string, ours: (line: string) => boolean = () => false): string[] {
+  const notice = linesLeftNotice(table, (l) => /maintain-run\.sh|# gbrain-maintain|gbrain\S*\s+maintain/.test(l) && !ours(l), 'gbrain maintain');
+  return notice ? [notice] : [];
 }
 
 export interface ScheduleEnv {
@@ -163,6 +178,8 @@ export interface ScheduleEnv {
   runtimeDir?: string;
   /** The brain this command selects (--brain, GBRAIN_BRAIN_ID, a mount); the schedule covers the host brain only. */
   brainId?: string;
+  /** The host brain's database URL, null for a brain without one; undefined when this host has no brain yet. */
+  databaseUrl?: () => string | null | undefined;
   run: CommandRunner;
   /** `/run/systemd/system` exists (the host booted with systemd); the user manager is probed through `run`. */
   systemdBooted: boolean;
@@ -183,6 +200,7 @@ export function defaultScheduleEnv(): ScheduleEnv {
     ...(process.env.GBRAIN_HOME ? { gbrainHome: process.env.GBRAIN_HOME } : {}),
     runtimeDir: runtimeDir === '.' ? '' : runtimeDir,
     brainId: resolveBrainId(getCliOptions().brain),
+    databaseUrl: () => { const config = loadConfig(); return config ? config.database_url ?? null : undefined; },
     run: defaultCommandRunner,
     systemdBooted: existsSync('/run/systemd/system'),
   };
@@ -218,7 +236,7 @@ export function scheduleWrites(target: ScheduleTarget, paths: SchedulePaths): st
   return [];
 }
 
-function writeFile(path: string, content: string, mode: number, what: string): void {
+function writeFile(path: string, content: string | Buffer, mode: number, what: string): void {
   refuseSymlink(path, what);
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, content, { mode });
@@ -227,26 +245,49 @@ function writeFile(path: string, content: string, mode: number, what: string): v
 
 const describe = (r: { status: number | null; stdout: string; stderr: string }) => (r.stderr || r.stdout).trim() || `exit ${r.status}`;
 
-async function readCrontab(run: CommandRunner): Promise<{ lines: string[] } | { error: string }> {
-  const r = await run(['crontab', '-l'], { timeoutMs: 15_000 });
-  if (r.status === 0) return { lines: r.stdout ? r.stdout.replace(/\n$/, '').split('\n') : [] };
-  if (r.status === 1 && /no crontab|no such file/i.test(`${r.stderr}${r.stdout}`)) return { lines: [] };
-  return { error: `crontab -l failed (${describe(r)}), so the crontab was left unchanged` };
-}
-
-async function writeCrontab(env: ScheduleEnv, lines: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {
+/** Replaces the crontab with `change(table)` unless that is the same. Returns why it could not, or null. */
+async function changeCrontab(env: ScheduleEnv, change: (table: string) => string): Promise<string | null> {
   const tmp = join(env.dir, 'crontab.tmp');
-  writeFile(tmp, lines.length ? lines.join('\n') + '\n' : '', 0o600, 'the crontab staging file');
-  try { return await env.run(['crontab', tmp], { timeoutMs: 15_000 }); } finally { try { unlinkSync(tmp); } catch { /* best-effort */ } }
+  let lock: { release: () => void } | undefined;
+  try {
+    lock = lockCrontab(env.dir);
+    const listed = await env.run(['crontab', '-l'], { timeoutMs: 15_000, rawStdout: true });
+    const current = crontabFromListing({ ...listed, stdout: decodeCrontab(Buffer.from(listed.stdout, 'latin1')) });
+    if ('error' in current) return current.error;
+    const next = change(current.table);
+    if (next === current.table) return null;
+    writeFile(tmp, encodeCrontab(next), 0o600, 'the crontab staging file');
+    const write = await env.run(['crontab', tmp], { timeoutMs: 15_000 });
+    return write.status === 0 ? null : `crontab failed: ${describe(write)}`;
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  } finally {
+    try { unlinkSync(tmp); } catch { /* best-effort */ }
+    lock?.release();
+  }
 }
 
-export interface ScheduleResult { written: string[]; notes: string[]; error?: string }
+export interface ScheduleResult {
+  written: string[];
+  notes: string[];
+  /** Uninstall: a crontab line that is not gbrain's own still names the wrapper. */
+  partial?: boolean;
+  error?: string;
+}
 
 export async function installSchedule(target: 'macos' | 'linux-systemd' | 'linux-cron', env: ScheduleEnv): Promise<ScheduleResult> {
   const paths = schedulePaths(env);
   const out: ScheduleResult = { written: [], notes: [] };
-  writeFile(paths.wrapper, renderScheduleWrapper({ gbrainCommand: env.gbrainCommand, gbrainEnvFile: join(env.dir, 'env'), gbrainHome: env.gbrainHome, runtimeDir: env.runtimeDir }), 0o755, 'the upkeep wrapper');
-  out.written.push(paths.wrapper);
+  const line = scheduleCronLine({ wrapperPath: paths.wrapper, logPath: paths.log, marker: env.names.cronMarker });
+  if (target === 'linux-cron' && /[\r\n]/.test(line)) {
+    out.error = 'The path of this brain contains a line break, which a crontab line cannot hold, so nothing was installed. Move the brain to a path without one.';
+    return out;
+  }
+  const writeWrapper = () => {
+    writeFile(paths.wrapper, renderScheduleWrapper({ gbrainCommand: env.gbrainCommand, gbrainEnvFile: join(env.dir, 'env'), gbrainHome: env.gbrainHome, runtimeDir: env.runtimeDir }), 0o755, 'the upkeep wrapper');
+    out.written.push(paths.wrapper);
+  };
+  if (target !== 'linux-cron') writeWrapper();
   if (target === 'macos') {
     writeFile(paths.plist, renderScheduleLaunchdPlist({ label: env.names.label, wrapperPath: paths.wrapper, home: env.home, logPath: paths.log }), 0o644, 'the launchd plist');
     out.written.push(paths.plist);
@@ -266,15 +307,21 @@ export async function installSchedule(target: 'macos' | 'linux-systemd' | 'linux
     out.notes.push('The timer runs while your user manager runs; for runs after logout turn on lingering (loginctl enable-linger "$USER", which may need an admin).');
     return out;
   }
-  const current = await readCrontab(env.run);
-  if ('error' in current) {
-    out.error = current.error;
-    return out;
-  }
-  const kept = current.lines.filter((l) => !isScheduleCronLine(l, env.names.cronMarker));
-  const write = await writeCrontab(env, [...kept, scheduleCronLine({ wrapperPath: paths.wrapper, logPath: paths.log, marker: env.names.cronMarker })]);
-  if (write.status !== 0) out.error = `crontab failed: ${describe(write)}`;
-  else out.written.push('crontab: one gbrain-maintain line');
+  const runs = (l: string) => splitCronLine(l)?.command === splitCronLine(line)?.command;
+  const stale = (l: string) => l !== line && isScheduleCronLine(l, env.names.cronMarker, env.dir);
+  let wrote = false;
+  const error = await changeCrontab(env, (table) => {
+    const plan = planCronInstall(table, line, { runs, stale }, { home: env.dir, setsHome: !!env.gbrainHome, databaseUrl: env.databaseUrl?.() });
+    // Only now: a job that is already in the crontab would run the script on the brain this refused.
+    writeWrapper();
+    const rescheduled = plan.running > 0 && plan.table.split('\n')[plan.running - 1] !== line;
+    out.notes.push(...upkeepLinesLeft(plan.table, runs));
+    if (rescheduled) out.notes.push(`Your crontab already runs upkeep on line ${plan.running}, with your own schedule, so no line was added.`);
+    wrote = !rescheduled || plan.table !== table;
+    return plan.table;
+  });
+  if (error) out.error = error;
+  else if (wrote) out.written.push('crontab: one gbrain-maintain line');
   return out;
 }
 
@@ -292,15 +339,16 @@ export async function uninstallSchedule(target: ScheduleTarget, env: ScheduleEnv
     remove(paths.service);
     await env.run(['systemctl', '--user', 'daemon-reload'], { timeoutMs: 15_000 });
   } else if (target === 'linux-cron') {
-    const current = await readCrontab(env.run);
-    const lines = 'error' in current ? [] : current.lines;
-    if ('error' in current) out.error = current.error;
-    const kept = lines.filter((l) => !isScheduleCronLine(l, env.names.cronMarker));
-    if (kept.length !== lines.length) {
-      const write = await writeCrontab(env, kept);
-      if (write.status !== 0) out.error = `crontab failed: ${describe(write)}`;
-      else out.written.push('crontab: the gbrain-maintain line');
-    }
+    let found = false;
+    const error = await changeCrontab(env, (table) => {
+      const kept = withoutCronLines(table, (l) => isScheduleCronLine(l, env.names.cronMarker, env.dir));
+      found = kept !== table;
+      out.notes.push(...upkeepLinesLeft(kept));
+      out.partial = kept.split('\n').some((l) => splitCronLine(l)?.command.includes('maintain-run.sh'));
+      return kept;
+    });
+    if (error) out.error = error;
+    else if (found) out.written.push('crontab: the gbrain-maintain line');
   }
   remove(paths.wrapper);
   return out;
@@ -347,8 +395,8 @@ export async function runMaintainSchedule(args: string[], env: ScheduleEnv = def
   if (args.includes('--unschedule')) {
     const result = await uninstallSchedule(target, env);
     if (result.error) setCliExitVerdict(1);
-    print(json, { status: result.error ? 'error' : 'removed', target, removed: result.written, ...(result.error ? { error: result.error } : {}) },
-      [result.written.length ? `Removed the free upkeep schedule (${target}): ${result.written.join(', ')}.` : 'No free upkeep schedule was installed.', ...(result.error ? [result.error] : [])]);
+    print(json, { status: result.error ? 'error' : result.partial ? 'partly_removed' : 'removed', target, removed: result.written, ...(result.notes.length ? { notes: result.notes } : {}), ...(result.error ? { error: result.error } : {}) },
+      [result.written.length ? `${result.partial ? 'Removed part of' : 'Removed'} the free upkeep schedule (${target}): ${result.written.join(', ')}.` : 'gbrain found no free upkeep schedule of its own to remove.', ...result.notes, ...(result.error ? [result.error] : [])]);
     return;
   }
   const writes = scheduleWrites(target, paths);
@@ -378,8 +426,8 @@ export async function runMaintainSchedule(args: string[], env: ScheduleEnv = def
   }
   const result = await installSchedule(target, env);
   if (result.error) {
-    setCliExitVerdict(writeCliError(opError('schedule_install_failed', `The free upkeep schedule was written but the ${target} scheduler refused it: ${result.error}`,
-      'Read the error above, fix the scheduler, then run gbrain maintain --schedule --yes again.', { detail: result.error }), 'maintain', { json }));
+    setCliExitVerdict(writeCliError(opError('schedule_install_failed', `The free upkeep schedule is not set up on ${target}: ${result.error}`,
+      'Fix what the error above names, then run gbrain maintain --schedule --yes again.', { detail: result.error }), 'maintain', { json }));
     return;
   }
   print(json, { status: 'installed', target, written: result.written, notes: result.notes, interval_hours: SCHEDULE_INTERVAL_HOURS },
