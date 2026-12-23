@@ -1,6 +1,6 @@
 /**
  * #14179: a person types a line of their own into the Facts table of `memory/unattributed`, and an agent connected through
- * `gbrain serve` can no longer save, link or withdraw a fact there, while the same commands work in a terminal.
+ * `gbrain serve` can no longer save or link a fact there, or withdraw one about someone with no page, while the same commands work in a terminal.
  *
  * Every call here goes through a running `gbrain serve`. PGLite, and Postgres with DATABASE_URL. Synthetic data.
  */
@@ -20,6 +20,8 @@ import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.t
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
 const HOLDING = 'memory/unattributed', BOB = 'people/bob-example';
+/** She has no page. */
+const CAROL = 'people/carol-example';
 const LINE = 'my own line about this table';
 const HEAD = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|';
 /** Hand-formatted on purpose: rendering the table again would change these bytes. */
@@ -44,6 +46,8 @@ interface Served {
 for (const backend of testBackends()) describe(`a line of the user's own in the Facts table, over gbrain serve (${backend})`, () => {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
   const served = (pages: Record<string, string>, run: (brain: Served) => Promise<void>) => managedBrain(async ({ engine, root }) => {
+    // Git keeps the record, so a fact about someone with no page is a row of the holding page.
+    await engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
     await performSync(engine, { sourceId: 'default', noPull: true, noEmbed: true });
     await runExtractFacts(engine, { sourceId: 'default' });
     const server = await startServeHttp(engine, { surface: 'full' });
@@ -95,6 +99,17 @@ for (const backend of testBackends()) describe(`a line of the user's own in the 
     });
   }, 180_000);
 
+  test('remember for someone with no page of their own saves the fact on the holding page', async () => {
+    await served({ [HOLDING]: holding(DOOR, PRIVATE, LINE) }, async brain => {
+      const fact = 'Carol plays chess';
+      expect((await brain.agent('remember', { fact, entity: CAROL, provenance: 'said in chat' })).isError).toBeFalsy();
+      expect(await brain.live(fact)).toEqual([HOLDING]);
+      const text = await brain.file(HOLDING);
+      for (const line of [DOOR, PRIVATE, LINE]) expect(text.split('\n')).toContain(line);
+      expect(parseFactsFenceFor(text, { slug: HOLDING }).facts.map(row => row.claim)).toContain(fact);
+    });
+  }, 180_000);
+
   test('remember with an entity moves a fact off the holding page and leaves every other line as it is', async () => {
     await served({ [HOLDING]: holding(DOOR, PRIVATE, LINE), [BOB]: '---\ntype: person\ntitle: Bob Example\n---\n\n# Bob Example\n' }, async brain => {
       const save = { fact: 'Bob collects stamps', provenance: 'said in chat' };
@@ -110,11 +125,12 @@ for (const backend of testBackends()) describe(`a line of the user's own in the 
     });
   }, 180_000);
 
-  for (const [slug, text] of [[HOLDING, holding(DOOR, PRIVATE)], [BOB, page('person', 'Bob Example', DOOR, PRIVATE)]] as const) {
-    test(`forget withdraws a fact the agent saved on ${slug} and leaves every other line as it is`, async () => {
+  for (const [what, slug, text, entity] of [['without an entity', HOLDING, holding(DOOR, PRIVATE)], ['about someone with no page', HOLDING, holding(DOOR, PRIVATE), CAROL],
+    ['on its own page', BOB, page('person', 'Bob Example', DOOR, PRIVATE), BOB]] as const) {
+    test(`forget withdraws a fact the agent saved ${what} and leaves every other line as it is`, async () => {
       await served({ [slug]: text }, async brain => {
         const fact = 'Bob collects stamps', kept = ['The blue folder holds the example lease', 'The office door code changes on Mondays'];
-        const saved = await brain.agent('remember', { fact, provenance: 'said in chat', ...(slug === BOB ? { entity: BOB } : {}) });
+        const saved = await brain.agent('remember', { fact, provenance: 'said in chat', ...(entity ? { entity } : {}) });
         await brain.edit(slug, content => content.replace(FACTS_FENCE_END, `${LINE}\n${FACTS_FENCE_END}`));
         const answer = await brain.agent('forget', { fact_id: String(body(saved).id) });
         expect(answer.content[0]!.text).not.toMatch(/unparseable|blue folder|my own line/);
@@ -129,6 +145,16 @@ for (const backend of testBackends()) describe(`a line of the user's own in the 
     }, 180_000);
   }
 
+  test('a fact for a page with such a line is refused as in a terminal, and the answer says to move the line', async () => {
+    await served({ [BOB]: page('person', 'Bob Example', DOOR, PRIVATE, LINE) }, async brain => {
+      const answer = await brain.agent('remember', { fact: 'Bob collects stamps', entity: BOB, provenance: 'said in chat' });
+      expect(answer.isError).toBe(true);
+      expect(body(answer).message).toContain('If the preview lists nothing, the table holds text that is not a row');
+      expect(answer.content[0]!.text).not.toMatch(/blue folder|my own line/);
+      expect(await brain.file(BOB)).toContain(LINE);
+    });
+  }, 180_000);
+
   test('a page the agent sends is still checked: a line it puts into the table is refused, and the answer says what to do', async () => {
     const answers: string[] = [];
     for (const lines of [[DOOR], [DOOR, PRIVATE], [DOOR, LINE], [DOOR, PRIVATE, LINE]]) await served({ [BOB]: page('person', 'Bob Example', ...lines) }, async brain => {
@@ -140,7 +166,9 @@ for (const backend of testBackends()) describe(`a line of the user's own in the 
       const told = body(answer);
       expect(told.message).toContain(`Page ${BOB} was not saved`);
       expect(told.message).toContain('outside');
-      expect(JSON.stringify(told)).not.toMatch(/repair fences|blue folder|my own line|private|hidden/i);
+      expect(told.message).not.toContain('repair fences');
+      expect(told.suggestion).toContain('move it outside the table by hand');
+      expect(JSON.stringify(told)).not.toMatch(/blue folder|my own line|private|hidden/i);
       expect(await brain.file(BOB)).toBe(before);
       answers.push(told.message);
     });
