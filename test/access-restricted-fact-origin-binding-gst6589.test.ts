@@ -241,12 +241,19 @@ async function extractFixtures(engine: BrainEngine, sourceId: string): Promise<v
     },
   ];
   for (const c of cases) {
-    stubFacts(c.facts);
+    // A fact about the page itself is no longer saved from the page's own text; one stated in a turn that names the page is.
+    const own = c.facts.filter(f => f.entity === c.slug), fromPage = c.facts.filter(f => f.entity !== c.slug);
+    if (own.length) {
+      stubFacts(own);
+      const stated = await runFactsPipeline('Synthetic turn text about the page.', { engine, sourceId, sessionId: `turn:${c.slug}`, source: 'mcp:extract_facts', visibility: 'world', sourceSlug: c.slug, mode: 'inline' });
+      expect(stated.inserted).toBe(own.length);
+    }
+    stubFacts(fromPage);
     const r = await runFactsBackstop(
       { slug: c.slug, type: 'note', compiled_truth: 'Harbor synthetic body text exceeding eighty characters for extraction eligibility. '.repeat(3), frontmatter: c.frontmatter },
       { engine, sourceId, sessionId: `sync:${c.slug}`, source: 'sync:import', mode: 'inline' },
     );
-    expect(r.mode === 'inline' && r.inserted).toBe(c.facts.length);
+    expect(r.mode === 'inline' && r.inserted).toBe(fromPage.length);
   }
   stubFacts([
     { fact: `Target Example pipeline cross fact ${CANARIES.pipeCross}.`, kind: 'fact', entity: TARGET, confidence: 1, notability: 'high', valid_from: '2026-05-01' },

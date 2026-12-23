@@ -1492,6 +1492,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'models.dream.synthesize',
   'models.dream.extract_atoms',
   'cycle.extract_atoms.budget_usd',
+  'cycle.synthesize_concepts.enabled', // default off (#13355), whichever tier names the schema pack; read in cycle/pack-phase-gate.ts
   // #4907: synthesize_concepts phase budget (finite USD > 0, default 1.5); cycle/phase-config-values.ts.
   'cycle.synthesize_concepts.budget_usd',
   'cycle.extract_atoms.max_source_chars',

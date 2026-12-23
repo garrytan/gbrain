@@ -20,6 +20,8 @@
  *     own world; not user-meaningful for hot memory)
  *   - frontmatter.dream_generated is NOT `true` (anti-loop: never extract
  *     from dream-generated pages — they're already a digest)
+ *   - the page is not one `gbrain brainstorm` or `gbrain lsd` saved
+ *     (idea-pages.ts, #14208): its ideas are a model's inventions
  *   - frontmatter.facts_backstop is NOT off (`false`, `0`, `no`, `off`; #6232):
  *     the writer's opt-out for a page whose facts another page carries, such
  *     as a meeting's raw transcript, or a draft not yet verified. It stops
@@ -43,6 +45,7 @@
 
 import { isQuarantined } from '../quarantine.ts';
 import type { PageType } from '../types.ts';
+import { isSavedIdeaPage } from './idea-pages.ts';
 import { ALLOWED_TYPES, isFrontmatterFlagOff, pageTypesForAllowed } from './conversation-types.ts';
 
 export type EligibilityResult = { ok: true } | { ok: false; reason: string };
@@ -112,6 +115,7 @@ export function isFactsBackstopEligible(
   if (parsed.frontmatter && parsed.frontmatter.dream_generated === true) {
     return { ok: false, reason: 'dream_generated' };
   }
+  if (isSavedIdeaPage(slug, parsed.frontmatter)) return { ok: false, reason: 'saved_idea' };
   if (isFrontmatterFlagOff(parsed.frontmatter?.facts_backstop)) return { ok: false, reason: 'opted_out' };
 
   const body = (parsed.compiled_truth ?? '').trim();

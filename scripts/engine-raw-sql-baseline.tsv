@@ -504,6 +504,7 @@ src/core/facts/file-body-guard.ts	execute_raw	2	#13395: firstTextWrite reads the
 src/core/facts/forget.ts	execute_raw	3	#11568: under the page lock, before a supersession or retirement strikes its row, forget re-reads the row FOR UPDATE so an expiry a racing reconcile undid is reasserted, or reported as already_expired or not_found (one SELECT; converts with the facts forget path)
 src/core/facts/fts-index.ts	execute_raw	3
 src/core/facts/held-fact-move.ts	execute_raw	9
+src/core/facts/leftover-facts.ts	execute_raw	2	#14208, #14254: read-only `gbrain facts leftovers` (one list of facts read from saved ideas, one count of facts filed on their own page); converts with gone-page-facts.ts
 src/core/facts/meta-hook.ts	execute_raw	1
 src/core/facts/ontology-rekey.ts	execute_raw	4
 src/core/facts/owner-relink.ts	execute_raw	9	GST-3216 PR 2b: owner fact relink and approved owner-entity moves read/lock/update derived conversation fact rows and supersession graphs across facts/sources; converts behind typed facts engine methods with conversation-relink.ts

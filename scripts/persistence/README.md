@@ -105,8 +105,9 @@ a stale `index.lock`, a hung `git commit` that holds `index.lock` (it releases
 the lock on SIGTERM, not on SIGKILL), on Postgres every session of the run
 database dropped every 400 ms, and the owner killed right after a
 `facts-absorb` job's extraction commits (deterministic chat and embedding
-stubs); the job then runs again and every absorbed fact must be active
-exactly once.
+stubs). The job must then wait for its dead owner's lease, be held once that
+runs out, and run again after `gbrain jobs retry`, with every absorbed fact
+active exactly once.
 The robot records each session-drop round it injects. Its own reads (oracle
 checks, drain polls, `$current` revision lookups, token re-verification)
 retry a closed connection only after a round that began before the error

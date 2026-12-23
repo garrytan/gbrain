@@ -362,7 +362,7 @@ async function runBrainstormCli(
     // the saved file round-trips through `gbrain sync` byte-for-byte. Include
     // filtered ideas (onlyPassed:false) so a judge-failed run still shows every
     // idea; `--resume <run_id>` re-scores and overwrites this same page.
-    const fmObj = { ...buildBrainstormFrontmatterObject(result), source_kind: profile.label };
+    const fmObj = { ...buildBrainstormFrontmatterObject(result), source_kind: profile.label, facts_backstop: false };
     const body = formatBrainstormMarkdown(result, { onlyPassed: false, includeMeta: true });
     const content = serializeMarkdown(fmObj, body, '', { type: 'note', title, tags: [] });
 

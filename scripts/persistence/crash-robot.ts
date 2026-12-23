@@ -338,13 +338,14 @@ exec '${real}' "$@"
 }
 
 const ABSORB_SLUG = 'meetings/robot-review';
-const ABSORB_FACTS = ['Robot review ships the crash gate weekly.', 'Robot review keeps withdrawn facts out of recall.'];
+const ABSORB_SUBJECT = 'companies/robot-example';
+const ABSORB_FACTS = ['Robot Example ships the crash gate weekly.', 'Robot Example keeps withdrawn facts out of recall.'];
 
-/** Deterministic providers for facts extraction: a chat stub that names two facts about the review, a constant embedding. */
+/** Deterministic providers for facts extraction: a chat stub that names two facts about a company in the review, a constant embedding. */
 async function stubFactsProviders(): Promise<void> {
   const gateway = await import('../../src/core/ai/gateway.ts');
   gateway.configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'synthetic-local-fixture' } } as never);
-  gateway.__setChatTransportForTests((async () => ({ text: JSON.stringify({ facts: ABSORB_FACTS.map(fact => ({ fact, kind: 'fact', entity: ABSORB_SLUG, confidence: 0.9, notability: 'high' })) }),
+  gateway.__setChatTransportForTests((async () => ({ text: JSON.stringify({ facts: ABSORB_FACTS.map(fact => ({ fact, kind: 'fact', entity: ABSORB_SUBJECT, confidence: 0.9, notability: 'high' })) }),
     blocks: [], stopReason: 'end', usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'test:stub', providerId: 'test' })) as never);
   gateway.__setEmbedTransportForTests((async ({ values }: { values: string[] }) => ({ embeddings: values.map(() => [1, ...Array(1535).fill(0)]) })) as never);
 }
@@ -360,6 +361,24 @@ async function runAbsorbJob(engine: BrainEngine, attempts: number): Promise<unkn
   const signal = new AbortController().signal;
   return worker.getHandler('facts-absorb')!({ id: Number(job.id), name: 'facts-absorb', data: job.data, attempts_made: attempts, signal, deadlineAtMs: null,
     shutdownSignal: signal, updateProgress: async () => {}, updateTokens: async () => {}, log: async () => {}, isActive: async () => true, readInbox: async () => [] } as never);
+}
+
+/**
+ * The killed job's next runs. The dead owner's lease defers it; once the lease runs out the job is held with a typed
+ * error, because nothing recorded whether its extraction landed. `gbrain jobs retry` clears the hold and extracts again.
+ */
+async function rerunKilledAbsorbJob(engine: BrainEngine, model: ReferenceModel): Promise<void> {
+  const refusal = (attempts: number) => runAbsorbJob(engine, attempts).then(() => null, (error: unknown) => error as Error & { reason?: string });
+  const deferred = await refusal(1);
+  if (deferred?.reason !== 'lease_active') throw deferred ?? new Error('facts_absorb_kill: the job ran while its dead owner held the lease');
+  await engine.executeRaw("UPDATE page_extraction_state SET in_flight_lease_expires_at=now()-interval '1 second' WHERE pipeline='facts_backstop'");
+  const held = await refusal(2);
+  if (!held?.message.startsWith('facts_coverage_ambiguous_held')) throw held ?? new Error('facts_absorb_kill: the job ran again without a retry');
+  await checkAbsorbedOnce(model, 'facts-absorb held after SIGKILL');
+  const [job] = await engine.executeRaw<{ id: number }>("UPDATE minion_jobs SET status='dead' WHERE name='facts-absorb' RETURNING id");
+  const { retryMinionJobWithGuard } = await import('../../src/core/minions/queue.ts');
+  if (!await retryMinionJobWithGuard(engine, Number(job!.id), undefined, { resetHeldCoverage: true })) throw new Error('facts_absorb_kill: the held job was not retried');
+  await runAbsorbJob(engine, 3);
 }
 
 /** Every absorbed fact is active exactly once. */
@@ -509,10 +528,9 @@ export async function robotWorker(role: 'count' | 'run' | 'recover', config: Rob
       await model.checkGlobal('after resubmission');
     }
     if (config.process === 'facts_absorb_kill') {
-      // The job's lease expired with its owner; a worker runs it again.
       await stubFactsProviders();
-      await runAbsorbJob(engine, 1);
-      await checkAbsorbedOnce(model, 'facts-absorb re-run after SIGKILL');
+      await rerunKilledAbsorbJob(engine, model);
+      await checkAbsorbedOnce(model, 'facts-absorb retried after SIGKILL');
       await finish(world, model, `${config.schedule.label}+facts_absorb_kill`);
       return finalize(config, model, { crashed: true, fault: config.fault, process: config.process });
     }

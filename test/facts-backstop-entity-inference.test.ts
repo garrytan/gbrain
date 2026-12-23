@@ -50,6 +50,12 @@ async function backstopPage(slug: string, type: 'note' | 'meeting') {
   return r;
 }
 
+/** A fact about the page itself: read from the page's own text it only repeats it and is not saved, but a turn that names the page saves it. */
+async function turnAbout(slug: string) {
+  expect(await backstopPage(slug, 'note')).toMatchObject({ inserted: 0, own_page_skipped: 1 });
+  return runFactsPipeline('turn', ctx({ source: 'mcp:extract_facts', sourceSlug: slug, operationContext: remoteOp({ remote: false }) }));
+}
+
 const pages: Page[] = [];
 beforeAll(async () => {
   engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema();
@@ -83,10 +89,10 @@ afterAll(async () => { await engine.disconnect(); });
 describe('facts backstop write-time inference (#5836)', () => {
   test('a subjectless fact on an entity page lands on that page fence with the inference note', async () => {
     chatStub([{ fact: 'Raised a seed round led by a new fund' }]);
-    const r = await backstopPage('companies/acme-example', 'note');
+    const r = await turnAbout('companies/acme-example');
     expect(r.inserted).toBe(1);
     const [row] = await rows(r.fact_ids);
-    expect(row).toMatchObject({ entity_slug: 'companies/acme-example', context: 'entity inferred from page' });
+    expect(row).toMatchObject({ entity_slug: 'companies/acme-example', context: 'companies/acme-example — entity inferred from page' });
     expect(row.row_num).not.toBeNull();
     expect((r as { entity_slugs?: string[] }).entity_slugs).toEqual(['companies/acme-example']);
     const file = readFileSync(join(dir, 'companies/acme-example.md'), 'utf8');
@@ -150,7 +156,7 @@ describe('facts backstop write-time inference (#5836)', () => {
     await expectGuardClear();
     await engine.unsetConfig('facts.entity_inference');
     chatStub([{ fact: 'Closed the bridge round in September' }]);
-    const on = await backstopPage('companies/acme-example', 'note');
+    const on = await turnAbout('companies/acme-example');
     expect((await rows(on.fact_ids))[0].entity_slug).toBe('companies/acme-example');
     await expectGuardClear();
   });

@@ -12,6 +12,7 @@ import { CONVERSATION_RELINK_PAGES, runConversationRelink, type ConversationReli
 import { runOwnerFactRelink, runOwnerMoveEntity } from '../core/facts/owner-relink.ts';
 import { shellQuote } from '../core/agent-output.ts';
 import { DEFAULT_MAX_RESUBMITS, FACTS_ABSORB_RETRY_MAX_KEY, factsRetryDeadCommand, readDeadFactsAbsorbRetry, updateDeadFactsAbsorbKeys } from '../core/facts/dead-absorb-retry.ts';
+import { findLeftoverFacts, forgetCommand, type LeftoverFacts } from '../core/facts/leftover-facts.ts';
 import { formatStrandedRecoveryReport, recoverStrandedFactsAbsorb } from '../core/facts/stranded-recovery.ts';
 
 export function factsHelpText(): string {
@@ -21,6 +22,7 @@ Subcommands:
   relink      Link facts saved without an entity to the person, company or
               project they are about, onto that entity page's ## Facts fence.
   retry-dead  Show or reset the retry set of dead page-write facts-absorb jobs.
+  leftovers   List facts saved earlier from brainstorm and lsd ideas. Changes nothing.
 
 gbrain facts relink [flags]
   --source <id>          Source to repair (default: the resolved source)
@@ -79,7 +81,13 @@ gbrain facts retry-dead --clear <key>|--all [--json]
   pass re-submit a key again (naming a not-retryable job's key, after its
   cause is fixed, adds it); --clear stops re-submitting a key. Keys are the
   jobs' idempotency keys (facts-absorb:write:<request id>). Each re-submitted
-  job is one paid extraction call when it runs.`;
+  job is one paid extraction call when it runs.
+
+gbrain facts leftovers [--source <id>] [--json]
+  Read-only. Lists every active fact that automatic extraction read from a page
+  gbrain brainstorm or gbrain lsd saved, with the gbrain forget line that
+  withdraws it. A withdrawn fact stays in history. Also counts the facts filed
+  on the page they were read from. Without --source, every source.`;
 }
 
 interface ParsedArgs { opts: Omit<RelinkOptions, 'config'>; json: boolean; error?: string }
@@ -432,6 +440,32 @@ async function runRetryDead(engine: BrainEngine, args: string[]): Promise<number
   return 0;
 }
 
+export function formatLeftoverFacts(report: LeftoverFacts): string {
+  const lines = [report.ideas.length
+    ? `${report.ideas.length} saved fact(s) come from brainstorm or lsd ideas. Nothing was changed. To withdraw one, run its line:`
+    : 'No saved facts come from brainstorm or lsd ideas.'];
+  for (const f of report.ideas) lines.push(`  ${forgetCommand(f)}`, `      ${f.fact.replace(/\s+/g, ' ')}${f.entity_slug ? ` [${f.entity_slug}]` : ''} (from ${f.page})`);
+  if (report.own_page) lines.push(`${report.own_page} saved fact(s) are filed on the page they were read from. They repeat that page and can stay.`);
+  return lines.join('\n');
+}
+
+async function runLeftovers(engine: BrainEngine, args: string[]): Promise<number> {
+  if (args.includes('--help') || args.includes('-h')) { console.log(factsHelpText()); return 0; }
+  let source: string | null = null, json = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!, v = args[i + 1];
+    if (a === '--json') json = true;
+    else if (a === '--source' && v !== undefined && !v.startsWith('--')) { source = v; i++; }
+    else {
+      console.error(`gbrain facts leftovers: ${a === '--source' ? '--source requires a value' : `unknown argument ${a} (takes --source, --json)`}`);
+      return 1;
+    }
+  }
+  const report = await findLeftoverFacts(engine, source);
+  console.log(json ? JSON.stringify({ schema_version: 1, ...report, ideas: report.ideas.map(f => ({ ...f, forget: forgetCommand(f) })) }, null, 2) : formatLeftoverFacts(report));
+  return 0;
+}
+
 /** Exit code: 0 for complete and partial runs (limit or budget), 1 for usage errors. */
 export async function runFactsCommand(engine: BrainEngine, args: string[], config: GBrainConfig, sourceId: string, brainFlag?: string): Promise<number> {
   const sub = args[0];
@@ -440,6 +474,7 @@ export async function runFactsCommand(engine: BrainEngine, args: string[], confi
     return 0;
   }
   if (sub === 'retry-dead') return runRetryDead(engine, args.slice(1));
+  if (sub === 'leftovers') return runLeftovers(engine, args.slice(1));
   if (sub !== 'relink') {
     console.error(`gbrain facts: unknown subcommand ${sub}\n\n${factsHelpText()}`);
     return 1;

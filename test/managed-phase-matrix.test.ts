@@ -260,6 +260,7 @@ const MATRIX: Record<CyclePhase, Entry> = {
   },
   synthesize_concepts: {
     env: { GBRAIN_SCHEMA_PACK: 'gbrain-creator' },
+    config: { 'cycle.synthesize_concepts.enabled': 'true' },
     seed: async ({ engine, sourceId }) => {
       for (const n of [1, 2]) await put(engine, sourceId, `atoms/idea-${n}`, page('atom', `Idea ${n}`, `Atom ${n} about network effects.`, 'visibility: world\nconcepts: [network-effects]\n'));
     },

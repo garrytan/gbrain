@@ -28,6 +28,7 @@ afterAll(async () => { __setChatTransportForTests(null); await engine.disconnect
 beforeEach(async () => {
   await resetPgliteState(engine);
   await engine.setConfig('models.dream.synthesize', 'anthropic:claude-sonnet-4-6');
+  await engine.setConfig('cycle.synthesize_concepts.enabled', 'true');
   for (const c of ['alpha', 'beta', 'gamma']) {
     for (let i = 0; i < 5; i++) {
       await engine.putPage(`atoms/${c}-${i}`, { title: `${c} atom ${i}`, type: 'atom', compiled_truth: `A synthetic insight ${i} about ${c}.`,
