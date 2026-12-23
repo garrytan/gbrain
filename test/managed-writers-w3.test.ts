@@ -427,16 +427,16 @@ test('#12738: a take in a second takes table on its page is not judged, and the 
   });
 });
 
-test('#12738: a grade is never written to an example table the writer would take for the page\'s own', async () => {
-  const claim = 'Flanges ship for real';
+test.each(['claim', 'kind'])('#12738: a grade is never written to an example table with another %s that the writer would take for the page\'s own', async (differs) => {
+  const claim = `Flanges ship for real, another ${differs}`;
   // The `~~~` line in the title block opens a code block when the page is read as one text, so the quoted example counts as the first table.
-  const example = takesPage('x', 'Flanges in an example').split('Draft.')[1]!.trim();
-  const content = takesPage('Quoted', `${claim}`, '<!-- timeline -->').replace('type: note', 'type: note\nnote: |\n  a\n  ~~~\n  b').replace('Draft.', `Draft.\n\n\`\`\`\n${example}\n\`\`\``);
-  await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, 'notes/quoted-example', content); }, async (engine, sourceId) => {
-    expect(await engine.executeRaw("SELECT claim FROM takes WHERE claim LIKE 'Flanges%'")).toEqual([{ claim }]);
-    expect(await gradeManaged(engine, sourceId, claim, 'w3-example')).toMatchObject({ applied: 0, quality: null });
-    expect(await engine.executeRaw("SELECT claim, resolved_quality FROM takes WHERE claim LIKE 'Flanges%'")).toEqual([{ claim, resolved_quality: null }]);
-    expect((await gradeManaged(engine, sourceId, claim, 'w3-example')).calls).toBe(0);
+  const example = takesPage('x', differs === 'claim' ? 'Flanges in an example' : claim).split('Draft.')[1]!.trim().replace('| take |', differs === 'kind' ? '| bet |' : '| take |');
+  const content = takesPage('Quoted', claim, '<!-- timeline -->').replace('type: note', 'type: note\nnote: |\n  a\n  ~~~\n  b').replace('Draft.', `Draft.\n\n\`\`\`\n${example}\n\`\`\``);
+  await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, `notes/quoted-example-${differs}`, content); }, async (engine, sourceId) => {
+    expect(await engine.executeRaw('SELECT t.claim, t.kind FROM takes t JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1', [sourceId])).toEqual([{ claim, kind: 'take' }]);
+    expect(await gradeManaged(engine, sourceId, claim, `w3-example-${differs}`)).toMatchObject({ applied: 0, quality: null });
+    expect(await engine.executeRaw('SELECT t.claim, t.kind, t.resolved_quality FROM takes t JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1', [sourceId])).toEqual([{ claim, kind: 'take', resolved_quality: null }]);
+    expect((await gradeManaged(engine, sourceId, claim, `w3-example-${differs}`)).calls).toBe(0);
   });
 });
 

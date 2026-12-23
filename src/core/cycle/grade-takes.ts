@@ -686,7 +686,7 @@ async function gradablePage(engine: BrainEngine, take: Take): Promise<{ slug: st
   const snapshot = page && await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
   if (!page || !snapshot || snapshot.page.id !== take.page_id) return undefined;
   const fenced = await resolvableTake(engine, snapshot, take.row_num);
-  return fenced && fenced.kind !== 'fact' && fenced.claim === take.claim && fenced.holder === take.holder
+  return fenced && fenced.kind === take.kind && fenced.claim === take.claim && fenced.holder === take.holder
     && (fenced.sinceDate ?? '').trim() === (take.since_date ?? '').trim() ? { ...page, revision: snapshot.revision } : undefined;
 }
 
