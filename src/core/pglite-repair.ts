@@ -187,10 +187,10 @@ const OTHER_FOLDER_MARKER = '.gbrain-other-folder-repair-failed.json';
 
 function resolveExistingRepairFailedMarkerPath(dataDir: string): string | null {
   let other: string | null = null;
-  try { other = readFileSync(join(resolve(dataDir), OTHER_FOLDER_MARKER), 'utf-8'); } catch { /* none: every marker applies */ }
+  try { other = readFileSync(join(resolve(dataDir), OTHER_FOLDER_MARKER), 'utf-8'); } catch { /* none */ } // silent-read-ok: without it every marker applies
   for (const candidate of repairFailedMarkerCandidatePaths(dataDir)) {
     if (!existsSync(candidate)) continue;
-    try { if (other !== null && basename(candidate) !== REPAIR_FAILED_SUFFIX && readFileSync(candidate, 'utf-8') === other) continue; } catch { /* unreadable: it applies */ }
+    try { if (other !== null && basename(candidate) !== REPAIR_FAILED_SUFFIX && readFileSync(candidate, 'utf-8') === other) continue; } catch { /* unreadable */ } // silent-read-ok: a marker that can't be read applies
     return candidate;
   }
   return null;
@@ -225,7 +225,8 @@ export function repairFailedMarkerForOpen(dataDir: string, locked = false): Repa
   try {
     if (!locked) { readFileSync(path); if (folderIsAbsent(folder)) return null; }
     else if (readdirSync(folder).every(name => name === '.gbrain-lock')) writeFileSync(join(folder, OTHER_FOLDER_MARKER), readFileSync(path));
-  } catch { /* a marker that can't be read or noted keeps refusing */ }
+  } catch { // silent-read-ok: a marker that can't be read or noted keeps refusing
+  }
   return readRepairFailedMarker(dataDir);
 }
 
