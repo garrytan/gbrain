@@ -70,8 +70,8 @@ export interface GitEffectOwner {
 export interface GitSession { root: string; hooks: string; signal?: AbortSignal; timeoutMs: number; owner?: GitEffectOwner; indexFile?: string;
   /** GST-2128: puts back the index entries a step staged; withSession runs it when the work throws. */
   undoStaging?: () => Promise<void>;
-  /** #13794: the index entries (`mode oid stage`, undefined for a removal) this step staged, by path below `root`; an entry that no longer matches is another writer's. */
-  staged?: ReadonlyMap<string, string | undefined> }
+  /** #13794: the blob ids this step's `git add` can stage, by path below `root` (`noteStaging`); any other entry is another writer's. */
+  staging?: Map<string, Set<string>> }
 
 /** #7759: no global --literal-pathspecs (Git would export it to every hook and child); pathspecs pass through literalPathspecs. */
 const gitArgs = (session: GitSession, args: string[]) =>
@@ -174,6 +174,22 @@ export const INDEX_LOCK_GRACE_FOR_TESTS = INDEX_LOCK_GRACE_MS;
 type GitOutcome = { git: string; reason?: string; push?: string };
 
 /**
+ * #13794: records what `git add` is about to stage for `paths`: each file's blob id through its filters, and of its plain
+ * bytes (Git skips a line-ending conversion for a file it already tracks unconverted). Read before the add, so nothing
+ * another writer stages afterwards can be taken for it.
+ */
+async function noteStaging(session: GitSession, paths: string[]): Promise<void> {
+  const files = paths.filter(path => existsSync(join(session.root, path)));
+  if (!files.length) return;
+  const staging = session.staging ??= new Map<string, Set<string>>();
+  for (const filters of [[], ['--no-filters']]) {
+    const hashed = await git(session, ['hash-object', ...filters, '--', ...files]);
+    if (hashed.code !== 0) continue;
+    hashed.stdout.split('\n').filter(Boolean).forEach((oid, i) => { staging.set(files[i]!, (staging.get(files[i]!) ?? new Set()).add(oid)); });
+  }
+}
+
+/**
  * Stage one single-file target. Returns 'changed' when the index now differs
  * for the path, 'unchanged', or a skip outcome for an absent target.
  */
@@ -187,6 +203,7 @@ async function stageTarget(session: GitSession, relativePath: string): Promise<{
   if (changed.code !== 0) throw gitFailure('Cannot inspect the canonical Git target.', `git status failed for ${relativePath}.`);
   if (changed.stdout.trim()) {
     if (tracked.code === 0 || existsSync(path)) {
+      await noteStaging(session, [relativePath]);
       const add = await git(session, ['add', '-A', '--', ...literalPathspecs([relativePath])]);
       if (add.code !== 0) throw gitFailure('Cannot stage the canonical Git target.', `git add failed for ${relativePath}.`);
     }
@@ -557,6 +574,7 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
         return null;
       };
       let addable = [...new Set(staged)];
+      await noteStaging(session, addable);
       if (await stage(addable)) {
         const refused = new Map<string, OperationError>();
         for (const path of addable) {
@@ -629,7 +647,7 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
     // no later commit from the index reverts the other commit (a retry stages the file again). Only the rest is restored.
     if (!sha) await restoreIndex(session, prefix, paths.filter(path => !moved.includes(path)), indexBefore);
     const own = moved.filter(path => !foreign.includes(path));
-    const reset = !own.length || await git(session, ['reset', '-q', '--', ...literalPathspecs(own)]).then(out => out.code === 0, () => false);
+    const reset = !own.length || await restoreIndex(session, prefix, own, 'HEAD');
     const outcome = sha ? { git: 'committed' } : moved.length ? gitFailure('Cannot commit the canonical Git target.',
       `Another commit or process changed ${moved.join(', ')} while this group of ${commitPaths.length} file(s) was being committed, so nothing was committed and the other commit stays; the effect retries against the new HEAD.`)
       : gitFailure('Cannot commit the canonical Git target.',
@@ -661,46 +679,53 @@ async function indexSnapshot(session: GitSession, paths: string[]): Promise<Inde
 }
 
 /**
- * GST-2128: puts the index entries under `paths` back to `before` after an effect group's add or commit failed. `git add`
- * already staged them in the checkout's shared index, and a parked effect that leaves them there makes every later
- * commit-push naming that folder refuse `commit_prestaged_paths`. Only entries that changed and still differ from HEAD
- * are rewritten, so a commit that landed before its step failed is never reversed in the index, and an entry another
- * writer staged in the meantime stays (#13794: `session.staged`, before that the file on disk); a rewritten entry gets its assume-unchanged or skip-worktree flag back. It runs without the session's abort signal, since an aborted step is
- * one it has to clean up after. Best effort: a failure here never hides the step's own.
+ * GST-2128: puts the index entries under `paths` back to `before` (or to HEAD's) after an effect group's add or commit
+ * failed. `git add` already staged them in the checkout's shared index, and a parked effect that leaves them there makes
+ * every later commit-push naming that folder refuse `commit_prestaged_paths`. Only entries that changed and still differ
+ * from HEAD are rewritten, so a commit that landed before its step failed is never reversed in the index. #13794: an entry
+ * another writer staged in the meantime stays: only a blob this step staged (`noteStaging`) is taken back, compared and
+ * written under Git's index lock. A rewritten entry gets its assume-unchanged or skip-worktree flag back. It runs without
+ * the session's abort signal, since an aborted step is one it has to clean up after. Best effort: a failure here never
+ * hides the step's own; false when the index could not be rewritten.
  */
-async function restoreIndex(session: GitSession, prefix: string, paths: string[], before: IndexSnapshot): Promise<void> {
+async function restoreIndex(session: GitSession, prefix: string, paths: string[], before: IndexSnapshot | 'HEAD'): Promise<boolean> {
   try {
-    session = { ...session, signal: undefined };
-    const now = await indexSnapshot(session, paths);
-    const local = (path: string) => path.startsWith(prefix) ? path.slice(prefix.length) : path;
-    // ls-tree takes no wildcards but does read pathspec magic (a leading ':'), so each path goes literal.
-    const tree = await git(session, ['ls-tree', '-r', '--full-name', '-z', 'HEAD', '--', ...literalPathspecs(paths)]);
-    const head = new Map(tree.code !== 0 ? [] : tree.stdout.split('\0').filter(Boolean).map(record => {
-      const [mode, , oid] = record.slice(0, record.indexOf('\t')).split(' ');
-      return [record.slice(record.indexOf('\t') + 1), `${mode} ${oid} 0`] as const;
-    }));
-    // Until `session.staged` holds a path, its entry is this step's only while it is the file on disk, which `git add` read.
-    const unknown = [...now.entries.keys()].filter(path => !session.staged?.has(local(path)) && existsSync(join(session.root, local(path))));
-    const hashed = unknown.length ? await git(session, ['hash-object', '--', ...unknown.map(local)]) : { code: 0, stdout: '' };
-    const oids = hashed.code !== 0 ? [] : hashed.stdout.split('\n');
-    const onDisk = new Map(unknown.map((path, i) => [path, oids[i]] as const));
-    const ours = (path: string) => session.staged?.has(local(path)) ? now.entries.get(path) === session.staged.get(local(path))
-      : !now.entries.has(path) || now.entries.get(path)!.split(' ')[1] === onDisk.get(path);
-    const staged = (path: string) => now.entries.get(path) !== head.get(path) && ours(path);
-    const wanted = new Set(paths);
-    const added = [...now.entries.keys()].filter(path => !before.entries.has(path) && staged(path));
-    // An entry gone from the index comes back only for a file gone from disk, as the group's own removals are: a file
-    // still on disk was untracked by another writer (git rm --cached), and putting it back would track it again.
-    const changed = [...before.entries].filter(([path, entry]) => wanted.has(local(path)) && now.entries.get(path) !== entry && staged(path)
-      && (now.entries.has(path) || !existsSync(join(session.root, local(path)))));
-    if (added.length) await git(session, ['update-index', '--force-remove', '--', ...added.map(local)]);
-    const cacheinfo = changed.filter(([, entry]) => entry.endsWith(' 0')).flatMap(([path, entry]) => ['--cacheinfo', `${entry.split(' ')[0]},${entry.split(' ')[1]},${path}`]);
-    if (cacheinfo.length) await git(session, ['update-index', '--add', ...cacheinfo]);
-    for (const [flag, tags] of [['--skip-worktree', /[sS]/], ['--assume-unchanged', /[a-z]/]] as const) {
-      const flagged = changed.map(([path]) => path).filter(path => tags.test(before.flagged.get(path) ?? ''));
-      if (flagged.length) await git(session, ['update-index', flag, '--', ...flagged.map(local)]);
-    }
-  } catch { /* the step's own failure is what the effect reports and retries */ }
+    const own: GitSession = { ...session, signal: undefined };
+    const located = await git(own, ['rev-parse', '--git-path', 'index']);
+    if (located.code !== 0) return false;
+    const { rewriteIndex } = await import('./git-door.ts');
+    return await rewriteIndex(own, resolvePath(own.root, located.stdout.replace(/\n$/, '')), async copy => {
+      const held: GitSession = { ...own, indexFile: copy };
+      const now = await indexSnapshot(held, paths);
+      const local = (path: string) => path.startsWith(prefix) ? path.slice(prefix.length) : path;
+      // ls-tree takes no wildcards but does read pathspec magic (a leading ':'), so each path goes literal.
+      const tree = await git(held, ['ls-tree', '-r', '--full-name', '-z', 'HEAD', '--', ...literalPathspecs(paths)]);
+      const head = new Map(tree.code !== 0 ? [] : tree.stdout.split('\0').filter(Boolean).map(record => {
+        const [mode, , oid] = record.slice(0, record.indexOf('\t')).split(' ');
+        return [record.slice(record.indexOf('\t') + 1), `${mode} ${oid} 0`] as const;
+      }));
+      const target = before === 'HEAD' ? { entries: head, flagged: now.flagged } : before;
+      const staged = (path: string) => now.entries.get(path) !== head.get(path)
+        && (!now.entries.has(path) || !!session.staging?.get(local(path))?.has(now.entries.get(path)!.split(' ')[1]!));
+      const wanted = new Set(paths);
+      const added = [...now.entries.keys()].filter(path => !target.entries.has(path) && staged(path));
+      // An entry gone from the index comes back only for a file gone from disk, as the group's own removals are: a file
+      // still on disk was untracked by another writer (git rm --cached), and putting it back would track it again.
+      const changed = [...target.entries].filter(([path, entry]) => wanted.has(local(path)) && now.entries.get(path) !== entry && staged(path)
+        && (before === 'HEAD' || now.entries.has(path) || !existsSync(join(session.root, local(path)))));
+      if (!added.length && !changed.length) return false;
+      const steps: string[][] = [];
+      if (added.length) steps.push(['--force-remove', '--', ...added.map(local)]);
+      const cacheinfo = changed.filter(([, entry]) => entry.endsWith(' 0')).flatMap(([path, entry]) => ['--cacheinfo', `${entry.split(' ')[0]},${entry.split(' ')[1]},${path}`]);
+      if (cacheinfo.length) steps.push(['--add', ...cacheinfo]);
+      for (const [flag, tags] of [['--skip-worktree', /[sS]/], ['--assume-unchanged', /[a-z]/]] as const) {
+        const flagged = changed.map(([path]) => path).filter(path => tags.test(target.flagged.get(path) ?? ''));
+        if (flagged.length) steps.push([flag, '--', ...flagged.map(local)]);
+      }
+      for (const step of steps) if ((await git(held, ['update-index', '--force-write-index', ...step])).code !== 0) throw gitFailure('Cannot restore the canonical Git index.', 'git update-index failed.');
+      return true;
+    }) === '';
+  } catch { return false; /* silent-read-ok: the step's own failure is what the effect reports and retries */ }
 }
 
 /** Git's whitespace cleanup of a `-m` paragraph, as `git commit -m` applies it: trailing blanks, repeated and edge blank lines go. */
@@ -754,7 +779,6 @@ async function effectCommit(session: GitSession, root: string, prefix: string, s
   const format = await git(session, ['rev-parse', '--show-object-format']);
   const staged = await indexed();
   if (format.code !== 0 || !staged) return failed;
-  session.staged = new Map(paths.map(path => { const record = staged.get(path); return [path, record && `${record.mode} ${record.oid} ${record.stage}`]; }));
   if ([...staged.values()].some(entry => entry.stage !== '0') || paths.some(path => staged.has(path) !== existsSync(join(root, path)))) return failed;
   const base = await committed(baseline);
   if (!base) return failed;

@@ -181,28 +181,82 @@ test('another writer stages the same file while the effect commits, and the comm
   expect(readFileSync(join(repo.root, path), 'utf8')).toBe(pageContent(1));
 }), 60_000);
 
-test('another writer stages the same file right after gbrain staged it, and the next step fails: that entry stays', () => fixture.withBrain('pglite', async b => {
-  const repo = fixture.makeRepo(b.home, 'brain'), path = `${pageSlug(1)}.md`, file = join(repo.root, path);
-  await Bun.write(file, pageContent(1));
-  const bin = join(b.home, 'bin'), done = join(b.home, 'done'), real = Bun.which('git')!;
+/** Runs `work` with a `git` in front of the real one that also runs `cases` (shell `case` arms over the arguments), with `theirs` staging another writer's edit of `path`. */
+async function withGitWrapper(b: CoalescingBrain, repo: Repo, path: string, cases: string, work: () => Promise<void>) {
+  const bin = join(b.home, 'bin'), real = Bun.which('git')!;
   mkdirSync(bin);
   writeFileSync(join(b.home, 'theirs.md'), 'An edit another writer staged.\n');
   writeFileSync(join(bin, 'git'), `#!/bin/sh
+real='${real}' home='${b.home}'
+theirs() { env -u GIT_INDEX_FILE "$real" -C '${repo.root}' update-index --add --cacheinfo "100644,$("$real" -C '${repo.root}' hash-object -w "$home/theirs.md"),${path}" 2>/dev/null; }
+once() { [ ! -f "$home/$1" ] && touch "$home/$1"; }
 case " $* " in
-  *" add "*) '${real}' "$@" || exit $?
-    [ -f '${done}' ] && exit 0
-    touch '${done}'
-    oid=$('${real}' -C '${repo.root}' hash-object -w '${join(b.home, 'theirs.md')}')
-    exec '${real}' -C '${repo.root}' update-index --cacheinfo "100644,$oid,${path}" ;;
-  *" diff --cached "*) exit 128 ;;
+${cases}
 esac
-exec '${real}' "$@"
+exec "$real" "$@"
 `);
   chmodSync(join(bin, 'git'), 0o755);
-  await withEnv({ PATH: `${bin}${delimiter}${process.env.PATH}` }, async () => {
+  await withEnv({ PATH: `${bin}${delimiter}${process.env.PATH}` }, work);
+}
+/** The wrapper's other writer keeps trying to stage from the moment the cleanup looks at the index, and the cleanup goes on after a second at most. */
+const STAGE_DURING_CLEANUP = `if once cleanup; then ( until theirs; do sleep 0.05; done; touch "$home/staged" ) >/dev/null 2>&1 & for i in 1 2 3 4 5 6 7 8 9 10; do [ -f "$home/staged" ] && break; sleep 0.1; done; fi ;;`;
+const stagedBy = async (b: CoalescingBrain, repo: Repo, path: string) => {
+  while (!existsSync(join(b.home, 'staged'))) await Bun.sleep(20);
+  return git(repo.root, 'show', `:${path}`);
+};
+
+test('another writer stages the same file right after gbrain staged it, and the next step fails: that entry stays', () => fixture.withBrain('pglite', async b => {
+  const repo = fixture.makeRepo(b.home, 'brain'), path = `${pageSlug(1)}.md`, file = join(repo.root, path);
+  await Bun.write(file, pageContent(1));
+  await withGitWrapper(b, repo, path, `  *" add "*) "$real" "$@" || exit $?; once added && theirs; exit 0 ;;\n  *" diff --cached "*) exit 128 ;;`, async () => {
     await expect(commitGitTargets(repo.root, [path])).rejects.toMatchObject({ code: 'git_unavailable' });
   });
-  expect(existsSync(done)).toBe(true);
+  expect(existsSync(join(b.home, 'added'))).toBe(true);
   expect(git(repo.root, 'show', `:${path}`)).toBe('An edit another writer staged.\n');
   expect(readFileSync(file, 'utf8')).toBe(pageContent(1));
+}), 60_000);
+
+test('another writer stages the same file while gbrain takes back its own entry: that entry stays', () => fixture.withBrain('pglite', async b => {
+  const repo = fixture.makeRepo(b.home, 'brain'), path = `${pageSlug(1)}.md`;
+  await Bun.write(join(repo.root, path), pageContent(1));
+  await withGitWrapper(b, repo, path, `  *" diff --cached "*) touch "$home/failed"; exit 128 ;;\n  *" ls-tree "*) if [ -f "$home/failed" ]; then ${STAGE_DURING_CLEANUP.replace(' ;;', '')} fi ;;`, async () => {
+    await expect(commitGitTargets(repo.root, [path])).rejects.toMatchObject({ code: 'git_unavailable' });
+  });
+  expect(await stagedBy(b, repo, path)).toBe('An edit another writer staged.\n');
+}), 60_000);
+
+test('another commit takes the path, and another writer stages it while gbrain takes back its own entry: that entry stays', () => fixture.withBrain('pglite', async b => {
+  const repo = fixture.makeRepo(b.home, 'brain'), path = `${pageSlug(1)}.md`, file = join(repo.root, path);
+  await Bun.write(file, pageContent(1));
+  let landed = false;
+  effectSeams.beforeUpdateRef = () => {
+    if (landed) return;
+    landed = true;
+    writeFileSync(join(b.home, 'landed.md'), 'Another commit.\n');
+    const index = { ...process.env, GIT_INDEX_FILE: join(b.home, 'landed-index') };
+    const run = (...args: string[]) => { const r = Bun.spawnSync(['git', '-C', repo.root, ...args], { env: index }); if (r.exitCode) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
+    run('read-tree', 'HEAD');
+    run('update-index', '--add', '--cacheinfo', `100644,${run('hash-object', '-w', join(b.home, 'landed.md'))},${path}`);
+    run('update-ref', 'HEAD', run('commit-tree', run('write-tree'), '-p', 'HEAD', '-m', 'Another commit'));
+  };
+  try {
+    await withGitWrapper(b, repo, path, `  *" reset -q "*) ${STAGE_DURING_CLEANUP}\n  *" ls-tree "*) case "$GIT_INDEX_FILE" in *.gbrain-*) ${STAGE_DURING_CLEANUP} esac ;;`, async () => {
+      await commitGitTargets(repo.root, [path]);
+    });
+  } finally { effectSeams.beforeUpdateRef = undefined; }
+  expect(await stagedBy(b, repo, path)).toBe('An edit another writer staged.\n');
+}), 60_000);
+
+test('gbrain takes back its own entry of a file whose line endings Git converts or keeps', () => fixture.withBrain('pglite', async b => {
+  const repo = fixture.makeRepo(b.home, 'brain'), lock = join(repo.root, '.git', 'refs', 'heads', 'main.lock');
+  const kept = `${pageSlug(1)}.md`, converted = `${pageSlug(2)}.md`;
+  await Bun.write(join(repo.root, kept), 'one\r\n');
+  git(repo.root, 'add', '--', kept); git(repo.root, 'commit', '-q', '-m', 'CRLF');
+  git(repo.root, 'config', 'core.autocrlf', 'true');
+  writeFileSync(join(repo.root, kept), 'two\r\n');
+  writeFileSync(join(repo.root, converted), 'new\r\n');
+  effectSeams.beforeUpdateRef = () => writeFileSync(lock, '');
+  try { await commitGitTargets(repo.root, [kept, converted]); } finally { effectSeams.beforeUpdateRef = undefined; rmSync(lock, { force: true }); }
+  expect(git(repo.root, 'diff', '--cached', '--name-only')).toBe('');
+  expect(existsSync(join(repo.root, '.git', 'index.lock'))).toBe(false);
 }), 60_000);
