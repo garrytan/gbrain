@@ -110,6 +110,9 @@ export interface EffectRecovery {
   revision: string;
   staging?: import('./staging.ts').RecoveryStaging;
 }
+/** At most this many skipped scan targets are recorded on one effect. */
+export const SKIPPED_TARGET_LIMIT = 100;
+
 export interface PersistenceEffect {
   id: string | number;
   request_id: string;

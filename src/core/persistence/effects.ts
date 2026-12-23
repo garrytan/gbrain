@@ -47,7 +47,7 @@ import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import { EFFECT_FAULT_POINTS, faultPoint } from './fault-points.ts';
 import { dispatchFactsBackstopEffect } from './effect-facts.ts';
 import { runLinksEffect } from './effect-links.ts';
-import { isGitHeadPin, PARK_AFTER_FAILURES, sameGitHeadPin, WITHHELD_BY_MIRROR, type EffectRecovery, type GitCommitNote, type GitHeadPin, type PersistenceEffect, type SkippedTarget } from './effect-model.ts';
+import { isGitHeadPin, PARK_AFTER_FAILURES, sameGitHeadPin, SKIPPED_TARGET_LIMIT, WITHHELD_BY_MIRROR, type EffectRecovery, type GitCommitNote, type GitHeadPin, type PersistenceEffect, type SkippedTarget } from './effect-model.ts';
 import { readFreshGitHeadPins, stampGitEffectHeadPin } from '../facts/derived-page-purge.ts';
 import { visibleCommitNote } from './change-reason.ts';
 import { fileContentHash } from './large-file.ts';
@@ -149,8 +149,6 @@ async function materializeAndAdvance(engine: BrainEngine, effect: PersistenceEff
   });
 }
 
-/** At most this many skipped scan targets are recorded on one effect. */
-const SKIPPED_TARGET_LIMIT = 100;
 /** An embedding claim renews this often while the provider works; the claim lease is 2 minutes. */
 export const EFFECT_RENEWAL_INTERVAL_MS = 10_000;
 let effectRenewalIntervalMs = EFFECT_RENEWAL_INTERVAL_MS;

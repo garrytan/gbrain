@@ -8,6 +8,7 @@
  *
  * PGLite, and Postgres with DATABASE_URL. Synthetic data; the model is a stub.
  */
+import { prepareFenceRowRetirement } from '../src/core/facts/fence-fact-append.ts';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -595,6 +596,10 @@ for (const backend of testBackends()) {
         expect(await moveHeldFacts(brain.engine, 'default')).toMatchObject({ moved: 1, unmovable: [], write_errors: 0 });
         expect(await active('Carol plays chess')).toEqual([carol]);
         await settleManagedGitEffects(brain.engine);
+        const ended = parseFactsFenceFor(file(brain, slug), { slug }).facts.find(row => !row.active)!, drop = { row_num: ended.rowNum, entity: ended.entity ?? '', claim: ended.claim };
+        const prepareDrop = (planned: typeof drop) => prepareFenceRowRetirement(brain.engine, { source_id: 'default', request_id: randomUUID(), operation: 'extract_facts', intent: { kind: 'managed_maintenance_page' } } as never,
+          { engine: brain.engine.kind } as never, slug, { note: 'moved', rowNum: [], validUntil: null, drop: [planned] });
+        for (const planned of [{ ...drop, claim: 'Carol plays go' }, { ...drop, entity: carol }]) await expect(prepareDrop(planned)).rejects.toMatchObject({ code: 'revision_conflict' });
         for (const now of [file(brain, slug), await stored(brain, slug)]) {
           expect(now).toContain(`\n\n${NOTE}\n`);
           expect(parseFactsFenceFor(now, { slug }).facts.filter(row => row.active).map(row => row.claim)).toEqual(['The office closes at six']);

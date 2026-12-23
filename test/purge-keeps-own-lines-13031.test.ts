@@ -8,7 +8,7 @@
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
@@ -332,6 +332,7 @@ for (const [what, edit, accepted] of [
   ['only its layout differs', (text: string) => text, true],
   ['it has a note', (text: string) => text.replace(FE, `ALICE-OWN-NOTE\n${FE}`), false],
   ['it has a digit the page lost', (text: string) => text.replace(/(Alice likes tea +\| fact +\| )1\.0/, '$10.734'), false],
+  ['it has more digits than a number holds', (text: string) => text.replace(/(Alice likes tea +\| fact +\| )1\.0/, '$11.00000000000000001'), false],
   ['a claim was edited by hand', (text: string) => text.replace('Alice likes tea', 'Alice likes ale'), false],
   ['a column was added', (text: string) => text.replace(/ \|(?=\n\| -)/, ' | mine |'), false],
 ] as const) {
@@ -417,6 +418,14 @@ for (const later of ['another write', 'a purge', 'another write over a hand edit
   }, { databaseUrl: PG, setup: initGit }), 180_000);
 }
 
+/** Runs a purge's effects until it has looked at every page file. */
+async function mirrored(engine: BrainEngine): Promise<void> {
+  for (const deadline = performance.now() + testWaitMs(30_000); performance.now() < deadline; await Bun.sleep(50)) {
+    await runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 });
+    if ((await engine.executeRaw("SELECT 1 FROM persistence_effects WHERE kind='withdrawal-mirror' AND data->>'mode'='purge' AND state='committed'")).length) break;
+  }
+}
+
 test('a purge that leaves a hand-edited file alone names that file and never reports complete', () => managedBrain(async ({ engine, ctx, root }) => {
   const path = join(root, `${slug}.md`);
   await put(ctx, factOnly(page('First text.')));
@@ -430,15 +439,39 @@ test('a purge that leaves a hand-edited file alone names that file and never rep
   const report = done.stores.find((store: { store: string }) => store.store === 'canonical_markdown');
   expect(report).toMatchObject({ remaining: 1, items: [`${slug}.md`] });
   expect(report.detail).toContain(`${slug}.md`);
-  for (const deadline = performance.now() + testWaitMs(30_000); performance.now() < deadline; await Bun.sleep(50)) {
-    await runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 });
-    if ((await engine.executeRaw("SELECT 1 FROM persistence_effects WHERE kind='withdrawal-mirror' AND data->>'mode'='purge' AND state='committed'")).length) break;
-  }
+  await mirrored(engine);
   expect(readFileSync(path, 'utf8')).toBe(edited);
   const status = () => operationsByName.purge_fact!.handler(ctx, { status: true, request_id });
   expect(await status()).toMatchObject({ completion: 'incomplete', exit_code: 75, held_files: [`${slug}.md`], next: [expect.stringContaining(`${slug}.md`)] });
-  writeFileSync(path, edited.replace(`${FACT_ROW}\n`, ''));
+  const without = edited.replace(`${FACT_ROW}\n`, '');
+  writeFileSync(path, without);
   expect(await status()).not.toHaveProperty('held_files');
+  for (const still of [edited.replace(FE, ''), `${without}\n${TB}\n| # | claim | kind | who | weight | since | source |\n|---|---|---|---|---|---|---|\n${TE}\n\n${TB}\n${TAKE_ROW}\n${TE}\n`, `${without}\n- ${CLAIM}\n`]) {
+    writeFileSync(path, still);
+    expect(await status()).toMatchObject({ completion: 'incomplete', held_files: [`${slug}.md`] });
+  }
+  renameSync(root, `${root}-away`); // a checkout this machine can't read
+  expect(await status()).toMatchObject({ completion: 'incomplete', held_files: [`${slug}.md`] });
+  renameSync(`${root}-away`, root);
+  // An effect names at most 100 pages it left alone. At that limit the others are checked too.
+  await engine.transaction(async tx => {
+    await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+    await tx.executeRaw("UPDATE persistence_effects SET data=data||jsonb_build_object('skipped',(SELECT jsonb_agg(jsonb_build_object('slug','people/other-'||n,'reason','file_database_drift')) FROM generate_series(1,100) n)) WHERE kind='withdrawal-mirror' AND data->>'mode'='purge'");
+  });
+  expect(await status()).toMatchObject({ completion: 'incomplete', held_files: [`${slug}.md`] });
+}, { databaseUrl: PG, setup: initGit }), 180_000);
+
+test('a purge keeps a number shortened by hand in another row of the file', () => managedBrain(async ({ engine, ctx, root }) => {
+  const path = join(root, `${slug}.md`);
+  await put(ctx, overlay.renderFactsFences(PLAIN).replace('Alice likes tea | fact | 1.0', 'Alice likes tea | fact | 0.734'));
+  await settled(engine);
+  const edited = readFileSync(path, 'utf8').replace('0.734', '0.73');
+  expect([edited.includes('0.734'), overlay.renderFactsFences(edited)]).toEqual([false, edited]);
+  writeFileSync(path, edited);
+  await purge(engine, ctx);
+  await mirrored(engine);
+  expect((await stored(engine)).live).toContain('0.734');
+  expect(readFileSync(path, 'utf8')).toBe(edited);
 }, { databaseUrl: PG, setup: initGit }), 180_000);
 
 test('a note taken out of the file by hand after a forget on two pages is an edit, not what an older version left', () => managedBrain(async brain => {

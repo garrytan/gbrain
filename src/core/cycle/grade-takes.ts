@@ -1059,7 +1059,7 @@ class GradeTakesPhase extends BaseCyclePhase {
             const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
             // The resolution publishes against this exact revision, so the judged
             // claim must be the row this revision's fence holds.
-            const table = snapshot ? parseTakesFence(snapshot.page.compiled_truth ?? '') : undefined;
+            const table = snapshot ? parseTakesFence(`${snapshot.page.compiled_truth ?? ''}\n${snapshot.page.timeline ?? ''}`) : undefined;
             const fenced = table?.takes.find(t => t.rowNum === take.row_num);
             if (!snapshot || snapshot.page.id !== take.page_id || fenced?.claim !== take.claim) {
               throw new Error('the judged page changed during grading; it is graded again next run');

@@ -275,6 +275,12 @@ export function renderFactsFences(body: string): string {
   return body;
 }
 
+/** `1.0` and `1.00` as `1`. Compared as text, because a number would round digits a person typed. */
+function plainDecimal(cell: string): string {
+  const text = cell.trim();
+  return /^\d+\.\d+$/.test(text) ? text.replace(/\.?0+$/, '') : text;
+}
+
 /** Every value of a facts fence by row and column, or null when it holds anything else, such as a note or a column gbrain doesn't know. */
 function factsFenceValues(fence: string): string | null {
   let columns: FactsFenceColumn[] | undefined;
@@ -291,7 +297,7 @@ function factsFenceValues(fence: string): string | null {
     }
     const layout = columns;
     if (cells.slice(layout.length).some(cell => cell.trim())) return null;
-    rows.push(JSON.stringify(cells.map((cell, at): [string, string | number] => [layout[at]!, layout[at] === 'confidence' ? Number(cell) : cell.trim()])
+    rows.push(JSON.stringify(cells.map((cell, at): [string, string] => [layout[at]!, layout[at] === 'confidence' ? plainDecimal(cell) : cell.trim()])
       .filter(([, value]) => value !== '').sort(([a], [b]) => (a < b ? -1 : 1))));
   }
   return JSON.stringify(rows);

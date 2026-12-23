@@ -62,7 +62,8 @@ import { withPageTierKept } from '../trust/fence-append.ts';
 import { newHoldingPageFrontmatter } from '../trust/page-write.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { extractFactsFromFenceText, pageFactDate } from './extract-from-fence.ts';
-import { isHoldingSlug } from '../facts-fence.ts';
+import { isHoldingSlug, normalizeClaimWhitespace } from '../facts-fence.ts';
+import type { HeldDrop } from '../persistence/prepared-maintenance.ts';
 import { rememberAcceptsPageCreatedSince } from '../persistence/page-identity.ts';
 import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks } from '../generations/fence.ts';
 import { fenceRowOf, withHeldFactsFence, type FenceRowInput } from './unfenced-facts.ts';
@@ -346,9 +347,9 @@ export async function assertFileBackedRetirementWorktree(
  * row is gone (nothing in a file to strike). The page write is prepared unprojected, as remember's own is.
  */
 export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, slug: string,
-  retire: { rowNum: number | readonly number[]; note: string; validUntil: Date | null; forgotten?: boolean; remove?: boolean; drop?: readonly number[]; multiPageTargets?: boolean; facts?: ReadonlyArray<IndexedFact & { row_num: number | null }> }, signal?: AbortSignal):
+  retire: { rowNum: number | readonly number[]; note: string; validUntil: Date | null; forgotten?: boolean; remove?: boolean; drop?: readonly HeldDrop[]; multiPageTargets?: boolean; facts?: ReadonlyArray<IndexedFact & { row_num: number | null }> }, signal?: AbortSignal):
   Promise<(CompanionPage & { mutation: PreparedMutation }) | null> {
-  const retired = new Set([retire.rowNum].flat()), drop = new Set(retire.drop ?? []);
+  const retired = new Set([retire.rowNum].flat()), drop = new Set((retire.drop ?? []).map(d => d.row_num));
   const snapshot = await engine.readPageSnapshot(slug, { sourceId: row.source_id, includeDeleted: true });
   if (!snapshot || snapshot.page.deleted_at) return null;
   if (segmentedOverCeiling(snapshot.page)) throw pageBodyOverCeilingError(snapshot.page, `${row.operation} facts fence write`);
@@ -358,9 +359,17 @@ export async function prepareFenceRowRetirement(engine: BrainEngine, row: WriteR
   const fenced = { compiled_truth: target.page.compiled_truth, timeline: target.page.timeline ?? '' };
   const section = (['compiled_truth', 'timeline'] as const).find(key => parseFactsFenceFor(fenced[key], { slug }).facts.some(f => (retired.has(f.rowNum) && f.active) || (drop.has(f.rowNum) && !f.active)));
   if (!section) return null;
+  const parsed = parseFactsFenceFor(fenced[section], { slug });
+  for (const planned of retire.drop ?? []) {
+    const now = parsed.facts.find(f => f.rowNum === planned.row_num && !f.active);
+    if (now && !(now.entity === planned.entity && normalizeClaimWhitespace(now.claim) === normalizeClaimWhitespace(planned.claim))) {
+      throw opError('revision_conflict', 'Another struck row took the number of the one this write removes.',
+        `Row ${planned.row_num} of ${slug} in ${row.source_id} changed after request ${row.request_id} was planned; nothing was written. The next maintenance run plans from the current page.`,
+        { fix: requestReceiptFix(row as WriteRequest) });
+    }
+  }
   await assertFileBackedRetirementWorktree(engine, row, slug, snapshot.page.source_path);
   const until = retire.validUntil ? formatFenceDate(retire.validUntil) : undefined;
-  const parsed = parseFactsFenceFor(fenced[section], { slug });
   // #13277: a connector names the `facts` it ends. A row that has since taken the number of one is not that fact, and is
   // not ended.
   for (const fact of retire.facts ?? []) {

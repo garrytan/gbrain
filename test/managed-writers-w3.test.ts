@@ -355,26 +355,28 @@ test('#5280: grade_takes never applies a verdict to a fence row replaced before 
   });
 });
 
-test('#13031: grade_takes buys the verdict of a take once when a note in the takes table refuses its resolution', async () => {
+for (const at of ['in the page', 'below the timeline marker']) test(`#13031: grade_takes buys the verdict of a take once when a note in the takes table ${at} refuses its resolution`, async () => {
+  const claim = `Sprockets ship ${at}`;
   const { runPhaseGradeTakes } = await import('../src/core/cycle/grade-takes.ts');
   await managedFixture(async (engine, sourceId) => {
-    await putPage(engine, sourceId, 'notes/noted', ['---', 'title: Noted', 'type: note', '---', 'Draft.', '', '<!--- gbrain:takes:begin -->', '| # | claim | kind | who | weight | since | source |',
-      '|---|-------|------|-----|--------|-------|--------|', '| 1 | Sprockets ship in Q3 | take | brain | 0.6 | 2025-01 | notes |', 'Ask Bob before changing this table.', '<!--- gbrain:takes:end -->', ''].join('\n'));
+    await putPage(engine, sourceId, 'notes/noted', ['---', 'title: Noted', 'type: note', '---', 'Draft.', '', ...(at === 'in the page' ? [] : ['<!-- timeline -->', '', '- 2025-01-05 | Kickoff', '']), '<!--- gbrain:takes:begin -->', '| # | claim | kind | who | weight | since | source |',
+      '|---|-------|------|-----|--------|-------|--------|', `| 1 | ${claim} | take | brain | 0.6 | 2025-01 | notes |`, 'Ask Bob before changing this table.', '<!--- gbrain:takes:end -->', ''].join('\n'));
   }, async (engine, sourceId) => {
     let bought = 0;
     const judge = async ({ take }: { take: { claim: string } }) => {
-      if (!take.claim.startsWith('Sprockets')) return { verdict: 'unresolvable' as const, confidence: 0.1, reasoning: 'n/a' };
+      if (take.claim !== claim) return { verdict: 'unresolvable' as const, confidence: 0.1, reasoning: 'n/a' };
       bought++;
       return { verdict: 'correct' as const, confidence: 0.99, reasoning: 'shipped' };
     };
-    const opts = { autoResolve: true, minAgeMonths: 0, judge: judge as never, evidenceRetriever: (async () => 'evidence') as never, promptVersion: 'w3-note' };
+    const opts = { autoResolve: true, minAgeMonths: 0, judge: judge as never, evidenceRetriever: (async () => 'evidence') as never, promptVersion: `w3-note-${at}` };
     for (let run = 0; run < 2; run++) {
       const { details } = await runPhaseGradeTakes({ engine, sourceId, remote: false, config: {} as never, dryRun: false, logger } as never, opts);
       expect([details.auto_applied, bought]).toEqual([0, 1]);
     }
-    expect(await engine.executeRaw(`SELECT g.verdict, g.applied, t.resolved_quality FROM take_grade_cache g JOIN takes t ON t.id=g.take_id WHERE g.prompt_version='w3-note' AND t.claim LIKE 'Sprockets%'`))
+    expect(await engine.executeRaw(`SELECT g.verdict, g.applied, t.resolved_quality FROM take_grade_cache g JOIN takes t ON t.id=g.take_id WHERE g.prompt_version=$1 AND t.claim=$2`, [opts.promptVersion, claim]))
       .toEqual([{ verdict: 'correct', applied: false, resolved_quality: null }]);
-    expect((await engine.readPageSnapshot('notes/noted', { sourceId }))!.page.compiled_truth).toContain('Ask Bob before changing this table.');
+    const { page } = (await engine.readPageSnapshot('notes/noted', { sourceId }))!;
+    expect(at === 'in the page' ? page.compiled_truth : page.timeline).toContain('Ask Bob before changing this table.');
   });
 });
 

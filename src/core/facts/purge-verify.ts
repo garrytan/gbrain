@@ -25,7 +25,10 @@ import { gbrainPath } from '../config.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { DELETION_INVENTORY, DELETION_INVENTORY_BY_TABLE, OUT_OF_REACH_RESIDUALS, type InventoryEntry } from '../deletion-inventory.ts';
 import type { PurgePlan, PurgeTarget } from './purge.ts';
-import { withdrawalFenceBlocks } from './withdrawal-overlay.ts';
+import { hasAmbiguousWithdrawalFence, withdrawalMatchBatches } from './withdrawal-overlay.ts';
+import { parseRowCells, stripStrikethrough } from '../fence-shared.ts';
+import { getWorktreeBinding } from '../persistence/ownership.ts';
+import { SKIPPED_TARGET_LIMIT } from '../persistence/effect-model.ts';
 import { parseTakesFence } from '../takes-fence.ts';
 import { gitChildEnv, literalPathspecs } from '../git-env.ts';
 import { segmentedBodyContains } from '../page-body/segment-rewrite.ts';
@@ -751,24 +754,35 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
 }
 
 /**
- * The page files a purge's mirror left alone, because each differs from its page, whose facts or takes table still holds
- * the claim (or can't be read). Empty again once the file was repaired or imported.
+ * The page files a purge's mirror left alone, because each differs from its page, that still hold the claim: in a table
+ * cell or a line of its own anywhere in the file, or in a facts or takes table that can't be read. All of them when this
+ * machine can't read their checkout. Empty again once the claim is out of each file.
  */
 async function filesLeftHolding(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id'>, factHash: string): Promise<string[]> {
-  const left = await engine.executeRaw<{ page_id: number }>(`SELECT DISTINCT (t.value->>'page_id')::int AS page_id FROM persistence_effects e
-      CROSS JOIN LATERAL jsonb_array_elements(e.data->'targets') t
-      CROSS JOIN LATERAL jsonb_array_elements(COALESCE(e.data->'skipped','[]'::jsonb)||COALESCE(e.data->'parked','[]'::jsonb)) l
-    WHERE e.request_id=$1::uuid AND e.kind='withdrawal-mirror' AND l.value->>'slug'=t.value->>'slug' AND t.value ? 'page_id'`, [row.id]);
+  // An effect records at most SKIPPED_TARGET_LIMIT pages it left alone; at that limit every target is checked.
+  const left = await engine.executeRaw<{ path: string }>(`SELECT DISTINCT COALESCE(NULLIF(p.source_path,''),p.slug||'.md') AS path FROM persistence_effects e
+      CROSS JOIN LATERAL (SELECT COALESCE(e.data->'skipped','[]'::jsonb)||COALESCE(e.data->'parked','[]'::jsonb) AS alone, jsonb_array_length(COALESCE(e.data->'skipped','[]'::jsonb))>=$2 AS cut) l
+      CROSS JOIN LATERAL jsonb_array_elements(e.data->'targets') t JOIN pages p ON p.id=(t.value->>'page_id')::int
+    WHERE e.request_id=$1::uuid AND e.kind='withdrawal-mirror'
+      AND (l.cut OR l.alone @> jsonb_build_array(jsonb_build_object('slug',t.value->>'slug'))) ORDER BY 1`, [row.id, SKIPPED_TARGET_LIMIT]);
   if (!left.length) return [];
-  const { files, paths } = await pageFilePaths(engine, row.source_id, left.map(target => Number(target.page_id)));
+  const binding = await getWorktreeBinding(engine, row.source_id);
+  const root = binding?.local_path ? join(binding.local_path, binding.relative_path) : await engine.readSourceLocalPath(row.source_id);
+  // A checkout this machine can't read may still hold the claim.
+  if (!root || !existsSync(root)) return left.map(({ path }) => path);
   const holding: string[] = [];
-  for (const [at, file] of files.entries()) {
+  for (const { path } of left) {
+    const file = join(root, path);
     if (!existsSync(file)) continue;
     const text = readFileSync(file, 'utf8');
-    const facts = withdrawalFenceBlocks(text).map(block => block.parsed), takes = parseTakesFence(text);
-    const claims = [...facts.flatMap(parsed => parsed.facts), ...takes.takes].map(entry => entry.claim);
-    if ([...facts, takes].some(parsed => parsed.warnings.length) || (await engine.executeRaw(
-      'SELECT 1 FROM unnest($1::text[]) AS claim WHERE gbrain_fact_fingerprint(claim)=$2 LIMIT 1', [claims, factHash])).length) holding.push(paths[at]!);
+    if (hasAmbiguousWithdrawalFence(text) || parseTakesFence(text).warnings.length) { holding.push(path); continue; }
+    const cells = text.split('\n').flatMap(line => [line.replace(/^[\s>*+-]+/, ''), ...(line.includes('|') ? parseRowCells(`|${line.trim().replace(/^\|/, '')}|`) ?? [] : [])])
+      .map(cell => stripStrikethrough(cell.trim()).text).filter(Boolean);
+    for (const claims of withdrawalMatchBatches([...new Set(cells)])) {
+      if (!(await engine.executeRaw('SELECT 1 FROM unnest($1::text[]) AS claim WHERE gbrain_fact_fingerprint(claim)=$2 LIMIT 1', [claims, factHash])).length) continue;
+      holding.push(path);
+      break;
+    }
   }
   return holding;
 }
@@ -795,10 +809,11 @@ export async function purgeCompletion(engine: BrainEngine, row: Pick<WriteReques
   const pending = effects.some(e => e.state !== 'committed');
   const held = purge?.fact_hash ? await filesLeftHolding(engine, row, purge.fact_hash) : [];
   const completion: PurgeCompletion = failed || sweptResidual || held.length ? 'incomplete' : pending ? 'committed' : 'complete';
+  const leftFiles = held.length ? [`The purged text is still in ${held.slice(0, 20).join(', ')}, or this machine can't check: the file differs from its page, so gbrain left it alone. Preview the repair with gbrain repair file-drift --source ${row.source_id}, or take the row out of the file by hand; then read this status again on the machine that holds the files.`] : [];
   return { completion, effects: effects.map(({ kind, state, error_code }) => ({ kind, state, error_code })),
     exit_code: completion === 'complete' ? 0 : completion === 'committed' ? 10 : 75, ...(fingerprint ? { fingerprint_probe: fingerprint } : {}),
-    ...(held.length ? { held_files: held, next: [`The purged text is still in ${held.join(', ')}: the file differs from its page, so gbrain left it alone. Preview the repair with gbrain repair file-drift --source ${row.source_id}, or take the row out of the file by hand; then read this status again.`] } : {}),
-    ...(sweep ? { derivation_sweep: sweep.state, ...(sweep.reason ? { derivation_sweep_reason: sweep.reason } : {}), next: [sweep.reason === 'scope_lock_busy'
+    ...(held.length ? { held_files: held, next: leftFiles } : {}),
+    ...(sweep ? { derivation_sweep: sweep.state, ...(sweep.reason ? { derivation_sweep_reason: sweep.reason } : {}), next: [...leftFiles, sweep.reason === 'scope_lock_busy'
       ? `The sweep of stored derivation results has walked to its end, but a write in the source that brings stored results into its scope (an import, sync or page edit) is still open and held the source's scope lock past the sweep's wait (derivation_sweep: pending, scope_lock_busy). Let that write finish, then continue the sweep with gbrain forget --purge --status --request-id ${row.request_id} --continue.`
       : sweep.state === 'pending'
       ? `Stored derivation results are still being swept for the claim (derivation_sweep: pending). Continue the sweep with gbrain forget --purge --status --request-id ${row.request_id} --continue until completion is complete.`
