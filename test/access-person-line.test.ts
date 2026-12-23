@@ -20,7 +20,7 @@ import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { buildMcpInstructions, GBRAIN_MCP_INSTRUCTIONS } from '../src/mcp/instructions.ts';
-import { readPersonInstruction } from '../src/mcp/person-instruction.ts';
+import { readPersonInstruction } from '../src/mcp/person-line.ts';
 import { dispatchToolCall, type DispatchOpts } from '../src/mcp/dispatch.ts';
 import { linkMember } from '../src/core/access/actor.ts';
 import { addMember, bindCredential, disableMember, enableMember, getMember, removeMember, setMember, setMemberAbout } from '../src/core/access/members.ts';

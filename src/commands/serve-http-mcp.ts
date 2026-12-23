@@ -19,7 +19,7 @@ import type { AuthInfo, Operation } from '../core/operations.ts';
 import { disabledOpsForPublishGates, EPISODE_QUERY_OP_NAME } from '../mcp/publish-gates.ts';
 import { episodeRemoteRefusalError } from '../core/ops/episodes.ts';
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions } from '../mcp/instructions.ts';
-import { readPersonInstruction } from '../mcp/person-instruction.ts';
+import { readPersonInstruction } from '../mcp/person-line.ts';
 import { httpInstructionTools } from '../mcp/initialize-context.ts';
 import { installCapabilitiesResource, mcpAdministrationGuidance } from '../mcp/capabilities.ts';
 import { createSkillResources } from '../mcp/skill-resources.ts';

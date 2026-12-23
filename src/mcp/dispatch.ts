@@ -29,8 +29,7 @@ import { ACTOR_ARGUMENT, actorNotAttested, EXTERNAL_ID_RE, resolveAttestedActor,
 import { attestedReadMode, scopeReadAccess, scopeReadLabelledOnlyRefused, withReadMode, type ReadMode } from '../core/access/scope-read.ts';
 import { attestedReadScope, boundMemberId, memberFloorScope } from '../core/access/member-sources.ts';
 import { collectReturnedPages, readLogged, readLogMember, recordAccessRead, resultCode } from '../core/access/read-log.ts';
-import { isMissingSchemaObject } from '../core/utils.ts';
-import { loadPersonLine, personLineTarget, renderPersonLine } from '../core/access/person-line.ts';
+import { personLineFor, withPersonLine } from './person-line.ts';
 import { QM_PERSONAL_OPS, qmMemoryToolResult, recallArguments, TEXT_RESULT_OPS, unlinkedRecallResult } from '../core/ops/qm-memory.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
 import { getCliOptions } from '../core/cli-options.ts';
@@ -1014,34 +1013,6 @@ export function buildOperationContext(
 }
 
 const WORLD_ONLY_PACK_OPS = new Set(['context_pack', 'delta']);
-
-interface LoadedPersonLine { about: string; asker: string | null; owner: string | null }
-const personLineWarning = (message: string): void => { process.stderr.write(`${message}\n`); };
-
-/** The line this read carries, or null; never rejects, because a line that cannot be loaded leaves the read as it was. */
-async function personLineFor(engine: BrainEngine, opts: DispatchOpts, who: Omit<Parameters<typeof personLineTarget>[0], 'boundMember'>): Promise<LoadedPersonLine | null> {
-  try {
-    const boundMember = boundMemberId(await boundIdentity(engine, opts.auth, opts.transport, opts.transport === 'stdio' && !opts.auth ? opts.stdioMember : undefined));
-    const target = personLineTarget({ ...who, boundMember });
-    const about = await loadPersonLine(engine, target, { auth: opts.auth, ...(opts.transport === 'stdio' && !opts.auth ? { stdioAbout: opts.stdioAbout } : {}) });
-    return about === null ? null : { about, asker: target && 'person' in target ? target.person : null, owner: who.owner };
-  } catch (e) {
-    if (isMissingSchemaObject(e, 'column', 'about')) return null; // a brain whose schema is behind this version has no line yet
-    personLineWarning(`[person-line] the line about who this read is for could not be loaded, so the read goes out without it: ${e instanceof Error ? e.message : String(e)}`);
-    return null;
-  }
-}
-
-/** Adds the person line as the text block right after the result, where a script that prints the start of a small answer still shows it; an error result, and one the block alone would push over the frame cap, stay as they are. */
-async function withPersonLine(engine: BrainEngine, result: ToolResult, loading: Promise<LoadedPersonLine | null> | null, pageIds: readonly number[], caller: Parameters<typeof frameOverCap>[1]): Promise<ToolResult> {
-  const line = await loading;
-  if (!line || result.isError) return result;
-  const text = await renderPersonLine(engine, line.about, pageIds, line.asker, line.owner, personLineWarning);
-  const carried = { ...result, content: [...result.content.slice(0, 1), { type: 'text' as const, text }, ...result.content.slice(1)] };
-  if (!await frameOverCap(carried, caller)) return carried;
-  personLineWarning('[person-line] the result fills this connection, so the line about who it is for was left out; ask for less in one call to get it.');
-  return result;
-}
 
 /**
  * Resolve operation, validate params, build context, invoke handler, format result.

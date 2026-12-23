@@ -38,6 +38,7 @@ test/access-owner-protected-sections-gst3058.test.ts
 test/access-owner-reads.test.ts
 test/access-page-indexes-online.test.ts
 test/access-page-rule-fileless.test.ts
+test/access-person-line.test.ts
 test/access-qm-actor.test.ts
 test/access-raw-only-rules.test.ts
 test/access-read-log.test.ts
@@ -1030,6 +1031,7 @@ test/persistence-uncommitted-precheck.test.ts
 test/persistence-write-interrupted.test.ts
 test/persistence-write-stall.test.ts
 test/persistence-writer-fences.test.ts
+test/person-line-routes.serial.test.ts
 test/pglite-leftover-proof-12630.test.ts
 test/pglite-timestamptz-utc-binding.test.ts
 test/phantom-redirect-residue-protection.test.ts

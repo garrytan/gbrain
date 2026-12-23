@@ -384,15 +384,10 @@ async function serveBrain(
       'gbrain auth rescope-token <name> --operations <op,...> (see docs/mcp/ADMIN.md#read-only-stdio-serve)');
   }
   // GST-363: --stdio-member binds this one stdio server (the harness entry that starts it) to one member.
-  const stdioMember = parseStdioMemberFlag(args);
+  const stdioMember = parseStdioMemberFlag(args), stdioAbout = parseStdioAboutFlag(args, isHttp);
   if (stdioMember !== undefined && isHttp) {
     throw new Error('--stdio-member binds a stdio serve only; over HTTP bind each key to its person with ' +
       'gbrain auth create <name> --member <id> (or gbrain auth rescope --token <name> --member <id>)');
-  }
-  const stdioAbout = parseStdioAboutFlag(args);
-  if (stdioAbout !== undefined && isHttp) {
-    throw new Error('--about applies to a stdio serve only; over HTTP write the line on the key ' +
-      '(gbrain auth rescope --token <name> --about "<who it answers>") or on the person (gbrain access member set <id> --about "<who this is>")');
   }
   const sharedHarness = stdioMember !== undefined ? (await import('./setup-serves.ts')).sharedStdioHarness() : null;
   if (sharedHarness) {

@@ -269,7 +269,7 @@ export async function setMember(engine: BrainEngine, rawId: unknown, patch: { em
   const email = patch.email === undefined ? null : await setMemberEmail(engine, rawId, patch.email);
   const about = patch.about === undefined ? null : await setMemberAbout(engine, rawId, patch.about);
   const last = about ?? email;
-  if (!last) throw opError('invalid_params', 'Nothing to change: pass an email or a line about the member.', 'gbrain access member set <id> --about "<who this is>"');
+  if (!last) throw opError('invalid_params', 'Nothing to change: pass an email or a line about the member.', 'Name what to set: --email with an address, or --about with a sentence on who this is.');
   return { member: last.member, changed: !!email?.changed || !!about?.changed };
 }
 

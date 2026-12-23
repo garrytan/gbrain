@@ -12,10 +12,14 @@ export const STDIO_MEMBER_FLAG = '--stdio-member';
 /** `serve --about "<text>"`: the owner's line for a stdio server that answers people without being bound to one of them (a group chat's shared agent). */
 export const STDIO_ABOUT_FLAG = '--about';
 
-/** serve's --about value (either form), checked like every line the owner writes; undefined when absent. */
-export function parseStdioAboutFlag(args: readonly string[]): string | undefined {
+/** serve's --about value (either form), checked like every line the owner writes; undefined when absent, refused over HTTP, where the key or the person carries it. */
+export function parseStdioAboutFlag(args: readonly string[], isHttp: boolean): string | undefined {
   const at = args.findIndex(a => a === STDIO_ABOUT_FLAG || a.startsWith(`${STDIO_ABOUT_FLAG}=`));
   if (at < 0) return undefined;
+  if (isHttp) {
+    throw new Error('--about applies to a stdio serve only; over HTTP write the line on the key ' +
+      '(gbrain auth rescope --token <name> --about "<who it answers>") or on the person (gbrain access member set <id> --about "<who this is>")');
+  }
   return assertAbout(args[at] === STDIO_ABOUT_FLAG ? args[at + 1] : args[at]!.slice(STDIO_ABOUT_FLAG.length + 1));
 }
 

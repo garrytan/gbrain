@@ -33,10 +33,10 @@ test('--about is read from a credential command and from serve, checked before a
   expect(takeBindingFlags(['--token', 'x', '--about', ABOUT])).toEqual({ args: ['--token', 'x'], patch: { about: ABOUT } });
   expect(takeBindingFlags(['--about=none'])).toEqual({ args: [], patch: { about: null } });
   expect(() => takeBindingFlags(['--about', 'x'.repeat(201)])).toThrow('201 characters');
-  expect(parseStdioAboutFlag(['serve'])).toBeUndefined();
-  expect(parseStdioAboutFlag(['serve', '--about', ABOUT])).toBe(ABOUT);
-  expect(parseStdioAboutFlag([`--about=${ABOUT}`])).toBe(ABOUT);
-  expect(() => parseStdioAboutFlag(['--about'])).toThrow('empty');
+  expect(parseStdioAboutFlag(['serve'], false)).toBeUndefined();
+  expect(parseStdioAboutFlag(['serve', '--about', ABOUT], false)).toBe(ABOUT);
+  expect(parseStdioAboutFlag([`--about=${ABOUT}`], false)).toBe(ABOUT);
+  expect(() => parseStdioAboutFlag(['--about'], false)).toThrow('empty');
 });
 
 for (const kind of testBackends()) {
