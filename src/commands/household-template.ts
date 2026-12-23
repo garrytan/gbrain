@@ -42,6 +42,7 @@ import { assertReceiptTarget, latestReceipt, loadReceipt, markStep, newReceipt, 
 import { addFolderRules, currentFolderRules } from './access-rules.ts';
 import { mintToken } from './auth-mint.ts';
 import { gitRootAbove, memberKeyDir, memberKeyName, unboundCredentials, writeKeyFile } from './access-serves.ts';
+import { redactedErrorMessage } from '../core/audit/redact-connection-info.ts';
 
 export const TEMPLATE = 'household';
 export type TemplateRole = 'owner' | 'adult' | 'helper' | 'chat';
@@ -309,7 +310,7 @@ export async function householdTemplate(engine: BrainEngine, opts: TemplateOpts)
       }
     });
   } catch (e) { // capability-refusal-ok: the failure is reported in the result and the receipt, never swallowed; every step is idempotent
-    result.error = { code: (e as { code?: string }).code ?? 'internal_error', message: e instanceof Error ? e.message : String(e) };
+    result.error = { code: (e as { code?: string }).code ?? 'internal_error', message: redactedErrorMessage(e) };
     receipt.error = result.error;
     saveReceipt(receipt, dir);
   }

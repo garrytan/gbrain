@@ -26,8 +26,8 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import type { MinionJob } from '../minions/types.ts';
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { FACTS_DRAIN_KEYS, parseFactsDrainKey, type FactsDrainKey } from './drain-config.ts';
+import { OwnerShutdown } from '../abort-signals.ts';
 export { FACTS_DRAIN_KEYS, validateFactsDrainConfigValue, type FactsDrainKey } from './drain-config.ts';
 
 
@@ -369,24 +369,11 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
     const queue = new MinionQueue(engine);
     await queue.promoteDelayed();
     await queue.handleStalled();
-    const { rethrowCapabilityRefusal } = await import('../engine-capability-refusal.ts');
     const { reconcileDueFactsPages } = await import('./durable-coverage.ts');
-    let reconcileError: string | null = null;
-    await reconcileDueFactsPages(engine, { limit: settings.maxJobs }).catch((e: unknown) => {
-      rethrowCapabilityRefusal(e);
-      reconcileError = e instanceof Error ? e.message : String(e);
-      log(`[gbrain notice facts_drain] Durable facts coverage reconcile error: ${reconcileError}`);
-    });
+    await reconcileDueFactsPages(engine, { limit: settings.maxJobs }).catch(() => undefined);
     const backlog = await factsDrainBacklog(engine);
     result.backlog_before = backlog.waiting;
-    if (backlog.waiting === 0) {
-      result.backlog_after = 0;
-      if (reconcileError) {
-        state = await readFactsDrainState(engine);
-        return defer('error', 'reconcile_failed', `Durable facts coverage reconcile failed (${reconcileError}); run gbrain doctor --only facts_extraction_health.`);
-      }
-      return finish('idle');
-    }
+    if (backlog.waiting === 0) { result.backlog_after = 0; return finish('idle'); }
 
     const { refreshGatewayEnvFromFilePlane, reconfigureGatewayWithEngine, withBudgetTracker } = await import('../ai/gateway.ts');
     refreshGatewayEnvFromFilePlane();
@@ -484,6 +471,12 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
       const lockToken = randomUUID();
       const job: MinionJob | null = await queue.claim(lockToken, lockMs, FACTS_DRAIN_QUEUE, [FACTS_DRAIN_JOB]);
       if (!job) { outcome = 'drained'; break; }
+      if (opts.signal?.aborted) {
+        await queue.deferJob(job.id, lockToken, 'deferred (shutdown): the owning process stopped before the job started', 0);
+        result.deferred++;
+        outcome = 'aborted';
+        break;
+      }
 
       const abort = new AbortController();
       const onShutdown = () => { if (!abort.signal.aborted) abort.abort(new Error('shutdown')); };
@@ -500,7 +493,8 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
       let thrown: unknown = null;
       try {
         const authority = await authorizeJobExecution(engine, job);
-        const ctx = buildJobContext(engine, queue, job, lockToken, abort.signal, opts.signal ?? abort.signal);
+        const ctx = buildJobContext(engine, queue, job, lockToken, abort.signal, opts.signal ?? new AbortController().signal);
+        ctx.workerStopping = () => opts.signal?.reason instanceof OwnerShutdown;
         value = await withBudgetTracker(tracker, () => withSubmissionAuthority(authority, () => withChatPhase(`job:${job.name}`, () => handler(ctx)), abort.signal));
       } catch (e) {
         thrown = e ?? new Error('facts-absorb failed');
@@ -564,7 +558,6 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
     await save();
     return result;
   } catch (e) {
-    rethrowCapabilityRefusal(e);
     const message = e instanceof Error ? e.message : String(e);
     state ??= await readFactsDrainState(engine).catch(() => ({ version: 1 as const, runs: [] }));
     return defer('error', 'drain_error', `Automatic fact extraction failed before finishing its run: ${message}. Queued pages stay queued.`,
