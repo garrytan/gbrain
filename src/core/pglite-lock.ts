@@ -1,5 +1,5 @@
 /** Kernel ownership for a persistent PGLite datastore; metadata is diagnostic. */
-import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync, renameSync, realpathSync, readlinkSync } from 'node:fs';
+import { mkdirSync, existsSync, readFileSync, writeFileSync, rmSync, renameSync, realpathSync, readlinkSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from './spawn.ts';
@@ -13,6 +13,8 @@ import type { Action } from './agent-output.ts';
 import { inspectPgliteDatabasePath } from './pglite-path-inspect.ts';
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
+/** An owner on another kernel or in another PID namespace counts as running until it misses three heartbeats. */
+const UNCHECKED_OWNER_MS = 3 * HEARTBEAT_INTERVAL_MS;
 /** How long an unverifiable legacy owner may stay unverifiable before the typed refusal (covers a legacy writer between mkdir and its metadata write). */
 const LEGACY_UNVERIFIED_GRACE_MS = 1_000;
 const LOCK_FILE = 'lock';
@@ -87,6 +89,8 @@ export interface LockMetadata {
   protocol?: string;
   pid_ns?: string | null;
   boot_id?: string | null;
+  /** `dev:ino` of the kernel lock file the owner holds. Taking that same file on the same boot proves the owner is gone. */
+  kernel_lock?: string | null;
 }
 const protocol = 'kernel-v1';
 /** The protocol the kernel-v1 marker (`<data-dir>.gbrain-owner.json`) and current metadata record. */
@@ -131,6 +135,27 @@ function canonicalPath(path: string): string {
 export function getPgliteKernelLockPath(dataDir: string | undefined): string | undefined {
   if (typeof dataDir !== 'string' || inspectPgliteDatabasePath(dataDir) !== null) return undefined;
   return `${canonicalPath(dataDir.trim())}.gbrain-owner.lock`;
+}
+function kernelLockId(kernelPath: string): string | null {
+  try { const file = statSync(kernelPath, { bigint: true }); return `${file.dev}:${file.ino}`; }
+  catch { // silent-read-ok: without the id the owner's heartbeat decides, the cautious answer
+    return null;
+  }
+}
+/**
+ * #13740: the refusal when the recorded owner may still run although this process holds the kernel lock, else null.
+ * That lock is a file beside the data dir, so a container that mounts only the data dir locks a file of its own, and
+ * the lock does not reach across virtual machines or computers. The record inside the data dir is all both sides see.
+ */
+function uncheckedOwner(dataDir: string, metadata: LockMetadata | null, kernelPath: string): PgliteBusyError | null {
+  if (metadata?.protocol !== protocol || metadata.boot_id === undefined || typeof metadata.refreshed_at !== 'number') return null;
+  const age = Date.now() - metadata.refreshed_at;
+  if (Math.abs(age) >= UNCHECKED_OWNER_MS) return null;
+  if (metadata.boot_id === readBootId()) {
+    if (metadata.kernel_lock && metadata.kernel_lock === kernelLockId(kernelPath)) return null;
+    if (metadata.pid_ns === readPidNs() && (metadata.pid === process.pid || !isProcessAlive(metadata.pid!))) return null;
+  }
+  return new PgliteBusyError(`GBrain: the brain at ${dataDir} is open in another gbrain process, most likely in a container, a virtual machine or on another computer that shares this folder. It last reported ${Math.max(0, Math.round(age / 1000))} seconds ago. Two processes writing to one PGLite brain lose pages, so it was not opened here. Close the other session, then retry. If that session crashed, the brain opens again ${UNCHECKED_OWNER_MS / 1000} seconds after its last report.`);
 }
 /** Orchestration lock for `gbrain apply-migrations`; separate from the datastore lock above. */
 export function getPgliteMigrationLockPath(dataDir: string): string {
@@ -422,6 +447,8 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
         catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
           const metadata = readMetadata(lockDir);
+          const unchecked = uncheckedOwner(canonical, metadata, kernelPath);
+          if (unchecked) throw unchecked;
           if (!migrated || (metadata && metadata.protocol !== protocol)) {
             const unverified = legacyOwnerUnverified(metadata, lockDir);
             if (unverified) {
@@ -439,7 +466,7 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
         }
         writeMetadata(lockPath, { pid: process.pid, acquired_at: now, refreshed_at: now,
           command: process.argv.slice(1).join(' '), argv: process.argv.slice(1), subcommand: parseGlobalFlags(process.argv.slice(2)).rest[0],
-          owner_token: ownerToken, protocol, pid_ns: readPidNs(), boot_id: readBootId() });
+          owner_token: ownerToken, protocol, pid_ns: readPidNs(), boot_id: readBootId(), kernel_lock: kernelLockId(kernelPath) });
         const result = { lockDir, acquired: true, lockPath, ownerToken, reaped, nativeLock,
           heartbeat: startHeartbeat(lockPath, ownerToken), acquiredAt: now };
         registerPgliteClosingMarker(result, () => writeClosingMarker(result));
@@ -491,12 +518,14 @@ export async function acquireKernelLockOnly(dataDir: string, opts: { lockDir: st
   for (;;) {
     opts.signal?.throwIfAborted();
     const nativeLock = await tryAcquireNativeLock(kernelPath);
-    if (nativeLock) {
+    const unchecked = nativeLock ? uncheckedOwner(dataDir, readMetadata(opts.lockDir), kernelPath) : null;
+    if (nativeLock && !unchecked) {
       const result: LockHandle = { lockDir: opts.lockDir, acquired: true, nativeLock, acquiredAt: Date.now() };
       retainedOwners.add(result);
       return result;
     }
-    if (performance.now() >= deadline) throw busy(getLockDir(canonicalPath(dataDir)));
+    await nativeLock?.release();
+    if (performance.now() >= deadline) throw unchecked ?? busy(getLockDir(canonicalPath(dataDir)));
     await delay(Math.min(25, deadline - performance.now()), undefined, { signal: opts.signal });
   }
 }
