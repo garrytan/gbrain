@@ -15,7 +15,7 @@ import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, m
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { VERSION } from '../../version.ts';
 import { acquireBootstrapLock } from '../bootstrap/lock.ts';
-import { configDir, effectiveEnvDatabaseUrl, type GBrainConfig } from '../config.ts';
+import { configDir, getDbUrlSource, type GBrainConfig } from '../config.ts';
 import { loadGbrainEnvFile } from '../gbrain-env-file.ts';
 import { LATEST_VERSION } from '../migrate.ts';
 import { AgentInstallError, checkedManagedPaths, checkedRoot, confinedPath, privateWrite, readFileConfigState, readInstallReceipt, syncDirectory, type AgentInstallReceipt } from '../agent-install/state.ts';
@@ -484,7 +484,8 @@ export async function restoreRustBackup(options: { archive: string; into: string
 export async function createBackup(options: { output: string; root?: string } & Partial<Pick<RustBackupOptions, 'addon' | 'retake'>>): Promise<RustBackupResult | Awaited<ReturnType<typeof createPgliteBackup>>> {
   if (options.root === undefined) {
     loadGbrainEnvFile(configDir);
-    if (effectiveEnvDatabaseUrl()) throw postgresBackupRefusal(process.env.GBRAIN_DATABASE_URL ? 'GBRAIN_DATABASE_URL' : 'DATABASE_URL');
+    const from = getDbUrlSource();
+    if (from?.startsWith('env:')) throw postgresBackupRefusal(from.slice('env:'.length));
   }
   const root = checkedRoot(options.root ?? dirname(configDir()));
   const state = readFileConfigState(join(root, '.gbrain', 'config.json'));
