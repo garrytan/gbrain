@@ -622,6 +622,64 @@ for (const backend of testBackends()) {
       ]);
       await op(ctx, 'remove_link', { from: BOB, to: BETA, link_type: 'works_at' });
 
+      // (g) Overlapping hand-written pairs whose link_transitions collapse to 1 start + 1 end
+      //     ([,2024)+[2020,), [2020,2024)+[2020,), and undated+[2020,2021)) MUST refuse link_dates_unattributed
+      //     after a dropped fence instead of collapsing into one row and deleting surviving dates or notes.
+      for (const [label, rows] of [
+        ['open-start + open-end crossing', [
+          `| ${BETA} | works_at | manual |  | 2024-01-01 | note A |`,
+          `| ${BETA} | works_at | manual | 2020-01-01 |  | note B |`,
+        ]],
+        ['shared-start closed + open', [
+          `| ${BETA} | works_at | manual | 2020-01-01 | 2024-01-01 | note A |`,
+          `| ${BETA} | works_at | manual | 2020-01-01 |  | note B |`,
+        ]],
+        ['undated + dated sibling', [
+          `| ${BETA} | works_at | manual |  |  | note A |`,
+          `| ${BETA} | works_at | manual | 2020-01-01 | 2024-01-01 | note B |`,
+        ]],
+      ] as const) {
+        const overlappingFence = [
+          '<!--- gbrain:links:begin -->',
+          '| to | type | source | valid_from | valid_until | context |',
+          '|---|---|---|---|---|---|',
+          ...rows,
+          '<!--- gbrain:links:end -->',
+        ].join('\n');
+        await putManaged(ctx, BOB, `${PERSON_MD('Bob Example', `Overlapping pair: ${label}.` )}\n## Links\n\n${overlappingFence}\n`);
+        await putManaged(ctx, BOB, PERSON_MD('Bob Example', `Dropped fence: ${label}.`));
+        await expect(op(ctx, 'add_link', { from: BOB, to: BETA, link_type: 'works_at', valid_until: '2025-01-01' }))
+          .rejects.toMatchObject({ code: 'link_dates_unattributed' });
+        await expect(op(ctx, 'add_link', { from: BOB, to: ACME, link_type: 'advises', context: 'unrelated add' }))
+          .rejects.toMatchObject({ code: 'link_dates_unattributed' });
+        expect((await readRelState(engine, BOB, BETA, 'works_at')).transitions).toEqual([
+          'start 2020-01-01', 'end 2024-01-01',
+        ]);
+        await op(ctx, 'remove_link', { from: BOB, to: BETA, link_type: 'works_at' });
+      }
+
+      // (h) Single-period dropped fence whose archived page_versions history was pruned MUST fail closed
+      //     with link_dates_unattributed instead of trusting link_transitions without an archived canonical fence.
+      await putManaged(ctx, BOB, [
+        PERSON_MD('Bob Example', 'Single period before history prune.'),
+        '## Links',
+        '',
+        '<!--- gbrain:links:begin -->',
+        '| to | type | source | valid_from | valid_until | context |',
+        '|---|---|---|---|---|---|',
+        `| ${BETA} | works_at | manual | 2020-01-01 | 2024-01-01 | pruned history note |`,
+        '<!--- gbrain:links:end -->',
+        '',
+      ].join('\n'));
+      await putManaged(ctx, BOB, PERSON_MD('Bob Example', 'Dropped fence before history prune.'));
+      await engine.executeRaw(
+        `DELETE FROM page_versions WHERE page_id=(SELECT id FROM pages WHERE source_id='default' AND slug=$1)`,
+        [BOB],
+      );
+      await expect(op(ctx, 'add_link', { from: BOB, to: ACME, link_type: 'advises', context: 'prune test' }))
+        .rejects.toMatchObject({ code: 'link_dates_unattributed' });
+      await op(ctx, 'remove_link', { from: BOB, to: BETA, link_type: 'works_at' });
+
       // Direct worker preparation with inverted dates throws LinksFenceInvalidRowError mapped to invalid_params
       // without blaming the stored fence.
       await disposePersistenceConsumer(engine);
@@ -977,6 +1035,151 @@ for (const backend of testBackends()) {
             const bobPromoted = await readRelState(engine, BOB, BETA, 'promoted');
             expect(bobPromoted.semantics).toBe('event');
             expect(bobPromoted.transitions).toEqual(['start 2021-03-01', 'start 2023-06-01']);
+          });
+        }, { open, setup: gitSetup });
+      } finally {
+        setPackRelationSemantics(new Map());
+        _resetPackLocatorForTests();
+        _resetPackCacheForTests();
+        rmSync(packDir, { recursive: true, force: true });
+      }
+    }, 180_000);
+
+    test('missing home-only pack overriding built-in works_at as event fails closed instead of reinterpreting as state', async () => {
+      const packDir = mkdtempSync(join(tmpdir(), 'gbrain-pack-override-13059-'));
+      const overridePack = {
+        api_version: 'gbrain-schema-pack-v1',
+        name: 'org-works-at-event-13059',
+        version: '1.0.0',
+        extends: 'gbrain-base',
+        page_types: [],
+        frontmatter_links: [],
+        link_types: [
+          { name: 'works_at', temporal: 'event' },
+        ],
+      };
+      writeFileSync(join(packDir, 'pack.json'), JSON.stringify(overridePack));
+      __setPackLocatorForTests(name => name === overridePack.name ? join(packDir, 'pack.json') : bundledPackPath(name));
+      _resetPackCacheForTests();
+      try {
+        await managedBrain(async ({ engine, ctx }) => {
+          const cfgFile = join(process.env.GBRAIN_HOME!, '.gbrain', 'config.json');
+          mkdirSync(join(process.env.GBRAIN_HOME!, '.gbrain'), { recursive: true });
+          await withEnv({ GBRAIN_SCHEMA_PACK: undefined }, async () => {
+            writeFileSync(cfgFile, JSON.stringify({ engine: engine.kind, schema_pack: overridePack.name }));
+            _resetPackCacheForTests();
+            await seedManaged(ctx);
+            await putManaged(ctx, BOB, [
+              PERSON_MD('Bob Example', 'Built-in override pack page.'),
+              '## Links',
+              '',
+              '<!--- gbrain:links:begin -->',
+              '| to | type | source | valid_from | valid_until | context |',
+              '|---|---|---|---|---|---|',
+              `| ${BETA} | works_at | manual | 2023-06-01 |  | event 2023 |`,
+              '<!--- gbrain:links:end -->',
+              '',
+            ].join('\n'));
+            await disposePersistenceConsumer(engine);
+
+            // Admit an earlier works_at event while the home-only override pack is active.
+            const admittedOverrideEvent = await admitPageMutation(ctx, {
+              operation: 'add_link',
+              params: { request_id: randomUUID(), slug: BOB, to: BETA, link_type: 'works_at', link_source: 'manual', context: 'event 2021', valid_from: '2021-03-01' },
+            });
+
+            // Also admit an unrelated undated link and hold a dated memory_propose while override pack is active.
+            const admittedUnrelated = await admitPageMutation(ctx, {
+              operation: 'add_link',
+              params: { request_id: randomUUID(), slug: BOB, to: ACME, link_type: 'advises', link_source: 'manual', context: 'side note' },
+            });
+            __resetPrivateVisibilityCacheForTests();
+            await addMember(engine, 'alice-example');
+            const provider = new GBrainOAuthProvider({
+              sql: sqlQueryForEngine(engine),
+              transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))),
+            });
+            const qm = await provider.registerClientManual(`qm-${randomUUID().slice(0, 8)}`, ['client_credentials'], 'read write', [], 'default');
+            await bindCredential(engine, { kind: 'client', id: qm.clientId }, { attestActor: 'qm', attestOps: ATTEST_OPS });
+            const accessToken = (await provider.exchangeClientCredentials(qm.clientId, qm.clientSecret ?? '')).access_token;
+            await linkMember(engine, 'alice-example', 'qm', 'alice-example@acme.test');
+            const auth = await provider.verifyAccessToken(accessToken) as unknown as AuthInfo;
+            const proposedOut: ToolResult = await dispatchToolCall(engine, 'memory_propose', {
+              idempotency_key: randomUUID(),
+              kind: 'link',
+              target: ALICE,
+              to: ACME,
+              link_type: 'works_at',
+              valid_from: '2020-05-01',
+              context: 'proposed event',
+            }, {
+              remote: true,
+              transport: 'http',
+              auth,
+              sourceId: 'default',
+              takesHoldersAllowList: ['world'],
+              actor: { header: 'alice-example@acme.test' },
+            });
+            expect(proposedOut.isError).not.toBe(true);
+            const proposedReqId = (proposedOut.structuredContent as { request_id: string }).request_id;
+
+            // Remove home config before cold worker runs with no worker/DB/env schema_pack -> resolves gbrain-base (works_at: state).
+            // Worker MUST refuse unavailable on BOTH the admitted event != state mismatch AND the unrelated add_link
+            // (stored link_relationships.semantics='event' disagrees with default gbrain-base fallback).
+            rmSync(cfgFile, { force: true });
+            setPackRelationSemantics(new Map());
+            _resetPackCacheForTests();
+            const mismatchErr = await prepareManualLinkMutation(
+              engine,
+              admittedOverrideEvent.row,
+              { engine: engine.kind, embedding_disabled: true } as never,
+            ).then(() => null, e => e as { code?: string; message?: string });
+            expect(mismatchErr?.code).toBe('unavailable');
+            expect(mismatchErr?.message).toContain('disagrees');
+            const driftErr = await prepareManualLinkMutation(
+              engine,
+              admittedUnrelated.row,
+              { engine: engine.kind, embedding_disabled: true } as never,
+            ).then(() => null, e => e as { code?: string; message?: string });
+            expect(driftErr?.code).toBe('unavailable');
+            expect(driftErr?.message).toContain('disagrees');
+            expect((await readRelState(engine, BOB, BETA, 'works_at')).transitions).toEqual(['start 2023-06-01']);
+
+            // With worker config naming the override pack, preparation + commit succeed and preserve BOTH event dates.
+            setPackRelationSemantics(new Map());
+            _resetPackCacheForTests();
+            await awaitPageMutation(
+              { ...ctx, config: { engine: engine.kind, embedding_disabled: true, schema_pack: overridePack.name } },
+              { operation: 'add_link', params: {} },
+              admittedOverrideEvent,
+            );
+            const finalRows = readPageLinksFence((await engine.readPageSnapshot(BOB, { sourceId: 'default' }))!.page).rows
+              .filter(r => r.to === BETA && r.type === 'works_at');
+            expect(finalRows.map(r => r.validFrom)).toEqual(['2021-03-01', '2023-06-01']);
+            const bobWorks = await readRelState(engine, BOB, BETA, 'works_at');
+            expect(bobWorks.semantics).toBe('event');
+            expect(bobWorks.transitions).toEqual(['start 2021-03-01', 'start 2023-06-01']);
+
+            // Approving the memory_propose on ALICE (which has no prior works_at edge) on a fresh cold worker after
+            // home config disappeared MUST still refuse unavailable because qm-memory.ts stamped relation_semantics='event'.
+            await disposePersistenceConsumer(engine);
+            setPackRelationSemantics(new Map());
+            _resetPackCacheForTests();
+            const approvedDrift = await approveMemoryProposal(
+              { ...ctx, config: { engine: engine.kind, embedding_disabled: true } },
+              proposedReqId,
+              { decidedBy: 'cli:test', waitMs: 30_000 },
+            );
+            expect(approvedDrift).toMatchObject({ status: 'approved', write_request: { state: 'failed', write_error: 'unavailable' } });
+            expect(readPageLinksFence((await engine.readPageSnapshot(ALICE, { sourceId: 'default' }))!.page).rows).toEqual([]);
+
+            // Ordinary add_link callers cannot forge relation_semantics='event' when gbrain-base resolves works_at='state'.
+            await disposePersistenceConsumer(engine);
+            const forgedAttempt = await admitPageMutation(ctx, {
+              operation: 'add_link',
+              params: { request_id: randomUUID(), slug: ALICE, to: ACME, link_type: 'works_at', link_source: 'manual', valid_from: '2022-01-01', relation_semantics: 'event' },
+            });
+            expect(forgedAttempt.row.intent?.relation_semantics).toBe('state');
           });
         }, { open, setup: gitSetup });
       } finally {

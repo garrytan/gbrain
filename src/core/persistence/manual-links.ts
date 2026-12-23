@@ -26,7 +26,7 @@ const RELATIONSHIP = `l.from_page_id=$1 AND l.to_page_id=t.id AND t.source_id=$2
 const DATABASE_ONLY = `l.origin_field IS DISTINCT FROM '${LINKS_FENCE_ORIGIN_FIELD}' AND l.link_source <> ALL($4::text[])`;
 const FENCED = `l.origin_field='${LINKS_FENCE_ORIGIN_FIELD}' AND l.origin_page_id=$1`;
 
-type FencedEdge = { to_page_id: number; to: string; type: string; source: string; context: string | null };
+type FencedEdge = { to_page_id: number; to: string; type: string; source: string; context: string | null; semantics: 'state' | 'event' | null };
 type Statement = { to_page_id: number; type: string; source: string | null; kind: string; on: string };
 const relationship = (row: { to_page_id: number; type: string }) => `${Number(row.to_page_id)}\u0000${row.type}`;
 
@@ -34,13 +34,30 @@ const relationship = (row: { to_page_id: number; type: string }) => `${Number(ro
 async function storedFenceState(engine: BrainEngine, pageId: number): Promise<{ edges: FencedEdge[]; statements: Statement[] }> {
   const [edges, statements] = await Promise.all([
     engine.executeRaw<FencedEdge>(
-      `SELECT l.to_page_id, t.slug AS to, l.link_type AS type, l.link_source AS source, l.context FROM links l JOIN pages t ON t.id=l.to_page_id
+      `SELECT l.to_page_id, t.slug AS to, l.link_type AS type, l.link_source AS source, l.context, lr.semantics
+        FROM links l JOIN pages t ON t.id=l.to_page_id
+        LEFT JOIN link_relationships lr ON lr.from_page_id=l.from_page_id AND lr.to_page_id=l.to_page_id AND lr.link_type=l.link_type AND lr.scope='all'
         WHERE l.from_page_id=$1 AND l.origin_page_id=$1 AND l.origin_field=$2 ORDER BY t.slug, l.link_type, l.link_source`, [pageId, LINKS_FENCE_ORIGIN_FIELD]),
     engine.executeRaw<Statement>(
       `SELECT to_page_id, link_type AS type, link_source AS source, kind, occurred_on::text AS on FROM link_transitions
         WHERE origin_page_id=$1 AND from_page_id=$1 AND producer='manual'`, [pageId]),
   ]);
   return { edges, statements };
+}
+
+/**
+ * Newest archived canonical links fence rows for a page whose live body dropped its fence, or null when the newest
+ * version is segmented, unreadable, malformed, carries warnings, or no archived fence exists within history.
+ */
+async function latestArchivedFenceRows(engine: BrainEngine, sourceId: string, slug: string): Promise<LinksFenceRow[] | null> {
+  const versions = await engine.getVersions(slug, { sourceId, includeBody: true, limit: 50 });
+  for (const version of versions) {
+    if ((version as { body_storage?: string }).body_storage === 'segmented' || typeof version.compiled_truth !== 'string') return null;
+    const parsed = readPageLinksFence({ compiled_truth: version.compiled_truth, timeline: version.timeline ?? null });
+    if (parsed.state === 'malformed' || parsed.warnings.length > 0) return null;
+    if (parsed.state === 'parsed') return parsed.rows;
+  }
+  return null;
 }
 
 /** A relationship whose dated statements cannot be attributed or reconstructed unambiguously for its kept rows. */
@@ -67,23 +84,42 @@ function linkDatesUnattributed(edge: FencedEdge, rows: number, operation: string
  * otherwise the write refuses `link_dates_unattributed`. Statements of a source with no kept row belonged to a removed
  * row and are not rendered.
  */
-async function keptLinksFenceRows(engine: BrainEngine, pageId: number): Promise<LinksFenceRow[]> {
-  const { edges, statements } = await storedFenceState(engine, pageId);
-  return edges.flatMap(edge => {
+async function keptLinksFenceRows(
+  engine: BrainEngine,
+  sourceId: string,
+  slug: string,
+  state: { edges: FencedEdge[]; statements: Statement[] },
+): Promise<LinksFenceRow[]> {
+  const { edges, statements } = state;
+  let archivedFenceRows: LinksFenceRow[] | null | undefined;
+  const rows: LinksFenceRow[] = [];
+  for (const edge of edges) {
     const siblings = edges.filter(other => relationship(other) === relationship(edge)).length;
     const related = statements.filter(statement => relationship(statement) === relationship(edge));
     if (siblings > 1 && related.some(statement => statement.source === null)) throw linkDatesUnattributed(edge, siblings, 'add_link', 'several_rows');
     const own = related.filter(statement => statement.source === edge.source || statement.source === null);
-    if (!own.length) return [{ to: edge.to, type: edge.type, source: edge.source, context: edge.context ?? '' }];
+    if (!own.length) {
+      rows.push({ to: edge.to, type: edge.type, source: edge.source, context: edge.context ?? '' });
+      continue;
+    }
     const attributed = !own.some(statement => statement.source === null);
     const starts = own.filter(statement => statement.kind === 'start');
     const ends = own.filter(statement => statement.kind === 'end');
     if (starts.length > 1 || ends.length > 1 || (starts[0] && ends[0] && ends[0].on <= starts[0].on)) {
       throw linkDatesUnattributed(edge, 1, 'add_link', 'dates_do_not_fit', attributed);
     }
-    return [{ to: edge.to, type: edge.type, source: edge.source, context: edge.context ?? '',
-      ...(starts[0] ? { validFrom: starts[0].on } : {}), ...(ends[0] ? { validUntil: ends[0].on } : {}) }];
-  });
+    // Hand-written overlapping pairs ([,2024)+[2020,), [2020,2024)+[2020,), or undated+[2020,2024)) also project
+    // to 1 start + 1 end in link_transitions. Verify against the newest archived canonical fence that this (to, type,
+    // source) genuinely had exactly one row with these exact dates; fail closed otherwise.
+    if (archivedFenceRows === undefined) archivedFenceRows = await latestArchivedFenceRows(engine, sourceId, slug);
+    const matching = archivedFenceRows?.filter(r => r.to === edge.to && r.type === edge.type && r.source === edge.source) ?? null;
+    if (!matching || matching.length !== 1 || matching[0].validFrom !== starts[0]?.on || matching[0].validUntil !== ends[0]?.on) {
+      throw linkDatesUnattributed(edge, 1, 'add_link', 'dates_do_not_fit', attributed);
+    }
+    rows.push({ to: edge.to, type: edge.type, source: edge.source, context: edge.context ?? '',
+      ...(starts[0] ? { validFrom: starts[0].on } : {}), ...(ends[0] ? { validUntil: ends[0].on } : {}) });
+  }
+  return rows;
 }
 
 /**
@@ -91,8 +127,11 @@ async function keptLinksFenceRows(engine: BrainEngine, pageId: number): Promise<
  * other rows and has statements stored before rows had sources, those statements cannot be split between the removed
  * row and the kept ones, so the removal refuses `link_dates_unattributed`.
  */
-async function assertRemovalAttributable(engine: BrainEngine, pageId: number, removal: { to: string; linkType?: string; linkSource?: string }) {
-  const { edges, statements } = await storedFenceState(engine, pageId);
+function assertRemovalAttributable(
+  state: { edges: FencedEdge[]; statements: Statement[] },
+  removal: { to: string; linkType?: string; linkSource?: string },
+) {
+  const { edges, statements } = state;
   const removed = (edge: FencedEdge) => edge.to === removal.to
     && (removal.linkType === undefined || edge.type === removal.linkType)
     && (removal.linkSource === undefined || edge.source === removal.linkSource);
@@ -175,11 +214,18 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
       fix);
   }
   const incomingSemantics = resolveRelationSemantics(linkType ?? '', required.semantics);
+  const expectedSemantics = p.relation_semantics === 'state' || p.relation_semantics === 'event' ? p.relation_semantics : undefined;
   if (row.operation === 'add_link' && (validFrom || validUntil)) {
     if (incomingSemantics === 'reference') {
       const fix = 'Configure the active schema pack on the brain host (`gbrain config set schema_pack <pack>` or `gbrain schema active --json`), then submit add_link again.';
       throw opError('unavailable',
         `The active schema pack (${required.sourcePack.manifest.name}) does not declare temporal semantics for dated link type ${linkType || '(untyped)'}. Nothing was changed. ${fix}`,
+        fix);
+    }
+    if (expectedSemantics && incomingSemantics !== expectedSemantics) {
+      const fix = 'Configure the active schema pack on the brain host (`gbrain config set schema_pack <pack>` or `gbrain schema active --json`), then submit add_link again.';
+      throw opError('unavailable',
+        `The active schema pack (${required.sourcePack.manifest.name}) resolves ${linkType || '(untyped)'} as ${incomingSemantics}, which disagrees with the ${expectedSemantics} semantics active when this write was accepted. Nothing was changed. ${fix}`,
         fix);
     }
     if (incomingSemantics === 'event' && validUntil) {
@@ -189,8 +235,22 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
         fix);
     }
   }
-  const kept = row.operation === 'add_link' && absent ? await keptLinksFenceRows(engine, pageId) : [];
-  if (row.operation === 'remove_link' && absent) await assertRemovalAttributable(engine, pageId, { to, linkType, linkSource });
+  let cachedStoredState: Awaited<ReturnType<typeof storedFenceState>> | undefined;
+  const loadStoredState = () => (cachedStoredState ??= storedFenceState(engine, pageId));
+  if (required.sourceFallback) {
+    const { edges } = await loadStoredState();
+    const driftedTypes = [...new Set(edges
+      .filter(e => e.semantics && e.semantics !== resolveRelationSemantics(e.type, required.semantics))
+      .map(e => e.type))].sort();
+    if (driftedTypes.length) {
+      const fix = `Configure the active schema pack on the brain host (\`gbrain config set schema_pack <pack>\` or \`gbrain schema active --json\`), then submit ${row.operation} again.`;
+      throw opError('unavailable',
+        `The active schema pack (${required.sourcePack.manifest.name}) resolves stored link type(s) on this page (${driftedTypes.join(', ')}) differently from their stored temporal semantics, which disagrees with the pack that wrote them. Nothing was changed. ${fix}`,
+        fix);
+    }
+  }
+  const kept = row.operation === 'add_link' && absent ? await keptLinksFenceRows(engine, row.source_id, row.slug, await loadStoredState()) : [];
+  if (row.operation === 'remove_link' && absent) assertRemovalAttributable(await loadStoredState(), { to, linkType, linkSource });
   const current = kept.length ? replaceOrInsertLinksFence(snapshot.page[section] ?? '', renderLinksFence(kept)) : snapshot.page[section] ?? '';
   let body: string;
   try {
@@ -222,7 +282,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
     const declaredTypes = new Set(required.sourcePack.manifest.link_types.map(t => t.name));
     const undeclaredRows = parsedResult.rows.filter(r => r.type && !declaredTypes.has(r.type));
     if (undeclaredRows.length) {
-      const { edges } = await storedFenceState(engine, pageId);
+      const { edges } = await loadStoredState();
       const storedSet = new Set(edges.map(e => e.type));
       const blockedTypes = [...new Set(undeclaredRows
         .filter(r => Boolean(r.validFrom || r.validUntil) || storedSet.has(r.type) || (row.operation === 'add_link' && r.type === linkType))
