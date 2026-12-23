@@ -57,7 +57,7 @@ export const BOOT_WITHOUT_INITIALIZE_MS = 1000;
 
 /** Skill resource reads dispatch ops, so they wait for the deferred boot; listing does not. */
 function bootGatedReads(skills: SkillResources, awaitBoot: () => Promise<void>): SkillResources {
-  return { list: () => skills.list(), read: async uri => { await awaitBoot(); return skills.read(uri); } };
+  return { list: () => skills.list(), read: async (uri, requestMeta) => { await awaitBoot(); return skills.read(uri, requestMeta); } };
 }
 
 /**
@@ -495,7 +495,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   }, bootGatedReads(createSkillResources(session.readOnly ? createReadOnlyEngine(engine, 'mcp:stdio:read-only', { allowAuditLog: true }) : engine, async () => {
     const scope = await resolveMcpStdioSourceScope(engine);
     return { remote: true, transport: 'stdio', sourceId: scope.sourceId,
-      localFederatedSourceIds: scope.localFederatedSourceIds, allowedOps: session.allowedOps, surface: session.surface, config: config ?? undefined, ...(opts.stdioMember !== undefined ? { stdioMember: opts.stdioMember } : {}) };
+      localFederatedSourceIds: scope.localFederatedSourceIds, explicitReadBinding: scope.explicitReadBinding, allowedOps: session.allowedOps, surface: session.surface, config: config ?? undefined, ...(opts.stdioMember !== undefined ? { stdioMember: opts.stdioMember } : {}) };
   }), gate.awaitBoot));
 
   // FILE config plane only — stdio has no per-request list cycle, so a
@@ -649,7 +649,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     bootPhase('resolve_ipc_bind');
     const firstSessionLane = await stdioFirstSessionLane(engine, { readOnly: lean || !!session.readOnly, stdioMember: opts.stdioMember });
     if (isShuttingDown()) return;
-    ipcBinding = await bindResolveIpcForServe(engine, ipcSourceId, persistence, { rememberCallable: () => !session.allowedOps || session.allowedOps.has('remember'), lean, firstSessionLane });
+    ipcBinding = await bindResolveIpcForServe(engine, ipcSourceId, persistence, { rememberCallable: () => !session.allowedOps || session.allowedOps.has('remember'), lean, firstSessionLane, ...(opts.stdioMember ? { stdioMember: opts.stdioMember } : {}) });
     if (isShuttingDown()) { ipcBinding?.close(); ipcBinding = null; return; }
     import('../core/onboard/mcp-onboarding.ts').then(m => m.startOnboardingRefresher(engine, { idle: () => _stdioRpcsInFlight === 0 })).catch(() => { /* coaching is best-effort */ });
     if (lean) return void process.stderr.write(READ_ONLY_SERVE_NOTE);

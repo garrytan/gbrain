@@ -82,6 +82,14 @@ export async function readSyncDeleteCaps(engine: { getConfig(key: string): Promi
   return { maxDeletes, maxDeleteRatio };
 }
 
+/**
+ * #13107: how many pages the delete limits are judged against: the pages there were `before` new files came in, so new files
+ * never make missing ones look few. A source of at most `MASS_RECONCILE_MIN_PAGES` pages has no 50% valve to keep.
+ */
+export function pagesBeforeArrivals(reconcilable: number, before: number): number {
+  return before > MASS_RECONCILE_MIN_PAGES ? Math.min(before, reconcilable) : reconcilable;
+}
+
 /** The limit `deletes` deletions out of `reconcilable` file-backed pages go over, or null. */
 export function syncDeleteTrip(deletes: number, reconcilable: number, caps: SyncDeleteCaps): SyncDeleteTrip | null {
   if (deletes <= 0) return null;
@@ -89,6 +97,15 @@ export function syncDeleteTrip(deletes: number, reconcilable: number, caps: Sync
   if (deletes > caps.maxDeletes) return 'max_deletes';
   if (deletes > SYNC_DELETE_RATIO_FLOOR && deletes > reconcilable * caps.maxDeleteRatio) return 'max_delete_ratio';
   return null;
+}
+
+/**
+ * #13107: the limit a sync's deletes go over: all of them out of all pages, or those of pages there were before new files came
+ * in (`old`) out of the pages of that time. So new files never make missing ones look few, and a new page that goes again is
+ * never measured against the smaller count.
+ */
+export function syncDeleteTripOf(all: { deletes: number; pages: number }, old: { deletes: number; pages: number }, caps: SyncDeleteCaps): SyncDeleteTrip | null {
+  return syncDeleteTrip(all.deletes, all.pages, caps) ?? syncDeleteTrip(old.deletes, pagesBeforeArrivals(all.pages, old.pages), caps);
 }
 
 /** What a trip means, in the words status and the dry run use. */

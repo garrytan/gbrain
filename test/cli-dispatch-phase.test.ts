@@ -90,7 +90,7 @@ describe('CLI dispatch shape (master AST)', () => {
     expect(shape.sets.CLI_ONLY).toEqual([...CLI_ONLY].sort());
     expect(shape.sets.THIN_CLIENT_REFUSED_COMMANDS).toEqual([...THIN_CLIENT_REFUSED_COMMANDS].sort());
     expect(shape.switchCases).toContain('episodes');
-    expect(shape.switchCases.length).toBe(90);
+    expect(shape.switchCases.length).toBe(92);
     expect(Object.keys(shape.commands).length).toBeGreaterThanOrEqual(shape.sets.CLI_ONLY.length);
   });
 

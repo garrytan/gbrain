@@ -12,20 +12,25 @@ type Stop = keyof typeof CODES;
 const held = { change: 0, files: 0 };
 let asked: Stop | null = null;
 let finished = false;
+/** A stop came while nothing was held, so the process is about to end. */
+let ending = false;
 let unwatch: (() => void) | null = null;
 let endEdit: (() => void) | null = null;
 
-export class StoppedError extends Error { constructor(readonly outcome = 'The file was not written') { super(`Stopped. ${outcome}.`); } }
+export class StoppedError extends Error { constructor(readonly outcome = 'The file was not written', /** Nothing of the part that was about to begin was done. */ readonly early = false) { super(early ? 'Stopped.' : `Stopped. ${outcome}.`); } }
 
 /** Listens until the returned function is called, which gives the exit code of a stop that came meanwhile, or null. */
 export function watchStops(): () => number | null {
   unwatch?.();
   asked = null;
   finished = false;
+  ending = false;
   const onStop = (signal: NodeJS.Signals): void => {
     if (!(signal in CODES) || finished) return;
     if (endEdit) { if (signal !== 'SIGINT') { asked ??= signal as Stop; endEdit(); } return; }
     if (held.files > 0 || held.change > 0 && !asked) { asked ??= signal as Stop; return; }
+    asked ??= signal as Stop;
+    ending = true;
     showTyping();
     unwatch?.();
     process.kill(process.pid, signal);
@@ -38,13 +43,16 @@ export function watchStops(): () => number | null {
   return () => { if (!finished) unwatch?.(); return asked && CODES[asked]; };
 }
 
+/** The signal that ends the process can arrive a little later. Nothing new may begin until then, because nobody would clean it up. */
 export async function holdStops<T>(part: keyof typeof held, work: () => Promise<T>): Promise<T> {
+  if (ending) throw new StoppedError(undefined, true);
   held[part]++;
   try { return await work(); } finally { held[part]--; }
 }
 
 /** Runs an editor. `end` is called for a stop, and has to close it. */
 export async function whileEditing<T>(end: () => void, work: () => Promise<T>): Promise<T> {
+  if (ending) throw new StoppedError(undefined, true);
   endEdit = end;
   try { return await work(); } finally { endEdit = null; }
 }
