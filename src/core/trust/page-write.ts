@@ -210,6 +210,11 @@ export function newHoldingPageFrontmatter(row: Pick<WriteRequest, 'id' | 'operat
 const PRIVACY_FLAG_KEYS = ['visibility', ...Object.keys(PRIVACY_ALIASES)];
 const READERS_KEY = 'readable_by';
 
+/** The labels that say who reads the page, for a writer that composes the page's frontmatter anew and has to leave them as they are. */
+export function keptReaderLabels(page: { frontmatter?: Record<string, unknown> | null } | null | undefined): Record<string, unknown> {
+  return Object.fromEntries([...PRIVACY_FLAG_KEYS, READERS_KEY].flatMap(key => page?.frontmatter?.[key] == null ? [] : [[key, page.frontmatter[key]]]));
+}
+
 /** GST-2518: the labels a held write asked to change: the stored values the page kept and the requested ones (null: absent). */
 export interface HeldPrivacyLabels { keys: string[]; kept: Record<string, unknown>; requested: Record<string, unknown> }
 

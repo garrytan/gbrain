@@ -34,7 +34,7 @@ import { OperationError } from '../ops/contract.ts';
 import { DRIFT_REPORT_KIND, publishSinglePage } from '../generations/adapters/single-page.ts';
 import { publishOrHold, type PublicationHold } from '../persistence/accepted-pending.ts';
 import { declareDerivation, deriveTrust } from '../trust/taint.ts';
-import { readsHiddenInput } from '../trust/hidden-inputs.ts';
+import { keptReaderLabels } from '../trust/page-write.ts';
 
 export interface DriftPhaseOpts {
   brainDir?: string;
@@ -376,17 +376,17 @@ export async function runPhaseDrift(
     // Typed `note` (+ report_type) so the default pack declares it (#5881).
     // Lands in the default source (brain-global artifact, same-day re-runs
     // upsert the same slug).
-    const inputs = judged.flatMap(j => [{ table: 'pages' as const, id: j.candidate.pageId },
-      { table: 'takes' as const, id: j.candidate.takeId }, ...j.evidenceIds.map(id => ({ table: 'timeline_entries' as const, id }))]);
-    const derivation = await deriveTrust(engine, inputs, { channel: 'derive:drift' });
-    const frontmatter = { report_type: 'drift', ...(await readsHiddenInput(engine, inputs, 'default') ? { visibility: 'private' } : {}) };
+    const derivation = await deriveTrust(engine, judged.flatMap(j => [{ table: 'pages' as const, id: j.candidate.pageId },
+      { table: 'takes' as const, id: j.candidate.takeId }, ...j.evidenceIds.map(id => ({ table: 'timeline_entries' as const, id }))]),
+      { channel: 'derive:drift' });
+    const prior = await engine.readPageSnapshot(reportSlug, { sourceId: 'default', includeDeleted: true });
+    const frontmatter = { ...keptReaderLabels(prior?.page), report_type: 'drift' };
     if (maintenance) {
-      const snapshot = await engine.readPageSnapshot(reportSlug, { sourceId: 'default' });
       const report = serializeMarkdown(frontmatter, buildReportBody(judged, config, modelId), '',
         { type: 'note', title: `Drift report ${cycleDate}`, tags: [] });
       // #6052: a held report is not on the page yet, so it is neither linked nor counted as written.
       reportHold = await publishOrHold(() => publishMaintenancePage(engine, maintenance, reportSlug!, report,
-        { expectedRevision: snapshot?.revision ?? null, file: false, derivation: declareDerivation(derivation.trust, derivation.inputs) }));
+        { expectedRevision: prior && !prior.page.deleted_at ? prior.revision : null, file: false, derivation: declareDerivation(derivation.trust, derivation.inputs) }));
       if (reportHold) reportSlug = undefined;
     } else {
       try {

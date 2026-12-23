@@ -26,6 +26,7 @@ import { loadConfig } from '../core/config.ts';
 import { StructuredAgentError } from '../core/errors.ts';
 import { parseMarkdown, serializeMarkdown } from '../core/markdown.ts';
 import { importFromContent } from '../core/import-file.ts';
+import { keptReaderLabels } from '../core/trust/page-write.ts';
 import { privateRequestRefusal } from '../core/persistence/visibility-request.ts';
 import { misspelledReaderKeys, readersNoncanonicalRefusal } from '../core/persistence/readers-request.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget, writePageThrough, type WriteThroughResult } from '../core/write-through.ts';
@@ -356,6 +357,11 @@ async function runBrainstormCli(
   }
 }
 
+function withLabels(content: string, labels: Record<string, unknown>): string {
+  const { frontmatter, compiled_truth, timeline, type, title, tags } = parseMarkdown(content);
+  return serializeMarkdown({ ...frontmatter, ...labels }, compiled_truth, timeline, { type, title, tags });
+}
+
 /** Outcome of persisting a saved idea to both sinks. */
 export interface SaveOutcome {
   /** True when the canonical DB import (importFromContent) succeeded. */
@@ -392,7 +398,7 @@ export interface SaveMessage {
  * #6982: before importing, the page's file (a `--resume` reuses the slug) must
  * hold nothing the database lacks (`replaceableFile`); otherwise nothing is
  * saved and `held` says why. The file write is bound to the bytes compared, so
- * an edit landing during the save is kept (`skipped: 'file_changed'`).
+ * an edit landing during the save is kept (`skipped: 'file_changed'`). The page keeps the labels that say who reads it.
  */
 export async function persistSavedIdea(
   engine: BrainEngine,
@@ -400,15 +406,17 @@ export async function persistSavedIdea(
 ): Promise<SaveOutcome> {
   const sourceId = args.sourceId ?? 'default';
   const wait = currentCliWriteWait();
+  const prior = await engine.readPageSnapshot(args.slug, { sourceId, includeDeleted: true });
+  const labels = keptReaderLabels(prior?.page);
+  const content = Object.keys(labels).length ? withLabels(args.content, labels) : args.content;
   // G6: a managed brain refuses direct imports. put_page through the door publishes the file before the row; a --resume
   // overwrite binds to the revision it read (expected_revision), and the door's compare-before-replace guards the file.
   try {
     if (await managedPersistenceEnabled(engine)) {
-      const snapshot = await engine.readPageSnapshot(args.slug, { sourceId, includeDeleted: true });
       const response = await submitPageMutation({ engine, config: loadConfig() ?? { engine: engine.kind } as never, remote: false, dryRun: false, sourceId,
         writeWaitMs: wait.waitMs,
-        logger: { info() {}, warn() {}, error() {} } }, { operation: 'put_page', params: { slug: args.slug, source_id: sourceId, content: args.content,
-        source_kind: args.provenanceVia, ...(snapshot ? { expected_revision: snapshot.revision } : {}) } });
+        logger: { info() {}, warn() {}, error() {} } }, { operation: 'put_page', params: { slug: args.slug, source_id: sourceId, content,
+        source_kind: args.provenanceVia, ...(prior ? { expected_revision: prior.revision } : {}) } });
       const writeThrough = (response.write_through ?? { written: false }) as WriteThroughResult;
       const target = writeThrough.written ? await resolvePageWriteTarget(engine, args.slug, sourceId) : null;
       return { dbSaved: true, writeThrough: target?.ok ? { ...writeThrough, path: target.filePath } : writeThrough };
@@ -429,7 +437,7 @@ export async function persistSavedIdea(
       return { dbSaved: false, held: fileDatabaseDriftToken(args.slug, sourceId, 'before', 'the idea was not saved'), writeThrough: { written: false } };
     }
     expectedFileBytes = file?.expectedFileBytes;
-    const imported = await importFromContent(engine, args.slug, args.content, {
+    const imported = await importFromContent(engine, args.slug, content, {
       noEmbed: true,
       sourceId,
       sourcePath: `${args.slug}.md`,
