@@ -11,4 +11,6 @@ important: data-loss
 - A `trust_tier` or `embed_skip` line you add to the brain's own copy of a note stays when you import the folder again. Before, the next import took it off the page, even when the folder had not changed.
 - A page that keeps something an agent wrote also keeps its trust label when a folder import brings the rest from your file.
 
+**Still open:** a YAML comment (`# …`) typed into the frontmatter doesn't count as unread text, so the next import of a changed folder still removes it, as before. Put such a note in the body or in a key of its own, for example `note: call on Friday`.
+
 Text an earlier import overwrote this way is not restored by this fix. Look for it in your own backups or in Git.
