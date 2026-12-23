@@ -121,6 +121,7 @@ interface RefSlot {
 interface FakeState {
   releases: Record<string, { assets: Array<{ name: string; digest: string; size: number }>; sumsDir?: string }>;
   workflowRuns: Record<string, Record<string, Array<Record<string, unknown>>>>;
+  macosRuns: Array<Record<string, unknown>>;
   commits: Record<string, { firstParent: string | null; version: string }>;
   apiErrors?: Record<string, { status: number; message: string }>;
   midFlightMutate?: {
@@ -219,13 +220,18 @@ function buildGhStub(): string {
     "    const file = runsMatch[1]!;",
     "    const params = new URLSearchParams(runsMatch[2]!);",
     "    const sha = params.get('head_sha') ?? '';",
-    "    const runs = (state.workflowRuns[sha]?.[file]) ?? [];",
+    "    const runs = (params.has('head_sha') ? state.workflowRuns[sha]?.[file] : file === 'macos-validation.yml' ? state.macosRuns : null) ?? [];",
     "    process.stdout.write(JSON.stringify({ workflow_runs: runs }) + '\\n');",
     "    process.exit(0);",
     "  }",
     "  const jobsMatch = /^repos\\/[^/]+\\/[^/]+\\/actions\\/runs\\/(\\d+)\\/attempts\\/(\\d+)\\/jobs/.exec(endpoint);",
     "  if (jobsMatch) {",
-    "    process.stdout.write(JSON.stringify({ total_count: 1, jobs: [{ name: 'full-suite', conclusion: 'success' }] }) + '\\n');",
+    "    process.stdout.write(JSON.stringify({ total_count: 3, jobs: ['full-suite', 'macOS 26 validation', 'macOS 26 typecheck'].map(name => ({ name, conclusion: 'success' })) }) + '\\n');",
+    "    process.exit(0);",
+    "  }",
+    "  const treeMatch = /^repos\\/[^/]+\\/[^/]+\\/git\\/trees\\/([0-9a-f]{40})\\?recursive=1$/.exec(endpoint);",
+    "  if (treeMatch) {",
+    "    process.stdout.write(JSON.stringify({ truncated: false, tree: [{ path: 'src/cli.ts', type: 'blob', mode: '100644', sha: treeMatch[1] }] }) + '\\n');",
     "    process.exit(0);",
     "  }",
     "  const commitMatch = /^repos\\/[^/]+\\/[^/]+\\/commits\\/([0-9a-f]{40})$/.exec(endpoint);",
@@ -451,6 +457,8 @@ interface ScenarioConfig {
   version: string;
   releaseState: 'missing' | 'incomplete' | 'complete';
   ciConclusion: 'success' | 'failure';
+  /** The commit the macOS run tested; defaults to `sha`. */
+  macosSha?: string;
   initialRefs?: Partial<FakeState['remoteRefs']>;
   apiErrors?: FakeState['apiErrors'];
   midFlightMutate?: FakeState['midFlightMutate'];
@@ -524,6 +532,7 @@ function runOfflineScenario(cfg: ScenarioConfig) {
           'e2e.yml': [mkRun(102, cfg.sha, 'success')],
         },
       },
+      macosRuns: [{ ...mkRun(103, cfg.macosSha ?? cfg.sha, 'success'), event: 'workflow_dispatch' }],
       commits: {
         [SHA_C]: { firstParent: null, version: VER_C },
         [SHA_A]: { firstParent: SHA_C, version: VER_A },
@@ -865,6 +874,13 @@ describe('release.yml L3 offline control matrix (GST-6566)', () => {
       releaseState: 'incomplete',
       ciConclusion: 'failure',
     });
+    expect(res.ciGateExit).toBe(1);
+    expect(res.ciGateOutputs.publish).toBe('false');
+    expect(res.gitPushes).toHaveLength(0);
+  });
+
+  test('S3m: green CI without a macOS run on the same code fails in ci-gate', () => {
+    const res = runOfflineScenario({ id: 's3m', event: 'push', sha: SHA_A, version: VER_A, releaseState: 'incomplete', ciConclusion: 'success', macosSha: SHA_C });
     expect(res.ciGateExit).toBe(1);
     expect(res.ciGateOutputs.publish).toBe('false');
     expect(res.gitPushes).toHaveLength(0);
