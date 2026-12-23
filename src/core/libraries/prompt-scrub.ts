@@ -101,7 +101,9 @@ const reportsOn = (result: unknown, slug: string): boolean =>
 function withoutLibraryName(v: unknown, slug: string): unknown {
   if (typeof v === 'string') {
     return v
+      // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- slug is a library name, [a-z0-9_-] only
       .replace(new RegExp(String.raw`\bcit:v1:${slug}:[^\s"'\\<>]*`, 'g'), '[omitted]')
+      // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- slug is a library name, [a-z0-9_-] only
       .replace(new RegExp(String.raw`(?<![A-Za-z0-9_-])${slug}(?![A-Za-z0-9_-])`, 'g'), '[omitted]');
   }
   if (Array.isArray(v)) return v.map((x) => withoutLibraryName(x, slug));
@@ -151,6 +153,7 @@ function strings(v: unknown): string[] {
 /** Runs of words from this library's excerpts, so a copy in another tool's result is found. */
 function excerptPassages(messages: readonly ScrubMessage[], slug: string): Set<string> {
   const passages = new Set<string>();
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- slug is a library name, [a-z0-9_-] only
   const quote = new RegExp(String.raw`\[gbrain-library-quote\s+library=${slug}\s[^\]]*\]\n(\x60{3,})text\n([\s\S]*?)\n\1`, 'g');
   for (const m of messages) {
     if (!hasLibraryQuoteFence(textOf(m))) continue;

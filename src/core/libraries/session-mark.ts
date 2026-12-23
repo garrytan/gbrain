@@ -55,6 +55,7 @@ const GAP = String.raw`(?:[ \t]|\\\r?\n)+`;
 const WORD = String.raw`(?:\\?"[^"]*"|\\?'[^']*'|\\(?!["'])[^\r\n]|[^\s;|&"'\\])+`;
 const DASH = String.raw`\\?["']?-`;
 /** gbrain, then a reading verb; only global flags and their values can come between. */
+// nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- verbs is a literal at every call in this file
 const gbrainCommand = (verbs: string) => new RegExp(
   String.raw`(?:^|[^\w.-])${BINARY_NAME}\\?["']?(?:${GAP}(?=${DASH})${WORD}(?:${GAP}(?!${DASH})${WORD})?){0,16}?${GAP}\\?["']?(?:${verbs})(?=$|[\s"';|&)\\])`,
 );
