@@ -87,6 +87,10 @@ export async function assertTableNamesFree(kind: SqlEngineKind, query: Query): P
   throw takenNamesError(taken.map(row => String(row.name)));
 }
 
+/** The same check over an engine that is already connected. */
+export const assertEngineTableNamesFree = (kind: SqlEngineKind, engine: Pick<BrainEngine, 'executeRaw'>) =>
+  assertTableNamesFree(kind, q => engine.executeRaw(q));
+
 /**
  * For a command whose startup could not bring the schema up to date, or read a version no gbrain writes: stop when
  * another application's tables are why, so the command does not write into them. Anything else stays the caller's notice.
@@ -94,8 +98,8 @@ export async function assertTableNamesFree(kind: SqlEngineKind, query: Query): P
 export async function refuseForeignTables(engine: Pick<BrainEngine, 'kind' | 'executeRaw'>): Promise<void> {
   if (engine.kind === 'rust') return;
   try {
-    await assertTableNamesFree(engine.kind, q => engine.executeRaw(q));
-  } catch (error) {
+    await assertEngineTableNamesFree(engine.kind, engine);
+  } catch (error) { // capability-refusal-ok: a Rust engine returned above, and the caller prints its own schema notice
     if (error instanceof OperationError && error.code === 'foreign_table') throw error;
   }
 }

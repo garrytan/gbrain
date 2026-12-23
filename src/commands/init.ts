@@ -1163,7 +1163,7 @@ export async function initPGLite(opts: {
   const engine = await createEngine({ engine: 'pglite' });
   try {
     await engine.connect({ database_path: dbPath, engine: 'pglite' });
-    await (await import('../core/taken-table-names.ts')).assertTableNamesFree('pglite', q => engine.executeRaw(q)); // #13352
+    await (await import('../core/taken-table-names.ts')).assertEngineTableNamesFree('pglite', engine); // #13352
     const freshContentDatabase = await isNewContentDatabase(engine);
     await assertInitEmbeddingIdentity(engine, resolvedModel);
     const kept = await keptEmbeddingIdentity(engine, opts.aiOpts, freshContentDatabase);
@@ -1450,7 +1450,7 @@ export async function initPostgresCore(opts: {
     }
 
     await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(engine, { source: opts.urlSource ?? null });
-    await (await import('../core/taken-table-names.ts')).assertTableNamesFree('postgres', q => engine.executeRaw(q)); // #13352
+    await (await import('../core/taken-table-names.ts')).assertEngineTableNamesFree('postgres', engine); // #13352
     const freshContentDatabase = await isNewContentDatabase(engine);
     await assertInitEmbeddingIdentity(engine, resolvedModel);
     const kept = await keptEmbeddingIdentity(engine, opts.aiOpts, freshContentDatabase);

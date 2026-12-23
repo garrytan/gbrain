@@ -434,7 +434,7 @@ src/core/cycle/synthesize.ts	execute_raw	5
 src/core/cycle/transcript-discovery.ts	execute_raw	2
 src/core/cycle/unindexed-files.ts	execute_raw	1
 src/core/db-lock.ts	execute_raw	2
-src/core/db.ts	driver_call	2
+src/core/db.ts	driver_call	3	#13352: the module-level initSchema checks for another application's tables on the connection that holds the schema lock, before any engine method can run
 src/core/db.ts	sql_template	4
 src/core/derived-links.ts	execute_raw	10
 src/core/destructive-guard.ts	execute_raw	16
@@ -1206,6 +1206,7 @@ src/core/sync-upstream.ts	execute_raw	2
 src/core/sync.ts	execute_raw	1
 src/core/synopsis-sweep.ts	execute_raw	4
 src/core/take-proposals.ts	execute_raw	9	#11181 (GST-6286): supersedeStalePendingProposals marks older-body pending proposals superseded on re-extract
+src/core/taken-table-names.ts	execute_raw	1	#13352: one catalog read (pg_class, pg_attribute) before the schema exists, so no engine method can be relied on yet
 src/core/takes-horizon.ts	execute_raw	5
 src/core/takes-quality-eval/receipt-write.ts	execute_raw	1
 src/core/takes-quality-eval/replay.ts	execute_raw	1
