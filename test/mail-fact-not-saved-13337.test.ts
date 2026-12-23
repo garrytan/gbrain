@@ -22,13 +22,14 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { makeLoopsExtractHandler } from '../src/core/minions/handlers/loops-extract.ts';
 import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import { __setMaintenanceWriteWaitForTests } from '../src/core/persistence/maintenance-wait.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
-const ALICE = 'people/alice-example', MAIL = 'emails/example', PROMISE = 'Send Alice the signed contract';
+const ALICE = 'people/alice-example', HOLDING = 'memory/unattributed', MAIL = 'emails/example', PROMISE = 'Send Alice the signed contract';
 const NEWEST = Date.parse('2026-11-01T10:00:00Z');
 const page = (...rows: string[]) => `---
 type: person
@@ -51,8 +52,8 @@ const EMAIL = `---\ntype: email\ntitle: Contract thread\nthread_id: contract-thr
 
 afterEach(() => { __setChatTransportForTests(null); resetGateway(); });
 
-async function onBrain(kind: 'managed' | 'unmanaged', databaseUrl: string | undefined, alice: string, run: (engine: BrainEngine) => Promise<void>): Promise<void> {
-  const pages = { [ALICE]: alice, [MAIL]: EMAIL };
+async function onBrain(kind: 'managed' | 'unmanaged', databaseUrl: string | undefined, alice: string, run: (engine: BrainEngine) => Promise<void>, more: Record<string, string> = {}): Promise<void> {
+  const pages = { [ALICE]: alice, [MAIL]: EMAIL, ...more };
   const fill = async (engine: BrainEngine, root: string) => {
     for (const [slug, text] of Object.entries(pages)) {
       mkdirSync(dirname(join(root, slug)), { recursive: true });
@@ -87,10 +88,10 @@ async function onBrain(kind: 'managed' | 'unmanaged', databaseUrl: string | unde
 }
 
 /** One run of the job over the mail page, as the worker calls it, and what it left behind. */
-async function runJob(engine: BrainEngine) {
+async function runJob(engine: BrainEngine, counterparty = ALICE) {
   configureGateway({ chat_model: 'anthropic:test-stub', env: { ANTHROPIC_API_KEY: 'test-key' } });
   await engine.setConfig('loops.extraction_enabled', 'true');
-  __setChatTransportForTests(async () => ({ text: JSON.stringify({ commitments: [{ text: PROMISE, direction: 'owed_by_me', counterparty_name: ALICE, counterparty_email: '',
+  __setChatTransportForTests(async () => ({ text: JSON.stringify({ commitments: [{ text: PROMISE, direction: 'owed_by_me', counterparty_name: counterparty, counterparty_email: '',
     due_iso: '2026-11-20', quote: 'I will send the signed contract by Friday.' }], decisions_pending: [] }), blocks: [], stopReason: 'end',
     usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'anthropic:test-stub', providerId: 'anthropic' }));
   const job = { data: { slug: MAIL, sourceId: 'default', threadId: 'contract-thread', newestMs: NEWEST }, signal: new AbortController().signal } as unknown as MinionJobContext;
@@ -118,6 +119,29 @@ for (const backend of testBackends()) {
         expect(loops).toEqual([{ summary: PROMISE, saved: true }]);
         expect(result).toEqual({ status: 'extracted', commitments: 1, decisions: 0, loop_ids: [expect.any(Number)] });
       }), 180_000);
+
+      if (kind === 'managed') {
+        test('a fact whose write is accepted but not finished is reported as still being saved', () => onBrain(kind, databaseUrl, page(ROW), async (engine) => {
+          const restore = __setMaintenanceWriteWaitForTests(0);
+          try {
+            const { result } = await runJob(engine);
+            const [{ request_id }] = result.facts_not_saved as [{ request_id: string }];
+            expect(result).toMatchObject({ status: 'facts_not_saved', facts_not_saved: [{ page: ALICE, why: 'write_pending', request_id }] });
+            expect(result.message).toContain(`Still being saved: 1 of their facts. Check before you save one again: gbrain write-request ${request_id}.`);
+            expect(result.message).not.toContain('could not be saved');
+            const saved = () => engine.executeRaw('SELECT 1 FROM facts WHERE fact=$1 AND expired_at IS NULL', [PROMISE]);
+            for (let i = 0; i < 300 && !(await saved()).length; i++) await Bun.sleep(100);
+            expect(await saved()).toHaveLength(1);
+            expect(await engine.executeRaw('SELECT state FROM persistence_requests WHERE request_id=$1', [request_id])).toEqual([{ state: 'committed' }]);
+          } finally { restore(); }
+        }), 180_000);
+
+        test("the holding page is named when its table refused the fact of someone without a page", () => onBrain(kind, databaseUrl, page(ROW), async (engine) => {
+          await engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
+          const { result } = await runJob(engine, 'Bob Example');
+          expect(result).toMatchObject({ status: 'facts_not_saved', facts_not_saved: [{ page: HOLDING, why: expect.stringContaining('the facts fence (body), row 3') }] });
+        }, { [HOLDING]: page(ROW, TOO_FEW_CELLS).replace('type: person\ntitle: Alice Example', 'type: note\ntitle: Unattributed').replace('# Alice Example', '# Unattributed') }), 180_000);
+      }
 
       test('a fact the user forgot stays out and is no failure', () => onBrain(kind, databaseUrl, page(ROW), async (engine) => {
         await runJob(engine);

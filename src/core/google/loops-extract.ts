@@ -306,8 +306,8 @@ export interface LoopsExtractResult {
   facts_not_saved?: UnsavedFact[];
 }
 
-/** The page a refused fact was for (null when it names none), and why: a fence location or an error code, never the fact's text. */
-export interface UnsavedFact { page: string | null; why: string }
+/** The page a fact was for (null when it names none), and why it isn't saved: a fence location or an error code, never the fact's text. `request_id`: the write was accepted and can still save it. */
+export interface UnsavedFact { page: string | null; why: string; request_id?: string }
 
 /**
  * A TRANSIENT outcome (provider unavailable, truncated or malformed model
@@ -469,14 +469,16 @@ async function projectCommitmentFact(
   }
 }
 
-/** What the job reports for a refused fact; nothing for one the user forgot, which is meant to stay out. */
+/** What the job reports for a fact that isn't saved; nothing for one the user forgot, which is meant to stay out. */
 async function unsavedFact(engine: BrainEngine, sourceId: string, ref: string | null, err: unknown): Promise<UnsavedFact[]> {
-  const { message, code, canonicalCode, name } = err as { message?: string; code?: unknown; canonicalCode?: string; name?: string };
+  const { message, code, canonicalCode, name, writeRequest } = (err ?? {}) as { message?: string; code?: unknown; canonicalCode?: string; name?: string; writeRequest?: { request_id: string } };
   if (message === FACT_WITHDRAWN_MESSAGE) return [];
-  const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
-  const resolved = ref ? await resolveEntitySlugWithSource(engine, sourceId, ref).catch(() => null) : null;
-  const page = resolved && resolved.source !== 'fallback_slugify' ? resolved.slug : null;
+  const [{ resolveEntitySlugWithSource }, { factsRefusalAttribution }] = await Promise.all([import('../entities/resolve.ts'), import('../persistence/facts-maintenance.ts')]);
+  const target = factsRefusalAttribution(err)?.target_slug;
+  const resolved = ref && !target ? await resolveEntitySlugWithSource(engine, sourceId, ref).catch(() => null) : null;
+  const page = target ?? (resolved && resolved.source !== 'fallback_slugify' ? resolved.slug : null);
   const errorCode = canonicalCode ?? (typeof code === 'string' ? code : undefined);
+  if (errorCode === 'write_pending' && writeRequest) return [{ page, why: errorCode, request_id: writeRequest.request_id }];
   return [{ page, why: refusedFence(page ?? '', { error_code: errorCode, error_message: message })[0]?.where ?? errorCode ?? name ?? 'error' }];
 }
 

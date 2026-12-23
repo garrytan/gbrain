@@ -191,7 +191,8 @@ as a fact on the person's page. If that page refuses the fact, for example
 because its `## Facts` table has a row gbrain can't read, the loop is still
 saved and the job's result says `facts_not_saved` with the page and the row
 (`gbrain jobs get <id>`). Repair the row, then save the fact with
-`gbrain remember`. The job doesn't run again by itself, because that would pay
+`gbrain remember`. If the fact was still being saved when the job ended, the
+result gives a request to check with `gbrain write-request <id>` instead. The job doesn't run again by itself, because that would pay
 for reading the mail a second time.
 
 **What it may spend.** Extraction runs under a daily cap,
