@@ -35,6 +35,7 @@ const load_jobs = () => import('./ops/jobs.ts') as Promise<Record<string, unknow
 const load_known_names = () => import('./ops/known-names.ts') as Promise<Record<string, unknown>>;
 const load_learned = () => import('./ops/learned.ts') as Promise<Record<string, unknown>>;
 const load_ledger = () => import('./ops/ledger.ts') as Promise<Record<string, unknown>>;
+const load_libraries = () => import('./ops/libraries.ts') as Promise<Record<string, unknown>>;
 const load_links = () => import('./ops/links.ts') as Promise<Record<string, unknown>>;
 const load_loops = () => import('./ops/loops.ts') as Promise<Record<string, unknown>>;
 const load_memory_settings = () => import('./ops/memory-settings.ts') as Promise<Record<string, unknown>>;
@@ -287,6 +288,8 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "reload_schema_pack": [load_schema_packs, "schemaPacksOperations"],
   "run_onboard": [load_skillopt, "skilloptOperations"],
   "run_skillopt": [load_skillopt, "skilloptOperations"],
+  "library_list": [load_libraries, "libraryOperations"],
+  "library_cite": [load_libraries, "libraryOperations"],
   "open_loops": [load_loops, "loopsOperations"],
   "loops_close": [load_loops, "loopsOperations"],
   "loops_mute": [load_loops, "loopsOperations"],
