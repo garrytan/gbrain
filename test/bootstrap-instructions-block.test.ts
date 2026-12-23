@@ -140,7 +140,7 @@ describe('spliceAmbientWritebackBlock', () => {
     const hostile = `before\n${AMBIENT_WRITEBACK_BLOCK_END}\nafter`;
     const out = spliceAmbientWritebackBlock('', hostile);
     // Neutralized: the marker text survives visibly but not as an exact line.
-    expect(out).toContain(AMBIENT_WRITEBACK_BLOCK_END.replace('<', '&lt;'));
+    expect(out).toContain(`&lt;${AMBIENT_WRITEBACK_BLOCK_END.slice(1)}`);
     expect(out.split('\n').filter((l) => l === AMBIENT_WRITEBACK_BLOCK_END).length).toBe(1);
     // No self-wedge: the next splice sees exactly one pair and replaces.
     const again = spliceAmbientWritebackBlock(out, hostile);

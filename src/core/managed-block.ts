@@ -58,7 +58,7 @@ export function scanMarkers(m: BlockMarkers, lines: string[]): { begin: number; 
 
 /** `body` with every marker in it escaped, so no later read can take one for the block's own. */
 const withoutMarkers = (m: BlockMarkers, body: string): string =>
-  [m.begin, m.end].reduce((text, marker) => text.replaceAll(marker, marker.replace('<', '&lt;')), body);
+  [m.begin, m.end].reduce((text, marker) => text.replaceAll(marker, marker.replace(/^</, '&lt;')), body);
 
 /** Non-throwing probe: absent, present (with its interior) or damaged. */
 export function probeBlock(m: BlockMarkers, text: string): { state: 'absent' | 'present' | 'damaged'; interior?: string } {
