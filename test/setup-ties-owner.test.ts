@@ -9,7 +9,7 @@
  *    other people talk to the agent.
  * 3. Real seams: `bun src/cli.ts setup` spawned against a temp HOME, and `serve` started with the entry it wrote.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -261,33 +261,13 @@ describe('gbrain setup on a brain one person uses', () => {
       expect(no.exitCode).toBe(0);
       expect(no.stderr).not.toContain('could not be saved');
     } finally { await client.close(); }
-    for (const h of ['claude-code', 'codex']) expect((await setup(b, [h, '--dry-run', '--json'])).doc.target.stdio_member).toBeUndefined();
+    for (const run of [['claude-code'], ['codex'], ['claude-code', '--brain', 'host']]) expect((await setup(b, [...run, '--dry-run', '--json'])).doc.target.stdio_member).toBeUndefined();
     expect((await setup(b, ['claude-code', '--json'])).exitCode).toBe(0);
     expect(entryArgs(b)).not.toContain('--stdio-member');
     expect(await owner(b)).toBeNull();
     expect((await setup(b, ['claude-code', '--as-owner', '--json'])).exitCode).toBe(0);
     expect(entryArgs(b).slice(-2)).toEqual(TIED);
   }, 360_000);
-
-  test('facts nobody but the owner reads count: replaced ones, and open ones from an owner-only source; so does a deleted private page', async () => {
-    const engine = new PGLiteEngine();
-    await engine.connect({ database_url: '' });
-    try {
-      await engine.initSchema();
-      const facts = async () => (await servesStatus(engine, { openPages: false, ownerOnly: true })).owner_only!.facts;
-      const add = (source: string, visibility: string, expired: string) => engine.executeRaw(
-        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, expired_at) VALUES ($1, NULL, 'Harbor fact', 'fact', $2, 'test', ${expired})`, [source, visibility]);
-      await add('default', 'world', 'NULL');
-      expect(await facts()).toBe(0);
-      await add('default', 'private', 'now()');
-      expect(await facts()).toBe(1);
-      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('messages', 'messages', '{"owner_only": true}'::jsonb)`);
-      await add('messages', 'world', 'NULL');
-      expect(await facts()).toBe(2);
-      await engine.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, frontmatter, deleted_at) VALUES ('default', 'notes/old', 'note', 'Old', 'Harbor', '{"visibility": "private"}'::jsonb, now())`);
-      expect((await servesStatus(engine, { openPages: false, ownerOnly: true })).owner_only!.pages).toBe(1);
-    } finally { await engine.disconnect(); }
-  }, 120_000);
 
   test('the decision, case by case', () => {
     const unbound = { member: null, previous: null };
@@ -321,4 +301,25 @@ describe('gbrain setup on a brain one person uses', () => {
     expect(soloOwner(flags, status({}), true, { member: 'alice-example', previous: 'alice-example' }, false)).toBeNull();
     expect(blankBrain(status({}))).toBe(true);
   });
+});
+
+describe('what a connection bound to nobody cannot read', () => {
+  let engine: PGLiteEngine;
+  beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({ database_url: '' }); await engine.initSchema(); }, 60_000);
+  afterAll(() => engine.disconnect());
+
+  test('facts nobody but the owner reads count: replaced ones, and open ones from an owner-only source; so does a deleted private page', async () => {
+    const facts = async () => (await servesStatus(engine, { openPages: false, ownerOnly: true })).owner_only!.facts;
+    const add = (source: string, visibility: string, expired: string) => engine.executeRaw(
+      `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, expired_at) VALUES ($1, NULL, 'Harbor fact', 'fact', $2, 'test', ${expired})`, [source, visibility]);
+    await add('default', 'world', 'NULL');
+    expect(await facts()).toBe(0);
+    await add('default', 'private', 'now()');
+    expect(await facts()).toBe(1);
+    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('messages', 'messages', '{"owner_only": true}'::jsonb)`);
+    await add('messages', 'world', 'NULL');
+    expect(await facts()).toBe(2);
+    await engine.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth, frontmatter, deleted_at) VALUES ('default', 'notes/old', 'note', 'Old', 'Harbor', '{"visibility": "private"}'::jsonb, now())`);
+    expect((await servesStatus(engine, { openPages: false, ownerOnly: true })).owner_only!.pages).toBe(1);
+  }, 120_000);
 });

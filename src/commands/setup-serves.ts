@@ -25,6 +25,8 @@ import { openclawStateDir } from '../core/setup/brain-first.ts';
 import { chosenBrainEnv, companySourceFirst, COMPANY_SOURCE, labelsInCompany, mintedKeysReadCalls, shapeArgv, type BrainShape, type LayoutOutcome } from './setup-brain-layout.ts';
 import type { Notice } from '../core/agent-output.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
+import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
+import { resolveBrainId } from '../core/brain-resolver.ts';
 import { ACCESS_ID_RE } from '../core/access/principals.ts';
 import { bunSpawnSync } from '../core/spawn.ts';
 import { configDir, isThinClient, loadConfig, loadConfigFileOnly } from '../core/config.ts';
@@ -121,7 +123,12 @@ export function nameSoloOwner(launcher: string, member: string, status: ServesSt
 }
 
 /** This computer's copy of the no, next to config.json, one file per brain: an open session's server can hold the brain when the user says it. */
-const tieDeclinedFile = (): string => join(configDir(), `setup-tie-declined${(id => id ? `.${id.replace(/[^A-Za-z0-9._-]+/g, '-')}` : '')(chosenBrainEnv().GBRAIN_BRAIN_ID ?? process.env.GBRAIN_BRAIN_ID?.trim())}`);
+function tieDeclinedFile(): string {
+  let brain = HOST_BRAIN_ID;
+  try { brain = resolveBrainId(chosenBrainEnv().GBRAIN_BRAIN_ID ?? process.env.GBRAIN_BRAIN_ID?.trim()); } catch { // silent-read-ok: every child refuses a brain id that doesn't resolve
+  }
+  return join(configDir(), `setup-tie-declined${brain === HOST_BRAIN_ID ? '' : `.${brain}`}`);
+}
 export const tieDeclinedHere = (): boolean => existsSync(tieDeclinedFile());
 
 /** Keeps the no in the brain and on this computer, or takes it back in both. A no needs one of the two; the error when neither works. */
