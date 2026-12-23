@@ -427,15 +427,30 @@ async function recordBaseline(tx: Exec, sourceId: string, rules: readonly Folder
   return revision;
 }
 
-/** Before a source's rules move to git, whose two files hold one approved and one desired rulebook: records what those two would lose. */
-export async function recordMigrationBaseline(engine: BrainEngine, sourceId: string): Promise<void> {
-  await engine.transaction(async tx => {
+/** The two rulebooks a git source's files hold, and a digest that changes with either of them or with what is in force. */
+export interface FileRulebooks { approved: FolderRule[]; desired: FolderRule[]; digest: string }
+
+export async function fileRulebooks(engine: Exec, sourceId: string): Promise<FileRulebooks> {
+  const applied = await appliedRules(engine, sourceId);
+  const desired = (await getRevision(engine, sourceId))?.rules ?? applied;
+  const approved = (await listRevisions(engine, sourceId, 500)).find(r => r.approved_at)?.rules ?? applied;
+  return { approved, desired, digest: [applied, approved, desired].map(rulebookDigest).join(':') };
+}
+
+/**
+ * Before a source's rules move to git, whose two files hold one approved and one desired rulebook: records what those two
+ * would lose, and returns them as they stand under the same lock.
+ */
+export async function recordMigrationBaseline(engine: BrainEngine, sourceId: string): Promise<FileRulebooks> {
+  return engine.transaction(async tx => {
     await lockSource(tx, sourceId);
     const latest = await getRevision(tx, sourceId);
-    if (!latest) return;
-    const { target } = await unappliedNarrowing(tx, sourceId);
-    const approved = (await listRevisions(tx, sourceId, 500)).find(r => r.approved_at)?.rules ?? [];
-    if (rulebookDigest(classifyRulebook(approved, latest.rules).target) !== rulebookDigest(target)) await recordBaseline(tx, sourceId, target, latest, localActor());
+    if (latest) {
+      const { target } = await unappliedNarrowing(tx, sourceId);
+      const { approved } = await fileRulebooks(tx, sourceId);
+      if (rulebookDigest(classifyRulebook(approved, latest.rules).target) !== rulebookDigest(target)) await recordBaseline(tx, sourceId, target, latest, localActor());
+    }
+    return fileRulebooks(tx, sourceId);
   });
 }
 

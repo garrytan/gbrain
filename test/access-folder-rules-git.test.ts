@@ -493,6 +493,32 @@ describe('a rebuild keeps a deletion or a pre-approval narrowing held (GBRA-218 
     expect(await view(fresh)).toEqual(await view(live));
   }, 180_000);
 
+  test('a move of the rules to git refuses the switch when a rule changes right after they were read', async () => {
+    const root = repo();
+    git(root, 'add', '-A');
+    git(root, 'commit', '-q', '-m', 'pages');
+    const live = await open(root);
+    const plans = (who: string) => ({ id: 'plans', prefix: 'plans/', readable_by: ['member:' + who] }), desk = { id: 'desk', prefix: 'desk/', readable_by: ['member:alice-example'] };
+    const propose = (rules: FolderRule[]) => proposeRevision(live, SRC, rules, { origin: 'cli', store: 'database' });
+    await propose([plans('alice-example')]);
+    await propose([plans('bob-example'), desk]);
+    const transaction = live.transaction;
+    live.transaction = (async (...args: Parameters<typeof transaction>) => {
+      live.transaction = transaction;
+      const out = await transaction.apply(live, args);
+      await propose([plans('bob-example')]);
+      return out;
+    }) as typeof transaction;
+    try {
+      await expect(migrateAccessStore(live, SRC, 'git')).rejects.toMatchObject({ code: 'preview_changed' });
+    } finally { live.transaction = transaction; }
+    expect(await migrateAccessStore(live, SRC, 'git')).toMatchObject({ to: 'git', phase: 'switched' });
+    const fresh = await open(root);
+    await sync(fresh, root, true);
+    expect((await policyStatus(fresh, SRC)).rules).toEqual((await policyStatus(live, SRC)).rules);
+    expect((await policyStatus(fresh, SRC)).rules.map(r => r.id)).toEqual(['desk', 'plans']);
+  }, 180_000);
+
   test('an interrupted rebuild reads as nobody and the next sync finishes the replay', async () => {
     const root = await narrowThenRemove(engines[4]!);
     const fresh = await seedBrain(engines[5]!, root);
