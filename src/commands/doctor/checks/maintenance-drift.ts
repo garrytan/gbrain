@@ -8,6 +8,7 @@ import { isKeepDbSlug } from '../../../core/storage-config.ts';
 import { keepDbReceiptCost, readKeepDbPolicy } from '../../../core/repair/keep-db-policy.ts';
 import { isStatementTimeout } from '../../../core/persistence/bounded-reads.ts';
 import { boundUnknownDetails } from '../bounded-unknown.ts';
+import { redactedErrorMessage } from '../../../core/audit/redact-connection-info.ts';
 
 /** Newest request sequences scanned for drift conflicts (one range read of the unique sequence index). */
 const WINDOW = 20_000;
@@ -81,7 +82,7 @@ export async function maintenanceWriteDriftCheck(engine: BrainEngine, sourceIds?
         const matched = policy ? [...drifted].filter(slug => isKeepDbSlug(slug, policy.keep_db)).length : 0;
         if (policy) policies.push({ ...policy, matched, unchecked: sourceUnchecked, receipt_cost: keepDbReceiptCost(matched) });
       } catch (error) {
-        policies.push({ source_id: sourceId, error: error instanceof Error ? error.message : String(error) });
+        policies.push({ source_id: sourceId, error: redactedErrorMessage(error) });
       }
     }
     const count = rows.reduce((sum, row) => sum + row.drifted, 0);

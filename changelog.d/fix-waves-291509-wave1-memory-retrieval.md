@@ -1,8 +1,0 @@
-**Hardened memory, fact, timeline, and retrieval validation across 18 community-reported edge cases so invalid dates, empty filters, and clipped slices fail closed instead of silently misbehaving.**
-
-### Fixed
-- Refuse `remember` facts whose `ttl` expires on or before `valid_from`, refuse `ontology_propose` ranges where `valid_to <= valid_from`, and refuse future cadence-restarting `on` dates in `household_mark` beyond a one-day brain-timezone slack.
-- Add `expect_no_match` support to `eval whoknows` and validate operator fixtures in `doctor`.
-- Reject empty string window dates in `get_timeline`, loose non-ISO `as_of` strings in household due/risk scans, separator-only slot scopes in `normalizeSlotScope`, reserved `link_source` values during `add_link` dry runs, and explicit empty CLI `--types` filters in `gbrain find`.
-- End `correct` receipts as `conflicted` with retire guidance and refuse `rules approve` when a replace target was already superseded, surface high-notability capture-lane facts in `learning_derive`, filter settled identity groups out of `dedupe` scans with recomputed counts, and report full `countStaleTakes()` totals in `embedStaleTakes`.
-- Share the link-preparation basename index across engine views via `engineKey(engine)`, retry exact `resolveSlugs` lookups with NFC/normalized slash paths, restrict `readBlobHistory` first-add walks to paths present in `HEAD`, clip `deliveredBlockLineRange` against `trailingTrimmed`, preserve `truncated=true` on UTF-16 surrogate boundaries in `readGrep`, honor explicit `{ isSplice: false }` in `compiledCoreRevision`, recognize Unicode and inner-space YAML keys during frontmatter recovery, and parse single-anchor email pages with a title line above the heading.

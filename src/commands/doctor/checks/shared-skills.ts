@@ -3,23 +3,32 @@ import { readSharedSkillsSourceView } from '../../../core/shared-skills/source-o
 import { SHARED_SKILLS_OPT_OUT_DOCS } from '../../../core/shared-skills/setup-source-policy.ts';
 import type { Check } from '../../doctor.ts';
 import { agentFix } from '../check-fix.ts';
+import { putBackSkillsSettings, SKILL_SOURCE_KINDS, sourcesMissingSkillsSettings } from '../../../core/backup/restored-sources.ts';
+import { parseSourceConfig } from '../../../core/sources-load.ts';
+import { hasCapability } from '../../../core/engine-capabilities.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 
 /**
  * Sources opted out of shared-skills adoption (`config.shared_skills=false`)
  * and sources the 0.53.0 migration parked because their pack exceeds an
  * inventory bound. Null when neither exists. Opting out is a choice (ok);
- * a parked source waits for the operator (warn).
+ * a parked source waits for the operator (warn). After a backup restore (#13602) it also names a skills source that lost
+ * its settings, which `--fix` puts back, and one that holds pages: a skills source keeps bundles, not pages, so these are
+ * notes saved there without naming a source. It counts them and never moves one.
  */
-export async function checkSharedSkillsSources(engine: BrainEngine): Promise<Check | null> {
+export async function checkSharedSkillsSources(engine: BrainEngine, opts: { fix?: boolean } = {}): Promise<Check | null> {
   try {
+    const restored = await restoredSkillsCheck(engine, opts.fix === true);
+    if (!hasCapability(engine, 'raw_sql')) return restored;
     const ids = (await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE NOT archived ORDER BY id')).map(row => row.id);
     const views = await Promise.all(ids.map(id => readSharedSkillsSourceView(engine, id)));
     const optedOut = views.filter(view => view.configured === false).map(view => view.source_id);
     const parked = views.filter(view => view.parked);
-    if (!optedOut.length && !parked.length) return null;
-    const details = { opted_out: optedOut, parked: parked.map(view => ({ source_id: view.source_id, limit: view.parked!.limit, parked_at: view.parked!.parked_at })), docs: SHARED_SKILLS_OPT_OUT_DOCS };
-    const off = optedOut.length ? `Opted out of shared-skills adoption (config.shared_skills=false): ${optedOut.join(', ')}; turn one back on with gbrain sources shared-skills <id> on.` : '';
+    if (!optedOut.length && !parked.length) return restored;
+    const details = { opted_out: optedOut, parked: parked.map(view => ({ source_id: view.source_id, limit: view.parked!.limit, parked_at: view.parked!.parked_at })), docs: SHARED_SKILLS_OPT_OUT_DOCS, ...restored?.details };
+    const putBackOnly = restored?.status === 'ok' ? `${restored.message} ` : '';
+    const off = `${putBackOnly}${optedOut.length ? `Opted out of shared-skills adoption (config.shared_skills=false): ${optedOut.join(', ')}; turn one back on with gbrain sources shared-skills <id> on.` : ''}`.trim();
+    if (restored?.status === 'warn') return { ...restored, message: `${restored.message} ${off}${parked.length ? ` Parked by the shared-skills migration: ${parked.map(view => view.source_id).join(', ')}.` : ''}`.trim(), details };
     if (!parked.length) return { name: 'shared_skills_sources', status: 'ok', message: off, details };
     return {
       name: 'shared_skills_sources', status: 'warn', details,
@@ -33,4 +42,29 @@ export async function checkSharedSkillsSources(engine: BrainEngine): Promise<Che
     return { name: 'shared_skills_sources', status: 'warn', fix_unavailable_reason: 'check_errored',
       message: `Shared-skills source settings could not be read: ${error instanceof Error ? error.message : String(error)}. Health is unknown.` };
   }
+}
+
+async function restoredSkillsCheck(engine: BrainEngine, fix: boolean): Promise<Check | null> {
+  const putBack = fix ? await putBackSkillsSettings(engine) : [];
+  const missing = [...(await sourcesMissingSkillsSettings(engine)).keys()], holding: Array<{ source_id: string; pages: number }> = [];
+  for (const source of hasCapability(engine, 'raw_sql') ? await engine.listAllSources() : []) {
+    if (!missing.includes(source.id) && !SKILL_SOURCE_KINDS.has(parseSourceConfig(source.config).kind)) continue;
+    const [row] = await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND type<>'skill' AND '/' || slug NOT LIKE '%/skills/%'", [source.id]);
+    if (Number(row?.n) > 0) holding.push({ source_id: source.id, pages: Number(row!.n) });
+  }
+  if (!missing.length && !holding.length && !putBack.length) return null;
+  const first = holding[0]?.source_id;
+  const message = [
+    putBack.length ? `Put back the settings of ${putBack.join(', ')}, which a backup restore had dropped.` : '',
+    missing.length ? `A backup restore dropped the settings of ${missing.join(', ')}, so a note saved without naming a source can land among the skills. gbrain doctor --fix --only shared_skills_sources puts them back. Until then gbrain config set sources.default default sends such notes to default.` : '',
+    first ? `${holding.map(h => `${h.source_id} (${h.pages})`).join(', ')}: skills source(s) holding pages that are not skills, such as notes saved without naming a source. List them with gbrain list --source ${first}. To move one, check first who can read the default source, then save it with gbrain get <slug> --source ${first} > note.md and gbrain put <slug> --source default < note.md, compare it with gbrain get <slug> --source default, then remove the old one with gbrain delete <slug> --source ${first} --force.` : '',
+  ].filter(Boolean).join(' ');
+  const details = { missing_settings: missing, holding_pages: holding, put_back: putBack };
+  if (!missing.length && !holding.length) return { name: 'shared_skills_sources', status: 'ok', message, details };
+  return {
+    name: 'shared_skills_sources', status: 'warn', message, details,
+    ...(missing.length
+      ? { fix: agentFix(['gbrain', 'doctor', '--fix', '--only', 'shared_skills_sources'], 'Puts the settings back from the record the restore kept; it moves no page.', 'shared_skills_sources') }
+      : { fix_unavailable_reason: 'operator_judgement' as const }),
+  };
 }

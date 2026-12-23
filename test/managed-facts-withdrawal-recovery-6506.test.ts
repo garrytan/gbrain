@@ -24,7 +24,7 @@
  *
  * Runs on PGLite; also on Postgres when DATABASE_URL is set (testBackends).
  */
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -43,6 +43,8 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { waitFor } from './helpers/wait-for.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
 
 const ENTITY = 'people/alice-example';
 const ORIGIN = 'meetings/synthetic-workshop';
@@ -205,6 +207,35 @@ describe('a stored facts batch refused for a withdrawn claim (#6506, UC1)', () =
         expect(replay).toEqual(recovered);
         expect(calls).toBe(0);
         expect(await s.journal()).toHaveLength(4);
+      });
+    }, 180_000);
+  }
+
+  for (const when of ['before the follow-up', 'before it reads the page'] as const) {
+    test(`the follow-up saves the retained facts only to the page they came from (page purged and created again ${when})`, async () => {
+      await onEachEngine('own-page', async engine => {
+        const s = await recoverySource(engine);
+        await s.seedLegacyBatch();
+        await expect(s.run()).rejects.toMatchObject({ code: 'invalid_params', message: FACT_WITHDRAWN_MESSAGE });
+        const from = (await engine.readPageSnapshot(ENTITY, { sourceId: s.sourceId }))!;
+        const ctx = { engine, config: { engine: engine.kind }, remote: false, sourceId: s.sourceId, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
+        const replace = async () => {
+          await operationsByName.delete_page.handler(ctx, { slug: ENTITY, purge: true, expected_revision: from.revision, request_id: randomUUID(), wait_ms: 30_000 });
+          await operationsByName.put_page.handler(ctx, { slug: ENTITY, content: '---\ntype: person\ntitle: Another Person\n---\nAnother synthetic person.\n', request_id: randomUUID(), wait_ms: 30_000 });
+        };
+        let replaced = when === 'before the follow-up';
+        if (replaced) await replace();
+        const readPageSnapshot = engine.readPageSnapshot;
+        const spy = spyOn(engine, 'readPageSnapshot').mockImplementation((async function (this: BrainEngine, slug: string, opts: never) {
+          if (!replaced && slug === ENTITY && /readmitWithdrawnFacts/.test(new Error().stack ?? '')) { replaced = true; await replace(); }
+          return readPageSnapshot.call(this, slug, opts);
+        }) as never);
+        try {
+          expect([await s.run().then(() => 'saved', () => 'refused'), replaced, await s.active()]).toEqual(['refused', true, []]);
+        } finally { spy.mockRestore(); }
+        expect((await engine.readPageSnapshot(ENTITY, { sourceId: s.sourceId }))!.page.id).not.toBe(from.page.id);
+        expect(await s.entityFence()).not.toContain(NOVEL);
+        expect(await s.summary()).toEqual(legacyRefusal);
       });
     }, 180_000);
   }
