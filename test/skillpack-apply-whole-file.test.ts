@@ -6,7 +6,7 @@
  * whole or leaves the file alone, and the report says which one happened.
  */
 
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import {
   chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync,
 } from 'fs';
@@ -24,6 +24,7 @@ import {
 import { runReferenceApply } from '../src/core/skillpack/reference.ts';
 import { replaceUnchangedFile } from '../src/core/skillpack/replace-unchanged.ts';
 import { runScaffold } from '../src/core/skillpack/scaffold.ts';
+import * as writerGuard from '../src/core/skillpack/writer-guard.ts';
 
 const HEAD = '---\nname: alpha\ndescription: fixture skill\n---\n# alpha\n\n';
 const CASES: Array<[name: string, installed: string, bundled: string]> = [
@@ -182,6 +183,26 @@ test('harness lane: an edit saved between the comparison and the write is kept',
   expect(reads).toBeGreaterThanOrEqual(editAt);
   expect(readFileSync(target, 'utf-8')).toBe(edited);
   expect(result.files.map(f => f.status)).toEqual(['refused_local_edit']);
+});
+
+test('harness lane: an edit saved right before the write is kept', () => {
+  const { opts, target } = harnessInstall(`${HEAD}Step one.\n`, `${HEAD}Step one.`);
+  const edited = `${HEAD}Step one.\nMy own note.\n`;
+  const check = writerGuard.assertLegacySkillFilesystemWrite;
+  let checks = 0;
+  const guard = spyOn(writerGuard, 'assertLegacySkillFilesystemWrite').mockImplementation(path => {
+    check(path);
+    if (path === target) checks += 1;
+    if (path === target && checks === 2) writeFileSync(target, edited);
+  });
+  try {
+    const result = runHarnessReferenceApply(opts);
+    expect(checks).toBe(2);
+    expect(readFileSync(target, 'utf-8')).toBe(edited);
+    expect(result.files.map(f => f.status)).toEqual(['refused_local_edit']);
+  } finally {
+    guard.mockRestore();
+  }
 });
 
 describe('replaceUnchangedFile', () => {

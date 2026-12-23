@@ -229,6 +229,7 @@ export function runReferenceApply(opts: ReferenceApplyOptions): ReferenceApplyRe
 function assertSeparateTargets(targetWorkspace: string, entries: readonly ScaffoldEntry[]): void {
   const seen = new Map<string, string>();
   for (const entry of entries) {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relWorkspaceTarget comes from gbrain's own bundle; only resolved to compare paths, no read or write
     const target = join(targetWorkspace, entry.relWorkspaceTarget);
     if (!existsSync(target)) continue;
     const file = realpathSync(target);
