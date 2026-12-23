@@ -82,6 +82,27 @@ returns the rendered bullet, and editing or deleting that bullet in the page's
 Timeline section through `edit_page` (with `expected_revision`) refreshes or
 removes its row, because the page is the system of record for timeline rows.
 
+<a id="save-as-private"></a>
+## Save an answer or idea page as private
+
+GBrain saves an answer, idea page or drift report as private when something it was
+made from is private. A page made only from open ones has no `visibility` label, so
+everyone you added to that brain or source can read it. To keep that one for its
+owner too:
+
+| What writes the page | How to make it private |
+|---|---|
+| `gbrain think --save`, `gbrain brainstorm`, `gbrain lsd --save` | Add `--visibility private` |
+| An agent connected over MCP, where `think` never saves | Save the answer with `put_page` and `visibility: private` in its frontmatter |
+| The scheduled drift report (off by default) | `gbrain config set dream.drift.visibility private` |
+| [Pinned questions](pinned-questions.md) | Nothing to do: their pages are always the owner's |
+
+The label is stored together with the text, so the page is never open in between.
+It stays when GBrain writes the same page again, and a `--resume` of such a
+brainstorm run saves its page as private too. To share the page later, set
+`visibility: world` on it; if GBrain writes it again from something private, it
+becomes private again. A connection you let read private pages still reads it.
+
 <a id="remote-writes-private-facts"></a>
 ## Remote writes and private fact rows
 
@@ -569,8 +590,9 @@ What one purge does, in one transaction:
   visibility and entity (`--all-subjects`: every entity), and verbatim take
   copies (consolidated takes, takes with the same claim);
 - drops the row (not a strike) from the page's facts or takes fence, from the
-  stored page body and from every saved page version, then rebuilds that page's
-  chunks; the canonical file is rewritten by the owner and committed as
+  stored page body and from every saved page version, and leaves every other
+  line there as it is (a note that quotes the claim stays, and the receipt lists
+  the page), then rebuilds that page's chunks; the canonical file is rewritten by the owner and committed as
   `gbrain: purge fact <hash8>` (no claim text in the commit). A purge of a
   fact held on a holding page (`memory/unattributed`, or a folder's
   `<folder>/memory/unattributed`) for an entity with no page also drops every

@@ -72,13 +72,7 @@ import { parseTeamRoster, teamBlocked, teamPreflight, teamRules } from './access
 import { hostBrainChosen, runTeamServerSetup } from './setup-team-server.ts';
 import { ensureSoloSetupAudience, isMultiUserSetup, loginOwnerId, readServesStatus, sharedStdioHarness, servesAfterLayout, servesApply, servesLines, servesOk, servesPreflight, type EntryBinding, type ServesOutcome, type ServesPlan } from './setup-serves.ts';
 import type { McpSurface } from '../mcp/surface.ts';
-import {
-  SETUP_CAPABILITIES,
-  SETUP_CAPABILITY_TABLE_VERSION,
-  SETUP_HARNESSES,
-  capabilityRows,
-  isSetupHarness,
-} from '../core/setup/capabilities.ts';
+import { SETUP_CAPABILITIES, SETUP_CAPABILITY_TABLE_VERSION, SETUP_HARNESSES, capabilityRows, isSetupHarness } from '../core/setup/capabilities.ts';
 import {
   SetupAbortInjected,
   applyClaudeSetup,
