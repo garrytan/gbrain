@@ -5577,6 +5577,28 @@ var init_page_slug_grammar = __esm(() => {
   OP_PAGE_SLUG_RE = new RegExp(`^${OP_PAGE_SLUG_SEG}(\\/${OP_PAGE_SLUG_SEG})*$`, "iu");
 });
 
+// src/core/facts/claim-origin.ts
+function splitClaimOrigin(cell) {
+  if (!cell)
+    return { context: cell };
+  const at = cell.lastIndexOf(SEPARATOR);
+  const last = at === -1 ? cell : cell.slice(at + SEPARATOR.length);
+  const origin = ORIGINS.find((o) => CLAIM_ORIGIN_NOTES[o] === last);
+  return origin ? { context: at === -1 ? undefined : cell.slice(0, at), origin } : { context: cell };
+}
+function joinClaimOrigin(context, origin) {
+  return origin ? [context, CLAIM_ORIGIN_NOTES[origin]].filter(Boolean).join(SEPARATOR) : context ?? "";
+}
+var CLAIM_ORIGIN_NOTES, ORIGINS, SEPARATOR = " | ", claimOriginTier = (origin) => origin === "outside" ? "external_untrusted" : "agent_written";
+var init_claim_origin = __esm(() => {
+  CLAIM_ORIGIN_NOTES = Object.freeze({
+    outside: "origin: outside text",
+    agent: "origin: agent",
+    user_said: "origin: user, told to an agent"
+  });
+  ORIGINS = Object.keys(CLAIM_ORIGIN_NOTES);
+});
+
 // src/core/facts-fence.ts
 function parseNumericCell(raw) {
   const trimmed = raw.trim();
@@ -5761,7 +5783,7 @@ function parseFactsTable(inner, opts) {
       continue;
     }
     const { text: claimText, struck } = stripStrikethrough(claimRaw);
-    const context = parseStringCell(contextRaw);
+    const { context, origin } = splitClaimOrigin(parseStringCell(contextRaw));
     const supersededBy = struck ? parseSupersededByFromContext(context) : undefined;
     const forgotten = struck && parseForgottenFromContext(context);
     facts.push({
@@ -5775,6 +5797,7 @@ function parseFactsTable(inner, opts) {
       validUntil: parseStringCell(validUntilRaw),
       source: parseStringCell(sourceRaw),
       context,
+      ...origin ? { origin } : {},
       active: !struck,
       supersededBy,
       forgotten,
@@ -5805,7 +5828,7 @@ function renderFactsTable(facts) {
   const separator = wide ? `|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|--------------|-------------|------------|--------------|${anyAttributed ? "---------------|" : ""}${anyEntity ? "--------|" : ""}` : `|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|`;
   const rows = facts.map((f) => {
     const claimCell = f.active ? f.claim : `~~${f.claim}~~`;
-    const base = `| ${f.rowNum} | ${escapeFenceCell(claimCell)} | ${f.kind} | ${formatConfidence(f.confidence)} | ${f.visibility} | ${f.notability} | ${escapeFenceCell(f.validFrom ?? "")} | ${escapeFenceCell(f.validUntil ?? "")} | ${escapeFenceCell(f.source ?? "")} | ${escapeFenceCell(f.context ?? "")} |`;
+    const base = `| ${f.rowNum} | ${escapeFenceCell(claimCell)} | ${f.kind} | ${formatConfidence(f.confidence)} | ${f.visibility} | ${f.notability} | ${escapeFenceCell(f.validFrom ?? "")} | ${escapeFenceCell(f.validUntil ?? "")} | ${escapeFenceCell(f.source ?? "")} | ${escapeFenceCell(joinClaimOrigin(f.context, f.origin))} |`;
     if (!wide)
       return base;
     const valueCell = f.claimValue === undefined ? "" : String(f.claimValue);
@@ -5842,6 +5865,7 @@ var init_facts_fence = __esm(() => {
   init_fence_shared();
   init_fence_scan();
   init_page_slug_grammar();
+  init_claim_origin();
   ATTRIBUTION_VALUES = new Set(["user", "assistant", "other"]);
   KIND_VALUES = new Set([
     "event",
@@ -11878,13 +11902,13 @@ function strikeFactsFenceRows(blockText, strikeRows) {
     const cr = line.endsWith("\r") ? "\r" : "";
     const before = cells.map((c) => escapeFenceCell(c)), escaped = [...before];
     if (claimCol >= 0 && claimCol < escaped.length)
-      escaped[claimCol] = `~~${escapeFenceCell(struck.claim)}~~`;
+      escaped[claimCol] = struck.active ? escapeFenceCell(struck.claim) : `~~${escapeFenceCell(struck.claim)}~~`;
     if (validUntilCol >= 0 && validUntilCol < escaped.length)
       escaped[validUntilCol] = escapeFenceCell(struck.validUntil ?? "");
-    if (contextCol >= 0 && struck.context !== undefined) {
+    if (contextCol >= 0 && (struck.context !== undefined || struck.active)) {
       while (escaped.length <= contextCol)
         escaped.push("");
-      escaped[contextCol] = escapeFenceCell(struck.context);
+      escaped[contextCol] = escapeFenceCell(joinClaimOrigin(struck.context, struck.origin));
     }
     kept.push(escaped.length === before.length && escaped.every((cell, at) => cell === before[at]) ? line : `| ${escaped.join(" | ")} |${cr}`);
   }
@@ -11935,6 +11959,7 @@ var init_withdrawal_overlay = __esm(() => {
   init_fence_shared();
   init_contract();
   init_withdrawal_schema();
+  init_claim_origin();
   WITHDRAWAL_LIMITS = { targets: 256, targetBytes: 1024 * 1024, scanMs: 1e4, batch: 128, matchRows: 16384, matchBytes: 8 * 1024 * 1024 };
   READER = { reader: true };
 });
@@ -14464,6 +14489,7 @@ async function loadFenceChunkOverlay(engine, page, opts = {}) {
   const found = await engine.readFenceOverlayRows({ sourceId: page.sourceId, slug: page.slug }, incoming, { hideHeld: opts.hideHeld === true });
   const pending = pendingRows.getStore();
   const pendingHere = pending && pending.sourceId === page.sourceId && pending.slug === page.slug ? new Set(pending.rowNums) : null;
+  const noted = new Map(rows.flatMap((row) => row.origin ? [[row.rowNum, claimOriginTier(row.origin)]] : []));
   const omit = new Set;
   const demote = new Map;
   const unconfirmed = new Set;
@@ -14476,11 +14502,9 @@ async function loadFenceChunkOverlay(engine, page, opts = {}) {
       omit.add(rowNum);
       continue;
     }
-    if (!isTrustTier(row.page_tier))
-      continue;
     const isPending = pendingHere?.has(rowNum) === true;
-    const rowTier = isPending ? pending.tier : isTrustTier(row.row_tier) ? row.row_tier : null;
-    if (!rowTier || compareTrust(rowTier, row.page_tier) >= 0)
+    const rowTier = isPending && isTrustTier(row.page_tier) ? pending.tier : isTrustTier(row.row_tier) ? row.row_tier : noted.get(rowNum) ?? null;
+    if (!rowTier || isTrustTier(row.page_tier) && compareTrust(rowTier, row.page_tier) >= 0)
       continue;
     demote.set(rowNum, rowTier);
     if (isPending ? pending.unconfirmed === true : row.row_flagged === true)
@@ -14507,6 +14531,7 @@ var FENCE_TRUST_ORIGIN = "facts-fence", MARKERS, pendingRows, gateHoldFingerprin
   FROM incoming`, OVERLAY_SQL_WITH_HOLDS, OVERLAY_SQL_WITHOUT_HOLDS, BODY_EXCERPT_LINK_SOURCES;
 var init_fence_overlay = __esm(() => {
   init_facts_fence();
+  init_claim_origin();
   init_purge_overlay();
   init_withdrawal_overlay();
   init_tier();

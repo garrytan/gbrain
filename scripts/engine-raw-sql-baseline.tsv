@@ -1234,6 +1234,7 @@ src/core/trust/acknowledgments.ts	execute_raw	6	#11935 non-promoting revision-bo
 src/core/trust/allow-rules.ts	execute_raw	6
 src/core/trust/backfill.ts	execute_raw	15
 src/core/trust/channel.ts	execute_raw	1
+src/core/trust/claim-origin-rows.ts	execute_raw	1	stampClaimOrigins lowers the rows a reconcile just inserted to the trust their cell names, one statement for the batch (TRUST-295706); converts with the trust domain
 src/core/trust/claim-state.ts	execute_raw	1
 src/core/trust/claim.ts	execute_raw	9
 src/core/trust/derived-gate.ts	execute_raw	1
@@ -1245,8 +1246,8 @@ src/core/trust/hold-page.ts	execute_raw	1	reads the page a bound hold belongs to
 src/core/trust/label-lowerings.ts	execute_raw	1
 src/core/trust/marker-repair.ts	execute_raw	4
 src/core/trust/min-trust.ts	execute_raw	3
-src/core/trust/owner-actions.ts	execute_raw	8	7 to 8: #11935 countHolds adapter for exact review totals without adding a new BrainEngine method; converts with trust domain
-src/core/trust/page-handlers.ts	execute_raw	6
+src/core/trust/owner-actions.ts	execute_raw	9	7 to 8: #11935 countHolds adapter for exact review totals without adding a new BrainEngine method; converts with trust domain; 8 to 9: a released row is looked up by its page and number so its note can be settled (TRUST-295706)
+src/core/trust/page-handlers.ts	execute_raw	8	6 to 8: settleClaimOrigins finds the pages of confirmed facts and claimOriginMarkdown reads their stored trust (TRUST-295706); converts with the trust domain
 src/core/trust/page-write.ts	execute_raw	7
 src/core/trust/privacy-hold-reply.ts	execute_raw	1	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut
 src/core/trust/propagation.ts	execute_raw	4
