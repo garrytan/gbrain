@@ -1310,7 +1310,6 @@ export class ConnectionsService {
     const parsed = parseConnectionId(rawId, correlationId);
     const expectedGen = parseExpectedGeneration(body, correlationId);
     const revokeAtProvider = body.revoke_at_provider !== false;
-    if (body.purge_client === true) this.clientFiles.drop(parsed.credentialId);
     const shadow = detectEnvShadow(parsed.provider, this.env);
     if (shadow.secretValue) secretsOut.push(shadow.secretValue);
 
@@ -1383,6 +1382,7 @@ export class ConnectionsService {
       }
 
       collectVaultEntrySecrets(removedEntry, secretsOut);
+      if (body.purge_client === true) this.clientFiles.drop(parsed.credentialId);
       if (parsed.provider === GOOGLE_PROVIDER && removedEntry?.kind === 'oauth2') {
         const tokenToRevoke = removedEntry.secret.refresh_token ?? removedEntry.secret.access_token;
         if (revokeAtProvider && tokenToRevoke) {

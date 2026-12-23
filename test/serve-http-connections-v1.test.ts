@@ -729,6 +729,9 @@ describe('POST /admin/api/v1/connections/:id/client: the owner\'s own Google cli
       [{ client_json: { web: null } }, 'OAUTH_CLIENT_FILE_INVALID'],
       [{ client_json: webFile({ client_id: 'not-a-google-id' }) }, 'OAUTH_CLIENT_FILE_INVALID'],
       [{ client_json: webFile({ client_secret: ' ' }) }, 'OAUTH_CLIENT_FILE_INVALID'],
+      [{ client_json: webFile({ client_secret: { toString: null } }) }, 'OAUTH_CLIENT_FILE_INVALID'],
+      [{ client_json: webFile({ client_secret: {} }) }, 'OAUTH_CLIENT_FILE_INVALID'],
+      [{ client_json: webFile({ client_id: [NEW_ID] }) }, 'OAUTH_CLIENT_FILE_INVALID'],
       [{ client_json: webFile({ redirect_uris: undefined }) }, 'OAUTH_REDIRECT_NOT_REGISTERED'],
       [{ client_json: webFile({ redirect_uris: [`${PAGE}/`] }) }, 'OAUTH_REDIRECT_NOT_REGISTERED'],
       [{ redirect_uri: undefined }, 'OAUTH_REDIRECT_NOT_REGISTERED'],
@@ -763,8 +766,11 @@ describe('POST /admin/api/v1/connections/:id/client: the owner\'s own Google cli
     expect(await clientOf({ redirect_uri: PAGE, client_id: NEW_ID })).toBe('OAUTH_CLIENT_NOT_CONFIGURED');
   });
 
-  test('disconnecting with purge_client also drops a sent file', async () => {
+  test('disconnecting with purge_client also drops a sent file, and a refused disconnect keeps it', async () => {
+    await connectOld();
     await send();
+    expect((await post(`${ID}/revoke`, { purge_client: true, expected_generation: 999 })).body.code).toBe('GENERATION_CONFLICT');
+    expect((await post(`${ID}/oauth/start`, { redirect_uri: PAGE, client_id: NEW_ID })).status).toBe(200);
     expect((await post(`${ID}/revoke`, { purge_client: true })).status).toBe(200);
     expect((await post(`${ID}/oauth/start`, { redirect_uri: PAGE })).body.code).toBe('OAUTH_CLIENT_NOT_CONFIGURED');
   });

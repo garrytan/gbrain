@@ -153,10 +153,11 @@ export function parseClientJson(raw: string): ParsedClientJson {
 /** The "Web application" client in a downloaded client_secret*.json, for a page that takes Google's return at its own address. Null when it isn't one. */
 export function parseWebClientJson(file: unknown): (ParsedClientJson & { redirect_uris: string[] }) | null {
   const web = (file as { web?: Record<string, unknown> } | null | undefined)?.web;
-  const clientId = sanitizePastedValue(String(web?.client_id ?? ''));
-  const clientSecret = sanitizePastedValue(String(web?.client_secret ?? ''));
+  if (typeof web?.client_id !== 'string' || typeof web.client_secret !== 'string') return null;
+  const clientId = sanitizePastedValue(web.client_id);
+  const clientSecret = sanitizePastedValue(web.client_secret);
   if (!looksLikeClientId(clientId) || clientSecret.length === 0) return null;
-  const uris = Array.isArray(web?.redirect_uris) ? web.redirect_uris : [];
+  const uris = Array.isArray(web.redirect_uris) ? web.redirect_uris : [];
   return { client_id: clientId, client_secret: clientSecret, redirect_uris: uris.filter((u): u is string => typeof u === 'string') };
 }
 
