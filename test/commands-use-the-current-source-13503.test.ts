@@ -136,7 +136,10 @@ for (const kind of testBackends()) describe(`commands use the current source (${
   describe('commands that answer through an operation', () => {
     const slugs = async (sourceId: string, prefix: string) => (await engine.executeRaw<{ slug: string }>(
       'SELECT slug FROM pages WHERE source_id=$1 AND slug LIKE $2 AND deleted_at IS NULL ORDER BY slug', [sourceId, `${prefix}/%`])).map(row => row.slug);
-    beforeEach(() => engine.setConfig('sources.default', current));
+    beforeEach(async () => {
+      await engine.setConfig('sources.default', current);
+      await engine.setConfig('persistence.unbound_write', 'database_only'); // Postgres refuses a save in a folder nobody claimed
+    });
 
     test('correct saves the rule in the current source, and rules lists it there', async () => {
       const before = await slugs('default', 'rules'), rule = `Never call alice-example the CTO, note ${run}.`;
