@@ -1,4 +1,4 @@
-import { dataFrontmatter as matter, FRONTMATTER_CLOSE_RE, FrontmatterLanguageError, loadBoundedYaml as yamlLoad, YamlAliasBoundError } from './data-frontmatter.ts';
+import { dataFrontmatter as matter, FRONTMATTER_CLOSE_RE, FrontmatterLanguageError, loadBoundedYaml as yamlLoad, stripLeadingBlanksBeforeFence, YamlAliasBoundError } from './data-frontmatter.ts';
 import type { Page, PageType } from './types.ts';
 import { resolveSlugForPath, slugifyPath } from './sync.ts';
 import {
@@ -244,25 +244,6 @@ export function quoteAmbiguousFrontmatterLine(line: string): { key: string; repl
   if (!value.includes(': ') && !value.endsWith(':')) return null;
   const escaped = value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   return { key, replacement: `${key}: "${escaped}"` };
-}
-
-/**
- * #4526: gray-matter only recognizes a frontmatter fence at byte 0, but the
- * rest of the pipeline (frontmatterBodyOffset above, collectValidationErrors'
- * MISSING_OPEN check below) tolerates leading blank lines before the opener.
- * A content blob with a single leading newline therefore silently lost its
- * whole frontmatter block: empty data, the block left embedded in the body,
- * and the title humanized from the slug — a raw UUID for `fact/<uuid>`
- * pages. Strip leading blank lines when (and only when) the first non-empty
- * line is a fence, so the parse matches what the validators already accept.
- */
-export function stripLeadingBlanksBeforeFence(content: string): string {
-  if (!/^[ \t\r]*\n/.test(content)) return content; // fast path: first line non-blank
-  const lines = content.split('\n');
-  let i = 0;
-  while (i < lines.length && lines[i].trim().length === 0) i++;
-  if (i === 0 || i >= lines.length || lines[i].trim() !== '---') return content;
-  return lines.slice(i).join('\n');
 }
 
 /**
