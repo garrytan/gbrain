@@ -36,6 +36,7 @@ import {
   shouldSpawnAutopilotWorker,
 } from './autopilot.ts';
 import { restartServeAfterSelfUpgrade } from './upgrade-restart.ts';
+import { installRepoFallback } from './autopilot/install-repo.ts';
 
 /**
  * Mutable daemon state shared by the tick loop, the shutdown path and the tick
@@ -106,7 +107,7 @@ async function resolveHeartbeatTarget(
 }
 
 export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): Promise<void> {
-  const repoPath = parseArg(args, '--repo') || await engine.getConfig('sync.repo_path');
+  const repoPath = parseArg(args, '--repo') || await engine.getConfig('sync.repo_path') || await installRepoFallback(engine);
   // Same NaN guard as the status path: a typo'd interval would otherwise
   // reach setTimeout(NaN) → 0ms and busy-loop the daemon against the DB.
   const rawBaseInterval = parseInt(parseArg(args, '--interval') || '300', 10);
@@ -116,7 +117,7 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
   const noWorker = !shouldSpawnAutopilotWorker(args);
 
   if (!repoPath) {
-    console.error('No repo path. Use --repo or run gbrain sync --repo first.');
+    console.error('No repo path: neither sync.repo_path nor source default names a folder. Use --repo <path>, or gbrain config set sync.repo_path <absolute-path>.');
     process.exit(1);
   }
 

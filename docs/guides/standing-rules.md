@@ -176,6 +176,9 @@ This covers changes made through gbrain. It is not protection against a program 
 user, which can edit the database or the harness's settings directly (see
 [what the hook does not protect against](agent-policy.md#setting-it-up)).
 
+`gbrain rules retire` also ends the facts saved with the rule. While enforcement is on, their send rule still applies until
+you let it go with `gbrain policy release`; the command says so when that is the case.
+
 ## Errors
 
 ### correct_guest_refused

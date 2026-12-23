@@ -124,7 +124,8 @@ does not count as naming a source; only the flag, `GBRAIN_SOURCE` or a
 `.gbrain-source` file does.
 
 In addition, an unsourced local mutating CLI command (`put`, `edit`,
-`append`, `call`, or `sync`) run from a secondary clone (full or sparse) that
+`append`, `call`, `correct`, `rules approve`, `rules retire`,
+`questions pin`, or `sync`) run from a secondary clone (full or sparse) that
 shares a normalized Git `origin` with a registered canonical source—and
 explicit-path `gbrain sync --repo`, `gbrain import`, or `sync_brain` with
 `repo` targeting such a clone or linked worktree—refuses before writing with

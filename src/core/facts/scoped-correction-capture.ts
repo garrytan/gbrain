@@ -27,6 +27,8 @@ import {
   type RuleAudienceScope,
   type RuleScopeDescriptor,
 } from './rule-resolution-pure.ts';
+import { managedPersistenceEnabled } from '../persistence/ownership.ts';
+import { endManagedRuleFact } from './managed-rule-fact.ts';
 import { recordFactWithdrawal } from './withdrawal.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
 
@@ -966,9 +968,7 @@ async function recordScopedWithdrawnIdUnlocked(
   if (raw) {
     try {
       const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        map = parsed as Record<string, number[]>;
-      }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) map = parsed as Record<string, number[]>;
     } catch {
       map = {};
     }
@@ -990,6 +990,7 @@ async function withdrawSingleScopedRowUnlocked(
   allActiveAnyKind: readonly FactRow[],
   batchIds: ReadonlySet<number>,
 ): Promise<boolean> {
+  if (await managedPersistenceEnabled(engine)) return endManagedRuleFact(engine, sourceId, row);
   const rowFp = claimFingerprintKey(row.fact);
   const hasOtherActiveSameClaim = allActiveAnyKind.some(
     (other) =>
@@ -1004,8 +1005,7 @@ async function withdrawSingleScopedRowUnlocked(
     const marked = await recordScopedWithdrawnIdUnlocked(engine, sourceId, row.id);
     return expired.length > 0 || marked;
   }
-  const res = await recordFactWithdrawal(engine, row.id, sourceId, false);
-  return res.withdrawn;
+  return (await recordFactWithdrawal(engine, row.id, sourceId, false)).withdrawn;
 }
 
 export async function withdrawScopedCorrection(

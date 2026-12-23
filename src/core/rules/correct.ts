@@ -45,7 +45,7 @@ import { fallbackSlugify } from '../entities/resolve.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { detectInstructionLike } from '../write-gate.ts';
 import { confirmOnTerminal, confirmRequiredError, terminalAuthorityProblem, type OwnerProof, type TerminalProbe } from '../policy/authority.ts';
-import { confirmWhileEnforced } from '../policy/saved-rules.ts';
+import { confirmWhileEnforced, heldSavedRules } from '../policy/saved-rules.ts';
 import { withRuleWriter } from './admission.ts';
 import { currentCliWriteWait } from '../persistence/write-wait.ts';
 import { approvalDigest, clearApproval, readApproval, readConfirmations, saveApproval, saveConfirmation, type ApprovedFact, type PendingApproval } from './confirm.ts';
@@ -978,6 +978,19 @@ export async function retireRule(engine: BrainEngine, id: string, opts: { source
   return withRuleLease(engine, sourceId, slug, () => retireHeld(engine, slug, sourceId));
 }
 
+/**
+ * Ends the facts saved with a retired rule. The rule page is retired by now, so a refusal says what is left. `still_held`:
+ * the owner's enforcement keeps such a fact's send rule until `gbrain policy release`.
+ */
+async function endRuleFacts(engine: BrainEngine, id: string, refs: string[], sourceId: string): Promise<{ withdrawn_fact_ids?: number[]; still_held?: true }> {
+  const ids = await withdrawScopedFactsByRuleRef(engine, refs, sourceId, false).catch(e => {
+    if (e instanceof OperationError) e.message = `Rule ${id} is retired, but a fact saved with it is still active: ${e.message}`;
+    throw e;
+  });
+  const held = ids.length > 0 && (await heldSavedRules(engine)).some(r => r.source_id === sourceId && ids.includes(r.item.fact_id));
+  return { ...(ids.length > 0 ? { withdrawn_fact_ids: ids } : {}), ...(held ? { still_held: true as const } : {}) };
+}
+
 async function retireHeld(engine: BrainEngine, slug: string, sourceId: string): Promise<Record<string, unknown>> {
   const snap = await engine.readPageSnapshot(slug, { sourceId });
   const rule = snap && !snap.page.deleted_at ? readRule({ ...snap.page, source_id: sourceId }) : null;
@@ -985,8 +998,7 @@ async function retireHeld(engine: BrainEngine, slug: string, sourceId: string): 
   const retireRefs = rule.id === slug ? [rule.id] : [rule.id, slug];
   if (rule.status === 'retired') {
     await settleRetired(engine, rule.receipt, slug);
-    const withdrawnFactIds = await withdrawScopedFactsByRuleRef(engine, retireRefs, sourceId, false);
-    return { retired: true, rule_id: rule.id, unchanged: true, ...(withdrawnFactIds.length > 0 ? { withdrawn_fact_ids: withdrawnFactIds } : {}) };
+    return { retired: true, rule_id: rule.id, unchanged: true, ...await endRuleFacts(engine, rule.id, retireRefs, sourceId) };
   }
   const fm = snap!.page.frontmatter ?? {};
   const page = renderRulePage({ scope: rule.scope, status: 'retired', text: rule.text, corrects: rule.corrects, attribution: rule.attribution, receipt: rule.receipt ?? '', checks: rule.checks,
@@ -995,8 +1007,7 @@ async function retireHeld(engine: BrainEngine, slug: string, sourceId: string): 
   await initializeLocalPersistence(ctx);
   await withRuleWriter(() => submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: sourceId, content: page, expected_revision: String(snap!.revision) } }));
   await settleRetired(engine, rule.receipt, slug);
-  const withdrawnFactIds = await withdrawScopedFactsByRuleRef(engine, retireRefs, sourceId, false);
-  return { retired: true, rule_id: rule.id, ...(withdrawnFactIds.length > 0 ? { withdrawn_fact_ids: withdrawnFactIds } : {}) };
+  return { retired: true, rule_id: rule.id, ...await endRuleFacts(engine, rule.id, retireRefs, sourceId) };
 }
 
 /** A retired rule's unfinished receipt ends conflicted, so it writes nothing more and no longer counts as waiting. */
