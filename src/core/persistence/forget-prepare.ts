@@ -21,7 +21,7 @@ import { verbError } from '../ops/contract.ts';
 import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { planFactWithdrawal, recordFactWithdrawal } from '../facts/withdrawal.ts';
+import { planFactWithdrawal, recordFactWithdrawal, withdrawsOtherFacts } from '../facts/withdrawal.ts';
 import { rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { projectionEligibleSql, WITHDRAWALS_READABLE_SQL, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
@@ -131,6 +131,17 @@ export interface OwnerReader { identity: readonly string[]; satisfied: readonly 
 export async function storedOwnerReader(engine: BrainEngine, authority: WriteAuthority): Promise<OwnerReader> {
   const identity = await memberIdentityFor(engine, authority);
   return { identity, satisfied: (await folderAccessForAll(engine, [identity])).satisfiedRuleIds };
+}
+
+/**
+ * A withdrawal ends every active fact with the claim's fingerprint, which ignores case and punctuation. An undo is about
+ * one learned fact, so it is refused while another active fact would end with it. It names none of them: the reader may not see them.
+ */
+export async function refuseUndoReachingOtherFacts(tx: BrainEngine, sourceId: string, id: number): Promise<void> {
+  if (!await withdrawsOtherFacts(tx, id, sourceId)) return;
+  throw verbError('invalid_params',
+    `claim_duplicate: other active facts read the same as fact #${id} once capitals and punctuation are ignored. Undoing it would remove them too and stop them from being saved again. Nothing was forgotten.`,
+    `Ask the user whether all of them should go. If so, call forget with id ${id}.`);
 }
 
 /**
@@ -278,7 +289,9 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       ...(companionFile ? { file: companionFile } : {}), apply: async () => undefined });
   }
   let pages: string[] = [];
-  const prepared: PreparedMutation = { observedRevision: held ? held.observedRevision : own?.revision ?? null, ...(file ? { file } : {}), ...(companions.length ? { companions } : {}),
+  // For an undo, the source lock keeps a fact saved meanwhile out until the withdrawal commits, so `validate` sees every fact it ends.
+  const undo = p.only_copy === true;
+  const prepared: PreparedMutation = { ...(undo ? { sourceExclusive: true } : {}), observedRevision: held ? held.observedRevision : own?.revision ?? null, ...(file ? { file } : {}), ...(companions.length ? { companions } : {}),
     validate: async tx => {
       // Under the publication's locks: the fact is still visible, no more trusted than a remote caller, and reaches no other copy.
       const current = await readForgetTarget(tx, id, sourceId, worldOnly, excludePrivate, true, ownPage, remote, row.authority);
@@ -289,6 +302,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       else await refuseForgetReachingOtherCopies(tx, sourceId, current, worldOnly, copiesHidden);
       if (remote && await moreTrustedCopyTier(tx, sourceId, id)) throw remoteForgetRaced(id);
       if (!remote) await assertNoSavedRuleReached(tx, id);
+      if (undo) await refuseUndoReachingOtherFacts(tx, sourceId, id);
       await held?.validate?.(tx);
     },
     apply: async (tx, preimage) => {
