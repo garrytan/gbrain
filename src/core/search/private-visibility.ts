@@ -37,6 +37,7 @@ import { atomMovedOriginPrivateSql, atomOriginSlugsSql } from '../persistence/at
 import { OWNER_ONLY_READ_MODE_FN, ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourceSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql, type OwnerOnlyForm } from '../access/owner-only.ts';
 import { ACCESS_TABLES_READABLE_SQL, factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql } from '../facts/provenance-slug-sql.ts';
 import { readConfigRows, type ConfigReader } from '../config-values.ts';
+import { meetingEntryReadableSql } from './meeting-timeline-access.ts';
 
 export const REMOTE_PRIVATE_PAGES_KEY = 'search.remote_private_pages';
 
@@ -1099,13 +1100,12 @@ export function privateLinkOriginFilterFragment(linkAlias: string): string {
   ))`;
 }
 
-/** A projection's private event must stay hidden even when its join is source-redacted. */
+/** A projection's private event must stay hidden even when its join is source-redacted; an entry copied from a meeting reads as the meeting. */
 export function privateTimelineEventFilterFragment(timelineAlias: string): string {
-  return `(${timelineAlias}.event_page_id IS NULL OR EXISTS (
-    SELECT 1 FROM pages event_private
-    WHERE event_private.id = ${timelineAlias}.event_page_id
+  return `((${timelineAlias}.event_page_id IS NULL OR EXISTS (
+    SELECT 1 FROM pages event_private WHERE event_private.id = ${timelineAlias}.event_page_id
       AND ${privatePagesFilterFragment('event_private')}
-  ))`;
+  )) AND ${meetingEntryReadableSql(timelineAlias, privatePagesFilterFragment)})`;
 }
 
 /** privateLinkOriginFilterFragment for a remote read: an origin page in a private-readable source passes. */
@@ -1123,7 +1123,7 @@ export function privateTimelineEventFilterForCaller(timelineAlias: string): stri
     SELECT 1 FROM pages event_private
     WHERE event_private.id = ${timelineAlias}.event_page_id
       AND ${privatePagesFilterForCaller('event_private')}
-  ))${ownerOnlyTimelineAllowedSql(timelineAlias)})`;
+  )) AND ${meetingEntryReadableSql(timelineAlias, privatePagesFilterForCaller)}${ownerOnlyTimelineAllowedSql(timelineAlias)})`;
 }
 
 /**
