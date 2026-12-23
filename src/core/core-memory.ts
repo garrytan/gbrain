@@ -307,13 +307,14 @@ export async function listCorePages(exec: RawExec, opts: ListCorePagesOpts = {})
 }
 
 /**
- * Which always-loaded pages of these sources are owner-only now, as a digest for the core cache identity: a page becomes
- * owner-only without an edit of its own when an input it was made from is recorded, or its source is marked.
+ * Which always-loaded pages of these sources are not owner-only, as a digest for the core cache identity, so a cached page
+ * that drops out changes it: a page becomes owner-only without an edit of its own when an input it was made from is
+ * recorded, or its source is marked.
  */
-export async function ownerOnlyCoreDigest(engine: BrainEngine, sourceIds: readonly string[]): Promise<string> {
+export async function coreMembersDigest(engine: BrainEngine, sourceIds: readonly string[]): Promise<string> {
   const [row] = await withEngineScope(engine, () => engine.executeRaw<{ digest: string | null }>(
     `SELECT md5(string_agg(p.id::text, ',' ORDER BY p.id)) AS digest FROM pages p
-      WHERE p.deleted_at IS NULL AND p.frontmatter @> '{"always_load": true}'::jsonb AND p.source_id = ANY($1::text[]) AND ${ownerOnlyPageSql('p', currentOwnerOnlyForm())}`, [[...sourceIds]]));
+      WHERE p.deleted_at IS NULL AND p.frontmatter @> '{"always_load": true}'::jsonb AND p.source_id = ANY($1::text[]) AND NOT ${ownerOnlyPageSql('p', currentOwnerOnlyForm())}`, [[...sourceIds]]));
   return row?.digest ?? 'none';
 }
 

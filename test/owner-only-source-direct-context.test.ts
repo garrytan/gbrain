@@ -14,9 +14,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { GBrainConfig } from '../src/core/config.ts';
 import { withLocalScope } from '../src/core/engine-scope.ts';
 import { importFromContent } from '../src/core/import-file.ts';
-import { buildReflexAdditionWithMeta, disposeReflex } from '../src/core/context/reflex.ts';
+import { buildReflexAdditionWithMeta, disposeReflex, getDirectPostgresEngine } from '../src/core/context/reflex.ts';
 import { openClawCoreLane } from '../src/core/context/openclaw-core.ts';
 import { runWatch } from '../src/commands/watch.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
@@ -35,6 +36,7 @@ import { withEnv } from './helpers/with-env.ts';
 const ASK = 'What do we know about Alice Example and Dora Derived?';
 const ALICE = '---\ntitle: Alice Example\ntype: person\n---\n# Alice Example\n\nAlice Example runs the Acme Example pilot.\n';
 const RULES = '---\ntitle: House rules\ntype: note\nalways_load: true\n---\n# House rules\n\nHOUSERULE: answer in one paragraph.\n';
+const extraRule = (name: string) => RULES.replaceAll('House rules', `The ${name} rules`).replace('HOUSERULE', `${name.toUpperCase()}RULE`);
 const PHONE_ALICE = '---\ntitle: Alice Example\ntype: person\n---\n# Alice Example\n\nPHONECANARY: a private chat.\n';
 /** An ordinary page made from the private chat. */
 const DERIVED = '---\ntitle: Dora Derived\ntype: person\n---\n# Dora Derived\n\nPHONECANARY: taken from the private chat.\n';
@@ -64,7 +66,7 @@ for (const backend of testBackends()) describe(`an owner-only source and direct 
     await withEnv(env(), async () => {
       await importFromContent(engine, 'people/alice-example', ALICE, { sourceId: 'default', noEmbed: true });
       await importFromContent(engine, 'rules/house', RULES, { sourceId: 'default', noEmbed: true });
-      await importFromContent(engine, 'rules/second', RULES.replaceAll('House rules', 'Second rules').replace('HOUSERULE', 'SECONDRULE'), { sourceId: 'default', noEmbed: true });
+      for (const rule of ['second', 'third']) await importFromContent(engine, `rules/${rule}`, extraRule(rule), { sourceId: 'default', noEmbed: true });
     });
   }, 120_000);
   afterAll(async () => { await disposeReflex(); await close(); rmSync(home, { recursive: true, force: true }); });
@@ -156,15 +158,19 @@ for (const backend of testBackends()) describe(`an owner-only source and direct 
     onlyOrdinary(await pointers(), 'people/alice-example');
   }, 120_000);
 
-  test('OpenClaw drops an always-loaded page it already showed once that page counts as made from the private chat', async () => {
+  for (const [rule, flag] of [['second', 'true'], ['third', 'false']] as const) test(`OpenClaw drops an always-loaded page it already showed once that page counts as made from the private chat (always_load ${flag})`, async () => {
+    const [slug, line] = [`rules/${rule}`, `${rule.toUpperCase()}RULE`];
     await connectOwnerOnlySource();
-    onlyOrdinary(await core('oc-before-input'), 'SECONDRULE');
-    const [page, chat] = [await engine.getPage('rules/second', { sourceId: 'default' }), await engine.getPage('people/alice-example', { sourceId: 'phone' })];
+    onlyOrdinary(await core(`oc-before-${rule}`), line);
+    await withEnv(env(), () => importFromContent(engine, slug, extraRule(rule).replace('always_load: true', `always_load: ${flag}`), { sourceId: 'default', noEmbed: true }));
+    const [page, chat] = [await engine.getPage(slug, { sourceId: 'default' }), await engine.getPage('people/alice-example', { sourceId: 'phone' })];
     await recordDerivationInputs(engine, { table: 'pages', id: page!.id, sourceId: 'default' }, [{ table: 'pages', id: chat!.id }]);
-    const after = await core('oc-after-input');
+    const after = await core(`oc-after-${rule}`);
     onlyOrdinary(after, 'HOUSERULE');
-    expect(after).not.toContain('SECONDRULE');
+    expect(after).not.toContain(line);
   }, 120_000);
+
+  const loadConfigOf = (dir: string) => JSON.parse(readFileSync(join(dir, '.gbrain', 'config.json'), 'utf8')) as GBrainConfig;
 
   /** Runs `fn` with OpenClaw's settings pointing at another brain, in the same process. */
   async function onAnotherBrain(fn: (other: BrainEngine) => Promise<void>) {
@@ -185,6 +191,28 @@ for (const backend of testBackends()) describe(`an owner-only source and direct 
       expect(await core('oc-other-brain')).toBe('');
     });
     onlyOrdinary(await pointers(), 'people/alice-example');
+  }, 120_000);
+
+  test('two requests at once for two brains never get the other one', async () => {
+    await connectOwnerOnlySource();
+    const first = loadConfigOf(home);
+    await onAnotherBrain(async () => {
+      const second = loadConfigOf(home);
+      const holdsAlice = async (config: GBrainConfig) => { const brain = await getDirectPostgresEngine(config); return brain ? !!(await brain.getPage('people/alice-example', { sourceId: 'default' }).catch(() => null)) : null; };
+      for (const connected of [null, first, second]) {
+        await disposeReflex();
+        if (connected) await getDirectPostgresEngine(connected);
+        const [, other] = await Promise.all([holdsAlice(first), holdsAlice(second)]);
+        expect([other, await holdsAlice(second)]).toEqual([false, false]);
+        const [back, again] = await Promise.all([holdsAlice(second), holdsAlice(first)]);
+        expect([again, await holdsAlice(first)]).toEqual([true, true]);
+        expect(back).not.toBe(true);
+        // A turn that got its connection before the switch.
+        const early = (await getDirectPostgresEngine(second))!;
+        await getDirectPostgresEngine(first);
+        expect(await early.getPage('people/alice-example', { sourceId: 'default' }).catch(() => null)).toBeNull();
+      }
+    });
   }, 120_000);
 
   test('OpenClaw shows no page made from the private chat on a brain that is not migrated yet', () => onAnotherBrain(async other => {
