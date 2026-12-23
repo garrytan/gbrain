@@ -47,6 +47,7 @@ import type { BrainEngine } from './engine.ts';
 import {
   parseRemoteUrl,
   cloneRepo,
+  deepenShallowRepo,
   validateRepoState,
   inGitCheckout,
   hasTrackedContent,
@@ -1207,6 +1208,20 @@ export function lfsDownloadsOff(config: unknown): boolean {
 }
 
 /**
+ * A fresh --depth=1 clone holds only the tip. When upstream moved past the commit this source was last synced at, the next
+ * sync has nothing to diff from: it reads a note deleted or renamed upstream as never committed (#2426) and keeps its page.
+ * Fetch the history in that case. Best effort: without it the clone is as usable as before.
+ */
+async function fetchHistoryToSyncedCommit(clonePath: string, id: string, lastCommit: string | null): Promise<void> {
+  if (!lastCommit || (await import('./sync-upstream-rewrite.ts')).hasCommit(clonePath, lastCommit)) return;
+  try {
+    await deepenShallowRepo(clonePath);
+  } catch (e) {
+    console.error(`[gbrain] could not fetch the history of "${id}": the next sync keeps the pages of notes deleted or renamed upstream since the last one. ${(e as Error).message.slice(0, 300)}`);
+  }
+}
+
+/**
  * Re-clone a source's remote_url into its local_path if the clone is
  * missing on disk. Used by `gbrain sources restore` after an operator
  * autopurged $GBRAIN_HOME/clones/. Idempotent: returns false (didn't clone)
@@ -1277,6 +1292,8 @@ export async function recloneIfMissing(
     }
     throw e;
   }
+
+  await fetchHistoryToSyncedCommit(tempDir, id, src.last_commit);
 
   // TOCTOU re-check immediately before the destructive move: reject any
   // symlink leaf swapped in after the entry check and re-confirm canonicalized
