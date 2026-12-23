@@ -176,6 +176,36 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       });
     }, 120_000);
 
+    for (const [kind, brain] of [['an unmanaged', withBrain], ['a managed', withManagedBrain]] as const) test(`consolidate on ${kind} brain ends no fact whose recorded value changed after it formed the group`, async () => {
+      await brain(databaseUrl, async engine => {
+        const managed = await managedPersistenceEnabled(engine);
+        const raw = async (run: () => Promise<unknown>) => {
+          if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+          await run();
+          if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+        };
+        const ids: number[] = [];
+        await raw(async () => {
+          for (const month of [1, 2, 3]) ids.push(await seed(engine, 'Acme-example quoted the price.', `2026-0${month}-15T00:00:00Z`));
+          await engine.executeRaw('UPDATE facts SET claim_value = 5');
+        });
+        const real = engine.executeRaw;
+        let edits = 0;
+        engine.executeRaw = (async function (this: BrainEngine, sql: string, params?: unknown[]) {
+          const rows = await real.call(this, sql, params);
+          if (edits === 0 && sql.startsWith('SELECT id, claim_value, claim_metric')) { edits++; await raw(() => real.call(engine, 'UPDATE facts SET claim_value = 7 WHERE id = $1', [ids[2]])); }
+          return rows;
+        }) as typeof engine.executeRaw;
+        try { expect((await runPhaseConsolidate(engine, {})).details).toMatchObject({ facts_consolidated: 0, takes_written: 0 }); }
+        finally { engine.executeRaw = real; }
+        expect(edits).toBe(1);
+        expect(await facts(engine)).toEqual(ids.map(id => ({ id, valid_until: null, consolidated: false, into: null })));
+        // The next run groups the facts as they are now.
+        expect((await runPhaseConsolidate(engine, {})).details).toMatchObject({ facts_consolidated: 2 });
+        expect((await facts(engine)).at(-1)).toEqual({ id: ids[2]!, valid_until: null, consolidated: false, into: null });
+      });
+    }, 120_000);
+
     test('a forget that lands while a restore runs wins', async () => {
       await withBrain(databaseUrl, async engine => {
         const ids = [await seed(engine, claim('board deck'), '2026-01-15T00:00:00Z')];

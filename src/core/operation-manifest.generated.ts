@@ -262,6 +262,13 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "description": "Audit note."
       },
+      "also": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "After a claim_similar refusal: ids the user agreed to end too."
+      },
       "semantic_review": {
         "type": "boolean",
         "description": "false: skip overnight rewording review.",
@@ -8211,6 +8218,14 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "required": false,
         "description": "Optional reason; written to the fence row's context cell as \"forgotten: <reason>\". Default: \"forgotten\"."
+      },
+      "also": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "required": false,
+        "description": "After a claim_similar refusal: the ids of the other facts the user agreed to end with this one."
       }
     },
     "mutating": true,
