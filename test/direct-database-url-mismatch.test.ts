@@ -269,7 +269,7 @@ describe('GBRAIN_DIRECT_DATABASE_URL config-set warning (offline)', () => {
     const privilegeDenied = Object.assign(new Error('permission denied'), { code: '42501', severity: 'ERROR' });
     const pool = (sysid: string | null) => {
       const query = (async (strings: TemplateStringsArray) => {
-        if (!strings.join(' ').includes('pg_control_system')) return [{ db: 'gbrain' }];
+        if (!strings.join(' ').includes('pg_control_system')) return [{ db: 'gbrain', started: '1.5' }];
         if (sysid === null) throw privilegeDenied;
         return [{ sysid }];
       }) as unknown as ReturnType<typeof postgres>;
@@ -285,7 +285,7 @@ describe('GBRAIN_DIRECT_DATABASE_URL config-set warning (offline)', () => {
   for (const denied of ['current_database(', 'pg_backend_pid(', 'pg_locks']) {
     test(`a copy of the brain on another server is refused for a role that may not use ${denied.replace('(', '()')}`, async () => {
       // A restored backup or promoted standby keeps the database name and the system_identifier; the lock and the start time tell them apart.
-      const pool = (seen: boolean, started: string) => {
+      const pool = (seen: boolean, started: string | null) => {
         const query = (async (strings: TemplateStringsArray) => {
           const sql = strings.join(' ');
           if (sql.includes(denied)) throw Object.assign(new Error('permission denied'), { code: '42501', severity: 'ERROR' });
@@ -298,6 +298,7 @@ describe('GBRAIN_DIRECT_DATABASE_URL config-set warning (offline)', () => {
       const labels = { mainTarget: 'a/gbrain', directTarget: 'b/gbrain', requireServerProof: true };
       await expect(verifyPoolsReachSameDatabase(pool(true, '1.5'), pool(true, '1.5'), labels)).resolves.toBeUndefined();
       await expect(verifyPoolsReachSameDatabase(pool(false, '1.5'), pool(false, '2.5'), labels)).rejects.toMatchObject({ code: 'direct_database_mismatch' });
+      if (denied === 'pg_locks') for (const [main, direct] of [[null, null], ['1.5', null], [null, '1.5']] as const) await expect(verifyPoolsReachSameDatabase(pool(false, main), pool(false, direct), labels)).rejects.toMatchObject({ code: 'direct_database_mismatch' });
     });
   }
 });

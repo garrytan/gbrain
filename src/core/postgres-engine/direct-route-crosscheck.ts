@@ -162,7 +162,7 @@ export async function verifyPoolsReachSameDatabase(
     if ((m.sysid && d.sysid && m.sysid !== d.sysid) || (m.started && d.started && m.started !== d.started)) {
       throw directDatabaseMismatchError(labels.mainTarget, labels.directTarget, 'routes reach different Postgres clusters');
     }
-    if (labels.requireServerProof && (!m.db || !d.db || !m.sysid || !d.sysid)) {
+    if (labels.requireServerProof && [m, d].some((r) => !r.db || !r.sysid || !r.started)) {
       throw directDatabaseUnprovenError(labels.mainTarget, labels.directTarget);
     }
     if (!m.sysid || !d.sysid) {
