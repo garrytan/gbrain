@@ -89,7 +89,7 @@ import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewT
 export { runSubagentsInline, runDrainRenewalTick };
 import { loadAllowedSlugPrefixes } from './filing-rules.ts';
 export { loadAllowedSlugPrefixes };
-import { earlierTurnsBlock } from './repeated-turns.ts';
+import { earlierTurnsBlock, synthesisText } from './repeated-turns.ts';
 import { DEFAULT_EXCLUDE_PATTERNS, type DiscoveredTranscript, conversationPagesOptedIn, conversationPagesNotConsumed, parseTranscriptDate, withTranscriptSeats } from './transcript-discovery.ts';
 import { discoverSynthesisCandidates, previewSynthesisCandidates } from './synthesize-discovery.ts';
 import { loadStorageConfig, isDbOnly } from '../storage-config.ts';
@@ -795,8 +795,7 @@ async function runPhaseSynthesizeInner(
 
       const refusal = resynthesisHeld(t.filePath, hash16, synthesisIdentity) || breaker && synthBreakerRefusal(breaker, { synthesisIdentity, sourceId: cycleSourceId, filePath: t.filePath, hash16 });
       if (refusal) { process.stderr.write(`[dream] ${t.basename}: ${refusal}\n`); skipReports.push({ filePath: t.filePath, reason: refusal }); continue; }
-      // #10883: chunk keys name the whole file, so new turns that need chunks of their own are read with the whole file.
-      const chunks = splitTranscriptByBudget(t.unread !== undefined && t.unread.length <= maxCharsPerChunk ? t.unread : t.content, t.contentHash, maxCharsPerChunk);
+      const chunks = splitTranscriptByBudget(synthesisText(t, maxCharsPerChunk), t.contentHash, maxCharsPerChunk);
 
       // D5 cap hit: log + skip; do NOT write to dream_verdicts. Closes the
       // poison-pill class — next cycle re-attempts under whatever budget

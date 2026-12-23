@@ -5,7 +5,6 @@
  * both files and the text is the same; anything unclear leaves the whole file to be read.
  */
 
-import { readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { parseSegmentFileName, readSegmentLedger, segmentFileName } from '../context/corpus-segments.ts';
 import { parseCorpusTurns } from '../context/corpus-turns.ts';
@@ -20,13 +19,14 @@ export interface UnreadTurns {
   earlier?: string;
 }
 
+/** A segment file's text: as saved, and without its switched-off turns. */
+export interface SegmentText { raw: string; visible: string }
+
 interface KeyedTurn { id: string | null; text: string }
 
-/** The turns of `visible` with their event identity, or null when the file does not match its ledger entry. */
-function keyedTurns(file: string, visible: string, keys: ReadonlyArray<string | null> | undefined): KeyedTurn[] | null {
+/** The visible turns with their event identity, or null when the file does not match its ledger entry. */
+function keyedTurns({ raw, visible }: SegmentText, keys: ReadonlyArray<string | null> | undefined): KeyedTurn[] | null {
   if (!keys) return null;
-  let raw: string;
-  try { raw = readFileSync(file, 'utf8'); } catch { return null; } // silent-read-ok: a file that went away is read as whole
   const turns = parseCorpusTurns(raw);
   if (turns.length !== keys.length) return null;
   const shown = visible === raw ? null : new Set(parseCorpusTurns(visible).map(t => t.sha256));
@@ -37,24 +37,23 @@ function keyedTurns(file: string, visible: string, keys: ReadonlyArray<string | 
 }
 
 /**
- * What Dream still has to read of the segment `file`, whose text without switched-off turns is `visible`; null when that is
- * the whole file. `readable` gives the same text for an earlier segment, or null when Dream does not read that file.
+ * What Dream still has to read of the segment `file`; null when that is the whole file. `readable` gives the text of an
+ * earlier segment, or null when Dream does not read that file.
  */
-export function unreadTurns(file: string, visible: string, minChars: number, readable: (path: string) => string | null): UnreadTurns | null {
+export function unreadTurns(file: string, segment: SegmentText, minChars: number, readable: (path: string) => SegmentText | null): UnreadTurns | null {
   const name = parseSegmentFileName(basename(file));
   if (!name) return null;
   const ledger = readSegmentLedger(dirname(file), name.sessionId);
   const at = ledger.findIndex(e => e.hash === name.hash);
   if (at < 1) return null;
-  const own = keyedTurns(file, visible, ledger[at]!.turns);
+  const own = keyedTurns(segment, ledger[at]!.turns);
   if (!own) return null;
   const ownKeys = new Set(ledger[at]!.turns);
   const read = new Set<string>();
   for (const entry of ledger.slice(0, at)) {
     if (!entry.turns?.some(key => key && ownKeys.has(key))) continue;
-    const path = join(dirname(file), segmentFileName(name.sessionId, entry.hash, name.stamp));
-    const text = readable(path);
-    for (const turn of (text === null ? null : keyedTurns(path, text, entry.turns)) ?? []) if (turn.id) read.add(turn.id);
+    const earlier = readable(join(dirname(file), segmentFileName(name.sessionId, entry.hash, name.stamp)));
+    for (const turn of (earlier && keyedTurns(earlier, entry.turns)) ?? []) if (turn.id) read.add(turn.id);
   }
   const isRepeated = (turn: KeyedTurn) => turn.id !== null && read.has(turn.id);
   const firstNew = own.findIndex(turn => !isRepeated(turn));
@@ -63,6 +62,11 @@ export function unreadTurns(file: string, visible: string, minChars: number, rea
   const unread = own.filter(turn => !isRepeated(turn)).map(turn => turn.text).join('\n\n') + '\n';
   const before = own.slice(0, firstNew).map(turn => turn.text).join('\n\n');
   return { unread, ...(before && unread.length < minChars ? { earlier: before.slice(-EARLIER_CONTEXT_CHARS) } : {}) };
+}
+
+/** The text synthesis sends. Chunk keys name the whole file, so new turns that need chunks of their own go with the whole file. */
+export function synthesisText(t: { content: string; unread?: string }, maxCharsPerChunk: number): string {
+  return t.unread !== undefined && t.unread.length <= maxCharsPerChunk ? t.unread : t.content;
 }
 
 /** The prompt block for `earlier`; empty for a transcript that has none. */
