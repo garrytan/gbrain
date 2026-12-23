@@ -57,8 +57,8 @@ for (const kind of testBackends()) describe(`rules retire ends the fact saved wi
   afterAll(async () => { await disposePersistenceConsumer(engine); await close(); rmSync(home, { recursive: true, force: true }); }, 60_000);
 
   const send = async () => (await previewPreTool(engine, SEND, new Date(), 'default')).answer.decision;
-  /** Whether a saved rule still decides what an agent of the owner may send. */
-  const applies = async () => (await resolveOwnerDirectRules(engine, { source_id: 'default', session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' }, action_class: 'send' })).active_rule_count > 0;
+  /** Whether the saved rule still decides what an agent of the owner may send. */
+  const applies = async (claim: string) => (await resolveOwnerDirectRules(engine, { source_id: 'default', session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' }, action_class: 'send' })).wire.items.some(item => item.claim === claim);
   const facts = async (claim: string) => (await engine.executeRaw<{ slug: string; active: boolean }>(
     'SELECT source_markdown_slug AS slug, expired_at IS NULL AS active FROM facts WHERE fact=$1 ORDER BY id', [claim])).map(f => [f.slug, f.active]);
   const row = async (slug: string) => (await engine.getPage(slug))!.compiled_truth.split('\n').find(l => l.startsWith('| 1 |'))!;
@@ -80,7 +80,7 @@ for (const kind of testBackends()) describe(`rules retire ends the fact saved wi
     // The tier a sync of the owner's own file gives them.
     await engine.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw("UPDATE facts SET trust_tier='user_confirmed' WHERE source_id='default' AND expired_at IS NULL")));
     await managed(opts.managed !== false);
-    expect(await applies()).toBe(true);
+    expect(await applies(claim)).toBe(true);
     return { claim, slug, id };
   }
 
@@ -90,7 +90,7 @@ for (const kind of testBackends()) describe(`rules retire ends the fact saved wi
     expect(await facts(claim)).toEqual([[slug, false]]);
     expect(await row(slug)).toContain(`~~${claim}~~`);
     expect(await facts('Partner updates go to the partners list.')).toContainEqual([slug, true]);
-    expect(await applies()).toBe(false);
+    expect(await applies(claim)).toBe(false);
     expect(await quiet(() => retireRule(engine, id))).toEqual({ retired: true, rule_id: id, unchanged: true });
   });
 
@@ -100,7 +100,7 @@ for (const kind of testBackends()) describe(`rules retire ends the fact saved wi
     expect(await facts(claim)).toEqual([[slug, false], [`${slug}-copy`, true]]);
     expect(await row(slug)).toContain(`~~${claim}~~`);
     expect(await row(`${slug}-copy`)).not.toContain('~~');
-    expect(await applies()).toBe(false);
+    expect(await applies(claim)).toBe(false);
   });
 
   test('running it again ends the fact an earlier failed run left active', async () => {
@@ -109,17 +109,17 @@ for (const kind of testBackends()) describe(`rules retire ends the fact saved wi
     await managed(false);
     await engine.executeRaw("UPDATE pages SET frontmatter=jsonb_set(frontmatter,'{status}','\"retired\"') WHERE id=$1", [page.id]);
     await managed(true);
-    expect(await applies()).toBe(true);
+    expect(await applies(claim)).toBe(true);
     expect(await quiet(() => retireRule(engine, id))).toMatchObject({ retired: true, unchanged: true, withdrawn_fact_ids: [expect.any(Number)] });
     expect(await facts(claim)).toEqual([[slug, false]]);
-    expect(await applies()).toBe(false);
+    expect(await applies(claim)).toBe(false);
   });
 
   test('without managed writes it works as before', async () => {
     const { claim, slug, id } = await savedRule({ managed: false });
     expect(await quiet(() => retireRule(engine, id))).toMatchObject({ retired: true, withdrawn_fact_ids: [expect.any(Number)] });
     expect(await facts(claim)).toEqual([[slug, false]]);
-    expect(await applies()).toBe(false);
+    expect(await applies(claim)).toBe(false);
   });
 
   for (const copy of [false, true]) test(`while enforcement is on the owner lets the saved rule go too, or nothing changes (${copy ? 'shared words' : 'own words'})`, async () => {
@@ -148,7 +148,7 @@ for (const kind of testBackends()) describe(`rules retire ends the fact saved wi
     } finally { forget.handler = handler; }
     expect(await facts(claim)).toEqual([[slug, true]]);
     expect(await quiet(() => retireRule(engine, id))).toMatchObject({ unchanged: true, withdrawn_fact_ids: [expect.any(Number)] });
-    expect(await applies()).toBe(false);
+    expect(await applies(claim)).toBe(false);
   });
 });
 
