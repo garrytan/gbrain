@@ -53,6 +53,7 @@ import { importFromFile } from '../src/core/import-file.ts';
 import { protectedDbOnlySlugCollisionOwner } from '../src/core/import-identity.ts';
 import { readPageBodyPolicy } from '../src/core/page-body/limits.ts';
 import { readersAllow } from '../src/core/access/principals.ts';
+import { PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 import { isImportDbOnlySlug } from '../src/core/persistence/source-storage.ts';
 import { writeLabelFile } from '../src/core/repair/label-write.ts';
 import { hasUnresolvedDbOnlyDeclaration, loadStorageConfig, storageWriteVerdict } from '../src/core/storage-config.ts';
@@ -4001,5 +4002,596 @@ for (const backend of testBackends()) {
         await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/a', source_id: sourceId })).rejects.toThrow('Page not found');
       }
     }, 150_000);
+    test('Pass 10 P9-OV-1: disappearing db_only page never grants readable_by to or hides an unrelated new page added in the same commit', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
+
+      // 1) Disappearing readable_by page + unrelated new note in SAME commit: unrelated note must NOT inherit bob-example grant.
+      for (const full of [false, true]) {
+        const { sourceId, repo, home } = await makeClassicSource(`p10-ov1-no-grant-${full}`);
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/secret-bob.md', 'Bob Meeting', '', 'Confidential alpha discussion for acme-example quarter one.');
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/secret-bob.md');
+        commitAll(repo, 'seed bob note');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(
+          `UPDATE pages SET frontmatter = frontmatter || '{"readable_by":["member:bob-example"]}'::jsonb WHERE source_id = $1 AND slug = 'meetings/secret-bob'`,
+          [sourceId],
+        );
+
+        git(repo, 'rm', '-q', 'meetings/secret-bob.md');
+        writeMd(repo, 'meetings/unrelated-note.md', 'Unrelated Garden Log', '', 'Completely unrelated gardening notes about tomatoes and basil.');
+        git(repo, 'add', '-f', 'meetings/unrelated-note.md');
+        commitAll(repo, 'remove bob note and add unrelated note');
+        await runClassicSync(home, { repoPath: repo, sourceId, full });
+
+        const unrelated = await engine.getPage('meetings/unrelated-note', { sourceId });
+        expect(unrelated).not.toBeNull();
+        expect(unrelated?.frontmatter?.readable_by).toBeUndefined();
+        expect(unrelated?.frontmatter?.visibility).toBeUndefined();
+      }
+
+      // 2) Disappearing visibility:private page + unrelated public note in SAME commit: unrelated note stays remotely readable.
+      for (const full of [false, true]) {
+        const { sourceId, repo, home } = await makeClassicSource(`p10-ov1-no-hide-${full}`);
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/priv-old.md', 'Old Private', '', 'Highly confidential board memo about fund-a projections.');
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/priv-old.md');
+        commitAll(repo, 'seed priv');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(
+          `UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/priv-old'`,
+          [sourceId],
+        );
+
+        git(repo, 'rm', '-q', 'meetings/priv-old.md');
+        writeMd(repo, 'meetings/public-new.md', 'Public Changelog', '', 'Public release notes describing bicycle routes across oakland.');
+        git(repo, 'add', '-f', 'meetings/public-new.md');
+        commitAll(repo, 'remove priv and add unrelated public');
+        await runClassicSync(home, { repoPath: repo, sourceId, full });
+
+        const pub = await operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/public-new', source_id: sourceId }) as { compiled_truth?: string };
+        expect(pub.compiled_truth).toContain('bicycle routes');
+      }
+    }, 150_000);
+
+    test('Pass 10 P9-OV-2 + P7-OV-B1: non-vacated copy across batches on --full, tracked M+A with --working-tree, and unstaged move to untracked file keep privacy', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
+      const body = Array.from({ length: 12 }, (_, i) => `Private confidential line ${i} for acme-example.`).join('\n');
+
+      // 1) --full across batches: commit a->b, untrack but keep/edit b, stage identical c -> c must stay private.
+      {
+        const { sourceId, repo, home } = await makeClassicSource('p10-ov2-full-copy');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/a.md', 'Alpha Priv', '', body);
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+        commitAll(repo, 'seed a');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+        commitAll(repo, 'commit a->b');
+        copyFileSync(join(repo, 'meetings/b.md'), join(repo, 'meetings/c.md'));
+        git(repo, 'rm', '--cached', '-q', 'meetings/b.md');
+        writeMd(repo, 'meetings/b.md', 'Alpha Priv Edited', '', `${body}\nEdited local copy at b.`);
+        git(repo, 'add', '-f', 'meetings/c.md');
+
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/c', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+
+      // 2) Tracked M b + A c with --working-tree after committed a->b -> c must stay private.
+      {
+        const { sourceId, repo, home } = await makeClassicSource('p10-ov2-wt-tracked-ma');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/a.md', 'Tracked Copy', '', body);
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+        commitAll(repo, 'seed a');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+        commitAll(repo, 'commit a->b');
+        copyFileSync(join(repo, 'meetings/b.md'), join(repo, 'meetings/c.md'));
+        writeMd(repo, 'meetings/b.md', 'Tracked Copy Edited', '', `${body}\nEdited b.`);
+        git(repo, 'add', '-f', 'meetings/b.md', 'meetings/c.md');
+
+        await runClassicSync(home, { repoPath: repo, sourceId, workingTree: true });
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/c', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+
+      // 3) Plain unstaged move to untracked c on --full -> a moves to c keeping page ID and privacy.
+      {
+        const { sourceId, repo, home } = await makeClassicSource('p10-ov2-untracked');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/a.md', 'Unstaged Move', '', body);
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+        commitAll(repo, 'seed a');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+        const [orig] = await engine.executeRaw<{ id: number | string }>(`SELECT id FROM pages WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        renameSync(join(repo, 'meetings/a.md'), join(repo, 'meetings/c.md'));
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+
+        const [rowC] = await engine.executeRaw<{ id: number | string; vis: string | null }>(
+          `SELECT id, frontmatter->>'visibility' AS vis FROM pages WHERE source_id = $1 AND slug = 'meetings/c' AND deleted_at IS NULL`,
+          [sourceId],
+        );
+        expect(Number(rowC?.id)).toBe(Number(orig!.id));
+        expect(rowC?.vis).toBe('private');
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/c', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+    }, 150_000);
+
+    test('Pass 10 P9-OV-3 + P9-OV-4 + P8-RT-2 + P8-RT-4 + RT9-4: Unicode 64 KiB byte cap, cross-paired ties, incremental replaced-file downgrade, and swaps keep privacy', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
+
+      // 1) P9-OV-3: Unicode >64 KiB bytes / <64K UTF-16 code units copy+edit keeps c private.
+      {
+        const { sourceId, repo, home } = await makeClassicSource('p10-ov3-unicode-64k');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        const cjkBody = '漢字仮 '.repeat(6500) + 'z '.repeat(18000);
+        writeMd(repo, 'meetings/u.md', 'Unicode Secret', '', cjkBody);
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/u.md');
+        commitAll(repo, 'seed unicode');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/u'`, [sourceId]);
+
+        copyFileSync(join(repo, 'meetings/u.md'), join(repo, 'meetings/u-copy.md'));
+        writeMd(repo, 'meetings/u.md', 'Unicode Secret', '', `${cjkBody} extra`);
+        git(repo, 'add', '-f', 'meetings/u.md', 'meetings/u-copy.md');
+        commitAll(repo, 'copy unicode and edit original');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/u-copy', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+
+      // 2) P9-OV-4: Cross-paired tie (M b, M d identical old/new + R075 a->c) never publishes private text at c, b, or d.
+      for (const full of [false, true]) {
+        const { sourceId, repo, home } = await makeClassicSource(`p10-ov4-cross-tie-${full}`);
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        const hdr = 'Common Header\nLine one shared\nLine two shared\nLine three shared\n';
+        writeMd(repo, 'meetings/a.md', 'Doc', '', `${hdr}SECRET_ALPHA_TEXT`);
+        writeMd(repo, 'meetings/b.md', 'Doc', '', `${hdr}SECRET_BETA_TEXT`);
+        writeMd(repo, 'meetings/d.md', 'Doc', '', `${hdr}SECRET_BETA_TEXT`);
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md', 'meetings/b.md', 'meetings/d.md');
+        commitAll(repo, 'seed cross tie');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug IN ('meetings/a','meetings/b')`, [sourceId]);
+
+        git(repo, 'rm', '-q', 'meetings/a.md');
+        writeMd(repo, 'meetings/b.md', 'Doc', '', `${hdr}SECRET_ALPHA_TEXT`);
+        writeMd(repo, 'meetings/d.md', 'Doc', '', `${hdr}SECRET_ALPHA_TEXT`);
+        writeMd(repo, 'meetings/c.md', 'Doc', '', `${hdr}SECRET_BETA_TEXT`);
+        git(repo, 'add', '-f', 'meetings/b.md', 'meetings/d.md', 'meetings/c.md');
+        commitAll(repo, 'cross-paired tie');
+        await runClassicSync(home, { repoPath: repo, sourceId, full });
+
+        // c must NOT be published remotely (held ambiguous); public d must NOT be overwritten with private a's SECRET_ALPHA_TEXT.
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/c', source_id: sourceId })).rejects.toThrow('Page not found');
+        const gotD = await operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/d', source_id: sourceId }).catch(() => null) as { compiled_truth?: string } | null;
+        if (gotD?.compiled_truth) expect(gotD.compiled_truth).not.toContain('SECRET_ALPHA_TEXT');
+      }
+
+      // 3) RT9-4a: Incremental git mv -f a c + edit + changed title onto existing public c keeps c private.
+      {
+        const { sourceId, repo, home } = await makeClassicSource('p10-rt4-inc-repl');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        const body = Array.from({ length: 10 }, (_, i) => `Private secret line ${i} from alpha.`).join('\n');
+        writeMd(repo, 'meetings/a.md', 'Alpha Title', '', body);
+        writeMd(repo, 'meetings/c.md', 'Public C', '', 'Public text originally at c.');
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md', 'meetings/c.md');
+        commitAll(repo, 'seed a and c');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        git(repo, 'mv', '-f', 'meetings/a.md', 'meetings/c.md');
+        writeMd(repo, 'meetings/c.md', 'Completely Different Title', '', `${body}\nAppended secret line.`);
+        git(repo, 'add', '-f', 'meetings/c.md');
+        commitAll(repo, 'replace c with edited a');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/c', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+
+      // 4) RT9-4b: Plain swap a <-> b (small AND large, incremental AND full) never publishes private a.
+      for (const size of ['small', 'large'] as const) {
+        for (const full of [false, true]) {
+          const { sourceId, repo, home } = await makeClassicSource(`p10-rt4-swap-${size}-${full}`);
+          writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+          const aBody = size === 'small' ? 'SECRET_ALPHA_SMALL_PAYLOAD one two three.' : Array.from({ length: 20 }, (_, i) => `SECRET_ALPHA_LARGE line ${i} confidential.`).join('\n');
+          const bBody = size === 'small' ? 'PUBLIC_BETA_SMALL_PAYLOAD four five six.' : Array.from({ length: 20 }, (_, i) => `PUBLIC_BETA_LARGE line ${i} ordinary.`).join('\n');
+          writeMd(repo, 'meetings/a.md', 'Alpha Swap', '', aBody);
+          writeMd(repo, 'meetings/b.md', 'Beta Swap', '', bBody);
+          git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md', 'meetings/b.md');
+          commitAll(repo, 'seed swap');
+          await runClassicSync(home, { repoPath: repo, sourceId });
+          await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+          writeMd(repo, 'meetings/a.md', 'Beta Swap', '', bBody);
+          writeMd(repo, 'meetings/b.md', 'Alpha Swap', '', aBody);
+          git(repo, 'add', '-f', 'meetings/a.md', 'meetings/b.md');
+          commitAll(repo, 'swap a and b');
+          await runClassicSync(home, { repoPath: repo, sourceId, full });
+
+          const gotB = await operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/b', source_id: sourceId }).catch(() => null) as { compiled_truth?: string } | null;
+          if (gotB?.compiled_truth) expect(gotB.compiled_truth).not.toContain('SECRET_ALPHA');
+        }
+      }
+    }, 150_000);
+
+    test('Pass 10 P9-RT-1 + P8-OV-9: renaming a held live_destination or ambiguous tie file keeps it held and never publishes private text', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
+
+      // 1) Live collision a->b (held) then git mv b c: public b stays intact, c is held and NOT remotely readable.
+      for (const full of [false, true]) {
+        const { sourceId, repo, home } = await makeClassicSource(`p10-rt1-live-${full}`);
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/a.md', 'Priv A', '', 'SECRET_FROM_A_PAYLOAD');
+        writeMd(repo, 'meetings/b.md', 'Pub B', '', 'ORIGINAL_PUBLIC_B_TEXT');
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md', 'meetings/b.md');
+        commitAll(repo, 'seed a and b');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        git(repo, 'rm', '-q', 'meetings/b.md');
+        git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+        commitAll(repo, 'collide a onto b');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        git(repo, 'mv', 'meetings/b.md', 'meetings/c.md');
+        commitAll(repo, 'rename held b to c');
+        await runClassicSync(home, { repoPath: repo, sourceId, full });
+
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/c', source_id: sourceId })).rejects.toThrow('Page not found');
+        const pubB = await operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/b', source_id: sourceId }) as { compiled_truth?: string };
+        expect(pubB.compiled_truth).toContain('ORIGINAL_PUBLIC_B_TEXT');
+        expect(pubB.compiled_truth).not.toContain('SECRET_FROM_A_PAYLOAD');
+        const holdsAfter = await readGitSourceHolds(engine, { sourceIds: [sourceId] });
+        expect((holdsAfter[0]?.holds ?? []).some(h => h.path === 'meetings/c.md')).toBe(true);
+      }
+
+      // 2) Ambiguous tie t1(private)/t2(public)->m, then git mv m n: n stays held and NOT remotely readable.
+      for (const full of [false, true]) {
+        const { sourceId, repo, home } = await makeClassicSource(`p10-rt1-rename-tie-${full}`);
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/t1.md', 'Tie', '', 'red orange yellow green blue indigo violet SECRET_TIE_ONE');
+        writeMd(repo, 'meetings/t2.md', 'Tie', '', 'red orange yellow green blue indigo violet PUBLIC_TIE_TWO');
+        writeMd(repo, 'meetings/m.md', 'Dest', '', 'north south east west up down left right initial');
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/t1.md', 'meetings/t2.md', 'meetings/m.md');
+        commitAll(repo, 'seed tie');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/t1'`, [sourceId]);
+
+        git(repo, 'rm', '-q', 'meetings/t1.md', 'meetings/t2.md');
+        writeMd(repo, 'meetings/m.md', 'Tie', '', 'red orange yellow green blue indigo violet SHARED_SECRET_THREE');
+        git(repo, 'add', '-f', 'meetings/m.md');
+        commitAll(repo, 'tie onto m');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        git(repo, 'mv', 'meetings/m.md', 'meetings/n.md');
+        commitAll(repo, 'move held m to n');
+        await runClassicSync(home, { repoPath: repo, sourceId, full });
+
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/n', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+    }, 150_000);
+
+    test('Pass 10 P9-RT-2 + P8-RT-5: deleting one tied origin or deleting live_destination origin without editing file never publishes private text', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
+
+      // 1) Multi-origin private tie t1/t2 -> m (public): soft-delete the recorded origin first, then the other; m must NEVER publish private text.
+      for (const full of [false, true]) {
+        const { sourceId, repo, home } = await makeClassicSource(`p10-rt2-tie-${full}`);
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/t1.md', 'Tie', '', 'alpha beta gamma delta epsilon zeta eta SECRET_T1');
+        writeMd(repo, 'meetings/t2.md', 'Tie', '', 'alpha beta gamma delta epsilon zeta eta SECRET_T2');
+        writeMd(repo, 'meetings/m.md', 'Public M', '', 'north south east west up down left right ORIGINAL_M');
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/t1.md', 'meetings/t2.md', 'meetings/m.md');
+        commitAll(repo, 'seed ties');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug IN ('meetings/t1','meetings/t2')`, [sourceId]);
+
+        git(repo, 'rm', '-q', 'meetings/t1.md', 'meetings/t2.md');
+        writeMd(repo, 'meetings/m.md', 'Tie', '', 'alpha beta gamma delta epsilon zeta eta SECRET_MERGED');
+        git(repo, 'add', '-f', 'meetings/m.md');
+        commitAll(repo, 'ambiguous tie onto public m');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        const holdsInit = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? [];
+        const mHold = holdsInit.find(h => h.path === 'meetings/m.md');
+        expect(mHold).toBeDefined();
+        const recordedSlug = mHold?.meta.rename_from?.slug ?? 'meetings/t2';
+        const otherSlug = recordedSlug === 'meetings/t1' ? 'meetings/t2' : 'meetings/t1';
+
+        // Delete the recorded origin and trigger a sync (with an unrelated ping commit for incremental) -> other origin is still live, so m stays protected!
+        await engine.deletePage(recordedSlug, { sourceId });
+        writeMd(repo, 'notes/ping-1.md', 'Ping 1', '', 'Unrelated ping 1.');
+        git(repo, 'add', '-f', 'notes/ping-1.md');
+        commitAll(repo, 'ping 1');
+        await runClassicSync(home, { repoPath: repo, sourceId, full });
+        const gotM1 = await operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/m', source_id: sourceId }).catch(() => null) as { compiled_truth?: string } | null;
+        if (gotM1?.compiled_truth) expect(gotM1.compiled_truth).not.toContain('SECRET_MERGED');
+
+        // Delete the second origin too -> even when all tied origins are soft-deleted, m must NEVER publish SECRET_MERGED!
+        await engine.deletePage(otherSlug, { sourceId });
+        writeMd(repo, 'notes/ping-2.md', 'Ping 2', '', 'Unrelated ping 2.');
+        git(repo, 'add', '-f', 'notes/ping-2.md');
+        commitAll(repo, 'ping 2');
+        await runClassicSync(home, { repoPath: repo, sourceId, full });
+        const gotM2 = await operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/m', source_id: sourceId }).catch(() => null) as { compiled_truth?: string } | null;
+        if (gotM2?.compiled_truth) expect(gotM2.compiled_truth).not.toContain('SECRET_MERGED');
+      }
+
+      // 2) Live collision a(private)->b(public): soft-delete a WITHOUT editing b -> public b is NOT overwritten with private a.
+      for (const full of [false, true]) {
+        const { sourceId, repo, home } = await makeClassicSource(`p10-rt2-uned-${full}`);
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/a.md', 'Priv A', '', 'SECRET_A_UNEDITED');
+        writeMd(repo, 'meetings/b.md', 'Pub B', '', 'ORIGINAL_B_KEPT');
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md', 'meetings/b.md');
+        commitAll(repo, 'seed');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        git(repo, 'rm', '-q', 'meetings/b.md');
+        git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+        commitAll(repo, 'collide a onto b');
+        await runClassicSync(home, { repoPath: repo, sourceId, full });
+
+        await engine.deletePage('meetings/a', { sourceId });
+        writeMd(repo, 'notes/ping-b.md', 'Ping B', '', 'Unrelated ping b.');
+        git(repo, 'add', '-f', 'notes/ping-b.md');
+        commitAll(repo, 'ping b');
+        await runClassicSync(home, { repoPath: repo, sourceId, full });
+
+        const gotB = await operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/b', source_id: sourceId }).catch(() => null) as { compiled_truth?: string } | null;
+        if (gotB?.compiled_truth) {
+          expect(gotB.compiled_truth).not.toContain('SECRET_A_UNEDITED');
+          expect(gotB.compiled_truth).toContain('ORIGINAL_B_KEPT');
+        }
+      }
+    }, 150_000);
+
+    test('Pass 10 P9-RT-3 + P8-OV-7: --exclude preserves existing holds on incremental sync and retains fresh/chained rename protection for the next unexcluded sync', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
+      const body = Array.from({ length: 10 }, (_, i) => `Private excluded note line ${i} for acme-example.`).join('\n');
+
+      // 1) Existing a->b storage hold + incremental sync --exclude meetings/b.md -> hold preserved; later sync moves a->b keeping private.
+      {
+        const { sourceId, repo, home } = await makeClassicSource('p10-rt3-inc-exc');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/a.md', 'Inc Exc Hold', '', body);
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+        commitAll(repo, 'seed');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n  db_tracked:\n    - meetings/\n');
+        git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+        commitAll(repo, 'invalid config move');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        commitAll(repo, 'fix config');
+        await runClassicSync(home, { repoPath: repo, sourceId, exclude: ['meetings/b.md'] });
+        const holdsAfterExc = await readGitSourceHolds(engine, { sourceIds: [sourceId] });
+        expect((holdsAfterExc[0]?.holds ?? []).some(h => h.path === 'meetings/b.md')).toBe(true);
+
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/b', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+
+      // 2) Fresh git mv a b + sync --exclude meetings/b.md (incremental AND full), then unexcluded sync --full -> b stays private.
+      for (const full of [false, true]) {
+        const { sourceId, repo, home } = await makeClassicSource(`p10-rt3-fresh-exclude-${full}`);
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/a.md', 'Fresh Exc', '', body);
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+        commitAll(repo, 'seed');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+        const [orig] = await engine.executeRaw<{ id: number | string }>(`SELECT id FROM pages WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+        commitAll(repo, 'move a->b');
+        await runClassicSync(home, { repoPath: repo, sourceId, full, exclude: ['meetings/b.md'] });
+        expect(await liveSlugs(engine, sourceId)).not.toContain('meetings/b');
+
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+        const [rowB] = await engine.executeRaw<{ id: number | string; vis: string | null }>(
+          `SELECT id, frontmatter->>'visibility' AS vis FROM pages WHERE source_id = $1 AND slug = 'meetings/b' AND deleted_at IS NULL`,
+          [sourceId],
+        );
+        expect(Number(rowB?.id)).toBe(Number(orig!.id));
+        expect(rowB?.vis).toBe('private');
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/b', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+
+      // 3) Chained existing hold a->b, fix config, commit b->c, sync --exclude c, then edit c + sync -> c keeps a's page ID & privacy.
+      {
+        const { sourceId, repo, home } = await makeClassicSource('p10-rt3-chained-exclude');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/a.md', 'Chain Exc', '', body);
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+        commitAll(repo, 'seed');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n  db_tracked:\n    - meetings/\n');
+        git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+        commitAll(repo, 'invalid config a->b');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        git(repo, 'mv', 'meetings/b.md', 'meetings/c.md');
+        commitAll(repo, 'fix config and move b->c');
+        await runClassicSync(home, { repoPath: repo, sourceId, exclude: ['meetings/c.md'] });
+
+        writeMd(repo, 'meetings/c.md', 'Chain Exc', '', `${body}\nMinor edit at c.`);
+        git(repo, 'add', '-f', 'meetings/c.md');
+        commitAll(repo, 'edit c');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/c', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+    }, 150_000);
+
+    test('Pass 10 P9-RT-5 + P9-OV-9 + P9-OV-10 + P7-OV-B2 + P7-OV-B3: sync.holds=fail never auto-skips protected collisions, full replay noop checks DB revision, and unreadable-tree exit keeps failed-chain holds', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
+      const body = Array.from({ length: 10 }, (_, i) => `Protected body line ${i} for acme-example.`).join('\n');
+
+      // 1) P9-RT-5: sync.holds=fail on live_destination must NEVER auto-skip after 5 syncs or bypass via --skip-failed.
+      await engine.setConfig('sync.holds', 'fail');
+      try {
+        const { sourceId, repo, home } = await makeClassicSource('p10-rt5-no-autoskip');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/a.md', 'Priv A', '', 'SECRET_NO_AUTOSKIP');
+        writeMd(repo, 'meetings/b.md', 'Pub B', '', 'PUBLIC_B_INTACT');
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md', 'meetings/b.md');
+        commitAll(repo, 'seed');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        git(repo, 'rm', '-q', 'meetings/b.md');
+        git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+        commitAll(repo, 'collide a onto b');
+
+        for (let i = 0; i < 4; i++) {
+          const r = await runClassicSync(home, { repoPath: repo, sourceId });
+          expect(r.status).toBe('blocked_by_failures');
+        }
+        const skipped = await runClassicSync(home, { repoPath: repo, sourceId, skipFailed: true });
+        expect(skipped.status).toBe('blocked_by_failures');
+
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+        const pubB = await operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/b', source_id: sourceId }) as { compiled_truth?: string };
+        expect(pubB.compiled_truth).toContain('PUBLIC_B_INTACT');
+        expect(pubB.compiled_truth).not.toContain('SECRET_NO_AUTOSKIP');
+      } finally {
+        await engine.executeRaw(`DELETE FROM config WHERE key = 'sync.holds'`);
+      }
+
+      // 2) P9-OV-9: interrupted full replay moves a->b, user edits b in DB before retry -> retry must NOT overwrite newer DB edit.
+      await engine.setConfig('sync.holds', 'fail');
+      try {
+        const { sourceId, repo, home } = await makeClassicSource('p10-ov9-noop-revision');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/a.md', 'Rev Guard', '', body);
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+        commitAll(repo, 'seed');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+        writeFileSync(join(repo, 'broken.md'), '---\ntitle: [unclosed\n---\nBody\n');
+        git(repo, 'add', '-f', 'broken.md');
+        commitAll(repo, 'valid move plus broken file');
+        const firstTry = await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+        expect(firstTry.status).toBe('blocked_by_failures');
+
+        // Edit b in DB (bumps knowledge_revision and changes compiled_truth) before fixing broken.md and retrying.
+        await engine.executeRaw(
+          `UPDATE pages SET compiled_truth = 'NEWER_DB_EDIT_MUST_SURVIVE', knowledge_revision = gen_random_uuid() WHERE source_id = $1 AND slug = 'meetings/b'`,
+          [sourceId],
+        );
+        writeMd(repo, 'broken.md', 'Fixed Broken', '', 'Fixed body.');
+        git(repo, 'add', '-f', 'broken.md');
+        commitAll(repo, 'fix broken');
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+
+        const [rowB] = await engine.executeRaw<{ compiled_truth: string }>(
+          `SELECT compiled_truth FROM pages WHERE source_id = $1 AND slug = 'meetings/b' AND deleted_at IS NULL`,
+          [sourceId],
+        );
+        expect(rowB?.compiled_truth).toContain('NEWER_DB_EDIT_MUST_SURVIVE');
+      } finally {
+        await engine.executeRaw(`DELETE FROM config WHERE key = 'sync.holds'`);
+      }
+
+      // 3) P9-OV-10: unreadable-tree partial exit must NOT clear a failed chain's missing held origin b.
+      if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+        const { sourceId, repo, home } = await makeClassicSource('p10-ov10-unr-hold');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        writeMd(repo, 'meetings/a.md', 'Chain Partial', '', body);
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+        commitAll(repo, 'seed');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n  db_tracked:\n    - meetings/\n');
+        git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+        commitAll(repo, 'invalid config a->b');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        git(repo, 'mv', 'meetings/b.md', 'meetings/c.md');
+        commitAll(repo, 'move held b->c while invalid');
+        const unreadableDir = join(repo, 'locked-dir');
+        mkdirSync(unreadableDir, { recursive: true });
+        writeFileSync(join(unreadableDir, 'x.md'), '# Locked\n');
+        chmodSync(unreadableDir, 0o000);
+        try {
+          await engine.setConfig('sync.holds', 'fail');
+          const partialRes = await runClassicSync(home, { repoPath: repo, sourceId, workingTree: true });
+          expect(partialRes.status).toBe('partial');
+          const holdsAfter = await readGitSourceHolds(engine, { sourceIds: [sourceId] });
+          expect((holdsAfter[0]?.holds ?? []).some(h => h.path === 'meetings/b.md')).toBe(true);
+        } finally {
+          chmodSync(unreadableDir, 0o755);
+          await engine.executeRaw(`DELETE FROM config WHERE key = 'sync.holds'`);
+        }
+      }
+    }, 150_000);
+
+    test('Pass 10 P9-OV-11 + P9-RT-6: streamed Markdown preserves inherited db_only privacy labels and pruned bookmark commit keeps moved private page protected', async () => {
+      const remoteOf = (sid: string) => ({ engine, remote: true, localFederatedSourceIds: [sid] }) as unknown as OperationContext;
+
+      // 1) P9-OV-11: streamed Markdown (> PAGE_MAX_BYTES with pages.segmented_storage=on) inherits private label from deleted origin.
+      const prevSeg = await engine.getConfig('pages.segmented_storage');
+      await engine.setConfig('pages.segmented_storage', 'on');
+      try {
+        const { sourceId, repo, home } = await makeClassicSource('p10-ov11-streamed-md');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        const secretHead = Array.from({ length: 20 }, (_, i) => `Confidential executive briefing paragraph ${i} for acme-example.`).join('\n');
+        writeMd(repo, 'meetings/a.md', 'Executive Briefing', '', secretHead);
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+        commitAll(repo, 'seed streamed source');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        // Delete a.md and add big-b.md > PAGE_MAX_BYTES containing secretHead at the start (diff is D+A because file expanded >24 MiB).
+        git(repo, 'rm', '-q', 'meetings/a.md');
+        const padLine = 'Detailed meeting archive paragraph describing quarterly engineering milestones and operational notes for acme-example.\n';
+        const bigBody = `${secretHead}\n\n` + padLine.repeat(Math.ceil((PAGE_MAX_BYTES + 65536) / Buffer.byteLength(padLine)));
+        writeMd(repo, 'meetings/big-b.md', 'Expanded Briefing', '', bigBody);
+        git(repo, 'add', '-f', 'meetings/big-b.md');
+        commitAll(repo, 'replace a with streamed >24 MiB big-b');
+        await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/big-b', source_id: sourceId })).rejects.toThrow('Page not found');
+      } finally {
+        if (prevSeg !== null && prevSeg !== undefined) await engine.setConfig('pages.segmented_storage', String(prevSeg));
+        else await engine.executeRaw(`DELETE FROM config WHERE key = 'pages.segmented_storage'`);
+      }
+
+      // 2) P9-RT-6: pruned/amended old bookmark commit (unreachable last_commit) still keeps moved no-ID private page protected in both incremental and full sync.
+      for (const full of [false, true]) {
+        const { sourceId, repo, home } = await makeClassicSource(`p10-rt6-pruned-${full}`);
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+        const body = Array.from({ length: 12 }, (_, i) => `Pruned anchor confidential line ${i} for acme-example.`).join('\n');
+        writeMd(repo, 'meetings/a.md', 'Pruned Secret', '', body);
+        git(repo, 'add', '-f', 'gbrain.yml', 'meetings/a.md');
+        commitAll(repo, 'seed pruned');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/a'`, [sourceId]);
+
+        git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+        git(repo, 'commit', '--amend', '-m', 'amended commit dropping old anchor');
+        git(repo, 'reflog', 'expire', '--expire=now', '--all');
+        git(repo, 'gc', '--prune=now');
+
+        await runClassicSync(home, { repoPath: repo, sourceId, full });
+        await expect(operationsByName.get_page.handler(remoteOf(sourceId), { slug: 'meetings/b', source_id: sourceId })).rejects.toThrow('Page not found');
+      }
+    }, 180_000);
   });
 }

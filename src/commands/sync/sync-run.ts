@@ -92,7 +92,7 @@ export interface SyncPlan {
   /** #13034/#8007: removed paths kept in preflight because gbrain.yml is invalid/ambiguous. */
   readonly storageInvalidKeptCount: number;
   /** #13034: storage_invalid renames that could not be durably held (e.g. sync.holds=fail) and must block anchor advance. */
-  readonly storageInvalidFailures?: ReadonlyArray<{ path: string; error: string; storageInvalid?: boolean }>;
+  readonly storageInvalidFailures?: ReadonlyArray<{ path: string; error: string; storageInvalid?: boolean; noAutoSkip?: boolean }>;
   /** #13056: canonical-DB chunker-upgrade re-chunk results carried into incremental finalization when incremental work also ran. */
   readonly upgradeRechunk?: import('./rechunk.ts').ChunkerUpgradeRechunkSummary;
 }

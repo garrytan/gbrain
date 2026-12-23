@@ -20,6 +20,7 @@ import { currentCompanyBrainSync } from '../../core/company-brain/profile.ts';
 import { RECOVERY_VERSION } from '../../core/frontmatter-recovery.ts';
 import { importSizeLimit, contentRefusalFromReceipt, isContentRefusal, type ContentRefusal } from '../../core/import-screen.ts';
 import { slugConflictHoldMessage, type ImportResult } from '../../core/import-file.ts';
+import { isRestrictedFrontmatter, mergeStrictestAccessLabels } from '../../core/import-identity.ts';
 import { FrontmatterLanguageError } from '../../core/data-frontmatter.ts';
 import { classifyImportHold, parseMarkdown, sourceGitScope } from '../../core/markdown.ts';
 import { noncanonicalPrivateHold } from '../../core/persistence/visibility-request.ts';
@@ -65,6 +66,8 @@ export interface LegacyHolds {
   readonly carriedRenames: Map<string, SyncRename>;
   /** Intermediate held path `b` superseded by chained destination `c`, cleared only after `c` succeeds. */
   readonly carriedFrom: Map<string, string>;
+  /** Accumulated candidate rename origins recorded for a path during this run (for multi-origin ties). */
+  readonly recordedOrigins: Map<string, SyncRename[]>;
   readonly retryPaths: ReadonlySet<string>;
   /** Held paths this run re-screens though Git did not touch them. */
   readonly rescreen: string[];
@@ -93,7 +96,7 @@ export async function openLegacyHolds(engine: BrainEngine, sourceId: string | un
   const retry = await readGitHoldRetryPaths(engine, id, row.incarnation);
   return {
     sourceId: id, incarnation: row.incarnation, runId: `legacy-${randomUUID()}`, observedAt: new Date().toISOString(), policy,
-    active: policy.mode === 'hold', existing: new Map((listed[0]?.holds ?? []).map(record => [record.path, record])), retryPaths: new Set(retry), undone: new Set(), carriedRenames: new Map(), carriedFrom: new Map(),
+    active: policy.mode === 'hold', existing: new Map((listed[0]?.holds ?? []).map(record => [record.path, record])), retryPaths: new Set(retry), undone: new Set(), carriedRenames: new Map(), carriedFrom: new Map(), recordedOrigins: new Map(),
     rescreen: [], gone: [], retryTaken: [], heldPaths: [], recoveredPaths: [], counts: { screened: 0, commentValues: 0 }, fences: importFenceTally(id),
   };
 }
@@ -188,7 +191,7 @@ export function planHoldRescreen(holds: LegacyHolds, input: { root: string; gitR
       continue;
     }
     if (!holds.active) continue;
-    const due = holdRescreenDue(record, holds.retryPaths.has(path)) || currentVersion(filePath) !== record.upstream_version;
+    const due = holdRescreenDue(record, holds.retryPaths.has(path)) || record.meta.key === 'excluded_rename' || currentVersion(filePath) !== record.upstream_version;
     if (!due) continue;
     holds.rescreen.push(path);
     if (holds.retryPaths.has(path)) holds.retryTaken.push(path);
@@ -234,12 +237,40 @@ export function legacyRefusal(result: Pick<ImportResult, 'status' | 'error' | 'r
 }
 
 /** Records a hold for `path` (keeping a pending rename's identity) and reports it on stderr. */
+/** Deduplicated candidate origins recorded on a hold (primary rename_from plus any tied rename_origins). */
+export function allHoldOrigins(record: GitHoldRecord | undefined, extra?: ReadonlyArray<SyncRename>): SyncRename[] {
+  const seen = new Set<number>();
+  const out: SyncRename[] = [];
+  const add = (o: SyncRename | undefined) => {
+    if (!o || seen.has(o.pageId)) return;
+    seen.add(o.pageId);
+    out.push(o);
+  };
+  if (record?.meta.rename_from) add(record.meta.rename_from);
+  for (const o of record?.meta.rename_origins ?? []) add(o);
+  for (const o of extra ?? []) add(o);
+  return out;
+}
+
 export async function recordLegacyHold(engine: BrainEngine, holds: LegacyHolds, input: {
   path: string; refusal: Pick<ContentRefusal, 'message' | 'key' | 'line'> & { code: GitHoldCode; reason?: GitHoldReason };
-  upstreamVersion: string | null; renameFrom?: SyncRename; replaceRenameFrom?: boolean;
+  upstreamVersion: string | null; renameFrom?: SyncRename; renameOrigins?: ReadonlyArray<SyncRename>; replaceRenameFrom?: boolean;
 }): Promise<void> {
   const { path, refusal } = input;
-  const renameFrom = input.replaceRenameFrom ? input.renameFrom : (input.renameFrom ?? holds.existing.get(path)?.meta.rename_from);
+  const existingRec = holds.existing.get(path);
+  const priorOrigins = input.replaceRenameFrom ? [] : [
+    ...(holds.recordedOrigins.get(path) ?? []),
+    ...allHoldOrigins(existingRec),
+  ];
+  const mergedOrigins: SyncRename[] = [];
+  const seenIds = new Set<number>();
+  for (const o of [...priorOrigins, ...(input.renameFrom ? [input.renameFrom] : []), ...(input.renameOrigins ?? [])]) {
+    if (!seenIds.has(o.pageId)) { seenIds.add(o.pageId); mergedOrigins.push(o); }
+  }
+  const renameFrom = input.replaceRenameFrom
+    ? (input.renameFrom ?? mergedOrigins[0])
+    : (input.renameFrom ?? existingRec?.meta.rename_from ?? mergedOrigins[0]);
+  if (mergedOrigins.length > 0) holds.recordedOrigins.set(path, mergedOrigins);
   const derived = resolveSlugForPath(path) || null;
   const [page] = renameFrom ? [] : await engine.executeRaw<{ id: number | string; slug: string }>(
     `SELECT id, slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND (source_path=$2 OR slug=$3)
@@ -249,8 +280,14 @@ export async function recordLegacyHold(engine: BrainEngine, holds: LegacyHolds, 
     slug: renameFrom?.slug ?? page?.slug ?? derived, page_id: renameFrom ? renameFrom.pageId : page ? Number(page.id) : null,
     code: refusal.code, message: refusal.message, upstream_version: input.upstreamVersion, observed_at: holds.observedAt,
     run_id: holds.runId, mode: 'legacy',
-    meta: { ...(refusal.reason ? { reason: refusal.reason } : {}), ...(refusal.key ? { key: refusal.key } : {}),
-      ...(refusal.line !== undefined ? { line: refusal.line } : {}), recovery_version: RECOVERY_VERSION, ...(renameFrom ? { rename_from: renameFrom } : {}) },
+    meta: {
+      ...(refusal.reason ? { reason: refusal.reason } : {}),
+      ...(refusal.key ? { key: refusal.key } : {}),
+      ...(refusal.line !== undefined ? { line: refusal.line } : {}),
+      recovery_version: RECOVERY_VERSION,
+      ...(renameFrom ? { rename_from: renameFrom } : {}),
+      ...(mergedOrigins.length > 1 ? { rename_origins: mergedOrigins } : {}),
+    },
   }));
   holds.heldPaths.push(path);
   serr(`  Held ${sanitizePathForDisplay(path)} (${refusal.code}${refusal.reason ? `/${refusal.reason}` : ''}): not imported, the sync continues.`);
@@ -388,29 +425,42 @@ function pageFacts(root: string, path: string): { id: unknown; title: string; te
  * held destination (`a -> b (held) -> c`) carries the original origin forward.
  */
 /** Map from active held destination path to its recorded rename origin (for identity confirmation of second renames). */
-export function heldRenameOriginsMap(holds: LegacyHolds | null | undefined): Map<string, { sourcePath: string; slug: string }> {
-  const out = new Map<string, { sourcePath: string; slug: string }>();
+export interface HeldOriginInfo {
+  readonly sourcePath: string;
+  readonly slug: string;
+  readonly originUnknown?: boolean;
+  readonly heldKey?: string;
+  readonly allOrigins?: SyncRename[];
+}
+
+export function heldRenameOriginsMap(holds: LegacyHolds | null | undefined): Map<string, HeldOriginInfo> {
+  const out = new Map<string, HeldOriginInfo>();
   if (!holds) return out;
   for (const [path, record] of holds.existing) {
-    if (record.meta.reason === 'origin_unknown') continue;
     const origin = owedRename(holds, path);
-    if (origin) out.set(path, { sourcePath: origin.sourcePath, slug: origin.slug });
+    if (!origin) continue;
+    const isUnknown = record.meta.reason === 'origin_unknown';
+    out.set(path, {
+      sourcePath: origin.sourcePath,
+      slug: origin.slug,
+      ...(isUnknown ? { originUnknown: true, heldKey: record.meta.key, allOrigins: allHoldOrigins(record) } : {}),
+    });
   }
   return out;
 }
 
 /** Extends a held-origins map with confirmed renames from an earlier batch so a subsequent batch confirms edited second legs against the live origin. */
 export function extendRenameOrigins(
-  base: ReadonlyMap<string, { sourcePath: string; slug: string }>,
+  base: ReadonlyMap<string, HeldOriginInfo>,
   renames: ReadonlyArray<{ readonly from: string; readonly to: string }>,
   sourcePathOf: (path: string) => string = p => p,
-): Map<string, { sourcePath: string; slug: string }> {
+): Map<string, HeldOriginInfo> {
   const out = new Map(base);
   for (const r of renames) {
     const mf = sourcePathOf(r.from);
     const mt = sourcePathOf(r.to);
     const prev = out.get(r.from) ?? out.get(mf);
-    const origin = prev ?? { sourcePath: mf, slug: resolveSlugForPath(mf) };
+    const origin: HeldOriginInfo = prev ?? { sourcePath: mf, slug: resolveSlugForPath(mf) };
     out.set(r.to, origin);
     if (mt !== r.to) out.set(mt, origin);
   }
@@ -467,16 +517,17 @@ const UNREADABLE_RENAME = 'rename_identity_unreadable';
  * DB-only privacy labels instead of publishing unlabelled copies.
  */
 export function storageInvalidRenameFailure(
-  pair: { from: string; to: string; oldSlug?: string; reason?: 'storage_invalid' | 'origin_unknown' },
-): { path: string; error: string; storageInvalid: boolean } {
-  const isAmbiguous = pair.reason === 'origin_unknown';
-  return {
-    path: pair.to,
-    storageInvalid: !isAmbiguous,
-    error: isAmbiguous
-      ? `${pair.to} (possible rename of ${pair.oldSlug ?? pair.from}) matched multiple candidate origins equally under sync.holds=fail; disambiguate the rename or switch sync.holds to hold and sync again.`
-      : `${pair.to} (renamed from ${pair.oldSlug ?? pair.from}) could not be durably held while gbrain.yml's storage config is invalid or ambiguous about db_only (sync.holds=fail); fix gbrain.yml and sync again.`,
-  };
+  pair: { from: string; to: string; oldSlug?: string; reason?: 'storage_invalid' | 'origin_unknown' | 'ignored'; key?: string },
+): { path: string; error: string; storageInvalid: boolean; noAutoSkip: boolean } {
+  const isOrdinaryAmbiguous = pair.reason === 'origin_unknown' && pair.key !== 'live_destination';
+  const error = pair.key === 'live_destination'
+    ? `${pair.to} replaces live page ${resolveSlugForPath(pair.to) || pair.to} while protected origin ${pair.oldSlug ?? pair.from} is also live under sync.holds=fail; reconcile the collision or switch sync.holds to hold.`
+    : pair.key === 'excluded_rename'
+      ? `${pair.to} (rename of protected ${pair.oldSlug ?? pair.from}) was excluded under sync.holds=fail and cannot be durably held; sync without --exclude or switch sync.holds to hold.`
+      : isOrdinaryAmbiguous
+        ? `${pair.to} (possible rename of ${pair.oldSlug ?? pair.from}) matched multiple candidate origins equally under sync.holds=fail; disambiguate the rename or switch sync.holds to hold and sync again.`
+        : `${pair.to} (renamed from ${pair.oldSlug ?? pair.from}) could not be durably held while gbrain.yml's storage config is invalid or ambiguous about db_only (sync.holds=fail); fix gbrain.yml and sync again.`;
+  return { path: pair.to, storageInvalid: !isOrdinaryAmbiguous, noAutoSkip: true, error };
 }
 
 export async function isHeldRenameCurrent(engine: BrainEngine, sourceId: string, origin: SyncRename): Promise<boolean> {
@@ -487,27 +538,35 @@ export async function isHeldRenameCurrent(engine: BrainEngine, sourceId: string,
 export async function holdStorageInvalidRename(
   engine: BrainEngine,
   holds: LegacyHolds | null,
-  input: { root: string; from: string; to: string; oldSlug?: string; reason?: 'storage_invalid' | 'origin_unknown'; key?: string; renameFromOverride?: SyncRename },
+  input: { root: string; from: string; to: string; oldSlug?: string; reason?: 'storage_invalid' | 'origin_unknown' | 'ignored'; key?: string; renameFromOverride?: SyncRename; renameOrigins?: ReadonlyArray<SyncRename> },
 ): Promise<boolean> {
   if (!holds?.active) return false;
+  const fromRec = holds.existing.get(input.from);
   const chainedFrom = input.renameFromOverride ?? owedRename(holds, input.from);
   const existingTo = owedRename(holds, input.to);
-  const sameDestHold = existingTo && (existingTo.sourcePath === input.from || (input.oldSlug !== undefined && existingTo.slug === input.oldSlug)) ? existingTo : undefined;
+  const isMultiOriginTie = input.reason === 'origin_unknown' && input.key !== 'live_destination';
+  const sameDestHold = existingTo && (isMultiOriginTie || existingTo.sourcePath === input.from || (input.oldSlug !== undefined && existingTo.slug === input.oldSlug)) ? existingTo : undefined;
   const supersedeDest = !!(existingTo && !sameDestHold && input.from !== input.to);
   if (supersedeDest) holds.undone.add(input.to);
-  const pending = chainedFrom ?? sameDestHold ?? pendingRename(holds, input.from, input.to);
+  const pending = chainedFrom ?? (isMultiOriginTie ? undefined : sameDestHold) ?? pendingRename(holds, input.from, input.to);
   const page = pending
     ? undefined
     : input.oldSlug
       ? await currentPage(engine, holds.sourceId, { slug: input.oldSlug })
       : undefined;
   const renameFrom = pending ?? (page ? { sourcePath: input.from, slug: page.slug, pageId: page.id, revision: page.revision } : undefined);
+  const carriedOrigins = [
+    ...(fromRec && !holds.undone.has(input.from) ? allHoldOrigins(fromRec) : []),
+    ...(input.renameOrigins ?? []),
+    ...(renameFrom ? [renameFrom] : []),
+  ];
   const filePath = fileUnderRoot(input.root, input.to);
   const reason = input.reason ?? 'storage_invalid';
   await recordLegacyHold(engine, holds, {
     path: input.to,
     upstreamVersion: filePath ? currentVersion(filePath) ?? null : null,
     renameFrom,
+    renameOrigins: carriedOrigins,
     replaceRenameFrom: supersedeDest,
     refusal: {
       code: 'rename_held',
@@ -515,13 +574,16 @@ export async function holdStorageInvalidRename(
       ...(input.key ? { key: input.key } : {}),
       message: input.key === 'live_destination'
         ? `${input.to} replaces live page ${resolveSlugForPath(input.to) || input.to} while rename origin ${renameFrom?.slug ?? input.oldSlug ?? input.from} is also live; delete or rename one of them and sync again.`
-        : reason === 'origin_unknown'
-          ? `${input.to} matched multiple candidate rename origins (including ${renameFrom?.slug ?? input.oldSlug ?? input.from}); delete or rename the ambiguous origin and sync again.`
-          : `${input.to} is a rename of ${renameFrom?.slug ?? input.oldSlug ?? input.from}, and gbrain.yml's storage config is invalid or ambiguous about db_only; fix gbrain.yml and sync again.`,
+        : input.key === 'excluded_rename'
+          ? `${input.to} is a rename of protected ${renameFrom?.slug ?? input.oldSlug ?? input.from} excluded in this sync; it will move when no longer excluded.`
+          : reason === 'origin_unknown'
+            ? `${input.to} matched multiple candidate rename origins (including ${renameFrom?.slug ?? input.oldSlug ?? input.from}); resolve the ambiguous origin and sync again.`
+            : `${input.to} is a rename of ${renameFrom?.slug ?? input.oldSlug ?? input.from}, and gbrain.yml's storage config is invalid or ambiguous about db_only; fix gbrain.yml and sync again.`,
     },
   });
-  if (chainedFrom && input.from !== input.to) {
+  if ((chainedFrom || (fromRec && !holds.undone.has(input.from))) && input.from !== input.to) {
     holds.undone.add(input.from);
+    holds.carriedFrom.set(input.to, input.from);
     if (!holds.gone.includes(input.from)) holds.gone.push(input.from);
   }
   return true;
@@ -531,9 +593,9 @@ export async function holdStorageInvalidRenames(
   engine: BrainEngine,
   holds: LegacyHolds | null,
   root: string,
-  pairs: ReadonlyArray<{ from: string; to: string; oldSlug?: string; reason?: 'storage_invalid' | 'origin_unknown'; key?: string }>,
-): Promise<Array<{ path: string; error: string; storageInvalid: boolean }>> {
-  const failed: Array<{ path: string; error: string; storageInvalid: boolean }> = [];
+  pairs: ReadonlyArray<{ from: string; to: string; oldSlug?: string; reason?: 'storage_invalid' | 'origin_unknown' | 'ignored'; key?: string; renameFromOverride?: SyncRename; renameOrigins?: ReadonlyArray<SyncRename> }>,
+): Promise<Array<{ path: string; error: string; storageInvalid: boolean; noAutoSkip: boolean }>> {
+  const failed: Array<{ path: string; error: string; storageInvalid: boolean; noAutoSkip: boolean }> = [];
   for (const pair of orderChainedRenames(pairs)) {
     if (!(await holdStorageInvalidRename(engine, holds, { root, ...pair }))) {
       failed.push(storageInvalidRenameFailure(pair));
@@ -607,22 +669,92 @@ const pendingRename = (holds: LegacyHolds, from: string, to: string): SyncRename
  * `live_destination` collision only after the colliding destination is removed,
  * and otherwise keeps the destination held (or fails under `sync.holds=fail`).
  */
+async function collectDeletedHoldOriginLabels(
+  engine: BrainEngine,
+  sourceId: string,
+  origins: ReadonlyArray<SyncRename>,
+  fileUnchanged: boolean,
+): Promise<Record<string, unknown> | undefined> {
+  const merged: Record<string, unknown> = {};
+  let any = false;
+  let missingRow = false;
+  for (const o of origins) {
+    const page = await engine.getPage(o.slug, { sourceId, includeDeleted: true });
+    if (!page) { missingRow = true; continue; }
+    const fm = page.frontmatter as Record<string, unknown> | undefined;
+    if (fm && isRestrictedFrontmatter(fm) && mergeStrictestAccessLabels(merged, fm)) any = true;
+  }
+  if (!any && missingRow && fileUnchanged) {
+    merged.visibility = 'private';
+    any = true;
+  }
+  return any ? merged : undefined;
+}
+
+function attachInheritedLabels(scope: ClassicDbOnlyScope | undefined, path: string, labels: Record<string, unknown>): void {
+  if (!scope) return;
+  const map = scope.inheritedLabelsByPath ? new Map(scope.inheritedLabelsByPath) : new Map<string, Record<string, unknown>>();
+  const cur = { ...(map.get(path) ?? {}) };
+  if (mergeStrictestAccessLabels(cur, labels)) {
+    map.set(path, cur);
+    scope.inheritedLabelsByPath = map;
+  }
+}
+
 export async function reconcileOriginUnknownHolds(
   engine: BrainEngine,
   holds: LegacyHolds | null,
   root: string,
   filtered: { added: string[]; modified: string[]; renamed: Array<{ from: string; to: string }> },
-): Promise<Array<{ path: string; error: string; storageInvalid: boolean }>> {
-  const failed: Array<{ path: string; error: string; storageInvalid: boolean }> = [];
+  opts?: { excluded?: (path: string) => boolean; dbOnlyScope?: ClassicDbOnlyScope },
+): Promise<Array<{ path: string; error: string; storageInvalid: boolean; noAutoSkip: boolean }>> {
+  const failed: Array<{ path: string; error: string; storageInvalid: boolean; noAutoSkip: boolean }> = [];
   if (!holds || holds.existing.size === 0) return failed;
   const removeFrom = (list: string[], p: string) => { const idx = list.indexOf(p); if (idx >= 0) list.splice(idx, 1); };
+  for (let i = filtered.renamed.length - 1; i >= 0; i--) {
+    const r = filtered.renamed[i]!;
+    const fromRec = holds.existing.get(r.from);
+    if (!fromRec || fromRec.meta.reason !== 'origin_unknown' || holds.undone.has(r.from)) continue;
+    const origins = allHoldOrigins(fromRec);
+    const primary = origins[0];
+    if (!primary) continue;
+    filtered.renamed.splice(i, 1);
+    removeFrom(filtered.added, r.to);
+    removeFrom(filtered.modified, r.to);
+    removeFrom(holds.rescreen, r.to);
+    const carried = await holdStorageInvalidRename(engine, holds, {
+      root, from: r.from, to: r.to, oldSlug: primary.slug, reason: 'origin_unknown',
+      key: fromRec.meta.key, renameFromOverride: primary, renameOrigins: origins,
+    });
+    if (!carried) {
+      failed.push(storageInvalidRenameFailure({ from: primary.sourcePath, to: r.to, oldSlug: primary.slug, reason: 'origin_unknown', key: fromRec.meta.key ?? 'live_destination' }));
+    }
+  }
   for (const [path, record] of holds.existing) {
     if (record.meta.reason !== 'origin_unknown' || holds.undone.has(path)) continue;
-    const origin = record.meta.rename_from;
+    if (opts?.excluded?.(path)) continue;
+    const origins = allHoldOrigins(record);
+    const origin = origins[0];
     const filePath = fileUnderRoot(root, path);
     if (!filePath || !origin) continue;
-    const current = await currentPage(engine, holds.sourceId, { id: origin.pageId });
-    if (!current) {
+    const liveOrigins: SyncRename[] = [];
+    for (const o of origins) {
+      if (await currentPage(engine, holds.sourceId, { id: o.pageId })) liveOrigins.push(o);
+    }
+    const destSlug = destinationSlugOf(root, path);
+    const destPage = destSlug ? await engine.getPage(destSlug, { sourceId: holds.sourceId }) : null;
+    if (liveOrigins.length === 0) {
+      const fileUnchanged = record.upstream_version !== null && currentVersion(filePath) === record.upstream_version;
+      if (record.meta.key === 'live_destination' && fileUnchanged && destPage && !origins.some(o => o.pageId === Number(destPage.id))) {
+        removeFrom(filtered.added, path);
+        removeFrom(filtered.modified, path);
+        removeFrom(holds.rescreen, path);
+        if (!holds.active) failed.push(storageInvalidRenameFailure({ from: origin.sourcePath, to: path, oldSlug: origin.slug, reason: 'origin_unknown', key: 'live_destination' }));
+        else if (!holds.heldPaths.includes(path)) holds.heldPaths.push(path);
+        continue;
+      }
+      const merged = await collectDeletedHoldOriginLabels(engine, holds.sourceId, origins, fileUnchanged);
+      if (merged) attachInheritedLabels(opts?.dbOnlyScope, path, merged);
       holds.undone.add(path);
       await clearLegacyHold(engine, holds, path);
       removeFrom(holds.rescreen, path);
@@ -631,23 +763,19 @@ export async function reconcileOriginUnknownHolds(
       }
       continue;
     }
-    if (record.meta.key === 'live_destination') {
-      const destSlug = destinationSlugOf(root, path);
-      const destPage = destSlug ? await engine.getPage(destSlug, { sourceId: holds.sourceId }) : null;
-      if (!destPage || destPage.id === origin.pageId) {
-        removeFrom(filtered.added, path);
-        removeFrom(filtered.modified, path);
-        removeFrom(holds.rescreen, path);
-        holds.carriedRenames.set(path, origin);
-        if (!filtered.renamed.some(r => r.to === path)) filtered.renamed.push({ from: origin.sourcePath, to: path });
-        continue;
-      }
+    if (record.meta.key === 'live_destination' && origins.length === 1 && liveOrigins.length === 1 && (!destPage || Number(destPage.id) === origin.pageId)) {
+      removeFrom(filtered.added, path);
+      removeFrom(filtered.modified, path);
+      removeFrom(holds.rescreen, path);
+      holds.carriedRenames.set(path, origin);
+      if (!filtered.renamed.some(r => r.to === path)) filtered.renamed.push({ from: origin.sourcePath, to: path });
+      continue;
     }
     removeFrom(filtered.added, path);
     removeFrom(filtered.modified, path);
     removeFrom(holds.rescreen, path);
     if (!holds.active) {
-      failed.push(storageInvalidRenameFailure({ from: origin.sourcePath, to: path, oldSlug: origin.slug, reason: 'origin_unknown' }));
+      failed.push(storageInvalidRenameFailure({ from: origin.sourcePath, to: path, oldSlug: origin.slug, reason: 'origin_unknown', key: record.meta.key }));
     } else if (!holds.heldPaths.includes(path)) {
       holds.heldPaths.push(path);
     }
@@ -707,8 +835,9 @@ async function holdChangedRename(engine: BrainEngine, holds: LegacyHolds, to: st
  */
 export interface MoveHeldRenamesResult {
   readonly heldPaths: string[];
-  readonly failedFiles: Array<{ path: string; error: string; storageInvalid?: boolean }>;
+  readonly failedFiles: Array<{ path: string; error: string; storageInvalid?: boolean; noAutoSkip?: boolean }>;
   readonly storageInvalidFailure: boolean;
+  readonly noAutoSkip: boolean;
 }
 
 export async function moveHeldRenames(
@@ -720,9 +849,10 @@ export async function moveHeldRenames(
   opts?: { skipPaths?: ReadonlySet<string>; excluded?: (path: string) => boolean },
 ): Promise<MoveHeldRenamesResult> {
   const heldPaths: string[] = [];
-  const failedFiles: Array<{ path: string; error: string; storageInvalid?: boolean }> = [];
+  const failedFiles: Array<{ path: string; error: string; storageInvalid?: boolean; noAutoSkip?: boolean }> = [];
   let storageInvalidFailure = false;
-  if (!holds || holds.existing.size === 0) return { heldPaths, failedFiles, storageInvalidFailure };
+  let noAutoSkip = false;
+  if (!holds || holds.existing.size === 0) return { heldPaths, failedFiles, storageInvalidFailure, noAutoSkip };
   await markUndoneRenames(engine, holds, root);
   const candidates: Array<{ from: string; to: string; record: GitHoldRecord; origin: SyncRename; filePath: string }> = [];
   for (const record of holds.existing.values()) {
@@ -760,23 +890,49 @@ export async function moveHeldRenames(
     }
     const fail = kind === 'storage_invalid'
       ? storageInvalidRenameFailure({ from: origin.sourcePath, to: record.path, oldSlug: origin.slug })
-      : { path: record.path, error: `${record.path} (held rename of ${origin.slug}) could not move safely under sync.holds=fail; reconcile the conflict or switch sync.holds to hold.`, storageInvalid: true };
+      : { path: record.path, error: `${record.path} (held rename of ${origin.slug}) could not move safely under sync.holds=fail; reconcile the conflict or switch sync.holds to hold.`, storageInvalid: true, noAutoSkip: true };
     failedFiles.push(fail);
     if (fail.storageInvalid) storageInvalidFailure = true;
+    noAutoSkip = true;
   };
   for (const { record, origin, filePath } of orderChainedRenames(candidates)) {
-    const current = await currentPage(engine, holds.sourceId, { id: origin.pageId });
-    if (!current) continue;
     if (record.meta.reason === 'origin_unknown') {
-      const destSlug = record.meta.key === 'live_destination' ? destinationSlugOf(root, record.path) : null;
+      const origins = allHoldOrigins(record);
+      const liveOrigins: SyncRename[] = [];
+      for (const o of origins) {
+        if (await currentPage(engine, holds.sourceId, { id: o.pageId })) liveOrigins.push(o);
+      }
+      const destSlug = destinationSlugOf(root, record.path);
       const destPage = destSlug ? await engine.getPage(destSlug, { sourceId: holds.sourceId }) : null;
-      if (!(record.meta.key === 'live_destination' && (!destPage || destPage.id === origin.pageId))) {
+      if (liveOrigins.length === 0) {
+        const fileUnchanged = record.upstream_version !== null && currentVersion(filePath) === record.upstream_version;
+        if (record.meta.key === 'live_destination' && fileUnchanged && destPage && !origins.some(o => o.pageId === Number(destPage.id))) {
+          heldPaths.push(record.path);
+          if (!holds.active) {
+            const f = storageInvalidRenameFailure({ from: origin.sourcePath, to: record.path, oldSlug: origin.slug, reason: 'origin_unknown', key: 'live_destination' });
+            failedFiles.push(f);
+            if (f.storageInvalid) storageInvalidFailure = true;
+            noAutoSkip = true;
+          } else holds.heldPaths.push(record.path);
+          continue;
+        }
+        const merged = await collectDeletedHoldOriginLabels(engine, holds.sourceId, origins, fileUnchanged);
+        if (merged) attachInheritedLabels(dbOnlyScope, record.path, merged);
+        continue;
+      }
+      if (!(record.meta.key === 'live_destination' && origins.length === 1 && liveOrigins.length === 1 && (!destPage || Number(destPage.id) === origin.pageId))) {
         heldPaths.push(record.path);
-        if (!holds.active) failedFiles.push(storageInvalidRenameFailure({ from: origin.sourcePath, to: record.path, oldSlug: origin.slug, reason: 'origin_unknown' }));
-        else holds.heldPaths.push(record.path);
+        if (!holds.active) {
+          const f = storageInvalidRenameFailure({ from: origin.sourcePath, to: record.path, oldSlug: origin.slug, reason: 'origin_unknown', key: record.meta.key });
+          failedFiles.push(f);
+          if (f.storageInvalid) storageInvalidFailure = true;
+          noAutoSkip = true;
+        } else holds.heldPaths.push(record.path);
         continue;
       }
     }
+    const current = await currentPage(engine, holds.sourceId, { id: origin.pageId });
+    if (!current) continue;
     const screen = screenLegacyFile(filePath, record.path);
     if (screen.refusal) continue;
     const hasDbOnly = !!(dbOnlyScope && hasClassicDbOnlyConfig(dbOnlyScope));
@@ -806,13 +962,13 @@ export async function moveHeldRenames(
       const outcome = await renamePageOntoSlug(engine, { sourceId: holds.sourceId, oldSlug: origin.slug, newSlug: slug, to: record.path });
       if (outcome !== 'renamed' && verdict !== false) {
         const after = await currentPage(engine, holds.sourceId, { id: origin.pageId });
-        if (after?.slug !== slug) await protectFailed(record, origin, screen.upstreamVersion, 'changed');
+        if (after?.slug !== slug || after.revision !== origin.revision) await protectFailed(record, origin, screen.upstreamVersion, 'changed');
       }
     } catch { // silent-read-ok: hold/fail protected destination rather than publishing unlabelled copy on move failure
       if (verdict !== false) await protectFailed(record, origin, screen.upstreamVersion, 'changed');
     }
   }
-  return { heldPaths, failedFiles, storageInvalidFailure };
+  return { heldPaths, failedFiles, storageInvalidFailure, noAutoSkip };
 }
 
 /**
@@ -868,5 +1024,5 @@ export async function settleFullSyncHolds(
 /** Origins of pages a held rename still owes; a full walk never deletes them. */
 export async function heldRenameOrigins(engine: BrainEngine, sourceId: string): Promise<Set<string>> {
   const listed = await readGitSourceHolds(engine, { sourceIds: [sourceId] });
-  return new Set((listed[0]?.holds ?? []).flatMap(record => record.meta.rename_from ? [record.meta.rename_from.sourcePath] : []));
+  return new Set((listed[0]?.holds ?? []).flatMap(record => allHoldOrigins(record).map(o => o.sourcePath)));
 }

@@ -165,6 +165,30 @@ export async function finishWithoutChanges(
   return undefined;
 }
 
+async function settleRunHolds(
+  engine: BrainEngine,
+  holds: SyncPlan['holds'],
+  filtered: { deleted: string[]; renamed: Array<{ from: string; to: string }> },
+  dbOnlyKeptPaths: ReadonlySet<string>,
+  failedPaths: ReadonlySet<string>,
+  preserveMissingRenameHolds: boolean,
+): Promise<void> {
+  if (!holds) return;
+  if (preserveMissingRenameHolds || failedPaths.size > 0) {
+    for (let i = holds.gone.length - 1; i >= 0; i--) {
+      if (holds.existing.get(holds.gone[i]!)?.meta.rename_from) holds.gone.splice(i, 1);
+    }
+  }
+  const carriedCleared = [...holds.carriedFrom.entries()]
+    .filter(([to]) => !failedPaths.has(to))
+    .map(([, from]) => from);
+  await settleLegacyHolds(engine, holds, [
+    ...filtered.deleted.filter(p => !dbOnlyKeptPaths.has(p) && !failedPaths.has(p)),
+    ...filtered.renamed.filter(r => !failedPaths.has(r.to) && !failedPaths.has(r.from)).map(r => r.from),
+    ...carriedCleared,
+  ]);
+}
+
 export async function finalizeIncrementalSync(
   run: SyncRun,
   plan: SyncPlan,
@@ -195,7 +219,7 @@ export async function finalizeIncrementalSync(
     await clearOpCheckpoint(engine, plan.ckpt.paths);
     if (!plan.company) await clearOpCheckpoint(engine, plan.ckpt.target);
     const failedPaths = new Set(run.failedFiles.map(f => f.path));
-    await settleLegacyHolds(engine, plan.holds, [...filtered.deleted.filter(p => !run.dbOnlyKeptPaths.has(p)), ...filtered.renamed.map(r => r.from)].filter(p => !failedPaths.has(p)));
+    await settleRunHolds(engine, plan.holds, filtered, run.dbOnlyKeptPaths, failedPaths, true);
     serr(
       `[sync] ${plan.workingTreeUncheckable.length} working-tree path(s) could not be checked — reporting partial; ` +
       `sync anchor unchanged at ${lastCommit.slice(0, 8)}.`,
@@ -231,19 +255,7 @@ export async function finalizeIncrementalSync(
   // #5988: a deleted or renamed-away held file clears its hold; so does one
   // whose file is gone or no longer synced. A failed delete keeps it.
   const failedPaths = new Set(run.failedFiles.map(f => f.path));
-  if (failedPaths.size > 0 && plan.holds) {
-    for (let i = plan.holds.gone.length - 1; i >= 0; i--) {
-      if (plan.holds.existing.get(plan.holds.gone[i]!)?.meta.rename_from) plan.holds.gone.splice(i, 1);
-    }
-  }
-  const carriedCleared = plan.holds
-    ? [...plan.holds.carriedFrom.entries()].filter(([to]) => !failedPaths.has(to)).map(([, from]) => from)
-    : [];
-  await settleLegacyHolds(engine, plan.holds, [
-    ...filtered.deleted.filter(p => !run.dbOnlyKeptPaths.has(p) && !failedPaths.has(p)),
-    ...filtered.renamed.filter(r => !failedPaths.has(r.to) && !failedPaths.has(r.from)).map(r => r.from),
-    ...carriedCleared,
-  ]);
+  await settleRunHolds(engine, plan.holds, filtered, run.dbOnlyKeptPaths, failedPaths, false);
 
   const elapsed = Date.now() - start;
 
@@ -514,13 +526,14 @@ async function applyBookmarkGate(
   let gate: Awaited<ReturnType<typeof applySyncFailureGate>>;
   try {
     const hasStorageInvalidFailure = (plan.storageInvalidFailures?.some(f => f.storageInvalid !== false) ?? false) || (run.storageInvalidKeptPaths.size > 0 && !(plan.holds?.active));
+    const hasNoAutoSkip = hasStorageInvalidFailure || (plan.storageInvalidFailures?.some(f => f.noAutoSkip === true) ?? false);
     gate = await applySyncFailureGate({
       sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID,
       failedFiles,
       succeededPaths: resolvedPaths,
       commit: pin,
       skipFailed: !company && !hasStorageInvalidFailure && opts.skipFailed === true,
-      ...(company || hasStorageInvalidFailure ? { threshold: 0 } : {}),
+      ...(company || hasNoAutoSkip ? { threshold: 0 } : {}),
       // GBRA-130 A-18: files of this drain imported this run or banked by an
       // earlier run of it (an infra code on one file while others import goes
       // chronic, also across resumes) and the import breaker's verdict (a run

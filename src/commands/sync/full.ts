@@ -5,6 +5,7 @@ import { currentCompanyBrainSync, softDeleteSyncPages } from '../../core/company
 import { relative, sep } from 'path';
 import type { BrainEngine } from '../../core/engine.ts';
 import { DELETE_BATCH_SIZE } from '../../core/engine-constants.ts';
+import { clearOpCheckpoint } from '../../core/op-checkpoint.ts';
 import { collectSyncableFiles } from '../import.ts';
 import {
   isSyncable,
@@ -56,7 +57,7 @@ import {
 import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, matchUnreadableDir, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
-import { classicDbOnlyVerdict, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, isExcludedInScope, partitionClassicDbOnlyItems, replayFullSyncDbOnlyRenames, type ClassicDbOnlyScope } from './db-only.ts';
+import { classicDbOnlyVerdict, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, isExcludedInScope, partitionClassicDbOnlyItems, refreshFullSyncReplayCheckpoint, replayFullSyncDbOnlyRenames, type ClassicDbOnlyScope } from './db-only.ts';
 import { heldRenameOrigins, holdClassicFile, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
@@ -130,7 +131,7 @@ export async function performFullSync(
     : undefined;
   const replayDbOnly = fullDbOnlyScope
     ? await replayFullSyncDbOnlyRenames(engine, { sourceId: opts.sourceId, gitContextRoot, syncScopeRoot, slugRootMode, headCommit, dbOnlyScope: fullDbOnlyScope, holds, exclude: opts.exclude })
-    : { heldPaths: [], handledPaths: [], storageInvalidKept: 0, failedFiles: [], hasStorageInvalidFailure: false, inheritedLabelsByPath: undefined };
+    : { heldPaths: [], handledPaths: [], storageInvalidKept: 0, failedFiles: [], hasStorageInvalidFailure: false, hasNoAutoSkipFailure: false, inheritedLabelsByPath: undefined, replayCkptKey: undefined, movedPairs: undefined };
   if (fullDbOnlyScope && replayDbOnly.inheritedLabelsByPath?.size) fullDbOnlyScope.inheritedLabelsByPath = replayDbOnly.inheritedLabelsByPath;
   const heldMoves = await moveHeldRenames(engine, holds, holdRoot, gitContextRoot, fullDbOnlyScope, {
     skipPaths: new Set(replayDbOnly.handledPaths),
@@ -206,16 +207,18 @@ export async function performFullSync(
   if (replayDbOnly.failedFiles.length > 0) result.failures.push(...replayDbOnly.failedFiles);
   if (heldMoves.failedFiles.length > 0) result.failures.push(...heldMoves.failedFiles);
   const fullFailureSet = new Set(result.failures.map(f => f.path));
+  if (result.failures.length > 0) await refreshFullSyncReplayCheckpoint(engine, { sourceId: fullSourceId, holdRoot, replayCkptKey: replayDbOnly.replayCkptKey, movedPairs: replayDbOnly.movedPairs, failedPaths: fullFailureSet });
   const holdScopePrefix = holdRoot !== syncScopeRoot ? relative(holdRoot, syncScopeRoot).replace(/\\/g, '/') : '';
   const holdUnreadable: UncheckablePath[] = holdScopePrefix
     ? importUnreadable.map(u => ({ ...u, path: `${holdScopePrefix}/${u.path}` }))
     : importUnreadable;
   if (holds?.existing.size || holds?.retryPaths.size) {
+    const heldInRun = new Set([...(holds?.heldPaths ?? []), ...replayDbOnly.heldPaths, ...heldMoves.heldPaths]);
     const walked = new Set(collectSyncableFiles(syncScopeRoot, { strategy: opts.strategy ?? 'markdown', includeGitignored: opts.includeGitignored,
       includeHidden: opts.includeHidden, metafilePages }).map(abs => {
       const rel = relative(holdRoot, abs);
       return sep === '\\' ? rel.replace(/\\/g, '/') : rel;
-    }));
+    }).filter(rel => !heldInRun.has(rel)));
     await settleFullSyncHolds(engine, holds, { root: holdRoot, gitRoot: gitContextRoot, walked, failed: fullFailureSet, unreadableDirs: holdUnreadable, excluded: fullExcluded, preserveRenameHolds: result.failures.length > 0 });
   }
   const importUnreadableSet = new Set(holdUnreadable.map(u => u.path));
@@ -238,6 +241,7 @@ export async function performFullSync(
     // Persist sync state so the next sync is incremental. Routed through
     // writeSyncAnchor so --source pins the right sources row.
     await writeSyncAnchor(engine, opts.sourceId, 'last_commit', headCommit, newestCommitMs(gitContextRoot), gitContextRoot);
+    if (replayDbOnly.replayCkptKey) await clearOpCheckpoint(engine, replayDbOnly.replayCkptKey);
     await engine.setConfig('sync.last_run', new Date().toISOString());
     await writeSyncAnchor(engine, opts.sourceId, 'repo_path', anchorPath);
     await writeChunkerVersion(engine, opts.sourceId, chunkerStamp());
@@ -247,13 +251,14 @@ export async function performFullSync(
   let fullGate: Awaited<ReturnType<typeof applySyncFailureGate>>;
   try {
     const hasStorageInvalidFailure = replayDbOnly.hasStorageInvalidFailure || heldMoves.storageInvalidFailure;
+    const hasNoAutoSkip = hasStorageInvalidFailure || replayDbOnly.hasNoAutoSkipFailure || heldMoves.noAutoSkip;
     fullGate = await applySyncFailureGate({
       sourceId: fullSourceId,
       failedFiles: result.failures,
       succeededPaths: fullSucceeded,
       commit: headCommit,
       skipFailed: !company && !hasStorageInvalidFailure && opts.skipFailed === true,
-      ...(company || hasStorageInvalidFailure ? { threshold: 0 } : {}),
+      ...(company || hasNoAutoSkip ? { threshold: 0 } : {}),
       advance: advanceFull,
     });
   } catch (err) {

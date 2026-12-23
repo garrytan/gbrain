@@ -274,6 +274,7 @@ async function applyRename(
   if (holds && !holds.active) {
     const pending = findPendingRename(holds, from, to);
     if (pending && !(await isHeldRenameCurrent(engine, holds.sourceId, pending))) {
+      run.storageInvalidKeptPaths.add(to);
       failedFiles.push({ path: to, error: `${to} is a rename of page ${pending.slug}, which changed after the rename was recorded; not overwritten under sync.holds=fail.` });
       progress.tick(1, newSlug);
       return undefined;
@@ -333,7 +334,8 @@ async function applyRename(
   if (renameOutcome === 'live_destination' && oldSlug !== undefined && !plan.company && hasClassicDbOnlyConfig(plan.dbOnlyScope)
     && classicDbOnlyVerdict(plan.dbOnlyScope, oldSlug, { recordedPath: from }) === true) {
     if (!(await holdStorageInvalidRename(engine, holds, { root: syncImportRoot, from, to, oldSlug, reason: 'origin_unknown', key: 'live_destination' }))) {
-      failedFiles.push(storageInvalidRenameFailure({ from, to, oldSlug, reason: 'origin_unknown' }));
+      run.storageInvalidKeptPaths.add(to);
+      failedFiles.push(storageInvalidRenameFailure({ from, to, oldSlug, reason: 'origin_unknown', key: 'live_destination' }));
     }
     progress.tick(1, newSlug);
     return undefined;
