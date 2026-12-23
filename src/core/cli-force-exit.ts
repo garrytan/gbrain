@@ -68,6 +68,7 @@ import { POOL_END_TIMEOUT_SECONDS } from './pool-end-timeout.ts';
 import { jsonDocumentDelegated, jsonReaderClosedPipe } from './json-document-delegation.ts';
 import { parseGlobalFlags } from './cli-options.ts';
 import type { OperationMeta } from './ops/contract.ts';
+import { hostedCommand } from './hosted-command.ts';
 import { setInterruptedDocumentWriter, slowReadElapsedMs, withReadMeta } from './read-heartbeat.ts';
 
 const DAEMON_COMMANDS: ReadonlySet<string> = new Set(['serve']);
@@ -248,12 +249,15 @@ export interface MinimalWritable {
 let cliVerdict: number | null = null;
 
 export function setCliExitVerdict(code: number): void {
+  const hosted = hostedCommand();
+  if (hosted) { hosted.exitCode = code; return; }
   cliVerdict = code;
   process.exitCode = code; // best-effort mirror; never read back
 }
 
 export function currentExitCode(): number {
-  return cliVerdict ?? 0;
+  const hosted = hostedCommand();
+  return (hosted ? hosted.exitCode : cliVerdict) ?? 0;
 }
 
 /** Test seam — clears the verdict so each test starts clean. */
@@ -949,6 +953,8 @@ function recordJsonDocumentMissing(): void {
  * wrapper has been initialized (see the #4383 block comment above).
  */
 export async function writeStdoutFinal(output: string): Promise<void> {
+  const hosted = hostedCommand();
+  if (hosted) { hosted.final(output); return; }
   jsonDocumentWritten = true;
   await chainStdoutWrite(jsonGuardMode === 'document' && slowReadElapsedMs() !== null ? withReadMetaText(output) : output);
 }
@@ -1129,19 +1135,20 @@ export function jsonRequested(argv: readonly string[]): boolean {
  * so those paths see no change.
  */
 export function writeJsonDocument(text: string, unguarded: (text: string) => void = t => console.log(t)): Promise<void> {
-  if (jsonGuardMode) return writeStdoutFinal(text.endsWith('\n') ? text : `${text}\n`);
+  if (jsonGuardActive()) return writeStdoutFinal(text.endsWith('\n') ? text : `${text}\n`);
   unguarded(text);
   return Promise.resolve();
 }
 
 /** The guard mode this process runs under (null: no `--json` guard). */
 export function jsonGuardActive(): 'document' | 'ndjson' | null {
-  return jsonGuardMode;
+  const hosted = hostedCommand();
+  return hosted ? hosted.caller.jsonGuard : jsonGuardMode;
 }
 
 /** True while the `--json` stdout guard routes `console.log` and `process.stdout.write` to stderr. */
 export function isConsoleLogOnStderr(): boolean {
-  return jsonGuardMode !== null;
+  return jsonGuardActive() !== null;
 }
 
 /**
@@ -1150,13 +1157,15 @@ export function isConsoleLogOnStderr(): boolean {
  * legacy writer, so in-process callers and tests see no change.
  */
 export function writeJsonLine(line: unknown, unguarded: (line: unknown) => void): Promise<void> {
-  if (jsonGuardMode) return writeNdjsonLine(line);
+  if (jsonGuardActive()) return writeNdjsonLine(line);
   unguarded(line);
   return Promise.resolve();
 }
 
 /** One NDJSON line on fd 1 (the only stdout path for `json: 'ndjson'` commands under the guard). */
 export async function writeNdjsonLine(line: unknown): Promise<void> {
+  const hosted = hostedCommand();
+  if (hosted) { hosted.final(`${JSON.stringify(line)}\n`); return; }
   const status = (line as { status?: unknown } | null)?.status;
   if (status === 'error' || status === 'done' || status === 'ok') jsonDocumentWritten = true;
   await chainStdoutWrite(`${JSON.stringify(line)}\n`);

@@ -11,6 +11,7 @@ import {
   EmbeddingColumnConfigError,
 } from '../core/search/embedding-column.ts';
 
+import { hostedCommand } from '../core/hosted-command.ts';
 import { redactPgUrl } from '../core/url-redact.ts';
 import { isDefaultSurfaceKey } from '../core/mcp-registration.ts';
 import { PUBLISH_GATE_KEYS } from '../mcp/publish-gates.ts';
@@ -252,6 +253,8 @@ async function effectiveSchemaPack(engine: BrainEngine): Promise<{ value: string
  * mutating host state); doctor's plane-compare names the re-sync if the
  * HOST's own planes ever diverge. */
 async function hostBrainSelected(): Promise<boolean> {
+  const hosted = hostedCommand();
+  if (hosted) return hosted.caller.hostBrain;
   try {
     const { resolveBrainId } = await import('../core/brain-resolver.ts');
     const { HOST_BRAIN_ID } = await import('../core/brain-registry.ts');

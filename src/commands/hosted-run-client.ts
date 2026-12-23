@@ -1,0 +1,128 @@
+/**
+ * The CLI half of work the process holding a local brain runs for it (core/persistence/hosted-run.ts): prints its output
+ * on the streams it was written to, asks its questions here, leaves its exit code and refusals as a direct run leaves
+ * them, and passes on Ctrl-C and termination signals.
+ */
+import type { GBrainConfig } from '../core/config.ts';
+import { setCliExitVerdict, writeJsonDocument, writeStdoutFinal } from '../core/cli-force-exit.ts';
+import { reviveOperationError } from '../core/cli-socket/protocol.ts';
+import { noteCommittedProgress, noteForwardProgress } from '../core/forward-progress.ts';
+import type { PersistenceAdminExtension } from '../core/persistence/admin-contract.ts';
+import type { HostedFailure, HostedPoll } from '../core/persistence/hosted-run.ts';
+import { requestPersistenceCapabilities, ownerAdministers, PersistenceIpcTransportError } from '../core/persistence/ipc.ts';
+import { maybeDelegateLocalAdministration, OWNER_STARTUP_WAIT_MS } from '../core/persistence/local-client.ts';
+import type { ResidentOwner } from '../core/persistence/resident-owner.ts';
+import { registerCleanup, registerSignalOwner } from '../core/process-cleanup.ts';
+import { endSlowRead } from '../core/read-heartbeat.ts';
+import { CALLER_ENV, hookSessionCwd } from '../core/session-cwd.ts';
+import { SyncLockBusyError } from '../core/sync-lock.ts';
+
+const POLL_TIMEOUT_MS = 30_000;
+const STOP_TIMEOUT_MS = 2_000;
+const QUESTION_BEAT_MS = 10_000;
+
+export type HostedSend = (params: Record<string, unknown>) => Promise<Record<string, unknown>>;
+
+/** Sends one run's requests to the owner; `ownerGone` is what the CLI says when that process stopped in between. */
+export function hostedRunSender(operation: PersistenceAdminExtension, runId: string, config: GBrainConfig, ownerGone: () => Error): HostedSend {
+  return async params => {
+    const answer = await maybeDelegateLocalAdministration(operation, { run_id: runId, ...params }, config, { timeoutMs: params.action === 'stop' ? STOP_TIMEOUT_MS : POLL_TIMEOUT_MS });
+    if (!answer.handled) throw ownerGone();
+    return answer.result as Record<string, unknown>;
+  };
+}
+
+/** What a `start` says about the shell the command was typed in. */
+export const hostedStart = (args: string[], brain: string | null, brainId: string, interactive: boolean): Record<string, unknown> => ({
+  action: 'start', args, cwd: hookSessionCwd(), env: Object.fromEntries(CALLER_ENV.flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]]])),
+  brain, brain_id: brainId, pid: process.pid, interactive, ...(args.includes('--dry-run') ? { dry_run: true } : {}),
+});
+
+/** Whether the owner runs `operation`; an older owner, or any failure to reach it, leaves the command to its own path. */
+export async function ownerHosts(owner: ResidentOwner, operation: PersistenceAdminExtension): Promise<boolean> {
+  if (!owner.socketPath) return false;
+  for (const deadline = Date.now() + OWNER_STARTUP_WAIT_MS; ;) {
+    try { return ownerAdministers(await requestPersistenceCapabilities(owner.socketPath), operation); } catch (error) {
+      if (!(error instanceof PersistenceIpcTransportError) || Date.now() > deadline || !(await owner.inspect()).held) return false;
+      await new Promise(done => setTimeout(done, 100));
+    }
+  }
+}
+
+export async function followHostedRun(owner: ResidentOwner, send: HostedSend, client: {
+  ownerGone(): Error;
+  /** Asks a question in this terminal; returns the `answer` request's fields. */
+  ask(question: string): Promise<Record<string, unknown>>;
+  /** Printed when the work failed and nobody stopped it. */
+  onFailure?: string;
+  /** SIGTERM and SIGHUP too reach work that stops by itself, whose result is then waited for. */
+  passSignals?: boolean;
+}): Promise<void> {
+  let interrupted = false, stopped = false, asking = false, stops = !client.passSignals;
+  const tell = () => send({ action: 'stop' }).then(() => { stopped = true; }, () => undefined);
+  // The first signal stops the work and waits for what it reports; at a question, a second time, or when the work does not stop by itself, it ends this process.
+  const onSignal = (code: number) => {
+    if (interrupted) process.exit(code);
+    interrupted = true;
+    const told = tell();
+    if (asking || !stops) void told.then(() => process.exit(code));
+  };
+  const onSigint = () => onSignal(130);
+  process.on('SIGINT', onSigint);
+  // Otherwise SIGTERM, SIGHUP and a hard deadline's own exit end this process at once, as they end a direct run. An owner
+  // too busy to take the stop sees that this process is gone.
+  const release = client.passSignals ? registerSignalOwner('hosted-run', signal => onSignal(signal === 'SIGHUP' ? 129 : 143), ['SIGTERM', 'SIGHUP'])
+    : registerCleanup('hosted-run', async () => { await tell(); });
+  try {
+    let after = 0, committed = 0, progressed = 0;
+    for (;;) {
+      let poll: HostedPoll;
+      try {
+        // A stop the owner was too busy to take is sent again before the next poll.
+        if (interrupted && !stopped) { await send({ action: 'stop' }); stopped = true; }
+        poll = await send({ action: 'poll', after }) as unknown as HostedPoll;
+      } catch (error) {
+        // A long statement can hold the owner's event loop past one call; the same call is safe to repeat while it lives.
+        const now = error instanceof PersistenceIpcTransportError ? await owner.inspect() : null;
+        if (now?.held && now.pid === owner.holder.pid) { await new Promise(done => setTimeout(done, 250)); continue; }
+        throw now ? client.ownerGone() : error;
+      }
+      for (const [stream, text] of poll.output) {
+        if (stream !== 'stderr') endSlowRead();
+        if (stream === 'json') await writeJsonDocument(text);
+        else if (stream === 'final') await writeStdoutFinal(text);
+        else process[stream].write(text);
+      }
+      after = poll.next;
+      if (client.passSignals) stops = poll.stops === true;
+      if (committed && poll.committed_at > committed) noteCommittedProgress();
+      else if (progressed && poll.progress_at > progressed) noteForwardProgress();
+      committed = poll.committed_at || 1;
+      progressed = poll.progress_at || 1;
+      if (poll.question !== undefined) {
+        // A person may take longer to answer than the owner waits for a CLI that went away.
+        const beat = setInterval(() => { void send({ action: 'poll', after }).catch(() => undefined); }, QUESTION_BEAT_MS);
+        let answer: Record<string, unknown>;
+        asking = true;
+        try { answer = await client.ask(poll.question); } finally { asking = false; clearInterval(beat); }
+        await send({ action: 'answer', ...answer });
+      }
+      if (!poll.done) continue;
+      if (!interrupted && client.onFailure && (poll.done.failure || poll.done.exit_code)) process.stderr.write(`${client.onFailure}\n`);
+      if (poll.done.failure) throw failureError(poll.done.failure);
+      if (poll.done.exit_code !== null) setCliExitVerdict(poll.done.exit_code);
+      return;
+    }
+  } finally {
+    release();
+    process.off('SIGINT', onSigint);
+  }
+}
+
+function failureError(failure: HostedFailure): Error {
+  switch (failure.kind) {
+    case 'operation': return reviveOperationError(failure.error);
+    case 'lock_busy': return new SyncLockBusyError(failure.message, failure.lock_key);
+    case 'error': return new Error(failure.message);
+  }
+}

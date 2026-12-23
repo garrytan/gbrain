@@ -44,6 +44,7 @@ import { RemoteMcpError } from '../core/remote-mcp-error.ts';
 import { activeRemoteConnectionKey, writeCursor, writePagedCursor, type RecallCursor } from '../core/recall-cursor-state.ts';
 import { resolveSourceId, resolveSourceIdEngineFree, SourceTargetError } from '../core/source-resolver.ts';
 import { usageError } from '../cli/cli-error.ts';
+import { callerEnv, hookSessionCwd } from '../core/session-cwd.ts';
 import { helpFlagRequested } from '../cli/subcommands.ts';
 import { parseSinceParam, SINCE_GRAMMAR } from '../core/facts/since-parse.ts';
 import { formatDateBracket } from '../core/search/chunk-header.ts';
@@ -417,7 +418,7 @@ export async function runRecall(engine: BrainEngine, args: string[], opts?: { ti
 export interface RecallRouting { cwd: string; env: string | undefined; timeoutMs?: number }
 
 function callerRouting(timeoutMs?: number): RecallRouting {
-  return { cwd: process.cwd(), env: process.env.GBRAIN_SOURCE, ...(timeoutMs !== undefined ? { timeoutMs } : {}) };
+  return { cwd: hookSessionCwd(), env: callerEnv().GBRAIN_SOURCE, ...(timeoutMs !== undefined ? { timeoutMs } : {}) };
 }
 
 /** MEMORY_VERBS v1 one-shot recall (`--budget-policy` or `--question`). */

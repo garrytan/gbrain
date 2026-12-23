@@ -1877,7 +1877,7 @@ async function dispatchPreConnectCommand(command: string, args: string[]): Promi
 }
 
 /** Table step after the connectEngine() terminator: run a post-connect record with the connected engine. */
-async function dispatchConnectedCommand(command: string, engine: BrainEngine, args: string[]): Promise<void> {
+export async function dispatchConnectedCommand(command: string, engine: BrainEngine, args: string[]): Promise<void> {
   const record = findCliCommand(command);
   if (record?.phase !== 'post-connect') return;
   await (await record.load()).run(engine, args, CLI_DISPATCH_CONTEXT);
@@ -2311,6 +2311,7 @@ async function runReadOnlyTimeoutDispatch(command: string, args: string[]): Prom
     const label = `gbrain ${command}`;
     let engine: BrainEngine;
     try {
+      if (command === 'sources' && await withTimeout(hostCommandInServe(command, args), readOnlyTimeoutMs, label)) return true;
       engine = await withTimeout(connectEngine({ oneShotRead: command === 'search' || args[0] === 'list' || args[0] === undefined }), readOnlyTimeoutMs, `${label}: connect`);
     } catch (e) {
       if (e instanceof OperationTimeoutError) {
@@ -2337,6 +2338,11 @@ async function runReadOnlyTimeoutDispatch(command: string, args: string[]): Prom
     return true;
   }
   return false;
+}
+
+/** A live serve holds the local brain: it runs the command (core/persistence/hosted-commands.ts) for this terminal. */
+async function hostCommandInServe(command: string, args: string[]): Promise<boolean> {
+  return isHostedCommand(command, args) && (await import('../commands/hosted-command-delegate.ts')).maybeHostCommand(tryLoadConfig(), command, args);
 }
 
 interface ConnectedDispatchPlan {
@@ -2396,6 +2402,7 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
     if (syncEngine && await (await import('../commands/sync-delegate.ts')).maybeDelegateSyncToServe(cfgSync!.database_path!, args, syncEngine)) return null;
   }
 
+  if (await hostCommandInServe(command, args)) return null;
   if (command === 'sources' && args[0] === 'refresh' && !hasHelpFlag(args) && await (await import('../commands/sources-refresh-delegate.ts')).maybeDelegateSourcesRefresh(tryLoadConfig(), args.slice(1))) return null;
   if (command === 'reindex-code') {
     if (await (await import('../commands/reindex-code-delegate.ts')).maybeDelegateReindexCode(tryLoadConfig(), args)) return null;
@@ -2674,6 +2681,7 @@ export { buildGatewayConfig };
 import { connectEngineForServe, liveServeWaitMsForCliCommand, noBrainError, retryOnLiveServeLock, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
 import { isReadOnlyEngine } from '../core/read-only-state.ts';
 import { withCliReadOnlyConnectOpts } from '../core/cli-read-only.ts';
+import { isHostedCommand } from '../core/persistence/hosted-commands.ts';
 
 /**
  * Which brain this process's engine targets. Set by connectEngine after brain

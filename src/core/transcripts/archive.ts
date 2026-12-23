@@ -44,6 +44,7 @@ import { isThinClient } from '../config.ts';
 import { BULK_CONFIG_EXCLUDED_PREFIX } from '../config-snapshot.ts';
 import type { Action } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
+import { hostedCommand } from '../hosted-command.ts';
 import { importFromContent } from '../import-file.ts';
 import { embedStalePages } from '../embed-stale.ts';
 import { embedBatchWithBackoff } from '../embed-retry.ts';
@@ -759,7 +760,9 @@ export async function runTranscriptArchive(engine: BrainEngine, opts: ArchiveRun
       }
       if (locked.privacy.unproven) throw unproven();
       if (!await archiveEnabled(engine)) return off(sourceId === await configuredSource(engine, opts.sourceId));
-      return archiveSource(engine, opts, { enabled: true, sourceId, privacy: locked.privacy, signal });
+      // A run inside gbrain serve ends with the command that asked for it.
+      const caller = hostedCommand()?.signal;
+      return archiveSource(engine, opts, { enabled: true, sourceId, privacy: locked.privacy, signal: caller ? AbortSignal.any([signal, caller]) : signal });
     });
   } catch (err) {
     if (!(err instanceof LockUnavailableError)) throw err;

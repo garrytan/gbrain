@@ -13,6 +13,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { fstatSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { isConsoleLogOnStderr } from './cli-force-exit.ts';
+import { hostedCommand } from './hosted-command.ts';
 import { PAGE_MAX_BYTES } from './page-size-policy.ts';
 
 export interface InteractiveProbe {
@@ -42,6 +43,8 @@ const AGENT_CHILD_MARKER_VARS = ['GBRAIN_JOB_CHILD', 'GBRAIN_JOB_CHILD_CLI', 'GB
  * A marker can only add a refusal; its absence never proves the owner is at the keyboard.
  */
 export function ownerWriteAgentMarker(given?: NodeJS.ProcessEnv): string | null {
+  const hosted = given === undefined ? hostedCommand() : undefined;
+  if (hosted) return hosted.caller.agentMarker ?? null;
   const env = ambientEnv(given);
   const direct = agentProcessMarker(env);
   if (direct) return direct;
@@ -82,6 +85,8 @@ function noteForcedNonInteractive(cause: string): void {
 }
 
 export function isInteractive(probe: InteractiveProbe = {}): boolean {
+  const hosted = hostedCommand();
+  if (hosted) return hosted.caller.interactive;
   const env = ambientEnv(probe.env);
   const stdinTTY = probe.stdinIsTTY ?? process.stdin.isTTY === true;
   const stdoutTTY = probe.stdoutIsTTY ?? process.stdout.isTTY === true;
@@ -122,6 +127,8 @@ export function isHumanTerminal(probe: HumanTerminalProbe = {}): boolean {
 
 /** True when stdout (or stderr while the `--json` guard routes `console.log` there) is a human TTY. */
 export function isHumanStdout(env?: NodeJS.ProcessEnv): boolean {
+  const hosted = hostedCommand();
+  if (hosted) return hosted.caller.humanStdout;
   return isHumanTerminal({
     streamIsTTY: (isConsoleLogOnStderr() ? process.stderr.isTTY : process.stdout.isTTY) === true,
     env,
@@ -130,6 +137,8 @@ export function isHumanStdout(env?: NodeJS.ProcessEnv): boolean {
 
 /** True when stderr is an interactive human terminal (no agent marker or override). */
 export function isHumanStderr(env?: NodeJS.ProcessEnv): boolean {
+  const hosted = hostedCommand();
+  if (hosted) return hosted.caller.humanStderr;
   return isHumanTerminal({ streamIsTTY: process.stderr.isTTY === true, env });
 }
 
@@ -155,6 +164,8 @@ function streamFinished(stream: NodeJS.ReadableStream): boolean {
  * listeners and pauses the stream, so the process can exit afterwards.
  */
 function readLineFrom(src: LineSource): Promise<LineRead> {
+  const hosted = hostedCommand();
+  if (hosted) return hosted.ask(src.prompt).then(text => text === null ? { kind: 'eof' } : { kind: 'line', text: text.trim() });
   const input = (src.input ?? process.stdin) as NodeJS.ReadableStream & { unshift?(chunk: Buffer): void };
   const timeoutMs = src.timeoutMs ?? 300_000;
   (src.output ?? process.stderr).write(src.prompt);
@@ -231,6 +242,8 @@ export interface ConfirmStreams {
  * listener declines only when no answer arrived (true EOF / Ctrl-D).
  */
 export async function promptYesNo(question: string, streams: ConfirmStreams = {}): Promise<boolean> {
+  const hosted = hostedCommand();
+  if (hosted) return /^y(es)?$/i.test((await hosted.ask(question))?.trim() ?? '');
   return new Promise((resolve) => {
     const rl = createInterface({
       input: streams.input ?? process.stdin,
@@ -309,6 +322,8 @@ function readStdinFd(maxBytes: number, withRaw: boolean): StdinRead | null {
 export async function readStdinBounded(opts: StdinReadOptions = {}): Promise<StdinRead> {
   const maxBytes = opts.maxBytes ?? DEFAULT_STDIN_MAX_BYTES;
   if (opts.signal?.aborted) return { kind: 'cancelled', bytes: 0 };
+  // The serve's own stdin is its client's JSON-RPC.
+  if (!opts.stream && hostedCommand()) return { kind: 'error', error: new Error('stdin is not available to a command that runs inside gbrain serve'), bytes: 0 };
   if (!opts.stream) {
     const direct = readStdinFd(maxBytes, opts.raw === true);
     if (direct) return direct;
