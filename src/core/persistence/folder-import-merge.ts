@@ -43,7 +43,7 @@ const without = (text: string, kinds: readonly ManagedFenceKind[]) => extractAnd
 const KINDS = MANAGED_FENCES.map(spec => spec.kind);
 /** Timeline text as entries: a list item, a heading or a bold date at the margin starts one, and every other line belongs to the entry above. */
 const entriesOf = (timeline: string) => trimmed(timeline).split(/\n(?=(?:[-*+]|#{1,6}|\d+[.)])[ \t]|\*\*\d)/).map(entry => entry.trimEnd()).filter(Boolean);
-const entryKey = (entry: string) => digest(entry.replace(/\s+/g, ' ')).slice(0, 8);
+const entryKey = (entry: string) => digest(entry.replace(/[ \t\r]+$/gm, '')).slice(0, 8);
 const entryKeys = (timeline: string) => entriesOf(timeline).map(entryKey);
 
 function partsOf(page: PageText): Parts {
@@ -61,9 +61,11 @@ function holdsNoText(page: PageText, slug: string): boolean {
 }
 
 type Fields = Record<string, unknown>;
+/** Gate and trust markers describe the page's text and are gbrain's. The capture dates beside them in the hash rule can be a person's. */
+const MARKER_KEYS = HASH_EPHEMERAL_FRONTMATTER_KEYS.filter(key => key !== 'captured_at' && key !== 'ingested_at');
 function fieldsOf(page: PageText): Fields {
   const fields: Fields = { ...comparableFrontmatter(page.frontmatter), title: page.title, type: page.type };
-  for (const key of HASH_EPHEMERAL_FRONTMATTER_KEYS) delete fields[key];
+  for (const key of MARKER_KEYS) delete fields[key];
   return fields;
 }
 const mark = (fields: Fields, key: string) => Object.hasOwn(fields, key) ? short(fields[key] ?? null) : undefined;
@@ -227,26 +229,27 @@ export function mergeFolderImport(file: ParsedPage, snapshot: PageSnapshot | nul
     file.compiled_truth = withFences(body, textSide === 'page' ? fileText : page.compiled_truth, moved(textSide));
     file.timeline = withFences(tail, tailSide === 'page' ? fileTail : pageTail, moved(tailSide));
     const merged = mergeFields(fieldsOf(file), fields, fieldsOf(page), base?.input === input ? { ...base, fields: { ...base.fields, ...read.fields } } : base, key => {
-      // A privacy label set in the brain outlives a file that does not state one.
-      if (labels.includes(key)) return false;
+      // A privacy label set in the brain outlives a file that does not state one, and every write in the brain stamps `ingested_at`: no question for a person.
+      if (labels.includes(key) || key === 'ingested_at') return false;
       if (folder.files_win || stub && key === 'title' && page.type === file.type && words(page.title) === words(page.slug.split('/').pop()!)) return true;
       throw refusal(key === 'title' || key === 'type' ? key : `frontmatter key "${key}"`);
     });
     keptFields = merged.kept;
     const { title, type, ...frontmatter } = merged.fields as { title: string; type: ParsedPage['type'] } & Fields;
     file.title = title; file.type = type;
-    // Gate and trust markers describe the text, so they come with it: the page's own when its text stays, and beside the file's text when anything an agent wrote does.
+    // Markers come with the text they describe: the page's own when its text stays, and beside the file's text when anything an agent wrote does.
     const tables = PARTS.slice(PARTS.indexOf('facts')).some(part => kept.has(part));
-    for (const key of HASH_EPHEMERAL_FRONTMATTER_KEYS) {
+    for (const key of MARKER_KEYS) {
       const value = textSide === 'page' ? page.frontmatter?.[key] : file.frontmatter[key] ?? (tables ? page.frontmatter?.[key] : undefined);
       if (value === undefined) delete frontmatter[key]; else frontmatter[key] = value;
     }
     file.frontmatter = frontmatter;
   }
   return { kept: kept.size > 0 || keptFields, record: written => {
-    const left = partsOf(written), before = page ? fieldsOf(page) : {}, after = fieldsOf(written);
+    const left = partsOf(written), before = page ? fieldsOf(page) : {}, after = fieldsOf(written), had = page && partsOf(page);
     // A value the file does not state is gbrain's own when this import gave it, or an earlier one left it; otherwise it was set in the brain.
     const derived = Object.keys(after).filter(key => mark(after, key) !== mark(fields, key) && (!Object.hasOwn(before, key) || leftBy(folder?.base, after, key)));
-    return { ...read, derived: marksOf(after, derived), page: Object.fromEntries(PARTS.map(part => [part, kept.has(part) ? null : left[part]])) as ImportBase['page'] };
+    const carried = (part: Part) => left[part] !== read.file[part] && left[part] === had?.[part] && left[part] !== folder?.base?.page[part];
+    return { ...read, derived: marksOf(after, derived), page: Object.fromEntries(PARTS.map(part => [part, kept.has(part) || carried(part) ? null : left[part]])) as ImportBase['page'] };
   } };
 }

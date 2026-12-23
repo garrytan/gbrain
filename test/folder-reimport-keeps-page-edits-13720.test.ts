@@ -146,10 +146,12 @@ for (const backend of testBackends()) describe(`a folder imported again (${backe
     const file = (keys: string) => f.save(FILE, note('Alice runs sales.', HEAD.replace('born: 1990-04-02\n', keys)));
     file('status: active\nteam: north\nregion: east\n');
     expect((await f.importFolder()).counts).toEqual(counts(1, 1));
-    await f.edit('team: north\n', 'priority: high\n');
+    await f.edit('team: north\n', 'priority: high\ncaptured_at: 2019-05-01T08:00:00.000Z\n');
+    const { ingested_at } = await frontmatter();
+    expect(ingested_at).toBeString();
     file('team: north\nregion: west\nfloor: 3\n');
     expect((await f.importFolder()).counts).toEqual(counts(1, 1));
-    expect(await frontmatter()).toMatchObject({ priority: 'high', region: 'west', floor: 3 });
+    expect(await frontmatter()).toMatchObject({ priority: 'high', region: 'west', floor: 3, captured_at: '2019-05-01T08:00:00.000Z', ingested_at });
     expect(await frontmatter()).not.toContainAnyKeys(['status', 'team']);
     expect(f.canonical()).not.toContain('status:');
     expect((await f.importFolder()).counts).toEqual(counts(0, 2));
@@ -198,6 +200,17 @@ for (const backend of testBackends()) describe(`a folder imported again (${backe
     f.save(FILE, note('Alice runs sales.\n\n## Timeline\n\n- **2026-01-05** | notes — Joined\n- **2026-11-05** | notes — Visited Acme'));
     expect((await f.importFolder()).counts).toEqual(counts(1, 1));
     expect(await f.timeline()).toEqual(['Joined', 'Signed the renewal', 'Visited Acme']);
+  });
+
+  inFolder('a timeline entry whose indentation was changed in the brain is an edit', async f => {
+    const entry = '- **2026-01-05** | notes — Example:\n  ```python\n  if approved:\n      sign()\n  archive()\n  ```';
+    const file = (...entries: string[]) => f.save(FILE, note(`Alice runs sales.\n\n## Timeline\n\n${entries.join('\n')}`));
+    file(entry);
+    expect((await f.importFolder()).counts).toEqual(counts(1, 1));
+    await f.edit('\n  archive()', '\n      archive()');
+    file(entry, '- **2026-11-05** | notes — Visited Acme');
+    expect((await f.importFolder()).refused[0]).toContain('its timeline was changed in the brain');
+    expect(await f.text()).toContain('\n      archive()');
   });
 
   inFolder('what an agent wrote does not gain trust when the file around it is imported', async f => {
@@ -329,6 +342,18 @@ for (const backend of testBackends()) describe(`a folder imported again (${backe
     f.save(`${slug}.md`, `${(await f.page(slug)).page.compiled_truth.replace('Will renew in spring', 'Will leave in spring')}\n`);
     expect((await f.importFolder()).refused[0]).toContain('its takes table was changed in the brain');
     expect(await f.text(slug)).toContain('Will renew in spring');
+    expect(await f.engine.executeRaw('SELECT claim FROM takes')).toEqual([{ claim: 'Will renew in spring' }]);
+  }, ({ root }) => writeFileSync(join(root, 'gbrain.yml'), 'storage:\n  db_only:\n    - sources/\n'));
+
+  inFolder('a table kept while one file was imported by name is still the brain\'s', async f => {
+    const slug = 'sources/report', path = join(f.dir, `${slug}.md`);
+    await f.call('put_page', { slug, content: '---\ntype: note\n---\n\n# Report\n' });
+    await f.call('takes_add', { slug, claim: 'Will renew in spring', kind: 'bet', holder: 'brain', weight: 0.7 });
+    f.save(`${slug}.md`, '---\ntype: note\n---\n\n# Report\n\nDraft 2.\n');
+    const { imported } = await runImport(f.engine, [path, '--no-embed'], { sourceId: 'default', slugRoot: f.dir });
+    expect(imported).toBe(1);
+    f.save(`${slug}.md`, `${(await f.page(slug)).page.compiled_truth.replace('Will renew in spring', 'Will leave in spring')}\n`);
+    expect((await f.importFolder()).refused[0]).toContain('its takes table was changed in the brain');
     expect(await f.engine.executeRaw('SELECT claim FROM takes')).toEqual([{ claim: 'Will renew in spring' }]);
   }, ({ root }) => writeFileSync(join(root, 'gbrain.yml'), 'storage:\n  db_only:\n    - sources/\n'));
 
