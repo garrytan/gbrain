@@ -202,8 +202,7 @@ function putProvenance(row: WriteRequest, snapshot: PageSnapshot | null, parsed:
   }
   const string = (value: unknown) => typeof value === 'string' && value ? value : undefined;
   const via = row.authority.remote ? 'mcp:put_page' : 'put_page';
-  // Historical frontmatter was caller-controlled. Only trusted provenance
-  // columns may supply a prior channel or timestamp for the first-write record.
+  // Historical frontmatter was caller-controlled. Only trusted provenance columns may supply a prior channel or timestamp for the first-write record.
   // #10025: a stored ingested_at the column lacks stays in the frontmatter, and the column stays empty (uncertified).
   const storedAt = first?.ingested_at ? undefined : first?.frontmatter?.ingested_at;
   const keepStoredAt = typeof storedAt === 'string' && !Number.isNaN(new Date(storedAt).getTime());
