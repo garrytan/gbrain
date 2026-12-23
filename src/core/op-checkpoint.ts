@@ -504,7 +504,8 @@ export function syncFingerprint(p: { sourceId?: string; lastCommit: string }): s
  * tombstone failure records and parks (#6741, purge-parks.ts) leave only with
  * their tombstone, its purge or a rearm; an open #6729 rename-identity downgrade
  * record stays until its pair is settled or its old page is restored or purged, and a #7130 managed sync
- * deletion record while its tombstone (same page id and deleted_at) exists, and
+ * deletion record while its tombstone (same page id and deleted_at) exists (a merged page's record while that page exists,
+ * also restored, so undoing the restore finds it), and
  * GST-3216's recorded owner entity choice (`owner-identity-entity`) while its
  * source incarnation is live and unarchived.
  */
@@ -527,7 +528,8 @@ export async function purgeStaleCheckpoints(
            AND op<>'sync-admission'
            AND op<>'${TRUST_SCAN_CHECKPOINT.op}'
            AND NOT (op='${SYNC_DELETE_TOMBSTONE_OP}' AND EXISTS (
-             SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz))
+             SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND (p.deleted_at=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz
+               OR op_checkpoints.completed_keys->0->>'kept_page_id' IS NOT NULL)))
            AND NOT (op='${PHANTOM_REDIRECT_TOMBSTONE_OP}' AND EXISTS (
              SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz))
            AND op<>'purge-deleted-park'

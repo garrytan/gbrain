@@ -7,7 +7,7 @@ This is a critical fix. A merge could lose data for good. Upgrade to this releas
 ### Fixed
 - When two pages record the same file and hold the same text, `gbrain sync` merges them by itself. It now leaves both pages when the one it would hide holds something of its own, such as a take, a fact saved only in the database, a link a person made, or the same claim from someone else. Only that file waits, the rest of the source syncs, and the hold names what would be hidden and which page to keep. (#13156, #13495)
 - `gbrain repair origin-twins`, `legacy-twins` and `moved-pages` refuse such a merge in the same way.
-- Merged pages now stay until you purge them. A merge deletes nothing, and the merged page keeps, hidden, everything that did not move to the kept page, so `gbrain restore` brings it back at any time. Before, the automatic cleanup removed it for good after 72 hours. Pages merged before the upgrade are kept too, unless the cleanup already removed them.
+- Merged pages now stay until you purge them. A merge deletes nothing, and the merged page keeps, hidden, everything that did not move to the kept page, so `gbrain restore` brings it back at any time. Before, the automatic cleanup removed it for good after 72 hours. Pages merged before the upgrade are kept too, unless the cleanup already removed them. One limit applies to every page over 1 MB: GBrain keeps its five newest large versions, so restoring or changing such a page drops the oldest one, as before.
 - A fact that moves in a merge keeps its trust level and who wrote it.
 
 ### Changed
