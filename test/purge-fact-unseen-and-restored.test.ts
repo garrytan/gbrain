@@ -283,9 +283,10 @@ for (const kind of testBackends()) {
     }), 120_000);
 
     test('a purge whose fact the backup lacks exits 19 and says so; its linked entry goes, and its id is never given to another fact', () => withEnv(env, async () => {
-      const { engine } = brain, archivedAt = new Date().toISOString();
+      const { engine } = brain, fact = 'Acme Example hung a banner.', id = await remember(engine, fact);
       await published(engine);
-      const restored = await brain.copy(), fact = 'Acme Example hung a banner.', id = await remember(brain.engine, fact);
+      const archivedAt = new Date().toISOString(), restored = await brain.copy();
+      await restored.executeRaw('DELETE FROM facts WHERE id=$1', [id]);
       const done = await purge(brain.engine, id);
       await restored.executeRaw(`INSERT INTO timeline_entries(page_id,date,source,summary,detail) SELECT id,'2026-12-22','event_fact','Banner BANNERTOKEN',$1 FROM pages WHERE slug='notes/one'`, [`fact_id=${id}`]);
       const lines = await linesOf(brain.engine, done);

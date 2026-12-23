@@ -868,7 +868,7 @@ for (const kind of testBackends()) {
       const { id, restored, replay, closed } = await withheldOn('Keeps the NICKELTOKEN under a chair.', async known => {
         gone = known + 5_000;
         await importFromContent(brain.engine, SYNC, entry(`\n- **2026-11-18** | event_fact — Reworded NICKELTOKEN fact_id=${gone}`), { noEmbed: true });
-      }, async (to, known, archivedAt) => replayPurges(to, { lines: (await intents(known)).map(l => ({ ...l, fact_ids: [...l.fact_ids!, gone] })), archivedAt, apply: true }));
+      }, async (to, known, archivedAt) => replayPurges(to, { lines: (await intents(known)).map(l => ({ ...l, fact_ids: [...l.fact_ids!, gone], created: { ...l.created, facts: { ...l.created!.facts, [gone]: l.created!.facts![known]! } } })), archivedAt, apply: true }));
       expect(replay.replays).toMatchObject([{ outcome: 'unverified', withheld: [id], linked: [gone], linked_pages: [SYNC] }]);
       const notes = purgeReplayNotes(replay).join('\n');
       expect(notes).toContain(`${SYNC} has an entry that names a fact of purge`);
