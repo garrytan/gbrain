@@ -255,6 +255,10 @@ export class ChildWorkerSupervisor {
    * shutdown paths. Idempotent — `kill('SIGTERM')` on a dead child is a no-op.
    */
   killChild(signal: NodeJS.Signals): void {
+    this.signalChild(this._child, signal);
+  }
+
+  private signalChild(child: ChildProcess | null, signal: NodeJS.Signals): void {
     // Gate on LIVENESS, not `.killed`. Node's `child.killed` flips true the
     // moment a signal has been *sent*, not when the process exits — so a guard
     // of `!this._child.killed` makes a follow-up SIGKILL (after an ignored
@@ -262,8 +266,18 @@ export class ChildWorkerSupervisor {
     // existing shutdown() drain (issue #1801, Codex #1). Checking exitCode /
     // signalCode === null means "still running," so SIGKILL actually lands on a
     // process that ignored SIGTERM.
-    const child = this._child;
     if (child && child.exitCode === null && child.signalCode === null) {
+      // tini can forward SIGTERM, but SIGKILL must reach the worker's own
+      // group. Leave tini alive to reap the worker and report its exit.
+      if (signal === 'SIGKILL' && this.tiniPath && child.pid) {
+        const groups = new Set<number>();
+        observeTiniChildProcessGroups(child.pid, groups);
+        let groupSignalled = false;
+        for (const group of groups) {
+          if (killProcessGroup(group, signal)) groupSignalled = true;
+        }
+        if (groupSignalled) return;
+      }
       try {
         child.kill(signal);
       } catch {
@@ -336,24 +350,11 @@ export class ChildWorkerSupervisor {
     const child = this._child;
     if (!child) return;
     this._intentionalRestart = true;
-    // SIGTERM the captured child (liveness-gated, same fix as killChild).
-    if (child.exitCode === null && child.signalCode === null) {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        /* already dead */
-      }
-    }
+    this.signalChild(child, 'SIGTERM');
     await this._awaitExit(child, graceMs);
     // Escalate to SIGKILL only if the CAPTURED child is still alive — never the
     // respawned one.
-    if (child.exitCode === null && child.signalCode === null) {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        /* already dead */
-      }
-    }
+    this.signalChild(child, 'SIGKILL');
   }
 
   /**
