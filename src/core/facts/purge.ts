@@ -546,6 +546,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
     `Run the dry run first (gbrain forget ${p.rawId} --purge --dry-run), review its receipt with the user, then confirm with the fact's token (the first 8 characters of its fingerprint).`,
     { fix: { argv: ['gbrain', 'forget', p.rawId, '--purge', '--dry-run', '--json'], consent: [], actor: 'agent', requires_exclusive: false,
       why: 'Prints what the purge would remove and the confirmation token, without changing anything.' } });
+  if (!dryRun) await (await import('../policy/saved-rules.ts')).guardRuleRemoval(ctx.engine, p.id);
   // GBRA-217 (A7) / #8634: run checkout/history trailer scan before issuing a dry-run confirmation receipt.
   const trailers = await scanPurgeTrailers(ctx.engine, { sourceId: p.sourceId, claim: target.fact, rawId: p.rawId, ...(p.reasonScanLimit ? { limit: p.reasonScanLimit } : {}) });
   if (dryRun) {
@@ -577,6 +578,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
     }
     const current = await loadTarget(tx, p.id, p.sourceId);
     if (!current) throw notFound(p.rawId);
+    await (await import('../policy/saved-rules.ts')).assertNoSavedRuleReached(tx, p.id);
     committedPlan = await planFactPurge(tx, current, p.allSubjects);
     if (typeof params.expected_revision === 'string' && params.expected_revision !== committedPlan.revision) {
       throw opError('revision_conflict', 'What this purge would remove changed since its dry run.',
