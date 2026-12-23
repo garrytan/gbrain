@@ -1,5 +1,6 @@
-import { readFileSync, existsSync } from 'fs';
+import { lstatSync, readFileSync } from 'fs';
 import { join } from 'path';
+import yaml from 'js-yaml';
 
 /**
  * Storage tier configuration loaded from gbrain.yml.
@@ -81,10 +82,20 @@ function isMalformedBlockItem(raw: string): boolean {
     raw.startsWith('"')
     || raw.startsWith("'")
     || /^-(?:\s|$)/.test(raw)
-    || /^[&!*]/.test(raw)
-    || /[\[\]{}*]/.test(raw)
+    || /^[&!*\[\]{}]/.test(raw)
+    || raw.includes('*')
     || /:(?:\s|$)/.test(raw)
   );
+}
+
+function yamlFilePresent(yamlPath: string): boolean {
+  try {
+    lstatSync(yamlPath);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return false;
+    throw error;
+  }
 }
 
 function parseFlowList(text: string): string[] | null {
@@ -267,7 +278,7 @@ export function loadStorageConfig(repoPath?: string | null): StorageConfig | nul
   if (!repoPath) return null;
 
   const yamlPath = join(repoPath, 'gbrain.yml');
-  if (!existsSync(yamlPath)) return null;
+  if (!yamlFilePresent(yamlPath)) return null;
 
   // Read failure is a real error (not a "feature not configured" signal).
   // Throwing here lets the caller decide whether to crash or fall back.
@@ -414,13 +425,17 @@ function ignoredDbOnly(ignored: string[] | undefined, dbOnly: string[]): { ignor
  * #8007/#8015: whether a page slug is database-only under this config, for a delete decision: true under a declared
  * db_only dir, `unknown` under an ignored deprecated `supabase_only` dir that db_only does not cover, false otherwise.
  */
+function matchesDeclaredTierDir(slug: string, dir: string): boolean {
+  return matchesTierDir(slug.normalize('NFC').toLowerCase(), dir.normalize('NFC').toLowerCase());
+}
+
 export function dbOnlyVerdict(slug: string, config: StorageConfig | null): boolean | 'unknown' {
   if (isDeclaredDbOnlySlug(slug, config)) return true;
-  return config?.ignored_db_only?.some((dir) => matchesTierDir(slug, dir.toLowerCase())) ? 'unknown' : false;
+  return config?.ignored_db_only?.some((dir) => matchesDeclaredTierDir(slug, dir)) ? 'unknown' : false;
 }
 
 export function isDeclaredDbOnlySlug(slug: string, config: StorageConfig | null): boolean {
-  return config?.db_only.some((dir) => matchesTierDir(slug, dir.toLowerCase())) ?? false;
+  return config?.db_only.some((dir) => matchesDeclaredTierDir(slug, dir)) ?? false;
 }
 
 /** #6696 C7: whether a page slug sits under a declared `keep_db` prefix (case-insensitive, like `isDeclaredDbOnlySlug`). */
@@ -440,7 +455,34 @@ export function isKeepDbSlug(slug: string, keepDb: readonly string[]): boolean {
 export function hasUnresolvedDbOnlyDeclaration(repoPath: string, config: StorageConfig | null): boolean {
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- repoPath is the registered local source root and the file name is a constant; this only reads its gbrain.yml
   const yamlPath = join(repoPath, 'gbrain.yml');
-  return unresolvedDbOnlyIn(existsSync(yamlPath) ? readFileSync(yamlPath, 'utf-8') : '', config);
+  return unresolvedDbOnlyIn(yamlFilePresent(yamlPath) ? readFileSync(yamlPath, 'utf-8') : '', config);
+}
+
+/**
+ * Canonical write-through / repair verdict for `slug` under `repoPath/gbrain.yml`:
+ *   - `true`: slug matches a declared `storage.db_only` prefix (case-insensitive, NFC)
+ *   - `'unknown'`: `gbrain.yml` is unreadable/dangling symlink, overlapping, unresolved, or ambiguous (`ignored_db_only`)
+ *   - `false`: not database-only
+ */
+export function storageWriteVerdict(
+  repoPath: string | null | undefined,
+  slug: string,
+  relPath?: string | null,
+): boolean | 'unknown' {
+  if (typeof repoPath !== 'string' || repoPath.length === 0) return false;
+  let config: StorageConfig | null;
+  try {
+    config = loadStorageConfig(repoPath);
+    if (hasUnresolvedDbOnlyDeclaration(repoPath, config)) return 'unknown';
+  } catch {
+    return 'unknown';
+  }
+  const bySlug = dbOnlyVerdict(slug, config);
+  if (bySlug === true || !relPath) return bySlug;
+  const cleanRel = relPath.replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, '');
+  const byPath = cleanRel ? dbOnlyVerdict(cleanRel, config) : false;
+  if (byPath === true) return true;
+  return bySlug === 'unknown' || byPath === 'unknown' ? 'unknown' : false;
 }
 
 /**
@@ -448,13 +490,77 @@ export function hasUnresolvedDbOnlyDeclaration(repoPath: string, config: Storage
  * the parser refuses counts even when another key resolved, so a partly read declaration never answers "not db_only".
  */
 export function isDbOnlyOrUnresolved(repoPath: string | null | undefined, slug: string, config: StorageConfig | null): boolean {
-  if (config && isDbOnly(slug, config)) return true;
+  if (dbOnlyVerdict(slug, config) !== false) return true;
   if (typeof repoPath !== 'string' || repoPath.length === 0) return false;
   try {
     return hasUnresolvedDbOnlyDeclaration(repoPath, config);
   } catch {
     return true;
   }
+}
+
+function isPlainYamlMap(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function withTrailingSlash(dir: string): string {
+  return dir.endsWith('/') ? dir : `${dir}/`;
+}
+
+function extractYamlStringDirs(value: unknown): string[] | null {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) return null;
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string' || item.trim() === '' || item.includes('*')) return null;
+    out.push(withTrailingSlash(item));
+  }
+  return out;
+}
+
+function yamlStorageDisagrees(content: string, config: StorageConfig | null): boolean {
+  if (content.trim() === '') return false;
+  let doc: unknown;
+  try {
+    doc = yaml.load(content);
+  } catch {
+    return true;
+  }
+  if (doc === undefined || doc === null) return false;
+  if (!isPlainYamlMap(doc)) return true;
+  if ('db_only' in doc || 'supabase_only' in doc) return true;
+  if (!('storage' in doc) || doc.storage === undefined || doc.storage === null) return false;
+  if (!isPlainYamlMap(doc.storage)) return true;
+  const storage = doc.storage;
+  if ('<<' in storage) return true;
+  const yDbOnly = extractYamlStringDirs(storage.db_only);
+  const ySupaOnly = extractYamlStringDirs(storage.supabase_only);
+  const yDbTracked = extractYamlStringDirs(storage.db_tracked);
+  const yGitTracked = extractYamlStringDirs(storage.git_tracked);
+  if (yDbOnly === null || ySupaOnly === null || yDbTracked === null || yGitTracked === null) return true;
+  const hasCanonical = storage.db_tracked !== undefined || storage.db_only !== undefined;
+  const effectiveTracked = new Set(hasCanonical ? yDbTracked : yGitTracked);
+  for (const dir of hasCanonical ? yDbOnly : ySupaOnly) {
+    if (effectiveTracked.has(dir)) return true;
+  }
+  const resolvedDbOnly = new Set((config?.db_only ?? []).map(withTrailingSlash));
+  const resolvedIgnored = new Set((config?.ignored_db_only ?? []).map(withTrailingSlash));
+  for (const dir of yDbOnly) {
+    if (!resolvedDbOnly.has(dir)) return true;
+  }
+  for (const dir of ySupaOnly) {
+    if (hasCanonical) {
+      const lower = dir.normalize('NFC').toLowerCase();
+      const covered = [...resolvedDbOnly].some((d) => {
+        const dl = d.normalize('NFC').toLowerCase();
+        return lower === dl || matchesTierDir(lower, dl);
+      });
+      if (!covered && !resolvedIgnored.has(dir)) return true;
+    } else if (!resolvedDbOnly.has(dir)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function unresolvedDbOnlyIn(content: string, config: StorageConfig | null): boolean {
@@ -467,7 +573,7 @@ export function unresolvedDbOnlyIn(content: string, config: StorageConfig | null
     if (!trimmed || trimmed.startsWith('#')) continue;
     const noComment = trimmed.replace(/\s+#.*$/, '');
     const indent = rawLine.length - rawLine.trimStart().length;
-    if (/^["']?storage["']?\s*:\s*\{/.test(noComment)) {
+    if (/^["']?storage["']?\s*:(?:\s*(?:&[^\s]+|![^\s]+))*\s*\{/.test(noComment)) {
       if (/(?:^|[{,\s])["']?(?:db_only|supabase_only)["']?\s*:/.test(noComment)) return true;
       inStorageFlow = !noComment.includes('}');
       continue;
@@ -487,12 +593,13 @@ export function unresolvedDbOnlyIn(content: string, config: StorageConfig | null
       dbOnlyBlockIndent = indent;
       continue;
     }
-    if (inDbOnlyBlock && indent > dbOnlyBlockIndent && noComment.startsWith('-')) {
+    if (inDbOnlyBlock && indent >= dbOnlyBlockIndent && noComment.startsWith('-')) {
       if (isMalformedBlockItem(noComment.slice(1).trim())) return true;
       continue;
     }
     inDbOnlyBlock = false;
   }
+  if (yamlStorageDisagrees(content, config)) return true;
   if (config && config.db_only.length > 0) return false;
   return keys.some((value) => value.replace(/\s+/g, '') !== '[]');
 }

@@ -14,6 +14,7 @@
 // blocked until eval coverage catches up.
 
 import { existsSync, readFileSync } from 'node:fs';
+import { relative } from 'node:path';
 import { loadConfig } from './config.ts';
 import type { BrainEngine } from './engine.ts';
 import type { TakeKind } from './engine.ts';
@@ -31,7 +32,7 @@ import {
 } from './takes-write.ts';
 import { getWorktreeBinding, managedPersistenceEnabled } from './persistence/ownership.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from './write-through.ts';
-import { isDbOnlyOrUnresolved, loadStorageConfig } from './storage-config.ts';
+import { storageWriteVerdict } from './storage-config.ts';
 import { serializePageToMarkdown } from './markdown.ts';
 import { BudgetMeter, loadPricingOverrides } from './cycle/budget-meter.ts';
 import { parseTakesFence } from './takes-fence.ts';
@@ -163,12 +164,7 @@ async function databaseOnlyPage(engine: BrainEngine, slug: string, sourceId: str
   if (await isWriteThroughDisabled(engine)) return true;
   const target = await resolvePageWriteTarget(engine, slug, sourceId);
   if (!target.ok) return false;
-  try {
-    const storage = loadStorageConfig(target.writeRoot);
-    return isDbOnlyOrUnresolved(target.writeRoot, slug, storage);
-  } catch {
-    return true;
-  }
+  return storageWriteVerdict(target.writeRoot, slug, relative(target.writeRoot, target.filePath)) !== false;
 }
 
 /**

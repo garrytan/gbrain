@@ -55,10 +55,10 @@ import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listMetafileNam
 import type { SyncResult, SyncOpts } from '../sync.ts';
 import { syncCheckpointKeys, resolveSyncCheckpointEvery } from './checkpoint.ts';
 import { runConnectorSync } from './connector.ts';
-import { applyPreflightDbOnlyProtection, classicDbOnlyVerdict, hasClassicDbOnlyConfig, type ClassicDbOnlyScope } from './db-only.ts';
+import { applyPreflightDbOnlyProtection, classicDbOnlyVerdict, hasClassicDbOnlyConfig, type ClassicDbOnlyScope, type StorageInvalidRename } from './db-only.ts';
 import { performFullSync } from './full.ts';
 import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from './rechunk.ts';
-import { applyHoldsToManifest, markUndoneRenames, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
+import { applyHoldsToManifest, markUndoneRenames, holdStorageInvalidRenames, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import type { SyncPlan, SyncActivePack } from './sync-run.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
@@ -312,15 +312,14 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     metafileBackfill, syncScopeRelPath,
   });
   if ('done' in delta) return delta;
-  const { manifest, filtered, malformedSkipped, syncImportRoot, modePath, heldRenames, bytePaths, dbOnlyScope, storageInvalidKeptCount } = delta;
+  const { manifest, filtered, malformedSkipped, syncImportRoot, modePath, heldRenames, bytePaths, dbOnlyScope, storageInvalidKeptCount, storageInvalidRenames } = delta;
   if (holds) {
     const touched = new Set([...filtered.added, ...filtered.modified, ...filtered.deleted, ...filtered.renamed.flatMap(r => [r.from, r.to])]);
     for (let i = holds.rescreen.length - 1; i >= 0; i--) if (touched.has(holds.rescreen[i]!)) holds.rescreen.splice(i, 1);
     await markUndoneRenames(engine, holds, syncImportRoot);
-    // GBRA-133 S-51: a pair whose identity the database refused waits as a hold; one held earlier is decided again
-    // once its file changes or a retry asks for it, before the hold replay turns it into a rename.
     if (!opts.dryRun) {
       await holdUnreadableRenames(engine, holds, syncImportRoot, heldRenames);
+      await holdStorageInvalidRenames(engine, holds, syncImportRoot, storageInvalidRenames);
       await redecideUnreadableRenames(engine, holds, syncImportRoot, filtered, pair => redecideHeldRename(engine, gitContextRoot, pin,
         { ...pair, gitTo: sourceRootMode ? `${syncScopeRelPath}/${pair.to}` : pair.to }, { sourceId: holds.sourceId, sourcePathOf: scopeRel }));
     }
@@ -1148,7 +1147,7 @@ async function computeFilteredDelta(
 ): Promise<
   | { done: SyncResult }
   | { manifest: SyncManifest; filtered: SyncManifest; malformedSkipped: string[]; syncImportRoot: string; modePath: (p: string) => string; totalChanges: number;
-      heldRenames: Array<{ from: string; to: string; gitTo: string; cause: unknown }>; bytePaths: BytePaths; dbOnlyScope: ClassicDbOnlyScope; storageInvalidKeptCount: number }
+      heldRenames: Array<{ from: string; to: string; gitTo: string; cause: unknown }>; bytePaths: BytePaths; dbOnlyScope: ClassicDbOnlyScope; storageInvalidKeptCount: number; storageInvalidRenames: StorageInvalidRename[] }
 > {
   const {
     company, gitContextRoot, syncScopeRoot, lastCommit, headCommit, pin, fullSyncRoots, importWorkingTree,
@@ -1273,15 +1272,11 @@ async function computeFilteredDelta(
       : { ...r, from: scopeRel(r.from), to: scopeRel(r.to) });
   }
 
-  // #13034 (#7324/#8007 parity with managed sync): drop deletions whose page slug
-  // sits under a declared storage.db_only folder (or fails closed on invalid
-  // gbrain.yml) BEFORE the working-tree delete valve so kept paths never trip
-  // the cap or inflate dry-run/deleted counts, and decompose renames whose origin
-  // is protected so Git rename detection cannot move or soft-delete a db_only row.
+  // #13034 (#7324/#8007 parity): protect db_only deletes/renames before working-tree valve.
   const dbOnlyScope: ClassicDbOnlyScope = { gitContextRoot, syncScopeRoot, slugRootMode };
-  const storageInvalidKeptCount = !company
+  const { storageInvalidKeptCount, storageInvalidRenames } = !company
     ? await applyPreflightDbOnlyProtection(engine, filtered, renameOriginInScope, opts.sourceId, dbOnlyScope, syncImportRoot, { lastCommit, pin })
-    : 0;
+    : { storageInvalidKeptCount: 0, storageInvalidRenames: [] };
 
   // Working-tree mass-delete valve: merged working-tree deletes bypass the
   // full-reconcile valve (#2828), but the hazard is the same — a transient
@@ -1358,7 +1353,7 @@ async function computeFilteredDelta(
     unsupported: [...delta.unsupported, ...(importWorkingTree ? workingTreeBytes.unsupported : [])],
     gone: [...delta.gone, ...(importWorkingTree ? workingTreeBytes.gone : [])], gitlinks: delta.gitlinks,
   }, { inScope, excluded, selected: p => isSelectedForRun(p, syncOpts), modeRel: modePath });
-  return { manifest, filtered, malformedSkipped, syncImportRoot, modePath, totalChanges, heldRenames, bytePaths, dbOnlyScope, storageInvalidKeptCount };
+  return { manifest, filtered, malformedSkipped, syncImportRoot, modePath, totalChanges, heldRenames, bytePaths, dbOnlyScope, storageInvalidKeptCount, storageInvalidRenames };
 }
 
 function dryRunResult(input: {

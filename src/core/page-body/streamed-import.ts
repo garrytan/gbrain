@@ -408,7 +408,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   if (!opts.content) {
     const protectedSkip = await skipOnProtectedDbOnlySlugCollision(engine, sourceId, existing, slug, sourceRoot, relativePath, opts.dbOnlyScope);
     if (protectedSkip) return protectedSkip;
-    if (existing && !existing.deleted_at && (
+    if (!opts.coordinated && existing && !existing.deleted_at && (
       await isImportDbOnlySlug(engine, sourceId, slug, sourceRoot, relativePath, opts.dbOnlyScope)
       || await isImportDbOnlySlug(engine, sourceId, existing.slug, sourceRoot, existing.source_path ?? undefined, opts.dbOnlyScope)
     )) {

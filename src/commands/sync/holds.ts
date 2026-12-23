@@ -362,7 +362,7 @@ export async function markUndoneRenames(engine: BrainEngine, holds: LegacyHolds,
 }
 
 /** The rename the hold on `path` still owes its page, unless it is undone. */
-const owedRename = (holds: LegacyHolds, path: string): SyncRename | undefined => holds.undone.has(path) ? undefined : holds.existing.get(path)?.meta.rename_from;
+export const owedRename = (holds: LegacyHolds, path: string): SyncRename | undefined => holds.undone.has(path) ? undefined : holds.existing.get(path)?.meta.rename_from;
 
 /** The id, title and text sync would import from the file at `path`; null when it is missing, too large or unreadable. */
 function pageFacts(root: string, path: string): { id: unknown; title: string; text: string } | null {
@@ -405,6 +405,49 @@ const UNREADABLE_RENAME = 'rename_identity_unreadable';
  * imported and the page at `from` keeps its id, links, facts and timeline; the hold records that page, so the pair
  * moves with its id if a later decision confirms it.
  */
+/**
+ * #13034: persists a durable `rename_held` / `storage_invalid` hold for a rename
+ * destination whose origin's `storage.db_only` status cannot be decided because
+ * `gbrain.yml` is invalid or ambiguous. Records `rename_from` (page id + revision)
+ * so subsequent edits, `sync --full`, and post-fix replays preserve identity and
+ * DB-only privacy labels instead of publishing unlabelled copies.
+ */
+export async function holdStorageInvalidRename(
+  engine: BrainEngine,
+  holds: LegacyHolds | null,
+  input: { root: string; from: string; to: string; oldSlug?: string },
+): Promise<boolean> {
+  if (!holds?.active) return false;
+  const pending = owedRename(holds, input.to);
+  const page = pending
+    ? undefined
+    : input.oldSlug
+      ? await currentPage(engine, holds.sourceId, { slug: input.oldSlug })
+      : undefined;
+  const renameFrom = pending ?? (page ? { sourcePath: input.from, slug: page.slug, pageId: page.id, revision: page.revision } : undefined);
+  const filePath = fileUnderRoot(input.root, input.to);
+  await recordLegacyHold(engine, holds, {
+    path: input.to,
+    upstreamVersion: filePath ? currentVersion(filePath) ?? null : null,
+    renameFrom,
+    refusal: {
+      code: 'rename_held',
+      reason: 'storage_invalid',
+      message: `${input.to} is a rename of ${renameFrom?.slug ?? input.oldSlug ?? input.from}, and gbrain.yml's storage config is invalid or ambiguous about db_only; fix gbrain.yml and sync again.`,
+    },
+  });
+  return true;
+}
+
+export async function holdStorageInvalidRenames(
+  engine: BrainEngine,
+  holds: LegacyHolds | null,
+  root: string,
+  pairs: ReadonlyArray<{ from: string; to: string; oldSlug?: string }>,
+): Promise<void> {
+  for (const pair of pairs) await holdStorageInvalidRename(engine, holds, { root, ...pair });
+}
+
 export async function holdUnreadableRenames(engine: BrainEngine, holds: LegacyHolds, root: string, pairs: Array<{ from: string; to: string; cause: unknown }>): Promise<void> {
   for (const pair of pairs) {
     const [page] = await engine.executeRaw<{ id: number | string; slug: string; revision: string }>(

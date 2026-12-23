@@ -91,7 +91,7 @@ import { loadAllowedSlugPrefixes } from './filing-rules.ts';
 export { loadAllowedSlugPrefixes };
 import { DEFAULT_EXCLUDE_PATTERNS, type DiscoveredTranscript, conversationPagesOptedIn, conversationPagesNotConsumed, parseTranscriptDate, withTranscriptSeats } from './transcript-discovery.ts';
 import { discoverSynthesisCandidates, previewSynthesisCandidates } from './synthesize-discovery.ts';
-import { loadStorageConfig, isDbOnlyOrUnresolved } from '../storage-config.ts';
+import { storageWriteVerdict } from '../storage-config.ts';
 import { serializeMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import type { Page, PageType } from '../types.ts';
 import { safeSplitIndex, truncateUtf8 } from '../text-safe.ts';
@@ -3168,15 +3168,7 @@ async function writeSummaryPage(
   const fileWriteRaw = (await engine.getConfig('dream.synthesize.summary_file_write'))?.trim().toLowerCase();
   const noCheckout = brainDir === null && !maintenance?.binding;
   const fileWriteEnabled = !(noCheckout || fileWriteRaw === 'false' || fileWriteRaw === '0' || fileWriteRaw === 'off');
-  let dbOnlyTier = false;
-  if (fileWriteEnabled && brainDir !== null) {
-    try {
-      const storage = loadStorageConfig(brainDir);
-      dbOnlyTier = isDbOnlyOrUnresolved(brainDir, summarySlug, storage);
-    } catch {
-      dbOnlyTier = true;
-    }
-  }
+  const dbOnlyTier = fileWriteEnabled && brainDir !== null && storageWriteVerdict(brainDir, summarySlug) !== false;
   if (!fileWriteEnabled || dbOnlyTier) {
     if (maintenance) {
       const snapshot = await engine.readPageSnapshot(summarySlug, { sourceId, includeDeleted: true });

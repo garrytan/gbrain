@@ -126,9 +126,9 @@ export async function performFullSync(
   opts.onProgress?.({ phase: 'full_import' });
   const fullDbOnlyScope: ClassicDbOnlyScope | undefined = !company ? { gitContextRoot, syncScopeRoot, slugRootMode } : undefined;
   await moveHeldRenames(engine, holds, holdRoot, gitContextRoot, fullDbOnlyScope);
-  if (fullDbOnlyScope) {
-    await replayFullSyncDbOnlyRenames(engine, { sourceId: opts.sourceId, gitContextRoot, syncScopeRoot, slugRootMode, headCommit, dbOnlyScope: fullDbOnlyScope });
-  }
+  const replayDbOnly = fullDbOnlyScope
+    ? await replayFullSyncDbOnlyRenames(engine, { sourceId: opts.sourceId, gitContextRoot, syncScopeRoot, slugRootMode, headCommit, dbOnlyScope: fullDbOnlyScope, holds })
+    : { heldPaths: [], storageInvalidKept: 0 };
   // GBRA-217: a re-import of a source that already has pages reads its reasons from the whole history (a first sync creates
   // every page, so it archives no snapshot to annotate and runs no scan).
   const [known] = await engine.executeRaw<{ any: boolean }>('SELECT EXISTS (SELECT 1 FROM pages WHERE source_id = $1) AS any', [opts.sourceId ?? 'default']);
@@ -162,8 +162,8 @@ export async function performFullSync(
       managedBookmark: true,
       noExtract: true,
       noticeRun: 'sync',
-      // #5988: a held rename destination whose old page changed is held, never imported as a new page.
-      heldPaths: new Set(holds?.heldPaths),
+      // #5988 / #13034: held rename destinations (including storage_invalid) are skipped, never imported as unlabelled pages.
+      heldPaths: new Set([...(holds?.heldPaths ?? []), ...replayDbOnly.heldPaths]),
       // #5988: content refusals are held, not failed (never gating the bookmark).
       onFileResult: async (path, filePath, fileResult) => {
         noteScreenedImport(holds, path, fileResult);
@@ -269,7 +269,7 @@ export async function performFullSync(
           reason: 'unreadable_paths',
         }),
         ...(rr.reexportFailures.length > 0 ? { reexport_failures: rr.reexportFailures } : {}),
-        ...(rr.storageInvalidKept > 0 ? { storage_invalid_kept: rr.storageInvalidKept } : {}),
+        ...((rr.storageInvalidKept + replayDbOnly.storageInvalidKept) > 0 ? { storage_invalid_kept: rr.storageInvalidKept + replayDbOnly.storageInvalidKept } : {}),
       }, reasons, opts.sourceId);
     }
     throw err;
@@ -349,7 +349,7 @@ export async function performFullSync(
     ...(result.resealed ? { resealed: result.resealed } : {}),
     ...(result.privacy_label_notice ? { privacy_label_notice: result.privacy_label_notice } : {}),
     ...(reexportFailures.length ? { reexport_failures: reexportFailures } : {}),
-    ...(storageInvalidKept > 0 ? { storage_invalid_kept: storageInvalidKept } : {}),
+    ...((storageInvalidKept + replayDbOnly.storageInvalidKept) > 0 ? { storage_invalid_kept: storageInvalidKept + replayDbOnly.storageInvalidKept } : {}),
   }, reasons, opts.sourceId);
 }
 

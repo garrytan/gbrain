@@ -33,7 +33,7 @@ import type { PhaseResult } from '../cycle.ts';
 import type { Page } from '../types.ts';
 import { throwIfAborted } from '../abort-check.ts';
 import { validateSourceId } from '../utils.ts';
-import { isDbOnlyOrUnresolved, loadStorageConfig } from '../storage-config.ts';
+import { storageWriteVerdict } from '../storage-config.ts';
 import { deletePageThrough, isWriteThroughDisabled, resolvePageWriteTarget, writePageThrough, type PageWriteTarget } from '../write-through.ts';
 import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
 import { gitChildEnv, literalPathspecs } from '../git-env.ts';
@@ -79,9 +79,9 @@ export async function derivedFileTarget(engine: BrainEngine, slug: string, sourc
   if (await isWriteThroughDisabled(engine)) return { ok: false, skipped: 'disabled_by_config' };
   const target = await resolvePageWriteTarget(engine, slug, sourceId, opts);
   if (!target.ok) return { ok: false, skipped: target.skipped };
-  let storage = null;
-  try { storage = loadStorageConfig(target.writeRoot); } catch { return { ok: false, skipped: 'not_canonical' }; }
-  if (isDbOnlyOrUnresolved(target.writeRoot, slug, storage) || gitIgnores(target.writeRoot, target.filePath)) return { ok: false, skipped: 'not_canonical' };
+  const verdict = storageWriteVerdict(target.writeRoot, slug, relative(target.writeRoot, target.filePath));
+  if (verdict === 'unknown') return { ok: false, skipped: 'storage_invalid' };
+  if (verdict === true || gitIgnores(target.writeRoot, target.filePath)) return { ok: false, skipped: 'not_canonical' };
   return { ok: true, target };
 }
 
@@ -445,10 +445,7 @@ async function writeDreamFile(engine: BrainEngine, brainDir: string, slug: strin
   if (await readOnlyCheckout(engine, sourceId)) return { result: { written: false, skipped: 'read_only_checkout' } };
   const target = await dreamFileTarget(engine, brainDir, slug, sourceId, opts.nativeSourceId);
   if ('skipped' in target) return { result: { written: false, skipped: target.skipped } };
-  try {
-    const storage = loadStorageConfig(target.root);
-    if (isDbOnlyOrUnresolved(target.root, slug, storage)) return { result: { written: false, skipped: 'db_only' } };
-  } catch { return { result: { written: false, skipped: 'db_only' } }; }
+  if (storageWriteVerdict(target.root, slug, relative(target.root, target.filePath)) !== false) return { result: { written: false, skipped: 'db_only' } };
   const { filePath } = target;
   const check = await replaceableFile(engine, sourceId, slug, filePath);
   if (!check.ok) return { result: { written: false, held: dreamFileDriftToken(slug, sourceId, 'before') } };

@@ -32,7 +32,7 @@ import type { SyncResult } from '../sync.ts';
 import { trackedSlugIndex, activeSlugsBySourcePath } from './rename-reconcile.ts';
 import type { TrackedSlugIndex } from './rename-reconcile.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
-import { clearLegacyHold, holdRefusedImport, holdRenameDestination, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
+import { clearLegacyHold, holdRefusedImport, holdRenameDestination, holdStorageInvalidRename, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { partial, noteTypeWarning, markCompleted } from './sync-run.ts';
 import { fileHistory } from './reasons.ts';
@@ -197,6 +197,7 @@ export async function runRenamesPhase(
 
 
     const vacatedOrigins = chainVacatedOrigins(renamesToDo, plan.syncImportRoot);
+    for (const m of filtered.modified) if (renamesToDo.some(r => r.from === m)) vacatedOrigins.add(m);
     const ctx: RenameContext = { renameOpts, slugLiveness, renameOldSlugs, fromSlugByPath, renameSentinelAlreadyOpen, noEmbed, vacatedOrigins };
     for (const { from, to, identityHead } of renamesToDo) {
       const aborted = await applyRename(run, plan, ctx, progress, from, to, identityHead);
@@ -292,7 +293,8 @@ async function applyRename(
       emitClassicDbOnlyNotices(verdict === true ? [oldSlug] : [], verdict === 'unknown' ? [oldSlug] : []);
       if (verdict === 'unknown') {
         run.storageInvalidKeptPaths.add(from);
-        if (isOriginAbsentOnDisk(syncImportRoot, from)) {
+        if (isOriginAbsentOnDisk(syncImportRoot, from) || ctx.vacatedOrigins.has(from)) {
+          await holdStorageInvalidRename(engine, holds, { root: syncImportRoot, from, to, oldSlug });
           progress.tick(1, newSlug);
           return undefined;
         }

@@ -3,7 +3,7 @@
  * slug collisions. Pure reads; the importer applies the decision.
  */
 
-import { existsSync, lstatSync, realpathSync } from 'fs';
+import { existsSync, realpathSync } from 'fs';
 import { basename, resolve, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
@@ -73,19 +73,7 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
   const dupFmId = (dupPage?.frontmatter as Record<string, unknown> | undefined)?.id;
   const sameExternalId = input.frontmatterId !== null && dupFmId === input.frontmatterId;
   const dupSourcePath = dupPage?.source_path ?? null;
-  if (!sameExternalId) {
-    // #13034: a pure in-tier db_only -> db_only rename without frontmatter.id
-    // first seen by full sync or an amended commit has identical content_hash
-    // and an absent origin on disk. Moving the row in place preserves DB-only
-    // visibility labels instead of creating an unlabelled readable duplicate.
-    if (input.frontmatterId === null && (dupFmId === undefined || dupFmId === null)
-      && dupPage && dupPage.content_hash === input.hash && dupSourcePath !== null
-      && input.sourceRoot !== undefined && input.sourcePath !== undefined && dupSourcePath !== input.sourcePath
-      && await isInTierDbOnlyPureMove(engine, input.sourceId, dupPage, dupSourcePath, input.slug, input.sourceRoot, input.sourcePath, input.dbOnlyScope)) {
-      return { kind: 'move', dupSlug: dup.slug, dupSourcePath };
-    }
-    return { kind: 'shared_hash', dupSlug: dup.slug };
-  }
+  if (!sameExternalId) return { kind: 'shared_hash', dupSlug: dup.slug };
   const sameContent = dupPage?.content_hash === input.hash || (!!dupPage && dupPage.title === input.body.title
     && dupPage.compiled_truth === input.body.compiled_truth && (dupPage.timeline ?? '') === input.body.timeline);
   if (dupPage && dupSourcePath !== null && input.sourceRoot !== undefined && input.sourcePath !== undefined && dupSourcePath !== input.sourcePath
@@ -93,38 +81,6 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
     return { kind: 'move', dupSlug: dup.slug, dupSourcePath };
   }
   return sameContent ? { kind: 'duplicate', dupSlug: dup.slug } : { kind: 'shared_id', dupSlug: dup.slug };
-}
-
-function isOriginFileAbsent(filePath: string): boolean {
-  try {
-    lstatSync(filePath);
-    return false;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException | null)?.code;
-    return code === 'ENOENT' || code === 'ENOTDIR';
-  }
-}
-
-async function isInTierDbOnlyPureMove(
-  engine: BrainEngine,
-  sourceId: string,
-  dup: Page,
-  dupSourcePath: string,
-  destSlug: string,
-  sourceRoot: string,
-  sourcePath: string,
-  dbOnlyScope?: ClassicDbOnlyScope,
-): Promise<boolean> {
-  if (normalizeSlug(destSlug) === normalizeSlug(dup.slug)) return false;
-  const origin = await recordedOrigin(engine, sourceId, dup, dupSourcePath);
-  const incoming = pathUnderRoot(sourceRoot, sourcePath);
-  if (!origin || !incoming || !isOriginFileAbsent(origin.file)) return false;
-  if (canonicalPath(origin.root) !== canonicalPath(sourceRoot)) return false;
-  if (classifyPreservedSourcePath(origin.root, dupSourcePath)) return false;
-  const scope = await resolveSourceDbOnlyScope(engine, sourceId, origin.root, dbOnlyScope);
-  if (!scope || !hasClassicDbOnlyConfig(scope)) return false;
-  return classicDbOnlyVerdict(scope, dup.slug, { recordedPath: dupSourcePath }) === true
-    && classicDbOnlyVerdict(scope, destSlug, { recordedPath: sourcePath }) === true;
 }
 
 /**
@@ -140,28 +96,18 @@ async function isInTierDbOnlyPureMove(
  *     and an origin that is gone, not hidden by a sparse checkout or a symlink (#12406).
  */
 async function hasMoveEvidence(engine: BrainEngine, sourceId: string, dup: Page, dupSourcePath: string,
-  destSlug: string, sourceRoot: string, sourcePath: string, sameContent: boolean, title: string, dbOnlyScope?: ClassicDbOnlyScope): Promise<boolean> {
+  _destSlug: string, sourceRoot: string, sourcePath: string, sameContent: boolean, title: string, dbOnlyScope?: ClassicDbOnlyScope): Promise<boolean> {
   const origin = await recordedOrigin(engine, sourceId, dup, dupSourcePath);
   const incoming = pathUnderRoot(sourceRoot, sourcePath);
   if (!origin || !incoming) return false;
   if (existsSync(origin.file)) return canonicalPath(origin.file) === canonicalPath(incoming);
-  if (!isOriginFileAbsent(origin.file)) return false;
   if (canonicalPath(origin.root) !== canonicalPath(sourceRoot)) return false;
   // #13034: an absent file under a declared storage.db_only or invalid-config
-  // directory is not move evidence onto a non-db_only path (or under an invalid
-  // config). Allow an in-tier db_only -> db_only move to a distinct canonical
-  // slug so DB-only privacy labels stay attached to the moved row.
+  // directory is the normal steady state of a DB-only page, never move evidence
+  // (real Git moves are replayed from Git diffs before import).
   const scope = await resolveSourceDbOnlyScope(engine, sourceId, origin.root, dbOnlyScope);
-  if (scope && hasClassicDbOnlyConfig(scope)) {
-    const originVerdict = classicDbOnlyVerdict(scope, dup.slug, { recordedPath: dupSourcePath });
-    if (originVerdict !== false) {
-      const destVerdict = originVerdict === true
-        ? classicDbOnlyVerdict(scope, destSlug, { recordedPath: sourcePath })
-        : false;
-      if (!(originVerdict === true && destVerdict === true && normalizeSlug(destSlug) !== normalizeSlug(dup.slug))) {
-        return false;
-      }
-    }
+  if (scope && hasClassicDbOnlyConfig(scope) && classicDbOnlyVerdict(scope, dup.slug, { recordedPath: dupSourcePath }) !== false) {
+    return false;
   }
   if (sameContent) return true;
   return (basename(dupSourcePath) === basename(sourcePath) || dup.title === title) && !classifyPreservedSourcePath(origin.root, dupSourcePath);

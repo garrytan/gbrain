@@ -20,7 +20,7 @@ import { serializeMarkdown, parseMarkdown } from '../markdown.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence, replaceOrInsertFactsFence, stripFactsFence } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence, stripTakesFence } from '../takes-fence.ts';
 import { countOutsideCode, locateOutsideCode } from '../fence-scan.ts';
-import { isDbOnlyOrUnresolved, loadStorageConfig } from '../storage-config.ts';
+import { storageWriteVerdict } from '../storage-config.ts';
 import { publishMaintenancePages, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { withCoordinatedWrite, withWriteAttribution } from '../persistence/context.ts';
 import { keepsCanonicalFile } from '../persistence/git-declared.ts';
@@ -75,12 +75,7 @@ export async function publishManagedConcepts(engine: BrainEngine, authority: Mai
 /** Whether a managed concept publishes database-only (unfiled/non-canonical or declared db_only in gbrain.yml). */
 export function conceptPublishesDatabaseOnly(slug: string, snapshot: PageSnapshot | null | undefined, brainDir?: string): boolean {
   if (!snapshot || !keepsCanonicalFile(snapshot.page)) return true;
-  try {
-    const storage = loadStorageConfig(brainDir);
-    return isDbOnlyOrUnresolved(brainDir, slug, storage);
-  } catch {
-    return true;
-  }
+  return storageWriteVerdict(brainDir, slug) !== false;
 }
 
 async function prepareManagedConcept(engine: BrainEngine, authority: MaintenanceAuthority,
