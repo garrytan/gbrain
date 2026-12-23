@@ -4,107 +4,108 @@ import f1 from '../../../skills/_brain-filing-rules.md' with { type: 'text' };
 import f2 from '../../../skills/_output-rules.md' with { type: 'text' };
 import f3 from '../../../skills/academic-verify/SKILL.md' with { type: 'text' };
 import f4 from '../../../skills/archive-crawler/SKILL.md' with { type: 'text' };
-import f5 from '../../../skills/article-enrichment/SKILL.md' with { type: 'text' };
-import f6 from '../../../skills/ask-user/SKILL.md' with { type: 'text' };
-import f7 from '../../../skills/blog-ingest/SKILL.md' with { type: 'text' };
-import f8 from '../../../skills/book-mirror/SKILL.md' with { type: 'text' };
-import f9 from '../../../skills/brain-ingest-gate/SKILL.md' with { type: 'text' };
-import f10 from '../../../skills/brain-link-discipline/SKILL.md' with { type: 'text' };
-import f11 from '../../../skills/brain-ops/SKILL.md' with { type: 'text' };
-import f12 from '../../../skills/brain-pdf/SKILL.md' with { type: 'text' };
-import f13 from '../../../skills/brain-taxonomist/SKILL.md' with { type: 'text' };
-import f14 from '../../../skills/briefing/SKILL.md' with { type: 'text' };
-import f15 from '../../../skills/bulk-ingestion/MANIFEST-PATTERN.md' with { type: 'text' };
-import f16 from '../../../skills/bulk-ingestion/SKILL.md' with { type: 'text' };
-import f17 from '../../../skills/capture/SKILL.md' with { type: 'text' };
-import f18 from '../../../skills/chat-connectors/SKILL.md' with { type: 'text' };
-import f19 from '../../../skills/citation-fixer/SKILL.md' with { type: 'text' };
-import f20 from '../../../skills/citation-graph-ingest/SKILL.md' with { type: 'text' };
-import f21 from '../../../skills/citation-graph-ingest/hardening.md' with { type: 'text' };
-import f22 from '../../../skills/cold-start/SKILL.md' with { type: 'text' };
-import f23 from '../../../skills/cold-start/hardening.md' with { type: 'text' };
-import f24 from '../../../skills/company-brainify/HISTORY-PURGE.md' with { type: 'text' };
-import f25 from '../../../skills/company-brainify/SKILL.md' with { type: 'text' };
-import f26 from '../../../skills/company-brainify/hardening.md' with { type: 'text' };
-import f27 from '../../../skills/concept-synthesis/SKILL.md' with { type: 'text' };
-import f28 from '../../../skills/context-audit/SKILL.md' with { type: 'text' };
-import f29 from '../../../skills/conventions/agent-operator-protocol.md' with { type: 'text' };
-import f30 from '../../../skills/conventions/brain-first.md' with { type: 'text' };
-import f31 from '../../../skills/conventions/brain-routing.md' with { type: 'text' };
-import f32 from '../../../skills/conventions/cron-via-minions.md' with { type: 'text' };
-import f33 from '../../../skills/conventions/cross-modal.yaml' with { type: 'text' };
-import f34 from '../../../skills/conventions/exec-output.md' with { type: 'text' };
-import f35 from '../../../skills/conventions/model-routing.md' with { type: 'text' };
-import f36 from '../../../skills/conventions/page-privacy.md' with { type: 'text' };
-import f37 from '../../../skills/conventions/quality.md' with { type: 'text' };
-import f38 from '../../../skills/conventions/regex-discipline.md' with { type: 'text' };
-import f39 from '../../../skills/conventions/schema-evolution.md' with { type: 'text' };
-import f40 from '../../../skills/conventions/subagent-routing.md' with { type: 'text' };
-import f41 from '../../../skills/conventions/test-before-bulk.md' with { type: 'text' };
-import f42 from '../../../skills/conventions/untrusted-content.md' with { type: 'text' };
-import f43 from '../../../skills/conversation-archive/SKILL.md' with { type: 'text' };
-import f44 from '../../../skills/conversation-archive/hardening.md' with { type: 'text' };
-import f45 from '../../../skills/correction-pipeline/SKILL.md' with { type: 'text' };
-import f46 from '../../../skills/cron-scheduler/SKILL.md' with { type: 'text' };
-import f47 from '../../../skills/cross-modal-review/SKILL.md' with { type: 'text' };
-import f48 from '../../../skills/daily-task-manager/SKILL.md' with { type: 'text' };
-import f49 from '../../../skills/daily-task-manager/hardening.md' with { type: 'text' };
-import f50 from '../../../skills/daily-task-prep/SKILL.md' with { type: 'text' };
-import f51 from '../../../skills/daily-task-prep/hardening.md' with { type: 'text' };
-import f52 from '../../../skills/data-loss-gate/SKILL.md' with { type: 'text' };
-import f53 from '../../../skills/data-research/SKILL.md' with { type: 'text' };
-import f54 from '../../../skills/db-repair/SKILL.md' with { type: 'text' };
-import f55 from '../../../skills/draft-in-voice/SKILL.md' with { type: 'text' };
-import f56 from '../../../skills/eiirp/SKILL.md' with { type: 'text' };
-import f57 from '../../../skills/enrich/SKILL.md' with { type: 'text' };
-import f58 from '../../../skills/fact-check/SKILL.md' with { type: 'text' };
-import f59 from '../../../skills/fact-check/hardening.md' with { type: 'text' };
-import f60 from '../../../skills/frontmatter-guard/SKILL.md' with { type: 'text' };
-import f61 from '../../../skills/functional-area-resolver/SKILL.md' with { type: 'text' };
-import f62 from '../../../skills/gbrain-advisor/SKILL.md' with { type: 'text' };
-import f63 from '../../../skills/gbrain-upgrade/SKILL.md' with { type: 'text' };
-import f64 from '../../../skills/google-loops/SKILL.md' with { type: 'text' };
-import f65 from '../../../skills/idea-ingest/SKILL.md' with { type: 'text' };
-import f66 from '../../../skills/idea-lineage/SKILL.md' with { type: 'text' };
-import f67 from '../../../skills/ingest/SKILL.md' with { type: 'text' };
-import f68 from '../../../skills/maintain/SKILL.md' with { type: 'text' };
-import f69 from '../../../skills/mcp-access/SKILL.md' with { type: 'text' };
-import f70 from '../../../skills/measure-before-you-fix/SKILL.md' with { type: 'text' };
-import f71 from '../../../skills/media-ingest/SKILL.md' with { type: 'text' };
-import f72 from '../../../skills/meeting-ingestion/SKILL.md' with { type: 'text' };
-import f73 from '../../../skills/meeting-ingestion/hardening.md' with { type: 'text' };
-import f74 from '../../../skills/migrate/SKILL.md' with { type: 'text' };
-import f75 from '../../../skills/minion-orchestrator/SKILL.md' with { type: 'text' };
-import f76 from '../../../skills/perplexity-research/SKILL.md' with { type: 'text' };
-import f77 from '../../../skills/perplexity-research/hardening.md' with { type: 'text' };
-import f78 from '../../../skills/postgres-adopt/SKILL.md' with { type: 'text' };
-import f79 from '../../../skills/publish/SKILL.md' with { type: 'text' };
-import f80 from '../../../skills/query/SKILL.md' with { type: 'text' };
-import f81 from '../../../skills/remote-mcp/SKILL.md' with { type: 'text' };
-import f82 from '../../../skills/repo-architecture/SKILL.md' with { type: 'text' };
-import f83 from '../../../skills/reports/SKILL.md' with { type: 'text' };
-import f84 from '../../../skills/research-compendium/SKILL.md' with { type: 'text' };
-import f85 from '../../../skills/research-compendium/hardening.md' with { type: 'text' };
-import f86 from '../../../skills/resolve-before-asking/SKILL.md' with { type: 'text' };
-import f87 from '../../../skills/schema-author/SKILL.md' with { type: 'text' };
-import f88 from '../../../skills/schema-unify/SKILL.md' with { type: 'text' };
-import f89 from '../../../skills/setup/SKILL.md' with { type: 'text' };
-import f90 from '../../../skills/signal-detector/SKILL.md' with { type: 'text' };
-import f91 from '../../../skills/skill-creator/SKILL.md' with { type: 'text' };
-import f92 from '../../../skills/skill-optimizer/SKILL.md' with { type: 'text' };
-import f93 from '../../../skills/skill-optimizer/skillopt-benchmark.jsonl' with { type: 'text' };
-import f94 from '../../../skills/skillpack-check/SKILL.md' with { type: 'text' };
-import f95 from '../../../skills/smoke-test/SKILL.md' with { type: 'text' };
-import f96 from '../../../skills/soul-audit/SKILL.md' with { type: 'text' };
-import f97 from '../../../skills/storage-manifest/SKILL.md' with { type: 'text' };
-import f98 from '../../../skills/strategic-reading/SKILL.md' with { type: 'text' };
-import f99 from '../../../skills/two-tier-extraction/SKILL.md' with { type: 'text' };
-import f100 from '../../../skills/two-tier-extraction/hardening.md' with { type: 'text' };
-import f101 from '../../../skills/voice-note-ingest/SKILL.md' with { type: 'text' };
-import f102 from '../../../skills/voice-note-ingest/hardening.md' with { type: 'text' };
-import f103 from '../../../skills/webhook-transforms/RUNNER.md' with { type: 'text' };
-import f104 from '../../../skills/webhook-transforms/SKILL.md' with { type: 'text' };
-import f105 from '../../../skills/webhook-transforms/hardening.md' with { type: 'text' };
+import f5 from '../../../skills/archive-to-library/SKILL.md' with { type: 'text' };
+import f6 from '../../../skills/article-enrichment/SKILL.md' with { type: 'text' };
+import f7 from '../../../skills/ask-user/SKILL.md' with { type: 'text' };
+import f8 from '../../../skills/blog-ingest/SKILL.md' with { type: 'text' };
+import f9 from '../../../skills/book-mirror/SKILL.md' with { type: 'text' };
+import f10 from '../../../skills/brain-ingest-gate/SKILL.md' with { type: 'text' };
+import f11 from '../../../skills/brain-link-discipline/SKILL.md' with { type: 'text' };
+import f12 from '../../../skills/brain-ops/SKILL.md' with { type: 'text' };
+import f13 from '../../../skills/brain-pdf/SKILL.md' with { type: 'text' };
+import f14 from '../../../skills/brain-taxonomist/SKILL.md' with { type: 'text' };
+import f15 from '../../../skills/briefing/SKILL.md' with { type: 'text' };
+import f16 from '../../../skills/bulk-ingestion/MANIFEST-PATTERN.md' with { type: 'text' };
+import f17 from '../../../skills/bulk-ingestion/SKILL.md' with { type: 'text' };
+import f18 from '../../../skills/capture/SKILL.md' with { type: 'text' };
+import f19 from '../../../skills/chat-connectors/SKILL.md' with { type: 'text' };
+import f20 from '../../../skills/citation-fixer/SKILL.md' with { type: 'text' };
+import f21 from '../../../skills/citation-graph-ingest/SKILL.md' with { type: 'text' };
+import f22 from '../../../skills/citation-graph-ingest/hardening.md' with { type: 'text' };
+import f23 from '../../../skills/cold-start/SKILL.md' with { type: 'text' };
+import f24 from '../../../skills/cold-start/hardening.md' with { type: 'text' };
+import f25 from '../../../skills/company-brainify/HISTORY-PURGE.md' with { type: 'text' };
+import f26 from '../../../skills/company-brainify/SKILL.md' with { type: 'text' };
+import f27 from '../../../skills/company-brainify/hardening.md' with { type: 'text' };
+import f28 from '../../../skills/concept-synthesis/SKILL.md' with { type: 'text' };
+import f29 from '../../../skills/context-audit/SKILL.md' with { type: 'text' };
+import f30 from '../../../skills/conventions/agent-operator-protocol.md' with { type: 'text' };
+import f31 from '../../../skills/conventions/brain-first.md' with { type: 'text' };
+import f32 from '../../../skills/conventions/brain-routing.md' with { type: 'text' };
+import f33 from '../../../skills/conventions/cron-via-minions.md' with { type: 'text' };
+import f34 from '../../../skills/conventions/cross-modal.yaml' with { type: 'text' };
+import f35 from '../../../skills/conventions/exec-output.md' with { type: 'text' };
+import f36 from '../../../skills/conventions/model-routing.md' with { type: 'text' };
+import f37 from '../../../skills/conventions/page-privacy.md' with { type: 'text' };
+import f38 from '../../../skills/conventions/quality.md' with { type: 'text' };
+import f39 from '../../../skills/conventions/regex-discipline.md' with { type: 'text' };
+import f40 from '../../../skills/conventions/schema-evolution.md' with { type: 'text' };
+import f41 from '../../../skills/conventions/subagent-routing.md' with { type: 'text' };
+import f42 from '../../../skills/conventions/test-before-bulk.md' with { type: 'text' };
+import f43 from '../../../skills/conventions/untrusted-content.md' with { type: 'text' };
+import f44 from '../../../skills/conversation-archive/SKILL.md' with { type: 'text' };
+import f45 from '../../../skills/conversation-archive/hardening.md' with { type: 'text' };
+import f46 from '../../../skills/correction-pipeline/SKILL.md' with { type: 'text' };
+import f47 from '../../../skills/cron-scheduler/SKILL.md' with { type: 'text' };
+import f48 from '../../../skills/cross-modal-review/SKILL.md' with { type: 'text' };
+import f49 from '../../../skills/daily-task-manager/SKILL.md' with { type: 'text' };
+import f50 from '../../../skills/daily-task-manager/hardening.md' with { type: 'text' };
+import f51 from '../../../skills/daily-task-prep/SKILL.md' with { type: 'text' };
+import f52 from '../../../skills/daily-task-prep/hardening.md' with { type: 'text' };
+import f53 from '../../../skills/data-loss-gate/SKILL.md' with { type: 'text' };
+import f54 from '../../../skills/data-research/SKILL.md' with { type: 'text' };
+import f55 from '../../../skills/db-repair/SKILL.md' with { type: 'text' };
+import f56 from '../../../skills/draft-in-voice/SKILL.md' with { type: 'text' };
+import f57 from '../../../skills/eiirp/SKILL.md' with { type: 'text' };
+import f58 from '../../../skills/enrich/SKILL.md' with { type: 'text' };
+import f59 from '../../../skills/fact-check/SKILL.md' with { type: 'text' };
+import f60 from '../../../skills/fact-check/hardening.md' with { type: 'text' };
+import f61 from '../../../skills/frontmatter-guard/SKILL.md' with { type: 'text' };
+import f62 from '../../../skills/functional-area-resolver/SKILL.md' with { type: 'text' };
+import f63 from '../../../skills/gbrain-advisor/SKILL.md' with { type: 'text' };
+import f64 from '../../../skills/gbrain-upgrade/SKILL.md' with { type: 'text' };
+import f65 from '../../../skills/google-loops/SKILL.md' with { type: 'text' };
+import f66 from '../../../skills/idea-ingest/SKILL.md' with { type: 'text' };
+import f67 from '../../../skills/idea-lineage/SKILL.md' with { type: 'text' };
+import f68 from '../../../skills/ingest/SKILL.md' with { type: 'text' };
+import f69 from '../../../skills/maintain/SKILL.md' with { type: 'text' };
+import f70 from '../../../skills/mcp-access/SKILL.md' with { type: 'text' };
+import f71 from '../../../skills/measure-before-you-fix/SKILL.md' with { type: 'text' };
+import f72 from '../../../skills/media-ingest/SKILL.md' with { type: 'text' };
+import f73 from '../../../skills/meeting-ingestion/SKILL.md' with { type: 'text' };
+import f74 from '../../../skills/meeting-ingestion/hardening.md' with { type: 'text' };
+import f75 from '../../../skills/migrate/SKILL.md' with { type: 'text' };
+import f76 from '../../../skills/minion-orchestrator/SKILL.md' with { type: 'text' };
+import f77 from '../../../skills/perplexity-research/SKILL.md' with { type: 'text' };
+import f78 from '../../../skills/perplexity-research/hardening.md' with { type: 'text' };
+import f79 from '../../../skills/postgres-adopt/SKILL.md' with { type: 'text' };
+import f80 from '../../../skills/publish/SKILL.md' with { type: 'text' };
+import f81 from '../../../skills/query/SKILL.md' with { type: 'text' };
+import f82 from '../../../skills/remote-mcp/SKILL.md' with { type: 'text' };
+import f83 from '../../../skills/repo-architecture/SKILL.md' with { type: 'text' };
+import f84 from '../../../skills/reports/SKILL.md' with { type: 'text' };
+import f85 from '../../../skills/research-compendium/SKILL.md' with { type: 'text' };
+import f86 from '../../../skills/research-compendium/hardening.md' with { type: 'text' };
+import f87 from '../../../skills/resolve-before-asking/SKILL.md' with { type: 'text' };
+import f88 from '../../../skills/schema-author/SKILL.md' with { type: 'text' };
+import f89 from '../../../skills/schema-unify/SKILL.md' with { type: 'text' };
+import f90 from '../../../skills/setup/SKILL.md' with { type: 'text' };
+import f91 from '../../../skills/signal-detector/SKILL.md' with { type: 'text' };
+import f92 from '../../../skills/skill-creator/SKILL.md' with { type: 'text' };
+import f93 from '../../../skills/skill-optimizer/SKILL.md' with { type: 'text' };
+import f94 from '../../../skills/skill-optimizer/skillopt-benchmark.jsonl' with { type: 'text' };
+import f95 from '../../../skills/skillpack-check/SKILL.md' with { type: 'text' };
+import f96 from '../../../skills/smoke-test/SKILL.md' with { type: 'text' };
+import f97 from '../../../skills/soul-audit/SKILL.md' with { type: 'text' };
+import f98 from '../../../skills/storage-manifest/SKILL.md' with { type: 'text' };
+import f99 from '../../../skills/strategic-reading/SKILL.md' with { type: 'text' };
+import f100 from '../../../skills/two-tier-extraction/SKILL.md' with { type: 'text' };
+import f101 from '../../../skills/two-tier-extraction/hardening.md' with { type: 'text' };
+import f102 from '../../../skills/voice-note-ingest/SKILL.md' with { type: 'text' };
+import f103 from '../../../skills/voice-note-ingest/hardening.md' with { type: 'text' };
+import f104 from '../../../skills/webhook-transforms/RUNNER.md' with { type: 'text' };
+import f105 from '../../../skills/webhook-transforms/SKILL.md' with { type: 'text' };
+import f106 from '../../../skills/webhook-transforms/hardening.md' with { type: 'text' };
 
 export interface BundledSkillMeta { name: string; audience: 'owner' | 'downstream'; assets: string[] }
 
@@ -129,6 +130,14 @@ export const BUNDLED_SKILLS: readonly BundledSkillMeta[] = [
       "conventions/brain-first.md",
       "conventions/model-routing.md",
       "conventions/quality.md"
+    ]
+  },
+  {
+    "name": "archive-to-library",
+    "audience": "owner",
+    "assets": [
+      "conventions/agent-operator-protocol.md",
+      "conventions/model-routing.md"
     ]
   },
   {
@@ -869,105 +878,106 @@ export const BUNDLED_SKILL_FILES: Readonly<Record<string, string>> = {
   "_output-rules.md": f2,
   "academic-verify/SKILL.md": f3,
   "archive-crawler/SKILL.md": f4,
-  "article-enrichment/SKILL.md": f5,
-  "ask-user/SKILL.md": f6,
-  "blog-ingest/SKILL.md": f7,
-  "book-mirror/SKILL.md": f8,
-  "brain-ingest-gate/SKILL.md": f9,
-  "brain-link-discipline/SKILL.md": f10,
-  "brain-ops/SKILL.md": f11,
-  "brain-pdf/SKILL.md": f12,
-  "brain-taxonomist/SKILL.md": f13,
-  "briefing/SKILL.md": f14,
-  "bulk-ingestion/MANIFEST-PATTERN.md": f15,
-  "bulk-ingestion/SKILL.md": f16,
-  "capture/SKILL.md": f17,
-  "chat-connectors/SKILL.md": f18,
-  "citation-fixer/SKILL.md": f19,
-  "citation-graph-ingest/SKILL.md": f20,
-  "citation-graph-ingest/hardening.md": f21,
-  "cold-start/SKILL.md": f22,
-  "cold-start/hardening.md": f23,
-  "company-brainify/HISTORY-PURGE.md": f24,
-  "company-brainify/SKILL.md": f25,
-  "company-brainify/hardening.md": f26,
-  "concept-synthesis/SKILL.md": f27,
-  "context-audit/SKILL.md": f28,
-  "conventions/agent-operator-protocol.md": f29,
-  "conventions/brain-first.md": f30,
-  "conventions/brain-routing.md": f31,
-  "conventions/cron-via-minions.md": f32,
-  "conventions/cross-modal.yaml": f33,
-  "conventions/exec-output.md": f34,
-  "conventions/model-routing.md": f35,
-  "conventions/page-privacy.md": f36,
-  "conventions/quality.md": f37,
-  "conventions/regex-discipline.md": f38,
-  "conventions/schema-evolution.md": f39,
-  "conventions/subagent-routing.md": f40,
-  "conventions/test-before-bulk.md": f41,
-  "conventions/untrusted-content.md": f42,
-  "conversation-archive/SKILL.md": f43,
-  "conversation-archive/hardening.md": f44,
-  "correction-pipeline/SKILL.md": f45,
-  "cron-scheduler/SKILL.md": f46,
-  "cross-modal-review/SKILL.md": f47,
-  "daily-task-manager/SKILL.md": f48,
-  "daily-task-manager/hardening.md": f49,
-  "daily-task-prep/SKILL.md": f50,
-  "daily-task-prep/hardening.md": f51,
-  "data-loss-gate/SKILL.md": f52,
-  "data-research/SKILL.md": f53,
-  "db-repair/SKILL.md": f54,
-  "draft-in-voice/SKILL.md": f55,
-  "eiirp/SKILL.md": f56,
-  "enrich/SKILL.md": f57,
-  "fact-check/SKILL.md": f58,
-  "fact-check/hardening.md": f59,
-  "frontmatter-guard/SKILL.md": f60,
-  "functional-area-resolver/SKILL.md": f61,
-  "gbrain-advisor/SKILL.md": f62,
-  "gbrain-upgrade/SKILL.md": f63,
-  "google-loops/SKILL.md": f64,
-  "idea-ingest/SKILL.md": f65,
-  "idea-lineage/SKILL.md": f66,
-  "ingest/SKILL.md": f67,
-  "maintain/SKILL.md": f68,
-  "mcp-access/SKILL.md": f69,
-  "measure-before-you-fix/SKILL.md": f70,
-  "media-ingest/SKILL.md": f71,
-  "meeting-ingestion/SKILL.md": f72,
-  "meeting-ingestion/hardening.md": f73,
-  "migrate/SKILL.md": f74,
-  "minion-orchestrator/SKILL.md": f75,
-  "perplexity-research/SKILL.md": f76,
-  "perplexity-research/hardening.md": f77,
-  "postgres-adopt/SKILL.md": f78,
-  "publish/SKILL.md": f79,
-  "query/SKILL.md": f80,
-  "remote-mcp/SKILL.md": f81,
-  "repo-architecture/SKILL.md": f82,
-  "reports/SKILL.md": f83,
-  "research-compendium/SKILL.md": f84,
-  "research-compendium/hardening.md": f85,
-  "resolve-before-asking/SKILL.md": f86,
-  "schema-author/SKILL.md": f87,
-  "schema-unify/SKILL.md": f88,
-  "setup/SKILL.md": f89,
-  "signal-detector/SKILL.md": f90,
-  "skill-creator/SKILL.md": f91,
-  "skill-optimizer/SKILL.md": f92,
-  "skill-optimizer/skillopt-benchmark.jsonl": f93,
-  "skillpack-check/SKILL.md": f94,
-  "smoke-test/SKILL.md": f95,
-  "soul-audit/SKILL.md": f96,
-  "storage-manifest/SKILL.md": f97,
-  "strategic-reading/SKILL.md": f98,
-  "two-tier-extraction/SKILL.md": f99,
-  "two-tier-extraction/hardening.md": f100,
-  "voice-note-ingest/SKILL.md": f101,
-  "voice-note-ingest/hardening.md": f102,
-  "webhook-transforms/RUNNER.md": f103,
-  "webhook-transforms/SKILL.md": f104,
-  "webhook-transforms/hardening.md": f105,
+  "archive-to-library/SKILL.md": f5,
+  "article-enrichment/SKILL.md": f6,
+  "ask-user/SKILL.md": f7,
+  "blog-ingest/SKILL.md": f8,
+  "book-mirror/SKILL.md": f9,
+  "brain-ingest-gate/SKILL.md": f10,
+  "brain-link-discipline/SKILL.md": f11,
+  "brain-ops/SKILL.md": f12,
+  "brain-pdf/SKILL.md": f13,
+  "brain-taxonomist/SKILL.md": f14,
+  "briefing/SKILL.md": f15,
+  "bulk-ingestion/MANIFEST-PATTERN.md": f16,
+  "bulk-ingestion/SKILL.md": f17,
+  "capture/SKILL.md": f18,
+  "chat-connectors/SKILL.md": f19,
+  "citation-fixer/SKILL.md": f20,
+  "citation-graph-ingest/SKILL.md": f21,
+  "citation-graph-ingest/hardening.md": f22,
+  "cold-start/SKILL.md": f23,
+  "cold-start/hardening.md": f24,
+  "company-brainify/HISTORY-PURGE.md": f25,
+  "company-brainify/SKILL.md": f26,
+  "company-brainify/hardening.md": f27,
+  "concept-synthesis/SKILL.md": f28,
+  "context-audit/SKILL.md": f29,
+  "conventions/agent-operator-protocol.md": f30,
+  "conventions/brain-first.md": f31,
+  "conventions/brain-routing.md": f32,
+  "conventions/cron-via-minions.md": f33,
+  "conventions/cross-modal.yaml": f34,
+  "conventions/exec-output.md": f35,
+  "conventions/model-routing.md": f36,
+  "conventions/page-privacy.md": f37,
+  "conventions/quality.md": f38,
+  "conventions/regex-discipline.md": f39,
+  "conventions/schema-evolution.md": f40,
+  "conventions/subagent-routing.md": f41,
+  "conventions/test-before-bulk.md": f42,
+  "conventions/untrusted-content.md": f43,
+  "conversation-archive/SKILL.md": f44,
+  "conversation-archive/hardening.md": f45,
+  "correction-pipeline/SKILL.md": f46,
+  "cron-scheduler/SKILL.md": f47,
+  "cross-modal-review/SKILL.md": f48,
+  "daily-task-manager/SKILL.md": f49,
+  "daily-task-manager/hardening.md": f50,
+  "daily-task-prep/SKILL.md": f51,
+  "daily-task-prep/hardening.md": f52,
+  "data-loss-gate/SKILL.md": f53,
+  "data-research/SKILL.md": f54,
+  "db-repair/SKILL.md": f55,
+  "draft-in-voice/SKILL.md": f56,
+  "eiirp/SKILL.md": f57,
+  "enrich/SKILL.md": f58,
+  "fact-check/SKILL.md": f59,
+  "fact-check/hardening.md": f60,
+  "frontmatter-guard/SKILL.md": f61,
+  "functional-area-resolver/SKILL.md": f62,
+  "gbrain-advisor/SKILL.md": f63,
+  "gbrain-upgrade/SKILL.md": f64,
+  "google-loops/SKILL.md": f65,
+  "idea-ingest/SKILL.md": f66,
+  "idea-lineage/SKILL.md": f67,
+  "ingest/SKILL.md": f68,
+  "maintain/SKILL.md": f69,
+  "mcp-access/SKILL.md": f70,
+  "measure-before-you-fix/SKILL.md": f71,
+  "media-ingest/SKILL.md": f72,
+  "meeting-ingestion/SKILL.md": f73,
+  "meeting-ingestion/hardening.md": f74,
+  "migrate/SKILL.md": f75,
+  "minion-orchestrator/SKILL.md": f76,
+  "perplexity-research/SKILL.md": f77,
+  "perplexity-research/hardening.md": f78,
+  "postgres-adopt/SKILL.md": f79,
+  "publish/SKILL.md": f80,
+  "query/SKILL.md": f81,
+  "remote-mcp/SKILL.md": f82,
+  "repo-architecture/SKILL.md": f83,
+  "reports/SKILL.md": f84,
+  "research-compendium/SKILL.md": f85,
+  "research-compendium/hardening.md": f86,
+  "resolve-before-asking/SKILL.md": f87,
+  "schema-author/SKILL.md": f88,
+  "schema-unify/SKILL.md": f89,
+  "setup/SKILL.md": f90,
+  "signal-detector/SKILL.md": f91,
+  "skill-creator/SKILL.md": f92,
+  "skill-optimizer/SKILL.md": f93,
+  "skill-optimizer/skillopt-benchmark.jsonl": f94,
+  "skillpack-check/SKILL.md": f95,
+  "smoke-test/SKILL.md": f96,
+  "soul-audit/SKILL.md": f97,
+  "storage-manifest/SKILL.md": f98,
+  "strategic-reading/SKILL.md": f99,
+  "two-tier-extraction/SKILL.md": f100,
+  "two-tier-extraction/hardening.md": f101,
+  "voice-note-ingest/SKILL.md": f102,
+  "voice-note-ingest/hardening.md": f103,
+  "webhook-transforms/RUNNER.md": f104,
+  "webhook-transforms/SKILL.md": f105,
+  "webhook-transforms/hardening.md": f106,
 };
