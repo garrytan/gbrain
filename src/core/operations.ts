@@ -120,6 +120,7 @@ import { embeddingMigrationOperations } from './ops/embedding-migration.ts';
 import { imageOperations } from './ops/image.ts';
 import { schemaPacksOperations } from './ops/schema-packs.ts';
 import { skilloptOperations } from './ops/skillopt.ts';
+import { libraryOperations } from './ops/libraries.ts';
 import { loopsOperations } from './ops/loops.ts';
 import { householdOperations } from './ops/household.ts';
 import { learnedOperations } from './ops/learned.ts';
@@ -247,7 +248,7 @@ export const operations: Operation[] = [
   // ops/schema-packs.ts
   ...schemaPacksOperations,
   // v0.41.18.0 run_onboard + v0.41.20.0 run_skillopt — ops/skillopt.ts
-  ...skilloptOperations,
+  ...skilloptOperations, ...libraryOperations,
   // v0.47: open-loop engine (who is waiting on you) — ops/loops.ts
   ...loopsOperations, ...householdOperations, ...questionsOperations, ...noticesOperations, ...learnedOperations, // + agent contract v1 A6 mute_notice — ops/notices.ts; nightly learning — ops/learned.ts
   ...onboardingOperations, ...proposeOperations, ...continuityOperations, // onboarding PR 2, O2 job proposals, HARNESS-287038 continuity

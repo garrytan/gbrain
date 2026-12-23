@@ -18,7 +18,7 @@ Use this map to find the right doc in one jump. Start with the track that matche
 2. [MCP overview](mcp/README.md) — connect [Claude Code](mcp/CLAUDE_CODE.md), [Codex](mcp/CODEX.md), [ChatGPT](mcp/CHATGPT.md), [Claude Desktop](mcp/CLAUDE_DESKTOP.md), [OpenClaw](mcp/OPENCLAW.md), [Grok](mcp/GROK.md), [Hermes](mcp/HERMES.md), or [OpenCode](mcp/OPENCODE.md).
 3. [Connect a coding agent](tutorials/connect-coding-agent.md) — end-to-end walkthrough for local coding agents.
 4. [Hosted and remote MCP](guides/hosted-harness-access.md) — expose a brain over HTTPS ([remote MCP](guides/remote-mcp.md), [deploy](mcp/DEPLOY.md), [admin](mcp/ADMIN.md)), or run the isolated [standalone relay MCP](guides/relay-mcp.md) (`gbrain relay`).
-5. [Tool reference](mcp/TOOL_REFERENCE.md) and [full tool catalog](TOOL_CATALOG.md) — 35-tool starter surface, opt-in packs, and full MCP catalog.
+5. [Tool reference](mcp/TOOL_REFERENCE.md) and [full tool catalog](TOOL_CATALOG.md) — 37-tool starter surface, opt-in packs, and full MCP catalog.
 6. [Agent operator protocol](protocol/AGENT_OPERATOR_v1.md) — machine-readable error envelopes, notices, exit codes, and [memory verbs](protocol/MEMORY_VERBS_v1.md).
 
 ## 3. Operators
@@ -41,7 +41,7 @@ Use this map to find the right doc in one jump. Start with the track that matche
 
 ## Where everything else lives
 
-- [Guides index](guides/) — topic-specific how-to guides (sync, retrieval, facts, skills, [ephemeral voice hints](guides/voice-hint.md), Google, Apple, minions).
+- [Guides index](guides/) — topic-specific how-to guides (sync, retrieval, facts, skills, [reference libraries](guides/libraries.md), [ephemeral voice hints](guides/voice-hint.md), Google, Apple, minions).
 - [Integrations](integrations/README.md) — webhooks, pre-commit hooks, embedding providers, and credential gateways.
 - [Philosophy](ethos/ORIGIN.md) — [thin harness, fat skills](ethos/THIN_HARNESS_FAT_SKILLS.md) and [Markdown skills as recipes](ethos/MARKDOWN_SKILLS_AS_RECIPES.md).
 - Internal working artifacts (eval decision logs, design specs, earlier/internal research working notes, audit reports, plans, and archived TODOs) live outside `docs/` under `internal/docs/` and `internal/archive/`; the public research beliefs log and active hypotheses live in [docs/research/README.md](research/README.md).
