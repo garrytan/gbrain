@@ -42,7 +42,7 @@ import {
   JOB_CHILD_EXIT_RESULT_WRITE_FAILED,
   WORKER_EXIT_CONFIGURATION,
 } from './worker-exit-codes.ts';
-import { childConfigurationError, encodeHandlerError, unrefTimer, writeChildOutcomeFile } from './job-isolation.ts';
+import { childConfigurationError, encodeHandlerError, unrefTimer, workerIsStopping, writeChildOutcomeFile } from './job-isolation.ts';
 import { isLocalConfigurationError } from './configuration-error.ts';
 import { jobChildBuildVerdict } from './child-readiness.ts';
 
@@ -163,6 +163,7 @@ export async function runChildJobEntry(
       abort.signal,
       shutdown.signal,
     );
+    context.workerStopping = () => workerIsStopping(opts.resultPath);
     // #7245: a build that differs from the worker's is recorded in the job's
     // history and warned once; a missing protocol or feature refuses the job.
     const verdict = jobChildBuildVerdict(opts.parentBuild, opts.parentPid);
