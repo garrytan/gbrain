@@ -520,4 +520,6 @@ test/mount-init-safety-wave-part3.serial.test.ts	global-state	mutates CLI option
 test/mounted-brain-host-sessions-13376.serial.test.ts	R1	R1: mutates process.env (GBRAIN_HOME, GBRAIN_DATABASE_URL) and the working directory for in-process hooks, sweeps and a bound socket
 test/integration/multi-harness/continuity-sigkill-recovery.serial.test.ts	global-state	spawns a setsid child process opening an on-disk PGLite continuity ledger and terminates it with SIGKILL to prove Cut C crash recovery
 test/notifier-fair-slice-and-stall-status.serial.test.ts	global-state	global-state: process-wide delegated sync singleton (__resetDelegatedSyncForTests), residentNotifier singleton, and live dual-engine PGLite + Postgres tests
+test/libraries/lost-library-prompt.serial.test.ts	R1	R1: points GBRAIN_HOME, HOME and the database variables at a temporary brain so the OpenClaw engine and serve socket resolve it, and restores them in afterAll
+test/libraries/memory-isolation-e2e.serial.test.ts	R1	R1: points GBRAIN_HOME and the database variables at a temporary brain so the real hooks, dream and archive write there, and restores them in afterEach
 test/whoknows-abstention.serial.test.ts	global-state	global-state: mutates module-level AI gateway via resetGateway and sets OPENAI_BASE_URL/OPENAI_API_KEY via withEnv while pointing embeddings at a local loopback stub server

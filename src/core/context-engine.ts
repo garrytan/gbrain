@@ -17,6 +17,7 @@ import type { OpenclawBoundaryTail } from './context/corpus-segments.ts';
 import type { BrainEngine } from './engine.ts';
 import { readFileSync, existsSync, lstatSync, statSync } from 'fs';
 import { join } from 'path';
+import { createLibraryPromptGate } from '../libraries/openclaw-library-gate.ts';
 import { buildReflexAdditionWithMeta, warmReflex, type ResolveEntitiesFn as ReflexResolveEntitiesFn } from './context/reflex.ts';
 import { backupNagReadOnlyConsult, backupNoticeText, loadBackupStatus } from './backup/status-file.ts';
 import { CORE_FETCH_TIMEOUT_MS, normalizeAvailableTools, openClawCoreLane, type OpenClawCoreLane, type OpenClawCoreLogger } from './context/openclaw-core.ts';
@@ -1002,9 +1003,11 @@ export function createGBrainContextEngine(ctx: {
   coreLane?: OpenClawCoreLane;
   turnMemory?: TurnMemory<MemoizedTurnBundle>;
   boundedMemory?: AssembleTurnParams['boundedMemory'];
+  removeLostLibraryText?: AssembleTurnParams['removeLostLibraryText'];
   logger?: OpenClawCoreLogger;
 }): ContextEngine {
   const workspaceDir = ctx.workspaceDir ?? hookSessionCwd();
+  const removeLostLibraryText = ctx.removeLostLibraryText ?? createLibraryPromptGate();
   const initialFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
   const activeFoldStore = (cfg: ReturnType<typeof resolveContextFoldingConfig>) => ctx.foldStore ?? getSharedFoldStore(cfg);
   // Warm the Postgres connection ahead of the first salient turn (no-op for
@@ -1212,7 +1215,8 @@ export function createGBrainContextEngine(ctx: {
         // its egress task line from that text. Re-scan with highEntropy and REFUSE the relay on
         // any hit, logged content-free (fail-closed; the next compaction window re-evaluates).
         const scan = await import('./secret-scan.ts');
-        const [hit] = scan.redactFindings(rendered.text, { highEntropy: true }).redactions;
+        const { withheldText } = await import('./libraries/session-mark.ts');
+        const [hit] = [rendered.text, ...windowTurns.flatMap(withheldText)].flatMap((text) => scan.redactFindings(text, { highEntropy: true }).redactions);
         if (hit) {
           await hb.writeHeartbeat(hb.relayRefusalHeartbeat(hit), { trim: false });
           throw new Error('entropy_hit'); // caught below — receipt+relay skipped, checkpoint unaffected
@@ -1404,6 +1408,7 @@ export function createGBrainContextEngine(ctx: {
         tailCoordinator: ctx.tailCoordinator,
         turnMemory,
         ...(effectiveBoundedMemory ? { boundedMemory: effectiveBoundedMemory } : {}),
+        removeLostLibraryText,
         lastCoreIdentityBySession,
         buildLiveContextBlock: () => { const base = formatContextBlock(generateLiveContext(workspaceDir)); const effSrc = ctx.sourceId ?? resolveDotfileSourceIdFromFs(workspaceDir, { lstatSync, readFileSync }) ?? undefined; const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync, readFileSync }, { sourceId: effSrc }); return c ? `${base}\n\n${c}` : base; },
         getCheckpointState,
