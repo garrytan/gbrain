@@ -552,7 +552,11 @@ export async function maybeBackground(opts: MaybeBackgroundOpts): Promise<boolea
   try {
     const { MinionQueue } = await import('./minions/queue.ts');
     const queue = new MinionQueue(opts.engine);
-    for (let last: number | undefined; opts.afterCompleted && (last = await queue.completedJobId(idempotency_key)) !== undefined;) idempotency_key = `${idempotency_key.replace(/:after-\d+$/, '')}:after-${last}`;
+    if (opts.afterCompleted) {
+      const { completedJobWithKey } = await import('./engine-sql/jobs.ts');
+      const request = idempotency_key;
+      for (let last = await completedJobWithKey(opts.engine, request); last !== undefined; last = await completedJobWithKey(opts.engine, idempotency_key)) idempotency_key = `${request}:after-${last}`;
+    }
     const job = await queue.add(opts.jobName, { ...params, ...opts.unkeyed }, {
       queue: 'default',
       idempotency_key,

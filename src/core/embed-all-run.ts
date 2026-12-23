@@ -12,6 +12,7 @@
  */
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
+import { resolveProvenanceStamp, stampIfPageProvenanceComplete } from './embed-stale.ts';
 import { splitEmbeddingSignature } from './embedding-invalidation.ts';
 import { embeddingWriteTarget } from './page-state/projections.ts';
 import { shellQuote } from './shell-quote.ts';
@@ -155,6 +156,16 @@ export class EmbedAllRun {
   /** Whether another path embedded the page for this run's target since the run began; asked under the page's embedding lease. */
   async isDone(pageId: number): Promise<boolean> {
     return this.mark !== null && (await readEmbedAllDone(this.engine, this.mark, [pageId])).has(pageId);
+  }
+
+  /**
+   * Whether nothing more of a segmented page is to be sent, asked under its embedding lease: its rows would go to another
+   * column, or it is done. The path that finished it stamps its signature after it released the lease, so the rows decide.
+   */
+  async sendsNoMore(page: { id: number; slug: string; source_id: string }, column: string): Promise<boolean> {
+    if (this.columnMoved(column) || await this.isDone(page.id)) return true;
+    const stamp = await resolveProvenanceStamp(this.engine, this.mark?.signature ?? undefined);
+    return stamp !== undefined && await stampIfPageProvenanceComplete(this.engine, page.slug, page.source_id, stamp) && this.isDone(page.id);
   }
 
   /** Whether the brain now writes vectors to another column; the walk then stops, because its count of finished pages no longer holds. */

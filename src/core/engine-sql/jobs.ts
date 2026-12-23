@@ -94,6 +94,12 @@ function defaultAuthorityKind(raw: unknown): string | null {
   return value && typeof value === 'object' && typeof (value as { kind?: unknown }).kind === 'string' ? (value as { kind: string }).kind : null;
 }
 
+/** The completed job that holds `key`, if one does. */
+export async function completedJobWithKey(raw: Raw, key: string): Promise<number | undefined> {
+  const [row] = await raw.executeRaw<{ id: number }>("SELECT id FROM minion_jobs WHERE idempotency_key = $1 AND status = 'completed'", [key]);
+  return row && Number(row.id);
+}
+
 /** Frees a dead or cancelled row's key, keeping it in the row's data; rechecks key, status and authority NULL-ness. */
 async function releaseIdempotencyKey(tx: Raw, row: JobRow, key: string): Promise<void> {
   await tx.executeRaw(

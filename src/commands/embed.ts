@@ -1365,12 +1365,7 @@ async function embedAll(
     const segmented = await observed(pacer, () => readSealedSegmentedEmbedPage(engine, page, !dryRun));
     if (segmented) {
       if (!dryRun && run.columnMoved((await embeddingWriteTarget(engine)).column.name)) return;
-      await embedSegmented(engine, segmented, result, { dryRun, signal, signature, all: true, isDone: async column => {
-        if (run.columnMoved(column) || await run.isDone(page.id)) return true;
-        // The path that finished this page stamps its signature after it released the lease; judge the page by its rows.
-        const stamp = await resolveProvenanceStamp(engine, signature);
-        return stamp !== undefined && await stampIfPageProvenanceComplete(engine, segmented.slug, segmented.source_id, stamp) && run.isDone(page.id);
-      } });
+      await embedSegmented(engine, segmented, result, { dryRun, signal, signature, all: true, isDone: column => run.sendsNoMore(segmented, column) });
       return;
     }
     const prepared = await observed(pacer, () => readProjectionSnapshot(engine, page.slug, pageSourceId, { requireLiveSource: !dryRun }));
