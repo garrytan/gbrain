@@ -56,7 +56,7 @@ for (const backend of testBackends()) describe(`export scale: ${backend}`, () =>
         executeRawQueries++;
         const rows = await real.call(this, query, params, options);
         if (query.includes('ORDER BY p.id LIMIT 256')) { batches++; largestBatch = Math.max(largestBatch, rows.length); }
-        if (query.includes('SELECT visibility,fact_hash,withdrawn_at')) ledgerReads++;
+        if (query.includes('AS marks,withdrawn_at,subject,false AS purged')) ledgerReads++;
         if (query.includes('AS lines(line,ord)')) normalizations++;
         return rows as never;
       };

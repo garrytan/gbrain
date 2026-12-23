@@ -51,7 +51,7 @@ import { carryingNeedles, findRequestsCarrying, findRequestsForSlugs, JOURNAL_SW
   type IntentRedactionTarget, type JournalRecheck, type JournalSweep } from './intent-redaction.ts';
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
 import { claimMarks } from '../facts-fence.ts';
-import { claimKey, readClaimKey } from '../facts/claim-marks.ts';
+import { claimKey, ledgerMarks, readClaimKey } from '../facts/claim-marks.ts';
 import { deletedPageFactSql, keepableFactSql } from '../facts/withdrawal.ts';
 import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { isOutcomeMarker, outcomeMarkerSql } from '../facts/audit-sources.ts';
@@ -327,7 +327,7 @@ async function refusePurgeReachingOppositeFacts(tx: BrainEngine, sourceId: strin
       AND (p.entity_slug IS NULL OR o.entity_slug=p.entity_slug OR ${unbackedEntitySql('o')})
     WHERE ${keepableFactSql('o')} AND ${pageFactsSql('o')} IS NOT TRUE
     ORDER BY o.id`, [sourceId, slug]);
-  const opposite = rows.filter(row => claimMarks(row.fact) !== claimMarks(row.purged));
+  const opposite = rows.filter(row => claimMarks(row.fact) !== claimMarks(row.purged) || ledgerMarks(row.fact) !== ledgerMarks(row.purged));
   if (!opposite.length) return;
   const ids = [...new Set(opposite.map(row => `#${row.id}`))].join(', ');
   const deleted = [...new Set(opposite.flatMap(row => row.deleted_page ?? []))];

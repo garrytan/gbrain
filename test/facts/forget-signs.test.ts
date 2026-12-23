@@ -39,6 +39,9 @@ const SPELLINGS = [
   ["Alice's email is <alice@example.com>", "Alice's email is alice@example.com"], ['Alice has type O- blood', 'Alice has type o- blood'],
   ['She lived there in 2020,2021 and 2022', 'She lived there in 2020, 2021 and 2022'], ['Acme \u2014 5 people', 'Acme - 5 people'],
   ['Alice is 12% owner', 'Alice is "12%" owner'], ['The seat costs $5', 'The seat costs 5$'], ['The loss was -$5 per seat', 'The loss was $-5 per seat'],
+  ['Margin stayed < -12%', 'Margin stayed < - 12%'], ['The rate was <18 degrees', 'The rate was <(18) degrees'], ['The total was -USD 12', 'The total was USD -12'], ['The fee went from 5% to 10%', 'The fee went from 5 to 10%'],
+  ['Churn is 5%-10%', 'Churn is 5-10%'], ['The rate is $150-$180 per hour', 'The rate is $150-180 per hour'], ['The loss was ($12.3) million', 'The loss was $(12.3) million'],
+  ['Alice owns 12% of it', 'Alice owns **12**% of it'], ['The seat costs $500', 'The seat costs $"500"'], ['The result was -USD 5M', 'The result was USD -5M'], ['The result was -$1,200', 'The result was ($1,200)'],
 ] as const;
 const COMMA = 'Operating margin was 12%, in 2026';
 const row = (n: number, claim: string) => `| ${n} | ${claim} | fact | 1.0 | world | medium | 2026-01-01 |  | chat |  |`;
@@ -134,7 +137,8 @@ for (const backend of testBackends()) describe(`forgetting or purging a claim le
     }), 60_000);
   }
 
-  for (const [gone, kept] of [['The fee was -\u09f3500', 'The fee was \u09f3500'], ['Alice paid -$12 in 2026', 'Alice paid $12 in 2026'], ['COVID-19 cut revenue by -12%', 'COVID-19 cut revenue by 12%'], ['Q3 \u2014 -12% growth', 'Q3 \u2014 12% growth'], ['In 2024, -12% growth', 'In 2024, 12% growth']] as const) {
+  for (const [gone, kept] of [['The fee was -\u09f3500', 'The fee was \u09f3500'], ['Alice paid -$12 in 2026', 'Alice paid $12 in 2026'], ['COVID-19 cut revenue by -12%', 'COVID-19 cut revenue by 12%'], ['Q3 \u2014 -12% growth', 'Q3 \u2014 12% growth'], ['In 2024, -12% growth', 'In 2024, 12% growth'],
+    ['The fee changed from $5 to 7%', 'The fee changed from 5% to $7'], ['The fee changed from 5% to $7', 'The fee changed from $5 to 7%'], ['The rate stays <18', 'The rate stays <=18']] as const) {
     test(`"${kept}" is kept beside a purged "${gone}"`, inHome(async () => {
       const { id } = await remember(gone);
       await remember(kept);
@@ -213,15 +217,36 @@ for (const backend of testBackends()) describe(`forgetting or purging a claim le
     expect(await active()).toEqual(['Alice Example keeps goats']);
   }), 60_000);
 
-  test('a page purge stops when it cannot tell a fact on another page from its own', inHome(async () => {
-    const kept = 'The bond is rated BBB', gone = 'The bond is rated BBB-';
+  test('an older gbrain is refused also when the kept words stand in the text of the page', inHome(async () => {
+    const kept = 'Clock drift was 5ms';
+    await importFromContent(engine, ENTITY, page([row(1, kept), row(2, 'Alice Example keeps bees')]).replace('A synthetic company.', `A synthetic company. ${kept}.`), { noEmbed: true, sourceId: 'default' });
+    await runExtractFacts(engine, { slugs: [ENTITY] });
+    await purge((await remember('Clock drift was -5ms')).id);
+    const [stored] = await engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM pages WHERE slug = $1', [ENTITY]);
+    const older = (body: string) => engine.executeRaw(`UPDATE pages SET compiled_truth = $2, content_hash = md5($2), updated_at = now() WHERE slug = $1`, [ENTITY, body]);
+    await expect(older(stored!.body.split('\n').filter(line => !line.startsWith('| 1 |')).join('\n'))).rejects.toThrow('writer_upgrade_required');
+    await older(stored!.body.replace('A synthetic company.', 'A synthetic company, checked again.'));
+    expect(await active()).toEqual([kept, 'Alice Example keeps bees']);
+  }), 60_000);
+
+  test('an older gbrain cannot drop a take beside its purged opposite, and may still change what is not in the tables', inHome(async () => {
+    const takes = `\n## Takes\n\n<!--- gbrain:takes:begin -->\n| # | claim | kind | who | weight | since | source |\n|---|-------|------|-----|--------|-------|--------|\n| 1 | ${POSITIVE} | take | world | 0.5 |  |  |\n<!--- gbrain:takes:end -->\n`;
+    await importFromContent(engine, ENTITY, page([row(1, 'Alice Example keeps bees')]) + takes, { noEmbed: true, sourceId: 'default' });
+    await engine.executeRaw(`INSERT INTO take_purges(source_id, subject, claim_hash, marks) VALUES ('default', '*', gbrain_fact_fingerprint($1), gbrain_fact_marks($1))`, [NEGATIVE]);
+    const older = (from: string, to: string) => engine.executeRaw(`UPDATE pages SET compiled_truth = replace(compiled_truth, $2, $3), timeline = replace(timeline, $2, $3), content_hash = md5($3 || slug) WHERE slug = $1`, [ENTITY, from, to]);
+    await expect(older(`| 1 | ${POSITIVE} |`, '| 2 | Another take |')).rejects.toThrow('writer_upgrade_required');
+    await older('Alice Example keeps bees', 'Alice Example keeps goats');
+    await engine.executeRaw(`UPDATE pages SET content_hash = 'tagged' WHERE slug = $1`, [ENTITY]);
+  }), 60_000);
+
+  for (const [kept, gone] of [['The bond is rated BBB', 'The bond is rated BBB-'], ['Q3 -5% churn', 'Q3 - 5% churn']] as const) test(`a page purge of "${gone}" stops when it cannot tell "${kept}" on another page from its own`, inHome(async () => {
     await importFacts(kept);
     await importFromContent(engine, 'conversations/drift', page([row(1, gone)]), { noEmbed: true, sourceId: 'default' });
     await runExtractFacts(engine, { slugs: ['conversations/drift'] });
     await engine.executeRaw(`UPDATE facts SET entity_slug = $1`, [ENTITY]);
     const purged = () => call('delete_page', { slug: 'conversations/drift', force: true, purge: true }).then(r => JSON.stringify(r), (e: Error) => e.message);
     expect(await purged()).toContain('purge_similar');
-    expect((await active()).sort()).toEqual([kept, gone]);
+    expect((await active()).sort()).toEqual([kept, gone].sort());
   }), 60_000);
 });
 
