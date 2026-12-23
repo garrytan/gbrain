@@ -370,6 +370,26 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     expect(await guarded(engine)).toEqual([PAGE]);
   }), 240_000);
 
+  for (const where of ['back', 'new'] as const) for (const committed of [true, false]) test(`two notes with one title and no ids: a held move follows the file that is still the note (the old file is ${where}, ${committed ? 'committed' : 'staged'})`, () => classic(async ({ engine, root, sync }) => {
+    const JAN = 'meetings/january', MAR = 'meetings/march';
+    const note = (month: string, slug = '') => `---\ntype: note\n${slug}title: Monthly check-in\n---\n\n- [ ] Agenda\n- [ ] Minutes\n\n${Array.from({ length: 10 }, (_, i) => `${month}, topic ${i}.`).join('\n')}\n`;
+    mkdirSync(join(root, 'meetings'));
+    writeFileSync(join(root, `${JAN}.md`), note('January', `slug: ${JAN}\n`));
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'a note');
+    await sync();
+    await unfiled(engine, 'The supplier is by the station', JAN);
+    git(root, 'mv', `${JAN}.md`, `${MAR}.md`);
+    git(root, 'commit', '-qm', 'move');
+    await sync();
+    writeFileSync(join(root, `${JAN}.md`), where === 'back' ? note('January', `slug: ${JAN}\n`) : note('April'));
+    writeFileSync(join(root, `${MAR}.md`), where === 'back' ? note('March') : note('January'));
+    git(root, 'add', '-A');
+    if (committed) git(root, 'commit', '-qm', 'the next note');
+    await sync();
+    expect(await contexts(engine)).toEqual({ 'The supplier is by the station': where === 'back' ? JAN : MAR });
+  }), 240_000);
+
   test('a purge made while a renamed file is held follows its next move', () => classic(async ({ engine, root, file, move, sync }) => {
     await engine.executeRaw('DELETE FROM fact_purges');
     move(PAGE, 'people/alice-between-example');

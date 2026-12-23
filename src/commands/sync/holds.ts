@@ -38,7 +38,7 @@ import type { SyncActivePack } from './sync-run.ts';
 import { isPathContained } from '../../core/path-confine.ts';
 import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
 import { bindOrigin } from '../../core/persistence/origin-guard.ts';
-import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, isUnchangedSinceHead, type ClassicFileHold } from '../../core/classic-file-holds.ts';
+import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, type ClassicFileHold } from '../../core/classic-file-holds.ts';
 import { listSkipWorktreePaths } from '../../core/sync-reconcile.ts';
 import { probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 
@@ -360,10 +360,10 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
 
 /**
  * #12406: a held rename is undone once the file at its to-path is another page: it has another id, or it has none while the
- * page's own id is back at the from-path. Without ids, once the from-path is committed again with the page's own title, and the
- * file committed at the to-path shares neither its title nor its text. This run then does not move the page, its facts or its
- * purges onto that unrelated file. The hold keeps the rename if the file is held again, so a later run decides anew. Short of
- * this proof (a file missing, one without ids edited since HEAD, a page too large to compare) the rename applies as before.
+ * page's own id is back at the from-path. Where ids don't tell, once a file at the from-path is closer to the page's title and
+ * text than the one at the to-path, as Git would see it. This run then does not move the page, its facts or its purges onto
+ * that unrelated file. The hold keeps the rename if the file is held again, so a later run decides anew. Otherwise, and for a
+ * page too large to compare, the rename applies as before.
  */
 export async function markUndoneRenames(engine: BrainEngine, holds: LegacyHolds, root: string): Promise<void> {
   for (const [path, record] of holds.existing) {
@@ -375,8 +375,9 @@ export async function markUndoneRenames(engine: BrainEngine, holds: LegacyHolds,
     const ownId = idText(page.frontmatter?.id);
     if (!now || (ownId !== null && now.id === ownId)) continue;
     if (ownId !== null && (now.id !== null || before?.id === ownId)) { holds.undone.add(path); continue; }
-    if (before && before.id === ownId && before.title === page.title && now.title !== page.title && page.body_storage !== 'segmented'
-      && now.text !== `${page.compiled_truth}\n${page.timeline ?? ''}` && [origin.sourcePath, path].every(at => isUnchangedSinceHead(root, at))) holds.undone.add(path);
+    if (!before || page.body_storage === 'segmented') continue;
+    const own = { title: page.title, text: `${page.compiled_truth}\n${page.timeline ?? ''}` };
+    if (closeness(own, before) > closeness(own, now)) holds.undone.add(path);
   }
 }
 
@@ -388,6 +389,13 @@ export const owedMoves = (holds: LegacyHolds | null) => [...(holds?.existing.key
   const origin = holds!.heldPaths.includes(to) ? undefined : owedRename(holds!, to);
   return origin ? [{ from: origin.sourcePath, to, slug: origin.slug }] : [];
 });
+
+/** The share of title and text lines two files have in common. */
+function closeness(a: { title: string; text: string }, b: { title: string; text: string }): number {
+  const [left, right] = [a, b].map(file => new Set([`# ${file.title}`, ...file.text.split('\n')].map(line => line.trim()).filter(Boolean)));
+  const common = [...left!].filter(line => right!.has(line)).length;
+  return common / (left!.size + right!.size - common);
+}
 
 const idText = (id: unknown): string | null => id === undefined || id === null || id === '' ? null : String(id).trim();
 
