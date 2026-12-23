@@ -62,6 +62,21 @@ for (const backend of testBackends()) describe(`a file of the brain that gbrain 
     expect(f.own()).toContain(TYPED);
   }, git);
 
+  brain('keeps a date or trust label typed into the frontmatter', async f => {
+    f.save(FILE, NOTE.replace('#', '---\ncaptured_at: 2020-01-01\n---\n\n#'));
+    expect((await f.run()).refused).toEqual([]);
+    const written = f.own();
+    for (const [typed, n] of [["captured_at: '2018-07-04'", 1], ["ingested_at: '2019-05-01T00:00:00Z'", 2], ['trust_tier: external', 3]] as const) {
+      const file = written.replace(/^---\n([^]*?)\n---\n/, (_, head: string) => `---\n${[...head.split('\n').filter(line => !line.startsWith(typed.split(':')[0]!)), typed].join('\n')}\n---\n`);
+      f.save(FILE, file, f.root);
+      f.save(FILE, NOTE.replace('sales', `office ${n}`));
+      for (const flags of [[], ['--fresh']]) expect((await f.run(f.dir, ...flags)).refused[0]).toContain(`gbrain import ${join(f.root, FILE)} --source default`);
+      expect(f.own()).toBe(file);
+    }
+    f.save(FILE, written, f.root);
+    expect((await f.run()).refused).toEqual([]);
+  });
+
   brain('keeps a new note that has no page yet', async f => {
     f.save('inbox.md', '# Inbox\n\nCall the printer.\n', f.root);
     f.save('inbox.md', '# Inbox\n\nAnother inbox.\n');
@@ -100,7 +115,7 @@ for (const backend of testBackends()) describe(`a file of the brain that gbrain 
       expect(await f.text(slug)).toContain(`Draft ${n}.`);
     }
     const written = f.own(path);
-    for (const typed of [`${written}\n${TYPED}\n`, written.replace(/^---\n/, '---\nnickname: Friday report\n'), written.replace(/^---\n/, '---\ntags: [friday]\n'), `${written}\n<!-- timeline -->\n\n- **2026-12-01** | ${TYPED}\n`]) {
+    for (const typed of [`${written}\n${TYPED}\n`, written.replace(/^---\n/, '---\nnickname: Friday report\n'), written.replace(/^---\n/, '---\ntags: [friday]\n'), written.replace(/^---\n/, '---\ncaptured_at: 2018-07-04\n'), `${written}\n<!-- timeline -->\n\n- **2026-12-01** | ${TYPED}\n`]) {
       expect(typed).not.toBe(written);
       f.save(path, typed, f.root);
       draft(4);

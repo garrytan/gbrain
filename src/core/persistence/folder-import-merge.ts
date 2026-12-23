@@ -78,7 +78,9 @@ function statedFields(file: ParsedMarkdown, title: string): Fields {
 }
 /** Whether the page has everything `file` says, so replacing the file loses nothing: the page of a database-only file holds more than it. */
 export function pageHoldsFile({ page, tags }: PageSnapshot, file: ParsedMarkdown): boolean {
-  const has = partsOf(page), said = partsOf(file), fields = fieldsOf(page), stated = statedFields(file, file.title);
+  const has = partsOf(page), said = partsOf(file), all = (from: PageText): Fields => ({ ...from.frontmatter, title: from.title, type: from.type });
+  const fields = all(page), stated = all(file);
+  if (!file.typeExplicit) delete stated.type;
   return file.tags.every(tag => tags.includes(tag)) && PARTS.every(part => said[part] === NONE[part] || said[part] === has[part])
     && Object.keys(stated).every(key => stated[key] === null || stated[key] === '' || mark(stated, key) === mark(fields, key));
 }

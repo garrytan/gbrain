@@ -104,10 +104,10 @@ interface StoredState extends StoredBody {
 }
 
 /**
- * Whether the file's body, timeline, every frontmatter key it carries (ephemeral keys aside), its tags, and the title
+ * Whether the file's body, timeline, every frontmatter key it carries (ephemeral keys aside, unless in `alsoCompare`), its tags, and the title
  * and type its frontmatter declares equal `state`'s.
  */
-function fileHeldBy(fileBytes: string, slug: string, state: StoredState): boolean {
+function fileHeldBy(fileBytes: string, slug: string, state: StoredState, alsoCompare: readonly string[]): boolean {
   if (!fileBodyMatchesStored(fileBytes, slug, state)) return false;
   const parsed = parseMarkdown(fileBytes, `${slug}.md`);
   const declared = parseMarkdownHead(fileBytes).frontmatter;
@@ -115,6 +115,7 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState): boolea
   if (parsed.typeExplicit && parsed.type !== state.type) return false;
   const storedTags = Array.isArray(state.tags) ? state.tags.map(String) : [];
   if (JSON.stringify([...new Set(parsed.tags)].sort()) !== JSON.stringify([...new Set(storedTags)].sort())) return false;
+  if (alsoCompare.some(key => parsed.frontmatter[key] !== undefined && stableJson(parsed.frontmatter[key]) !== stableJson(state.frontmatter?.[key] ?? null))) return false;
   const file = contentHashFrontmatterAndTags({ frontmatter: parsed.frontmatter });
   const stored = contentHashFrontmatterAndTags({ frontmatter: state.frontmatter ?? {} });
   return Object.entries(file.frontmatter).every(([key, value]) => stored.frontmatter[key] !== undefined && stableJson(value) === stableJson(stored.frontmatter[key]));
@@ -134,9 +135,11 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState): boolea
  * connector passes the file with that state's `## Facts` fence put back: that fence is gbrain's own content, which the
  * provider's render never had, so a file that lacks only it holds no edit the database lacks. Per state (#8645): the
  * live row stores the fence without the withdrawal overlay a page read adds, while versions store the overlaid view.
+ *
+ * `alsoCompare` (#13720): ephemeral frontmatter keys that count as an edit too, for a caller that would lose what a person set there.
  */
 export async function replaceableFile(engine: BrainEngine, sourceId: string, slug: string, filePath: string,
-  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
+  alsoHeldAs?: ((fileBytes: string, state: StoredBody) => string | null) | null, alsoCompare: readonly string[] = []): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
   if (!existsSync(filePath)) return { ok: true, expectedFileBytes: null };
   const bytes = readFileSync(filePath, 'utf-8');
   const states = await engine.executeRaw<StoredState>(
@@ -148,8 +151,8 @@ export async function replaceableFile(engine: BrainEngine, sourceId: string, slu
        WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL ORDER BY v.id DESC LIMIT ${HISTORY_ROWS})`,
     [sourceId, slug]);
   return states.some(state => {
-    if (fileHeldBy(bytes, slug, state)) return true;
+    if (fileHeldBy(bytes, slug, state, alsoCompare)) return true;
     const candidate = alsoHeldAs?.(bytes, state) ?? null;
-    return candidate !== null && fileHeldBy(candidate, slug, state);
+    return candidate !== null && fileHeldBy(candidate, slug, state, alsoCompare);
   }) ? { ok: true, expectedFileBytes: bytes } : { ok: false };
 }
