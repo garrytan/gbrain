@@ -898,6 +898,9 @@ does. With `--json`, `remove`, `unharden` and `set-path` return the same as
   pushed (`gbrain.sourceRoot`), and the other source's backup stays on. If someone
   later commits a change in that folder, gbrain holds back that push and the ones
   after it until you decide.
+- **The other source is in a linked worktree of the same repository:** there is no
+  command, because the worktrees share these Git settings and a change for one
+  could change what the other pushes.
 - **The hook is in a folder other repositories share** (`core.hooksPath`): there is
   no command, because moving the hook would turn it off for them too.
 

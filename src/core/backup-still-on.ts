@@ -26,7 +26,8 @@ export interface BackupProbe {
 }
 
 /** Another user of the same hook. `rel` is null in another repository, `source` when gbrain knows no source there. */
-export interface BackupUser { source: string | null; folder: string; rel: string | null }
+/** `linked`: the folder is in another linked worktree, which shares the repository's Git settings. */
+export interface BackupUser { source: string | null; folder: string; rel: string | null; linked?: boolean }
 
 export interface BackupStillOn {
   code: 'backup_still_on' | 'backup_state_unknown';
@@ -58,6 +59,8 @@ export const unknownRoots = (p: BackupProbe, own: string[], users: BackupUser[])
     .map(r => ({ source: null, folder: `${p.repository}${r.rel && `/${r.rel}`}`, rel: r.rel }));
 
 function commandsFor(p: BackupProbe, users: BackupUser[]): BackupStillOn['commands'] {
+  // A setting changed for one linked worktree changes what the others push.
+  if (users.some(u => u.linked)) return [];
   const git = `git -C ${shq(p.repository!)} config --local`;
   const here = users.flatMap(u => (u.rel === null ? [] : [u.rel]));
   if (p.hook === 'on' && users.length > 0) {

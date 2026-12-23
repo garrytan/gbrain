@@ -328,10 +328,13 @@ describe('#13111 backup that stays on', () => {
     const backup = backupStillOn(join(work, 'wiki'), 'wiki-13111', { knownSources: known });
     expect(backup).toMatchObject({ still_pushing: true, also_used_by: [{ source: 'side-13111', folder: join(side, 'notes') }] });
     for (const { command } of backup!.commands) execFileSync('sh', ['-c', command]);
+    // The worktrees share these settings, so a command for one of them could start pushing a folder of the other.
+    await notPushed(bare, commitIn(work, 'notes', 'never pushed from here'));
     expect(hardeningState(work)).toMatchObject({ hook: true, managedCredential: true });
     const pushed = commitIn(side, 'notes', 'after the printed command');
     expect(await waitForOrigin(bare, pushed, 30_000, 'side')).toBe(true);
-    await notPushed(bare, commitIn(work, 'wiki', 'after the printed command'));
+    expect(backup!.commands).toEqual([]);
+    expect(backup!.message).toContain('No command turns it off for this folder alone while they use it.');
   }), T);
 
   test('a folder replaced by a link out of the repository, and a repository that moved, are still reported', () => onEachEngine('moved', ['wiki-13111'], async (engine) => {

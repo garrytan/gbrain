@@ -1303,8 +1303,9 @@ function backupUsers(probe: BackupProbe, sourceId: string, folder: string, opts:
       // Linked worktrees share the credential even when each has hooks of its own.
       const same = theirs.common === hooks!.common;
       // A linked worktree can also have push roots of its own.
-      const pushed = inPushRoots(probe, at.rel) || (at.top !== probe.repository && inPushRoots(probeAt(() => at), at.rel));
-      if (same ? pushed : theirs.dir === hooks!.dir && probe.hook === 'on') users.push({ source: id, folder: local_path, rel: same ? at.rel : null });
+      const linked = same && at.top !== probe.repository;
+      const pushed = inPushRoots(probe, at.rel) || (linked && inPushRoots(probeAt(() => at), at.rel));
+      if (same ? pushed : theirs.dir === hooks!.dir && probe.hook === 'on') users.push({ source: id, folder: local_path, rel: same ? at.rel : null, linked });
     } catch { // silent-read-ok: a repository Git cannot read runs no hook of this one
     }
   }
