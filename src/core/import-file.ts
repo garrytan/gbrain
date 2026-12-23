@@ -27,7 +27,7 @@ import type { FenceIssueWire } from './fence-repair/tier1.ts';
 import type { FenceFix } from './fence-repair/types.ts';
 import { classifyStoredType } from './schema-pack/type-usage.ts';
 import { prepareFenceAwareMarkdownChunks } from './markdown-chunks.ts';
-import { prepareCodeChunks, installCodeChunkEdges, mapCodeEdges } from './code-chunks.ts';
+import { prepareCodeChunks, installCodeChunkEdges } from './code-chunks.ts';
 import { detectCodeLanguage, CHUNKER_VERSION, GRAMMAR_REVISIONS, type SupportedCodeLanguage } from './chunkers/code.ts';
 import { sanitizeRemoteBody } from './remote-body.ts';
 import { decodeGuardedIsobmffImage, parseMaxImagePixelsConfig, readOptionalEngineConfig } from './converters/index.ts';
@@ -1313,7 +1313,7 @@ export async function importCodeFile(
   // chunk-grain FTS trigger picks up scope for ranking and downstream
   // Layer 5 edge resolution can use scope-qualified identity.
   const code = await prepareCodeChunks(parsedPage, relativePath);
-  const { chunks, edges: extractedEdges } = code;
+  const { chunks } = code;
 
   // v0.19.0 E2 — incremental chunking. Embedding calls dominate the cost
   // of a sync; re-embedding unchanged chunks wastes money without
@@ -1409,69 +1409,18 @@ export async function importCodeFile(
     }
     await tx.setChunkerVersion(slug, MARKDOWN_CHUNKER_VERSION, txOpts);
     await sealPageTextProjection(tx, slug, txOpts.sourceId);
-    if (opts.prepare) await installCodeChunkEdges(tx, slug, txOpts.sourceId, code);
+    // The call graph commits with the page: edges written afterwards could fail alone, and the unchanged content hash then
+    // skipped the file on every later import, so its callers and callees stayed missing.
+    await installCodeChunkEdges(tx, slug, txOpts.sourceId, code);
     // Read-back inside the transaction, as the markdown path does (#6011): a page is not written until it reads back,
     // and a concurrent writer that commits after this transaction can no longer fail an import that committed.
-    else await verifyPageReadable(tx, slug, hash, sourceId, 'importCodeFile');
+    if (!opts.prepare) await verifyPageReadable(tx, slug, hash, sourceId, 'importCodeFile');
   };
   if (opts.prepare) {
     const result: ImportResult = { slug, status: 'imported', chunks: chunks.length };
     return opts.prepare({ slug, parsedPage, observedRevision: existing?.knowledge_revision ?? null, noop: false, result, validate: async () => {}, apply });
   }
   await maintenanceTransaction(engine, apply);
-
-  // v0.20.0 Cathedral II Layer 5 (A1): extracted call-site edges persist
-  // in code_edges_symbol (unresolved — we don't attempt within-file target
-  // resolution here; getCallersOf / getCalleesOf match on to_symbol_qualified
-  // which is the callee's short name). Edges land AFTER chunks upsert so
-  // chunk IDs are stable.
-  if (extractedEdges.length > 0 && chunks.length > 0) {
-    try {
-      // Normalize ONCE: '' and undefined both mean the schema-default source
-      // (pages.source_id DEFAULT 'default'). Using the normalized value for
-      // BOTH the chunk lookup and the edge stamp keeps them in lockstep —
-      // an unscoped getChunks here could fan out to same-slug chunks from
-      // another source, and a '' stamp would FK-violate against sources(id)
-      // and silently drop the file's whole call graph in the best-effort
-      // catch below (adversarial review findings).
-      const edgeSourceId = sourceId || 'default';
-      const persistedChunks = await engine.getChunks(slug, { sourceId: edgeSourceId });
-      const byIndex = new Map<number, { id?: number; symbol_name_qualified?: string | null; start_line?: number | null; end_line?: number | null }>();
-      for (const pc of persistedChunks) {
-        byIndex.set(pc.chunk_index, pc);
-      }
-      // Per-chunk invalidation (codex SP-2): wipe old edges involving
-      // chunks whose IDs we know, so re-import doesn't leave stale
-      // edges pointing at old symbol names.
-      const chunkIds = persistedChunks
-        .map(c => c.id)
-        .filter((id): id is number => typeof id === 'number');
-      if (chunkIds.length > 0) {
-        await engine.deleteCodeEdgesForChunks(chunkIds);
-      }
-
-      // Build the chunk-range table for offset → chunk-id resolution.
-      const rangeList = chunks.map((ch, i) => {
-        const persisted = byIndex.get(i);
-        return {
-          id: persisted?.id as number | undefined,
-          startLine: ch.start_line ?? 1,
-          endLine: ch.end_line ?? 1,
-          symbol_name_qualified: ch.symbol_name_qualified ?? null,
-        };
-      });
-
-      const edgeInputs = mapCodeEdges(extractedEdges, storageContent, rangeList, edgeSourceId);
-      if (edgeInputs.length > 0) {
-        await engine.addCodeEdges(edgeInputs);
-      }
-    } catch (edgeErr) {
-      // Edge persistence is best-effort. A failed addCodeEdges must not
-      // fail the overall import — the chunks + embeddings already
-      // landed, which is the primary value.
-      console.warn(`[gbrain] edge extraction failed for ${slug}: ${edgeErr instanceof Error ? edgeErr.message : String(edgeErr)}`);
-    }
-  }
 
   return { slug, status: 'imported', chunks: chunks.length };
 }

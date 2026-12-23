@@ -42,6 +42,7 @@
 import { loadConfig, toEngineConfig } from '../core/config.ts';
 import type { EngineConfig } from '../core/types.ts';
 import * as db from '../core/db.ts';
+import { retryReadOnlyAutocommit } from '../core/postgres-engine/read-write-transactions.ts';
 import { createProgress, startHeartbeat } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 
@@ -173,12 +174,12 @@ export async function repairJsonb(opts: RepairOpts = { dryRun: false }): Promise
         );
         repaired = (rows[0] as unknown as { n: number }).n;
       } else {
-        const rows = await sql.unsafe(
+        const rows = await retryReadOnlyAutocommit(sql, async c => await c.unsafe(
           `UPDATE ${t.table}
            SET ${t.column} = (${t.column} #>> '{}')::jsonb
            WHERE ${damagePredicate(t)}
            RETURNING 1`,
-        );
+        ));
         repaired = rows.length;
       }
     } catch (e) {

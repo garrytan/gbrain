@@ -1172,6 +1172,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'engineSql': OOS.helper,
   'directEngineSql': OOS.helper,
   'engineSqlOn': OOS.helper,
+  'autocommit': OOS.helper,
   'autocommitSql': OOS.helper,
   'rlsScopeBindingEnabled': OOS.helper,
   'withScopedReadTransaction': OOS.helper,

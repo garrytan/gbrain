@@ -193,9 +193,10 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
     const phases = (requested.length > 0 ? requested : MAINTENANCE_PHASES) as typeof MAINTENANCE_PHASES;
 
     const progress = await readGlobalMaintenanceProgress(engine);
-    const save = async () => {
-      try { await engine.setConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY, JSON.stringify(progress)); }
-      catch (e) { console.warn(`[autopilot-global-maintenance] failed to record progress: ${e instanceof Error ? e.message : String(e)}`); }
+    /** The error that kept the progress row from being saved, or null. */
+    const save = async (): Promise<unknown> => {
+      try { await engine.setConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY, JSON.stringify(progress)); return null; }
+      catch (e) { console.warn(`[autopilot-global-maintenance] failed to record progress: ${e instanceof Error ? e.message : String(e)}`); return e ?? new Error('unknown storage error'); }
     };
     progress.durations ??= {};
     progress.timeouts ??= {};
@@ -301,7 +302,9 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
       }
       progress.running_phase = phase;
       progress.running_job = runToken;
-      await save();
+      // Without the saved row the next job repeats finished phases and pays for them again, so nothing starts.
+      const unsaved = await save();
+      if (unsaved) return stopRun(unsaved, phase);
       await reportJobProgress(job, { phase, phase_index: i, phase_count: phases.length, started_at: new Date().toISOString() });
       let report: CycleReport;
       try {
@@ -384,7 +387,7 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
       progress.next_phase = undefined;
       progress.skip_this_pass = [];
     }
-    await save();
+    let writeFailure = await save();
 
     const totals = { ...(reports[0]?.totals ?? {}) } as CycleReport['totals'];
     for (const report of reports.slice(1)) {
@@ -400,7 +403,7 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
         : statuses.every(st => st === 'failed') ? 'failed'
           : statuses.some(st => st === 'failed' || st === 'partial') ? 'partial'
             : statuses.some(st => st === 'ok') ? 'ok' : 'clean';
-    const report: CycleReport & { deferred_phases?: string[]; resume_phase?: string } = {
+    const report: CycleReport & { deferred_phases?: string[]; resume_phase?: string; progress_write_failed?: string } = {
       ...(last ?? { schema_version: '1', timestamp: new Date().toISOString(), brain_dir: repoPath }),
       duration_ms: reports.reduce((n, r) => n + r.duration_ms, 0),
       status,
@@ -422,7 +425,14 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
         stamped = true;
       } catch (e) {
         console.warn(`[autopilot-global-maintenance] failed to stamp last_global_at: ${e instanceof Error ? e.message : String(e)}`);
+        writeFailure ??= e;
       }
+    }
+    if (writeFailure) {
+      // The phases ran, but the next job cannot see it: never a success (cycle.ts does the same for a source's stamp).
+      if (report.status === 'ok' || report.status === 'clean') report.status = 'partial';
+      report.reason ??= 'stamp_write_failed';
+      report.progress_write_failed = writeFailure instanceof Error ? writeFailure.message : String(writeFailure);
     }
     // #7854: the verdict `autopilot --status` reads is otherwise rewritten only on the daemon's next full-cycle tick.
     if (stamped) {

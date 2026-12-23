@@ -15,7 +15,8 @@
  * - `retryReadOnlyAutocommit` runs an autocommit statement on a pool and, when the server refused it with 25006, runs it
  *   once more inside `beginReadWrite`. The first run changed nothing: an autocommit statement is its own implicit
  *   transaction, which the error rolled back. Nothing is spent until a statement is refused. A statement that cannot run
- *   in a transaction block (25001) reports the original refusal.
+ *   in a transaction block (25001) reports the original refusal. `executeRaw`, the typed members (`engineSqlOn`) and
+ *   the engine's tagged writes (`this.autocommit(...)`) all go through it.
  *
  * A session-level `SET default_transaction_read_only = off` cannot fix this: through a transaction pooler it lands on
  * whichever server connection that statement gets, and is itself session state left for other clients.

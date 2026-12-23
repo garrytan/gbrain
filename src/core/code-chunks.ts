@@ -36,8 +36,7 @@ export async function installCodeChunkEdges(engine: BrainEngine, slug: string, s
 }
 
 /**
- * The one mapping from extracted call sites to `code_edges_symbol` rows, shared by the inline import
- * (`importCodeFile`) and the prepared apply (`installCodeChunkEdges`). An edge hangs on the innermost persisted chunk
+ * The one mapping from extracted call sites to `code_edges_symbol` rows, written by `installCodeChunkEdges`. An edge hangs on the innermost persisted chunk
  * whose line range holds the call site; a site in a chunk with no id or no qualified symbol (a `merged` run) is
  * dropped. #5001: a site in a top-level statement lands on the file's `__module__` chunk. `source_id` is stamped from
  * the normalized import source ('default' for an unscoped import, never null): `getCallersOf` / `getCalleesOf` add

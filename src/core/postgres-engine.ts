@@ -523,17 +523,22 @@ export class PostgresEngine implements BrainEngine {
   private get engineSql(): SqlExecutor {
     return this.engineSqlOn(this.sql);
   }
-  /** engineSql whose statements a read-only session default refused (25006) run once more in BEGIN READ WRITE, as executeRaw's do (#7183). */
+  /** `engineSql` under the name single-statement writes use: both retry a statement a read-only session default refused. */
   private get autocommitSql(): SqlExecutor {
-    return postgresExecutor(this.sql, {
-      runUnsafe: (c, sql, params, opts) => retryReadOnlyAutocommit(c, cc => this.runUnsafe(cc, sql, params, opts)),
-      gauge: this.checkoutGauge, inTransaction: this._pageTransaction, settleMs: cancelSettleMs,
-    });
+    return this.engineSql;
   }
-  /** Executor over a handle the engine yielded (e.g. `withScopedReadTransaction`'s `tx`). */
+  /** Runs one tagged-template statement on the current connection with the same retry; it must be a single statement (#7183). */
+  private autocommit<T>(run: (sql: ReturnType<typeof postgres>) => Promise<T>): Promise<T> {
+    return retryReadOnlyAutocommit(this.sql, run);
+  }
+  /**
+   * Executor over a handle the engine yielded (e.g. `withScopedReadTransaction`'s `tx`). On the pool, a statement a
+   * read-only session default refused (25006) runs once more in BEGIN READ WRITE, as executeRaw's do (#7183); a
+   * transaction or reserved handle is never retried.
+   */
   private engineSqlOn(conn: ReturnType<typeof postgres>): SqlExecutor {
     return postgresExecutor(conn, {
-      runUnsafe: (c, sql, params, opts) => this.runUnsafe(c, sql, params, opts),
+      runUnsafe: (c, sql, params, opts) => retryReadOnlyAutocommit(c, cc => this.runUnsafe(cc, sql, params, opts)),
       gauge: this.checkoutGauge, inTransaction: this._pageTransaction || typeof (conn as { reserve?: unknown }).reserve !== 'function', settleMs: cancelSettleMs,
     });
   }
@@ -1284,7 +1289,6 @@ export class PostgresEngine implements BrainEngine {
     canonicalSlug: string,
     sourceId: string,
   ): Promise<{ migrated: number }> {
-    const sql = this.sql;
     // UPDATE preserves every other column (embedding, valid_*, kind,
     // status, notability, confidence, source_session, ...) except
     // row_num, which is offset past canonical's current MAX(row_num)
@@ -1300,7 +1304,7 @@ export class PostgresEngine implements BrainEngine {
     // sufficient to make them invisible without rewriting their slug
     // (and rewriting would break the audit trail in listSupersessions). B-10: an observation the canonical page already holds would collide on idx_facts_ontology_stint_dedup; drop it first.
     await dropPhantomMigrationDuplicates(this, sourceId, canonicalSlug, phantomSlug);
-    const result = await sql`
+    const result = await this.autocommit(async sql => await sql`
       UPDATE facts
       SET entity_slug = ${canonicalSlug},
           source_markdown_slug = ${canonicalSlug},
@@ -1313,7 +1317,7 @@ export class PostgresEngine implements BrainEngine {
       WHERE source_id = ${sourceId}
         AND source_markdown_slug = ${phantomSlug}
         AND expired_at IS NULL
-    `;
+    `);
     return { migrated: result.count ?? 0 };
   }
 
@@ -2494,6 +2498,8 @@ export class PostgresEngine implements BrainEngine {
   updateTimelineDetails(pageId: number, rows: readonly timelineImpl.TimelineDetailRefresh[]) { return timelineImpl.updateTimelineDetails(this.autocommitSql, pageId, rows); }
 
   async mergeOntologyFact(obs: OntologyObservationInput): Promise<OntologyMergeResult> {
+    // One read-write transaction: a refusal between the insert and the UPDATE that closes the prior row left two open rows.
+    if (!this._pageTransaction) return this.transaction(tx => tx.mergeOntologyFact(obs));
     const sql = this.sql;
     const sourceId = obs.sourceId ?? 'default';
     const dimension = normalizeDimension(obs.dimension);
@@ -2647,12 +2653,11 @@ export class PostgresEngine implements BrainEngine {
     data: object,
     opts?: { sourceId?: string },
   ): Promise<void> {
-    const sql = this.sql;
     // v0.31.8 (D21): two-branch INSERT-SELECT. Without opts.sourceId, the
     // page-id lookup matches every same-slug page (pre-v0.31.8 behavior).
     // With opts.sourceId, the lookup is source-scoped.
     if (opts?.sourceId) {
-      const result = await sql`
+      const result = await this.autocommit(async sql => await sql`
         INSERT INTO raw_data (page_id, source, data)
         SELECT id, ${source}, ${sql.json(data as Parameters<typeof sql.json>[0])}
         FROM pages WHERE slug = ${slug} AND source_id = ${opts.sourceId}
@@ -2660,13 +2665,13 @@ export class PostgresEngine implements BrainEngine {
           data = EXCLUDED.data,
           fetched_at = now()
         RETURNING id
-      `;
+      `);
       if (result.length === 0) {
         throw new Error(`putRawData failed: page "${slug}" (source=${opts.sourceId}) not found`);
       }
       return;
     }
-    const result = await sql`
+    const result = await this.autocommit(async sql => await sql`
       INSERT INTO raw_data (page_id, source, data)
       SELECT id, ${source}, ${sql.json(data as Parameters<typeof sql.json>[0])}
       FROM pages WHERE slug = ${slug}
@@ -2674,7 +2679,7 @@ export class PostgresEngine implements BrainEngine {
         data = EXCLUDED.data,
         fetched_at = now()
       RETURNING id
-    `;
+    `);
     if (result.length === 0) throw new Error(`putRawData failed: page "${slug}" not found`);
   }
 
@@ -2769,11 +2774,10 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async putDreamVerdict(filePath: string, contentHash: string, verdict: DreamVerdictInput): Promise<void> {
-    const sql = this.sql;
     verdict = wellFormedJson(verdict);
     // Expiry is computed server-side (now() + TTL) so it lives on the same
     // clock as the `expires_at > now()` read predicate and judged_at.
-    await sql`
+    await this.autocommit(async sql => await sql`
       INSERT INTO dream_verdicts (file_path, content_hash, worth_processing, reasons,
                                   score, content_type, segments, entities, model, triage_version,
                                   expires_at)
@@ -2792,12 +2796,11 @@ export class PostgresEngine implements BrainEngine {
         triage_version = EXCLUDED.triage_version,
         judged_at = now(),
         expires_at = EXCLUDED.expires_at
-    `;
+    `);
   }
 
   async sweepDreamVerdicts(): Promise<number> {
-    const sql = this.sql;
-    const result = await sql`DELETE FROM dream_verdicts WHERE expires_at <= now()`;
+    const result = await this.autocommit(async sql => await sql`DELETE FROM dream_verdicts WHERE expires_at <= now()`);
     return result.count ?? 0;
   }
 
@@ -3224,16 +3227,15 @@ export class PostgresEngine implements BrainEngine {
 
   // Ingest log
   async logIngest(entry: IngestLogInput): Promise<void> {
-    const sql = this.sql;
     // v0.31.2 (codex P1 #3): source_id threaded so multi-source brains can
     // scope ingest_log queries. Default 'default' matches the column DEFAULT.
     const sourceId = entry.source_id ?? 'default';
     // v254: the writer's version, host and segment-reader mark (writer-versions.ts writerStamp).
     const stamp = writerStamp({ mint: false, engine: this });
-    await sql`
+    await this.autocommit(async sql => await sql`
       INSERT INTO ingest_log (source_id, source_type, source_ref, pages_updated, summary, writer_version, writer_host_id, writer_segment_reader)
       VALUES (${sourceId}, ${entry.source_type}, ${entry.source_ref}, ${sql.json(entry.pages_updated)}, ${entry.summary}, ${stamp.version}, ${stamp.hostId}::uuid, true)
-    `;
+    `);
   }
 
   async getIngestLog(opts?: { limit?: number; sourceIds?: string[] }): Promise<IngestLogEntry[]> {
@@ -3404,10 +3406,10 @@ export class PostgresEngine implements BrainEngine {
   async setConfig(key: string, value: string): Promise<void> {
     assertReservedConfigWrite(key);
     return this.connRetry(async () => {
-      await this.sql`
+      await this.autocommit(async sql => await sql`
         INSERT INTO config (key, value) VALUES (${key}, ${value})
         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
-      `;
+      `);
       noteRequestConfigWrite(this, key, value);
       if (key.startsWith('search.')) { invalidateChunkFtsReadiness(this); invalidateVectorBoundedFallback(this); invalidateHalfvecCatalogCache(this); }
     });
@@ -3416,7 +3418,7 @@ export class PostgresEngine implements BrainEngine {
   async unsetConfig(key: string): Promise<number> {
     assertReservedConfigWrite(key);
     return this.connRetry(async () => {
-      const result = await this.sql`DELETE FROM config WHERE key = ${key}` as unknown as { count: number };
+      const result = await this.autocommit(async sql => await sql`DELETE FROM config WHERE key = ${key}`) as unknown as { count: number };
       noteRequestConfigWrite(this, key, null);
       if (key.startsWith('search.')) { invalidateChunkFtsReadiness(this); invalidateVectorBoundedFallback(this); invalidateHalfvecCatalogCache(this); }
       return result.count ?? 0;
@@ -3451,8 +3453,7 @@ export class PostgresEngine implements BrainEngine {
 
   // Migration support
   async runMigration(_version: number, sqlStr: string): Promise<void> {
-    const conn = this.sql;
-    await conn.unsafe(sqlStr);
+    await this.autocommit(async sql => await sql.unsafe(sqlStr));
   }
 
   async getChunksWithEmbeddings(slug: string, opts?: { sourceId?: string; includeUnsealed?: boolean }): Promise<Chunk[]> {
@@ -3821,16 +3822,14 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async deleteEvalCandidatesBefore(date: Date): Promise<number> {
-    const sql = this.sql;
-    const rows = await sql`
+    const rows = await this.autocommit(async sql => await sql`
       DELETE FROM eval_candidates WHERE created_at < ${date} RETURNING id
-    `;
+    `);
     return rows.length;
   }
 
   async logEvalCaptureFailure(reason: EvalCaptureFailureReason): Promise<void> {
-    const sql = this.sql;
-    await sql`INSERT INTO eval_capture_failures (reason) VALUES (${reason})`;
+    await this.autocommit(async sql => await sql`INSERT INTO eval_capture_failures (reason) VALUES (${reason})`);
   }
 
   async listEvalCaptureFailures(filter?: { since?: Date }): Promise<EvalCaptureFailure[]> {

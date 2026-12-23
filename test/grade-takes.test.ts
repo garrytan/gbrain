@@ -635,6 +635,21 @@ describe('grade_takes judge config, diagnostics, and budget alignment (#10938)',
     expect(checked[0]).toEqual({ modelId: model, maxOutputTokens: expectedCap });
   });
 
+  test('a parse failure whose backoff cannot be saved stops the phase before the next paid judge call', async () => {
+    const { JudgeParseError } = await import('../src/core/cycle/grade-takes-backoff.ts');
+    const { engine } = buildMockEngine({ takes: [buildTake({ id: 911, sinceDate: '2025-01-01' }), buildTake({ id: 912, sinceDate: '2025-01-01' })] });
+    (engine as unknown as Record<string, unknown>).getConfig = async () => null;
+    (engine as unknown as Record<string, unknown>).setConfig = async () => { throw new Error('cannot execute INSERT in a read-only transaction'); };
+    let judgeCalls = 0;
+    const result = await runPhaseGradeTakes(buildCtx(engine), {
+      evidenceRetriever: async () => 'ev',
+      judge: async () => { judgeCalls += 1; throw new JudgeParseError({ responseChars: 3 }); },
+    });
+    expect(judgeCalls).toBe(1);
+    expect(result.status).toBe('warn');
+    expect((result.details.warnings as string[]).join('\n')).toContain('could not be saved: cannot execute INSERT in a read-only transaction');
+  });
+
   test('exponential parse-failure backoff progresses 24h -> 48h -> 96h -> parked at attempt 4, skips retrieval during cooldown/parking, and resets on model change', async () => {
     const { JudgeParseError } = await import('../src/core/cycle/grade-takes-backoff.ts');
     const { engine } = buildMockEngine({ takes: [buildTake({ id: 903, sinceDate: '2025-01-01' })] });

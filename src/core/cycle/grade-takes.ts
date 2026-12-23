@@ -930,7 +930,13 @@ class GradeTakesPhase extends BaseCyclePhase {
           }
           if (isJudgeParseError(err)) {
             backoff.recordFailure(backoffKey, err, nowMs);
-            await backoff.save(engine, nowMs);
+            const unsaved = await backoff.save(engine, nowMs);
+            if (unsaved !== null) {
+              // The next run would pay the judge again for a take it cannot see failed.
+              result.warnings.push(detail, `stopped at take ${result.takes_scanned}/${takes.length}: parse backoff state (grade_takes.parse_backoff) could not be saved: ${unsaved}`);
+              stopLoop = true;
+              break;
+            }
           }
           result.warnings.push(detail);
           continue;

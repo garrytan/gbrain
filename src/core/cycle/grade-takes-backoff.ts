@@ -324,10 +324,12 @@ export class GradeParseBackoff {
    * Re-reads the latest stored blob before writing and merges only this run's
    * deltas so concurrent cycles do not clobber each other and a transient DB
    * read failure never overwrites existing backoffs with an empty map.
+   * Returns the reason nothing was stored, or null: a caller that recorded a
+   * failure must then stop paying, because the next run would not see it.
    */
-  async save(engine: Pick<BrainEngine, 'getConfig' | 'setConfig'>, nowMs = Date.now()): Promise<void> {
-    if (this.upserts.size === 0 && this.clears.size === 0) return;
-    if (typeof engine.setConfig !== 'function') return;
+  async save(engine: Pick<BrainEngine, 'getConfig' | 'setConfig'>, nowMs = Date.now()): Promise<string | null> {
+    if (this.upserts.size === 0 && this.clears.size === 0) return null;
+    if (typeof engine.setConfig !== 'function') return null;
 
     let merged: Record<string, GradeBackoffEntry> = {};
     if (typeof engine.getConfig === 'function') {
@@ -336,8 +338,9 @@ export class GradeParseBackoff {
         merged = parseStoredEntries(latestRaw);
       } catch (err) {
         rethrowCapabilityRefusal(err);
-        console.error(`[grade_takes] skipping backoff save because latest state could not be read: ${err instanceof Error ? err.message : String(err)}`);
-        return;
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[grade_takes] skipping backoff save because latest state could not be read: ${message}`);
+        return message || 'unknown storage error';
       }
     } else {
       merged = { ...this.entries };
@@ -369,9 +372,12 @@ export class GradeParseBackoff {
       Object.assign(this.entries, payload);
       this.upserts.clear();
       this.clears.clear();
+      return null;
     } catch (err) {
       rethrowCapabilityRefusal(err);
-      console.error(`[grade_takes] could not persist parse backoff state: ${err instanceof Error ? err.message : String(err)}`);
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`[grade_takes] could not persist parse backoff state: ${message}`);
+      return message || 'unknown storage error';
     }
   }
 }
