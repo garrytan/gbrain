@@ -233,6 +233,13 @@ describe('which files are collected', () => {
     try { expect(collect(root, []).omitted.join()).toContain('EACCES'); } finally { chmodSync(join(root, 'restored-sources'), 0o700); }
   });
 
+  test('a file called like a folder the backup uses does not stop the restore', () => {
+    const root = mkdtempSync(join(temporary, 'same-'));
+    put(root, { 'v/.renamed-by-backup': 'mine', 'v/restored-names': 'mine' });
+    const { unpacked, notices } = restoreFiles(collect(root, [{ id: 'v', local_path: join(root, 'v') }]));
+    expect([tree(join(unpacked, 'restored-sources/v')), notices]).toEqual([tree(join(root, 'v')), []]);
+  });
+
   test.skipIf(process.platform === 'win32')('names and ids that an archive refuses come back', () => {
     const root = mkdtempSync(join(temporary, 'aux-'));
     put(root, { 'v/What now?.md': '1', 'v/con.md': '2', 'v/restored-names/a.md': '3' });
