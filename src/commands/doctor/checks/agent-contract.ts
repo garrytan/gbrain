@@ -3,7 +3,8 @@
  * agent-contract event log (`readAgentContractEvents()`, written by dispatch,
  * `renderCliError`, `requireConsent`, the budget tracker and the `--json`
  * guard) and warns when agents recently hit a dead end: `internal_error` or
- * suggestion-less envelopes, unattended runs refused for consent, derived
+ * suggestion-less envelopes, unattended runs refused for consent (never for
+ * money alone: asking before a paid run is the normal outcome), derived
  * spend caps exhausted, or a `--json` command that printed no document. The
  * fix is the exact preapproval command when one would have let the run
  * proceed. #6758: on a warn, `details.builds` splits the counted events by
@@ -39,8 +40,8 @@ function preapprovePaid(): Action {
     argv: preapprovalCommand(PREAPPROVE_PAID_MAX_USD_PER_RUN, '<usd>'),
     consent: ['paid'], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
     inputs: [{ name: USD_INPUT, how: 'Ask the user the most gbrain may spend per run without asking first (for example 1).' }],
-    why: 'Unattended paid runs stopped for consent or hit their derived cap. A per-run preapproval lets them proceed up to that amount; only the user may grant it.',
-    user_message: 'Some background gbrain work stopped because it would spend money and nobody was there to approve it. Want to let gbrain spend up to a fixed amount per run without asking? If so, run this with your limit in dollars.',
+    why: 'Unattended paid runs hit their derived cap. A per-run preapproval lets them proceed up to that amount; only the user may grant it.',
+    user_message: 'Some background gbrain work stopped because it reached the amount it was allowed to spend. Want to let gbrain spend up to a fixed amount per run without asking? If so, run this with your limit in dollars.',
     docs: 'docs/protocol/AGENT_OPERATOR_v1.md',
   };
 }
@@ -62,6 +63,7 @@ export function agentContractCheck(events: readonly Event[], now = Date.now()): 
   const faults = recent.filter((e) => e.code === 'internal_error' || e.code === 'internal' || e.has_suggestion === false);
   const refused = recent.filter((e, i) => {
     if (e.code !== 'confirmation_required' || (e.outcome !== 'refused' && e.outcome !== 'declined')) return false;
+    if (e.effects?.length && e.effects.every((effect) => effect === 'paid')) return false;
     if (!e.effects?.includes('destructive') || !e.command) return true;
     const refusedAt = Date.parse(e.ts);
     return !recent.some((later, j) =>
@@ -72,7 +74,6 @@ export function agentContractCheck(events: readonly Event[], now = Date.now()): 
       && Date.parse(later.ts) >= refusedAt,
     );
   });
-  const paidRefused = refused.filter((e) => e.effects?.includes('paid'));
   const installRefused = refused.filter((e) => e.effects?.includes('persistent_install') && !e.effects.includes('paid'));
   const capped = recent.filter((e) => e.code === 'derived_cap_exhausted');
   const noDoc = recent.filter((e) => e.code === 'json_document_missing');
@@ -88,7 +89,7 @@ export function agentContractCheck(events: readonly Event[], now = Date.now()): 
   if (parts.length === 0) {
     return { name: NAME, status: 'ok', message: `No agent dead ends in the last ${AGENT_CONTRACT_WINDOW_DAYS} days (${recent.length} non-success event(s) logged).`, details };
   }
-  const fix = paidRefused.length || capped.length ? preapprovePaid() : installRefused.length ? preapproveInstall() : undefined;
+  const fix = capped.length ? preapprovePaid() : installRefused.length ? preapproveInstall() : undefined;
   const counted = [...new Set([...faults, ...refused, ...capped, ...noDoc])];
   const versions = [...new Set(counted.flatMap((e) => e.version && e.version !== VERSION ? [e.version] : []))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const builds = { this_build: counted.filter((e) => e.version === VERSION).length, other_builds: counted.filter((e) => e.version && e.version !== VERSION).length,

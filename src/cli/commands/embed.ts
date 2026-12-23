@@ -74,9 +74,9 @@ async function authorizeEmbed(engine: BrainEngine, args: string[]): Promise<{ au
   try {
     const queuedTextOnly = opts.includes('--background') && engine.capabilities.has('minion_queue') && !engine.capabilities.has('single_owner');
     const scope = {
-      all: opts.includes('--all'), sourceId: sourceAt >= 0 ? opts[sourceAt + 1] : undefined,
+      all: args.includes('--all'), sourceId: sourceAt >= 0 ? opts[sourceAt + 1] : undefined,
       unestimated: !estimable || opts.includes('--slugs') || opts.includes('--facts'),
-      images: opts.includes('--images'), noImages: opts.includes('--no-images') || queuedTextOnly,
+      images: opts.includes('--images'), noImages: opts.includes('--no-images') || queuedTextOnly, held: opts.includes('--held'), includeNullSignature: opts.includes('--include-null-signature'),
     };
     const plan = await planEmbedBackfill(engine, scope);
     if (opts.includes('--held')) await quoteHeldPages(engine, opts, plan);
@@ -133,7 +133,8 @@ const EMBED_USAGE = [
   '  saves, so use the printed N (a ceiling, not the estimate). A run stopped early keeps what it embedded; the rest stays held. --held --source <id> --yes',
   '  approves the listed pages for the amount it prints. --slugs <slug> --yes never approves a held page; --max-usd N does, on local providers too.',
   '  --no-images skips the automatic stale image and OCR sweep. --images runs only the image sweep, in the foreground.',
-  '  It calls the configured embedding provider, which bills per token: without a terminal it stops with exit 3 and the consent payload',
+  '  It calls the configured embedding provider, which bills per token. Above sync.cost_gate_min_usd (default $0.50; off = never ask), and',
+  '  always for --all and --held, it asks first; without a terminal it then stops with exit 3 and the consent payload',
   '  unless --yes (cap: the estimate x1.5), --max-usd N, spend.posture=tokenmax or a per-run preapproval covers it. Pass those only after',
   '  the user agrees. --dry-run previews with no provider calls. Local text providers need no approval when no paid image or OCR work is in scope.',
   '  A projected cost over the cap exits 1 without running. A resumable mid-run budget stop exits 11.',

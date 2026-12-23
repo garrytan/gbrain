@@ -27,7 +27,8 @@ import { agentContractLogPath, appendBoundedJsonl, recordAgentContractEvent, typ
 import { VERSION } from '../version.ts';
 import { gbrainPath } from './config.ts';
 import { PREAPPROVE_PAID_MAX_USD_PER_RUN, PREAPPROVE_PERSISTENT_INSTALL, preapprovalCommand, readConsentPreapprovals, type ConsentPreapprovals } from './consent-preapproval.ts';
-import { isHumanStdout, isInteractive, readLine, type LineRead } from './interaction.ts';
+import { askAboveReason, askToSpend, runsWithoutAsking, STOP_ASKING_HINT, type AskAbove } from './ask-above.ts';
+import { isHumanStdout, isInteractive, type LineRead } from './interaction.ts';
 import { OperationError, opError } from './ops/contract.ts';
 import { SPEND_POSTURE_CONFIG_KEY, normalizeSpendPosture } from './spend-posture.ts';
 
@@ -40,7 +41,7 @@ export interface Authorization {
   /** null only when no paid effect. */
   cap_usd: number | null;
   cap_source: CapSource | null;
-  via: 'yes' | 'max_usd' | 'tokenmax' | 'preapproval' | 'apply_flag' | 'non_interactive_flag' | 'tty_prompt';
+  via: 'yes' | 'max_usd' | 'tokenmax' | 'preapproval' | 'apply_flag' | 'non_interactive_flag' | 'tty_prompt' | 'below_ask_amount';
   /** destructive: binds the persisted approved selection. */
   approval_token?: string;
 }
@@ -73,6 +74,8 @@ export interface ConsentEnv {
   preapprovals?: ConsentPreapprovals;
   /** The command's configured cost cap (e.g. a `*.budget_usd` key); counts as a user cap. */
   configuredCapUsd?: number;
+  /** The amount above which this run asks (ask-above.ts). Absent: it always asks. Applies only when `paid` is the one effect. */
+  askAbove?: AskAbove;
   /** Default: isInteractive(). */
   interactive?: boolean;
   /** Default: interaction.readLine (EOF/timeout = decline). */
@@ -184,7 +187,7 @@ function capFor(req: ConsentRequest, flags: ConsentFlags, paidVia: Via, pre: Con
 
 // ── the matrix ─────────────────────────────────────────────────────────────
 
-interface Coverage { flags: ConsentFlags; pre: ConsentPreapprovals; tokenmax: boolean }
+interface Coverage { flags: ConsentFlags; pre: ConsentPreapprovals; tokenmax: boolean; askAbove?: AskAbove }
 
 /** Which mechanism authorizes one effect, or null. The published consent matrix. */
 function coverEffect(effect: Effect, req: ConsentRequest, c: Coverage): Via | null {
@@ -199,6 +202,7 @@ function coverEffect(effect: Effect, req: ConsentRequest, c: Coverage): Via | nu
     if (c.tokenmax) return 'tokenmax';
     const limit = pre.paid?.max_usd_per_run;
     if (limit !== undefined && req.est_usd != null && req.est_usd <= limit) return 'preapproval';
+    if (c.askAbove && runsWithoutAsking(c.askAbove, req.est_usd)) return 'below_ask_amount';
     return null;
   }
   if (flags.yes) return 'yes';
@@ -208,7 +212,7 @@ function coverEffect(effect: Effect, req: ConsentRequest, c: Coverage): Via | nu
   return null;
 }
 
-const VIA_ORDER: readonly Via[] = ['yes', 'max_usd', 'apply_flag', 'non_interactive_flag', 'tokenmax', 'preapproval'];
+const VIA_ORDER: readonly Via[] = ['yes', 'max_usd', 'apply_flag', 'non_interactive_flag', 'tokenmax', 'preapproval', 'below_ask_amount'];
 
 interface PendingConfirmedDestructive {
   logPath: string;
@@ -267,11 +271,6 @@ async function spendPostureIsTokenmax(env: ConsentEnv): Promise<boolean> {
   }
 }
 
-async function promptConsent(req: ConsentRequest, env: ConsentEnv): Promise<boolean> {
-  const read = await (env.readLine ?? readLine)({ prompt: `${req.what}: ${req.user_message} [y/N] ` });
-  return read.kind === 'line' && /^y(es)?$/i.test(read.text);
-}
-
 export function unreadableCapError({ flag, value }: { flag: string; value: string }): OperationError {
   const got = value === '' || value.startsWith('--') ? 'got nothing' : `got '${inertText(value, 40)}'`;
   return opError('invalid_params', `${flag} must be an amount in USD above 0; ${got}. Nothing ran.`,
@@ -292,7 +291,8 @@ export async function requireConsent(req: ConsentRequest, env: ConsentEnv = {}):
   }
   const pre = env.preapprovals ?? readConsentPreapprovals();
   const tokenmax = req.effects.includes('paid') && await spendPostureIsTokenmax(env);
-  const vias = req.effects.map(e => coverEffect(e, req, { flags, pre, tokenmax }));
+  const askAbove = !flags.unreadableCap && req.effects.every(e => e === 'paid') ? env.askAbove : undefined;
+  const vias = req.effects.map(e => coverEffect(e, req, { flags, pre, tokenmax, askAbove }));
   const approved = vias.every(v => v !== null);
   const interactive = env.interactive ?? isInteractive();
   const freeStepsOnly = req.zero_cap_runs_free_steps === true && Number(flags.unreadableCap?.value || NaN) === 0;
@@ -301,10 +301,11 @@ export async function requireConsent(req: ConsentRequest, env: ConsentEnv = {}):
   if (vias.every((v): v is Via => v !== null)) {
     via = VIA_ORDER.find(v => vias.includes(v))!;
   } else if (interactive) {
-    if (!(await promptConsent(req, env))) throw consentRefusal(req, 'declined');
+    const answer = await askToSpend(`${req.what}: ${req.user_message}`, { readLine: env.readLine, note: env.note, stopAsking: askAbove?.stopAsking });
+    if (answer !== 'yes') throw consentRefusal(req, 'declined', askAbove);
     via = 'tty_prompt';
   } else {
-    throw consentRefusal(req, 'refused');
+    throw consentRefusal(req, 'refused', askAbove);
   }
   if (via !== 'tty_prompt' && vias.includes('preapproval')) {
     const keys = req.effects.filter((_, i) => vias[i] === 'preapproval')
@@ -367,7 +368,7 @@ export function consentFix(req: ConsentRequest): Action {
  * (`gbrain config set consent.preapprove.paid.max_usd_per_run <usd>`);
  * destructive ones never do.
  */
-export function confirmationPayload(req: ConsentRequest, ctx: RenderContext): ConfirmationPayload {
+export function confirmationPayload(req: ConsentRequest, ctx: RenderContext, askAbove?: Pick<AskAbove, 'usd'>): ConfirmationPayload {
   const destructive = req.effects.includes('destructive');
   const rendered = renderAction(consentFix(req), ctx);
   const paid = req.effects.includes('paid');
@@ -375,8 +376,8 @@ export function confirmationPayload(req: ConsentRequest, ctx: RenderContext): Co
     status: 'confirmation_required',
     error: 'confirmation_required',
     code: 'confirmation_required',
-    message: `${req.what} needs the user's approval before it runs; nothing was changed.`,
-    suggestion: `Ask the user: ${req.user_message} If they agree, run: ${rendered.command}`,
+    message: `${req.what} needs the user's approval before it runs; nothing was changed.${askAbove ? ` ${askAboveReason(askAbove.usd)}` : ''}`,
+    suggestion: `Ask the user: ${req.user_message} If they agree, run: ${rendered.command}${askAbove ? `\n${STOP_ASKING_HINT}` : ''}`,
     effects: [...req.effects],
     actor: req.actor,
     why: req.why,
@@ -400,15 +401,15 @@ export function isConsentRefusal(e: unknown): e is ConsentRefusal {
 }
 
 /** The exit-3 refusal for `req`, rendered for `ctx` (no prompt, no log): for gates outside requireConsent. */
-export function buildConsentRefusal(req: ConsentRequest, ctx: RenderContext = cliRenderContext()): ConsentRefusal {
-  const payload = confirmationPayload(req, ctx);
+export function buildConsentRefusal(req: ConsentRequest, ctx: RenderContext = cliRenderContext(), askAbove?: Pick<AskAbove, 'usd'>): ConsentRefusal {
+  const payload = confirmationPayload(req, ctx, askAbove);
   const e = opError('confirmation_required', payload.message, payload.suggestion, { why: req.why, fix: consentFix(req) }) as ConsentRefusal;
   e.consent = payload;
   return e;
 }
 
-function consentRefusal(req: ConsentRequest, outcome: 'refused' | 'declined'): ConsentRefusal {
-  const e = buildConsentRefusal(req);
+function consentRefusal(req: ConsentRequest, outcome: 'refused' | 'declined', askAbove?: AskAbove): ConsentRefusal {
+  const e = buildConsentRefusal(req, undefined, askAbove);
   recordAgentContractEvent({ command: req.command, transport: 'cli', code: 'confirmation_required', effects: [...req.effects], outcome });
   return e;
 }

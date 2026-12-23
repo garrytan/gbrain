@@ -137,11 +137,31 @@ line naming the cap, its source and how to remove it, e.g.
   cap" inside the budget tracker — never a raw `Infinity` (which would serialize to
   `null` in ledger rows).
 
+## When GBrain asks first
+
+`sync.cost_gate_min_usd` is the amount above which GBrain asks before it embeds, $0.50 unless you change it. The question
+shows the estimate.
+
+| Setting | What happens |
+|---|---|
+| a number, such as `2` | Runs estimated at $2 or less start without a question |
+| `0` | Every embedding run that costs something asks |
+| `off` | No embedding run asks. "Yes, and don't ask again" at the question saves this |
+
+It covers `gbrain sync`, `embed`, `jobs submit embed`, `features --auto-fix`, and `doctor --remediate` and `onboard --auto`
+when embedding is the only paid work in their plan. A run without a price asks unless the setting is `off`. After you
+change the embedding model, the estimate includes everything that has to be embedded again.
+
+These always ask: `embed --all`, `embed --held`, steps that call a chat model, and anything that deletes or rewrites data.
+
+With nobody there to answer, nothing hangs: `embed`, `jobs submit`, `features` and `doctor --remediate` exit 3 and `onboard --auto` exits 2, with a
+message that names the setting. `gbrain sync` saves the pages and leaves the embedding for later.
+
 ## The gates
 
 | Gate | Config key | Default | Blocks? | Off switch | tokenmax |
 |------|-----------|---------|---------|-----------|----------|
-| Sync inline-embed cost gate | `sync.cost_gate_min_usd` | `0.50` | TTY prompt / non-TTY auto-defer | `off` (or `0` = block-on-any) | informational |
+| Sync inline-embed cost gate | `sync.cost_gate_min_usd` | `0.50` | TTY prompt / non-TTY auto-defer | `off` (or `0` = block-on-any); [also used by other embedding runs](#when-gbrain-asks-first) | informational |
 | Backfill 24h per-source spend cap | `embed.backfill_max_usd_per_source_24h` | `25` | refuses submission | `off` (`0` → default) | bypassed (still ledgered) |
 | Backfill per-job budget | `embed.backfill_max_usd` | `10` | caps the job's tracker | `off` (`0`/garbage → default, fail-closed) | uncapped (still ledgered) |
 | Backfill cooldown | `embed.backfill_cooldown_min` | `10` | skips re-submission inside window | — (latency knob, not spend) | **not** bypassed |
@@ -151,7 +171,7 @@ line naming the cap, its source and how to remove it, e.g.
 | `enrich` | `--max-usd` (per-call) | — | non-TTY without `--yes`/`--max-usd`: refuse + exit 3 (`confirmation_required`); `--yes` runs under the derived cap | `--max-usd off` | runs uncapped (still ledgered) |
 | Dream `enrich_thin` per-run caps | `cycle.enrich_thin.max_total_cost_usd` / `cycle.enrich_thin.max_cost_usd` / `cycle.enrich_thin.max_pages_per_tick` | `0.50` per run / `1.00` per source / `3` pages per source (about $0.01 a page). The phase runs only after `gbrain config set cycle.enrich_thin.enabled true` | stops the run at the cap | `gbrain config set cycle.enrich_thin.enabled false` | **not** consulted |
 | Dream `enrich_thin` daily caps | `cycle.enrich_thin.max_daily_cost_usd` / `cycle.enrich_thin.max_daily_pages` | unset (no daily cap) | stops the phase for the rest of the owner's day (`brain.timezone`, UTC when unset), counted across every run that day, on top of the per-tick caps (`max_cost_usd`, `max_total_cost_usd`, `max_pages_per_tick`) | `gbrain config set cycle.enrich_thin.enabled false` (`0` on a cap = no enrich that day; a value that is not a number skips the phase with `daily_cap_invalid` until fixed) | **not** consulted |
-| `onboard --auto` | `--max-usd` (per-call) | — | refuses without `--yes` or `--max-usd` (exit 2); `--yes` runs under the plan's estimate × 1.5, floor $0.25; manual-only steps (pack upgrade, takes bootstrap) never run, their commands are printed | `--max-usd off` | runs uncapped (still ledgered) |
+| `onboard --auto` | `--max-usd` (per-call) | — | [asks](#when-gbrain-asks-first) above `sync.cost_gate_min_usd` or when a step pays for more than embedding; without a terminal it then needs `--yes` or `--max-usd` (exit 2). It runs under the plan's estimate × 1.5, floor $0.25; manual-only steps (pack upgrade, takes bootstrap) never run, their commands are printed | `--max-usd off` | runs uncapped (still ledgered) |
 | Image-OCR per-run ceiling | `embedding_image_ocr_max_images` / `embedding_image_ocr_max_usd` | `200` images / `$1.00` (estimated) | skips OCR over-cap (import continues; skips counted in `ocr_skipped_budget`, surfaced by doctor `ocr_health`) | `0` disables that cap | **not** bypassed (per-run cap, not a tracker gate) |
 | Dream `extract_atoms` phase budget | `cycle.extract_atoms.budget_usd` | `0.30` | caps the phase's budget tracker (one tracker per drain attempt, across all its batches) | `0` = spend nothing | **not** consulted (phase budget enforces regardless) |
 | Atom auto-drain daily cap | `autopilot.auto_drain.max_usd_per_day` | `2.00` | daily cap on drain **attempts** (`floor(max / 0.30)` = 6), not a dollar ledger | `gbrain config set autopilot.auto_drain.enabled false` | **not** consulted |

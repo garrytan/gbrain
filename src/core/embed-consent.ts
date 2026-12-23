@@ -4,8 +4,10 @@
  * An explicit backfill (`gbrain embed --stale|--all|--catch-up|<slug>|--facts|--images`,
  * `gbrain jobs submit embed|embed-backfill|embed-catch-up`, `gbrain features --auto-fix`)
  * spends money with the embedding provider, so a CLI handler calls
- * `requireEmbedBackfillConsent()` first: `--yes`, `--max-usd`, `spend.posture=tokenmax`
- * or a per-run preapproval authorize it; a non-interactive run without one exits 3.
+ * `requireEmbedBackfillConsent()` first. A run estimated at or below `sync.cost_gate_min_usd`
+ * (ask-above.ts) starts without a question; above it `--yes`, `--max-usd`, `spend.posture=tokenmax`
+ * or a per-run preapproval authorize it, and a non-interactive run without one exits 3.
+ * `--all` and `--held` always ask.
  *
  * Out of scope on purpose (no silent flip): the library paths autopilot, cycles and
  * queued jobs already run unattended under their configured budget (`runEmbedCore`,
@@ -15,6 +17,7 @@
  */
 import type { BrainEngine } from './engine.ts';
 import type { Action } from './agent-output.ts';
+import { askAboveFor } from './ask-above.ts';
 import { splitProviderModelId } from './model-id.ts';
 import { getRecipe } from './ai/recipes/index.ts';
 import { getEmbeddingModel, getImageOcrModel, isAvailable } from './ai/gateway.ts';
@@ -23,7 +26,12 @@ import { multimodalEmbeddingModel } from './ai/multimodal-model.ts';
 import { embeddingsDisabled } from './embedding-disabled.ts';
 import { planStaleImageWork, type StaleImagePlan } from './embed-stale-images.ts';
 import { isMultimodalEnabled } from './sync.ts';
+import { currentEmbeddingSignature } from './embedding.ts';
+import { currentSpaceChunkPredicate, splitEmbeddingSignature } from './embedding-invalidation.ts';
 import { estimateCostFromChars } from './embedding-pricing.ts';
+import { pageBudgetLimitedFilter } from './page-size-policy.ts';
+import { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine } from './search/embedding-column.ts';
+import { chunkGenerationFilter } from './search/safe-chunks.ts';
 import { buildContextualPrefix, modeRequiresWrapper } from './embedding-context.ts';
 import { loadPricingOverrides, type PricingOverrides } from './budget/budget-tracker.ts';
 import { effectiveEmbeddingRatePerMTok, overrideFor, priceChatUsage } from './budget/reservation-cost.ts';
@@ -43,6 +51,10 @@ export interface EmbedBackfillScope {
   /** `--images`: the run spends with the multimodal embedding model and, when OCR is on, the OCR model. */
   images?: boolean;
   noImages?: boolean;
+  /** `--held`: releases pages that wait for the user's approval. */
+  held?: boolean;
+  /** `--include-null-signature`: pages without a recorded embedding signature are re-embedded too. */
+  includeNullSignature?: boolean;
 }
 
 /**
@@ -103,15 +115,35 @@ export async function embedWouldSpend(engine: BrainEngine, opts: {
   }
 }
 
+/**
+ * The chunks `--stale` embeds, as embedAllStale picks them: without a vector in the active column, or embedded under
+ * another model signature (a restamp costs nothing). Held large pages and `embed_skip` pages are left out, as the run does.
+ */
+async function staleTextFilter(engine: BrainEngine, scope: EmbedBackfillScope, params: unknown[]): Promise<string> {
+  const column = quoteIdentifier((await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name);
+  const signature = currentEmbeddingSignature();
+  let drifted = '';
+  if (signature) {
+    const { model, dims } = splitEmbeddingSignature(signature);
+    const at = params.push(signature, model, dims);
+    drifted = ` OR ((p.embedding_signature <> $${at - 2}${scope.includeNullSignature ? ' OR p.embedding_signature IS NULL' : ''})
+          AND NOT ${currentSpaceChunkPredicate(column, at - 1, at, 'c')})`;
+  }
+  return ` AND (c.${column} IS NULL${drifted}) AND ${chunkGenerationFilter('p', 'c')}
+        AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')${scope.held ? '' : ` AND NOT ${pageBudgetLimitedFilter('p')}`}`;
+}
+
 async function textWork(engine: BrainEngine, scope: EmbedBackfillScope) {
   const params = scope.sourceId ? [scope.sourceId] : [];
   const bySource = scope.sourceId ? ' AND p.source_id = $1' : '';
+  const chunkParams: unknown[] = [...params];
+  const stale = scope.all ? '' : await staleTextFilter(engine, scope, chunkParams);
   const chunks = await engine.executeRaw<{ title: string | null; mode: import('./types.ts').CRMode | null; n: number | string; chars: number | string; wrappable: number | string }>(
     `SELECT p.title, p.contextual_retrieval_mode AS mode, COUNT(*) AS n, COALESCE(SUM(length(c.chunk_text)), 0)::bigint AS chars,
         COALESCE(SUM(CASE WHEN c.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable
       FROM content_chunks c JOIN pages p ON p.id = c.page_id
-      WHERE p.deleted_at IS NULL${scope.all ? '' : ' AND c.embedding IS NULL'}${bySource}
-      GROUP BY p.id, p.title, p.contextual_retrieval_mode`, params);
+      WHERE p.deleted_at IS NULL${stale}${bySource}
+      GROUP BY p.id, p.title, p.contextual_retrieval_mode`, chunkParams);
   const chunkless = scope.all ? [] : await engine.executeRaw<{ n: number | string; chars: number | string }>(
     `SELECT COUNT(*) AS n, COALESCE(SUM(length(p.compiled_truth) + length(p.timeline)), 0)::bigint AS chars FROM pages p
       WHERE p.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id)${bySource}`, params);
@@ -207,7 +239,7 @@ export async function requireEmbedBackfillConsent(engine: BrainEngine, opts: {
     ...(opts.preview_argv ? { preview_argv: opts.preview_argv } : {}),
     est_usd: est,
     args: opts.args,
-  }, { getConfig: (key) => engine.getConfig(key) });
+  }, { getConfig: (key) => engine.getConfig(key), ...(opts.scope.all || opts.scope.held ? {} : { askAbove: await askAboveFor(engine) }) });
   if (auth.cap_usd !== null && est !== null && est > auth.cap_usd) {
     throw opError('cost_cap_exceeded',
       `The embedding backfill (${plan.work}) is estimated at ${formatUsdAmount(est)}, above the ${formatUsdAmount(auth.cap_usd)} cap; nothing ran. Projected: ${formatUsdAmount(est)}; spent: $0.00.`,

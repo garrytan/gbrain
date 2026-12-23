@@ -60,7 +60,9 @@ export function jobSpendAuthorization(
   if ('uncapped' in auth || auth.cap_usd === null || !Number.isFinite(auth.cap_usd)) {
     return { ...base, cap_usd: null, uncapped: true, cap_source: ('uncapped' in auth ? null : auth.cap_source) ?? 'user', via: auth.via };
   }
-  return { ...base, cap_usd: auth.cap_usd, cap_source: auth.cap_source ?? 'default', via: auth.via };
+  return { ...base, cap_usd: auth.cap_usd, cap_source: auth.cap_source ?? 'default',
+    // An older worker refuses a record with a `via` it does not know.
+    ...(auth.via === 'below_ask_amount' ? {} : { via: auth.via }) };
 }
 
 /**

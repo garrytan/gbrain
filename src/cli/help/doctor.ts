@@ -34,7 +34,7 @@ export const help: CliHelpSpec = {
     { name: '--index-audit', type: 'boolean', desc: 'Check Postgres for invalid or unready indexes and report healthy indexes with zero recorded scans. Never drops anything.' },
     { name: '--content-audit', type: 'boolean', desc: 'Scan every page in the content-quality check instead of the first 1000.' },
     { name: '--remediation-plan', type: 'boolean', desc: 'Read-only: the job and repair steps that would raise the brain score, each with its exact command.' },
-    { name: '--remediate', type: 'boolean', desc: 'Run the remediation job steps (asks before any work; non-interactive runs need --yes).', consent: ['paid'] },
+    { name: '--remediate', type: 'boolean', desc: 'Run the remediation job steps (asks before paid work, and non-interactive runs need --yes, unless embedding is all it pays for and stays at or below sync.cost_gate_min_usd).', consent: ['paid'] },
     { name: '--yes', type: 'boolean', desc: 'Authorize the paid job steps (and, with --include-repairs, the repair steps). Capped at the estimate x1.5 without --max-usd.', consent: ['paid', 'destructive'] },
     { name: '--expect', type: 'string', desc: 'With --include-repairs: the plan_hash the user approved; a changed plan asks again.' },
     { name: '--include-repairs', type: 'boolean', desc: 'Also run the protected repair steps (local brain host only; needs the user\'s agreement).', consent: ['destructive'] },
