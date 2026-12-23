@@ -4,7 +4,7 @@
  * 1. Protects: after a restore and `gbrain skills personal-source --enable`, a write that names no source goes to
  *    `default`, and a --source-guard connection may write. The same command, or an upgrade, repairs a brain restored with
  *    v0.60.882.0, and doctor names what is still missing. A note that brain saved among the skills stays readable by the
- *    owner alone and can be saved again elsewhere.
+ *    owner alone and can be saved again elsewhere. An older restore also dropped owner_only; it comes back too.
  * 2. Fails when: a restore drops the kind of a skills source, `--enable` or an upgrade leaves it missing, doctor counts
  *    a skill as a note, or a repair turns a source that never held skills into a skills source.
  * 3. Real seams: the CLI in child processes over a real archive (PGLite), and the restore step with the enable command on
@@ -21,7 +21,7 @@ import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { quarantineRestoredExecution } from '../src/core/backup/quarantine.ts';
-import { putBackSkillsKinds } from '../src/core/backup/restored-sources.ts';
+import { putBackSkillsSettings } from '../src/core/backup/restored-sources.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { drainProjections } from '../src/core/page-state/projections.ts';
@@ -150,29 +150,53 @@ for (const backend of testBackends()) {
       expect(await readers(engine)).toEqual(['owner-example']);
     }, 120_000);
 
+    const configs = async () => Object.fromEntries((await engine.listAllSources()).map(s => [s.id, s.config]));
+
     test('an upgrade puts both kinds back; doctor names what is missing, counts the note but no skill, and moves nothing', async () => {
       await unmanaged();
       await engine.putPage('skills/example-skill/skill', { type: 'note', title: 'Example skill', compiled_truth: 'A bundle file.', timeline: '' }, { sourceId: SKILLS });
       const state = () => engine.executeRaw('SELECT source_id, slug, deleted_at, updated_at FROM pages ORDER BY source_id, slug');
-      const before = await state();
+      const before = await state(), counted = [{ source_id: SKILLS, pages: 1 }];
       await asRestoredBy882(engine);
       const missing = await checkSharedSkillsSources(engine);
-      expect(missing).toMatchObject({ status: 'warn', details: { unmarked: [SKILLS, 'team-skills'], holding_pages: [{ source_id: SKILLS, pages: 1 }] } });
-      expect(missing!.fix).toMatchObject({ argv: ['gbrain', 'config', 'set', 'sources.default', 'default'] });
-      await engine.setConfig('sources.default', 'default');
-      expect(await checkSharedSkillsSources(engine)).toMatchObject({ details: { unmarked: [] } });
-      await engine.unsetConfig('sources.default');
-
-      expect((await putBackSkillsKinds(engine)).sort()).toEqual([SKILLS, 'team-skills']);
-      expect(await putBackSkillsKinds(engine)).toEqual([]);
-      expect(Object.fromEntries((await engine.listAllSources()).map(s => [s.id, s.config.kind]))).toMatchObject({ [SKILLS]: 'personal_skills', 'team-skills': 'shared_skills', journal: undefined });
+      expect(missing).toMatchObject({ status: 'warn', details: { missing_settings: [SKILLS, 'team-skills'], holding_pages: counted }, fix: { argv: ['gbrain', 'doctor', '--fix', '--only', 'shared_skills_sources'] } });
+      expect((await putBackSkillsSettings(engine)).sort()).toEqual([SKILLS, 'team-skills']);
+      expect(await putBackSkillsSettings(engine)).toEqual([]);
+      expect(await configs()).toMatchObject({ [SKILLS]: { kind: 'personal_skills', owner_only: true }, 'team-skills': { kind: 'shared_skills' } });
+      expect((await configs()).journal!.kind).toBeUndefined();
 
       const holding = await checkSharedSkillsSources(engine);
-      expect(holding).toMatchObject({ status: 'warn', details: { unmarked: [], holding_pages: [{ source_id: SKILLS, pages: 1 }] } });
+      expect(holding).toMatchObject({ status: 'warn', details: { missing_settings: [], holding_pages: counted } });
       expect(holding!.message).toContain(`gbrain list --source ${SKILLS}`);
       expect(await state()).toEqual(before);
-      await engine.executeRaw('UPDATE pages SET deleted_at=now() WHERE source_id=$1 AND slug=$2', [SKILLS, NOTE]);
-      expect(await checkSharedSkillsSources(engine)).toBeNull();
+    }, 120_000);
+
+    test('doctor --fix puts them back whatever sources.default says, and past a damaged restore record', async () => {
+      await asRestoredBy882(engine);
+      await engine.setConfig('sources.default', SKILLS);
+      await engine.setConfig('restore.damaged.detached_execution', '{"sources":"not a list"}');
+      await engine.executeRaw(`UPDATE sources SET config = config || '{"restore_detached":"damaged"}'::jsonb WHERE id='journal'`);
+      expect(await checkSharedSkillsSources(engine)).toMatchObject({ details: { missing_settings: [SKILLS, 'team-skills'] } });
+      expect(await checkSharedSkillsSources(engine, { fix: true })).toMatchObject({ details: { put_back: [SKILLS, 'team-skills'], missing_settings: [] } });
+      expect(await configs()).toMatchObject({ [SKILLS]: { kind: 'personal_skills' }, 'team-skills': { kind: 'shared_skills' } });
+      await engine.unsetConfig('sources.default');
+    }, 120_000);
+
+    test('a restore older than v0.60.882.0 also dropped owner_only: every repair puts it back, with pages in the source', async () => {
+      const older = () => engine.executeRaw("UPDATE sources SET config = config - 'kind' - 'owner_only' WHERE id=$1", [SKILLS]);
+      const repairs = [() => putBackSkillsSettings(engine), () => checkSharedSkillsSources(engine, { fix: true }),
+        () => provisionSkillSource(engine, { engine, remote: false, sourceId: 'default', dryRun: false, config: { engine: backend }, logger: { info() {}, warn() {}, error() {} } }, { sourceId: SKILLS, ownerOnly: true, env: { ...process.env, GBRAIN_HOME: home } })];
+      for (const repair of repairs) {
+        await unmanaged();
+        await older();
+        await repair();
+        expect((await configs())[SKILLS]).toMatchObject({ kind: 'personal_skills', owner_only: true });
+        expect(await readers(engine)).toEqual(['owner-example']);
+      }
+      await older();
+      await engine.updateSourceConfig(SKILLS, { owner_only: false });
+      await putBackSkillsSettings(engine);
+      expect((await configs())[SKILLS]).toMatchObject({ kind: 'personal_skills', owner_only: false });
     }, 120_000);
   });
 }
@@ -225,6 +249,9 @@ describe('through the CLI', () => {
     await cli(into, ['put', 'notes/carol-example'], note);
     expect(await pages(into)).toContainEqual({ source_id: 'default', slug: 'notes/carol-example' });
     await cli(into, ['config', 'unset', 'sources.default']);
+    await cli(into, ['doctor', '--fix', '--only', 'shared_skills_sources', '--json']);
+    expect(await withBrain(into, routing)).toEqual(RIGHT);
+    await withBrain(into, asRestoredBy882);
     // The restore pauses background jobs until its owner has reviewed the brain; the migrations wait for one.
     rmSync(join(into, '.gbrain', 'autopilot-paused'));
     await cli(into, ['post-upgrade', '--no-autopilot-install']);

@@ -21,36 +21,54 @@ export function settingsKeptOnRestore(config: Record<string, unknown>): Record<s
   };
 }
 
+/** The settings of a skills source: its kind, and `owner_only` when it held the owner's skills. */
+export interface SkillsSettings { kind: string; owner_only?: true }
+
+type Records = Map<string, Array<{ id?: unknown; config?: unknown } | null>>;
+
 /**
- * The skills kind that a restore by v0.60.882.0 or older took from this source, read from the restore's own record of
+ * The skills settings that a restore by v0.60.882.0 or older took from this source, read from the restore's own record of
  * what it detached (#13602). Null when the source has a kind or never was a skills source, so a memory source is never
- * turned into one. A brain restored more than once leads from one record to the one before.
+ * turned into one. A brain restored more than once leads from one record to the one before. An `owner_only` set since
+ * then stays as it is.
  */
-export async function skillsKindLostOnRestore(engine: Pick<BrainEngine, 'getConfig'>, sourceId: string, config: unknown): Promise<string | null> {
-  let current = parseSourceConfig(config);
-  if (current.kind !== undefined) return null;
-  for (const seen = new Set<string>(); current.kind === undefined;) {
-    const restore = current.restore_detached;
+export async function skillsSettingsLostOnRestore(engine: Pick<BrainEngine, 'getConfig'>, sourceId: string, config: unknown, records: Records = new Map()): Promise<SkillsSettings | null> {
+  const now = parseSourceConfig(config);
+  let then = now;
+  for (const seen = new Set<string>(); then.kind === undefined;) {
+    const restore = then.restore_detached;
     if (typeof restore !== 'string' || seen.has(restore)) return null;
     seen.add(restore);
-    const record = parseRecord(await engine.getConfig(`restore.${restore}.detached_execution`));
-    const source = record?.sources?.find(row => row.id === sourceId);
+    if (!records.has(restore)) records.set(restore, recordedSources(await engine.getConfig(`restore.${restore}.detached_execution`)));
+    const source = records.get(restore)!.find(row => row?.id === sourceId);
     if (!source) return null;
-    current = parseSourceConfig(source.config);
+    then = parseSourceConfig(source.config);
   }
-  return SKILL_SOURCE_KINDS.has(current.kind) ? String(current.kind) : null;
+  if (now.kind !== undefined || !SKILL_SOURCE_KINDS.has(then.kind)) return null;
+  return { kind: String(then.kind), ...(isOwnerOnlySourceConfig(then) && now[OWNER_ONLY_FLAG] === undefined ? { [OWNER_ONLY_FLAG]: true } : {}) };
 }
 
-/** Put that kind back on every source that lost it, after an upgrade. Returns the sources it changed. */
-export async function putBackSkillsKinds(engine: Pick<BrainEngine, 'getConfig' | 'listAllSources' | 'updateSourceConfig'>): Promise<string[]> {
-  const changed: string[] = [];
-  for (const source of await engine.listAllSources()) {
-    const kind = await skillsKindLostOnRestore(engine, source.id, source.config);
-    if (kind && await engine.updateSourceConfig(source.id, { kind })) changed.push(source.id);
+/** Every source that lost them, by id. */
+export async function sourcesMissingSkillsSettings(engine: Pick<BrainEngine, 'getConfig' | 'listAllSources'>): Promise<Map<string, SkillsSettings>> {
+  const missing = new Map<string, SkillsSettings>(), records: Records = new Map();
+  for (const { id, config } of await engine.listAllSources()) {
+    const lost = await skillsSettingsLostOnRestore(engine, id, config, records);
+    if (lost) missing.set(id, lost);
   }
+  return missing;
+}
+
+/** Puts them back (gbrain post-upgrade, gbrain doctor --fix). Returns the ids of the sources it changed. */
+export async function putBackSkillsSettings(engine: Pick<BrainEngine, 'getConfig' | 'listAllSources' | 'updateSourceConfig'>): Promise<string[]> {
+  const changed: string[] = [];
+  for (const [id, lost] of await sourcesMissingSkillsSettings(engine)) if (await engine.updateSourceConfig(id, { ...lost })) changed.push(id);
   return changed;
 }
 
-function parseRecord(text: string | null): { sources?: Array<{ id: string; config: unknown }> } | null {
-  try { return text === null ? null : JSON.parse(text); } catch { return null; }
+/** The sources a restore record lists; none when the record is missing or damaged. */
+function recordedSources(text: string | null): Array<{ id?: unknown; config?: unknown } | null> {
+  try {
+    const sources = text === null ? null : (JSON.parse(text) as { sources?: unknown } | null)?.sources;
+    return Array.isArray(sources) ? sources : [];
+  } catch { return []; }
 }
