@@ -1,4 +1,4 @@
-import { lookupRefsForSlugs } from './link-reconciliation.ts';
+import { followSlugAliases, lookupRefsForSlugs } from './link-reconciliation.ts';
 import { collectWantedLinks, isTranscriptOriginForWantedLinks, isWantedPagesEnabled, type WantedLinkInput } from './wanted-links.ts';
 import { readLineGrammarSettings } from './line-grammar.ts';
 import { resolveNoiseScrubberConfig } from './facts/noise-scrubber-config.ts';
@@ -514,11 +514,13 @@ async function runLinksTimelinePass(
     const grammar = await readLineGrammarSettings(engine);
     const lineGrammar = { enabled: grammar.enabled, allowUndeclaredTypes: grammar.allowUndeclaredTypes };
     if (pageCandidates.length > 0) {
+      const { liveSlugAliases } = await import('./persistence/links-preparation.ts');
+      const follow = followSlugAliases(await liveSlugAliases(engine, sourceId, pageCandidates.flatMap(p => p.candidates.map(c => c.targetSlug))), sourceId);
       const needed = new Set<string>();
       for (const { slug, candidates } of pageCandidates) {
         needed.add(slug);
         for (const c of candidates) {
-          needed.add(c.targetSlug);
+          needed.add(follow(c).targetSlug);
           if (c.fromSlug) needed.add(c.fromSlug);
         }
       }
@@ -541,8 +543,9 @@ async function runLinksTimelinePass(
       ]);
       let crossSourceDrops = 0;
       for (const { slug } of pageCandidates) {
-        const { candidates, attendanceComplete } = await linksOf(snapshots.get(slug)!,
-          { skipFrontmatter: true, globalBasename, pack, lineGrammar, targetType: (targetSlug, targetSourceId) => {
+        const { candidates: written, attendanceComplete } = await linksOf(snapshots.get(slug)!,
+          { skipFrontmatter: true, globalBasename, pack, lineGrammar, targetType: (writtenSlug, targetSourceId) => {
+            const { targetSlug } = follow({ targetSlug: writtenSlug, targetSourceId });
             const resolved = resolveCandidateSources({ targetSlug, targetSourceId, linkType: '', context: '' }, slug,
               sourceId, allSlugs, slugToSources, allowCrossSource, { crossSource, defaultSourceId: linkDefaultSourceId });
             return resolved.ok ? endpointMetadata.get(`${resolved.toSourceId}\0${targetSlug}`)?.type : undefined;
@@ -552,6 +555,7 @@ async function runLinksTimelinePass(
           skip('attendance_resolution_incomplete');
           continue;
         }
+        const candidates = written.map(follow);
         if (wantedEnabled && !isTranscriptOriginForWantedLinks(snapshots.get(slug)!.page)) {
           wantedBySlug.set(slug, collectWantedLinks({ candidates, originSourceId: sourceId,
             crossSourceAllowed: allowCrossSource || crossSource, resolve: c => resolveCandidateSources(c, slug, sourceId,

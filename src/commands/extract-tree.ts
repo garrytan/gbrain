@@ -276,25 +276,14 @@ export interface PreservedLinkTargetsOpts {
  * `slugToPath`. Fails closed with `UnreadableMarkdownTreeError` when inside
  * a Git checkout and Git cannot list index flags.
  */
-export async function loadPreservedLinkTargets(
+async function loadPreservedLinkTargets(
   engine: Pick<BrainEngine, 'executeRaw'>,
   dir: string,
+  rows: readonly FilePage[],
   walkedSlugs: ReadonlySet<string>,
   opts: PreservedLinkTargetsOpts = {},
 ): Promise<Map<string, string>> {
-  if (typeof engine.executeRaw !== 'function') return new Map();
   const sourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
-  let rows: Array<{ slug: string; source_path: string; type: string | null }>;
-  try {
-    rows = await engine.executeRaw<{ slug: string; source_path: string; type: string | null }>(
-      `SELECT slug, source_path, type FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND NULLIF(btrim(source_path), '') IS NOT NULL`,
-      [sourceId],
-    );
-  } catch (err) {
-    rethrowCapabilityRefusal(err);
-    if (isMissingSchemaObject(err, 'table', 'pages')) return new Map();
-    throw err;
-  }
   const missing = rows.filter(row => !walkedSlugs.has(row.slug));
   if (missing.length === 0) return new Map();
   const resolveRoot = opts.rowRoot ?? dir;
@@ -350,8 +339,51 @@ export async function withPreservedLinkTargets(
   opts: PreservedLinkTargetsOpts = {},
 ): Promise<MarkdownTree> {
   if (tree.preservedTargets !== undefined) return tree;
-  const preservedTargets = await loadPreservedLinkTargets(engine, dir, new Set(tree.slugToPath.keys()), opts);
-  return { ...tree, preservedTargets };
+  const rows = await loadFilePages(engine, opts.sourceId), named = nameFilesByPage(tree, rows);
+  const preservedTargets = await loadPreservedLinkTargets(engine, dir, rows, new Set(named.slugToPath.keys()), opts);
+  return { ...named, preservedTargets };
+}
+
+interface FilePage { slug: string; source_path: string; type: string | null }
+
+/** The source's live pages that have a file. */
+async function loadFilePages(engine: Partial<Pick<BrainEngine, 'executeRaw'>>, sourceId: string = DEFAULT_SOURCE_ID): Promise<FilePage[]> {
+  if (typeof engine.executeRaw !== 'function') return [];
+  try {
+    return await engine.executeRaw<FilePage>(
+      `SELECT slug, source_path, type FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND NULLIF(btrim(source_path), '') IS NOT NULL`,
+      [sourceId],
+    );
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (isMissingSchemaObject(err, 'table', 'pages')) return [];
+    throw err;
+  }
+}
+
+/**
+ * #12517: a page can keep a slug its file's path does not give (`notes/café`, `notes/a--b`), through the `slug:` line import
+ * reads. Named by its path, such a file is a page that does not exist, and extraction dropped the links to and from the page
+ * and its timeline. So it gets its page's slug here, unless two pages share the file or another file already has that slug.
+ */
+function nameFilesByPage(tree: MarkdownTree, rows: readonly FilePage[]): MarkdownTree {
+  const key = (path: string) => path.split(sep).join('/').normalize('NFC');
+  const owners = new Map<string, string | null>();
+  for (const row of rows) {
+    const path = key(row.source_path);
+    owners.set(path, owners.has(path) ? null : row.slug);
+  }
+  let renamed = false;
+  const files = tree.files.map(file => {
+    const slug = owners.get(key(file.relPath));
+    if (!slug || slug === file.slug || tree.slugToPath.has(slug)) return file;
+    renamed = true;
+    return { ...file, slug };
+  });
+  if (!renamed) return tree;
+  const slugToPath = new Map<string, string>();
+  for (const file of files) indexSlugPath(slugToPath, file.slug, file.relPath);
+  return { ...tree, files, slugToPath };
 }
 
 /**
@@ -396,7 +428,7 @@ export async function indexEngineMarkdownTree(
   if (opts?.includePreserved !== false && opts?.sourceId !== undefined && typeof engine.executeRaw === 'function') {
     return withPreservedLinkTargets(engine as Pick<BrainEngine, 'executeRaw'>, dir, tree, opts);
   }
-  return tree;
+  return nameFilesByPage(tree, await loadFilePages(engine, opts?.sourceId));
 }
 
 export function indexSlugPath(index: Map<string, string>, slug: string, relPath: string): void {
