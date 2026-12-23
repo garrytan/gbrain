@@ -67,6 +67,7 @@ export type ConnectionErrorCode =
   | 'INVALID_CLIENT'
   | 'NO_REFRESH_TOKEN'
   | 'VAULT_LOCK_BUSY'
+  | 'VAULT_TRACKED_BY_GIT'
   | 'REFRESH_LEASE_BUSY'
   | 'RATE_LIMITED'
   | 'UPSTREAM_RATE_LIMITED'
@@ -411,6 +412,16 @@ const PROBLEM_CATALOG: Readonly<Record<ConnectionErrorCode, ProblemTemplate>> = 
     defaultNextAction: 'Retry after Retry-After seconds.',
     anchor: 'concurrency-cas',
   },
+  VAULT_TRACKED_BY_GIT: {
+    status: 409,
+    title: 'Git would commit the credential file',
+    retryable: false,
+    defaultSideEffects: 'none',
+    defaultRetryAfter: null,
+    defaultReconcileHint: 'Nothing was written.',
+    defaultNextAction: 'On the brain host, run git rm --cached on that file, cover it with a .gitignore, commit, then save again. If it was ever pushed, replace every key in it.',
+    anchor: 'vault_tracked_by_git',
+  },
   REFRESH_LEASE_BUSY: {
     status: 503,
     title: 'OAuth refresh lease busy',
@@ -534,6 +545,7 @@ export function redactProblemDetails(problem: ProblemDetails, secrets: readonly 
 function mapCredentialErrorCode(err: CredentialError): ConnectionErrorCode {
   switch (err.code) {
     case 'vault_lock_busy': return 'VAULT_LOCK_BUSY';
+    case 'vault_tracked_by_git': return 'VAULT_TRACKED_BY_GIT';
     case 'refresh_lease_busy': return 'REFRESH_LEASE_BUSY';
     case 'vault_generation_changed': return 'GENERATION_CONFLICT';
     case 'write_scope_refused': return 'WRITE_SCOPE_REFUSED';

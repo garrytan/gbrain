@@ -1,3 +1,4 @@
+import { savedProviderKeys } from './ai/saved-provider-keys.ts';
 import { createHash } from 'crypto';
 import type { BrainHealth } from './types.ts';
 import { canonicalLookup } from './model-pricing.ts';
@@ -55,7 +56,8 @@ export function chatApiKeyConfigured(
   return !!(
     process.env.ANTHROPIC_API_KEY ||
     fileCfg?.anthropic_api_key ||
-    getGatewayAnthropicKeySnapshot()
+    getGatewayAnthropicKeySnapshot() ||
+    savedProviderKeys().ANTHROPIC_API_KEY
   );
 }
 

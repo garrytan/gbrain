@@ -573,6 +573,7 @@ export class BrainRegistry {
   }
 
   private async initMountBrain(mount: MountEntry, opts?: { closingWaitCapMs?: number; readOnly?: boolean }): Promise<BrainHandle> {
+    mountOpened = true;
     const engineConfig = mountToEngineConfig(mount);
     const engine = opts?.readOnly
       ? await (await import('./engine-construct.ts')).constructEngine(engineConfig)
@@ -596,6 +597,11 @@ export class BrainRegistry {
     };
   }
 }
+
+let mountOpened = false;
+/** True once this process opened a mounted brain: its calls can then be for that brain, whatever the options say. */
+export const mountedBrainOpened = (): boolean => mountOpened;
+export const __resetMountedBrainForTests = (): void => { mountOpened = false; };
 
 /** Convenience: build a registry from the default mounts.json location. */
 export function loadRegistry(mountsPath?: string): BrainRegistry {

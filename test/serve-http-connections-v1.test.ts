@@ -6,7 +6,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import cookieParser from 'cookie-parser';
 import express from 'express';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import type { AddressInfo, Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -263,11 +263,11 @@ describe('/admin/api/v1/connections/:id/secret verify_first, save_unverified, pr
       body: JSON.stringify({ secret: 'ff-working-secret-0001', save_mode: 'verify_first' }),
     });
     expect(first.status).toBe(200);
-    const firstJson = await first.json() as { verified: boolean; connection: { status: string; grant_generation: number; fingerprint_last4: string } };
+    const firstJson = await first.json() as { verified: boolean; connection: { status: string; grant_generation: number; fingerprint_last4: null } };
     expect(firstJson.verified).toBe(true);
     expect(firstJson.connection.status).toBe('ready');
     expect(firstJson.connection.grant_generation).toBe(1);
-    expect(firstJson.connection.fingerprint_last4).toBe('0001');
+    expect(firstJson.connection.fingerprint_last4).toBeNull();
     expect(statSync(credentialPath('fireflies', h.home)).mode & 0o777).toBe(0o600);
     expect(loadCredential('fireflies', h.home)?.accessToken).toBe('ff-working-secret-0001');
 
@@ -828,6 +828,44 @@ describe('buildServeHttpApp end-to-end wiring for /admin/api/v1/connections/*', 
     });
     expect(revRes.status).toBe(200);
   });
+
+  for (const scope of ['read write', 'read write admin']) {
+    test(`a brain user with a "${scope}" token can't list, save, switch, test or remove the owner's saved key`, async () => {
+      const json = { 'Content-Type': 'application/json' };
+      const login = await fetch(`${baseUrl}/admin/login`, { method: 'POST', headers: json, body: JSON.stringify({ token: bootstrapToken }) });
+      const owner = { ...json, Cookie: login.headers.get('set-cookie')!.split(';')[0]!, Origin: baseUrl };
+      const own = 'fake-owner-voyage-key-000000001';
+      const saved = await fetch(`${baseUrl}/admin/api/v1/connections/voyage:default/secret`, { method: 'POST', headers: owner, body: JSON.stringify({ secret: own, save_mode: 'save_unverified' }) });
+      expect(saved.status).toBe(200);
+      const client = await (await fetch(`${baseUrl}/admin/api/register-client`, { method: 'POST', headers: owner, body: JSON.stringify({ name: `brain-user-${scope.length}`, scopes: scope, grantTypes: ['client_credentials'] }) })).json() as { clientId: string; clientSecret: string };
+      const token = await (await fetch(`${baseUrl}/token`, { method: 'POST', body: new URLSearchParams({ grant_type: 'client_credentials', client_id: client.clientId, client_secret: client.clientSecret, scope }) })).json() as { access_token: string };
+      expect(token.access_token).toBeTruthy();
+
+      const vault = join(tmpDir, '.gbrain', 'credentials.json');
+      const before = readFileSync(vault, 'utf8');
+      expect(before).toContain(own);
+      const user = { ...json, Authorization: `Bearer ${token.access_token}`, Origin: baseUrl };
+      const calls: [string, string, unknown?][] = [
+        ['GET', ''],
+        ['GET', '?provider=voyage'],
+        ['POST', '/voyage:default/secret', { secret: 'fake-other-voyage-key-000000002', save_mode: 'save_unverified' }],
+        ['POST', '/voyage:default/use', { enabled: false }],
+        ['POST', '/voyage:default/use', { enabled: true }],
+        ['POST', '/voyage:default/test', {}],
+        ['POST', '/voyage:default/revoke', {}],
+      ];
+      for (const [method, path, body] of calls) {
+        const res = await fetch(`${baseUrl}/admin/api/v1/connections${path}`, { method, headers: user, body: body ? JSON.stringify(body) : undefined });
+        expect([method, path, res.status]).toEqual([method, path, 401]);
+        const text = await res.text();
+        expect(text).not.toContain(own);
+        expect(text).not.toContain('voyage');
+      }
+      expect(readFileSync(vault, 'utf8')).toBe(before);
+      expect((await fetch(`${baseUrl}/admin/api/v1/connections/voyage:default/use`, { method: 'POST', headers: owner, body: JSON.stringify({ enabled: false }) })).status).toBe(200);
+      expect(readFileSync(vault, 'utf8')).not.toBe(before);
+    });
+  }
 });
 
 describe('Security, redaction-boundary, concurrency, and probe regressions', () => {

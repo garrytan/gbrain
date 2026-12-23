@@ -1973,10 +1973,9 @@ export function saveConfig(config: GBrainConfig): void {
  * The doctor check `home_dir_in_worktree` surfaces these vectors at audit
  * time so the user can act on them.
  */
-export function ensureGitignore(): void {
+export function ensureGitignore(dir: string = configDir()): void {
   try {
-    const dir = configDir();
-    const file = join(dir, '.gitignore');
+    const file = join(dir, '.gitignore'); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dir is GBrain's own .gbrain folder (configDir, or the one around a saved-key file), never request input, and '.gitignore' is a constant name
     mkdirSync(dir, { recursive: true });
     if (existsSync(file)) {
       // Don't clobber user customization. Only write when the file is missing

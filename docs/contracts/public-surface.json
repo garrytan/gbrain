@@ -3921,6 +3921,7 @@
     "value_unavailable": 1,
     "vault_generation_changed": 1,
     "vault_lock_busy": 1,
+    "vault_tracked_by_git": 2,
     "vector_halfvec_extension_unsupported": 1,
     "vector_halfvec_insufficient_disk": 1,
     "vector_halfvec_insufficient_shm": 1,

@@ -185,6 +185,10 @@ class BackfillSkipped extends Error {
   constructor(readonly result: SubmitEmbedBackfillResult) { super(result.status); }
 }
 
+/** The USD one source's backfill jobs may spend in 24 hours; `off` is Infinity, `0` keeps the default. */
+export const readBackfillDailyCapUsd = async (engine: Pick<BrainEngine, 'getConfig'>): Promise<number> =>
+  parseUsdLimit(await engine.getConfig(SPEND_CAP_CONFIG_KEY), DEFAULT_SPEND_CAP_USD);
+
 async function checkBackfillAdmission(engine: BrainEngine, sourceId: string, opts: SubmitEmbedBackfillOpts): Promise<
   SubmitEmbedBackfillResult | { status: 'allowed'; cap?: number; bypassed?: number }
 > {
@@ -194,9 +198,7 @@ async function checkBackfillAdmission(engine: BrainEngine, sourceId: string, opt
     (await readIntConfig(engine, COOLDOWN_CONFIG_KEY, DEFAULT_COOLDOWN_MIN));
   // v0.42.42.0 (#2139): spend cap honors `off`/`unlimited`/`none` → Infinity.
   // `0` still falls back to the default (off semantics ≠ 0).
-  const spendCap =
-    opts.spendCapUsdOverride ??
-    (raw => parseUsdLimit(raw, DEFAULT_SPEND_CAP_USD))(await engine.getConfig(SPEND_CAP_CONFIG_KEY));
+  const spendCap = opts.spendCapUsdOverride ?? await readBackfillDailyCapUsd(engine);
   const posture = opts.postureOverride ?? (await resolveSpendPosture(engine));
 
   // ── Source-level cooldown ─────────────────────────────────────

@@ -62,6 +62,7 @@ export type CredentialErrorCode =
   | 'creds_input_invalid'
   | 'creds_already_exists'
   | 'creds_internal'
+  | 'vault_tracked_by_git'
   // API usage
   | 'api_not_enabled'
   | 'rate_limited'
@@ -350,6 +351,12 @@ const CATALOG: Record<CredentialErrorCode, CatalogEntry> = {
     cause: 'Overwriting a stored credential bumps grant_generation and revokes synced device copies on next sync, so overwrite requires explicit --replace.',
     fix: `Re-run ${credsCli('set', '<provider>', '--replace', '--from-env', '<VAR>')} (or with --stdin) to overwrite and bump grant_generation.`,
     doc_url: `${CREDS_DOC_BASE}#creds_already_exists`,
+  },
+  vault_tracked_by_git: {
+    problem: 'Git would commit the file this secret is saved in, or can\'t say%s; nothing stored.',
+    cause: 'The GBrain folder is inside a Git checkout, and the file is already tracked or its .gitignore leaves it out. The next commit or push would publish the secret.',
+    fix: 'In that folder run `git rm --cached <file>`, make sure a .gitignore covers it, commit, then save again. If Git can\'t say, run `git status` there and fix what it reports. If the file was ever pushed, replace every key in it at its provider.',
+    doc_url: `${CREDS_DOC_BASE}#vault_tracked_by_git`,
   },
   creds_internal: {
     problem: 'Unexpected credential vault error%s.',

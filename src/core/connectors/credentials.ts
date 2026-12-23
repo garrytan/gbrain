@@ -25,6 +25,7 @@ import { join } from 'node:path';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { gbrainPath } from '../config.ts';
 import { CredentialError } from '../creds/errors.ts';
+import { assertSecretFileUncommitted } from '../creds/git-guard.ts';
 import { withVaultLock, withVaultLockAsync } from '../creds/vault.ts';
 import type {
   ConnectorCredential,
@@ -112,6 +113,7 @@ function withNextGeneration(cred: ConnectorCredential, gbrainHome?: string): Con
 export function saveCredential(cred: ConnectorCredential, gbrainHome?: string): void {
   ensureDir(gbrainHome);
   const target = credentialPath(cred.provider, gbrainHome);
+  assertSecretFileUncommitted(target);
   withVaultLock(target, () => {
     writeCredentialAtomic(target, withNextGeneration(cred, gbrainHome), gbrainHome);
   });
@@ -124,6 +126,7 @@ export async function saveCredentialAsync(
 ): Promise<void> {
   ensureDir(opts?.gbrainHome);
   const target = credentialPath(cred.provider, opts?.gbrainHome);
+  assertSecretFileUncommitted(target);
   await withVaultLockAsync(
     target,
     () => {
@@ -145,6 +148,7 @@ export async function commitConnectorCredentialAsync(
 ): Promise<ConnectorCredential> {
   ensureDir(opts?.gbrainHome);
   const target = credentialPath(cred.provider, opts?.gbrainHome);
+  if (!opts?.preserveGeneration) assertSecretFileUncommitted(target);
   return withVaultLockAsync(
     target,
     () => {

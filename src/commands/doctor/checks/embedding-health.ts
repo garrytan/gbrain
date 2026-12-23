@@ -13,6 +13,7 @@ import { checkEmbeddingEnvOverride, checkEmbeddingMigrationState } from './searc
 import type { GBrainConfig } from '../../../core/config.ts';
 import { DEFAULT_EMBEDDING_MODEL } from '../../../core/ai/defaults.ts';
 import { providerKeyShadows, providerKeySource } from '../../../core/ai/provider-env.ts';
+import { savedKeyReason, savedKeyStatuses } from '../../../core/ai/saved-provider-keys.ts';
 import { credentialEnvName, keyShadowWarning } from '../../../core/ai/key-warnings.ts';
 import { getRecipe } from '../../../core/ai/recipes/index.ts';
 import type { Check } from '../../doctor.ts';
@@ -520,6 +521,7 @@ export function embeddingKeySource(fileCfg: GBrainConfig | null, env: Record<str
   const inEffect = !source ? `The embedding model ${model} reads no API key.`
     : source.kind === 'env' ? `The embedding key in effect is ${source.variable} from this environment.`
       : source.kind === 'config' ? `The embedding key in effect is ${source.config_key} in ${file}.`
+      : source.kind === 'saved' ? `The embedding key in effect is the saved one (${source.credential_id}).`
         : `No embedding key is set here (${source.variable}${source.config_key ? ` or ${source.config_key}` : ''}).`;
   const details = { shadows: shadows.map(shadow => ({ ...shadow, in_effect: 'env' as const })),
     embedding_model: model, embedding_key: source ? { kind: source.kind, variable: source.variable, config_key: source.config_key ?? null } : null, docs: KEY_SOURCE_DOCS };
@@ -531,12 +533,24 @@ export function embeddingKeySource(fileCfg: GBrainConfig | null, env: Record<str
   };
 }
 
+/** Names each saved provider key GBrain spends with and how to stop it, and warns about one that is saved but not used. */
+function withSavedKeys(check: Pick<Check, 'status' | 'message' | 'details'>): typeof check {
+  const saved = savedKeyStatuses().filter(s => s.state !== 'none');
+  if (!saved.length) return check;
+  const lines = saved.map(s => s.state === 'usable'
+    ? `The saved ${s.name} key (${s.id}) is on, background jobs included, unless ${s.env} or config.json supplies one; stop it with \`gbrain creds use ${s.provider} off\`.`
+    : savedKeyReason(s));
+  const unused = saved.some(s => s.state === 'waiting' || s.state === 'expired' || s.state === 'unreadable');
+  return { ...check, status: unused && check.status === 'ok' ? 'warn' : check.status, message: `${check.message} ${lines.join(' ')}`,
+    details: { ...check.details, saved_keys: saved.map(s => ({ credential_id: s.id, state: s.state })) } };
+}
+
 async function runEmbeddingKeySource(_ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
   const { configPath, loadConfigFileOnly } = await import('../../../core/config.ts');
   let file = 'config.json';
   try { file = configPath(); } catch { /* invalid GBRAIN_HOME: doctor reports it elsewhere */ }
-  checks.push({ name: 'embedding_key_source', ...embeddingKeySource(loadConfigFileOnly(), process.env, file) });
+  checks.push({ name: 'embedding_key_source', ...withSavedKeys(embeddingKeySource(loadConfigFileOnly(), process.env, file)) });
   return checks;
 }
 

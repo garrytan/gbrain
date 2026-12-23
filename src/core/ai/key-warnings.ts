@@ -71,6 +71,11 @@ export function embeddingAuthFailedError(provider: AuthFailedProvider, status: n
     return catalogueError('embedding_auth_failed', `${rejected}; no API key is set in this process (${source.variable}${source.config_key ? ` or ${source.config_key}` : ''}), so it authenticated another way (an injected gateway environment or a token such as Azure Entra).`,
       `${source.config_key ? `Run \`gbrain config set ${source.config_key} <valid key>\`` : `Set ${source.variable} to a valid key in the environment of the process that reported this`}, restart that process, then run \`gbrain embed --stale\`.`);
   }
+  if (source.kind === 'saved') {
+    const saved = source.credential_id.split(':')[0];
+    return catalogueError('embedding_auth_failed', `${rejected}; the key in effect is the saved one (${source.credential_id}; ${source.variable} is not set).`,
+      `Save a valid key on the Connections page or with \`gbrain creds set ${saved} --replace --stdin\`; it applies without a restart. Then run \`gbrain embed --stale\`.`);
+  }
   const differs = source.shadows_config && source.config_key ? `, which differs from ${source.config_key} in ${file}` : '';
   const intended = source.config_key
     ? `If the environment key is intended, replace it with a valid key, restart, and run \`gbrain config unset ${source.config_key}\`.`
