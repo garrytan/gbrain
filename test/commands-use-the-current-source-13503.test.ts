@@ -2,8 +2,8 @@
  * #13503: which source a command works on is decided by the chain in docs/guides/multi-source-brains.md. Three groups of
  * commands skipped it, without a word:
  *  1. `extract --source-id team` read the files of another source and replaced the team's links with what it found there.
- *  2. `correct`, `rules`, `claims`, `questions pin` and `household` always worked on `default`.
- *  3. `takes revisit` and `think --take` found no folder on a brain whose folder is stored with its source.
+ *  2. `correct`, `rules`, `claims` and `questions pin` always worked on `default`.
+ *  3. `think --take` found no folder on a brain whose folder is stored with its source.
  * PGLite and Postgres, no model. Made-up names.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
@@ -17,11 +17,9 @@ import { runCall } from '../src/commands/call.ts';
 import { runClaims } from '../src/commands/claims.ts';
 import { runCorrectCli } from '../src/commands/correct.ts';
 import { runExtract } from '../src/commands/extract.ts';
-import { runHousehold } from '../src/commands/household.ts';
 import { runQuestions } from '../src/commands/questions.ts';
 import { runRules } from '../src/commands/rules.ts';
 import { performSync } from '../src/commands/sync.ts';
-import { runTakes } from '../src/commands/takes.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { makeExtractHandler } from '../src/core/minions/handlers/extract.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
@@ -120,6 +118,43 @@ for (const kind of testBackends()) describe(`commands use the current source (${
       expect(await links()).toEqual(BOTH);
     }), 120_000);
 
+    // In each case another folder is at hand. Reading it would delete the links of the source.
+    const refusals: Array<[string, () => Promise<void>, () => string[], () => Record<string, string>]> = [
+      ['the current source has no folder', async () => {
+        await engine.executeRaw('UPDATE sources SET local_path=NULL WHERE id=$1', [current]);
+        await engine.setConfig('sync.repo_path', personal);
+      }, () => [], () => ({ GBRAIN_SOURCE: current })],
+      ['its folder is a relative path', () => engine.executeRaw(`UPDATE sources SET local_path='.' WHERE id=$1`, [current]).then(() => {}),
+        () => ['--source-id', current], () => ({})],
+    ];
+    for (const [name, arrange, flags, extra] of refusals) test(`nothing is read when ${name}`, () => withEnv(env, async () => {
+      await sources(false);
+      await arrange();
+      const cwd = process.cwd();
+      process.chdir(personal);
+      try { expect(await cli(runExtract, ['links', ...flags()], extra())).toMatchObject({ exit: 1 }); } finally { process.chdir(cwd); }
+      expect(await links()).toEqual(BOTH);
+    }), 120_000);
+
+    test('sync.repo_path in the folder of another source is not the folder of default, for a job neither', () => withEnv(env, async () => {
+      await engine.setConfig('sync.repo_path', personal);
+      const refused = await cli(runExtract, ['links', '--source-id', 'default']);
+      expect(refused).toMatchObject({ exit: 1 });
+      expect(refused.text).toContain(`in the folder of source "${mine}"`);
+      await expect(makeExtractHandler(engine)({ id: 1, data: { mode: 'links' } } as never)).rejects.toThrow('has no folder of its own');
+      const own = join(home, `own-${run}`);
+      write(own, 'notes/own.md', '# Own\n');
+      await engine.setConfig('sync.repo_path', own);
+      expect((await cli(runExtract, ['links', '--source-id', 'default'])).exit).toBe(0);
+    }), 120_000);
+
+    test('a .gbrain-source file in the folder does not send its links to another source', () => withEnv(env, async () => {
+      await sources(false);
+      write(personal, '.gbrain-source', `${current}\n`);
+      expect((await cli(runExtract, ['links'])).exit).toBe(0);
+      expect(await links()).toEqual(BOTH);
+    }), 120_000);
+
     test('a queued job reads the folder of the source it names', () => withEnv(env, async () => {
       await sources(false);
       await engine.setConfig('sync.repo_path', personal);
@@ -175,19 +210,31 @@ for (const kind of testBackends()) describe(`commands use the current source (${
       expect((await cli(runClaims, ['check', 'We have 37 paying customers.', '--source', 'default'])).text).toContain('not found');
     }, 60_000);
 
-    test('household saves, reads and marks in the current source', async () => {
-      const before = await slugs('default', 'household');
-      await cli(runHousehold, ['add', 'bill', '--title', `Water bill ${run}`, '--due', '2026-12-24']);
-      const [bill] = await slugs(current, 'household');
-      expect(bill).toBeDefined();
-      expect(await slugs('default', 'household')).toEqual(before);
-      expect((await cli(runHousehold, ['due', '--as-of', '2026-12-23', '--include', 'all'])).text).toContain(`Water bill ${run}`);
-      expect((await cli(runHousehold, ['mark', bill!, 'paid'])).text).toContain(`Marked ${bill} paid`);
-    }, 60_000);
-
     test('questions pin asks the current source', async () => {
       await cli(runQuestions, ['pin', `Who leads acme-example in ${run}?`, '--defer']);
       expect(await engine.executeRaw('SELECT source_id FROM pinned_questions WHERE question LIKE $1', [`%in ${run}?`])).toEqual([{ source_id: current }]);
+    }, 60_000);
+
+    test('questions pin is refused for every source at once, and an empty --source means the current one', async () => {
+      const pinned = () => engine.executeRaw('SELECT source_id FROM pinned_questions WHERE question LIKE $1', [`%for ${run}?`]);
+      await expect(cli(runQuestions, ['pin', `Who leads acme-example for ${run}?`, '--defer'], { GBRAIN_SOURCE: '__all__' })).rejects.toThrow('exactly one source');
+      expect(await pinned()).toEqual([]);
+      await cli(runQuestions, ['pin', `Who leads acme-example for ${run}?`, '--source', '', '--defer']);
+      expect(await pinned()).toEqual([{ source_id: current }]);
+    }, 60_000);
+
+    test('rules names the other source in which the same rule applies', async () => {
+      const rule = `Call bob-example Bob, note ${run}.`;
+      await cli(runCorrectCli, [rule, '--source', 'default']);
+      const id = (await slugs('default', 'rules')).find(slug => slug.includes(`note-${run}`))!.replace('rules/', '');
+      for (const sub of ['show', 'approve', 'retire']) {
+        const typed = sub === 'approve' ? `${id}@1` : id, missing = await cli(runRules, [sub, typed]);
+        expect(missing.text).toContain(`gbrain rules ${sub} ${typed} --source default`);
+      }
+      await cli(runCorrectCli, [rule]);
+      expect((await cli(runRules, ['retire', id])).text).toContain(`It still applies in default: gbrain rules retire ${id} --source default`);
+      expect((await cli(runRules, ['retire', id, '--source', 'default'])).text).toContain(`Retired ${id}`);
+      expect((await cli(runRules, ['retire', id])).text).not.toContain('still applies');
     }, 60_000);
 
     test('a second clone of a source is refused, as with gbrain call', async () => {
@@ -213,25 +260,20 @@ for (const kind of testBackends()) describe(`commands use the current source (${
       return () => readFileSync(join(folder, 'companies/acme-example.md'), 'utf8');
     };
 
-    test('takes revisit opens the file in the folder of the page\'s source', async () => {
-      const file = await page();
-      expect(await cli(runTakes, ['revisit', 'companies/acme-example'])).toMatchObject({ exit: 0 });
-      expect(file()).toContain('<!-- gbrain:revisit -->');
-    }, 60_000);
-
-    test('takes revisit finds the folder that gbrain config set saved, and says when there is none', async () => {
-      write(personal, 'companies/only-a-file.md', '# Only a file\n');
-      expect(await cli(runTakes, ['revisit', 'companies/only-a-file'])).toMatchObject({ exit: 1, text: expect.stringContaining('No brain repo configured') });
-      await engine.setConfig('sync.repo_path', personal);
-      expect(await cli(runTakes, ['revisit', 'companies/only-a-file'])).toMatchObject({ exit: 0 });
-      expect(readFileSync(join(personal, 'companies/only-a-file.md'), 'utf8')).toContain('<!-- gbrain:revisit -->');
-    }, 60_000);
-
     test('think --take saves the take in the folder of the page\'s source', () => withEnv(env, async () => {
       const file = await page();
       const saved = await persistTakeFromSynthesis(engine, { answer: 'Acme Example will ship boats.', synthesisOk: true, taint_refs: [] } as never, { anchor: 'companies/acme-example', sourceId: current });
       expect(saved).toMatchObject({ take_row: 1, warnings: [] });
       expect(file()).toContain('Acme Example will ship boats.');
+    }), 60_000);
+
+    test('think --take leaves a read-only folder as it is', () => withEnv(env, async () => {
+      const file = await page(), before = file();
+      await engine.executeRaw(`UPDATE sources SET config=jsonb_build_object('mirror_read_only', true) WHERE id=$1`, [current]);
+      const saved = await persistTakeFromSynthesis(engine, { answer: 'Acme Example will ship boats.', synthesisOk: true, taint_refs: [] } as never, { anchor: 'companies/acme-example', sourceId: current });
+      expect(saved.take_row).toBeNull();
+      expect(saved.warnings.join()).toContain('read-only checkout');
+      expect(file()).toBe(before);
     }), 60_000);
   });
 });

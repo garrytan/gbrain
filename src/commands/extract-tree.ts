@@ -15,9 +15,11 @@ import { listSkipWorktreePaths } from '../core/sync-reconcile.ts';
 import { readGitSourceHolds } from '../core/persistence/sync-holds.ts';
 import { readSlugRootMode } from '../core/sync-anchor.ts';
 import { discoverGitRoot } from '../core/sync-git.ts';
-import { getDefaultSourcePath, resolveSourceId } from '../core/source-resolver.ts';
+import { resolveSourceId, SourceTargetError } from '../core/source-resolver.ts';
+import { ALL_SOURCES } from '../core/source-id.ts';
+import { otherSourceOwning } from '../core/write-through.ts';
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
-import { relativeEscapesRoot } from '../core/path-confine.ts';
+import { isHostAbsolutePath, msysToNativePath, relativeEscapesRoot } from '../core/path-confine.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, isPrunedUnreadableDir, isSubtreeExcludedDir, type UncheckablePath } from './sync/uncheckable.ts';
@@ -489,26 +491,25 @@ export async function withEndpointPageTypes<T>(repoPath: string, tree: MarkdownT
   }
 }
 
-/** The folder of the source the caller named. The older `sync.repo_path` belongs to `default`, so no other source gets it. */
-async function namedSourceFolder(engine: BrainEngine, named: string): Promise<string | null> {
-  const sourceId = await resolveSourceId(engine, named);
-  return (await engine.readSourceRow(sourceId))?.local_path || (sourceId === 'default' ? await engine.getConfig('sync.repo_path') : null);
-}
-
 /**
- * #13503: the folder an extraction without --dir reads. It must belong to the source whose rows are replaced: read from another
- * source's folder, a page of the same name lost its links. So a named source without a folder is refused. A managed brain
- * reads the pages of `all` and `timeline` from the database, so there no folder is needed.
+ * #13503: the source an extraction without --dir works on, and the folder of that same source. The two used to be looked up
+ * apart, so the files of one source could replace the links of another. `sync.repo_path` is the folder of `default` only, and
+ * not even that when it lies in another source's folder. A managed brain reads the pages of `all` and `timeline` from the
+ * database, so a source named there needs no folder.
  */
-export async function extractRoot(engine: BrainEngine, opts: { sourceId?: string; mode: string; dryRun: boolean }): Promise<{ dir: string } | { refusal: string }> {
-  const dir = opts.sourceId === undefined ? await getDefaultSourcePath(engine) : await namedSourceFolder(engine, opts.sourceId);
-  if (dir) return { dir };
-  if (opts.sourceId === undefined) {
-    return { refusal: `No brain directory configured. Pass --dir <path> explicitly, or use --source db ` +
-      `to extract from already-synced pages. To register a brain dir as the default, ` +
-      `run: gbrain sources add default --path <brain-dir>` };
-  }
-  if (opts.mode !== 'links' && !opts.dryRun && await managedPersistenceEnabled(engine)) return { dir: '.' };
-  return { refusal: `Source "${opts.sourceId}" has no folder. Read its synced pages with ` +
-    `gbrain extract ${opts.mode} --source db --source-id ${opts.sourceId}, or pass --dir <path>.` };
+export async function extractRoot(engine: BrainEngine, opts: { sourceId?: string; mode: string; dryRun: boolean }): Promise<{ dir: string; sourceId: string } | { refusal: string }> {
+  let sourceId: string;
+  try { sourceId = await resolveSourceId(engine, opts.sourceId); }
+  catch (error) { if (error instanceof SourceTargetError) return { refusal: error.message }; throw error; }
+  if (sourceId === ALL_SOURCES) return { refusal: `gbrain extract ${opts.mode} reads the folder of one source. Name it with --source-id <id>, or read the synced pages of every source with --source db.` };
+  const own = (await engine.readSourceRow(sourceId))?.local_path?.trim();
+  const legacy = own || sourceId !== 'default' ? undefined : (await engine.getConfig('sync.repo_path'))?.trim();
+  const dir = msysToNativePath(own || legacy || '');
+  const owner = legacy ? await otherSourceOwning(engine, sourceId, dir, false) : null;
+  if (dir && isHostAbsolutePath(dir) && !owner) return { dir, sourceId };
+  if (!dir && opts.sourceId !== undefined && opts.mode !== 'links' && !opts.dryRun && await managedPersistenceEnabled(engine)) return { dir: '.', sourceId };
+  const why = owner ? `Source "${sourceId}" has no folder of its own: sync.repo_path is in the folder of source "${owner}".`
+    : dir ? `The folder saved for source "${sourceId}" (${dir}) isn't an absolute path, so it could be any folder.`
+    : `No brain directory configured: source "${sourceId}" has no folder.`;
+  return { refusal: `${why} Read its synced pages with gbrain extract ${opts.mode} --source db --source-id ${sourceId}, or pass --dir <path>.` };
 }

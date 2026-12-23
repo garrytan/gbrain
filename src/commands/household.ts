@@ -14,7 +14,6 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { handleToolCall } from '../mcp/server.ts';
-import { unlessNamed } from '../cli/current-source.ts';
 import { exitCliError, usageError } from '../cli/cli-error.ts';
 import { HOUSEHOLD_SUBCOMMANDS, ROUTERS, subcommandHelpRequested } from '../cli/subcommands.ts';
 import { HOUSEHOLD_EVENTS } from '../core/ops/household.ts';
@@ -144,7 +143,7 @@ export async function runHousehold(engine: BrainEngine, args: string[]): Promise
       }
       const p = sub === 'list' ? { include: 'all', window_days: 366, limit: 100, ...pick(values, ['source_id']) }
         : { ...pick(values, ['window_days', 'kinds', 'include', 'handled_by', 'as_of', 'limit', 'source_id']), ...(Array.isArray(values.about) ? { about: values.about[0] } : {}) };
-      const result = await handleToolCall(engine, 'household_due', p, await unlessNamed(engine, values.source_id)) as { text: string; timezone: string };
+      const result = await handleToolCall(engine, 'household_due', p) as { text: string; timezone: string };
       print(json, result, result.text);
       return;
     }
@@ -159,7 +158,7 @@ export async function runHousehold(engine: BrainEngine, args: string[]): Promise
       if (typeof values.handled_by === 'string' && !values.handled_by.trim()) {
         throw usageError('household_add: --handled-by must not be blank.', 'Pass a person after --handled-by, or omit --handled-by.');
       }
-      const result = await handleToolCall(engine, 'household_add', { kind, ...pick(values, ADD_PARAMS) }, await unlessNamed(engine, values.source_id, { name: 'household add', mutating: true })) as { slug: string; audience: string; team?: string; records_replaced: string[] };
+      const result = await handleToolCall(engine, 'household_add', { kind, ...pick(values, ADD_PARAMS) }) as { slug: string; audience: string; team?: string; records_replaced: string[] };
       print(json, result, `Added ${result.slug} (readable by ${result.audience === 'team' ? `team ${result.team}` : result.audience === 'adults' ? 'adults only' : 'adults, helpers and family chats'}).`
         + (result.records_replaced.length ? ` Re-placed ${result.records_replaced.length} record(s) about the same subject.` : ''));
       return;
@@ -167,7 +166,7 @@ export async function runHousehold(engine: BrainEngine, args: string[]): Promise
     if (sub === 'mark') {
       const [slug, event] = words;
       if (!slug || !event) throw usageError('gbrain household mark needs a record slug and an event.', `Usage: gbrain household mark <slug> <event>; events: ${HOUSEHOLD_EVENTS.join(', ')}.`);
-      const result = await handleToolCall(engine, 'household_mark', { slug, event, ...pick(values, ['on', 'due', 'note', 'source_id', 'request_id']) }, await unlessNamed(engine, values.source_id, { name: 'household mark', mutating: true })) as { slug: string; on: string; status: string };
+      const result = await handleToolCall(engine, 'household_mark', { slug, event, ...pick(values, ['on', 'due', 'note', 'source_id', 'request_id']) }) as { slug: string; on: string; status: string };
       print(json, result, `Marked ${result.slug} ${event} on ${result.on} (now ${result.status}).`);
       return;
     }
@@ -175,7 +174,7 @@ export async function runHousehold(engine: BrainEngine, args: string[]): Promise
       if (typeof values.role === 'string' && !values.role.trim()) {
         throw usageError('household_replace: --role must not be blank.', 'Pass a role after --role (adult, child, helper, pet, home, other), or omit --role.');
       }
-      const result = await handleToolCall(engine, 'household_replace', pick(values, ['source_id', 'about', 'role']), await unlessNamed(engine, values.source_id, { name: 'household replace', mutating: true })) as { checked: number; replaced: string[] };
+      const result = await handleToolCall(engine, 'household_replace', pick(values, ['source_id', 'about', 'role'])) as { checked: number; replaced: string[] };
       print(json, result, `Checked ${result.checked} household record(s); re-placed ${result.replaced.length}.`);
       return;
     }

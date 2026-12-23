@@ -1190,10 +1190,12 @@ export async function runExtract(engine: BrainEngine, args: string[], authority?
   // FS source needs a brain dir. When --dir wasn't passed, resolve from
   // sources(local_path) — same path `gbrain sync` uses — instead of
   // silently walking cwd. See the brainDir comment above for the footgun.
+  let folderSourceId: string | undefined;
   if (source === 'fs' && !explicitDir) {
     const root = await extractRoot(engine, { sourceId: sourceIdFilter, mode: subcommand, dryRun });
     if ('refusal' in root) { console.error(root.refusal); process.exit(1); }
     brainDir = root.dir;
+    folderSourceId = root.sourceId;
   }
 
   // DB source ignores --dir.
@@ -1297,7 +1299,7 @@ export async function runExtract(engine: BrainEngine, args: string[], authority?
       // registered-path / sole-non-default, mirroring the source-aware
       // inline hooks (extractLinksForSlugs) that #1204 confirmed correct.
       const { resolveSourceId } = await import('../core/source-resolver.ts');
-      const resolvedSourceId = await resolveSourceId(engine, sourceIdFilter, brainDir);
+      const resolvedSourceId = folderSourceId ?? await resolveSourceId(engine, sourceIdFilter, brainDir);
       result = await runExtractCore(engine, {
         mode: subcommand as 'links' | 'timeline' | 'all',
         dir: brainDir,

@@ -41,6 +41,7 @@ import { maintenancePreflight, submitMaintenanceIntent, THINK_TAKE_INTENT } from
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import { derivedFileTarget } from '../cycle/derived-write-through.ts';
+import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
 import { fileDatabaseDriftToken, mirroredBody, readStoredBody } from '../facts/file-body-guard.ts';
 import { stripTakesFence, TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { existsSync, readFileSync } from 'node:fs';
@@ -155,6 +156,8 @@ export async function persistTakeFromSynthesis(
   }
 
   try {
+    const readOnly = await readOnlyCheckout(engine, sourceId);
+    if (readOnly) throw new TakesWriteError('mirror_unavailable', `source ${sourceId} is a read-only checkout (${readOnly}), so the take was not written.`);
     await assertTakeFileCanonical(engine, opts.anchor, opts.sourceId ?? 'default');
     const { rowNum, mirror } = await addTakeToPage(
       {

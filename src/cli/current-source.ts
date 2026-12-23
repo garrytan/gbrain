@@ -6,6 +6,8 @@
  * Pass `op` for a write: like `gbrain call`, it is refused from a second clone of a source's checkout.
  */
 import type { BrainEngine } from '../core/engine.ts';
+import { opError } from '../core/ops/contract.ts';
+import { ALL_SOURCES } from '../core/source-id.ts';
 import { assertCanonicalCheckoutForWrite, localFederatedSourceIds, resolveSourceWithTier } from '../core/source-resolver.ts';
 
 export interface CurrentSource {
@@ -35,7 +37,12 @@ export async function currentSource(engine: BrainEngine, op?: Parameters<typeof 
   };
 }
 
-/** `currentSource` for a command with a `--source` flag: a named source is already in the operation's parameters. */
+/** `currentSource` for a command with a `--source` flag: a named source is already in the operation's parameters. A write needs one source. */
 export async function unlessNamed(engine: BrainEngine, named: unknown, op?: Parameters<typeof currentSource>[1]): Promise<CurrentSource | undefined> {
-  return named === undefined ? currentSource(engine, op) : undefined;
+  if (named) return undefined;
+  const current = await currentSource(engine, op);
+  if (op?.mutating === true && current.sourceId === ALL_SOURCES) {
+    throw opError('invalid_params', 'A mutation must target exactly one source.', 'Name it with --source <id>; writes never fan out across sources.');
+  }
+  return current;
 }

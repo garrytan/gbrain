@@ -63,13 +63,12 @@ export function makeExtractHandler(engine: BrainEngine): MinionHandler {
     // full-walk watermark stamp targets the wrong source.
     const sourceId = typeof job.data.sourceId === 'string' ? job.data.sourceId : undefined;
     let dir = typeof job.data.dir === 'string' ? job.data.dir : undefined;
-    if (dir === undefined && sourceId !== undefined) {
+    if (dir === undefined) {
       const { extractRoot } = await import('../../../commands/extract-tree.ts');
-      const root = await extractRoot(engine, { sourceId, mode, dryRun: !!job.data.dryRun });
+      const root = await extractRoot(engine, { sourceId: sourceId ?? 'default', mode, dryRun: !!job.data.dryRun });
       if ('refusal' in root) throw new Error(`extract: ${root.refusal}`);
       dir = root.dir;
     }
-    dir ??= (await engine.getConfig('sync.repo_path')) ?? '.';
     const result = await runExtractCore(engine, { mode, dir, dryRun: !!job.data.dryRun, sourceId, signal: job.signal });
     rethrowIfAborted(job.signal, 'extract aborted');
     // #5904: refused timeline writes fail the job instead of completing over rows that were never written.
