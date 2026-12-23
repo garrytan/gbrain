@@ -10,6 +10,7 @@ import { existsSync } from 'node:fs';
 import { sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BrainEngine } from '../engine.ts';
+import { EMBED_SKIP_KEY } from '../embed-skip.ts';
 import type { ParsedPage } from '../import-file.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { comparableFrontmatter, parseMarkdown, type ParsedMarkdown } from '../markdown.ts';
@@ -61,13 +62,12 @@ function holdsNoText(page: PageText, slug: string): boolean {
 }
 
 type Fields = Record<string, unknown>;
-/** Gate and trust markers describe the page's text and are gbrain's. The capture dates beside them in the hash rule can be a person's. */
+/** Gate and trust markers describe the page's text, so they are not merged key by key. The capture dates beside them in the hash rule are ordinary keys. */
 const MARKER_KEYS = HASH_EPHEMERAL_FRONTMATTER_KEYS.filter(key => key !== 'captured_at' && key !== 'ingested_at');
-function fieldsOf(page: PageText): Fields {
-  const fields: Fields = { ...comparableFrontmatter(page.frontmatter), title: page.title, type: page.type };
-  for (const key of MARKER_KEYS) delete fields[key];
-  return fields;
-}
+/** The markers a person sets too. The gate's own `embed_skip` says `oversized` and is worked out again from the text. */
+const setByHand = (fields: Fields, key: string) => key === 'trust_tier' || key === EMBED_SKIP_KEY && (fields[key] as { reason?: unknown } | null | undefined)?.reason !== 'oversized';
+const fieldsOf = (page: PageText): Fields => ({ ...comparableFrontmatter(page.frontmatter), title: page.title, type: page.type });
+const unmarked = (fields: Fields): Fields => Object.fromEntries(Object.entries(fields).filter(([key]) => !MARKER_KEYS.includes(key)));
 const mark = (fields: Fields, key: string) => Object.hasOwn(fields, key) ? short(fields[key] ?? null) : undefined;
 const marksOf = (fields: Fields, keys = Object.keys(fields)): Marks => Object.fromEntries(keys.map(key => [short(key), mark(fields, key)!]));
 /** What a file states itself, with the `title` its import gives it. An import fills in or replaces other values from the page or the schema pack. */
@@ -76,16 +76,17 @@ function statedFields(file: ParsedMarkdown, title: string): Fields {
   if (!file.typeExplicit) delete fields.type;
   return fields;
 }
+/** The keys an import by an older gbrain may have carried over from the page. */
+const CARRIED_KEYS = [...EDIT_KEYS, 'type', 'subtype', 'legacy_type', 'validate'];
 /** Whether the page has everything `file` says, so replacing the file loses nothing: the page of a database-only file holds more than it. */
 export function pageHoldsFile({ page, tags }: PageSnapshot, file: ParsedMarkdown): boolean {
   const has = partsOf(page), said = partsOf(file), all = (from: PageText): Fields => ({ ...from.frontmatter, title: from.title, type: from.type });
   const fields = all(page), stated = all(file);
   if (!file.typeExplicit) delete stated.type;
   return file.tags.every(tag => tags.includes(tag)) && PARTS.every(part => said[part] === NONE[part] || said[part] === has[part])
-    && Object.keys(stated).every(key => stated[key] === null || stated[key] === '' || mark(stated, key) === mark(fields, key));
+    && Object.keys(stated).every(key => mark(stated, key) === mark(fields, key)
+      || (stated[key] === null || stated[key] === '') && CARRIED_KEYS.includes(key) && Object.hasOwn(fields, key));
 }
-/** The keys an import by an older gbrain may have carried over from the page. */
-const CARRIED_KEYS = [...EDIT_KEYS, 'type', 'subtype', 'legacy_type', 'validate'];
 
 function baseOf(input: string | null, page: PageText, fields: Marks): ImportBase {
   const parts = partsOf(page), entries = entryKeys(without(page.timeline ?? '', KINDS));
@@ -237,7 +238,7 @@ export function mergeFolderImport(file: ParsedPage, snapshot: PageSnapshot | nul
     const body = textSide === 'page' ? page.compiled_truth : fileText;
     file.compiled_truth = withFences(body, textSide === 'page' ? fileText : page.compiled_truth, moved(textSide));
     file.timeline = withFences(tail, tailSide === 'page' ? fileTail : pageTail, moved(tailSide));
-    const merged = mergeFields(fieldsOf(file), fields, fieldsOf(page), base?.input === input ? { ...base, fields: { ...base.fields, ...read.fields } } : base, key => {
+    const merged = mergeFields(unmarked(fieldsOf(file)), unmarked(fields), unmarked(fieldsOf(page)), base?.input === input ? { ...base, fields: { ...base.fields, ...read.fields } } : base, key => {
       // A privacy label set in the brain outlives a file that does not state one, and every write in the brain stamps `ingested_at`: no question for a person.
       if (labels.includes(key) || key === 'ingested_at') return false;
       if (folder.files_win || stub && key === 'title' && page.type === file.type && words(page.title) === words(page.slug.split('/').pop()!)) return true;
@@ -247,10 +248,15 @@ export function mergeFolderImport(file: ParsedPage, snapshot: PageSnapshot | nul
     const { title, type, ...frontmatter } = merged.fields as { title: string; type: ParsedPage['type'] } & Fields;
     file.title = title; file.type = type;
     // Markers come with the text they describe: the page's own when its text stays, and beside the file's text when anything an agent wrote does.
-    const tables = PARTS.slice(PARTS.indexOf('facts')).some(part => kept.has(part));
+    // A marker someone set or took out in the brain without changing the text is about the page, so that stays too, unless the file's own changed as well.
+    const tables = PARTS.slice(PARTS.indexOf('facts')).some(part => kept.has(part)), own: Fields = page.frontmatter ?? {};
+    const sameText = brain.text === (base ? base.page.text : read.file.text);
     for (const key of MARKER_KEYS) {
-      const value = textSide === 'page' ? page.frontmatter?.[key] : file.frontmatter[key] ?? (tables ? page.frontmatter?.[key] : undefined);
+      const inPage = Object.hasOwn(own, key), before = base?.fields[short(key)];
+      const set = sameText && setByHand(inPage ? own : file.frontmatter, key) && mark(fields, key) === before && (inPage ? !leftBy(base, own, key) : before !== undefined);
+      const value = textSide === 'page' || set || tables && file.frontmatter[key] === undefined ? own[key] : file.frontmatter[key];
       if (value === undefined) delete frontmatter[key]; else frontmatter[key] = value;
+      keptFields ||= set;
     }
     file.frontmatter = frontmatter;
   }

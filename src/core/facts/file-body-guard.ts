@@ -115,7 +115,7 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState, alsoCom
   if (parsed.typeExplicit && parsed.type !== state.type) return false;
   const storedTags = Array.isArray(state.tags) ? state.tags.map(String) : [];
   if (JSON.stringify([...new Set(parsed.tags)].sort()) !== JSON.stringify([...new Set(storedTags)].sort())) return false;
-  if (alsoCompare.some(key => parsed.frontmatter[key] !== undefined && stableJson(parsed.frontmatter[key]) !== stableJson(state.frontmatter?.[key] ?? null))) return false;
+  if (alsoCompare.some(key => parsed.frontmatter[key] !== undefined && (state.frontmatter?.[key] === undefined || stableJson(parsed.frontmatter[key]) !== stableJson(state.frontmatter[key])))) return false;
   const file = contentHashFrontmatterAndTags({ frontmatter: parsed.frontmatter });
   const stored = contentHashFrontmatterAndTags({ frontmatter: state.frontmatter ?? {} });
   return Object.entries(file.frontmatter).every(([key, value]) => stored.frontmatter[key] !== undefined && stableJson(value) === stableJson(stored.frontmatter[key]));

@@ -77,6 +77,59 @@ for (const backend of testBackends()) describe(`a file of the brain that gbrain 
     expect((await f.run()).refused).toEqual([]);
   });
 
+  const withLine = (file: string, line: string) => file.startsWith('---\n') ? file.replace(/^---\n/, `---\n${line}\n`) : `---\n${line}\n---\n\n${file}`;
+  brain('keeps a frontmatter key typed without a value, or with one that YAML reads as a comment', async f => {
+    const written = f.own();
+    f.save(FILE, NOTE.replace('sales', 'marketing'));
+    for (const typed of ['ticket: #1234', 'my_note: ""', 'my_flag: null', 'visibility:']) {
+      f.save(FILE, withLine(written, typed), f.root);
+      for (const flags of [[], ['--fresh']]) expect((await f.run(f.dir, ...flags)).refused[0] ?? typed).toContain('holds text gbrain has not read');
+      expect(f.own()).toBe(withLine(written, typed));
+    }
+  });
+
+  brain('keeps a marker typed into the frontmatter', async f => {
+    const written = f.own();
+    f.save(FILE, NOTE.replace('sales', 'marketing'));
+    for (const typed of ['embed_skip: true', 'embed_skip:', 'embed_skip: {reason: manual}', 'quarantine: {reason: manual}', 'content_flag: {reason: manual}', 'atoms_scan_hash: abc', 'trust_tier:']) {
+      f.save(FILE, withLine(written, typed), f.root);
+      for (const flags of [[], ['--fresh']]) expect((await f.run(f.dir, ...flags)).refused[0] ?? typed).toContain('holds text gbrain has not read');
+      expect(f.own()).toBe(withLine(written, typed));
+    }
+  });
+
+  for (const [key, line] of [['trust_tier', 'trust_tier: external'], ['embed_skip', 'embed_skip: {reason: manual}']] as const) {
+    brain(`a typed ${key} is still there when the advice was followed and the folder is imported again`, async f => {
+      const frontmatter = async () => (await f.engine.readPageSnapshot(PAGE, { sourceId: 'default' }))!.page.frontmatter;
+      f.save(FILE, withLine(f.own(), line), f.root);
+      f.save(FILE, NOTE.replace('sales', 'marketing'));
+      expect((await f.run()).counts.errors).toBe(1);
+      f.save(FILE, NOTE);
+      expect((await f.run(join(f.root, FILE))).counts.imported).toBe(1);
+      expect(await frontmatter()).toContainKey(key);
+      expect((await f.run()).counts).toEqual({ imported: 0, skipped: 2, errors: 0 });
+      for (const [n, flags] of [[1, []], [2, []], [3, ['--fresh']]] as const) {
+        f.save(FILE, NOTE.replace('sales', `office ${n}`));
+        expect((await f.run(f.dir, ...flags)).refused).toEqual([]);
+        expect(await f.text()).toContain(`office ${n}`);
+        expect(await frontmatter()).toContainKey(key);
+        expect(f.own()).toContain(`${key}:`);
+      }
+      f.save(FILE, f.own().split('\n').filter(text => !text.startsWith(key) && !text.startsWith('  reason')).join('\n'), f.root);
+      expect((await f.run(join(f.root, FILE))).counts.imported).toBe(1);
+      f.save(FILE, NOTE.replace('sales', 'office 4'));
+      expect((await f.run()).refused).toEqual([]);
+      expect(await frontmatter()).not.toContainKey(key);
+
+      f.save(FILE, withLine(NOTE, line));
+      expect((await f.run()).refused).toEqual([]);
+      expect(await frontmatter()).toContainKey(key);
+      f.save(FILE, NOTE.replace('sales', 'office 5'));
+      expect((await f.run()).refused).toEqual([]);
+      expect(await frontmatter()).not.toContainKey(key);
+    });
+  }
+
   brain('keeps a new note that has no page yet', async f => {
     f.save('inbox.md', '# Inbox\n\nCall the printer.\n', f.root);
     f.save('inbox.md', '# Inbox\n\nAnother inbox.\n');
