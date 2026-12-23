@@ -27,8 +27,8 @@ const hiddenSkills = [skill('role-b-only-skill', 'source_beta'), skill('disabled
 const names = [...FIXTURE.published_skills, ...FIXTURE.hidden_skills].map(s => s.name);
 
 /** The tools a connection is listed, and its skill resources, as every transport computes them. */
-async function seen(b: Brain, who: 'role_worker_a' | 'reader', engine: BrainEngine = b.engine): Promise<{ tools: string[]; resources: number }> {
-  const auth = b.clients[who].auth; const config = { engine: b.engine.kind, embedding_disabled: true } as const;
+async function seen(b: Brain, who: 'role_worker_a' | 'reader', engine: BrainEngine = b.engine, mcp: Record<string, boolean> = {}): Promise<{ tools: string[]; resources: number }> {
+  const auth = b.clients[who].auth; const config = { engine: b.engine.kind, embedding_disabled: true, mcp };
   const publishGates = publishGatesFromDisabled(operations, await disabledOpsForPublishGates(engine, config, { transport: 'http', auth }));
   const tools = filterCallableOperations(operations, { transport: 'http', surface: 'full', surfaceCeiling: 'full', scopes: auth.scopes, publishGates }).map(op => op.name).sort();
   const resources = createSkillResources(engine, async () => ({ remote: true, transport: 'http', surface: 'full', surfaceCeiling: 'full', sourceId: auth.sourceId, auth, config }));
@@ -49,7 +49,7 @@ function suite(databaseUrl?: string) {
     const unreadable = new Proxy(b.engine, { get: (target, key) => key === 'getConfig'
       ? async (name: string) => { if (name === SWITCH) throw new Error('synthetic read failure'); return target.getConfig(name); }
       : typeof (target as any)[key] === 'function' ? (target as any)[key].bind(target) : (target as any)[key] });
-    expect(await seen(b, 'role_worker_a', unreadable)).toEqual({ tools: [], resources: 0 });
+    expect(await seen(b, 'role_worker_a', unreadable, { skills_only_access: true })).toEqual({ tools: [], resources: 0 });
 
     for (const value of [null, 'false', '', 'yes', 'TRUE']) {
       if (value === null) await b.engine.unsetConfig(SWITCH); else await b.engine.setConfig(SWITCH, value);
