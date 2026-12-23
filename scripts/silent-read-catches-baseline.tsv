@@ -621,7 +621,7 @@ src/core/ai/gateway.ts#discoverBeforeOpenAICall	catch_empty	1
 src/core/ai/gateway.ts#discoverBeforeOpenAICall<anon@1>	catch_empty	1
 src/core/ai/gateway.ts#isThinkingModel	catch_empty	1
 src/core/ai/gateway.ts#refreshGatewayEnvFromFilePlane	catch_empty	1
-src/core/ai/gateway.ts#resolveGatewayModels	catch_empty	1
+src/core/ai/gateway.ts#resolveModelsFrom	catch_empty	1	moved unchanged out of resolveGatewayModels (#13461)
 src/core/ai/gateway.ts#touchpointReady	catch_empty	1	renamed from isAvailable, which now also checks mcp.paid_calls_off
 src/core/ai/guarded-generation.ts#chatInvocation	catch_empty	1
 src/core/ai/key-warnings.ts#reportEmbeddingAuthFailure	catch_empty	1
