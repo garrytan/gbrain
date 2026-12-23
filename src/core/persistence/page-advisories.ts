@@ -261,7 +261,7 @@ async function resolveAdvisoryReadContext(
   }
   if (ctx.remote !== false && !access.actor && typeof ctx.engine.executeRaw === 'function') {
     // Match dispatch.ts: resolve the member bound to the credential (not access.identity, which is empty
-    // for multi-member on_behalf_of audiences) so other members' personal sources are always dropped.
+    // for multi-member on_behalf_of audiences) and pass the audience, so other people's personal sources are always dropped.
     const narrowed = await memberFloorScope(
       ctx.engine,
       {
@@ -271,6 +271,7 @@ async function resolveAdvisoryReadContext(
         explicitReadBinding: ctx.explicitReadBinding,
       },
       async () => boundMemberId(await boundIdentity(ctx.engine, ctx.auth, ctx.transport, ctx.transport === 'stdio' && !ctx.auth ? ctx.stdioMember : undefined)),
+      access.audience,
     );
     return { readCtx: { ...ctx, ...narrowed }, readAccess };
   }

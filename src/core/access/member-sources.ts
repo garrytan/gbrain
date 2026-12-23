@@ -79,38 +79,53 @@ async function sourceOwners(engine: BrainEngine, source: string): Promise<string
   return rows.map(r => r.member_id);
 }
 
-/**
- * The personal sources among `sources` an attested call for `member` must not read: every personal source not bound to
- * that member, or every personal source under a scope read. A schema before v299 has no personal source.
- */
-export async function hiddenPersonalSources(engine: Pick<BrainEngine, 'executeRaw'>, sources: readonly string[], member: string, scopeRead: boolean): Promise<Set<string>> {
+/** The member bindings of the personal sources among `sources`. A schema before v299 has no personal source. */
+async function personalBindings(engine: Pick<BrainEngine, 'executeRaw'>, sources: readonly string[]): Promise<{ source_id: string; member_id: string }[]> {
   const ids = [...new Set(sources)];
-  if (!ids.length) return new Set();
-  let rows: { source_id: string; member_id: string }[];
+  if (!ids.length) return [];
   try {
-    rows = await engine.executeRaw<{ source_id: string; member_id: string }>('SELECT source_id, member_id FROM access_member_sources WHERE source_id = ANY($1::text[])', [ids]);
+    return await engine.executeRaw<{ source_id: string; member_id: string }>('SELECT source_id, member_id FROM access_member_sources WHERE source_id = ANY($1::text[])', [ids]);
   } catch (e) {
     if (!isMissingSchemaObject(e, 'table', 'access_member_sources')) throw e;
-    return new Set();
+    return [];
   }
+}
+
+/**
+ * The personal sources among `sources` an attested call for `member` must not read: every personal source not bound to
+ * that member, or every personal source under a scope read.
+ */
+export async function hiddenPersonalSources(engine: Pick<BrainEngine, 'executeRaw'>, sources: readonly string[], member: string, scopeRead: boolean): Promise<Set<string>> {
+  const rows = await personalBindings(engine, sources);
   const own = new Set(scopeRead ? [] : rows.filter(r => r.member_id === member).map(r => r.source_id));
   return new Set(rows.map(r => r.source_id).filter(s => !own.has(s)));
+}
+
+/** The personal sources among `sources` that are not bound to every one of `principals` (a group or a guest is bound to none). */
+export async function personalSourcesHiddenFromAny(engine: Pick<BrainEngine, 'executeRaw'>, sources: readonly string[], principals: readonly string[]): Promise<Set<string>> {
+  const rows = await personalBindings(engine, sources);
+  return new Set(rows.map(r => r.source_id).filter(s => !principals.every(p => rows.some(r => r.source_id === s && p === `member:${r.member_id}`))));
 }
 
 /**
  * GST-3747: the read scope of a connection bound to `member()` (null: bound to nobody) with no source list: its floor
  * (`localFederatedSourceIds`, or its scalar source when nothing federates) and a pinned stdio server's named-read set
  * (`explicitReadBinding`), minus every personal source bound to someone else, the rule attestedReadScope applies inside a grant. The owner (config access.owner_member) and an
- * unbound connection keep the floor, and a source list (`auth.allowedSources`) is kept exactly as named. A hidden scalar
+ * unbound connection keep the floor, and a source list (`auth.allowedSources`) is kept exactly as named. A call that names
+ * an `audience` (on_behalf_of) also drops every personal source not bound to each person it names, whoever the connection is
+ * bound to, except the owner's own connection speaking for the owner alone. A hidden scalar
  * source moves to the first kept source, or to NO_SOURCES, which refuses. Unchanged (the same object) when nothing is
  * hidden; the member is looked up only when the floor holds a personal source.
  */
-export async function memberFloorScope<T extends ReadScopeOpts>(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'>, opts: T, member: () => Promise<string | null>): Promise<T> {
+export async function memberFloorScope<T extends ReadScopeOpts>(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'>, opts: T, member: () => Promise<string | null>, audience: readonly string[] | null = null): Promise<T> {
   const ids = floorIds(opts);
   if (!ids.length || !(await hiddenPersonalSources(engine, ids, '', true)).size) return opts;
   const id = await member();
-  if (!id || id === await (await import('./owner.ts')).ownerMemberId(engine)) return opts;
-  return floorWithout(opts, await hiddenPersonalSources(engine, ids, id, false));
+  const owner = !!id && id === await (await import('./owner.ts')).ownerMemberId(engine);
+  const hidden = !id || owner ? new Set<string>() : await hiddenPersonalSources(engine, ids, id, false);
+  const ownerAlone = owner && audience?.length === 1 && audience[0] === `member:${id}`;
+  if (audience?.length && !ownerAlone) for (const s of await personalSourcesHiddenFromAny(engine, ids, audience)) hidden.add(s);
+  return floorWithout(opts, hidden);
 }
 
 /** The sources a caller with no source list reads: its scalar when it reads the floor, the floor, and a pinned stdio server's named-read set. */
