@@ -37,6 +37,7 @@ import {
   homeDirInWorktreeEntry,
   defaultSourcePathEntry,
 } from './checks/local-audits.ts';
+import { custodyEntry } from './checks/custody.ts';
 import { mountPathBoundaryEntry } from './checks/mount-path-boundary.ts';
 import {
   pgliteDataDirEntry,
@@ -252,6 +253,8 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   stubGuardEntry,
   extractionBacklogsEntry,
   homeDirInWorktreeEntry,
+  // Local owner only; nothing for a remote caller or a restricted member, and never recorded in the brain.
+  custodyEntry,
   mountPathBoundaryEntry,
   defaultSourcePathEntry,
   embeddingKeySourceEntry,
@@ -477,6 +480,11 @@ const CONNECTION_LANE: ReadonlySet<DoctorEntry> = new Set([offlineConnectionEntr
 /** Every check name the registry can emit (the `--only` vocabulary). */
 export function doctorCheckNames(): Set<string> {
   return new Set(DOCTOR_CHECK_REGISTRY.flatMap((e) => e.emits));
+}
+
+/** What a remote caller may ask for and be told about: not the checks that only the owner of this machine ever gets. */
+export function remoteCheckNames(): Set<string> {
+  return new Set(DOCTOR_CHECK_REGISTRY.filter((e) => !e.ownerOnly).flatMap((e) => e.emits));
 }
 
 /** #6696 B1: every check an ops-tier entry can emit (what `--tier ops` and `run_doctor` `tier: ops` report). */

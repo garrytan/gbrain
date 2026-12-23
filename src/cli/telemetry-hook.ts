@@ -24,7 +24,7 @@ import {
   awaitingAnswer, countCommand, countCrash, countErrorCode, currentTier, flushCounts, harnessOf, noteRunVersion, recordEvent, shouldSpawnSync, telemetryDir,
 } from '../core/telemetry/client.ts';
 
-const NO_SEND_COMMANDS = new Set(['serve', 'hook', 'mcp', 'telemetry', 'usage', 'check-update', 'self-upgrade', 'upgrade', 'post-upgrade']);
+const NO_SEND_COMMANDS = new Set(['custody', 'serve', 'hook', 'mcp', 'telemetry', 'usage', 'check-update', 'self-upgrade', 'upgrade', 'post-upgrade']);
 const UPGRADE_COMMANDS = new Set(['upgrade', 'self-upgrade', 'post-upgrade', 'apply-migrations']);
 
 let known: Set<string> | null = null;

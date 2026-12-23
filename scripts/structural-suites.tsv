@@ -109,6 +109,8 @@ test/conversation-facts-type-allowlist-drift.test.ts	(file-level)	18	readFileSyn
 test/converters/capture-import-admission.test.ts	Pillar 2 — Managed git-backed brain converted-document admission	1	readFileSync
 test/coordinated-write-census.test.ts	(file-level)	2	readFileSync
 test/creds-set-status.test.ts	gbrain creds CLI subprocess end-to-end	8	readFileSync
+test/custody-guide-script.test.ts	(file-level)	15	readFileSync
+test/custody-kept-safe.test.ts	listing the storage	4	readFileSync
 test/cycle-abort.test.ts	#1972 — complete cooperative-abort coverage	3	readFileSync
 test/cycle-abort.test.ts	#4077 — synthesize/patterns cooperative-abort threading	3	readFileSync
 test/cycle-abort.test.ts	CycleOpts.signal contract (v0.20.5)	3	readFileSync

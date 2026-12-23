@@ -28,7 +28,7 @@ import { operations, operationsByName } from '../src/core/operations.ts';
 import { buildFlagRegistry } from '../scripts/generate-flag-registry.ts';
 
 const BOGUS = '--definitely-not-a-real-flag-xyz';
-const EXEMPT = new Set(['call', 'config']); // jobs is exempt only for `submit`
+const EXEMPT = new Set(['call', 'config', 'custody']); // jobs is exempt only for `submit`; custody refuses in its own parser without repeating the text (custody-cli.test.ts)
 
 describe('#2185 sweep — every command rejects a nonsense flag', () => {
   test('every CLI_ONLY command rejects the bogus flag (validator lane)', () => {
