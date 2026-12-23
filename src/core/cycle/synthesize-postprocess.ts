@@ -155,6 +155,10 @@ async function laterRequests(engine: BrainEngine, output: WriteRequest): Promise
 
 const localMaintenance = (r: WriteRequest) => r.operation === 'submit_job' && r.intent?.kind === 'managed_maintenance_page' && r.authority?.remote === false;
 
+/** The child itself saved this page private, so the page is closed to the member this connection acts for because of the dream step, not because someone else closed it. */
+const writtenPrivate = (request: WriteRequest): boolean =>
+  typeof request.intent?.content === 'string' && parseMarkdown(request.intent.content).frontmatter.visibility === PRIVATE_MARK.visibility;
+
 async function hasLiveStdioMemberBinding(engine: BrainEngine): Promise<boolean> {
   const raw = (await engine.getConfig(STDIO_MEMBER_KEY))?.trim();
   return Boolean(raw);
@@ -519,7 +523,7 @@ export async function postprocessManagedSynthesis(
     let restrictedOutput = false;
     try { await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, output.request)); } catch (error) {
       if (error instanceof OperationError && error.code === 'page_not_found'
-        && isLocalDreamChild(output.request, authority) && (privatePaths.has(transcript.filePath) || !await hasLiveStdioMemberBinding(engine))) {
+        && isLocalDreamChild(output.request, authority) && (privatePaths.has(transcript.filePath) || writtenPrivate(output.request) || !await hasLiveStdioMemberBinding(engine))) {
         await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, output.request, false, { pageVisibility: false }));
         await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, { ...output.request, operation: 'submit_job', authority: authority.writer }));
         restrictedOutput = true;

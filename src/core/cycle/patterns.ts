@@ -60,7 +60,7 @@ import { publicationHold, publishOrHold } from '../persistence/accepted-pending.
 import { derivedMaintenanceTransaction, isExternalTier, type DerivationDeclaration } from '../trust/taint.ts';
 import { storedTrustTier, type TaintInput } from '../trust/tier.ts';
 import { patternsDerivation, type Derivation } from './dream-taint.ts';
-import { closedWithInputs, PRIVATE_MARK, markPagesPrivate, privateTranscripts, withPrivateMark } from './dream-visibility.ts';
+import { closedReflections, PRIVATE_MARK, markPagesPrivate, withPrivateMark } from './dream-visibility.ts';
 import { ItemRun } from '../item-failure.ts';
 import { beginGroundingRun, finishGroundingRun, groundingHeld, withGroundingStatus, type GroundingReport, type GroundingRun } from './pattern-grounding.ts';
 
@@ -355,6 +355,7 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
       ...await patternsChildReadBudgetBytes(engine).then(bytes => bytes ? { read_budget_bytes: bytes } : {}), // #6297: get_page results past it come back summarized
       // #1586: scope every child tool call to the cycle's resolved source so
       // put_page writes land there instead of the hardcoded 'default'.
+      made_from: { reflections: reflectionInputs(submitted) },
       ...(opts.sourceId ? { source_id: opts.sourceId } : {}), ...(maintenance ? { stage_writes: true } : {}), // GBRA-60: managed pages stage, then publish as one batch
     };
     const submitOpts: Partial<MinionJobInput> = {
@@ -746,13 +747,8 @@ function sharedSeat(reflections: ReflectionRef[]): string | undefined {
   return seats.size === 1 ? (reflections[0]?.seat ?? undefined) : undefined;
 }
 
-/** The reflections (page ids) that are closed to some reader of the source, or were written from a conversation that is. */
-async function closedReflections(engine: BrainEngine, reflections: Array<{ id: number; rawSource: string | null }>): Promise<Set<number>> {
-  const closed = await closedWithInputs(engine, reflections.map(r => r.id));
-  const sources = [...new Set(reflections.flatMap(r => r.rawSource && !closed.has(r.id) ? [r.rawSource] : []))];
-  const privateSources = await privateTranscripts(engine, sources.map(filePath => ({ filePath })), { missing: 'open' });
-  return new Set(reflections.flatMap(r => closed.has(r.id) || (r.rawSource && privateSources.has(r.rawSource)) ? [r.id] : []));
-}
+/** The reflections as the private-mark check takes them. */
+const reflectionInputs = (reflections: readonly ReflectionRef[]) => reflections.flatMap(r => r.taint ? [{ id: Number(r.taint.id), rawSource: r.rawSource ?? null }] : []);
 
 async function gatherReflections(
   engine: BrainEngine,
@@ -866,8 +862,8 @@ async function stampPatternOutputs(engine: BrainEngine, maintenance: Maintenance
   // G6: on a managed brain a page this run grounds carries its provenance stamp in the same publication.
   const stamp = { reason: `derived from reflections under ${config.sourceSlugPrefix}/; raw traces live on the cited reflection pages`, seat: sharedSeat(reflections) ?? null,
     // A reflection marked private while the child ran: what the child wrote from it is private too.
-    private: (await closedReflections(engine, reflections.flatMap(r => r.taint ? [{ id: Number(r.taint.id), rawSource: r.rawSource ?? null }] : []))).size > 0 };
-  if (stamp.private && !maintenance) await markPagesPrivate(engine, written, signal);
+    private: (await closedReflections(engine, reflectionInputs(reflections))).size > 0 };
+  if (stamp.private && !maintenance) await markPagesPrivate(engine, [...written, ...appends.map(a => ({ slug: a.slug, source_id: sourceId }))], signal);
   const pages = await groundPatternPages(engine, maintenance, written, reflections, config.outputSlugPrefix, sourceId, cycleDate, signal, heldSlugs, derivation, run, stamp, staged);
   const appended = await groundTimelineAppends(engine, maintenance, appends, reflections, sourceId, cycleDate, signal, heldSlugs, derivation, run);
   const grounding = await finishGroundingRun(engine, run);

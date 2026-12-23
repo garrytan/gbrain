@@ -30,12 +30,13 @@ export async function closedSlugs(engine: BrainEngine, slugs: readonly string[],
 
 /** Of `pageIds`, those that are closed themselves or were made from a page (as recorded with their write) that is closed now. */
 export async function closedWithInputs(engine: BrainEngine, pageIds: readonly number[]): Promise<Set<number>> {
-  if (!pageIds.length) return new Set();
+  const ids = pageIds.filter(id => Number.isSafeInteger(id));
+  if (!ids.length) return new Set();
   const rows = await asOtherReader(engine, () => engine.executeRaw<{ id: number | string }>(
     `SELECT p.id FROM pages p WHERE p.id=ANY($1::bigint[]) AND (${hiddenPageSql('p')} OR EXISTS (
        SELECT 1 FROM derivation_inputs d JOIN pages i ON i.id=(CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
         WHERE d.derived_table='pages' AND d.derived_id=p.id::text AND d.input_table='pages' AND ${hiddenPageSql('i')}))`,
-    [[...pageIds]]));
+    [ids]));
   return new Set(rows.map(row => Number(row.id)));
 }
 
@@ -73,7 +74,9 @@ export async function privateTranscripts(engine: BrainEngine, refs: readonly Tra
   });
   const files = refs.filter(ref => !ref.filePath.startsWith(CONVERSATION_PAGE_URI_PREFIX));
   if (files.length) {
-    const roots = await engine.executeRaw<{ id: string; local_path: string }>('SELECT id, local_path FROM sources WHERE local_path IS NOT NULL');
+    const roots = await engine.executeRaw<{ id: string; local_path: string }>(
+      `SELECT id, COALESCE(NULLIF(local_path, ''), CASE WHEN id = 'default' THEN $1::text END) AS local_path FROM sources
+        WHERE COALESCE(NULLIF(local_path, ''), CASE WHEN id = 'default' THEN $1::text END) IS NOT NULL`, [(await engine.getConfig('sync.repo_path'))?.trim() || null]);
     for (const { filePath } of files) for (const root of roots) {
       if (!isAbsolute(filePath) || !isAbsolute(root.local_path)) continue;
       const path = relative(resolve(root.local_path), resolve(filePath));
@@ -98,7 +101,7 @@ export async function privateTranscripts(engine: BrainEngine, refs: readonly Tra
     `SELECT p.slug, p.frontmatter->'transcript_import'->>'session_id' AS session,
             CASE WHEN EXISTS (SELECT 1 FROM unnest($1::int[]) AS n(bytes) WHERE octet_length(p.compiled_truth) BETWEEN n.bytes AND n.bytes + 64)
               THEN encode(sha256(convert_to(btrim(p.compiled_truth, E' \\n\\r\\t'), 'UTF8')), 'hex') END AS hash
-       FROM pages p WHERE p.type NOT IN ('atom', 'concept', 'event', 'question') AND ${hiddenPageSql('p')}`,
+       FROM pages p WHERE p.type NOT IN ('atom', 'event', 'question') AND NOT (p.type = 'concept' AND p.frontmatter ? 'synthesized_by') AND ${hiddenPageSql('p')}`,
     [[...new Set(open.flatMap(file => file.bodies.map(body => Buffer.byteLength(body, 'utf8'))))]]));
   const hashes = new Set(rows.flatMap(row => row.hash ? [row.hash] : []));
   const names = new Set(rows.map(row => sessionKey(row.slug.split('/').pop() ?? '')).filter(key => key.length >= NAME_KEY_MIN));
@@ -116,12 +119,34 @@ export async function privateTranscripts(engine: BrainEngine, refs: readonly Tra
   return closed;
 }
 
-/** Puts the private mark on stored pages of an unmanaged brain (a managed one publishes it with the page). */
+export interface ReflectionInput { id: number; rawSource: string | null }
+
+/** The reflections that not every reader gets, or whose source conversation is private now; a source that no longer exists says nothing. */
+export async function closedReflections(engine: BrainEngine, reflections: readonly ReflectionInput[]): Promise<Set<number>> {
+  const closed = await closedWithInputs(engine, reflections.map(r => r.id));
+  const sources = [...new Set(reflections.flatMap(r => r.rawSource && !closed.has(r.id) ? [r.rawSource] : []))];
+  const privateSources = await privateTranscripts(engine, sources.map(filePath => ({ filePath })), { missing: 'open' });
+  return new Set(reflections.flatMap(r => closed.has(r.id) || (r.rawSource && privateSources.has(r.rawSource)) ? [r.id] : []));
+}
+
+/** What a dream child writes from (SubagentHandlerData.made_from): read again at each write, since a page can be marked private while the child runs. */
+export interface MadeFrom { transcript?: string; reflections?: ReflectionInput[] }
+
+export async function madeFromPrivate(engine: BrainEngine, from: MadeFrom): Promise<boolean> {
+  if (from.transcript && (await privateTranscripts(engine, [{ filePath: from.transcript }], { missing: 'private' })).size) return true;
+  return !!from.reflections?.length && (await closedReflections(engine, from.reflections)).size > 0;
+}
+
+/** Puts the private mark on stored pages of an unmanaged brain (a managed one publishes it with the page). The page's earlier state stays as a version, so its file, which holds that state, takes the mark too. */
 export async function markPagesPrivate(engine: BrainEngine, refs: ReadonlyArray<{ slug: string; source_id: string }>, signal?: AbortSignal): Promise<void> {
   for (const { slug, source_id } of refs) {
     throwIfAborted(signal, '[dream] private mark');
-    await maintenanceTransaction(engine, tx => executeRawJsonb(tx,
-      `UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || $3::jsonb WHERE slug = $1 AND source_id = $2`, [slug, source_id], [PRIVATE_MARK]));
+    await maintenanceTransaction(engine, async tx => {
+      const open = await tx.executeRaw(`SELECT 1 FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL AND frontmatter->>'visibility' IS DISTINCT FROM 'private'`, [slug, source_id]);
+      if (!open.length) return;
+      await tx.createVersion(slug, { sourceId: source_id });
+      await executeRawJsonb(tx, `UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || $3::jsonb WHERE slug = $1 AND source_id = $2`, [slug, source_id], [PRIVATE_MARK]);
+    });
   }
 }
 

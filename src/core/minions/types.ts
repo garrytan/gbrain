@@ -1,5 +1,6 @@
 import { parseSubmissionAuthority, type SubmissionAuthority } from './submission-authority.ts';
 import { parseSpendAuthorization, type JobSpendContext, type SpendAuthorization } from './spend-record.ts';
+import type { MadeFrom } from '../cycle/dream-visibility.ts';
 import type { DoomLoopConfigSnapshot, DoomLoopDiagnostic } from './doom-loop.ts';
 /**
  * Minions — BullMQ-inspired Postgres-native job queue for GBrain.
@@ -659,9 +660,15 @@ export interface SubagentHandlerData {
   /**
    * The job writes from a page marked private, so every page it writes carries `visibility: private` from its first
    * write (cycle/dream-visibility.ts), and it appends no timeline entry to another page. Trusted field
-   * (PROTECTED_JOB_NAMES). Absent on jobs queued by older builds, whose outputs the submitting phase marks.
+   * (PROTECTED_JOB_NAMES).
    */
   private_output?: boolean;
+  /**
+   * What a dream child writes from. Each write checks it again, and once one of these pages is private the job writes as
+   * with `private_output`. Trusted field (PROTECTED_JOB_NAMES). A job queued by an older build without it is checked by
+   * its `dream_output.raw_source` or `corpus_source.raw_source`, and its outputs again by the submitting phase.
+   */
+  made_from?: MadeFrom;
   /**
    * #7850: the session-corpus file a dream synthesis child writes for, the corpus dir and the source incarnation discovery
    * resolved it to. The child resolves the file again (read-only) before any model call and refuses

@@ -30,7 +30,8 @@ import type { AuthInfo, Operation, OperationContext } from '../../operations.ts'
 import { paramDefToSchema } from '../../../mcp/tool-defs.ts';
 import { normalizeOptionalParams, validateParams } from '../../../mcp/validate-params.ts';
 import { validateSourceId } from '../../utils.ts';
-import type { ToolCtx, ToolDef } from '../types.ts';
+import type { SubagentHandlerData, ToolCtx, ToolDef } from '../types.ts';
+import type { MadeFrom } from '../../cycle/dream-visibility.ts';
 import { putPageRejection, rethrowWithCurrentRevision } from './put-page-result.ts';
 import { BRAIN_TOOL_ALLOWLIST } from './brain-tool-allowlist.ts';
 import { stagePutPage } from './staged-put-page.ts';
@@ -193,6 +194,15 @@ export interface BuildBrainToolsOpts {
   stageWrites?: boolean;
   /** Every page this job writes carries the private mark (SubagentHandlerData.private_output). */
   privateOutput?: boolean;
+  /** What this job writes from, checked again at each write (SubagentHandlerData.made_from). */
+  madeFrom?: MadeFrom;
+}
+
+/** The private-mark options of a trusted dream job; a delegated (remote-owned) job gets none. */
+export function privateMarkRule(data: SubagentHandlerData, delegated: unknown): Pick<BuildBrainToolsOpts, 'privateOutput' | 'madeFrom'> {
+  if (delegated) return {};
+  const transcript = data.dream_output?.raw_source ?? data.corpus_source?.raw_source;
+  return { privateOutput: data.private_output === true, madeFrom: data.made_from ?? (transcript ? { transcript } : undefined) };
 }
 
 interface OpContextDeps {
@@ -272,10 +282,14 @@ export function buildBrainPutPagesTool(opts: BuildBrainToolsOpts): ToolDef {
   return brainTool(operations.find(op => op.name === 'put_pages')!, opts);
 }
 
-/** Puts the private mark on every page a put_page or put_pages call writes. */
-async function markPrivate(opName: string, params: Record<string, unknown>): Promise<void> {
-  if (opName !== 'put_page' && opName !== 'put_pages') return;
-  const { withPrivateMark } = await import('../../cycle/dream-visibility.ts');
+const DREAM_WRITES = new Set(['put_page', 'put_pages', 'add_timeline_entry']);
+
+/** A write of a job that writes from a private page: its pages carry the private mark, and other pages get no timeline entry. */
+async function markPrivate(engine: BrainEngine, opName: string, params: Record<string, unknown>, opts: BuildBrainToolsOpts): Promise<void> {
+  if (!DREAM_WRITES.has(opName) || !(opts.privateOutput || opts.madeFrom)) return;
+  const { madeFromPrivate, withPrivateMark } = await import('../../cycle/dream-visibility.ts');
+  if (!opts.privateOutput && !await madeFromPrivate(engine, opts.madeFrom!)) return;
+  if (opName === 'add_timeline_entry') throw new Error('This job writes from a page that was marked private, so it adds no timeline entry to another page. Write the point on a page of its own with put_page, or leave it out.');
   if (opName === 'put_page') params.content = withPrivateMark(String(params.content));
   else params.pages = (params.pages as Array<Record<string, unknown>>).map(page => ({ ...page, content: withPrivateMark(String(page.content)) }));
 }
@@ -338,7 +352,7 @@ function brainTool(op: Operation, opts: BuildBrainToolsOpts): ToolDef {
       if (op.name === 'get_page' && params.include_content === true) params.content_only = true;
       const validationError = validateParams(op, params);
       if (validationError) throw new Error(`${toolName}: ${validationError}`);
-      if (opts.privateOutput) await markPrivate(op.name, params);
+      await markPrivate(ctx.engine, op.name, params, opts);
       const write = op.name === 'put_page' && opts.stageWrites ? stagePutPage : op.handler;
       const run = (c: typeof opCtx = opCtx) => op.name === 'put_page'
         ? write(c, params).catch(e => rethrowWithCurrentRevision(ctx.engine, c.sourceId ?? 'default', params.slug, e))

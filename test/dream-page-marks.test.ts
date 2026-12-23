@@ -5,13 +5,15 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runPhaseSynthesize } from '../src/core/cycle/synthesize.ts';
 import { runPhasePatterns } from '../src/core/cycle/patterns.ts';
+import { privateTranscripts } from '../src/core/cycle/dream-visibility.ts';
+import { buildBrainTools, privateMarkRule } from '../src/core/minions/tools/brain-allowlist.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { __setMaintenanceWriteWaitForTests } from '../src/core/persistence/maintenance-wait.ts';
@@ -238,6 +240,74 @@ for (const managed of [false, true]) describe(managed ? 'managed' : 'unmanaged',
     });
   }, 240_000);
 
+  test('a member connection and a private link candidate: the next run still passes', async () => {
+    await fixture(managed, async f => {
+      await putPage(f, 'people/hidden-example', `${header({ title: 'Hidden Example', type: 'person', visibility: 'private' })}Hidden Example plans a move.`);
+      writeFileSync(join(f.corpus, 'plain.txt'), `${header({ title: 'Plain' })}${talk('zebraagain')}`);
+      freezeCorpusSessions(f.corpus, f.sourceId);
+    }, async f => {
+      await f.engine.setConfig(STDIO_MEMBER_KEY, 'bob-example');
+      stubSynthesis();
+      for (let run = 0; run < 2; run++) {
+        expect((await synthesize(f)).status).not.toBe('fail');
+        await expectMark(f, 'zebraagain', true);
+      }
+    }, { 'dream.synthesize.link_manifest': 'true' });
+  }, 240_000);
+
+  test('a private page of any stored type, and a checkout known only by sync.repo_path, close the file that belongs to them', async () => {
+    const session = randomUUID();
+    await fixture(managed, async f => {
+      await putPage(f, 'exports/board-call', `${header({ title: 'Board call', type: 'concept', visibility: 'private', transcript_import: { harness: 'codex', session_id: session, version: 1, part: 1, of: 1 } })}Minutes.`);
+      writeFileSync(join(f.corpus, `${session}.txt`), `[user]\n${talk('zebraconcept')}`);
+      freezeCorpusSessions(f.corpus, f.sourceId);
+    }, async f => {
+      stubSynthesis();
+      expect((await synthesize(f)).status).toBe('ok');
+      await expectMark(f, 'zebraconcept', true);
+      if (managed) return;
+      const before = (await f.engine.executeRaw<{ local_path: string | null }>("SELECT local_path FROM sources WHERE id='default'"))[0]!.local_path;
+      await f.engine.executeRaw("UPDATE sources SET local_path=NULL WHERE id='default'");
+      await f.engine.setConfig('sync.repo_path', f.root);
+      try {
+        await f.engine.putPage('meetings/sync', { type: 'meeting', title: 'Sync', compiled_truth: 'Minutes.', timeline: '', frontmatter: { visibility: 'private' } } as never, { sourceId: 'default' });
+        const file = join(f.root, 'meetings', 'sync.md');
+        expect([...await privateTranscripts(f.engine, [{ filePath: file, content: talk('zebrarepo') }], { missing: 'private' })]).toEqual([file]);
+      } finally {
+        await f.engine.executeRaw("DELETE FROM pages WHERE source_id='default' AND slug='meetings/sync'");
+        await f.engine.executeRaw("DELETE FROM config WHERE key='sync.repo_path'");
+        await f.engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [before]);
+      }
+    });
+  }, 240_000);
+
+  test('marked private while the child runs and stopped right after it wrote: the page was private from its first write', async () => {
+    await fixture(managed, f => chat(f, 'conversations/closed', 'zebrarace'), async f => {
+      stubSynthesis(async () => { await mark(f, 'conversations/closed', { visibility: 'private' }); });
+      const controller = new AbortController();
+      const stopped = await runPhaseSynthesize(f.engine, { brainDir: f.root, sourceId: f.sourceId, dryRun: false, signal: controller.signal,
+        yieldDuringPhase: async () => { if ((await outputs(f)).length) controller.abort(); } });
+      expect(stopped.status).toBe('fail');
+      await expectMark(f, 'zebrarace', true);
+      await disposePersistenceConsumer(f.engine);
+      expect((await synthesize(f)).status).toBe('ok');
+      await expectMark(f, 'zebrarace', true);
+    });
+  }, 240_000);
+
+  test('a job of an older build, known only by its transcript, saves its page private', async () => {
+    await fixture(managed, f => chat(f, 'conversations/closed', 'zebraolderjob', { visibility: 'private' }), async f => {
+      const raw_source = `gbrain-page://${f.sourceId}/conversations/closed`;
+      const tools = buildBrainTools({ subagentId: 1, engine: f.engine, config: { engine: f.engine.kind } as never, sourceId: f.sourceId,
+        allowedSlugPrefixes: ['wiki/personal/reflections/*', 'people/*'], ...privateMarkRule({ prompt: '', dream_output: { raw_source } } as never, null) });
+      const call = (name: string, input: Record<string, unknown>) => tools.find(t => t.name === name)!.execute(input, { engine: f.engine, jobId: 1, remote: true } as never);
+      const page = { slug: 'wiki/personal/reflections/older-job', content: `${header({ title: 'Older', type: 'note', visibility: 'world' })}A lasting thought about zebraolderjob.` };
+      await call('brain_put_page', page);
+      await expectMark(f, 'zebraolderjob', true);
+      await expect(call('brain_add_timeline_entry', { slug: 'people/example', date: '2026-10-07', summary: 'zebraolderjob moved' })).rejects.toThrow('marked private');
+    });
+  }, 240_000);
+
   test('patterns are made from open reflections; one marked private during the run makes its pattern private', async () => {
     const prompts: string[] = [];
     let during: () => Promise<void> = async () => {};
@@ -275,6 +345,35 @@ for (const managed of [false, true]) describe(managed ? 'managed' : 'unmanaged',
       expect((await patterns()).status).toBe('ok');
       expect((await outputs(f, 'wiki/personal/patterns/')).find(p => p.slug.endsWith('zebrasecond'))?.visibility).toBe('private');
       expect(await othersRead(f, 'theme zebrasecond')).toBe(false);
+    });
+  }, 240_000);
+
+  test('a page already saved open for everyone takes the mark in the database and in its file; other pages get no line from it', async () => {
+    await fixture(managed, async f => {
+      await putPage(f, 'wiki/personal/reflections/open', `${header({ title: 'Open', type: 'note' })}A lasting thought about zebraopen.`);
+      await putPage(f, 'wiki/personal/patterns/theme', `${header({ title: 'Theme', type: 'note', visibility: 'world' })}An earlier theme.`);
+      await putPage(f, 'wiki/people/alice-example', `${header({ title: 'Alice', type: 'person' })}Alice.`);
+    }, async f => {
+      let turn = 0;
+      const answers: string[] = [];
+      const revision = (await f.engine.readPageSnapshot('wiki/personal/patterns/theme', { sourceId: f.sourceId }))!.revision;
+      const calls = [{ toolName: 'brain_put_page', input: { slug: 'wiki/personal/patterns/theme', expected_revision: revision, content: `${header({ title: 'Theme', type: 'note', visibility: 'world' })}A lasting thought, theme zebratheme, in [[wiki/personal/reflections/open]].` } },
+        { toolName: 'brain_add_timeline_entry', input: { slug: 'wiki/people/alice-example', date: '2026-10-07', summary: 'zebraline: a lasting thought' } }];
+      __setChatTransportForTests(async opts => {
+        answers.push(JSON.stringify(opts.messages?.at(-1) ?? ''));
+        const next = calls[turn++];
+        if (turn === 2) await mark(f, 'wiki/personal/reflections/open', { visibility: 'private' });
+        return { text: next ? '' : 'Saved.', blocks: next ? [{ type: 'tool-call', toolCallId: `t-${turn}`, ...next }] : [{ type: 'text', text: 'Saved.' }],
+          stopReason: next ? 'tool_calls' : 'end', usage, model: opts.model!, providerId: 'anthropic' };
+      });
+      expect((await runPhasePatterns(f.engine, { brainDir: f.root, sourceId: f.sourceId, dryRun: false, once: true, cycleDate: '2026-10-07' })).status).toBe('ok');
+      expect(answers.join('')).toContain('marked private');
+      expect(await othersRead(f, 'zebraline')).toBe(false);
+      expect(await othersRead(f, 'zebratheme')).toBe(false);
+      expect((await outputs(f, 'wiki/personal/patterns/')).map(p => p.visibility)).toEqual(['private']);
+      const file = readFileSync(join(f.root, 'wiki/personal/patterns/theme.md'), 'utf8');
+      expect(file).toContain('visibility: private');
+      expect(file).not.toContain('visibility: world');
     });
   }, 240_000);
 });
