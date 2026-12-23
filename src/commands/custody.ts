@@ -46,7 +46,7 @@ import { editCredential, type EditInput } from '../core/custody/edit.ts';
 import { BESIDE_EDITOR, openInEditor, runBesideEditor } from '../core/custody/edit-session.ts';
 import { pickEditor } from '../core/custody/editor.ts';
 import { swapIsReadable } from '../core/custody/memory-folder.ts';
-import { countSignIns, sealAll, sealAndUpload, type Upkeep } from '../core/custody/upkeep.ts';
+import { countSignIns, sealAll, sealAndUpload, uploadIfOn, type Upkeep } from '../core/custody/upkeep.ts';
 import { selfInvocation } from './upgrade-restart.ts';
 import { ownerWriteAgentMarker, promptLineStderr, readHidden, readStdinBounded } from '../core/interaction.ts';
 
@@ -222,7 +222,7 @@ interface Reply { result: Result; text: string[]; exit?: number }
 async function autoUpload(run: Run): Promise<Notice[]> {
   const dirs = custodyDirs();
   if (stopAsked() || !readState(dirs).auto_backup) return [];
-  try { const how = await upkeepOf(run); if (!how.target) return []; const done = await backupStore(dirs, { target: how.target }, how.signIns, how.reserved); return [...(done.note ? [{ code: 'custody_backup_location_unknown', message: done.note }] : []), ...(done.omitted.length ? [{ code: 'custody_backup_incomplete', message: 'The backup was uploaded, but something was left out.', ids: done.omitted.map(item => item.id) }] : [])]; }
+  try { const how = await upkeepOf(run); if (!how.target) return []; const done = await uploadIfOn({ ...how, automatic: true }); if (!done) return []; return [...(done.note ? [{ code: 'custody_backup_location_unknown', message: done.note }] : []), ...(done.omitted.length ? [{ code: 'custody_backup_incomplete', message: 'The backup was uploaded, but something was left out.', ids: done.omitted.map(item => item.id) }] : [])]; }
   catch (error) { return [{ code: 'custody_backup_failed', message: `The change is saved here, but the backup did not complete (${isCustodyError(error) ? error.custodyCode : 'custody_storage_error'}).` }]; }
 }
 
@@ -249,23 +249,24 @@ const olderVersions = (older: readonly Older[], source: string, written = false)
 ];
 const HOME_COPY = 'A copy of .gbrain alone opens nothing. A copy of your whole home folder also holds the machine key, so it can open the credentials.';
 
-/** The folders that hold pages. A file for programs may not be in one. */
-async function brainFolders({ deps }: Pick<Run, 'deps'>): Promise<{ known: string[]; notices: Notice[] }> {
+/** The folders that hold pages. A file for programs may not be in one, and `source` is one that is about to be recorded. */
+async function brainFolders({ deps }: Pick<Run, 'deps'>, source: string | null = null): Promise<{ known: string[]; notices: Notice[] }> {
   const { credentials } = storeStatus(custodyDirs()) === 'present' ? readState(custodyDirs()) : { credentials: [] };
-  if (!credentials.some(entry => entry.current.described_path !== null)) return { known: [], notices: [] };
+  if (source === null && !credentials.some(entry => entry.current.described_path !== null)) return { known: [], notices: [] };
   const known = await knownSources(deps.openEngine ?? null);
   return known ? { known, notices: [] } : { known: [], notices: [{ code: 'custody_sources_unknown', message: 'gbrain could not read the list of brain folders just now, so it did not check whether a native file is inside one.' }] };
 }
 
 const upkeepOf = async (run: Run, target?: StoreTarget | null): Promise<Upkeep> => {
   const dirs = custodyDirs(), { known } = await brainFolders(run);
-  return { dirs, target: target === undefined ? await run.target() : target, reserved: state => reservedIfKnown(dirs, state, known), signIns: await countSignIns() };
+  return { dirs, target: target === undefined ? await run.target() : target, reserved: state => reservedIfKnown(dirs, state, known), signIns: await countSignIns(), automatic: false };
 };
 /** What was stored, and what the owner still has to do for the rest. */
 const sealNotices = (report: SealReport, storage: string | null): Notice[] => [
   ...(report.blocked.some(item => item.reason === 'older_version_unprotected') ? [blockedNotice(readState(custodyDirs()), report.blocked.filter(item => item.reason === 'older_version_unprotected').map(item => item.id), storage)] : []),
   ...(report.blocked.some(item => item.reason === 'store_full') ? [{ code: 'custody_store_full', message: `The new bytes of these would pass a limit of the store: ${report.blocked.filter(item => item.reason === 'store_full').map(item => item.id).join(', ')}. Preview gbrain custody remove for a credential that the owner no longer needs, then run gbrain custody reload.` }] : []),
   ...report.unusable.map(unusableNotice),
+  ...(report.damaged.length ? [{ code: 'custody_entry_damaged', message: `The encrypted copies of these are missing or altered, so they are not compared with their files: ${report.damaged.join(', ')}. Keep the files and every backup, and run gbrain custody doctor.`, ids: report.damaged }] : []),
 ];
 const saysSealed = ({ sealed }: SealReport): string[] => sealed.length ? [`Stored the new bytes of ${sealed.join(', ')}. The version before stays as the older one.`] : [];
 
@@ -398,7 +399,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     readState(custodyDirs());
     const file = from === null ? null : readInputFile(resolve(from), type);
     const bytes = file ? file.bytes : await (run.deps.stdin ?? (() => readStdin(1_048_577)))();
-    const dirs = custodyDirs(), source = parsed.value('source'), folders = await brainFolders(run);
+    const dirs = custodyDirs(), source = parsed.value('source'), folders = await brainFolders(run, source);
     const done = await putCredential(dirs, {
       source, reserved: state => reservedPlaces(dirs, state, folders.known),
       id, type, bytes, file, remote: parsed.value('remote'), filename: parsed.value('filename') ?? (file ? file.path.split('/').at(-1)! : null),
@@ -409,7 +410,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const state = readState(dirs);
     const record = state.credentials.find(entry => entry.id === id)?.current;
     const entry = record ? summaryOf(state, record, await storageOf(run)) : done.entry;
-    const notices = [...uploaded, ...(record ? await safetyNotices(state, record, await storageOf(run)) : done.notices), ...(imported ? [{ code: 'custody_file_in_source', message: 'That file is inside a folder that gbrain imports as pages, so its text may already be a page in the brain, in the folder\'s Git history and in earlier backups. Encrypting this copy does not change those. Move the file out of the folder, then look for the page with gbrain find.' }] : [])];
+    const notices = [...(source === null ? [] : folders.notices), ...uploaded, ...(record ? await safetyNotices(state, record, await storageOf(run)) : done.notices), ...(imported ? [{ code: 'custody_file_in_source', message: 'That file is inside a folder that gbrain imports as pages, so its text may already be a page in the brain, in the folder\'s Git history and in earlier backups. Encrypting this copy does not change those. Move the file out of the folder, then look for the page with gbrain find.' }] : [])];
     return { result: { ok: true, entry, replaced: done.replaced, recovery_id: done.recovery_id, notices }, text: [`${done.replaced ? 'Replaced' : 'Stored'} ${id} (${entry.size} bytes), encrypted. Recovery key: ${done.recovery_id}.`, ...(file ? ['The source file was not changed. It is still readable as it is.'] : []), ...say(notices)] };
   },
 
@@ -518,17 +519,18 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     if (out === null) { const { sealed, done } = await sealAndUpload(await upkeepOf(run, target)); return backupReply(done, sealed, countedPlace(target)); }
     const to = { out: resolve(out), rules: await rulesFor(run, false), storage: await storageOf(run) };
     if (checkDestination(to.out, 'backup', { ...to.rules, keyFiles: readState(dirs).recovery.known_key_files.map(file => file.path) }).existing) throw custodyError('custody_destination_exists', 'A file already exists where the backup would go.');
-    const how = await upkeepOf(run, await run.target().catch(() => null)), sealed = await sealAll(how, false);
+    const how = await upkeepOf(run, await run.target().catch(() => null)), sealed = await sealAll(how, () => false);
     return backupReply(await backupStore(dirs, to, how.signIns, how.reserved), sealed, to.storage);
   },
 
   async reload(run) {
-    const how = await upkeepOf(run, await run.target().catch(() => null)), { auto_backup } = readState(how.dirs), storage = countedPlace(how.target);
-    const report = await sealAll(how, auto_backup && how.target !== null);
+    const how = { ...await upkeepOf(run, await run.target().catch(() => null)), automatic: true }, storage = countedPlace(how.target);
+    const { uploaded: _, ...report } = await sealAll(how, () => true);
     const uploaded = report.sealed.length > 0 ? await autoUpload(run) : [], notices = [...sealNotices(report, storage), ...uploaded];
     const result = { ...report, notices };
     if (report.unusable.length > 0) throw custodyError('custody_descriptor_invalid', `gbrain could not read the native file of ${report.unusable.map(item => item.id).join(', ')}, so what is stored may be older.`, { changed: report.sealed.length > 0 ? 'partial' : 'nothing', next: notices.map(notice => notice.message).join(' '), detail: result });
     if (report.blocked.length > 0) throw custodyError('custody_unprotected_loss', 'The newest bytes of a file could not be stored yet.', { reason: 'seal_blocked', changed: report.sealed.length > 0 ? 'partial' : 'nothing', next: notices.map(notice => notice.message).join(' '), detail: result });
+    if (report.damaged.length > 0) throw custodyError('custody_entry_damaged', `The encrypted copy of ${report.damaged.join(', ')} is missing or altered, so gbrain can't tell whether its file changed and stored nothing new for it.`, { changed: report.sealed.length > 0 ? 'partial' : 'nothing', next: notices.map(notice => notice.message).join(' '), detail: result });
     return { result: { ok: true, ...result }, text: [...(report.sealed.length > 0 ? saysSealed(report) : ['Every native file is stored as it is.']), ...say(notices)] };
   },
 

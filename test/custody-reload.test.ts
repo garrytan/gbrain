@@ -180,6 +180,36 @@ describe('gbrain custody reload', () => {
     expect(await every(m, 'demo', key)).toEqual(['the first value']);
   });
 
+  test('a file that changes while the backup is sent is sent again, or named as not in it', async () => {
+    const { m, key, store, on } = await proven('demo', 'value A');
+    let count = 0;
+    const change = (again: boolean) => async (): Promise<void> => { renew(m, 'demo', `value ${++count}`); if (again) store.before = change(true); };
+    store.before = change(false);
+    const done = await m.run(['backup', '--to-storage'], on);
+    expect([done.exit, done.json.all_protected, codes(done)]).toEqual([0, false, []]);
+    expect(done.json.not_protected).toEqual([{ id: 'demo', reason: 'custody_native_changed' }]);
+    const newest = store.objects.get(done.json.object)!, n = await restored(newest, key);
+    expect(n.state().unverified.map((row: { size: number }) => row.size)).toHaveLength(2);
+
+    store.before = change(true);
+    const never = await m.run(['backup', '--to-storage'], on);
+    expect([never.exit, never.json.code, never.json.all_protected]).toEqual([1, 'custody_backup_incomplete', false]);
+    expect(never.json.omitted).toEqual([{ id: 'demo', version_id: null, reason: 'changed_during_backup' }]);
+    store.before = undefined;
+    expect((await strict(m, on)).json.unprotected).toEqual([{ id: 'demo', reason: 'custody_native_changed' }]);
+    expect((await m.run(['reload'], on)).exit).toBe(0);
+    expect((await m.run(['backup', '--to-storage'], on)).json.all_protected).toBe(true);
+  });
+
+  test('a damaged encrypted copy is named, and neither replaced nor called stored', async () => {
+    const { m } = await set('demo', 'value A'), sealed = join(m.creds, 'demo.yaml.age');
+    await add(m, 'good', 'value A'); renew(m, 'demo', 'value B'); renew(m, 'good', 'value B');
+    writeFileSync(sealed, 'damaged');
+    const done = await m.run(['reload']), text = await m.text(['reload']);
+    expect([done.exit, done.json.code, done.json.sealed, done.json.damaged]).toEqual([1, 'custody_entry_damaged', ['good'], ['demo']]);
+    expect([text.exit, `${text.out}${text.err}`.includes('stored as it is'), readFileSync(sealed, 'utf8'), readFileSync(at(m, 'demo'), 'utf8')]).toEqual([1, false, 'damaged', 'value B']);
+  });
+
   test('when the newest bytes would make a backup too large, they are left out and named', async () => {
     const { m } = await set('demo', 'value A');
     renew(m, 'demo', 'value B'); await m.run(['reload']);
@@ -256,6 +286,46 @@ describe('the maintenance pass', () => {
     for (const receipt of state.receipts) receipt.at = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
     writeFileSync(record, JSON.stringify(state), { mode: 0o600 });
     expect([await upkeep(m, store), uploads(store)]).toEqual([{ custody_uploaded_count: 2 }, before + 1]);
+  });
+
+  test('renewals on the same day wait for the next one, and no version goes for it', async () => {
+    const config = (token: string): string => `[synthetic]\ntype = drive\ntoken = ${token}\n`;
+    const { m, key, store, on } = await proven('demo', config('one'), ['--type', 'rclone_config', '--remote', 'synthetic']), before = uploads(store);
+    const answers = [];
+    for (const token of ['two', 'three', 'four', 'five']) { renew(m, 'demo', config(token)); answers.push(await upkeep(m, store)); }
+    expect([answers, uploads(store)]).toEqual([[{ custody_sealed_count: 1 }, { custody_sealed_count: 1 }, { custody_blocked_count: 1 }, { custody_blocked_count: 1 }], before]);
+    expect(await every(m, 'demo', key)).toEqual([config('three'), config('two')]);
+    // A day later one upload carries the newest token too and frees the way for it.
+    const record = join(m.custody, 'state.json'), state = m.state();
+    for (const receipt of state.receipts) receipt.at = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+    writeFileSync(record, JSON.stringify(state), { mode: 0o600 });
+    expect([await upkeep(m, store), uploads(store)]).toEqual([{ custody_sealed_count: 1, custody_uploaded_count: 3 }, before + 1]);
+    expect(await every(m, 'demo', key)).toEqual([config('five'), config('three')]);
+    // Another type never waits.
+    await add(m, 'other', 'value A', [], on); renew(m, 'other', 'value B'); await upkeep(m, store);
+    const soon = uploads(store); renew(m, 'other', 'value C');
+    expect([await upkeep(m, store), uploads(store) - soon]).toEqual([{ custody_sealed_count: 1, custody_uploaded_count: expect.any(Number) }, 1]);
+  });
+
+  test('starts no upload once automatic backup is off, however late that was', async () => {
+    const { m, store } = await proven('demo', 'value A'), before = uploads(store), off = async (): Promise<void> => { expect((await m.run(['auto-backup', 'off'])).exit).toBe(0); };
+    renew(m, 'demo', 'value B');
+    expect(await withEnv(m.env, () => custodyUpkeep(engine, async () => { await off(); return store.target; }))).toEqual({ custody_sealed_count: 1 });
+    expect(uploads(store)).toBe(before);
+    // The one that would free an older version, and the ones after a change.
+    for (const [value, count] of [['value C', { custody_sealed_count: 1 }], ['value D', { custody_blocked_count: 1 }]] as const) {
+      await m.run(['auto-backup', 'on']); renew(m, 'demo', value);
+      expect(await withEnv(m.env, () => custodyUpkeep(engine, async () => { await off(); return store.target; }))).toEqual({ ...count });
+    }
+    expect(uploads(store)).toBe(before);
+    // An upload that is under way ends. The second one, for what changed meanwhile, doesn't start.
+    await m.run(['auto-backup', 'on']);
+    store.before = async () => { await add(m, 'meanwhile', 'value'); await off(); };
+    expect((await m.run(['put', 'more', '--type', 'secret_file', '--stdin'], { ...piped('value'), target: store.target })).exit).toBe(0);
+    expect(uploads(store)).toBe(before + 1);
+    // The owner's own request still works.
+    expect((await m.run(['backup', '--to-storage'], { target: store.target })).exit).toBe(0);
+    expect(uploads(store)).toBeGreaterThan(before + 1);
   });
 
   test('uploads nothing while automatic backup is off, and names a failure without stopping the phase', async () => {

@@ -145,7 +145,9 @@ function parsePolicy(text: string): { credsDir: string | null; grants: Grant[] }
     if (item.expires_at !== undefined) {
       if (typeof item.expires_at !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/.test(item.expires_at)) throw new PolicyError('bad_expiry', line);
       expiresAt = Date.parse(item.expires_at);
-      if (!Number.isFinite(expiresAt)) throw new PolicyError('bad_expiry', line);
+      // A day that its month doesn't have would otherwise count as one in the next month.
+      const [year, month, day] = item.expires_at.slice(0, 10).split('-').map(Number) as [number, number, number];
+      if (!Number.isFinite(expiresAt) || day > new Date(Date.UTC(year, month, 0)).getUTCDate()) throw new PolicyError('bad_expiry', line);
     }
     return { principal: item.principal, credentials, actions: item.actions as Action[], expiresAt };
   });
