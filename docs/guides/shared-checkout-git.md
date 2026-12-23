@@ -310,7 +310,7 @@ a sync), then rerun the untrack. A plain commit, and an untrack in a checkout wi
 brain. A file is matched by its path under the declared directory, whatever its extension, with three extra checks:
 
 - A Markdown page file also needs its page slug under a declared directory, because sync keeps a page by its slug
-  (a folder spelled `Spaced Example/` gives slugs under `spaced-example/`; declare that spelling too). A source rooted
+  (a folder declared as `Spaced Example/` covers its slugs under `spaced-example/`). A source rooted
   in a folder whose slugs start at the repository's top (`slug_root_mode: git-root`) keeps that folder in each slug,
   so the refusal asks you to declare `brain/<dir>/` as well.
 - A code-extension file (`.json`, `.ts`, `.yml` and the rest of sync's code list) is a page with a flattened slug on a
@@ -330,7 +330,7 @@ The database row is canonical there, so every admitted page stays live with its 
 `untrack_not_db_only` with the index as it was, and the fix names what is missing for each file: declare the folder
 (add it under `storage.db_only` in the `gbrain.yml` the refusal names and its `<dir>/` line to `.gitignore`, commit
 both with `gbrain git commit-push -m <msg> -- <that gbrain.yml> .gitignore`), add only the `.gitignore` line, declare
-the slug spelling, keep the code-file pages tracked, or free the brain and rerun. `--dry-run --untrack` makes the same checks, the brain read included,
+the slug spelling (or rename a folder whose name slugs leave out, such as `★/`), keep the code-file pages tracked, or free the brain and rerun. `--dry-run --untrack` makes the same checks, the brain read included,
 and lists the files the real run removes. The commit stays local, like every commit-push there; the owner's next Git
 publish, or `gbrain git commit-push --push-only --keep-checkout`, publishes it.
 

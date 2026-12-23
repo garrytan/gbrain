@@ -1,11 +1,14 @@
 /** Post-sync `.gitignore` management for db_only directories. */
 import { assertManagedFilesystemWrite } from '../../core/persistence/filesystem-guard.ts';
-import { existsSync, readFileSync, writeFileSync, statSync } from 'fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync, statSync } from 'fs';
 import { join } from 'path';
 import { serr } from '../../core/console-prefix.ts';
-import { loadStorageConfig, findDbOnlyCollisions } from '../../core/storage-config.ts';
+import { loadStorageConfig, findDbOnlyCollisions, slugFolder } from '../../core/storage-config.ts';
 import { getConfiguredCollectorOutputs } from '../integrations.ts';
 import { discoverGitRoot } from '../../core/sync-git.ts';
+import { git } from '../../core/git/git-run.ts';
+import { literalPathspecs } from '../../core/git-env.ts';
+import { slugifySegment } from '../../core/sync.ts';
 
 /**
  * #753/#774: `.gitignore` must be managed at the git ROOT — when a source's
@@ -17,17 +20,57 @@ import { discoverGitRoot } from '../../core/sync-git.ts';
 export function manageGitignoreAtGitRoot(path: string, engineKind?: 'pglite' | 'postgres' | 'rust'): void {
   let root = path;
   try { root = discoverGitRoot(path); } catch { /* best-effort */ }
-  try { manageGitignore(root, engineKind); }
+  try { manageGitignore(root, engineKind); warnAboutStorageFolders(path); }
   catch (error) {
     // Managed sync already committed through its canonical owner. Ancillary
     // legacy housekeeping must neither write outside that journal nor turn
     // the completed sync into a failure before its JSON acknowledgment.
     if (error instanceof Error && 'code' in error && error.code === 'writer_coordinator_required') {
       serr('[sync] Skipped automatic .gitignore maintenance for the managed worktree.');
+      warnAboutStorageFolders(path);
       return;
     }
     throw error;
   }
+}
+
+/** The folders on disk that hold a declared directory's pages: of its name, or with a name that gives the same slugs. A symbolic link isn't one. */
+function foldersOnDisk(root: string, dir: string): string[] {
+  let found = [''];
+  for (const part of dir.split('/').filter(Boolean)) {
+    const slug = slugifySegment(part);
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- root is the operator-configured local sync repo and `base` is built from names this loop listed under it; listing only
+    found = found.flatMap(base => readdirSync(join(root, base), { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && (entry.name === part || (slug !== '' && slugifySegment(entry.name) === slug))).map(entry => `${base}${entry.name}/`));
+  }
+  return found;
+}
+
+/** Git's own answer on each folder on disk that holds pages of a db_only folder of the source's own gbrain.yml: whether it is ignored, and which of its files are in Git. Only reports; the owner decides. */
+export function warnAboutStorageFolders(root: string): void {
+  if (process.env.GBRAIN_NO_GITIGNORE === '1') return;
+  try {
+    const declared = new Map((loadStorageConfig(root)?.db_only ?? []).flatMap(dir => foldersOnDisk(root, dir).map(folder => [folder, dir] as const)));
+    if (!declared.size) return;
+    const open = [...declared].filter(([folder]) => {
+      const probes = [`./${folder}gbrain-check`, `./${folder}gbrain-check.md`];
+      const answer = git(root, ['check-ignore', '--no-index', '-z', '--stdin'], { input: probes.map(probe => `${probe}\0`).join('') });
+      return (answer.code === 0 || answer.code === 1) && probes.some(probe => !answer.stdout.split('\0').includes(probe));
+    }).map(([folder, dir]) => (folder === dir ? folder : `${folder} (${dir} in gbrain.yml)`));
+    if (open.length) serr(`[sync] WARNING: Git does not ignore ${open.join(', ')}, listed under storage.db_only in gbrain.yml, so new files there can be committed. Add the folder to .gitignore and check it with: git check-ignore -v -- '<folder>/x'`);
+    const tracked = git(root, ['ls-files', '-z', '--', ...literalPathspecs([...declared.keys()])]).stdout.split('\0').filter(Boolean);
+    if (tracked.length) serr(`[sync] WARNING: ${tracked.length} file(s) in storage.db_only folders are in Git, for example ${tracked[0]}: whoever can read the repository can read them. gbrain changed nothing. To take them out of the next commit: gbrain git commit-push --untrack -m <msg> -- <folder>. Earlier commits keep them.`);
+  } catch { // silent-read-ok: a report only; an unreadable gbrain.yml has its own message
+  }
+}
+
+/**
+ * A db_only folder as a .gitignore line. #10102: a pattern without an inner slash matches at every depth (`decisions/` also
+ * ignores docs/decisions/), so a single-segment dir is anchored to the root. `[`, `]`, `*`, `?` and `\\` stand for themselves.
+ */
+function ignoreLine(dir: string): string {
+  const line = dir.replace(/[\\[\]*?]/g, '\\$&');
+  return dir.replace(/\/+$/, '').includes('/') && !/^[#!]/.test(dir) ? line : `/${line}`;
 }
 
 /**
@@ -164,10 +207,11 @@ export function manageGitignore(
   const existingLines = new Set(gitignoreContent.split('\n').map((line) => line.trim()));
   const linesToAdd: string[] = [];
 
-  for (const dir of storageConfig.db_only) {
-    // #10102: a pattern without an inner slash matches at every depth (`decisions/` also ignores docs/decisions/), so a single-segment dir is anchored to the root.
-    const entry = dir.replace(/\/+$/, '').includes('/') ? dir : `/${dir}`;
-    if (!existingLines.has(dir) && !existingLines.has(`/${dir}`) && !existingLines.has(entry)) {
+  // gbrain saves a new page of `Meeting Notes/` in `meeting-notes/`, so both names are kept out of Git.
+  for (const dir of new Set(storageConfig.db_only.flatMap(dir => [dir, slugFolder(dir) ?? dir]))) {
+    const entry = ignoreLine(dir);
+    const other = entry.startsWith('/') ? entry.slice(1) : `/${entry}`;
+    if (!existingLines.has(entry) && (/^[#!]/.test(other) || !existingLines.has(other))) {
       linesToAdd.push(entry);
     }
   }

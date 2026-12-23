@@ -1,5 +1,6 @@
 import { readFileSync, existsSync } from 'fs';
 import { join } from 'path';
+import { slugifyPath } from './sync.ts';
 
 /**
  * Storage tier configuration loaded from gbrain.yml.
@@ -69,10 +70,27 @@ type RawStorage = {
  */
 function parseFlowList(text: string): string[] | null {
   const flow = /^\[(.*)\]$/.exec(text);
-  if (!flow || /[[\]]/.test(flow[1]!)) return null;
-  const tokens = [...flow[1]!.matchAll(/\s*("[^"]*"|'[^']*'|[^,]*)\s*(?:,|$)/g)].map((m) => m[1]!.trim());
+  if (!flow || /[[\]]/.test(flow[1]!.replace(new RegExp(QUOTED, 'g'), ''))) return null;
+  const tokens = [...flow[1]!.matchAll(new RegExp(`\\s*(${QUOTED}|[^,]*)\\s*(?:,|$)`, 'g'))].map((m) => m[1]!.trim());
   if (tokens.some((token) => !/^["']/.test(token) && /\s/.test(token))) return null;
-  return tokens.map((token) => token.replace(/^["']|["']$/g, '')).filter(Boolean);
+  return tokens.map(unquoted).filter(Boolean);
+}
+
+/** A quoted YAML value, as regular expression source: `''` in single quotes and `\"` in double quotes don't end it. */
+const QUOTED = `"(?:[^"\\\\]|\\\\.)*"|'(?:[^']|'')*'`;
+
+/** A list value without its quotes, and with its escaped quotes read (`'Team''s Notes/'`). */
+function unquoted(value: string): string {
+  if (/^'.*'$/.test(value)) return value.slice(1, -1).replace(/''/g, "'");
+  if (/^".*"$/.test(value)) return value.slice(1, -1).replace(/\\(["\\])/g, '$1');
+  return value.replace(/^["']|["']$/g, '');
+}
+
+/** `line` without its comment. As in YAML, a `#` inside a quoted value (`"Plans #2/"`) belongs to the value. */
+function withoutComment(line: string): string {
+  const parts = new RegExp(`(^|[-:,[]\\s*)(${QUOTED})|(^|\\s)#.*$`, 'g');
+  for (let part = parts.exec(line); part; part = parts.exec(line)) if (part[2] === undefined) return line.slice(0, part.index).trimEnd();
+  return line;
 }
 
 function parseStorageYaml(content: string, unknown: string[] = []): RawStorage | null {
@@ -84,8 +102,7 @@ function parseStorageYaml(content: string, unknown: string[] = []): RawStorage |
   let sawStorage = false;
 
   for (const line of lines) {
-    // Strip comments. Conservative: drop trailing `# ...` and full-line `#`.
-    const noComment = line.replace(/\s+#.*$/, '').replace(/^#.*$/, '');
+    const noComment = withoutComment(line);
     if (noComment.trim() === '') continue;
 
     // Top-level key (no leading whitespace).
@@ -110,7 +127,7 @@ function parseStorageYaml(content: string, unknown: string[] = []): RawStorage |
 
     if (indented.startsWith('-')) {
       if (!currentList) continue;
-      const value = indented.slice(1).trim().replace(/^["']|["']$/g, '');
+      const value = unquoted(indented.slice(1).trim());
       if (value) {
         if (!raw[currentList]) raw[currentList] = [];
         raw[currentList]!.push(value);
@@ -267,6 +284,7 @@ export function validateStorageConfig(config: StorageConfig): string[] {
  *   1. Cosmetic fixups are applied silently with a one-time info message
  *      naming what changed:
  *        - missing trailing `/` is added
+ *        - `./` or `/` in front is dropped (the paths are relative to the source root either way), and so are `//` and `/./`
  *      The message helps the user learn the canonical form without nagging.
  *   2. Semantic problems THROW (don't return warnings):
  *        - same directory in both tiers (ambiguous routing)
@@ -276,17 +294,20 @@ export function validateStorageConfig(config: StorageConfig): string[] {
  */
 let _normalizationInfoEmitted = false;
 
+/** `./Meeting Notes` as `Meeting Notes/`. The name on disk stays: .gitignore and `git add` match that one. */
+function canonicalDir(dir: string): string {
+  const parts = dir.split('/').filter(part => part && part !== '.');
+  return parts.length ? `${parts.join('/')}/` : dir;
+}
+
 export function normalizeAndValidateStorageConfig(input: StorageConfig): StorageConfig {
   const normalize = (paths: string[]): { normalized: string[]; changed: string[] } => {
     const normalized: string[] = [];
     const changed: string[] = [];
     for (const p of paths) {
-      if (p.endsWith('/')) {
-        normalized.push(p);
-      } else {
-        normalized.push(p + '/');
-        changed.push(`"${p}" → "${p}/"`);
-      }
+      const canonical = canonicalDir(p);
+      normalized.push(canonical);
+      if (canonical !== p) changed.push(`"${p}" → "${canonical}"`);
     }
     return { normalized, changed };
   };
@@ -300,16 +321,17 @@ export function normalizeAndValidateStorageConfig(input: StorageConfig): Storage
     _normalizationInfoEmitted = true;
     console.warn(
       `Note: normalized ${allChanged.length} storage path(s) in gbrain.yml — ` +
-        `${allChanged.join(', ')}. Add trailing "/" to suppress this note.`,
+        `${allChanged.join(', ')}. Write them that way to suppress this note.`,
     );
   }
 
   // Semantic check: overlap between tiers throws. Ambiguous routing.
-  const trackedSet = new Set(tracked.normalized);
+  const trackedDirs = new Map(tracked.normalized.flatMap(dir => slugPrefixes(dir).map(prefix => [prefix, dir] as const)));
   for (const path of dbonly.normalized) {
-    if (trackedSet.has(path)) {
+    const other = slugPrefixes(path).map(prefix => trackedDirs.get(prefix)).find(dir => dir !== undefined);
+    if (other !== undefined) {
       throw new StorageConfigError(
-        `gbrain.yml: directory "${path}" appears in both db_tracked and db_only — ` +
+        `gbrain.yml: directory "${path}" appears in both db_tracked${other === path ? '' : ` (as "${other}", whose pages have the same names)`} and db_only — ` +
           `pick one tier. Edit gbrain.yml to remove the overlap.`,
       );
     }
@@ -317,6 +339,27 @@ export function normalizeAndValidateStorageConfig(input: StorageConfig): Storage
 
   return { db_tracked: tracked.normalized, db_only: dbonly.normalized, ...(keep ? { keep_db: keep.normalized } : {}),
     ...ignoredDbOnly(input.ignored_db_only, dbonly.normalized) };
+}
+
+/** Each declared directory's slug prefixes: a sync asks once per page and directory. */
+const tierDirPrefixes = new Map<string, string[]>();
+function slugPrefixes(dir: string): string[] {
+  let prefixes = tierDirPrefixes.get(dir);
+  if (!prefixes) {
+    prefixes = [...new Set([dir.toLowerCase(), slugFolder(dir) ?? []].flat())];
+    tierDirPrefixes.set(dir, prefixes);
+  }
+  return prefixes;
+}
+
+/**
+ * The folder a declared directory's pages have in their slugs, and where gbrain saves a new one (`meeting-notes/` for
+ * `Meeting Notes/`). Null for a folder named only in characters slugs leave out (`notes/★/`): its pages have the slugs of
+ * its parent's, which would cover too much.
+ */
+export function slugFolder(dir: string): string | null {
+  const slugged = slugifyPath(dir);
+  return slugged && slugged.split('/').length === dir.split(/[\\/]/).filter(Boolean).length ? `${slugged}/` : null;
 }
 
 /**
@@ -328,6 +371,9 @@ export function normalizeAndValidateStorageConfig(input: StorageConfig): Storage
  * Strict: requires the configured directory to end with `/`. The validator
  * (per D7+D8) auto-normalizes input so the matcher only ever sees canonical
  * trailing-`/` directories.
+ *
+ * gbrain.yml names a folder and pages have slugs, so the directory matches as written in lower case (an image keeps its
+ * path as its slug) and as the slug its pages get (`Meeting Notes/` gives `meeting-notes/card`).
  */
 function matchesTierDir(slug: string, dir: string): boolean {
   if (!dir.endsWith('/')) return false; // not normalized — matcher refuses
@@ -335,7 +381,7 @@ function matchesTierDir(slug: string, dir: string): boolean {
   // Example: dir = 'media/x/' matches 'media/x/anything' but not 'media/x'
   // or 'media/xerox'. (A slug that exactly equals 'media/x' is a directory-
   // level entry the brain doesn't write.)
-  return slug.startsWith(dir);
+  return slug.startsWith(dir) || slugPrefixes(dir).some(prefix => slug.startsWith(prefix));
 }
 
 export function isDbTracked(slug: string, config: StorageConfig): boolean {
@@ -346,15 +392,8 @@ export function isDbOnly(slug: string, config: StorageConfig): boolean {
   return config.db_only.some((dir) => matchesTierDir(slug, dir));
 }
 
-/**
- * Declared db_only match for a page slug. Slugs are always lowercase, so the
- * declared directory is lowercased before matching (same reasoning as
- * `effectiveDbOnlyDirs`, issue #3766). Only declared dirs count: the
- * derive-phase defaults may be file-backed on some brains.
- */
 function ignoredDbOnly(ignored: string[] | undefined, dbOnly: string[]): { ignored_db_only?: string[] } {
-  const uncovered = (ignored ?? []).map((dir) => (dir.endsWith('/') ? dir : dir + '/'))
-    .filter((dir) => !dbOnly.some((declared) => dir.toLowerCase() === declared.toLowerCase() || matchesTierDir(dir.toLowerCase(), declared.toLowerCase())));
+  const uncovered = (ignored ?? []).map(canonicalDir).filter((dir) => !dbOnly.some((declared) => matchesTierDir(dir.toLowerCase(), declared)));
   return uncovered.length ? { ignored_db_only: uncovered } : {};
 }
 
@@ -364,16 +403,17 @@ function ignoredDbOnly(ignored: string[] | undefined, dbOnly: string[]): { ignor
  */
 export function dbOnlyVerdict(slug: string, config: StorageConfig | null): boolean | 'unknown' {
   if (isDeclaredDbOnlySlug(slug, config)) return true;
-  return config?.ignored_db_only?.some((dir) => matchesTierDir(slug, dir.toLowerCase())) ? 'unknown' : false;
+  return config?.ignored_db_only?.some((dir) => matchesTierDir(slug, dir)) ? 'unknown' : false;
 }
 
+/** Declared db_only match for a page slug. Only declared dirs count: the derive-phase defaults may be file-backed on some brains. */
 export function isDeclaredDbOnlySlug(slug: string, config: StorageConfig | null): boolean {
-  return config?.db_only.some((dir) => matchesTierDir(slug, dir.toLowerCase())) ?? false;
+  return config?.db_only.some((dir) => matchesTierDir(slug, dir)) ?? false;
 }
 
-/** #6696 C7: whether a page slug sits under a declared `keep_db` prefix (case-insensitive, like `isDeclaredDbOnlySlug`). */
+/** #6696 C7: whether a page slug sits under a declared `keep_db` prefix (matched like `isDeclaredDbOnlySlug`). */
 export function isKeepDbSlug(slug: string, keepDb: readonly string[]): boolean {
-  return keepDb.some((dir) => matchesTierDir(slug, dir.toLowerCase()));
+  return keepDb.some((dir) => matchesTierDir(slug, dir));
 }
 
 /**
@@ -398,7 +438,7 @@ export function hasUnresolvedDbOnlyDeclaration(repoPath: string, config: Storage
 export function unresolvedDbOnlyIn(content: string, config: StorageConfig | null): boolean {
   const keys = content.split('\n').flatMap((line) => {
     const trimmed = line.trim();
-    const key = trimmed.startsWith('#') ? null : /^(db_only|supabase_only)\s*:(.*)$/.exec(trimmed.replace(/\s+#.*$/, ''));
+    const key = trimmed.startsWith('#') ? null : /^(db_only|supabase_only)\s*:(.*)$/.exec(withoutComment(trimmed));
     return key ? [key[2]!.trim()] : [];
   });
   if (keys.some((value) => value !== '' && parseFlowList(value) === null)) return true;
@@ -487,21 +527,13 @@ export const DERIVE_PHASE_DB_ONLY_DEFAULTS: readonly string[] = [
 /**
  * Declared db_only dirs plus the derive-phase defaults, deduped.
  *
- * `declared` is lowercased before the union (issue #3766): its only consumer
- * (`checkUndeclaredDbOnlyPages`) matches these prefixes against page `slug`
- * values via a plain `.startsWith()`, and slugs are ALWAYS lowercased at
- * creation time (`pathToSlug`/`slugifyCodePath` in sync.ts) regardless of the
- * host filesystem's case sensitivity. Without this, a `storage.db_only`
- * entry typed with any uppercase (e.g. `Notes/` in gbrain.yml) silently never
- * matches a single slug and every page under it gets falsely flagged as
- * undeclared. This is deliberately NOT done in `normalizeAndValidateStorageConfig`
- * / `loadStorageConfig` — `manageGitignore` (sync.ts) reads that raw,
- * case-preserved config to write `.gitignore` entries that must match the
- * REAL on-disk directory name (case-sensitive on Linux); lowercasing there
- * would break gitignore management instead of fixing this doctor check.
+ * `declared` becomes slug prefixes before the union (issue #3766): its only consumer (`checkUndeclaredDbOnlyPages`)
+ * matches them against page slugs via a plain `.startsWith()`. This is deliberately NOT done in
+ * `normalizeAndValidateStorageConfig` / `loadStorageConfig`: `manageGitignore` (sync.ts) reads that config to write
+ * `.gitignore` entries that must match the REAL on-disk directory name (case-sensitive on Linux).
  */
 export function effectiveDbOnlyDirs(declared: string[]): string[] {
-  return [...new Set([...declared.map((d) => d.toLowerCase()), ...DERIVE_PHASE_DB_ONLY_DEFAULTS])];
+  return [...new Set([...declared.flatMap(slugPrefixes), ...DERIVE_PHASE_DB_ONLY_DEFAULTS])];
 }
 
 export type RecordedFile = { source_path?: string | null; source_uri?: string | null; withheld_source_path?: string | null };

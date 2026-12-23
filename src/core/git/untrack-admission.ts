@@ -145,8 +145,10 @@ export function untrackAdmitted(root: string, rel: string[], managed: ManagedFil
     } catch { return null; }
   };
   const committed = config(yml.code === 0 ? yml.stdout : null, `HEAD:${prefix}gbrain.yml`), onDisk = config(disk, ymlPath);
-  const declaredDir = (path: string) => committed?.db_only.find(dir => isDeclaredDbOnlySlug(path.toLowerCase(), { ...committed, db_only: [dir] }));
-  const declared = (path: string) => isDeclaredDbOnlySlug(path.toLowerCase(), committed) && isDeclaredDbOnlySlug(path.toLowerCase(), onDisk);
+  // A file is declared by the folder it lies in on disk; whether its page is covered too is the slug check below.
+  const dirOf = (path: string, from: StorageConfig | null) => from?.db_only.find(dir => path.toLowerCase().startsWith(dir.toLowerCase()));
+  const declaredDir = (path: string) => dirOf(path, committed);
+  const declared = (path: string) => dirOf(path, committed) !== undefined && dirOf(path, onDisk) !== undefined;
   const ignored = new Set(git(root, ['check-ignore', '--no-index', '-z', '--stdin'], { input: files.map(f => `${f}\0`).join('') }).stdout.split('\0').filter(Boolean));
   const links = new Map(git(root, ['ls-tree', '-r', '-z', 'HEAD', '--', ...literalPathspecs(rel)]).stdout.split('\0').filter(Boolean)
     .map(entry => /^(\d+) \w+ ([0-9a-f]+)\t([\s\S]*)$/.exec(entry)).filter(m => m?.[1] === '120000').map(m => [m![3]!, m![2]!] as const));
@@ -183,7 +185,8 @@ export function untrackAdmitted(root: string, rel: string[], managed: ManagedFil
   const refused = files.filter(file => Object.values(refusals).some(list => list.includes(file)));
   if (!refused.length) return files;
   const list = (paths: string[], label = (p: string) => p) => `${paths.slice(0, 10).map(label).join(', ')}${paths.length > 10 ? ', ...' : ''}`;
-  const slugDirs = [...new Set([...slugs.values()].map(slug => `${posix.dirname(slug)}/`))];
+  const lost = [...slugs].filter(([file, slug]) => slug.split('/').length < file.split('/').length - (source?.slugRoot === 'git-root' ? 0 : prefix.split('/').length - 1));
+  const slugDirs = [...new Set([...slugs].filter(([file]) => !lost.some(([path]) => path === file)).map(([, slug]) => `${posix.dirname(slug)}/`))];
   const groups: Array<[string[], string, string]> = [
     [refusals.undeclared, `not under a storage.db_only dir that the source's gbrain.yml declares both at HEAD (HEAD:${prefix}gbrain.yml) and on disk (${ymlPath})`,
       `Declare the folder first: add it under storage.db_only in ${prefix}gbrain.yml and its <dir>/ line to .gitignore, commit both (gbrain git commit-push -m <msg> -- ${prefix}gbrain.yml .gitignore), then rerun the untrack.`],
@@ -192,7 +195,8 @@ export function untrackAdmitted(root: string, rel: string[], managed: ManagedFil
     [refusals.link, 'symbolic links pointing out of the declared dir, or reached through a symbolic link on disk',
       'Untrack only real files inside the folder: a symbolic link that leaves it, or a folder reached through a symbolic link, is refused; name the other files, or replace the link with the file it points to.'],
     [refusals.slug, 'page files whose page slug, which sync keeps a page by, falls outside the declared dir',
-      `Declare the slug spelling too: add ${slugDirs.join(', ')} under storage.db_only in ${prefix}gbrain.yml and commit it (gbrain git commit-push -m <msg> -- ${prefix}gbrain.yml), then rerun the untrack.`],
+      [slugDirs.length ? `Declare the slug spelling too: add ${slugDirs.join(', ')} under storage.db_only in ${prefix}gbrain.yml and commit it (gbrain git commit-push -m <msg> -- ${prefix}gbrain.yml), then rerun the untrack.` : '',
+        lost.length ? `Rename the folder of ${list(lost.map(([file]) => file))} so that every part of its path has a letter or digit: page names leave the other characters out, so these pages can't be told from the ones beside the folder.` : ''].filter(Boolean).join(' ')],
     [refusals.page, 'code files that are pages on this source, or that its sync imports as pages (its strategy imports code), so untracking them would delete the page at the next sync',
       'These files are pages on this source, or its sync imports them as pages, and untracking them would delete the pages at the next sync: a database-only folder does not make a code file\'s page database-only. Keep them tracked and untrack the folder\'s other files by name.'],
     [refusals.late, `code files the source's sync has not processed at their current version${source?.syncNote ? ` (${source.syncNote})` : ''}, or that reached the branch after the brain was read`,
