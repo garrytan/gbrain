@@ -40,6 +40,24 @@ export const CLAUDE_EXPORT_SPEC_TARGET: HostSpecTarget = {
     'JSON: over-cap files are REJECTED, never truncated.',
 };
 
+/** The words displayed for one message, shared with the connector before it writes its export. */
+export function claudeMessageText(row: { text?: unknown; content?: unknown; sender?: unknown; attachments?: unknown }): string {
+  const flat = typeof row.text === 'string' ? row.text.trim() : '';
+  const blocks = Array.isArray(row.content) ? row.content : [];
+  const words = flat || blocks.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n').trim();
+  if (row.sender !== 'human' || !Array.isArray(row.attachments)) return words;
+
+  const parts = words ? [words] : [];
+  for (const [i, attachment] of row.attachments.entries()) {
+    const body = attachment?.extracted_content;
+    if (typeof body !== 'string' || !body.trim()) continue;
+    // Keep pasted words distinct from typed ones, including when a paste quotes a closing tag.
+    const quoted = body.replace(/<\/pasted_content(?=[ \t>])/g, '&lt;/pasted_content');
+    parts.push(`<pasted_content id="${i + 1}">\n${quoted}\n</pasted_content id="${i + 1}">`);
+  }
+  return parts.join('\n\n');
+}
+
 export const claudeExportAdapter: TranscriptAdapter = {
   format: 'claude-export',
   specTarget: CLAUDE_EXPORT_SPEC_TARGET,
@@ -59,6 +77,7 @@ export const claudeExportAdapter: TranscriptAdapter = {
     });
 
     let sessions = 0;
+    let flatSessions = 0;
     for (const conv of data) {
       if (typeof conv !== 'object' || conv === null) continue;
       const c = conv as Record<string, unknown>;
@@ -66,16 +85,20 @@ export const claudeExportAdapter: TranscriptAdapter = {
       if (!rows) continue;
       const records = rows.filter((row): row is ExportRow => typeof row === 'object' && row !== null);
       const messages: TranscriptMessage[] = [];
-      const unclear = unclearClaudeReads(records);
+      const unclear = unclearClaudeReads(records, claudeMessageText);
       const after = afterLibraryText(records);
       for (const r of records) {
         const role = r.sender === 'human' ? 'user' : r.sender === 'assistant' ? 'assistant' : null;
-        const text = typeof r.text === 'string' ? r.text.trim() : '';
+        const text = claudeMessageText(r);
         if (!role || !text) continue;
         const message: TranscriptMessage = { role, timestamp: utcTimestamp(r.created_at), text };
         messages.push(role === 'assistant' && after.has(r) ? withholdReply(message) : message);
       }
       if (!messages.length) continue;
+      // A newly readable turn or conversation must not change an existing page's fallback id or date.
+      const firstFlat = records.find(r => (r.sender === 'human' || r.sender === 'assistant') && typeof r.text === 'string' && r.text.trim());
+      const firstTime = firstFlat ? utcTimestamp(firstFlat.created_at) : messages[0].timestamp;
+      const place = firstFlat ? String(flatSessions++) : `content-${sessions}-${withheldKey(null, messages[0].text)}`;
       // Content-derived fallback (see chatgpt-export.ts): a bare per-file
       // ordinal collides across export files.
       // Claude writes the name from the conversation, so it can repeat what an excerpt said.
@@ -84,7 +107,7 @@ export const claudeExportAdapter: TranscriptAdapter = {
         (typeof c.uuid === 'string' && c.uuid) ||
         `claude-export-fallback-${label}-${
           typeof c.created_at === 'string' ? c.created_at : ''
-        }-${messages[0]?.timestamp ?? ''}-${sessions}`;
+        }-${firstTime}-${place}`;
       const hiddenName = withheldKey(c.name, records.find((r) => r.sender === 'human')?.text);
       const sessionId = idWith(typeof c.name === 'string' && name === null ? hiddenName : name ?? '');
       const safeId = idWith(hiddenName);
@@ -95,7 +118,7 @@ export const claudeExportAdapter: TranscriptAdapter = {
           harness: 'claude-export',
           sessionId,
           title: name || undefined,
-          startedAt: utcTimestamp(c.created_at) || messages[0].timestamp || undefined,
+          startedAt: utcTimestamp(c.created_at) || firstTime || undefined,
           raw: {
             conversation_uuid: sessionId,
             name,
