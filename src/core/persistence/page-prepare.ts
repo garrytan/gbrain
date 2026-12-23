@@ -27,7 +27,7 @@ import { isOpPageSlug } from '../ops/context.ts';
 import { shellQuote, type Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { pageIdentityError } from './page-identity.ts';
-import { type ContentRefusal, PAGE_OVER_LIMIT_SUGGESTION, TAG_TOO_LONG_SUGGESTION, contentRefusalError, loadImportSanityConfig } from '../import-screen.ts';
+import { contentRefusalError, PAGE_OVER_LIMIT_SUGGESTION, TAG_TOO_LONG_SUGGESTION, type ContentRefusal } from '../import-screen.ts';
 import { tagLengthHold } from '../tag-limit.ts';
 import { ContentSanityBlockError } from '../content-sanity.ts';
 import { assertPageRevision, type PageSnapshot } from '../page-state/types.ts';
@@ -79,6 +79,7 @@ import { occurrencesWithoutChunks, readSegmentedBody } from '../page-body/ingest
 import { ContentHashStream } from '../page-body/content-hash-stream.ts';
 import { buildSegmentedProjection, hasStaleChunks } from '../page-body/projection.ts';
 import { segmentedExportMarkdown } from '../export-snapshot.ts';
+import { loadImportSanityConfig } from '../import-screen.ts';
 import { DEFAULT_WRITE_GATE_CONFIG, writeGateApplies } from '../write-gate.ts';
 import { materializeTimeline, prepareCanonicalProjections, type TimelineRowsRemoved } from './canonical-projections.ts';
 import { assertTimelineNotOmitted, timelineWritePolicy } from './timeline-omission.ts';
@@ -836,9 +837,8 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   // Always-loaded core pages: a remote caller cannot delete one (owner-only).
   if (!noop) { enterClaimStep(clock, 'core_guard', undefined, 'db'); await prepareCoreGuard(engine, { row, snapshot, incoming: null }); }
   enterClaimStep(clock, 'file_target', undefined, 'fs');
-  // Tombstones still own their recorded artifact. Purge always attempts its
-  // removal before the guarded hard-delete and receipt commit; failure rolls
-  // back to the prior row, and replay survives the eventual absence of that row.
+  // Tombstones still own their recorded artifact. Purge always attempts its removal before the guarded hard-delete
+  // and receipt commit; failure rolls back to the prior row, and replay survives the eventual absence of that row.
   const { file, excludedPath, shared, verifyAbsentOverlong } = await prepareDeleteFileTarget(engine, row, snapshot, purge, { allowMissing: purge || options.allowMissingFile, deleting: true, activePack: options.activePack, remote: row.authority.remote });
   // #6517: an owner purge tombstones content hashes source-wide, so a page whose file another live page records is only
   // soft-deleted. #7311: the retention purge of such a tombstone tombstones nothing, so it removes the row database-only.
@@ -1203,8 +1203,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const privateRequest = authoredRequests(row, p.kind, content, activePack);
   if (privateRequest) assertPrivateRequestAllowed(row, content as string, privateRequest.frontmatter);
   let versionTags: string[] | undefined = replacesTombstone && typeof content === 'string' ? parseMarkdown(content, row.slug, { activePack }).tags : preparedIntent?.tags ?? (edited && snapshot && !guest.write ? tagsLeftByEdit(snapshot.tags, parseMarkdown(edited.content, row.slug, { activePack }).tags) : undefined);
-  // A replacement/restore publishes a live page. Only a recorded version may
-  // explicitly restore a tombstone; legacy versions leave this state unchanged.
+  // A replacement/restore publishes a live page. Only a recorded version may explicitly restore a tombstone; legacy versions leave this state unchanged.
   let targetDeleted = false;
   if (row.operation === 'restore_page' || row.operation === 'revert_version') {
     if (!snapshot) throw pageRefusal('page_not_found', 'Page not found.', row,
