@@ -15,6 +15,8 @@ import { listSkipWorktreePaths } from '../core/sync-reconcile.ts';
 import { readGitSourceHolds } from '../core/persistence/sync-holds.ts';
 import { readSlugRootMode } from '../core/sync-anchor.ts';
 import { discoverGitRoot } from '../core/sync-git.ts';
+import { getDefaultSourcePath } from '../core/source-resolver.ts';
+import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
 import { relativeEscapesRoot } from '../core/path-confine.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
@@ -485,4 +487,22 @@ export async function withEndpointPageTypes<T>(repoPath: string, tree: MarkdownT
       catch { types.set(slug, 'unknown'); }
     }
   }
+}
+
+/**
+ * #13503: the folder an extraction without --dir reads. It must belong to the source whose rows are replaced: read from another
+ * source's folder, a page of the same name lost its links. So a named source without a folder is refused. A managed brain
+ * reads the pages of `all` and `timeline` from the database, so there no folder is needed.
+ */
+export async function extractRoot(engine: BrainEngine, opts: { sourceId?: string; mode: string; dryRun: boolean }): Promise<{ dir: string } | { refusal: string }> {
+  const dir = await getDefaultSourcePath(engine, undefined, opts.sourceId ?? null);
+  if (dir) return { dir };
+  if (opts.sourceId === undefined) {
+    return { refusal: `No brain directory configured. Pass --dir <path> explicitly, or use --source db ` +
+      `to extract from already-synced pages. To register a brain dir as the default, ` +
+      `run: gbrain sources add default --path <brain-dir>` };
+  }
+  if (opts.mode !== 'links' && !opts.dryRun && await managedPersistenceEnabled(engine)) return { dir: '.' };
+  return { refusal: `Source "${opts.sourceId}" has no folder. Read its synced pages with ` +
+    `gbrain extract ${opts.mode} --source db --source-id ${opts.sourceId}, or pass --dir <path>.` };
 }

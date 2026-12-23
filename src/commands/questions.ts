@@ -16,6 +16,7 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { handleToolCall } from '../mcp/server.ts';
+import { unlessNamed } from '../cli/current-source.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { shellQuote } from '../core/agent-output.ts';
 import type { QuestionReceipt } from '../core/questions/receipt.ts';
@@ -108,7 +109,7 @@ export async function runQuestions(engine: BrainEngine, args: string[]): Promise
     if (rest.includes('--publish')) params.publish = true;
     const wait = waitMs(rest);
     if (wait !== undefined) params.wait_ms = wait;
-    const result = await handleToolCall(engine, 'questions_pin', params) as { created: boolean; activated: boolean; receipt: QuestionReceipt };
+    const result = await handleToolCall(engine, 'questions_pin', params, id ? undefined : await unlessNamed(engine, source, { name: 'questions pin', mutating: true })) as { created: boolean; activated: boolean; receipt: QuestionReceipt };
     out({ ok: !blocked(result.receipt), ...result }, `${result.created ? 'Pinned' : result.activated ? 'Activated' : 'Already pinned'}: ${renderReceipt(result.receipt, true)}`);
     if (blocked(result.receipt)) setCliExitVerdict(1);
     return;

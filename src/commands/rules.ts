@@ -18,6 +18,8 @@ import { listRulePages } from '../core/rules/section.ts';
 import { approveRule, retireRule } from '../core/rules/correct.ts';
 import { runRulesCheck } from '../core/rules/check.ts';
 import { ruleSlugOf } from '../core/rules/record.ts';
+import { ALL_SOURCES } from '../core/source-id.ts';
+import { currentSource } from '../cli/current-source.ts';
 
 export { RULES_SUBCOMMANDS as SUBCOMMANDS } from '../cli/subcommands.ts';
 
@@ -43,15 +45,18 @@ export async function runRules(engine: BrainEngine, args: string[]): Promise<voi
   const [sub, ...rest] = args;
   const json = args.includes('--json');
   if (!sub || subcommandHelpRequested(args, ROUTERS.rules)) { printUsage(); return; }
-  const sourceId = flag(rest, '--source') ?? 'default';
   const words = rest.filter((a, i) => !a.startsWith('--') && rest[i - 1] !== '--source');
   const print = (result: unknown, text: string) => process.stdout.write((json ? JSON.stringify(result, null, 2) : text) + '\n');
   try {
+    // A rule belongs to one source, so under GBRAIN_SOURCE=__all__ this still means `default`.
+    const current = flag(rest, '--source')
+      ?? (await currentSource(engine, sub === 'approve' || sub === 'retire' ? { name: `rules ${sub}`, mutating: true } : undefined)).sourceId;
+    const sourceId = current === ALL_SOURCES ? 'default' : current;
     if (sub === 'list' || sub === 'show') {
       const rows = await listRulePages(engine, sourceId);
       const view = rows.map(r => ({ id: r.rule.id, scope: r.rule.scope, status: r.rule.status, revision: r.revision, confirmed: r.confirmed, rule: r.rule.text,
         attribution: r.rule.attribution, ...(r.rule.corrects ? { corrects: r.rule.corrects } : {}), checks: r.rule.checks.length }));
-      if (sub === 'list') { print({ rules: view }, view.length ? view.map(v => `${v.id}  ${v.status}${v.confirmed ? ', confirmed' : ''}  @${v.revision}  ${v.rule}`).join('\n') : 'No standing rules yet. Save one with gbrain correct.'); return; }
+      if (sub === 'list') { print({ rules: view }, view.length ? view.map(v => `${v.id}  ${v.status}${v.confirmed ? ', confirmed' : ''}  @${v.revision}  ${v.rule}`).join('\n') : `No standing rules yet in source ${sourceId}. Save one with gbrain correct.`); return; }
       const slug = words[0] ? ruleSlugOf(words[0]) : null;
       const one = view.find(v => `rules/${v.id}` === slug);
       if (!one) throw usageError(`No standing rule ${words[0] ?? '(none given)'}.`, 'gbrain rules list shows each rule\'s id.');

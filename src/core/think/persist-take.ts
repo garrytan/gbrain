@@ -24,7 +24,7 @@
  *     gitignored), when the page has no file, or when the file and the
  *     database differ outside the takes section. Appending there would write
  *     a takes-only or stale file that the next sync imports over the page.
- *   - no brain repo (resolveTakesRepoDir null) → TAKE_MIRROR_UNAVAILABLE
+ *   - no brain repo and no folder of the source → TAKE_MIRROR_UNAVAILABLE
  *     warning, nothing written (md is canonical; a DB-only take would be
  *     clobbered by the next reconcile).
  *
@@ -145,7 +145,8 @@ export async function persistTakeFromSynthesis(
     return { take_row: null, warnings };
   }
 
-  const brainDir = await resolveTakesRepoDir(engine);
+  // #13503: a source with its own folder keeps its takes there, with or without a brain-wide `sync.repo_path`.
+  const brainDir = await resolveTakesRepoDir(engine) ?? (await engine.readSourceLocalPath(sourceId))?.trim();
   if (!brainDir) {
     // md is canonical for takes — with no repo there is nothing durable to
     // write (a DB-only row would be deleted by the next fence reconcile).

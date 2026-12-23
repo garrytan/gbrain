@@ -81,7 +81,7 @@ import { addProjectedPageTimeline, addProjectedTimelineBatch } from '../core/tru
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { pathToSlug, slugifyPath, slugifySegment, readMetafilePagesMode, DEFAULT_METAFILE_PAGES_MODE, type MetafilePagesMode } from '../core/sync.ts';
-import { indexEngineMarkdownTree, indexSlugPath, isRegularNoSymlinkPath, linkTargetSlugs, markdownWalk, seedPageTypes, withEndpointPageTypes, withPreservedLinkTargets, type MarkdownTree, type PageTypeLookup } from './extract-tree.ts';
+import { extractRoot, indexEngineMarkdownTree, indexSlugPath, isRegularNoSymlinkPath, linkTargetSlugs, markdownWalk, seedPageTypes, withEndpointPageTypes, withPreservedLinkTargets, type MarkdownTree, type PageTypeLookup } from './extract-tree.ts';
 // v0.41.18.0: withRetry + isRetryableConnError + WithRetryOpts moved to
 // src/core/retry.ts as the canonical primitive. Engine methods
 // (addLinksBatch/addTimelineEntriesBatch/upsertChunks) now self-retry via
@@ -1191,18 +1191,9 @@ export async function runExtract(engine: BrainEngine, args: string[], authority?
   // sources(local_path) — same path `gbrain sync` uses — instead of
   // silently walking cwd. See the brainDir comment above for the footgun.
   if (source === 'fs' && !explicitDir) {
-    const { getDefaultSourcePath } = await import('../core/source-resolver.ts');
-    const configured = await getDefaultSourcePath(engine);
-    if (configured) {
-      brainDir = configured;
-    } else {
-      console.error(
-        `No brain directory configured. Pass --dir <path> explicitly, or use --source db ` +
-        `to extract from already-synced pages. To register a brain dir as the default, ` +
-        `run: gbrain sources add default --path <brain-dir>`,
-      );
-      process.exit(1);
-    }
+    const root = await extractRoot(engine, { sourceId: sourceIdFilter, mode: subcommand, dryRun });
+    if ('refusal' in root) { console.error(root.refusal); process.exit(1); }
+    brainDir = root.dir;
   }
 
   // DB source ignores --dir.

@@ -2,7 +2,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import type { EngineConnectOptions } from '../core/engine-connect.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { handleToolCall } from '../mcp/server.ts';
-import { resolveSourceWithTier, localFederatedSourceIds } from '../core/source-resolver.ts';
+import { currentSource } from '../cli/current-source.ts';
 import { bigintToStringReplacer } from '../core/utils.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
 import { getCliOptions } from '../core/cli-options.ts';
@@ -104,29 +104,10 @@ export async function runCall(
   const connected = typeof engine === 'function'
     ? await engine({ oneShotRead: isDryRun || manifestOp?.scope === 'read', ...(isDryRun ? { readOnly: true } : {}) })
     : engine;
-  // Resolve through the canonical 6-tier chain. resolveSourceWithTier()
-  // throws if an explicit/env/dotfile id refers to a non-registered source.
-  // #3874: mirror cli.ts's makeContext — when the source resolved via a
-  // NON-explicit tier, unqualified search-shaped reads span every
-  // `config.federated = true` source (#2561 parity). Without this,
-  // `gbrain call query ...` silently saw a narrower brain than
-  // `gbrain query ...`.
-  const resolved = await resolveSourceWithTier(connected, explicitSource);
-  const sourceId = resolved.source_id;
-  const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined;
-  const localSourceImplicit = resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile';
-  const localSourceFromCheckout = resolved.tier === 'local_path';
-  if (!enforced && manifestOp?.mutating === true && localSourceImplicit && !localSourceFromCheckout && params.source_id === undefined) {
-    const [{ assertCanonicalCheckoutForWrite }, { localWriterAllowedSourceIds }] = await Promise.all([
-      import('../core/source-resolver.ts'), import('../core/persistence/unsourced-put-fork.ts')]);
-    await assertCanonicalCheckoutForWrite(connected, manifestOp, params, localSourceImplicit, localSourceFromCheckout, false, await localWriterAllowedSourceIds(connected));
-  }
-  const localFederated = await localFederatedSourceIds(connected, resolved.source_id, resolved.tier);
+  // An unregistered explicit/env/dotfile id is refused. #3874: a source no flag, env or dotfile named also widens unqualified
+  // reads to every federated source, as in cli.ts's makeContext.
   const result = await handleToolCall(connected, tool, params, {
-    sourceId, writeWaitMs: currentCliWriteWait().waitMs,
-    ...(localFederated ? { localFederatedSourceIds: localFederated } : {}),
-    ...(!enforced && localSourceImplicit ? { localSourceImplicit: true } : {}),
-    ...(!enforced && localSourceFromCheckout ? { localSourceFromCheckout: true } : {}),
+    ...await currentSource(connected, manifestOp, { explicit: explicitSource, params }), writeWaitMs: currentCliWriteWait().waitMs,
   });
   // `gbrain call` bypasses cli.ts's op-output normalizer entirely, so this
   // exit needs its own bigint-safe replacer — any op returning an int8 column
