@@ -33,6 +33,8 @@ export async function extractImportLinks(
     sourceId: string;
     managed: boolean;
     importedSlugs: readonly string[];
+    /** Slugs this run found unchanged; the stale ones are extracted when nothing was imported (resume after a kill). */
+    unchangedSlugs?: readonly string[];
     noExtract?: boolean;
     company?: boolean;
     signal?: AbortSignal;
@@ -40,15 +42,38 @@ export async function extractImportLinks(
     maxPages?: number;
   },
 ): Promise<ImportLinkExtractionSummary | null> {
-  if (opts.noExtract || opts.company || opts.importedSlugs.length === 0 || lacksRawSql(engine)) return null;
+  if (opts.noExtract || opts.company || lacksRawSql(engine)) return null;
   if (opts.signal?.aborted || requestSignal()?.aborted) return null;
+  let slugs = opts.importedSlugs;
+  if (slugs.length === 0 && opts.unchangedSlugs?.length) {
+    // A run killed after its file loop leaves every page committed but unextracted;
+    // the rerun imports nothing, so pick up this run's pages that still lack extraction.
+    try {
+      const rows = await engine.executeRaw<{ slug: string }>(
+        `SELECT slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])
+           AND (links_extracted_at IS NULL OR links_extracted_at < updated_at)`,
+        [opts.sourceId, [...new Set(opts.unchangedSlugs)]],
+      );
+      slugs = rows.map(r => r.slug);
+    } catch (e) {
+      if (isEngineCapabilityRefusal(e)) throw e;
+      if (opts.signal?.aborted) return null;
+      if (requestSignal()?.aborted) throw e;
+      const sourceFlag = opts.sourceId && opts.sourceId !== 'default' ? ` --source-id ${opts.sourceId}` : '';
+      console.error(
+        `  Warning: could not look up pages pending link extraction (${e instanceof Error ? e.message : String(e)}); run '${STALE_EXTRACT_WITH_FRONTMATTER_CMD}${sourceFlag}' to retry.`,
+      );
+      return null;
+    }
+  }
+  if (slugs.length === 0) return null;
   const timeBudgetMs = opts.timeBudgetMs ?? IMPORT_LINKS_BUDGET_MS;
-  const maxPages = opts.maxPages ?? Math.max(IMPORT_LINKS_MAX_PAGES, opts.importedSlugs.length);
+  const maxPages = opts.maxPages ?? Math.max(IMPORT_LINKS_MAX_PAGES, slugs.length);
   try {
     if (opts.managed) {
       const r = await withNonResidentEffectsPaused(engine, () => extractManagedStaleLinks(engine, {
         sourceId: opts.sourceId,
-        slugs: opts.importedSlugs,
+        slugs,
         maxPages,
         timeBudgetMs,
         signal: opts.signal,
@@ -74,7 +99,7 @@ export async function extractImportLinks(
       maxPages,
       signal: opts.signal,
       mentions: false,
-      slugs: opts.importedSlugs,
+      slugs,
     });
     const attendanceSkipped = r.skippedAttendanceIncomplete ?? 0;
     return {
