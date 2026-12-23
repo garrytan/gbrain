@@ -189,7 +189,7 @@ describe('what gbrain takes from a .env', () => {
   };
 
   test('the accepted names load; the project\'s own names stay out without a warning', () => {
-    const r = load('GBRAIN_SOURCE=team # note\nexport GBRAIN_BANNER="off"\nGITHUB_TOKEN=t\nSTRIPE_API_KEY=k\nPORT=3000\nNODE_ENV=production\nPATH=/x\nMY_APP=1\n');
+    const r = load('GBRAIN_SOURCE=team # note\nexport GBRAIN_BANNER="off"\nPROJECT_TOKEN=t\nSTRIPE_API_KEY=k\nPORT=3000\nNODE_ENV=production\nPATH=/x\nMY_APP=1\n');
     expect(r).toEqual({ env: { GBRAIN_SOURCE: 'team', GBRAIN_BANNER: 'off' }, refused: [], lines: [] });
   });
 
@@ -250,8 +250,9 @@ describe('what gbrain takes from a .env', () => {
   });
 
   test('every key and token gbrain reads by name, and every setting a recipe asks for, is named when a folder .env sets it', async () => {
-    const src = join(import.meta.dir, '..', 'src'), recipes = join(src, '..', 'recipes');
+    const src = join(import.meta.dir, '..', 'src'), recipes = join(import.meta.dir, '..', 'recipes');
     const read = new Set<string>(['GH_TOKEN']);
+    // test-reads-source-ok[structural]: the list has to hold every key any file reads from the environment, and no call returns those names
     for await (const file of new Bun.Glob('**/*.ts').scan(src)) {
       for (const m of readFileSync(join(src, file), 'utf-8').matchAll(/\benv\.([A-Z][A-Z0-9_]*_(?:KEY|TOKEN|SECRET))\b/g)) read.add(m[1]!);
     }
