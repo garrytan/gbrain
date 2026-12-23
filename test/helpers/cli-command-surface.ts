@@ -97,7 +97,7 @@ export function gbrainInvocations(code: string): Invocation[] {
     if (!/^[a-z][a-z0-9_-]*$/.test(verb)) continue;
     if (/^v\d+$/.test(verb) && /^\.\d/.test(code.slice(m.index! + m[0].length))) continue; // version banner (`gbrain v0.60.806.0`), not a command
     if (!commandPosition(code.slice(0, m.index))) continue;
-    if (verb === 'notice' && code[m.index! - 1] === '[') continue; // `[gbrain notice <code> …]` block prefix, not a command
+    if ((verb === 'notice' || verb === 'person') && code[m.index! - 1] === '[') continue; // `[gbrain notice <code> …]` and `[gbrain person]` block prefixes, not commands
     out.push({ verb, argv: shellWords(code.slice(m.index! + m[0].length - verb.length)) });
   }
   return out;

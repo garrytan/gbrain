@@ -1290,6 +1290,12 @@ const COLUMN_EXEMPTIONS = new Set<string>([
   // both schema blobs, so no index or function references it; the verifiers read it through to_jsonb after migrations.
   'access_tokens.read_shared_revision',
   'oauth_clients.read_shared_revision',
+  // The person line (v361): nullable words the dispatcher and the owner's
+  // commands read, migration-only so fresh and upgraded catalogs share column
+  // ordinals; no index or function in either blob references about.
+  'access_members.about',
+  'access_tokens.about',
+  'oauth_clients.about',
   // Wakeshift PR 2 (migration v313) - the persistence_requests row a write.settled watch points at. Same posture as
   // v301: wake_subscriptions exists only through migrations (v290), so no index or function in either blob references it.
   'wake_subscriptions.target_ref',

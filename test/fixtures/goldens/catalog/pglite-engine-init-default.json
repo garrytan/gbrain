@@ -14,6 +14,7 @@
       "access_member_links.access_member_links_system_check": "c CHECK ((system ~ '^[a-z][a-z0-9_-]{0,31}$'::text))",
       "access_member_sources.access_member_sources_member_id_fkey": "f FOREIGN KEY (member_id) REFERENCES access_members(id) ON DELETE CASCADE",
       "access_member_sources.access_member_sources_pkey": "p PRIMARY KEY (member_id, source_id)",
+      "access_members.access_members_about_check": "c CHECK (((about IS NULL) OR ((char_length(about) >= 1) AND (char_length(about) <= 200))))",
       "access_members.access_members_email_check": "c CHECK (((email IS NULL) OR ((length(email) <= 254) AND (email ~ '^[^@[:space:]]+@[^@[:space:]]+$'::text))))",
       "access_members.access_members_id_check": "c CHECK ((id ~ '^[a-z0-9][a-z0-9._-]{0,63}$'::text))",
       "access_members.access_members_kind_check": "c CHECK ((kind = ANY (ARRAY['person'::text, 'audience'::text])))",
@@ -37,6 +38,7 @@
       "access_rules.access_rules_prefix_check": "c CHECK (((length(prefix) <= 512) AND (prefix ~ '^(([a-z0-9][a-z0-9._-]*/)+|([a-z0-9][a-z0-9._-]*/)*[a-z0-9][a-z0-9._-]*)$'::text) AND (POSITION(('..'::text) IN (prefix)) = 0)))",
       "access_rules.access_rules_rule_id_check": "c CHECK ((rule_id ~ '^[a-z0-9][a-z0-9._-]{0,63}$'::text))",
       "access_rules.access_rules_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES access_policy_state(source_id) ON DELETE CASCADE",
+      "access_tokens.access_tokens_about_check": "c CHECK (((about IS NULL) OR ((char_length(about) >= 1) AND (char_length(about) <= 200))))",
       "access_tokens.access_tokens_min_trust_check": "c CHECK (((min_trust IS NULL) OR (min_trust = ANY (ARRAY['user_confirmed'::text, 'operator_curated'::text, 'tool_observed'::text, 'agent_written'::text, 'unknown'::text, 'external_untrusted'::text]))))",
       "access_tokens.access_tokens_pkey": "p PRIMARY KEY (id)",
       "access_tokens.access_tokens_private_facts_check": "c CHECK ((private_facts = ANY (ARRAY['none'::text, 'granted_sources'::text])))",
@@ -307,6 +309,7 @@
       "needs_rederive.needs_rederive_pkey": "p PRIMARY KEY (derived_table, derived_id)",
       "needs_rederive.needs_rederive_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
       "needs_rederive.trust_generation_insert": "t TRIGGER DEFERRABLE INITIALLY DEFERRED",
+      "oauth_clients.oauth_clients_about_check": "c CHECK (((about IS NULL) OR ((char_length(about) >= 1) AND (char_length(about) <= 200))))",
       "oauth_clients.oauth_clients_complete_agent_grant": "c CHECK (((NOT (COALESCE(scope, ''::text) ~ '(^|[[:space:]])agent([[:space:]]|$)'::text)) OR ((COALESCE(cardinality(bound_tools), 0) > 0) AND (source_id IS NOT NULL) AND (bound_source_id IS NOT NULL) AND (bound_source_id = source_id) AND COALESCE((source_id = ANY (federated_read)), false) AND (((delegated_namespace = 'job'::text) AND (delegated_slug_prefixes IS NULL)) OR ((delegated_namespace = 'prefixes'::text) AND (COALESCE(cardinality(delegated_slug_prefixes), 0) > 0))) AND (bound_max_concurrent > 0))))",
       "oauth_clients.oauth_clients_min_trust_check": "c CHECK (((min_trust IS NULL) OR (min_trust = ANY (ARRAY['user_confirmed'::text, 'operator_curated'::text, 'tool_observed'::text, 'agent_written'::text, 'unknown'::text, 'external_untrusted'::text]))))",
       "oauth_clients.oauth_clients_pkey": "p PRIMARY KEY (client_id)",
@@ -2178,7 +2181,8 @@
           "6 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
           "7 email text/text NULL",
           "8 kind text/text NOT NULL DEFAULT 'person'::text",
-          "9 labelled_only boolean/bool NOT NULL DEFAULT false"
+          "9 labelled_only boolean/bool NOT NULL DEFAULT false",
+          "10 about text/text NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
@@ -2281,7 +2285,8 @@
           "22 attest_read text/text NULL",
           "23 reads_unscoped timestamp with time zone/timestamptz NULL",
           "24 private_facts text/text NOT NULL DEFAULT 'none'::text",
-          "25 read_shared_revision integer/int4 NULL"
+          "25 read_shared_revision integer/int4 NULL",
+          "26 about text/text NULL"
         ],
         "flags": "relkind=r rls=false force_rls=false"
       },
@@ -3877,7 +3882,8 @@
           "39 attest_read text/text NULL",
           "40 reads_unscoped timestamp with time zone/timestamptz NULL",
           "41 private_facts text/text NOT NULL DEFAULT 'none'::text",
-          "42 read_shared_revision integer/int4 NULL"
+          "42 read_shared_revision integer/int4 NULL",
+          "43 about text/text NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
