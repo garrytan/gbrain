@@ -364,7 +364,7 @@ async function analyzeFile(ctx: FileContext, path: string, hold: GitHoldRecord |
   const { src, includeAmbiguous } = ctx;
   const abs = join(src.root, path);
   const review = (code: string, text: string, extra: Partial<NeedsReview> = {}): Analysis => ({ review: { source_id: src.sourceId, path, code, resolution: text, ...extra } });
-  if (hold && !FRONTMATTER_HOLD_CODES.has(hold.code)) return review(hold.code, heldElsewhere(hold), hold.meta.reason ? { reason: hold.meta.reason } : {});
+  if (hold && (!FRONTMATTER_HOLD_CODES.has(hold.code) || hold.meta.reason === 'page_name_taken')) return review(hold.code, heldElsewhere(hold), hold.meta.reason ? { reason: hold.meta.reason } : {});
   if (!existsSync(abs)) return hold ? review(hold.code, `${path} is gone; the next gbrain sync --source ${src.sourceId} --no-pull clears its hold.`) : null;
   try { confinedRepairTarget(src.root, path, src.sourceId); } catch (error) {
     if (!(error instanceof OperationError)) throw error;

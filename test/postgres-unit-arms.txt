@@ -606,6 +606,7 @@ test/household-replace-blank-selector.test.ts
 test/identity-backfill-gst3216.test.ts
 test/ignored-privacy-labels.test.ts
 test/imessage-owned-folder.test.ts
+test/import-code-slug-collision-12522.test.ts
 test/import-file-result-callback-gbra130.test.ts
 test/import-frontmatter-key-order-5158.test.ts
 test/import-inline-chunk-keep.test.ts
@@ -1256,6 +1257,7 @@ test/sync-mirror-parked-gst2843.test.ts
 test/sync-off-unattended-gst3337.test.ts
 test/sync-origin-live-wins-6517.test.ts
 test/sync-page-identity-hold-gbra130.test.ts
+test/sync-page-name-taken-12522.test.ts
 test/sync-page-write-failed-gbra130.test.ts
 test/sync-partial-clone-2331.test.ts
 test/sync-pass-abandoned-7355.test.ts

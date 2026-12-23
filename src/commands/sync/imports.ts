@@ -30,7 +30,7 @@ import { isWindowsColonTarget } from '../../core/persistence/native-file-target.
 import { ERROR_CATALOGUE } from '../../core/error-catalogue.ts';
 import { enginePoolStats } from '../../core/postgres-engine/pool-stats.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
-import { clearLegacyHold, holdClassicFile, holdRefusedImport, noteScreenedImport, type LegacyHolds } from './holds.ts';
+import { clearLegacyHold, holdClassicFile, holdRefusedImport, holdWaitingFile, noteScreenedImport, type LegacyHolds } from './holds.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
 import { partial, markCompleted, noteTypeWarning, maybeYield } from './sync-run.ts';
 import { fileHistory } from './reasons.ts';
@@ -281,6 +281,12 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
       + `Rename it without ':' on a macOS or Linux checkout and commit, then run gbrain sync${opts.sourceId ? ` --source ${opts.sourceId}` : ''} (${ERROR_CATALOGUE.colon_slug_windows_write_through.docs}).` });
     progressAt.last = Date.now();
     progress.tick(1, `skip:${path}`);
+    return;
+  }
+  if (holds && await holdWaitingFile(eng, holds, syncRepoPath, path)) {
+    await markCompleted(run, path);
+    progressAt.last = Date.now();
+    progress.tick(1, `held:${path}`);
     return;
   }
   // GBRA-133: a symlink, a permission error or a committed file missing from

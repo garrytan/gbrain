@@ -8,10 +8,10 @@ import { withUnmanagedBeliefs } from './belief/projection-point.ts';
 import { maintenanceTransaction, ownerSourceGateInput, suppliedTrustMarkerView, trustMarkerChanged, writeTrustOfGate } from './persistence/attribution.ts';
 import { assertImportBase, sameCanonicalImport, sameContentAnyKeyOrder } from './page-state/import-guard.ts';
 import { stabilizeSafetyAssessments } from './persistence/reconcile-safety.ts';
-import { decideImportIdentity, collidingSlugOwner, fileOriginUri } from './import-identity.ts';
+import { decideImportIdentity, slugCollisionSkip, fileOriginUri, importRootOf } from './import-identity.ts';
 import { readSourceFileSync } from './minions/source-filesystem.ts';
 import { readFileSync, statSync, lstatSync } from 'fs';
-import { basename, extname, resolve } from 'path';
+import { basename, extname } from 'path';
 import { pathToFileURL } from 'node:url';
 import { getImportOriginUri, tagImportOriginUri } from './duplicate-import-check.ts';
 import { realpathOrResolve } from './path-confine.ts';
@@ -432,14 +432,8 @@ export async function importFromContent(
     if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
     if (opts.preserveDbOnlyFences === true && existing && !existing.deleted_at) carryStoredDbOnlyLabels(parsed.frontmatter, existing.frontmatter);
 
-    const collisionOwner = collidingSlugOwner(existing, slug, opts.sourceRoot, opts.sourcePath);
-    if (collisionOwner) {
-      process.stderr.write(
-        `[import] slug collision: ${opts.sourcePath} and ${collisionOwner} both map to ${slug} ` +
-        `in source ${sourceId ?? 'default'}; keeping ${collisionOwner}. Rename one file to import both.\n`
-      );
-      return { slug, status: 'skipped', chunks: 0, skip_reason: 'slug_collision' };
-    }
+    const collision = slugCollisionSkip(existing, slug, sourceId ?? 'default', opts.sourceRoot, opts.sourcePath);
+    if (collision) return collision;
 
     // #2044 / #4548: remote get_page/fetch intentionally strip non-'world'
     // facts rows before an untrusted caller ever sees them. A documented
@@ -1062,11 +1056,13 @@ export async function importFromFile(
     };
   }
 
+  const sourceRoot = importRootOf(filePath, relativePath);
+
   // Route code files through the code import path
   if (isCodeFilePath(relativePath)) {
     return importCodeFile(engine, relativePath, content, tagImportOriginUri({
       noEmbed: opts.noEmbed,
-      sourceId: opts.sourceId, history: opts.history,
+      sourceId: opts.sourceId, history: opts.history, sourceRoot,
     }, pathToFileURL(realpathOrResolve(filePath)).href));
   }
 
@@ -1182,8 +1178,6 @@ export async function importFromFile(
   // precedence in computeEffectiveDate. e.g. `daily/2024-03-15.md` →
   // filename `2024-03-15`.
   const fileBasename = basename(relativePath, '.md');
-  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- walks up from the caller's own file path by the depth of its own relative path to recover the import root; import-identity confines every probe under that root
-  const sourceRoot = resolve(filePath, ...relativePath.split(/[\\/]/).map(() => '..'));
   const preserveDbOnlyFences = await isImportDbOnlySlug(engine, opts.sourceId ?? 'default', resolvedSlug, sourceRoot);
   const imported = await importFromContent(engine, resolvedSlug, content, {
     ...opts, preserveGateMarkers: true, preserveDbOnlyFences, writeGate: await ownerSourceGateInput(engine, opts.sourceId ?? 'default', parsed.frontmatter),
@@ -1225,7 +1219,8 @@ export async function importCodeFile(
   relativePath: string,
   content: string,
   opts: { noEmbed?: boolean; force?: boolean; sourceId?: string; history?: import('./page-state/versions.ts').VersionHistory;
-    prepare?: (prepared: import('./persistence/prepared-import.ts').PreparedContentImport) => Promise<ImportResult> } = {},
+    prepare?: (prepared: import('./persistence/prepared-import.ts').PreparedContentImport) => Promise<ImportResult>;
+    /** The directory `relativePath` is relative to, when importing a file: a slug another live file there owns is a `slug_collision` skip. */ sourceRoot?: string } = {},
 ): Promise<ImportResult> {
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importCodeFile(engine, relativePath, content, opts));
   const originUri = getImportOriginUri(opts);
@@ -1277,6 +1272,8 @@ export async function importCodeFile(
   // mirrors that default instead of matching the slug in ANY source (the
   // unscoped-check/scoped-write bug class).
   const existing = await engine.getPage(slug, { sourceId: sourceId ?? 'default', includeDeleted: true });
+  const collision = slugCollisionSkip(existing, slug, sourceId ?? 'default', opts.sourceRoot, relativePath);
+  if (collision) return collision;
   const parsedPage: ParsedPage = { type: 'code', title, compiled_truth: storageContent, timeline: '',
     frontmatter: { ...existing?.frontmatter, language: lang, file: relativePath }, tags: ['code', lang] };
   if (!opts.force && existing?.content_hash === hash && !existing.deleted_at && existing.text_projection_revision === existing.knowledge_revision) {

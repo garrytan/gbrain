@@ -59,6 +59,7 @@ import { performFullSync } from './full.ts';
 import { performChunkerUpgradeRechunk, type ChunkerUpgradeRechunkSummary } from './rechunk.ts';
 import { applyHoldsToManifest, markUndoneRenames, holdUnreadableRenames, planHoldRescreen, redecideUnreadableRenames, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
+import { skippedFilesOfFreedSlugs } from './slug-collisions.ts';
 import type { SyncPlan, SyncActivePack } from './sync-run.ts';
 import { holdUnsupportedPaths, NO_BYTE_PATHS, selectBytePaths, type BytePaths } from './unsupported-paths.ts';
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
@@ -198,6 +199,12 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
       return inScope(gitPath) ? !excluded(gitPath) && isSelectedForRun(gitPath, syncOpts) : null;
     } });
   }
+  // Under --working-tree the files are the ones on disk, uncommitted ones included.
+  const pageFiles = async () => (await gitAsync(gitContextRoot, importWorkingTree ? ['ls-files', '-z', '--cached', '--others', '--exclude-standard'] : ['ls-tree', '-r', '-z', '--name-only', pin], { raw: true })).split('\0')
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- a path Git listed, joined to its own checkout only to see whether it exists
+    .filter(path => path && inScope(path) && !excluded(path) && isSelectedForRun(path, syncOpts) && (!importWorkingTree || existsSync(join(gitContextRoot, path))))
+    .map(path => sourceRootMode ? scopeRel(path) : path);
+  if (holds) holds.pageFiles = pageFiles;
   const holdWork = !!holds && holds.rescreen.length + holds.gone.length + holds.retryTaken.length > 0;
   const touchLastSyncAt = async () => {
     if (opts.sourceId && !opts.dryRun) {
@@ -308,7 +315,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   const delta = await computeFilteredDelta(engine, opts, {
     company, gitContextRoot, syncScopeRoot, lastCommit, headCommit, pin, fullSyncRoots, importWorkingTree,
     workingTreeManifest, workingTreeBytes, detachedHead, scoped, slugRootMode, inScope, scopeRel, excluded, isSelectedForRun, syncOpts, holds,
-    metafileBackfill, syncScopeRelPath,
+    metafileBackfill, syncScopeRelPath, pageFiles,
   });
   if ('done' in delta) return delta;
   const { manifest, filtered, malformedSkipped, syncImportRoot, modePath, heldRenames, bytePaths } = delta;
@@ -334,7 +341,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     return { done: {
       ...baseDryRun,
       ...(dryRunCandidates > 0 ? { modified: baseDryRun.modified + dryRunCandidates } : {}),
-      ...(await wouldHoldFields(engine, holds, syncImportRoot, [...filtered.added, ...filtered.modified, ...filtered.renamed.map(r => r.to), ...(holds?.rescreen ?? [])], syncActivePack)),
+      ...(await wouldHoldFields(engine, holds, syncImportRoot, [...filtered.added, ...filtered.modified, ...filtered.renamed.map(r => r.to), ...(holds?.rescreen ?? [])], syncActivePack, filtered.renamed)),
     } };
   }
   await holdUnsupportedPaths(engine, holds, bytePaths);
@@ -1142,6 +1149,8 @@ async function computeFilteredDelta(
     /** GBRA-150: the source has not applied `sync.metafile_pages typed`: its tree's metafile-named files join the delta once. */
     metafileBackfill: boolean;
     syncScopeRelPath: string;
+    /** The source's files, by page path. */
+    pageFiles: () => Promise<string[]>;
   },
 ): Promise<
   | { done: SyncResult }
@@ -1151,7 +1160,7 @@ async function computeFilteredDelta(
   const {
     company, gitContextRoot, syncScopeRoot, lastCommit, headCommit, pin, fullSyncRoots, importWorkingTree,
     workingTreeManifest, workingTreeBytes, detachedHead, scoped, slugRootMode, inScope, scopeRel, excluded, isSelectedForRun, syncOpts, holds,
-    metafileBackfill, syncScopeRelPath,
+    metafileBackfill, syncScopeRelPath, pageFiles,
   } = input;
   // Diff using git diff (net result, not per-commit). v0.42.x (#1794): diff
   // against the PINNED target, not live HEAD. With a fixed (lastCommit, pin)
@@ -1223,9 +1232,10 @@ async function computeFilteredDelta(
   // imported as a new page. A pair whose identity could not be read needs no hold then either.
   const enters = (pair: { from: string }) => sourceRootMode && !inScope(pair.from);
   const heldPairs = [...(confirmed.heldRenames ?? []), ...(importWorkingTree ? workingTreeManifest.heldRenames ?? [] : [])];
+  const imported = (p: string) => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts);
   const filtered: SyncManifest = {
-    added: manifest.added.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
-    modified: manifest.modified.filter(p => inScope(p) && !excluded(p) && isSelectedForRun(p, syncOpts)),
+    added: manifest.added.filter(imported),
+    modified: manifest.modified.filter(imported),
     deleted: unique([
       // 'malformed-path' deletions MUST still process: the classifier makes
       // junk filenames unsyncable, but their previously-ingested DB rows are
@@ -1236,7 +1246,7 @@ async function computeFilteredDelta(
         (isSelectedForRun(p, syncOpts) || kept(p) || unsyncableReason(p, syncOpts) === 'malformed-path')),
       ...renamedToUnsyncable,
     ]),
-    renamed: [...manifest.renamed, ...heldPairs.filter(enters)].filter(r => inScope(r.to) && !excluded(r.to) && isSelectedForRun(r.to, syncOpts)),
+    renamed: [...manifest.renamed, ...heldPairs.filter(enters)].filter(r => imported(r.to)),
   };
 
   // Surface malformed-filename skips: they were silently dropped from the
@@ -1321,11 +1331,17 @@ async function computeFilteredDelta(
     }
   }
 
+  if (!company) {
+    const waiting = await skippedFilesOfFreedSlugs(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, filtered, pageFiles);
+    filtered.added.push(...waiting.added);
+    for (const path of [...waiting.added, ...waiting.edited]) holds?.waiting.add(path);
+  }
+
   const totalChanges = filtered.added.length + filtered.modified.length +
     filtered.deleted.length + filtered.renamed.length;
   // GBRA-133 S-51: pairs the identity confirmation could not read, in this run's scope, by the mode's page paths.
   const heldRenames = heldPairs
-    .filter(pair => !enters(pair) && inScope(pair.to) && !excluded(pair.to) && isSelectedForRun(pair.to, syncOpts))
+    .filter(pair => !enters(pair) && imported(pair.to))
     .map(pair => ({ from: modePath(pair.from), to: modePath(pair.to), gitTo: pair.to, cause: pair.cause }));
   const bytePaths = company ? NO_BYTE_PATHS : selectBytePaths({
     unsupported: [...delta.unsupported, ...(importWorkingTree ? workingTreeBytes.unsupported : [])],

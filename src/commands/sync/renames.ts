@@ -32,7 +32,7 @@ import type { SyncResult } from '../sync.ts';
 import { trackedSlugIndex, activeSlugsBySourcePath } from './rename-reconcile.ts';
 import type { TrackedSlugIndex } from './rename-reconcile.ts';
 import { classifyClassicFile } from '../../core/classic-file-holds.ts';
-import { clearLegacyHold, holdRefusedImport, holdRenameDestination, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
+import { clearLegacyHold, holdRefusedImport, holdRenameDestination, holdPagelessRename, keepsItsPage, noteScreenedImport, recordLegacyHold, type LegacyHolds } from './holds.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { partial, noteTypeWarning, markCompleted } from './sync-run.ts';
 import { fileHistory } from './reasons.ts';
@@ -175,7 +175,7 @@ export async function runRenamesPhase(
           return await partial(run, plan, 'timeout');
         }
         const batch = fromPaths.slice(i, i + DELETE_BATCH_SIZE);
-        const resolution = await resolveSlugsForRemovedPaths(engine, batch, sid);
+        const resolution = await resolveSlugsForRemovedPaths(engine, batch, sid, keepsItsPage(plan.holds, plan.syncImportRoot, filtered.renamed));
         for (const r of resolution.refused) serr(refusedRemovedPathMessage(r));
         for (const [p, s] of resolution.slugs) fromSlugByPath.set(p, s);
       }
@@ -238,9 +238,12 @@ async function applyRename(
   // could otherwise return a DIFFERENT source's row sharing this
   // source_path, licensing the wrong (or a foreign) slug for a
   // default-scoped rename.
-  const oldSlug = outsideSource(from) ? undefined : opts.sourceId
+  const fromSlug = outsideSource(from) ? undefined : opts.sourceId
     ? fromSlugByPath.get(from)
-    : await resolveRemovedPathSlug(engine, from, DEFAULT_SOURCE_ID, serr);
+    : await resolveRemovedPathSlug(engine, from, DEFAULT_SOURCE_ID, serr, keepsItsPage(holds, syncImportRoot, plan.filtered.renamed));
+  // #12522: the deleted page of another file at that name is not this file's: this file was skipped and has no page.
+  const named = fromSlug === undefined ? null : await engine.getPage(fromSlug, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, includeDeleted: true });
+  const oldSlug = named?.deleted_at && named.source_path && named.source_path !== from ? undefined : fromSlug;
   // The new path doesn't yet have a row, so resolve from path only.
   const newSlug = resolveSlugForPath(to);
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- `to` is a git-diff rename path; the joined path is read only after the same isPathSafe(filePath, gitContextRoot) realpath containment check the import below applies
@@ -259,9 +262,9 @@ async function applyRename(
   // is screened before the old page's slug or origin moves; it is held with its
   // pending rename origin and revision guard intact, and the old page stays whole.
   if (await holdRenameDestination(engine, holds, {
-    from, to, filePath, oldSlug, activePack: syncActivePack,
+    from, to, root: syncImportRoot, filePath, oldSlug, activePack: syncActivePack,
     classicDest, isPathSafe: isPathSafe(filePath, gitContextRoot),
-  })) {
+  }) || (holds && (!named || oldSlug === undefined) && await holdPagelessRename(engine, holds, syncImportRoot, from, to))) {
     await markCompleted(run, to);
     progress.tick(1, newSlug);
     return undefined;
@@ -445,7 +448,8 @@ async function reconcileRenameFallback(
   //      `imported`, or an errorless `skipped` AT the new slug. Identity
   //      dedup can skip against the OLD row (result.slug === oldSlug),
   //      in which case nothing landed at newSlug and deleting the old
-  //      row would destroy the only copy.
+  //      row would destroy the only copy. A `slug_collision` skip names the
+  //      new slug too, but another live file owns the page there (#12522).
   //   2. Locate the stale row POSITIVELY by `source_path = from`, never
   //      by the oldSlug guess — after a collision, a path-derived
   //      fallback slug could name an unrelated (e.g. manually curated)
@@ -463,7 +467,7 @@ async function reconcileRenameFallback(
   let reconcileFailed = false;
   if (!renameApplied && importResult !== undefined) {
     const destMaterialized = importResult.status === 'imported' ||
-      (importResult.status === 'skipped' && !importResult.error && importResult.slug === newSlug);
+      (importResult.status === 'skipped' && !importResult.error && importResult.slug === newSlug && importResult.skip_reason !== 'slug_collision');
     if (destMaterialized) {
       // Hoisted above the try so the failure record can name the exact
       // row `gbrain delete` should remove when the DELETE itself failed

@@ -123,6 +123,8 @@ export async function performFullSync(
   const _fullImportT0 = Date.now();
   serr(`[gbrain phase] sync.fullsync.import start strategy=${opts.strategy ?? 'markdown'}`);
   opts.onProgress?.({ phase: 'full_import' });
+  if (holds && !company) holds.pageFiles = async () => collectSyncableFiles(syncScopeRoot, { strategy: opts.strategy ?? 'markdown', includeGitignored: opts.includeGitignored, includeHidden: opts.includeHidden, metafilePages })
+    .filter(abs => !opts.exclude?.length || !matchesAnyGlob(relative(syncScopeRoot, abs), opts.exclude)).map(abs => relative(holdRoot, abs));
   await moveHeldRenames(engine, holds, holdRoot, gitContextRoot);
   // GBRA-217: a re-import of a source that already has pages reads its reasons from the whole history (a first sync creates
   // every page, so it archives no snapshot to annotate and runs no scan).

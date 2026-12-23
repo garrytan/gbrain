@@ -729,8 +729,8 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     if (!slug && entry.action === 'import') slug = parseMarkdown(readSyncContent(discovered, entry), '').slug;
     if (!slug) throw opError('invalid_params', 'The imported file has no usable page slug.',
       `${entry.sourcePath} in ${sourceId} yields no page slug from its path or frontmatter; nothing was written. Rename the file or set a frontmatter slug and commit, then run gbrain sync --no-pull --source ${sourceId}.`);
-    if (!company && entry.action === 'import' && !origin && !isCodeFilePath(entry.sourcePath)) {
-      slug = await adoptLegacyPage(engine, discovered, identities, bySlug.get(slug), slug, entry);
+    if (!company && entry.action === 'import' && !origin) {
+      if (!isCodeFilePath(entry.sourcePath)) slug = await adoptLegacyPage(engine, discovered, identities, bySlug.get(slug), slug, entry);
       entry.slug = slug;
       claims.set(slug, [...(claims.get(slug) ?? []), entry]);
       continue;
@@ -788,7 +788,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     Object.assign(winner, { pageId: null, revision: null });
     const { from, identityHead } = renamedFrom.get(gitPath(winner)) ?? {};
     const deletion = from === undefined ? undefined : [...deletions.values()].find(entry => gitPath(entry) === from);
-    const moved = deletion?.pageId == null ? undefined : identities.find(page => page.id === deletion.pageId);
+    const moved = deletion?.pageId == null || deletion.unownedDeletion ? undefined : identities.find(page => page.id === deletion.pageId);
     if (deletion && moved && !deleted.has(moved.id) && moved.source_path != null) {
       // A Git rename moves the page to its new slug, like the library path's updateSlug: same page id, inbound links and an alias.
       Object.assign(winner, { renameFrom: { sourcePath: moved.source_path, slug: moved.slug, pageId: moved.id, revision: moved.knowledge_revision }, ...(identityHead ? { identityHead } : {}) });

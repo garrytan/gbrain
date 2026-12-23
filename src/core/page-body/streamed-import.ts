@@ -38,7 +38,7 @@
 import { createHash, type Hash } from 'node:crypto';
 import { lstat, open, type FileHandle } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { basename, resolve } from 'node:path';
+import { basename } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { ImportResult } from '../import-file.ts';
 import type { PreparedContentImport } from '../persistence/prepared-import.ts';
@@ -60,7 +60,7 @@ import { assertUnmanagedCanonicalWriter } from '../persistence/maintenance.ts';
 import { maintenanceAttribution, maintenanceTransaction, ownerSourceGateInput, trustMarkerChanged, writeTrustOfGate } from '../persistence/attribution.ts';
 import { assertImportBase } from '../page-state/import-guard.ts';
 import { stabilizeSafetyAssessments } from '../persistence/reconcile-safety.ts';
-import { collidingSlugOwner, decideImportIdentity, fileOriginUri } from '../import-identity.ts';
+import { slugCollisionSkip, decideImportIdentity, fileOriginUri, importRootOf } from '../import-identity.ts';
 import { classifyStoredType } from '../schema-pack/type-usage.ts';
 import { addPageTags } from '../page-state/tags.ts';
 import { computeEffectiveDate, fallbackCreatedAt } from '../effective-date.ts';
@@ -397,12 +397,9 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   const existing = opts.coordinated ? opts.coordinated.snapshot?.page ?? null : await engine.getPage(slug, { sourceId, includeDeleted: true });
   if (existing?.deleted_at) return hold(slug, size, 'restoring a deleted page rewrites its body through the inline writer');
   if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
-  const sourceRoot = resolve(input.filePath, ...relativePath.split(/[\\/]/).map(() => '..'));
-  const collisionOwner = opts.content ? null : collidingSlugOwner(existing, slug, sourceRoot, relativePath);
-  if (collisionOwner) {
-    process.stderr.write(`[import] slug collision: ${relativePath} and ${collisionOwner} both map to ${slug} in source ${sourceId}; keeping ${collisionOwner}. Rename one file to import both.\n`);
-    return { slug, status: 'skipped', chunks: 0, skip_reason: 'slug_collision' };
-  }
+  const sourceRoot = importRootOf(input.filePath, relativePath);
+  const collision = opts.content ? null : slugCollisionSkip(existing, slug, sourceId, sourceRoot, relativePath);
+  if (collision) return collision;
   if (parsed.typeExplicit !== true && existing && !opts.coordinated?.moved) parsed.type = existing.type;
   resolveParsedSubtype(parsed, existing);
   if (parsed.type === 'household' || (existing && !existing.deleted_at && existing.type === 'household') || parsed.frontmatter.household_role !== undefined || existing?.frontmatter?.household_role !== undefined) {
