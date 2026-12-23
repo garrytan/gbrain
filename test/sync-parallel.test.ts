@@ -5,8 +5,9 @@
  *   T4 — PGLite + concurrency=4 stays serial (no crash, no PostgresEngine
  *        construction). Tightens the engine.kind guard introduced in
  *        v0.22.13 (PR #490 A1).
- *   CODEX-3 — head-drift gate: when git HEAD moves between performSync's
- *        capture and its post-import re-check, last_commit must NOT advance.
+ *   CODEX-3 — a file that vanishes from the working tree mid-sync is skipped.
+ *   CODEX-2 — a sync that finds the source's lock held refuses with
+ *        SyncLockBusyError and imports nothing.
  *
  * PGLite forces concurrency=1 internally regardless of the requested value,
  * which is the *whole point* of T4 — but the bookmark-gate logic
@@ -20,6 +21,8 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { execSync } from 'child_process';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { syncLockId, tryAcquireDbLock } from '../src/core/db-lock.ts';
+import { SyncLockBusyError } from '../src/core/sync-lock.ts';
 
 function git(repo: string, ...args: string[]): string {
   return execSync(`git ${args.join(' ')}`, { cwd: repo, encoding: 'utf-8' }).trim();
@@ -130,35 +133,21 @@ describe('sync-parallel: bookmark gate under concurrency request (T1)', () => {
     const lastAfterFirst = await engine.getConfig('sync.last_commit');
     expect(lastAfterFirst).toBe(firstHead);
 
-    // Now add a malformed file (broken YAML frontmatter — closing --- missing
-    // means the parser hits a real failure that importFile reports).
-    writeFileSync(join(repoPath, 'people/broken.md'), [
-      '---',
-      'type: person',
-      'title: Broken',  // intentionally no closing ---
-      'this line is body but parser thinks it is YAML',
-    ].join('\n'));
-    execSync('git add -A && git commit -m "add broken"', { cwd: repoPath, stdio: 'pipe' });
-    const secondHead = git(repoPath, 'rev-parse', 'HEAD');
-    expect(secondHead).not.toBe(firstHead);
+    // The database refuses one page, so that file always fails to import.
+    await engine.executeRaw(`CREATE FUNCTION test_refuse_page() RETURNS trigger AS $$
+      BEGIN IF NEW.slug = 'people/refused' THEN RAISE EXCEPTION 'injected import failure'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`);
+    await engine.executeRaw('CREATE TRIGGER test_refuse_page BEFORE INSERT ON pages FOR EACH ROW EXECUTE FUNCTION test_refuse_page()');
+    writeFileSync(join(repoPath, 'people/refused.md'), '---\ntype: person\ntitle: Refused\n---\n\nBody.\n');
+    execSync('git add -A && git commit -m "add refused"', { cwd: repoPath, stdio: 'pipe' });
+    expect(git(repoPath, 'rev-parse', 'HEAD')).not.toBe(firstHead);
 
-    // Second sync: should record failure and NOT advance the bookmark.
     const result = await performSync(engine, {
       repoPath, noPull: true, noEmbed: true, concurrency: 4,
     });
 
-    // Only fail the test when the parser actually rejected the broken file.
-    // Some YAML parsers are permissive; if so this test exercises the
-    // happy path AND the assertion below (lastCommit advanced) holds.
-    if (result.status === 'blocked_by_failures') {
-      const lastAfterBroken = await engine.getConfig('sync.last_commit');
-      expect(lastAfterBroken).toBe(firstHead); // unchanged — gate held
-      expect(result.failedFiles ?? 0).toBeGreaterThan(0);
-    } else {
-      // If the parser was permissive, at least confirm the bookmark moved.
-      const lastAfterBroken = await engine.getConfig('sync.last_commit');
-      expect(lastAfterBroken).toBe(secondHead);
-    }
+    expect(result.status).toBe('blocked_by_failures');
+    expect(result.failedFiles ?? 0).toBeGreaterThan(0);
+    expect(await engine.getConfig('sync.last_commit')).toBe(firstHead);
   });
 });
 
@@ -176,13 +165,6 @@ describe('sync-parallel: head-drift gate (CODEX-3)', () => {
   afterEach(async () => {
     await engine.disconnect();
     if (repoPath) rmSync(repoPath, { recursive: true, force: true });
-  });
-
-  test('static-HEAD sync advances last_commit (control)', async () => {
-    const head = seedRepoWithMarkdown(repoPath, 3);
-    const { performSync } = await import('../src/commands/sync.ts');
-    await performSync(engine, { repoPath, noPull: true, noEmbed: true });
-    expect(await engine.getConfig('sync.last_commit')).toBe(head);
   });
 
   test('vanished-mid-sync added file is skipped, not a failure (v0.42.x #1794)', async () => {
@@ -232,32 +214,21 @@ describe('sync-parallel: writer lock prevents reentrance (CODEX-2)', () => {
     if (repoPath) rmSync(repoPath, { recursive: true, force: true });
   });
 
-  test('two parallel performSync calls in same process: second waits or fails fast', async () => {
+  test('a sync that finds the lock held refuses and imports nothing, and runs once the lock is released', async () => {
     seedRepoWithMarkdown(repoPath, 5);
     const { performSync } = await import('../src/commands/sync.ts');
+    const sync = () => performSync(engine, { repoPath, noPull: true, noEmbed: true });
 
-    // Same-process concurrent calls: PGLite serializes engine ops via its
-    // exclusive transaction mutex, but the writer-lock is the right barrier.
-    // We verify that one call completes (the lock holder) and any concurrent
-    // call either completes after (lock released) or surfaces the
-    // "Another sync is in progress" error.
-    const promise1 = performSync(engine, { repoPath, noPull: true, noEmbed: true });
-
-    let secondError: unknown = null;
+    const lock = await tryAcquireDbLock(engine, syncLockId('default'));
+    expect(lock).not.toBeNull();
     try {
-      // Tiny delay so promise1 captures the lock first.
-      await new Promise((r) => setTimeout(r, 10));
-      await performSync(engine, { repoPath, noPull: true, noEmbed: true });
-    } catch (e) {
-      secondError = e;
+      await expect(sync()).rejects.toBeInstanceOf(SyncLockBusyError);
+      expect(await engine.getPage('people/p0')).toBeNull();
+    } finally {
+      await lock!.release();
     }
-    await promise1;
 
-    // Either: (a) second call completed after first released, both succeeded
-    // OR (b) second call hit the lock-busy error path. Either is correct.
-    if (secondError) {
-      const msg = secondError instanceof Error ? secondError.message : String(secondError);
-      expect(msg).toMatch(/Another sync is in progress|lock|gbrain-sync/i);
-    }
+    expect((await sync()).status).toBe('first_sync');
+    expect(await engine.getPage('people/p0')).not.toBeNull();
   });
 });

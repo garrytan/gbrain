@@ -10,6 +10,41 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.885.0] - 2026-12-23
+
+**Ending a Claude Code or Codex session no longer deletes files from a transcript folder you chose.**
+
+### Fixed
+- If `dream.synthesize.session_corpus_dir` in `config.json` names your own folder, the end of a session deleted old files at its top level and in its `sourced/` subfolder without a message or a copy. That hit `.txt` files after 90 days, or 30 days once a sweep had read them, and files with endings such as `.receipt.json`, `.source.json` and `.ledger.json`. gbrain now deletes nothing there because of its age. Contributed by @DaCal90 (#13401).
+- With `facts.extraction_enabled` off, a sweep in v0.60.883.0 also deleted transcripts older than 90 days from that folder if it had begun to read them. It now deletes none there, and `gbrain doctor` no longer prints a command to delete them.
+- When a session is resumed, gbrain writes its transcript again. If you had edited the earlier version in your own folder, your text now stays beside it in a file with `.replaced-` in its name.
+- A sweep no longer writes over a file of yours that has the name of one of its own marks, such as `notes.txt.progress`. It leaves that transcript alone and reports `corpus_mark_not_ours`. The session hooks don't write over such a file either, for example `sourced/<session>.seat.json`.
+- `gbrain doctor` no longer says that unread files in your folder will be deleted.
+
+**If you set this key to a folder of your own,** check it for missing older files and restore them from a backup. gbrain kept no copy. Brains where the key was only set with `gbrain config set`, or not set, were not affected.
+
+**The transcripts gbrain saves in your folder now stay too,** because nothing proves for certain which files gbrain wrote. Delete them yourself when you no longer want them. In gbrain's default folder, `~/.gbrain/transcripts/corpus`, old transcripts are still deleted as before.
+
+## [0.60.884.0] - 2026-12-23
+
+**Includes a security fix. Please update.**
+
+**Two pull requests that both change the OpenClaw plugin bundle no longer conflict on every line.**
+
+### Changed
+- From the `.env` of the folder it is started in, gbrain now takes only `GBRAIN_SOURCE`, `GBRAIN_BRAIN_ID` and settings for output, time limits and sizes. A provider key such as `OPENAI_API_KEY` has to come from `~/.gbrain/.env` or your shell, and those always win. If your key is only in a project's `.env`, move it, or search there runs without that provider. gbrain names each setting it ignores, and `gbrain doctor --only folder_env_names` lists them, also for the folders cron starts gbrain in.
+- On Alpine Linux, a gbrain installed with Bun needs `apk add coreutils` once.
+- To load the `.env` of gbrain's own checkout in full while working on gbrain, run `bun --env-file=.env src/cli.ts`.
+- On Windows, another update follows. Please install that one too.
+
+The known issues of [v0.60.883.0](https://github.com/garrytan/gbrain/releases/tag/v0.60.883.0) also apply to this version.
+
+<!-- behavior-change: startup_settings_files -->
+
+### For contributors
+- `plugins/gbrain-context-engine/index.js` is no longer minified, so Git merges it line by line. It grows from 0.79 MB to 1.4 MB, and the plugin's size cap goes from 1 MB to 2 MB.
+- `check:openclaw-plugin` still fails when the bundle doesn't match its source. After a conflict in that file, run `bun run build:openclaw-plugin`.
+
 ## [0.60.883.0] - 2026-12-23
 
 **Calls to GBrain Helper go straight to the Mac app.**
