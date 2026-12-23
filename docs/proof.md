@@ -1,9 +1,9 @@
 # Where gbrain wins (and where it still loses)
 
-On the newest release we tested (December 23, 2026), we learned that every duplicate gbrain linked by itself was right
-(77 of 77), but it found only 77 of 436. You should review duplicates yourself. Three results this page used to show
-are gone until they're measured the way a normal install runs: planted claims (section 5), startup memory (section 11)
-and proactive loading on OpenClaw (section 12).
+On `v0.60.883.0` (December 23, 2026), we learned that every duplicate gbrain linked by itself was right (77 of 77),
+but it found only 77 of 436. You should review duplicates yourself. Three results this page used to show are gone
+until they're measured the way a normal install runs: planted claims (section 5), startup memory (section 11) and
+proactive loading on OpenClaw (section 12).
 
 On earlier models, not yet rerun, we learned that gbrain wins across seven more capabilities: personal-notes Q&A (+54.1 to +72.4 percentage
 points over no retrieval, and +9.3 to +16.3 points over same-day `grep`+`read` on both primary models at lower
@@ -531,6 +531,7 @@ models. Neither shows what a normal install does:
 - **gbrain searched by keyword only.** With embeddings an agent may find the page in fewer steps without a pointer, so
   a saving may be smaller. That isn't measured yet.
 - **Every question had one page with the whole answer,** which is where pointers help most.
+- **The sessions ran in the test's own runner,** which calls gbrain's context code, not inside OpenClaw.
 
 What to know before you switch it on:
 
@@ -540,8 +541,8 @@ What to know before you switch it on:
   `legacy` cost more per exact answer than no pointers on all three models.
 - **Opus 5.6 loses some of its earlier thinking.** It ties its thinking to the exact text before it, so taking the
   pointer out invalidates it. By default the API then refuses the request. OpenClaw tells the API to drop those blocks
-  instead (`prefix_mismatch_behavior: "drop_block"`) when it uses an Anthropic API key; other ways of signing in
-  weren't tested.
+  instead (`prefix_mismatch_behavior: "drop_block"`) when it uses an Anthropic API key. We didn't test this
+  inside OpenClaw, with a key or without.
 - **Don't expect better answers.** The December 23 test found no measurable difference in accuracy.
 - **Source:** the [December 23
   report](https://github.com/garrytan/gbrain-evals/blob/ca83aaa7a541f021a4d9feba72a1c624a077ad9a/docs/benchmarks/2026-12-23-newest-models-proactive.md)
