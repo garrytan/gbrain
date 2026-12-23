@@ -480,6 +480,8 @@ describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monot
       tx.executeRaw(`INSERT INTO page_projection_jobs (source_incarnation, slug, revision, reason)
         SELECT s.incarnation, p.slug, p.knowledge_revision, 'canonical_change' FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.id = $1
         ON CONFLICT (source_incarnation, slug) DO UPDATE SET updated_at = now() RETURNING 1`, [page!.id]);
+    const waiting = async () =>
+      (await engine.executeRaw(`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)).length > 0;
     const holds: Array<(tx: BrainEngine) => Promise<unknown>> = [
       (tx) => tx.executeRaw(`SELECT 1 FROM pages WHERE id = $1 FOR UPDATE`, [page!.id]),
       (tx) => tx.executeRaw(`UPDATE page_projection_jobs SET updated_at = now() WHERE ${job} RETURNING 1`),
@@ -495,8 +497,12 @@ describe.skipIf(!hasDatabase)('T-PG-1: live Postgres revision receipts and monot
     for (const hold of holds) {
       const whileHeld = await engine.transaction(async (tx) => {
         expect(await hold(tx)).toHaveLength(1);
-        const running = Promise.race([replay(), new Promise<null>((resolve) => setTimeout(() => resolve(null), 900))]);
-        await new Promise((resolve) => setTimeout(resolve, 120));
+        let answered = false;
+        const running = Promise.race([
+          replay().finally(() => { answered = true; }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 3_000)),
+        ]);
+        while (!answered && !(await waiting())) await new Promise((resolve) => setTimeout(resolve, 5));
         await tx.executeRaw(`SET LOCAL lock_timeout = '40ms'`);
         await tx.executeRaw(`UPDATE sources SET purge_epoch = purge_epoch WHERE id = 'default'`);
         await queueJob(tx);
