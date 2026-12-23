@@ -19,6 +19,8 @@ import type { BrainEngine } from './engine.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from './source-config-sql.ts';
 import { rmSync, lstatSync, realpathSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
+import { loadAllSources } from './sources-load.ts';
+import { formatBackup } from './backup-still-on.ts';
 import { isPathContained } from './path-confine.ts';
 import { defaultCloneDir } from './sources-ops.ts';
 import { gbrainPath } from './config.ts';
@@ -529,7 +531,8 @@ export async function purgeExpiredSources(
       if (deleted) {
         purged.push(id);
         const { teardownDeletedSourceDurability } = await import('./brain-repo-durability.ts');
-        await teardownDeletedSourceDurability(id, candidate.local_path);
+        const backup = await teardownDeletedSourceDurability(id, candidate.local_path, undefined, await loadAllSources(engine, { includeArchived: true }));
+        if (backup) console.error(`[gbrain] Source "${id}" was purged. ${formatBackup(backup)}`);
         // github-kind mirrors are gbrain-owned only when created at the
         // default clone location. Never recursively delete an altered or
         // symlinked path outside the managed clone root.
