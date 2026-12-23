@@ -379,7 +379,7 @@ for (const backend of testBackends()) describe(`[${backend}] an item gone upstre
   });
 
   // Its hidden page (#13632) holds every word a comparison can see, but not the comment, and the notes only as history.
-  for (const [what, edit] of [['a comment in the frontmatter', async (b: Brain) => writeFileSync(b.file, readFileSync(b.file, 'utf8').replace('\n', '\n# ask before Friday\n'))],
+  for (const [what, edit] of [['a comment in the frontmatter', async (b: Brain) => writeFileSync(b.file, readFileSync(b.file, 'utf8').replace(/\n/, '\n# ask before Friday\n'))],
     ['notes that were also saved into the page', async (b: Brain) => { appendFileSync(b.file, NOTE); await put(b); }]] as const) on(`an issue that comes back does not touch a kept file with ${what}`, ISSUE, async b => {
     await edit(b);
     const kept = bytes(b.file);
@@ -395,7 +395,7 @@ for (const backend of testBackends()) describe(`[${backend}] an item gone upstre
   });
   on('an issue that comes back does not touch a kept file while a cleanup erases its hidden page', ISSUE, async b => {
     for (const n of [1, 2]) await importFromContent(b.engine, `notes/filler-${n}`, `---\ntitle: Filler ${n}\n---\nfiller ${n}\n`, { sourceId: b.source, noEmbed: true });
-    writeFileSync(b.file, readFileSync(b.file, 'utf8').replace('\n', '\n# ask before Friday\n'));
+    writeFileSync(b.file, readFileSync(b.file, 'utf8').replace(/\n/, '\n# ask before Friday\n'));
     const kept = bytes(b.file);
     await removal(b);
     const rows = async () => (await b.engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2', [b.source, b.slug])).length;
