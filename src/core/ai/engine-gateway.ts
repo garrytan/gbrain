@@ -11,6 +11,7 @@ type EngineAIProvider = EngineAISettings['providers'][string];
 import { embeddedEngineInScope, unscopedInEmbeddedProcess } from '../engine-scope.ts';
 import { DEFAULT_EMBEDDING_DIMENSIONS, DEFAULT_EMBEDDING_MODEL } from './defaults.ts';
 import { getRecipe } from './recipes/index.ts';
+import type { SavedKeySnapshot } from './saved-key-sync.ts';
 import type { AIGatewayConfig, Recipe } from './types.ts';
 import { dropQueryEmbeddingsTagged } from './query-embed-cache.ts';
 
@@ -99,11 +100,13 @@ export interface GatewayState {
   structuredOutputRejected: Set<string>;
   /** Set when the engine closed and its query embeddings were dropped: an embed it started stores nothing (gateway.ts embedQuery). */
   released?: boolean;
+  /** Which saved keys the process gateway carries (saved-key-sync.ts); null for an embedded engine, which has only its own keys. */
+  savedKeys: SavedKeySnapshot | null;
 }
 
 /** A gateway state that has learned nothing yet. */
 export function freshGatewayState(config: AIGatewayConfig | null, cacheTag: string, providers?: ReadonlySet<string>): GatewayState {
-  return { config, modelCache: new Map(), ...(providers ? { providers } : {}), cacheTag, shrink: new Map(), noKeyNoticed: new Set(), structuredOutputRejected: new Set() };
+  return { config, modelCache: new Map(), ...(providers ? { providers } : {}), cacheTag, shrink: new Map(), noKeyNoticed: new Set(), structuredOutputRejected: new Set(), savedKeys: null };
 }
 
 /** Keyed by the settings the engine holds, so a disconnect (which drops them) drops the state; see releasedKeyEnv. */

@@ -18,7 +18,7 @@ import { GET_RETRY_DELAYS_MS, inert, jsonBlock, labelNames, readJsonBlock, readZ
 import { pagedJobs } from '../../scripts/lib/ci-run.ts';
 import { FLAKE_MARKER, MR_MARKER, PUSH_ALLOWLIST, type FlakeRecord, type MasterRedState } from '../../scripts/lib/master-red.ts';
 import {
-  JSON_MARKER, parseKnownRed, resolveTarget, routeRun, validateKnownRed, watch, watchRun, type IncidentRecord, type JobInfo, type KnownRow, type RunInfo,
+  dispatchArgv, JSON_MARKER, parseKnownRed, resolveTarget, routeRun, validateKnownRed, watch, watchRun, type IncidentRecord, type JobInfo, type KnownRow, type RunInfo,
 } from '../../scripts/nightly-issue.ts';
 
 const ROOT = join(import.meta.dir, '../..');
@@ -66,6 +66,16 @@ const issueWith = (state: 'open' | 'closed', record: Partial<IncidentRecord>, la
 });
 
 describe('nightly-watch incidents', () => {
+  test('the re-check of a failed macOS cell asks for the macOS cells, which a dispatch leaves out by default', () => {
+    const argv = (file: string, ...jobs: string[]) => dispatchArgv({ ...heavy().run, path: `.github/workflows/${file}` }, jobs.map(job => ({ job, job_id: 1, step: 's', conclusion: 'failure', errors: [], files: [] }))).slice(3);
+    expect(argv('test.yml', 'full-suite', 'native-locks / darwin-x64 / Bun 1.4.4')).toEqual(['test.yml', '--ref', 'master', '-f', 'macos=true']);
+    expect(argv('test.yml', 'security-regressions (macos-26, 1.4.4)')).toEqual(['test.yml', '--ref', 'master', '-f', 'macos=true']);
+    expect(argv('rust-engine.yml', 'Addon and Bun smoke / darwin-arm64')).toEqual(['rust-engine.yml', '--ref', 'master', '-f', 'macos=true']);
+    expect(argv('test.yml', 'native-locks / win32-x64 / Bun 1.4.4')).toEqual(['test.yml', '--ref', 'master']);
+    // macos-validation.yml has no such input: a dispatch always runs both jobs.
+    expect(argv('macos-validation.yml', 'macOS 26 typecheck')).toEqual(['macos-validation.yml', '--ref', 'master']);
+  });
+
   test('a red scheduled run with no issue opens one with job/step pairs, the next step and a JSON block', async () => {
     const { client, calls } = fakeClient(heavy());
     const { plan, assessment } = await watchRun({ client, repo: REPO, runId: 37195155240, rows: realRows, today: TODAY, dryRun: false });
