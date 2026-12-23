@@ -324,7 +324,7 @@ export function syncStatusHeadline(status: Pick<SyncStatus, 'source_id' | 'state
     case 'pass_abandoned': return `Source ${status.source_id} is blocked: its sync passes keep stopping before they end (killed, stopped by a signal or by a recurring transient stop); another plain sync will not change that (report what doctor shows).`;
     case 'not_converged': return `Source ${status.source_id} is resumable: the newest sync pass ran out of rounds before every path settled.`;
     case 'settle_mismatch': return `Source ${status.source_id} is resumable: a path keeps settling without reading settled; three passes in a row hold it.`;
-    case 'deletes_withheld': return `Source ${status.source_id} is blocked: sync withheld a mass delete; the rest of the source is synced.`;
+    case 'deletes_withheld': return `Source ${status.source_id} is blocked: sync withheld a mass delete, or kept old pages of files that moved until they are joined; the rest of the source is synced.`;
     case 'selection_scoped': return `Source ${status.source_id} is synced at a narrower selection; the plain sync runs the configured one.`;
     case 'admission_paused': return `Source ${status.source_id} is resumable: sync.admission pauses what sync admits.`;
     case 'commits_waiting': return `Source ${status.source_id} is resumable: its checkout has commits past the last synced commit; the next sync imports them.`;
