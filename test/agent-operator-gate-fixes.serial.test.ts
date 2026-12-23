@@ -124,6 +124,7 @@ describe('provider calls: plain doctor sends none, a probe runs when asked for, 
     const payload = oneDocument(stale, 'embed refusal');
     expect(payload).toMatchObject({ code: 'confirmation_required', effects: ['paid'] });
     expect(payload.est_usd).toBeGreaterThan(0);
+    expect(payload.message).toContain('sync.cost_gate_min_usd');
     expect(payload.fix.next).toBe('ask_user');
     expect(payload.fix.argv.slice(0, 6)).toEqual(['gbrain', 'embed', '--stale', '--catch-up', '--json', '--yes']);
     expect(payload.preview.argv).toContain('--dry-run');

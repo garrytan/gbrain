@@ -44,7 +44,7 @@ to the user, and whose `fix` is the exact command to run once they agree.
 `--json` never implies consent.
 
 What authorizes paid work, and the cap it runs under. GBrain adds no cap of its
-own to a run the user approved:
+own to a run the user started:
 
 | Authorization | Cap | `cap_source` |
 |---|---|---|
@@ -53,6 +53,7 @@ own to a run the user approved:
 | the user's preapproval `consent.preapprove.paid.max_usd_per_run <usd>` (covers runs whose estimate is at or under it; a run with an unknown cost asks) | the preapproved limit | `user` |
 | `--yes` alone, or `y` at the prompt | none; the estimate is printed, or that the cost is unknown | — |
 | `spend.posture=tokenmax` | none | — |
+| an embedding run whose estimate is at or below `sync.cost_gate_min_usd` ([when GBrain asks first](#when-gbrain-asks-first)) | none; the estimate is printed | — |
 
 - **A run without a cap goes to the end.** Stop it with Ctrl-C, or
   `gbrain jobs cancel --group <id>` for queued jobs. An explicit `--max-usd`
