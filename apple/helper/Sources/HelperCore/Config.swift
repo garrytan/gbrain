@@ -62,6 +62,28 @@ public struct SendSetting: Codable, Equatable {
     }
 }
 
+/// The one token that one other machine may read attachments with. The token can do nothing else.
+public struct RemoteAttachmentsSetting: Codable, Equatable {
+    public var token: String
+    public var address: String
+
+    public init(token: String, address: String) {
+        self.token = token
+        self.address = address
+    }
+}
+
+/// Which tokens may read attachments. A block of its own, so a helper from before it still accepts the config and ignores it.
+public struct AttachmentsSetting: Codable, Equatable {
+    public var tokens: [String]
+    public var remote: RemoteAttachmentsSetting?
+
+    public init(tokens: [String], remote: RemoteAttachmentsSetting? = nil) {
+        self.tokens = tokens
+        self.remote = remote
+    }
+}
+
 public struct Config: Codable, Equatable {
     public var port: Int
     public var tokens: [TokenEntry]
@@ -70,15 +92,17 @@ public struct Config: Codable, Equatable {
     public var listen: ListenSetting?
     public var send: SendSetting?
     public var contactsWrite: ContactsWriteSetting?
+    public var attachments: AttachmentsSetting?
 
     enum CodingKeys: String, CodingKey {
-        case port, tokens, sources, listen, send
+        case port, tokens, sources, listen, send, attachments
         case dbPath = "db_path"
         case contactsWrite = "contacts_write"
     }
 
     public init(port: Int, tokens: [TokenEntry] = [], sources: [String: SourceSetting] = [:], dbPath: String? = nil,
-                listen: ListenSetting? = nil, send: SendSetting? = nil, contactsWrite: ContactsWriteSetting? = nil) {
+                listen: ListenSetting? = nil, send: SendSetting? = nil, contactsWrite: ContactsWriteSetting? = nil,
+                attachments: AttachmentsSetting? = nil) {
         self.port = port
         self.tokens = tokens
         self.sources = sources
@@ -86,6 +110,54 @@ public struct Config: Codable, Equatable {
         self.listen = listen
         self.send = send
         self.contactsWrite = contactsWrite
+        self.attachments = attachments
+    }
+
+    public mutating func allowAttachments(token name: String) throws {
+        guard let entry = tokens.first(where: { $0.name == name }) else { throw ConfigError(description: "no token named \(name)") }
+        guard entry.scopes.contains(SourceCatalog.readScope("imessage")) else {
+            throw ConfigError(description: "token \(name) can't read messages, so it can't read attachments; it needs the \(SourceCatalog.readScope("imessage")) scope")
+        }
+        attachments = AttachmentsSetting(tokens: (attachments?.tokens ?? []).filter { $0 != name } + [name], remote: attachments?.remote)
+    }
+
+    /// Lets one other machine read attachments with this token, in place of any machine named before. Turns the iMessage source on if it was off; returns whether it did.
+    public mutating func allowAttachments(token name: String, from address: String) throws -> Bool {
+        guard let entry = tokens.first(where: { $0.name == name }) else { throw ConfigError(description: "no token named \(name)") }
+        guard entry.scopes.isEmpty, tokens.filter({ $0.verifier.lowercased() == entry.verifier.lowercased() }).count == 1 else {
+            throw ConfigError(description: "another machine needs a token that is used for nothing else; make a new one, and save it with token add and no --scope")
+        }
+        guard let machine = IPv4.parse(address), IPv4.isTailnet(machine) else {
+            throw ConfigError(description: "--from must be the other machine's Tailscale IPv4 address (100.64.0.0/10)")
+        }
+        guard listen?.tailnet?.allowedPeers.contains(where: { IPv4.parse($0) == machine }) == true else {
+            throw ConfigError(description: "\(address) isn't in listen.tailnet.allowed_peers; add it to the config, restart the helper, then run this again")
+        }
+        let isOff = sources["imessage"]?.enabled != true
+        if isOff, let reader = tokens.first(where: { $0.scopes.contains(SourceCatalog.readScope("imessage")) }) {
+            throw ConfigError(description: "the iMessage source is off, and turning it on would also let the token \(reader.name) read messages on this Mac; set sources.imessage.enabled to true yourself, or remove that token, then run this again")
+        }
+        sources["imessage"] = SourceSetting(enabled: true)
+        attachments = AttachmentsSetting(tokens: attachments?.tokens ?? [], remote: RemoteAttachmentsSetting(token: name, address: IPv4.string(machine)))
+        return isOff
+    }
+
+    /// Adds a token, or replaces the one with its name. A different token doesn't inherit attachment reading; returns whether it was taken away.
+    public mutating func replaceToken(_ entry: TokenEntry) -> Bool {
+        let isRemote = attachments?.remote?.token == entry.name
+        let isAllowed = isRemote || attachments?.tokens.contains(entry.name) == true
+        let isSame = !(isRemote && !entry.scopes.isEmpty) && tokens.contains { $0.name == entry.name && $0.verifier.lowercased() == entry.verifier.lowercased() }
+        tokens.removeAll { $0.name == entry.name }
+        tokens.append(entry)
+        guard isAllowed, !isSame else { return false }
+        stopAttachments(token: entry.name)
+        return true
+    }
+
+    public mutating func stopAttachments(token name: String?) {
+        let left = name == nil ? [] : (attachments?.tokens ?? []).filter { $0 != name }
+        let remote = name == nil || attachments?.remote?.token == name ? nil : attachments?.remote
+        attachments = left.isEmpty && remote == nil ? nil : AttachmentsSetting(tokens: left, remote: remote)
     }
 
     public static func sendSwitchedOn(path: String) -> Bool {
@@ -109,6 +181,13 @@ public struct Config: Codable, Equatable {
 
     public func validated() throws -> ValidatedConfig {
         guard (1024...65535).contains(port) else { throw ConfigError(description: "port must be 1024-65535") }
+        var remote: (token: String, machine: UInt32)?
+        if let setting = attachments?.remote {
+            guard let machine = IPv4.parse(setting.address), IPv4.isTailnet(machine) else {
+                throw ConfigError(description: "attachments.remote.address must be a Tailscale IPv4 address (100.64.0.0/10)")
+            }
+            remote = (setting.token, machine)
+        }
         var grants: [TokenGrant] = []
         var names = Set<String>()
         for entry in tokens {
@@ -121,7 +200,9 @@ public struct Config: Codable, Equatable {
             for scope in entry.scopes where !SourceCatalog.scopes.contains(scope) {
                 throw ConfigError(description: "token \(entry.name): unknown scope \(scope)")
             }
-            grants.append(TokenGrant(name: entry.name, verifier: verifier, scopes: Set(entry.scopes)))
+            let onlyFrom = remote?.token == entry.name && entry.scopes.isEmpty ? remote?.machine : nil
+            let readsAttachments = onlyFrom != nil || attachments?.tokens.contains(entry.name) == true
+            grants.append(TokenGrant(name: entry.name, verifier: verifier, scopes: Set(entry.scopes + (readsAttachments ? [AttachmentReader.scope] : [])), onlyFrom: onlyFrom))
         }
         for id in sources.keys where !SourceCatalog.ids.contains(id) {
             throw ConfigError(description: "unknown source \(id)")
@@ -170,6 +251,13 @@ public struct Config: Codable, Equatable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try Self.writePrivate(try encoder.encode(self), path: path)
+    }
+
+    /// Changes with every save, also when the content stays the same.
+    public static func stamp(path: String) -> String? {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return nil }
+        return "\(info.st_ino) \(info.st_mtimespec.tv_sec) \(info.st_mtimespec.tv_nsec) \(info.st_ctimespec.tv_sec) \(info.st_ctimespec.tv_nsec)"
     }
 
     public static func writePrivate(_ data: Data, path: String) throws {

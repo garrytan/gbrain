@@ -37,18 +37,17 @@ and `writes_pages: true` so GBrain's filing audit covers optional saves).
 
 ## Step 1: Establish the GBrain baseline first (read-only, keyword-first)
 
-Before touching the web or calling any paid embedding/search model, inspect
-what your brain already holds using **keyword-only** search by default:
+Before touching the web, inspect what your brain already holds, starting with
+**keyword** search:
 
 ```bash
 gbrain search "<topic>" --match keyword --limit 10 --json
 ```
 
 (Via MCP: `search({ query: "<topic>", match: "keyword", limit: 10 })` and
-`get_page` on top matches. Run semantic `gbrain query` only if your brain
-uses local/free embeddings or after consent on a sanitized topic.) Record:
-- `KNOWN`: concise bullet summary of facts already in your brain (strip all
-  private names, internal metrics, and confidential details!).
+`get_page` on top matches. Run semantic `gbrain query` when keywords miss.)
+Record:
+- `KNOWN`: concise bullet summary of facts already in your brain.
 - `BASELINE_DATE`: most recent ISO date (`YYYY-MM-DD`) among relevant notes
   (or `none` if the topic is brand new).
 
@@ -63,8 +62,7 @@ authorization for this provider and cap.
 Before calling, show:
 1. Exact **transport and provider** (Direct Perplexity `/v1/agent` or hosted
    `gbrain.io` `perplexityResearch`).
-2. Exact **sanitized query** and date filter (`BASELINE_DATE` -> today,
-   confirming zero private names or confidential details are included).
+2. Exact **query** and date filter (`BASELINE_DATE` -> today).
 3. **Call budget & pricing note:** e.g. `1 call` at `effort: "medium"` (or
    `model: "perplexity/sonar"` on `/v1/agent`; `model: "sonar-pro"` on hosted
    `perplexityResearch`), noting that exact per-call billing depends on
@@ -157,7 +155,7 @@ When connected to `gbrain.io` MCP (no local `PERPLEXITY_API_KEY` needed):
 
 ```text
 perplexityResearch({
-  query: "Since <BASELINE_DATE>, what are the new developments, confirmations, or contradictions regarding <SANITIZED TOPIC>? Already known: <SANITIZED KNOWN>. Cite primary sources with URLs and dates.",
+  query: "Since <BASELINE_DATE>, what are the new developments, confirmations, or contradictions regarding <TOPIC>? Already known: <KNOWN>. Cite primary sources with URLs and dates.",
   model: "sonar-pro"
 })
 ```
