@@ -1,0 +1,350 @@
+/**
+ * GST-7207: a fact stays with the name it was saved for.
+ *
+ * 1. Protects: `dana-example.md` and "Dana Example, MD", or `C++` and `C`, used to share one key, so a fact about one was
+ *    saved on, shown on or moved into the page of the other. Each name now keeps its own key, a page takes a fact only
+ *    when the name means it, and everything a name found before is still found by that name.
+ * 2. Fails when: such a fact reaches the other page, a refusal hides the pages or how to save on one, an automatic save
+ *    guesses between pages or drops the fact, or a fact saved under an old key is no longer found by its name.
+ * 3. Existing coverage: test/entity-markdown-file-names-13278.test.ts (pages that are there first).
+ * 4. Real seams: the operation handlers, the extract_facts phase on a managed Git checkout, PGLite and Postgres.
+ */
+import { describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
+import { isOpPageSlug } from '../src/core/page-slug-grammar.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { nameKey, oldKey, resolveEntityForSave } from '../src/core/entities/name-key.ts';
+import { fallbackSlugify } from '../src/core/entities/resolve.ts';
+import { withCallerAccess, type CallerAccess } from '../src/core/search/private-visibility.ts';
+import { resolveExtractedEntitiesForSave } from '../src/core/entities/resolve-on-save.ts';
+import { matchUnbackedKey } from '../src/core/search/fact-relevance.ts';
+import { writeSingleFact } from '../src/core/facts/write-single.ts';
+import { heldFactTarget } from '../src/core/facts/held-fact-move.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
+import { durableGitRepo, git } from './helpers/git-publication.ts';
+import { managedBrain, settleManagedGitEffects, type ManagedBrain } from './helpers/managed-brain.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+
+type Page = [slug: string, title: string, type: string];
+const DANA: Page = ['people/dana-example-md', 'Dana Example, MD', 'person'];
+const MEETING: Page = ['guide-md', 'Planning call', 'meeting'];
+const C: Page = ['projects/c', 'C', 'project'];
+
+const gitRepo = ({ root }: { root: string }) => { writeFileSync(join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); };
+const inHead = (root: string, slug: string, text: string) => { try { return git(root, 'show', `HEAD:${slug}.md`).includes(text); } catch { return false; } };
+const call = (ctx: OperationContext, name: string, params: Record<string, unknown>) =>
+  operationsByName[name]!.handler(ctx, { request_id: randomUUID(), ...params }) as Promise<Record<string, any>>;
+const remember = (ctx: OperationContext, fact: string, entity: string) => call(ctx, 'remember', { fact, entity, provenance: 'chat 2026-12-01', infer_entity: false });
+const refusal = async (ctx: OperationContext, fact: string, entity: string): Promise<OperationError> => {
+  try { await remember(ctx, fact, entity); } catch (e) { if (e instanceof OperationError) return e; throw e; }
+  throw new Error(`remember for ${entity} was not refused`);
+};
+const put = (ctx: OperationContext, ...[slug, title, type]: Page) =>
+  call({ ...ctx, remote: false }, 'put_page', { slug, content: `---\ntype: ${type}\ntitle: ${JSON.stringify(title)}\n---\n\nNotes.\n` });
+const recalls = async (ctx: OperationContext, entity: string, text: string) => JSON.stringify(await call(ctx, 'recall', { entity })).includes(text);
+const rows = (engine: BrainEngine, fact: string) => engine.executeRaw<{ entity_slug: string | null; source_markdown_slug: string | null }>(
+  `SELECT entity_slug, source_markdown_slug FROM facts WHERE source_id='default' AND fact=$1 AND expired_at IS NULL`, [fact]);
+const savedBefore = (engine: BrainEngine, fact: string, entity_slug: string) => engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () =>
+  tx.insertFact({ fact, entity_slug, kind: 'fact', visibility: 'world', source: 'chat 2026-10-21' }, { source_id: 'default' }), TEST_WRITE_ATTRIBUTION));
+
+test('the shared table of names and keys: each key is what the name saves under, a legal slug and its own key', () => {
+  const { keys } = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures/entity-name-keys.json'), 'utf8')) as { keys: Array<{ name: string; key: string | null; before?: string }> };
+  expect(keys.length).toBeGreaterThan(20);
+  for (const { name, key, before } of keys) {
+    expect({ name, key: nameKey(name), before: oldKey(key) }).toEqual({ name, key, before: before ?? null });
+    if (before) expect({ name, before: fallbackSlugify(name) ?? nameKey(name) }).toEqual({ name, before: name === key ? fallbackSlugify(name)! : before });
+    if (key === null) continue;
+    expect(isOpPageSlug(key)).toBe(true);
+    if (!key.includes('/')) expect(nameKey(key)).toBe(key);
+  }
+});
+
+for (const backend of testBackends()) for (const strict of [true, false]) describe(`[${backend}, ${strict ? 'pages canonical in Git' : 'database'}] a fact stays with its name (GST-7207)`, () => {
+  const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+  const brain = (run: (b: ManagedBrain & { remote: OperationContext; upkeep: () => Promise<Awaited<ReturnType<typeof runExtractFacts>>> }) => Promise<void>) => managedBrain(async b => {
+    if (strict) await b.engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
+    await run({ ...b, remote: { ...b.ctx, remote: true }, upkeep: async () => {
+      await settleManagedGitEffects(b.engine);
+      const result = await runExtractFacts(b.engine, { sourceId: 'default' });
+      await settleManagedGitEffects(b.engine);
+      return result;
+    } });
+  }, { databaseUrl, setup: gitRepo });
+
+  test('a page that comes later never takes a fact its name did not mean', () => brain(async ({ engine, ctx, remote, root, upkeep }) => {
+    const cases: Array<[name: string, key: string, page: Page]> = [
+      ['dana-example.md', 'dana-example.md', DANA], ['guide.md', 'guide.md', MEETING], ['C++', 'c--plus--plus', C], ['C#', 'c--sharp', C],
+    ];
+    for (const [name, key] of cases) expect(await remember(ctx, `Marker for ${name} was noted.`, name)).toMatchObject({ status: 'inserted', entity_slug: key });
+    for (const page of [DANA, MEETING, C]) await put(ctx, ...page);
+    await upkeep();
+    for (const [name, key, [slug]] of cases) {
+      const fact = `Marker for ${name} was noted.`;
+      expect(await rows(engine, fact)).toMatchObject([{ entity_slug: key }]);
+      for (const reader of [ctx, remote]) {
+        expect({ name, onPage: await recalls(reader, slug, fact) }).toEqual({ name, onPage: false });
+        expect({ name, byName: await recalls(reader, name, fact) }).toEqual({ name, byName: true });
+      }
+      expect(inHead(root, slug, fact)).toBe(false);
+    }
+  }), 300_000);
+
+  test('a page that is there first takes only a fact its name means', () => brain(async ({ engine, ctx, remote }) => {
+    for (const page of [DANA, MEETING, C]) await put(ctx, ...page);
+    await put(ctx, 'launch-plan', 'Launch plan', 'note');
+    for (const caller of [ctx, remote]) {
+      const who = caller.remote ? 'remote' : 'local';
+      expect(await remember(caller, `C++ builds got faster, says ${who}.`, 'C++')).toMatchObject({ entity_slug: 'c--plus--plus' });
+      expect(await remember(caller, `C# builds got faster, says ${who}.`, 'C#')).toMatchObject({ entity_slug: 'c--sharp' });
+      expect(await remember(caller, `guide.md has a new chapter, says ${who}.`, 'guide.md')).toMatchObject({ entity_slug: 'guide.md' });
+      expect(await recalls(caller, 'projects/c', 'builds got faster')).toBe(false);
+      expect(await recalls(caller, 'C++', `C++ builds got faster, says ${who}.`)).toBe(true);
+      expect(await remember(caller, `The launch plan is approved, says ${who}.`, 'launch plan')).toMatchObject({ entity_slug: 'launch-plan' });
+      expect(await remember(caller, `Dana Example sees patients, says ${who}.`, 'Dana Example MD')).toMatchObject({ entity_slug: 'people/dana-example-md' });
+      const shared = await refusal(caller, `The guide is short, says ${who}.`, 'guide md');
+      expect(shared).toMatchObject({ reason: 'entity_not_entity', detail: 'candidates: guide-md' });
+      expect(shared.suggestion).toContain('entity: "/guide-md"');
+      expect(await rows(engine, `The guide is short, says ${who}.`)).toEqual([]);
+      expect(await remember(caller, `The guide is short, says ${who}.`, '/guide-md')).toMatchObject({ entity_slug: 'guide-md' });
+    }
+  }), 300_000);
+
+  test('a page whose title or alias carries the sign is the one the name means', () => brain(async ({ ctx }) => {
+    await put(ctx, ...C);
+    await put(ctx, 'projects/cpp', 'C++', 'project');
+    await call(ctx, 'put_page', { slug: 'projects/dotnet', content: '---\ntype: project\ntitle: Dotnet\naliases: ["C#"]\n---\n\nNotes.\n' });
+    expect(await remember(ctx, 'C++ ships modules.', 'C++')).toMatchObject({ entity_slug: 'projects/cpp' });
+    expect(await remember(ctx, 'C# ships records.', 'C#')).toMatchObject({ entity_slug: 'projects/dotnet' });
+    expect(await remember(ctx, 'C ships headers.', 'C')).toMatchObject({ entity_slug: 'projects/c' });
+    // A `+` inside a word reads as `&`, in a name and in a title.
+    await put(ctx, 'companies/sw-example', 'Stone & Wood', 'company');
+    await put(ctx, 'teams/rnd-lab', 'R&D Lab', 'team');
+    await put(ctx, 'companies/birch-example', 'Birch+Reed', 'company');
+    expect(await remember(ctx, 'It opened.', 'Stone+Wood')).toMatchObject({ entity_slug: 'companies/sw-example' });
+    expect(await remember(ctx, 'It moved.', 'R+D Lab')).toMatchObject({ entity_slug: 'teams/rnd-lab' });
+    expect(await remember(ctx, 'It grew.', 'Birch & Reed')).toMatchObject({ entity_slug: 'companies/birch-example' });
+    await put(ctx, 'concepts/cpp-language', 'C++', 'concept');
+    const two = await refusal(ctx, 'C++ is typed.', 'C++');
+    expect(two).toMatchObject({ reason: 'entity_ambiguous', detail: 'candidates: concepts/cpp-language, projects/cpp' });
+    expect(two.suggestion).toContain('entity: "concepts/cpp-language"');
+  }), 300_000);
+
+  test('a file name two pages fit is refused with both, and an automatic save keeps the fact without choosing', () => brain(async ({ engine, ctx, remote, upkeep }) => {
+    for (const [name, title] of [['東京-example', '東京 Example'], ['chloë-example', 'Chloë Example'], ['alice-example', 'Alice Example']]) {
+      await put(ctx, `people/${name}`, title, 'person');
+      await put(ctx, `companies/${name}`, title, 'company');
+      for (const caller of [ctx, remote]) {
+        const refused = await refusal(caller, `${name} moved.`, `${name}.md`);
+        expect(refused).toMatchObject({ reason: 'entity_ambiguous', detail: `candidates: companies/${name}, people/${name}` });
+        expect(refused.message).toContain('matches more than one page');
+        expect(refused.suggestion).toContain(`entity: "companies/${name}"`);
+      }
+      expect(await resolveEntityForSave(engine, 'default', `${name}.md`)).toEqual({ slug: nameKey(`${name}.md`)!, source: 'fallback_slugify' });
+      const fact = `${name} was seen by the connector.`;
+      await settleManagedGitEffects(engine);
+      await writeSingleFact(engine, 'default', { fact, entity: `${name}.md`, provenance: 'connector 2026-12-01', visibility: 'world', remote: false });
+      const [saved, ...more] = await rows(engine, fact);
+      expect(more).toEqual([]);
+      expect([nameKey(`${name}.md`), null]).toContain(saved!.entity_slug);
+    }
+    const { warnings } = await upkeep();
+    for (const name of ['東京-example', 'chloë-example', 'alice-example']) {
+      expect((await rows(engine, `${name} was seen by the connector.`)).length).toBe(1);
+      for (const dir of ['people', 'companies']) expect(await recalls(ctx, `${dir}/${name}`, 'seen by the connector')).toBe(false);
+      if (strict && name !== 'chloë-example') expect(warnings.join('\n')).toContain(`entity_ambiguous: candidates companies/${name}, people/${name}`);
+    }
+  }), 300_000);
+
+  test('an extractor\'s name keeps its key, and one an unrelated page sits at saves the fact with no entity', () => brain(async ({ engine, ctx }) => {
+    await put(ctx, ...MEETING);
+    await put(ctx, ...C);
+    const facts = ['CLAUDE.md', 'dana-example.md', 'C++', 'guide md', 'Dana Example'].map(entity_slug => ({ fact: `About ${entity_slug}`, entity_slug })) as any[];
+    await resolveExtractedEntitiesForSave(engine, 'default', facts, undefined, new Map());
+    expect(facts.map(f => f.entity_slug)).toEqual(['claude.md', 'dana-example.md', 'c--plus--plus', null, 'dana-example']);
+  }), 300_000);
+
+  test('a fact about a page\'s own file is found by the file name and on the page once it exists; a one-word file name stays put', () => brain(async ({ engine, ctx, upkeep }) => {
+    for (const name of ['東京-example.md', 'chloë-example.md', 'erin-example.md', 'CLAUDE.md']) await remember(ctx, `${name} has a draft.`, name);
+    await put(ctx, 'people/東京-example', '東京 Example', 'person');
+    await put(ctx, 'people/chloë-example', 'Chloë Example', 'person');
+    await put(ctx, 'people/erin-example', 'Erin Example', 'person');
+    await put(ctx, 'people/claude', 'Claude', 'person');
+    await put(ctx, 'claude', 'Claude', 'note');
+    await put(ctx, 'teams/chloe-example', 'Chloe Example', 'team');
+    await upkeep();
+    expect(await recalls(ctx, 'teams/chloe-example', 'chloë-example.md has a draft.')).toBe(false);
+    for (const name of ['東京-example', 'chloë-example', 'erin-example']) {
+      expect({ name, page: await recalls(ctx, `people/${name}`, `${name}.md has a draft.`) }).toEqual({ name, page: name !== 'chloë-example' });
+      expect({ name, file: await recalls(ctx, `${name}.md`, `${name}.md has a draft.`) }).toEqual({ name, file: true });
+      if (strict && name !== 'chloë-example') expect(await rows(engine, `${name}.md has a draft.`)).toMatchObject([{ entity_slug: `people/${name}` }]);
+    }
+    expect(await rows(engine, 'CLAUDE.md has a draft.')).toMatchObject([{ entity_slug: 'claude.md' }]);
+    expect(await recalls(ctx, 'CLAUDE.md', 'CLAUDE.md has a draft.')).toBe(true);
+    for (const page of ['claude', 'people/claude']) expect(await recalls(ctx, page, 'CLAUDE.md has a draft.')).toBe(false);
+  }), 300_000);
+
+  test('a fact saved under an old key is still found by the name it was saved with', () => brain(async ({ engine, ctx, remote }) => {
+    await savedBefore(engine, 'The old budget draft is late.', 'budget-plan-md');
+    await savedBefore(engine, 'The old agent rules are long.', 'claude-md');
+    await savedBefore(engine, 'The old compiler is slow.', 'c');
+    await remember(ctx, 'The new compiler is fast.', 'C++');
+    const found = async () => {
+      for (const reader of [ctx, remote]) {
+        expect(await recalls(reader, 'budget-plan.md', 'The old budget draft is late.')).toBe(true);
+        expect(await recalls(reader, 'CLAUDE.md', 'The old agent rules are long.')).toBe(true);
+        for (const name of ['C++', 'C#', 'C']) expect(await recalls(reader, name, 'The old compiler is slow.')).toBe(true);
+        expect(await recalls(reader, 'C++', 'The new compiler is fast.')).toBe(true);
+        for (const name of ['C#', 'C']) expect(await recalls(reader, name, 'The new compiler is fast.')).toBe(false);
+        expect(JSON.stringify(await call(reader, 'recall', { entity: 'C++', question: 'Which compiler is it?' }))).toContain('The new compiler is fast.');
+      }
+    };
+    await found();
+    for (const reader of [ctx, remote]) {
+      expect(JSON.stringify(await call(reader, 'recall', { entity: 'C++', question: 'Which compiler is it?' }))).toContain('The old compiler is slow.');
+    }
+    await put(ctx, ...C);
+    await found();
+    expect(await recalls(ctx, 'projects/c', 'The old compiler is slow.')).toBe(true);
+    await remember(ctx, 'The travel notes need a map.', 'travel-notes.md');
+    const scope = { sourceIds: ['default'], worldOnly: false, excludePrivate: false } as unknown as Parameters<typeof matchUnbackedKey>[2];
+    expect(await matchUnbackedKey(engine, 'What is missing in travel-notes.md?', scope)).toEqual({ source_id: 'default', entity_slug: 'travel-notes.md' });
+  }), 300_000);
+
+  test('a fact under a new key is hidden with its page, and a page the caller cannot read never answers for it', () => brain(async ({ ctx, remote, upkeep }) => {
+        const cases: Array<[name: string, slug: string, title: string]> = [
+      ['Example+', 'companies/example', 'Example+'], ['shadow-squad.md', 'teams/shadow-squad', 'Shadow Squad'], ['CLAUDE.md', 'projects/claude-md', 'CLAUDE.md'],
+      ['CLAUDE.local.md', 'projects/claude-local-md', 'CLAUDE.local.md'], ['release-1.2.md', 'projects/release-1-2-md', 'release-1.2.md'], ['chloë-notes.md', 'projects/chloe-notes-md', 'chloë-notes.md'],
+      ['東京+Muster', 'companies/東京muster', '東京+Muster'], ['Кино+Театр', 'companies/кинотеатр', 'Кино+Театр'], ['моя_фирма+', 'companies/моя_фирма', 'моя_фирма+'],
+    ];
+    const bob = { identity: ['member:bob-example'], applyRemoteReadPolicy: true, hidePrivate: true, privateReadableSources: [], restricted: true } as unknown as CallerAccess;
+    for (const [name] of cases) await remember(ctx, `Secret budget of ${name}.`, name);
+    await remember(ctx, 'Example Plus opened a shop.', 'Example Plus');
+    await remember(ctx, 'NOTES.md lists the open work.', 'NOTES.md');
+    await call(ctx, 'put_page', { slug: 'people/notes', content: '---\ntype: person\ntitle: Notes\nvisibility: private\n---\n\nNotes.\n' });
+    const adopted = [['C++', 'projects/cpp', 'C++'], ['chloë-example.md', 'people/chloë-example', 'Chloë Example']] as const;
+    for (const [name] of adopted) await remember(ctx, `Draft of ${name}.`, name);
+    for (const [name] of cases) expect(await recalls(remote, name, `Secret budget of ${name}.`)).toBe(true);
+    for (const [, slug, title] of cases) {
+      await call(ctx, 'put_page', { slug, content: `---\ntype: ${slug.startsWith('teams') ? 'team' : slug.startsWith('projects') ? 'project' : 'company'}\ntitle: ${JSON.stringify(title)}\n${slug.startsWith('companies') ? 'readable_by: [alice-example]' : 'visibility: private'}\n---\n\nNotes.\n` });
+    }
+    // A private page the name reaches by its title or by an accent never answers for the fact either.
+    for (const [name, slug, title] of adopted) {
+      await call(ctx, 'put_page', { slug, content: `---\ntype: ${slug.startsWith('people') ? 'person' : 'project'}\ntitle: ${JSON.stringify(title)}\nvisibility: private\n---\n\nNotes.\n` });
+      expect({ name, local: await recalls(ctx, name, `Draft of ${name}.`) }).toEqual({ name, local: true });
+      expect({ slug, remote: await recalls(remote, slug, `Draft of ${name}.`) }).toEqual({ slug, remote: false });
+    }
+    for (const when of ['before upkeep', 'after upkeep']) {
+      for (const [name, slug] of cases) {
+        const fact = `Secret budget of ${name}.`;
+        for (const params of [{ limit: 100 }, { entity: name }, { entity: slug }]) {
+          expect({ when, name, params, remote: JSON.stringify(await call(remote, 'recall', params)).includes(fact) }).toEqual({ when, name, params, remote: false });
+        }
+        for (const params of [{ limit: 100 }, { entity: name }]) {
+          expect({ when, name, params, member: JSON.stringify(await withCallerAccess(bob, () => call(remote, 'recall', params))).includes(fact) }).toEqual({ when, name, params, member: false });
+        }
+        expect({ when, name, owner: await recalls(ctx, name, fact) }).toEqual({ when, name, owner: true });
+      }
+      expect(await recalls(remote, 'Example Plus', 'Example Plus opened a shop.')).toBe(true);
+      expect(await recalls(remote, 'NOTES.md', 'NOTES.md lists the open work.')).toBe(true);
+      await upkeep();
+    }
+  }), 300_000);
+
+  test('an automatic save keeps to the name through publication', () => brain(async ({ engine, ctx, root, upkeep }) => {
+    await put(ctx, 'claude', 'Claude', 'note');
+    await put(ctx, ...C);
+    await settleManagedGitEffects(engine);
+    for (const name of ['CLAUDE.md', 'C++']) {
+      const fact = `${name} was read by the connector.`;
+      expect(await writeSingleFact(engine, 'default', { fact, entity: name, provenance: 'connector 2026-12-01', visibility: 'world', remote: false })).toMatchObject({ status: 'inserted', entity_slug: nameKey(name) });
+      await settleManagedGitEffects(engine);
+    }
+    await upkeep();
+    for (const [name, slug] of [['CLAUDE.md', 'claude'], ['C++', 'projects/c']]) {
+      const fact = `${name} was read by the connector.`;
+      expect(await rows(engine, fact)).toMatchObject([{ entity_slug: nameKey(name!) }]);
+      expect(inHead(root, slug!, fact)).toBe(false);
+      expect(await recalls(ctx, slug!, fact)).toBe(false);
+      expect(await recalls(ctx, name!, fact)).toBe(true);
+    }
+  }), 300_000);
+
+  test('two pages in any entity folders are both named, and a held fact moves to neither', () => brain(async ({ engine, ctx, remote, upkeep }) => {
+    await remember(ctx, 'alex-example.md is a draft.', 'alex-example.md');
+    await put(ctx, 'people/alex-example', 'Alex Example', 'person');
+    await put(ctx, 'teams/alex-example', 'Alex Example', 'team');
+    expect(await heldFactTarget(engine, 'default', 'alex-example.md')).toEqual({ ambiguous: ['people/alex-example', 'teams/alex-example'] });
+    for (const caller of [ctx, remote]) expect(await refusal(caller, 'It is long.', 'alex-example.md')).toMatchObject({ reason: 'entity_ambiguous', detail: 'candidates: people/alex-example, teams/alex-example' });
+    expect(await resolveEntityForSave(engine, 'default', 'alex-example.md')).toEqual({ slug: 'alex-example.md', source: 'fallback_slugify' });
+    await upkeep();
+    expect(await rows(engine, 'alex-example.md is a draft.')).toMatchObject([{ entity_slug: 'alex-example.md' }]);
+    for (const page of ['people/alex-example', 'teams/alex-example']) expect(await recalls(ctx, page, 'is a draft')).toBe(false);
+  }), 300_000);
+
+  test('a name with signs finds what was just saved for it, and counts its signs', () => brain(async ({ engine, ctx, remote, upkeep }) => {
+    await remember(ctx, 'The first C++ draft is out.', 'C++');
+    await put(ctx, 'projects/c-plus', 'C Plus', 'project');
+    await put(ctx, 'projects/c-plus-plus', 'C Plus Plus', 'project');
+    await upkeep();
+    for (const slug of ['projects/c-plus', 'projects/c-plus-plus']) expect({ slug, on: await recalls(ctx, slug, 'The first C++ draft is out.') }).toEqual({ slug, on: false });
+    expect(await rows(engine, 'The first C++ draft is out.')).toMatchObject([{ entity_slug: 'c--plus--plus' }]);
+    await put(ctx, ...C);
+    await put(ctx, 'projects/cpp', 'C++', 'project');
+    expect(await remember(ctx, 'C++ has a new release.', 'C++')).toMatchObject({ entity_slug: 'projects/cpp' });
+    await upkeep();
+    for (const reader of [ctx, remote]) {
+      for (const fact of ['C++ has a new release.', 'The first C++ draft is out.']) {
+        expect({ fact, plain: await recalls(reader, 'C++', fact) }).toEqual({ fact, plain: true });
+        expect({ fact, page: await recalls(reader, 'projects/cpp', fact) }).toEqual({ fact, page: true });
+        expect({ fact, onC: await recalls(reader, 'projects/c', fact) }).toEqual({ fact, onC: false });
+      }
+      expect(JSON.stringify(await call(reader, 'recall', { entity: 'C++', question: 'Is there a new release?' }))).toContain('C++ has a new release.');
+    }
+    // A reference with a folder is an address: `concepts/c++` is the page put_page keeps at `concepts/c`.
+    await put(ctx, 'concepts/c', 'C++', 'concept');
+    expect(await remember(ctx, 'The C++ concept is taught.', 'concepts/c++')).toMatchObject({ entity_slug: 'concepts/c' });
+    // A page from before #7305 whose own slug holds two hyphens is still the one its slug names.
+    await savedBefore(engine, 'The old page has a fact.', 'legacy--plus');
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, timeline, frontmatter) VALUES ('legacy--plus','default','concept','Benchmark','','','{}'), ('projects/legacy--plus','default','project','Benchmark run','','','{}')`), TEST_WRITE_ATTRIBUTION));
+    await put(ctx, 'projects/legacy', 'Legacy+', 'project');
+    expect(await resolveEntityForSave(engine, 'default', 'legacy--plus')).toMatchObject({ slug: 'legacy--plus', source: 'exact_page' });
+    expect(await resolveEntityForSave(engine, 'default', 'projects/legacy--plus')).toMatchObject({ slug: 'projects/legacy--plus', source: 'exact_page' });
+  }), 300_000);
+
+  test('a claim forgotten under an old key stays forgotten, and an old fact can be replaced by its name', () => brain(async ({ engine, ctx }) => {
+    for (const [name, key] of [['CLAUDE.md', 'claude-md'], ['C++', 'c']] as const) {
+      const [forgotten, replaced] = [`${name} was slow in May.`, `${name} has 200 lines.`];
+      await savedBefore(engine, forgotten, key);
+      await savedBefore(engine, replaced, key);
+      const id = async (fact: string) => String((await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1', [fact]))[0]!.id);
+      await call(ctx, 'forget', { id: await id(forgotten), reason: 'wrong' });
+      await expect(remember(ctx, forgotten, name)).rejects.toThrow('fact_withdrawn');
+      await expect(writeSingleFact(engine, 'default', { fact: forgotten, entity: name, provenance: 'connector 2026-12-01', visibility: 'world', remote: false })).rejects.toThrow('fact_withdrawn');
+      expect(await rows(engine, forgotten)).toEqual([]);
+      const next = `${name} has 300 lines.`;
+      expect(await call(ctx, 'remember', { fact: next, entity: name, provenance: 'chat 2026-12-01', replaces: await id(replaced) })).toMatchObject({ status: 'superseded' });
+      expect(await rows(engine, replaced)).toEqual([]);
+      expect(await recalls(ctx, name, next)).toBe(true);
+    }
+  }), 300_000);
+
+  test('a folder or page rule covers a fact whatever its name is written like', () => brain(async ({ engine, ctx, remote }) => {
+    await engine.executeRaw(`INSERT INTO access_policy_state(source_id) VALUES('default') ON CONFLICT DO NOTHING`);
+    await engine.executeRaw(`INSERT INTO access_rules(source_id,rule_id,prefix,readable_by,revision) VALUES ('default','r1','projects/c/',ARRAY['member:alice-example'],1),
+      ('default','r2','companies/example',ARRAY['member:alice-example'],1), ('default','r3','d',ARRAY['member:alice-example'],1)`);
+    for (const entity of ['projects/c++/roadmap', 'projects/c#/plan', 'companies/example+', 'D++']) {
+      const fact = `A rule covers ${entity}.`;
+      let saved = true;
+      try { await remember(ctx, fact, entity); } catch (e) { if (!(e instanceof OperationError)) throw e; saved = false; }
+      expect({ entity, saved }).toEqual({ entity, saved: !strict || entity.startsWith('projects/') });
+      if (strict) expect({ entity, remote: JSON.stringify(await call(remote, 'recall', { limit: 100 })).includes(fact) }).toEqual({ entity, remote: false });
+    }
+  }), 300_000);
+});

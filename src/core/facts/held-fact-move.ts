@@ -23,6 +23,7 @@ import { transientDatabaseFailure, transientInterruption } from '../persistence/
 import { registerEngineView } from '../persistence/switches.ts';
 import { syncPreparationBudgetMs } from '../persistence/sync-waivers.ts';
 import { requestConfigValue } from '../config-snapshot.ts';
+import { isOneWordFileKey, oldKey } from '../entities/name-key.ts';
 import { isRuleSlug } from '../rules/record.ts';
 import { isFenceHold, pageHasFile, planManagedPage, type UnfencedFactRow } from './unfenced-facts.ts';
 
@@ -63,6 +64,10 @@ export async function holdingHome(engine: BrainEngine, sourceId: string, entity:
 export async function holdingPageFor(engine: BrainEngine, sourceId: string, entity: string | null):
   Promise<{ slug: string } | { refused: 'page_rule' | 'access_unreadable' }> {
   if (entity === null || entity === UNATTRIBUTED_MEMORY_SLUG) return { slug: UNATTRIBUTED_MEMORY_SLUG };
+  // GST-7207: a rule on the key the name had before covers it too.
+  const before = oldKey(entity);
+  const ruled = before === null ? null : await holdingPageFor(engine, sourceId, before);
+  if (ruled && !('slug' in ruled && ruled.slug === UNATTRIBUTED_MEMORY_SLUG)) return ruled;
   const access = await engine.executeRaw<{ unreadable: boolean; page_rule: boolean; restricted: boolean }>(
     `SELECT gbrain_access_state_unreadable() AS unreadable,
        (EXISTS (SELECT 1 FROM access_rules r WHERE r.source_id=$1 AND r.prefix=$2)
@@ -81,15 +86,16 @@ export async function holdingPageFor(engine: BrainEngine, sourceId: string, enti
 /**
  * The page a held row keyed `key` moves to: the page at that slug, else, for a key with no folder (remember keys a new
  * name that way), the one page `remember` itself would resolve the name to. Two or more such pages: the row stays held and
- * the candidates are named. Null: no page yet.
+ * the candidates are named. Null: no page yet, or a one-word file name (GST-7207: `claude.md` is what `CLAUDE.md` and
+ * `claude.md` both save under, so its facts stay held and are read by the file name).
  */
 export async function heldFactTarget(engine: BrainEngine, sourceId: string, key: string): Promise<{ slug: string } | { ambiguous: string[] } | null> {
   if (await engine.heldTargetPageLive(sourceId, key)) return { slug: key };
-  if (key.includes('/')) return null;
+  if (key.includes('/') || isOneWordFileKey(key)) return null;
   const { entityReferenceCandidates, resolveStrictEntityReference } = await import('../entities/resolve.ts');
-  const strict = await resolveStrictEntityReference(engine, sourceId, key, { sameName: true });
+  const strict = await resolveStrictEntityReference(engine, sourceId, key, { sameName: true, forSave: true });
   if (strict.slug !== null) return { slug: strict.slug };
-  return strict.miss === 'ambiguous' ? { ambiguous: await entityReferenceCandidates(engine, sourceId, key) } : null;
+  return strict.miss === 'ambiguous' ? { ambiguous: await entityReferenceCandidates(engine, sourceId, key, { forSave: true }) } : null;
 }
 
 /**
@@ -98,7 +104,7 @@ export async function heldFactTarget(engine: BrainEngine, sourceId: string, key:
  * `git_home_required` naming the entity's page to create; otherwise the access state cannot be read, so retry.
  */
 export async function refuseUnheldFact(engine: BrainEngine, sourceId: string, entity: string, refused: 'page_rule' | 'access_unreadable', remote: boolean): Promise<never> {
-  if (refused === 'page_rule') await assertStrictGitHome(engine, { source_id: sourceId, slug: entity }, remote);
+  if (refused === 'page_rule') await assertStrictGitHome(engine, { source_id: sourceId, slug: oldKey(entity) ?? entity }, remote);
   throw accessStateUnreadable(sourceId, entity);
 }
 
@@ -145,7 +151,8 @@ export async function heldRowDestination(engine: BrainEngine, sourceId: string, 
   if (target && 'ambiguous' in target) return { unmovable: ambiguousHeldReason(target.ambiguous) };
   if (target) return { slug: target.slug, kind: 'page' };
   const h = await home(key);
-  if (h && 'refused' in h) return h.refused === 'access_unreadable' ? { unmovable: 'access_unreadable' } : { slug: key, kind: 'create' };
+  if (h && 'refused' in h && h.refused === 'access_unreadable') return { unmovable: 'access_unreadable' };
+  if (h && 'refused' in h) return oldKey(key) ? null : { slug: key, kind: 'create' };
   return h && h.slug !== from && from === UNATTRIBUTED_MEMORY_SLUG ? { slug: h.slug, kind: 'rehome' } : null;
 }
 

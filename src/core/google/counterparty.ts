@@ -79,9 +79,9 @@ export async function resolveCounterparty(
 ): Promise<ResolvedCounterparty | null> {
   const own = [ref.name?.trim(), ref.email?.trim()].filter((v): v is string => Boolean(v));
   if (own.length === 0) return null;
-  const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
+  const { resolveEntityForSave } = await import('../entities/name-key.ts');
   for (const raw of own) {
-    const resolved = await resolveEntitySlugWithSource(engine, sourceId, raw);
+    const resolved = await resolveEntityForSave(engine, sourceId, raw);
     if (!resolved || resolved.source === 'fallback_slugify') continue;
     const canonical = await canonicalTwin(engine, sourceId, resolved.slug);
     return canonical ? { ...canonical, via: 'identity_canonical' } : { slug: resolved.slug, sourceId, via: 'same_source' };

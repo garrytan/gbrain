@@ -69,7 +69,7 @@ export interface SingleFactInput {
   /** Free-text attribution, stored verbatim as the fact's `source`. */
   provenance: string;
   kind?: NewFact['kind'];
-  /** Free-form entity ref; canonicalized via resolveEntitySlugWithSource. */
+  /** Free-form entity ref; canonicalized via resolveEntityForSave. */
   entity?: string | null;
   /** Facts-layer default 'private'; the remember VERB passes 'world' [F2]. */
   visibility?: 'private' | 'world';
@@ -106,7 +106,7 @@ export async function writeSingleFact(
   const { managedPersistenceEnabled } = await import('../persistence/ownership.ts');
   const managed = await managedPersistenceEnabled(engine);
 
-  const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
+  const { resolveEntityForSave } = await import('../entities/name-key.ts');
   const { refuseRuleFactTarget } = await import('../rules/admission.ts');
   const { decideSingleFact } = await import('./single-prepare.ts');
   const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
@@ -118,13 +118,13 @@ export async function writeSingleFact(
   const visibility = input.visibility ?? 'private';
   const validUntil = input.validUntil ?? null;
   // #4755: normalize null-like entity refs to ABSENT before resolution so
-  // the `resolved?.slug ?? entityRef` fallback can never adopt "null" as a
-  // slug. Applied here (not only at the verb boundary) so every
+  // "null" is never a slug, and GST-7207: a name with no key of its own saves
+  // the fact with no entity. Applied here (not only at the verb boundary) so every
   // writeSingleFact caller (google/loops-extract, future verbs) gets the
   // same guard.
   const entityRef = isNullLikeEntity(input.entity) ? null : input.entity!.trim();
   const resolved = entityRef
-    ? await resolveEntitySlugWithSource(engine, sourceId, entityRef)
+    ? await resolveEntityForSave(engine, sourceId, entityRef)
     : null;
   refuseRuleFactTarget(entityRef, resolved?.slug);
   // #5504: a slug the resolver invented is not an entity. Unmanaged writes
@@ -132,7 +132,7 @@ export async function writeSingleFact(
   // it database-only as attribution. Decided before the dedup lookup so the
   // exact check keys on the entity the row will carry.
   const fallbackResolution = resolved?.source === 'fallback_slugify';
-  const resolvedSlug = !entityRef ? null : fallbackResolution && !managed ? null : (resolved?.slug ?? entityRef);
+  const resolvedSlug = !resolved || fallbackResolution && !managed ? null : resolved.slug;
   // #4108: provenance for the fence writer's stub guard. Null when the
   // resolver returned nothing (fail-closed — no live page was verified).
   const resolutionSource = resolved?.source ?? null;
@@ -170,7 +170,7 @@ export async function writeSingleFact(
     const { publishManagedEntityFacts } = await import('./managed-fact-write.ts');
     const written = await publishManagedEntityFacts(engine, sourceId, resolvedSlug, [{ fact: factText, kind, notability: 'medium',
       source: input.provenance, visibility, confidence: input.confidence ?? 1.0, validFrom: null, validUntil,
-      embedding, embedding_model: embeddingModel, sessionId: input.sessionId ?? null }], { supersede: true, attributeFallback: true, requestedAt: new Date(), derivation: input.derivation });
+      embedding, embedding_model: embeddingModel, sessionId: input.sessionId ?? null }], { supersede: true, attributeFallback: true, entityIsKey: fallbackResolution, requestedAt: new Date(), derivation: input.derivation });
     const [stored] = await engine.executeRaw<{ entity_slug: string | null }>('SELECT entity_slug FROM facts WHERE id=$1', [written.ids[0]]);
     return { id: written.ids[0], status: written.superseded ? 'superseded' : written.inserted ? 'inserted' : 'duplicate', entity_slug: stored?.entity_slug ?? null,
       valid_until: validUntil, degraded_dedup: degradedDedup };

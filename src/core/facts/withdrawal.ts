@@ -14,6 +14,7 @@ import { factWithdrawalSubjectSql, onOwnedMemoryPageSql } from '../access/member
 import { ownedMemorySubjectSql, unbackedEntitySql } from './withdrawal-schema.ts';
 import { dropWithdrawnLabels } from '../people/purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
+import { oldKey } from '../entities/name-key.ts';
 
 export interface WithdrawalCommit {
   withdrawn: boolean;
@@ -344,7 +345,9 @@ export async function isFactWithdrawn(
       AND (subject = '*' OR subject = $4::text OR subject = $5::text)
     UNION ALL SELECT 1 FROM fact_purges WHERE source_id=$1 AND ($2::text IS NULL OR visibility=$2) AND fact_hash=gbrain_fact_fingerprint($3)
       AND (subject = '*' OR subject = $4::text) LIMIT 1`, [sourceId,visibility,claim,entitySlug,memberPage]);
-  return rows.length > 0;
+  // GST-7207: a claim forgotten under the key its name had before stays forgotten.
+  const before = oldKey(entitySlug);
+  return rows.length > 0 || before !== null && isFactWithdrawn(engine, sourceId, visibility, claim, before);
 }
 
 export async function isBoundFactWithdrawn(
@@ -356,7 +359,8 @@ export async function isBoundFactWithdrawn(
 
 /** #5575: the claim matches a purge tombstone (the facts guard raises the same typed code on insert). */
 export async function isFactPurged(engine: BrainEngine, sourceId: string, visibility: string, claim: string, entitySlug: string | null): Promise<boolean> {
-  return engine.isFactPurged(sourceId, visibility, claim, entitySlug);
+  const before = oldKey(entitySlug);
+  return await engine.isFactPurged(sourceId, visibility, claim, entitySlug) || before !== null && engine.isFactPurged(sourceId, visibility, claim, before);
 }
 
 /**

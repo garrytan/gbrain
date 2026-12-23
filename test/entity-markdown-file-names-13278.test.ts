@@ -161,7 +161,8 @@ for (const backend of testBackends()) describe(`an entity named by a markdown fi
       expect((await resolveStrictEntityReference(engine, sourceId, name, { sameName: true, wholeWordBasename: true })).slug).toBeNull();
       expect((await recall(name)).filter(f => !f.startsWith(`${name.replace(/^\.\//, '')} `))).toEqual([]);
       const fact = `${name} was printed`;
-      expect(await remember(fact, name)).toMatchObject({ entity_slug: found!.slug });
+      expect(await remember(fact, name)).toMatchObject(name.endsWith('김-min.md') ? { refused: 'entity_ambiguous' } : { entity_slug: found!.slug });
+      if (name.endsWith('김-min.md')) expect(await entityReferenceCandidates(engine, sourceId, name)).toEqual(['people/김-min', 'projects/김-min']);
       for (const key of await keysOf(fact)) expect(key).toBe(found!.slug);
     }
   });
@@ -199,7 +200,7 @@ for (const backend of testBackends()) describe(`an entity named by a markdown fi
       expect(await keysOf(`${name} is a first draft`)).toEqual([]);
     }
     for (const remote of [false, true]) expect(await recall('people/rosa-example-md', remote)).toEqual(['Rosa Example, MD teaches surgery']);
-    expect(await remember('./budget-plan.md is due in May', './budget-plan.md')).toMatchObject({ entity_slug: 'budget-plan-md' });
+    expect(await remember('./budget-plan.md is due in May', './budget-plan.md')).toMatchObject({ entity_slug: 'budget-plan.md' });
     expect(await remember('./alice-example.md was updated', './alice-example.md')).toMatchObject({ entity_slug: 'people/alice-example' });
   });
 

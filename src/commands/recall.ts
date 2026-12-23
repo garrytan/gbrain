@@ -1015,16 +1015,16 @@ function advanceCursor(
 }
 
 /** #4828: every entity_slug this entity's facts may be saved under (siblings, title subject, bare basename). */
-async function entityFactSlugs(engine: BrainEngine, sourceId: string, slug: string): Promise<string[]> {
+async function entityFactSlugs(engine: BrainEngine, sourceId: string, slug: string, named: string): Promise<string[]> {
   const { factEntitySlugs } = await import('../core/mentions/siblings.ts');
-  return factEntitySlugs(engine, sourceId, slug, { excludePrivate: false }).catch(() => [slug]);
+  return factEntitySlugs(engine, sourceId, slug, { named, excludePrivate: false }).catch(() => [slug]);
 }
 
 /** GST-3170: the recall op's read-time slot ends (search/slot-ends.ts) on a local read, the entity's fact keys grouped as one entity. */
 async function withSlotEnds(engine: BrainEngine, flags: ParsedFlags, sourceIds: string[], rows: FactRow[], activeOnly: boolean): Promise<FactRow[]> {
   const { applySlotEnds } = await import('../core/search/slot-ends.ts');
   const entities = flags.entity
-    ? await Promise.all(sourceIds.map(async src => ({ source_id: src, slugs: await entityFactSlugs(engine, src, (await resolveEntitySlug(engine, src, flags.entity!)) ?? flags.entity!) })))
+    ? await Promise.all(sourceIds.map(async src => ({ source_id: src, slugs: await entityFactSlugs(engine, src, (await resolveEntitySlug(engine, src, flags.entity!)) ?? flags.entity!, flags.entity!) })))
     : undefined;
   const scope = sourceIds.length === 1 ? { sourceId: sourceIds[0]!, worldOnly: false, excludePrivate: false } : { sourceIds, worldOnly: false, excludePrivate: false };
   return applySlotEnds(engine, scope, rows, { activeOnly, entities });

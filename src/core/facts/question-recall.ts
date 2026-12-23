@@ -236,8 +236,13 @@ export async function rankFactsByQuestion(ctx: OperationContext, input: Question
   try {
     if (input.entity) {
       const { resolveEntitySlug } = await import('../entities/resolve.ts');
-      filters.entities = await Promise.all(input.factSources.map(async src => ({ sourceId: src, slug: (await resolveEntitySlug(ctx.engine, src, input.entity!, { excludePrivate: scope.excludePrivate })) ?? input.entity! })));
-      const split = await namesakesOrMerge(ctx, await unlinkedNamesakes(ctx.engine, [await poolEntityPairs(ctx.engine, scope, filters)]));
+      const { savedNameSlugs } = await import('../entities/name-key.ts');
+      const resolved = await Promise.all(input.factSources.map(async src => ({ sourceId: src, slug: (await resolveEntitySlug(ctx.engine, src, input.entity!, { excludePrivate: scope.excludePrivate })) ?? input.entity! })));
+      const named = await Promise.all(resolved.map(async e => (await savedNameSlugs(ctx.engine, e.sourceId, input.entity, { excludePrivate: scope.excludePrivate })).map(slug => ({ sourceId: e.sourceId, slug }))));
+      filters.entities = [...resolved, ...named.flat()];
+      const canonical = new Map(resolved.map(e => [e.sourceId, e.slug]));
+      const pairs = (await poolEntityPairs(ctx.engine, scope, filters)).map(p => ({ ...p, entity_slug: canonical.get(p.source_id) ?? p.entity_slug }));
+      const split = await namesakesOrMerge(ctx, await unlinkedNamesakes(ctx.engine, [pairs]));
       if (split.ambiguousEntity) return empty(undefined, split.ambiguousEntity);
       if (split.mergedSources) mergedSources = split.mergedSources;
     }

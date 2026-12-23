@@ -20,6 +20,7 @@ import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { callerMember, factOriginAllowedOnTargetSql, memberEntityAllowedSql, ownedPageWithdrawalSubject, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
 import { sameClaimSlot } from './typed-claim.ts';
+import { oldKey } from '../entities/name-key.ts';
 
 export type FactCandidate = FactRow & { source_markdown_slug: string | null; row_num: number | null };
 export interface FactDecision { status: 'inserted' | 'duplicate' | 'superseded'; candidate: FactCandidate | null; }
@@ -287,7 +288,7 @@ export async function decideReplacement(engine: BrainEngine, sourceId: string, i
       'Remember the new claim without replaces.');
   }
   // R1: replacing a fact saved without an entity by the same claim with an entity links it (supersession, no withdrawal).
-  if (target.entity_slug != null && target.entity_slug !== (input.entity_slug ?? null)) {
+  if (target.entity_slug != null && target.entity_slug !== (input.entity_slug ?? null) && target.entity_slug !== oldKey(input.entity_slug)) {
     throw verbError('invalid_params', `replaces_entity_mismatch: fact #${targetId} is about ${target.entity_slug ?? 'no entity'}, not ${input.entity_slug ?? 'no entity'}.`,
       'Pass the same entity as the fact being replaced, or forget the old fact and remember the new one separately.');
   }
