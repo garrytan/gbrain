@@ -1335,6 +1335,7 @@ test/wave6-concept-provenance-beliefs.test.ts
 test/withdrawal-keeps-trust-9739.test.ts
 test/withdrawal-overlay-concurrency.test.ts
 test/withdrawal-publication-file.test.ts
+test/withdrawn-history-readers.test.ts
 test/worktree-refresh-recovery-row-gbra130.test.ts
 test/worktree-refresh-unexpected-throw.test.ts
 test/write-gate-hold-recheck.test.ts
