@@ -1311,10 +1311,18 @@ export async function runPhaseExtractAtoms(
         } else {
         throwIfAborted(opts.signal, 'extract_atoms');
         const renamed = item.kind === 'page' && !truncated ? await retireRenamedOriginAtoms(engine, sourceId, item, { runId, originLabel, signal: opts.signal }) : [];
-        let outcome = await publishUnmanagedAtoms(engine, sourceId, item, unmanagedAtoms, provenanceLinks, { partial: truncated, runId, originLabel, embed: !batchRun.replayOnly, requestedVisibility: visibility, minFloorBase: heldMinFloorBase, ...withdrawnHints });
-        const heldRet = outcome.state === 'held' && item.kind === 'page' && !truncated ? await retireWithdrawnQuoteAtoms(engine, sourceId, item, promptContent, { runId, originLabel, omitRows }) : null;
-        if (outcome.state === 'held' && heldRet?.retired.length && !heldRet.deferred) {
-          outcome = await publishUnmanagedAtoms(engine, sourceId, item, unmanagedAtoms, provenanceLinks, { partial: truncated, runId, originLabel, embed: !batchRun.replayOnly, requestedVisibility: visibility, minFloorBase: Math.max(heldMinFloorBase ?? 0, typeof outcome.context.owned === 'number' ? outcome.context.owned : 0) || undefined });
+        let heldRet: Awaited<ReturnType<typeof retireWithdrawnQuoteAtoms>> | null = null;
+        let outcome: Awaited<ReturnType<typeof publishUnmanagedAtoms>>;
+        try {
+          outcome = await publishUnmanagedAtoms(engine, sourceId, item, unmanagedAtoms, provenanceLinks, { partial: truncated, runId, originLabel, embed: !batchRun.replayOnly, requestedVisibility: visibility, minFloorBase: heldMinFloorBase, ...withdrawnHints });
+          heldRet = outcome.state === 'held' && item.kind === 'page' && !truncated ? await retireWithdrawnQuoteAtoms(engine, sourceId, item, promptContent, { runId, originLabel, omitRows }) : null;
+          if (outcome.state === 'held' && heldRet?.retired.length && !heldRet.deferred) {
+            outcome = await publishUnmanagedAtoms(engine, sourceId, item, unmanagedAtoms, provenanceLinks, { partial: truncated, runId, originLabel, embed: !batchRun.replayOnly, requestedVisibility: visibility, minFloorBase: Math.max(heldMinFloorBase ?? 0, typeof outcome.context.owned === 'number' ? outcome.context.owned : 0) || undefined });
+          }
+        } catch (pubErr) {
+          const committedRetires = [...renamed, ...(heldRet?.retired ?? [])];
+          if (committedRetires.length) await atomFiles?.write([], committedRetires).catch(() => {});
+          throw pubErr;
         }
         if (outcome.state === 'held') { if (renamed.length || heldRet?.retired.length) await atomFiles?.write([], [...renamed, ...(heldRet?.retired ?? [])]); continue; }
         const publishedSlugs = new Set(unmanagedAtoms.map(atom => atom.slug));

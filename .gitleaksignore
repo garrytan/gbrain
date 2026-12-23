@@ -119,3 +119,8 @@ cfc4f7ed90206bf42de5596afcf1574624c874ba:test/search/term-evidence.test.ts:gener
 # read as generic-api-key; the tree now builds them via repeat(). These history-only fingerprints are not secrets.
 1e7503738dbef8baef4628aa36f621e2401eb6ac:test/converters/document-converter-hardening.test.ts:generic-api-key:983
 1e7503738dbef8baef4628aa36f621e2401eb6ac:test/converters/document-converter-hardening.test.ts:generic-api-key:1129
+# Atom withdrawal retirement tests: synthetic canary strings in test/extract-atoms-withdrawal-retirement.test.ts (commit fd00bd59)
+# were named *_TOKEN and read as generic-api-key; the tree now names them *_MARKER. History-only fingerprints, not secrets.
+fd00bd591c950213dd6f00fb426e37b200485c2e:test/extract-atoms-withdrawal-retirement.test.ts:generic-api-key:30
+fd00bd591c950213dd6f00fb426e37b200485c2e:test/extract-atoms-withdrawal-retirement.test.ts:generic-api-key:31
+fd00bd591c950213dd6f00fb426e37b200485c2e:test/extract-atoms-withdrawal-retirement.test.ts:generic-api-key:32
