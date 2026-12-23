@@ -9,7 +9,7 @@
  * `test/model-input-privacy.test.ts` lists every caller of a chat model with the rule it follows and fails for one it doesn't know.
  */
 import type { BrainEngine } from '../engine.ts';
-import { ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privatePagesFilterFragment, readHonorAliases, remoteProvenanceFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
+import { derivationPrivateSql, ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privatePagesFilterFragment, readHonorAliases, remoteProvenanceFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
 import { remoteEntityFloorSql } from '../access/member-facts.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { withEngineScope } from '../engine-scope.ts';
@@ -31,6 +31,9 @@ export async function asOtherReader<T>(engine: BrainEngine, fn: () => Promise<T>
   await readHonorAliases(engine, { onError: 'fail_closed' });
   return withoutCallerAccess(() => withEngineScope(engine, fn));
 }
+
+/** Page `alias` is one that a reader without further rights doesn't get, or whose label keeps what is made from it private (inside `asOtherReader`). */
+export const hiddenPageSql = (alias: string): string => `COALESCE(${derivationPrivateSql(alias)} OR NOT ${privatePagesFilterFragment(alias)}, true)`;
 
 /** `alias` (input_table, input_id) names a row that a reader of `source` without further rights doesn't get (inside `asOtherReader`); a row that is gone counts as hidden. */
 export function hiddenInputSql(alias: string, source: string): string {
