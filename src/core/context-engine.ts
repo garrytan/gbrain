@@ -853,8 +853,7 @@ async function engineCorpusDir(
     home = resolveGbrainHome();
   }
   const dbDir = dbCorpusCache ? await readDbCorpusDirBounded(cfg as never, dbCorpusCache) : null;
-  // #13376: the folders of `config.json` are read by this machine's own brain, so a session kept for another database stays out of them.
-  const { databaseUrlReplacesHostBrain, separateCorpusDir } = await loadContextModule('src/core/host-database-url.ts', () => import('./host-database-url.ts'));
+  const { databaseUrlReplacesHostBrain, separateCorpusDir } = await loadContextModule('src/core/host-database-url.ts', () => import('./host-database-url.ts')); // #13376: the folders of `config.json` are read by this machine's own brain, so a session kept for another database stays out of them.
   const separate = databaseUrlReplacesHostBrain() ? separateCorpusDir() ?? joinPath(home, 'transcripts', 'separate', 'unknown') : null;
   const dir = resolveCorpusDirValue(dbDir, separate ? undefined : configured, separate ?? joinPath(home, 'transcripts', 'corpus'), isAbsolute);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
