@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Checks HelperCore as a library, run by .github/workflows/apple-helper.yml on a throwaway macOS runner only:
 #   - GBrain Helper from before HelperCore's names could be set saves its send keys; after the update it has the same signing
-#     identity and still reads them
+#     identity and answers while macOS waits for the owner's password, refuses only sending, and reads the same keys once allowed
 #   - a second app that includes HelperCore under its own name reads a made-up picture and PDF, and has its own config, log,
 #     attachment folder and keychain item
 #   - GBrain Helper's files and keychain item stay as they were, also when the second app claims to be GBrain Helper
 #   - an app that forgets to name itself, or does it too late, stops before it writes anything
-# It installs GBrain Helper and writes to the login keychain, so it refuses to run anywhere else.
+# It installs GBrain Helper and changes the default keychain, so it refuses to run anywhere else.
 set -euo pipefail
 
 [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "$(id -un)" = runner ] || {
-  echo "second-app-e2e.sh installs GBrain Helper and writes to the keychain, so it runs only on a throwaway GitHub runner." >&2
+  echo "second-app-e2e.sh installs GBrain Helper and changes the default keychain, so it runs only on a throwaway GitHub runner." >&2
   exit 1
 }
 
@@ -43,6 +43,17 @@ files() {
   find "$support" "$HOME/Library/Caches/io.gbrain.apple-helper.attachments" 2>/dev/null | sort
 }
 
+# A keychain with a known password, so the owner's answer to macOS can be given without a dialog.
+password=made-up
+keychain="$work/owner.keychain-db"
+old_default="$(security default-keychain -d user | sed -e 's/^ *"//' -e 's/"$//')"
+trap 'security default-keychain -d user -s "$old_default"; security delete-keychain "$keychain"' EXIT
+security create-keychain -p "$password" "$keychain"
+security set-keychain-settings "$keychain"
+security unlock-keychain -p "$password" "$keychain"
+security list-keychains -d user -s "$keychain" "$old_default"
+security default-keychain -d user -s "$keychain"
+
 step "GBrain Helper from before ($before), with send keys"
 [ -z "$(item io.gbrain.apple-helper)" ] || die "there is already a send-keys item here; nothing was changed"
 git -C "$repo" fetch -q --depth=1 origin "$before"
@@ -56,11 +67,21 @@ restart
 keeps_its_keys "by the earlier helper"
 [ -n "$(item io.gbrain.apple-helper)" ] || die "the earlier helper saved no send keys"
 
-step "the update"
+step "the update, with nobody at the Mac"
+item io.gbrain.apple-helper >"$work/item"
 bash "$repo/apple/helper/scripts/install.sh" >"$work/install.log" 2>&1 || { cat "$work/install.log"; die "installing this helper"; }
 [ "$(designated)" = "$identity" ] || die "the signing identity changed"
+grep "can't send until you allow this at the Mac" "$work/install.log" || { cat "$work/install.log"; die "the installer doesn't say that sending waits for the owner"; }
 restart
-keeps_its_keys "after the update"
+if "$helper" send-setup --off >"$work/off" 2>&1; then cat "$work/off"; die "the updated helper read the send keys without the owner"; fi
+grep 'send_keys_unreadable' "$work/off" || { cat "$work/off"; die "the updated helper doesn't say it can't read its send keys"; }
+item io.gbrain.apple-helper | cmp - "$work/item" || die "the update changed the send keys"
+
+step "the owner allows it"
+cdhash="$(codesign -dvvv "$helper_app" 2>&1 | sed -n 's/^CDHash=//p')"
+security set-generic-password-partition-list -S "cdhash:$cdhash" -s io.gbrain.apple-helper -a send-keys -k "$password" "$keychain" >/dev/null
+"$helper" send-key allow
+keeps_its_keys "after the owner allowed the update"
 "$helper" self-test
 
 step "a second app with its own name"
@@ -98,7 +119,5 @@ grep -q '^refused, send_keys_tampered$' "$work/out" || die "an app that claims t
 untouched "the second app claimed to be GBrain Helper"
 keeps_its_keys "after the second app"
 
-security delete-generic-password -s com.example.second-app -a send-keys >/dev/null
-security delete-generic-password -s io.gbrain.apple-helper -a send-keys >/dev/null
 git -C "$repo" worktree remove --force "$work/before"
 printf '\nHelperCore works in a second app beside GBrain Helper on macOS %s.\n' "$(sw_vers -productVersion)"

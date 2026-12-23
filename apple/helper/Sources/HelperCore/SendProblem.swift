@@ -71,8 +71,8 @@ extension Problem {
                                               detail: "The helper has no send key with that name.",
                                               fix: "At the Mac, add the key's public half with: \(HelperIdentity.executable) send-key add --name <name> --public-key-file -")
     public static let sendKeysUnreadable = Problem(code: "send_keys_unreadable", status: 503, title: "Send keys unreadable",
-                                                  detail: "macOS would not let the helper read its send keys, usually because the helper was re-signed with a new identity.",
-                                                  fix: "Reinstall \(HelperIdentity.appName) with the signing identity it was first installed with, then run: \(HelperIdentity.executable) send-setup")
+                                                  detail: "macOS does not let the helper read its send keys, usually because the helper was updated. Nothing was sent.",
+                                                  fix: "At the Mac, run: \(HelperIdentity.executable) send-key allow. Then type the login password and click Always Allow.")
     public static let sendKeysTampered = Problem(code: "send_keys_tampered", status: 503, title: "Send keys failed a check",
                                                 detail: "The keychain item holding the send keys can be read or changed by programs other than \(HelperIdentity.appName), so the helper refuses to trust it.",
                                                 fix: "Delete the \(HelperIdentity.bundleId) send-keys item in Keychain Access, then run: \(HelperIdentity.executable) send-setup")
