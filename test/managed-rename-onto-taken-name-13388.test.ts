@@ -400,7 +400,10 @@ for (const kind of testBackends()) describe(`managed rename onto a taken name ($
     ['a note renamed and then rewritten into a note with another id', () => { rename('people/new.md'); write('people/new.md', bobId); commit(); }],
     ['a note rewritten into another note and then renamed', () => { write('people/old.md', bobId); commit(); rename('people/new.md'); }],
     ['a rename on a branch whose changes the merge dropped', () => {
-      git('checkout', '-qb', 'side'); rename('people/new.md'); git('checkout', '-q', '-');
+      git('checkout', '-qb', 'side');
+      process.env.GIT_COMMITTER_DATE = '2099-01-01T00:00:00Z';
+      try { rename('people/new.md'); } finally { delete process.env.GIT_COMMITTER_DATE; }
+      git('checkout', '-q', '-');
       write('people/new.md', bobId); commit(); git('merge', '-q', '-s', 'ours', '--no-edit', 'side'); git('rm', '-q', 'people/old.md'); commit();
     }],
     ['a rename in a history that never had this note', () => {
