@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
+import { connect as dial, createServer, type AddressInfo, type Socket } from 'node:net';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -60,14 +61,14 @@ describe('service connect writes', () => {
   const arrived = async (n: number) => { while (tracker.calls.length < n) await Bun.sleep(10); };
 
   /** The rules and keys, written directly, so a test can also take them away faster than the CLI starts. */
-  async function setUp() {
+  async function setUp(trackerUrl = tracker.url) {
     const vault = new FileVaultBackend(join(home, '.gbrain', 'credentials.json'));
     for (const provider of ['tracker', 'other']) {
-      await vault.put({ id: `${provider}:work`, provider, kind: 'bearer', client_ref: 'byo', secret: { token: TRACKER_TOKEN }, meta: { account: 'work', connected_at: '2026-12-22T00:00:00.000Z', service_login: { service_url: (provider === 'tracker' ? tracker : other).url } } });
+      await vault.put({ id: `${provider}:work`, provider, kind: 'bearer', client_ref: 'byo', secret: { token: TRACKER_TOKEN }, meta: { account: 'work', connected_at: '2026-12-22T00:00:00.000Z', service_login: { service_url: provider === 'tracker' ? trackerUrl : other.url } } });
     }
     const rule = { user: 'owner', brain: 'host', account: 'work' };
     writeFileSync(join(home, '.gbrain', 'services.json'), JSON.stringify({ version: 1,
-      services: [{ name: 'tracker', url: tracker.url }, { name: 'other', url: other.url }],
+      services: [{ name: 'tracker', url: trackerUrl }, { name: 'other', url: other.url }],
       grants: ['claude-code', 'codex'].flatMap(client => [
         { ...rule, client, service: 'tracker', tools: ['list_issues'], writes: ['create_issue', 'close_issue'] },
         { ...rule, client, service: 'other', tools: ['list_issues'] },
@@ -132,6 +133,45 @@ describe('service connect writes', () => {
     await must('clear-write', writes[0].id, '--yes');
     expect(await create(codex.c, 'Private title')).toEqual({ id: 'DEMO-4', title: 'Private title' });
     expect(tracker.calls.filter(x => x.tool === 'create_issue')).toHaveLength(2);
+  });
+
+  test.each([
+    ['ends', (socket: Socket) => socket.end()],
+    ['is reset', (socket: Socket) => socket.resetAndDestroy()],
+  ])('a change happens once when the connection %s after it was sent and before any answer', async (_what, cut) => {
+    let cuts = 0;
+    const line = createServer(agent => {
+      const service = dial(Number(new URL(tracker.url).port), '127.0.0.1');
+      let sent = '';
+      let holding = false;
+      agent.on('data', bytes => {
+        sent = (sent + bytes.toString('latin1')).slice(-20_000);
+        if (sent.includes('"tools/call"') && !holding) {
+          holding = true;
+          const before = tracker.calls.length;
+          void (async () => { while (tracker.calls.length === before) await Bun.sleep(5); cuts++; cut(agent); service.destroy(); })();
+        }
+        service.write(bytes);
+      });
+      service.on('data', bytes => { if (!holding) agent.write(bytes); });
+      agent.on('error', () => service.destroy());
+      service.on('error', () => agent.destroy());
+      agent.on('close', () => service.destroy());
+      service.on('close', () => { if (!holding) agent.end(); });
+    });
+    await new Promise<void>(resolve => line.listen(0, '127.0.0.1', resolve));
+    try {
+      await setUp(`http://127.0.0.1:${(line.address() as AddressInfo).port}/mcp`);
+      const claude = await connect('claude-code');
+      expect(await create(claude.c, 'Once')).toBe('service_result_unknown');
+      await Bun.sleep(1_000);
+      expect(tracker.calls.filter(x => x.tool === 'create_issue')).toHaveLength(1);
+      expect(cuts).toBe(1);
+      const codex = await connect('codex');
+      expect(await create(claude.c, 'Once')).toBe('service_write_unconfirmed');
+      expect(await create(codex.c, 'Once, reworded')).toBe('service_write_unconfirmed');
+      expect(tracker.calls.filter(x => x.tool === 'create_issue')).toHaveLength(1);
+    } finally { line.close(); }
   });
 
   test('a helper that is killed while it waits leaves the change unconfirmed', async () => {
