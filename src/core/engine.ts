@@ -2857,11 +2857,11 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   ): Promise<FactRow[]>;
 
   /**
-   * v0.32: count active facts that aren't part of a take. Earlier versions
-   * promoted facts to takes; nothing does now. Drives `gbrain recall --pending`.
+   * v0.32: count facts that haven't been promoted to takes by the consolidate
+   * phase yet (active + unconsolidated). Drives `gbrain recall --pending`.
    * Single SQL: COUNT(*) WHERE consolidated_at IS NULL AND expired_at IS NULL
    * AND (valid_until IS NULL OR valid_until > now()) — read-time TTL validity
-   * keeps the count in lockstep with what a take can cite.
+   * keeps this backlog in lockstep with what the consolidator can read.
    */
   countUnconsolidatedFacts(source_id: string): Promise<number>;
 
