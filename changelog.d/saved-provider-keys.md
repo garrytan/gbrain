@@ -14,6 +14,7 @@
 - A saved Voyage key isn't sent to an address from the brain's own settings. Put the address in `config.json` instead.
 - The Connections API no longer returns the last four characters of a key. Its test button always tests the saved key.
 - Audio transcription also accepts an OpenAI key from `config.json`.
+- Saved Exa and GitHub keys are stored but not used yet.
 
 ### Fixed
 - Saving a key is refused when Git would commit the file it is stored in, or can't say. Before, a first save in a new folder wrote no `.gitignore`.
