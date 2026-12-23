@@ -1133,6 +1133,9 @@ function resolveNotabilityAdmission(filter: FactsBackstopCtx['notabilityFilter']
   return undefined;
 }
 
+/** The page exists and only its text was left alone, so a fact saved in the database only keeps naming it. */
+const keepsPageName = ({ databaseOnlyReason }: { databaseOnlyReason?: string }) => databaseOnlyReason === 'file_database_drift' || databaseOnlyReason === 'connector_page';
+
 async function runPipelineBodyInner(
   input: PipelineInput,
   ctx: FactsBackstopCtx,
@@ -1457,8 +1460,6 @@ async function runPipelineBodyInner(
       // didn't (null-localPath echo, or the write_through flag flipped
       // mid-pipeline across the config-cache TTL). Route the group to the
       // legacy DB-only path — never drop facts.
-      // The page exists and only its text was left alone, so the fact keeps naming it.
-      const namesPage = result.databaseOnlyReason === 'file_database_drift' || result.databaseOnlyReason === 'connector_page';
       if (!result.databaseOnlyReason) warnOnce(
         'facts:fence-write-unexpected-fallback',
         `[facts] writeFactsToFence returned legacyFallback for slug=${slug} despite localPath being set — routing to DB-only inserts.`,
@@ -1467,7 +1468,7 @@ async function runPipelineBodyInner(
         const newFact: NewFact = {
           fact: f.fact,
           kind: f.kind,
-          entity_slug: f.entity_inferred && !namesPage ? null : slug,
+          entity_slug: f.entity_inferred && !keepsPageName(result) ? null : slug,
           visibility,
           notability: f.notability,
           source: f.source,
@@ -1477,7 +1478,7 @@ async function runPipelineBodyInner(
           embedding_model: f.embedding_model ?? null, attributed_to: f.attributed_to ?? null,
           // #4206: caller event-time fallback + provenance context.
           valid_from: factEventTime(f, ctx),
-          context: withSpeakerNote(ctx.speaker, namesPage ? annotateUnverifiedResolution(ctx.sourceSlug ?? input.pageSlug ?? null, groupResolutionSource, f.entity_inferred) : ctx.sourceSlug ?? input.pageSlug ?? null),
+          context: withSpeakerNote(ctx.speaker, keepsPageName(result) ? annotateUnverifiedResolution(ctx.sourceSlug ?? input.pageSlug ?? null, groupResolutionSource, f.entity_inferred) : ctx.sourceSlug ?? input.pageSlug ?? null),
         };
         await insertDerivedFact(newFact, binding.originalSubjects.get(f)); // DB-only fallback when the fence lane declined the write (write_through opt-out race / localPath echo)
       }
