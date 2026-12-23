@@ -394,6 +394,51 @@ for (const kind of testBackends()) describe(`managed rename onto a taken name ($
     }
   }, 180_000);
 
+  const alice = person('Alice Example', LONG, 'alice-example'), bob = person('Bob Example', 'Bob is someone else.'), bobId = person('Bob Example', 'Bob is someone else.', 'bob-example');
+  for (const purged of [false, true]) for (const [what, change] of [
+    ['a note renamed and then rewritten into another note', () => { rename('people/new.md'); write('people/new.md', bob); commit(); }],
+    ['a note renamed and then rewritten into a note with another id', () => { rename('people/new.md'); write('people/new.md', bobId); commit(); }],
+    ['a note rewritten into another note and then renamed', () => { write('people/old.md', bobId); commit(); rename('people/new.md'); }],
+    ['a rename on a branch whose changes the merge dropped', () => {
+      git('checkout', '-qb', 'side'); rename('people/new.md'); git('checkout', '-q', '-');
+      write('people/new.md', bobId); commit(); git('merge', '-q', '-s', 'ours', '--no-edit', 'side'); git('rm', '-q', 'people/old.md'); commit();
+    }],
+    ['a rename in a history that never had this note', () => {
+      const [first] = execFileSync('git', ['-C', root, 'rev-list', '--max-parents=0', 'HEAD'], { encoding: 'utf8' }).split('\n');
+      git('checkout', '-qb', 'fork', first!); write('people/old.md', bobId); if (purged) git('rm', '-q', 'people/new.md'); commit(); rename('people/new.md');
+    }],
+  ] as const) test(`${what}, before one sync${purged ? ', at a purged name' : ''}: the other note never gets its page`, async () => {
+    if (purged) write('people/new.md', person('Another Example', 'Another page.'));
+    const { old } = await arrange({ stored: null, old: alice });
+    if (purged) {
+      await removeStored();
+      await scoped(() => purgeDeletedPagesForCycle(engine, 0));
+      git('rm', '-q', 'people/new.md');
+      commit();
+    }
+    change();
+    for (const full of [false, false, true]) {
+      await sync({ full });
+      expect(await page(old)).toMatchObject({ slug: 'people/old', body: LONG, ...ROWS });
+    }
+  }, 180_000);
+
+  test('history rewritten to a commit without a deleted note: the untouched file of a purged page with the same text gets nothing', async () => {
+    write('people/first.md', person('First Example', 'First.'));
+    commit();
+    write('people/new.md', person('Alice Example'));
+    const { old } = await arrange({ stored: null });
+    await removeStored();
+    await scoped(() => purgeDeletedPagesForCycle(engine, 0));
+    git('reset', '-q', '--hard', 'HEAD~1');
+    write('people/new.md', person('Alice Example'));
+    write('people/peer.md', person('Peer Example', 'Peer is someone else.'));
+    commit();
+    await sync();
+    expect(await page(old)).toMatchObject({ slug: 'people/old', live: false });
+    expect(await engine.executeRaw("SELECT id FROM pages WHERE source_id=$1 AND slug='people/new' AND deleted_at IS NULL", [source])).toEqual([]);
+  }, 180_000);
+
   test('two notes with the same text, one removed and the other renamed to a free name in the next commit: the renamed note\'s page moves', async () => {
     write('people/a.md', person('Alice Example'));
     const { old } = await arrange({ stored: null });
