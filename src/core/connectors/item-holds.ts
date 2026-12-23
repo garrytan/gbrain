@@ -24,7 +24,10 @@
  *  - a run with at least 5 distinct attempted items is a source outage, and
  *    counts no item failure, when at least half of the attempted items failed
  *    transiently, or when at least 5 items and at least half of the attempted
- *    items failed with the same error code.
+ *    items failed with the same error code. Pre-submission local-file edit
+ *    refusals (`file_database_drift` / `revision_conflict` without a write
+ *    request) say nothing about the provider: they are left out of the breaker
+ *    sum and always count toward their own hold.
  *
  * A run's failures and successes are merged into the stored holds only by
  * `finish()`; checkpoints saved during the run carry the holds the run began
@@ -136,11 +139,12 @@ export function classifyConnectorError(error: unknown): ClassifiedConnectorError
     const code = String(error.writeError && error.code === 'storage_error' ? error.writeError : error.code);
     if (code === 'rate_limited') return { code, scope: 'rate_limit', class: 'transient', message };
     if (SOURCE_CODES.has(code)) return { code, scope: 'source', class: 'transient', message };
+    const localEditConflict = (code === 'file_database_drift' || code === 'revision_conflict') && !error.writeRequest;
     return {
       code,
       scope: 'item',
-      class: CONTENT_CODES.has(code) ? 'content' : 'transient',
-      ...(code === 'file_database_drift' && !error.writeRequest ? { outageExempt: true } : {}),
+      class: CONTENT_CODES.has(code) || localEditConflict ? 'content' : 'transient',
+      ...(localEditConflict ? { outageExempt: true } : {}),
       message,
     };
   }

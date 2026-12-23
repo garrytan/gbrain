@@ -271,4 +271,38 @@ describe('ItemHoldsRun counting', () => {
     for (let n = 1; n <= 5; n++) postRun.fail(`post-${n}`, postSub);
     expect(postRun.finish().outage).toBe(true);
   });
+
+  test('pre-submission revision_conflict refusals do not trip the outage breaker while mixed outages and post-submission conflicts still do', () => {
+    const t0 = Date.parse('2026-09-01T00:00:00Z');
+    const localEdit = () =>
+      new OperationError('revision_conflict', 'Working-tree file has unindexed local edits.', 'Import or discard local edits.');
+
+    let state = emptyItemHolds();
+    let held: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const r = new ItemHoldsRun(state, { now: () => t0 + i * HOUR });
+      for (let n = 1; n <= 5; n++) r.fail(`noted-${n}`, localEdit());
+      const done = r.finish();
+      expect(done.outage).toBe(false);
+      state = done.state;
+      held = done.newlyHeld;
+    }
+    expect(held).toHaveLength(5);
+    expect(state.items['noted-1']?.class).toBe('content');
+    expect(state.items['noted-1']?.next_attempt_at).toBeNull();
+
+    // Control: 5 pre-submission revision_conflict refusals never mask 5 real provider 503s
+    const mixed = new ItemHoldsRun(emptyItemHolds(), { now: () => t0 });
+    for (let n = 1; n <= 5; n++) mixed.fail(`noted-${n}`, localEdit());
+    for (let n = 1; n <= 5; n++) mixed.fail(`mtg-${n}`, new Error('API HTTP 503'));
+    expect(mixed.finish().outage).toBe(true);
+
+    // Control: post-submission revision_conflict (with writeRequest) stays non-exempt
+    const postSub = Object.assign(new OperationError('revision_conflict', 'coordinator revision conflict'), {
+      writeRequest: { request_id: 'req-2', state: 'conflict' } as never,
+    });
+    const postRun = new ItemHoldsRun(emptyItemHolds(), { now: () => t0 });
+    for (let n = 1; n <= 5; n++) postRun.fail(`post-${n}`, postSub);
+    expect(postRun.finish().outage).toBe(true);
+  });
 });
