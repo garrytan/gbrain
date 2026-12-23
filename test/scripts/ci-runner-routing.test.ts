@@ -63,6 +63,7 @@ describe('CI runner routing', () => {
       'production-soak-schedule.yml',
     ];
     for (const file of freeWorkflows) {
+      // The jobs that move to Ubicloud for this repository's own pull requests have an expression, checked below.
       for (const [name, job] of Object.entries(load(file).jobs)) {
         const runner = job['runs-on'];
         if (!runner || runner.startsWith('${{')) continue;
@@ -72,13 +73,13 @@ describe('CI runner routing', () => {
     // Mixed workflows: planning/helper jobs run on ubuntu-latest while scale/soak/macOS jobs keep their dedicated runners.
     expect(load('macos-validation.yml').jobs.changes!['runs-on']).toBe('ubuntu-latest');
     expect(load('scale-tier.yml').jobs['dynamic-ci']).toBeUndefined();
-    expect(load('scale-tier.yml').jobs.plan!['runs-on']).toBe('ubuntu-latest');
     expect(load('scale-tier.yml').jobs.scale!['runs-on']).toBe(pooled);
     expect(load('production-soak.yml').jobs.plan!['runs-on']).toBe('ubuntu-latest');
     expect(load('production-soak.yml').jobs.soak!['runs-on']).toBe(normal);
-    // rust-engine.yml keeps the short/planning Linux jobs on free ubuntu-latest and pins linux-addon to free
+    // rust-engine.yml keeps the short Linux jobs nothing waits long for on free ubuntu-latest and pins linux-addon to free
     // ubuntu-24.04 so its dynamically linked .node cdylib matches the Ubuntu 24.04 / glibc 2.39 Ubicloud consumers.
-    // Only the 3 long Linux jobs (addon linux-x64-glibc, shadow-follow, shadow-follow-pg) use fork-guarded Ubicloud 8-core expressions.
+    // The 4 long Linux jobs (checks, addon linux-x64-glibc, shadow-follow, shadow-follow-pg) use fork-guarded Ubicloud 8-core
+    // expressions; scope, reuse-join and rust-engine-tree, which start and end a run, use 2-core ones.
     const rustJobs = load('rust-engine.yml').jobs;
     const staticRustJobs: Record<string, string> = {};
     for (const [name, job] of Object.entries(rustJobs)) {
@@ -87,13 +88,9 @@ describe('CI runner routing', () => {
       staticRustJobs[name] = runner;
     }
     expect(staticRustJobs).toEqual({
-      checks: 'ubuntu-latest',
       'keyword-goldens': 'ubuntu-latest',
       'linux-addon': 'ubuntu-24.04',
-      'reuse-join': 'ubuntu-latest',
       'rust-engine-reused': 'ubuntu-latest',
-      'rust-engine-tree': 'ubuntu-latest',
-      scope: 'ubuntu-latest',
       'without-rust': 'ubuntu-latest',
     });
     // Push-triggered workflows with cancel-in-progress: true key push runs by github.sha so master pushes never cancel each other.
@@ -185,7 +182,27 @@ describe('CI runner routing', () => {
     expect(load('e2e.yml').jobs['coverage-full-report']!['runs-on']).toBe(report);
   });
 
-  test('rust-engine.yml routes only the 3 long Linux jobs to ubicloud-standard-8 on trusted garrytan/gbrain runs and fails closed to ubuntu-latest on forks', () => {
+  test('small pull request checks use Ubicloud only for this repository\'s own branches, only without secrets or write rights, and one repository variable sends them back', () => {
+    const moved = { 'semgrep.yml': 'semgrep', 'scale-tier.yml': 'plan', 'readme-quickstart.yml': 'readme-quickstart', 'actionlint.yml': 'actionlint' };
+    const own = 'garrytan/gbrain';
+    const runner = (expression: string, repository: string, head: string | undefined, vars: Record<string, string>) =>
+      runInNewContext(expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace('github.event.pull_request.head.repo.full_name', 'head'), { github: { repository }, head, vars }, { timeout: 100 });
+    for (const [file, name] of Object.entries(moved)) {
+      const workflow = loadYaml(readFileSync(join(root, '.github/workflows', file), 'utf8')) as { on: Record<string, unknown>; permissions: Record<string, string>; jobs: Record<string, Job & { permissions?: Record<string, string> }> };
+      const job = workflow.jobs[name]!;
+      const expression = job['runs-on']!;
+      expect(runner(expression, own, own, {}), file).toBe(small);
+      expect(runner(expression, own, own, { LINUX_JOBS_ON_GITHUB: 'true' }), file).toBe('ubuntu-latest');
+      expect(runner(expression, own, 'outside-example/gbrain', {}), file).toBe('ubuntu-latest');
+      expect(runner(expression, 'outside-example/gbrain', 'outside-example/gbrain', {}), file).toBe('ubuntu-latest');
+      expect(runner(expression, own, undefined, {}), `${file} without a pull request`).toBe('ubuntu-latest');
+      expect(Object.keys(workflow.on), file).not.toContain('pull_request_target');
+      expect(Object.values(job.permissions ?? workflow.permissions).every(access => access === 'read'), file).toBe(true);
+      expect(JSON.stringify(job), file).not.toContain('secrets.');
+    }
+  });
+
+  test('rust-engine.yml routes its long, first and last Linux jobs to Ubicloud on trusted garrytan/gbrain runs and fails closed to ubuntu-latest on forks', () => {
     const rustJobs = load('rust-engine.yml').jobs;
     const ghaNullSafe = (expr: string, ctx: Record<string, unknown>) => {
       const jsExpr = expr
@@ -245,14 +262,16 @@ describe('CI runner routing', () => {
       { label: 'pull_request_target event', github: { repository: 'garrytan/gbrain', event_name: 'pull_request_target', event: {} } },
     ];
 
-    for (const jobName of ['shadow-follow', 'shadow-follow-pg'] as const) {
+    const routed = { checks: pooled, 'shadow-follow': pooled, 'shadow-follow-pg': pooled, scope: small, 'reuse-join': small, 'rust-engine-tree': small };
+    for (const [jobName, runner] of Object.entries(routed)) {
       const expr = rustJobs[jobName]!['runs-on']!;
       expect(expr.startsWith('${{'), jobName).toBe(true);
       for (const tc of trustedContexts) {
-        expect(ghaNullSafe(expr, { github: tc.github }), `${jobName}: ${tc.label}`).toBe(pooled);
+        expect(ghaNullSafe(expr, { github: tc.github, vars: {} }), `${jobName}: ${tc.label}`).toBe(runner);
+        if (!jobName.startsWith('shadow-')) expect(ghaNullSafe(expr, { github: tc.github, vars: { LINUX_JOBS_ON_GITHUB: 'true' } }), `${jobName}: switched back`).toBe('ubuntu-latest');
       }
       for (const tc of untrustedContexts) {
-        expect(ghaNullSafe(expr, { github: tc.github }), `${jobName}: ${tc.label}`).toBe('ubuntu-latest');
+        expect(ghaNullSafe(expr, { github: tc.github, vars: {} }), `${jobName}: ${tc.label}`).toBe('ubuntu-latest');
       }
     }
 
