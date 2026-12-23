@@ -53,7 +53,7 @@ import { isUndefinedColumnError } from '../core/utils.ts';
 import { registerCleanup } from '../core/process-cleanup.ts';
 import { openVault } from '../core/creds/vault.ts';
 import { MessageCollectors } from '../core/messages/collectors.ts';
-import { messageWriter } from '../core/messages/source.ts';
+import { messageReports, messageWriter } from '../core/messages/source.ts';
 import { mountMessageConnections } from './serve-http-message-connections.ts';
 import { VERSION } from '../version.ts';
 import { NoticeLedger } from '../core/notice-ledger.ts';
@@ -847,7 +847,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
   mountOAuthConsent(app, oauthProvider, requireAdmin, adminLimits.consent);
   mountMetrics(app, ctx);
   mountAdminApi(app, ctx); mountRelayAdmin(app, ctx);
-  const messages = new MessageCollectors({ vault: openVault(), writer: name => messageWriter(engine, ctx.config as GBrainConfig, name), log: line => console.error(line) });
+  const messages = new MessageCollectors({ vault: openVault(), writer: name => messageWriter(engine, ctx.config as GBrainConfig, name), reports: messageReports(engine), log: line => console.error(line) });
   mountMessageConnections(app, ctx, messages);
   await mountSpa(app, ctx);
   mountMcp(app, ctx);

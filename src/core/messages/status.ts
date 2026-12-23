@@ -3,6 +3,7 @@
  * when it will report next. A collector that dies keeps no promise, so its last "working" runs out by itself.
  * `messageConnection` turns the record into the row GHome shows (`GET /admin/api/v1/message-connections`).
  */
+import { noteReport, possibleGap } from './gap.ts';
 import type { MessageQueue } from './queue.ts';
 import type { MessageApp } from './types.ts';
 
@@ -19,6 +20,8 @@ export interface MessageConnection {
   unsaved_messages: number;
   /** Groups the owner has written nothing in; their messages stay in the queue until he does (`messages.<app>.groups`). */
   held_groups: number;
+  /** Messages of those groups may be missing from this time, because the machine was put back to an older copy. */
+  possible_gap: { from: string; to: string } | null;
   problem: { code: string; message: string; since: string } | null;
 }
 
@@ -62,6 +65,7 @@ export function finishRun(queue: MessageQueue, run: number, result: RunResult, g
       .run(now, result.ok ? 1 : 0, result.ok ? null : result.code, result.ok ? null : result.message, result.received ?? 0, run);
     queue.set('good_until', String(now + goodForMs));
     if (result.ok) {
+      noteReport(queue, now);
       queue.set('last_ok_at', String(now));
       queue.set('problem', null);
       return;
@@ -88,6 +92,7 @@ export function messageConnection(queue: MessageQueue): MessageConnection {
     off_since: iso(queue.get('off_since')),
     unsaved_messages: queue.unsavedCount(),
     held_groups: queue.heldGroups(),
+    possible_gap: possibleGap(queue),
     problem: problem && { code: problem.code, message: problem.message, since: iso(problem.since)! },
   };
 }

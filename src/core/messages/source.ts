@@ -73,6 +73,12 @@ export async function targetSource(engine: BrainEngine, app: MessageApp): Promis
   return { id: source.id, incarnation: source.incarnation };
 }
 
+/** Where the brain keeps the time of each app's last good report (gap.ts). */
+export function messageReports(engine: BrainEngine): { get(app: MessageApp): Promise<number | null>; set(app: MessageApp, at: number): Promise<void> } {
+  const key = (app: MessageApp) => `messages.${app}.last_report`;
+  return { get: async app => Date.parse(await engine.getConfig(key(app)) ?? '') || null, set: (app, at) => engine.setConfig(key(app), new Date(at).toISOString()) };
+}
+
 /** The config key for the groups an app saves: `joined`, the ones the owner has written in, or `all`. */
 export const messageGroupsKey = (app: MessageApp): string => `messages.${app}.groups`;
 /** WhatsApp groups are often large and only read, so they wait until the owner takes part. */

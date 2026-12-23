@@ -42,7 +42,7 @@ async function setUp(over: { dieAt?: string; waits?: Record<string, number>; new
   const vault = { get: async (id: string) => secrets.get(id) ?? null, put: async (entry: any) => { secrets.set(entry.id, entry); }, delete: async (id: string) => secrets.delete(id) };
   const log: string[] = [];
   const make = () => new MessageCollectors({
-    root, vault, log: line => log.push(line), writer: async () => { throw new Error('no pages in this test'); },
+    root, vault, log: line => log.push(line), writer: async () => { throw new Error('no pages in this test'); }, reports: { get: async () => null, set: async () => {} },
     command: { cmd: [process.execPath, join(import.meta.dir, 'helpers/collector-child.ts')], env: { PATH: process.env.PATH!, HOME: root,
       MADE_UP: JSON.stringify({ connection: { ...server.connection, noiseCertificateRoot: server.connection.noiseCertificateRoot }, waits: { report: 200, outbox: 50, first: 50, most: 200, unlink: 3000, ...over.waits }, dieAt: over.dieAt, newestVersion: over.newestVersion, dieFlag: join(root, 'died') }) } },
     times: { save: 3_600_000, restarts: [50, 50, 50, 50, 50, 100], steady: 1000, unlink: 8000, stop: 3000 },

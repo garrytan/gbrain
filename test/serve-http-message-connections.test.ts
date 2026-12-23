@@ -11,7 +11,9 @@ import { createAdminLimiters } from '../src/commands/serve-http-admin-limits.ts'
 import { getOrCreateAdminCsrfForSession } from '../src/commands/serve-http-admin-csrf.ts';
 import { mountMessageConnections } from '../src/commands/serve-http-message-connections.ts';
 import { MessageCollectors } from '../src/core/messages/collectors.ts';
+import { noteStart } from '../src/core/messages/gap.ts';
 import { openQueue } from '../src/core/messages/queue.ts';
+import { finishRun, startRun, turnOn } from '../src/core/messages/status.ts';
 
 const BASE = '/admin/api/v1/message-connections';
 const until = async (what: string, check: () => unknown, ms = 10_000) => {
@@ -24,8 +26,9 @@ async function setUp(env: Record<string, string> = {}) {
   const secrets = new Map<string, any>();
   const logs: string[] = [];
   const saved: string[] = [];
+  const reports = new Map<string, number>();
   const collectors = new MessageCollectors({
-    root, log: line => logs.push(line),
+    root, log: line => logs.push(line), reports: { get: async app => reports.get(app) ?? null, set: async (app, at) => { reports.set(app, at); } },
     vault: { get: async id => secrets.get(id) ?? null, put: async entry => { secrets.set(entry.id, entry); }, delete: async id => secrets.delete(id) },
     writer: async () => ({ timezone: 'UTC', writer: { write: async batch => { saved.push(batch.text); }, outcome: async () => 'none', page: async () => 'none' } }),
     command: { cmd: [process.execPath, join(import.meta.dir, 'helpers/fake-collector.ts')], env: { PATH: process.env.PATH!, GBRAIN_HOME: root, ...env } },
@@ -47,7 +50,7 @@ async function setUp(env: Record<string, string> = {}) {
       ...(post ? { 'content-type': 'application/json', ...(csrf ? { 'x-gbrain-csrf': csrf } : {}), ...(key ? { 'idempotency-key': key } : {}) } : {}) }, ...(post ? { body: JSON.stringify(over.body) } : {}) });
     return { status: response.status, headers: response.headers, body: await response.json() as any };
   };
-  return { root, secrets, logs, saved, collectors, call, close: async () => { await collectors.stop(); await new Promise(resolve => server.close(resolve)); rmSync(root, { recursive: true, force: true }); } };
+  return { root, reports, secrets, logs, saved, collectors, call, close: async () => { await collectors.stop(); await new Promise(resolve => server.close(resolve)); rmSync(root, { recursive: true, force: true }); } };
 }
 
 describe('/admin/api/v1/message-connections', () => {
@@ -76,6 +79,39 @@ describe('/admin/api/v1/message-connections', () => {
     await t.collectors.save();
     expect(t.saved.join()).toContain('kept');
     expect((await t.call('')).body.apps[0].unsaved_messages).toBe(0);
+  });
+
+  test('says from when to when messages may be missing after the disk was put back to an old copy, and nothing after an ordinary start', async () => {
+    t = await setUp();
+    const at = Date.now() - 6 * 3_600_000;
+    const prepare = openQueue('whatsapp', t.root);
+    prepare.db.exec("CREATE TABLE IF NOT EXISTS login (type TEXT, id TEXT, value BLOB); INSERT INTO login VALUES ('creds','',x'00')");
+    turnOn(prepare, '…0100');
+    finishRun(prepare, startRun(prepare), { ok: true, received: 0 }, 1000, at);
+    t.secrets.set('whatsapp:collector-key', { secret: { token: 'x' } });
+    // The brain heard of a report 3 hours after the last one this file knows.
+    t.reports.set('whatsapp', at + 3 * 3_600_000);
+    // Not connected yet: no end, and the brain's time stays for the next look.
+    noteStart(prepare);
+    await t.collectors.save();
+    expect((await t.call('')).body.apps[0].possible_gap).toBeNull();
+    expect(t.reports.get('whatsapp')).toBe(at + 3 * 3_600_000);
+    const started = Date.now();
+    t.collectors.start();
+    await until('a report', () => Number(prepare.get('last_ok_at')) > at);
+    await t.collectors.save();
+    const { possible_gap: gap } = (await t.call('')).body.apps[0];
+    expect(gap.from).toBe(new Date(at).toISOString());
+    expect(Date.parse(gap.to)).toBeGreaterThanOrEqual(started);
+    expect(t.reports.get('whatsapp')).toBe(Number(prepare.get('last_ok_at')));
+    prepare.set('gap', null);
+    noteStart(prepare);
+    finishRun(prepare, startRun(prepare), { ok: true, received: 0 }, 1000);
+    await t.collectors.save();
+    expect((await t.call('')).body.apps[0].possible_gap).toBeNull();
+    prepare.set('gap', JSON.stringify({ from: at, to: Date.now() - 31 * 86_400_000 }));
+    expect((await t.call('')).body.apps[0].possible_gap).toBeNull();
+    prepare.close();
   });
 
   test('a QR code is only in the answer to its own GET, whole, and never in a log or a replayed answer', async () => {

@@ -49,7 +49,8 @@ line in its chat after 24 hours.
 
 **Backups:** keep `queue.sqlite` in them, because messages of groups you haven't written in are nowhere else. Copy it with
 `sqlite3 queue.sqlite ".backup <target>"`, and leave out `credentials.json`, which holds the key. After a restore, what
-arrived in those groups since the copy is missing.
+arrived in those groups since the copy is missing. gbrain notices that, and `possible_gap` in the list of apps says from when
+to when for 30 days.
 
 **Turning it off** ends the link at WhatsApp and deletes the login. Your saved pages stay.
 

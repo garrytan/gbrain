@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import type { CredentialVault } from '../creds/vault.ts';
+import { compareReports, noteStart } from './gap.ts';
 import type { CollectorMessage, CollectorStart } from './child.ts';
 import { ALREADY_RUNNING, ENDED } from './child.ts';
 import { splitJsonLines } from './json-lines.ts';
@@ -70,6 +71,8 @@ export interface CollectorsOptions {
   vault: Pick<CredentialVault, 'get' | 'put' | 'delete'>;
   /** The pages of an app, asked for at every save so that a changed setting counts at once. */
   writer(app: MessageApp): Promise<{ writer: PageWriter; timezone: string; allGroups?: boolean }>;
+  /** The time of an app's last good report, kept in the brain's database. */
+  reports: { get(app: MessageApp): Promise<number | null>; set(app: MessageApp, at: number): Promise<void> };
   log(line: string): void;
   /** Tests only. */
   command?: { cmd: string[]; env: Record<string, string> };
@@ -135,7 +138,11 @@ export class MessageCollectors {
     if (this.stopping.signal.aborted) return;
     // Without a folder nobody has connected an app, and there is nothing to hold.
     if (existsSync(this.root) && !this.own()) { this.later('own', this.times.takeOver, () => this.start()); return; }
-    for (const app of COLLECTED) void this.turn(app, () => this.resume(app));
+    for (const app of COLLECTED) {
+      const queue = this.queue(app);
+      if (queue) noteStart(queue);
+      void this.turn(app, () => this.resume(app));
+    }
     this.later('save', Math.min(10_000, this.times.save), () => this.saveLoop());
   }
 
@@ -157,7 +164,7 @@ export class MessageCollectors {
   connection(app: MessageApp): MessageConnection {
     const queue = this.queue(app);
     return queue ? messageConnection(queue)
-      : { app, state: 'off', account_label: null, last_message_at: null, last_ok_at: null, report_good_until: null, off_since: null, unsaved_messages: 0, held_groups: 0, problem: null };
+      : { app, state: 'off', account_label: null, last_message_at: null, last_ok_at: null, report_good_until: null, off_since: null, unsaved_messages: 0, held_groups: 0, possible_gap: null, problem: null };
   }
 
   pairing(app: Collected): Pairing | null { return this.pairings.get(app) ?? null; }
@@ -215,6 +222,8 @@ export class MessageCollectors {
       const queue = this.queue(app);
       if (!queue || this.stopping.signal.aborted) continue;
       try {
+        const reported = compareReports(queue, await this.options.reports.get(app));
+        if (reported !== null) await this.options.reports.set(app, reported);
         if (queue.unsavedCount() + queue.heldCount() > 0) {
           const { writer, ...options } = await this.options.writer(app);
           await saveWaiting(queue, writer, { ...options, signal: this.stopping.signal });
