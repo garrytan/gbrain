@@ -69,6 +69,16 @@ export function withdrawnFactHiddenSql(alias: string): string {
   return `(${WITHDRAWALS_READABLE_SQL} AND ${factWithdrawnClauseSql(alias)})`;
 }
 
+/**
+ * withdrawnFactHiddenSql for a read that returns expired rows to a caller reading world facts only: the ledger applies
+ * to expired rows too, and so does the `forgotten:` note a withdrawal leaves in the context of a row no successor
+ * replaced (facts-fence.ts parseForgottenFromContext). Replaced, lapsed and otherwise expired rows stay readable.
+ */
+export function withdrawnHistoryHiddenSql(alias: string): string {
+  return `(${WITHDRAWALS_READABLE_SQL} AND NOT (${alias}.expired_at IS NOT NULL AND ${alias}.superseded_by IS NULL AND COALESCE(${alias}.context, '') ~* '^\\s*forgotten\\s*:')
+    AND (NOT ${ANY_WITHDRAWAL_SQL} OR NOT EXISTS (${factWithdrawnArmSql(alias)})))`;
+}
+
 function factQuarantineExtraArmsSql(alias: string): string[] {
   const prov = factProvenanceSlugSql(alias);
   const cond = `elig_qx.deleted_at IS NULL AND (elig_qx.frontmatter ? '${QUARANTINE_KEY}')`;

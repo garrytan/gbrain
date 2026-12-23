@@ -85,20 +85,28 @@ export interface FenceOverlayIncomingRow { row_num: number; claim: string; visib
 /**
  * What the fence overlay reads for one incoming row: the live page's tier, the tier of the page's newest fact at the row
  * number and whether that fact is activation-suppressed (null when the page or the fact is missing), whether a fact
- * purge, a held write-gate hold or, for a world-only fact reader, a narrower stored fact (`narrower`) hides the row.
+ * purge, a held write-gate hold or, for a world-only fact reader, a narrower stored fact (`narrower`) or a withdrawal of
+ * the claim (`withdrawn`) hides the row.
  */
-export interface FenceOverlayRow { row_num: number; page_tier: string | null; row_tier: string | null; row_flagged: boolean | null; purged: boolean; held: boolean; narrower: boolean }
+export interface FenceOverlayRow { row_num: number; page_tier: string | null; row_tier: string | null; row_flagged: boolean | null; purged: boolean; held: boolean; narrower: boolean; withdrawn: boolean }
 
 /**
  * #5575 ENG-1: the fence overlay's read of one page (eligibility/fence-overlay.ts `loadFenceChunkOverlay`), one row per
  * incoming row in incoming order. `held` is a `kind = 'fact'` hold with status `held` for the row's fingerprint on the
  * page (never for a null fingerprint). `narrower` is `heldRowSql` for the caller in context when `hideHeld` is set, and
- * false otherwise.
+ * false otherwise. `withdrawn` (also only with `hideHeld`) reads the ledger, so a text recorded before the withdrawal
+ * answers like the current one: a withdrawal for every subject, for the page, or for the entity of a fact filed on it.
  */
 export async function readFenceOverlayRows(raw: EngineRawRead, page: { sourceId: string; slug: string }, incoming: readonly FenceOverlayIncomingRow[], opts: { hideHeld: boolean }): Promise<FenceOverlayRow[]> {
   if (!incoming.length) return [];
   const narrowerCand = trustedSql(opts.hideHeld
     ? "EXISTS (SELECT 1 FROM facts hn WHERE hn.source_id = v.source_id AND hn.source_markdown_slug = v.slug AND hn.expired_at IS NULL AND hn.visibility <> 'world' AND (hn.row_num = i.row_num OR hn.fact = i.claim))"
+    : 'false');
+  const withdrawn = trustedSql(opts.hideHeld
+    ? `EXISTS (SELECT 1 FROM fact_withdrawals fw WHERE fw.source_id = v.source_id AND fw.visibility = i.visibility
+      AND fw.fact_hash IN (gbrain_fact_fingerprint(i.claim), gbrain_fact_fingerprint_v1(i.claim))
+      AND (fw.subject IN ('*', v.slug) OR EXISTS (SELECT 1 FROM facts wf WHERE wf.source_id = v.source_id AND wf.source_markdown_slug = v.slug
+        AND wf.entity_slug = fw.subject AND gbrain_fact_fingerprint(wf.fact) = gbrain_fact_fingerprint(i.claim))))`
     : 'false');
   const flagged = trustedSql(activationSuppressedSql('facts', 'f'));
   const { text, params } = renderFragment(sqlFragment`WITH v AS MATERIALIZED (SELECT ${page.sourceId}::text AS source_id, ${page.slug}::text AS slug)
@@ -113,11 +121,12 @@ export async function readFenceOverlayRows(raw: EngineRawRead, page: { sourceId:
     EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.kind = 'fact' AND h.source_id = v.source_id
       AND h.status = 'held' AND h.fingerprint = i.fp
       AND ${trustedSql(holdAppliesToPageSql('h', '(SELECT p.id FROM pages p WHERE p.source_id = v.source_id AND p.slug = v.slug)', 'v.slug'))}) AS held,
-    ${narrowerCand} AS narrower_cand
+    ${narrowerCand} AS narrower_cand,
+    ${withdrawn} AS withdrawn
   FROM ROWS FROM (jsonb_to_recordset(${JSON.stringify(incoming)}::text::jsonb) AS (row_num integer, claim text, visibility text, fp text)) WITH ORDINALITY AS i(row_num, claim, visibility, fp, ord)
   CROSS JOIN v
   ORDER BY i.ord`);
-  const rows = await raw<{ row_num: number | string; page_tier: string | null; row_tier: string | null; row_flagged: boolean | null; purged: boolean; held: boolean; narrower_cand: boolean }>(text, params);
+  const rows = await raw<{ row_num: number | string; page_tier: string | null; row_tier: string | null; row_flagged: boolean | null; purged: boolean; held: boolean; narrower_cand: boolean; withdrawn: boolean }>(text, params);
   const candIdxs = opts.hideHeld ? rows.flatMap((r, idx) => (r.narrower_cand === true ? [idx] : [])) : [];
   const narrowerByRow = new Set<number>();
   const narrowerByClaim = new Set<number>();
@@ -156,6 +165,7 @@ export async function readFenceOverlayRows(raw: EngineRawRead, page: { sourceId:
     purged: r.purged === true,
     held: r.held === true,
     narrower: narrowerByRow.has(idx) || (narrowerByClaim.has(idx) && !worldClaims.has(incoming[idx]!.claim)),
+    withdrawn: r.withdrawn === true,
   }));
 }
 

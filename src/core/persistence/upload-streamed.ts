@@ -76,11 +76,12 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
     fences = Object.values(view).filter((value): value is FactsFenceParseResult => typeof value === 'object' && value !== null && 'facts' in value);
   }
   let hiddenFacts = repeated || fences.some(fence => fence.warnings.length > 0 || fence.facts.some(fact => fact.visibility !== 'world'));
-  // GST-2891: a world row whose stored fact is narrower is held from a writer that reads world facts only (heldRowSql);
+  // GST-2891: a world row whose stored fact is narrower or withdrawn is held from a writer that reads world facts only;
   // put_page restores such a row (mergeHiddenFactRows), so here it refuses like any other hidden row.
   if (!hiddenFacts && !await storedWriterReadsHeld(engine, row.authority)) {
     const rows = fences.flatMap(fence => fence.facts).map(fact => ({ row_num: fact.rowNum, claim: fact.claim, visibility: fact.visibility, fp: null }));
-    hiddenFacts = (await engine.readFenceOverlayRows({ sourceId: row.source_id, slug: row.slug }, rows, { hideHeld: true })).some(found => found.narrower);
+    hiddenFacts = fences.some(fence => fence.facts.some(fact => fact.forgotten))
+      || (await engine.readFenceOverlayRows({ sourceId: row.source_id, slug: row.slug }, rows, { hideHeld: true })).some(found => found.narrower || found.withdrawn);
   }
   const reason = found?.has_takes || (inline && Object.values(inline).some(region => region.includes(TAKES_FENCE_BEGIN))) ? 'takes'
     : hiddenFacts ? 'facts'

@@ -10,7 +10,9 @@
  *   (`hideHeld`), a world cell whose fact is stored narrower (`heldRowSql`:
  *   a widening the owner has not accepted, #9196 / GST-2875) is omitted and
  *   listed in `held`. Chunks keep it, as every caller reads them; search
- *   drops it from a delivered chunk for such a caller (stamp.ts);
+ *   drops it from a delivered chunk for such a caller (stamp.ts). A withdrawn
+ *   world cell, struck in the text or named by the withdrawal ledger, is in
+ *   `held` for such a caller too;
  * - rows whose stored tier is below the page tier are taken out of the page's
  *   chunks and emitted as separate chunks whose first line is a trust marker
  *   naming the row tier (`fenceTrustMarker`, read back by `chunkTrustMarker`).
@@ -50,7 +52,7 @@ export interface FenceChunkOverlay {
   demote: ReadonlyMap<number, TrustTier>;
   /** Demoted rows carrying an unconfirmed instruction-family write-gate flag (CEO-20): their marker says so. */
   unconfirmed?: ReadonlySet<number>;
-  /** GST-2891: world cells held from the current caller (`hideHeld`), all of them in `omit` too. */
+  /** GST-2891: world cells held from the current caller (`hideHeld`), withdrawn ones included; all in `omit` too, except a cell the text itself strikes as withdrawn (sanitizeRemoteBody drops it). */
   held?: ReadonlySet<number>;
 }
 
@@ -294,11 +296,12 @@ export async function loadFenceChunkOverlay(
   const omit = new Set<number>();
   const demote = new Map<number, TrustTier>();
   const unconfirmed = new Set<number>();
-  const held = new Set<number>();
+  const held = new Set<number>(opts.hideHeld ? rows.filter(row => row.forgotten).map(row => row.rowNum) : []);
   for (const row of found) {
     const rowNum = Number(row.row_num);
-    if (row.narrower === true) held.add(rowNum);
-    if (row.narrower === true || row.purged === true || row.held === true) { omit.add(rowNum); continue; }
+    const hidden = row.narrower === true || (row.withdrawn === true && !held.has(rowNum));
+    if (hidden) held.add(rowNum);
+    if (hidden || row.purged === true || row.held === true) { omit.add(rowNum); continue; }
     if (!isTrustTier(row.page_tier)) continue;
     const isPending = pendingHere?.has(rowNum) === true;
     const rowTier = isPending ? pending!.tier : isTrustTier(row.row_tier) ? row.row_tier : null;
@@ -306,7 +309,7 @@ export async function loadFenceChunkOverlay(
     demote.set(rowNum, rowTier);
     if (isPending ? pending!.unconfirmed === true : row.row_flagged === true) unconfirmed.add(rowNum);
   }
-  return omit.size || demote.size ? { omit, demote, ...(unconfirmed.size ? { unconfirmed } : {}), ...(held.size ? { held } : {}) } : undefined;
+  return omit.size || demote.size || held.size ? { omit, demote, ...(unconfirmed.size ? { unconfirmed } : {}), ...(held.size ? { held } : {}) } : undefined;
 }
 
 /**
