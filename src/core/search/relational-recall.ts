@@ -198,6 +198,7 @@ async function resolveSeedScoped(
   phrase: string,
   policy: PageReadPolicy & Pick<RelationalArmOpts, 'beforeDate' | 'beforeDateInclusive'>,
   titleTypes: string[] = [],
+  includeLegacyAttendanceTypes = true,
 ): Promise<Array<{ source_id: string; slug: string }>> {
   const out: Array<{ source_id: string; slug: string }> = [];
   const seen = new Set<string>();
@@ -213,7 +214,7 @@ async function resolveSeedScoped(
       liveReadPolicy: true,
     }
     : undefined;
-  const attendanceMetaClause = titleTypes.includes('meeting')
+  const attendanceMetaClause = includeLegacyAttendanceTypes && titleTypes.includes('meeting')
     ? " OR (p.type = 'source' AND (lower(COALESCE(p.frontmatter->>'subtype','')) IN ('meeting','transcript','call') OR lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call') OR lower(p.slug) LIKE 'meetings/%' OR lower(p.slug) LIKE 'meeting/%' OR lower(p.slug) LIKE 'transcripts/%' OR lower(p.slug) LIKE 'transcript/%' OR lower(p.slug) LIKE 'calls/%')) OR (p.type = 'note' AND lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call'))"
     : '';
   const exactTypedTitle = async (sid: string): Promise<string | null> => {
@@ -644,7 +645,7 @@ async function planChain(
     for (const { groups: planGroups, plan } of executions.values()) {
       const refsByKey = new Map<string, { source_id: string; slug: string }>();
       for (const group of planGroups) {
-        for (const ref of await resolveSeedScoped(engine, group.sources, plan.anchor, scopedOpts, chainAnchorTypes(plan, group.signatures))) {
+        for (const ref of await resolveSeedScoped(engine, group.sources, plan.anchor, scopedOpts, chainAnchorTypes(plan, group.signatures), false)) {
           refsByKey.set(`${ref.source_id}:${ref.slug}`, ref);
         }
       }

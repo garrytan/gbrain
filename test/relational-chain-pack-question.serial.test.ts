@@ -143,6 +143,17 @@ beforeAll(async () => {
     }
     await engine.addLink('companies/source-acme-example', 'projects/source-widget-tool', 'source acme assembled the tool', 'source_built', 'markdown', undefined, undefined, { fromSourceId: 'projects', toSourceId: 'projects' } as never);
     await engine.addLink('projects/source-widget-tool', 'deals/source-widget-deal', 'the source tool proves the deal', 'source_reference_for', 'markdown', undefined, undefined, { fromSourceId: 'projects', toSourceId: 'projects' } as never);
+    for (const [slug, type, title, frontmatter] of [
+      ['projects/weekly-review-example', 'source', 'Weekly Review Example Transcript', { subtype: 'meeting' }],
+      ['meetings/weekly-review-example', 'meeting', 'Weekly Review Example', undefined],
+      ['people/weekly-attendee-example', 'person', 'Weekly Attendee Example', undefined],
+      ['companies/weekly-company-example', 'company', 'Weekly Company Example', undefined],
+    ] as const) {
+      await engine.putPage(slug, { type: type as never, title, compiled_truth: `${title} body`, timeline: '', ...(frontmatter ? { frontmatter } : {}) });
+      await installFixtureChunks(engine, slug, [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: `${title} body` }]);
+    }
+    await engine.addLink('people/weekly-attendee-example', 'meetings/weekly-review-example', 'attended the weekly review', 'attended', 'manual');
+    await engine.addLink('people/weekly-attendee-example', 'companies/weekly-company-example', 'founded the weekly company', 'founded', 'manual');
     for (const sourceId of ['default', 'projects'] as const) {
       const pageOpts = sourceId === 'default' ? undefined : { sourceId } as never;
       const linkOpts = sourceId === 'default' ? undefined : { fromSourceId: sourceId, toSourceId: sourceId } as never;
@@ -233,6 +244,13 @@ describe('schema-pack custom chain signatures', () => {
     const answers = rows.filter(r => r.relational?.role === 'answer').map(r => r.slug);
     expect(answers).toContain('people/first-founder-example');
     expect(answers).not.toContain('people/second-founder-example');
+  }));
+
+  test('chain seed eligibility uses the executor stored meeting type rather than legacy transcript metadata', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+    const rows = await buildRelationalArm(engine, 'Which companies did the attendees of Weekly Review Example found?', {
+      planner: true,
+    });
+    expect(rows.find(r => r.relational?.role === 'answer')?.slug).toBe('companies/weekly-company-example');
   }));
 
   test('date-bounded custom chains orient reverse frontmatter rows', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
