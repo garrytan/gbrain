@@ -6813,7 +6813,7 @@ More: [docs/guides/repair.md#setup-owner-conflict](../../docs/guides/repair.md#s
 |---|---|---|---|---|---|---|
 | gbrain setup created the brain but could not name its owner (gbrain access member add or gbrain access owner set failed), so it stopped before writing the MCP entry. | Setup ties your own agent's connection to the brain's owner, so the agent finds what is marked private; an entry naming an owner the brain doesn't have would read as nobody. | Run the same setup command again; it goes on where it stopped. If it fails twice, run it with --no-stdio-member, which leaves the connection without an owner. | agent | `repeat the read that failed` | 1 | no |
 
-More: [docs/guides/setup.md](../../docs/guides/setup.md)
+More: [docs/guides/setup.md#a-brain-that-serves-several-people](../../docs/guides/setup.md#a-brain-that-serves-several-people)
 
 <a id="setup_receipt_not_found"></a>
 ### setup_receipt_not_found

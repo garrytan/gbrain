@@ -247,6 +247,7 @@ already names a member, one a plugin serves, or one on a host running OpenClaw o
 Hermes; `--no-stdio-member` leaves the entry unbound. With `--transcripts`, setup
 prints one line per imported call with its readers, and each name it could not
 match with the `gbrain repair visibility` command that adds a reader.
+
 **A brain only you use:** setup names you its owner (your login name as a member id) and
 ties this harness's entry to you, so your agent finds what is [marked private](privacy.md).
 Setup asks first, and changes nothing until you say yes, when the brain already holds private
@@ -255,7 +256,8 @@ connections can use it. `gbrain setup claude-code --as-owner` (or `codex`) is th
 `--no-stdio-member` is the no: the entry stays bound to nobody, and no later run ties or asks,
 for either harness, until you use `--as-owner`. Setup never does this where OpenClaw, Hermes or
 a Claude Code chat-channel plugin is installed, where a gbrain plugin serves the harness, or on
-a brain that is declared shared or has other members.
+a brain that is declared shared or has other members. An open session holds a local (PGLite) brain:
+quit it before you run setup for this, or setup leaves the entry as it is and says so.
 
 For a Claude Code or Codex install only one person uses, bind that harness alone:
 `gbrain setup claude-code --stdio-member <member>` (or `codex`) writes

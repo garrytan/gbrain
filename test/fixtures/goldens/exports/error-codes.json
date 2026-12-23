@@ -797,6 +797,7 @@
     "setup_hosted_connection",
     "setup_household_unbound",
     "setup_owner_conflict",
+    "setup_owner_unnamed",
     "setup_receipt_not_found",
     "setup_receipt_target_mismatch",
     "setup_serves_several",
