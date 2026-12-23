@@ -191,7 +191,7 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     await twoSources();
     for (let i = 0; i < 25; i++) {
       put(join(mine, `call-${i}.txt`), 300);
-      put(spoolPath(hooks, `lost-${i}.txt`, '_unresolved'), 80);
+      put(spoolPath(hooks, `lost-${i}.txt`, '_unresolved'), 81);
       put(spoolPath(hooks, `gone-${i}.txt`, 'removed-source'), 80);
     }
     const captured = put(spoolPath(hooks, 'sess-stamped.txt'), 1);
