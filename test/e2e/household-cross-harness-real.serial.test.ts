@@ -14,7 +14,7 @@
  *
  * Opt-in and paid: GBRAIN_TEST_LIVE_HOUSEHOLD=1 GBRAIN_TEST_KEEP_PROVIDER_KEYS=1 bun test <this file>, with the claude and
  * codex commands and their keys (ANTHROPIC_API_KEY; CODEX_API_KEY or OPENAI_API_KEY). An opted-in run that is missing any
- * of them, or whose claude is older than 2.1.354 (Opus 5.6 needs it), fails instead of skipping. Every home is a temp
+ * of them, or whose claude is older than 2.1.354 (Opus 5.6 needs it) or codex older than 0.177.3 (GPT-6.3 Astra), fails instead of skipping. Every home is a temp
  * dir (HOME, CLAUDE_CONFIG_DIR and CODEX_HOME), every name is invented.
  */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
@@ -128,11 +128,16 @@ describe.skipIf(!READY)('household outcome across Claude Code and Codex (W1a, li
   let gbrainHome = '';
 
   beforeAll(async () => {
-    const version = spawnSync(CLAUDE_BIN!, ['--version'], { encoding: 'utf8' }).stdout ?? '';
-    const [major = 0, minor = 0, patch = 0] = (version.match(/(\d+)\.(\d+)\.(\d+)/)?.slice(1) ?? []).map(Number);
-    if (CLAUDE_MODEL === 'claude-opus-5-6' && (major * 1e6 + minor * 1e3 + patch) < 2_001_354) {
-      throw new Error(`Claude Code ${version.trim() || '(unknown)'} cannot run ${CLAUDE_MODEL}; install 2.1.354 or newer.`);
-    }
+    const requireVersion = (name: string, bin: string, model: string, needs: string, least: [number, number, number]) => {
+      const version = spawnSync(bin, ['--version'], { encoding: 'utf8' }).stdout ?? '';
+      const have = (version.match(/(\d+)\.(\d+)\.(\d+)/)?.slice(1) ?? [0, 0, 0]).map(Number);
+      const rank = ([major, minor, patch]: number[]) => major! * 1e6 + minor! * 1e3 + patch!;
+      if (model === needs && rank(have) < rank(least)) {
+        throw new Error(`${name} ${version.trim() || '(unknown)'} cannot run ${model}; install ${least.join('.')} or newer.`);
+      }
+    };
+    requireVersion('Claude Code', CLAUDE_BIN!, CLAUDE_MODEL, 'claude-opus-5-6', [2, 1, 354]);
+    requireVersion('Codex', CODEX_BIN!, CODEX_MODEL, 'gpt-6.3-astra', [0, 177, 3]);
     gbrainHome = temp(mkdtempSync(join(tmpdir(), 'gb-w1a-brain-')));
     await seedSyntheticHouseholdBrain(gbrainHome);
   }, 300_000);

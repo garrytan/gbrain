@@ -11,7 +11,9 @@ import { frontierModel, type FrontierSeat } from '../src/core/eval/frontier-mode
 import frontier from '../src/core/eval/frontier-models.json' with { type: 'json' };
 import { getRecipe } from '../src/core/ai/recipes/index.ts';
 import { canonicalLookup } from '../src/core/model-pricing.ts';
+// @ts-expect-error plain .mjs without types: the recipe runs without gbrain
 import { askClaude, askOpenai, EVAL_MODELS, runFixture } from '../recipes/agent-voice/tests/evals/judge.mjs';
+// @ts-expect-error plain .mjs without types: the recipe runs without gbrain
 import { judgeResponse } from '../recipes/agent-voice/tests/e2e/lib/whisper-judge.mjs';
 import { withEnv } from './helpers/with-env.ts';
 
