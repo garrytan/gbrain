@@ -287,7 +287,10 @@ describe('/admin/api/v1/message-connections', () => {
     t = await setUp();
     await link();
     swapFolder();
-    expect((await t.call('')).body.apps[0]).toMatchObject({ state: 'needs_you', account_label: null, unsaved_messages: 0, problem: { code: 'other_brain' } });
+    const { now, apps: [shown] } = (await t.call('')).body;
+    expect(shown).toMatchObject({ state: 'needs_you', account_label: null, unsaved_messages: 0, problem: { code: 'other_brain' } });
+    // Read just now, so it is no report that has run out.
+    expect(Date.parse(shown.report_good_until)).toBeGreaterThan(Date.parse(now));
     await t.collectors.save();
     expect(await t.call('/whatsapp/pairing', { body: { method: 'phone_code', phone: '15550000100' } })).toMatchObject({ status: 409 });
     expect(t.saved).toEqual([]);

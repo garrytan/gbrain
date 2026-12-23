@@ -186,7 +186,10 @@ run('WhatsApp collector', () => {
     t.server.refuseLogin = '401';
     t.server.drop();
     await until('needs you', async () => (await t.collectors.connection('whatsapp')).state === 'needs_you');
-    expect((await t.collectors.connection('whatsapp')).problem?.code).toBe('logged_out');
+    const over = await t.collectors.connection('whatsapp');
+    expect(over.problem?.code).toBe('logged_out');
+    // Nothing reports any more, and it is still true a month later.
+    expect(Date.parse(over.report_good_until!)).toBeGreaterThan(Date.now() + 30 * 86_400_000);
     const { connections } = t.server;
     await Bun.sleep(600);
     expect(t.server.connections).toBe(connections);

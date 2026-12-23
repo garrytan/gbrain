@@ -73,6 +73,8 @@ const WAITS = { report: 45_000, first: 1000, most: 60_000, unlink: 15_000,
   unread: 24 * 60 * 60_000 };
 /** Longer than two reports, so that one late report isn't shown as a dead collector. */
 const GOOD_FOR = 2 * 60_000 + 15_000;
+/** A link that is over stays over: nobody reports again before the owner has linked anew, so that report counts until then. */
+const UNTIL_LINKED = 10 * 365 * 86_400_000;
 const LOGIN_OVER: Readonly<Record<number, { code: string; message: string }>> = {
   401: { code: 'logged_out', message: 'WhatsApp ended the link to this server.' },
   403: { code: 'logged_out', message: 'WhatsApp refused this account.' },
@@ -355,7 +357,7 @@ export function collectWhatsApp(options: WhatsAppOptions): WhatsAppCollector {
         const over = LOGIN_OVER[code];
         if (over) {
           if (linked) {
-            failed(over.code, over.message);
+            failed(over.code, over.message, UNTIL_LINKED);
             WhatsAppLogin.forget(queue);
           } else problem ??= { code: 'refused', message: over.message };
           break;

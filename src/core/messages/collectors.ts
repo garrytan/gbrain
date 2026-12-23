@@ -176,7 +176,7 @@ export class MessageCollectors {
   async connection(app: MessageApp): Promise<MessageConnection> {
     const { queue, foreign } = await this.look(app);
     if (queue && !foreign) return messageConnection(queue);
-    return { app, state: foreign ? 'needs_you' : 'off', account_label: null, last_message_at: null, last_ok_at: null, report_good_until: null, off_since: null, unsaved_messages: 0, held_groups: 0, possible_gap: null,
+    return { app, state: foreign ? 'needs_you' : 'off', account_label: null, last_message_at: null, last_ok_at: null, report_good_until: foreign ? new Date(Date.now() + 60_000).toISOString() : null, off_since: null, unsaved_messages: 0, held_groups: 0, possible_gap: null,
       problem: foreign === null ? null : { code: 'other_brain', message: foreign, since: this.foreignSince.get(app)! } };
   }
 
