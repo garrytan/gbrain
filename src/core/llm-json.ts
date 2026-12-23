@@ -235,18 +235,38 @@ function parsesAsJson(text: string): boolean {
   }
 }
 
+function holdsOnlyEmptyArrays(text: string): boolean {
+  try {
+    const val: unknown = JSON.parse(text);
+    if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+    const values = Object.values(val as Record<string, unknown>);
+    return values.length > 0 && values.every((v) => Array.isArray(v) && v.length === 0);
+  } catch {
+    return false;
+  }
+}
+
 type NamedAnswerLookup = { kind: 'found'; array: unknown[] } | { kind: 'ambiguous' } | null;
 
 function extractNamedAnswerArray(text: string): NamedAnswerLookup {
-  if (!text.startsWith('{') || isEmptyAnswerWrapper(text)) return null;
+  if (!text.startsWith('{')) return null;
   try {
     const val: unknown = JSON.parse(text);
     if (!val || typeof val !== 'object' || Array.isArray(val)) return null;
     const matches: unknown[][] = [];
+    let hasEmptyNamed = false;
+    let hasOtherObjectArray = false;
     for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-      if (ANSWER_WRAPPER_KEYS.has(k) && Array.isArray(v) && v.some((el) => el !== null && typeof el === 'object')) {
-        matches.push(v);
+      if (!Array.isArray(v)) continue;
+      if (ANSWER_WRAPPER_KEYS.has(k)) {
+        if (v.length === 0) hasEmptyNamed = true;
+        else if (v.some((el) => el !== null && typeof el === 'object')) matches.push(v);
+      } else if (v.some((el) => el !== null && typeof el === 'object')) {
+        hasOtherObjectArray = true;
       }
+    }
+    if (hasEmptyNamed) {
+      return matches.length > 0 || hasOtherObjectArray ? { kind: 'ambiguous' } : null;
     }
     if (matches.length === 1) return { kind: 'found', array: matches[0]! };
     if (matches.length > 1) return { kind: 'ambiguous' };
@@ -345,7 +365,7 @@ export function jsonReplyText(raw: string, depth = 0): string {
   if (trimmed === '[]' || isEmptyAnswerWrapper(trimmed)) {
     const rest = text.slice(first.fenceEnd).trim();
     if (rest && hasNonEmptyStructuredJson(rest, true)) return '';
-    return trimmed;
+    return namedAnswerText(trimmed);
   }
   const fencedNamed = extractNamedAnswerArray(trimmed);
   if (fencedNamed !== null) return fencedNamed.kind === 'found' ? JSON.stringify(fencedNamed.array) : '';
@@ -353,8 +373,8 @@ export function jsonReplyText(raw: string, depth = 0): string {
     const rest = text.slice(first.fenceEnd).trim();
     if (rest) {
       if (!parsesAsJson(trimmed) && hasNonEmptyStructuredJson(rest, true)) return '';
-      if (/\[\s*\]/.test(trimmed)) {
-        if (first.fenceStart === 0 && hasNonEmptyStructuredJson(rest, true)) return '';
+      if (hasNonEmptyStructuredJson(rest, true)) {
+        if (first.fenceStart === 0 || !holdsOnlyEmptyArrays(trimmed)) return '';
         const later = jsonReplyText(rest, depth + 1);
         if (later && hasNonEmptyStructuredJson(later, true)) return later;
       }
@@ -564,6 +584,7 @@ function parseLlmJsonInner<T>(raw: string, opts: { array?: boolean } = {}, depth
     }
 
     if (isEmptyJsonValue(bodyTrim) || (opts.array && isEmptyAnswerWrapper(bodyTrim))) {
+      if (opts.array && extractNamedAnswerArray(bodyTrim)?.kind === 'ambiguous') return null;
       const rest = raw.slice(first.fenceEnd).trim();
       if (rest && hasNonEmptyStructuredJson(rest, Boolean(opts.array))) return null;
     } else if (opts.array && bodyTrim.startsWith('{')) {
@@ -573,8 +594,8 @@ function parseLlmJsonInner<T>(raw: string, opts: { array?: boolean } = {}, depth
         const rest = raw.slice(first.fenceEnd).trim();
         if (rest) {
           if (!parsesAsJson(bodyTrim) && hasNonEmptyStructuredJson(rest, true)) return null;
-          if (/\[\s*\]/.test(bodyTrim)) {
-            if (first.fenceStart === 0 && hasNonEmptyStructuredJson(rest, true)) return null;
+          if (hasNonEmptyStructuredJson(rest, true)) {
+            if (raw.slice(0, first.fenceStart).trim() === '' || !holdsOnlyEmptyArrays(bodyTrim)) return null;
             const later = parseLlmJsonInner<T>(rest, opts, depth + 1);
             if (later !== null && !isEmptyParsedShape(later, opts)) return later;
           }

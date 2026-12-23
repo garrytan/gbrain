@@ -841,6 +841,44 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     expect(parseLlmJson<Array<{ role: string; text: string }>>(bareMalformedMsgs, { array: true })).toBeNull();
   });
 
+  test('Outside Voice T10 & Red Team T9-empty: lead-in single object with [] refuses excluded fence, and empty named answer with sibling excluded array refuses', () => {
+    const excludedEventWithCode = {
+      when: '2026-12-10T09:00:00Z',
+      who: [],
+      what: `Excluded ${TICKS}ts\nconst x = 1;\n${TICKS}`,
+      kind: 'decision' as const,
+    };
+    const excludedAtomWithCode = {
+      title: `Excluded ${TICKS}ts\nconst x = 1;\n${TICKS}`,
+      atom_type: 'insight' as const,
+      body: 'B',
+      source_quote: 'Draft only.',
+      concepts: [],
+    };
+
+    // Red Team T9 empty variant: sibling excluded array quoting code + empty events/atoms (bare & fenced) must refuse
+    const bareEmptyEvents = JSON.stringify({ excluded: [excludedEventWithCode], events: [] });
+    expect(parseJudgeJson(bareEmptyEvents)).toBeNull();
+    expect(parseJudgeJson(fence(bareEmptyEvents))).toBeNull();
+
+    const bareEmptyAtoms = JSON.stringify({ excluded: [excludedAtomWithCode], atoms: [] });
+    expect(parseAtomsOutcome(bareEmptyAtoms).ok).toBe(false);
+    expect(parseAtomsOutcome(fence(bareEmptyAtoms)).ok).toBe(false);
+
+    // Outside Voice T10: lead-in sentence + single record containing who:[]/concepts:[] + excluded array must refuse
+    const realSingleEvent = { when: '2026-12-10', what: 'REAL', who: [], kind: 'work' };
+    const leadInEvents = `Here is the result:\n${fence(JSON.stringify(realSingleEvent))}\nExcluded hypothetical example:\n${fence(JSON.stringify([excludedEventWithCode]))}`;
+    expect(parseJudgeJson(leadInEvents)).toBeNull();
+
+    const realSingleAtom = { title: 'REAL', atom_type: 'insight', body: 'B', source_quote: 'Q', concepts: [] };
+    const leadInAtoms = `Here is the result:\n${fence(JSON.stringify(realSingleAtom))}\nExcluded hypothetical example:\n${fence(JSON.stringify([excludedAtomWithCode]))}`;
+    expect(parseAtomsOutcome(leadInAtoms).ok).toBe(false);
+
+    // T10 blank-line gap in parseLlmJson
+    const blankLineMsgs = `\n${fence('{"seen":[]}')}\nExcluded:\n${fence(JSON.stringify([{ role: 'user', text: 'Excluded' }]))}`;
+    expect(parseLlmJson<Array<{ role: string; text: string }>>(blankLineMsgs, { array: true })).toBeNull();
+  });
+
   test('D3: parseLlmJson handles citation preamble, malformed trailing comma, and prose code before answer', () => {
     const msgs = [{ speaker: 'Alice Example', timestamp: '2024-03-15T18:37:00Z', text: `${TICKS}ts\nconst seen = [];\n${TICKS}` }];
     const withCitation = `Parsed [Source: chat]:\n${JSON.stringify(msgs)}`;
