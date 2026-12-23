@@ -43,7 +43,7 @@ import { gitChildEnv } from '../git-env.ts';
 import { installerTurnHook, turnHookFix } from '../setup/turn-hook-check.ts';
 import type { TurnHookPaths } from '../setup/turn-hook.ts';
 import { resolveGbrainBin } from '../gbrain-bin.ts';
-import { brainFirstTargetAt, codexInstructionFile, installerBrainFirst, readBrainFirstLedger, renderBrainFirstSnippet, resolveBrainFirstDecision, type BrainFirstHarness } from '../setup/brain-first.ts';
+import { brainFirstTargetAt, codexInstructionFile, installerBrainFirst, instructionFileRefusal, readBrainFirstLedger, renderBrainFirstSnippet, resolveBrainFirstDecision, type BrainFirstHarness } from '../setup/brain-first.ts';
 import { indexLauncher, inspectSkillsBlock, installerSkillsBlock, isSkillLoading, renderSkillsSnippet, resolveSkillLoading, skillsOutcomeFailed, type SkillLoading, type SkillsBlockOutcome } from '../setup/skills-block.ts';
 
 export interface ThinClientVerification {
@@ -401,6 +401,10 @@ function turnHookPathsBeside(connection: string, configPath: string): TurnHookPa
   return { claudeSettings: process.env.CLAUDE_CONFIG_DIR?.trim() === dir ? join(dir, 'settings.json') : join(dir, '.claude', 'settings.json') };
 }
 
+function nativeConfigPath(connection: string, opts: InstallOptions): string {
+  return opts.configPath ?? (connection === 'codex-toml' ? codexConfigPath() : connection === 'claude-json' ? claudeUserMcpConfigPath() : opencodeGlobalConfigPath());
+}
+
 /** Install only in the current environment. Foreign entries are never adopted. */
 export async function installHarnessConnection(c: HarnessCredentials, opts: InstallOptions): Promise<{ status: string; [key: string]: any }> {
   const adapter = harnessAdapter(opts.harness);
@@ -412,6 +416,10 @@ export async function installHarnessConnection(c: HarnessCredentials, opts: Inst
   }
   if (opts.replace && adapter.connection !== 'thin-cli') {
     throw new Error('--replace is supported for thin-CLI adapters (grok-bot, openclaw, muse); for native MCP configs, run --remove first or choose a new --name');
+  }
+  if (adapter.connection !== 'manual' && adapter.connection !== 'thin-cli') {
+    const unreadable = instructionFileRefusal(instructionFileBeside(adapter.connection, nativeConfigPath(adapter.connection, opts)), opts);
+    if (unreadable) throw new Error(`${unreadable.message} Nothing was changed.`);
   }
   // A cached unexpired token may be the invalidated one; every later step (config and shared skills) uses the new token.
   let freshExchanged: ExchangedAccessToken | undefined;
@@ -428,8 +436,7 @@ export async function installHarnessConnection(c: HarnessCredentials, opts: Inst
       const prior = readJson(adapter.connection === 'thin-cli' ? join(root, 'harness-connection.json')
         : join(dirname(root), `.gbrain-connection-${adapter.id}-${name}.json`));
       if (prior.client_id && (prior.client_id !== c.client_id || prior.mcp_url !== c.mcp_url)) throw new Error('configuration_conflict: connection name belongs to another client');
-      const preLockConfigPath = opts.configPath ?? (adapter.connection === 'codex-toml' ? codexConfigPath()
-        : adapter.connection === 'claude-json' ? claudeUserMcpConfigPath() : opencodeGlobalConfigPath());
+      const preLockConfigPath = nativeConfigPath(adapter.connection, opts);
       const preLockConfigMatches = typeof prior.config_path !== 'string' || resolve(prior.config_path) === resolve(preLockConfigPath);
       if (adapter.connection !== 'thin-cli' && opts.remove && preLockConfigMatches && typeof prior.helper_store_root === 'string') {
         const preflight = preflightRemoveHeadersHelperStore(prior.helper_store_root);
@@ -452,8 +459,7 @@ export async function installHarnessConnection(c: HarnessCredentials, opts: Inst
     return { ...installed, native_harness_verified: false, shared_skills,
       remote_membership_pending: 'remote_membership_pending' in shared_skills && shared_skills.remote_membership_pending === true };
   }
-  const configPath = opts.configPath ?? (adapter.connection === 'codex-toml' ? codexConfigPath()
-    : adapter.connection === 'claude-json' ? claudeUserMcpConfigPath() : opencodeGlobalConfigPath());
+  const configPath = nativeConfigPath(adapter.connection, opts);
   assertNoSymlinks(configPath);
   mkdirSync(dirname(configPath), { recursive: true, mode: 0o700 });
   const lock = await acquireBootstrapLock(dirname(configPath));
@@ -597,7 +603,7 @@ export async function installHarnessConnection(c: HarnessCredentials, opts: Inst
       ? { harness: beside.harness, path: beside.path, decision: { value: 'off', source: 'flag' }, action: 'skip', state_before: inspectSkillsBlock(beside.path).state, detail: `the skills index in ${beside.path} sits beside another connection's brain-first block, so removing \`${name}\` leaves it` } satisfies SkillsBlockOutcome
       : installerSkillsBlock({ target: brainFirstTargetAt(beside.harness, beside.path), launcher: opts.gbrainBin ?? indexLauncher() ?? 'gbrain',
       writer: `gbrain connect --harness ${adapter.id} --install`, brainFirstDeclined: instructions.decision.value === 'declined', skillLoading: opts.skillLoading, audience: 'downstream', remove: opts.remove });
-    const skillsFailed = skillsOutcomeFailed(skills) ? { skills_failed: true } : {};
+    const blocksFailed = { ...(skillsOutcomeFailed(skills) ? { skills_failed: true } : {}), ...(instructions.reason ? { instructions_failed: true } : {}) };
     const turn = installerTurnHook({ harness: beside.harness, accepted: !opts.remove && instructions.decision.value === 'accepted' && instructions.action !== 'preserve',
       gbrainBin: resolveGbrainBin(), gbrainHome: process.env.GBRAIN_HOME?.trim() || undefined, paths: opts.configPath ? turnHookPathsBeside(adapter.connection, configPath) : undefined,
       rerun: `gbrain setup ${beside.harness} --instructions-only` });
@@ -607,7 +613,7 @@ export async function installHarnessConnection(c: HarnessCredentials, opts: Inst
       if (existsSync(receiptPath)) unlinkSync(receiptPath);
       const shared_skills = deactivated ?? await installSharedSkillsConnection(c, { ...opts, root: join(dirname(configPath), `.gbrain-${adapter.id}-${name}`) });
       const pending = 'remote_membership_pending' in shared_skills && shared_skills.remote_membership_pending === true;
-      return { ...common, status: 'removed', config_path: configPath, shared_skills, remote_membership_pending: pending, instructions, skills, turn_hook, ...skillsFailed,
+      return { ...common, status: 'removed', config_path: configPath, shared_skills, remote_membership_pending: pending, instructions, skills, turn_hook, ...blocksFailed,
         next_action: pending ? 'Local configuration and unchanged owned skills were removed. Remote membership deactivation remains pending; retry when host authority is available.'
           : 'The client configuration was removed. Revoke the grant on the brain host if access should end.' };
     }
@@ -629,7 +635,7 @@ export async function installHarnessConnection(c: HarnessCredentials, opts: Inst
       };
     atomicWriteTextFile(receiptPath, `${JSON.stringify(nextReceipt, null, 2)}\n`, { forceMode: 0o600 });
     const shared_skills = deactivated ?? await installSharedSkillsConnection(c, { ...opts, root: join(dirname(configPath), `.gbrain-${adapter.id}-${name}`) });
-    return { ...nextReceipt, shared_skills, instructions, skills, turn_hook, remote_membership_pending: 'remote_membership_pending' in shared_skills && shared_skills.remote_membership_pending === true, ...skillsFailed };
+    return { ...nextReceipt, shared_skills, instructions, skills, turn_hook, remote_membership_pending: 'remote_membership_pending' in shared_skills && shared_skills.remote_membership_pending === true, ...blocksFailed };
   } finally { lock.release(); }
 }
 

@@ -139,6 +139,7 @@ import {
   type BrainFirstOutcome,
 } from '../core/setup/brain-first.ts';
 import { ownerCardLine, ownerCardStep, removeOwnerCard } from './setup-owner-card.ts';
+import { unreadableInstructions } from './setup-unreadable-file.ts';
 import { describeVoiceHintOutcome, isVoiceHintCapableHarness, priorVoiceHint, unlinkEmptyOwnedFile, validateVoiceHintFlags, voiceHintPrecheck, voiceHintSetupStep, voiceHintUnsupportedRefusal } from './setup-voice-hint.ts';
 import { HARNESS_ADAPTERS } from '../core/harness/registry.ts';
 import { HISTORY_VALUE_FLAGS, historyFor, parseHistoryFlags, recordHistoryReceipt, withHistoryDecision, type HistoryFlags, type HistoryOutcome } from './setup-history.ts';
@@ -539,6 +540,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
   }
 
   if (flags.householdRun?.status || flags.householdRun?.resume) return runHouseholdReceipt(flags, launcher, out);
+  const unreadable = flags.remove ? null : unreadableInstructions(flags.harness, { scope: flags.scope }, flags); if (unreadable) return refuse(unreadable, out);
 
   let cfg: GBrainConfig | null;
   try { cfg = loadConfig(); } catch (e) {
@@ -1009,6 +1011,7 @@ async function runCodexRemove(flags: SetupFlags, receipt: CodexSetupReceipt | nu
     return refuse(ownerConflict('other_install', `The '${receipt.name}' connection belongs to the gbrain install at ${receipt.gbrain_home}, not ${brainHome}; --remove leaves it alone.`, {
       actor: 'user', why: `Run --remove with GBRAIN_HOME set to the install that owns it (${receipt.gbrain_home}).`, user_message: 'This setup belongs to another gbrain install; remove it from that install.' }), out);
   }
+  const unreadable = unreadableInstructions('codex', {}, flags); if (unreadable) return refuse(unreadable, out);
   const r = await removeCodexSetup(receipt, receiptPath, { dryRun: flags.dryRun });
   for (const s of r.steps) say(out, `  ${(flags.dryRun ? `would ${s.action}` : s.action).padEnd(14)} ${s.step.padEnd(7)} ${s.detail}`);
   for (const n of r.notes) say(out, `note: ${n}`);
@@ -1042,6 +1045,7 @@ async function runRemove(flags: SetupFlags, receipt: ClaudeSetupReceipt | null, 
     return refuse(ownerConflict('other_install', `The '${receipt.name}' connection belongs to the gbrain install at ${receipt.gbrain_home}, not ${brainHome}; --remove leaves it alone.`, {
       actor: 'user', why: `Run --remove with GBRAIN_HOME set to the install that owns it (${receipt.gbrain_home}).`, user_message: 'This setup belongs to another gbrain install; remove it from that install.' }), out);
   }
+  const unreadable = unreadableInstructions('claude-code', { scope: receipt.scope, projectDir: receipt.project_dir }, flags); if (unreadable) return refuse(unreadable, out);
   const r = await removeClaudeSetup(receipt, receiptPath, { dryRun: flags.dryRun });
   for (const s of r.steps) say(out, `  ${(flags.dryRun ? `would ${s.action}` : s.action).padEnd(14)} ${s.step.padEnd(7)} ${s.detail}`);
   const instructions = removeBrainFirstFor('claude-code', { scope: receipt.scope, projectDir: receipt.project_dir }, flags);
@@ -1280,6 +1284,7 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
   const where = { scope: harness === 'claude-code' ? flags.scope ?? 'user' : undefined, projectDir };
   const target = brainFirstTarget(harness, { ...where, workspace: flags.workspace });
   if ('error' in target) return refuse(opError('invalid_params', target.error, 'Pass --workspace <absolute dir> for the agent whose AGENTS.md should carry the block.'), out);
+  const unreadable = unreadableInstructions(harness, where, flags); if (unreadable) return refuse(unreadable, out);
   const vhPre = voiceHintPrecheck({ harness, target, voiceHint: flags.voiceHint, remove: flags.remove }); if (vhPre) return refuse(vhPre, out);
   const vhOwnedBefore = flags.remove && priorVoiceHint(harness, target.path)?.created_file === true;
   let instructions: BrainFirstOutcome | null = null, skills: SkillsBlockOutcome | null = null, voiceHint: ReturnType<typeof voiceHintSetupStep> = flags.remove ? voiceHintSetupStep({ harness, target, voiceHint: flags.voiceHint, remove: true, dryRun: flags.dryRun, workspace: flags.workspace }) : null;
@@ -1450,6 +1455,7 @@ async function runSkillsIndexOnly(flags: SetupFlags, out: Out): Promise<number> 
   if (!isBrainFirstHarness(harness)) {
     return refuse(opError('invalid_params', `--skills-index-only needs a harness with an instruction file: ${BRAIN_FIRST_HARNESSES.join(', ')}`, 'Pass the harness whose skills index to refresh, e.g. gbrain setup claude-code --skills-index-only.'), out);
   }
+  const unreadable = harness === 'hermes' ? unreadableInstructions(harness, {}, { instructions: flags.skillResolver !== 'off', remove: false }) : null; if (unreadable) return refuse(unreadable, out);
   const earlyOff = harness === 'openclaw' && !flags.remove && flags.skillResolver === 'off' ? await openclawSkillFor(flags, true) : null; if (earlyOff?.error) return refuse(openclawSkillRefusal(earlyOff), out);
   const outcomes = refreshSkillsIndexes(harness, { mode: flags.skillLoading, launcher: flags.gbrainBin, dryRun: flags.dryRun });
   const resolver = harness === 'claude-code' || harness === 'codex' || harness === 'hermes' ? await resolverFor(harness, flags, flags.gbrainBin ?? resolveGbrainBin() ?? '') : null;
@@ -1513,7 +1519,7 @@ async function finish(out: Out, doc: {
   const householdFailed = !!hh && (!hh.result || !!hh.result.error || hh.result.steps.some(s => s.state === 'blocked'));
   const tm = doc.dryRun ? undefined : doc.layout?.team;
   const teamFailed = !!tm && (!tm.result || !!tm.result.error || teamBlocked(tm.result));
-  const code = skillsFailed(doc.skills ?? null) || doc.resolver?.error || !servesOk(doc.serves ?? null) || importsFailed.length || householdFailed || teamFailed ? 1 : doc.history?.exit ?? 0;
+  const code = skillsFailed(doc.skills ?? null) || doc.instructions?.reason || doc.resolver?.error || !servesOk(doc.serves ?? null) || importsFailed.length || householdFailed || teamFailed ? 1 : doc.history?.exit ?? 0;
   const plugins = harness === 'claude-code' && !doc.remove ? claudeCodeChannelPlugins() : [];
   const exposure = plugins.length ? sharedTokenNotice({ kind: 'stdio', harness }, { channelPlugins: plugins, serves: exposureServesVia(doc.launcher) }) : null;
   const notices = rewriteMissingHarnessNotices(exposure ? [...doc.notices, exposure] : doc.notices, harness, doc.harnessBinary, { dryRun: doc.dryRun, wired: !!state });

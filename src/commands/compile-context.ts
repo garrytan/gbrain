@@ -32,6 +32,7 @@ import { join, relative, resolve } from 'path';
 import type { BrainEngine } from '../core/engine.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
+import { unreadableFileRefusal } from '../core/managed-block.ts';
 import { readBrainRef } from '../core/brain-ref.ts';
 import { compileView, type CompileViewMeta } from '../core/context/compile-view.ts';
 import { formatSensitivityDrop, loadSensitivityConfig, type SensitivityScanConfig } from '../core/context/sensitivity-scan.ts';
@@ -619,6 +620,8 @@ export async function runCompileContext(
 
     // Read current target file RIGHT before splicing/removing (after DB snapshot completes)
     // so concurrent hand-edits saved to AGENTS.md while compiling are never clobbered.
+    const unreadable = unreadableFileRefusal(outPath);
+    if (unreadable) throw unreadable;
     const existingForWrite = existsSync(outPath) ? readFileSync(outPath, 'utf-8') : null;
     if (flags.target === 'codex-global' && flags.removeCore) {
       if (existingForWrite !== null) atomicWriteTextFile(outPath, removeCompiledBlock(existingForWrite), { freshMode: 0o644 });
