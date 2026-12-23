@@ -139,7 +139,7 @@ const FENCE = `# Alice Example
 
 function pf(over: Partial<PairFact>): PairFact {
   return { id: 1, source_id: 'default', entity_slug: 'people/alice-example', visibility: 'private', fact: 'x', expired_at: null, valid_until: null,
-    superseded_by: null, row_num: 1, source_markdown_slug: 'people/alice-example', ...over };
+    superseded_by: null, row_num: 1, source_markdown_slug: 'people/alice-example', source: 'chat', ...over };
 }
 
 describe('accept and undo plans', () => {
