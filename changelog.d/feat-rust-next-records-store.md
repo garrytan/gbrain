@@ -2,7 +2,8 @@
 
 ### Added
 
-- Add the `gbrain-records` crate under `rust-next/stage1-integrated/`. It keeps one encrypted row for each page, text, chunk, version, link, fact and request in a single `redb` file, behind the existing `gbrain-wal` log. Nothing uses it yet: PostgreSQL and PGLite stay GBrain's engines.
-- Decide who may read a page in one place, for direct reads, older snapshots and search, and check it against answers recorded from GBrain's own access code.
-- Make purged content unreadable in every backup of the rows by erasing the page's key. A purge reports itself unfinished until every known copy of the keys has followed.
-- Back up and restore the store, keep copies of its keys, and refuse keys that are older than the rows or belong to another brain. A purge never opens the pages made from what it removed.
+- Add the `gbrain-records` crate under `rust-next/stage1-integrated/`. It keeps one row for each page, text, chunk, version, link, timeline entry, take, fact and request in a single `redb` file, behind a small log that confirms saves. Nothing uses it yet: PostgreSQL and PGLite stay GBrain's engines.
+- Decide who may read a page, fact, link, entry or take in one place, for direct reads, older snapshots and search. People the owner adds read everything in the sources they were given, except pages and facts marked `private`: those are only for the person who owns them. The store never sets the mark by itself, and a save that leaves it out keeps it.
+- Purge pages and facts from the store's file and its log, and say when that is finished. What was taken from a purged page goes too, wherever it is written, and pages that GBrain made from it are deleted and stay out of every answer until they are written again. Backups made earlier may still hold the text.
+- Back up and restore the store. It gives a list of everything purged, and a restore leaves out what is on that list.
+- Load another database's rows as they are, with the numbers they are to have, what was purged there, and a place for what the store has no field for. A brain that is only half loaded doesn't open.

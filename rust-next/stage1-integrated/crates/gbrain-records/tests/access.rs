@@ -1,929 +1,755 @@
-//! Who may read what, held to the shipped code. `tests/data/access-cases.json` holds random brains changed step by step, and after each step
-//! the pages and older versions each caller could read, as `remoteCallerAccess` and `privatePagesFilterForCaller` answered in PGLite.
-//! `access-cases.ts` writes it; none of the expected answers come from this crate.
+//! Who reads what. A plain model says it person by person, and every read and the list for search have to agree with it, for each caller, through older
+//! snapshots, and after a restart or a kill.
 
-use common::Random;
+use common::*;
 use gbrain_records::access::Caller;
-use gbrain_records::engine::Engine;
 use gbrain_records::rows::*;
-use gbrain_records::store::{Snapshot, Store};
-use serde::Deserialize;
-use serde_json::Value;
+use gbrain_records::store::{Snapshot, Way};
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
 
 mod common;
 
-fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("records-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    d
+type Names = BTreeSet<String>;
+fn names(all: &[&str]) -> Names {
+    all.iter().map(|s| (*s).into()).collect()
 }
-fn open(d: &Path) -> Engine {
-    Engine::with(
-        d,
-        Store::open(d, 16 << 20).unwrap(),
-        gbrain_wal::WalConfig {
-            segment_bytes: 1 << 20,
-            ..Default::default()
-        },
-    )
-    .unwrap()
+fn source(id: &str, owner_only: bool, owners: &[&str]) -> Change {
+    Change::PutSource(Source {
+        archived: false,
+        id: id.into(),
+        owner_only,
+        owners: owners.iter().map(|o| (*o).into()).collect(),
+    })
 }
-
-#[derive(Deserialize)]
-struct File {
-    brains: Vec<Brain>,
+fn from(who: &str, sources: Option<&[&str]>) -> Caller {
+    Caller {
+        sources: sources.map(names),
+        ..Caller::member(who)
+    }
 }
-#[derive(Deserialize)]
-struct Brain {
-    callers: Vec<Asker>,
-    ops: Vec<Value>,
-}
-#[derive(Deserialize)]
-#[serde(default)]
-#[derive(Default)]
-struct Asker {
-    name: String,
-    member: Option<String>,
-    acting_for: Option<Vec<String>>,
-    attested: bool,
-    writing: bool,
-    private_sources: BTreeSet<String>,
-}
-#[derive(Clone, Deserialize)]
-struct Seen {
-    pages: BTreeSet<u64>,
-    versions: BTreeSet<u64>,
-}
-type Answers = BTreeMap<String, Option<Seen>>;
-/// A snapshot, the pages each caller could read when it was taken, and the step it was taken after.
-type Old<'a> = (Snapshot<'a>, BTreeSet<(&'a str, u64)>, usize);
-
-fn change(op: &Value, pages: &BTreeMap<u64, u64>, n: usize) -> Change {
-    let s = |k: &str| op[k].as_str().unwrap().to_owned();
-    let list = |k: &str| -> Vec<String> { serde_json::from_value(op[k].clone()).unwrap() };
-    let b = |k: &str| op[k].as_bool().unwrap();
-    match op["op"].as_str().unwrap() {
-        "put" => Change::PutPage {
-            page: Page {
-                source: s("source"),
-                slug: s("slug"),
-                kind: s("type"),
-                frontmatter: op["frontmatter"].clone(),
-                content_hash: format!("{n}"),
-                ..Page::default()
-            },
-            body: Body {
-                truth: format!("{n}"),
-                timeline: String::new(),
-            },
-            chunks: vec![Chunk {
-                text: format!("{n}"),
-                ..Chunk::default()
-            }],
-            links: list("inputs")
-                .into_iter()
-                .map(|to| {
-                    (
-                        to,
-                        Link {
-                            kind: "synthesized_from".into(),
-                            source: "concept-provenance".into(),
-                            ..Link::default()
-                        },
-                    )
-                })
-                .collect(),
-            entries: vec![],
-            expected_revision: None,
-            at: "t".into(),
-        },
-        "fields" => Change::SetFields {
-            source: s("source"),
-            slug: s("slug"),
-            fields: op["fields"].as_object().unwrap().clone(),
-        },
-        "rename" => Change::Rename {
-            source: s("source"),
-            from: s("from"),
-            to: s("to"),
-        },
-        "delete" => Change::DeletePage {
-            source: s("source"),
-            slug: s("slug"),
-            at: "t".into(),
-        },
-        "restore" => Change::RestorePage {
-            page: pages[&op["key"].as_u64().unwrap()],
-        },
-        "alias" => Change::AddAlias {
-            source: s("source"),
-            slug: s("slug"),
-            alias: s("alias"),
-        },
-        "rule" => Change::PutRule(Rule {
-            id: s("id"),
-            source: s("source"),
-            prefix: s("prefix"),
-            readable_by: list("readable_by"),
-            raw_only: b("raw_only"),
-        }),
-        "drop_rule" => Change::DropRule {
-            source: s("source"),
-            id: s("id"),
-        },
-        "member" => Change::PutMember(Member {
-            id: s("id"),
-            groups: list("groups"),
-            disabled: b("disabled"),
-            labelled_only: b("labelled_only"),
-            audience: b("audience"),
-            ..Member::default()
-        }),
-        "source" => Change::PutSource(Source {
-            id: s("id"),
-            owner_only: b("owner_only"),
-            closed: list("closed"),
-        }),
-        "settings" => Change::PutSettings(Settings {
-            owner: s("owner"),
-            owner_reads_restricted: b("owner_reads_restricted"),
-            members_read_lineage: b("members_read_lineage"),
-            private_pages_open: b("private_pages_open"),
-            ignore_aliases: b("ignore_aliases"),
-        }),
-        other => panic!("{other}"),
+fn speaking(who: Option<&str>, acting_for: &[&str], sources: Option<&[&str]>) -> Caller {
+    Caller {
+        member: who.map(Into::into),
+        acting_for: Some(acting_for.iter().map(|s| (*s).into()).collect()),
+        sources: sources.map(names),
+        ..Caller::default()
     }
 }
 
-/// What says where a page came from. An older version is compared as long as the page says the same as the version did; purge_record.rs covers the others.
-const ORIGIN_FIELDS: [&str; 5] = [
-    "source_slug",
-    "event",
-    "captured_via",
-    "derived_from",
-    "synthesized_by",
-];
-
-/// Every answer three ways: a direct read, the set search ranks within, and reads through snapshots as old as three changes.
-#[test]
-fn every_caller_reads_what_the_shipped_code_lets_it_read() {
-    let path = std::env::var("CASES").unwrap_or_else(|_| {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/access-cases.json").into()
+/// What is on a page: a link to `target`, an entry and a take. And two facts, one of them private.
+fn full(b: &Brain, at: &str, slug: &str, fields: serde_json::Value) -> (u64, [u64; 2]) {
+    let mut c = in_source(at, put(slug, fields));
+    if let Change::PutPage { links, entries, .. } = &mut c {
+        links.push(("target".into(), Link::default()));
+        entries.push(TimelineEntry {
+            summary: "an entry".into(),
+            ..TimelineEntry::default()
+        });
+    }
+    let page = b.go(c);
+    b.go(Change::PutTakes {
+        source: at.into(),
+        slug: slug.into(),
+        takes: vec![Take {
+            claim: "a take".into(),
+            holder: "bob".into(),
+            active: true,
+            ..Take::default()
+        }],
     });
-    let file: File = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let r = &mut Random::new(5);
-    let (mut answers, mut old_answers, mut versions, mut compared, mut readable, mut restarts) =
-        (0_u64, 0_u64, 0_u64, 0_u64, 0_u64, 0);
-    for (b, brain) in file.brains.iter().enumerate() {
-        let d = dir(&format!("shipped-{b}"));
-        let mut e = open(&d);
-        let callers: Vec<(&str, Caller)> = brain
-            .callers
-            .iter()
-            .map(|c| {
-                (
-                    c.name.as_str(),
-                    Caller {
-                        member: c.member.clone(),
-                        acting_for: c.acting_for.clone(),
-                        attested: c.attested,
-                        writing: c.writing,
-                        private_sources: c.private_sources.clone(),
-                        ..Caller::default()
-                    },
-                )
-            })
-            .collect();
-        let mut pages = BTreeMap::<u64, u64>::new();
-        let mut at = 0;
-        while at < brain.ops.len() {
-            {
-                let mut olds: Vec<Old> = Vec::new();
-                for _ in 0..1 + r.below(8) {
-                    let Some(op) = brain.ops.get(at) else { break };
-                    let done = e
-                        .commit(&change(op, &pages, at), None)
-                        .unwrap_or_else(|x| panic!("brain {b} step {at} {op}: {x:?}"));
-                    if op["op"] == "put" {
-                        pages.insert(op["key"].as_u64().unwrap(), done["page"].as_u64().unwrap());
-                    }
-                    if r.below(4) == 0 {
-                        e.checkpoint().unwrap();
-                    }
-                    at += 1;
-                    if op["readable"].is_null() {
-                        continue;
-                    }
-                    let mut open = BTreeSet::new();
-                    let want: Answers = serde_json::from_value(op["readable"].clone()).unwrap();
-                    let view = e.store.snapshot().unwrap();
-                    for (name, caller) in &callers {
-                        let want = &want[*name];
-                        let set = e.store.newest().readable(caller).unwrap();
-                        for (key, page) in &pages {
-                            let may = want.as_ref().is_some_and(|w| w.pages.contains(key));
-                            if may {
-                                open.insert((*name, *key));
-                            }
-                            let shown = || {
-                                format!(
-                                    "brain {b} after step {} {}: {name} and page {key} {:?}",
-                                    at - 1,
-                                    {
-                                        let mut o = op.clone();
-                                        o["readable"] = Value::Null;
-                                        o
-                                    },
-                                    e.store
-                                        .snapshot()
-                                        .unwrap()
-                                        .unchecked()
-                                        .get::<Page>(*page, 0)
-                                        .unwrap()
-                                )
-                            };
-                            assert_eq!(
-                                view.read_page(caller, *page).unwrap().is_some(),
-                                may,
-                                "direct read, {}",
-                                shown()
-                            );
-                            assert_eq!(
-                                view.read_body(caller, *page).unwrap().is_some(),
-                                may,
-                                "its text, {}",
-                                shown()
-                            );
-                            assert_eq!(
-                                view.read_chunks(caller, *page).unwrap().len(),
-                                usize::from(may),
-                                "its chunks, {}",
-                                shown()
-                            );
-                            assert_eq!(set.contains(*page as u32), may, "search, {}", shown());
-                            for (old, was, then) in &olds {
-                                old_answers += 1;
-                                let was = was.contains(&(*name, *key));
-                                assert_eq!(
-                                    old.read_page(caller, *page).unwrap().is_some(),
-                                    was && may,
-                                    "older snapshot from step {then}, {}",
-                                    shown()
-                                );
-                            }
-                            let own: BTreeSet<u64> = view
-                                .read_versions(caller, *page)
-                                .unwrap()
-                                .iter()
-                                .map(|(n, v)| {
-                                    assert!(
-                                        v.made_from.is_none(),
-                                        "a caller is never told the numbers of other pages"
-                                    );
-                                    n - 1
-                                })
-                                .collect();
-                            let theirs: BTreeSet<u64> = view
-                                .unchecked()
-                                .children::<Version>(*page)
-                                .unwrap()
-                                .iter()
-                                .map(|v| v.0 - 1)
-                                .filter(|v| {
-                                    may && want.as_ref().is_some_and(|w| w.versions.contains(v))
-                                })
-                                .collect();
-                            let now = view.unchecked().get::<Page>(*page, 0).unwrap().unwrap();
-                            let linked: BTreeSet<u64> = view
-                                .unchecked()
-                                .children::<Link>(*page)
-                                .unwrap()
-                                .into_iter()
-                                .filter(|(_, l)| l.is_input())
-                                .map(|(_, l)| l.to)
-                                .collect();
-                            let same: BTreeSet<u64> = view
-                                .unchecked()
-                                .children::<Version>(*page)
-                                .unwrap()
-                                .into_iter()
-                                .filter(|(_, v)| {
-                                    v.kind == now.kind
-                                        && ORIGIN_FIELDS
-                                            .iter()
-                                            .all(|f| v.frontmatter.get(f) == now.frontmatter.get(f))
-                                        && v.made_from
-                                            .iter()
-                                            .flatten()
-                                            .filter(|(name, _)| name.is_none())
-                                            .map(|(_, p)| *p)
-                                            .collect::<BTreeSet<_>>()
-                                            == linked
-                                })
-                                .map(|v| v.0 - 1)
-                                .collect();
-                            assert!(own.is_subset(&theirs), "versions, {}", shown());
-                            assert_eq!(
-                                own.intersection(&same).collect::<Vec<_>>(),
-                                theirs.intersection(&same).collect::<Vec<_>>(),
-                                "versions, {}",
-                                shown()
-                            );
-                            compared += theirs.intersection(&same).count() as u64;
-                            answers += 1;
-                            readable += u64::from(may);
-                            versions += own.len() as u64;
-                        }
-                        assert_eq!(
-                            set.len(),
-                            open.iter().filter(|o| o.0 == *name).count() as u64
-                        );
-                    }
-                    if olds.len() == 3 {
-                        olds.remove(0);
-                    }
-                    olds.push((e.store.snapshot().unwrap(), open, at - 1));
+    let facts = ["world", "private"].map(|visibility| {
+        b.go(Change::PutFact {
+            fact: Fact {
+                source: at.into(),
+                text: visibility.into(),
+                visibility: visibility.into(),
+                ..Fact::default()
+            },
+            page: Some(slug.into()),
+            about: Some("target".into()),
+        })
+    });
+    (page, facts)
+}
+/// The page, its text, an older one, a link, an entry, a take, whether search has it, and the two facts.
+fn reads(b: &Brain, c: &Caller, page: u64, facts: [u64; 2]) -> [bool; 9] {
+    let (v, newest) = (b.now(), b.e.store.newest());
+    let rights = newest.access.rights(c);
+    let in_list = newest
+        .readable(c)
+        .contains(u32::try_from(page).expect("small"));
+    assert_eq!(
+        in_list,
+        rights.is_some_and(|r| newest.may_read(&r, page)),
+        "{c:?}"
+    );
+    let [open, private] = facts.map(|f| v.read_fact(c, f).unwrap().is_some());
+    [
+        v.read_page(c, page).unwrap().is_some(),
+        v.read_body(c, page).unwrap().is_some() && !v.read_chunks(c, page).unwrap().is_empty(),
+        !v.read_versions(c, page).unwrap().is_empty(),
+        !v.read_links(c, page, Way::From, &[], 9)
+            .unwrap()
+            .items
+            .is_empty(),
+        !v.read_entries(c, page).unwrap().is_empty(),
+        !v.read_takes(c, page).unwrap().is_empty(),
+        in_list,
+        open,
+        private,
+    ]
+}
+
+/// Alice and Bob each have a source of their own. A private page there is read by whom the source belongs to and on the brain's machine, and not by the
+/// brain's owner over a connection. In a source that belongs to nobody, a private page is the brain owner's.
+#[test]
+fn a_private_page_is_read_by_whoever_owns_its_source() {
+    let b = Brain::with_people("own-sources");
+    b.save(&source("of-alice", false, &["alice"]));
+    b.save(&source("of-bob", false, &["bob"]));
+    let all: Option<&[&str]> = Some(&["s", "of-alice", "of-bob"]);
+    let callers = ["alice", "bob", "owner"].map(|w| from(w, all));
+    let owners = |of: &str| b.e.store.newest().access.owners_of(of).to_vec();
+    assert_eq!(["of-alice", "s"].map(owners), [["alice"], ["owner"]]);
+    for (at, his) in [("of-alice", 0), ("of-bob", 1), ("s", 2)] {
+        b.go(in_source(at, put("target", json!({}))));
+        for private_page in [false, true] {
+            let slug = format!("page-{private_page}");
+            b.go(in_source(at, put_text(&slug, json!({}), "older")));
+            let fields = if private_page { private() } else { json!({}) };
+            let (page, facts) = full(&b, at, &slug, fields);
+            for (n, c) in callers.iter().enumerate() {
+                // The list of a credential gives nobody somebody else's source. The brain's owner reads all of them.
+                let (mine, open) = (n == his, !private_page && (at == "s" || n == 2));
+                let on_it = mine || open;
+                let mut want = [on_it; 9];
+                want[8] = mine;
+                assert_eq!(reads(&b, c, page, facts), want, "{at} {slug} {c:?}");
+            }
+            assert_eq!(reads(&b, &Caller::local(), page, facts), [true; 9]);
+            // Whoever else hears the answer has to be allowed too.
+            for others in [&["guest"][..], &["group:team"], &["member:bob", "guest"]] {
+                let c = speaking(Some("owner"), others, all);
+                let mut want = [!private_page && at == "s"; 9];
+                want[8] = false;
+                if others.len() == 2 || at == "s" {
+                    assert_eq!(reads(&b, &c, page, facts), want, "{at} {slug} {c:?}");
                 }
             }
-            if r.below(3) == 0 {
+        }
+    }
+}
+
+/// Someone who isn't in reads nothing at all, and no way of asking makes him somebody else.
+#[test]
+fn who_is_not_in_reads_nothing() {
+    let b = Brain::with_people("strangers");
+    b.go(put("target", json!({})));
+    b.go(put_text("p", json!({}), "older"));
+    let (page, facts) = full(&b, "s", "p", json!({}));
+    b.save(&source("closed", true, &[]));
+    b.go(in_source("closed", put("target", json!({}))));
+    b.go(in_source("closed", put_text("p", json!({}), "older")));
+    let (closed, its_facts) = full(&b, "closed", "p", json!({}));
+    let nothing = [false; 9];
+    let mut some = [true; 9];
+    some[8] = false;
+    b.save(&Change::PutMember(Member {
+        id: "gone".into(),
+        disabled: true,
+        ..Member::default()
+    }));
+    b.save(&Change::PutMember(Member {
+        id: "limited".into(),
+        sources: Some(names(&["t"])),
+        ..Member::default()
+    }));
+    let s: Option<&[&str]> = Some(&["s"]);
+    for c in [
+        Caller::default(),
+        from("stranger", None),
+        from("", None),
+        from("Owner", None),
+        from("member:owner", None),
+        from("gone", None),
+        from("limited", None),
+        from("limited", s),
+        from("alice", Some(&[])),
+        from("alice", Some(&["t"])),
+        from("owner", Some(&["t"])),
+        speaking(None, &["member:alice"], None),
+        speaking(Some("alice"), &[], None),
+        speaking(Some("alice"), &["member:stranger"], None),
+        speaking(Some("alice"), &["member:gone"], None),
+        speaking(None, &["member:alice", "member:limited"], s),
+        speaking(Some("gone"), &["member:alice"], None),
+        speaking(Some("owner"), &["member:limited"], None),
+        speaking(Some("alice"), &["alice"], None),
+        speaking(Some("alice"), &["guest:x"], None),
+        speaking(None, &["member:alice", "nobody"], s),
+    ] {
+        assert_eq!(reads(&b, &c, page, facts), nothing, "{c:?}");
+        assert_eq!(reads(&b, &c, closed, its_facts), nothing, "{c:?}");
+    }
+    let nobody_in_particular = Caller {
+        sources: s.map(names),
+        ..Caller::default()
+    };
+    for c in [
+        from("alice", None),
+        from("alice", s),
+        nobody_in_particular,
+        speaking(None, &["member:alice"], s),
+        speaking(Some("owner"), &["member:alice"], None),
+        speaking(Some("owner"), &["guest"], None),
+        speaking(None, &["guest"], s),
+    ] {
+        assert_eq!(reads(&b, &c, page, facts), some, "{c:?}");
+        assert_eq!(reads(&b, &c, closed, its_facts), nothing, "{c:?}");
+    }
+    // A list that names it doesn't open what is the owner's alone.
+    for c in [
+        from("alice", Some(&["closed"])),
+        speaking(Some("owner"), &["member:alice"], Some(&["closed"])),
+        speaking(None, &["guest"], Some(&["closed"])),
+    ] {
+        assert_eq!(reads(&b, &c, closed, its_facts), nothing, "{c:?}");
+    }
+    let owner = from("owner", None);
+    assert_eq!(reads(&b, &owner, closed, its_facts), [true; 9]);
+    let itself = speaking(Some("owner"), &["member:owner"], None);
+    assert_eq!(reads(&b, &itself, closed, its_facts), [true; 9]);
+}
+
+/// Disabled, or no longer given the source. What was opened before then gives nothing either, and the next start knows it too.
+#[test]
+fn who_is_no_longer_in_reads_nothing_from_the_next_read_on() {
+    for removed in [true, false] {
+        let b = Brain::with_people("no-longer");
+        b.go(put("target", json!({})));
+        b.go(put_text("p", json!({}), "older"));
+        let (page, facts) = full(&b, "s", "p", json!({}));
+        let old = b.now();
+        let bob = from("bob", None);
+        assert_eq!(reads(&b, &bob, page, facts)[..8], [true; 8]);
+        assert!(old.read_page(&bob, page).unwrap().is_some());
+        b.save(&Change::PutMember(Member {
+            id: "bob".into(),
+            disabled: removed,
+            sources: (!removed).then(|| names(&["t"])),
+            ..Member::default()
+        }));
+        assert!(old.read_page(&bob, page).unwrap().is_none());
+        assert!(old.read_body(&bob, page).unwrap().is_none());
+        assert!(old.read_versions(&bob, page).unwrap().is_empty());
+        assert!(old.read_entries(&bob, page).unwrap().is_empty());
+        assert!(old.read_fact(&bob, facts[0]).unwrap().is_none());
+        assert!(old.text_saved_at(&bob, page).unwrap().is_none());
+        assert_eq!(reads(&b, &bob, page, facts), [false; 9]);
+        assert!(b.sees("alice", page), "control");
+        drop(old);
+        let Brain { e, dir } = b;
+        drop(e);
+        let e = open(&dir.at("brain"));
+        let b = Brain { e, dir };
+        assert_eq!(reads(&b, &bob, page, facts), [false; 9]);
+    }
+}
+
+/// Saved without the mark, by fields, under another kind, after a delete, or as another copy of the notes has it: it stays private until it's lifted.
+#[test]
+fn no_save_lifts_the_mark() {
+    let b = Brain::with_people("mark");
+    let p = b.go(put("p", private()));
+    let who = |p| each(|w| b.sees(w, p));
+    let mine = [false, false, true];
+    let fields = [
+        json!({}),
+        json!(null),
+        json!({ "visibility": "world" }),
+        json!({ "visibility": null }),
+        json!({ "visibility": ["private"] }),
+    ];
+    for f in &fields {
+        for imported in [false, true] {
+            let c = put("p", f.clone());
+            let c = if imported {
+                Change::Import(Box::new(c))
+            } else {
+                c
+            };
+            assert_eq!((b.go(c), who(p)), (p, mine), "{f}");
+        }
+        b.go(set("p", "visibility", f["visibility"].clone()));
+        assert_eq!(who(p), mine, "{f}");
+    }
+    b.go(rename("p", "q"));
+    b.go(delete("q"));
+    assert_eq!(who(p), [false; 3]);
+    let new = b.go(put("q", json!({})));
+    assert_ne!(new, p);
+    assert_eq!(who(new), mine);
+    b.save(&lift(new));
+    assert_eq!(who(new), [true; 3]);
+    // The older one of the name is still private, and that says nothing about this one from now on.
+    b.go(put_text("q", json!({}), "another text"));
+    assert_eq!(who(new), [true; 3]);
+    b.go(set("q", "visibility", "private".into()));
+    assert_eq!(who(new), mine);
+
+    let say = |visibility: &str| Fact {
+        source: "s".into(),
+        text: "the same".into(),
+        visibility: visibility.into(),
+        ..Fact::default()
+    };
+    // What says nothing is private as well.
+    for visibility in ["private", "", "World"] {
+        let old = b.go(Change::PutFact {
+            fact: say(visibility),
+            page: None,
+            about: None,
+        });
+        let new = b.go(Change::ReplaceFact {
+            fact: say("world"),
+            page: None,
+            about: None,
+            replaces: vec![old],
+            at: AT.into(),
+        });
+        let who = |f| each(|w| b.reads_fact(w, f));
+        assert_eq!([old, new].map(who), [mine; 2], "{visibility}");
+        b.save(&lift(new));
+        assert_eq!([old, new].map(who), [mine, [true; 3]]);
+    }
+
+    // The same words again, as when a job reads the same notes once more.
+    let say = |source: &str, about: &str, text: &str, visibility: &str| {
+        b.go(Change::PutFact {
+            fact: Fact {
+                source: source.into(),
+                text: text.into(),
+                visibility: visibility.into(),
+                ..Fact::default()
+            },
+            page: None,
+            about: Some(about.into()),
+        })
+    };
+    let first = say("s", "carol", "She moves in May", "private");
+    let again = say("s", "carol", "she  moves in may", "world");
+    let others = [
+        say("s", "carol", "She moves in June", "world"),
+        say("s", "dave", "She moves in May", "world"),
+        say("t", "carol", "She moves in May", "world"),
+    ];
+    let who = |f| each(|w| b.reads_fact(w, f));
+    assert_eq!([first, again].map(who), [mine; 2]);
+    // However the person is called: by the last part of the page's name, by all of it, or by a name the page got later.
+    b.go(put("people/erin", json!({})));
+    let text = "She earns 500";
+    for name in ["people/erin", "erin", "people/erin-example"] {
+        if name == "people/erin-example" {
+            b.go(rename("people/erin", name));
+        }
+        for (i, other) in ["erin", "people/erin", name].into_iter().enumerate() {
+            let text = format!("{text}, {name}, {i}");
+            let all = [
+                say("s", name, &text, "private"),
+                say("s", other, &text, "world"),
+            ];
+            assert_eq!(all.map(who), [mine; 2], "{name}, {other}");
+        }
+    }
+    assert_eq!(others.map(who), [[true; 3]; 3]);
+}
+
+/// Whoever saves may still know the page by a name it had, and not know that it's private.
+#[test]
+fn a_name_that_a_private_page_had_does_not_lead_past_the_mark() {
+    for how in [
+        "there",
+        "alias",
+        "renamed",
+        "deleted",
+        "purged since",
+        "deleted with another",
+        "renamed and deleted",
+    ] {
+        for on_page in [false, true] {
+            let b = Brain::with_people("had");
+            let m = b.go(put("m", json!({})));
+            let p = b.go(by_job(put("p", private()), &["m"]));
+            let name = if how == "alias" { "z" } else { "p" };
+            match how {
+                "alias" => {
+                    b.go(Change::AddAlias {
+                        source: "s".into(),
+                        slug: "p".into(),
+                        alias: name.into(),
+                    });
+                }
+                "deleted" | "purged since" => {
+                    b.go(delete("p"));
+                }
+                "deleted with another" => {
+                    b.save(&purge(m));
+                }
+                "there" => {}
+                _ => {
+                    b.go(rename("p", "q"));
+                    if how == "renamed and deleted" {
+                        b.go(delete("q"));
+                    }
+                }
+            }
+            let new = b.go(if on_page {
+                fact(Some(name), None, "words")
+            } else {
+                put_text(name, json!({}), "words")
+            });
+            if how == "purged since" {
+                b.save(&purge(p));
+            }
+            let read = if on_page {
+                b.reads_fact("bob", new)
+            } else {
+                b.sees("bob", new)
+            };
+            assert!(!read, "{how}, {on_page}");
+            assert!(b.now().unchecked().get::<Page>(new, 0).unwrap().is_some() != on_page);
+        }
+    }
+    // One that had the name long ago is there again, and the last one that had it isn't.
+    let b = Brain::with_people("long-ago");
+    let first = b.go(put("a", private()));
+    b.go(rename("a", "b"));
+    b.go(delete("b"));
+    b.go(put("a", json!({})));
+    b.go(set("a", "visibility", "private".into()));
+    b.go(delete("a"));
+    let f = b.go(fact(Some("a"), None, "words"));
+    b.go(restore(first));
+    assert!(!b.reads_fact("bob", f));
+}
+
+/// A text from when the page was private stays its owner's after the page is opened, unless it was open before.
+#[test]
+fn an_older_version_keeps_the_mark_it_had() {
+    let b = Brain::with_people("older");
+    let p = b.go(put_text("p", json!({}), "open"));
+    b.go(put_text("p", private(), "private"));
+    b.go(put_text("p", json!({}), "private still"));
+    b.save(&lift(p));
+    b.go(put_text("p", json!({}), "open again"));
+    let read = |who: &str| {
+        let all = b.now().read_versions(&Caller::member(who), p).unwrap();
+        all.into_iter().map(|v| v.1.truth).collect::<Vec<_>>()
+    };
+    assert_eq!(read("owner"), ["open", "private", "private still"]);
+    // The mark was lifted before "private still" was replaced.
+    assert_eq!(read("bob"), ["open", "private still"]);
+}
+
+/// Old material. It's in no list for anybody, and can still be opened.
+#[test]
+fn an_archived_source_is_in_no_list() {
+    let b = Brain::with_people("archived");
+    let p = b.go(put("p", json!({})));
+    let both = |c: &Caller| {
+        let newest = b.e.store.newest();
+        let rights = newest.access.rights(c).unwrap();
+        let listed = newest.readable(c).contains(u32::try_from(p).unwrap());
+        assert_eq!(newest.may_read(&rights, p), listed);
+        (listed, b.now().read_page(c, p).unwrap().is_some())
+    };
+    let archive = |archived| {
+        b.save(&Change::PutSource(Source {
+            id: "s".into(),
+            archived,
+            ..Source::default()
+        }));
+        ["owner", "bob"].map(|w| both(&Caller::member(w))) == [(!archived, true); 2]
+            && both(&Caller::local()) == (!archived, true)
+    };
+    assert!([true, false].into_iter().all(archive));
+}
+
+/// It stays out of search and answers for everybody. Whoever opens it by its number can look at it.
+#[test]
+fn a_page_in_quarantine_is_in_no_answer() {
+    let b = Brain::with_people("junk");
+    b.go(put("target", json!({})));
+    b.go(put_text("p", json!({}), "older"));
+    let (page, facts) = full(&b, "s", "p", json!({ "quarantine": { "reason": "junk" } }));
+    let hidden = [true, true, true, false, false, false, false, false, false];
+    for c in [Caller::local(), from("owner", None), from("bob", None)] {
+        assert_eq!(reads(&b, &c, page, facts), hidden, "{c:?}");
+    }
+    b.go(set("p", "quarantine", json!(null)));
+    let owner = from("owner", None);
+    assert_eq!(reads(&b, &owner, page, facts), [true; 9]);
+}
+
+const SOURCES: [&str; 4] = ["s", "of-alice", "of-bob", "closed"];
+const WHO: [&str; 3] = ["owner", "alice", "bob"];
+
+/// `slug`, source, private, live, junk.
+type Known = (String, String, bool, bool, bool);
+#[derive(Clone, Default)]
+struct Model {
+    pages: BTreeMap<u64, Known>,
+    facts: BTreeMap<u64, (u64, bool)>,
+    disabled: Names,
+    lists: BTreeMap<String, Names>,
+}
+impl Model {
+    fn person(&self, who: &str, source: &str, private: bool) -> bool {
+        if self.disabled.contains(who) {
+            return false;
+        }
+        let list = self.lists.get(who);
+        if list.is_some_and(|l| !l.contains(source)) {
+            return false;
+        }
+        let named = list.is_some();
+        match (who, source) {
+            ("owner", "s" | "closed") | ("alice", "of-alice") | ("bob", "of-bob") => true,
+            ("owner", _) => !private,
+            (_, "s") => !private,
+            (_, "closed") => false,
+            _ => named && !private,
+        }
+    }
+    fn may(&self, c: &Caller, source: &str, private: bool) -> bool {
+        if c.local {
+            return true;
+        }
+        if c.sources.as_ref().is_some_and(|l| !l.contains(source)) {
+            return false;
+        }
+        let mut listeners = c.acting_for.iter().flatten();
+        let ok = listeners.all(|p| match p.strip_prefix("member:") {
+            Some(who) => self.person(who, source, private),
+            None => source == "s" && !private,
+        });
+        ok && match &c.member {
+            Some(who) => self.person(who, source, private),
+            None if c.acting_for.is_some() => c.sources.is_some(),
+            None => c.sources.is_some() && source != "closed" && !private,
+        }
+    }
+    fn page(&self, c: &Caller, p: u64) -> bool {
+        let page = self.pages.get(&p);
+        page.is_some_and(|(_, source, private, live, _)| *live && self.may(c, source, *private))
+    }
+    fn fact(&self, c: &Caller, f: u64) -> bool {
+        let Some((page, private)) = self.facts.get(&f) else {
+            return false;
+        };
+        let Some((_, source, .., junk)) = self.pages.get(page) else {
+            return false;
+        };
+        self.page(c, *page) && !junk && self.may(c, source, *private)
+    }
+}
+
+fn some_caller(r: &mut Random) -> Caller {
+    let mut c = Caller::default();
+    if r.one_in(12) {
+        return Caller::local();
+    }
+    if !r.one_in(4) {
+        c.member = Some((*r.pick(&WHO)).into());
+    }
+    if r.one_in(2) {
+        let some = r.below(4);
+        c.sources = Some(names(
+            &(0..some).map(|_| *r.pick(&SOURCES)).collect::<Vec<_>>(),
+        ));
+    }
+    if r.one_in(3) {
+        let all = [
+            "guest",
+            "group:team",
+            "member:owner",
+            "member:alice",
+            "member:bob",
+        ];
+        let some = 1 + r.below(2);
+        c.acting_for = Some((0..some).map(|_| (*r.pick(&all)).into()).collect());
+    }
+    c
+}
+
+#[test]
+fn random_changes_match_a_simple_model() {
+    let env = |name: &str, d: u64| std::env::var(name).map_or(d, |v| v.parse().unwrap());
+    let (mut checks, mut open, mut old_open) = (0_u64, 0_u64, 0_u64);
+    for seed in 0..env("SEEDS", 40) {
+        let r = &mut Random::new(seed);
+        let Brain { mut e, dir } = Brain::with_people(&format!("model-{seed}"));
+        let go = |e: &gbrain_records::engine::Engine, c: Change| {
+            let done = e.commit(&c, None);
+            done.unwrap_or_else(|x| panic!("seed {seed}: {c:?}: {x}"))
+        };
+        go(&e, source("of-alice", false, &["alice"]));
+        go(&e, source("of-bob", false, &["bob"]));
+        go(&e, source("closed", true, &[]));
+        let mut m = Model::default();
+        for round in 0..env("STEPS", 120) / 12 {
+            let mut olds: Vec<(Snapshot, Model)> = Vec::new();
+            for step in 0..12 {
+                olds.truncate(3);
+                olds.insert(0, (e.store.snapshot().unwrap(), m.clone()));
+                let (slug, at) = (format!("p{}", r.below(4)), *r.pick(&SOURCES));
+                let here = |m: &Model| {
+                    let mut all = m.pages.iter();
+                    let is = |p: &(&u64, &Known)| p.1.0 == slug && p.1.1 == at && p.1.3;
+                    all.find(is).map(|p| *p.0)
+                };
+                let any = m.pages.keys().nth(r.below(m.pages.len().max(1))).copied();
+                let marked = r.one_in(3);
+                match (r.below(12), here(&m), any) {
+                    (0..=3, was, _) => {
+                        let mut fields = if marked { private() } else { json!({}) };
+                        let junk = r.one_in(8);
+                        if junk {
+                            fields["quarantine"] = json!({});
+                        }
+                        let text = format!("{round} {step}");
+                        let mut c = in_source(at, put_text(&slug, fields, &text));
+                        if let Change::PutPage { links, entries, .. } = &mut c {
+                            let itself = Link::default();
+                            links.push((slug.clone(), itself));
+                            entries.push(TimelineEntry::default());
+                        }
+                        let p = go(&e, c)["page"].as_u64().unwrap();
+                        assert!(was.is_none_or(|w| w == p));
+                        let same = |k: &&Known| k.0 == slug && k.1 == at;
+                        let kept = match was {
+                            Some(w) => m.pages[&w].2,
+                            None => m.pages.values().filter(same).any(|k| k.2),
+                        };
+                        let known = (slug, at.to_owned(), marked || kept, true, junk);
+                        m.pages.insert(p, known);
+                    }
+                    (4 | 5, Some(p), _) => {
+                        let visibility = if marked { "private" } else { "world" };
+                        let c = Change::PutFact {
+                            fact: Fact {
+                                source: at.into(),
+                                text: format!("{round} {step}"),
+                                visibility: visibility.into(),
+                                ..Fact::default()
+                            },
+                            page: Some(slug.clone()),
+                            about: None,
+                        };
+                        let f = go(&e, c)["fact"].as_u64().unwrap();
+                        m.facts.insert(f, (p, marked));
+                    }
+                    (6, Some(p), _) => {
+                        go(
+                            &e,
+                            Change::DeletePage {
+                                source: at.into(),
+                                slug: slug.clone(),
+                                at: AT.into(),
+                            },
+                        );
+                        m.pages.get_mut(&p).unwrap().3 = false;
+                    }
+                    (7, _, Some(p)) => {
+                        let k = m.pages[&p].clone();
+                        let taken = m.pages.values().any(|o| o.0 == k.0 && o.1 == k.1 && o.3);
+                        assert_eq!(e.commit(&restore(p), None).is_ok(), !k.3 && !taken);
+                        m.pages.get_mut(&p).unwrap().3 |= !taken;
+                    }
+                    (8, _, Some(p)) => {
+                        go(&e, purge(p));
+                        m.pages.remove(&p);
+                    }
+                    (9, _, Some(p)) => {
+                        go(&e, lift(p));
+                        m.pages.get_mut(&p).unwrap().2 = false;
+                    }
+                    (10 | 11, _, _) => {
+                        let who = *r.pick(&WHO);
+                        let some = r.below(4);
+                        let list = names(&(0..some).map(|_| *r.pick(&SOURCES)).collect::<Vec<_>>());
+                        m.lists.remove(who);
+                        if some > 0 {
+                            m.lists.insert(who.into(), list);
+                        }
+                        m.disabled.remove(who);
+                        if r.one_in(4) {
+                            m.disabled.insert(who.into());
+                        }
+                        go(
+                            &e,
+                            Change::PutMember(Member {
+                                id: who.into(),
+                                disabled: m.disabled.contains(who),
+                                sources: m.lists.get(who).cloned(),
+                                ..Member::default()
+                            }),
+                        );
+                    }
+                    _ => {
+                        e.checkpoint().unwrap();
+                    }
+                }
+                for _ in 0..12 {
+                    let c = some_caller(r);
+                    let what = format!("seed {seed} round {round} step {step} {c:?}");
+                    let list = e.store.newest().readable(&c);
+                    let v = e.store.snapshot().unwrap();
+                    for (p, (.., junk)) in &m.pages {
+                        checks += 1;
+                        let may = m.page(&c, *p);
+                        open += u64::from(may);
+                        assert_eq!(v.read_page(&c, *p).unwrap().is_some(), may, "{what} {p}");
+                        let on_it = may && !junk;
+                        assert_eq!(list.contains(*p as u32), on_it, "{what} {p}");
+                        let links = v.read_links(&c, *p, Way::To, &[], 9).unwrap().items;
+                        let entries = v.read_entries(&c, *p).unwrap();
+                        assert!(links.is_empty() || on_it, "{what} {p}");
+                        assert_eq!(entries.len(), usize::from(on_it), "{what} {p}");
+                        for (old, was) in &olds {
+                            let read = old.read_page(&c, *p).unwrap().is_some();
+                            let was_live = was.pages.get(p).is_some_and(|k| k.3);
+                            assert_eq!(read, may && was_live, "older snapshot, {what} {p}");
+                            old_open += u64::from(read);
+                        }
+                    }
+                    let in_list: Vec<u32> = list.iter().collect();
+                    let known = |p: &u32| m.pages.contains_key(&u64::from(*p));
+                    assert!(in_list.iter().all(known), "{what}");
+                    for f in m.facts.keys() {
+                        let read = v.read_fact(&c, *f).unwrap().is_some();
+                        assert_eq!(read, m.fact(&c, *f), "{what} fact {f}");
+                    }
+                }
+            }
+            drop(olds);
+            if r.one_in(2) {
+                // Now and then as a kill leaves it, so the last saves come from the log.
+                if r.one_in(2) {
+                    e.store.io.fail_after.store(0, Relaxed);
+                }
                 drop(e);
-                e = open(&d);
-                restarts += 1;
+                e = open_again(&dir);
             }
         }
-        drop(e);
-        std::fs::remove_dir_all(&d).unwrap();
     }
     println!(
-        "{} brains, {answers} answers, {readable} readable, {versions} older versions readable, {compared} of them compared, {old_answers} through older snapshots, {restarts} restarts",
-        file.brains.len()
+        "{checks} pages asked for, {open} of them open, {old_open} read through older snapshots"
     );
-    assert!(readable > 1000 && readable < answers / 2 && compared > 100);
+    assert!(open > 1000 && old_open > 1000, "control");
 }
-
-fn page(slug: &str, kind: &str, frontmatter: Value, inputs: &[&str]) -> Change {
-    change(
-        &serde_json::json!({ "op": "put", "source": "s", "slug": slug, "type": kind, "frontmatter": frontmatter, "inputs": inputs }),
-        &BTreeMap::new(),
-        slug.len(),
-    )
-}
-fn member(id: &str) -> Change {
-    Change::PutMember(Member {
-        id: id.into(),
-        ..Member::default()
-    })
-}
-fn rule(id: &str, prefix: &str, readers: &[&str]) -> Change {
-    Change::PutRule(Rule {
-        id: id.into(),
-        source: "s".into(),
-        prefix: prefix.into(),
-        readable_by: readers.iter().map(|r| r.to_string()).collect(),
-        raw_only: false,
-    })
-}
-/// Who of the three reads the page, asked before a checkpoint, after it and after a restart.
-fn who_reads(d: &Path, changes: &[Change], slug: &str) -> Vec<&'static str> {
-    let ask = |e: &Engine| -> Vec<&'static str> {
-        let v = e.store.snapshot().unwrap();
-        let p = v.unchecked().page_at("s", slug).unwrap().unwrap();
-        ["alice", "bob", "nobody"]
-            .into_iter()
-            .filter(|w| {
-                let caller = if *w == "nobody" {
-                    Caller::default()
-                } else {
-                    Caller::member(w)
-                };
-                let may = v.read_page(&caller, p).unwrap().is_some();
-                assert_eq!(
-                    e.store
-                        .newest()
-                        .readable(&caller)
-                        .unwrap()
-                        .contains(p as u32),
-                    may
-                );
-                may
-            })
-            .collect()
-    };
-    let e = open(d);
-    for c in [member("alice"), member("bob")].iter().chain(changes) {
-        e.commit(c, None).unwrap();
-    }
-    let first = ask(&e);
-    e.checkpoint().unwrap();
-    assert_eq!(ask(&e), first);
-    drop(e);
-    assert_eq!(ask(&open(d)), first);
-    first
-}
-
-/// Also when another page takes the old name. It opens once its origin is open.
-#[test]
-fn a_page_made_from_a_private_page_stays_closed_when_that_page_is_renamed() {
-    let set = |slug: &str, v: &str| Change::SetFields {
-        source: "s".into(),
-        slug: slug.into(),
-        fields: [("visibility".to_owned(), v.into())].into_iter().collect(),
-    };
-    let rename = |from: &str, to: &str| Change::Rename {
-        source: "s".into(),
-        from: from.into(),
-        to: to.into(),
-    };
-    let mut changes = vec![
-        page(
-            "secret",
-            "note",
-            serde_json::json!({ "visibility": "private" }),
-            &[],
-        ),
-        page(
-            "summary",
-            "note",
-            serde_json::json!({ "derived_from": ["secret.md"] }),
-            &[],
-        ),
-    ];
-    for (i, next) in [
-        None,
-        Some(rename("secret", "moved")),
-        Some(rename("moved", "again")),
-        Some(page("secret", "note", serde_json::json!({}), &[])),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        changes.extend(next);
-        assert!(
-            who_reads(&dir(&format!("renamed-{i}")), &changes, "summary").is_empty(),
-            "after {i} further changes"
-        );
-    }
-    changes.push(set("again", "world"));
-    assert_eq!(
-        who_reads(&dir("renamed-open"), &changes, "summary"),
-        ["alice", "bob", "nobody"]
-    );
-    // A snapshot from before it was opened still finds the origin by its old name.
-    let e = open(&dir("renamed-snapshot"));
-    let last = changes.pop().unwrap();
-    for c in [member("bob")].iter().chain(&changes) {
-        e.commit(c, None).unwrap();
-    }
-    let (old, bob) = (e.store.snapshot().unwrap(), Caller::member("bob"));
-    let summary = old.unchecked().page_at("s", "summary").unwrap().unwrap();
-    e.commit(&last, None).unwrap();
-    assert!(
-        e.store
-            .snapshot()
-            .unwrap()
-            .read_page(&bob, summary)
-            .unwrap()
-            .is_some()
-            && old.read_page(&bob, summary).unwrap().is_none()
-    );
-}
-#[test]
-fn a_folder_kept_for_one_member_closes_the_open_pages_in_it() {
-    assert_eq!(
-        who_reads(
-            &dir("folder"),
-            &[
-                page("hr/plan", "note", serde_json::json!({}), &[]),
-                rule("r1", "hr/", &["alice"])
-            ],
-            "hr/plan"
-        ),
-        ["alice"]
-    );
-}
-#[test]
-fn a_rule_naming_somebody_opens_nothing_kept_for_somebody_else() {
-    let kept = page(
-        "team/a",
-        "note",
-        serde_json::json!({ "readable_by": ["alice"] }),
-        &[],
-    );
-    assert!(
-        who_reads(
-            &dir("no-grant"),
-            &[kept.clone(), rule("r1", "team/", &["bob"])],
-            "team/a"
-        )
-        .is_empty()
-    );
-    assert_eq!(
-        who_reads(
-            &dir("both"),
-            &[kept, rule("r1", "team/", &["bob", "alice"])],
-            "team/a"
-        ),
-        ["alice"]
-    );
-    // Two rules over one page both have to allow it.
-    assert_eq!(
-        who_reads(
-            &dir("nested"),
-            &[
-                page("team/deep/a", "note", serde_json::json!({}), &[]),
-                rule("r1", "team/", &["bob", "alice"]),
-                rule("r2", "team/deep/", &["bob"])
-            ],
-            "team/deep/a"
-        ),
-        ["bob"]
-    );
-}
-#[test]
-fn a_rule_without_a_slash_covers_that_one_page() {
-    let changes = [
-        page("team", "note", serde_json::json!({}), &[]),
-        page("team/a", "note", serde_json::json!({}), &[]),
-        rule("r1", "team", &["alice"]),
-    ];
-    assert_eq!(who_reads(&dir("one-page"), &changes, "team"), ["alice"]);
-    assert_eq!(
-        who_reads(&dir("not-below"), &changes, "team/a"),
-        ["alice", "bob", "nobody"]
-    );
-}
-#[test]
-fn an_empty_or_malformed_reader_list_is_read_by_nobody() {
-    for (i, list) in [
-        serde_json::json!([]),
-        serde_json::json!(""),
-        Value::Null,
-        serde_json::json!(7),
-        serde_json::json!(["alice", "not valid"]),
-        serde_json::json!(["alice", 3]),
-        serde_json::json!({ "member": "alice" }),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        assert!(
-            who_reads(
-                &dir(&format!("list-{i}")),
-                &[page(
-                    "p",
-                    "note",
-                    serde_json::json!({ "readable_by": list }),
-                    &[]
-                )],
-                "p"
-            )
-            .is_empty(),
-            "{list}"
-        );
-    }
-    assert!(
-        who_reads(
-            &dir("empty-rule"),
-            &[
-                page("hr/p", "note", serde_json::json!({}), &[]),
-                rule("r1", "hr/", &[])
-            ],
-            "hr/p"
-        )
-        .is_empty()
-    );
-    assert!(
-        who_reads(
-            &dir("bad-rule"),
-            &[
-                page("hr/p", "note", serde_json::json!({}), &[]),
-                rule("r1", "hr/", &["alice", "not valid"])
-            ],
-            "hr/p"
-        )
-        .is_empty()
-    );
-}
-
-/// What was made from a private or restricted page is closed because of that page, so purging it must not open them.
-#[test]
-fn purging_a_page_opens_nothing_that_was_made_from_it() {
-    let world = |more: Value| {
-        let mut f = serde_json::json!({ "visibility": "world" });
-        f.as_object_mut()
-            .unwrap()
-            .extend(more.as_object().unwrap().clone());
-        f
-    };
-    for (i, (front, access)) in [
-        (serde_json::json!({ "visibility": "private" }), None),
-        (serde_json::json!({ "readable_by": ["alice"] }), None),
-        (
-            serde_json::json!({}),
-            Some(rule("r1", "meetings/", &["alice"])),
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut changes = vec![
-            page("meetings/m", "meeting", front, &[]),
-            page(
-                "atom",
-                "atom",
-                world(serde_json::json!({ "source_slug": "meetings/m" })),
-                &[],
-            ),
-            page(
-                "concept",
-                "concept",
-                world(serde_json::json!({ "synthesized_by": "cycle" })),
-                &["atom"],
-            ),
-            page(
-                "summary",
-                "note",
-                serde_json::json!({ "derived_from": "meetings/m.md" }),
-                &[],
-            ),
-        ];
-        changes.extend(access);
-        // The meeting is renamed first, so only its old name leads to it.
-        changes.push(Change::Rename {
-            source: "s".into(),
-            from: "meetings/m".into(),
-            to: "meetings/moved".into(),
-        });
-        for purged in [false, true] {
-            if purged {
-                changes.push(Change::PurgePage { page: 1 });
-            }
-            for slug in ["atom", "concept", "summary"] {
-                assert!(
-                    who_reads(&dir(&format!("made-{i}-{slug}-{purged}")), &changes, slug)
-                        .is_empty(),
-                    "case {i} {slug} purged {purged}"
-                );
-            }
-        }
-    }
-}
-
-/// Whoever could read what was made from a page before it was purged can afterwards, and nobody else: with and without a caller's lineage counting,
-/// through two steps, with a wider list of its own, and when the page is saved again as it was.
-#[test]
-fn purging_a_page_changes_no_reader_of_what_was_made_from_it() {
-    let origins = [
-        serde_json::json!({ "readable_by": ["alice"] }),
-        serde_json::json!({ "readable_by": ["alice"], "visibility": "world" }),
-        serde_json::json!({ "visibility": "private" }),
-        serde_json::json!({}),
-    ];
-    let own = [
-        serde_json::json!({ "visibility": "world" }),
-        serde_json::json!({ "visibility": "world", "readable_by": ["alice", "bob"] }),
-        serde_json::json!({ "visibility": "world", "readable_by": ["bob"] }),
-    ];
-    let with = |front: &Value, more: Value| {
-        let mut f = front.clone();
-        f.as_object_mut()
-            .unwrap()
-            .extend(more.as_object().unwrap().clone());
-        f
-    };
-    let mut read = 0;
-    for n in (0..48).chain(64..112) {
-        let (settings, origin, own, ruled) = (
-            (n & 1 > 0, n & 2 > 0),
-            &origins[n / 4 % 4],
-            &own[n / 16 % 3],
-            n & 64 > 0,
-        );
-        let settings = Change::PutSettings(Settings {
-            private_pages_open: settings.0,
-            members_read_lineage: settings.1,
-            ..Settings::default()
-        });
-        let made = || {
-            vec![
-                page(
-                    "atom",
-                    "atom",
-                    with(own, serde_json::json!({ "source_slug": "in/mm" })),
-                    &[],
-                ),
-                page(
-                    "note",
-                    "note",
-                    with(own, serde_json::json!({ "derived_from": "in/mm" })),
-                    &[],
-                ),
-                page(
-                    "concept",
-                    "concept",
-                    serde_json::json!({ "visibility": "world", "synthesized_by": "cycle" }),
-                    &["atom"],
-                ),
-            ]
-        };
-        let mut changes = vec![settings, page("in/mm", "note", origin.clone(), &[])];
-        changes.extend(made());
-        if ruled {
-            changes.push(rule("r1", "in/", &["alice"]));
-        }
-        let ask = |changes: &[Change], what: &str| {
-            ["atom", "note", "concept"]
-                .map(|slug| who_reads(&dir(&format!("lineage-{what}-{slug}")), changes, slug))
-        };
-        let before = ask(&changes, "before");
-        read += before.iter().map(Vec::len).sum::<usize>();
-        // The middle one first: what it was made from has to count for the concept all the same.
-        let mut atom_first = changes.clone();
-        atom_first.push(Change::PurgePage { page: 2 });
-        assert_eq!(
-            who_reads(&dir("lineage-atom"), &atom_first, "concept"),
-            before[2],
-            "{changes:?}"
-        );
-        changes.push(Change::PurgePage { page: 1 });
-        assert_eq!(ask(&changes, "purged"), before, "{changes:?}");
-        changes.extend(made());
-        assert_eq!(ask(&changes, "again"), before, "{changes:?}");
-    }
-    assert!(read > 50, "control: {read} could be read");
-}
-
-/// Saving a synthesized page again, unchanged, while what it was made from is deleted, renamed or replaced under the same name.
-#[test]
-fn saving_a_page_again_forgets_nothing_it_was_made_from() {
-    let concept = || {
-        page(
-            "concept",
-            "concept",
-            serde_json::json!({ "visibility": "world", "synthesized_by": "cycle" }),
-            &["m"],
-        )
-    };
-    let gone = || Change::DeletePage {
-        source: "s".into(),
-        slug: "m".into(),
-        at: String::new(),
-    };
-    let made = || {
-        vec![
-            page(
-                "m",
-                "note",
-                serde_json::json!({ "readable_by": ["alice"] }),
-                &[],
-            ),
-            concept(),
-        ]
-    };
-    let cases = [
-        vec![gone()],
-        vec![
-            gone(),
-            page(
-                "m",
-                "note",
-                serde_json::json!({ "visibility": "world" }),
-                &[],
-            ),
-        ],
-        vec![Change::Rename {
-            source: "s".into(),
-            from: "m".into(),
-            to: "moved".into(),
-        }],
-    ];
-    for (i, case) in cases.into_iter().enumerate() {
-        let changes: Vec<_> = made().into_iter().chain(case).chain([concept()]).collect();
-        assert!(
-            who_reads(&dir(&format!("again-{i}")), &changes, "concept").is_empty(),
-            "case {i}"
-        );
-    }
-    // The control: made from an open page, everybody reads it.
-    assert_eq!(
-        who_reads(
-            &dir("again-open"),
-            &[
-                page(
-                    "m",
-                    "note",
-                    serde_json::json!({ "visibility": "world" }),
-                    &[]
-                ),
-                concept(),
-                gone(),
-                concept()
-            ],
-            "concept"
-        ),
-        ["alice", "bob", "nobody"]
-    );
-    let d = dir("again-purged");
-    let e = open(&d);
-    for c in made() {
-        e.commit(&c, None).unwrap();
-    }
-    e.commit(&Change::PurgePage { page: 1 }, None).unwrap();
-    e.commit(&concept(), None).unwrap();
-    assert!(
-        !e.store
-            .newest()
-            .readable(&Caller::member("bob"))
-            .unwrap()
-            .contains(2),
-        "it is still made from the purged page"
-    );
-    // To a page that was not made from it, a purged page is no different from one that never was.
-    let other = |from: &str| {
-        format!(
-            "{:?}",
-            e.commit(
-                &page(
-                    "other",
-                    "concept",
-                    serde_json::json!({ "visibility": "world", "synthesized_by": "cycle" }),
-                    &[from]
-                ),
-                None
-            )
-            .unwrap_err()
-        )
-    };
-    assert_eq!(other("m"), other("never").replace("never", "m"));
-}
-
-/// An importer may not know what an older version was made from. If the version says it was made from something, nobody else than the local command line reads it.
-#[test]
-fn a_version_put_in_without_its_origins_is_closed() {
-    let d = dir("imported-version");
-    let e = open(&d);
-    let c = e
-        .commit(
-            &page(
-                "c",
-                "note",
-                serde_json::json!({ "visibility": "world" }),
-                &[],
-            ),
-            None,
-        )
-        .unwrap()["page"]
-        .as_u64()
-        .unwrap();
-    let versions = [
-        ("note", serde_json::json!({ "visibility": "world" }), true),
-        (
-            "note",
-            serde_json::json!({ "visibility": "world", "derived_from": "m" }),
-            false,
-        ),
-        ("atom", serde_json::json!({ "visibility": "world" }), false),
-        (
-            "question",
-            serde_json::json!({ "visibility": "world" }),
-            false,
-        ),
-        // Whoever wrote it, a concept made from a page of an owner-only source is the owner's.
-        (
-            "concept",
-            serde_json::json!({ "visibility": "world" }),
-            false,
-        ),
-    ];
-    e.store
-        .write(redb::Durability::Immediate, |w| {
-            for (i, (kind, front, _)) in versions.iter().enumerate() {
-                w.put(
-                    c,
-                    i as u64 + 1,
-                    &Version {
-                        kind: (*kind).into(),
-                        frontmatter: front.clone(),
-                        ..Version::default()
-                    },
-                )?;
-            }
-            Ok(())
-        })
-        .unwrap();
-    let read = |who: &Caller| {
-        e.store
-            .snapshot()
-            .unwrap()
-            .read_versions(who, c)
-            .unwrap()
-            .iter()
-            .map(|v| v.0)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(read(&Caller::default()), [1]);
-    assert_eq!(read(&Caller::local()), [1, 2, 3, 4, 5]);
-    std::fs::remove_dir_all(&d).unwrap();
+fn open_again(dir: &Dir) -> gbrain_records::engine::Engine {
+    open(&dir.at("brain"))
 }

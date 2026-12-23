@@ -1,14 +1,19 @@
-//! The record store of the native engine: one encrypted row for each record, in redb, behind a log that confirms saves.
+//! The record store of the native engine: one row for each record in one redb file, behind a small log that confirms saves.
 //!
-//! - A checkpoint writes what changed since the last one, not the brain.
-//! - `access::Access::may_read` is the one place that decides who reads a page.
-//! - A purge erases a key, which makes the page unreadable in every copy of the rows. `keys` and `backup` say how the keys are kept.
+//! - Every page has a permanent number, and everything on it or about it goes by that number.
+//! - The owner decides who gets in, and whoever is in reads the sources he was given, except what is marked private.
+//!   What is on a page is read by whoever reads the page.
+//! - A purge removes a page's text and what the brain made from it. Earlier backups may still hold the text.
 #![forbid(unsafe_code)]
 
 pub mod access;
 pub mod backup;
+mod change;
 pub mod disk;
 pub mod engine;
-pub mod keys;
+mod facts;
+mod log;
+mod reads;
 pub mod rows;
+mod saved;
 pub mod store;

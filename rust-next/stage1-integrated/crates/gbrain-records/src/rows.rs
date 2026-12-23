@@ -1,6 +1,8 @@
-//! What the store holds. Every record is one row, encrypted with its owner's key.
+//! What the store holds, and every change it accepts.
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::collections::BTreeSet;
 
 pub trait Row: Serialize + DeserializeOwned {
     const KIND: u8;
@@ -15,49 +17,66 @@ macro_rules! rows {
     )*};
 }
 
+pub(crate) trait Kept: Row {
+    fn kept(&mut self) -> &mut Value;
+}
+macro_rules! kept {
+    ($($name:ty),*) => {$( impl Kept for $name { fn kept(&mut self) -> &mut Value { &mut self.kept } } )*};
+}
+kept!(Page, Version, Link, TimelineEntry, Take, Fact);
+
 fn blank<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
 
-// Who may read a page is in its `frontmatter`: `visibility`, `readable_by`, what it was made from. `owner_only` marks a page made from a source
-// that only the owner reads, and saving the page again doesn't change it.
-// Owned by a page: the owner number is the page's number, and purging the page erases all of them.
+// `uid` names the page on lists of purges. `frontmatter` says two things to the store: `visibility: private` that
+// it's for whoever owns it alone, and `quarantine` that it's junk.
+//
+// `taken_from` is for the brain's own jobs: every page whose words they read to write this page, fact, entry or take, also through another fact, link,
+// entry or take. The purge of one of those takes this away too: a page is deleted and gets `words_purged`, and then nothing brings it back. A person's
+// page leaves it out, whatever it says about where it is from.
+//
+// `kept` is what an import has no other place for. Nobody but the brain's owner gets it, because the store doesn't know what it is. A save that leaves it out keeps what was there.
+//
+// Owned by a page: the owner number is the page's number, and purging the page removes all of them.
 rows! {
-    1 Page { source: String, slug: String, kind: String, title: String, frontmatter: serde_json::Value, content_hash: String, revision: String,
-             trust: String, owner_only: bool, other_names: Vec<OtherName>, deleted_at: Option<String>, updated_lsn: u64, text_lsn: u64, versions: u64 }
+    1 Page { source: String, slug: String, kind: String, title: String, frontmatter: Value, content_hash: String, revision: String,
+             trust: String, other_names: Vec<OtherName>, deleted_at: Option<String>, updated_lsn: u64, text_lsn: u64, versions: u64,
+             uid: String, taken_from: Vec<Origin>, words_purged: bool, kept: Value }
     2 Body { truth: String, timeline: String }
     3 Chunk { text: String, source: String }
-    4 Version { revision: String, title: String, kind: String, frontmatter: serde_json::Value, content_hash: String, at: String, reason: String, truth: String, timeline: String,
-                made_from: Option<Vec<crate::access::MadeFrom>> }
-    5 Link { to: u64, kind: String, context: String, source: String, form: String, origin: u64, created_at: String }
-    6 TimelineEntry { date: String, source: String, summary: String, detail: String, created_at: String }
-    7 Take { claim: String, kind: String, holder: String, #[serde(serialize_with = "finite")] weight: f32, active: bool, created_at: String }
-    8 Alias { text: String, origin: String, case_sensitive: bool }
-    9 Identity { entity: String, #[serde(serialize_with = "finite")] confidence: f64, established_by: String, canonical: bool }
+    4 Version { revision: String, title: String, kind: String, frontmatter: Value, content_hash: String, at: String, reason: String,
+                truth: String, timeline: String, private: bool, kept: Value }
+    5 Link { to: u64, kind: String, context: String, source: String, form: String, created_at: String, past: bool, start: String, end: String,
+             stated_on: String, origin: u64, kept: Value }
+    6 TimelineEntry { date: String, source: String, summary: String, detail: String, created_at: String,
+                      event: String, taken_from: Vec<Origin>, event_page: u64, kept: Value }
+    7 Take { claim: String, kind: String, holder: String, #[serde(serialize_with = "finite")] weight: f32, active: bool, created_at: String,
+             since: String, until: String, replaced_by: u64, taken_from: Vec<Origin>, kept: Value }
 }
 
-// Each owns itself, so it can be erased alone.
+// Each owns itself, so it can be removed alone. `on` is the name of the page a fact is written on, and `page` its number. `subject` is what it is about,
+// `about_name` the name of that page if `subject` isn't it, and `about` its number. A number is 0 until there is such a page. It's private unless `visibility` is `world`.
 rows! {
-    20 Fact { source: String, page: u64, about: u64, subject: String, text: String, kind: String, visibility: String, #[serde(serialize_with = "finite")] confidence: f32, trust: String, written_by: String,
-              valid_from: String, valid_until: String, superseded_by: u64, created_at: String }
-    22 Gate { page: u64, target: String, hash: String, verdict: String, status: String, payload: serde_json::Value }
+    20 Fact { source: String, page: u64, about: u64, about_name: String, subject: String, text: String, kind: String, visibility: String,
+              #[serde(serialize_with = "finite")] confidence: f32, trust: String, written_by: String, valid_from: String, valid_until: String,
+              superseded_by: u64, created_at: String, on: String, taken_from: Vec<Origin>, expired_at: String, updated_lsn: u64,
+              kept: Value }
 }
 
-// One per save, in the order of the saves, under the key of the page or fact it wrote. Dropped once `answers_kept` newer changes exist.
+// One for each save that came with a request id. Dropped once `answers_kept` newer changes exist.
 rows! {
-    40 Request { payload_sha256: String, result: serde_json::Value }
+    40 Request { payload: String, result: Value }
 }
 
-// Who may read what. Owned by the store itself.
+// Who is in, and how far an import is, which is there only until it's done. Owned by the store itself. `email` and `groups` are for the host and for models, which know from them who the people are.
+// One who was removed stays, `disabled`. `sources` are those a member may read. Without it, that's every one that isn't `owner_only` and
+// belongs to nobody else. Pages of an `archived` source are in no list for search, whoever asks. `owners` are the members a source belongs to, in shipped GBrain's `access_member_sources`.
 rows! {
-    30 Member { id: String, email: String, groups: Vec<String>, disabled: bool, labelled_only: bool, audience: bool }
-    31 Rule { id: String, source: String, prefix: String, readable_by: Vec<String>, raw_only: bool }
-    32 Source { id: String, owner_only: bool, closed: Vec<String> }
-    33 Settings { owner: String, owner_reads_restricted: bool, members_read_lineage: bool, private_pages_open: bool, ignore_aliases: bool }
-    // Where a copy of the keys is kept, and how many purges it is known to have followed.
-    34 KeyCopy { path: String, purges: u64 }
-    // Who could read a purged page, under its number, while a page made from it is there.
-    35 Left { labels: Option<crate::access::Labels> }
+    30 Member { id: String, email: String, groups: Vec<String>, disabled: bool, sources: Option<BTreeSet<String>> }
+    32 Source { id: String, owner_only: bool, owners: Vec<String>, archived: bool }
+    33 Settings { owner: String }
+    34 Loading { text: String }
 }
 
 /// A name a page can also be found under: one it had before it was moved, or one given to it.
@@ -65,6 +84,16 @@ rows! {
 pub struct OtherName {
     pub slug: String,
     pub moved: bool,
+}
+
+/// A page something was made from, by its source and name. A fact that `stays` was only read there: it's hidden while that page is deleted, and is there
+/// again once it's purged.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Origin {
+    pub source: String,
+    pub slug: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stays: bool,
 }
 
 /// JSON has no infinity, so one would be saved as something that can't be read back.
@@ -79,15 +108,13 @@ fn finite<T: Copy + Into<f64> + Serialize, S: serde::Serializer>(
     }
 }
 
-/// Every change the store accepts, logged as one WAL record and applied as one transaction.
+/// Every change the store accepts. One is one record in the log and one transaction, wholly there or not at all.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Change {
-    /// A change asked for by a caller. Without this it is the brain's own, or the owner's at the brain's machine.
-    By {
-        caller: crate::access::Caller,
-        change: Box<Change>,
-    },
-    /// Creates the page, or replaces its text, links and entries. The replaced text becomes a version.
+    /// A change that comes from another copy of the notes. It is refused if it would bring back a text that was purged.
+    Import(Box<Change>),
+    /// Creates the page, or replaces its text, links and entries. The replaced text becomes a version. A private
+    /// page stays private, and a link to another source stays, because a save can't name one.
     PutPage {
         page: Page,
         body: Body,
@@ -106,7 +133,7 @@ pub enum Change {
     SetFields {
         source: String,
         slug: String,
-        fields: serde_json::Map<String, serde_json::Value>,
+        fields: serde_json::Map<String, Value>,
     },
     AddAlias {
         source: String,
@@ -118,17 +145,42 @@ pub enum Change {
         slug: String,
         at: String,
     },
-    /// Undoes a delete, if no other page has taken the name since.
+    /// Makes a private page or fact one that everybody who is in may read. Nothing else does: a save can only set the mark. It's for whoever
+    /// owns it, which the store can't check here: that's anybody who reads it while it's private.
+    LiftPrivate {
+        number: u64,
+    },
+    /// Undoes a delete, if no other page has taken the name since. A page with words of a purged one stays deleted. Written again, it's a new page.
     RestorePage {
         page: u64,
     },
     PurgePage {
         page: u64,
     },
+    /// Sets all takes of a page.
+    PutTakes {
+        source: String,
+        slug: String,
+        takes: Vec<Take>,
+    },
+    /// `page` is the page it is written on, `about` the page or the bare name it is about.
     PutFact {
         fact: Fact,
         page: Option<String>,
         about: Option<String>,
+    },
+    /// Saves a fact and ends the ones it replaces, together or not at all.
+    ReplaceFact {
+        fact: Fact,
+        page: Option<String>,
+        about: Option<String>,
+        replaces: Vec<u64>,
+        at: String,
+    },
+    /// The fact is no longer believed, and nothing replaced it. It stays readable as history.
+    EndFact {
+        fact: u64,
+        at: String,
     },
     WithdrawFact {
         source: String,
@@ -141,27 +193,46 @@ pub enum Change {
         text: String,
     },
     PutMember(Member),
-    PutRule(Rule),
-    DropRule {
-        source: String,
-        id: String,
-    },
     PutSource(Source),
     PutSettings(Settings),
 }
 
+/// One purge on a brain's list: of a page by its `uid`, or of a fact by hashes of its words and of whom it is about. It holds no text.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Purge {
+    pub uid: String,
+    pub at: u64,
+}
+
 impl Change {
-    pub fn is_purge(&self) -> bool {
+    /// What is asked for, wherever it comes from.
+    pub fn plain(&self) -> &Self {
         match self {
-            Self::By { change, .. } => change.is_purge(),
-            c => matches!(c, Self::PurgePage { .. } | Self::PurgeFact { .. }),
+            Self::Import(change) => change.plain(),
+            c => c,
         }
+    }
+    pub fn is_purge(&self) -> bool {
+        matches!(
+            self.plain(),
+            Self::PurgePage { .. } | Self::PurgeFact { .. }
+        )
     }
 }
 
-impl Link {
-    /// Names a page that a synthesized page was made from.
-    pub fn is_input(&self) -> bool {
-        self.source == "concept-provenance" && self.kind == "synthesized_from"
+impl Page {
+    pub fn is_private(&self) -> bool {
+        self.frontmatter["visibility"] == "private"
+    }
+}
+/// It can be private by itself, also if the page is open today.
+impl Version {
+    pub fn is_private(&self) -> bool {
+        self.private || self.frontmatter["visibility"] == "private"
+    }
+}
+impl Fact {
+    pub fn is_private(&self) -> bool {
+        self.visibility != "world"
     }
 }
