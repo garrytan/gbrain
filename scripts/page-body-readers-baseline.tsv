@@ -210,6 +210,7 @@ src/core/cycle/transcript-discovery.ts	discoverConversationPages	field	STREAM
 src/core/cycle/transcript-discovery.ts	discoverConversationPages	sql	STREAM	
 src/core/eligibility/fence-overlay.ts	loadFenceChunkOverlay	field	STREAM	
 src/core/eligibility/fence-overlay.ts	worldLinkContexts	field	INLINE	segmented from page: body never read, its link contexts are emptied for world-only callers (fail closed)
+src/core/eligibility/saved-claims.ts	savedClaimsOf	field	INLINE	get_page and fetch call it after a segmented page was served as a window or refused
 src/core/eligibility/scan.ts	SELECT	sql	STREAM	
 src/core/eligibility/scan.ts	assess	field	STREAM	
 src/core/embed-consent.ts	textWork	sql	META	

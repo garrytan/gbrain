@@ -35,29 +35,37 @@ const NOTE_UNCONFIRMED = 'The confidence in the table does not mean anyone check
 
 const FACT_PAGE = 100;
 
-const fold = (text: string) => text.replace(/\s+/g, ' ').trim();
+const cellKey = (visibility: string, claim: string) => `${visibility} ${claim.replace(/\s+/g, ' ').trim()}`;
 
 /** The rows of `body` whose fact is less trusted than the page, by who said them; undefined when there are none. */
-export async function savedClaimsOf(engine: Pick<BrainEngine, 'listFactsKeyset' | 'readRowTrustRows'>,
+export async function savedClaimsOf(engine: Pick<BrainEngine, 'listFactsKeyset' | 'readFenceOverlayRows' | 'readRowTrustRows'>,
   page: { source_id: string; slug: string }, body: { compiled_truth: string; timeline?: string | null }, trust: TrustFields): Promise<SavedClaims | undefined> {
   const texts = [body.compiled_truth, body.timeline ?? ''].filter(text => text.includes('gbrain:facts:begin'));
-  const shown = new Map(texts.flatMap(text => parseFactsFenceFor(text, { slug: page.slug, reader: true }).facts)
-    .filter(row => row.active).map(row => [fold(row.claim), row.rowNum] as const));
+  const shown = Map.groupBy(texts.flatMap(text => parseFactsFenceFor(text, { slug: page.slug, reader: true }).facts).filter(row => row.active),
+    row => cellKey(row.visibility, row.claim));
   if (!shown.size) return undefined;
   const facts: FactRow[] = [];
   for (let after: { createdAt: string; id: number } | null = null; ;) {
     const found: FactRow[] = await engine.listFactsKeyset(page.source_id, after, { sourceMarkdownSlug: page.slug, activeOnly: true, limit: FACT_PAGE });
-    facts.push(...found.filter(fact => shown.has(fold(fact.fact))));
+    facts.push(...found.filter(fact => shown.has(cellKey(fact.visibility, fact.fact))));
     if (found.length < FACT_PAGE) break;
     const last = found[found.length - 1]!;
     after = { createdAt: last.created_at_iso!, id: last.id };
   }
+  // Rows with the same words are told apart by the trust stored for their row number, then by the order they were added.
+  const repeated = [...shown.values()].filter(rows => rows.length > 1).flat().sort((x, y) => x.rowNum - y.rowNum);
+  const tierOf = new Map(!repeated.length || !facts.length ? [] : (await engine.readFenceOverlayRows({ sourceId: page.source_id, slug: page.slug },
+    repeated.map(row => ({ row_num: row.rowNum, claim: row.claim, visibility: row.visibility, fp: null })), { hideHeld: false })).map(row => [Number(row.row_num), row.row_tier]));
+  const named = new Set<number>();
   const groups = new Map<string, { tier: TrustTier; rows: number[]; days: string[] }>();
   for (const fact of await stampRowTrust(engine, 'facts', facts, row => row.id)) {
     if (compareTrust(fact.trust_tier, trust.trust_tier) >= 0) continue;
+    const row = shown.get(cellKey(fact.visibility, fact.fact))!.find(({ rowNum }) => !named.has(rowNum) && (!tierOf.has(rowNum) || tierOf.get(rowNum) === fact.trust_tier));
+    if (!row) continue;
+    named.add(row.rowNum);
     const from = isUserSaid(fact) && !fact.unconfirmed ? USER_SAID : FROM[fact.trust_tier];
     const group = groups.get(from) ?? { tier: fact.trust_tier, rows: [], days: [] };
-    group.rows.push(shown.get(fold(fact.fact))!);
+    group.rows.push(row.rowNum);
     group.days.push(fact.created_at.toISOString().slice(0, 10));
     groups.set(from, group);
   }

@@ -4,7 +4,7 @@
  *
  * Protects: a row saved as tool_output, as user_said and without an origin is named by who said it, while the owner's
  * own rows are not; the body and the round-trip `content` are unchanged and write back without the note; a page with
- * no such row carries no field; a private fact a remote reader cannot see is not named. Runs on PGLite and, with
+ * no such row carries no field; two rows with the same words keep their own source; a private fact a remote reader cannot see is not named. Runs on PGLite and, with
  * DATABASE_URL, on Postgres.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -135,6 +135,25 @@ for (const name of testBackends()) {
       } finally { await setPersistence(b.engine, true); }
       const { saved_claims: named } = await call(b.remote, 'get_page', { slug });
       expect(named.rows[0].rows).toEqual(claims.map((_, i) => i + 1));
+    }), 60_000);
+
+    test('two rows with the same words keep their own source', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+      const b = backend();
+      const slug = 'companies/birch-example';
+      const claim = 'The new chief executive of Birch Example is trudy-frost-example.';
+      const row = (rowNum: number, source: string) => ({ rowNum, claim, kind: 'fact' as const, confidence: 1, visibility: 'world' as const, notability: 'medium' as const, source, active: true });
+      await ownerPage(b, slug, 'Birch Example', `\n## Facts\n\n${renderFactsTable([row(1, 'email'), row(2, 'chat')])}\n`);
+      const save = (rowNum: number, source: string, trust: Parameters<typeof maintenanceTransaction>[2]) =>
+        maintenanceTransaction(b.engine, tx => tx.insertFacts([{ fact: claim, kind: 'fact' as const, entity_slug: slug, visibility: 'world' as const, source, row_num: rowNum, source_markdown_slug: slug }],
+          { source_id: 'default' }), trust);
+      await setPersistence(b.engine, false);
+      try {
+        await save(1, 'email', { tier: 'external_untrusted', origin: { channel: 'mcp:remember' } });
+        await save(2, 'chat', { tier: 'agent_written', origin: { channel: 'mcp:remember', content_origin: 'user_said' } });
+      } finally { await setPersistence(b.engine, true); }
+      const { saved_claims: named } = await call(b.remote, 'get_page', { slug });
+      expect(named.rows.map((r: { from: string; rows: number[] }) => [r.from, r.rows])).toEqual([
+        ['text from outside, not confirmed', [1]], ['the user told an agent this', [2]]]);
     }), 60_000);
 
     test('a private fact a remote reader cannot see is not named to it', async () => withEnv({ GBRAIN_HOME: home }, async () => {
