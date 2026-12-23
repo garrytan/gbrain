@@ -14,8 +14,10 @@ import { chat, configureGateway, resetGateway, thinkingOffOutputCap, THINKING_MO
 import { isNativeAnthropicAdaptiveOnly, thinkingOffControl } from '../../src/core/ai/thinking-off.ts';
 import { anthropic } from '../../src/core/ai/recipes/anthropic.ts';
 import { computeJudgeMaxTokens } from '../../src/core/brainstorm/judges.ts';
+import { resolveCrossModalSlotCallOptions } from '../../src/core/cross-modal-eval/runner.ts';
 import { DEFAULT_ALIASES, TIER_DEFAULTS } from '../../src/core/model-config.ts';
 import { canonicalLookup } from '../../src/core/model-pricing.ts';
+import { resolveTakesJudgeCallOptions } from '../../src/core/takes-quality-eval/runner.ts';
 
 const MODELS = ['claude-opus-5-6', 'claude-sonnet-5-6'];
 const ALWAYS_THINKS = /^claude-(?:opus|sonnet)-5-6/;
@@ -80,6 +82,14 @@ for (const model of MODELS) {
       expect(thinkingOffControl(`anthropic:${model}`)?.disables).toBe(false);
       expect(isNativeAnthropicAdaptiveOnly(`anthropic:${model}`)).toBe(true);
       expect(isNativeAnthropicAdaptiveOnly(`openrouter:anthropic/${model}`)).toBe(false);
+    });
+
+    test('both eval judge paths send adaptive thinking with room to think', () => {
+      for (const options of [resolveCrossModalSlotCallOptions(`anthropic:${model}`, 2000), resolveTakesJudgeCallOptions(`anthropic:${model}`, 2000)]) {
+        expect(options.thinking).toBeUndefined();
+        expect(options.providerOptions).toEqual({ anthropic: { thinking: { type: 'adaptive' }, effort: 'low' } });
+        expect([options.maxTokens, options.budgetedOutputTokens]).toEqual([4096, 4096]);
+      }
     });
 
     for (const type of ['disabled', 'between_tools']) {
