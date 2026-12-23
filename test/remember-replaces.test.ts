@@ -87,9 +87,11 @@ describe('remember replaces', () => {
     expect(missing.body.code ?? missing.body.error).toBe('not_found');
 
     const other = await remember('Alice Example plays piano.');
-    const dup = await remember('Alice Example plays piano.', { replaces: (await remember('Alice Example plays violin.')).body.id });
-    expect(JSON.stringify(dup.body)).toContain('replaces_duplicate');
-    expect(other.isError).toBe(false);
+    const violin = await remember('Alice Example plays violin.');
+    const already = await remember('Alice Example plays piano.', { replaces: violin.body.id });
+    expect(already.body).toMatchObject({ status: 'superseded', id: other.body.id, superseded_fact_id: violin.body.id });
+    expect(await factRow(violin.body.id)).toEqual({ expired: true, superseded_by: Number(other.body.id) });
+    expect(await factRow(other.body.id)).toEqual({ expired: false, superseded_by: null });
   });
 
   test('a remote caller cannot replace a private fact (not_found, no existence leak)', async () => {

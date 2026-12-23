@@ -271,7 +271,7 @@ describe('journaled memory publication, both engines', () => {
     }
   });
 
-  test('semantic supersession updates fence and index atomically without private-candidate leaks', async () => {
+  test('a named replacement updates fence and index atomically, and a close vector neither ends a fact nor leaks a private one', async () => {
     let providerCalls = 0;
     configureGateway({ embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: 1536,
       env: { OPENAI_API_KEY: 'sk-test-managed-memory' } });
@@ -292,7 +292,10 @@ describe('journaled memory publication, both engines', () => {
         expect(first.status).toBe('inserted');
         expect(first.degraded_dedup).toBeUndefined();
         expect(await engine.executeRaw('SELECT id FROM facts WHERE id=$1 AND embedding IS NOT NULL', [Number(first.id)])).toHaveLength(1);
-        const params = { fact: 'Left acme-example', provenance: 'test', entity: slug, request_id: randomUUID() };
+        const close = await submitRememberMutation(context(engine, true), { fact: 'Left acme-example in spring', provenance: 'test', entity: slug }, 30_000);
+        expect(close.status).toBe('inserted');
+        expect((close.similar_facts as Array<{ fact_id: string }>).map(f => f.fact_id)).toEqual([first.id as string]);
+        const params = { fact: 'Left acme-example', provenance: 'test', entity: slug, replaces: first.id, request_id: randomUUID() };
         const next = await submitRememberMutation(context(engine, true), params, 30_000);
         expect(next.status).toBe('superseded');
         // Every effect in the source settles, not only this page's: an earlier test's page keeps an embedding

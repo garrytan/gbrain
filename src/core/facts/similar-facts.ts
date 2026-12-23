@@ -29,7 +29,7 @@ function claimWords(fact: string, entitySlug: string): string {
 }
 
 export async function findSimilarFacts(sourceEngine: BrainEngine, saved: { id: number; sourceId: string; fact: string; entitySlug: string },
-  scope: Omit<FactPoolScope, 'sourceId' | 'sourceIds'>, opts: { slugPrefixes?: readonly string[] | null; exclude?: readonly number[] } = {}, clock?: ClaimPhaseClock): Promise<SimilarFact[]> {
+  scope: Omit<FactPoolScope, 'sourceId' | 'sourceIds'>, opts: { slugPrefixes?: readonly string[] | null; memberPage?: string | null } = {}, clock?: ClaimPhaseClock): Promise<SimilarFact[]> {
   try {
     const engine = boundedReads(sourceEngine, clock);
     const pool = { ...scope, sourceIds: [saved.sourceId] };
@@ -41,9 +41,10 @@ export async function findSimilarFacts(sourceEngine: BrainEngine, saved: { id: n
       depth: { keyword: POOL_DEPTH, cosine: POOL_DEPTH, entity: POOL_DEPTH }, cosineForAll: true, distinctiveTerms: true,
       filters: { entities: [{ sourceId: saved.sourceId, slug: saved.entitySlug }] }, resolvedEntity: { source_id: saved.sourceId, slug: saved.entitySlug },
     });
-    const skip = new Set([saved.id, ...(opts.exclude ?? [])]);
     const close = scoreFactCandidates(claim, found.candidates, found.terms, found.stems, found.literal)
-      .filter(s => (s.matched > 0 || s.cosine >= FACTS_ARM_COSINE_MIN) && !skip.has(s.candidate.id)
+      .filter(s => (s.matched > 0 || s.cosine >= FACTS_ARM_COSINE_MIN) && s.candidate.id !== saved.id
+        // A member's save replaces facts on its own member page only, so it hears of no other.
+        && (!opts.memberPage || s.candidate.source_markdown_slug === opts.memberPage)
         && (!opts.slugPrefixes || !s.candidate.source_markdown_slug || slugUnderBoundPrefixes(opts.slugPrefixes, s.candidate.source_markdown_slug)))
       .map(s => s.candidate);
     const current = await applySlotEnds(engine, pool, close, { activeOnly: true });

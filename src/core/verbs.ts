@@ -90,7 +90,7 @@ const remember: Operation = {
     },
     valid_from: {
       type: 'string',
-      description: 'Since when it is true (ISO).',
+      description: 'True since (ISO).',
     },
     entity: {
       type: 'string',
@@ -115,7 +115,7 @@ const remember: Operation = {
       description: 'world (default) or private (local CLI). Members: use share.',
       fullSurfaceOnly: true,
     },
-    replaces: { type: 'string', description: 'fact_id this ends, when both cannot be true now. Else both stay; reply: similar_facts.' },
+    replaces: { type: 'string', description: 'fact_id it ends (see similar_facts).' },
     claim_metric: { type: 'string', description: 'Typed claim metric, e.g. mrr (with claim_value).', fullSurfaceOnly: true },
     claim_value: { type: 'number', description: 'Typed claim value (finite number).', fullSurfaceOnly: true },
     claim_unit: { type: 'string', description: 'Typed claim unit, e.g. USD.', fullSurfaceOnly: true },
@@ -126,7 +126,7 @@ const remember: Operation = {
   mutating: true,
   scope: 'write',
   verb: true,
-  annotations: { title: 'remember (memory write)', destructiveHint: false, idempotentHint: true },
+  annotations: { title: 'Save a fact', destructiveHint: false, idempotentHint: true },
   handler: async (ctx, p) => {
     const [{ verbError }, { parseTtlParam }] = await Promise.all([import('./ops/contract.ts'), import('./ops/facts.ts')]);
     if (p.items !== undefined) {
@@ -294,7 +294,7 @@ const entity: Operation = {
   },
   scope: 'read',
   verb: true,
-  annotations: { title: 'entity (card lookup, zero LLM)', readOnlyHint: true },
+  annotations: { title: 'Entity card', readOnlyHint: true },
   handler: async (ctx, p) => {
     const { verbError } = await import('./ops/contract.ts');
     // #6723: resolve across the caller's readable sources (home first) unless source_id pins one.

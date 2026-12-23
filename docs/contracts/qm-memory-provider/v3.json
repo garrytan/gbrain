@@ -893,7 +893,7 @@
             },
             "expand": {
               "type": "boolean",
-              "description": "Default off; one LLM call, rarely helps."
+              "description": "Default off."
             },
             "detail": {
               "type": "string",

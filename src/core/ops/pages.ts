@@ -538,7 +538,7 @@ const list_pages: Operation = {
     },
     updated_after_slug: {
       type: 'string',
-      description: "Last row's slug (with updated_after).",
+      description: "Last row's slug.",
     },
     sort: {
       type: 'string', description: 'Default updated_desc.',

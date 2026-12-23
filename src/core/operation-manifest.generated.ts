@@ -13,7 +13,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
   {
     "name": "remember",
     "idempotent": true,
-    "outputRedaction": "no_stored_text",
+    "outputRedaction": "retrieval",
     "description": "Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. Branch on `status`; write_pending: poll get_write_request.",
     "callShape": "A valid call: {\"fact\": \"<one claim>\", \"entity\": \"<subject-slug>\", \"provenance\": \"<where you learned it, with the date>\"}; several: items: [{fact, entity, provenance}, ...]. provenance (where the fact came from) is required.",
     "params": {
@@ -49,7 +49,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "items": {
         "type": "array",
-        "description": "≤20 of {fact,entity,provenance,kind,ttl,visibility}",
+        "description": "≤20 of {fact,entity,provenance,kind,ttl,visibility,valid_from,replaces}",
         "items": {
           "type": "object"
         }
@@ -64,8 +64,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "valid_from": {
         "type": "string",
-        "description": "When true (ISO).",
-        "fullSurfaceOnly": true
+        "description": "True since (ISO)."
       },
       "entity": {
         "type": "string",
@@ -102,8 +101,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "replaces": {
         "type": "string",
-        "description": "fact_id this fact replaces (same entity, or none).",
-        "fullSurfaceOnly": true
+        "description": "fact_id it ends (see similar_facts)."
       },
       "claim_metric": {
         "type": "string",
@@ -140,7 +138,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "verb": true,
     "annotations": {
-      "title": "remember (memory write)",
+      "title": "Save a fact",
       "destructiveHint": false,
       "idempotentHint": true
     },
@@ -195,7 +193,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "read",
     "verb": true,
     "annotations": {
-      "title": "entity (card lookup, zero LLM)",
+      "title": "Entity card",
       "readOnlyHint": true
     },
     "cliHints": {
@@ -657,7 +655,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "updated_after_slug": {
         "type": "string",
-        "description": "Last row's slug (with updated_after)."
+        "description": "Last row's slug."
       },
       "sort": {
         "type": "string",
@@ -1781,7 +1779,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "expand": {
         "type": "boolean",
-        "description": "Default off; one LLM call, rarely helps."
+        "description": "Default off."
       },
       "detail": {
         "type": "string",
@@ -2624,7 +2622,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "direction": {
         "type": "string",
-        "description": "Remote default both.",
+        "description": "Default both.",
         "enum": [
           "in",
           "out",
@@ -8025,7 +8023,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "read",
     "verb": true,
     "annotations": {
-      "title": "recall (memory read)",
+      "title": "Recall facts",
       "readOnlyHint": true
     },
     "area": "memory-verbs",
@@ -8166,7 +8164,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "context-pack"
     },
     "annotations": {
-      "title": "context_pack (boundary bundle)",
+      "title": "Context pack",
       "readOnlyHint": true
     },
     "area": "memory-verbs",
@@ -8253,7 +8251,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "delta"
     },
     "annotations": {
-      "title": "delta (what changed since)",
+      "title": "What changed",
       "readOnlyHint": true
     },
     "area": "memory-verbs",

@@ -479,7 +479,7 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
     if (eligibility !== null && savedEntity !== null && response.replaced_by_caller !== true) {
       similar = await findSimilarFacts(ctx.engine, { id: savedId, sourceId: row.source_id, fact: intent.fact, entitySlug: savedEntity },
         { worldOnly: worldOnlyFacts(ctx.remote), excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote).catch(() => true), minTrust: eligibility.floor, suppressFlagged: eligibility.suppressFlagged },
-        { slugPrefixes: ctx.auth?.boundSlugPrefixes ?? row.authority.slugPrefixes ?? null }, clock);
+        { slugPrefixes: ctx.auth?.boundSlugPrefixes ?? row.authority.slugPrefixes ?? null, memberPage: intent.member_page === true ? row.slug : null }, clock);
     }
     const dupes = eligibility === null || !ctx.emitNotice ? [] : await findCrossEntityDuplicates(ctx.engine, {
       sourceId: row.source_id,
