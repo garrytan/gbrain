@@ -311,11 +311,11 @@ for (const backend of testBackends()) describe(`[${backend}] #11411: remember cr
       expect(rSame.status).toBe('duplicate');
       expect(same.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
 
-      // After forgetting the earlier copy, an unrelated save on another entity stays quiet.
+      // Once the earlier copy is forgotten, the same claim on another entity has nothing left to duplicate.
       await callOp(ctx, 'forget', { id: String(r1.id), reason: 'retired' });
       const afterForget = withNotices(ctx);
       const r3 = await callOp(afterForget.ctx, 'remember', {
-        fact: 'Uses light mode for print previews.',
+        fact: claim,
         entity: 'people/bob-example',
         kind: 'preference',
         provenance: 'session 3, 2026-12-10',
