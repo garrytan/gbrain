@@ -8,7 +8,7 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -194,4 +194,30 @@ describe('a waiting stdio serve opens the brain by itself', () => {
     expect(await waitFor(() => recovered(loser))).toBe(true);
     expect(await waitFor(() => pushedMemory().includes('Alice Example'))).toBe(true);
   }, 240_000);
+
+  test('the first session crashed and its write-ahead log is damaged: the waiting server leaves the log alone until a tool call asks', async () => {
+    const first = await openSession();
+    expect(await toolNames(first)).toContain('search');
+    const second = await openSession();
+    expect(await toolNames(second)).toEqual(['gbrain_status']);
+    const wal = join(brainDir(), 'pg_wal');
+    const segments = () => readdirSync(wal).filter(f => /^[0-9A-F]{24}$/.test(f)).map(f => `${f}:${statSync(join(wal, f)).size}`).sort();
+    process.kill(second.pid, 'SIGSTOP');
+    process.kill(first.pid, 'SIGKILL');
+    expect(await waitFor(() => !alive(first.pid), 10_000)).toBe(true);
+    for (const f of readdirSync(wal)) if (/^[0-9A-F]{24}$/.test(f)) truncateSync(join(wal, f), 1024);
+    const damaged = segments();
+    process.kill(second.pid, 'SIGCONT');
+
+    expect(await waitFor(() => second.stderr().includes('the brain is free but did not open'))).toBe(true);
+    await new Promise(r => setTimeout(r, 7_000));
+    expect(segments()).toEqual(damaged);
+    expect(recovered(second)).toBe(false);
+
+    await second.client.callTool({ name: 'gbrain_status', arguments: {} });
+    expect(await waitFor(() => recovered(second), 30_000)).toBe(true);
+    expect(segments()).not.toEqual(damaged);
+    const found = await second.client.callTool({ name: 'search', arguments: { query: 'Alice Example' } });
+    expect(JSON.stringify(found)).toContain('alice-example');
+  }, 180_000);
 });

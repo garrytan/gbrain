@@ -15,12 +15,14 @@
  *
  * Dependency-light on purpose: server.ts imports it on every boot.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { renderAction, toAgentError, toolErrorResult, type Action, type Decision, type RenderContext, type ToolResultShape } from '../core/agent-output.ts';
-import { isEngineDegraded } from '../core/degraded-marker.ts';
+import { isEngineDegraded, reopenUnasked } from '../core/degraded-marker.ts';
 import { opError } from '../core/ops/contract.ts';
 import { configPath, gbrainPath, loadConfig, type GBrainConfig } from '../core/config.ts';
-import { inspectLockHolder, peekLock } from '../core/pglite-lock.ts';
+import { installPgliteCreateGuard } from '../core/pglite-create-guard.ts';
+import { inspectLockHolder, peekLock, pgliteLockDirFor } from '../core/pglite-lock.ts';
 import { inspectPgliteDatabasePath } from '../core/pglite-path-guard.ts';
 import { HANDS_OFF_BRAIN_FILES, readRepairFailedMarker, type RepairFailedMarker } from '../core/pglite-repair.ts';
 import { engineGraduatedFor, graduationHandoffRequested, graduationStatusReason, hostPgliteDataDir } from '../core/persistence/graduation-serve-guard.ts';
@@ -437,37 +439,61 @@ async function sharedServerWaits(): Promise<boolean> {
  * Open the brain without a tool call once the process holding it lets go, so
  * a second agent session gets its pushed memory back. Only `lock_held` is
  * watched: a brain that is missing or damaged, or a config that changed, may
- * be in the middle of a repair or a copy, and waits for a tool call. While
- * the brain is held a tick only reads files and tries the lock without
- * waiting; an open that fails for another reason is logged once and ends the
+ * be in the middle of a repair or a copy, and waits for a tool call. Nobody
+ * asked for this open, so it opens only the folder it saw held: never one put
+ * there since (a restore, an unmounted drive's empty mount point), checked
+ * again under the brain's lock; and it never resets a damaged write-ahead log.
+ * While the brain is held a tick only reads files; an open that fails for another reason is logged once and ends the
  * watching. `opening` wraps the open: the server counts it like a request, so
  * a client that leaves meanwhile waits for it as for a tool call's.
  */
 export function watchForRelease(
-  engine: { getConfig(key: string): Promise<unknown> }, state: StatusModeState,
+  engine: unknown, state: StatusModeState,
   opts: { isShuttingDown: () => boolean; opening?: (open: () => Promise<unknown>) => Promise<unknown>; intervalMs?: number; log?: (line: string) => void },
 ): { stop(): void } {
   const log = opts.log ?? ((line: string) => { process.stderr.write(`${line}\n`); });
   const opening = opts.opening ?? (open => open());
   const startedUnreadable = state.reason === 'config_unreadable';
-  let brain: string | undefined;
+  let brain: { path: string; folder: string } | undefined;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
   const done = () => stopped || opts.isShuttingDown() || !isEngineDegraded(engine);
 
+  const folderAt = (path: string): string | null => {
+    try {
+      const st = statSync(path);
+      return existsSync(join(path, 'PG_VERSION')) ? `${st.dev}:${st.ino}` : null;
+    } catch { // silent-read-ok: no folder there, so nothing to open
+      return null;
+    }
+  };
+  const noteHeldBrain = (): void => {
+    const path = state.reason === 'lock_held' ? state.brain_path?.trim() : undefined;
+    const folder = path && !brain ? folderAt(path) : null;
+    if (path && folder) brain = { path, folder };
+  };
+  noteHeldBrain();
+
   const tick = async (): Promise<void> => {
     if (state.reason !== 'lock_held') return;
-    brain ??= state.brain_path?.trim();
+    noteHeldBrain();
     const probed = probeStatus();
     if (probed) { Object.assign(state, probed); return; }
-    if (!brain || hostPgliteDataDir() !== brain || graduationHandoffRequested() || await sharedServerWaits() || done()) return;
+    if (!brain || hostPgliteDataDir() !== brain.path || folderAt(brain.path) !== brain.folder || graduationHandoffRequested() || await sharedServerWaits() || done()) return;
+    const { path, folder } = brain;
+    const lockDir = pgliteLockDirFor(path);
+    const removeGuard = installPgliteCreateGuard(locked => {
+      if (join(locked, '.gbrain-lock') === lockDir && folderAt(path) !== folder) throw opError('serve_status_only', `The brain at ${path} was moved or replaced.`, 'Call gbrain_status.');
+    });
     try {
-      await opening(() => engine.getConfig('version'));
+      await opening(() => reopenUnasked(engine));
     } catch (e) {
       const code = (e as { code?: unknown } | null)?.code;
       if (!isEngineDegraded(engine) || code === 'pglite_busy' || code === 'serve_status_only') return;
       Object.assign(state, { lock_owner: undefined }, initialStatusState('brain_unopenable'));
       log(`[gbrain-serve] the brain is free but did not open: ${(e instanceof Error ? e.message : String(e)).split('\n')[0]}`);
+    } finally {
+      removeGuard();
     }
   };
   const schedule = (): void => {

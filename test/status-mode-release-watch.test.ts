@@ -6,10 +6,11 @@
  * test/serve-status-self-recovery.serial.test.ts.
  */
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEGRADED_STATE } from '../src/core/degraded-marker.ts';
+import { DEGRADED_REOPEN, DEGRADED_STATE } from '../src/core/degraded-marker.ts';
+import { runPgliteCreateGuard } from '../src/core/pglite-create-guard.ts';
 import { initialStatusState, statusPayload, watchForRelease } from '../src/mcp/status-mode.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -29,11 +30,12 @@ async function waiting(run: (h: {
     const hold = () => { mkdirSync(lockDir, { recursive: true }); writeFileSync(join(lockDir, 'lock'), JSON.stringify({ pid: process.ppid, subcommand: 'serve', argv: ['gbrain', 'serve'] })); };
     mkdirSync(join(home, '.gbrain'), { recursive: true });
     mkdirSync(brain);
+    writeFileSync(join(brain, 'PG_VERSION'), '17\n');
     setConfig(brain);
     hold();
     let live = false, opens = 0, opening = 0, shuttingDown = false;
     let open = async () => {};
-    const engine = { [DEGRADED_STATE]: () => !live, getConfig: async () => { opens++; await open(); live = true; return null; } };
+    const engine = { [DEGRADED_STATE]: () => !live, [DEGRADED_REOPEN]: async () => { opens++; await open(); live = true; } };
     const logs: string[] = [];
     const state = initialStatusState('lock_held');
     expect(state.reason).toBe('lock_held');
@@ -87,11 +89,54 @@ describe('watchForRelease', () => {
     });
   });
 
+  test('an empty folder left where the brain was (an unmounted drive) is not opened; the brain is, once it is back', async () => {
+    await waiting(async h => {
+      h.release();
+      renameSync(h.brain, `${h.brain}.unmounted`);
+      mkdirSync(h.brain);
+      await settle();
+      expect(h.opens()).toBe(0);
+      rmSync(h.brain, { recursive: true });
+      renameSync(`${h.brain}.unmounted`, h.brain);
+      await settle();
+      expect(h.opens()).toBe(1);
+      expect(h.logs).toEqual([]);
+    });
+  });
+
+  test('a brain replaced at the same path is left to a tool call, also when that happens while the open waits for the lock', async () => {
+    const replace = (brain: string) => {
+      renameSync(brain, `${brain}.old`);
+      mkdirSync(brain);
+      writeFileSync(join(brain, 'PG_VERSION'), '17\n');
+    };
+    await waiting(async h => {
+      h.release();
+      replace(h.brain);
+      await settle();
+      expect(h.opens()).toBe(0);
+    });
+    await waiting(async h => {
+      h.onOpen(async () => {
+        expect(() => runPgliteCreateGuard(realpathSync(h.brain))).not.toThrow();
+        replace(h.brain);
+        runPgliteCreateGuard(realpathSync(h.brain));
+      });
+      h.release();
+      await settle();
+      expect(h.opens()).toBe(1);
+      expect(h.state.reason).toBe('lock_held');
+      expect(h.logs).toEqual([]);
+      expect(() => runPgliteCreateGuard(realpathSync(h.brain))).not.toThrow();
+    });
+  });
+
   test('a config that names another brain is left to a tool call', async () => {
     await waiting(async h => {
       await settle();
       const other = `${h.brain}-other`;
       mkdirSync(other);
+      writeFileSync(join(other, 'PG_VERSION'), '17\n');
       h.setConfig(other);
       h.release();
       await settle();

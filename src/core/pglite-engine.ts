@@ -1101,7 +1101,7 @@ export class PGLiteEngine implements BrainEngine {
     try {
       if (isLeafSymlink) throw { name: 'ErrnoError', errno: 20 }; // Emscripten NODEFS rejects leaf symlinks (ENOTDIR); fail closed before PGlite.create() with no async swap window
       this._db = this._attachDatabase(await preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir, loadDataDir, ...embedded })));
-      if (canonicalDir) this._savedConfig = { ...config, database_path: canonicalDir };
+      if (canonicalDir) this._savedConfig = { ...config, database_path: canonicalDir, pglite_wal_repair: undefined };
       // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'
       // created_at, and persistence_brain.brain_id into the tar. Re-pin the
       // runtime zone, stamp created_at = now(), and roll a fresh brain_id so
@@ -1147,7 +1147,7 @@ export class PGLiteEngine implements BrainEngine {
       // shutdown — repairable in place. The seam NEVER throws (its failure
       // modes fold into `ctx`), so every non-repaired path still funnels
       // through the single lock-release-then-throw site below.
-      if (verdict === 'wasm-abort') {
+      if (verdict === 'wasm-abort' && config.pglite_wal_repair !== false) {
         if (!dataDir) {
           ctx = { repair: 'in-memory' };
         } else {

@@ -9,7 +9,7 @@ import { describe, expect, it } from 'bun:test';
 
 import { DegradedRecoveredRetryError, createDegradedEngine } from '../src/core/degraded-engine.ts';
 import { poolHealthSnapshot } from '../src/core/postgres-engine/pool-stats.ts';
-import { degradedLastError, isEngineDegraded, onEngineRecovered } from '../src/core/degraded-marker.ts';
+import { degradedLastError, isEngineDegraded, onEngineRecovered, reopenUnasked } from '../src/core/degraded-marker.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 
 function fakeLiveEngine(): BrainEngine {
@@ -168,6 +168,43 @@ describe('createDegradedEngine', () => {
       now: () => Date.now(),
     });
     await (engine as unknown as { disconnect: () => Promise<void> }).disconnect();
+    expect(attempts).toBe(0);
+  });
+
+  it('reopenUnasked tells the reconnect that no call asked, and waits for the attempt past the caller cap', async () => {
+    const reasons: unknown[] = [];
+    let fail = true;
+    let now = 0;
+    const engine = createDegradedEngine({
+      initialError: boom('startup down'),
+      reconnect: async (why) => { reasons.push(why); await Bun.sleep(60); if (fail) throw boom('still down'); return fakeLiveEngine(); },
+      callerWaitMs: 5,
+      now: () => now,
+    });
+    await expect(reopenUnasked(engine)).rejects.toThrow('still down');
+    await expect(reopenUnasked(engine)).rejects.toThrow('still down');
+    expect(reasons).toEqual([{ unasked: true }]);
+    now = 5_000;
+    await expect((engine as unknown as { getStats: () => Promise<unknown> }).getStats()).rejects.toThrow('still down');
+    await Bun.sleep(120);
+    expect(reasons).toEqual([{ unasked: true }, {}]);
+    now = 10_000;
+    fail = false;
+    await reopenUnasked(engine);
+    expect(isEngineDegraded(engine)).toBe(false);
+  });
+
+  it('with disconnectAwaitsOpen, no reconnect starts after disconnect', async () => {
+    let attempts = 0;
+    const engine = createDegradedEngine({
+      initialError: boom('startup down'),
+      reconnect: async () => { attempts++; return fakeLiveEngine(); },
+      minIntervalMs: 0,
+      disconnectAwaitsOpen: true,
+    });
+    await (engine as unknown as { disconnect: () => Promise<void> }).disconnect();
+    await expect((engine as unknown as { getStats: () => Promise<unknown> }).getStats()).rejects.toThrow('startup down');
+    await expect(reopenUnasked(engine)).rejects.toThrow('startup down');
     expect(attempts).toBe(0);
   });
 

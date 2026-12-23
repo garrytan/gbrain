@@ -929,11 +929,12 @@ var init_pglite_path_inspect = __esm(() => {
 });
 
 // src/core/degraded-marker.ts
-var DEGRADED_STATE, DEGRADED_ON_RECOVER, DEGRADED_LAST_ERROR;
+var DEGRADED_STATE, DEGRADED_ON_RECOVER, DEGRADED_LAST_ERROR, DEGRADED_REOPEN;
 var init_degraded_marker = __esm(() => {
   DEGRADED_STATE = Symbol.for("gbrain.degraded.state");
   DEGRADED_ON_RECOVER = Symbol.for("gbrain.degraded.onRecover");
   DEGRADED_LAST_ERROR = Symbol.for("gbrain.degraded.lastError");
+  DEGRADED_REOPEN = Symbol.for("gbrain.degraded.reopen");
 });
 
 // src/core/engine-root.ts
