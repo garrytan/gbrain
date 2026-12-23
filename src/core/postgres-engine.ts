@@ -497,7 +497,7 @@ export class PostgresEngine implements BrainEngine {
   /** The database URL this engine connected with; the warm CLI socket binds its identity to it (src/core/cli-socket/server.ts). */
   get connectedDatabaseUrl(): string | undefined { return this._savedConfig?.database_url; }
   get sql(): ReturnType<typeof postgres> {
-    if (this._sql) return this._sql;
+    this.home.assertReached(); if (this._sql) return this._sql;
     // issue #1678: an instance-pool engine whose _sql went null (a mid-process
     // disconnect/reconnect, or a reaped socket) must NOT fall through to the
     // module singleton — that singleton was never connected on a worker, so
@@ -514,7 +514,7 @@ export class PostgresEngine implements BrainEngine {
         'Transient — the operation reconnects and retries. If it persists, check pooler/Supavisor health.',
       );
     }
-    this.home.assertReached(); return assertSameAddress(this._savedConfig, db.getConnection());
+    return assertSameAddress(this._savedConfig, db.getConnection());
   }
   /**
    * Engine-sql executor over the CURRENT connection (EO1): a fresh adapter on
@@ -760,10 +760,10 @@ export class PostgresEngine implements BrainEngine {
   }
   // Lifecycle
   async connect(given: EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager; workerOf?: BrainEngine }): Promise<void> {
-    const { database_url: url, poolSize, pool_max, parentConnectionManager, workerOf } = given; // one value per setting, also an inherited one
-    const config = { ...given, database_url: url, poolSize, pool_max, parentConnectionManager, workerOf }; const parent = (workerOf as PostgresEngine | undefined)?._savedConfig;
-    const at = { ...rememberedAddress(poolSize && parent?.database_url === url ? parent : config), ...(url && poolSize && isEmbeddedEngine(this) ? settingsConnectionOptions(url) : {}) };
-    return this.home.connect(() => url ? routeFor(config, at) : db.singletonRoute(), () => this.open(config, at));
+    let config = given; let at: Record<string, unknown> = {};
+    return this.home.connect(() => { const { database_url: url, poolSize, pool_max, parentConnectionManager, workerOf } = given; // one value per setting, also an inherited one
+      config = { ...given, database_url: url, poolSize, pool_max, parentConnectionManager, workerOf }; const parent = (workerOf as PostgresEngine | undefined)?._savedConfig;
+      at = { ...rememberedAddress(poolSize && parent?.database_url === url ? parent : config), ...(url && poolSize && isEmbeddedEngine(this) ? settingsConnectionOptions(url) : {}) }; return url ? routeFor(config, at) : db.singletonRoute(); }, () => this.open(config, at));
   }
   private async open(config: Parameters<PostgresEngine['connect']>[0], at: Record<string, unknown>): Promise<void> {
     this.vectorIterativeScan = undefined; this.keywordStatementTimeout = undefined; invalidateVectorBoundedFallback(this); const url = config.database_url;

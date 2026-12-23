@@ -12,36 +12,6 @@ export type Place = Record<string, unknown>;
  */
 const kept = new Map<string, { place: Place; beside: Map<string, Place> }>();
 
-type Env = Record<string, string | undefined>;
-
-/**
- * Variables the driver reads for the parts an address leaves out. Once gbrain has read them for a connection it no
- * longer sets them from its own `.env` file, so any later change is the program's. What the file still adds is kept in
- * `late`, for addresses that never connected.
- */
-const PLACE_VARIABLES = ['PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGUSERNAME'];
-const late = new Map<string, string>();
-let placeRead = false;
-
-/** Whether `key` from gbrain's `.env` file came too late for `process.env`. The first value stays, as it would there. */
-export function keepLateVariable(key: string, value: string): boolean {
-  if (!placeRead || !PLACE_VARIABLES.includes(key)) return false;
-  if (!late.has(key)) late.set(key, value);
-  return true;
-}
-
-export function __forgetLateVariablesForTests(): void {
-  late.clear();
-  placeRead = false;
-}
-
-/** Where the driver goes with `env` and the variables the `.env` file added late. The driver prefers PGUSERNAME to PGUSER, so either one in `env` settles the user. */
-function placeWithLate(now: () => Pool, env: Env): Place {
-  const added = [...late].filter(([key]) => !(key in env) && !(key.startsWith('PGUSER') && ('PGUSER' in env || 'PGUSERNAME' in env)));
-  Object.assign(env, Object.fromEntries(added));
-  try { return addressOf(now()); } finally { for (const [key] of added) delete env[key]; }
-}
-
 const NAMES_A_PLACE = ['host', 'hostname', 'port', 'path', 'database', 'db', 'user', 'username'];
 
 /**
@@ -93,18 +63,15 @@ export function atKeptAddress<T extends Record<string, unknown>>(url: string, op
 const namesAPlace = (opts: Record<string, unknown>): boolean => NAMES_A_PLACE.some(name => opts[name]);
 
 /**
- * `opts` for a connection opened from its address alone; `now` opens it with the PG variables in `env`. If the address
- * already connected in this process and leads somewhere else now, a program changed a variable. It's unclear which brain
- * is meant, so neither is opened.
+ * `opts` for a connection opened from its address alone; `now` opens it with the PG variables as they are. If the
+ * address already connected in this process and leads somewhere else now, it's unclear which brain is meant, so neither
+ * is opened.
  */
-export function atUnchangedAddress<T extends Record<string, unknown>>(url: string, opts: T, now: () => Pool, env: Env): T {
-  placeRead = true;
-  if (namesAPlace(opts)) return opts;
-  const place = kept.get(addressKey(url))?.place;
-  if (!place) return late.size ? { ...opts, ...placeWithLate(now, env) } : opts;
-  const same = (other: Place) => JSON.stringify(other) === JSON.stringify(place);
+export function atUnchangedAddress<T extends Record<string, unknown>>(url: string, opts: T, now: () => Pool): T {
+  const place = namesAPlace(opts) ? undefined : kept.get(addressKey(url))?.place;
+  if (!place) return opts;
   const today = addressOf(now());
-  if (!same(today) && !same(placeWithLate(now, env))) throw addressChangedError(place, today);
+  if (JSON.stringify(today) !== JSON.stringify(place)) throw addressChangedError(place, today);
   return { ...opts, ...place };
 }
 

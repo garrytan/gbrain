@@ -13,7 +13,6 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import * as db from '../../src/core/db.ts';
 import { loadGbrainEnvFile } from '../../src/core/gbrain-env-file.ts';
-import { __forgetLateVariablesForTests } from '../../src/core/pg-address.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { runCli } from '../helpers/cli-spawn.ts';
@@ -276,7 +275,7 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
   }), 60_000);
 
   for (const [name, poolSize] of [['a named brain', 2], ['the main connection', undefined]] as const) {
-    test(`${name} closed and opened again: refused when a program changed PGDATABASE, the same database when gbrain's .env set it`, () => asOwnComputer(async () => {
+    test(`${name} closed and opened again: refused while PGDATABASE names another database, the same database after that`, () => asOwnComputer(async () => {
       const teamName = new URL(teamUrl).pathname.slice(1);
       const ownName = new URL(ownUrl).pathname.slice(1);
       await admin.unsafe(`CREATE ROLE ${teamName} LOGIN SUPERUSER PASSWORD 'example'`);
@@ -293,7 +292,9 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
           await expect(withEnv({ PGDATABASE: ownName }, () => again.connect(open))).rejects.toThrow('Database connection address mismatch');
           writeFileSync(join(root, '.env'), `PGDATABASE=${ownName}\n`);
           loadGbrainEnvFile(() => root);
-          expect(process.env.PGDATABASE).toBeUndefined();
+          expect(process.env.PGDATABASE).toBe(ownName);
+          await expect(again.connect(open)).rejects.toThrow('Database connection address mismatch');
+          delete process.env.PGDATABASE;
           await again.connect(open);
           try {
             const imported = notes(join(root, 'notes'), 'imported', 4);
@@ -306,7 +307,6 @@ describeDb('parallel import and sync beside another PostgreSQL brain', () => {
           }
         });
       } finally {
-        __forgetLateVariablesForTests();
         await admin.unsafe(`DROP ROLE ${teamName}`);
       }
     }), 180_000);

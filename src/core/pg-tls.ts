@@ -166,7 +166,7 @@ const AS_WRITTEN = Object.defineProperty({}, GBRAIN_PG_TLS_META, { value: {} });
  */
 export function withPgTls<T extends Record<string, unknown>>(url: string, given: T, env: Env = processEnv()): T {
   if ((given as GeneratedTlsMeta)[GBRAIN_PG_TLS_META]) return given;
-  const opts = atUnchangedAddress(url, given, () => postgres(url, withPgTls(url, AS_WRITTEN)), processEnv());
+  const opts = atUnchangedAddress(url, given, () => postgres(url, withPgTls(url, AS_WRITTEN)));
   if ((opts.ssl as GeneratedTlsMeta | undefined)?.[GBRAIN_PG_TLS_META]
     || typeof opts.ssl_for_host === 'function') return opts;
   const parsed = postgres.parseSecurityOptions(opts, urlQuery(url), env);

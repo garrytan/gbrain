@@ -48,7 +48,7 @@ export class EngineHome {
 
   async connect(leadsTo: () => string | null, open: () => Promise<void>): Promise<void> {
     const before = this.given;
-    this.given = true;
+    this.given = true; // also when leadsTo throws
     const route = leadsTo();
     this.given = before || route !== null;
     this.assertLeadsHere(route);
@@ -65,10 +65,10 @@ export class EngineHome {
     }
   }
 
-  /** An engine that was given an address and never reached it has no database, so it doesn't use the main connection either. */
+  /** An engine has no database until its first connect has finished: neither the main connection nor its own unchecked one. */
   assertReached(): void {
     if (this.reached || !this.given) return;
-    throw new GBrainError('No database connection', 'this engine has not connected to the address it was given', 'Fix the error that connect() reported, then connect again');
+    throw new GBrainError('No database connection', 'the first connect() of this engine has not finished, or it failed', 'Wait for connect(). If it failed, fix the error it reported, then connect again');
   }
 
   assertLeadsHere(route: string | null): void {
