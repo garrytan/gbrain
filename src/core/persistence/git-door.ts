@@ -535,7 +535,7 @@ async function syncIndex(session: GitSession, root: string, prefix: string, inde
 
 /**
  * Runs `edit` on a copy of the index while holding Git's own index lock, and puts the copy in place of the index when it
- * returns true. '' when that went through or `edit` had nothing to change; otherwise why the index is as it was.
+ * returns true and the copy was written anew. '' when that went through or nothing was to change; otherwise why the index is as it was.
  */
 export async function rewriteIndex(session: GitSession, index: string, edit: (copy: string, lock: string) => Promise<boolean>): Promise<string> {
   let held = false, fd: number | null = null;
@@ -551,8 +551,9 @@ export async function rewriteIndex(session: GitSession, index: string, edit: (co
     if (!held) return `Unable to create '${lock}': File exists; another git process holds the index lock${reclaimed === true ? '' : ` (not reclaimed: ${reclaimed})`}`;
     sweepIndexCopies(index);
     // Git never rewrites an index in place (it writes <file>.lock and renames it), so a hard link is a safe copy.
-    if (existsSync(index)) try { linkSync(index, copy); } catch { copyFileSync(index, copy); }
-    if (!await edit(copy, lock)) return '';
+    let linked = false;
+    if (existsSync(index)) try { linkSync(index, copy); linked = true; } catch { copyFileSync(index, copy); }
+    if (!await edit(copy, lock) || linked && statSync(copy).ino === statSync(index).ino) return '';
     const open = fd!;
     fd = null;
     indexCommitIo.close(open);

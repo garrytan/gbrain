@@ -593,6 +593,7 @@ async function resolveLintContentSanity(
     }
   }
 
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- makes the lint target absolute for a containment check only; nothing is opened from it
   if (unread || !sharedEngine && !asked) readOnly = isInsideManagedClonesDir(resolve(dir)) ? 'url_clone' : unread ? 'unread' : null;
 
   // Operator literals: always attempt to load (cheap FS read; missing

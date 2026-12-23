@@ -70,8 +70,8 @@ export interface GitEffectOwner {
 export interface GitSession { root: string; hooks: string; signal?: AbortSignal; timeoutMs: number; owner?: GitEffectOwner; indexFile?: string;
   /** GST-2128: puts back the index entries a step staged; withSession runs it when the work throws. */
   undoStaging?: () => Promise<void>;
-  /** #13794: the blob ids this step's `git add` can stage, by path below `root` (`noteStaging`); any other entry is another writer's. */
-  staging?: Map<string, Set<string>> }
+  /** #13794: per path below `root`, the file this step's `git add` read (its sha256) and the blob ids that gives; any other index entry is another writer's (`stagedHere`). */
+  staging?: Map<string, { content: string; oids: Set<string> }> }
 
 /** #7759: no global --literal-pathspecs (Git would export it to every hook and child); pathspecs pass through literalPathspecs. */
 const gitArgs = (session: GitSession, args: string[]) =>
@@ -173,20 +173,31 @@ export const INDEX_LOCK_GRACE_FOR_TESTS = INDEX_LOCK_GRACE_MS;
 
 type GitOutcome = { git: string; reason?: string; push?: string };
 
-/**
- * #13794: records what `git add` is about to stage for `paths`: each file's blob id through its filters, and of its plain
- * bytes (Git skips a line-ending conversion for a file it already tracks unconverted). Read before the add, so nothing
- * another writer stages afterwards can be taken for it.
- */
-async function noteStaging(session: GitSession, paths: string[]): Promise<void> {
-  const files = paths.filter(path => existsSync(join(session.root, path)));
-  if (!files.length) return;
-  const staging = session.staging ??= new Map<string, Set<string>>();
-  for (const filters of [[], ['--no-filters']]) {
-    const hashed = await git(session, ['hash-object', ...filters, '--', ...files]);
-    if (hashed.code !== 0) continue;
-    hashed.stdout.split('\n').filter(Boolean).forEach((oid, i) => { staging.set(files[i]!, (staging.get(files[i]!) ?? new Set()).add(oid)); });
+/** This checkout's index file, resolved through Git so a linked worktree's own is found. */
+async function indexPath(session: GitSession): Promise<string> {
+  const located = await git(session, ['rev-parse', '--git-path', 'index']);
+  if (located.code !== 0) throw gitFailure('Cannot locate the canonical Git index.', 'git rev-parse --git-path index failed.');
+  return resolvePath(session.root, located.stdout.replace(/\n$/, ''));
+}
+
+/** #13794: notes the files `git add` is about to read, so that nothing another writer stages afterwards is taken for this step's. */
+function noteStaging(session: GitSession, paths: string[]): void {
+  for (const path of paths) {
+    const [sha1, sha256] = (['sha1', 'sha256'] as const).map(format => fileDigests(join(session.root, path), format)?.split(' '));
+    if (!sha1 || !sha256 || sha1[0] !== sha256[0]) continue;
+    (session.staging ??= new Map()).set(path, { content: sha1[0]!, oids: new Set([...session.staging.get(path)?.oids ?? [], sha1[1]!, sha256[1]!]) });
   }
+}
+
+/** Whether this step staged `oid` at `path`. A blob a clean filter or line-ending conversion made is known while the file still has the content `git add` read. */
+async function stagedHere(session: GitSession, path: string, oid: string): Promise<boolean> {
+  const noted = session.staging?.get(path);
+  if (!noted) return false;
+  if (!noted.oids.has(oid)) {
+    const hashed = await git(session, ['hash-object', '--', path]);
+    if (hashed.code === 0 && fileDigests(join(session.root, path), 'sha1')?.split(' ')[0] === noted.content) noted.oids.add(hashed.stdout.trim());
+  }
+  return noted.oids.has(oid);
 }
 
 /**
@@ -203,7 +214,7 @@ async function stageTarget(session: GitSession, relativePath: string): Promise<{
   if (changed.code !== 0) throw gitFailure('Cannot inspect the canonical Git target.', `git status failed for ${relativePath}.`);
   if (changed.stdout.trim()) {
     if (tracked.code === 0 || existsSync(path)) {
-      await noteStaging(session, [relativePath]);
+      noteStaging(session, [relativePath]);
       const add = await git(session, ['add', '-A', '--', ...literalPathspecs([relativePath])]);
       if (add.code !== 0) throw gitFailure('Cannot stage the canonical Git target.', `git add failed for ${relativePath}.`);
     }
@@ -570,11 +581,11 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
       const stage = async (paths: string[]) => {
         const kept = paths.filter(path => tracked.has(path)), fresh = paths.filter(path => !tracked.has(path));
         const runs = [...(kept.length ? [['add', '-u', '--', ...literalPathspecs(kept)]] : []), ...(fresh.length ? [['add', '-A', '--', ...literalPathspecs(fresh)]] : [])];
+        noteStaging(session, paths);
         for (const args of runs) { const out = await git(session, args); if (out.code !== 0) return out; }
         return null;
       };
       let addable = [...new Set(staged)];
-      await noteStaging(session, addable);
       if (await stage(addable)) {
         const refused = new Map<string, OperationError>();
         for (const path of addable) {
@@ -683,7 +694,7 @@ async function indexSnapshot(session: GitSession, paths: string[]): Promise<Inde
  * failed. `git add` already staged them in the checkout's shared index, and a parked effect that leaves them there makes
  * every later commit-push naming that folder refuse `commit_prestaged_paths`. Only entries that changed and still differ
  * from HEAD are rewritten, so a commit that landed before its step failed is never reversed in the index. #13794: an entry
- * another writer staged in the meantime stays: only a blob this step staged (`noteStaging`) is taken back, compared and
+ * another writer staged in the meantime stays: only an entry this step staged (`stagedHere`) is taken back, compared and
  * written under Git's index lock. A rewritten entry gets its assume-unchanged or skip-worktree flag back. It runs without
  * the session's abort signal, since an aborted step is one it has to clean up after. Best effort: a failure here never
  * hides the step's own; false when the index could not be rewritten.
@@ -691,10 +702,8 @@ async function indexSnapshot(session: GitSession, paths: string[]): Promise<Inde
 async function restoreIndex(session: GitSession, prefix: string, paths: string[], before: IndexSnapshot | 'HEAD'): Promise<boolean> {
   try {
     const own: GitSession = { ...session, signal: undefined };
-    const located = await git(own, ['rev-parse', '--git-path', 'index']);
-    if (located.code !== 0) return false;
     const { rewriteIndex } = await import('./git-door.ts');
-    return await rewriteIndex(own, resolvePath(own.root, located.stdout.replace(/\n$/, '')), async copy => {
+    return await rewriteIndex(own, await indexPath(own), async copy => {
       const held: GitSession = { ...own, indexFile: copy };
       const now = await indexSnapshot(held, paths);
       const local = (path: string) => path.startsWith(prefix) ? path.slice(prefix.length) : path;
@@ -705,8 +714,9 @@ async function restoreIndex(session: GitSession, prefix: string, paths: string[]
         return [record.slice(record.indexOf('\t') + 1), `${mode} ${oid} 0`] as const;
       }));
       const target = before === 'HEAD' ? { entries: head, flagged: now.flagged } : before;
-      const staged = (path: string) => now.entries.get(path) !== head.get(path)
-        && (!now.entries.has(path) || !!session.staging?.get(local(path))?.has(now.entries.get(path)!.split(' ')[1]!));
+      const foreign = new Set<string>();
+      for (const [path, entry] of now.entries) if (!await stagedHere(own, local(path), entry.split(' ')[1]!)) foreign.add(path);
+      const staged = (path: string) => now.entries.get(path) !== head.get(path) && !foreign.has(path);
       const wanted = new Set(paths);
       const added = [...now.entries.keys()].filter(path => !target.entries.has(path) && staged(path));
       // An entry gone from the index comes back only for a file gone from disk, as the group's own removals are: a file
@@ -779,6 +789,8 @@ async function effectCommit(session: GitSession, root: string, prefix: string, s
   const format = await git(session, ['rev-parse', '--show-object-format']);
   const staged = await indexed();
   if (format.code !== 0 || !staged) return failed;
+  // While the files still are what `git add` read, so that a cleanup after they changed knows this step's entries.
+  for (const [path, entry] of staged) await stagedHere(session, path, entry.oid);
   if ([...staged.values()].some(entry => entry.stage !== '0') || paths.some(path => staged.has(path) !== existsSync(join(root, path)))) return failed;
   const base = await committed(baseline);
   if (!base) return failed;

@@ -208,7 +208,7 @@ const stagedBy = async (b: CoalescingBrain, repo: Repo, path: string) => {
 test('another writer stages the same file right after gbrain staged it, and the next step fails: that entry stays', () => fixture.withBrain('pglite', async b => {
   const repo = fixture.makeRepo(b.home, 'brain'), path = `${pageSlug(1)}.md`, file = join(repo.root, path);
   await Bun.write(file, pageContent(1));
-  await withGitWrapper(b, repo, path, `  *" add "*) "$real" "$@" || exit $?; once added && theirs; exit 0 ;;\n  *" diff --cached "*) exit 128 ;;`, async () => {
+  await withGitWrapper(b, repo, path, `  *" diff --cached "*) once added && theirs; exit 128 ;;`, async () => {
     await expect(commitGitTargets(repo.root, [path])).rejects.toMatchObject({ code: 'git_unavailable' });
   });
   expect(existsSync(join(b.home, 'added'))).toBe(true);
