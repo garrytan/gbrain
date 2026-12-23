@@ -599,15 +599,15 @@ for (const kind of testBackends()) {
       /** Every reply the member gets for one claim: the save, its replay, its receipt, a replace onto the claim, that replace's replay and receipt. */
       const replies = async (suffix: string) => {
         const saveId = randomUUID();
-        const [save] = await withoutOwnSimilar([await h.remember('alice', claim + suffix, { request_id: saveId })]);
-        const replay = await h.remember('alice', claim + suffix, { request_id: saveId });
+        const [save, replay] = await withoutOwnSimilar([await h.remember('alice', claim + suffix, { request_id: saveId }),
+          await h.remember('alice', claim + suffix, { request_id: saveId })]);
         const receipt = await h.call('alice', 'get_write_request', { request_id: saveId });
         const old = await h.remember('alice', 'Acme keeps a draft replay note canaryreplayold' + suffix);
         const replaceId = randomUUID();
         const replace = await h.remember('alice', claim + suffix + ' revised', { replaces: String(old.json.id), request_id: replaceId });
         const replaceReplay = await h.remember('alice', claim + suffix + ' revised', { replaces: String(old.json.id), request_id: replaceId });
         const replaceReceipt = await h.call('alice', 'get_write_request', { request_id: replaceId });
-        const all = { save: save!, replay, receipt, replace, replaceReplay, replaceReceipt };
+        const all = { save: save!, replay: replay!, receipt, replace, replaceReplay, replaceReceipt };
         for (const [name, reply] of Object.entries(all)) expect([name, reply.text.includes('canaryreplay')]).toEqual([name, false]);
         // Also replaced: the superseded fact's id, and the background embedding effect's progress (a timing, not an answer).
         return Object.fromEntries(Object.entries(all).map(([name, reply]) => [name, normalized(reply.text)
