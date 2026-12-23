@@ -1756,6 +1756,52 @@ for (const backend of testBackends()) {
         expect(await withCallerAccess(bobAccess, () => callOp('file_list', srcB, { slug: crossSlug }, true))).toEqual([]);
         await expect(withCallerAccess(bobAccess, () => callOp('file_url', srcB, { storage_path: boundPath }, true))).rejects.toThrow(/File not found/);
 
+        // Reverse move with a legacy unmarked ({}) upload occupying B's OWN path (and NO file row on A):
+        // SQL 3-valued NULL in NOT (... AND f.metadata->>'storage_origin' = 'image_import') must not drop the row.
+        const legSlug = `notes/legacy-rev-${tag}.png`;
+        const legMoved = `notes/legacy-rev-moved-${tag}.png`;
+        const { sourceId: legSrcA } = await setupManagedSource({
+          [`${legSlug}.md`]: '---\ntype: note\ntitle: Restricting A\nreadable_by: [alice-example]\n---\n# A\n',
+        });
+        const { sourceId: legSrcB, root: legRootB } = await setupManagedSource({
+          [legSlug]: pngWithTag(`legacy-rev-b-${tag}`),
+        });
+        expect((await performManagedSync(engine, { sourceId: legSrcA, noPull: true })).status).toBe('first_sync');
+        expect((await performManagedSync(engine, { sourceId: legSrcB, noPull: true })).status).toBe('first_sync');
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await executeRawJsonb(
+          engine,
+          'UPDATE pages SET frontmatter = frontmatter || $3::jsonb WHERE source_id = $1 AND slug = $2',
+          [legSrcB, legSlug],
+          [{ readable_by: ['bob-example'] }],
+        );
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        const legSnapB = (await engine.readPageSnapshot(legSlug, { sourceId: legSrcB, includeDeleted: true }))!;
+        await engine.executeRaw(
+          "UPDATE op_checkpoints SET completed_keys = jsonb_set(completed_keys, '{0,revision}', to_jsonb($2::text)) WHERE op = 'sync-import-provenance' AND (completed_keys->0->>'page_id')::bigint = $1",
+          [legSnapB.page.id, legSnapB.revision],
+        );
+        // Simulate a legacy unmarked {} upload occupying B's own path (and put matching bytes in local storage).
+        const legUploadBytes = pngWithTag(`legacy-rev-upload-${tag}`);
+        mkdirSync(join(storageDir, legSlug, '..'), { recursive: true });
+        writeFileSync(join(storageDir, legSlug), legUploadBytes);
+        await executeRawJsonb(
+          engine,
+          'UPDATE files SET content_hash = $3, size_bytes = $4, metadata = $5::jsonb WHERE source_id = $1 AND storage_path = $2',
+          [legSrcB, legSlug, sha(legUploadBytes), legUploadBytes.length],
+          [{}],
+        );
+        // Before rename, Bob cannot see B's legacy upload because legSrcA's restricted note shares legSlug.
+        expect(await withCallerAccess(bobAccess, () => callOp('file_list', legSrcB, { slug: legSlug }, true))).toEqual([]);
+        await expect(withCallerAccess(bobAccess, () => callOp('file_url', legSrcB, { storage_path: legSlug }, true))).rejects.toThrow(/File not found/);
+        // Attempt moving B off legSlug: must be refused so the retained legacy {} upload stays protected by legSrcA.
+        git(legRootB, 'mv', legSlug, legMoved);
+        commit(legRootB, 'attempt moving source B with legacy {} upload at own path off shared slug');
+        const legSync = await performManagedSync(engine, { sourceId: legSrcB, noPull: true });
+        expect(legSync.status).toBe('blocked_by_failures');
+        expect(await engine.getPage(legSlug, { sourceId: legSrcB })).not.toBeNull();
+        expect(await withCallerAccess(bobAccess, () => callOp('file_list', legSrcB, { slug: legSlug }, true))).toEqual([]);
+        await expect(withCallerAccess(bobAccess, () => callOp('file_url', legSrcB, { storage_path: legSlug }, true))).rejects.toThrow(/File not found/);
       }), 240_000);
 
     test('renaming a private image with a derived_from dependent note is refused so the note stays hidden', () =>

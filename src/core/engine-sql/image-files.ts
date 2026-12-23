@@ -372,11 +372,11 @@ export async function hasExposedForeignSlugAttachments(
                 f.page_id = mp.id
                 OR (f.page_id IS NULL AND f.page_slug = $2 AND (f.source_id = $1 OR f.source_id IS NULL))
               )
-                AND NOT (
+                AND (
                   f.source_id = $1
                   AND jsonb_typeof(f.metadata) = 'object'
                   AND f.metadata->>'storage' IS NULL
-                  AND f.metadata->>'storage_origin' = 'image_import'
+                  AND COALESCE(f.metadata->>'storage_origin', '') = 'image_import'
                   AND (
                     f.page_id = mp.id
                     OR (f.page_id IS NULL AND f.page_slug = $2 AND lower(f.storage_path) = lower($2))
@@ -385,7 +385,7 @@ export async function hasExposedForeignSlugAttachments(
                     lower(f.storage_path) = lower($2)
                     OR (mp.source_path IS NOT NULL AND lower(f.storage_path) = lower(mp.source_path))
                   )
-                )
+                ) IS NOT TRUE
            )
       )
     ) AS exposed`,
