@@ -141,10 +141,11 @@ describe('createPrivateRepo', () => {
     // WITHOUT --push — nothing leaves this machine before the privacy verify [G8].
     expect(calls).toContainEqual(['gh', 'repo', 'create', 'test-agent-workspace-2', '--private', '--source', ws]);
     // Privacy verify hit the API for the created repo…
-    expect(calls).toContainEqual(['gh', 'api', 'repos/alice/test-agent-workspace-2', '--jq', '.private']);
+    expect(calls).toContainEqual(['gh', 'api', 'repos/alice/test-agent-workspace-2', '--jq', '.private', '--hostname', 'github.com']);
     // …and the first push ran only AFTER the verify passed (create → verify → push).
-    const verifyIdx = calls.findIndex((c) => c.join(' ') === `gh api repos/alice/test-agent-workspace-2 --jq .private`);
+    const verifyIdx = calls.findIndex((c) => c.join(' ') === `gh api repos/alice/test-agent-workspace-2 --jq .private --hostname github.com`);
     const pushIdx = calls.findIndex((c) => c.join(' ') === `git -C ${ws} push -u origin main --no-follow-tags --recurse-submodules=no`);
+    expect(verifyIdx).toBeGreaterThan(-1);
     expect(pushIdx).toBeGreaterThan(verifyIdx);
 
     // GITHUB.md placeholder replaced with the real URL.
@@ -177,7 +178,7 @@ describe('createPrivateRepo', () => {
     expect(calls).toContainEqual(['git', '-C', ws, 'push', '-u', 'origin', 'main', '--no-follow-tags', '--recurse-submodules=no']);
 
     const joined = calls.map((c) => c.join(' '));
-    const verifyIdx = joined.indexOf('gh api repos/alice/test-agent-workspace-2 --jq .private');
+    const verifyIdx = joined.indexOf('gh api repos/alice/test-agent-workspace-2 --jq .private --hostname github.com');
     const commitIdx = joined.indexOf(`git -C ${ws} commit -m gbrain: bootstrap workspace`);
     const pushIdx = joined.indexOf(`git -C ${ws} push -u origin main --no-follow-tags --recurse-submodules=no`);
     expect(commitIdx).toBeGreaterThan(verifyIdx); // create → verify → commit → push
@@ -309,7 +310,7 @@ describe('createPrivateRepo', () => {
     expect(result.name).toBe('test-agent-workspace-2');
     expect(calls.some((c) => c.join(' ').includes('repo create'))).toBe(false);
     // Privacy still verified on the re-run (couldn't-verify would refuse).
-    expect(calls).toContainEqual(['gh', 'api', 'repos/alice/test-agent-workspace-2', '--jq', '.private']);
+    expect(calls).toContainEqual(['gh', 'api', 'repos/alice/test-agent-workspace-2', '--jq', '.private', '--hostname', 'github.com']);
     // Remote already has content → no re-push.
     expect(calls.some((c) => c.join(' ').includes('push -u origin'))).toBe(false);
   });

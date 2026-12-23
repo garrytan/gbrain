@@ -594,7 +594,8 @@ function deriveBrainId(created: OpsSourceRow, localPath: string): string {
 //   5  blocked (secrets / tracked deny-glob / the commits it would push) or refused (unverified remote)
 //   1  pull conflict / push failure / other error
 
-async function runPush(engine: BrainEngine, args: string[]): Promise<void> {
+/** `engine` is null for `--path`, which reads no brain: the hooks' detached push must work where none exists (#13412). */
+export async function runPush(engine: BrainEngine | null, args: string[]): Promise<void> {
   let id: string | undefined;
   let path: string | undefined;
   let branch: string | undefined;
@@ -616,7 +617,7 @@ async function runPush(engine: BrainEngine, args: string[]): Promise<void> {
     process.exit(2);
   }
 
-  if ((!id && !path) || (id && path) || (scanTimeout !== undefined && !/^[1-9]\d{0,5}$/.test(scanTimeout))) {
+  if ((!id && !path) || (id && path) || (id && !engine) || (scanTimeout !== undefined && !/^[1-9]\d{0,5}$/.test(scanTimeout))) {
     console.error('Usage: gbrain sources push [<id> | --path <dir>] [--branch <b>] [--message <m>] [--allow-unverified-remote] [--scan-timeout <seconds>] [--json]');
     process.exit(2);
   }
@@ -624,7 +625,7 @@ async function runPush(engine: BrainEngine, args: string[]): Promise<void> {
   let dir = path;
   let pullStrategy: 'rebase' | 'merge' = 'rebase';
   if (id) {
-    const src = await fetchSource(engine, id);
+    const src = await fetchSource(engine!, id);
     if (!src) {
       console.error(`Source "${id}" not found.`);
       process.exit(4);

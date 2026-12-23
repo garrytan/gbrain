@@ -163,7 +163,7 @@ function ghVersionAtLeast(v: readonly [number, number, number], min: readonly [n
 
 /** The authenticated gh login, or null when it cannot be read/parsed. */
 async function fetchAuthedLogin(runner: ExecRunner): Promise<string | null> {
-  const res = await runner(['gh', 'api', 'user']);
+  const res = await runner(['gh', 'api', 'user', '--hostname', 'github.com']);
   if (res.code !== 0) return null;
   try {
     const parsed = JSON.parse(res.stdout) as { login?: unknown };
@@ -175,7 +175,7 @@ async function fetchAuthedLogin(runner: ExecRunner): Promise<string | null> {
 
 /** The authed gh user's login + id. Throws GH_AUTH (exit 2) on failure. */
 async function resolveGhIdentity(runner: ExecRunner): Promise<{ login: string; userId: number | string }> {
-  const userRes = await runner(['gh', 'api', 'user']);
+  const userRes = await runner(['gh', 'api', 'user', '--hostname', 'github.com']);
   if (userRes.code !== 0) {
     throw new BootstrapError(
       'GH_AUTH',
@@ -289,7 +289,7 @@ async function verifyRepoPrivate(runner: ExecRunner, owner: string, name: string
       { details: { owner, name, login } },
     );
   }
-  const res = await runner(['gh', 'api', `repos/${owner}/${name}`, '--jq', '.private']);
+  const res = await runner(['gh', 'api', `repos/${owner}/${name}`, '--jq', '.private', '--hostname', 'github.com']);
   if (res.code !== 0) {
     // Classify the failure so the operator gets the REAL fix: a sandbox
     // egress proxy blocking REST for a repo not attached to the session is a
@@ -508,10 +508,9 @@ async function currentBranch(runner: ExecRunner, workspaceDir: string): Promise<
  * [FIX4/G8] Bind the just-verified privacy result to the ACTUAL push target.
  * A concurrent `git remote set-url origin …` between verify and push could
  * redirect content elsewhere; re-read origin and refuse unless it still parses
- * to the owner/name we verified private. Checks BOTH the fetch URL and the push
- * URL (`remote.origin.pushurl`) — `git push` uses the push URL when set, so a
- * verified-private fetch URL paired with a foreign/public push URL would
- * otherwise leak the workspace.
+ * to the owner/name we verified private. Checks the fetch URL and every
+ * push URL — a verified-private fetch URL paired with a foreign/public push URL
+ * would otherwise leak the workspace.
  */
 async function assertOriginMatches(
   runner: ExecRunner,
@@ -532,23 +531,24 @@ async function assertOriginMatches(
       { details: { which: 'fetch', expected: `${owner}/${name}`, actual: fetchUrl } },
     );
   }
-  // Push URL: `git push` uses `remote.origin.pushurl` when set, so a verified
-  // fetch URL + a foreign push URL would leak. Read the config key directly (no
-  // dash-flag): unset → exit != 0 → `git push` falls back to the fetch URL
-  // (already validated). Only a DISTINCT, configured push URL is a refusal.
-  const pushRes = await runner(['git', '-C', workspaceDir, 'config', 'remote.origin.pushurl']);
-  const pushUrl = pushRes.code === 0 ? pushRes.stdout.trim() : '';
-  if (pushUrl) {
-    const pushParsed = parseGithubRemote(pushUrl);
-    if (!pushParsed || pushParsed.owner !== owner || pushParsed.name !== name) {
-      throw new BootstrapError(
-        'ORIGIN_EXISTS',
-        `origin push URL resolves to ${pushUrl}, not the verified-private ${owner}/${name} — refusing to push. ` +
-          'A separate push URL (remote.origin.pushurl) points elsewhere; clear that config key ' +
-          'and re-run `gbrain bootstrap repo`.',
-        { details: { which: 'push', expected: `${owner}/${name}`, actual: pushUrl } },
-      );
-    }
+  // Push URLs: every address `git push origin` would use (all push URLs,
+  // `pushInsteadOf` applied) must be the same repository. Git prints at least one.
+  const pushRes = await runner(['git', '-C', workspaceDir, 'remote', 'get-url', '--push', '--all', 'origin']);
+  const pushUrls = pushRes.stdout.split('\n').map((u) => u.trim()).filter(Boolean);
+  const elsewhere = pushRes.code !== 0
+    ? '(could not be read)'
+    : pushUrls.find((u) => {
+      const parsed = parseGithubRemote(u);
+      return !parsed || parsed.owner !== owner || parsed.name !== name;
+    });
+  if (elsewhere) {
+    throw new BootstrapError(
+      'ORIGIN_EXISTS',
+      `origin push URL resolves to ${elsewhere}, not the verified-private ${owner}/${name} — refusing to push. ` +
+        'A separate push URL (remote.origin.pushurl) or a pushInsteadOf rule points elsewhere; list them with ' +
+        '`git remote get-url --push --all origin`, clear that config key and re-run `gbrain bootstrap repo`.',
+      { details: { which: 'push', expected: `${owner}/${name}`, actual: elsewhere } },
+    );
   }
 }
 

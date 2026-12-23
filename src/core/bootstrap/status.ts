@@ -141,7 +141,7 @@ export function probeOriginVisibility(origin: string): OriginVisibility {
     // env: process.env — Bun's execFileSync otherwise resolves the binary
     // against the STARTUP env snapshot, making PATH-shimmed test fakes (and
     // any runtime PATH change) invisible (the workspace-push.ts precedent).
-    const out = execFileSync('gh', ['api', `repos/${ownerRepo}`, '--jq', '.private'], {
+    const out = execFileSync('gh', ['api', `repos/${ownerRepo}`, '--jq', '.private', '--hostname', 'github.com'], {
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 5_000,
       env: process.env,
