@@ -1343,7 +1343,7 @@ async function runPhaseSync(
     const pullFailedPartial = result.status === 'partial' && result.reason === 'pull_failed';
     const behindOtherHostPartial = result.status === 'partial' && result.reason === 'behind_other_host';
     const unreadablePartial = result.status === 'partial' && result.reason === 'unreadable_paths';
-    const pullBlock = pullFailedPartial && sourceId ? await urlClonePullBlock(engine, sourceId) : null;
+    const behindOtherHostPullFailed = behindOtherHostPartial && result.pullFailed === true; const pullBlock = (pullFailedPartial || behindOtherHostPullFailed) && sourceId ? await urlClonePullBlock(engine, sourceId) : null;
     // Untracked-gap fix: uncommitted working-tree drift (files invisible to
     // commit-driven sync) surfaces as 'warn', not a clean 'ok +0' — a nightly
     // cycle over a dirty vault otherwise reports convergence it never achieved.
@@ -1353,7 +1353,7 @@ async function runPhaseSync(
     const uncommittedNote = uncommittedTotal > 0
       ? `; ${uncommittedTotal} uncommitted file(s) invisible to commit-driven sync — commit them or set sync.include_working_tree=true`
       : '';
-    const upstreamRefresh: UpstreamRefresh = !pull ? 'not_requested' : managedPullSkipped ? 'skipped_managed' : pullFailedPartial ? 'failed' : 'pulled';
+    const upstreamRefresh: UpstreamRefresh = !pull ? 'not_requested' : managedPullSkipped ? 'skipped_managed' : (pullFailedPartial || behindOtherHostPullFailed) ? 'failed' : 'pulled';
     const warning = managedPullSkipped ? managedPullWarning(sourceId ?? 'default', brainDir) : undefined;
     const upstreamNote = warning ? `; upstream not refreshed (${warning.code}): ${warning.fix} (${warning.docs})` : '';
     return {
