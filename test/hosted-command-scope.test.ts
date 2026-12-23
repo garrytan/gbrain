@@ -45,7 +45,12 @@ test('settings and directory are the caller\'s in the scope, and this process\'s
     const { command, printed } = hosted({ env: { GBRAIN_EXAMPLE: 'shell' } });
     let later!: () => unknown;
     const seen = await withHostedCommand(command, async () => {
-      later = AsyncResource.bind(() => [process.env.GBRAIN_EXAMPLE, process.cwd()]);
+      later = AsyncResource.bind(() => {
+        process.env.GBRAIN_EXAMPLE = 'too late';
+        process.env.GBRAIN_SET_LATE = 'yes';
+        delete process.env.OPENAI_API_KEY;
+        return [process.env.GBRAIN_EXAMPLE, process.cwd()];
+      });
       process.env.GBRAIN_SET_HERE = 'yes';
       process.stdout.write('to the caller');
       return { example: process.env.GBRAIN_EXAMPLE, mass: process.env.GBRAIN_ALLOW_MASS_RECONCILE, has: 'GBRAIN_ALLOW_MASS_RECONCILE' in process.env, listed: Object.keys(process.env).includes('GBRAIN_ALLOW_MASS_RECONCILE'),
@@ -56,6 +61,7 @@ test('settings and directory are the caller\'s in the scope, and this process\'s
     expect([process.env.GBRAIN_EXAMPLE, process.env.GBRAIN_ALLOW_MASS_RECONCILE, process.env.GBRAIN_SET_HERE, process.cwd()]).toEqual(['serve', '1', undefined, own]);
     command.settle(0);
     expect(later()).toEqual(['serve', own]);
+    expect([process.env.GBRAIN_EXAMPLE, process.env.GBRAIN_SET_LATE, process.env.OPENAI_API_KEY]).toEqual(['serve', undefined, 'example-key']);
   });
 });
 

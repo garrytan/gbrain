@@ -132,12 +132,14 @@ function installHostedProcess(): void {
   const exit = process.exit, write = process.stdout.write, env = process.env, cwd = process.cwd;
   const active = (): HostedCommand | undefined => { const command = store.getStore(); return command?.settled ? undefined : command; };
   const settings = (): NodeJS.ProcessEnv => active()?.env ?? env;
+  /** A change never reaches this process, also from work a finished command left behind. */
+  const changed = (): NodeJS.ProcessEnv => store.getStore()?.env ?? env;
   process.env = new Proxy(env, {
     get: (_, key) => Reflect.get(settings(), key),
-    set: (_, key, value) => Reflect.set(settings(), key, active() ? String(value) : value),
+    set: (_, key, value) => Reflect.set(changed(), key, store.getStore() ? String(value) : value),
     has: (_, key) => Reflect.has(settings(), key),
-    deleteProperty: (_, key) => Reflect.deleteProperty(settings(), key),
-    defineProperty: (_, key, descriptor) => Reflect.defineProperty(settings(), key, descriptor),
+    deleteProperty: (_, key) => Reflect.deleteProperty(changed(), key),
+    defineProperty: (_, key, descriptor) => Reflect.defineProperty(changed(), key, descriptor),
     ownKeys: () => Reflect.ownKeys(settings()),
     getOwnPropertyDescriptor: (_, key) => Reflect.getOwnPropertyDescriptor(settings(), key),
   });
