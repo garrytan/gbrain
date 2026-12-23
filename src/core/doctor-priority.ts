@@ -40,9 +40,11 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   'publication_refusals', 'segmented_tiling', 'strict_facts_outside_git', 'sync_overwritten_db_edits', 'sync_rows_behind_checkpoint',
   'uncommitted_sync_deletions',
   // Hard outage: the brain cannot connect, migrate, serve, write, sync or run its workers until someone acts.
-  'connection', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'extract_health', 'global_maintenance_stalled',
+  'claimed_folder_sync', 'connection', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'extract_health', 'global_maintenance_stalled',
   'legacy_job_authority', 'managed_guard_schema_drift', 'managed_sync_blocked', 'managed_sync_not_moving', 'minions_migration', 'pages_upsert_arbiter',
   'runtime_build_skew', 'schema_missing_tables', 'schema_version', 'wedged_queue', 'worker_oom_loop',
+  // Child safety: an alert or request from a child's device never reached the parent.
+  'relay_parent_cards',
   // Money: a paid loop that keeps spending until it is stopped.
   'dream_paid_loop',
 ]);
@@ -78,7 +80,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'extraction_input_truncated', 'extractor_facts_expired', 'fact_admission_floors', 'fact_bulk_dates',
   'fact_take_vectors', 'facts_drain', 'facts_embedding_width_consistency', 'facts_extraction_health', 'facts_health',
   'facts_redaction_marker', 'facts_undated_lines', 'federation_health', 'fence_integrity',
-  'first_session_suggestion', 'flagged_pages', 'foreign_ownership_marker', 'foreign_writers', 'frontmatter_hook',
+  'first_session_suggestion', 'flagged_pages', 'folder_env_names', 'foreign_ownership_marker', 'foreign_writers', 'frontmatter_hook',
   'frontmatter_integrity', 'frontmatter_repairable', 'fts_reindex_incomplete', 'generation_held',
   'generation_pending', 'generation_retirements', 'ghost_pages', 'git_convergence', 'git_held_files',
   'global_maintenance_timeouts', 'google_api_access', 'google_calendar_readable',
@@ -86,7 +88,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'graph_signals_coverage', 'guest_source', 'harness_wiring', 'hidden_by_search_policy', 'home_dir_in_worktree',
   'host_identity_mismatch', 'image_assets', 'image_embedding_coverage', 'index_audit', 'integrity',
   'ipc_socket_path', 'junk_entity_hubs', 'keyword_plan', 'learning_note', 'legacy_facts_read_guard', 'legacy_slug_spellings',
-  'legacy_token_grant_drift', 'legacy_token_grant_shape', 'link_resolution_opportunity', 'links_extraction_lag',
+  'legacy_token_grant_drift', 'legacy_token_grant_shape', 'libraries', 'link_resolution_opportunity', 'links_extraction_lag',
   'links_link_source_check', 'local_edit_adoptions', 'loop_facts_drift', 'maintenance_write_drift',
   'malformed_path_pages', 'managed_sync_backlog', 'managed_sync_convergence',
   'managed_sync_latency', 'markdown_body_completeness', 'mcp_request_log_retention', 'memorable_relay_health',

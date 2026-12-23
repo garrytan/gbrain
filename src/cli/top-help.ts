@@ -78,6 +78,8 @@ FILES
   files list [slug]                  List stored files
   files upload <file> --page <slug>  Upload file to storage
   files upload-raw <file> --page <s> Smart upload (size routing + .redirect.yaml)
+  library <inspect|attach|index|list|cite|grant|revoke|disconnect|cache>
+                                     Read-only external B2/S3/local reference libraries (cit:v1 citations)
   files signed-url <path>            Generate signed URL (1-hour)
   files sync <dir>                   Bulk upload directory
   files verify                       Verify all uploads
@@ -139,6 +141,7 @@ TOOLS
         [--budget N] [--check]       file (claude-code | codex | openclaw)
   decide <status|probe|enable|...>   System One decision support (Jev); every slot off by default
   apple-contacts <write|status>      Change Apple Contacts through GBrain Helper; writes off by default
+  imessage-attachment <list|text>    The text of one iMessage attachment, by id, through GBrain Helper; off by default
   works <feeds|add|import|list|...>  Manage first-party published works catalog (alias: published-works)
   memory-proposals list|show|approve|deny  QM's proposed timeline entries and links awaiting your decision
   policy init|show|allow|ask|deny|edit|accept|check  When agents may send, spend, delete or sign up for you (advisory)

@@ -71,6 +71,13 @@ Windows folders, network folders, a folder that a host shares into a container, 
 who owns the files. gbrain trusts the disk that the system itself runs from. **On Windows itself gbrain can't check this
 yet, so `gbrain custody` makes no store there.** It works in WSL, on the disk of WSL.
 
+**Every folder on the way has to be one that no other user can change.** This holds for keys and for readable copies. So
+gbrain also refuses a path below a folder that belongs to another user or that others can write to, and names that folder.
+It looks at every link on the way too. A new file directly in `/tmp` works. For a new folder there, make it yourself first:
+`mkdir -m 700 /tmp/mine`.
+A volume that a whole group may change, as with `fsGroup` in Kubernetes, is refused, because gbrain can't see who else
+is in that group. Its owner can run `chmod +t` on it. Then make your own folder there with `mkdir -m 700` and use that.
+
 Write the key to this computer's own disk first, as above. Then use one of these for the drive:
 
 - **An encrypted file, on any drive.** [age](https://github.com/FiloSottile/age/releases) asks for a passphrase, or makes one:
@@ -287,6 +294,10 @@ checked it yourself. A key with a passphrase has no fingerprint that gbrain can 
 **Each version is accepted by itself.** The first one you accept is the one in use. Another version of the same name joins the
 older ones when you accept it with `--version <version_id>`, and stays inactive until then.
 
+**Restored two backups of different ages one after the other, before accepting anything?** `gbrain custody get <name>` then
+gives the version from the backup you restored first, without saying that there is another one.
+`gbrain custody status <name>` lists all versions with their dates, and `get <name> --version <version_id>` gets the one you want.
+
 **When a backup lacks something, gbrain says what,** restores the rest and exits 1. Look for the missing ones in another
 backup.
 
@@ -347,8 +358,17 @@ The same command helps when the old path is gone, for example because you moved 
 
 ### The store that `--start-over` moved aside
 
-It can hold the only copy of something, so `status`, `doctor` and every backup name it, and backups exit 1, until everything
-in it is stored here again or you delete it with `gbrain custody remove --old-set <name>`.
+**Lost the recovery key, but this computer still opens your credentials? Run `gbrain custody recovery rotate`, not
+`init --start-over`.** After a start-over without the old recovery key, the old credentials are kept, but gbrain can't bring
+them back by itself yet. Then keep the old folder and all machine key files.
+
+The moved store can hold the only copy of something, so `status`, `doctor` and every backup name it, and backups exit 1,
+until everything in it is stored here again or you delete it with `gbrain custody remove --old-set <name>`.
+
+If `init --start-over` was killed while it moved the old store, `status` says that the store's record is missing. No
+credential is gone. Run `gbrain custody init --start-over --use-existing` with your old recovery key. Then
+`gbrain custody doctor` prints the command that brings the old credentials back. The new recovery key file of the killed
+command stays where you asked for it, and gbrain doesn't name it.
 
 ## When something is lost or leaked
 
@@ -403,12 +423,18 @@ shasum -a 256 open-custody-backup.py
 ```
 
 The script that belongs to this guide has the SHA-256
-`cd40306201f993e48b8fb1162093f3aaea234b83a2346403e5b2156a9d58022e`. **Save the script and this page with
+`273e0855bc59867dc90bb4e0372ce425ca112f07b3768a837af213a448a773f6`. **Save the script and this page with
 your recovery key,** so you never depend on a download.
 
 **3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved
 when you made the backup. **Choose a folder on this computer's own disk, never on a network drive.** The script can't see who
 else can open it there.
+
+**Run it only in a folder that nobody else can change,** such as one in your home folder, as above. The same goes for each
+folder that yours is in. Otherwise another user of the computer can make the readable files land in a different folder of
+yours. The script looks at each folder and link on the way and stops when it finds one. When it can't tell who is in a folder's
+group, it says so and goes on, so that you still get your credentials. **At the end it says where the files really are.** If
+you don't know that place, or it is kept in Git, delete them there. A new folder directly in `/tmp` or `/dev/shm` is fine.
 
 ```bash
 python3 -I open-custody-backup.py gbrain-credentials.age gbrain-recovery.key opened <the saved SHA-256>

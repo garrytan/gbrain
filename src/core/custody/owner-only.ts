@@ -2,7 +2,7 @@
  * Whether a disk really keeps a file to its owner. A mode of 0600 means nothing on a disk that has no permissions, so this
  * is tried with an empty file before any key or readable secret is written there. On Linux that file has no name.
  */
-import { closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, type Stats } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { canAsk } from './alone.ts';
 import { custodyError, isCustodyError } from './errors.ts';
@@ -139,6 +139,126 @@ const NO_LEASES = 'That disk cannot say whether another program has a file open.
 function nearest(folder: string): string {
   while (!existsSync(folder) && dirname(folder) !== folder) folder = dirname(folder);
   return folder;
+}
+
+type Swap = 'folder_of_another_user' | 'folder_open_to_others' | 'new_folder_in_shared_place' | 'new_folder_open_to_others' | 'folder_unknown';
+const lines = (file: string): string[][] => readFileSync(file, 'utf8').split('\n').map(line => line.split(':'));
+/** The names in a group, from wherever the system keeps them, or nobody for a number that has no name. */
+function membersOf(gid: number): string[] {
+  const { read, CString } = require('bun:ffi') as typeof import('bun:ffi');
+  const group = Buffer.alloc(64), text = Buffer.alloc(262_144), found = Buffer.alloc(8);
+  if (systemCall('getgrgid_r', ['i32', 'ptr', 'ptr', 'u64', 'ptr'])?.(gid, group, text, text.length, found).result !== 0) throw new Error('unknown');
+  if (found.readBigUInt64LE() === 0n) return [];
+  const names: string[] = [];
+  for (let at = Number(group.readBigUInt64LE(24)); read.ptr(at as never, 0) !== 0; at += 8) names.push(String(new CString(read.ptr(at as never, 0) as never)));
+  return names;
+}
+/** Accounts of the system that share root's group and only run one command. */
+const NO_LOGIN = /\/(?:nologin|false|true|sync|shutdown|halt)$/;
+/**
+ * Whether a group holds nobody but the folder's owner and root. Linux gives each user a group of his own, and some systems
+ * let it change his home folder. Any other group counts as shared: nothing here can say who else has its number.
+ */
+export function isOwnGroup(uid: number, gid: number): boolean {
+  if (gid !== 0 && gid !== uid) return false;
+  try {
+    const members = membersOf(gid), users = lines('/etc/passwd'), isTrusted = (user: string[]): boolean => user[2] === '0' || user[2] === String(uid);
+    return members.every(name => users.some(user => user[0] === name && isTrusted(user))) && users.every(user => user[3] !== String(gid) || isTrusted(user) || NO_LOGIN.test(user[6] ?? ''));
+  } catch { return false; } // silent-read-ok: what can't be checked counts as shared
+}
+/** Linux access lists. Where one is, the group's part of the mode stands for everybody on it. */
+function hasList(path: string, name: 'access' | 'default'): boolean {
+  if (process.platform !== 'linux') return false;
+  const answer = systemCall('getxattr', ['ptr', 'ptr', 'ptr', 'u64'], 'i64')?.(path, `system.posix_acl_${name}`, Buffer.alloc(65_536), 65_536);
+  return !answer || answer.result >= 0 || !NO_LIST.has(answer.errno);
+}
+/** Whether a mode lets another user change what is in a folder, where that folder has no access list. */
+const opensTo = (mode: number, uid: number, gid: number): boolean => (mode & 0o002) !== 0 || (mode & 0o020) !== 0 && !isOwnGroup(uid, gid);
+/** Folders that are missing are made with the user's own settings. Those can let others in, unless nobody else gets as far as the folder above. */
+function opensNew(above: string, { mode, gid }: Stats): boolean {
+  if ((mode & 0o011) === 0 && (process.platform !== 'darwin' || !macListOf(above).includes(':allow'))) return false;
+  return hasList(above, 'default') || opensTo(0o777 & ~process.umask(), process.geteuid!(), (mode & 0o2000) !== 0 || process.platform === 'darwin' ? gid : process.getegid!());
+}
+/** In a sandbox with user numbers of its own, the system's root has none. Its folders then show a number that stands for everyone outside. */
+function isOutside(uid: number): boolean {
+  if (process.platform !== 'linux' || uid !== Number(readFileSync('/proc/sys/kernel/overflowuid', 'utf8'))) return false;
+  return readFileSync('/proc/self/uid_map', 'utf8').trim().split('\n').every(line => { const [first, , count] = line.trim().split(/\s+/).map(Number); return uid < first! || uid >= first! + count!; });
+}
+/** Whether an access list of macOS, as text, lets another user change what is in a folder. Home folders have one that only forbids. */
+export const listSharesChange = (text: string, me: number): boolean => text.split('\n').slice(1).some(line => {
+  const [kind, , , id, rule, rights] = line.split(':');
+  return rule?.split(',')[0] === 'allow' && !(kind === 'user' && (id === '0' || id === String(me))) && /(?:^|,)(?:write|append|add_file|add_subdirectory|delete|delete_child|writesecurity|chown)(?:,|$)/.test(rights ?? '');
+});
+function macListOf(path: string): string {
+  const { dlopen, FFIType, ptr } = require('bun:ffi') as typeof import('bun:ffi');
+  const { symbols } = dlopen('libSystem.B.dylib', { acl_get_file: { args: [FFIType.ptr, FFIType.i32], returns: FFIType.ptr }, acl_to_text: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.cstring }, acl_free: { args: [FFIType.ptr], returns: FFIType.i32 } });
+  const list = symbols.acl_get_file(ptr(Buffer.from(`${path}\0`)), 0x100);
+  if (!list) return '';
+  try { return String(symbols.acl_to_text(list, null)); } finally { symbols.acl_free(list); }
+}
+interface Above { folder: string; stat: Stats; shared: boolean }
+interface Found { reason: Swap; folder: string; missing?: string }
+/**
+ * Goes to a folder one step at a time, through every link on the way, and says which real folder that is. It stops where
+ * another user could put a link or a folder of his own, so that what gbrain writes lands somewhere else. Each step is safe
+ * before the next one is looked at, so nobody can change the answer later.
+ */
+function walk(way: string): { real: string } | Found {
+  const left = way.split('/').filter(Boolean);
+  let above: Above | null = null, links = 0, at = '/';
+  const enter = (folder: string): Found | null => {
+    at = folder;
+    const stat = lstatSync(folder), shared = opensTo(stat.mode, stat.uid, stat.gid) || (stat.mode & 0o020) !== 0 && hasList(folder, 'access');
+    if (!isMine(stat.uid, false)) return { reason: 'folder_of_another_user', folder };
+    // In a folder such as /tmp everybody can add a name, but only its owner can move or replace it.
+    if (shared && (stat.mode & 0o1000) === 0 || process.platform === 'darwin' && listSharesChange(macListOf(folder), process.geteuid!())) return { reason: 'folder_open_to_others', folder };
+    above = { folder, stat, shared };
+    return null;
+  };
+  try {
+    let found = enter('/');
+    while (!found && left.length > 0) {
+      const name = left.shift()!, next = join(at, name);
+      if (name === '.') continue;
+      if (name === '..') { found = enter(next); continue; }
+      const { folder, stat: held, shared } = above! as Above, stat = lstatSync(next, { throwIfNoEntry: false });
+      if (!stat) {
+        // A missing folder has nothing above it to go back to. The system refuses such a link too.
+        if (left.includes('..')) return { reason: 'folder_unknown', folder: next };
+        const reason = shared ? 'new_folder_in_shared_place' : opensNew(folder, held) ? 'new_folder_open_to_others' : null;
+        return reason ? { reason, folder, missing: next } : { real: join(next, ...left) };
+      }
+      if (!isMine(stat.uid, shared)) return { reason: 'folder_of_another_user', folder: next };
+      if (stat.isSymbolicLink()) {
+        if (++links > 40) return { reason: 'folder_unknown', folder: next };
+        const to = readlinkSync(next);
+        left.unshift(...to.split('/').filter(Boolean));
+        if (to.startsWith('/')) found = enter('/');
+      } else if (stat.isDirectory()) found = enter(next);
+      else return { reason: 'folder_unknown', folder: next };
+    }
+    return found ?? { real: at };
+  } catch { return { reason: 'folder_unknown', folder: at }; } // silent-read-ok: what can't be checked is refused
+}
+/** Whether a folder or link belongs to this user or to root. In a folder that others can add names to, a number from outside can be anybody's. */
+const isMine = (uid: number, shared: boolean): boolean => uid === 0 || uid === process.geteuid!() || !shared && isOutside(uid);
+const PRIVATE_PLACE = {
+  'recovery-out': 'Name a file in a folder that only you can change, such as one in your home folder, or a new file directly in /tmp.',
+  'machine-key': 'Name a file with --machine-key <path>, in a folder that only you can change.',
+  temporary: 'Set TMPDIR to a folder that only you can change, and run this again.',
+  out: 'Name a path in a folder that only you can change, such as one in your home folder, or a new one directly in /tmp.',
+} as const;
+/** The real path of a folder as the user named it. Refused when another user could make gbrain write somewhere else than there. */
+export function safeFolder(way: string, use: keyof typeof WHERE): string {
+  const answer = walk(way);
+  if ('real' in answer) return answer.real;
+  const { reason, folder, missing } = answer, shown = shellPath(folder), place = PRIVATE_PLACE[use];
+  const refuse = (message: string, next: string): never => { throw custodyError('custody_destination_unsafe', `${message} Nothing was written.`, { reason, next, detail: { field: use } }); };
+  if (missing) refuse(reason === 'new_folder_in_shared_place' ? `Other users can add names in ${shown}, so one of them could put a link at ${shellPath(missing)} before gbrain makes that folder.` : `gbrain would have to make the folder ${shellPath(missing)}, and with the settings here other users could change what is in it.`, `Make the folder yourself first with mkdir -m 700 ${shellPath(missing)} and run this again.`);
+  if (reason === 'folder_of_another_user') refuse(`${shown} belongs to another user, who could make gbrain write somewhere else.`, `${place} If that user is you as well, run the command as that user.`);
+  if (reason === 'folder_unknown') refuse(`gbrain cannot check who can change the folder ${shown} or what is in it.`, place);
+  const mac = process.platform === 'darwin';
+  return refuse(`Other users can change what is in the folder ${shown}, so one of them could put a different folder there while gbrain writes.`, `${place} If nobody else needs to write there, its owner can also run ${mac ? `chmod -N ${shown} and ` : ''}chmod go-w ${shown} and you can try again.${mac ? '' : ` If others do, as on a volume that a group shares, its owner can run chmod +t ${shown} instead. Then make your own folder there with mkdir -m 700 and use that.`}`);
 }
 
 /** Refuses before anything is written when others could read what goes to `path`. */

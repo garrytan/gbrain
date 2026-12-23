@@ -21,8 +21,8 @@ import { FileVaultBackend, type CredentialEntry } from '../src/core/creds/vault.
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { withEnv } from './helpers/with-env.ts';
 
-const KEY_A = 'fake-page-key-A-00000000000000';
-const KEY_B = 'fake-page-key-B-11111111111111';
+const KEY_A = 'fake-page-key-A-00000000-tail-wxyz';
+const KEY_B = 'fake-page-key-B-11111111-tail-stuv';
 const OTHER = 'fake-page-key-other-9999999999';
 const COOKIE = 'gbrain_admin=' + 'a'.repeat(64);
 
