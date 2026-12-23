@@ -160,8 +160,8 @@ Subcommands (run \`gbrain bootstrap status\` first — it is the resume entrypoi
                                   dir), codex config block, opencode config entry. No
                                   agent.json needed. Idempotent; --remove tears it down (--dry-run previews).
                                   --source ID: the source the hooks + token bind to
-                                  (default: sources.default, else the sole populated
-                                  non-default source, else default).
+                                  (default: the source an earlier run named, else
+                                  sources.default, else the sole populated non-default source, else default).
                                   --refresh-skills: re-join shared skills under the
                                   recorded credential so the router adopts the current
                                   enrollment epoch (no token rotation).

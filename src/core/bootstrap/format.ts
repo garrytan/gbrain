@@ -19,8 +19,9 @@
  *    manifest but not the receipt.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { BootstrapError } from './lock.ts';
 
 export const FORMAT_VERSION = 1;
 export const AGENT_MANIFEST_FILENAME = 'agent.json';
@@ -270,6 +271,10 @@ export interface HarnessReceipt {
   /** Serve version at apply time — --status re-checks for skew [F7]. */
   serve_version?: string;
   source_id: string;
+  /** Whether a run named `source_id` with --source; a re-run without the flag then keeps it. Absent on older records. */
+  source_named?: boolean;
+  /** True until the first token exists: a first install that stopped there is still one when it runs again. */
+  first_install?: true;
   /** False when the hooks carry NO `GBRAIN_SOURCE` pin (a live PGLite serve hid
    * which source it resolves, the --token lane proceeded unpinned and `source_id`
    * records the federated floor `default`). Absent = pinned to `source_id`. */
@@ -314,11 +319,17 @@ export type HarnessReceiptReadState =
   | { state: 'absent' }
   | { state: 'ok'; receipt: HarnessReceipt }
   | { state: 'newer'; receiptVersion: number }
-  | { state: 'invalid' };
+  /** `blocked`: the folder itself cannot be opened, so the record can be neither read nor replaced. */
+  | { state: 'invalid'; blocked?: true };
 
 export function readHarnessReceiptState(gbrainHomeDir: string): HarnessReceiptReadState {
   const path = harnessReceiptPath(gbrainHomeDir);
-  if (!existsSync(path)) return { state: 'absent' };
+  try {
+    lstatSync(path);
+  } catch (e) {
+    // Only a missing file is a first install; a folder that cannot be opened hides a record that may exist.
+    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? { state: 'absent' } : { state: 'invalid', blocked: true };
+  }
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as HarnessReceipt;
     if (parsed.harness_receipt_version === 1) {
@@ -327,10 +338,16 @@ export function readHarnessReceiptState(gbrainHomeDir: string): HarnessReceiptRe
       // take the designed 'invalid' → backup-aside path, not a TypeError.
       const shapeOk =
         Array.isArray(parsed.targets) &&
+        parsed.targets.every((t) => t && typeof t.host === 'string' && typeof t.kind === 'string' && typeof t.state === 'string') &&
         typeof parsed.token === 'object' &&
         parsed.token !== null &&
         typeof parsed.token.name === 'string' &&
+        typeof parsed.token.minted === 'boolean' &&
+        (parsed.token.id === undefined || typeof parsed.token.id === 'string') &&
+        (parsed.token.previous_ids === undefined || (Array.isArray(parsed.token.previous_ids) && parsed.token.previous_ids.every((id) => typeof id === 'string'))) &&
         typeof parsed.url === 'string' &&
+        typeof parsed.source_id === 'string' &&
+        (parsed.source_named === undefined || typeof parsed.source_named === 'boolean') && (parsed.first_install === undefined || parsed.first_install === true) &&
         (parsed.skills_policy === undefined || parsed.skills_policy === 'follow' || parsed.skills_policy === 'memory-only') &&
         (parsed.harness_tokens === undefined || (parsed.harness_tokens !== null && typeof parsed.harness_tokens === 'object' &&
           !Array.isArray(parsed.harness_tokens) && Object.entries(parsed.harness_tokens).every(([host, token]) =>
@@ -348,6 +365,34 @@ export function readHarnessReceiptState(gbrainHomeDir: string): HarnessReceiptRe
   } catch {
     return { state: 'invalid' };
   }
+}
+
+export const NOT_CHANGED = 'The install and its credentials were not changed.';
+export const NAME_THE_SOURCE = 'To go on, name the source to connect: gbrain bootstrap harness --source <id> (gbrain sources list shows the ids).';
+export const REVOKE_EARLIER_TOKEN = 'An earlier token this run cannot identify may still be active: gbrain auth list shows its id, gbrain auth revoke --id <id> revokes it.';
+export const OTHER_LIMITS = 'Its other limits, such as allowed operations, are kept only when gbrain finds that token in the settings of the app.';
+export const HARNESS_RECEIPT_RECOVERY = `${NAME_THE_SOURCE} That writes a new record and keeps the damaged file beside it. ` +
+  `The earlier token may still be active: gbrain auth list shows its id, gbrain auth revoke --id <id> revokes it. ${OTHER_LIMITS}`;
+
+/**
+ * Why the install record stops an install, or null when it is readable or was never written. A record that exists but
+ * cannot be read is not a first install: the caller changes nothing and the user names the source.
+ */
+export function harnessReceiptProblem(gbrainHomeDir: string, state: HarnessReceiptReadState = readHarnessReceiptState(gbrainHomeDir)): string | null {
+  const path = harnessReceiptPath(gbrainHomeDir);
+  if (state.state === 'newer') return `The install record ${path} was written by a newer gbrain (version ${state.receiptVersion}). ${NOT_CHANGED} Upgrade gbrain, then run this again.`;
+  if (state.state !== 'invalid') return null;
+  if (state.blocked) return `gbrain cannot open the folder of the install record ${path}, so it does not know what is already connected. ${NOT_CHANGED} Give your user access to ${dirname(path)}, then run this again.`;
+  return `The install record ${path} is damaged or cannot be read, so gbrain does not know what is already connected. ${NOT_CHANGED} ${HARNESS_RECEIPT_RECOVERY}`;
+}
+
+/** The record's state for an install, which goes past an unreadable record only when the user named the source. */
+export function harnessReceiptStateForInstall(gbrainHomeDir: string, source: string | undefined): HarnessReceiptReadState {
+  const state = readHarnessReceiptState(gbrainHomeDir);
+  const goesOn = state.state === 'invalid' && !state.blocked && source !== undefined;
+  const problem = goesOn ? null : harnessReceiptProblem(gbrainHomeDir, state);
+  if (problem) throw new BootstrapError('RECEIPT_UNREADABLE', problem);
+  return state;
 }
 
 /**

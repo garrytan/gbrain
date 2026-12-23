@@ -5583,6 +5583,12 @@ The message names the guide for the harness you asked for (OpenClaw:
   Codex this also fires when the bootstrap Codex lane's `SessionEnd` hook is in
   `hooks.json` and you passed `--capture`: keep that lane and run setup without
   `--capture`.
+- `harness_record_unreadable`: the record of an earlier `gbrain bootstrap
+  harness` (`<home>/bootstrap/harness.json`) is damaged, cannot be read or was
+  written by a newer gbrain, so setup cannot tell what is already connected
+  and changes nothing. For a newer record, upgrade gbrain. For a damaged one,
+  run `gbrain bootstrap harness --source <id>`; it writes a new record and
+  keeps the damaged file beside it.
 
 `gbrain setup claude-code --dry-run --json` shows the resolved target and the
 blocking owner without writing anything.
