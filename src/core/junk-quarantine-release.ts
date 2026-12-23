@@ -9,15 +9,16 @@
  *
  * Left alone: code and image pages (this path writes Markdown), pages hidden for another reason (the operator's own
  * literal list, the write gate), and every page while the operator has set `content_sanity.junk_disposition` to
- * `quarantine` or `reject`. The work list is read from the markers on each run, so an interrupted run continues and a
- * finished page is never written twice.
+ * `quarantine` or `reject`. A page that also matches the operator's own list is written once and stays hidden, now for
+ * that reason. The work list is read from the markers on each run, so an interrupted run continues and a finished page is
+ * never written twice.
  */
 import type { BrainEngine } from './engine.ts';
 import { loadImportSanityConfig } from './import-screen.ts';
 import { rewritePage } from './oversized-backfill.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
 import { materializedSnapshot } from './persistence/segmented-apply.ts';
-import { QUARANTINE_KEY } from './quarantine.ts';
+import { isQuarantined, QUARANTINE_KEY } from './quarantine.ts';
 
 const HIDDEN_BY_PATTERN_SQL = `p.deleted_at IS NULL AND p.page_kind = 'markdown' AND p.frontmatter ? '${QUARANTINE_KEY}' AND p.frontmatter->'${QUARANTINE_KEY}'->>'reason' = 'junk_pattern'`;
 
@@ -51,7 +52,7 @@ export async function releaseJunkQuarantine(engine: BrainEngine, opts: { deadlin
       if ((fm[QUARANTINE_KEY] as { reason?: unknown } | undefined)?.reason !== 'junk_pattern') continue;
       delete fm[QUARANTINE_KEY];
       await rewritePage(engine, page, snapshot, fm, managed);
-      receipt.released++;
+      if (!isQuarantined((await engine.getPage(page.slug, { sourceId: page.source_id }))?.frontmatter)) receipt.released++;
     } catch (error) {
       receipt.failed.push({ slug: page.slug, source_id: page.source_id, error: (error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 300) });
     }
