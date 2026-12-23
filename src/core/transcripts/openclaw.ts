@@ -19,6 +19,7 @@ import type {
 } from './types.ts';
 import { TRANSCRIPT_JSONL_HARD_CAP, utcTimestamp } from './types.ts';
 import { extractExplicitVoiceIdentity } from '../voice-ref/identity.ts';
+import { LibraryMarkTracker } from '../libraries/session-mark.ts';
 
 export const OPENCLAW_SPEC_TARGET: HostSpecTarget = {
   id: 'openclaw-session-2026-08',
@@ -198,6 +199,7 @@ export const openclawAdapter: TranscriptAdapter = {
     let startedAt = '';
     const messages: TranscriptMessage[] = [];
 
+    const library = new LibraryMarkTracker();
     for (const line of raw.split('\n')) {
       const t = line.trim();
       if (!t) continue;
@@ -208,6 +210,7 @@ export const openclawAdapter: TranscriptAdapter = {
         skippedLines++;
         continue;
       }
+      library.observe(entry);
       const mapped = mapOpenclawLine(entry);
       if (mapped.kind === 'session') {
         if (mapped.id) sessionId = mapped.id;
@@ -216,7 +219,7 @@ export const openclawAdapter: TranscriptAdapter = {
         continue;
       }
       if (mapped.kind !== 'message') continue; // boundary / model_change / custom
-      messages.push(mapped.message);
+      messages.push(library.keep(mapped.message));
     }
 
     let sessions = 0;
