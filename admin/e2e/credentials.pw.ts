@@ -274,3 +274,20 @@ test('the agent logins are listed below the keys, without the login itself, and 
   await page.getByRole('link', { name: 'Agents', exact: true }).last().click();
   await expect(page).toHaveURL(/#agents$/);
 });
+
+test('the page says that keys are kept as plain text until a recovery key is confirmed', async ({ page, brain }) => {
+  let encrypted = false;
+  await page.route('**/admin/api/v1/connections?store=vault', async route => {
+    const body = await (await route.fetch()).json();
+    expect(body.keys_encrypted).toBe(false);
+    await route.fulfill({ json: { ...body, keys_encrypted: encrypted } });
+  });
+  await page.goto(await brain.loginLink());
+  await page.goto(`${brain.url}/admin/#credentials`);
+  const line = page.getByText('What you save here is kept as plain text on that computer until you confirm a recovery key.');
+  await expect(line).toBeVisible();
+  encrypted = true;
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Add a credential', exact: true })).toBeEnabled();
+  await expect(line).toHaveCount(0);
+});

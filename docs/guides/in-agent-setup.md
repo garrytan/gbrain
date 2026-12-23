@@ -210,7 +210,7 @@ row of `test.yml` runs the stale-socket test natively.
 | --- | --- |
 | Full PGLite database: pages, DB-only facts, jobs, settings, authentication state, and other tables | Runtime packages, Bun, caches, Git metadata, previous backups |
 | Files under the receipt's managed data paths, subject to the exclusions below; fresh setup uses `memory/` and `instructions/` | External source directories and remote object storage contents |
-| Config with recognized credential fields removed, source/path inventory, and install metadata | Known standalone credential files such as `credentials.json`, `auth.json`, `token.txt`, and `.env*`; `.gbrain/credential-deliveries`; known cache, browser-profile, and backup directories |
+| Config with recognized credential fields removed, source/path inventory, and install metadata; the [encrypted](credential-vault.md#encryption) `.gbrain/credentials.json`, without the key that opens it | A `.gbrain/credentials.json` that isn't encrypted. Known standalone credential files such as `credentials.json`, `auth.json`, `token.txt`, and `.env*`; `.gbrain/credential-deliveries`; known cache, browser-profile, and backup directories |
 | File hashes, package/schema versions, and explicit omitted-item inventory | Native app accounts, installed skills, routines, and platform state |
 
 **The archive contains sensitive full database state and may contain secrets.**

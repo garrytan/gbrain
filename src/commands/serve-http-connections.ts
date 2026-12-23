@@ -492,6 +492,7 @@ export function mountAdminConnections(
           csrf_token: csrfForSession(sessionFromReq(req)),
           connections,
           providers,
+          keys_encrypted: await service.keysEncrypted(),
           can_show_keys: mayShowKeys(req, issuerUrl, depsOverride.env ?? process.env),
         },
         correlationId,

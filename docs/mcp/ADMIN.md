@@ -586,6 +586,8 @@ The **Credentials** page lists the API keys and website logins in the [credentia
 
 Below them, the page lists the logins your agents use to reach this GBrain: name, created, last used, sign-in type and scope. A login's own key can't be shown, because GBrain keeps only a fingerprint of it. Add, change or revoke logins on the **Agents** page.
 
+Until you [confirm a recovery key](../guides/credential-vault.md#encryption), what you save is kept as plain text on the computer that runs GBrain, and the page says so. After that it is encrypted.
+
 Only the dashboard's sign-in opens this page. An MCP login can't use it, not even one with the `admin` scope.
 
 **Keys are shown only on a private address:** this computer, the local network, or a tailnet. On a public address, and through Tailscale Funnel, the page still saves keys and refuses to show them. To allow it anyway, start the server with `GBRAIN_ADMIN_SHOW_KEYS_PUBLICLY=1`; whoever gets hold of an owner session can then read every saved key from the internet. The server's own address, the address in the browser, the computer the request comes from and everything a proxy reports about them all have to be private. A proxy that hides all of that makes the internet look like this computer, so give the server its real address with `--public-url`. A proxy that sends the `Forwarded` header always counts as public.
