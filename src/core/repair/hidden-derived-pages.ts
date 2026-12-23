@@ -40,26 +40,41 @@ interface HiddenDerivedItem extends RepairItem {
 
 interface ApprovedHiddenDerivedPage extends RestorableHiddenDerivedPage {
   selection: string[];
+  selection_slugs: string[];
+}
+
+function normalizeSelectedSlugs(slugs: readonly string[] | undefined): string[] {
+  if (!slugs?.length) return [];
+  return [...new Set(slugs.map(s => s.trim()).filter(Boolean))].sort();
 }
 
 function sameHiddenPage(live: RestorableHiddenDerivedPage | undefined, approved: RestorableHiddenDerivedPage): boolean {
   return !!live && ([
     'id', 'source_id', 'incarnation', 'slug', 'type', 'revision', 'deleted_at', 'marked_at', 'mark_reason', 'mark_request_id',
   ] as const).every(field => live[field] === approved[field])
+    && Boolean(live.explicit_purge_override) === Boolean(approved.explicit_purge_override)
     && JSON.stringify(live.own_fact_ids) === JSON.stringify(approved.own_fact_ids);
 }
 
-function previewCommand(scope: RepairScope): string {
-  return `gbrain repair hidden-derived-pages${scope.source_ids.length === 1 ? ` --source ${scope.source_ids[0]}` : ''}`;
+function previewCommand(scope: RepairScope, slugs: readonly string[] = []): string {
+  const srcPart = scope.source_ids.length === 1 ? ` --source ${scope.source_ids[0]}` : '';
+  const slugPart = slugs.map(s => ` --slug ${s}`).join('');
+  return `gbrain repair hidden-derived-pages${srcPart}${slugPart}`;
 }
 
 function item(page: RestorableHiddenDerivedPage, hash: string, last: boolean): HiddenDerivedItem {
   return { cursor: { phase: 1, id: page.id }, source_id: page.source_id, slug: page.slug, chars: 0, action: 'restore', page, hash, last };
 }
 
-async function hashParts(engine: BrainEngine, scope: RepairScope, pages: RestorableHiddenDerivedPage[]) {
+async function hashParts(engine: BrainEngine, scope: RepairScope, pages: RestorableHiddenDerivedPage[], slugs: readonly string[] = []) {
   const sources = await listSourceIncarnations(engine, scope.source_ids);
-  return { kind: 'hidden-derived-pages-v1', brain_id: scope.brain_id, sources, selection: { source_ids: scope.source_ids }, pages };
+  return {
+    kind: 'hidden-derived-pages-v1',
+    brain_id: scope.brain_id,
+    sources,
+    selection: { source_ids: scope.source_ids, ...(slugs.length ? { slugs } : {}) },
+    pages,
+  };
 }
 
 export const hiddenDerivedPagesRepair: RepairHandler = {
@@ -67,20 +82,29 @@ export const hiddenDerivedPagesRepair: RepairHandler = {
   embeds: true,
   outcomeItemsLimit: 1000,
   async plan(engine, scope, after, opts): Promise<RepairPlan> {
-    const command = previewCommand(scope);
+    const selectedSlugs = normalizeSelectedSlugs(opts?.slugs);
+    const command = previewCommand(scope, selectedSlugs);
     if (!opts?.apply) {
-      const scan = await scanHiddenDerivedPages(engine, scope.source_ids);
-      const hash = previewHash(await hashParts(engine, scope, scan.restorable));
+      const scan = await scanHiddenDerivedPages(engine, scope.source_ids, undefined, selectedSlugs.length ? selectedSlugs : undefined);
+      const hash = previewHash(await hashParts(engine, scope, scan.restorable, selectedSlugs));
       if (scan.restorable.length) {
         await saveApprovedSet<ApprovedHiddenDerivedPage>(
           engine,
           { command: 'hidden-derived-pages', hash },
-          scan.restorable.map(page => ({ ...page, selection: scope.source_ids })),
+          scan.restorable.map(page => ({ ...page, selection: scope.source_ids, selection_slugs: selectedSlugs })),
         );
       }
       const ownFactsRestorable = scan.restorable.reduce((sum, p) => sum + p.own_facts_restorable, 0);
       const inactiveTakesKept = scan.restorable.reduce((sum, p) => sum + p.inactive_takes_kept, 0);
+      const explicitOverrides = scan.restorable.filter(p => p.explicit_purge_override).length;
       return {
+        ...(explicitOverrides > 0
+          ? {
+            warnings: [
+              `${explicitOverrides} explicitly selected page(s) were hidden by an explicit privacy purge and may still hold purged text. Review carefully before running ${command} --apply --expect ${hash} (or delete permanently with gbrain delete <slug> --purge --dry-run first).`,
+            ],
+          }
+          : {}),
         items: scan.restorable.map((page, index) => item(page, hash, index === scan.restorable.length - 1)),
         preview_hash: hash,
         residuals: {
@@ -93,8 +117,8 @@ export const hiddenDerivedPagesRepair: RepairHandler = {
         },
         listing: scan.restorable.map(page => ({
           item: `${page.source_id}:${page.slug}`,
-          class: page.deleted_at ? 'hidden' : 'stale_rederive',
-          detail: `type ${page.type}, live_inputs=${page.live_inputs}, own_facts=${page.own_facts_restorable}, inactive_takes_kept=${page.inactive_takes_kept}, mark=${page.mark_reason}`,
+          class: page.explicit_purge_override ? 'explicit_purge_hidden' : (page.deleted_at ? 'hidden' : 'stale_rederive'),
+          detail: `type ${page.type}, live_inputs=${page.live_inputs}, own_facts=${page.own_facts_restorable}, inactive_takes_kept=${page.inactive_takes_kept}, mark=${page.mark_reason}${page.explicit_purge_override ? ' (explicit --slug restore; may still hold purged text)' : ''}`,
         })),
       };
     }
@@ -110,12 +134,14 @@ export const hiddenDerivedPagesRepair: RepairHandler = {
       command: 'hidden-derived-pages',
       hash: opts.expect,
       previewCommand: command,
-      emptyHash: async () => previewHash(await hashParts(engine, scope, [])),
+      emptyHash: async () => previewHash(await hashParts(engine, scope, [], selectedSlugs)),
     });
-    if (approved.items.some(page => JSON.stringify(page.selection) !== JSON.stringify(scope.source_ids))) {
+    if (approved.items.some(page =>
+      JSON.stringify(page.selection) !== JSON.stringify(scope.source_ids)
+      || JSON.stringify(page.selection_slugs ?? []) !== JSON.stringify(selectedSlugs))) {
       throw previewChangedError(opts.expect, command);
     }
-    const items = approved.items.map(({ selection: _selection, ...page }, index) => item(page, opts.expect!, index === approved.items.length - 1));
+    const items = approved.items.map(({ selection: _selection, selection_slugs: _slugs, ...page }, index) => item(page, opts.expect!, index === approved.items.length - 1));
     return { items: items.filter(entry => afterCursor(entry.cursor, after)), preview_hash: opts.expect, residuals: {} };
   },
   async apply(ctx, entry): Promise<RepairItemOutcome> {
@@ -129,7 +155,8 @@ export const hiddenDerivedPagesRepair: RepairHandler = {
 async function restoreHiddenDerivedPage(ctx: OperationContext, page: RestorableHiddenDerivedPage): Promise<RepairItemOutcome> {
   const engine = ctx.engine;
   const changed = (reason: string): RepairItemOutcome => ({ applied: false, outcome: 'changed_since_preview', reason });
-  const live = (await scanHiddenDerivedPages(engine, [page.source_id], page.id)).restorable[0];
+  const explicitSlugs = page.explicit_purge_override ? [page.slug] : undefined;
+  const live = (await scanHiddenDerivedPages(engine, [page.source_id], page.id, explicitSlugs)).restorable[0];
   if (!sameHiddenPage(live, page)) return changed('the page, its mark, or purge tombstones changed since preview');
   if (await managedPersistenceEnabled(engine)) {
     const authority = (await maintenancePreflight(engine, page.source_id))!;
@@ -160,7 +187,7 @@ async function restoreHiddenDerivedPage(ctx: OperationContext, page: RestorableH
   }
   const restored = await maintenanceTransaction(engine, async tx => {
     await tx.lockPageKeys([{ sourceId: page.source_id, slug: page.slug }]);
-    const current = (await scanHiddenDerivedPages(tx, [page.source_id], page.id)).restorable[0];
+    const current = (await scanHiddenDerivedPages(tx, [page.source_id], page.id, explicitSlugs)).restorable[0];
     if (!sameHiddenPage(current, page)) return null;
     if (page.deleted_at !== null) {
       await tx.restorePage(page.slug, { sourceId: page.source_id });
@@ -196,8 +223,9 @@ export async function prepareHiddenDerivedPageRestore(
       { fix: previewFix(row.source_id) },
     );
   }
+  const explicitSlugs = page.explicit_purge_override ? [page.slug] : undefined;
   const unchanged = async (db: BrainEngine) => {
-    const live = (await scanHiddenDerivedPages(db, [row.source_id], page.id)).restorable[0];
+    const live = (await scanHiddenDerivedPages(db, [row.source_id], page.id, explicitSlugs)).restorable[0];
     if (!sameHiddenPage(live, page)) {
       throw opError(
         'revision_conflict',

@@ -38,7 +38,7 @@ import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { assertHeldPageKeys } from '../page-state/guards.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
-import { derivedRowsFrom, type DerivedPageFilter, type DerivationRef, type DerivedRow } from './derivation-inputs.ts';
+import { derivedRowsFrom, type DerivationRef, type DerivedRow } from './derivation-inputs.ts';
 import { extractedFromPageSql } from './gone-page-facts.ts';
 import { replaceableFile } from './file-body-guard.ts';
 import { dropFactFenceRowsByNumber, dropPurgedFenceRows } from './purge-overlay.ts';
@@ -239,7 +239,7 @@ export async function listDerivedFactTargetSlugs(
   sourceId: string,
   inputs: readonly DerivationRef[],
   excludeSlugs: ReadonlySet<string> = new Set(),
-  opts: { includeUnfencedAbout?: boolean; retentionOnlyRestatements?: boolean; filterPageIds?: DerivedPageFilter } = {},
+  opts: { includeUnfencedAbout?: boolean; retentionOnlyRestatements?: boolean } = {},
 ): Promise<string[]> {
   if (!inputs.length) return [];
   const pageIds = inputs.filter(i => i.table === 'pages' && /^\d+$/.test(String(i.id))).map(i => Number(i.id));
@@ -248,7 +248,6 @@ export async function listDerivedFactTargetSlugs(
       ? { excludeOwnOf: { sourceId, slugs: [...excludeSlugs], pageIds, includeUnfencedAbout: opts.includeUnfencedAbout === true } }
       : {}),
     ...(opts.retentionOnlyRestatements ? { retentionOnlyRestatements: true } : {}),
-    ...(opts.filterPageIds ? { filterPageIds: opts.filterPageIds } : {}),
   });
   const purgedFacts = new Set(inputs.filter(i => i.table === 'facts').map(i => String(i.id)));
   return listDerivedFactTargetSlugsFromRows(engine, sourceId, walk.rows, purgedFacts, excludeSlugs);
@@ -267,7 +266,7 @@ export async function readDerivedPurgeClaims(
   sourceId: string,
   inputs: readonly DerivationRef[],
   excludeSlugs: ReadonlySet<string> = new Set(),
-  opts: { uncapped?: boolean; retentionOnlyRestatements?: boolean; filterPageIds?: DerivedPageFilter } = {},
+  opts: { uncapped?: boolean; retentionOnlyRestatements?: boolean } = {},
 ): Promise<{ claims: string[]; truncated: boolean; walkTruncated: boolean }> {
   if (!inputs.length) return { claims: [], truncated: false, walkTruncated: false };
   const pageIds = inputs.filter(i => i.table === 'pages' && /^\d+$/.test(String(i.id))).map(i => Number(i.id));
@@ -276,7 +275,6 @@ export async function readDerivedPurgeClaims(
       ? { excludeOwnOf: { sourceId, slugs: [...excludeSlugs], pageIds } }
       : {}),
     ...(opts.retentionOnlyRestatements ? { retentionOnlyRestatements: true } : {}),
-    ...(opts.filterPageIds ? { filterPageIds: opts.filterPageIds } : {}),
   });
   const purgedFacts = new Set(inputs.filter(i => i.table === 'facts').map(i => String(i.id)));
   const rows = await readDerivedFactSummariesFromRows(engine, sourceId, walk.rows, purgedFacts);

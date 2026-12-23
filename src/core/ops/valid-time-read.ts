@@ -17,6 +17,7 @@ import { renderAction, type Action } from '../agent-output.ts';
 import { assertExplicitSourceLive, federatedSearchScope, pageNotFoundError, parseSourceIdParam, readHolders, validatePageSlug } from './context.ts';
 import { inlineBodyBytes } from './get-page-body.ts';
 import { pageTrustForRead, readQuarantined } from './get-page-projection.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { admitsTrust, type TrustTier } from '../trust/tier.ts';
 import { isCalendarDate } from '../link-validity.ts';
 import { replacedBecauseSql } from '../engine-sql/pages.ts';
@@ -95,7 +96,7 @@ function refuseCombinations(ctx: OperationContext, p: Record<string, unknown>): 
 async function resolveIdentity(tx: BrainEngine, ctx: OperationContext, slug: string, scope: { sourceId?: string; sourceIds?: string[] }, excludePrivate: boolean, asOf: string): Promise<Identity> {
   const rows = await tx.executeRaw<Identity>(`SELECT p.id, p.source_id, p.slug, p.source_path, s.local_path, ${privatePagesFilterFragment('p')} AS world
       FROM pages p JOIN sources s ON s.id = p.source_id
-     WHERE p.slug = $1 AND p.deleted_at IS NULL AND ($2::text IS NULL OR p.source_id = $2) AND ($3::text[] IS NULL OR p.source_id = ANY($3::text[]))
+     WHERE p.slug = $1 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND ($2::text IS NULL OR p.source_id = $2) AND ($3::text[] IS NULL OR p.source_id = ANY($3::text[]))
        ${excludePrivate ? `AND ${privatePagesFilterForCaller('p')}` : ''}
      ORDER BY p.source_id LIMIT 6`, [slug, scope.sourceId ?? null, scope.sourceIds ?? null]);
   if (rows.length > 1) {
@@ -179,7 +180,7 @@ function verdictOf(asOf: string, picked: PickResult): ValidTimeVerdict {
 async function amendmentsNotApplied(tx: BrainEngine, pageId: number, editionFrom: string, asOf: string, excludePrivate: boolean, scope: { sourceId?: string; sourceIds?: string[] }) {
   const sources = scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : null);
   const rows = await tx.executeRaw<{ slug: string; source_id: string; since: string | null }>(`SELECT f.slug, f.source_id, min(to_char(r.first_start, 'YYYY-MM-DD')) AS since
-      FROM links l JOIN pages f ON f.id = l.from_page_id AND f.deleted_at IS NULL${excludePrivate ? ` AND ${remoteReadFloorSql('f')}` : ''}
+      FROM links l JOIN pages f ON f.id = l.from_page_id AND f.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'f')}${excludePrivate ? ` AND ${remoteReadFloorSql('f')}` : ''}
       LEFT JOIN link_relationships r ON r.from_page_id = l.from_page_id AND r.to_page_id = l.to_page_id AND r.link_type = l.link_type AND r.scope = $4
      WHERE l.to_page_id = $1 AND l.link_type = 'amends'${excludePrivate ? ` AND ${privateLinkOriginFilterFragment('l')}` : ''}
        AND ($5::text[] IS NULL OR f.source_id = ANY($5::text[]))

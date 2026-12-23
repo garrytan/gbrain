@@ -23,6 +23,8 @@ export interface RestorableHiddenDerivedPage {
   own_facts_restorable: number;
   own_fact_ids: number[];
   inactive_takes_kept: number;
+  /** True when the operator explicitly selected this page via `--slug` despite an explicit-purge hold. */
+  explicit_purge_override?: boolean;
 }
 
 export interface HiddenDerivedKeptCounts {
@@ -94,9 +96,11 @@ export async function scanHiddenDerivedPages(
   db: BrainEngine,
   sourceIds: readonly string[],
   pageId?: number,
+  explicitSlugs?: readonly string[],
 ): Promise<HiddenDerivedScan> {
   const kept: HiddenDerivedKeptCounts = { explicit_purge_held: 0, synthesized_concept: 0, restatement: 0 };
   if (!sourceIds.length) return { restorable: [], kept };
+  const slugFilter = explicitSlugs?.length ? [...new Set(explicitSlugs.map(s => s.trim()).filter(Boolean))] : null;
 
   const rows = await db.executeRaw<{
     id: number | string;
@@ -137,8 +141,9 @@ export async function scanHiddenDerivedPages(
         AND (n.reason LIKE 'page purge%' OR n.reason LIKE 'retention purge%' OR n.reason LIKE 'explicit page purge%')
         AND (p.deleted_at IS NULL OR n.marked_at = p.deleted_at)
         AND ($2::int IS NULL OR p.id = $2::int)
+        AND ($3::text[] IS NULL OR p.slug = ANY($3::text[]))
       ORDER BY p.id ASC`,
-    [[...sourceIds], pageId ?? null],
+    [[...sourceIds], pageId ?? null, slugFilter],
   );
 
   if (!rows.length) return { restorable: [], kept };
@@ -147,8 +152,8 @@ export async function scanHiddenDerivedPages(
   for (const r of rows) {
     if (r.is_restatement) { kept.restatement++; continue; }
     if (r.is_synthesized_concept) { kept.synthesized_concept++; continue; }
-    // New explicit-purge marks are never restorable by repair.
-    if (r.mark_reason.startsWith('explicit page purge')) {
+    // Default bulk repair never restores explicit-purge-hidden pages; explicit --slug allows preview-first opt-in.
+    if (!slugFilter && r.mark_reason.startsWith('explicit page purge')) {
       kept.explicit_purge_held++;
       continue;
     }
@@ -413,24 +418,22 @@ export async function scanHiddenDerivedPages(
   const restorable: RestorableHiddenDerivedPage[] = [];
   for (const row of candidates) {
     const pid = Number(row.id);
+    let explicitHeld = row.mark_reason.startsWith('explicit page purge');
 
     // Fail closed if the mark came from or shares the exact hide moment of any explicit-purge tombstone.
-    if ((row.mark_request_id && tombstoneRequestIds.has(row.mark_request_id)) || explicitPurgeMomentPageIds.has(pid)) {
-      kept.explicit_purge_held++;
-      continue;
+    if (!explicitHeld && ((row.mark_request_id && tombstoneRequestIds.has(row.mark_request_id)) || explicitPurgeMomentPageIds.has(pid))) {
+      explicitHeld = true;
     }
 
     // Prove the retention request actually caused the original hide (fail-closed on compacted intent or
     // later retention re-mark whose created_at postdates marked_at). Unmanaged marks (request_id IS NULL)
     // require explicit 'retention purge%' reason and no matching explicit tombstone timestamp.
-    if (row.mark_request_id) {
-      if (!provenRetentionPageIds.has(pid)) {
-        kept.explicit_purge_held++;
-        continue;
+    if (!explicitHeld) {
+      if (row.mark_request_id) {
+        if (!provenRetentionPageIds.has(pid)) explicitHeld = true;
+      } else if (!row.mark_reason.startsWith('retention purge')) {
+        explicitHeld = true;
       }
-    } else if (!row.mark_reason.startsWith('retention purge')) {
-      kept.explicit_purge_held++;
-      continue;
     }
 
     // Legacy cross-source & indirect ancestry guard: on base releases, an explicit purge in another source
@@ -440,7 +443,7 @@ export async function scanHiddenDerivedPages(
     // ancestry has a cross-source hidden ancestor, a soft-deleted marked intermediate, >= 2 missing/deleted
     // ancestors (a single retention delete_page request can only delete 1 page), or any missing/deleted
     // ancestor while another source has recorded an explicit purge.
-    if (!row.mark_reason.startsWith('retention purge')) {
+    if (!explicitHeld && !row.mark_reason.startsWith('retention purge')) {
       const stats = ancestorStatsMap.get(pid);
       if (stats) {
         let hasOtherSourceExplicitPurge = false;
@@ -453,28 +456,34 @@ export async function scanHiddenDerivedPages(
           || stats.missingOrDeletedCount >= 2
           || (hasOtherSourceExplicitPurge && stats.missingOrDeletedCount > 0)
         ) {
-          kept.explicit_purge_held++;
-          continue;
+          explicitHeld = true;
         }
       }
     }
 
-    if (pagesWithFactPurgeConflict.has(pid)) {
-      kept.explicit_purge_held++;
-      continue;
+    if (!explicitHeld && pagesWithFactPurgeConflict.has(pid)) {
+      explicitHeld = true;
     }
 
-    let bodyText = `${row.compiled_truth ?? ''}\n${row.timeline ?? ''}`;
-    if (row.body_storage === 'segmented') {
-      if (Number(row.body_bytes ?? 0) > PAGE_MAX_BYTES) {
-        kept.explicit_purge_held++;
-        continue;
+    if (!explicitHeld) {
+      let bodyText = `${row.compiled_truth ?? ''}\n${row.timeline ?? ''}`;
+      if (row.body_storage === 'segmented') {
+        if (Number(row.body_bytes ?? 0) > PAGE_MAX_BYTES) {
+          explicitHeld = true;
+        } else {
+          const mat = await materializeSegmentedBody(db, pid, row.source_id);
+          bodyText = `${mat.compiled_truth ?? ''}\n${mat.timeline ?? ''}`;
+        }
       }
-      const mat = await materializeSegmentedBody(db, pid, row.source_id);
-      bodyText = `${mat.compiled_truth ?? ''}\n${mat.timeline ?? ''}`;
+      if (!explicitHeld) {
+        const combined = [row.title ?? '', bodyText, row.frontmatter ? JSON.stringify(row.frontmatter) : ''].join('\n');
+        if (allPurgedSlugs.size > 0 && mentionsPurgedSlug(combined, allPurgedSlugs, allPurgedBasenames)) {
+          explicitHeld = true;
+        }
+      }
     }
-    const combined = [row.title ?? '', bodyText, row.frontmatter ? JSON.stringify(row.frontmatter) : ''].join('\n');
-    if (allPurgedSlugs.size > 0 && mentionsPurgedSlug(combined, allPurgedSlugs, allPurgedBasenames)) {
+
+    if (explicitHeld && !slugFilter) {
       kept.explicit_purge_held++;
       continue;
     }
@@ -495,6 +504,7 @@ export async function scanHiddenDerivedPages(
       own_facts_restorable: approvedFactIds.length,
       own_fact_ids: approvedFactIds,
       inactive_takes_kept: inactiveTakesMap.get(pid) ?? 0,
+      ...(explicitHeld ? { explicit_purge_override: true } : {}),
     });
   }
 
@@ -509,7 +519,7 @@ export async function scanHiddenDerivedPages(
  */
 export async function clearHiddenDerivedPageMarks(
   tx: BrainEngine,
-  page: Pick<RestorableHiddenDerivedPage, 'id' | 'source_id' | 'slug' | 'own_fact_ids'>,
+  page: Pick<RestorableHiddenDerivedPage, 'id' | 'source_id' | 'slug' | 'own_fact_ids' | 'explicit_purge_override'>,
 ): Promise<{ cleared_rederive: boolean; restored_facts: number }> {
   const pageIdText = String(page.id);
   const approvedFactIds = page.own_fact_ids ?? [];
@@ -564,13 +574,14 @@ export async function clearHiddenDerivedPageMarks(
     )
     : [];
 
+  const allowExplicit = page.explicit_purge_override === true;
   const clearedPage = await tx.executeRaw<{ derived_id: string }>(
     `DELETE FROM needs_rederive
       WHERE derived_table = 'pages'
         AND derived_id = $1::text
-        AND (reason LIKE 'page purge%' OR reason LIKE 'retention purge%')
+        AND (reason LIKE 'page purge%' OR reason LIKE 'retention purge%' OR ($2::boolean AND reason LIKE 'explicit page purge%'))
       RETURNING derived_id`,
-    [pageIdText],
+    [pageIdText, allowExplicit],
   );
 
   return {

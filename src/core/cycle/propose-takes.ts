@@ -67,6 +67,7 @@ import type { OperationContext } from '../operations.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseStatus, CyclePhase } from '../cycle.ts';
 import { guestSourceExclusionSql } from '../guests/derived.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 
 /**
  * Bump when the extractor prompt or the JSON output shape changes. Old
@@ -315,6 +316,7 @@ async function listCandidatePages(
 ): Promise<ProposeTakesPageRow[]> {
   const where = [
     'deleted_at IS NULL',
+    rederiveHiddenSql('pages', 'pages'),
     "type IS DISTINCT FROM 'extract_receipt'",
     // #5211: an atom is a fragment of a page that is itself a candidate; a legacy atom carries no writer stamp.
     "type IS DISTINCT FROM 'atom'",

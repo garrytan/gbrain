@@ -3,8 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { operationsByName } from '../src/core/operations.ts';
-import { replayPurges, type PurgeMirrorLine } from '../src/core/belief/purge-mirror.ts';
-import { derivedRowsFrom, recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
+import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
@@ -246,76 +245,161 @@ for (const backend of testBackends()) {
       }, { databaseUrl });
     }, 300_000);
 
-    test('explicit --purge hides derived pages carrying or citing the purged input (and fail-closed uncited/single-input pages), while sparing unrelated multi-input pattern pages', async () => {
+
+    test('explicit --purge hides every derived page (zero text matcher), holds non-restatements out of 72h expiry, emits Condition 1 plain receipt with preview-first delete and single-slug restore commands', async () => {
       await managedBrain(async ({ engine, ctx }) => {
-        const reflSlugs = Array.from({ length: 8 }, (_, i) => `wiki/personal/reflections/e${String(i + 1).padStart(2, '0')}`);
-        await put(
-          ctx,
-          reflSlugs[0]!,
-          'Private journal note: the secret cobalt lantern transfer succeeded on Tuesday afternoon.',
-          { title: 'Cobalt Lantern Journal' },
-        );
-        for (let i = 1; i < reflSlugs.length; i++) {
-          await put(ctx, reflSlugs[i]!, `Reflection ${i + 1} about running trails and espresso dialing.`, {
-            title: `Trail Reflection ${i + 1}`,
-          });
-        }
-        const reflIds = await Promise.all(reflSlugs.map(s => pageIdOf(engine, s)));
-        const allInputs = reflIds.map(id => ({ table: 'pages', id }));
+        await put(ctx, 'wiki/personal/reflections/r-secret', 'Confidential reflection mentioning project-nebula secret budget 42M.', {
+          title: 'Secret Reflection',
+        });
+        await put(ctx, 'wiki/personal/reflections/r-live', 'Public reflection about daily running habits and marathon prep.', {
+          title: 'Live Reflection',
+        });
+        await put(ctx, 'wiki/personal/patterns/pat-unrelated', 'Pattern summarizing running habits from [[wiki/personal/reflections/r-live]] with zero mention of the other note.', {
+          type: 'concept', title: 'Running Pattern', extraFrontmatter: 'dream_generated: true',
+        });
+        await put(ctx, 'people/alice-derived', 'Hand-edited profile for Alice referencing [[wiki/personal/reflections/r-live]].', {
+          type: 'person', title: 'Alice Derived',
+        });
+        await put(ctx, 'atoms/secret-atom', 'Restated atom from project-nebula secret budget 42M.', {
+          type: 'atom', title: 'Secret Atom',
+        });
 
-        await put(ctx, 'wiki/personal/patterns/exp-cites-e01', `Pattern citing [[${reflSlugs[0]}]] and [[${reflSlugs[1]}]].`, {
-          type: 'concept', title: 'Exp Cites E01', extraFrontmatter: 'dream_generated: true',
-        });
-        await put(
-          ctx,
-          'wiki/personal/patterns/exp-quotes-e01',
-          `Pattern grounded in [[${reflSlugs[1]}]] and [[${reflSlugs[2]}]]: notes that the secret cobalt lantern transfer succeeded during the week.`,
-          { type: 'concept', title: 'Exp Quotes E01', extraFrontmatter: 'dream_generated: true' },
-        );
-        await put(ctx, 'wiki/personal/patterns/exp-uncited', 'A pattern summary with no wikilinks or source references at all.', {
-          type: 'concept', title: 'Exp Uncited', extraFrontmatter: 'dream_generated: true',
-        });
-        await put(ctx, 'wiki/personal/patterns/exp-unrelated-1', `Endurance habit evidenced by [[${reflSlugs[3]}]] and [[${reflSlugs[4]}]].`, {
-          type: 'concept', title: 'Exp Unrelated 1', extraFrontmatter: 'dream_generated: true',
-        });
-        await put(ctx, 'wiki/personal/patterns/exp-unrelated-2', `Coffee ritual evidenced by [[${reflSlugs[5]}]] and [[${reflSlugs[6]}]].`, {
-          type: 'concept', title: 'Exp Unrelated 2', extraFrontmatter: 'dream_generated: true',
-        });
-        for (const slug of [
-          'wiki/personal/patterns/exp-cites-e01',
-          'wiki/personal/patterns/exp-quotes-e01',
-          'wiki/personal/patterns/exp-uncited',
-          'wiki/personal/patterns/exp-unrelated-1',
-          'wiki/personal/patterns/exp-unrelated-2',
-        ]) {
-          await recordDerivationInputs(engine, { table: 'pages', id: await pageIdOf(engine, slug), sourceId: 'default' }, allInputs);
-        }
+        const secretId = await pageIdOf(engine, 'wiki/personal/reflections/r-secret');
+        const liveId = await pageIdOf(engine, 'wiki/personal/reflections/r-live');
+        const patId = await pageIdOf(engine, 'wiki/personal/patterns/pat-unrelated');
+        const aliceId = await pageIdOf(engine, 'people/alice-derived');
+        const atomId = await pageIdOf(engine, 'atoms/secret-atom');
 
-        await put(ctx, 'people/solo-contact', 'Contact mentioned during the cobalt lantern session.', {
-          type: 'person', title: 'Solo Contact',
-        });
-        await recordDerivationInputs(
-          engine,
-          { table: 'pages', id: await pageIdOf(engine, 'people/solo-contact'), sourceId: 'default' },
-          [{ table: 'pages', id: reflIds[0]! }],
-        );
-
+        await recordDerivationInputs(engine, { table: 'pages', id: patId, sourceId: 'default' }, [
+          { table: 'pages', id: secretId },
+          { table: 'pages', id: liveId },
+        ]);
+        await recordDerivationInputs(engine, { table: 'pages', id: aliceId, sourceId: 'default' }, [
+          { table: 'pages', id: secretId },
+          { table: 'pages', id: liveId },
+        ]);
+        await recordDerivationInputs(engine, { table: 'pages', id: atomId, sourceId: 'default' }, [
+          { table: 'pages', id: secretId },
+        ]);
         await settleManagedGitEffects(engine);
 
-        const snap = await engine.readPageSnapshot(reflSlugs[0]!, { sourceId: 'default' });
-        await submitPageMutation(ctx, {
-          operation: 'delete_page',
-          params: { slug: reflSlugs[0]!, expected_revision: snap!.revision, purge: true, request_id: randomUUID() },
-        });
+        const snap = await engine.readPageSnapshot('wiki/personal/reflections/r-secret', { sourceId: 'default' });
+        const result = await operationsByName.delete_page.handler(ctx, {
+          slug: 'wiki/personal/reflections/r-secret',
+          expected_revision: snap!.revision,
+          purge: true,
+          request_id: randomUUID(),
+        }) as Record<string, unknown>;
         await settleManagedGitEffects(engine);
 
-        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/exp-cites-e01')).toBe(false);
-        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/exp-quotes-e01')).toBe(false);
-        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/exp-uncited')).toBe(false);
-        expect(await isVisibleViaGetPage(ctx, 'people/solo-contact')).toBe(false);
+        // Hide-and-hold: EVERY derived page is hidden on explicit --purge (no text matcher spares pat-unrelated or alice-derived).
+        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/pat-unrelated')).toBe(false);
+        expect(await isVisibleViaGetPage(ctx, 'people/alice-derived')).toBe(false);
+        expect(await isVisibleViaGetPage(ctx, 'atoms/secret-atom')).toBe(false);
 
-        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/exp-unrelated-1')).toBe(true);
-        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/exp-unrelated-2')).toBe(true);
+        // Condition 1: plain receipt names every held non-restatement page, states nobody can read them,
+        // states automatic 72h purges will not delete them, and gives exact preview-first delete + restore commands.
+        const receipt = result.receipt as {
+          hidden_derived_pages?: {
+            summary: string;
+            readable: boolean;
+            auto_deleted_after_72h: boolean;
+            count: number;
+            pages: Array<{
+              source_id: string;
+              slug: string;
+              type: string;
+              soft_deleted: boolean;
+              delete_preview_command: string;
+              delete_command: string;
+              restore_preview_command: string;
+              restore_apply_command: string;
+            }>;
+          };
+          residuals: Array<{ store: string; status: string; remaining?: number }>;
+          stores: Array<{ store: string; status: string; remaining?: number }>;
+          next: string[];
+        };
+        expect(receipt.hidden_derived_pages).toBeDefined();
+        const notice = receipt.hidden_derived_pages!;
+        expect(notice.readable).toBe(false);
+        expect(notice.auto_deleted_after_72h).toBe(false);
+        expect(notice.count).toBe(2);
+        expect(notice.summary).toMatch(/may still hold purged text/i);
+        expect(notice.summary).toMatch(/Nobody can read them/i);
+        expect(notice.summary).toMatch(/72h/i);
+        expect(notice.pages.map(p => p.slug)).toEqual(['people/alice-derived', 'wiki/personal/patterns/pat-unrelated']);
+        for (const p of notice.pages) {
+          expect(p.soft_deleted).toBe(true);
+          expect(p.delete_preview_command).toBe(`gbrain delete ${p.slug} --purge --dry-run`);
+          expect(p.delete_command).toBe(`gbrain delete ${p.slug} --purge --force`);
+          expect(p.restore_preview_command).toBe(`gbrain repair hidden-derived-pages --slug ${p.slug}`);
+          expect(p.restore_apply_command).toBe(`gbrain repair hidden-derived-pages --slug ${p.slug} --apply --expect <preview_hash>`);
+        }
+        expect(receipt.residuals.some(r => r.store === 'hidden_derived_pages' && r.status === 'retained_inactive' && r.remaining === 2)).toBe(true);
+        expect(receipt.stores.some(s => s.store === 'hidden_derived_pages' && s.status === 'retained_inactive' && s.remaining === 2)).toBe(true);
+        expect(receipt.next.some(n => n.includes('gbrain delete people/alice-derived --purge --dry-run'))).toBe(true);
+        expect(receipt.next.some(n => n.includes('gbrain repair hidden-derived-pages --slug wiki/personal/patterns/pat-unrelated'))).toBe(true);
+
+        // Age all hidden derived pages past 72h: restatement atom expires automatically, while both non-restatements stay held!
+        await ageTombstone(engine, 'wiki/personal/patterns/pat-unrelated', 100);
+        await ageTombstone(engine, 'people/alice-derived', 100);
+        await ageTombstone(engine, 'atoms/secret-atom', 100);
+        const autoExpired = await runAutomaticPurge(engine);
+        expect(autoExpired).toContain('atoms/secret-atom');
+        expect(autoExpired).not.toContain('wiki/personal/patterns/pat-unrelated');
+        expect(autoExpired).not.toContain('people/alice-derived');
+
+        // Bulk repair without --slug MUST keep explicit-purge-hidden pages held.
+        const scope = await resolveRepairScope(engine, 'default');
+        const bulkPreview = await runRepair(ctx, hiddenDerivedPagesRepair, scope, { apply: false, explicit: true });
+        expect(bulkPreview.residuals?.restorable).toBe(0);
+        expect(bulkPreview.residuals?.explicit_purge_held).toBe(2);
+
+        // Preview-first permanent delete of people/alice-derived: --dry-run changes nothing, then --purge --force removes it for good.
+        const dryDel = await operationsByName.delete_page.handler({ ...ctx, dryRun: true }, {
+          slug: 'people/alice-derived',
+          purge: true,
+        }) as Record<string, unknown>;
+        expect(dryDel).toMatchObject({ dry_run: true, action: 'purge_page', slug: 'people/alice-derived' });
+        const [aliceBefore] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pages WHERE id = $1`, [aliceId]);
+        expect(aliceBefore!.n).toBe(1);
+        await operationsByName.delete_page.handler(ctx, {
+          slug: 'people/alice-derived',
+          purge: true,
+          force: true,
+          request_id: randomUUID(),
+        });
+        await settleManagedGitEffects(engine);
+        const [aliceAfter] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pages WHERE id = $1`, [aliceId]);
+        expect(aliceAfter!.n).toBe(0);
+
+        // Preview-first single-slug restore of wiki/personal/patterns/pat-unrelated:
+        const singlePreview = await runRepair(ctx, hiddenDerivedPagesRepair, scope, {
+          apply: false,
+          explicit: true,
+          slugs: ['wiki/personal/patterns/pat-unrelated'],
+        });
+        expect(singlePreview.preview_hash).toBeTruthy();
+        expect(singlePreview.residuals?.restorable).toBe(1);
+        expect(singlePreview.warnings?.some(w => /explicit privacy purge/i.test(w))).toBe(true);
+        // Preview must not have restored the page yet.
+        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/pat-unrelated')).toBe(false);
+        // Applying the preview hash without matching --slug MUST refuse.
+        await expect(runRepair(ctx, hiddenDerivedPagesRepair, scope, {
+          apply: true,
+          explicit: true,
+          expect: singlePreview.preview_hash,
+        })).rejects.toThrow(/preview/i);
+        // Applying with the exact previewed --slug and --expect restores the page.
+        const restored = await runRepair(ctx, hiddenDerivedPagesRepair, scope, {
+          apply: true,
+          explicit: true,
+          slugs: ['wiki/personal/patterns/pat-unrelated'],
+          expect: singlePreview.preview_hash,
+        });
+        expect(restored.applied).toBe(1);
+        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/pat-unrelated')).toBe(true);
       }, { databaseUrl });
     }, 300_000);
 
@@ -500,10 +584,263 @@ for (const backend of testBackends()) {
 }
 
 
-describe('#13501 Pass 2 regression tests for all blocking review findings (pglite + postgres)', () => {
+
+describe('#13501 Condition 2: hidden derived pages are unreadable on every read surface (pglite + postgres)', () => {
   for (const backend of testBackends()) {
     const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
 
+    async function setupHiddenSameAndCrossSource(engine: BrainEngine, ctx: OperationContext): Promise<{
+      sameSlug: string;
+      sameId: number;
+      crossSlug: string;
+      crossId: number;
+      crossSource: string;
+      secretToken: string;
+    }> {
+      const secretToken = 'zephyr-citadel-9941';
+      const crossSource = 'secondary';
+      await disposePersistenceConsumer(engine);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      try {
+        await engine.executeRaw(
+          `INSERT INTO sources(id, name, local_path) VALUES ($1, 'Secondary', '/tmp/secondary-13501') ON CONFLICT (id) DO NOTHING`,
+          [crossSource],
+        );
+      } finally {
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      }
+
+      await put(ctx, 'wiki/personal/reflections/priv-origin', `Origin note holding ${secretToken}.`, {
+        title: 'Private Origin',
+      });
+      await put(ctx, 'wiki/personal/reflections/hidden-same', `Derived reflection echoing ${secretToken} and morning habits.`, {
+        type: 'note', title: 'Hidden Same Source', extraFrontmatter: 'valid_from: 2026-01-01',
+      });
+      const sameSnap1 = await engine.readPageSnapshot('wiki/personal/reflections/hidden-same', { sourceId: 'default' });
+      // Create a retained page_version so get_versions and as_of have real version history to guard.
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: {
+          slug: 'wiki/personal/reflections/hidden-same',
+          expected_revision: sameSnap1!.revision,
+          request_id: randomUUID(),
+          content: `---\ntitle: Hidden Same Source v2\ntype: note\nvisibility: world\nvalid_from: 2026-02-01\n---\nUpdated derived reflection echoing ${secretToken}.\n`,
+        },
+      });
+      const originId = await pageIdOf(engine, 'wiki/personal/reflections/priv-origin');
+      const sameId = await pageIdOf(engine, 'wiki/personal/reflections/hidden-same');
+
+      // Also insert a cross-source derived page (deleted_at stays NULL when default purges, hidden via needs_rederive mark!).
+      const crossSlug = 'wiki/personal/reflections/hidden-cross';
+      await disposePersistenceConsumer(engine);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      let crossId = 0;
+      try {
+        const [cRow] = await engine.executeRaw<{ id: number | string }>(
+          `INSERT INTO pages(source_id, slug, type, title, compiled_truth, timeline, frontmatter, content_hash)
+           VALUES ($1, $2, 'note', 'Hidden Cross Source', $3, '', $4::jsonb, md5($3))
+           RETURNING id`,
+          [
+            crossSource,
+            crossSlug,
+            `Cross-source derived note echoing ${secretToken} with enough text to pass extraction thresholds and keyword search.`,
+            JSON.stringify({ visibility: 'world', valid_from: '2026-01-15', concepts: ['secret-concept'] }),
+          ],
+        );
+        crossId = Number(cRow!.id);
+        await engine.executeRaw(
+          `INSERT INTO content_chunks(page_id, chunk_index, chunk_text) VALUES ($1, 0, $2)`,
+          [crossId, `Cross-source derived note echoing ${secretToken}.`],
+        );
+        await engine.executeRaw(
+          `INSERT INTO page_versions(page_id, title, type, compiled_truth, timeline, frontmatter, tags)
+           VALUES ($1, 'Hidden Cross Source v1', 'note', $2, '', $3::jsonb, '[]'::jsonb)`,
+          [crossId, `Cross-source v1 ${secretToken}.`, JSON.stringify({ visibility: 'world', valid_from: '2026-01-01' })],
+        );
+        await recordDerivationInputs(engine, { table: 'pages', id: sameId, sourceId: 'default' }, [{ table: 'pages', id: originId }]);
+        await recordDerivationInputs(engine, { table: 'pages', id: crossId, sourceId: crossSource }, [{ table: 'pages', id: originId }]);
+      } finally {
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      }
+      await settleManagedGitEffects(engine);
+
+      const originSnap = await engine.readPageSnapshot('wiki/personal/reflections/priv-origin', { sourceId: 'default' });
+      await operationsByName.delete_page.handler(ctx, {
+        slug: 'wiki/personal/reflections/priv-origin',
+        expected_revision: originSnap!.revision,
+        purge: true,
+        request_id: randomUUID(),
+      });
+      await settleManagedGitEffects(engine);
+
+      // Verify setup: same-source page is soft-deleted + marked; cross-source page has deleted_at IS NULL + marked.
+      const [check] = await engine.executeRaw<{ same_del: boolean; cross_del: boolean; marks: number }>(
+        `SELECT (SELECT deleted_at IS NOT NULL FROM pages WHERE id=$1) AS same_del,
+                (SELECT deleted_at IS NOT NULL FROM pages WHERE id=$2) AS cross_del,
+                (SELECT count(*)::int FROM needs_rederive WHERE derived_table='pages' AND derived_id = ANY($3::text[])) AS marks`,
+        [sameId, crossId, [String(sameId), String(crossId)]],
+      );
+      expect(check!.same_del).toBe(true);
+      expect(check!.cross_del).toBe(false);
+      expect(check!.marks).toBe(2);
+
+      return { sameSlug: 'wiki/personal/reflections/hidden-same', sameId, crossSlug, crossId, crossSource, secretToken };
+    }
+
+    test(`[${backend}] Surface 1 (owner's agent): get_page, list_pages, get_versions, and get_page(as_of) hide both same-source and cross-source hidden pages for local owner and remote agent`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        const { sameSlug, crossSlug, crossSource } = await setupHiddenSameAndCrossSource(engine, ctx);
+        const callers: Array<{ label: string; c: OperationContext }> = [
+          { label: 'local-owner', c: { ...ctx, remote: false } },
+          { label: 'remote-agent', c: { ...ctx, remote: true, sourceId: '__all__' } },
+        ];
+        for (const { c } of callers) {
+          // get_page
+          await expect(operationsByName.get_page.handler(c, { slug: sameSlug, source_id: 'default' })).rejects.toThrow();
+          await expect(operationsByName.get_page.handler(c, { slug: crossSlug, source_id: crossSource })).rejects.toThrow();
+          // get_page(as_of)
+          await expect(operationsByName.get_page.handler(c, { slug: sameSlug, source_id: 'default', as_of: '2026-02-15' })).rejects.toThrow();
+          await expect(operationsByName.get_page.handler(c, { slug: crossSlug, source_id: crossSource, as_of: '2026-02-15' })).rejects.toThrow();
+          // list_pages
+          const listed = await operationsByName.list_pages.handler(c, { source_id: '__all__', limit: 100 }) as Array<{ slug: string }>;
+          expect(listed.map(p => p.slug)).not.toContain(sameSlug);
+          expect(listed.map(p => p.slug)).not.toContain(crossSlug);
+          // get_versions
+          const vSame = await operationsByName.get_versions.handler(c, { slug: sameSlug, include_body: true }) as unknown[];
+          const vCross = await operationsByName.get_versions.handler(c, { slug: crossSlug, include_body: true }) as unknown[];
+          expect(vSame).toHaveLength(0);
+          expect(vCross).toHaveLength(0);
+        }
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] Surface 2 (include_deleted): get_page and list_pages with include_deleted: true still hide hidden derived pages for both local owner and remote agent`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        const { sameSlug, crossSlug, crossSource } = await setupHiddenSameAndCrossSource(engine, ctx);
+        const callers: OperationContext[] = [
+          { ...ctx, remote: false },
+          { ...ctx, remote: true, sourceId: '__all__' },
+        ];
+        for (const c of callers) {
+          await expect(operationsByName.get_page.handler(c, { slug: sameSlug, source_id: 'default', include_deleted: true })).rejects.toThrow();
+          await expect(operationsByName.get_page.handler(c, { slug: crossSlug, source_id: crossSource, include_deleted: true })).rejects.toThrow();
+          const listed = await operationsByName.list_pages.handler(c, { source_id: '__all__', include_deleted: true, limit: 100 }) as Array<{ slug: string }>;
+          expect(listed.map(p => p.slug)).not.toContain(sameSlug);
+          expect(listed.map(p => p.slug)).not.toContain(crossSlug);
+        }
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] Surface 3 (search): keyword search, query, and recall hide both same-source and cross-source hidden derived pages`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        const { sameSlug, crossSlug, crossSource, secretToken } = await setupHiddenSameAndCrossSource(engine, ctx);
+        for (const c of [{ ...ctx, remote: false }, { ...ctx, remote: true, sourceId: '__all__' }]) {
+          const searchRes = await operationsByName.search.handler(c, { query: secretToken, source_id: '__all__', match: 'keyword' }) as { results?: Array<{ slug: string }> };
+          const searchSlugs = (searchRes.results ?? []).map(r => r.slug);
+          expect(searchSlugs).not.toContain(sameSlug);
+          expect(searchSlugs).not.toContain(crossSlug);
+
+          const queryRes = await operationsByName.query.handler(c, { query: secretToken, source_id: '__all__' }) as { results?: Array<{ slug: string }> };
+          const querySlugs = (queryRes.results ?? []).map(r => r.slug);
+          expect(querySlugs).not.toContain(sameSlug);
+          expect(querySlugs).not.toContain(crossSlug);
+        }
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] Surface 4 (exports): listExportPageKeys and readExportPageRows exclude both same-source and cross-source hidden derived pages`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        const { sameSlug, sameId, crossSlug, crossId } = await setupHiddenSameAndCrossSource(engine, ctx);
+        const { listExportPageKeys, readExportPageRows } = await import('../src/core/engine-sql/export-reads.ts');
+        const keys = await listExportPageKeys(engine, { afterId: '0', sourceId: null, type: null, slugPrefix: null });
+        expect(keys.map(k => k.slug)).not.toContain(sameSlug);
+        expect(keys.map(k => k.slug)).not.toContain(crossSlug);
+        const rows = await readExportPageRows(engine, [String(sameId), String(crossId)]);
+        expect(rows).toHaveLength(0);
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] Surface 5 (model steps): think/gather anchor, cycle/patterns, cycle/synthesize-concepts, cycle/propose-takes, cycle/extract-atoms, and cycle/extract-takes exclude hidden derived pages`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        const { sameSlug, crossSlug, crossSource, secretToken } = await setupHiddenSameAndCrossSource(engine, ctx);
+
+        // Also seed a cross-source hidden atom (deleted_at IS NULL + needs_rederive) to verify synthesize-concepts skips it.
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          const [aRow] = await engine.executeRaw<{ id: number | string }>(
+            `INSERT INTO pages(source_id, slug, type, title, compiled_truth, timeline, frontmatter, content_hash)
+             VALUES ($1, 'atoms/hidden-cross-atom', 'atom', 'Hidden Cross Atom', $2, '', $3::jsonb, md5($2))
+             RETURNING id`,
+            [crossSource, `Hidden atom echoing ${secretToken}.`, JSON.stringify({ visibility: 'world', concepts: ['secret-concept'] })],
+          );
+          await engine.executeRaw(
+            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason) VALUES ('pages', $1::text, $2, 'explicit page purge')`,
+            [String(aRow!.id), crossSource],
+          );
+          // Add a takes fence to the cross-source hidden page to verify extract-takes skips it.
+          await engine.executeRaw(
+            `UPDATE pages SET compiled_truth = compiled_truth || E'\n<!-- gbrain:takes:begin -->\n| # | kind | holder | weight | claim |\n| 1 | take | world | 0.8 | Hidden take ${secretToken} |\n<!-- gbrain:takes:end -->\n'
+              WHERE source_id = $1 AND slug = $2`,
+            [crossSource, crossSlug],
+          );
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        // 1. think/gather anchor hydration (no date bounds)
+        const { runGather } = await import('../src/core/think/gather.ts');
+        const gatheredSame = await runGather(engine, { question: secretToken, anchor: sameSlug, sourceId: 'default', remote: false });
+        expect(gatheredSame.pages.map(p => p.slug)).not.toContain(sameSlug);
+        expect(gatheredSame.warnings).toContain('ANCHOR_PAGE_NOT_FOUND');
+        const gatheredCross = await runGather(engine, { question: secretToken, anchor: crossSlug, sourceId: crossSource, remote: false });
+        expect(gatheredCross.pages.map(p => p.slug)).not.toContain(crossSlug);
+        expect(gatheredCross.warnings).toContain('ANCHOR_PAGE_NOT_FOUND');
+
+        // 2. cycle/patterns reflection gather
+        const { __testing: patternsTesting } = await import('../src/core/cycle/patterns.ts');
+        const reflDefault = await patternsTesting.gatherReflections(engine, 30, 'wiki/personal/reflections', 'default');
+        const reflCross = await patternsTesting.gatherReflections(engine, 30, 'wiki/personal/reflections', crossSource);
+        expect(reflDefault.map(r => r.slug)).not.toContain(sameSlug);
+        expect(reflCross.map(r => r.slug)).not.toContain(crossSlug);
+
+        // 3. cycle/synthesize-concepts atom scan
+        const { runPhaseSynthesizeConcepts } = await import('../src/core/cycle/synthesize-concepts.ts');
+        const synthCross = await runPhaseSynthesizeConcepts(engine, { sourceId: crossSource, dryRun: true });
+        expect(JSON.stringify(synthCross)).not.toContain('secret-concept');
+
+        // 4. cycle/propose-takes candidate scan
+        const { runPhaseProposeTakes } = await import('../src/core/cycle/propose-takes.ts');
+        const seenByProposeTakes: string[] = [];
+        await runPhaseProposeTakes({ ...ctx, sourceId: crossSource }, {
+          dryRun: true,
+          extractor: async (input) => {
+            seenByProposeTakes.push(input.pagePath);
+            return [];
+          },
+        });
+        expect(seenByProposeTakes).not.toContain(crossSlug);
+
+        // 5. cycle/extract-atoms page discovery
+        const { discoverExtractablePages } = await import('../src/core/cycle/extract-atoms.ts');
+        const atomInputsDefault = await discoverExtractablePages(engine, 'default', [sameSlug]);
+        const atomInputsCross = await discoverExtractablePages(engine, crossSource, [crossSlug]);
+        expect(atomInputsDefault.map(p => p.slug)).not.toContain(sameSlug);
+        expect(atomInputsCross.map(p => p.slug)).not.toContain(crossSlug);
+
+        // 6. cycle/extract-takes DB scan
+        const { extractTakesFromDb } = await import('../src/core/cycle/extract-takes.ts');
+        const takesCross = await extractTakesFromDb(engine, { sourceId: crossSource, slugs: [crossSlug], dryRun: true });
+        expect(takesCross.pagesWithTakes).toBe(0);
+        expect(takesCross.takesUpserted).toBe(0);
+      }, { databaseUrl });
+    }, 300_000);
+  }
+});
+
+describe('#13501 legacy hold and repair fail-closed regression tests (pglite + postgres)', () => {
+  for (const backend of testBackends()) {
+    const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
     test(`[${backend}] explicit-purge hidden pages (prose-quoting and compacted-intent legacy) are NEVER restored by repair, and superseded facts/takes stay inactive`, async () => {
       await managedBrain(async ({ engine, ctx }) => {
         await put(ctx, 'wiki/personal/reflections/s1', 'Private note: the crimson falcon shipment leaves Friday night.', { title: 'Crimson Falcon' });
@@ -641,144 +978,8 @@ describe('#13501 Pass 2 regression tests for all blocking review findings (pglit
       }, { databaseUrl });
     }, 300_000);
 
-    test(`[${backend}] explicit --purge catches non-Latin (CJK) copies, historical source page_versions, and historical candidate page_versions`, async () => {
-      await managedBrain(async ({ engine, ctx }) => {
-        await put(ctx, 'wiki/personal/reflections/v-live-1', 'Live reflection one about ocean sailing.', { title: 'Sailing Live 1' });
-        await put(ctx, 'wiki/personal/reflections/v-live-2', 'Live reflection two about mountain hiking.', { title: 'Hiking Live 2' });
-        const l1 = await pageIdOf(engine, 'wiki/personal/reflections/v-live-1');
-        const l2 = await pageIdOf(engine, 'wiki/personal/reflections/v-live-2');
 
-        // Source page with CJK text AND an earlier version containing a phrase later edited out.
-        await put(
-          ctx,
-          'wiki/personal/reflections/v-secret',
-          'Initial draft: the vintage obsidian blueprint was archived quietly. 机密项目蓝宝石迁移将于周二完成并移交客户团队。',
-          { title: 'Draft Note' },
-        );
-        const secId = await pageIdOf(engine, 'wiki/personal/reflections/v-secret');
-        // Edit v-secret so the vintage obsidian phrase lives ONLY in page_versions!
-        const secSnap1 = await engine.readPageSnapshot('wiki/personal/reflections/v-secret', { sourceId: 'default' });
-        await submitPageMutation(ctx, {
-          operation: 'put_page',
-          params: {
-            slug: 'wiki/personal/reflections/v-secret',
-            expected_revision: secSnap1!.revision,
-            request_id: randomUUID(),
-            content: '---\ntitle: Draft Note\ntype: note\nvisibility: world\n---\nUpdated body: 机密项目蓝宝石迁移将于周二完成并移交客户团队。\n',
-          },
-        });
-
-        // 1. CJK copy citing only v-live-1 and v-live-2 -> MUST be hidden!
-        await put(
-          ctx,
-          'wiki/personal/patterns/p-cjk-copy',
-          '结合 [[wiki/personal/reflections/v-live-1]] 与 [[wiki/personal/reflections/v-live-2]]：机密项目蓝宝石迁移将于周二完成并移交客户团队。',
-          { type: 'concept', title: 'CJK Copy', extraFrontmatter: 'dream_generated: true' },
-        );
-        // 2. Copy of historical source version citing only v-live-1 and v-live-2 -> MUST be hidden!
-        await put(
-          ctx,
-          'wiki/personal/patterns/p-hist-src',
-          'Notes from [[wiki/personal/reflections/v-live-1]] and [[wiki/personal/reflections/v-live-2]]: the vintage obsidian blueprint was archived quietly.',
-          { type: 'concept', title: 'Hist Src', extraFrontmatter: 'dream_generated: true' },
-        );
-        // 3. Candidate whose OLDER version cited v-secret, later edited to cite only v-live-1/v-live-2 -> MUST be hidden!
-        await put(
-          ctx,
-          'wiki/personal/patterns/p-hist-cand',
-          'Earlier pattern citing [[wiki/personal/reflections/v-secret]] and [[wiki/personal/reflections/v-live-1]].',
-          { type: 'concept', title: 'Hist Cand', extraFrontmatter: 'dream_generated: true' },
-        );
-        const hcSnap1 = await engine.readPageSnapshot('wiki/personal/patterns/p-hist-cand', { sourceId: 'default' });
-        await submitPageMutation(ctx, {
-          operation: 'put_page',
-          params: {
-            slug: 'wiki/personal/patterns/p-hist-cand',
-            expected_revision: hcSnap1!.revision,
-            request_id: randomUUID(),
-            content: '---\ntitle: Hist Cand\ntype: concept\nvisibility: world\ndream_generated: true\n---\nRewritten pattern citing only [[wiki/personal/reflections/v-live-1]] and [[wiki/personal/reflections/v-live-2]].\n',
-          },
-        });
-        // 4. Clean unrelated pattern citing only v-live-1 and v-live-2 -> MUST stay live!
-        await put(
-          ctx,
-          'wiki/personal/patterns/p-clean-live',
-          'Outdoor endurance habits backed by [[wiki/personal/reflections/v-live-1]] and [[wiki/personal/reflections/v-live-2]].',
-          { type: 'concept', title: 'Clean Live', extraFrontmatter: 'dream_generated: true' },
-        );
-
-        const inputs = [{ table: 'pages', id: secId }, { table: 'pages', id: l1 }, { table: 'pages', id: l2 }];
-        for (const slug of [
-          'wiki/personal/patterns/p-cjk-copy',
-          'wiki/personal/patterns/p-hist-src',
-          'wiki/personal/patterns/p-hist-cand',
-          'wiki/personal/patterns/p-clean-live',
-        ]) {
-          await recordDerivationInputs(engine, { table: 'pages', id: await pageIdOf(engine, slug), sourceId: 'default' }, inputs);
-        }
-        await settleManagedGitEffects(engine);
-
-        const secSnap2 = await engine.readPageSnapshot('wiki/personal/reflections/v-secret', { sourceId: 'default' });
-        await submitPageMutation(ctx, {
-          operation: 'delete_page',
-          params: { slug: 'wiki/personal/reflections/v-secret', expected_revision: secSnap2!.revision, purge: true, request_id: randomUUID() },
-        });
-        await settleManagedGitEffects(engine);
-
-        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/p-cjk-copy')).toBe(false);
-        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/p-hist-src')).toBe(false);
-        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/p-hist-cand')).toBe(false);
-        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/p-clean-live')).toBe(true);
-      }, { databaseUrl });
-    }, 300_000);
-
-    test(`[${backend}] derivedRowsFrom paginates past spared pages without silently dropping tail rows and re-evaluates same-depth sibling cascades`, async () => {
-      await managedBrain(async ({ engine, ctx }) => {
-        await put(ctx, 'notes/w-root', 'Root note for walk test.', { title: 'W Root' });
-        const rootId = await pageIdOf(engine, 'notes/w-root');
-        const childIds: number[] = [];
-        for (let i = 1; i <= 5; i++) {
-          await put(ctx, `notes/w-child-${i}`, `Child ${i}`, { title: `W Child ${i}` });
-          const cid = await pageIdOf(engine, `notes/w-child-${i}`);
-          childIds.push(cid);
-          await recordDerivationInputs(engine, { table: 'pages', id: cid, sourceId: 'default' }, [{ table: 'pages', id: rootId }]);
-        }
-        await settleManagedGitEffects(engine);
-
-        // 1. Truncation/pagination test: limit=2, first 4 children spared, 5th child MUST be found!
-        const targetId = childIds[4]!;
-        const walk1 = await derivedRowsFrom(engine, [{ table: 'pages', id: rootId }], {
-          limit: 2,
-          filterPageIds: async (cands) => new Set(cands.filter(id => id === targetId)),
-        });
-        expect(walk1.truncated).toBe(false);
-        expect(walk1.rows.map(r => Number(r.id))).toEqual([targetId]);
-
-        // 2. Same-depth sibling cascade: child[0] hides immediately; child[1] hides ONLY once child[0] is in cascadedPageIds!
-        const aId = childIds[0]!;
-        const bId = childIds[1]!;
-        const walk2 = await derivedRowsFrom(engine, [{ table: 'pages', id: rootId }], {
-          limit: 10,
-          filterPageIds: async (cands, cascaded) => {
-            const out = new Set<number>();
-            for (const id of cands) {
-              if (id === aId) out.add(id);
-              if (id === bId && cascaded.includes(aId)) out.add(id);
-            }
-            return out;
-          },
-        });
-        expect(walk2.truncated).toBe(false);
-        expect(walk2.rows.map(r => Number(r.id)).sort((x, y) => x - y)).toEqual([aId, bId].sort((x, y) => x - y));
-      }, { databaseUrl });
-    }, 300_000);
-  }
-});
-
-describe('#13501 Pass 3 regression tests for all Pass 2 blocking findings (pglite + postgres)', () => {
-  for (const backend of testBackends()) {
-    const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
-    test(`[${backend}] p2/red-team#1 & p2/outside-voice#3: purge_fact pages expire at 72h while uncertain explicit-purge concepts stay held`, async () => {
+    test(`[${backend}] p2/red-team#1 & p2/outside-voice#3: purge_fact pages expire at 72h while explicit-purge non-restatement pages stay held`, async () => {
       await managedBrain(async ({ engine, ctx }) => {
         await put(ctx, 'notes/fact-src', 'Source note holding a sensitive fact.', { title: 'Fact Src' });
         await put(ctx, 'notes/fact-answer', 'Answer repeating the secret vault phrase.', { title: 'Fact Answer' });
@@ -901,378 +1102,6 @@ describe('#13501 Pass 3 regression tests for all Pass 2 blocking findings (pglit
       }, { databaseUrl });
     }, 300_000);
 
-    test(`[${backend}] p2/red-team#3: explicit --purge hides derived pages quoting a cascaded fact filed on another entity page`, async () => {
-      await managedBrain(async ({ engine, ctx }) => {
-        await put(ctx, 'notes/meeting-origin', 'Quick sync with Dana about upcoming launch.', { title: 'Meeting Origin' });
-        await put(ctx, 'people/dana-entity', 'Dana works on compiler infrastructure.', { type: 'person', title: 'Dana Entity' });
-        await put(ctx, 'notes/unrelated-live', 'Notes about sourdough starter hydration.', { title: 'Sourdough' });
-        const originId = await pageIdOf(engine, 'notes/meeting-origin');
-        const unrelatedId = await pageIdOf(engine, 'notes/unrelated-live');
-
-        // Fact derived from meeting-origin, but filed on people/dana-entity!
-        const derivedFactId = await seedFact(
-          engine,
-          'people/dana-entity',
-          'Dana secretly accepted the Helios acquisition offer last Friday',
-          [{ table: 'pages', id: originId }],
-        );
-
-        // Saved answer derived from that fact + unrelated live note, quoting the fact verbatim without naming meeting-origin.
-        await put(
-          ctx,
-          'answers/saved-brief',
-          'Context from [[notes/unrelated-live]]: Dana secretly accepted the Helios acquisition offer last Friday.',
-          { type: 'note', title: 'Saved Brief' },
-        );
-        const ansId = await pageIdOf(engine, 'answers/saved-brief');
-        await recordDerivationInputs(engine, { table: 'pages', id: ansId, sourceId: 'default' }, [
-          { table: 'facts', id: derivedFactId },
-          { table: 'pages', id: unrelatedId },
-        ]);
-        await settleManagedGitEffects(engine);
-
-        const snap = await engine.readPageSnapshot('notes/meeting-origin', { sourceId: 'default' });
-        await submitPageMutation(ctx, {
-          operation: 'delete_page',
-          params: { slug: 'notes/meeting-origin', expected_revision: snap!.revision, purge: true, request_id: randomUUID() },
-        });
-        await settleManagedGitEffects(engine);
-
-        expect(await isVisibleViaGetPage(ctx, 'answers/saved-brief')).toBe(false);
-        expect(await isVisibleViaGetPage(ctx, 'people/dana-entity')).toBe(true);
-      }, { databaseUrl });
-    }, 300_000);
-
-    test(`[${backend}] p2/red-team#4, #5 & p2/outside-voice#2: explicit --purge catches short CJK, mixed English+short CJK, spaced Korean, Hindi combining marks, short titles, page_aliases, frontmatter aliases, and distinctive codes`, async () => {
-      await managedBrain(async ({ engine, ctx }) => {
-        await put(ctx, 'notes/live-anchor', 'Live anchor note about gardening and compost schedules.', { title: 'Live Anchor' });
-        const liveId = await pageIdOf(engine, 'notes/live-anchor');
-
-        const cases: Array<{
-          name: string;
-          rootSlug: string;
-          rootTitle: string;
-          rootBody: string;
-          rootFrontmatter?: string;
-          pageAlias?: string;
-          candBody: string;
-        }> = [
-          {
-            name: 'short-5char-cjk',
-            rootSlug: 'notes/cjk-short',
-            rootTitle: 'Health Note',
-            rootBody: '他患白血病',
-            candBody: 'Ref [[notes/live-anchor]]: 记录显示他患白血病。',
-          },
-          {
-            name: 'mixed-en-short-cjk-line',
-            rootSlug: 'notes/cjk-mixed',
-            rootTitle: 'Medical Memo',
-            rootBody: 'Routine annual visit notes with ordinary vitals and follow-up schedule.\n诊断：肝癌',
-            candBody: 'Ref [[notes/live-anchor]]: 诊断：肝癌。',
-          },
-          {
-            name: 'korean-partial-line',
-            rootSlug: 'notes/ko-two-sent',
-            rootTitle: 'Korean Memo',
-            rootBody: '김민수 팀장이 비밀 합병 계약을 서명했다. 다음 주 화요일에 커피를 마시기로 했다.',
-            candBody: 'Ref [[notes/live-anchor]]: 김민수 팀장이 비밀 합병 계약을 서명했다.',
-          },
-          {
-            name: 'hindi-combining-partial-line',
-            rootSlug: 'notes/hi-two-sent',
-            rootTitle: 'Hindi Memo',
-            rootBody: 'राजेश ने गुप्त वित्तीय दस्तावेज़ साझा किया। कल सुबह बैठक होगी।',
-            candBody: 'Ref [[notes/live-anchor]]: राजेश ने गुप्त वित्तीय दस्तावेज़ साझा किया।',
-          },
-          {
-            name: 'short-cjk-title',
-            rootSlug: 'people/wang-xm',
-            rootTitle: '王小明',
-            rootBody: 'Personal directory card for quarterly review coordination.',
-            candBody: 'Ref [[notes/live-anchor]]: 今天和王小明讨论了安排。',
-          },
-          {
-            name: 'short-latin-title',
-            rootSlug: 'people/al-wu',
-            rootTitle: 'Al Wu',
-            rootBody: 'Personal directory card for quarterly review coordination.',
-            candBody: 'Ref [[notes/live-anchor]]: Met Al Wu after the session.',
-          },
-          {
-            name: 'page-alias-and-frontmatter-alias',
-            rootSlug: 'people/alias-target',
-            rootTitle: 'Canonical Target',
-            rootBody: 'Ordinary profile text with no secrets in body.',
-            rootFrontmatter: 'aliases:\n  - Kestrel Nine',
-            pageAlias: 'Velvet Finch',
-            candBody: 'Ref [[notes/live-anchor]]: spoke with Velvet Finch about logistics.',
-          },
-          {
-            name: 'distinctive-door-code',
-            rootSlug: 'notes/door-code',
-            rootTitle: 'Office Entry',
-            rootBody: 'Back gate PIN 4829# for weekend access.',
-            candBody: 'Ref [[notes/live-anchor]]: use 4829 when arriving early.',
-          },
-        ];
-
-        for (const c of cases) {
-          await put(ctx, c.rootSlug, c.rootBody, { title: c.rootTitle, extraFrontmatter: c.rootFrontmatter });
-          const rootId = await pageIdOf(engine, c.rootSlug);
-          if (c.pageAlias) {
-            await disposePersistenceConsumer(engine);
-            await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-            try {
-              await engine.executeRaw(
-                `INSERT INTO page_aliases(source_id, alias_norm, slug) VALUES ('default', $1, $2) ON CONFLICT DO NOTHING`,
-                [c.pageAlias.toLowerCase(), c.rootSlug],
-              );
-            } finally {
-              await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-            }
-          }
-          const candSlug = `wiki/personal/patterns/cand-${c.name}`;
-          await put(ctx, candSlug, c.candBody, { type: 'concept', title: `Cand ${c.name}`, extraFrontmatter: 'dream_generated: true' });
-          const candId = await pageIdOf(engine, candSlug);
-          await recordDerivationInputs(engine, { table: 'pages', id: candId, sourceId: 'default' }, [
-            { table: 'pages', id: rootId },
-            { table: 'pages', id: liveId },
-          ]);
-        }
-        await settleManagedGitEffects(engine);
-
-        for (const c of cases) {
-          const snap = await engine.readPageSnapshot(c.rootSlug, { sourceId: 'default' });
-          await submitPageMutation(ctx, {
-            operation: 'delete_page',
-            params: { slug: c.rootSlug, expected_revision: snap!.revision, purge: true, request_id: randomUUID() },
-          });
-        }
-        await settleManagedGitEffects(engine);
-
-        for (const c of cases) {
-          const candSlug = `wiki/personal/patterns/cand-${c.name}`;
-          expect(await isVisibleViaGetPage(ctx, candSlug)).toBe(false);
-        }
-      }, { databaseUrl });
-    }, 300_000);
-  }
-});
-
-describe('#13501 Pass 4 regression tests for all Pass 3 blocking findings (pglite + postgres)', () => {
-  for (const backend of testBackends()) {
-    const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
-
-    test(`[${backend}] p3/red-team#1 & #2 & p3/outside-voice#2: concept holds survive restore replay / purge_fact / Visibility title / deleted sibling, while accented Latin and plain dates do not cause false matches`, async () => {
-      await managedBrain(async ({ engine, ctx }) => {
-        await put(ctx, 'notes/live-b', 'Live reflection about rowing and morning light.', { title: 'Rowing Live' });
-        const liveBId = await pageIdOf(engine, 'notes/live-b');
-
-        // 1. Real restore-time purge replay: spares unrelated multi-input concept and holds matched concept past 72h.
-        await put(ctx, 'notes/replay-root', 'Private replay journal: secret obsidian anchor code handed off.', { title: 'Obsidian Anchor' });
-        const replayRootId = await pageIdOf(engine, 'notes/replay-root');
-        await put(ctx, 'wiki/personal/patterns/replay-unrelated', 'Unrelated rowing pattern citing [[notes/live-b]].', {
-          type: 'concept', title: 'Replay Unrelated', extraFrontmatter: 'dream_generated: true',
-        });
-        const replayUnrelId = await pageIdOf(engine, 'wiki/personal/patterns/replay-unrelated');
-        await put(ctx, 'wiki/personal/patterns/replay-concept', 'Concept citing [[notes/replay-root]] and [[notes/live-b]].', {
-          type: 'concept', title: 'Replay Concept', extraFrontmatter: 'dream_generated: true',
-        });
-        const replayConcId = await pageIdOf(engine, 'wiki/personal/patterns/replay-concept');
-        await recordDerivationInputs(engine, { table: 'pages', id: replayUnrelId, sourceId: 'default' }, [
-          { table: 'pages', id: replayRootId },
-          { table: 'pages', id: liveBId },
-        ]);
-        await recordDerivationInputs(engine, { table: 'pages', id: replayConcId, sourceId: 'default' }, [
-          { table: 'pages', id: replayRootId },
-          { table: 'pages', id: liveBId },
-        ]);
-
-        // 2. Root titled "Visibility" with body "Canceled" -> must NOT match candidate's {"visibility":"world"} key as content match!
-        await put(ctx, 'notes/vis-root', 'Canceled', { title: 'Visibility' });
-        const visRootId = await pageIdOf(engine, 'notes/vis-root');
-        await put(ctx, 'wiki/personal/patterns/vis-clean-concept', 'Rowing notes grounded in [[notes/live-b]].', {
-          type: 'concept', title: 'Vis Clean Concept', extraFrontmatter: 'dream_generated: true',
-        });
-        const visConcId = await pageIdOf(engine, 'wiki/personal/patterns/vis-clean-concept');
-        await recordDerivationInputs(engine, { table: 'pages', id: visConcId, sourceId: 'default' }, [
-          { table: 'pages', id: visRootId },
-          { table: 'pages', id: liveBId },
-        ]);
-
-        // 3. Multi-input concept whose OTHER input is already soft-deleted -> hidden as uncertain (keeps 72h hold!).
-        await put(ctx, 'notes/exp-root-2', 'Private discussion about copper relay testing yesterday.', { title: 'Copper Relay' });
-        await put(ctx, 'notes/other-deleted', 'Other reflection about baking bread.', { title: 'Baking Bread' });
-        const expRoot2Id = await pageIdOf(engine, 'notes/exp-root-2');
-        const otherDelId = await pageIdOf(engine, 'notes/other-deleted');
-        await put(ctx, 'wiki/personal/patterns/del-other-concept', 'Bread baking pattern from [[notes/other-deleted]].', {
-          type: 'concept', title: 'Del Other Concept', extraFrontmatter: 'dream_generated: true',
-        });
-        const delOtherConcId = await pageIdOf(engine, 'wiki/personal/patterns/del-other-concept');
-        await recordDerivationInputs(engine, { table: 'pages', id: delOtherConcId, sourceId: 'default' }, [
-          { table: 'pages', id: expRoot2Id },
-          { table: 'pages', id: otherDelId },
-        ]);
-
-        // 4. Root with accented Latin ("café") and plain date ("2026-04-12") -> MUST NOT falsely hide unrelated English concept mentioning 2026-04-12!
-        await put(ctx, 'notes/accent-date-root', 'Visited a quiet café on 2026-04-12 to review private chess openings.', { title: 'Café Memo' });
-        const accentRootId = await pageIdOf(engine, 'notes/accent-date-root');
-        await put(ctx, 'wiki/personal/patterns/unrelated-date-concept', 'Rowing endurance log from [[notes/live-b]] updated on 2026-04-12.', {
-          type: 'concept', title: 'Rowing Log', extraFrontmatter: 'dream_generated: true',
-        });
-        const dateConcId = await pageIdOf(engine, 'wiki/personal/patterns/unrelated-date-concept');
-        await recordDerivationInputs(engine, { table: 'pages', id: dateConcId, sourceId: 'default' }, [
-          { table: 'pages', id: accentRootId },
-          { table: 'pages', id: liveBId },
-        ]);
-        await settleManagedGitEffects(engine);
-
-        // Soft-delete other-deleted BEFORE purging exp-root-2.
-        await softDelete(engine, ctx, 'notes/other-deleted');
-
-        // Explicit purge vis-root, exp-root-2, and accent-date-root.
-        for (const slug of ['notes/vis-root', 'notes/exp-root-2', 'notes/accent-date-root']) {
-          const snap = await engine.readPageSnapshot(slug, { sourceId: 'default' });
-          await submitPageMutation(ctx, {
-            operation: 'delete_page',
-            params: { slug, expected_revision: snap!.revision, purge: true, request_id: randomUUID() },
-          });
-        }
-        await settleManagedGitEffects(engine);
-
-        // Unrelated concept with accented Latin / plain date MUST stay spared (live)!
-        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/unrelated-date-concept')).toBe(true);
-
-        // Run REAL restore-time purge replay for notes/replay-root (p3/outside-voice#2 + p3/red-team#1).
-        const [srcRow] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'");
-        const [rrRow] = await engine.executeRaw<{ content_hash: string }>("SELECT content_hash FROM pages WHERE id=$1::int", [replayRootId]);
-        const replayReq = randomUUID();
-        const replayLines: PurgeMirrorLine[] = [
-          {
-            kind: 'intent', request: replayReq, request_id: replayReq, source_id: 'default',
-            source_incarnation: srcRow!.incarnation, scope: 'page', recorded_at: new Date().toISOString(),
-            purge_epoch: 0, slug: 'notes/replay-root', content_hashes: [rrRow!.content_hash], facts: [], takes: [], lifetimes: [],
-          },
-          { kind: 'committed', request: replayReq, recorded_at: new Date().toISOString() },
-        ];
-        await replayPurges(engine, { lines: replayLines, archivedAt: new Date(Date.now() - 60_000).toISOString(), apply: true });
-        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/replay-unrelated')).toBe(true);
-        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/replay-concept')).toBe(false);
-
-        // Age all three held concepts past 72h and confirm automatic expiry holds all three.
-        await disposePersistenceConsumer(engine);
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-        try {
-          for (const pid of [replayConcId, visConcId, delOtherConcId]) {
-            await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE id=$1::int`, [pid]);
-            await engine.executeRaw(
-              `UPDATE needs_rederive SET marked_at = (SELECT deleted_at FROM pages WHERE id=$1::int) WHERE derived_table='pages' AND derived_id=$2::text`,
-              [pid, String(pid)],
-            );
-          }
-        } finally {
-          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-        }
-
-        const expired = await runAutomaticPurge(engine);
-        expect(expired).not.toContain('wiki/personal/patterns/replay-concept');
-        expect(expired).not.toContain('wiki/personal/patterns/vis-clean-concept');
-        expect(expired).not.toContain('wiki/personal/patterns/del-other-concept');
-      }, { databaseUrl });
-    }, 300_000);
-
-    test(`[${backend}] p3/red-team#3 & p3/outside-voice#3, #4, #5: explicit --purge catches headings, table cells, #tags, frontmatter values, sentence-final codes, and referenced timeline summaries`, async () => {
-      await managedBrain(async ({ engine, ctx }) => {
-        await put(ctx, 'notes/live-ref', 'Live reflection about mountain biking trails and suspension setup.', { title: 'MTB Live' });
-        const liveId = await pageIdOf(engine, 'notes/live-ref');
-
-        const cases: Array<{ name: string; rootSlug: string; rootBody: string; rootFm?: string; candBody: string }> = [
-          {
-            name: 'heading-copy',
-            rootSlug: 'notes/h-src',
-            rootBody: '## Confidential Mercury Merger Contingency Plan\nOrdinary status text with enough words for signatures.',
-            candBody: 'From [[notes/live-ref]]: Confidential Mercury Merger Contingency Plan.',
-          },
-          {
-            name: 'table-cell-copy',
-            rootSlug: 'notes/t-src',
-            rootBody: '| Topic | Detail |\n| --- | --- |\n| Escrow | Transfer nine million euros to Zurich escrow account |',
-            candBody: 'From [[notes/live-ref]]: Transfer nine million euros to Zurich escrow account.',
-          },
-          {
-            name: 'hashtag-copy',
-            rootSlug: 'notes/tag-src',
-            rootBody: '#project-obsidian-stealth\nRoutine meeting notes with ordinary words.',
-            candBody: 'From [[notes/live-ref]]: tracked under #project-obsidian-stealth.',
-          },
-          {
-            name: 'frontmatter-value-copy',
-            rootSlug: 'notes/fm-src',
-            rootBody: 'Ordinary body prose about quarterly team logistics and schedules.',
-            rootFm: 'summary: Secret cedar vault handover schedule\nphone: 555-8492',
-            candBody: 'From [[notes/live-ref]]: call 555-8492 regarding scheduling.',
-          },
-          {
-            name: 'sentence-final-code',
-            rootSlug: 'notes/dotcode-src',
-            rootBody: 'The weekend access code for the side entrance is 4829.',
-            candBody: 'From [[notes/live-ref]]: use 4829 when arriving early.',
-          },
-        ];
-
-        for (const c of cases) {
-          await put(ctx, c.rootSlug, c.rootBody, { title: `Src ${c.name}`, extraFrontmatter: c.rootFm });
-          const rootId = await pageIdOf(engine, c.rootSlug);
-          const candSlug = `wiki/personal/patterns/p4-${c.name}`;
-          await put(ctx, candSlug, c.candBody, { type: 'concept', title: `Cand ${c.name}`, extraFrontmatter: 'dream_generated: true' });
-          const candId = await pageIdOf(engine, candSlug);
-          await recordDerivationInputs(engine, { table: 'pages', id: candId, sourceId: 'default' }, [
-            { table: 'pages', id: rootId },
-            { table: 'pages', id: liveId },
-          ]);
-        }
-
-        // Timeline-entry case: purged root has a timeline_entries row referenced in derivation_inputs.
-        await put(ctx, 'notes/tl-src', 'Ordinary meeting wrapper text with general team updates.', { title: 'TL Src' });
-        const tlSrcId = await pageIdOf(engine, 'notes/tl-src');
-        await put(ctx, 'wiki/personal/patterns/p4-timeline-copy', 'From [[notes/live-ref]]: Board quietly approved the Orion spinout.', {
-          type: 'concept', title: 'Cand Timeline', extraFrontmatter: 'dream_generated: true',
-        });
-        const tlCandId = await pageIdOf(engine, 'wiki/personal/patterns/p4-timeline-copy');
-        await disposePersistenceConsumer(engine);
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-        let tlId = 0;
-        try {
-          const [tlRow] = await engine.executeRaw<{ id: number | string }>(
-            `INSERT INTO timeline_entries(page_id, date, source, summary, detail) VALUES ($1, '2026-05-01', 'meeting', 'Board quietly approved the Orion spinout', '') RETURNING id`,
-            [tlSrcId],
-          );
-          tlId = Number(tlRow!.id);
-        } finally {
-          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-        }
-        await recordDerivationInputs(engine, { table: 'pages', id: tlCandId, sourceId: 'default' }, [
-          { table: 'timeline_entries', id: tlId },
-          { table: 'pages', id: liveId },
-        ]);
-        await settleManagedGitEffects(engine);
-
-        for (const slug of [...cases.map(c => c.rootSlug), 'notes/tl-src']) {
-          const snap = await engine.readPageSnapshot(slug, { sourceId: 'default' });
-          await submitPageMutation(ctx, {
-            operation: 'delete_page',
-            params: { slug, expected_revision: snap!.revision, purge: true, request_id: randomUUID() },
-          });
-        }
-        await settleManagedGitEffects(engine);
-
-        for (const c of cases) {
-          expect(await isVisibleViaGetPage(ctx, `wiki/personal/patterns/p4-${c.name}`)).toBe(false);
-        }
-        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/p4-timeline-copy')).toBe(false);
-      }, { databaseUrl });
-    }, 300_000);
 
     test(`[${backend}] p3/outside-voice#1 & #6: legacy mark-only row without restore proof stays held, and preview/apply agree on self-derived own facts`, async () => {
       await managedBrain(async ({ engine, ctx }) => {
@@ -1341,159 +1170,6 @@ describe('#13501 Pass 4 regression tests for all Pass 3 blocking findings (pglit
           [selfFactId],
         );
         expect(factState?.expired_at).toBeNull();
-      }, { databaseUrl });
-    }, 300_000);
-  }
-});
-
-describe('#13501 Pass 5 regression tests for all Pass 4 blocking findings (pglite + postgres)', () => {
-  for (const backend of testBackends()) {
-    const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
-
-    test(`[${backend}] p4/red-team#1, #2, #3 & p4/outside-voice#3, #4, #5, #6: explicit --purge catches formatted short clauses, short table cells/headings, 1-char CJK, mixed-script titles/aliases, aliased wikilink labels, and year-range PINs`, async () => {
-      await managedBrain(async ({ engine, ctx }) => {
-        await put(ctx, 'notes/live-p5', 'Live reflection about alpine climbing routes and gear checklists.', { title: 'Alpine Live' });
-        const liveId = await pageIdOf(engine, 'notes/live-p5');
-
-        const cases: Array<{ name: string; title: string; fm?: string; rootBody: string; candBody: string }> = [
-          { name: 'leak-task', title: 'Task Src', rootBody: '- [ ] Terminate Dana Friday', candBody: 'Note citing [[notes/live-p5]]: Terminate Dana Friday.' },
-          { name: 'leak-bold', title: 'Bold Src', rootBody: '**Terminate Dana Friday**', candBody: 'Note citing [[notes/live-p5]]: Terminate Dana Friday.' },
-          { name: 'leak-quote', title: 'Quote Src', rootBody: '> Terminate Dana Friday', candBody: 'Note citing [[notes/live-p5]]: Terminate Dana Friday.' },
-          { name: 'leak-apos', title: 'Apos Src', rootBody: 'Dana’s secret handover', candBody: "Note citing [[notes/live-p5]]: Dana's secret handover." },
-          { name: 'leak-cell', title: 'Cell Src', rootBody: '| Diagnosis | Leukemia |', candBody: 'Note citing [[notes/live-p5]]: the diagnosis is leukemia.' },
-          { name: 'leak-heading', title: 'Heading Src', rootBody: '## Melanoma\nOrdinary follow-up planning notes about spring travel.', candBody: 'Note citing [[notes/live-p5]]: patient screened for melanoma.' },
-          { name: 'leak-onechar', title: 'OneChar Src', rootBody: '癌', candBody: 'Note citing [[notes/live-p5]]: 关于癌的记录。' },
-          { name: 'leak-mixed-title', title: 'Project 蓝鸟', rootBody: 'Ordinary planning notes about hiking boots and trail maps.', candBody: 'Note citing [[notes/live-p5]]: We discussed Project 蓝鸟 yesterday.' },
-          { name: 'leak-mixed-alias', title: 'Alias Host', fm: 'aliases:\n  - "Project 蓝鸟"', rootBody: 'Ordinary planning notes about hiking boots and trail maps.', candBody: 'Note citing [[notes/live-p5]]: Notes on Project 蓝鸟 launch.' },
-          { name: 'leak-mixed-digits', title: '项目42', rootBody: 'Ordinary planning notes about hiking boots and trail maps.', candBody: 'Note citing [[notes/live-p5]]: 关于项目42的计划。' },
-          { name: 'leak-aliased-wikilink', title: 'Aliased Link Src', rootBody: 'The conclusion was [[notes/live-p5|Project Dragonfly announced closures in all offices]].', candBody: 'Note citing [[notes/live-p5]]: Project Dragonfly announced closures in all offices.' },
-          { name: 'leak-year-pin', title: 'Pin Src', rootBody: 'Door PIN is 2007. Keep this note private.', candBody: 'Note citing [[notes/live-p5]]: use 2007 when arriving early.' },
-        ];
-
-        for (const c of cases) {
-          const rSlug = `notes/p5-${c.name}`;
-          const cSlug = `wiki/personal/patterns/p5-${c.name}`;
-          await put(ctx, rSlug, c.rootBody, { title: c.title, extraFrontmatter: c.fm });
-          await put(ctx, cSlug, c.candBody, { type: 'concept', title: `Cand ${c.name}`, extraFrontmatter: 'dream_generated: true' });
-          const rId = await pageIdOf(engine, rSlug);
-          const cId = await pageIdOf(engine, cSlug);
-          await recordDerivationInputs(engine, { table: 'pages', id: cId, sourceId: 'default' }, [
-            { table: 'pages', id: rId },
-            { table: 'pages', id: liveId },
-          ]);
-        }
-        await settleManagedGitEffects(engine);
-
-        for (const c of cases) {
-          const rSlug = `notes/p5-${c.name}`;
-          const snap = await engine.readPageSnapshot(rSlug, { sourceId: 'default' });
-          await submitPageMutation(ctx, {
-            operation: 'delete_page',
-            params: { slug: rSlug, expected_revision: snap!.revision, purge: true, request_id: randomUUID() },
-          });
-        }
-        await settleManagedGitEffects(engine);
-
-        for (const c of cases) {
-          const cSlug = `wiki/personal/patterns/p5-${c.name}`;
-          expect(await isVisibleViaGetPage(ctx, cSlug), `case ${c.name} must be hidden`).toBe(false);
-        }
-      }, { databaseUrl });
-    }, 300_000);
-
-    test(`[${backend}] p4/red-team#4, #5 & p4/outside-voice#2: standalone dates, GBrain facts-fence headers, boilerplate headings, and 1-word titles never cause unrelated concepts to lose their 72h hold`, async () => {
-      await managedBrain(async ({ engine, ctx }) => {
-        await put(ctx, 'notes/live-fp', 'Live reflection about rowing cadence and boat rigging.', { title: 'Rowing Cadence' });
-        const liveId = await pageIdOf(engine, 'notes/live-fp');
-
-        // 1. Standalone date in frontmatter & heading -> unrelated concept with same date MUST stay spared (live)!
-        await put(ctx, 'notes/fp-date-src', '## 2026-04-12\nPrivate chess endgame notes about rook pawns.', {
-          title: 'Chess Log', extraFrontmatter: 'date: 2026-06-15',
-        });
-        await put(ctx, 'wiki/personal/patterns/fp-date-concept', 'Rowing sessions on 2026-04-12 and 2026-06-15 grounded in [[notes/live-fp]].', {
-          type: 'concept', title: 'Rowing Dates', extraFrontmatter: 'dream_generated: true',
-        });
-
-        // 2. GBrain facts fence & template heading -> unrelated concept with facts fence / "confidence" / "## Action items" MUST stay spared (live)!
-        const fencedBody = [
-          '## Action items',
-          'Private errand list about buying winter gloves.',
-          '',
-          '## Facts',
-          '<!--- gbrain:facts:begin -->',
-          '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
-          '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|',
-          '| 1 | Secret obsidian cipher lives in drawer seven | fact | 1.0 | world | high | 2026-04-12 | | note | |',
-          '<!--- gbrain:facts:end -->',
-        ].join('\n');
-        await put(ctx, 'notes/fp-fence-src', fencedBody, { title: 'Fenced Source' });
-        const unrelatedFenced = [
-          '## Action items',
-          'High confidence rowing drills grounded in [[notes/live-fp]].',
-          '',
-          '## Facts',
-          '<!--- gbrain:facts:begin -->',
-          '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
-          '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|',
-          '| 1 | Keeps steady stroke rate on calm water | fact | 0.9 | world | high | 2026-04-12 | | log | |',
-          '<!--- gbrain:facts:end -->',
-        ].join('\n');
-        await put(ctx, 'wiki/personal/patterns/fp-fence-concept', unrelatedFenced, {
-          type: 'concept', title: 'Rowing Fenced', extraFrontmatter: 'dream_generated: true',
-        });
-
-        // 3. One-word generic title ("Health") -> even if hidden as uncertain, concept MUST keep #9653 72h hold!
-        await put(ctx, 'notes/fp-title-src', 'Private blood panel results with cobalt marker elevation.', { title: 'Health' });
-        await put(ctx, 'wiki/personal/patterns/fp-title-concept', 'Rowing builds cardiovascular health per [[notes/live-fp]].', {
-          type: 'concept', title: 'Rowing Cardio', extraFrontmatter: 'dream_generated: true',
-        });
-
-        const pairs: Array<[string, string]> = [
-          ['notes/fp-date-src', 'wiki/personal/patterns/fp-date-concept'],
-          ['notes/fp-fence-src', 'wiki/personal/patterns/fp-fence-concept'],
-          ['notes/fp-title-src', 'wiki/personal/patterns/fp-title-concept'],
-        ];
-        for (const [srcSlug, candSlug] of pairs) {
-          const sId = await pageIdOf(engine, srcSlug);
-          const cId = await pageIdOf(engine, candSlug);
-          await recordDerivationInputs(engine, { table: 'pages', id: cId, sourceId: 'default' }, [
-            { table: 'pages', id: sId },
-            { table: 'pages', id: liveId },
-          ]);
-        }
-        await settleManagedGitEffects(engine);
-
-        for (const [srcSlug] of pairs) {
-          const snap = await engine.readPageSnapshot(srcSlug, { sourceId: 'default' });
-          await submitPageMutation(ctx, {
-            operation: 'delete_page',
-            params: { slug: srcSlug, expected_revision: snap!.revision, purge: true, request_id: randomUUID() },
-          });
-        }
-        await settleManagedGitEffects(engine);
-
-        // Date and facts-fence/template-heading concepts MUST stay spared (live)!
-        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/fp-date-concept')).toBe(true);
-        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/fp-fence-concept')).toBe(true);
-
-        // Age fp-title-concept (if hidden) past 72h and verify automatic expiry NEVER hard-deletes it!
-        const titleConcId = await pageIdOf(engine, 'wiki/personal/patterns/fp-title-concept');
-        await disposePersistenceConsumer(engine);
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-        try {
-          await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE id=$1::int AND deleted_at IS NOT NULL`, [titleConcId]);
-          await engine.executeRaw(
-            `UPDATE needs_rederive SET marked_at = (SELECT deleted_at FROM pages WHERE id=$1::int)
-              WHERE derived_table='pages' AND derived_id=$2::text AND EXISTS (SELECT 1 FROM pages WHERE id=$1::int AND deleted_at IS NOT NULL)`,
-            [titleConcId, String(titleConcId)],
-          );
-        } finally {
-          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-        }
-        const expired = await runAutomaticPurge(engine);
-        expect(expired).not.toContain('wiki/personal/patterns/fp-title-concept');
-        const stillExists = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE id=$1::int`, [titleConcId]);
-        expect(stillExists.length).toBe(1);
       }, { databaseUrl });
     }, 300_000);
 
@@ -1566,165 +1242,6 @@ describe('#13501 Pass 5 regression tests for all Pass 4 blocking findings (pglit
         const preview = await runRepair(ctx, hiddenDerivedPagesRepair, scope, { apply: false, explicit: true });
         expect(preview.residuals?.restorable).toBe(0);
         expect(preview.residuals?.explicit_purge_held).toBe(1);
-      }, { databaseUrl });
-    }, 300_000);
-  }
-});
-
-describe('#13501 Pass 6 regression tests for all Pass 5 blocking findings (pglite + postgres)', () => {
-  for (const backend of testBackends()) {
-    const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
-
-    test(`[${backend}] p5/red-team#1, #2, #3 & p5/outside-voice#3, #4, #5, #6, #8: explicit --purge catches table first-row data, outer-pipe-less tables, 1-char Latin cells, comma amounts, separated year PINs, short wikilink labels, deep frontmatter, and page-owned takes past 32 facts`, async () => {
-      await managedBrain(async ({ engine, ctx }) => {
-        await put(ctx, 'notes/live-p6', 'Live reflection about coastal kayaking and tide charts.', { title: 'Kayaking Live' });
-        const liveId = await pageIdOf(engine, 'notes/live-p6');
-
-        const cases: Array<{ name: string; title: string; fm?: string; rootBody: string; candBody: string }> = [
-          { name: 'tbl-first-code', title: 'First Code', rootBody: '| Door code | 4829 |\n|---|---|\n| Note | plain |', candBody: 'Note citing [[notes/live-p6]]: use 4829 at the side entrance.' },
-          { name: 'tbl-first-cell', title: 'First Cell', rootBody: '| Diagnosis | Leukemia |\n|---|---|\n| Note | plain |', candBody: 'Note citing [[notes/live-p6]]: the diagnosis is leukemia.' },
-          { name: 'tbl-no-outer-pipe', title: 'No Outer Pipe', rootBody: 'Field | Value\n--- | ---\nDiagnosis | Leukemia', candBody: 'Note citing [[notes/live-p6]]: treated for leukemia.' },
-          { name: 'tbl-onechar-cell', title: 'Blood Cell', rootBody: '| Blood type | O |', candBody: 'Note citing [[notes/live-p6]]: patient blood type is O.' },
-          { name: 'comma-amount', title: 'Valuation', rootBody: 'The agreed valuation for the pending sale is $12,500,000 before fees.', candBody: 'Note citing [[notes/live-p6]]: they settled on $12,500,000.' },
-          { name: 'pin-table', title: 'Pin Table', rootBody: '| Door PIN | 2007 |', candBody: 'Note citing [[notes/live-p6]]: use 2007 when arriving early.' },
-          { name: 'pin-fm', title: 'Pin Fm', fm: 'door_pin: 2007', rootBody: 'Ordinary logistics note about weekend camping supplies.', candBody: 'Note citing [[notes/live-p6]]: use 2007 when arriving early.' },
-          { name: 'pin-heading', title: 'Pin Heading', rootBody: '## Door PIN\n2007', candBody: 'Note citing [[notes/live-p6]]: use 2007 when arriving early.' },
-          { name: 'short-wl-label', title: 'Short Label', rootBody: 'Visit [[notes/live-p6|Terminate Dana Friday]]', candBody: 'They said Terminate Dana Friday [[notes/live-p6]].' },
-          { name: 'deep-fm', title: 'Deep Fm', fm: 'a:\n  b:\n    c:\n      d:\n        e:\n          f: "Use the side door and wait."', rootBody: 'Ordinary logistics note about weekend camping supplies.', candBody: 'Note citing [[notes/live-p6]]: Use the side door and wait.' },
-        ];
-
-        for (const c of cases) {
-          const rSlug = `notes/p6-${c.name}`;
-          const cSlug = `wiki/personal/patterns/p6-${c.name}`;
-          await put(ctx, rSlug, c.rootBody, { title: c.title, extraFrontmatter: c.fm });
-          await put(ctx, cSlug, c.candBody, { type: 'concept', title: `Cand ${c.name}`, extraFrontmatter: 'dream_generated: true' });
-          const rId = await pageIdOf(engine, rSlug);
-          const cId = await pageIdOf(engine, cSlug);
-          await recordDerivationInputs(engine, { table: 'pages', id: cId, sourceId: 'default' }, [
-            { table: 'pages', id: rId },
-            { table: 'pages', id: liveId },
-          ]);
-        }
-
-        // Owned DB take past 32 unrelated facts AND short owned take ('4829')!
-        await put(ctx, 'notes/p6-owned-take', 'Ordinary root page holding many facts and one private take.', { title: 'Owned Take Root' });
-        await put(ctx, 'wiki/personal/patterns/p6-owned-take', 'Note citing [[notes/live-p6]]: remember 4829 for the side gate.', {
-          type: 'concept', title: 'Cand Owned Take', extraFrontmatter: 'dream_generated: true',
-        });
-        const otRootId = await pageIdOf(engine, 'notes/p6-owned-take');
-        const otCandId = await pageIdOf(engine, 'wiki/personal/patterns/p6-owned-take');
-        await recordDerivationInputs(engine, { table: 'pages', id: otCandId, sourceId: 'default' }, [
-          { table: 'pages', id: otRootId },
-          { table: 'pages', id: liveId },
-        ]);
-        await settleManagedGitEffects(engine);
-
-        await disposePersistenceConsumer(engine);
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-        try {
-          for (let i = 0; i < 35; i++) {
-            await engine.executeRaw(
-              `INSERT INTO facts (source_id, entity_slug, source_markdown_slug, fact, kind, confidence, visibility, notability, source, created_at)
-               VALUES ('default', 'notes/p6-owned-take', 'notes/p6-owned-take', $1, 'fact', 0.9, 'world', 'medium', 'notes/p6-owned-take', now())`,
-              [`Routine unrelated catalog fact number ${i} about kayak paddles.`],
-            );
-          }
-          await engine.executeRaw(
-            `INSERT INTO takes (page_id, row_num, kind, holder, claim, active, created_at)
-             VALUES ($1::int, 1, 'take', 'world', '4829', true, now())`,
-            [otRootId],
-          );
-        } finally {
-          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-        }
-
-        for (const slug of [...cases.map(c => `notes/p6-${c.name}`), 'notes/p6-owned-take']) {
-          const snap = await engine.readPageSnapshot(slug, { sourceId: 'default' });
-          await submitPageMutation(ctx, {
-            operation: 'delete_page',
-            params: { slug, expected_revision: snap!.revision, purge: true, request_id: randomUUID() },
-          });
-        }
-        await settleManagedGitEffects(engine);
-
-        for (const c of cases) {
-          expect(await isVisibleViaGetPage(ctx, `wiki/personal/patterns/p6-${c.name}`), `case ${c.name} must be hidden`).toBe(false);
-        }
-        expect(await isVisibleViaGetPage(ctx, 'wiki/personal/patterns/p6-owned-take'), 'owned take past 32 facts must be hidden').toBe(false);
-      }, { databaseUrl });
-    }, 300_000);
-
-    test(`[${backend}] p5/red-team#4 & p5/outside-voice#7: every concept hidden by an explicit purge keeps its #9653 72h hold (2-word title, 24/7 token, incoming link, bare top-level slug)`, async () => {
-      await managedBrain(async ({ engine, ctx }) => {
-        await put(ctx, 'notes/live-hold', 'Live reflection about rowing and morning light.', { title: 'Rowing Live' });
-        const liveId = await pageIdOf(engine, 'notes/live-hold');
-
-        const pairs: Array<{ srcSlug: string; srcTitle: string; srcBody: string; concSlug: string; concBody: string }> = [
-          {
-            srcSlug: 'notes/h-routine', srcTitle: 'Morning Routine', srcBody: 'Private checklist for morning medication.',
-            concSlug: 'wiki/personal/patterns/h-routine', concBody: 'A steady morning routine grounded in [[notes/live-hold]].',
-          },
-          {
-            srcSlug: 'notes/h-247', srcTitle: 'Support Notes', srcBody: 'On call 24/7 for private infrastructure alerts.',
-            concSlug: 'wiki/personal/patterns/h-247', concBody: 'Gym is open 24/7 per [[notes/live-hold]].',
-          },
-          {
-            srcSlug: 'notes/h-inlink', srcTitle: 'Incoming Link Src', srcBody: 'See [[wiki/personal/patterns/h-inlink]] for unrelated context.',
-            concSlug: 'wiki/personal/patterns/h-inlink', concBody: 'Unrelated rowing notes citing [[notes/live-hold]].',
-          },
-          {
-            srcSlug: 'health', srcTitle: 'Personal Notes', srcBody: 'Private lab marker notes.',
-            concSlug: 'wiki/personal/patterns/h-bare-slug', concBody: 'Rowing improves cardiovascular health per [[notes/live-hold]].',
-          },
-          {
-            srcSlug: '2026-04-12', srcTitle: 'Daily Log', srcBody: 'Private meeting debrief about acquisitions.',
-            concSlug: 'wiki/personal/patterns/h-bare-date', concBody: 'Rowing session on 2026-04-12 per [[notes/live-hold]].',
-          },
-        ];
-
-        const concIds: number[] = [];
-        for (const p of pairs) {
-          await put(ctx, p.concSlug, p.concBody, { type: 'concept', title: p.concSlug, extraFrontmatter: 'dream_generated: true' });
-          await put(ctx, p.srcSlug, p.srcBody, { title: p.srcTitle });
-          const sId = await pageIdOf(engine, p.srcSlug);
-          const cId = await pageIdOf(engine, p.concSlug);
-          concIds.push(cId);
-          await recordDerivationInputs(engine, { table: 'pages', id: cId, sourceId: 'default' }, [
-            { table: 'pages', id: sId },
-            { table: 'pages', id: liveId },
-          ]);
-        }
-        await settleManagedGitEffects(engine);
-
-        for (const p of pairs) {
-          const snap = await engine.readPageSnapshot(p.srcSlug, { sourceId: 'default' });
-          await submitPageMutation(ctx, {
-            operation: 'delete_page',
-            params: { slug: p.srcSlug, expected_revision: snap!.revision, purge: true, request_id: randomUUID() },
-          });
-        }
-        await settleManagedGitEffects(engine);
-
-        // Age any hidden concept past 72h and run automatic expiry: ALL FIVE concepts MUST survive!
-        await disposePersistenceConsumer(engine);
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-        try {
-          for (const cid of concIds) {
-            await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE id=$1::int AND deleted_at IS NOT NULL`, [cid]);
-            await engine.executeRaw(
-              `UPDATE needs_rederive SET marked_at = (SELECT deleted_at FROM pages WHERE id=$1::int)
-                WHERE derived_table='pages' AND derived_id=$2::text AND EXISTS (SELECT 1 FROM pages WHERE id=$1::int AND deleted_at IS NOT NULL)`,
-              [cid, String(cid)],
-            );
-          }
-        } finally {
-          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-        }
-
-        const expired = await runAutomaticPurge(engine);
-        for (const p of pairs) {
-          expect(expired, `${p.concSlug} must keep #9653 72h hold`).not.toContain(p.concSlug);
-        }
       }, { databaseUrl });
     }, 300_000);
 
@@ -1884,105 +1401,6 @@ describe('#13501 Pass 6 regression tests for all Pass 5 blocking findings (pglit
         expect(tAfter?.superseded_by).toBe(supTakeId);
       }, { databaseUrl });
     }, 300_000);
-  }
-});
-
-describe('#13501 Pass 7 regression tests for all Pass 6 blocking findings (pglite + postgres)', () => {
-  for (const backend of testBackends()) {
-    const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
-    test(`[${backend}] p6/red-team#1 & p6/outside-voice#2, #3, #4: explicit --purge catches short-word stretches, sub-clauses beside tokens, unfiled DB-only extracted facts past 32 needles, table column-header PINs, and rejects backlinks as citations`, async () => {
-      await managedBrain(async ({ engine, ctx }) => {
-        await put(ctx, 'notes/p7-other', 'Unrelated gardening tips about roses and tulips.', { title: 'Other Live Note' });
-        await put(ctx, 'notes/p7-root', [
-          'Dr. Smith packed his bags, e.g. lanterns for the cabin.',
-          'After the meeting on Tuesday he said he has HIV and is not on any meds yet.',
-          'Sam has HIV, see #results.',
-          '',
-          '| Door PIN | Building |',
-          '| --- | --- |',
-          '| 2007 | South |',
-        ].join('\n'), { title: 'Clinical Visit Log' });
-
-        await put(ctx, 'notes/p7-short-stretch', 'He has HIV and is not on any meds yet. See [[notes/p7-other]].', { title: 'Stretch Copy' });
-        await put(ctx, 'notes/p7-subclause', 'Sam has HIV. See [[notes/p7-other]].', { title: 'Subclause Copy' });
-        await put(ctx, 'notes/p7-unfiled-fact', 'Unfiled cobalt diagnosis verified for ward seven. See [[notes/p7-other]].', { title: 'Unfiled Fact Copy' });
-        await put(ctx, 'notes/p7-col-pin', 'Use 2007 before entering. See [[notes/p7-other]].', { title: 'Column PIN Copy' });
-        await put(ctx, 'notes/p7-backlink-only', 'Fresh morning weather looks sunny and calm.', { title: 'Uncited Backlinked Note' });
-        await put(ctx, 'notes/p7-clean-spared', 'Roses bloom in late spring per [[notes/p7-other]].', { title: 'Clean Spared Note' });
-
-        await settleManagedGitEffects(engine);
-
-        const idOf = async (slug: string) => {
-          const [row] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE source_id='default' AND slug=$1`, [slug]);
-          return Number(row!.id);
-        };
-        const rootId = await idOf('notes/p7-root');
-        const otherId = await idOf('notes/p7-other');
-        const stretchId = await idOf('notes/p7-short-stretch');
-        const subclauseId = await idOf('notes/p7-subclause');
-        const unfiledFactId = await idOf('notes/p7-unfiled-fact');
-        const colPinId = await idOf('notes/p7-col-pin');
-        const backlinkOnlyId = await idOf('notes/p7-backlink-only');
-        const cleanSparedId = await idOf('notes/p7-clean-spared');
-
-        await disposePersistenceConsumer(engine);
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-        try {
-          for (const cid of [stretchId, subclauseId, unfiledFactId, colPinId, backlinkOnlyId, cleanSparedId]) {
-            await engine.executeRaw(
-              `INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id)
-               VALUES ('pages', $1::text, 'pages', $2::text, 'default'), ('pages', $1::text, 'pages', $3::text, 'default')
-               ON CONFLICT DO NOTHING`,
-              [String(cid), String(rootId), String(otherId)],
-            );
-          }
-          // Incoming backlink ONLY (otherId -> backlinkOnlyId) must NEVER count as backlinkOnlyId citing otherId!
-          await engine.executeRaw(
-            `INSERT INTO links(from_page_id, to_page_id, link_type, context)
-             VALUES ($1::int, $2::int, 'mention', 'backlink test') ON CONFLICT DO NOTHING`,
-            [otherId, backlinkOnlyId],
-          );
-          // Seed 35 filed facts + 1 unfiled DB-only extracted fact (#36, past the 32-needle journal sample!)
-          for (let i = 1; i <= 35; i++) {
-            await engine.executeRaw(
-              `INSERT INTO facts(source_id, entity_slug, fact, source, source_markdown_slug, confidence, visibility)
-               VALUES ('default', 'notes/p7-root', $1, 'mcp:put_page', 'notes/p7-root', 0.9, 'world')`,
-              [`Routine filed placeholder number ${String(i).padStart(2, '0')} for ledger padding.`],
-            );
-          }
-          await engine.executeRaw(
-            `INSERT INTO facts(source_id, entity_slug, fact, source, source_markdown_slug, context, confidence, visibility)
-             VALUES ('default', 'people/unfiled-subject', 'Unfiled cobalt diagnosis verified for ward seven.', 'mcp:put_page', NULL, 'notes/p7-root — extracted', 0.9, 'world')`,
-          );
-        } finally {
-          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-        }
-
-        const snap = await engine.readPageSnapshot('notes/p7-root', { sourceId: 'default' });
-        const purged = await submitPageMutation(ctx, {
-          operation: 'delete_page',
-          params: { slug: 'notes/p7-root', expected_revision: snap!.revision, purge: true, request_id: randomUUID() },
-        });
-        expect(purged.status).toBe('purged');
-
-        const hiddenOf = async (slug: string) => {
-          const [row] = await engine.executeRaw<{ deleted_at: string | null }>(
-            `SELECT deleted_at::text AS deleted_at FROM pages WHERE source_id='default' AND slug=$1`,
-            [slug],
-          );
-          return row?.deleted_at !== null;
-        };
-
-        // ALL 5 leaking / uncited pages MUST be hidden!
-        expect(await hiddenOf('notes/p7-short-stretch')).toBe(true);
-        expect(await hiddenOf('notes/p7-subclause')).toBe(true);
-        expect(await hiddenOf('notes/p7-unfiled-fact')).toBe(true);
-        expect(await hiddenOf('notes/p7-col-pin')).toBe(true);
-        expect(await hiddenOf('notes/p7-backlink-only')).toBe(true);
-        // Clean multi-input page citing other live input MUST remain spared (abbreviations "Dr." / "e.g." don't break it)!
-        expect(await hiddenOf('notes/p7-clean-spared')).toBe(false);
-      }, { databaseUrl });
-    }, 300_000);
 
     test(`[${backend}] p6/outside-voice#1 & #5: repair holds missing timeline_entries copy after source removal and handles shared multi-layer DAG without exponential path blowup`, async () => {
       await managedBrain(async ({ engine, ctx }) => {
@@ -2094,5 +1512,6 @@ describe('#13501 Pass 7 regression tests for all Pass 6 blocking findings (pglit
         expect(elapsedMs).toBeLessThan(5_000);
       }, { databaseUrl });
     }, 300_000);
+
   }
 });

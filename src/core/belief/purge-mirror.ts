@@ -32,7 +32,6 @@ import { appendBeliefEvents, type BeliefEventDraft } from './append.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, pageLifetimesOf, pagePurgeClaims, redactCarryingFields, redactPurgedKeys, registerLiveCarriers, registerVersionCarriers } from './purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
-import { createExplicitDerivedPageFilter } from '../engine-sql/derived-purge-filter.ts';
 import { readDerivedPurgeClaims, readReferencedPageDerivationInputs, scrubDerivedPageFacts } from '../facts/derived-page-purge.ts';
 import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
@@ -611,14 +610,8 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   const excludeOwnOf = intent.scope === 'page' && restoredPage
     ? { sourceId: src, slugs: replayExcludeSlugs, pageIds: [restoredPage.id] }
     : undefined;
-  const replayFilter = intent.scope === 'page' && restoredPage
-    ? createExplicitDerivedPageFilter(tx, { sourceId: src, purgedPageIds: [restoredPage.id], needles: pageReplayNeedles })
-    : null;
   const walk = walkable && inputs.length
-    ? await derivedRowsFrom(tx, inputs, {
-      ...(excludeOwnOf ? { excludeOwnOf } : {}),
-      ...(replayFilter ? { filterPageIds: replayFilter.filterPageIds } : {}),
-    })
+    ? await derivedRowsFrom(tx, inputs, excludeOwnOf ? { excludeOwnOf } : {})
     : { rows: [], truncated: false };
   const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
   const targets = ledger && derivedRows.length ? await derivedBeliefTargets(tx, src, derivedRows, { allSources: true }) : [];
