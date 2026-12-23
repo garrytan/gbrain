@@ -7,8 +7,8 @@ describe('#12758: embedStaleTakes reports total_stale from countStaleTakes()', (
     const stubEngine = {
       countStaleTakes: async () => 100_005,
       listStaleTakes: async () => [
-        { id: 1, page_id: 1, slug: 'people/alice-example', source_id: 'default', take: 'Take 1' },
-        { id: 2, page_id: 1, slug: 'people/alice-example', source_id: 'default', take: 'Take 2' },
+        { id: 1, page_id: 1, slug: 'people/alice-example', source_id: 'default', take: 'Take 1', embed_skip: false },
+        { id: 2, page_id: 1, slug: 'people/alice-example', source_id: 'default', take: 'Take 2', embed_skip: false },
       ],
     } as unknown as BrainEngine;
 

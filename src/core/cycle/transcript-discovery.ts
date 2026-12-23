@@ -538,6 +538,14 @@ function transcriptSpeaker(filePath: string): { speaker?: string } {
 
 export const CONVERSATION_PAGE_URI_PREFIX = 'gbrain-page://';
 
+/** The page a conversation-page transcript was read from, or null for a corpus file. */
+export function conversationPageRef(filePath: string): { source_id: string; slug: string } | null {
+  if (!filePath.startsWith(CONVERSATION_PAGE_URI_PREFIX)) return null;
+  const rest = filePath.slice(CONVERSATION_PAGE_URI_PREFIX.length);
+  const cut = rest.indexOf('/');
+  return { source_id: rest.slice(0, cut), slug: rest.slice(cut + 1) };
+}
+
 export interface ConversationPageDiscoverOpts extends TranscriptDateFilter {
   sourceId: string;
   minChars?: number;

@@ -70,7 +70,7 @@ export const safeChunksRepair: RepairHandler = {
     if (opts?.embed && resealed.pendingChunks > 0) {
       const embedded = await embedStalePages(ctx.engine, [item.slug], item.source_id);
       // The re-seal stands; vectors the provider did not return stay in the ordinary stale backlog.
-      if (embedded.pagesProcessed === 0) ctx.logger.warn(`[repair safe-chunks] ${item.source_id}:${item.slug} re-sealed, but some chunks were not embedded. `
+      if (embedded.pagesProcessed === 0 && !embedded.embedSkipped) ctx.logger.warn(`[repair safe-chunks] ${item.source_id}:${item.slug} re-sealed, but some chunks were not embedded. `
         + `Run: gbrain embed --stale --source ${item.source_id}`);
     }
     return true;

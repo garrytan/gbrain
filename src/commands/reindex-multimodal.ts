@@ -33,6 +33,7 @@ import { embedMultimodalSafe } from '../core/ai/gateway.ts';
 import { createProgress } from '../core/progress.ts';
 import { isInteractive } from '../core/interaction.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
+import { EmbedSkipMarkedError, sendUnmarkedPages } from '../core/embed-skip-guard.ts';
 import { gbrainPath } from '../core/config.ts';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -113,24 +114,17 @@ export async function runReindexMultimodal(
 
   const sql = sqlQueryForEngine(engine);
 
-  // Count pending chunks.
+  // Count pending chunks: no multimodal vector yet, on a live page without `embed_skip` (#13533).
   const pendingRows = await sql`
-    SELECT COUNT(*)::text AS count
-    FROM content_chunks
-    WHERE embedding_multimodal IS NULL
+    SELECT COUNT(*)::text AS count, COALESCE(SUM(LENGTH(cc.chunk_text)), 0)::text AS chars
+    FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+    WHERE cc.embedding_multimodal IS NULL AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')
   `;
   const pendingBefore = parseInt(String(pendingRows[0]?.count ?? '0'), 10);
 
   // Cost estimate (Voyage multimodal-3 is $0.18 / 1M tokens; ~3.5 chars/token).
-  // We estimate based on chunk_text length per row. Cheap two-stat probe.
-  const statsRows = pendingBefore > 0
-    ? await sql`
-      SELECT COALESCE(SUM(LENGTH(chunk_text)), 0)::text AS chars
-      FROM content_chunks
-      WHERE embedding_multimodal IS NULL
-    `
-    : [{ chars: '0' }];
-  const totalChars = parseInt(String(statsRows[0]?.chars ?? '0'), 10);
+  // We estimate based on chunk_text length per row.
+  const totalChars = parseInt(String(pendingRows[0]?.chars ?? '0'), 10);
   const estimatedTokens = totalChars / 3.5;
   const costUsdEstimate = (estimatedTokens / 1_000_000) * 0.18;
 
@@ -238,17 +232,19 @@ export async function runReindexMultimodal(
         ? Math.min(BATCH_SIZE, opts.limit - processed)
         : BATCH_SIZE;
       const rows = await sql`
-        SELECT id::text AS id, chunk_text
-        FROM content_chunks
-        WHERE embedding_multimodal IS NULL
-          AND id > ${lastId}
-        ORDER BY id
+        SELECT cc.id::text AS id, p.source_id, p.slug, cc.chunk_text
+        FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+        WHERE cc.embedding_multimodal IS NULL AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')
+          AND cc.id > ${lastId}
+        ORDER BY cc.id
         LIMIT ${batchSize}
       `;
       if (rows.length === 0) break;
 
       const items = rows.map(r => ({
         id: parseInt(String(r.id), 10),
+        source_id: String(r.source_id),
+        slug: String(r.slug),
         text: String(r.chunk_text ?? ''),
       })).filter(r => !completedIds.has(r.id));
 
@@ -262,10 +258,15 @@ export async function runReindexMultimodal(
       // failed for the next run to retry.
       if (!opts.noEmbed) {
         await assertBrainEmbeddingEnabled(engine);
-        const result = await embedMultimodalSafe(
+        const result = await sendUnmarkedPages(engine, items, () => embedMultimodalSafe(
           items.map(it => ({ kind: 'text' as const, text: it.text })),
           { inputType: 'document' },
-        );
+        )).catch(error => {
+          if (error instanceof EmbedSkipMarkedError) return null;
+          throw error;
+        });
+        // A page of this batch was marked since the read; read the batch again without it.
+        if (!result) continue;
         // v0.41.15.0 (T9): per-chunk UPDATE loop wrapped in the sliding
         // pool. JS single-threaded event loop makes reembedded++ /
         // failed++ / completedIds.add atomic; the workers race only on
@@ -312,8 +313,8 @@ export async function runReindexMultimodal(
   // D23-#2 auto-flip prompt at completion.
   const pendingAfterRows = await sql`
     SELECT COUNT(*)::text AS count
-    FROM content_chunks
-    WHERE embedding_multimodal IS NULL
+    FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+    WHERE cc.embedding_multimodal IS NULL AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')
   `;
   const pendingAfter = parseInt(String(pendingAfterRows[0]?.count ?? '0'), 10);
   let unifiedFlagPrompted = false;

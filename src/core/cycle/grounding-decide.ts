@@ -23,6 +23,7 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { embed, getEmbeddingModel, isAvailable } from '../ai/gateway.ts';
 import { embeddingSendBlocked } from '../embedding-disabled.ts';
+import { sendUnmarkedPages, type PageRef } from '../embed-skip-guard.ts';
 import { cosineSimilarity } from '../facts/classify.ts';
 import { driftReason } from '../ai/decide/policy.ts';
 import { writeReceipts } from '../ai/decide/receipts.ts';
@@ -32,6 +33,7 @@ import type { DecideQuestion } from '../ai/decide/types.ts';
 import { normForGrounding, quarantineUnits, type GroundedSource, type GroundingPass, type VerifiedDreamPage } from './synthesize-verify.ts';
 import { resolveCycleDecideSlot, type CycleDecideSlot } from './decide-slot.ts';
 import { splitTurnWindows } from './triage-decide.ts';
+import { conversationPageRef } from './transcript-discovery.ts';
 
 /** Source windows per claim (fixed by design). */
 export const GROUNDING_MAX_WINDOWS = 3;
@@ -159,13 +161,19 @@ export interface GroundingDecide extends GroundingPass {
 
 const unitRef = (subject: string, text: string) => `${subject}#${createHash('sha256').update(normForGrounding(text)).digest('hex').slice(0, 16)}`;
 
+/** The conversation pages among the sources. */
+function sourcePages(index: readonly IndexedWindow[]): PageRef[] {
+  return [...new Set(index.map((w) => w.path))].flatMap((path) => conversationPageRef(path) ?? []);
+}
+
 async function embedWindows(engine: BrainEngine, index: IndexedWindow[], claims: string[], deadlineAt: number): Promise<Float32Array[] | null> {
   if (!isAvailable('embedding') || await embeddingSendBlocked(engine)) return null;
   const missing = index.filter((w) => !w.embedding);
   const left = deadlineAt - Date.now();
   if (left < 200) return null;
   try {
-    const vectors = await embed([...claims, ...missing.map((w) => w.text)], { embeddingModel: getEmbeddingModel(), abortSignal: AbortSignal.timeout(Math.min(left, 10_000)) });
+    // #13533: the claims were written from the sources, so with a marked source page neither they nor its windows are sent.
+    const vectors = await sendUnmarkedPages(engine, sourcePages(index), () => embed([...claims, ...missing.map((w) => w.text)], { embeddingModel: getEmbeddingModel(), abortSignal: AbortSignal.timeout(Math.min(left, 10_000)) }));
     missing.forEach((w, i) => { w.embedding = vectors[claims.length + i]; });
     return vectors.slice(0, claims.length);
   } catch {

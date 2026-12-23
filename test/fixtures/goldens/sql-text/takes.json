@@ -39,10 +39,12 @@
               "null",
               "null",
               "null",
+              "null",
+              "null",
               "null"
             ],
-            "sql": "SELECT count(*)::int AS count FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.active AND p.deleted_at IS NULL AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND NOT s.archived) AND ($1::text IS NULL OR p.source_id = $2::text) AND (t.embedding IS NULL OR t.embedded_text_hash IS DISTINCT FROM md5(t.claim) OR ($3::text IS NOT NULL AND t.embedding_model IS DISTINCT FROM $4::text) OR ($5::int IS NOT NULL AND vector_dims(t.embedding) <> $6::int))",
-            "textSha256": "bf015146ab51fd3f029ffd8718ae12d2f025c6535640eb8c1fc0e6fd3c7b70b5"
+            "sql": "SELECT count(*)::int AS count FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.active AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip' OR EXISTS (SELECT 1 FROM derivation_inputs od JOIN pages op ON (op.id = (CASE WHEN od.input_id ~ '^[0-9]{1,18}$' THEN od.input_id::bigint END) OR (NOT (od.input_id ~ '^[0-9]{1,18}$') AND strpos(od.input_id, ':') > 1 AND strpos(od.input_id, ':') < length(od.input_id) AND op.source_id = split_part(od.input_id, ':', 1) AND op.slug = substr(od.input_id, strpos(od.input_id, ':') + 1))) WHERE od.derived_table = 'takes' AND od.derived_id = t.id::text AND od.input_table = 'pages' AND COALESCE(op.frontmatter, '{}'::jsonb) ? 'embed_skip')) AND ($1::bigint[] IS NULL OR t.id = ANY($2::bigint[])) AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND NOT s.archived) AND ($3::text IS NULL OR p.source_id = $4::text) AND (t.embedding IS NULL OR t.embedded_text_hash IS DISTINCT FROM md5(t.claim) OR ($5::text IS NOT NULL AND t.embedding_model IS DISTINCT FROM $6::text) OR ($7::int IS NOT NULL AND vector_dims(t.embedding) <> $8::int))",
+            "textSha256": "afde14628eba94a6ebe4abb23704b07f414668bd174224ec2e810c58914c25d1"
           }
         ]
       },
@@ -190,10 +192,12 @@
               "null",
               "null",
               "null",
+              "null",
+              "null",
               "null"
             ],
-            "sql": "SELECT t.id AS take_id, p.slug AS page_slug, t.row_num, t.claim FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.active AND p.deleted_at IS NULL AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND NOT s.archived) AND ($1::text IS NULL OR p.source_id = $2::text) AND (t.embedding IS NULL OR t.embedded_text_hash IS DISTINCT FROM md5(t.claim) OR ($3::text IS NOT NULL AND t.embedding_model IS DISTINCT FROM $4::text) OR ($5::int IS NOT NULL AND vector_dims(t.embedding) <> $6::int)) ORDER BY t.id LIMIT 100000",
-            "textSha256": "0529abe74d08093373e239ede128c3a8d46ed33c39ec8a63ce4e637f60c23721"
+            "sql": "SELECT t.id AS take_id, p.slug AS page_slug, t.row_num, t.claim, false AS embed_skip FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.active AND p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip' OR EXISTS (SELECT 1 FROM derivation_inputs od JOIN pages op ON (op.id = (CASE WHEN od.input_id ~ '^[0-9]{1,18}$' THEN od.input_id::bigint END) OR (NOT (od.input_id ~ '^[0-9]{1,18}$') AND strpos(od.input_id, ':') > 1 AND strpos(od.input_id, ':') < length(od.input_id) AND op.source_id = split_part(od.input_id, ':', 1) AND op.slug = substr(od.input_id, strpos(od.input_id, ':') + 1))) WHERE od.derived_table = 'takes' AND od.derived_id = t.id::text AND od.input_table = 'pages' AND COALESCE(op.frontmatter, '{}'::jsonb) ? 'embed_skip')) AND ($1::bigint[] IS NULL OR t.id = ANY($2::bigint[])) AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND NOT s.archived) AND ($3::text IS NULL OR p.source_id = $4::text) AND (t.embedding IS NULL OR t.embedded_text_hash IS DISTINCT FROM md5(t.claim) OR ($5::text IS NOT NULL AND t.embedding_model IS DISTINCT FROM $6::text) OR ($7::int IS NOT NULL AND vector_dims(t.embedding) <> $8::int)) ORDER BY t.id LIMIT 100000",
+            "textSha256": "c7f07e93bb441c915c15d407e967391cdea907169ecb044dcb35a1db3be51a7b"
           }
         ]
       },

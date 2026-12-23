@@ -10,6 +10,8 @@ export interface StaleTakeRow {
   page_slug: string;
   row_num: number;
   claim: string;
+  /** False: the engine checked that the take is not from a page marked `embed_skip`. Unset: it can't tell, so the claim is never sent (#13533). */
+  embed_skip?: boolean;
 }
 
 /**
@@ -20,6 +22,8 @@ export interface StaleTakeOpts {
   model?: string;
   dims?: number;
   sourceId?: string;
+  /** Only these takes: the recheck right before a request (#13533). */
+  takeIds?: readonly number[];
 }
 
 /**

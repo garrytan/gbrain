@@ -49,7 +49,7 @@ export const contextualModeRepair: RepairHandler = {
     if (cleared === null) return false;
     if (cleared > 0 && opts?.embed) {
       const embedded = await embedStalePages(ctx.engine, [item.slug], item.source_id);
-      if (embedded.pagesProcessed === 0) ctx.logger.warn(`[repair contextual-mode] ${item.source_id}:${item.slug} stamped, but its re-embed did not finish. `
+      if (embedded.pagesProcessed === 0 && !embedded.embedSkipped) ctx.logger.warn(`[repair contextual-mode] ${item.source_id}:${item.slug} stamped, but its re-embed did not finish. `
         + `Run: gbrain embed --stale --source ${item.source_id}`);
     }
     return true;

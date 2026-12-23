@@ -2,6 +2,7 @@
  * Immutable 9fa8fa5ee338326501ac967f37d95958f05bf05e caller SQL pins for Track 2 facts.
  * These statements are captured from the pinned master callers, not generated from the typed leaf.
  */
+import { FACT_FROM_MARKED_PAGE_SQL } from '../src/core/embed-skip.ts';
 import { expect, test } from 'bun:test';
 import * as facts from '../src/core/engine-sql/part7-facts.ts';
 
@@ -179,7 +180,8 @@ test('embedding census, batch, and both vector install variants pin master PR #1
   AND NOT (f.source = ANY($2::text[]))
   AND EXISTS (SELECT 1 FROM sources s WHERE s.id=f.source_id AND NOT s.archived)
   AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id
-    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL) AND (f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
+    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL)
+  AND (CASE WHEN ${FACT_FROM_MARKED_PAGE_SQL} THEN 1 ELSE 0 END) <> 1 AND (f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
   OR f.embedded_text_hash IS DISTINCT FROM md5(f.fact) OR vector_dims(f.embedding)<>$4::int) AND (NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $1 AND w.visibility IS NOT DISTINCT FROM f.visibility AND (w.subject = ANY(ARRAY['*', COALESCE(f.entity_slug, '*'), f.source_markdown_slug]) AND (CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN w.subject = f.source_markdown_slug
     ELSE (w.subject = '*' OR w.subject = COALESCE(f.entity_slug, '*') OR (false AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') OR COALESCE(f.source_markdown_slug, '') = 'memory/scope') AND w.subject = f.source_markdown_slug)) END)) AND w.fact_hash = fp.fp) AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $1 AND w.visibility IS NOT DISTINCT FROM f.visibility AND (w.subject = ANY(ARRAY['*', COALESCE(f.entity_slug, '*'), f.source_markdown_slug]) AND (CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN w.subject = f.source_markdown_slug
     ELSE (w.subject = '*' OR w.subject = COALESCE(f.entity_slug, '*') OR (false AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') OR COALESCE(f.source_markdown_slug, '') = 'memory/scope') AND w.subject = f.source_markdown_slug)) END)) AND w.fact_hash = fp.fp_v1)
@@ -196,7 +198,8 @@ test('embedding census, batch, and both vector install variants pin master PR #1
   AND NOT (f.source = ANY($2::text[]))
   AND EXISTS (SELECT 1 FROM sources s WHERE s.id=f.source_id AND NOT s.archived)
   AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id
-    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL) AND (f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
+    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL)
+  AND (CASE WHEN ${FACT_FROM_MARKED_PAGE_SQL} THEN 1 ELSE 0 END) <> 1 AND (f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
   OR f.embedded_text_hash IS DISTINCT FROM md5(f.fact) OR vector_dims(f.embedding)<>$4::int) AND f.id > $5::bigint AND f.id <= $6::bigint
           ORDER BY f.id LIMIT $7
        )
@@ -206,7 +209,7 @@ test('embedding census, batch, and both vector install variants pin master PR #1
     AND (NOT (NOT starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') AND COALESCE(strpos(f.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
     WHERE unbacked_page.source_id = f.source_id AND unbacked_page.slug = f.entity_slug AND unbacked_page.deleted_at IS NULL), false)) OR NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $1 AND w.visibility = f.visibility AND (NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope') AND NOT (CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN w.subject = f.source_markdown_slug
     ELSE (w.subject = '*' OR w.subject = COALESCE(f.entity_slug, '*') OR (false AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') OR COALESCE(f.source_markdown_slug, '') = 'memory/scope') AND w.subject = f.source_markdown_slug)) END)) AND w.fact_hash = fp.fp) AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $1 AND w.visibility = f.visibility AND (NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope') AND NOT (CASE WHEN starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') THEN w.subject = f.source_markdown_slug
-    ELSE (w.subject = '*' OR w.subject = COALESCE(f.entity_slug, '*') OR (false AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') OR COALESCE(f.source_markdown_slug, '') = 'memory/scope') AND w.subject = f.source_markdown_slug)) END)) AND w.fact_hash = fp.fp_v1)))) AS not_withdrawn
+    ELSE (w.subject = '*' OR w.subject = COALESCE(f.entity_slug, '*') OR (false AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') OR COALESCE(f.source_markdown_slug, '') = 'memory/scope') AND w.subject = f.source_markdown_slug)) END)) AND w.fact_hash = fp.fp_v1)))) AS not_withdrawn, false AS embed_skip
          FROM candidate f CROSS JOIN LATERAL (SELECT gbrain_fact_fingerprint(f.fact) AS fp, gbrain_fact_fingerprint_v1(f.fact) AS fp_v1 OFFSET 0) fp
         ORDER BY f.id`;
   const installWhere = `f.source_id = $1 AND f.expired_at IS NULL AND f.superseded_by IS NULL
@@ -221,7 +224,8 @@ test('embedding census, batch, and both vector install variants pin master PR #1
     ELSE (w.subject = '*' OR w.subject = COALESCE(f.entity_slug, '*') OR (false AND NOT (starts_with(w.subject, 'memory/members/') OR w.subject = 'memory/scope')) OR ((starts_with(COALESCE(f.source_markdown_slug, ''), 'memory/members/') OR COALESCE(f.source_markdown_slug, '') = 'memory/scope') AND w.subject = f.source_markdown_slug)) END)) AND w.fact_hash = gbrain_fact_fingerprint_v1(f.fact))))
   AND EXISTS (SELECT 1 FROM sources s WHERE s.id=f.source_id AND NOT s.archived)
   AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id
-    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL) AND (f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
+    AND p.slug=f.source_markdown_slug AND p.deleted_at IS NOT NULL)
+  AND (CASE WHEN ${FACT_FROM_MARKED_PAGE_SQL} THEN 1 ELSE 0 END) <> 1 AND (f.embedding IS NULL OR f.embedding_model IS DISTINCT FROM $3
   OR f.embedded_text_hash IS DISTINCT FROM md5(f.fact) OR vector_dims(f.embedding)<>$4::int)`;
   const auditSources = ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'];
   const guardConfig = "SELECT key, value FROM config WHERE key IN ('embedding_model','embedding_dimensions','embedding_disabled') ORDER BY key FOR SHARE";

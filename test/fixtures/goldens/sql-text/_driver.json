@@ -5709,7 +5709,7 @@
       "countStaleTakes": {
         "default": [
           {
-            "paramCount": 6,
+            "paramCount": 8,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -5842,7 +5842,7 @@
       "listStaleTakes": {
         "default": [
           {
-            "paramCount": 6,
+            "paramCount": 8,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,

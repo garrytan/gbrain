@@ -993,7 +993,8 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
   const preservedContent = typeof p.content === 'string' && isPreservableExistingAtom(existingSnapshot)
     ? preserveAtomMarkdownMetadata(p.content, existingSnapshot!.page.frontmatter, { guardedPrivate: guardTierBefore !== null })
     : p.content;
-  const pageRow = { ...row, operation: 'put_page' as const, intent: { ...p, ...(preservedContent !== undefined ? { content: preservedContent } : {}), derivation: declareDerivation(derivation.trust, derivation.inputs) } };
+  const pageRow = { ...row, operation: 'put_page' as const, intent: { ...p, ...(preservedContent !== undefined ? { content: preservedContent } : {}), derivation: declareDerivation(derivation.trust, derivation.inputs),
+    ...(p.origin.kind === 'page' ? { origin_pages: [{ source_id: row.source_id, slug: p.origin.locator }] } : {}) } };
   const prepared = await preparePageMutation(engine, pageRow, config, undefined, undefined, { allowMissingFile: true });
   return { ...prepared, trust: derivation.trust, additionalPageKeys, validate: async tx => {
     await validate(tx);

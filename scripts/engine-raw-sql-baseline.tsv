@@ -225,7 +225,7 @@ src/commands/policy.ts	execute_raw	1	GST-3824 L1: gbrain policy status reads the
 src/commands/quarantine.ts	execute_raw	1
 src/commands/reconcile-links.ts	execute_raw	1
 src/commands/reindex-code.ts	execute_raw	2
-src/commands/reindex-multimodal.ts	sql_template	5
+src/commands/reindex-multimodal.ts	sql_template	4
 src/commands/reindex-search-vector.ts	execute_raw	3
 src/commands/reindex-synopsis.ts	execute_raw	2
 src/commands/reindex-vectors.ts	execute_raw	2

@@ -23,6 +23,7 @@
  * gateway-down errors are absorbed into NULL-embedding rows.
  */
 
+import { sendUnmarkedPages, type PageRef } from '../embed-skip-guard.ts';
 import { observationDateLine, observationDateRule, parseExtractedEventDate, type ObservationDate } from '../ai/date-grounding.ts';
 import { chat, embedOne, isAvailable, getEmbeddingModel } from '../ai/gateway.ts';
 import { classifyGlobalLlmError, UNPARSEABLE_RESPONSE_CODE } from '../ai/errors.ts';
@@ -293,6 +294,8 @@ export interface ExtractInput {
   /** Abort signal for shutdown propagation. */
   abortSignal?: AbortSignal;
   embedding?: FactEmbeddingSignature | null;
+  /** The pages the text comes from: while one is marked `embed_skip`, its facts get no vector (#13533). Unset: no page. */
+  pages?: readonly PageRef[];
   /** Cap on number of facts returned per turn. Defaults to 10. */
   maxFactsPerTurn?: number;
   /**
@@ -894,8 +897,9 @@ export async function extractFactsFromTurnWithOutcome(
     try {
       if (embedFacts) {
         embeddingModel = input.embedding?.model ?? getEmbeddingModel();
-        embedding = await embedOne(factText, { abortSignal: input.abortSignal, inputType: 'document', embeddingModel,
+        const send = () => embedOne(factText, { abortSignal: input.abortSignal, inputType: 'document', embeddingModel: embeddingModel!,
           ...(input.embedding ? { embeddingModel: input.embedding.model, dimensions: input.embedding.dimensions } : {}) });
+        embedding = input.engine && input.pages?.length ? await sendUnmarkedPages(input.engine, input.pages, send, { missing: 'allow' }) : await send();
       }
     } catch (err) {
       rethrowIfAborted(input.abortSignal, 'facts extract aborted');

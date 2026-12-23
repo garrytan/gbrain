@@ -43,6 +43,11 @@ export function mockEmbedProjectionEngine(overrides: Partial<Record<string, any>
         knowledge_revision: revision, text_projection_revision: revision, ...page,
       } };
     },
+    // The stored page's head, which embed_skip is read from right before a send: the same page getPage answers.
+    readStoredPageHead: async (sourceId: string, slug: string) => {
+      const page = overrides.getPage ? await overrides.getPage(slug, { sourceId }) : { slug };
+      return page ? { frontmatter: {}, ...page } : null;
+    },
     ...overrides,
   };
   const executeRaw = overrides.executeRaw;

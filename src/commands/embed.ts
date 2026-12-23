@@ -40,6 +40,7 @@ import { embedCostCap, embedCostStopVerdict, isCostCapAbort, noteEmbedCostStop }
 import type { Authorization } from '../core/consent.ts';
 import { BudgetExhausted, loadPricingOverrides } from '../core/budget/budget-tracker.ts';
 import { filterOutEmbedSkipped, isEmbedSkipped } from '../core/embed-skip.ts';
+import { EmbedSkipMarkedError, sendUnmarkedPages } from '../core/embed-skip-guard.ts';
 import { runSlidingPool } from '../core/worker-pool.ts';
 import { isAborted, anySignal, AbortError } from '../core/abort-check.ts';
 import { type DbPacer, createDbPacer, createNoopPacer, observed } from '../core/db-pacer.ts';
@@ -1075,6 +1076,8 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
   }
 }
 
+const embedSkipNotice = (slug: string) => serr(`  ${slug}: skipped (frontmatter.embed_skip set); its chunks stay keyword-searchable`);
+
 /**
  * Wave B: embed a segmented page's vector-less live rows (all of them with `all`)
  * by keyset (`embedSegmentedPage`), never through its body or a whole-page
@@ -1097,8 +1100,9 @@ async function embedSegmented(engine: BrainEngine, page: SegmentedEmbedPage, res
     if (stamp) await stampIfPageProvenanceComplete(engine, page.slug, page.source_id, stamp);
     if (done.stopped === 'page_moved') recordFailure(result, 1, page.slug, EMBED_UNAVAILABLE_MESSAGE);
   } catch (e: unknown) {
-    if (isAborted(opts.signal) || isAIInvocationPolicyError(e)) throw e;
-    recordFailure(result, 1, page.slug, e);
+    if (e instanceof EmbedSkipMarkedError) embedSkipNotice(page.slug);
+    else if (isAborted(opts.signal) || isAIInvocationPolicyError(e)) throw e;
+    else recordFailure(result, 1, page.slug, e);
   }
   result.pages_processed++;
 }
@@ -1120,7 +1124,7 @@ async function embedPage(
   }
   const segmented = await readSealedSegmentedEmbedPage(engine, initial.page, !dryRun);
   if (segmented) {
-    if (isEmbedSkipped(initial.page.frontmatter)) { if (!quiet) serr(`  ${slug}: skipped (frontmatter.embed_skip set); its chunks stay keyword-searchable`); return; }
+    if (isEmbedSkipped(initial.page.frontmatter)) { if (!quiet) embedSkipNotice(slug); return; }
     await embedSegmented(engine, segmented, result, { dryRun, signal, signature: currentEmbeddingSignature() ?? undefined, approvedCapUsd: approvedPageCapUsd });
     return;
   }
@@ -1132,7 +1136,7 @@ async function embedPage(
   }
   const snapshot = origin.snapshot;
   const page = snapshot.page;
-  if (isEmbedSkipped(page.frontmatter)) { if (!quiet) serr(`  ${slug}: skipped (frontmatter.embed_skip set); its chunks stay keyword-searchable`); return; }
+  if (isEmbedSkipped(page.frontmatter)) { if (!quiet) embedSkipNotice(slug); return; }
 
   // Get existing chunks or create new ones.
   // In dryRun, we still chunk the text locally to count what WOULD be
@@ -1223,11 +1227,12 @@ async function embedPage(
   let firstError: unknown;
   let partial: { completed: number } | undefined;
   try {
-    ({ embeddings, failed, firstError, partial } = await spendGrant(metered.grant, () => embedPageTexts(
+    ({ embeddings, failed, firstError, partial } = await spendGrant(metered.grant, () => sendUnmarkedPages(engine, [prepared.snapshot.page], () => embedPageTexts(
       wrapChunkTextsForStoredMode(prepared.snapshot.page, toEmbed),
       signal ? { abortSignal: signal } : {},
-    )));
+    ))));
   } catch (e: unknown) {
+    if (e instanceof EmbedSkipMarkedError) { if (!quiet) embedSkipNotice(slug); return; }
     if (isAborted(signal) || isAIInvocationPolicyError(e)) throw e;
     recordFailure(result, toEmbed.length, slug, e);
     result.pages_processed++;
@@ -1425,10 +1430,10 @@ async function embedAll(
       // #3037: per-chunk failure isolation — one bad chunk costs one chunk,
       // not the whole page's siblings. The wrapped texts feed the fan-out
       // too, so an isolation retry never strips the contextual prefixes.
-      const { embeddings, failed, firstError, partial } = await spendGrant(metered.grant, () => embedPageTexts(
+      const { embeddings, failed, firstError, partial } = await spendGrant(metered.grant, () => sendUnmarkedPages(engine, [page], () => embedPageTexts(
         wrapChunkTextsForStoredMode(page, toEmbed),
         signal ? { abortSignal: signal } : {},
-      ));
+      )));
       // Build a map of new embeddings by chunk_index
       const embeddingMap = new Map<number, Float32Array>();
       for (let j = 0; j < toEmbed.length; j++) {
@@ -1464,6 +1469,7 @@ async function embedAll(
         await healAndReportOverLength(engine, page.slug, pageSourceId, firstError, toEmbed.map(c => c.chunk_text), serr);
       }
     } catch (e: unknown) {
+      if (e instanceof EmbedSkipMarkedError) { embedSkipNotice(page.slug); onProgress?.(++processed, pages.length, result.embedded); return; }
       if (isAIInvocationPolicyError(e)) throw e;
       // #3037: count the darkened page so the run can't exit 0 (abort is a
       // shutdown, not a failure).
@@ -2134,8 +2140,8 @@ async function embedAllStale(
           const metered = await meterPageBatch(engine, pageRow, existing.filter(c => !c.embedded_at), { signature, announceHeld: true });
           if (!metered) return;
           if (metered.grant) stale = metered.chunks.map(c => ({ ...(selected.get(c.chunk_index) ?? { source_id: keySourceId, slug, page_id: pageRow.id }), ...c }));
-          const { embeddings, failed, firstError, partial } = await spendGrant(metered.grant, () => embedPageTexts(
-            wrapChunkTextsForStoredMode(pageRow, stale), { abortSignal: effectiveSignal }));
+          const { embeddings, failed, firstError, partial } = await spendGrant(metered.grant, () => sendUnmarkedPages(engine, [pageRow], () => embedPageTexts(
+            wrapChunkTextsForStoredMode(pageRow, stale), { abortSignal: effectiveSignal })));
           const staleIdxToEmbedding = new Map<number, Float32Array>();
           for (let j = 0; j < stale.length; j++) {
             const emb = embeddings[j];
@@ -2176,6 +2182,7 @@ async function embedAllStale(
           // Budget/abort-fired cancellations are expected on the way out; don't
           // spam per-page "Error embedding" lines when we're shutting down.
           if (effectiveSignal.aborted) return;
+          if (e instanceof EmbedSkipMarkedError) { embedSkipNotice(slug); return; }
           if (isAIInvocationPolicyError(e)) throw e;
           recordFailure(result, stale.length, slug, e);
           serr(`\n  Error embedding ${slug}: ${e instanceof Error ? e.message : e}`);

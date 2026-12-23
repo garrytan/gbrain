@@ -55,7 +55,8 @@ import { addPageTags } from './page-state/tags.ts';
 import { computeEffectiveDate, fallbackCreatedAt, isValidTimeZone } from './effective-date.ts';
 import { MARKDOWN_CHUNKER_VERSION } from './chunkers/recursive.ts';
 import { logSlugFallback } from './audit-slug-fallback.ts';
-import { isEmbedSkipped } from './embed-skip.ts';
+import { EMBED_SKIP_KEY, isEmbedSkipped } from './embed-skip.ts';
+import { EmbedSkipMarkedError, keepEmbedSkip, sendUnmarkedPages, type PageRef } from './embed-skip-guard.ts';
 import {
   buildContextualPrefix,
   modeRequiresSynopsis,
@@ -314,6 +315,7 @@ export async function importFromContent(
      * (`stripGateOwnedMarkers`, import-screen.ts). Local put_page does not.
      */
     preserveGateMarkers?: boolean;
+    originPages?: readonly PageRef[]; // the pages this page is written from (keepEmbedSkip)
     /**
      * Threaded to `tx.putPage` as its empty-overwrite escape hatch (the
      * engine refuses to blank a non-empty body otherwise). Only two callers
@@ -430,6 +432,7 @@ export async function importFromContent(
     const existing = opts.prepare ? existingSnapshot?.page ?? null : await materializedPage(engine, await engine.getPage(slug, { sourceId: sourceId ?? 'default', includeDeleted: true }));
     if (opts.expectedBaseRevision !== undefined) assertPageRevision(existing ? { revision: existing.knowledge_revision! } : null, { expectedRevision: opts.expectedBaseRevision });
     if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
+    if (opts.preserveGateMarkers !== true) await keepEmbedSkip(engine, parsed.frontmatter, existing?.frontmatter, opts.originPages);
     if (opts.preserveDbOnlyFences === true && existing && !existing.deleted_at) carryStoredDbOnlyLabels(parsed.frontmatter, existing.frontmatter);
 
     const collisionOwner = collidingSlugOwner(existing, slug, opts.sourceRoot, opts.sourcePath);
@@ -1342,7 +1345,7 @@ export async function importCodeFile(
   if (!opts.noEmbed && needsEmbedIndexes.length > 0) {
     try {
       const textsToEmbed = needsEmbedIndexes.map((i) => chunks[i]!.chunk_text);
-      const embeddings = await embedBatchWithBackoff(textsToEmbed);
+      const embeddings = await sendUnmarkedPages(engine, [{ source_id: txOpts.sourceId, slug }], () => embedBatchWithBackoff(textsToEmbed), { missing: 'allow' });
       for (let j = 0; j < needsEmbedIndexes.length; j++) {
         const i = needsEmbedIndexes[j]!;
         chunks[i]!.embedding = embeddings[j]!;
@@ -1352,7 +1355,7 @@ export async function importCodeFile(
       codeEmbeddingFailed = true;
       // #4616: keep the usable vectors of a partially refused batch.
       if (isEmbeddingZeroNormError(e)) needsEmbedIndexes.forEach((i, j) => { if (e.vectors[j]) chunks[i]!.embedding = e.vectors[j]!; });
-      console.warn(`[gbrain] embedding failed for code file ${slug}: ${e instanceof Error ? e.message : String(e)}`);
+      if (!(e instanceof EmbedSkipMarkedError)) console.warn(`[gbrain] embedding failed for code file ${slug}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
@@ -1886,7 +1889,7 @@ export async function importImageFile(
       [sourceOpts.sourceId, imageSlug]);
     const ocrWanted = !opts.noEmbed && process.env.GBRAIN_EMBEDDING_IMAGE_OCR === 'true';
     const ocrDone = (existing.frontmatter as Record<string, unknown>)?.ocr_status === 'done' || existing.compiled_truth.trim() !== '';
-    const indexComplete = !!sealed[0] && (opts.noEmbed || sealed[0].has_visual) && (!ocrWanted || ocrDone);
+    const indexComplete = !!sealed[0] && (opts.noEmbed || sealed[0].has_visual || isEmbedSkipped(existing.frontmatter)) && (!ocrWanted || ocrDone);
     if (indexComplete && !existing.deleted_at && existing.text_projection_revision === existing.knowledge_revision) {
       if (opts.prepare) return opts.prepare({ slug: imageSlug, observedRevision: existing.knowledge_revision ?? null, noop: true,
         result: { slug: imageSlug, status: 'skipped', chunks: 0 }, validate: async () => {}, apply: async () => {} });
@@ -1931,12 +1934,12 @@ export async function importImageFile(
   let embedding: Float32Array | null = null;
   if (!opts.noEmbed) {
     try {
-      const [vec] = await embedMultimodal([
+      const [vec] = await sendUnmarkedPages(engine, [{ source_id: sourceOpts.sourceId, slug: imageSlug }], () => embedMultimodal([
         { kind: 'image_base64', data: decoded.buf.toString('base64'), mime: decoded.mime },
-      ]);
+      ]), { missing: 'allow' });
       embedding = vec;
     } catch (err) {
-      return {
+      if (!(err instanceof EmbedSkipMarkedError)) return {
         slug: imageSlug,
         status: 'error',
         chunks: 0,
@@ -1951,6 +1954,8 @@ export async function importImageFile(
     bytes: buf.byteLength,
     ...exif,
     ...(ocr.successful ? { ocr_status: 'done' } : {}),
+    // #13533: an image file can't hold the marker, so a re-import keeps the page's.
+    ...(isEmbedSkipped(existing?.frontmatter) ? { [EMBED_SKIP_KEY]: existing!.frontmatter[EMBED_SKIP_KEY] } : {}),
   };
 
   // Single chunk per image. chunk_text holds OCR text or filename so

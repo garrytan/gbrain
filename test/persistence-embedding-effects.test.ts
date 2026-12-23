@@ -262,6 +262,20 @@ for (const kind of testBackends()) {
       expect(await state(f.effectId)).toMatchObject({ state: 'failed', attempts: 1, error_code: 'embedding_budget_refused' });
     });
 
+    check('#13533 a page marked embed_skip between two provider requests sends nothing more and settles as skipped', async () => {
+      const f = await fixture();
+      let calls = 0;
+      await run(async () => {
+        const call = () => invokeAI({ operation: 'embed', kind: 'embedding' as const, model }, async () => { calls++; return vectors(); }, () => null);
+        await call();
+        await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"embed_skip": null}'::jsonb WHERE source_id = $1`, [f.sourceId]);
+        return call();
+      });
+      expect(calls).toBe(1);
+      expect(await state(f.effectId)).toMatchObject({ state: 'committed', attempts: 1 });
+      expect((await publicEffectsForRequest(engine, f.row.id)).find(effect => effect.kind === 'embedding')).toMatchObject({ state: 'skipped', reason: 'embed_skip' });
+    });
+
     check('#7772 a stop signal that fires in the invocation preflight retries as embedding_aborted, not budget-refused', async () => {
       const f = await fixture();
       const controller = new AbortController();

@@ -1,4 +1,6 @@
 import { dataFrontmatter } from '../data-frontmatter.ts';
+import { isEmbedSkipped } from '../embed-skip.ts';
+import { anyPageMarked } from '../embed-skip-guard.ts';
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -420,6 +422,11 @@ export function preserveAtomFrontmatter(
     }
   }
 
+  if (isEmbedSkipped(prev) && !isEmbedSkipped(incoming)) {
+    incoming.embed_skip = prev.embed_skip;
+    changed = true;
+  }
+
   if (hasReaders(prev)) {
     if (!hasReaders(incoming)) {
       incoming.readable_by = structuredClone(prev.readable_by);
@@ -675,6 +682,7 @@ export async function buildExtractedAtomFrontmatter(
     extracted_at: new Date().toISOString(),
     extracted_by: 'extract_atoms-v0.41.2.1',
     dream_generated: true,
+    ...(typeof originFrontmatter.source_slug === 'string' && await anyPageMarked(engine, [{ source_id: sourceId, slug: originFrontmatter.source_slug }]) ? { embed_skip: true } : {}),
   };
   const existing = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   if (isPreservableExistingAtom(existing)) {

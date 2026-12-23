@@ -36,6 +36,7 @@ import { pricingSetCommand } from '../budget/no-pricing.ts';
 import { createHash } from 'node:crypto';
 import { slugifySegment } from '../sync.ts';
 import { validatePageSlug } from '../ops/context.ts';
+import { isEmbedSkipped } from '../embed-skip.ts';
 import { privatePagesFilterFragment, strictestVisibility, type Visibility } from '../search/private-visibility.ts';
 import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
 import { derivedWriteThrough, reportDerivedWriteThrough } from './derived-write-through.ts';
@@ -140,7 +141,7 @@ export interface SynthesizeConceptsOpts {
   /** Test seam: alternative chat function. */
   _chat?: typeof gatewayChat;
   /** Test seam: skip DB query; cluster these atoms directly. */
-  _atoms?: Array<{ slug: string; concept_refs: string[]; body: string; title: string; visibility?: Visibility; revision?: string }>;
+  _atoms?: Array<{ slug: string; concept_refs: string[]; body: string; title: string; visibility?: Visibility; neverSent?: boolean; revision?: string }>;
 }
 
 interface AtomGroup {
@@ -153,6 +154,8 @@ interface AtomGroup {
   atomRevisions: Array<string | undefined>;
   /** #5525: strictest effective visibility of the member atoms. */
   visibility: Visibility;
+  /** #13533: a member atom is marked `embed_skip`, so the concept page is too. */
+  neverSent: boolean;
   tier: 'T1' | 'T2' | 'T3' | 'T4';
 }
 
@@ -288,6 +291,7 @@ export async function runPhaseSynthesizeConcepts(
           revision: r.revision,
           concept_refs: r.frontmatter!.concepts!,
           visibility: r.private ? 'private' as const : 'world' as const,
+          neverSent: isEmbedSkipped(r.frontmatter as Record<string, unknown>),
         }));
     } catch {
       // No atoms table or query failed — phase no-ops cleanly.
@@ -306,16 +310,17 @@ export async function runPhaseSynthesizeConcepts(
 
   // 2. Group atoms by concept stem (#6161 human redirects, then #5965 spelling folds; see resolveAtomConceptStems); one atom counts once per concept.
   const { atomStems, foldedSpellings } = await resolveAtomConceptStems(engine, opts.sourceId ?? 'default', atoms);
-  const groups = new Map<string, { slugs: string[]; titles: string[]; bodies: string[]; revisions: Array<string | undefined>; visibilities: Visibility[] }>();
+  const groups = new Map<string, { slugs: string[]; titles: string[]; bodies: string[]; revisions: Array<string | undefined>; visibilities: Visibility[]; neverSent: boolean }>();
   for (const [i, atom] of atoms.entries()) {
     for (const conceptSlug of atomStems[i]!) {
-      const existing = groups.get(conceptSlug) ?? { slugs: [], titles: [], bodies: [], revisions: [], visibilities: [] };
+      const existing = groups.get(conceptSlug) ?? { slugs: [], titles: [], bodies: [], revisions: [], visibilities: [], neverSent: false };
       existing.slugs.push(atom.slug);
       existing.titles.push(atom.title);
       existing.bodies.push(atom.body);
       existing.revisions.push(atom.revision);
       // An atom with no recorded visibility is private (derived pages fail closed).
       existing.visibilities.push(atom.visibility ?? 'private');
+      existing.neverSent ||= atom.neverSent === true;
       groups.set(conceptSlug, existing);
     }
   }
@@ -334,6 +339,7 @@ export async function runPhaseSynthesizeConcepts(
       atomBodies: data.bodies,
       atomRevisions: data.revisions,
       visibility: strictestVisibility(data.visibilities),
+      neverSent: data.neverSent,
       tier,
     });
   }
@@ -621,6 +627,7 @@ export async function runPhaseSynthesizeConcepts(
         member_hash: fallbackWriter ? hashFor(fallbackWriter) : memberHash,
         synthesized_at: synthesizedAt,
         synthesized_by: 'synthesize_concepts-v0.41',
+        ...(group.neverSent ? { embed_skip: true } : {}),
         visibility: pageVisibility, ...(unverifiedClaims.length ? { unverified_claims: unverifiedClaims.map(c => ({ ...c, sources: ['member atoms'], detected_at: synthesizedAt.slice(0, 10) })) } : {}),
       });
       // #5525: a world concept stays private until every member's provenance

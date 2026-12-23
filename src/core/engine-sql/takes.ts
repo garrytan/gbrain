@@ -28,6 +28,7 @@ import { takeEffectiveTimestampSql } from '../search/read-policy-sql.ts';
 import { jsonbParam, type SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
+import { TAKE_FROM_MARKED_PAGE_SQL } from '../embed-skip.ts';
 import { projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 
@@ -444,6 +445,8 @@ export async function getTakeEmbeddings(exec: LegacyUnscopedRead, ids: number[])
 function staleTakeWhere(opts?: StaleTakeOpts) {
   return sqlFragment`t.active
         AND p.deleted_at IS NULL
+        AND NOT ${trustedSql(TAKE_FROM_MARKED_PAGE_SQL)}
+        AND (${opts?.takeIds ? [...opts.takeIds] : null}::bigint[] IS NULL OR t.id = ANY(${opts?.takeIds ? [...opts.takeIds] : null}::bigint[]))
         AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND NOT s.archived)
         AND (${opts?.sourceId ?? null}::text IS NULL OR p.source_id = ${opts?.sourceId ?? null}::text)
         AND (t.embedding IS NULL
@@ -462,7 +465,7 @@ export async function countStaleTakes(exec: LegacyUnscopedRead, opts?: StaleTake
 
 export async function listStaleTakes(exec: LegacyUnscopedRead, opts?: StaleTakeOpts): Promise<StaleTakeRow[]> {
     const rows = (await exec.run(sqlFragment`
-      SELECT t.id AS take_id, p.slug AS page_slug, t.row_num, t.claim
+      SELECT t.id AS take_id, p.slug AS page_slug, t.row_num, t.claim, false AS embed_skip
       FROM takes t
       JOIN pages p ON p.id = t.page_id
       WHERE ${staleTakeWhere(opts)}

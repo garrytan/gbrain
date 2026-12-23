@@ -35,6 +35,7 @@ import type { PreparedMutation } from '../persistence/coordinator.ts';
 import { isTerminal, type WriteRequest } from '../persistence/model.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { computeContentHash } from '../ingestion/types.ts';
+import { anyPageMarked } from '../embed-skip-guard.ts';
 import { parseMarkdown, serializeMarkdown } from '../markdown.ts';
 import { digest } from '../persistence/digest.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
@@ -163,7 +164,9 @@ export async function publishChronicleGeneration(engine: BrainEngine, opts: {
     input = await chronicleEventAdapter.readInput(engine, key, context);
     if (input?.pin !== depthInputPin(pin)) return { ...result, superseded: 'superseded' };
     const owned = await ownedEventHashes(engine, sourceId, pin.pageId);
-    for (const event of await resolveChronicleEventSlugs(engine, sourceId, opts.events)) {
+    const neverSent = await anyPageMarked(engine, [{ source_id: sourceId, slug: depthSlug }]);
+    for (const built of await resolveChronicleEventSlugs(engine, sourceId, opts.events)) {
+      const event = neverSent ? { ...built, frontmatter: { ...built.frontmatter, embed_skip: true } } : built;
       const verdict = await judgeTarget(engine, sourceId, await engine.readPageSnapshot(event.slug, { sourceId, includeDeleted: true }), owned);
       if (!verdict.write) { result.protected.push({ slug: event.slug, reason: verdict.reason }); continue; }
       const markdown = serializeMarkdown(event.frontmatter, event.compiledTruth, '', { type: 'event', title: event.title, tags: [] });
@@ -429,7 +432,7 @@ export async function prepareChronicleMutation(engine: BrainEngine, row: WriteRe
   };
   await check(engine);
   const operation = retire ? 'delete_page' : 'put_page';
-  const intent = row.intent!.expected_revision === null ? { ...row.intent, expected_revision: undefined } : row.intent;
+  const intent = { ...row.intent, origin_pages: [{ source_id: row.source_id, slug: p.depth.slug }], ...(row.intent!.expected_revision === null ? { expected_revision: undefined } : {}) };
   const prepared = await preparePageMutation(engine, { ...row, operation, intent }, config, undefined, undefined, { allowMissingFile: true });
   return { ...prepared, additionalPageKeys: [...prepared.additionalPageKeys ?? [], { sourceId: row.source_id, slug: p.depth.slug }],
     validate: async (tx) => { await prepared.validate?.(tx); await check(tx); },

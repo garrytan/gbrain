@@ -8362,9 +8362,21 @@ var init_registry = __esm(() => {
 });
 
 // src/core/embed-skip.ts
-var EMBED_SKIP_KEY = "embed_skip", EMBED_SKIP_FILTER_FRAGMENT;
+var EMBED_SKIP_KEY = "embed_skip", EMBED_SKIP_FILTER_FRAGMENT, MARKED_PAGE_SQL, derivedFromMarkedPageSql = (table, id) => `EXISTS (SELECT 1 FROM derivation_inputs od
+    JOIN pages op ON ${factDerivationInputPageMatchSql("od", "op")}
+    WHERE od.derived_table = '${table}' AND od.derived_id = ${id}::text AND od.input_table = 'pages' AND ${MARKED_PAGE_SQL})`, renamedToMarkedPageSql = (table, from, to) => `EXISTS (SELECT 1 FROM ${table} orn
+    JOIN pages op ON op.source_id = orn.source_id AND op.slug = orn.${to}
+    WHERE orn.source_id = f.source_id AND orn.${from} = ${factProvenanceSlugSql("f")} AND ${MARKED_PAGE_SQL})`, FACT_FROM_MARKED_PAGE_SQL, TAKE_FROM_MARKED_PAGE_SQL;
 var init_embed_skip = __esm(() => {
+  init_provenance_slug_sql();
   EMBED_SKIP_FILTER_FRAGMENT = `NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? '${EMBED_SKIP_KEY}')`;
+  MARKED_PAGE_SQL = `COALESCE(op.frontmatter, '{}'::jsonb) ? '${EMBED_SKIP_KEY}'`;
+  FACT_FROM_MARKED_PAGE_SQL = `(EXISTS (SELECT 1 FROM pages op WHERE op.source_id = f.source_id
+    AND op.slug IN (f.source_markdown_slug, ${factProvenanceSlugSql("f")}) AND ${MARKED_PAGE_SQL})
+  OR ${renamedToMarkedPageSql("slug_aliases", "alias_slug", "canonical_slug")}
+  OR ${renamedToMarkedPageSql("slug_rename_history", "old_slug", "new_slug")}
+  OR ${derivedFromMarkedPageSql("facts", "f.id")})`;
+  TAKE_FROM_MARKED_PAGE_SQL = `(COALESCE(p.frontmatter, '{}'::jsonb) ? '${EMBED_SKIP_KEY}' OR ${derivedFromMarkedPageSql("takes", "t.id")})`;
 });
 
 // src/core/page-size-policy.ts

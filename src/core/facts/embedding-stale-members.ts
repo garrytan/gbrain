@@ -9,7 +9,7 @@
 import type { SqlExecutor } from '../engine-sql/executor.ts';
 import { lockFactEmbeddingInstallConfig } from '../engine-sql/embedding-install.ts';
 import { readSourceMembership } from '../engine-sql/persistence-claims.ts';
-import type { EmbeddingBatchQuery, FactEmbeddingInstall } from '../engine-members/part7-facts.ts';
+import type { EmbeddingBatchQuery, FactEmbeddingInstall, StaleFactEmbeddingRow } from '../engine-members/part7-facts.ts';
 import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 import { eligibleFactEmbedding, eligibleFactEmbeddingBase, notWithdrawnEmbeddingFactSql, staleFactEmbedding } from './embedding-identity.ts';
 import { factFingerprintsLateralSql } from './withdrawal-join-sql.ts';
@@ -29,7 +29,7 @@ const STALE_FACT_EMBEDDING_BATCH_SQL = `WITH candidate AS MATERIALIZED (
           WHERE ${eligibleCandidate} AND f.id > $5::bigint AND f.id <= $6::bigint
           ORDER BY f.id LIMIT $7
        )
-       SELECT f.id::text, f.fact, f.version, (${notWithdrawnBatch}) AS not_withdrawn
+       SELECT f.id::text, f.fact, f.version, (${notWithdrawnBatch}) AS not_withdrawn, false AS embed_skip
          FROM candidate f ${factFingerprintsLateralSql('f', 'fp')}
         ORDER BY f.id`;
 const INSTALL_FACT_EMBEDDINGS_SQL: Record<FactEmbeddingInstall['columnType'], string> = {
@@ -44,7 +44,7 @@ export async function readStaleFactEmbeddingCensus(exec: SqlExecutor, q: Embeddi
   const [row] = await exec.executeRaw<{ count: string; last_id: string }>(STALE_FACT_EMBEDDING_CENSUS_SQL, [q.sourceId, [...AUDIT_ROW_SOURCES], q.model, q.dims]);
   return { count: Number(row?.count ?? 0), lastId: row?.last_id ?? '0' };
 }
-export async function listStaleFactEmbeddingBatch(exec: SqlExecutor, q: EmbeddingBatchQuery): Promise<Array<{ id: string; fact: string; version: string; not_withdrawn: boolean }>> {
+export async function listStaleFactEmbeddingBatch(exec: SqlExecutor, q: EmbeddingBatchQuery): Promise<StaleFactEmbeddingRow[]> {
   return exec.executeRaw(STALE_FACT_EMBEDDING_BATCH_SQL, [q.sourceId, [...AUDIT_ROW_SOURCES], q.model, q.dims, q.afterId, q.lastId, q.limit]);
 }
 /**

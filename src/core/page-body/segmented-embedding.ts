@@ -16,6 +16,7 @@ import { jsonRowBatches } from '../batch-rows.ts';
 import { readPartialEmbedProgress } from '../ai/embed-batch-plan.ts';
 import { BudgetExhausted } from '../budget/budget-tracker.ts';
 import { wrapChunkTextsForStoredMode } from '../embedding-context.ts';
+import { sendUnmarkedPages } from '../embed-skip-guard.ts';
 import { embeddingInputHash, plainEmbeddingTier } from '../embedding-input-hash.ts';
 import { meterPageBatch, spendGrant } from '../page-embedding-budget.ts';
 import { acquirePageEmbeddingLease, vectorlessChunkIndexes } from '../page-embedding-lease.ts';
@@ -123,7 +124,8 @@ export async function embedSegmentedRows(engine: BrainEngine, page: SegmentedEmb
   let vectors: (Float32Array | null)[];
   let budgetStopError: BudgetExhausted | null = null;
   try {
-    vectors = await spendGrant(metered.grant, () => opts.embedFn(wrapChunkTextsForStoredMode(page, chunks), { abortSignal: opts.signal }));
+    vectors = await spendGrant(metered.grant, () => sendUnmarkedPages(engine, [page],
+      () => opts.embedFn(wrapChunkTextsForStoredMode(page, chunks), { abortSignal: opts.signal })));
   } catch (error) {
     const partial = readPartialEmbedProgress(error);
     if (!(error instanceof BudgetExhausted) || !partial || partial.completed === 0 || partial.vectors.length !== chunks.length) throw error;

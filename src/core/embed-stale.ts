@@ -34,6 +34,8 @@ import {
 } from './search/embedding-column.ts';
 import { type DbPacer, createNoopPacer, observed } from './db-pacer.ts';
 import { embeddingSendBlocked, embeddingsDisabled } from './embedding-disabled.ts';
+import { EMBED_SKIP_FILTER_FRAGMENT } from './embed-skip.ts';
+import { EmbedSkipMarkedError, sendUnmarkedPages } from './embed-skip-guard.ts';
 import { resolveStaleEmbedConcurrency } from './embed-concurrency.ts';
 import { AbortError } from './abort-check.ts';
 import { contentDriftSweepLine, runContentDriftSweep, type ContentDriftSweepStatus } from './content-drift-sweep.ts';
@@ -340,10 +342,10 @@ export async function embedStalePages(
     embedFn?: (texts: string[], o: { abortSignal?: AbortSignal }) => Promise<Float32Array[]>;
     embeddingSignature?: string;
   } = {},
-): Promise<{ embedded: number; pagesProcessed: number; aborted: boolean }> {
+): Promise<{ embedded: number; pagesProcessed: number; aborted: boolean; /** Pages left out for their `embed_skip` marker; absent when none. */ embedSkipped?: number }> {
   const embedFn = opts.embedFn ?? (async (texts: string[], fnOpts: { abortSignal?: AbortSignal }) =>
     embedBatchWithBackoff(texts, { abortSignal: fnOpts.abortSignal }));
-  const result = { embedded: 0, pagesProcessed: 0, aborted: false };
+  const result: Awaited<ReturnType<typeof embedStalePages>> = { embedded: 0, pagesProcessed: 0, aborted: false };
   // #9715: a brain with embedding off (either plane) sends no page text, whichever phase or repair asked.
   if (await embeddingSendBlocked(engine)) return result;
   // S2: stale = NULL in the registry-ACTIVE column (the one upsertChunks
@@ -360,6 +362,11 @@ export async function embedStalePages(
       return result;
     }
     try {
+      const [page] = await engine.executeRaw<{ id: number; embeddable: boolean }>(
+        `SELECT p.id, ${EMBED_SKIP_FILTER_FRAGMENT} AS embeddable FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL`, [sourceId, slug]);
+      if (!page) continue;
+      // #13533: as the stale sweep's own selection, whichever phase or repair listed the page.
+      if (!page.embeddable) { result.embedSkipped = (result.embedSkipped ?? 0) + 1; continue; }
       const segmented = await readSegmentedEmbedPage(engine, { sourceId, slug });
       if (segmented) {
         const page = await embedSegmentedPage(engine, segmented, { embedFn, signal: opts.signal, signature: opts.embeddingSignature });
@@ -369,8 +376,6 @@ export async function embedStalePages(
         if (page.embedded) result.pagesProcessed += 1;
         continue;
       }
-      const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [sourceId, slug]);
-      if (!page) continue;
       await using lease = await acquirePageEmbeddingLease(engine, page.id, { signal: opts.signal });
       if (lease.busy) continue;
       // SUP-3874: split legacy oversized rows before embedding so a single
@@ -393,10 +398,10 @@ export async function embedStalePages(
       const metered = await meterPageBatch(engine, pageRow, existing.filter(c => staleIdx.has(c.chunk_index)), { signature: opts.embeddingSignature ?? null });
       if (!metered) continue;
       const stale = metered.chunks;
-      const { embeddings, budgetError } = await embedGrantWithPartial(metered.grant, stale.length, () => embedFn(
+      const { embeddings, budgetError } = await embedGrantWithPartial(metered.grant, stale.length, () => sendUnmarkedPages(engine, [pageRow], () => embedFn(
         wrapChunkTextsForStoredMode(pageRow, stale),
         { abortSignal: opts.signal },
-      ));
+      )));
       const budgetStopped = budgetError !== null;
       const merged = mergeEmbeddingsForPage(existing, stale, embeddings);
       const install = await engine.transaction(async tx => {
@@ -415,6 +420,7 @@ export async function embedStalePages(
         return result;
       }
     } catch (e) {
+      if (e instanceof EmbedSkipMarkedError) { result.embedSkipped = (result.embedSkipped ?? 0) + 1; continue; }
       if (opts.signal?.aborted) {
         result.aborted = true;
         return result;
@@ -661,7 +667,7 @@ export async function embedStaleForSource(
         try { await opts.assertOwned?.(); ready = !stopped(); } finally { if (!ready) await metered.grant?.settle({ ok: false }).catch(() => {}); }
         if (!ready) return;
         const { embeddings, budgetError } = await embedGrantWithPartial(metered.grant, stale.length, () =>
-          embedFn(wrapChunkTextsForStoredMode(pageRow, stale), { abortSignal: signal }));
+          sendUnmarkedPages(engine, [pageRow], () => embedFn(wrapChunkTextsForStoredMode(pageRow, stale), { abortSignal: signal })));
         const installAborted = callerCancelled;
         if (installAborted()) return;
         const dimensions = signature ? splitEmbeddingSignature(signature).dims
@@ -685,6 +691,7 @@ export async function embedStaleForSource(
         if (install.complete || install.installed > 0) result.pagesProcessed += 1;
         if (budgetError) { recordBudgetStop(keySourceId, slug, budgetError); return; }
       } catch (e: unknown) {
+        if (e instanceof EmbedSkipMarkedError) return;
         if (isAIInvocationPolicyError(e)) { refused ??= e; return; }
         if (e instanceof BudgetExhausted) { recordBudgetStop(keySourceId, slug, e); return; }
         result.failures = (result.failures ?? 0) + stale.length;

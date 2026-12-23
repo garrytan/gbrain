@@ -24,6 +24,7 @@
  * (`runStaleImageSweepFirst`), inside the run's cost cap.
  */
 
+import { EMBED_SKIP_FILTER_FRAGMENT } from './embed-skip.ts';
 import { execFileSync } from './spawn.ts';
 import type { BrainEngine } from './engine.ts';
 import { importImageFile } from './import-file.ts';
@@ -81,7 +82,7 @@ export async function planStaleImageWork(engine: BrainEngine, opts: { sourceId?:
       WHERE p.page_kind = 'image' AND p.deleted_at IS NULL${opts.sourceId ? ' AND p.source_id = $2' : ''}`;
   const unsealed = 'p.text_projection_revision IS DISTINCT FROM p.knowledge_revision';
   const incompleteSealed = `(NOT (${safeChunksFilter('p')})
-          OR NOT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND c.embedding_image IS NOT NULL)
+          OR (${EMBED_SKIP_FILTER_FRAGMENT} AND NOT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND c.embedding_image IS NOT NULL))
           OR ($1 AND COALESCE(p.frontmatter->>'ocr_status', '') <> 'done' AND btrim(p.compiled_truth) = ''))`;
   const rows = await engine.executeRaw<{ slug: string; source_id: string; source_path: string | null; local_path: string | null }>(
     `SELECT p.slug, p.source_id, p.source_path, s.local_path ${scope}

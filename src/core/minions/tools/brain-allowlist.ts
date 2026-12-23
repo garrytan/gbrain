@@ -191,6 +191,8 @@ export interface BuildBrainToolsOpts {
   readBudgetBytes?: number;
   /** GBRA-60: put_page stages its page in the tool-execution ledger instead of writing it (SubagentHandlerData.stage_writes). */
   stageWrites?: boolean;
+  /** #13533: SubagentHandlerData.origin_pages. */
+  originPages?: readonly { source_id: string; slug: string }[];
 }
 
 interface OpContextDeps {
@@ -204,6 +206,7 @@ interface OpContextDeps {
   sourceId?: string;
   deferEmbeds?: boolean;
   delegatedAuth?: BuildBrainToolsOpts['delegatedAuth'];
+  originPages?: BuildBrainToolsOpts['originPages'];
 }
 
 function buildOpContext(deps: OpContextDeps): OperationContext {
@@ -235,6 +238,7 @@ function buildOpContext(deps: OpContextDeps): OperationContext {
     // #4216: server-side-only — the oneshot runner defers chunk embeddings on
     // its programmatic writes; never hydrated from any wire payload.
     ...(deps.deferEmbeds ? { deferEmbeds: true } : {}),
+    ...(deps.originPages?.length ? { originPages: deps.originPages } : {}),
   };
 }
 
@@ -303,6 +307,7 @@ function brainTool(op: Operation, opts: BuildBrainToolsOpts): ToolDef {
         sourceId: opts.sourceId,
         deferEmbeds: opts.deferEmbeds,
         delegatedAuth: opts.delegatedAuth,
+        originPages: opts.originPages,
       });
       const raw = (input && typeof input === 'object') ? input as Record<string, unknown> : {};
       // Same order the MCP dispatchers keep: normalize the optional-param

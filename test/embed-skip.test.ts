@@ -20,9 +20,8 @@ describe('isEmbedSkipped', () => {
   test('false when key is undefined', () => {
     expect(isEmbedSkipped({ other_key: true })).toBe(false);
   });
-  test('false when key value is null', () => {
-    // Explicit null = "not skipped" (key existence != truthy).
-    expect(isEmbedSkipped({ embed_skip: null })).toBe(false);
+  test('true when key value is null: an empty `embed_skip:` line marks the page, as in the SQL fragment', () => {
+    expect(isEmbedSkipped({ embed_skip: null })).toBe(true);
   });
   test('true on full marker object (canonical write shape)', () => {
     expect(isEmbedSkipped({ embed_skip: { reason: 'oversized', bytes: 100, assessed_at: 'iso' } })).toBe(true);
@@ -30,7 +29,7 @@ describe('isEmbedSkipped', () => {
   test('true on bare boolean (future flexibility)', () => {
     expect(isEmbedSkipped({ embed_skip: true })).toBe(true);
   });
-  test('true on any non-null/undefined value (key-existence semantics)', () => {
+  test('true on any value (key-existence semantics)', () => {
     // Mirrors the SQL fragment's JSONB `?` existence operator —
     // contents are diagnostic, not functional.
     expect(isEmbedSkipped({ embed_skip: 'string-marker' })).toBe(true);

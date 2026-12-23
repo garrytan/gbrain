@@ -1170,7 +1170,7 @@ async function runPipelineBodyInner(
     entityHints: ctx.entityHints,
     source: ctx.source,
     isDreamGenerated: input.isDreamGenerated,
-    engine: ctx.engine,
+    engine: ctx.engine, pages: [input.pageSlug, normalizeOriginSourceSlug(ctx.sourceSlug)].flatMap(slug => slug ? [{ source_id: ctx.sourceId, slug }] : []),
     abortSignal,
     model: ctx.model, ...(ctx.speaker ? { userSpeaker: ctx.speaker.principal } : {}),
     notabilityAdmission, observationDate: input.observationDate ?? observationDateFrom(ctx.validFrom ?? ctx.turnAt ?? null),

@@ -16,7 +16,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
-import { configureGateway, resetGateway, __setDecideTransportForTests } from '../../src/core/ai/gateway.ts';
+import { configureGateway, resetGateway, __setDecideTransportForTests, __setEmbedTransportForTests } from '../../src/core/ai/gateway.ts';
 import { flushDecideWrites, __resetDecideStoreForTests, insertCalibration } from '../../src/core/ai/decide/store.ts';
 import { groundSource, verifyBody, verifyAndRepairDreamPages, readVerifyEpoch, quarantineUnits, verifyDreamPage, emptyQuoteVerifyStats } from '../../src/core/cycle/synthesize-verify.ts';
 import {
@@ -213,6 +213,34 @@ describe('S8 off', () => {
 });
 
 describe('S8 on at verifyAndRepairDreamPages', () => {
+  test('#13533 a transcript page marked embed_skip is checked without sending it to the embedding provider', async () => {
+    for (const [k, v] of Object.entries(S8_ON)) await engine.setConfig(k, v);
+    transport(byClaim);
+    const sent: string[] = [];
+    configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: { TYPESAFE_API_KEY: '[redacted]', OPENAI_API_KEY: '[redacted]' } } as never);
+    __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
+      sent.push(...values);
+      return { embeddings: values.map(() => new Array<number>(1536).fill(0.01)), usage: { tokens: 0 } };
+    }) as never);
+    try {
+      for (const marker of ['', 'embed_skip: true\n']) {
+        await importFromContent(engine, 'conversations/marked', `---\ntype: conversation\n${marker}---\n\n${TRANSCRIPT}\n`, { noEmbed: true, preserveGateMarkers: true });
+        const path = 'gbrain-page://default/conversations/marked';
+        const since = await readVerifyEpoch(engine);
+        await new Promise((r) => setTimeout(r, 5));
+        const slug = `wiki/personal/reflections/marked-${++n}-abc123`;
+        await importFromContent(engine, slug, `---\ntype: note\n---\n${SUPPORTED}\n`, { noEmbed: true, remote: false, sourceId: 'default' });
+        sent.length = 0;
+        const grounding = await resolveGroundingDecide(engine);
+        await verifyAndRepairDreamPages(engine, [{ slug, source_id: 'default', raw_source: path }], new Map([[path, { content: TRANSCRIPT }]]), { since, checkedAt: '2026-09-30', grounding });
+        expect({ marker, sent: sent.length > 0, asked: grounding!.stats.units }).toEqual({ marker, sent: marker === '', asked: 1 });
+      }
+    } finally {
+      __setEmbedTransportForTests(null);
+      configureGateway({ env: { TYPESAFE_API_KEY: '[redacted]' } } as never);
+    }
+  });
+
   test('quarantines unsupported attendance despite a valid quote/year; supported ticket remains searchable', async () => {
     const ticket = 'I signed up for a ticket and got it; I still have to travel to the conference.';
     const content = `User: ${ticket}\nAssistant: We are discussing the conference in 2026.\nUser: I completed the workshop in 2026.`;
