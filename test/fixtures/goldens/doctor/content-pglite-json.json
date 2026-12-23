@@ -3947,10 +3947,18 @@
         {
           "category": "brain",
           "details": {
-            "write_gate": "off"
+            "completed_at": null,
+            "detector_version": 2,
+            "total_unscanned": 0,
+            "unscanned": {
+              "facts": 0,
+              "pages": 0,
+              "takes": 0,
+              "timeline_entries": 0
+            }
           },
           "elapsed_ms": "<volatile>",
-          "message": "The write gate is off, so saved text is not scanned for instruction-like wording.",
+          "message": "Every agent-written or lower row has been scanned by the current write-gate detector; flagged rows carry their flag, and proactive surfaces withhold them when trust.agent_activation is suppress.",
           "name": "trust_scan",
           "priority": "hygiene",
           "status": "ok"

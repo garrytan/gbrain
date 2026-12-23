@@ -6,5 +6,7 @@
 - `gbrain doctor` and `gbrain advisor` no longer ask you to confirm that automatic event extraction is on. The upgrade tells you once what it costs, and the `auto_chronicle` check names the command that stops it.
 - `gbrain advisor` no longer repeats the offer to save facts automatically. It stays off until you turn it on; `gbrain init` and upgrades still offer it.
 - `gbrain doctor` no longer suggests removing a `chat_fallback_chain` that works. A chain it can't read or with a bad entry still warns with the fix.
+- `gbrain doctor` no longer asks you to claim sources from before trust tiers. It names them and says how to label them as yours.
+- `gbrain transcripts audit-unwritten` counts a promised save that never happened, also when the conversation contained a key.
 
 <!-- behavior-change: privacy_label_warning_removed -->
