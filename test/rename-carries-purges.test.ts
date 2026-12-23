@@ -282,7 +282,7 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     writeFileSync(join(root, `${RENAMED}.md`), file(true));
     await engine.executeRaw("CREATE FUNCTION keep_row() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'");
     await engine.executeRaw('CREATE TRIGGER aaa_keep_row BEFORE UPDATE ON facts FOR EACH ROW EXECUTE FUNCTION keep_row()');
-    for (const opts of [{}, { workingTree: true }, {}, {}, { skipFailed: true }]) expect(await sync(opts)).toBe('blocked_by_failures');
+    for (const opts of [{}, { workingTree: true }, {}, {}, { skipFailed: true }, { full: true }, { full: true, skipFailed: true }]) expect(await sync(opts)).toBe('blocked_by_failures');
     expect((await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE slug LIKE 'people/%'")).map(r => r.slug)).toEqual([PAGE]);
     await engine.executeRaw('DROP TRIGGER aaa_keep_row ON facts');
     expect(await sync()).toBe('synced');
@@ -338,19 +338,18 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
       move(PAGE, path);
       writeFileSync(join(root, `${path}.md`), file(true).replace('---\n', `---\nslug: ${slug}\n`));
       git(root, 'commit', '-qam', 'rename, from an old copy');
-      // An incremental sync can't move the page to such a name yet and fails the file.
+      // Sync can't import the file under such a name yet once it moved the page to the path's own name, and fails the file.
       await sync({ ...mode, skipFailed: true });
       writeFileSync(join(root, `${path}.md`), `${readFileSync(join(root, `${path}.md`), 'utf8')}\nOne more line.\n`);
       git(root, 'commit', '-qam', 'edited');
       await sync(mode);
       expect(await guarded(engine)).toContain(slug);
       expect(await engine.executeRaw('SELECT slug FROM pages WHERE position($1 in compiled_truth) > 0', [CLAIM])).toEqual([]);
-      // Known limit: the page the incremental sync already moved to the path's own name keeps the file from importing.
-      if (mode.full || path === '💡') expect(await storedText(engine, slug)).toMatch(/Likes tea[\s\S]*One more line\./);
+      if (path === '💡') expect(await storedText(engine, slug)).toMatch(/Likes tea[\s\S]*One more line\./);
     }), 240_000);
 
-  for (const ids of ['with ids', 'without ids', 'with ids, and the old file gone'] as const) for (const first of MODES) for (const mode of MODES) test(`a page keeps its facts when its move was held and another page then takes the new name (${ids}, ${JSON.stringify(first)}, then ${JSON.stringify(mode)})`, () => classic(async ({ engine, root, file, move, sync }) => {
-    const id = (name: string) => ids === 'without ids' ? '' : `id: ${name}-example\n`;
+  for (const ids of ['with ids', 'without ids', 'with ids, and the old file gone', 'with structured ids, and the old file gone'] as const) for (const first of MODES) for (const mode of MODES) test(`a page keeps its facts when its move was held and another page then takes the new name (${ids}, ${JSON.stringify(first)}, then ${JSON.stringify(mode)})`, () => classic(async ({ engine, root, file, move, sync }) => {
+    const id = (name: string) => ids === 'without ids' ? '' : ids.startsWith('with structured') ? `id: { name: ${name}-example }\n` : `id: ${name}-example\n`;
     const alice = (more = '') => `${file().replace('---\n', `---\n${id('alice')}slug: ${PAGE}\n`)}${more}`;
     writeFileSync(join(root, `${PAGE}.md`), alice());
     git(root, 'commit', '-qam', 'an id and a slug line');
@@ -368,6 +367,33 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     expect(await storedText(engine, RENAMED)).toContain('A different page.');
     expect(await contexts(engine)).toEqual({ 'Alice keeps bees': PAGE });
     expect(await guarded(engine)).toEqual([PAGE]);
+  }), 240_000);
+
+  for (const held of [true, false]) test(`a page that got a reused name takes only its own facts along when it moves on (${held ? 'the first move was held' : 'the first page moved in an earlier version'})`, () => classic(async ({ engine, root, move, sync }) => {
+    const LATEST = 'meetings/latest', JAN = 'meetings/january', ARCHIVE = 'meetings/march-archive';
+    const note = (month: string, slug = '') => `---\ntype: note\n${slug}title: ${month} meeting\n---\n\n${Array.from({ length: 10 }, (_, i) => `${month}, topic ${i}.`).join('\n')}\n`;
+    mkdirSync(join(root, 'meetings'));
+    writeFileSync(join(root, `${LATEST}.md`), note('January', held ? `slug: ${LATEST}\n` : ''));
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'a note');
+    await sync();
+    const january = held ? await unfiled(engine, 'The January supplier is by the station', LATEST) : 0;
+    move(LATEST, JAN);
+    git(root, 'commit', '-qam', 'move');
+    await sync();
+    const early = held ? january : await unfiled(engine, 'The January supplier is by the station', LATEST);
+    writeFileSync(join(root, `${JAN}.md`), note('January'));
+    writeFileSync(join(root, `${LATEST}.md`), note('March'));
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'the next note takes the name');
+    await sync();
+    const late = await unfiled(engine, 'The March supplier is by the harbor', LATEST);
+    move(LATEST, ARCHIVE);
+    git(root, 'commit', '-qam', 'the next note moves on');
+    await sync();
+    expect(await contexts(engine)).toEqual({ 'The January supplier is by the station': LATEST, 'The March supplier is by the harbor': ARCHIVE });
+    expect(await deletePurgedPageFacts(engine, 'default', ARCHIVE)).toBe(1);
+    expect((await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE id = ANY($1::bigint[])', [[early, late]])).map(row => Number(row.id))).toEqual([early]);
   }), 240_000);
 
   for (const where of ['back', 'new'] as const) for (const committed of [true, false]) test(`two notes with one title and no ids: a held move leaves the facts filed on no page at the old name (the old file is ${where}, ${committed ? 'committed' : 'staged'})`, () => classic(async ({ engine, root, sync }) => {

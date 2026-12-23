@@ -126,7 +126,7 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
     ...(inDoubt ? [] : [(savepoint: Savepoint) => moveUnfiledFacts(savepoint, sourceId, oldSlug, newSlug),
     async (savepoint: Savepoint) => {
       const [facts] = await savepoint.executeRaw<{ readable: boolean; behind: boolean }>(`SELECT ${readsCompleteSql(['facts'], '$1::text')} AS readable,
-        EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND (f.entity_slug = $2 OR f.source_markdown_slug = $2 OR ${extractedFromPageSql('f', '$2::text')})) AS behind`, [sourceId, oldSlug]);
+        EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND (f.entity_slug = $2 OR f.source_markdown_slug = $2 OR ${UNFILED_FACT})) AS behind`, [sourceId, oldSlug, newSlug]);
       if (facts?.readable === false || facts?.behind) throw factsStayBehind(sourceId, oldSlug, newSlug);
     },
     (savepoint: Savepoint) => carryPurgeRecords(savepoint, sourceId, [[oldSlug, newSlug]])]),
@@ -148,11 +148,18 @@ async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>,
   }
 }
 
+/**
+ * A fact extracted from the renamed page ($2, now $3 unless its row stays behind) and filed on no page. One older than the page
+ * came from another page that had the name before, and stays there.
+ */
+const UNFILED_FACT = `(${extractedFromPageSql('f', '$2::text')} AND f.created_at >= COALESCE((SELECT p.created_at FROM pages p WHERE p.source_id = $1 AND p.slug = $2),
+  (SELECT p.created_at FROM pages p WHERE p.source_id = $1 AND p.slug = $3)))`;
+
 /** The facts extracted from the page and filed on no page name it as the head of `context`, which ends at the first separator. */
 async function moveUnfiledFacts(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
-  const own = `f.source_id = $1 AND ${extractedFromPageSql('f', '$2::text')}`;
+  const own = `f.source_id = $1 AND ${UNFILED_FACT}`;
   // Only an image's slug keeps the separator of its file name: the facts would then read as another page's.
-  if (newSlug.includes(CONTEXT_NOTE_SEPARATOR) && (await tx.executeRaw(`SELECT 1 FROM facts f WHERE ${own} LIMIT 1`, [sourceId, oldSlug])).length) {
+  if (newSlug.includes(CONTEXT_NOTE_SEPARATOR) && (await tx.executeRaw(`SELECT 1 FROM facts f WHERE ${own} LIMIT 1`, [sourceId, oldSlug, newSlug])).length) {
     throw opError('facts_left_behind', `Facts that came from ${oldSlug} in source ${sourceId} cannot follow it to ${newSlug}, because a name with "${CONTEXT_NOTE_SEPARATOR}" in it would file them under another page. Nothing was renamed.`,
       `Rename the file to a name without "${CONTEXT_NOTE_SEPARATOR}", then run the same command again.`);
   }

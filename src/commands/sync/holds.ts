@@ -396,7 +396,9 @@ export async function heldRenameInDoubt(engine: BrainEngine, holds: LegacyHolds 
   if (!page || page.id !== origin.pageId) return page !== null;
   const now = pageFacts(root, move.to);
   if (!now) return true;
-  const [own, other] = [page.frontmatter?.id, now.id].map(id => id === undefined || id === null ? '' : String(id).trim());
+  const ids = [page.frontmatter?.id ?? '', now.id ?? ''];
+  if (!ids.every(id => typeof id === 'string' || typeof id === 'number')) return true;
+  const [own, other] = ids.map(id => String(id).trim());
   if (own && other) return own !== other;
   if (page.body_storage === 'segmented') return true;
   if (now.title !== page.title) return true;
