@@ -6,10 +6,9 @@
  *
  * Runs on PGLite always, and on real PostgreSQL 16 when DATABASE_URL is set (test/postgres-unit-arms.txt).
  */
-import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -17,7 +16,6 @@ import type { WriteRequest } from '../src/core/persistence/model.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { runPages } from '../src/commands/pages.ts';
 import { performSync } from '../src/commands/sync.ts';
-import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
@@ -35,14 +33,8 @@ import { CONCEPT, NEW, heldConcept, printedJson, raw, state, synthesize } from '
 import { durableGitRepo, gitAsync } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
-import { withEnv } from './helpers/with-env.ts';
-
-let auditDir: string;
-beforeAll(() => { auditDir = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-13019-audit-'))); });
-afterAll(() => { rmSync(auditDir, { recursive: true, force: true }); });
 
 const SYNC_OPTS = { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true };
-const CANONICAL_PERSON = '---\ntitle: Morgan Example\ntype: person\n---\n# Morgan Example\n\nLeads operations at Acme Example.\n';
 const PHANTOM_STUB = '---\ntitle: Morgan\ntype: person\n---\n# Morgan\n';
 const ROADMAP_NOTE = '---\ntitle: Roadmap Draft\ntype: note\n---\n# Roadmap Draft\n\nMilestones and scope for Acme Example.\n';
 const LEFTOVER_NOTE = '---\ntitle: Leftover Draft\ntype: note\n---\n# Leftover Draft\n\nA draft whose soft delete skipped write-through.\n';
@@ -52,6 +44,25 @@ async function commitAll(root: string, message: string): Promise<void> {
   if ((await gitAsync(root, 'status', '--porcelain')).trim()) {
     await gitAsync(root, 'commit', '-qm', message);
   }
+}
+
+/**
+ * Deletes a page the way the nightly duplicate merge did: `delete_page`'s own steps, under a `submit_job` receipt whose
+ * intent names the merge. Brains keep those receipts, so the purge must handle them whether or not the merge still runs.
+ */
+async function deleteAsPhantom(engine: BrainEngine, ctx: OperationContext, slug: string): Promise<Pick<WriteRequest, 'id' | 'principal_kind' | 'principal_id'>> {
+  const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+  await submitPageMutation(ctx, { operation: 'delete_page', params: { slug, expected_revision: snap.revision, request_id: randomUUID() } });
+  return engine.transaction(async tx => {
+    await declarePersistenceProtocol(tx);
+    const rows = await tx.executeRaw<Pick<WriteRequest, 'id' | 'principal_kind' | 'principal_id'>>(
+      `UPDATE persistence_requests SET operation = 'submit_job',
+         intent = jsonb_build_object('kind', 'managed_maintenance_phantom_delete', 'canonical_slug', 'people/morgan-example', 'expected_revision', $2::text)
+       WHERE source_id = 'default' AND slug = $1 AND operation = 'delete_page' AND state = 'committed' AND outcome->>'status' = 'soft_deleted'
+       RETURNING id::text AS id, principal_kind, principal_id`, [slug, snap.revision]);
+    expect(rows.length).toBe(1);
+    return rows[0]!;
+  });
 }
 
 async function restoreUncommittedFromHistory(root: string, relPath: string): Promise<void> {
@@ -171,31 +182,21 @@ for (const backend of testBackends()) {
     }, { databaseUrl, setup: repoSetup }), 240_000);
 
     for (const compact of [false, true] as const) {
-      test(`uncommitted git checkout after managed_maintenance_phantom_delete (${compact ? 'compacted' : 'uncompacted'} receipt) survives 72h purge and sync asks before importing it`, () => managedBrain(async ({ engine, root }) => {
+      test(`uncommitted git checkout after managed_maintenance_phantom_delete (${compact ? 'compacted' : 'uncompacted'} receipt) survives 72h purge and sync asks before importing it`, () => managedBrain(async ({ engine, ctx, root }) => {
         const rel = 'morgan.md';
         const slug = 'morgan';
-        mkdirSync(join(root, 'people'), { recursive: true });
-        writeFileSync(join(root, 'people', 'morgan-example.md'), CANONICAL_PERSON);
         writeFileSync(join(root, rel), PHANTOM_STUB);
-        await commitAll(root, 'add canonical person and stub');
+        await commitAll(root, 'add stub');
         await performManagedSync(engine, SYNC_OPTS);
 
-        await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, () => runExtractFacts(engine, { sourceId: 'default', brainDir: root }));
+        const receipt = await deleteAsPhantom(engine, ctx, slug);
         await settleManagedGitEffects(engine);
         await commitAll(root, 'commit phantom retirement');
         await performManagedSync(engine, SYNC_OPTS);
         expect(existsSync(join(root, rel))).toBe(false);
 
-        const phantomDeletes = await engine.executeRaw<Pick<WriteRequest, 'id' | 'principal_kind' | 'principal_id'>>(
-          `SELECT id::text AS id, principal_kind, principal_id
-           FROM persistence_requests
-           WHERE source_id = 'default' AND slug = $1 AND operation = 'submit_job'
-             AND intent->>'kind' = 'managed_maintenance_phantom_delete' AND state = 'committed'`,
-          [slug],
-        );
-        expect(phantomDeletes.length).toBe(1);
         if (compact) {
-          expect(await compactReceipt(engine, phantomDeletes[0]!)).not.toHaveProperty('skipped');
+          expect(await compactReceipt(engine, receipt)).not.toHaveProperty('skipped');
         }
 
         await restoreUncommittedFromHistory(root, rel);
@@ -207,16 +208,14 @@ for (const backend of testBackends()) {
       }, { databaseUrl, setup: repoSetup }), 240_000);
     }
 
-    test('committed restore before 72h purge after managed_maintenance_phantom_delete is held for consent instead of silently settled deleted_same', () => managedBrain(async ({ engine, root }) => {
+    test('committed restore before 72h purge after managed_maintenance_phantom_delete is held for consent instead of silently settled deleted_same', () => managedBrain(async ({ engine, ctx, root }) => {
       const rel = 'morgan.md';
       const slug = 'morgan';
-      mkdirSync(join(root, 'people'), { recursive: true });
-      writeFileSync(join(root, 'people', 'morgan-example.md'), CANONICAL_PERSON);
       writeFileSync(join(root, rel), PHANTOM_STUB);
-      await commitAll(root, 'add canonical person and stub');
+      await commitAll(root, 'add stub');
       await performManagedSync(engine, SYNC_OPTS);
 
-      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, () => runExtractFacts(engine, { sourceId: 'default', brainDir: root }));
+      await deleteAsPhantom(engine, ctx, slug);
       await settleManagedGitEffects(engine);
       await commitAll(root, 'commit phantom retirement');
       await performManagedSync(engine, SYNC_OPTS);
@@ -632,23 +631,14 @@ for (const backend of testBackends()) {
 
     test('files a compacted write-through-off phantom delete left, and a restore after a deleting revert_version, both stay on disk', () => managedBrain(async ({ engine, ctx, root }) => {
       // 1) A compacted written=false managed_maintenance_phantom_delete left its file behind.
-      mkdirSync(join(root, 'people'), { recursive: true });
-      writeFileSync(join(root, 'people/morgan-example.md'), CANONICAL_PERSON);
       writeFileSync(join(root, 'morgan.md'), PHANTOM_STUB);
-      await commitAll(root, 'add canonical person and phantom');
+      await commitAll(root, 'add phantom');
       await performManagedSync(engine, SYNC_OPTS);
       await engine.setConfig('sync.write_through', 'false');
-      await withEnv({ GBRAIN_AUDIT_DIR: auditDir }, () => runExtractFacts(engine, { sourceId: 'default', brainDir: root }));
+      const receipt = await deleteAsPhantom(engine, ctx, 'morgan');
       await engine.setConfig('sync.write_through', 'true');
       expect(existsSync(join(root, 'morgan.md'))).toBe(true);
-      const phantomRows = await engine.executeRaw<Pick<WriteRequest, 'id' | 'principal_kind' | 'principal_id'>>(
-        `SELECT id::text AS id, principal_kind, principal_id
-         FROM persistence_requests
-         WHERE source_id = 'default' AND slug = 'morgan' AND operation = 'submit_job'
-           AND intent->>'kind' = 'managed_maintenance_phantom_delete' AND state = 'committed'`,
-      );
-      expect(phantomRows.length).toBe(1);
-      expect(await compactReceipt(engine, phantomRows[0]!)).not.toHaveProperty('skipped');
+      expect(await compactReceipt(engine, receipt)).not.toHaveProperty('skipped');
 
       // 2) Deleting revert_version (targetDeleted=true) removes file on disk; uncommitted restore survives purge.
       const revRel = 'notes/reverted-delete.md';
