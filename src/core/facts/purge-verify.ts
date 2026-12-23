@@ -25,9 +25,13 @@ import { gbrainPath } from '../config.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { DELETION_INVENTORY, DELETION_INVENTORY_BY_TABLE, OUT_OF_REACH_RESIDUALS, type InventoryEntry } from '../deletion-inventory.ts';
 import type { PurgePlan, PurgeTarget } from './purge.ts';
-import { hasAmbiguousWithdrawalFence, withdrawalMatchBatches } from './withdrawal-overlay.ts';
+import { hasAmbiguousWithdrawalFence, withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
 import { parseRowCells, stripStrikethrough } from '../fence-shared.ts';
 import { getWorktreeBinding } from '../persistence/ownership.ts';
+import { hostIdFor } from '../persistence/identity.ts';
+import { slugPathFile } from '../persistence/unbound-pages.ts';
+import { scannerSlugRootMode } from '../write-through.ts';
+import { resolveSourceLocalFilePath } from '../markdown.ts';
 import { SKIPPED_TARGET_LIMIT } from '../persistence/effect-model.ts';
 import { parseTakesFence } from '../takes-fence.ts';
 import { gitChildEnv, literalPathspecs } from '../git-env.ts';
@@ -755,32 +759,35 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
 
 /**
  * The page files a purge's mirror left alone, because each differs from its page, that still hold the claim: in a table
- * cell or a line of its own anywhere in the file, or in a facts or takes table that can't be read. All of them when this
- * machine can't read their checkout. Empty again once the claim is out of each file.
+ * cell or a line of its own anywhere in the file, or in a facts or takes table that can't be read. So does each file this
+ * machine can't read, because another machine owns the checkout or the file isn't where its page says.
  */
 async function filesLeftHolding(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'source_id'>, factHash: string): Promise<string[]> {
   // An effect records at most SKIPPED_TARGET_LIMIT pages it left alone; at that limit every target is checked.
-  const left = await engine.executeRaw<{ path: string }>(`SELECT DISTINCT COALESCE(NULLIF(p.source_path,''),p.slug||'.md') AS path FROM persistence_effects e
+  const left = await engine.executeRaw<{ slug: string; source_path: string | null; deleted: boolean }>(`SELECT DISTINCT p.slug, NULLIF(p.source_path,'') AS source_path, p.deleted_at IS NOT NULL AS deleted FROM persistence_effects e
       CROSS JOIN LATERAL (SELECT COALESCE(e.data->'skipped','[]'::jsonb)||COALESCE(e.data->'parked','[]'::jsonb) AS alone, jsonb_array_length(COALESCE(e.data->'skipped','[]'::jsonb))>=$2 AS cut) l
       CROSS JOIN LATERAL jsonb_array_elements(e.data->'targets') t JOIN pages p ON p.id=(t.value->>'page_id')::int
     WHERE e.request_id=$1::uuid AND e.kind='withdrawal-mirror'
       AND (l.cut OR l.alone @> jsonb_build_array(jsonb_build_object('slug',t.value->>'slug'))) ORDER BY 1`, [row.id, SKIPPED_TARGET_LIMIT]);
   if (!left.length) return [];
-  const binding = await getWorktreeBinding(engine, row.source_id);
-  const root = binding?.local_path ? join(binding.local_path, binding.relative_path) : await engine.readSourceLocalPath(row.source_id);
-  // A checkout this machine can't read may still hold the claim.
-  if (!root || !existsSync(root)) return left.map(({ path }) => path);
+  const hostId = hostIdFor(engine), binding = await getWorktreeBinding(engine, row.source_id, hostId);
+  const root = !binding ? await engine.readSourceLocalPath(row.source_id)
+    : binding.owner_host_id === hostId && binding.local_path ? join(binding.local_path, binding.relative_path) : null;
+  const name = (page: { slug: string; source_path: string | null }) => page.source_path ?? `${page.slug}.md`;
+  if (!root || !existsSync(root)) return left.map(name);
+  const mode = await scannerSlugRootMode(engine, row.source_id, root);
   const holding: string[] = [];
-  for (const { path } of left) {
-    const file = join(root, path);
-    if (!existsSync(file)) continue;
-    const text = readFileSync(file, 'utf8');
-    if (hasAmbiguousWithdrawalFence(text) || parseTakesFence(text).warnings.length) { holding.push(path); continue; }
-    const cells = text.split('\n').flatMap(line => [line.replace(/^[\s>*+-]+/, ''), ...(line.includes('|') ? parseRowCells(`|${line.trim().replace(/^\|/, '')}|`) ?? [] : [])])
-      .map(cell => stripStrikethrough(cell.trim()).text).filter(Boolean);
-    for (const claims of withdrawalMatchBatches([...new Set(cells)])) {
-      if (!(await engine.executeRaw('SELECT 1 FROM unnest($1::text[]) AS claim WHERE gbrain_fact_fingerprint(claim)=$2 LIMIT 1', [claims, factHash])).length) continue;
-      holding.push(path);
+  for (const page of left) {
+    const file = resolveSourceLocalFilePath(root, page.source_path, page.slug, mode) ?? slugPathFile(root, page.slug, mode);
+    if (!existsSync(file)) { if (!page.deleted) holding.push(name(page)); continue; }
+    const text = readFileSync(file, 'utf8'), takes = parseTakesFence(text);
+    if (hasAmbiguousWithdrawalFence(text) || takes.warnings.length) { holding.push(name(page)); continue; }
+    const cells = text.split('\n').flatMap(line => [line, line.replace(/^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?/, ''), ...(line.includes('|') ? parseRowCells(`|${line.trim().replace(/^\|/, '')}|`) ?? [] : [])])
+      .map(cell => stripStrikethrough(cell.trim()).text);
+    const claims = [...withdrawalFenceBlocks(text).flatMap(block => block.parsed.facts), ...takes.takes].map(entry => entry.claim);
+    for (const batch of withdrawalMatchBatches([...new Set([...cells, ...claims])].filter(Boolean))) {
+      if (!(await engine.executeRaw('SELECT 1 FROM unnest($1::text[]) AS claim WHERE gbrain_fact_fingerprint(claim)=$2 LIMIT 1', [batch, factHash])).length) continue;
+      holding.push(name(page));
       break;
     }
   }

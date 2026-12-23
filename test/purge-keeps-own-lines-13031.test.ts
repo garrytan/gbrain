@@ -453,6 +453,18 @@ test('a purge that leaves a hand-edited file alone names that file and never rep
   renameSync(root, `${root}-away`); // a checkout this machine can't read
   expect(await status()).toMatchObject({ completion: 'incomplete', held_files: [`${slug}.md`] });
   renameSync(`${root}-away`, root);
+  const elsewhere = `${root}-elsewhere`; // the page's file isn't where its page says
+  renameSync(path, elsewhere);
+  expect(await status()).toMatchObject({ completion: 'incomplete', held_files: [`${slug}.md`] });
+  renameSync(elsewhere, path);
+  writeFileSync(path, without);
+  expect(await status()).not.toHaveProperty('held_files');
+  // Another machine owns the checkout, and this one has a copy without the claim.
+  const own = async (host: string) => engine.executeRaw('UPDATE persistence_worktrees SET owner_host_id=$1::uuid', [host]);
+  await own(randomUUID());
+  expect(await status()).toMatchObject({ completion: 'incomplete', held_files: [`${slug}.md`] });
+  await own(localHostId());
+  writeFileSync(path, `${without}\n- ${CLAIM}\n`);
   // An effect names at most 100 pages it left alone. At that limit the others are checked too.
   await engine.transaction(async tx => {
     await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
@@ -460,6 +472,24 @@ test('a purge that leaves a hand-edited file alone names that file and never rep
   });
   expect(await status()).toMatchObject({ completion: 'incomplete', held_files: [`${slug}.md`] });
 }, { databaseUrl: PG, setup: initGit }), 180_000);
+
+test('a claim that starts with a sign, in a source below its Git root, is found in the file a purge left alone', () => managedBrain(async ({ engine, ctx, root }) => {
+  const claim = '+20% is the new target', path = join(root, 'notes', `${slug}.md`);
+  await engine.executeRaw("UPDATE sources SET config=COALESCE(config,'{}'::jsonb)||'{\"slug_root_mode\":\"git-root\"}'::jsonb WHERE id='default'");
+  await put(ctx, factOnly(page('First text.')).replaceAll(CLAIM, claim));
+  await settled(engine);
+  const edited = readFileSync(path, 'utf8').replace(FACT_ROW.replace(CLAIM, claim), `- ${claim}`);
+  writeFileSync(path, edited);
+  const [fact] = await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1', [claim]);
+  const run = (params: object) => operationsByName.purge_fact!.handler(ctx, { id: Number(fact!.id), ...params }) as Promise<Record<string, any>>;
+  const dry = await run({ dry_run: true }), request_id = randomUUID();
+  await run({ confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id });
+  await mirrored(engine);
+  expect((await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE slug=$1', [slug]))[0]!.source_path).toBe(`notes/${slug}.md`);
+  expect(await run({ status: true, request_id })).toMatchObject({ completion: 'incomplete', held_files: [`notes/${slug}.md`] });
+  writeFileSync(path, edited.replace(`- ${claim}`, ''));
+  expect(await run({ status: true, request_id })).not.toHaveProperty('held_files');
+}, { databaseUrl: PG, setup: initGit, sourceDir: 'notes' }), 180_000);
 
 test('a purge keeps a number shortened by hand in another row of the file', () => managedBrain(async ({ engine, ctx, root }) => {
   const path = join(root, `${slug}.md`);
