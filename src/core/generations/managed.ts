@@ -30,6 +30,7 @@ import { readGenerationsConfig, restoreDaysHint } from './config.ts';
 import type { GenerationAdapter, GenerationKey, InputState, ProposedItem } from './contract.ts';
 import { proofHolds, type EmptySourceProof } from './proofs.ts';
 import { CHRONICLE_EXTRACTOR_VERSION } from '../chronicle/contract.ts';
+import { lockGenerationKey } from '../engine-sql/fence-holds.ts';
 import { heldGenerationStillActive, readLiveDepthPageForChronicleSync, readLivePageContentHashes, syncChroniclePageStateEvents } from '../engine-sql/generation-holds.ts';
 import { activateGeneration, bumpValve, exhaustedHold, generationKeyLock, generationFenced, liveConflict, planPublication, publishOperationId,
   readLiveGeneration, recordHeld, requestSetHash, type LedgerItem, type PublishOutcome, type PublishRequest } from './publish.ts';
@@ -84,8 +85,8 @@ export const memberRequestId = (activationId: string, slug: string, action: stri
 
 export type ManagedPlan =
   | { kind: 'held'; outcome: Extract<PublishOutcome, { state: 'held' }> }
-  | { kind: 'unchanged' }
-  | { kind: 'publish'; intent: ActivationPlanIntent; members: Array<ActivationMember & { item?: ProposedItem }> };
+  | { kind: 'unchanged'; edited: string[] }
+  | { kind: 'publish'; intent: ActivationPlanIntent; edited: string[]; members: Array<ActivationMember & { item?: ProposedItem }> };
 
 /**
  * Plans a managed publication without locks (the activation rechecks everything under them): a held result is recorded
@@ -101,6 +102,7 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
   const stopped = await exhaustedHold(engine, planned as PublishRequest<unknown>, config, initialSetHash);
   if (stopped?.state === 'held') return { kind: 'held', outcome: stopped };
   const { input, rows, plan, proposal } = await planPublication(engine, adapter, planned, config, live, [], { managed: true });
+  const edited = plan.kind === 'held' ? [] : plan.edited;
   const effectivePlanned = proposal === planned.items ? planned : { ...planned, items: proposal };
   const setHash = proposal === planned.items ? initialSetHash : requestSetHash(effectivePlanned);
   if (setHash !== initialSetHash) {
@@ -109,10 +111,14 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
   }
   if (request.input && input?.pin !== request.input.pin) throw generationFenced('pin_moved', request.key, 'its input changed after the producer read it');
   if (plan.kind === 'held') {
-    const outcome = await engine.transaction(tx => recordHeld(tx, request.key, config, effectivePlanned as PublishRequest<unknown>, setHash, plan.reason, plan.context));
+    // Under the key lock an activation takes: a release that reads the hold as complete never consumes one turned partial meanwhile.
+    const outcome = await engine.transaction(async tx => {
+      await lockGenerationKey(tx.executeRaw.bind(tx), generationKeyLock(request.key));
+      return recordHeld(tx, request.key, config, effectivePlanned as PublishRequest<unknown>, setHash, plan.reason, plan.context);
+    });
     return { kind: 'held', outcome: outcome as Extract<PublishOutcome, { state: 'held' }> };
   }
-  if (plan.kind === 'unchanged' && (!proposal.length || adapter.publishesInPlace)) return { kind: 'unchanged' };
+  if (plan.kind === 'unchanged' && (!proposal.length || adapter.publishesInPlace)) return { kind: 'unchanged', edited };
   const retires = plan.kind === 'publish' ? plan.retires : [];
   // A kind whose producer already wrote its items (publishesInPlace) keeps each one live at its identity without a member.
   const inPlace = adapter.publishesInPlace === true ? proposal.filter(item => { const row = rows.get(item.key); return row?.live && row.identityHash === item.identityHash; }) : [];
@@ -120,7 +126,7 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
     throw liveConflict(request.key, proposal.filter(item => !inPlace.includes(item)).map(item => item.key));
   }
   const members: Array<ActivationMember & { item?: ProposedItem }> = [
-    ...proposal.filter(item => !inPlace.includes(item)).map(item => { const row = rows.get(item.key);
+    ...proposal.filter(item => !inPlace.includes(item) && !edited.includes(item.key)).map(item => { const row = rows.get(item.key);
       return row?.live ? { slug: item.key, action: 'overwrite' as const, identity: item.identityHash, before: row.identityHash, item,
           ...(adapter.databaseOnly && item.identityHash !== row.identityHash ? { preimage: row.preimage().json } : {}) }
         : { slug: item.key, action: 'create' as const, identity: item.identityHash, before: null, item }; }),
@@ -128,7 +134,7 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
   ];
   const operationId = publishOperationId(effectivePlanned as PublishRequest<unknown>, setHash);
   const kept = request.approved && plan.kind === 'publish' ? plan.kept : inPlace.map(item => item.key);
-  return { kind: 'publish', members, intent: { kind: GENERATION_ACTIVATE_INTENT, activationId: activationRequestId(operationId, opts.scope ?? null), key: request.key,
+  return { kind: 'publish', members, edited, intent: { kind: GENERATION_ACTIVATE_INTENT, activationId: activationRequestId(operationId, opts.scope ?? null), key: request.key,
     expectedGeneration: planned.expectedGeneration!, input: request.input ?? input, operationId, setHash, runId: request.runId ?? null, partial: request.partial === true,
     proof: request.proof ?? null, retiredBy: request.approved?.retiredBy ?? opts.retiredBy ?? adapter.retiredBy, approved: request.approved !== undefined,
     members: members.map(({ item: _item, ...member }) => member), kept, carried: plan.kind === 'publish' ? plan.carried : [],
@@ -169,8 +175,8 @@ export async function prepareGenerationActivation(engine: BrainEngine, row: Writ
         ? p.releaseHoldId
         : (typeof p.note?.released === 'string' && typeof p.runId === 'string' && p.runId.startsWith('release:') ? p.runId.slice('release:'.length) : null);
       if (releaseHoldId) {
-        if (!await heldGenerationStillActive(tx.executeRaw.bind(tx), p.key, releaseHoldId)) {
-          throw generationFenced('stale_generation', p.key, `held generation ${releaseHoldId} is no longer held (activation ${p.activationId})`);
+        if (!await heldGenerationStillActive(tx.executeRaw.bind(tx), p.key, releaseHoldId, adapter.releaseKeepsEdited ? p.partial : undefined)) {
+          throw generationFenced('stale_generation', p.key, `held generation ${releaseHoldId} is no longer held as released (activation ${p.activationId})`);
         }
       }
       const input = await adapter.readInput(tx, p.key, p.context);
