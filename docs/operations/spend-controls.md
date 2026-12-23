@@ -251,7 +251,8 @@ jobs and the gate is informational. The estimate prices the **delta** — the fi
 sync will actually import (fetched-first, so it sees commits the run is about to pull) —
 not the whole tree. A busy brain with a dirty working tree but caught-up commits
 estimates `$0`, because an attached-HEAD sync imports only the committed diff by
-default. The `--working-tree` / `sync.include_working_tree` opt-in is the one
+default. Files a sync restores after you discard an uncommitted change it had
+imported are priced too. The `--working-tree` / `sync.include_working_tree` opt-in is the one
 exception: it imports uncommitted files that the estimator deliberately does not
 price (pricing dirty files on every attached repo would bring back the
 phantom-cost class the delta estimate exists to kill), so the gate can

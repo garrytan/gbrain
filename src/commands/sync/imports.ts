@@ -4,6 +4,7 @@
  * the progress-aware stall watchdog.
  */
 import { existsSync } from 'fs';
+import { importWithReceipt } from './working-tree-paths.ts';
 import { join } from 'path';
 import { AbortError } from '../../core/abort-check.ts';
 import { importCompanyBrainFile } from '../../core/company-brain/profile.ts';
@@ -38,9 +39,10 @@ import type { SyncPlan, SyncProgress, SyncRun } from './sync-run.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import { wrapShadowSibling } from '../../shadow/state.ts';
 
-type ImportPlan = Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons'>;
+type ImportPlan = Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons' | 'workingTreePaths'>;
 
 type ImportContext = {
+  workingTreePaths: SyncPlan['workingTreePaths'];
   opts: SyncOpts;
   company: SyncPlan['company'];
   gitContextRoot: string;
@@ -120,7 +122,7 @@ export async function runImportsPhase(
     opts = watchdog.opts;
     const { stallTimer, progressAt } = watchdog;
 
-    const ctx: ImportContext = { opts, company, gitContextRoot, syncRepoPath, syncActivePack, noEmbed, pacer, progressAt, progress, holds, reasons };
+    const ctx: ImportContext = { opts, company, gitContextRoot, syncRepoPath, syncActivePack, noEmbed, pacer, progressAt, progress, holds, reasons, workingTreePaths: plan.workingTreePaths };
     const aborted = await drainImports(run, plan, ctx, importsToDo, effectiveConcurrency, runParallel, stallTimer);
     if (aborted) return aborted;
 
@@ -354,9 +356,9 @@ async function importOnePath(run: SyncRun, ctx: ImportContext, eng: BrainEngine,
     // Pre-fix, a committed .png went through importFile's UTF-8 text read
     // and failed — images only ever landed via `sync --full`.
     const result = await observed(pacer, () =>
-      isImageImportPath(path) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
-        ? importImageFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId })
-        : company ? importCompanyBrainFile(eng, filePath, opts.sourceId!) : importFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath) }));
+      importWithReceipt(eng, ctx.workingTreePaths, path, onStored => isImageImportPath(path) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
+        ? importImageFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId, onStored })
+        : company ? importCompanyBrainFile(eng, filePath, opts.sourceId!) : importFile(eng, filePath, path, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath), onStored })));
     noteTypeWarning(run, result.type_warning);
     noteScreenedImport(holds, path, result);
     if (await holdRefusedImport(eng, holds, path, filePath, result)) {

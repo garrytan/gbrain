@@ -19,6 +19,7 @@ import { runRenamesPhase } from './renames.ts';
 import { readUpstreamDivergence, type UpstreamResultField } from '../../core/sync-upstream-rewrite.ts';
 import { createSyncRun, abortUnpersistedPin, registerCheckpointCleanup, type SyncPlan } from './sync-run.ts';
 import { scanClassicReasons, withReasonNotices } from './reasons.ts';
+import { saveReceipts, trackWorkingTreePaths } from './working-tree-paths.ts';
 
 export async function performSyncInner(engine: BrainEngine, opts: SyncOpts): Promise<SyncResult & UpstreamResultField> {
   // #5988: content refusals are held, not failed; every exit reports the holds.
@@ -72,6 +73,14 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
 
   if (!pinPersisted) return await abortUnpersistedPin(run, plan);
 
+  if (plan.workingTreePaths) {
+    const { filtered, holds, workingTreePaths } = plan;
+    const renamed = new Set(filtered.renamed.flatMap(r => [r.from, r.to]));
+    const drains = new Set([...filtered.added, ...filtered.modified, ...filtered.deleted, ...renamed, ...(holds?.rescreen ?? [])]);
+    await trackWorkingTreePaths(workingTreePaths, workingTreePaths.uncommitted.filter(path => drains.has(plan.modePath(path)) && !workingTreePaths.renamed.has(path)),
+      [...workingTreePaths.renamed].filter(path => renamed.has(plan.modePath(path))));
+  }
+
   registerCheckpointCleanup(run);
 
   // Per-file progress on stderr so agents see each step of a big sync.
@@ -83,9 +92,15 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
   // NOTE: none of the phase calls below may run inside engine.transaction().
   // importFromContent opens its own per-file transaction and PGLite
   // transactions are not reentrant (#132 — see imports.ts).
-  return (await runDeletesPhase(run, plan, progress))
-    ?? (await runRenamesPhase(run, plan, progress, noEmbed))
-    ?? (await runImportsPhase(run, plan, progress, noEmbed))
+  let ended: SyncResult | undefined;
+  try {
+    ended = (await runDeletesPhase(run, plan, progress))
+      ?? (await runRenamesPhase(run, plan, progress, noEmbed))
+      ?? (await runImportsPhase(run, plan, progress, noEmbed));
+  } finally {
+    if (plan.workingTreePaths) await saveReceipts(engine, plan.workingTreePaths);
+  }
+  return ended
     ?? (await finalizeIncrementalSync(run, plan, { noEmbed, typeWarningsEnabled, start }));
 }
 

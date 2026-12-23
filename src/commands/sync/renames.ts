@@ -3,6 +3,7 @@
  * renames with an observed fallback to add + reconcile (#3056), guarded by
  * the tracked-file liveness index (#3583) and `<rename:…>` sentinels.
  */
+import { importWithReceipt } from './working-tree-paths.ts';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { softDeleteSyncPages } from '../../core/company-brain/profile.ts';
@@ -41,7 +42,7 @@ import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import { recordFallbackRename } from '../../core/belief/identity.ts';
 import { markBeliefCommits } from '../../core/belief/append.ts';
 
-type RenamePlan = Pick<SyncPlan, 'opts' | 'filtered' | 'manifest' | 'lastCommit' | 'pin' | 'gitContextRoot' | 'modePath' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons'>;
+type RenamePlan = Pick<SyncPlan, 'opts' | 'filtered' | 'manifest' | 'lastCommit' | 'pin' | 'gitContextRoot' | 'modePath' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons' | 'workingTreePaths'>;
 
 type RenameContext = {
   renameOpts: { sourceId: string } | undefined;
@@ -313,9 +314,9 @@ async function applyRename(
     try {
       // #2683: dispatch renamed images to importImageFile (binary bytes
       // through importFile threw UTF-8 errors). Same gate as import.ts.
-      const result = isImageImportPath(to) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
-        ? await importImageFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId })
-        : await importFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath) });
+      const result = await importWithReceipt(engine, plan.workingTreePaths, to, onStored => isImageImportPath(to) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
+        ? importImageFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId, onStored })
+        : importFile(engine, filePath, to, { noEmbed, sourceId: opts.sourceId, activePack: syncActivePack, history: fileHistory(reasons, filePath), onStored }));
       importResult = result;
       noteTypeWarning(run, result.type_warning);
       noteScreenedImport(holds, to, result);
@@ -358,7 +359,9 @@ async function applyRename(
   // a failure above precisely so this line cannot retire it. #2683
   // residual (#4496): a failed destination import likewise cannot retire
   // the sentinel — the rename did not converge.
-  if (!reconcileFailed && !importErrored) succeededPaths.push(renameSentinelPath(to));
+  if (!reconcileFailed && !importErrored) {
+    succeededPaths.push(renameSentinelPath(to));
+  }
   pagesAffected.push(newSlug);
   deletedSlugs.delete(newSlug); // #1284: rename landed on a previously-deleted slug → embeddable again
   // A failed reconcile OR a failed destination import must NOT checkpoint:

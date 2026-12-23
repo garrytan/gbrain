@@ -79,6 +79,7 @@ import { occurrencesWithoutChunks, readSegmentedBody } from '../page-body/ingest
 import { ContentHashStream } from '../page-body/content-hash-stream.ts';
 import { buildSegmentedProjection, hasStaleChunks } from '../page-body/projection.ts';
 import { segmentedExportMarkdown } from '../export-snapshot.ts';
+import { holdsRenderedBody } from './rendered-body.ts';
 import { loadImportSanityConfig } from '../import-screen.ts';
 import { DEFAULT_WRITE_GATE_CONFIG, writeGateApplies } from '../write-gate.ts';
 import { materializeTimeline, prepareCanonicalProjections, assertTimelineRowsShown, type TimelineRowsRemoved } from './canonical-projections.ts';
@@ -168,7 +169,7 @@ async function assertLabelGuardUnchanged(tx: BrainEngine, row: WriteRequest, tru
  * never carries `type`/`title`/`tags`/`slug` into the frontmatter object, so a stored copy of one (#6454: older
  * imports kept them) is compared through `comparableFrontmatter` on both sides, never as drift.
  */
-function canonical(page: Pick<Page, 'type' | 'title' | 'compiled_truth' | 'timeline' | 'frontmatter'>, tags: string[]) {
+export function canonical(page: Pick<Page, 'type' | 'title' | 'compiled_truth' | 'timeline' | 'frontmatter'>, tags: string[]) {
   return { type: page.type, title: page.title.trim(), compiled_truth: page.compiled_truth, timeline: page.timeline ?? '',
     frontmatter: comparableFrontmatter(page.frontmatter), tags: [...new Set(tags)].sort() };
 }
@@ -205,8 +206,7 @@ function putProvenance(row: WriteRequest, snapshot: PageSnapshot | null, parsed:
   }
   const string = (value: unknown) => typeof value === 'string' && value ? value : undefined;
   const via = row.authority.remote ? 'mcp:put_page' : 'put_page';
-  // Historical frontmatter was caller-controlled. Only trusted provenance
-  // columns may supply a prior channel or timestamp for the first-write record.
+  // Historical frontmatter was caller-controlled. Only trusted provenance columns may supply a prior channel or timestamp for the first-write record.
   // #10025: a stored ingested_at the column lacks stays in the frontmatter, and the column stays empty (uncertified).
   const storedAt = first?.ingested_at ? undefined : first?.frontmatter?.ingested_at;
   const keepStoredAt = typeof storedAt === 'string' && !Number.isNaN(new Date(storedAt).getTime());
@@ -294,7 +294,7 @@ export async function fileSnapshotDifference(engine: BrainEngine, slug: string, 
     return expected.map(page => canonicalDifference(actual, page)).reduce((closer, keys) => keys.length < closer.length ? keys : closer);
   };
   const raw = await difference(bytes, false);
-  if (!raw.length) return raw;
+  if (!raw.length || (!strippedRows?.length && await holdsRenderedBody(engine, slug, Buffer.from(bytes, 'utf8'), snapshot, activePack))) return [];
   const reading = readCanonicalAsImported(bytes, typeof sourcePath === 'string' ? sourcePath : await sourcePath());
   if (!reading.inferred) return raw;
   const inferred = await difference(reading.content, true);
@@ -392,7 +392,7 @@ export async function protectedLocalEdit(engine: BrainEngine, slug: string, file
     && (POLICY_KEYS.has(key) || protectedReconcileKey(key) || SPLICE_REFUSED_KEYS.has(key) || key === 'slug'));
 }
 /** The type a file's parse compares with (`fileMatchesSnapshot`), after aligning the parse with what its import over `page` stores. */
-function importedFileType(parsed: ParsedMarkdown, page: Pick<Page, 'type' | 'frontmatter'>, inferred: boolean): Page['type'] {
+export function importedFileType(parsed: ParsedMarkdown, page: Pick<Page, 'type' | 'frontmatter'>, inferred: boolean): Page['type'] {
   // #5521 parity for subtype (#5928): a pack rule is not part of the file's bytes, so a file
   // without an explicit `subtype:` keeps the stored subtype (or none); the import still stamps it.
   delete parsed.inferredSubtype;
@@ -444,7 +444,7 @@ export async function segmentedFileMatches(engine: BrainEngine, slug: string, by
     return same(fileDigests, stored);
   };
   const raw = await matches({ prefix: new Uint8Array(0), skip: 0 }, false);
-  if (raw === true) return true;
+  if (raw === true || (raw !== 'invalid_utf8' && !strippedRows?.length && await holdsRenderedBody(engine, slug, bytes, snapshot, activePack, between))) return true;
   if (raw === 'invalid_utf8') return false;
   const bom = bytes.subarray(0, 3);
   const skip = bom[0] === 0xef && bom[1] === 0xbb && bom[2] === 0xbf ? 3 : 0;

@@ -2,6 +2,7 @@
 # Rows: path<TAB>ceiling<TAB>class<TAB>note. Ceilings only shrink (--prune lowers them); a new soft-delete site needs a reviewed row.
 # class: primitive | engine | canonical | pending:inventory (a derived or mixed writer each later GBRA-161 PR reviews onto the generation primitive).
 src/commands/sync/deletes.ts	1	canonical	sync deletes a page whose canonical file was removed
+src/commands/sync/working-tree-paths.ts	1	canonical	sync deletes a page whose uncommitted file was removed, with the receipt its undo needs (#12483)
 src/core/company-brain/profile.ts	1	pending:inventory	derived or mixed writer not yet on the generation primitive; reviewed in a later GBRA-161 PR
 src/core/connectors/api-source.ts	1	canonical	connector delete applies an upstream deletion of a connected item (apple-contacts: soft delete, restorable)
 src/core/cycle/phantom-redirect.ts	1	pending:inventory	derived or mixed writer not yet on the generation primitive; reviewed in a later GBRA-161 PR

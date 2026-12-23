@@ -62,6 +62,8 @@ import { heldRenameOrigins, holdClassicFile, holdRefusedImport, moveHeldRenames,
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { fileHistory, scanClassicReasons, withReasonNotices } from './reasons.ts';
+import { deletableGonePaths, importWithReceipt, openWorkingTreePaths, saveReceipts, settleWorkingTreePaths, softDeleteWorkingTreePage, trackWorkingTreePaths, undoPaths, type WorkingTreePaths } from './working-tree-paths.ts';
+import { buildLosslessWorkingTreeManifest } from '../../core/sync-delta.ts';
 import { OperationError } from '../../core/ops/contract.ts';
 
 /** GBRA-287: one DB-only page a full sync kept but could not re-export: its source path, the failure and what to do. */
@@ -128,6 +130,8 @@ export async function performFullSync(
   serr(`[gbrain phase] sync.fullsync.import start strategy=${opts.strategy ?? 'markdown'}`);
   opts.onProgress?.({ phase: 'full_import' });
   await moveHeldRenames(engine, holds, holdRoot, gitContextRoot);
+  const workingTreePaths = company ? null : await openFullSyncWorkingTreePaths(engine, opts, { gitContextRoot, syncScopeRoot, slugRoot, metafilePages, commits: [headCommit, previousCommit] });
+  if (workingTreePaths) await trackWorkingTreePaths(workingTreePaths, workingTreePaths.uncommitted);
   // GBRA-217: a re-import of a source that already has pages reads its reasons from the whole history (a first sync creates
   // every page, so it archives no snapshot to annotate and runs no scan).
   const [known] = await engine.executeRaw<{ any: boolean }>('SELECT EXISTS (SELECT 1 FROM pages WHERE source_id = $1) AS any', [opts.sourceId ?? 'default']);
@@ -162,6 +166,7 @@ export async function performFullSync(
       noticeRun: 'sync',
       // #5988: a held rename destination whose old page changed is held, never imported as a new page.
       heldPaths: new Set(holds?.heldPaths),
+      importFile: (path, run) => importWithReceipt(engine, workingTreePaths, path, run),
       // #5988: content refusals are held, not failed (never gating the bookmark).
       onFileResult: async (path, filePath, fileResult) => {
         noteScreenedImport(holds, path, fileResult);
@@ -173,6 +178,7 @@ export async function performFullSync(
     });
     if (opts.signal?.aborted) throw new ImportAbortError('interrupted', 1, result);
   } catch (error) {
+    if (workingTreePaths) await saveReceipts(engine, workingTreePaths);
     assertSourceFilesystemActive(true);
     if (!(error instanceof ImportAbortError) || !error.partialResult || !opts.signal?.aborted || currentJobSignal()?.aborted) throw error;
     const partial = error.partialResult;
@@ -193,6 +199,7 @@ export async function performFullSync(
   // the whole tree, so any previously-tracked failing path that ISN'T failing
   // now has been resolved → clear it (resets its auto-skip streak); current
   // failures still climb their attempts.
+  if (workingTreePaths) await saveReceipts(engine, workingTreePaths);
   const fullSourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
   const fullFailureSet = new Set(result.failures.map(f => f.path));
   const holdScopePrefix = holdRoot !== syncScopeRoot ? relative(holdRoot, syncScopeRoot).replace(/\\/g, '/') : '';
@@ -217,7 +224,12 @@ export async function performFullSync(
   class UnreadablePathsAbort extends Error {}
   let reconcileResult: { deleted: number; reexportFailures: ReexportFailure[]; uncheckable: UncheckablePath[] } | null = null;
   const advanceFull = async (): Promise<void> => {
-    reconcileResult = await reconcileFullSyncDeletes(engine, opts, { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds, baseline });
+    try {
+      if (workingTreePaths) undoPaths(workingTreePaths, await deletableGonePaths(engine, workingTreePaths));
+      reconcileResult = await reconcileFullSyncDeletes(engine, opts, { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds, workingTreePaths, baseline });
+    } finally {
+      if (workingTreePaths) await saveReceipts(engine, workingTreePaths);
+    }
     // #12104: abort before advancing last_commit (and before applySyncFailureGate
     // acknowledges/auto-skips failures) when unreadable paths prevented checking
     // live pages or walking non-excluded directories.
@@ -231,6 +243,7 @@ export async function performFullSync(
     await writeSyncAnchor(engine, opts.sourceId, 'repo_path', anchorPath);
     await writeChunkerVersion(engine, opts.sourceId, chunkerStamp());
     await recordMetafilePagesApplied(engine, fullSourceId, metafilePages);
+    if (workingTreePaths) await settleWorkingTreePaths(engine, workingTreePaths, fullFailureSet);
   };
 
   let fullGate: Awaited<ReturnType<typeof applySyncFailureGate>>;
@@ -521,13 +534,32 @@ async function preserveNonDeletableStalePages(
   return remaining;
 }
 
+/** #12483: a full sync walks the files on disk, so it leaves every selected uncommitted path at its uncommitted state. */
+async function openFullSyncWorkingTreePaths(engine: BrainEngine, opts: SyncOpts, input: { gitContextRoot: string; syncScopeRoot: string; slugRoot: string | undefined;
+  metafilePages: MetafilePagesMode; commits: Array<string | null> }): Promise<WorkingTreePaths> {
+  const { gitContextRoot, syncScopeRoot, slugRoot, metafilePages, commits } = input;
+  const manifest = await buildLosslessWorkingTreeManifest(gitContextRoot).then(tree => tree.manifest, () => {
+    serr('[sync] the working tree could not be compared with HEAD: a later discard of its uncommitted changes is not tracked by this run.');
+    return null;
+  });
+  const scope = gitRelativePath(gitContextRoot, syncScopeRoot);
+  const inScope = (path: string) => !scope || path.startsWith(`${scope}/`);
+  const scopeRel = (path: string) => scope && inScope(path) ? path.slice(scope.length + 1) : path;
+  const metafilePage = metafilePagePredicate(metafilePages, firstMetafileHead(diskMetafileHeads(gitContextRoot), gitMetafileHeads(gitContextRoot, commits).read), scopeRel);
+  const syncable = { strategy: opts.strategy, includeHidden: opts.includeHidden, metafilePage, ...(scope ? { scopeRel } : {}) };
+  return openWorkingTreePaths(engine, { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, gitRoot: gitContextRoot, sourceRoot: syncScopeRoot, manifest, lastCommit: commits[1] ?? null, pagePath: slugRoot ? path => path : scopeRel,
+    selected: path => inScope(path) && !(opts.exclude?.length && matchesAnyGlob(scopeRel(path), opts.exclude)) && isSyncable(path, syncable) });
+}
+
 async function reconcileFullSyncDeletes(
   engine: BrainEngine,
   opts: SyncOpts,
   input: { company: ReturnType<typeof currentCompanyBrainSync>; gitContextRoot: string; syncScopeRoot: string; slugRoot: string | undefined;
-    metafilePages: MetafilePagesMode; previousCommit: string | null; holds: LegacyHolds | null; baseline: DeleteBaseline | null },
+    metafilePages: MetafilePagesMode; previousCommit: string | null; holds: LegacyHolds | null;
+    /** #12483: the page of a removed untracked file goes under the same delete limits, and that of an uncommitted removal with its receipt. */
+    workingTreePaths: WorkingTreePaths | null; baseline: DeleteBaseline | null },
 ): Promise<{ deleted: number; reexportFailures: ReexportFailure[]; uncheckable: UncheckablePath[] }> {
-  const { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds, baseline } = input;
+  const { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit, holds, workingTreePaths, baseline } = input;
   // #1970 (F-A): runImport is import-only — it never purges pages whose backing
   // file was deleted since the last sync. A full re-import is authoritative for
   // the whole tree, so reconcile deletes here too (this is what makes the
@@ -690,6 +722,8 @@ async function reconcileFullSyncDeletes(
       const pathBySlug = new Map(rows.map(r => [r.slug, r.source_path]));
       let deletableSlugs = plan.staleSlugs;
       const dbOnlySlugs: string[] = [];
+      // #12483: the page of a removed file that was or may have been moved, and whose import at the new path did not take it, stays as it is.
+      const movedFrom = new Set(workingTreePaths?.waiting.map(workingTreePaths.pagePath));
       const toGitPath = (p: string): string => {
         const norm = p.replace(/\\/g, '/');
         return slugRoot || !scopeGitPath ? norm : `${scopeGitPath}/${norm}`;
@@ -698,7 +732,8 @@ async function reconcileFullSyncDeletes(
         deletableSlugs = [];
         for (const slug of plan.staleSlugs) {
           const sp = pathBySlug.get(slug);
-          if (sp && !everCommitted.has(toGitPath(sp))) dbOnlySlugs.push(slug);
+          if (sp && movedFrom.has(sp)) continue;
+          if (sp && !everCommitted.has(toGitPath(sp)) && !workingTreePaths?.undo.has(sp)) dbOnlySlugs.push(slug);
           else deletableSlugs.push(slug);
         }
       } else if (!company) {
@@ -764,6 +799,13 @@ async function reconcileFullSyncDeletes(
         const sp = pathBySlug.get(slug);
         return sp != null && unsyncableReason(sp, reconcileSyncOpts) === 'malformed-path';
       }).length;
+      const removed = (slug: string) => { const sp = pathBySlug.get(slug) ?? ''; return !!workingTreePaths && (workingTreePaths.tracked.has(sp) || workingTreePaths.undo.has(sp)); };
+      for (const slug of deletableSlugs.filter(removed)) {
+        const sp = pathBySlug.get(slug)!;
+        try { reconciledDeletes += (await softDeleteWorkingTreePage(engine, workingTreePaths!, sp, slug)).length; }
+        catch (error) { serr(`  Warning: the page of the removed file ${sanitizePathForDisplay(sp)} was not deleted, sync again to retry: ${error instanceof Error ? error.message : String(error)}`); }
+      }
+      deletableSlugs = deletableSlugs.filter(slug => !removed(slug));
       for (let i = 0; i < deletableSlugs.length; i += DELETE_BATCH_SIZE) {
         const batch = deletableSlugs.slice(i, i + DELETE_BATCH_SIZE);
         try {
