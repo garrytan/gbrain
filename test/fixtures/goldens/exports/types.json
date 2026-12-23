@@ -10393,6 +10393,7 @@
           "params: Record<string, ParamDef>",
           "policyVerb?: \"other\" | \"send\" | \"publish\" | \"spend\" | \"delete\" | \"sign_up\" | \"call\" | \"book\" | \"cancel\" | \"dispute\" | \"submit\" | \"return\" | \"use\" | \"renew\" | \"remind\" | undefined",
           "publishGateKey?: \"mcp.publish_advisor\" | \"mcp.publish_episodes\" | \"mcp.publish_memory_settings\" | \"mcp.publish_skills\" | \"mcp.publish_wakeshift\" | undefined",
+          "refuse?: ((ctx: OperationContext, params: Record<string, unknown>) => void) | undefined",
           "requiredScopes?: readonly string[] | undefined",
           "scope?: \"agent\" | \"read\" | \"write\" | \"admin\" | \"sources_admin\" | \"users_admin\" | undefined",
           "verb?: boolean | undefined",
