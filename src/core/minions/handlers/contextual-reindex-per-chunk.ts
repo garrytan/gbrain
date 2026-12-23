@@ -180,7 +180,7 @@ export function makeContextualReindexHandler(opts: MakeContextualReindexHandlerO
       synopsisModel,
       abortSignal: ctx.signal,
       chunkConcurrency,
-      acquireSynopsisLease: async ({ wait = true, beforeTry } = {}) => {
+      acquireSynopsisLease: async () => {
         // Poll-acquire with brief backoff. The service's per-chunk loop
         // is bounded within a page; this guards against the cross-worker
         // pile-up and remains the global rate governor.
@@ -188,7 +188,6 @@ export function makeContextualReindexHandler(opts: MakeContextualReindexHandlerO
         const maxAttempts = 60; // ~1 min max wait per chunk before giving up
         while (attempts < maxAttempts) {
           if (ctx.signal.aborted) throw abortError();
-          beforeTry?.();
           const res = await acquireLease(
             engine,
             leaseSettings.key,
@@ -201,7 +200,6 @@ export function makeContextualReindexHandler(opts: MakeContextualReindexHandlerO
           if (res.acquired && res.leaseId != null) {
             return res.leaseId;
           }
-          if (!wait) return null;
           attempts++;
           await sleepWithAbort(1000, ctx.signal);
         }

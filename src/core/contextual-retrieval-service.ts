@@ -63,7 +63,7 @@ import {
 } from './page-summary.ts';
 import type { SynopsisFailureKind } from './audit-synopsis.ts';
 import { runSlidingPool } from './worker-pool.ts';
-import { hasAIInvocationGuard, isAIInvocationPolicyError, withAIInvocationGuard, withAIInvocationPreflight, withAIInvocationSlot } from './ai/invocation-guard.ts';
+import { hasAIInvocationGuard, isAIInvocationPolicyError } from './ai/invocation-guard.ts';
 import type { BrainEngine } from './engine.ts';
 import type { ChunkInput, CRMode, Page } from './types.ts';
 import type { SourceRow } from './sources-ops.ts';
@@ -263,9 +263,6 @@ export type ReembedPageResult =
       detail: string;
     };
 
-/** `wait: false`: try once and answer null when no lease is free. `beforeTry` runs ahead of each try; what it throws ends the wait. */
-export interface SynopsisLeaseRequest { wait?: boolean; beforeTry?: () => void }
-
 export interface ReembedPageArgs {
   engine: BrainEngine;
   /** Page slug (within `sourceId`). */
@@ -280,7 +277,7 @@ export interface ReembedPageArgs {
    * already in `content_chunks` continue serving queries.
    */
   killSwitchDisabled?: boolean;
-  /** Reads those two settings again before a held call is sent; omitted, they stay as given. */
+  /** Reads those two settings again before each call is sent; omitted, they stay as given. */
   readGlobalPolicy?: () => Promise<{ globalMode: CRMode; killSwitchDisabled?: boolean }>;
   /** Resolved provider-neutral model used for per-chunk synopsis generation. */
   synopsisModel?: string;
@@ -302,7 +299,7 @@ export interface ReembedPageArgs {
    * src/core/minions/rate-leases.ts here; inline callers (import-file,
    * reindex command) pass undefined and rely on gateway-level retry.
    */
-  acquireSynopsisLease?: (opts?: SynopsisLeaseRequest) => Promise<unknown>;
+  acquireSynopsisLease?: () => Promise<unknown>;
   releaseSynopsisLease?: (lease?: unknown) => Promise<void>;
   /**
    * Intra-page per-chunk synopsis concurrency. 1 preserves the legacy
@@ -330,13 +327,7 @@ export async function reembedPageWithContextualRetrieval(
         if (refused) throw new EmbeddingSendBlocked(refused);
       },
     };
-    if (!hasAIInvocationGuard()) return await reembedPage(args, sending);
-    // A job's spend guard can hold a call back while the owner turns embedding off or takes the text away: check once more when it lets go.
-    // A synopsis call still waits for its provider slot after that, so buildWrappedChunkText checks it.
-    return await withAIInvocationGuard(async call => {
-      if (call.kind !== 'chat') await sending.check();
-      return { settle: async () => {} };
-    }, () => reembedPage(args, sending), { inherit: true });
+    return await reembedPage(args, sending);
   } catch (err) {
     if (err instanceof EmbeddingSendBlocked) return err.result;
     throw err;
@@ -361,7 +352,7 @@ async function assertEmbeddingSendAllowed(engine: BrainEngine): Promise<void> {
 interface SendCheck {
   /** Why the text a pass has read from its page must not be sent any more, or null; set once the pass has read it. */
   refused?: () => Promise<ReembedPageResult | null>;
-  /** Throws when embedding is off or `refused` names a reason. The last thing before a guarded call is sent. */
+  /** Throws when embedding is off or `refused` names a reason. The last thing before a call is sent. */
   check: () => Promise<void>;
 }
 
@@ -389,8 +380,8 @@ function pageSendCheck(args: ReembedPageArgs, page: { id: number; slug: string; 
   };
 }
 
-async function sendEmbeddings(engine: BrainEngine, texts: string[], abortSignal: AbortSignal | undefined): Promise<Float32Array[]> {
-  await assertEmbeddingSendAllowed(engine);
+async function sendEmbeddings(sending: SendCheck, texts: string[], abortSignal: AbortSignal | undefined): Promise<Float32Array[]> {
+  await sending.check();
   return embedBatch(texts, { abortSignal });
 }
 
@@ -681,7 +672,7 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page, sendin
         const inputTexts = Array.isArray(synopsized) ? synopsized : chunks.map(c => wrapChunkForEmbedding(c.chunk_text, titlePrefix, c.chunk_source));
         try {
           return { kind: 'built' as const, tier, chunks, fallback: Array.isArray(synopsized) ? null : synopsized.cause,
-            vectors: chunks.length ? await sendEmbeddings(args.engine, inputTexts, args.abortSignal) : [] };
+            vectors: chunks.length ? await sendEmbeddings(sending, inputTexts, args.abortSignal) : [] };
         } catch (err) {
           return classifyEmbedError(err, err instanceof Error ? err.message : String(err));
         }
@@ -794,7 +785,7 @@ async function tryBuildPhase1(opts: {
     );
 
     try {
-      const embeddings = await sendEmbeddings(args.engine, wrappedTexts, args.abortSignal);
+      const embeddings = await sendEmbeddings(opts.sending, wrappedTexts, args.abortSignal);
       return {
         kind: 'success',
         embeddedChunks: chunks.map((c, i) => ({
@@ -819,7 +810,7 @@ async function tryBuildPhase1(opts: {
 
   // All chunks synthesized successfully. Single batch embed (D27 P2-2).
   try {
-    const embeddings = await sendEmbeddings(args.engine, wrappedTexts, args.abortSignal);
+    const embeddings = await sendEmbeddings(opts.sending, wrappedTexts, args.abortSignal);
     return {
       kind: 'success',
       embeddedChunks: chunks.map((c, i) => ({
@@ -852,26 +843,17 @@ async function synopsisWrappedTexts(opts: {
 }): Promise<string[] | Exclude<Phase1Result, Phase1Success>> {
   const { chunks, args } = opts;
   const wrappedTexts: string[] = new Array(chunks.length);
-  // A failed call keeps its spend hold, which can refuse the calls beside it: the chunk's failure decides the page then.
-  let failed: ChunkSynopsisPhase1Error | null = null;
-  // Any failure decides the whole page, so a call the spend guard held back meanwhile is not sent when it lets go.
-  let stopped: { error: unknown } | null = null;
-  const onFailure = (error: unknown) => {
-    stopped ??= { error };
-    if (error instanceof ChunkSynopsisPhase1Error) failed ??= error;
-  };
-  const assertRunning = () => { if (stopped) throw stopped.error; };
   const poolResult = await runSlidingPool({
     items: [...chunks],
-    workers: clampContextualChunkConcurrency(args.chunkConcurrency ?? resolveContextualChunkConcurrency()),
+    // A call under a spend guard holds its maximum cost until it is answered: a page's own parallel calls could fill the cap (#13113).
+    workers: hasAIInvocationGuard() ? 1 : clampContextualChunkConcurrency(args.chunkConcurrency ?? resolveContextualChunkConcurrency()),
     signal: args.abortSignal,
     onError: 'abort',
     failureLabel: (c) => String(c.chunk_index),
     onItem: async (c, i) => {
-      wrappedTexts[i] = await buildWrappedChunkText({ ...opts, chunk: c, onFailure, assertRunning });
+      wrappedTexts[i] = await buildWrappedChunkText({ ...opts, chunk: c });
     },
-  }).catch(err => { if (failed && isAIInvocationPolicyError(err)) return failed.result; throw err; });
-  if ('kind' in poolResult) return poolResult;
+  });
 
   if (poolResult.failures.length > 0) {
     const failure = [...poolResult.failures].sort((a, b) => a.idx - b.idx)[0].error;
@@ -902,10 +884,6 @@ async function buildWrappedChunkText(opts: {
   synopsisModel: string;
   /** #3883: resolved output-token cap (undefined → page-summary default). */
   synopsisMaxTokens?: number;
-  /** Called with the error this throws, before the lease is released. */
-  onFailure: (error: unknown) => void;
-  /** Throws once another chunk's failure has decided the page. */
-  assertRunning: () => void;
 }): Promise<string> {
   const { chunk: c, sourceText, title, args, synopsisModel, synopsisMaxTokens } = opts;
 
@@ -919,50 +897,24 @@ async function buildWrappedChunkText(opts: {
   let lease: unknown;
   let leaseAcquired = false;
   let synopsisResult: GeneratePerChunkSynopsisResult;
-  const releaseLease = async () => {
-    if (!leaseAcquired || !args.releaseSynopsisLease) return;
-    leaseAcquired = false;
-    try {
-      await args.releaseSynopsisLease(lease);
-    } catch {
-      // Lease release failure shouldn't abort the page; surfacing it
-      // would race with the synopsis result. Audit-only.
-    }
-  };
-  const acquireLease = async (request?: SynopsisLeaseRequest) => {
-    if (!args.acquireSynopsisLease) return true;
-    try {
-      lease = await args.acquireSynopsisLease(request);
-    } catch (err) {
-      if (args.abortSignal?.aborted || isAbortError(err)) {
-        throw new ChunkSynopsisPhase1Error({
-          kind: 'transient',
-          cause: 'timeout',
-          detail: 'aborted',
-        });
-      }
-      throw err;
-    }
-    return leaseAcquired = !(request?.wait === false && lease === null);
-  };
-  // Under a spend guard a call needs room in the spend cap and a lease, and waits for either with neither held: another
-  // job may need the one it holds to finish. A fallback gives back the refused call's lease first, for the same reason.
-  const guarded = hasAIInvocationGuard();
-  const generate = args.generateSynopsis ?? generatePerChunkSynopsis;
-  const synopsize: typeof generate = input => !guarded ? generate(input) : withAIInvocationPreflight(releaseLease, () => withAIInvocationSlot(async () => {
-    opts.assertRunning();
-    if (!await acquireLease({ wait: false })) return null;
-    await opts.sending.check();
-    opts.assertRunning();
-    return { settle: async () => {} };
-  }, async () => {
-    await acquireLease({ beforeTry: opts.assertRunning });
-    await releaseLease();
-  }, () => generate(input)));
   try {
-    if (!guarded) await acquireLease();
-    await assertEmbeddingSendAllowed(args.engine);
-    synopsisResult = await synopsize({
+    if (args.acquireSynopsisLease) {
+      try {
+        lease = await args.acquireSynopsisLease();
+      } catch (err) {
+        if (args.abortSignal?.aborted || isAbortError(err)) {
+          throw new ChunkSynopsisPhase1Error({
+            kind: 'transient',
+            cause: 'timeout',
+            detail: 'aborted',
+          });
+        }
+        throw err;
+      }
+      leaseAcquired = true;
+    }
+    await opts.sending.check();
+    synopsisResult = await (args.generateSynopsis ?? generatePerChunkSynopsis)({
       documentText: sourceText,
       chunkText: c.chunk_text,
       pageTitle: title,
@@ -973,34 +925,50 @@ async function buildWrappedChunkText(opts: {
       abortSignal: args.abortSignal,
       maxTokens: synopsisMaxTokens,
     });
-    if (synopsisResult.kind !== 'success') throw synopsisFailure(synopsisResult);
-  } catch (err) {
-    opts.onFailure(err);
-    throw err;
   } finally {
-    await releaseLease();
+    if (leaseAcquired && args.releaseSynopsisLease) {
+      try {
+        await args.releaseSynopsisLease(lease);
+      } catch {
+        // Lease release failure shouldn't abort the page; surfacing it
+        // would race with the synopsis result. Audit-only.
+      }
+    }
   }
 
-  const prefix = buildContextualPrefix(title, synopsisResult.synopsis);
-  return wrapChunkForEmbedding(c.chunk_text, prefix, c.chunk_source);
-}
+  if (synopsisResult.kind === 'success') {
+    const prefix = buildContextualPrefix(title, synopsisResult.synopsis);
+    return wrapChunkForEmbedding(c.chunk_text, prefix, c.chunk_source);
+  }
 
-/**
- * Failure classification per D27 P1-2:
- *   refusal | empty | malformed → page-level fall-back to title-only
- *   auth_failure → permanent (won't fix with retry)
- *   rate_limit | timeout | network | provider_5xx → transient
- *   source_missing → walked into fallback already; would be 'malformed'
- *     from generatePerChunkSynopsis if we ever propagated it here
- */
-function synopsisFailure(result: Exclude<GeneratePerChunkSynopsisResult, { kind: 'success' }>): ChunkSynopsisPhase1Error {
-  if (result.kind === 'refusal' || result.kind === 'empty' || result.kind === 'malformed') {
-    return new ChunkSynopsisPhase1Error({ kind: 'page_level_fallback_requested', cause: result.kind });
+  // Failure classification per D27 P1-2:
+  //   refusal | empty | malformed → page-level fall-back to title-only
+  //   auth_failure → permanent (won't fix with retry)
+  //   rate_limit | timeout | network | provider_5xx → transient
+  //   source_missing → walked into fallback already; would be 'malformed'
+  //     from generatePerChunkSynopsis if we ever propagated it here
+  if (
+    synopsisResult.kind === 'refusal' ||
+    synopsisResult.kind === 'empty' ||
+    synopsisResult.kind === 'malformed'
+  ) {
+    throw new ChunkSynopsisPhase1Error({
+      kind: 'page_level_fallback_requested',
+      cause: synopsisResult.kind,
+    });
   }
-  if (result.kind === 'auth_failure') {
-    return new ChunkSynopsisPhase1Error({ kind: 'permanent', cause: result.kind, detail: result.detail ?? 'auth failure' });
+  if (synopsisResult.kind === 'auth_failure') {
+    throw new ChunkSynopsisPhase1Error({
+      kind: 'permanent',
+      cause: synopsisResult.kind,
+      detail: synopsisResult.detail ?? 'auth failure',
+    });
   }
-  return new ChunkSynopsisPhase1Error({ kind: 'transient', cause: result.kind, detail: result.detail ?? 'transient' });
+  throw new ChunkSynopsisPhase1Error({
+    kind: 'transient',
+    cause: synopsisResult.kind,
+    detail: synopsisResult.detail ?? 'transient',
+  });
 }
 
 function isAbortError(err: unknown): boolean {

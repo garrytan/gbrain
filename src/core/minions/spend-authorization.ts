@@ -22,7 +22,7 @@ import { DEFAULT_PAID_CAP_USD, resumeMaxUsd, type Authorization } from '../conse
 import { opError } from '../ops/contract.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { withAIInvocationGuard } from '../ai/invocation-guard.ts';
-import { GroupBudgetRefusal, RESERVATION_TTL_MS, readGroupSpend, reserveGroup, settle, type GroupSpend, type Reservation } from './budget-meter.ts';
+import { GroupBudgetRefusal, RESERVATION_TTL_MS, readGroupSpend, reserveGroup, settle, type GroupSpend } from './budget-meter.ts';
 import { actualCents, maximumInvocationCents, unboundedInvocationCause } from './delegated-spend.ts';
 import { UnrecoverableError } from './errors.ts';
 import { RateLeaseUnavailableError } from './rate-leases.ts';
@@ -42,16 +42,6 @@ let pressureRetryMs = Math.floor(RESERVATION_TTL_MS / MAX_PRESSURE_RENEWALS);
 export function __setGroupPressureRetryMsForTests(ms: number | null): void {
   pressureRetryMs = ms ?? Math.floor(RESERVATION_TTL_MS / MAX_PRESSURE_RENEWALS);
 }
-
-/**
- * How long a call of these jobs waits, before it is sent, for other jobs' live holds to settle (#13113). A page's
- * synopses are only in memory until it is done, so delaying its job pays for them again. The job's own calls in flight
- * do not count against the wait: they settle by themselves. A waiting call has neither a hold nor a synopsis lease,
- * so jobs never wait on each other.
- */
-const PRESSURE_WAIT_MS: Record<string, number> = { contextual_reindex_per_chunk: 30_000 };
-let pressureWaitMs: number | null = null;
-export function __setGroupPressureWaitMsForTests(ms: number | null): void { pressureWaitMs = ms; }
 
 /** The record a consent-gated producer stores on each job it queues. */
 export function jobSpendAuthorization(
@@ -315,10 +305,6 @@ export async function runWithJobSpend<T>(
   if (record.uncapped) return handler(spendCtx);
   const capCents = cents(record.cap_usd!);
   const seen: { refusal: SpendGroupRefusedError | SpendGroupPressureError | null } = { refusal: null };
-  const waitMs = job.name in PRESSURE_WAIT_MS ? pressureWaitMs ?? PRESSURE_WAIT_MS[job.name]! : 0;
-  let inFlight = 0;
-  let settledAt = 0;
-  let turn: Promise<unknown> = Promise.resolve();
   let warned = false;
   const pricingOverrides = await loadPricingOverrides(engine);
   const guard = async (call: Parameters<Parameters<typeof withAIInvocationGuard>[0]>[0]) => {
@@ -333,30 +319,18 @@ export async function runWithJobSpend<T>(
           : `[budget] BUDGET_TRACKER_NO_PRICING: model "${call.model}" has no known price; job ${job.id} runs it unmetered under its ${record.cap_source} $${record.cap_usd!.toFixed(2)} cap. Register its rate with \`gbrain pricing set\` to meter it.\n`);
       }
     }
-    const started = Date.now();
-    const reserve = async (): Promise<Reservation> => {
-      for (;;) try {
-        return await reserveGroup(engine, { budgetKey, capCents, estimatedCents: max ?? 0, estimateKnown: max !== null,
-          model: call.model, provider: call.model.split(':')[0] || 'unknown', jobId: job.id });
-      } catch (error) {
-        if (!(error instanceof GroupBudgetRefusal)) throw error;
-        const waited = inFlight > 0 ? 0 : Date.now() - Math.max(started, settledAt);
-        if (error.kind === 'pressure' && waited < waitMs && !ctx.signal.aborted) {
-          await new Promise(resolve => setTimeout(resolve, inFlight > 0 ? 100 : Math.min(500, waitMs - waited)));
-          continue;
-        }
-        if (error.kind === 'pressure' && await pressureRenewals(engine, job.id, budgetKey) < MAX_PRESSURE_RENEWALS) {
-          throw (seen.refusal = new SpendGroupPressureError(budgetKey, error.spend.liveCents, capCents));
-        }
-        throw (seen.refusal = await spendRefusal(engine, job, record, { kind: 'cost', overdueHolds: true }));
+    let hold;
+    try {
+      hold = await reserveGroup(engine, { budgetKey, capCents, estimatedCents: max ?? 0, estimateKnown: max !== null,
+        model: call.model, provider: call.model.split(':')[0] || 'unknown', jobId: job.id });
+    } catch (error) {
+      if (!(error instanceof GroupBudgetRefusal)) throw error;
+      if (error.kind === 'pressure' && await pressureRenewals(engine, job.id, budgetKey) < MAX_PRESSURE_RENEWALS) {
+        throw (seen.refusal = new SpendGroupPressureError(budgetKey, error.spend.liveCents, capCents));
       }
-    };
-    // Calls that wait take turns, so the next chunk's call never overtakes one that is already waiting.
-    const hold = await (waitMs > 0 ? (turn = turn.then(reserve, reserve)) as Promise<Reservation> : reserve());
-    inFlight++;
+      throw (seen.refusal = await spendRefusal(engine, job, record, { kind: 'cost', overdueHolds: true }));
+    }
     return { async settle(usage: Parameters<typeof actualCents>[1]) {
-      inFlight--;
-      settledAt = Date.now();
       const c = actualCents(call, usage, pricingOverrides);
       if (c !== null) await settle(engine, hold.reservationId, c, call.operation);
       else await engine.executeRaw(
@@ -369,9 +343,7 @@ export async function runWithJobSpend<T>(
   try {
     result = await withAIInvocationGuard(guard, () => handler(spendCtx), { inherit: true });
   } catch (error) {
-    // A job that waits rethrows the pressure itself when it gives up, so any other error is its own failure.
-    const refusal = seen.refusal instanceof SpendGroupPressureError && job.name in PRESSURE_WAIT_MS ? null : seen.refusal;
-    const typed = refusal ?? (error instanceof SpendGroupRefusedError ? error : null);
+    const typed = seen.refusal ?? (error instanceof SpendGroupRefusedError ? error : null);
     if (typed instanceof SpendGroupRefusedError) await recordRefusal(engine, job, typed);
     throw typed ?? error;
   }
