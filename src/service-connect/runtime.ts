@@ -22,7 +22,8 @@ import { openVault, type CredentialVault } from '../core/creds/vault.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { VERSION } from '../version.ts';
 import { neverSent, serviceFetch } from './address.ts';
-import { grantedServices, type GrantedService, type Principal } from './grants.ts';
+import { grantedServices, readRules, slotOf, type GrantedService, type Principal } from './grants.ts';
+import { noteUse } from './last-used.ts';
 import { agentRefusal, ownerRefusal } from './refusal.ts';
 import { secretFor, type ServiceAccount } from './tokens.ts';
 
@@ -163,6 +164,14 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
 
   const readable = (service: GrantedService, tool: Tool) => service.tools.has(tool.name) && tool.annotations?.readOnlyHint === true;
 
+  /** The agent doesn't wait for this, and a call that worked stays one that worked. */
+  function used(service: GrantedService): void {
+    pending++;
+    noteUse(slotOf({ ...who, service: service.name }), () => readRules(deps.grantsPath).grants.map(slotOf))
+      .catch(() => log('[gbrain-connect] the time of this call could not be saved'))
+      .finally(() => { pending--; });
+  }
+
   async function list(service: GrantedService, signal: AbortSignal): Promise<Tool[]> {
     try {
       const listed = withService(vault, service, async (_client, tools, secret) =>
@@ -192,7 +201,9 @@ export function createServiceServer(who: Principal, deps: { vault?: CredentialVa
       if (!tool) throw agentRefusal('service_tool_unknown', `${service.name} has no tool named ${toolName}.`, 'List the tools again.');
       if (!readable(service, tool)) throw ownerRefusal('service_tool_not_read_only', `${fullName} can change data, and only reading is supported.`, 'Ask the owner to make the change in the service itself.');
       try {
-        return withoutSecret(await client.callTool({ name: toolName, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, signal }) as CallToolResult, secret);
+        const answer = withoutSecret(await client.callTool({ name: toolName, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS, signal }) as CallToolResult, secret);
+        used(service);
+        return answer;
       } catch (e) {
         if (e instanceof McpError && e.code <= -32600 && e.code >= -32603) {
           throw agentRefusal('service_refused', `${service.name} refused the call: ${withoutSecret(e.message, secret)}`, 'Check the arguments.');

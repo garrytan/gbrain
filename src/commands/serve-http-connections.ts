@@ -30,6 +30,7 @@ import {
   type ConnectionsServiceDeps,
 } from './serve-http-connections-service.ts';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
+import { mountAdminServices } from './serve-http-services.ts';
 import { getOrCreateAdminCsrfForSession } from './serve-http-admin-csrf.ts';
 import type { ServeHttpContext } from './serve-http.ts';
 
@@ -110,7 +111,7 @@ function setSecurityHeaders(res: Response, correlationId: string): void {
   res.setHeader('X-Correlation-Id', correlationId);
 }
 
-function sendProblem(res: Response, problem: ProblemDetails): void {
+function sendProblem(res: Response, problem: Omit<ProblemDetails, 'code'> & { code: string }): void {
   setSecurityHeaders(res, problem.correlation_id);
   if (problem.retry_after !== null) {
     res.setHeader('Retry-After', String(Math.max(1, Math.ceil(problem.retry_after))));
@@ -429,6 +430,7 @@ export function mountAdminConnections(
           async_vault_lock: true,
           save_unverified: true,
           oauth_completion_ticket: true,
+          connected_services: true,
           idempotency_key: true,
           cas_expected_generation: true,
           rfc9457_errors: true,
@@ -574,6 +576,11 @@ export function mountAdminConnections(
   app.post('/admin/api/v1/connections/:id/revoke', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'revoke', pathSuffix: 'revoke', allowEmpty: true, requireIdempotencyKey: false },
       ({ id, body, correlationId, secrets }) => service.revokeConnection(id, body, correlationId, secrets)));
+
+  mountAdminServices(app, {
+    requireAdmin, limit: connectionsLimit, guardMutation, engine: ctx.engine, now: depsOverride.now, log,
+    readBody: readBoundedJsonBody, send: sendJsonSafe, sendProblem, csrfForSession, sessionOf: sessionFromReq,
+  });
 
   // Cookie-less two-step OAuth callback: validates 10-min HMAC state and issues
   // a 60-second single-use completion_ticket without reading/setting admin cookies
