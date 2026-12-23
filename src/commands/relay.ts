@@ -420,6 +420,7 @@ async function runListen(args: string[]): Promise<void> {
     try {
       await listener.register();
       const tick = await listener.runOnce();
+      await listener.settleHandoffs();
       await emitOutput(
         jsonMode,
         { harness, endpoint_id: listener.endpointId, ...tick },

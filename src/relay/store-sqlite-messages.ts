@@ -39,6 +39,8 @@ export const RELAY_MAX_RESULT_PARTS = 256;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CHANNEL_REQUEST_INTENT = 'bobochang.youtube.channel_request.v1';
+/** Safety alerts are leased before anything else, so a backlog of ordinary cards never holds one up. */
+const LEASE_ORDER_SQL = `(intent IS 'bobochang.crisis.alert.v1') DESC, created_at, rowid`;
 const ACTIVE_SQL = `status IN ('queued', 'dispatched', 'awaiting_parent')`;
 const TERMINAL = new Set<RelayMessageStatus>(['answered', 'failed', 'expired', 'cancelled']);
 const NEVER_LEASED = '1970-01-01T00:00:00.000Z';
@@ -538,13 +540,13 @@ export class SqliteRelayMessages {
         rows = this.stmt(
           `SELECT ${MESSAGE_COLUMNS} FROM relay_messages
            WHERE (status = 'queued' OR (status = 'dispatched' AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) AND expires_at > ?
-           ORDER BY created_at, rowid LIMIT ?`,
+           ORDER BY ${LEASE_ORDER_SQL} LIMIT ?`,
         ).all(nowIso, nowIso, capped) as MessageRow[];
       } else if (declared.length === 0) {
         rows = this.stmt(
           `SELECT ${MESSAGE_COLUMNS} FROM relay_messages
            WHERE (status = 'queued' OR (status = 'dispatched' AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) AND expires_at > ? AND intent IS NULL
-           ORDER BY created_at, rowid LIMIT ?`,
+           ORDER BY ${LEASE_ORDER_SQL} LIMIT ?`,
         ).all(nowIso, nowIso, capped) as MessageRow[];
       } else {
         const placeholders = declared.map(() => '?').join(', ');
@@ -552,7 +554,7 @@ export class SqliteRelayMessages {
           `SELECT ${MESSAGE_COLUMNS} FROM relay_messages
            WHERE (status = 'queued' OR (status = 'dispatched' AND (lease_expires_at IS NULL OR lease_expires_at <= ?))) AND expires_at > ?
              AND (intent IS NULL OR intent IN (${placeholders}))
-           ORDER BY created_at, rowid LIMIT ?`,
+           ORDER BY ${LEASE_ORDER_SQL} LIMIT ?`,
         ).all(nowIso, nowIso, ...declared, capped) as MessageRow[];
       }
       return rows.map((row) => {

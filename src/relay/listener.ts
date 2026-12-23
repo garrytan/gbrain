@@ -64,6 +64,37 @@ export const PARENT_TRIAGED_INTENTS: ReadonlySet<RelayIntentName> = new Set<Rela
   'bobochang.youtube.steering_action.v1',
 ]);
 
+const CRISIS_ALERT_INTENT = 'bobochang.crisis.alert.v1';
+
+/** Intents whose handling hands a card to the parent's program. */
+export const PARENT_CARD_INTENTS: ReadonlySet<RelayAnyIntentName> = new Set<RelayAnyIntentName>([
+  ...PARENT_TRIAGED_INTENTS,
+  'bobochang.youtube.video_permission.v1',
+  'bobochang.activity.detailed_digest.v1',
+]);
+
+/** Ordinary hand-offs that may be running at once; safety alerts are never held back by this. */
+const MAX_RUNNING_HANDOFFS = 4;
+/** Longer than HANDOFF_HANG_LIMIT_MS, so a card is never leased again while its program still runs. */
+const HANDOFF_LEASE_MS = 180_000;
+const DEFERRED_LEASE_MS = 5000;
+const STOP_GRACE_MS = 10_000;
+
+/** `retry`: the card did not reach the parent; the message stays leased and is handed over again when the lease ends. */
+type WorkOutcome = 'triaged' | 'answered' | 'failed' | 'retry';
+
+async function settlesWithin(done: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([done.then(() => true), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface RelayUpstreamTransport extends ReconcilerBackend {
   register(opts: {
     endpoint_id: string;
@@ -320,6 +351,8 @@ export interface RelayListenerOptions {
   reconcileIntervalMs?: number;
   leaseMs?: number;
   batchSize?: number;
+  /** How long a tick waits for one hand-off before it goes on and lets the program finish in the background. */
+  handoffWaitMs?: number;
   defaultUndoWindowMs?: number;
   policyProvider?: RelayPolicyProvider;
   onLog?: (line: string) => void;
@@ -341,10 +374,12 @@ export class RelayListener {
   private readonly reconcileIntervalMs: number;
   private readonly leaseMs: number;
   private readonly batchSize: number;
+  private readonly handoffWaitMs: number;
   private readonly defaultUndoWindowMs?: number;
   private readonly policyProvider?: RelayPolicyProvider;
   private readonly onLog?: (line: string) => void;
 
+  private readonly handoffs = new Map<string, { work: RelayUpstreamWorkItem; done: Promise<void> }>();
   private running = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
@@ -359,6 +394,7 @@ export class RelayListener {
     this.reconcileIntervalMs = opts.reconcileIntervalMs ?? 5000;
     this.leaseMs = opts.leaseMs ?? 60_000;
     this.batchSize = opts.batchSize ?? 20;
+    this.handoffWaitMs = opts.handoffWaitMs ?? 2000;
     this.defaultUndoWindowMs = opts.defaultUndoWindowMs;
     this.policyProvider = opts.policyProvider;
     this.onLog = opts.onLog;
@@ -422,30 +458,87 @@ export class RelayListener {
       nowMs,
     });
 
-    let triaged = 0;
-    let answered = 0;
-    let failed = 0;
+    const tick: RelayListenerTickResult = { pulled: items.length, triaged: 0, answered: 0, failed: 0, reconcile: {} as ReconcilePassSummary };
 
     for (const item of items) {
-      try {
-        const outcome = await this.handleWorkItem(item, nowMs);
-        if (outcome === 'triaged') triaged++;
-        else if (outcome === 'answered') answered++;
-        else failed++;
-      } catch (err) {
-        this.onLog?.(`[relay-listen] item ${item.op_id} failed: ${err instanceof Error ? err.message : String(err)}`);
-        failed++;
-      }
+      if (item.intent && PARENT_CARD_INTENTS.has(item.intent)) await this.startHandoff(item, nowMs, tick);
+      else await this.settleItem(item, nowMs, tick);
     }
 
-    const reconcile = await this.reconcileOnce(nowMs);
-    return { pulled: items.length, triaged, answered, failed, reconcile };
+    tick.reconcile = await this.reconcileOnce(nowMs);
+    return tick;
+  }
+
+  /** Handle one item and count it. A hand-off that ends after its tick still updates that tick's counts. */
+  private async settleItem(item: RelayUpstreamWorkItem, nowMs: number, tick: RelayListenerTickResult): Promise<void> {
+    const startedAt = Date.now();
+    let outcome: WorkOutcome;
+    try {
+      outcome = await this.handleWorkItem(item, nowMs);
+      if (outcome === 'retry') await this.holdLease(item, this.leaseMs, nowMs + Date.now() - startedAt);
+    } catch (err) {
+      this.onLog?.(`[relay-listen] item ${item.op_id} failed: ${err instanceof Error ? err.message : String(err)}`);
+      outcome = 'failed';
+    }
+    tick[outcome === 'retry' ? 'failed' : outcome]++;
+  }
+
+  private holdLease(work: RelayUpstreamWorkItem, leaseMs: number, nowMs: number): Promise<boolean> | boolean {
+    return this.transport.progress({
+      op_id: work.op_id,
+      lease_epoch: work.lease_epoch,
+      status: 'dispatched',
+      lease_extend_ms: leaseMs,
+      nowMs,
+    });
+  }
+
+  /**
+   * Hand one card to the parent's program without letting a slow or hung
+   * program hold up the rest of the queue. The lease outlives the program, so
+   * a slow one still gets the card once.
+   */
+  private async startHandoff(work: RelayUpstreamWorkItem, nowMs: number, tick: RelayListenerTickResult): Promise<void> {
+    const current = this.handoffs.get(work.op_id);
+    if (current) {
+      // Leased again while its program still runs (the machine slept): keep the one hand-off, under the new lease.
+      current.work.lease_epoch = work.lease_epoch;
+      return;
+    }
+    try {
+      const ordinary = [...this.handoffs.values()].filter((h) => h.work.intent !== CRISIS_ALERT_INTENT).length;
+      if (this.running && work.intent !== CRISIS_ALERT_INTENT && ordinary >= MAX_RUNNING_HANDOFFS) {
+        await this.holdLease(work, DEFERRED_LEASE_MS, nowMs);
+        return;
+      }
+      if (!(await this.holdLease(work, HANDOFF_LEASE_MS, nowMs))) {
+        this.onLog?.(`[relay-listen] stale lease or cancelled message for ${work.op_id}; not handed over`);
+        tick.failed++;
+        return;
+      }
+    } catch (err) {
+      this.onLog?.(`[relay-listen] item ${work.op_id} failed: ${err instanceof Error ? err.message : String(err)}`);
+      tick.failed++;
+      return;
+    }
+    const done = this.settleItem(work, nowMs, tick).finally(() => {
+      this.handoffs.delete(work.op_id);
+    });
+    this.handoffs.set(work.op_id, { work, done });
+    if (!(await settlesWithin(done, this.handoffWaitMs))) {
+      this.onLog?.(`[relay-listen] parent card ${work.op_id} is still being handed over; continuing with the queue`);
+    }
+  }
+
+  /** Wait until every running hand-off has ended (at most the adapter's own hang limit). */
+  async settleHandoffs(): Promise<void> {
+    while (this.handoffs.size > 0) await Promise.all([...this.handoffs.values()].map((h) => h.done));
   }
 
   private async handleWorkItem(
     work: RelayUpstreamWorkItem,
     nowMs: number,
-  ): Promise<'triaged' | 'answered' | 'failed'> {
+  ): Promise<WorkOutcome> {
     if (!work.intent) {
       await this.transport.respond(
         {
@@ -536,12 +629,12 @@ export class RelayListener {
       let submitRes: { accepted: boolean; detail?: string };
       try {
         submitRes =
-          work.intent === 'bobochang.crisis.alert.v1'
+          work.intent === CRISIS_ALERT_INTENT
             ? await this.adapter.notifyCrisisAlert(card)
             : await this.adapter.submitTriageCard(card);
       } catch (err) {
-        this.onLog?.(`[relay-listen] triage submit threw for ${work.op_id}: ${err instanceof Error ? err.message : String(err)}`);
-        submitRes = { accepted: false, detail: 'triage_submit_error' };
+        this.onLog?.(`[relay-listen] triage submit threw for ${work.op_id}, will retry: ${err instanceof Error ? err.message : String(err)}`);
+        return 'retry';
       }
       if (!submitRes.accepted) {
         await this.transport.respond(
@@ -619,7 +712,7 @@ export class RelayListener {
   private async handleVideoPermissionWorkItem(
     work: RelayUpstreamWorkItem,
     nowMs: number,
-  ): Promise<'triaged' | 'answered' | 'failed'> {
+  ): Promise<WorkOutcome> {
     if (!work.payload || !validateIntentPayload('bobochang.youtube.video_permission.v1', 'request', work.payload).ok) {
       await this.transport.respond(
         {
@@ -718,8 +811,8 @@ export class RelayListener {
     try {
       submitRes = await this.adapter.submitTriageCard(card);
     } catch (err) {
-      this.onLog?.(`[relay-listen] video_permission triage submit threw for ${work.op_id}: ${err instanceof Error ? err.message : String(err)}`);
-      submitRes = { accepted: false, detail: 'triage_submit_error' };
+      this.onLog?.(`[relay-listen] video_permission triage submit threw for ${work.op_id}, will retry: ${err instanceof Error ? err.message : String(err)}`);
+      return 'retry';
     }
     if (!submitRes.accepted) {
       await this.transport.respond(
@@ -770,7 +863,7 @@ export class RelayListener {
   private async handleDetailedDigestWorkItem(
     work: RelayUpstreamWorkItem,
     nowMs: number,
-  ): Promise<'answered' | 'failed'> {
+  ): Promise<WorkOutcome> {
     if (!work.payload || !validateIntentPayload('bobochang.activity.detailed_digest.v1', 'request', work.payload).ok) {
       await this.transport.respond(
         {
@@ -799,7 +892,7 @@ export class RelayListener {
     }
     if (!cardAccepted) {
       // Leave leased (do not settle as answered) so the lease expires and the parent card is retried.
-      return 'failed';
+      return 'retry';
     }
     await this.transport.respond(
       {
@@ -907,6 +1000,7 @@ export class RelayListener {
       clearInterval(this.reconcileTimer);
       this.reconcileTimer = null;
     }
+    await settlesWithin(this.settleHandoffs(), STOP_GRACE_MS);
     try {
       await this.transport.heartbeat(this.endpointId, 'offline');
     } catch {
