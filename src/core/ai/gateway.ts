@@ -578,6 +578,11 @@ export async function reconfigureGatewayWithEngine(engine: BrainEngine): Promise
   });
 }
 
+/** The config a process connecting to `engine` now would give its gateway, from `config` (buildGatewayConfig of its merged config). Installs nothing. */
+export function freshGatewayConfig(engine: BrainEngine, config: AIGatewayConfig): Promise<AIGatewayConfig> {
+  return withEngineScope(engine, () => resolveGatewayModels(engine, gatewayConfigOf(config), false));
+}
+
 let _discoveryEngine: BrainEngine | null = null;
 let _discovery: Promise<void> | null = null;
 
@@ -606,9 +611,7 @@ export async function discoverBeforeOpenAICall(modelStr: string | undefined): Pr
   await _discovery;
 }
 
-async function resolveGatewayModels(engine: BrainEngine): Promise<AIGatewayConfig> {
-  const cfg = requireConfig();
-
+async function resolveGatewayModels(engine: BrainEngine, cfg = requireConfig(), install = true): Promise<AIGatewayConfig> {
   // Resolve every model (each walks a 5-tier chain plus alias expansion, and
   // the legacy DB pins below) against ONE config snapshot: per-key reads add
   // seconds of sequential round trips on a hosted brain.
@@ -662,7 +665,9 @@ async function resolveGatewayModels(engine: BrainEngine): Promise<AIGatewayConfi
   const expansion = resolveConfiguredModelId(newExpansion, cfg.expansion_model ?? DEFAULT_EXPANSION_MODEL, Boolean(dbExpansion || expansionDetailed.source === 'env' || expansionEffective?.source === 'file_pin' || expansionEffective?.source === 'env_model'));
   const chat = resolveConfiguredModelId(newChat, cfg.chat_model ?? DEFAULT_CHAT_MODEL, Boolean(dbChat || chatDetailed.source === 'env' || chatEffective?.source === 'file_pin' || chatEffective?.source === 'env_model'));
 
-  processState.config = { ...cfg, expansion_model: expansion.full, chat_model: chat.full };
+  const resolved = { ...cfg, expansion_model: expansion.full, chat_model: chat.full };
+  if (!install) return resolved;
+  processState.config = resolved;
   setGatewayModelSource('expansion', expansion.full, dbExpansion ? { source: 'config_key', origin: 'expansion_model' } : gatewayModelSource('expansion', expansionDetailed, expansionEffective));
   setGatewayModelSource('chat', chat.full, dbChat ? { source: 'config_key', origin: 'chat_model' } : gatewayModelSource('chat', chatDetailed, chatEffective));
   processState.modelCache.clear(); clearQueryEmbedCache(); processState.shrink.clear();

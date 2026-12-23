@@ -32,6 +32,10 @@ export function warmRoundTripTimeout(command: string, ms: number, side: 'serve' 
       why: `The warm CLI socket caps one call at ${ms} ms so a caller never waits on a request without a bound; the call returned this error instead of starting over on the slower cold path.` });
 }
 
+/** The part a serve names when its models or provider settings no longer match the brain's (`gatewayIsCurrent`); it finds out after accepting, so the refusal is a fallback frame. */
+export const MODEL_SETTINGS_PART = 'model settings';
+export const MODEL_SETTINGS_REFUSAL = `refused (identity_mismatch): ${MODEL_SETTINGS_PART}`;
+
 /** The read operations a serve answers over the socket. Everything else keeps the cold path. */
 export const CLI_SOCKET_OPS = ['search', 'query', 'get_page', 'episode_query'] as const;
 export type CliSocketOp = typeof CLI_SOCKET_OPS[number];

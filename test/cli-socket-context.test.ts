@@ -15,12 +15,19 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { makeContext } from '../src/cli/main.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { cliRequestContext, executeCliSocketRequest, mergedRequestConfig } from '../src/core/cli-socket/execute.ts';
+import { cliRequestContext, executeCliSocketRequest, gatewayIsCurrent, mergedRequestConfig } from '../src/core/cli-socket/execute.ts';
 import { cliSocketIdentity } from '../src/core/cli-socket/identity.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { serializeOperationError, warmRoundTripTimeout } from '../src/core/cli-socket/protocol.ts';
+import { MODEL_SETTINGS_REFUSAL, serializeOperationError, warmRoundTripTimeout, type CliSocketRequest } from '../src/core/cli-socket/protocol.ts';
 import { _uninstallOutputCaptureForTests, installOutputCapture } from '../src/core/cli-socket/output-capture.ts';
+
+import { mergeDbPlaneConfig } from '../src/cli/db-plane-config.ts';
+import { reconfigureGatewayWithEngine, resetGateway } from '../src/core/ai/gateway.ts';
+import { loadConfig } from '../src/core/config.ts';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 let engine: PGLiteEngine;
 const op = { params: {} };
@@ -107,5 +114,51 @@ describe('cliRequestContext mirrors makeContext', () => {
     const { cold, warm } = await both(undefined, { source: 'source-b' });
     expect(cold.sourceId).toBe('source-b');
     expect(warm).toEqual(cold);
+  });
+});
+
+describe('a serve whose models were changed in the brain (gbrain config set, a database row)', () => {
+  test('refuses instead of sending query text to the model it started with, until its settings match again', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-cli-sock-settings-'));
+    mkdirSync(join(home, '.gbrain'));
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(home, 'brain'), chat_model: 'litellm:model-file' }));
+    installOutputCapture();
+    try {
+      await withEnv({ GBRAIN_HOME: home, HOME: home, GBRAIN_MODEL: undefined, GBRAIN_CHAT_MODEL: undefined, GBRAIN_EXPANSION_MODEL: undefined, GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined,
+        LITELLM_BASE_URL: 'http://127.0.0.1:9/v1' }, async () => {
+        await engine.setConfig('models.expansion', 'litellm:model-old');
+        await mergeDbPlaneConfig(engine, loadConfig()!, new WeakMap());
+        const ask = async (extra: Partial<CliSocketRequest> = {}) => {
+          const { frame, settled } = await executeCliSocketRequest(engine, { v: 1, identity: cliSocketIdentity({ config: { engine: 'postgres' }, brainId: 'host', configDir: home, configFile: join(home, 'config.json'), version: 'x', env: {} }),
+            command: 'search', kind: 'op', op: 'search', params: { query: 'alpha' }, routing: { cwd: home, source_env: null }, cli: { quiet: true, timeout_ms: null }, ...extra } as CliSocketRequest, undefined, gatewayIsCurrent);
+          await settled;
+          return frame.kind === 'fallback' ? frame.reason : frame.kind;
+        };
+        const recall = { command: 'recall', kind: 'recall', args: ['--query', 'alpha', '--json'] } as Partial<CliSocketRequest>;
+        expect(await ask()).toBe('result');
+        expect(await ask(recall)).toBe('result');
+        await engine.setConfig('search.mode', 'balanced');
+        expect(await ask()).toBe('result');
+        for (const [key, value] of [['models.expansion', 'litellm:model-new'], ['models.chat', 'litellm:model-new'], ['models.default', 'litellm:model-new'], ['provider_base_urls.litellm', 'http://127.0.0.1:10/v1'], ['voyage_api_key', 'synthetic']] as const) {
+          const before = await engine.getConfig(key);
+          await engine.setConfig(key, value);
+          expect(await ask(), key).toBe(MODEL_SETTINGS_REFUSAL);
+          if (key === 'models.expansion') {
+            expect(await ask(recall)).toBe(MODEL_SETTINGS_REFUSAL);
+            // Background work re-reads the models: the serve is on the new one, so going back to the old setting must refuse too.
+            await reconfigureGatewayWithEngine(engine);
+            expect(await ask()).toBe('result');
+            await engine.setConfig(key, before!);
+            expect(await ask()).toBe(MODEL_SETTINGS_REFUSAL);
+            await reconfigureGatewayWithEngine(engine);
+          }
+          if (before == null) await engine.unsetConfig(key); else await engine.setConfig(key, before);
+          expect(await ask(), `${key} restored`).toBe('result');
+        }
+      });
+    } finally {
+      resetGateway();
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });

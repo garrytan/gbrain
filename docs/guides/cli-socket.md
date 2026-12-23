@@ -75,7 +75,7 @@ refusal, which always prints a notice):
 - the serve was started for a different brain or environment. The CLI sends
   its identity and the serve compares it part by part with its own: the brain
   (host or mount), the gbrain version, the config home, the config file (path
-  and content), the database target and the read-behavior environment. The
+  and every setting a read could use), the database target and the read-behavior environment. The
   database target is the host, database, user and `options` parameter, never
   the password or driver-only parameters such as `prepare=`, `sslmode` or
   `application_name`. The port must match too, except on a Supabase Supavisor
@@ -100,16 +100,19 @@ refusal, which always prints a notice):
   variables and `GBRAIN_SOURCE` (which every request carries and the serve
   resolves for that call) may differ. `GBRAIN_HOME` and `GBRAIN_BRAIN_ID`
   count by the config home and brain they resolve to, so a serve that exports
-  `GBRAIN_HOME` matches a CLI that reaches the same home through `HOME`. Editing `config.json`, changing a listed
-  variable or upgrading gbrain while a serve runs sends CLI calls to the normal
-  path until the serve restarts with the same settings. The refusal names the
+  `GBRAIN_HOME` matches a CLI that reaches the same home through `HOME`.
+  Changing a listed variable, upgrading gbrain, or [changing a setting a read
+  uses](#settings-changed-while-the-serve-runs) while a serve runs sends CLI
+  calls to the normal path until the serve restarts with the same settings. The refusal names the
   part that differed, never its value: `refused (identity_mismatch): database
   port`, `env GBRAIN_MODEL`, `provider key VOYAGE_API_KEY`, `config
-  contents`, and the serve logs each distinct one once. Every refused call
+  contents`, `model settings`, and the serve logs each distinct one once. Every refused call
   also prints a `socket_identity_mismatch` notice naming the part (an
   `[AGENT]` block on a non-TTY stdout, stderr under `--json` or on a TTY),
   and the serve counts refusals by part for `gbrain doctor --only
-  cli_socket_refusals`, which warns while any happened in the last 24 hours;
+  cli_socket_refusals`, which warns while any happened in the last 24 hours
+  and says what to restart or align. The count belongs to the running serve:
+  it starts at zero when a serve opens the socket;
 - the CLI targets a mount brain (`--brain <mount>` and the other mount tiers).
 
 A warm call that takes longer than 30 seconds, or than its `--timeout` when
@@ -132,6 +135,26 @@ whenever a call falls back, including when no socket exists (`no socket at
 <path>`, with how to start one), and one `[cli-socket] warm: <command>
 answered by the serve socket at <path>` line when the serve answers. `GBRAIN_CLI_SOCKET=0` makes a CLI call skip the
 socket entirely, for comparisons and benchmarks.
+
+<a id="settings-changed-while-the-serve-runs"></a>
+### Settings changed while the serve runs
+
+A serve never answers a CLI call with settings that have since changed:
+
+- **`config.json` settings no read uses** change nothing. These are `skills`
+  (the skill resolver), `self_upgrade`, `autopilot`, `minions`, `backup`,
+  `doctor`, `migrate`, `google`, `push`, `hooks`, `secrets`, `persistence` and
+  `protocol_installed_at` (`HARMLESS_CONFIG_KEYS` in
+  `src/core/cli-socket/identity.ts`), and the file's whitespace.
+- **Every other `config.json` setting**, one this release does not know
+  included, refuses CLI calls (`config contents`) until the serve restarts. So
+  does an edit made while the serve was still starting.
+- **Models, provider keys and provider URLs set with `gbrain config set`** live
+  in the brain's database. The serve compares what it runs on with what the
+  brain says now, on every call, and refuses (`model settings`) when they
+  differ, so query text never goes to a model you have replaced.
+- **Other `gbrain config set` keys**, such as `search.mode`, are read fresh for
+  each call.
 
 <a id="caller-timeouts"></a>
 ## Caller timeouts
@@ -178,4 +201,6 @@ A warm call skips the cold path's connect-time work, so one-time startup
 notices (pending-migration warnings, upgrade disclosures) appear only on cold
 calls. Each warm request reads the DB-plane config once, in one statement, and
 answers every later config read in that request from it; nothing carries over
-to the next request, so a `gbrain config set` reaches the next warm call.
+to the next request, so a `gbrain config set` reaches the next warm call (a
+model or provider change [refuses](#settings-changed-while-the-serve-runs)
+until the serve restarts).

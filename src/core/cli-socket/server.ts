@@ -10,17 +10,18 @@ import net, { type Socket } from 'node:net';
 import type { BrainEngine } from '../engine.ts';
 import { resolveBrainId } from '../brain-resolver.ts';
 import { getCliOptions } from '../cli-options.ts';
-import { configDir, configPath } from '../config.ts';
+import { configDir, configPath, loadConfig, type GBrainConfig } from '../config.ts';
+import { FILE_CONFIG_BY_ENGINE } from '../published-config.ts';
 import { tryAcquireNativeLock } from '../persistence/native-lock.ts';
 import { VERSION } from '../../version.ts';
-import { executeCliSocketRequest, type ExecutedRequest } from './execute.ts';
+import { executeCliSocketRequest, gatewayIsCurrent, type ExecutedRequest } from './execute.ts';
 import { CliSocketUnsafeError, cliSocketDir, cliSocketPath, ensurePrivateDir, privateSocketProblem, socketPathFits, verifyBoundSocket } from './fs-guard.ts';
-import { cliSocketIdentity, cliSocketIdentityMismatch, type CliSocketIdentity } from './identity.ts';
+import { cliSocketIdentity, cliSocketIdentityMismatch, readSettingsChanged, type CliSocketIdentity } from './identity.ts';
 import { installOutputCapture } from './output-capture.ts';
 import { refusalCounter } from './refusals.ts';
 import { beginForegroundRequest } from '../foreground-activity.ts';
 import { peerCredSupport, peerUid, type PeerCredSupport } from './peer-cred.ts';
-import { FrameReader, isCliSocketProbe, isCliSocketRequest, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, MAX_ROUND_TRIP_MS, REQUEST_READ_TIMEOUT_MS,
+import { FrameReader, isCliSocketProbe, isCliSocketRequest, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, MAX_ROUND_TRIP_MS, MODEL_SETTINGS_PART, MODEL_SETTINGS_REFUSAL, REQUEST_READ_TIMEOUT_MS,
   type CliSocketRequest, type HandshakeFrame, type ResultFrame } from './protocol.ts';
 
 const MAX_CONNECTIONS = 32;
@@ -54,6 +55,18 @@ export async function startCliSocket(engine: BrainEngine, log: (line: string) =>
 function frame(value: HandshakeFrame | ResultFrame): string {
   const text = JSON.stringify(value) + '\n';
   return Buffer.byteLength(text) > MAX_RESPONSE_BYTES ? JSON.stringify({ v: 1, kind: 'fallback', reason: 'response_too_large' }) + '\n' : text;
+}
+
+/**
+ * True when config.json was edited between the serve reading it and the socket opening: the serve runs on settings the
+ * file no longer holds, so an identity taken from the file would match every CLI while its answers use the old ones.
+ */
+function configEditedDuringStart(engine: BrainEngine): boolean {
+  const connected = FILE_CONFIG_BY_ENGINE.get(engine);
+  if (!connected) return false;
+  let now: GBrainConfig | null;
+  try { now = loadConfig(); } catch { return true; }
+  return readSettingsChanged(connected, now);
 }
 
 /** True when `path` answers a connect, i.e. another serve owns it. */
@@ -127,7 +140,11 @@ export async function startCliSocketServer(opts: CliSocketServerOptions): Promis
   const identity = opts.identity ?? cliSocketIdentity({
     config: { engine: 'postgres', database_url: databaseUrl }, brainId, configDir: home, configFile: configPath(), version: VERSION, env: process.env,
   });
-  const execute = opts.execute ?? ((request: CliSocketRequest, signal: AbortSignal) => executeCliSocketRequest(opts.engine, request, signal));
+  if (configEditedDuringStart(opts.engine)) {
+    identity.config_sha256 = 'edited-during-start';
+    log('config.json changed while this serve was starting, so it refuses every CLI call until it restarts.');
+  }
+  const execute = opts.execute ?? ((request: CliSocketRequest, signal: AbortSignal) => executeCliSocketRequest(opts.engine, request, signal, gatewayIsCurrent));
   installOutputCapture();
 
   const sockets = new Set<Socket>();
@@ -136,6 +153,11 @@ export async function startCliSocketServer(opts: CliSocketServerOptions): Promis
   const rejectedUids = new Set<number | null>();
   const loggedMismatches = new Set<string>();
   const refusals = refusalCounter(dir);
+  const refused = (mismatch: string) => {
+    if (closing) return;
+    if (!loggedMismatches.has(mismatch)) { loggedMismatches.add(mismatch); log(`refused a CLI call: identity_mismatch (${mismatch} differs from this serve's); that CLI takes its cold path.`); }
+    refusals.record(mismatch);
+  };
   const server = net.createServer(socket => {
     socket.on('error', () => {});
     if (closing || sockets.size >= MAX_CONNECTIONS) { socket.destroy(); return; }
@@ -169,8 +191,7 @@ export async function startCliSocketServer(opts: CliSocketServerOptions): Promis
         if (!isCliSocketRequest(request)) { socket.end(frame({ v: 1, accepted: false, reason: 'malformed_request' })); return; }
         const mismatch = cliSocketIdentityMismatch(identity, request.identity);
         if (mismatch) {
-          if (!loggedMismatches.has(mismatch)) { loggedMismatches.add(mismatch); log(`refused a CLI call: identity_mismatch (${mismatch} differs from this serve's); that CLI takes its cold path.`); }
-          refusals.record(mismatch);
+          refused(mismatch);
           socket.end(frame({ v: 1, accepted: false, reason: 'identity_mismatch', mismatch }));
           return;
         }
@@ -193,6 +214,7 @@ export async function startCliSocketServer(opts: CliSocketServerOptions): Promis
           let result: ResultFrame;
           try { ({ frame: result, settled } = await execute(request, cancel.signal)); }
           catch { result = { v: 1, kind: 'fallback', reason: 'serve_error' }; }
+          if (result.kind === 'fallback' && result.reason === MODEL_SETTINGS_REFUSAL) refused(MODEL_SETTINGS_PART);
           answered = true;
           if (!socket.destroyed) socket.end(frame(result));
         } finally {
@@ -216,6 +238,7 @@ export async function startCliSocketServer(opts: CliSocketServerOptions): Promis
   });
   if (!bound) { await lock.release(); log(`not started: could not bind ${path}.`); return null; }
   server.on('error', () => {});
+  refusals.reset();
   let inode: number;
   try { inode = verifyBoundSocket(path); }
   catch (error) { server.close(); await lock.release(); log(`not started: ${path} did not become a private socket (${(error as Error).message}).`); return null; }

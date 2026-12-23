@@ -289,7 +289,7 @@ export async function maybeServeFromCliSocket(command: string, args: string[]): 
       debug(outcome.reason);
       return false;
     }
-    if (outcome.frame.kind === 'fallback') { debug(outcome.frame.reason); return false; }
+    if (outcome.frame.kind === 'fallback') { await noteCliSocketRefusal(outcome.frame.reason); debug(outcome.frame.reason); return false; }
     const frame = outcome.frame;
     debugWarm(command, path);
     await noteSource(frame);
@@ -316,7 +316,7 @@ export async function maybeServeFromCliSocket(command: string, args: string[]): 
     debug(outcome.reason);
     return false;
   }
-  if (outcome.frame.kind === 'fallback') { debug(outcome.frame.reason); return false; }
+  if (outcome.frame.kind === 'fallback') { await noteCliSocketRefusal(outcome.frame.reason); debug(outcome.frame.reason); return false; }
   debugWarm(command, path);
   return renderOp(command, prepared.op, prepared.params, outcome.frame);
 }

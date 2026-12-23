@@ -158,6 +158,14 @@ describe('read-only CLI commands while a live serve owns the PGLite brain', () =
     expect((await cli(['entity', 'nobody-zzz', '--json'], { GBRAIN_FAIL_ON_EMPTY: '1' })).exitCode).toBe(12);
   }, 90_000);
 
+  test('a skill resolver setting changed while the serve runs refuses nothing on PGLite', async () => {
+    const set = await cli(['config', 'set', 'skills.resolver.top_k', '7']);
+    expect(set.exitCode, set.stderr).toBe(0);
+    const r = await cli(['search', 'alice', '--json']);
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(stable(r.stdout)).toBe(cold.get('search')!);
+  }, 90_000);
+
   test('a read whose settings the serve does not share never answers from the serve', async () => {
     const r = await cli(['search', 'alice', '--json'], { GBRAIN_SEARCH_EXCLUDE: 'people/' });
     expect(r.stdout).not.toContain('people/alice-example');

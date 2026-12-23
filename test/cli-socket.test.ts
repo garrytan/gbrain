@@ -26,21 +26,23 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { cliSocketIdentity, cliSocketIdentityMismatch, databaseTarget, READ_BEHAVIOR_ENV, type CliSocketIdentity } from '../src/core/cli-socket/identity.ts';
+import { cliSocketIdentity, cliSocketIdentityMismatch, databaseTarget, HARMLESS_CONFIG_KEYS, READ_BEHAVIOR_ENV, type CliSocketIdentity } from '../src/core/cli-socket/identity.ts';
 import {
   ancestorProblem, cliSocketPath, connectProblem, ensurePrivateDir, privateDirProblem, privateSocketProblem, trustedAncestorProblem, verifyBoundSocket, type FsGuardDeps,
 } from '../src/core/cli-socket/fs-guard.ts';
 import { peerCredSupport } from '../src/core/cli-socket/peer-cred.ts';
 import { startCliSocketServer, type CliSocketBinding } from '../src/core/cli-socket/server.ts';
 import { cliSocketRoundTripMs, exchangeCliSocket, noteCliSocketRefusal, renderOp } from '../src/cli/cli-socket-client.ts';
-import { readRefusals } from '../src/core/cli-socket/refusals.ts';
+import { readRefusals, REFUSALS_FILE } from '../src/core/cli-socket/refusals.ts';
+import { FILE_CONFIG_BY_ENGINE } from '../src/core/published-config.ts';
 import { cliSocketRefusalsEntry } from '../src/commands/doctor/checks/cli-socket-refusals.ts';
 import { loadOperation } from '../src/core/operation-load.ts';
 import { isResultFrame, reviveOperationError, serializeOperationError, type CliSocketRequest, type ResultFrame } from '../src/core/cli-socket/protocol.ts';
 import { queueFirstFallbackHop, takeChatFallbackHopNotices, __resetChatFallbackHopNoticeForTests } from '../src/core/ai/fallback-hop-queue.ts';
 import { _uninstallOutputCaptureForTests, installOutputCapture, OutputCapture, withOutputCapture } from '../src/core/cli-socket/output-capture.ts';
 import { opError, OperationError } from '../src/core/ops/contract.ts';
-import { loadConfigWithEngine, type GBrainConfig } from '../src/core/config.ts';
+import { loadConfig, loadConfigWithEngine, type GBrainConfig } from '../src/core/config.ts';
+import { VERSION } from '../src/version.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const uid = process.getuid!();
@@ -202,6 +204,43 @@ describe('identity', () => {
     expect(cliSocketIdentityMismatch(base, identity())).toBe('config contents');
   });
 
+  test('a config edit no read uses (skill resolver, upgrade state, whitespace) still matches; every other edit, unknown keys included, is refused', () => {
+    const file = homeWithConfig('a').file;
+    const config = { engine: 'postgres', chat_model: 'provider-a:model-a', skills: { resolver: { top_k: 3 } } };
+    const write = (value: unknown) => writeFileSync(file, JSON.stringify(value));
+    write(config);
+    const base = identity();
+    write({ ...config, skills: { resolver: { top_k: 9, enabled: true } } });
+    expect(cliSocketIdentityMismatch(base, identity())).toBeNull();
+    for (const key of HARMLESS_CONFIG_KEYS) {
+      write({ ...config, [key]: { edited: true } });
+      expect(cliSocketIdentityMismatch(base, identity()), key).toBeNull();
+    }
+    writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
+    expect(cliSocketIdentityMismatch(base, identity())).toBeNull();
+    for (const edit of [{ chat_model: 'provider-b:model-b' }, { expansion_model: 'm' }, { embedding_model: 'm' }, { embedding_dimensions: 8 }, { embedding_disabled: true },
+      { provider_base_urls: { openai: 'http://127.0.0.1:9/v1' } }, { openai_api_key: 'synthetic' }, { search: { adaptive_return: true } }, { schema_pack: 'p' },
+      { mcp: { result_rows: 'full' } }, { integrations: { memorable: { enabled: true } } }, { consent: {} }, { retrieval_reflex: false }, { eval: { capture: false } },
+      { content_sanity: { disabled: true } }, { database_url: url }, { engine: 'pglite' }, { remote_mcp: {} }, { a_setting_from_a_later_release: 1 }]) {
+      write({ ...config, ...edit });
+      expect(cliSocketIdentityMismatch(base, identity()), JSON.stringify(edit)).toBe('config contents');
+    }
+    writeFileSync(file, JSON.stringify(config).slice(0, -1));
+    expect(cliSocketIdentityMismatch(base, identity())).toBe('config contents');
+  });
+
+  test('a harmless edit hides no other difference: another database, home, brain, version or provider is still refused', () => {
+    const { file } = homeWithConfig('a');
+    const base = identity();
+    writeFileSync(file, '{"engine":"postgres","skills":{"resolver":{"enabled":true}}}');
+    const other = homeWithConfig('b', '{"engine":"postgres","skills":{"resolver":{"enabled":true}}}');
+    expect(cliSocketIdentityMismatch(base, at(url.replace('/brain', '/other')))).toBe('database database');
+    expect(cliSocketIdentityMismatch(base, identity({ configDir: other.dir, configFile: other.file }))).toBe('config home');
+    expect(cliSocketIdentityMismatch(base, identity({ brainId: 'mnt-example' }))).toBe('brain');
+    expect(cliSocketIdentityMismatch(base, identity({ version: '1.0.1' }))).toBe('version');
+    expect(cliSocketIdentityMismatch(base, identity({ env: { VOYAGE_API_KEY: 'k' } }))).toBe('provider key VOYAGE_API_KEY');
+  });
+
   test('a sizing or driver variable may differ, and so may a location variable that resolves to the same home and brain (one side exporting GBRAIN_HOME, the other relying on HOME); a read-behavior variable may not, and is named without its value', () => {
     homeWithConfig('a');
     const base = identity({ env: { HOME: '/home/alice-example', GBRAIN_HOME: '/home/alice-example' } });
@@ -221,6 +260,7 @@ describe('identity', () => {
     homeWithConfig('a');
     const env = (extra: Record<string, string>) => identity({ env: { GBRAIN_HOME: '/home/alice-example', ...extra } });
     expect(cliSocketIdentityMismatch(env({ OPENAI_BASE_URL: 'http://127.0.0.1:11434/v1' }), env({ OPENAI_BASE_URL: 'https://api.openai.com/v1' }))).toBe('env OPENAI_BASE_URL');
+    expect(cliSocketIdentityMismatch(env({ GOOGLE_GENERATIVE_AI_BASE_URL: 'http://127.0.0.1:9/v1beta' }), env({}))).toBe('env GOOGLE_GENERATIVE_AI_BASE_URL');
     const callable = { OPENROUTER_API_KEY: 'k', OPENAI_API_KEY: 'k', MINIMAX_API_KEY: 'k', AZURE_OPENAI_ENDPOINT: 'https://azure.acme-example.test', AZURE_OPENAI_DEPLOYMENT: 'd' };
     for (const name of ['OLLAMA_BASE_URL', 'LMSTUDIO_BASE_URL', 'LLAMA_SERVER_BASE_URL', 'LLAMA_SERVER_RERANKER_BASE_URL', 'LITELLM_BASE_URL', 'OPENROUTER_BASE_URL',
       'ANTHROPIC_BASE_URL', 'AZURE_OPENAI_ENDPOINT', 'AZURE_OPENAI_DEPLOYMENT', 'AZURE_OPENAI_API_VERSION', 'OPENAI_ORG_ID', 'OPENAI_PROJECT', 'MINIMAX_GROUP_ID']) {
@@ -472,6 +512,54 @@ describe('serve listener', () => {
     expect(printed).toContain('env AZURE_OPENAI_API_VERSION differs');
     expect(printed).toContain('gbrain doctor --only cli_socket_refusals --json');
     expect(printed.match(/socket_identity_mismatch/g)!.length).toBe(1);
+  });
+
+  test('a serve counts from zero: opening the socket replaces an earlier serve\'s count, and an exited serve\'s count is ignored', async () => {
+    const dir = runDir();
+    const earlier = (pid: number) => writeFileSync(join(dir, REFUSALS_FILE), JSON.stringify({ v: 1, pid, started_at: new Date().toISOString(),
+      parts: { 'config contents': { count: 40, first_at: new Date().toISOString(), last_at: new Date().toISOString() } } }));
+    const exited = Bun.spawnSync(['true']).pid;
+    earlier(exited);
+    expect(readRefusals(dir)).toBeNull();
+    earlier(process.pid);
+    expect(readRefusals(dir)!.parts['config contents']!.count).toBe(40);
+    await start();
+    expect(readRefusals(dir)).toMatchObject({ pid: process.pid, parts: {} });
+  });
+
+  test('doctor names the restart when a setting changed under the serve, and the caller when its environment differs', async () => {
+    const { binding, path } = await start();
+    await exchangeCliSocket(path, request({ ...serveIdentity(), config_sha256: 'edited' }), 5_000);
+    binding!.close();
+    bindings.length = 0;
+    const doctor = () => withEnv({ GBRAIN_HOME: join(root, 'home') }, async () =>
+      (await cliSocketRefusalsEntry.run({} as never) as unknown as Array<{ status: string; message: string; fix: { actor: string; verify?: unknown } }>)[0]!);
+    const stale = await doctor();
+    expect(stale.status).toBe('warn');
+    expect(stale.message).toContain("config contents differs from the serve's (1,");
+    expect(stale.message).toContain(`Restart the serve (pid ${process.pid})`);
+    expect(stale.message).toContain('config.json was changed after the serve started');
+    expect(stale.message).not.toContain('Run the caller');
+    expect(stale.fix).toMatchObject({ actor: 'user' });
+    expect(stale.fix.verify).toBeDefined();
+  });
+
+  test('a config.json edited while the serve was starting refuses every call: the serve runs on the settings it read first', async () => {
+    const { file } = homeWithConfig('home', '{"engine":"postgres","chat_model":"provider-a:new"}');
+    const connect = async (connected: Record<string, unknown>) => {
+      const started = { kind: 'postgres', connectedDatabaseUrl: 'postgresql://alice-example@db.acme-example.test/brain' } as unknown as BrainEngine;
+      FILE_CONFIG_BY_ENGINE.set(started, connected as unknown as GBrainConfig);
+      const { binding, path } = await start({ engine: started, identity: undefined });
+      const sent = cliSocketIdentity({ config: { engine: 'postgres', database_url: 'postgresql://alice-example@db.acme-example.test/brain' }, brainId: 'host',
+        configDir: join(root, 'home', '.gbrain'), configFile: file, version: VERSION, env: process.env });
+      try { return await exchangeCliSocket(path, request(sent), 5_000); } finally { binding!.close(); }
+    };
+    await withEnv({ GBRAIN_HOME: join(root, 'home'), GBRAIN_DATABASE_URL: undefined, DATABASE_URL: undefined }, async () => {
+      const read = loadConfig()!;
+      expect(await connect({ ...read, chat_model: 'provider-a:old' })).toEqual({ reason: 'refused (identity_mismatch): config contents' });
+      expect(await connect({ ...read, skills: { resolver: { enabled: true } } })).toEqual({ frame: okFrame });
+      expect(await connect({ ...read })).toEqual({ frame: okFrame });
+    });
   });
 
   test('a client that goes away before its answer aborts the request\'s signal, and the serve logs it', async () => {

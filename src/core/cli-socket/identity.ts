@@ -3,7 +3,8 @@
  * when it binds; the CLI computes it per call and sends it in the request. The
  * serve answers only a CLI whose identity matches its own part by part
  * (`cliSocketIdentityMismatch`), so a CLI aimed at another database, another
- * GBRAIN_HOME, another brain (mount), an edited config file, a different
+ * GBRAIN_HOME, another brain (mount), a config file edited in any setting that
+ * could reach a read (HARMLESS_CONFIG_KEYS lists the rest), a different
  * read-behavior environment or another gbrain release always takes its own
  * cold path, and the refusal names the part that differed. The socket path
  * alone never decides.
@@ -45,7 +46,7 @@ export const READ_BEHAVIOR_ENV: readonly string[] = [
 /** Provider credentials: only whether each is set enters the identity. Every other provider variable (endpoints, deployments, versions, org/project/group ids) enters with its value. */
 const SECRET_PROVIDER_ENV = /(_API_KEY|_TOKEN|_SECRET)$/;
 /** Provider env names read outside the recipe registry: the Google alias and the compatibility endpoints. */
-const EXTRA_PROVIDER_ENV = ['GEMINI_API_KEY', 'OPENAI_BASE_URL', 'ANTHROPIC_BASE_URL'];
+const EXTRA_PROVIDER_ENV = ['GEMINI_API_KEY', 'OPENAI_BASE_URL', 'ANTHROPIC_BASE_URL', 'GOOGLE_GENERATIVE_AI_BASE_URL'];
 /**
  * Connection-string parameters that can change what a statement sees
  * (`options` carries `-c search_path=...`, roles and the like). Every other
@@ -62,8 +63,35 @@ const BEHAVIOR_URL_PARAMS = new Set(['options']);
  */
 const POOLER_HOST = /(^|\.)pooler\.supabase\.com$/i;
 
+/**
+ * Top-level config.json settings that no socket read uses: they cannot change which brain is read, what a read answers
+ * or where its text goes, so editing one while a serve runs refuses nothing. Everything else, a setting this list has
+ * never heard of included, refuses until the serve restarts. Add a name only when no code that search, query, get,
+ * recall or the AI gateway runs reads it.
+ */
+export const HARMLESS_CONFIG_KEYS: ReadonlySet<string> = new Set([
+  'skills', // skill resolver, pins and follow settings: hook lanes, setup, skill commands
+  'self_upgrade', 'autopilot', 'minions', 'backup', 'doctor', 'migrate', 'google', // upgrade state, daemons, checks and the token socket
+  'push', 'hooks', 'secrets', 'persistence', // publishing, session hooks, write screening and the write wait
+  'protocol_installed_at',
+]);
+
+/** The settings of `config` a read could use, as text: a harmless edit, or one that only moves whitespace, leaves it the same. */
+function readSettings(config: object, ignore: ReadonlySet<string> = HARMLESS_CONFIG_KEYS): string {
+  return JSON.stringify(Object.entries(config).filter(([key, value]) => value !== undefined && !ignore.has(key)));
+}
+
+/** Set from the merged config into the serve's environment at connect (db-plane-config.ts), so a later loadConfig() reads them back; the identity compares them as env. */
+const ENV_STASHED_CONFIG_KEYS = ['embedding_multimodal', 'embedding_image_ocr', 'embedding_image_ocr_model'];
+
+/** True when `now` (loadConfig() as the socket opens) no longer holds the read settings `connected` had when the serve connected with it. */
+export function readSettingsChanged(connected: GBrainConfig, now: GBrainConfig | null): boolean {
+  const ignore = new Set([...HARMLESS_CONFIG_KEYS, ...ENV_STASHED_CONFIG_KEYS]);
+  return readSettings(connected, ignore) !== readSettings(now ?? {}, ignore);
+}
+
 let providerEnvNames: string[] | undefined;
-function providerEnv(): string[] {
+export function providerEnv(): string[] {
   providerEnvNames ??= [...new Set([
     ...listRecipes().flatMap(recipe => [...(recipe.auth_env?.required ?? []), ...(recipe.auth_env?.optional ?? [])]),
     ...EXTRA_PROVIDER_ENV,
@@ -148,8 +176,9 @@ function readConfigFile(path: string): { digest: string; config: GBrainConfig | 
   let text: string;
   try { text = readFileSync(path, 'utf8'); } catch { return { digest: 'absent', config: null }; }
   let config: GBrainConfig | null = null;
-  try { const parsed: unknown = JSON.parse(text); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) config = parsed as GBrainConfig; } catch { /* the digest still compares it */ }
-  return { digest: sha256(text), config };
+  // A file that is no JSON object is compared byte for byte.
+  try { const parsed: unknown = JSON.parse(text); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) config = parsed as GBrainConfig; } catch { /* compared byte for byte */ }
+  return { digest: sha256(config ? readSettings(config) : text), config };
 }
 
 export interface CliSocketIdentityInput {
@@ -170,11 +199,12 @@ export interface CliSocketIdentity {
   database: DatabaseTarget | null;
   config_dir: string;
   config_file: string;
+  /** SHA-256 of the config file's read settings (every key but HARMLESS_CONFIG_KEYS). */
   config_sha256: string;
   env: BehaviorEnv;
 }
 
-/** The brain id, the database target, the config home and file (realpath and content), the read-behavior env and the gbrain version. */
+/** The brain id, the database target, the config home and file (realpath and read settings), the read-behavior env and the gbrain version. */
 export function cliSocketIdentity(input: CliSocketIdentityInput): CliSocketIdentity {
   const file = readConfigFile(input.configFile);
   return {

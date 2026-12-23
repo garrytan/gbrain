@@ -236,6 +236,25 @@ describe.skipIf(!DATABASE_URL)('warm CLI socket (postgres)', () => {
     rmSync(otherHome, { recursive: true, force: true });
   }, 90_000);
 
+  test('a harmless settings change under a running serve (the skill resolver, upgrade state) refuses nothing: every read stays warm', async () => {
+    const original = readFileSync(configFile, 'utf8');
+    try {
+      const set = await cli(['config', 'set', 'skills.resolver.top_k', '7']);
+      expect({ exitCode: set.exitCode, file: JSON.parse(readFileSync(configFile, 'utf8')).skills }).toEqual({ exitCode: 0, file: { resolver: { top_k: 7 } } });
+      writeFileSync(configFile, JSON.stringify({ ...JSON.parse(readFileSync(configFile, 'utf8')), self_upgrade: { last_check_ts: 1 } }, null, 2));
+      for (const name of ['search', 'query', 'get', 'recall --query']) {
+        const trace = traceFile();
+        const own = await cli(READS[name]!, { GBRAIN_CLI_SOCKET: '0' });
+        const run = await cli(READS[name]!, { GBRAIN_DEBUG: '1', GBRAIN_SQL_TRACE: trace });
+        expect(run.stderr, name).not.toContain('[cli-socket] cold path');
+        expect(roundTrips(trace), name).toBe(0);
+        expect({ stdout: run.stdout, exitCode: run.exitCode }, name).toEqual({ stdout: own.stdout, exitCode: 0 });
+      }
+    } finally {
+      writeFileSync(configFile, original);
+    }
+  }, 90_000);
+
   test('a CLI whose behavior env differs from the serve\'s (GBRAIN_* settings, provider keys present, a provider endpoint value) is refused and falls back', async () => {
     const extras: Array<[Record<string, string>, string]> = [[{ GBRAIN_CONTRIBUTOR_MODE: '1' }, 'env GBRAIN_CONTRIBUTOR_MODE'], [{ VOYAGE_API_KEY: 'synthetic-fixture-value' }, 'provider key VOYAGE_API_KEY'],
       [{ LMSTUDIO_BASE_URL: 'https://lmstudio.acme-example.test/v1' }, 'env LMSTUDIO_BASE_URL']];
@@ -299,6 +318,61 @@ describe.skipIf(!DATABASE_URL)('warm CLI socket (postgres)', () => {
     expect(warmB.stderr).not.toContain('[cli-socket] cold path');
     expect({ stdout: warmB.stdout, exitCode: warmB.exitCode }).toEqual({ stdout: coldB.stdout, exitCode: coldB.exitCode });
   }, 90_000);
+
+  test('gbrain config set of a model is never answered with the model the serve started with; doctor names the restart, and a restart answers warm with a fresh count', async () => {
+    const prompts: string[] = [];
+    const provider = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(req) {
+      const body = await req.json() as { model: string; input?: unknown };
+      if (req.url.endsWith('/embeddings')) return Response.json({ object: 'list', model: body.model, data: [{ object: 'embedding', index: 0, embedding: Array.from({ length: 1024 }, (_, i) => i === 0 ? 1 : 0) }], usage: { prompt_tokens: 1, total_tokens: 1 } });
+      prompts.push(body.model);
+      return Response.json({ id: 'x', object: 'chat.completion', created: 1, model: body.model, choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '{"queries":["a variant","b variant"]}' } }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+    } });
+    const original = readFileSync(configFile, 'utf8');
+    const lane = { LITELLM_BASE_URL: `http://127.0.0.1:${provider.port}/v1` };
+    const ask = (words: string) => cli(['query', `${WORD} ${words} synthetic page`, '--expand', 'true'], { ...lane, GBRAIN_DEBUG: '1' });
+    const start = async () => {
+      serve = await startServe(['--cli-socket'], lane);
+      for (let i = 0; i < 120 && !serveLog.includes('cli-socket: listening'); i++) await Bun.sleep(250);
+    };
+    const doctor = async () => {
+      const run = await cli(['doctor', '--only', 'cli_socket_refusals', '--json'], lane);
+      return (JSON.parse(run.stdout).checks as Array<{ name: string; status: string; message: string }>).find(check => check.name === 'cli_socket_refusals')!;
+    };
+    try {
+      await stopServe();
+      writeFileSync(configFile, JSON.stringify({ ...JSON.parse(original), embedding_model: 'litellm:embed-example', embedding_dimensions: 1024 }));
+      expect((await cli(['config', 'set', 'models.expansion', 'litellm:model-old'], lane)).exitCode).toBe(0);
+      await start();
+      const before = await ask('first');
+      expect(before.stderr).toContain('[cli-socket] warm: query');
+      expect(prompts.splice(0)).toEqual(['model-old']);
+
+      expect((await cli(['config', 'set', 'models.expansion', 'litellm:model-new'], lane)).exitCode).toBe(0);
+      const after = await ask('second');
+      expect(after.stderr).toContain('[cli-socket] cold path: refused (identity_mismatch): model settings');
+      expect(after.stdout).toContain('[socket_identity_mismatch]');
+      expect(prompts.splice(0)).toEqual(['model-new']);
+      await Bun.sleep(5_500);
+      const stale = await doctor();
+      expect(stale.status).toBe('warn');
+      expect(stale.message).toContain("model settings differs from the serve's (1,");
+      expect(stale.message).toContain(`Restart the serve (pid ${serve!.pid})`);
+
+      await stopServe();
+      await start();
+      expect((await doctor()).status).toBe('ok');
+      const restarted = await ask('third');
+      expect(restarted.stderr).toContain('[cli-socket] warm: query');
+      expect(prompts.splice(0)).toEqual(['model-new']);
+    } finally {
+      await stopServe();
+      writeFileSync(configFile, original);
+      await cli(['config', 'unset', 'models.expansion']);
+      await provider.stop(true);
+      serve = await startServe(['--cli-socket']);
+      for (let i = 0; i < 120 && !serveLog.includes('cli-socket: listening'); i++) await Bun.sleep(250);
+    }
+  }, 180_000);
 
   test('a killed serve leaves a stale socket that falls back silently', async () => {
     await stopServe('SIGKILL');
