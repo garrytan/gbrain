@@ -12,6 +12,7 @@ import type {
   LibraryManifestObject,
   LibraryObjectFraming,
   LibraryProvenanceDefaults,
+  LibraryUncertainItem,
 } from './types.ts';
 
 const HOST_LEAK_PATTERNS: readonly { name: string; re: RegExp }[] = [
@@ -150,6 +151,7 @@ export function synthesizeManifestFromObjects(input: {
   provenanceDefaults: LibraryProvenanceDefaults;
   objects: LibraryManifestObject[];
   inventoryComplete?: boolean;
+  uncertainItems?: LibraryUncertainItem[];
 }): LibraryManifest {
   const sortedObjects = [...input.objects].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   return validateLibraryManifest({
@@ -164,6 +166,7 @@ export function synthesizeManifestFromObjects(input: {
       coverage_note: input.inventoryComplete
         ? 'Inventory declared complete.'
         : 'Manifest synthesized during manifest-free read-only indexing; coverage outside indexed files is undeclared.',
+      ...(input.uncertainItems?.length ? { uncertain_items: input.uncertainItems } : {}),
     },
     objects: sortedObjects,
   });
