@@ -472,6 +472,17 @@ final class ContactsHarness {
         }
     }
 
+    @Test func aTokenForOneMachineReadsFromThatMachineOnly() {
+        let fixture = Fixture.standard()
+        let bound = TokenGrant(name: "server", verifier: Token.verifier(fromHex: Token.hexDigest(token))!, scopes: [SourceCatalog.readScope("imessage")], onlyFrom: tailnetPeer)
+        let router = Router(settings: RouterSettings(listener: .tailnet(allowed: [tailnetPeer, strangerPeer]), liveGrants: { [bound] }, liveEnabled: { ["imessage"] },
+                                                     sources: [IMessageSource(dbPath: fixture.path)], version: "test", tailnetReads: ["/v1/imessage/threads"]),
+                            localAddresses: { [macTailnet] })
+        let ask = request("/v1/imessage/threads", auth: "Bearer \(token)", host: tailnetHost)
+        #expect(send(router, ask, peer: tailnetPeer).response.status == 200)
+        #expect(code(send(router, ask, peer: strangerPeer)) == "unauthorized")
+    }
+
     @Test func setupAsksOnceAndOnlyWhenUndecided() {
         let h = ContactsHarness()
         h.store.current = .notDetermined

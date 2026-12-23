@@ -66,9 +66,13 @@ public struct SendSetup {
         var config = loadConfig()
         let notAnswering = "\(HelperIdentity.appName) isn't answering on 127.0.0.1:\(config.port). Start it, then run send-setup again."
         if config.send?.enabled != true {
-            guard case .answered(200, _) = post(["action": "off"], Self.offWait) else {
+            guard case .answered(let status, let body) = post(["action": "off"], Self.offWait) else {
                 unlock()
                 return SendSetupResult(out: [], err: notAnswering, code: 69)
+            }
+            guard status == 200 else {
+                unlock()
+                return SendSetupResult(out: [String(decoding: body, as: UTF8.self)], err: nil, code: 1)
             }
         }
         config.send = SendSetting(enabled: true)

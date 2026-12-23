@@ -6,11 +6,11 @@
 #     attachment folder and keychain item
 #   - GBrain Helper's files and keychain item stay as they were, also when the second app claims to be GBrain Helper
 #   - an app that forgets to name itself, or does it too late, stops before it writes anything
-# It installs GBrain Helper and changes the default keychain, so it refuses to run anywhere else.
+# It installs GBrain Helper and replaces the login keychain, so it refuses to run anywhere else.
 set -euo pipefail
 
 [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && [ "$(id -un)" = runner ] || {
-  echo "second-app-e2e.sh installs GBrain Helper and changes the default keychain, so it runs only on a throwaway GitHub runner." >&2
+  echo "second-app-e2e.sh installs GBrain Helper and replaces the login keychain, so it runs only on a throwaway GitHub runner." >&2
   exit 1
 }
 
@@ -43,16 +43,18 @@ files() {
   find "$support" "$HOME/Library/Caches/io.gbrain.apple-helper.attachments" 2>/dev/null | sort
 }
 
-# A keychain with a known password, so the owner's answer to macOS can be given without a dialog.
+# A new login keychain with a known password, so the owner's answer to macOS can be given without a dialog. macOS ties items to
+# one build only in the login keychain, so a keychain by another name wouldn't show whether an update can still read them.
 password=made-up
-keychain="$work/owner.keychain-db"
-old_default="$(security default-keychain -d user | sed -e 's/^ *"//' -e 's/"$//')"
-trap 'security default-keychain -d user -s "$old_default"; security delete-keychain "$keychain"' EXIT
+keychain="$HOME/Library/Keychains/login.keychain-db"
+[ -f "$keychain" ] || die "there is no login keychain here"
+new_login() { security default-keychain -d user -s "$keychain" && security list-keychains -d user -s "$keychain"; }
+trap 'mv -f "$work/login.keychain-db" "$keychain" && new_login' EXIT
+mv "$keychain" "$work/login.keychain-db"
 security create-keychain -p "$password" "$keychain"
+new_login
 security set-keychain-settings "$keychain"
 security unlock-keychain -p "$password" "$keychain"
-security list-keychains -d user -s "$keychain" "$old_default"
-security default-keychain -d user -s "$keychain"
 
 step "GBrain Helper from before ($before), with send keys"
 [ -z "$(item io.gbrain.apple-helper)" ] || die "there is already a send-keys item here; nothing was changed"
@@ -66,6 +68,7 @@ identity="$(designated)"
 restart
 keeps_its_keys "by the earlier helper"
 [ -n "$(item io.gbrain.apple-helper)" ] || die "the earlier helper saved no send keys"
+security dump-keychain -a "$keychain" | grep -q 'description: cdhash:' || die "macOS didn't tie the send keys to the earlier build, so the update below would prove nothing"
 
 step "the update, with nobody at the Mac"
 item io.gbrain.apple-helper >"$work/item"
@@ -108,6 +111,11 @@ for way in forgets-its-name names-itself-late; do
   if "$app" "$way" >"$work/out" 2>&1; then cat "$work/out"; die "an app that $way kept running"; fi
   grep -q 'HelperIdentity.use' "$work/out" || { cat "$work/out"; die "an app that $way doesn't say why it stopped"; }
   untouched "$way"
+done
+for copy in "$program" "$second/Contents/Helpers/gbrain-attachment-reader"; do
+  if "$copy" forgets-its-name >"$work/out" 2>&1; then cat "$work/out"; die "$copy kept running without a name"; fi
+  grep -q 'HelperIdentity.use' "$work/out" || { cat "$work/out"; die "$copy doesn't say why it stopped"; }
+  untouched "$(basename "$copy") without a name"
 done
 for path in "${own[@]}"; do [ ! -e "$path" ] || die "$path was there before the second app ran"; done
 "$app" run

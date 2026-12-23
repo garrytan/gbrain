@@ -118,6 +118,7 @@ public final class Router {
                 guard grant.onlyFrom == peer else { return fail(.attachmentsNotAllowedFromHere) }
                 return read(request, attachments: attachments, grant: grant, route: route, requestId: requestId)
             }
+            guard grant.onlyFrom == nil || grant.onlyFrom == peer else { return fail(.unauthorized) }
             guard let source else { return fail(.notFound) }
             return read(request, from: source, grant: grant, route: route, requestId: requestId)
         }

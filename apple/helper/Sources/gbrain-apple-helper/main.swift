@@ -4,6 +4,7 @@ import Foundation
 import HelperCore
 import ServiceManagement
 
+HelperIdentity.use(appName: "GBrain Helper", bundleId: "io.gbrain.apple-helper", executable: "gbrain-apple-helper")
 let arguments = Array(CommandLine.arguments.dropFirst())
 let name = HelperIdentity.executable
 let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
