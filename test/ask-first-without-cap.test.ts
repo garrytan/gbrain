@@ -181,12 +181,10 @@ describe('gbrain onboard --auto and MCP run_onboard', () => {
     expect(await op.handler(ctx(), { mode: 'auto', target_score: 0, yes: true })).toMatchObject({ approved_max_usd: 0.25 });
   }, 120_000);
 
-  /** With a page to embed and an ask amount of 0 the plan has something to ask about. */
+  /** With a page to embed the plan has a paid step to ask about. */
   const somethingToAsk = async () => {
     await importFromContent(engine, 'notes/ask', '---\ntype: note\ntitle: Ask\n---\n# Ask\n\nA synthetic paragraph.\n', { noEmbed: true });
-    await engine.setConfig('sync.cost_gate_min_usd', '0');
   };
-  afterEach(async () => { await engine.unsetConfig('sync.cost_gate_min_usd'); });
 
   test('without a yes or an amount nothing starts, and the refusal names both', async () => {
     await somethingToAsk();

@@ -25,12 +25,12 @@ import { computeRemediationPlan, runRemediation } from '../core/remediation/inde
 import { runAllOnboardChecks } from '../core/onboard/checks.ts';
 import { buildOnboardReport, renderHuman } from '../core/onboard/render.ts';
 import { isConsentRefusal, parseConsentFlags, requireConsent } from '../core/consent.ts';
-import { askAboveFor, askAboveReason, STOP_ASKING_HINT } from '../core/ask-above.ts';
+import { askAboveFor } from '../core/ask-above.ts';
 import { formatUsdAmount } from '../core/budget/format-usd.ts';
 import { isManualOnlyStep } from '../core/remediation/manual-only.ts';
 import type { RemediationPlan } from '../core/remediation/types.ts';
 import { unpricedPlan } from '../core/unpriced-work.ts';
-import { embedOnlyEstimateUsd } from './doctor/remediate-consent.ts';
+import { planIsFree } from './doctor/remediate-consent.ts';
 import { CapFlagError, mergeCapFlag, parseCapFlag, type CapFlag } from '../core/budget/cap-flag.ts';
 
 function parseInt10(args: string[], flag: string): number | null {
@@ -233,15 +233,11 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
   if (result.budget_exhausted || anyFailed) process.exit(1);
 }
 
-/**
- * The yes `--auto` needs when no cap was given; an approved run has no limit. Exits 2 without one. No question when
- * embedding is the plan's only paid work and its estimate is at or below `sync.cost_gate_min_usd`.
- */
+/** The yes `--auto` needs when no cap was given and a step can spend; an approved run has no limit. Exits 2 without one. */
 async function approveOnboardRun(engine: BrainEngine, args: string[], plan: RemediationPlan): Promise<void> {
   const unpriced = await unpricedPlan(engine, plan);
-  const embedOnly = await embedOnlyEstimateUsd(engine, plan);
-  const askAbove = embedOnly === undefined ? undefined : await askAboveFor(engine);
-  const est = unpriced ? null : embedOnly !== undefined ? embedOnly : plan.plan.reduce((sum, step) => sum + (isManualOnlyStep(step) ? 0 : step.est_usd_cost ?? 0), 0);
+  const free = await planIsFree(plan);
+  const est = free ? 0 : unpriced ? null : plan.plan.reduce((sum, step) => sum + (isManualOnlyStep(step) ? 0 : step.est_usd_cost ?? 0), 0);
   const cost = est === null ? `whose cost is unknown. ${unpriced ?? 'GBrain has no price for a model it uses.'}` : `estimated at ${formatUsdAmount(est)}.`;
   const running = `[onboard] ${parseConsentFlags(args).yes ? '--yes: ' : ''}running the plan, ${cost} No limit is set. Set one with --max-usd N.\n`;
   try {
@@ -250,17 +246,15 @@ async function approveOnboardRun(engine: BrainEngine, args: string[], plan: Reme
       why: 'Its steps can send text to the configured model providers and cost money.', risk: 'Spends money with the configured providers.',
       user_message: `Run the plan's steps, ${cost} See them first with gbrain onboard --check. Run them now?`,
       argv: ['gbrain', 'onboard', ...args], est_usd: est, args,
-    }, { preapprovals: {}, ...(askAbove ? { askAbove } : {}) });
+    }, { preapprovals: {}, ...(free ? { askAbove: await askAboveFor(engine) } : {}) });
   } catch (e) {
     if (!isConsentRefusal(e)) throw e;
     process.stderr.write(
       `gbrain onboard --auto needs --yes or --max-usd N, because its steps can spend money (${est === null ? 'unknown price' : `estimated at ${formatUsdAmount(est)}`}). Nothing ran.\n` +
-      (askAbove ? `${askAboveReason(askAbove.usd)}\n` : '') +
       `See the plan and its estimate first: gbrain onboard --check\n` +
       `Then run it: gbrain onboard --auto --yes\n` +
       `Or set the amount yourself: gbrain onboard --auto --max-usd 5\n` +
-      `Or pass --max-usd off / set spend.posture=tokenmax to run uncapped. docs: docs/operations/spend-controls.md\n` +
-      (askAbove ? `${STOP_ASKING_HINT}\n` : ''),
+      `Or pass --max-usd off / set spend.posture=tokenmax to run uncapped. docs: docs/operations/spend-controls.md\n`,
     );
     process.exit(2);
   }

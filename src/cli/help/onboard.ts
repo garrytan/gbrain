@@ -11,7 +11,7 @@ export const help: CliHelpSpec = {
   ].join('\n'),
   flags: [
     { name: '--check', type: 'boolean', desc: 'Print the plan; submit nothing (the default mode).' },
-    { name: '--auto', type: 'boolean', desc: 'Run the plan\'s job steps (asks first, or without a terminal needs --yes or --max-usd, unless embedding is all it pays for and stays at or below sync.cost_gate_min_usd). Manual-only steps (pack upgrade, takes bootstrap) never run; their commands are printed.', consent: ['paid'] },
+    { name: '--auto', type: 'boolean', desc: 'Run the plan\'s job steps (asks before paid work, or without a terminal then needs --yes or --max-usd). Manual-only steps (pack upgrade, takes bootstrap) never run; their commands are printed.', consent: ['paid'] },
     { name: '--max-usd', type: 'string', desc: 'USD cap for --auto, or off / unlimited / none to run uncapped (spend still ledgered).', consent: ['paid'] },
     { name: '--target-score', type: 'number', desc: 'Brain score the plan aims for (default 90).' },
     { name: '--explain', type: 'boolean', desc: 'With --check: per-cluster narrative for an available schema-pack upgrade.' },

@@ -172,14 +172,14 @@ describe('agent contract v1 goldens', () => {
       effects: ['paid'],
       actor: 'agent',
       what: 'doctor --remediate',
-      why: 'Remediation re-embeds 240 stale pages through the configured provider.',
-      risk: 'Spends about $0.80 on embedding calls; no data is deleted.',
-      user_message: 'Fixing your brain\'s health will cost about $0.80 in embedding calls. OK to proceed?',
-      argv: ['gbrain', 'doctor', '--remediate'],
+      why: 'Remediation re-embeds 120 stale pages through the configured provider.',
+      risk: 'Spends up to the cap on embedding calls; no data is deleted.',
+      user_message: 'Fixing your brain\'s health will cost about $0.40 in embedding calls. OK to proceed?',
+      argv: ['gbrain', 'doctor', '--remediate', '--max-usd', '0.60'],
       preview_argv: ['gbrain', 'doctor', '--remediation-plan', '--json'],
-      est_usd: 0.8,
+      est_usd: 0.4,
       args: ['--remediate'],
-    }, cli, { usd: 0.5 }));
+    }, cli));
   });
 
   test('notice block text', () => {

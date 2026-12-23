@@ -105,7 +105,7 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     const argv = ['gbrain', 'jobs', ...args.filter(a => a !== '--yes')];
     try {
       const auth = await requireEmbedBackfillConsent(engine, {
-        command: 'jobs submit', argv, preview_argv: [...argv, '--dry-run'], args,
+        command: 'jobs submit', argv, preview_argv: [...argv, '--dry-run'], args, queued: true,
         scope: { all: !!data.all, ...(typeof data.sourceId === 'string' ? { sourceId: data.sourceId } : {}), unestimated: Array.isArray(data.slugs) || typeof data.slug === 'string', noImages: true, includeNullSignature: !!data.includeNullSignature },
       });
       if (auth?.cap_source === 'user' && Number.isFinite(auth.cap_usd)) spendAuthorization = jobSpendAuthorization(auth, { command: `jobs submit ${name}`, of: 1, argv });

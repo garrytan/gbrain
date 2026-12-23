@@ -1501,7 +1501,6 @@ src/core/persistence/sync-movement.ts#startMovementWatch>tick	catch_empty	1
 src/core/persistence/sync-page-fault.ts#headCommittedBytes	catch_empty	2
 src/core/persistence/sync-pass-apply.ts#passOriginConflict	promise_catch_empty	1
 src/core/persistence/sync-pass-confirm.ts#proveConfirm	promise_catch_empty	1
-src/core/persistence/sync-pass-episode.ts#passCostDecision	promise_catch_empty	1
 src/core/persistence/sync-pass-run.ts#pinPass	promise_catch_empty	2
 src/core/persistence/sync-pass-run.ts#retireLegacyCursors	promise_catch_empty	1
 src/core/persistence/sync-pass.ts#readLevelSettings	promise_catch_empty	1

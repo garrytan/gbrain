@@ -1,8 +1,9 @@
 /**
  * The one amount above which GBrain asks before it embeds: `sync.cost_gate_min_usd` (DB plane, default $0.50).
- * `gbrain sync`, `embed`, `jobs submit embed*`, `features --auto-fix`, `doctor --remediate` and `onboard --auto`
- * share it. `0` asks for every paid run, `off` never asks. It is a question, not a limit: nothing here stops a run
- * that has started. An estimate that is unknown counts as above the amount unless it is `off`.
+ * It counts for runs that start at once in this process: `gbrain sync`, `gbrain embed --stale` and
+ * `features --auto-fix`. A queued job embeds what waits when a worker takes it, so it always asks.
+ * `0` asks for every paid run, `off` never asks. It is a question, not a limit: nothing here stops a run that has
+ * started to embed. An estimate that is unknown counts as above the amount unless it is `off`.
  */
 import type { BrainEngine } from './engine.ts';
 import { formatUsdAmount } from './budget/format-usd.ts';
@@ -63,7 +64,7 @@ export async function askToSpend(question: string, opts: AskToSpendOpts = {}): P
     const note = opts.note ?? ((line: string) => { process.stderr.write(`${line}\n`); });
     try {
       await opts.stopAsking();
-      note(`[consent] Saved ${ASK_ABOVE_KEY} = off: GBrain no longer asks before it embeds. Ask again: gbrain config unset ${ASK_ABOVE_KEY}`);
+      note(`[consent] Saved ${ASK_ABOVE_KEY} = off: gbrain sync and gbrain embed --stale no longer ask. Ask again: gbrain config unset ${ASK_ABOVE_KEY}`);
     } catch (e) {
       note(`[consent] This run goes ahead, but "don't ask again" could not be saved (${e instanceof Error ? e.message : String(e)}). Try: ${STOP_ASKING}`);
     }

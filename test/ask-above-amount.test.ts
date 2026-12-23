@@ -3,7 +3,7 @@
  *
  * 1. Protects: an embedding run at or below the amount starts without a question; above it, or without a price, it asks,
  *    and with nobody there it stops and names the setting. A model change counts: every vector it re-embeds is in the
- *    estimate, so re-embedding a whole brain still asks. `--all`, held pages and other paid steps always ask.
+ *    estimate, so re-embedding a whole brain still asks. `--all`, held pages, queued jobs and paid plans always ask.
  * 2. Fails when the estimate leaves out what `--stale` really embeds, when an unknown price counts as cheap, or when
  *    "don't ask again" is not saved.
  * 3. consent.test.ts pins the consent matrix without the amount; sync-cost-gate.serial.test.ts pins sync without a terminal.
@@ -14,7 +14,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { run as runEmbedCli } from '../src/cli/commands/embed.ts';
-import { embedOnlyEstimateUsd, remediateConsent, remediateFlags } from '../src/commands/doctor/remediate-consent.ts';
+import { planIsFree, remediateConsent, remediateFlags } from '../src/commands/doctor/remediate-consent.ts';
+import { runFeatures } from '../src/commands/features.ts';
 import { runJobs } from '../src/commands/jobs.ts';
 import { runOnboard } from '../src/commands/onboard.ts';
 import { agentContractCheck } from '../src/commands/doctor/checks/agent-contract.ts';
@@ -25,8 +26,6 @@ import { isConsentRefusal, requireConsent, type ConsentEnv, type ConsentRefusal,
 import { estimateEmbedBackfillUsd } from '../src/core/embed-consent.ts';
 import { currentEmbeddingSignature } from '../src/core/embedding.ts';
 import { importFromContent } from '../src/core/import-file.ts';
-import { jobSpendAuthorization } from '../src/core/minions/spend-authorization.ts';
-import { parseSpendAuthorization } from '../src/core/minions/spend-record.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { makeRemediationStep } from '../src/core/remediation-step.ts';
 import type { RemediationPlan } from '../src/core/remediation/types.ts';
@@ -149,13 +148,6 @@ describe('the amount', () => {
     expect(await ask(paid(0.01, { args: ['--max-usd', '1,50'] }))).toBe('asks');
     expect(await ask(paid(0.01), { askAbove: undefined })).toBe('asks');
   });
-
-  test('a queued job stores no approval a gbrain without this amount would refuse to run', async () => {
-    const auth = await requireConsent(paid(0.1), await env());
-    const record = jobSpendAuthorization(auth, { command: 'embed', of: 1 });
-    expect(record).not.toHaveProperty('via');
-    expect(parseSpendAuthorization(JSON.stringify(record))).toMatchObject({ kind: 'authorized', cap_usd: null, uncapped: true });
-  });
 });
 
 describe('the question', () => {
@@ -201,14 +193,14 @@ describe('the question', () => {
     const tty = [process.stdin.isTTY, process.stdout.isTTY];
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-ask-above-sync-'));
     await Bun.write(join(dir, 'a.md'), '# A\n\nSome text to embed.\n');
-    const gate = async (text: string | null) => {
+    const gate = async (text: string | null, agent = false) => {
       let action = '';
       const { text: printed } = await outcome(async () => {
         process.stdin.isTTY = process.stdout.isTTY = true;
-        action = (await runInlineCostGate(engine, {
+        action = await withEnv({ GBRAIN_NON_INTERACTIVE: undefined, ...(agent ? { GBRAIN_INTERACTIVE: undefined, CI: 'true' } : { GBRAIN_INTERACTIVE: '1' }) }, async () => (await runInlineCostGate(engine, {
           sources: [{ local_path: dir, config: {}, last_commit: null, chunker_version: null }], mode: 'inline', dryRun: false, jsonOut: false, yesFlag: false, full: false,
           label: 'sync', workerSurface: { status: 'no_worker_surface' } as never, autoSubmitEnabled: true, readLine: answer(text).readLine,
-        })).action;
+        })).action);
       });
       return { action, printed };
     };
@@ -217,6 +209,7 @@ describe('the question', () => {
       const silent = await gate(null);
       expect(silent.action).toBe('stop');
       expect(silent.printed).toContain(`gbrain config set ${ASK_ABOVE_KEY} off`);
+      expect((await gate(null, true)).action).toBe('proceed');
       expect((await gate('a')).action).toBe('proceed');
       expect(await engine.getConfig(ASK_ABOVE_KEY)).toBe('off');
     } finally {
@@ -263,13 +256,63 @@ describe('gbrain embed', () => {
     expect(embedCalls).toBe(0);
   });
 
-  test('jobs submit embed follows the amount, and "all" asks however it is written', async () => {
-    const submit = (params: string) => outcome(() => runJobs(engine, ['submit', 'embed', '--follow', '--params', params]));
-    const jobs = async () => (await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM minion_jobs WHERE name = 'embed'"))[0]!.n;
-    expect((await submit('{"all":1}')).exit).toBe('3');
-    expect(await jobs()).toBe(0);
-    expect(await submit('{"stale":true}')).toMatchObject({ exit: '0' });
-    expect(await jobs()).toBe(1);
+  test('the estimate counts takes without a vector and a long page that has no chunks yet', async () => {
+    await engine.executeRaw(`UPDATE content_chunks SET embedding = ('[' || array_to_string(array_fill(0.01, ARRAY[${DIMS}]), ',') || ']')::vector`);
+    expect(await estimateEmbedBackfillUsd(engine, {})).toBe(0);
+    await engine.executeRaw(`INSERT INTO takes (page_id, row_num, claim, kind, holder) SELECT id, 1, repeat('a claim ', 25000), 'take', 'world' FROM pages`);
+    expect(await estimateEmbedBackfillUsd(engine, {})).toBeGreaterThan(TINY_USD);
+    await engine.setConfig(ASK_ABOVE_KEY, String(TINY_USD));
+    expect((await embed('--stale')).exit).toBe('3');
+    expect(embedCalls).toBe(0);
+    await engine.executeRaw('DELETE FROM takes');
+    expect(await estimateEmbedBackfillUsd(engine, {})).toBe(0);
+    await engine.executeRaw('DELETE FROM content_chunks');
+    await engine.executeRaw(`UPDATE pages SET body_bytes = 2000000`);
+    expect(await estimateEmbedBackfillUsd(engine, {})).toBeGreaterThan(0.01);
+  });
+
+  /** Text changed under its vectors: the plan sees nothing to embed, the run finds it. */
+  async function changedUnderItsVectors() {
+    await embeddedWithOldModel();
+    await engine.executeRaw(`UPDATE content_chunks SET model = 'text-embedding-3-small', embedded_at = now(), embedded_text_hash = md5('older')`);
+    await engine.executeRaw(`UPDATE pages SET embedding_signature = $1`, [currentEmbeddingSignature()]);
+    expect(await estimateEmbedBackfillUsd(engine, {})).toBe(0);
+  }
+
+  test('a run that finds more than it first counted asks before it sends anything', async () => {
+    await changedUnderItsVectors();
+    const r = await embed('--stale');
+    expect(r.exit).toBe('3');
+    expect(r.text).toContain('More text needs embedding than first counted');
+    expect(r.text).toContain(ASK_ABOVE_KEY);
+    expect(embedCalls).toBe(0);
+    expect((await embed('--stale', '--yes')).exit).toBe('0');
+    expect(embedCalls).toBeGreaterThan(0);
+  }, 60_000);
+
+  test('features --auto-fix stops there too', async () => {
+    await importFromContent(engine, 'notes/two', '---\ntype: note\ntitle: Two\n---\n# Two\n\nAnother synthetic paragraph.\n', { noEmbed: true });
+    await engine.executeRaw(`UPDATE content_chunks SET embedding = ('[' || array_to_string(array_fill(0.01, ARRAY[${DIMS}]), ',') || ']')::vector, chunk_text = repeat('a ', 100000),
+      model = 'text-embedding-3-small', embedded_at = now(), embedded_text_hash = md5('older') WHERE page_id = (SELECT id FROM pages WHERE slug = 'notes/one')`);
+    await engine.executeRaw(`UPDATE pages SET embedding_signature = $1`, [currentEmbeddingSignature()]);
+    await engine.setConfig(ASK_ABOVE_KEY, String(TINY_USD));
+    const r = await outcome(() => runFeatures(engine, ['--auto-fix', '--json']));
+    expect(r.text).toContain('More text needs embedding than first counted');
+    expect(embedCalls).toBe(0);
+  }, 60_000);
+
+  test('an option after -- is refused, so nothing runs that the estimate left out', async () => {
+    await embeddedWithOldModel();
+    await expect(embed('--stale', '--', '--include-null-signature')).rejects.toMatchObject({ code: 'invalid_params' });
+    expect(embedCalls).toBe(0);
+  });
+
+  test('a queued run always asks: it embeds what waits when a worker takes it', async () => {
+    await engine.setConfig(ASK_ABOVE_KEY, 'off');
+    for (const params of ['{"stale":true}', '{"all":1}']) {
+      expect((await outcome(() => runJobs(engine, ['submit', 'embed', '--params', params]))).exit).toBe('3');
+    }
+    expect(await engine.executeRaw('SELECT id FROM minion_jobs')).toEqual([]);
   });
 });
 
@@ -279,45 +322,31 @@ describe('doctor --remediate and onboard --auto', () => {
     brain_score_current: 50, est_total_seconds: 1, est_total_usd_cost: steps.reduce((sum, s) => sum + (s.est_usd_cost ?? 0), 0), plan: steps.map((s, i) => ({ step: i + 1, ...s })),
   }) as unknown as RemediationPlan;
 
-  test('only embedding counts as cheap work; any other paid step asks', async () => {
-    expect(await embedOnlyEstimateUsd(engine, plan(step('embed', 0.02), step('backlinks')))).toBe(0.02);
-    expect(await embedOnlyEstimateUsd(engine, plan(step('extract-ner')))).toBe(0);
-    expect(await embedOnlyEstimateUsd(engine, plan(step('embed', 0.02), step('extract-takes-from-pages', 5)))).toBe(0.02);
-    for (const other of [step('extract-conversation-facts', 5), step('autopilot-cycle'), step('unknown-job', 0.01)]) {
-      expect(await embedOnlyEstimateUsd(engine, plan(step('embed', 0.02), other))).toBeUndefined();
+  test('a plan is free only when no step it runs can spend', async () => {
+    expect(await planIsFree(plan(step('extract-ner'), step('backlinks')))).toBe(true);
+    expect(await planIsFree(plan(step('extract-takes-from-pages', 5)))).toBe(true);
+    for (const paidStep of [step('embed'), step('autopilot-cycle'), step('unknown-job', 0.01)]) {
+      expect(await planIsFree(plan(step('extract-ner'), paidStep))).toBe(false);
     }
   });
 
-  test('the step\'s own estimate is not trusted: a model change or a model without a price asks', async () => {
-    await embeddedWithOldModel();
-    expect(await embedOnlyEstimateUsd(engine, plan(step('embed-catch-up', 0.01)))).toBeGreaterThan(TINY_USD);
-    useModel('openai:model-nobody-priced');
-    expect(await embedOnlyEstimateUsd(engine, plan(step('embed', 0)))).toBeNull();
-  }, 60_000);
-
-  test('doctor --remediate: a small embedding plan runs, repairs and a resumed run still ask', async () => {
-    const via = async (...args: string[]) => {
+  test('doctor --remediate: a free plan runs; an embedding step, repairs and a resumed run ask', async () => {
+    const via = async (job: string, ...args: string[]) => {
       let auth: Awaited<ReturnType<typeof remediateConsent>> = null;
-      await outcome(async () => { auth = await remediateConsent(engine, ['--remediate', ...args], remediateFlags(args), plan(step('embed', 0.02))); });
+      await outcome(async () => { auth = await remediateConsent(engine, ['--remediate', ...args], remediateFlags(args), plan(step(job))); });
       return (auth as { via?: string } | null)?.via ?? 'asks';
     };
-    expect([await via(), await via('--include-repairs'), await via('--resume')]).toEqual(['below_ask_amount', 'asks', 'asks']);
-    await engine.setConfig(ASK_ABOVE_KEY, '0');
-    expect(await via()).toBe('asks');
+    expect([await via('extract-ner'), await via('embed')]).toEqual(['below_ask_amount', 'asks']);
+    expect([await via('extract-ner', '--include-repairs'), await via('extract-ner', '--resume')]).toEqual(['asks', 'asks']);
   });
 
-  test('onboard --auto starts for a small backlog and stops for a large one, naming the setting', async () => {
-    const small = await onboard('--auto', '--target-score', '0');
-    expect(small.text).toContain('[onboard] running the plan');
-    expect(small.exit).toBe('0');
-    expect(await engine.executeRaw('SELECT name, status FROM minion_jobs ORDER BY id')).toContainEqual({ name: 'embed-catch-up', status: 'completed' });
-    await embeddedWithOldModel();
-    await engine.executeRaw('UPDATE content_chunks SET embedding = NULL');
-    embedCalls = 0;
-    const large = await onboard('--auto', '--target-score', '0');
-    expect(large.exit).toBe('2');
-    expect(large.text).toContain(`gbrain config set ${ASK_ABOVE_KEY} off`);
+  test('onboard --auto asks when its plan embeds, and runs the jobs itself after a yes', async () => {
+    const refused = await onboard('--auto', '--target-score', '0');
+    expect(refused.exit).toBe('2');
+    expect(refused.text).toContain('gbrain onboard --auto --yes');
     expect(embedCalls).toBe(0);
+    expect((await onboard('--auto', '--yes', '--target-score', '0')).exit).toBe('0');
+    expect(await engine.executeRaw('SELECT name, status FROM minion_jobs ORDER BY id')).toContainEqual({ name: 'embed-catch-up', status: 'completed' });
   }, 120_000);
 });
 

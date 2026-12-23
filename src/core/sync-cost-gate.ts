@@ -7,6 +7,7 @@ import { readFileSync, statSync } from 'fs';
 import { join } from 'path';
 import { ASK_ABOVE_KEY, askAboveFor, askAboveUsd, askToSpend, type AskToSpendOpts } from './ask-above.ts';
 import type { BrainEngine } from './engine.ts';
+import { isInteractive } from './interaction.ts';
 import { collectSyncableFiles } from '../commands/import.ts';
 import { DEFAULT_METAFILE_PAGES_MODE, isSyncable, readMetafilePagesMode, type MetafilePagesMode } from './sync.ts';
 import { diskMetafileHeads, metafilePagePredicate } from './sync-metafile-pages.ts';
@@ -592,8 +593,7 @@ export async function runInlineCostGate(
   }
 
   if (shouldBlockSync(costUsd, floorUsd, mode, posture)) {
-    const isTTY = Boolean(process.stdout.isTTY) && Boolean(process.stdin.isTTY);
-    if (isTTY && !jsonOut) {
+    if (isInteractive() && !jsonOut) {
       // Interactive TTY: prompt [y/N].
       console.log(previewMsg + searchModeHint);
       const { stopAsking } = await askAboveFor(engine);
