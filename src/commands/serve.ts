@@ -278,6 +278,7 @@ export async function finishHttpServe(
   deadline.unref?.();
 
   try {
+    await (await import('../core/facts/queue.ts')).stopFactsQueueForExit();
     await engine.disconnect();
   } catch (err: unknown) {
     log(`GBrain MCP server: cleanup error: ${err instanceof Error ? err.message : String(err)}`);
@@ -673,11 +674,12 @@ function installGraduationHandoff(engine: BrainEngine, opts: ServeOptions): Serv
  * `gbrain config set facts.extraction_enabled false` or `GBRAIN_SWEEP=0`.
  */
 function installFactsDrain(engine: BrainEngine, opts: ServeOptions, deps: StdioLifecycleDeps, shuttingDown: () => boolean): FactsDrainScheduler | null {
-  if (opts.factsDrain === false || engine.kind !== 'pglite' || process.env.GBRAIN_SWEEP === '0') return null;
+  if (opts.factsDrain === false || engine.kind !== 'pglite') return null;
   let lastStdinDataAt = 0;
   let listenerAttached = false;
   return startFactsDrainScheduler(engine, {
     owner: 'serve',
+    env: process.env,
     ...(opts.factsDrain ?? {}),
     setInterval: deps.setInterval,
     clearInterval: deps.clearInterval,
@@ -879,6 +881,7 @@ function installStdioLifecycle(
       })
       .then(() => drainRegisteredCleanups())
       .then(async () => {
+        await (await import('../core/facts/queue.ts')).stopFactsQueueForExit();
         await engine.disconnect();
         disconnectOk = true;
       })
