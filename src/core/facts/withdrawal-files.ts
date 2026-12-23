@@ -60,6 +60,8 @@ export const WITHDRAWALS_DIR = '.gbrain/withdrawals';
 const FILE = /^\.gbrain\/withdrawals\/([0-9a-f]{2})\/(\1[0-9a-f]{30})-(\d{4}-\d{2}-\d{2})\.md$/;
 /** How long a write waits for another writer of the checkout. The next sync writes what a busy lock left out. */
 const LOCK_WAIT_MS = 2_000;
+/** The primary key of fact_withdrawals holds the subject, and one longer than an index row would stop every load. */
+const MAX_SUBJECT_BYTES = 2_000;
 /** A partial clone holds only the files its sparse checkout names, and GBrain fetches none on its own. */
 const SPARSE_HINT = `They keep forgotten facts from coming back. If this is a sparse partial clone, run there: git sparse-checkout add ${WITHDRAWALS_DIR}`;
 
@@ -87,7 +89,7 @@ export function parseWithdrawal(text: string, path: string): FiledWithdrawal | n
   try { fields = loadBoundedYaml(match[1]!, { schema: JSON_SCHEMA }) as Record<string, unknown>; } catch { return null; }
   if (!fields || typeof fields !== 'object') return null;
   const { visibility, subject, fingerprint, withdrawn_on: day } = fields;
-  if ((visibility !== 'private' && visibility !== 'world') || typeof subject !== 'string' || !subject || subject.includes('\0') || !subject.isWellFormed()) return null;
+  if ((visibility !== 'private' && visibility !== 'world') || typeof subject !== 'string' || !subject || subject.includes('\0') || !subject.isWellFormed() || Buffer.byteLength(subject) > MAX_SUBJECT_BYTES) return null;
   if (typeof fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(fingerprint)) return null;
   if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day < '0001' || Number.isNaN(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day) return null;
   const parsed: FiledWithdrawal = { visibility, subject, fact_hash: fingerprint, withdrawn_on: day };
@@ -129,11 +131,14 @@ async function storedWithdrawals(engine: BrainEngine, sourceId: string): Promise
  */
 async function recordLoaded(engine: BrainEngine, sourceId: string, loaded: readonly FiledWithdrawal[]): Promise<number> {
   const rows = JSON.stringify(loaded);
-  const active = await engine.executeRaw<{ id: number; fact: string; visibility: string; subject: string; withdrawn_on: string }>(`SELECT f.id, f.fact, f.visibility, w.subject, w.withdrawn_on
-    FROM jsonb_to_recordset($2::text::jsonb) AS w(visibility text, subject text, fact_hash text, withdrawn_on text)
-    JOIN facts f ON f.source_id = $1 AND f.visibility = w.visibility AND ${withdrawalCoversRowSql('w', 'f')}
-      AND (gbrain_fact_fingerprint(f.fact) = w.fact_hash OR gbrain_fact_fingerprint_v1(f.fact) = w.fact_hash)
-    WHERE f.expired_at IS NULL ORDER BY f.id, w.subject`, [sourceId, rows]);
+  // One arm per fingerprint version: an OR of the two keeps either from being looked up, and compares every pair.
+  const active = await engine.executeRaw<{ id: number; fact: string; visibility: string; subject: string; withdrawn_on: string }>(`WITH w AS MATERIALIZED (
+      SELECT * FROM jsonb_to_recordset($2::text::jsonb) AS r(visibility text, subject text, fact_hash text, withdrawn_on text)),
+    older AS MATERIALIZED (SELECT f.id, gbrain_fact_fingerprint_v1(f.fact) AS fact_hash FROM facts f WHERE f.source_id = $1 AND f.expired_at IS NULL),
+    matched AS (SELECT f.id, w.visibility, w.subject, w.withdrawn_on, w.fact_hash FROM w JOIN facts f ON f.source_id = $1 AND f.visibility = w.visibility AND gbrain_fact_fingerprint(f.fact) = w.fact_hash
+      UNION SELECT o.id, w.visibility, w.subject, w.withdrawn_on, w.fact_hash FROM w JOIN older o ON o.fact_hash = w.fact_hash)
+    SELECT DISTINCT f.id, f.fact, f.visibility, w.subject, w.withdrawn_on FROM matched w JOIN facts f ON f.id = w.id
+    WHERE f.source_id = $1 AND f.visibility = w.visibility AND f.expired_at IS NULL AND ${withdrawalCoversRowSql('w', 'f')} ORDER BY f.id, w.subject`, [sourceId, rows]);
   const managed = active.length > 0 && await managedPersistenceEnabled(engine);
   const attribution = await maintenanceAttribution(engine);
   const write = <T>(run: (tx: BrainEngine) => Promise<T>) => engine.transaction(tx => managed ? withCoordinatedWrite(tx, [sourceId], () => run(tx), attribution) : withWriteAttribution(tx, attribution, () => run(tx)));
@@ -214,7 +219,7 @@ async function privateReasons(engine: BrainEngine, sourceId: string, root: strin
   const committed = await committedPrivatePages(engine, sourceId, root, ownerOnly);
   const open = (p: string) => `(${openPageSql(engine, p, ownerOnly)} OR ${p}.id = ANY($3::bigint[]))`;
   const covered = `f.source_id = $1 AND f.visibility = w.visibility AND gbrain_fact_fingerprint(f.fact) = w.fact_hash AND ${withdrawalCoversRowSql('w', 'f')}`;
-  const named = (p: string, slug: string) => `${p}.source_id = $1 AND (${p}.slug = ${slug} OR ${p}.slug IN (SELECT h.new_slug FROM slug_rename_history h WHERE h.source_id = $1 AND h.old_slug = ${slug}
+  const named = (p: string, slug: string) => `${p}.source_id = $1 AND ${p}.slug = ANY(ARRAY(SELECT ${slug} UNION ALL SELECT h.new_slug FROM slug_rename_history h WHERE h.source_id = $1 AND h.old_slug = ${slug}
     UNION ALL SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = $1 AND a.alias_slug = ${slug}))`;
   const gone = (slug: string) => `(${slug} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pages known WHERE ${named('known', slug)}))`;
   const unknown = `NOT EXISTS (SELECT 1 FROM facts f WHERE ${covered})

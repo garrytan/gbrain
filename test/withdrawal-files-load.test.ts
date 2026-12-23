@@ -9,13 +9,14 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { performSync } from '../src/commands/sync.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { syncWithdrawalFiles, withdrawalPath } from '../src/core/facts/withdrawal-files.ts';
+import { serializeWithdrawal, syncWithdrawalFiles, withdrawalPath } from '../src/core/facts/withdrawal-files.ts';
 import { maintenanceAttribution } from '../src/core/persistence/attribution.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { testWaitMs } from './helpers/wait-for.ts';
 import { call, commitEntry, databaseOnlyFact, entry, filed, ledger, person, setup, subjects, sync } from './helpers/withdrawal-files.ts';
 
 const CLAIM = 'Works at Acme Example wload';
@@ -70,10 +71,30 @@ for (const backend of testBackends()) describe(`[${backend}] loading forgotten f
     expect(await activeIds(engine, [fact])).toEqual([]);
   }, { databaseUrl, setup }), 180_000);
 
-  test('a day that does not exist, a broken subject and an unreadable earlier file stop none of the others', () => managedBrain(async ({ engine, root }) => {
+  test('many withdrawals for every page load quickly into a brain with many facts', () => managedBrain(async ({ engine, root }) => {
+    const attribution = await maintenanceAttribution(engine);
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source)
+      SELECT 'default', 'bare name ' || n, 'Live claim ' || n, 'fact', 'world', 'chat' FROM generate_series(1, 5000) n`), attribution));
+    for (let n = 1; n <= 200; n++) {
+      const withdrawal = await entry(engine, n === 1 ? 'Live claim 1' : `Other claim ${n}`, '*'), path = join(root, withdrawalPath(withdrawal));
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, serializeWithdrawal(withdrawal));
+    }
+    git(root, 'add', '--', '.gbrain');
+    git(root, 'commit', '-qm', 'many');
+    const start = performance.now();
+    await syncWithdrawalFiles(engine, 'default', root, { required: true });
+    // One comparison per pair took 33 s here, and a brain ten times the size would meet the statement timeout at every sync.
+    expect(performance.now() - start).toBeLessThan(testWaitMs(10_000));
+    expect(await ledger(engine)).toHaveLength(200);
+    expect(await engine.executeRaw(`SELECT fact FROM facts WHERE expired_at IS NOT NULL`)).toEqual([{ fact: 'Live claim 1' }]);
+  }, { databaseUrl, setup }), 180_000);
+
+  test('a day that does not exist, a broken or oversized subject and an unreadable earlier file stop none of the others', () => managedBrain(async ({ engine, root }) => {
     const alice = await entry(engine, CLAIM, 'people/alice-example'), bob = await entry(engine, CLAIM, 'people/bob-example');
     for (const withdrawn_on of ['2026-02-31', '2026-02-29', '0000-01-01', '2026-13-01']) commitEntry(root, { ...bob, withdrawn_on });
     commitEntry(root, { ...bob, subject: 'people/\ud800' });
+    commitEntry(root, { ...bob, subject: `people/${Array.from({ length: 1000 }, (_, n) => n * 7919).join('-')}` });
     commitEntry(root, alice);
     const later = { ...alice, subject: 'people/carol-example', withdrawn_on: '2026-05-06' }, earlier = join(root, withdrawalPath({ ...later, withdrawn_on: '2026-03-04' }));
     commitEntry(root, later);
