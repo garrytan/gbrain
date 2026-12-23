@@ -44,7 +44,7 @@ import { KEEP_DISK_ABANDONED_PREFIX } from './verb-errors.ts';
 
 export { HOLD_ATTEMPTS_NEEDS_HUMAN } from './sync-fault-class.ts';
 
-type HoldEntry = Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'action' | 'driftHistoryUnread'>;
+type HoldEntry = Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'action' | 'driftHistoryUnread' | 'privatePage'>;
 
 /**
  * The working-tree bytes of `path` when they are exactly what HEAD commits for it (their blob id equals
@@ -150,14 +150,15 @@ export function fileDriftHold(entry: HoldEntry, slug: string, pageId: number | n
   const file = observed.sides === 'database' ? 'its file did not change in Git' : 'its file changed too';
   // GBRA-133: with no import record and no database write on record, nothing shows the database side changed.
   // #7199: the hold also names what the page was compared with: the file at the last synced commit, or that commit had no file.
-  const held = observed.sides === 'unknown' && !observed.proof
+  const held = entry.privatePage ? `page ${slug} is private, so its text is only in the database, and a file is committed at its path`
+    : observed.sides === 'unknown' && !observed.proof
     ? `page ${slug} differs from its file and has no import record to tell whether the file or the database changed; the page also ${observed.baseline ? 'differs from the file at the last synced commit' : 'has no file at the last synced commit to compare with'}`
     : `${by} since the file was last imported and ${observed.sides === 'unknown' ? 'there is no import record to tell whether the file changed too' : file}`;
   return base(entry, slug, pageId, 'file_drift',
     `${entry.path}: ${held}, so sync held the import instead of overwriting the database version; the rest of the source synced.`,
     intent.content ?? null, intent.blobOid, { sides: observed.sides, drift_version: FILE_DRIFT_VERSION, ...(entry.driftHistoryUnread ? { history_unread: true as const } : {}), ...(observed.sides !== 'database' ? { side: observed.sides } : {}), ...(observed.revision ? { page_revision: observed.revision } : {}),
       ...(observed.proof ? { competing_request_id: observed.proof.request_id, competing_operation: observed.proof.operation } : {}),
-      ...(observed.sharedOrigin ? { shared_origin: true as const } : {}) });
+      ...(entry.privatePage ? { private_page: true as const } : {}), ...(observed.sharedOrigin ? { shared_origin: true as const } : {}) });
 }
 
 /**

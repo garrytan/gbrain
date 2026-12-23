@@ -33,6 +33,7 @@ import { OPEN_AT_STAMP_CAP, passFingerprint, readPassRow, SYNC_ORIGIN_DELETED_OP
   type PassKind, type PassOutcome, type SyncSelection } from './sync-pass-row.ts';
 import { readSyncAdmission, type SyncAdmission } from './sync-admission.ts';
 import { faultPoint } from './fault-points.ts';
+import { writesUndoneInGit } from './git-undone-writes.ts';
 import { passFoldBase, passIdleProbe, readLevelHead, readShadowLevel, workingFileStat, workingIdleChange, type PassLevelCache, type ShadowLevel, type ShadowPath } from './sync-pass.ts';
 import { ownWritebackCommit, type PassFold } from './sync-pass-fold.ts';
 import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
@@ -61,6 +62,7 @@ import { isCodeFilePath, readMetafilePagesMode, resolveSlugForPath } from '../sy
 import { readPassSwitches } from './sync-held-deletions.ts';
 import { keepPassPages, takePassPages } from './sync-tree-reuse.ts';
 import { syncOriginPath } from './sync-origin.ts';
+import { isPrivacyClass } from './git-declared.ts';
 import { databaseOnlyPageSql } from './unbound-pages.ts';
 import { originMarkerFingerprint, readDeletesWithheld } from './sync-markers.ts';
 import { SYNC_SLICE_OP } from './sync-slices.ts';
@@ -241,9 +243,13 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   }
   const slugs = [...new Set([...slugOf.values()].filter(Boolean))];
   if (slugs.length) { await step.pause(); assertActive?.(); }
-  const holders = new Map((slugs.length ? await engine.executeRaw<{ id: number | string; slug: string; source_path: string | null; revision: string; deleted: boolean; unbound: boolean; fm_id: string | null }>(
-    `SELECT id, slug, source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, ${databaseOnlyPageSql('pages')} AS unbound, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])`, [level.sourceId, slugs], rawOpts) : [])
+  const holders = new Map((slugs.length ? await engine.executeRaw<{ id: number | string; slug: string; source_path: string | null; revision: string; deleted: boolean; unbound: boolean; reason: string | null; closed_by: string | null; fm_id: string | null }>(
+    `SELECT id, slug, source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, ${databaseOnlyPageSql('pages')} AS unbound, database_only_reason AS reason,
+      (SELECT r.outcome->'persistence'->>'git_commit' FROM persistence_requests r WHERE r.id=pages.revision_write_request_id AND r.state='committed') AS closed_by, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])`, [level.sourceId, slugs], rawOpts) : [])
     .map(page => [page.slug, page]));
+  // #13712: a strict source's private page keeps no file, so a file at its path imports only when Git undid the page's last edit.
+  const withheld = (entry: ShadowPath) => { const page = level.strict ? holders.get(slugOf.get(entry.path) ?? '') : undefined; return page && isPrivacyClass(page.reason) && !page.deleted && page.source_path === null ? page : undefined; };
+  const reopened = await writesUndoneInGit(level.gitRoot, level.head, fresh.flatMap(entry => { const page = withheld(entry); return page ? [{ path: entry.path, commit: page.closed_by, removed: true, level: entry.state.level }] : []; }), { assertActive, signal });
   const gitPathOfOrigin = (origin: string) => level.slugMode === 'source-root' && level.scope ? `${level.scope}/${syncOriginPath(origin)}` : syncOriginPath(origin);
   // #6887: a both-moved import imports when the page still holds what its recorded disk blob imports (sync-screen.ts driftBaselineContent).
   const bothDrift = imports.filter(entry => entry.result.cls === 'drift' && entry.result.side === 'both' && entry.pageId !== null);
@@ -317,10 +323,12 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
       // A live page at the slug with no recorded origin (written straight to the database, or by an older gbrain) attests
       // neither side: the import is guarded as drift of unknown side, so the freeze imports it only as a proven no-op and
       // otherwise holds file_drift (as discovery's tree walk guards it, sync-prescreen.ts). A page written while the source was
-      // unbound (#5254) is not guarded: its preparation refuses the file that now occupies its path (source_changed).
+      // unbound (#5254) is not guarded: its preparation refuses the file that now occupies its path (source_changed). A strict
+      // source's file wins over such a page, except a private one's nobody opened again (#13712).
       entries.push({ ...base, pageId: Number(holder.id), revision: holder.revision,
         ...(holder.source_path !== null ? { renameFrom: { sourcePath: holder.source_path, slug, pageId: Number(holder.id), revision: holder.revision } } : {}),
-        ...(holder.source_path === null && !holder.deleted && !holder.unbound && !level.strict ? { drift: 'unknown' as const } : {}) });
+        ...(holder.source_path === null && !holder.deleted && !holder.unbound && !level.strict ? { drift: 'unknown' as const } : {}),
+        ...(withheld(winner) && reopened.get(winner.path) !== 'undone' ? { drift: 'unknown' as const, privatePage: true as const } : {}) });
       if (holderPath !== null && deleteEntries.delete(holderPath)) renamed.add(holderPath);
       continue;
     }
@@ -475,9 +483,11 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
   // GST-2201: `sync_deleted_restore` marks the classifier that imports a file restored over its sync-made tombstone, so the first
   // pass after the upgrade reads the whole level once and brings back pages an older pass left deleted beside their file.
   // LC-1: `restored_file_hold` does the same for the classifier that holds a restored file: a stamp from before it carries no
-  // `removal_pending`, so its idle check would never see a file restored after its delete settled.
-  const selectionFp = digest({ ...selection, ...(metafilePages === 'off' ? {} : { metafile_pages: metafilePages }), ...(heldDeletions ? { apply_held_deletions: true } : {}), ...(strict ? { canonical: 'git' } : {}),
-    sync_deleted_restore: 1, restored_file_hold: 1 }), parserFp = parserFingerprint();
+  // `removal_pending`, so its idle check would never see a file restored after its delete settled. #13300: `undone_write_hold` does
+  // it for the classifier that holds an undone write, whose stamps also record the uncommitted writes. #13712: `undone_commit_import`
+  // does it on a strict source for the classifier that imports a commit that undid a write.
+  const selectionFp = digest({ ...selection, ...(metafilePages === 'off' ? {} : { metafile_pages: metafilePages }), ...(heldDeletions ? { apply_held_deletions: true } : {}), ...(strict ? { canonical: 'git', undone_commit_import: 1 } : {}),
+    sync_deleted_restore: 1, restored_file_hold: 1, undone_write_hold: 1 }), parserFp = parserFingerprint();
   const obligations: ManagedSyncPassValue['obligations'] = prior ? structuredClone(prior.value.obligations)
     : { baseline_commit: context.source.last_commit, mismatch: {}, not_converged_streak: 0, faults: {} };
   obligations.mismatch ??= {}; obligations.faults ??= {}; obligations.not_converged_streak ??= 0;
@@ -509,7 +519,7 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
   // Working mode (design §2.2): the stat cache this process kept from the round its last stamp used; a cold process has none.
   const cacheKey = passFingerprint(sourceId, incarnation);
   const kindStarted = performance.now();
-  // LC-1: committed mode re-stats the paths the stamp settled on a delete's uncommitted removal (sync-removal-pending.ts).
+  // LC-1, #13300: committed mode re-stats the paths the stamp settled on a delete's or a write's uncommitted file (sync-removal-pending.ts).
   const working = mode === 'working' && converged ? await workingIdleChange(context, recallWorkingStatCache(cacheKey))
     : { changed: mode === 'working' || removalPendingChanged(converged?.removal_pending, path => workingFileStat(context.gitRoot, path)), cache: null };
   // A configured stamp writes last_commit = converged.target: a source whose last_commit moved since (a topology re-clone

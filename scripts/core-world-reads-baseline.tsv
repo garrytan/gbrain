@@ -1368,3 +1368,4 @@ src/core/onboard/week1-discovery.ts	load_config	1	WEEK1-282641 engine-free CLI s
 src/core/gbrain-home-guard.ts	fs_import	1	W7: local GBRAIN_HOME/config.json split-brain and fail-closed guard runs before any engine exists; stays
 src/core/gbrain-home-guard.ts	process_env	1	W6: default env parameter for diagnoseInvalidGbrainHome() (callers and tests pass their own); runs before any engine exists; stays
 src/core/pglite-path-guard.ts	fs_import	1	W7: local PGLite database_path directory safety guard runs before PGLiteEngine opens; stays
+src/core/persistence/git-undone-writes.ts	fs_import	1	W5: repo-less persistence for hosts (one stat and read of the working file)

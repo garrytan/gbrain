@@ -354,7 +354,7 @@ export async function readBlobs(gitRoot: string, oids: string[], maxBytes: numbe
   return blobs;
 }
 
-function foldCrlf(bytes: Buffer): Buffer {
+export function foldCrlf(bytes: Buffer): Buffer {
   const folded = Buffer.allocUnsafe(bytes.length);
   let length = 0;
   for (let i = 0; i < bytes.length; i++) {

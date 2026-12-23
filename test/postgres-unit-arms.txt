@@ -576,6 +576,9 @@ test/git-door-strict-gbra133.test.ts
 test/git-door-write-cost.test.ts
 test/git-gap-census.test.ts
 test/git-gap-direction-evidence-d4.test.ts
+test/git-undone-writes-13712.test.ts
+test/git-undone-writes-race-13712.test.ts
+test/git-undone-writes-stay-13712.test.ts
 test/google-classic-purged-item-8644.test.ts
 test/google-connector-facts-fence-7292.test.ts
 test/google-withdrawn-fence-carry-8645.test.ts
@@ -1115,6 +1118,7 @@ test/remote-bridge-errors.test.ts
 test/remote-round-trips-13054.test.ts
 test/remote-save-unreadable-facts.test.ts
 test/remove-link-strict-optional-13044.test.ts
+test/removed-text-stays-13300.test.ts
 test/rename-atom-lineage-7462.test.ts
 test/rename-rekey-keeps-trust-10003.test.ts
 test/rename-rekeys-attachments.test.ts

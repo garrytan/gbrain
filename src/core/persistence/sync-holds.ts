@@ -175,6 +175,8 @@ export interface GitHoldMeta {
   state?: FileDriftDeletedState;
   /** #6517 `file_drift`: the page survived a shared-origin delete that kept its file; the fix leads with importing the file. */
   shared_origin?: true;
+  /** #13712 `file_drift`: the page is private in a git-canonical source, so it has no file of its own, and one is committed at its path. */
+  private_page?: true;
   /** LC-1 `file_drift` `side: 'deleted'`: the file is back with its deleted page's bytes (a restore); only the user's yes brings the page back. */
   restored?: true;
   /** #6340 `concurrent_write`: the revision the entry was frozen against (the page's live revision is `page_revision`). */
@@ -925,6 +927,10 @@ export function gitHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'path' | 'c
     case 'file_drift': {
       if (record.meta.side === 'deleted' && record.meta.state) return deletedDriftFix(record, record.meta.state);
       const slug = record.slug ?? '<slug>';
+      if (record.meta.private_page) return { argv: ['gbrain', 'sources', 'status', source, '--json'], consent: [], actor: 'user', requires_exclusive: false, docs: 'docs/guides/git-canonical.md#what-stays-in-the-database-only',
+        user_message: `Page ${slug} is private, so gbrain keeps it only in the database, but ${record.path} is committed in Git. Neither was changed. Should the page stay private? Then remove the file and commit. To open the page instead, remove the file and commit, run gbrain sync --source ${source} --no-pull, then save the page without its private label (when an agent saves it, gbrain asks you to approve that), which writes its file.`,
+        why: 'gbrain never commits a private page and never replaces one with a file nobody asked it to import. The next sync after the file is gone clears the hold.',
+        verify: { argv: ['gbrain', 'sources', 'status', source, '--json'] } };
       const by = record.meta.competing_request_id ? `${record.meta.competing_operation ?? 'a database'} request ${record.meta.competing_request_id} wrote page ${slug} straight to the database`
         : `page ${slug} changed in the database${record.meta.page_revision ? ` (revision ${record.meta.page_revision})` : ''}`;
       const preview = (prefer: 'database' | 'file') => ['gbrain', 'repair', 'file-drift', '--source', source, '--slug', slug, '--prefer', prefer];
@@ -1274,6 +1280,8 @@ export interface SyncImportProvenance {
   parser?: SyncImportParser;
   /** #6712 PR 4b: the open `--full` episode this import was written under (design §6); a live pass's `matched` requires it while the episode is open. */
   full_episode?: string;
+  /** #13300: the tags of the file this import read, once those the note lost before are off the page (removed-tags.ts). Only on a checkout nothing on this host commits; absent on older records. */
+  file_tags?: string[];
 }
 
 /**

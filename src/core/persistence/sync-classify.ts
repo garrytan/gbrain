@@ -54,7 +54,7 @@ export interface SyncPathState {
   /** The page's import record (none, or one written before PR 0 without a revision). */
   record: { blobOids: readonly string[]; revision: string | null; parserSame: boolean } | null;
   /** `att(R)`: the page's current revision is file-backed; `hash` is the attested bytes' sha256 when an effect recorded one; `arm1` a committed sync request wrote it. */
-  attested: { hash: string | null; arm1: boolean } | null;
+  attested: { hash: string | null; arm1: boolean; commit?: string } | null;
   /** sha256 of `L`'s bytes, when the pass read them (adoption by hash). */
   levelSha256: string | null;
   /** `published`: the disk bytes hash to the attested publication's `expected_hash`, or the disk is absent after a deleting publication. */
@@ -63,9 +63,10 @@ export interface SyncPathState {
    * An active hold at `p`: whether it is at level `L` in its own domain, re-screen due, or in the retry set. #7199 `unscreened`:
    * a side-`unknown` drift hold an older gbrain wrote before the drift screen compared the page with the file at the baseline commit.
    * GST-2201 `deletionSide`: a `file_drift` hold on the deletion side (`tombstone_edited`, `purged_differs`, `file_gone`).
+   * #13712 `privatePage`: a file at a strict source's private page; it is screened again each round, since only the disk may have moved.
    * GST-2843 `moved`: the hold's basis or drift moved since it was written (`holdBasisMoved`, `movedDriftHolds`).
    */
-  hold: { atLevel: boolean; rescreenDue: boolean; retried: boolean; unscreened?: boolean; deletionSide?: boolean; moved?: boolean; retryOnly?: boolean } | null;
+  hold: { atLevel: boolean; rescreenDue: boolean; retried: boolean; unscreened?: boolean; deletionSide?: boolean; moved?: boolean; retryOnly?: boolean; privatePage?: boolean } | null;
   /** #12197: named in `sync-hold-retry` (e.g. `sources retry-held --unindexed`), with or without an existing hold row. */
   retried?: boolean;
   /**
@@ -106,6 +107,8 @@ export interface SyncPathState {
   dbOnly?: boolean | 'unknown';
   /** Open work on the page or path (a queued/running/recovering request, a pending Git effect). */
   openWork: boolean;
+  /** #13712, a strict source: a commit in `T`'s history undid the page's last write; `waiting` while the file on disk is another one (git-undone-writes.ts). */
+  undoneInGit?: 'undone' | 'waiting';
   /**
    * #7130 (sync-origin-evidence.ts): for a live page whose file is absent, whether Git ever committed the file. Read only
    * for those paths; undefined until read. Anything but `committed` is no deletion evidence, so the page is held.
@@ -198,7 +201,7 @@ function firstMatch(s: SyncPathState, strict = false): Matched {
   return rest;
 }
 
-function afterHold(s: SyncPathState): Matched {
+function afterHold(s: SyncPathState, strict = false): Matched {
   const live = s.page?.live === true;
   const tombstone = s.page !== null && !s.page.live;
   const fileSame = s.level !== null && !!s.record && s.record.blobOids.includes(s.level);
@@ -259,6 +262,11 @@ function afterHold(s: SyncPathState): Matched {
       // database-side drift, whose import runs only when the file holds the page; otherwise it is held again. A pending door
       // write and a storage.db_only page keep the database copy, so their retried hold stays db_ahead.
       if (s.hold?.retried && !keepDbWrite && sub !== 'pending' && !s.dbOnly) return { cls: 'drift', settled: false, action: 'hold', side: 'database' };
+      // #13300: the page's last write was in this file and the clean checkout has the last imported bytes back: someone undid
+      // the write there (`git restore`) and the page still holds it. While its work is open the path is in flight, never settled:
+      // work that finishes before the pass is stamped would leave no later pass a reason to look.
+      const undone = !strict && !s.dbOnly && s.mode === 'committed' && (CLEAN.has(s.dirty) || s.dirty === 'deleted') && !!s.attested?.hash && s.levelSha256 !== null && s.levelSha256 !== s.attested.hash;
+      if (undone) return { cls: 'drift', settled: false, action: 'hold', side: 'database' };
       return { cls: 'db_ahead', settled: true, action: keepDbWrite ? 'keep_db' : 'none', sub,
         ...(keepDbWrite ? { keepDbWrite: true as const } : {}), ...(s.episodeUnsatisfied && sub !== 'pending' ? { fullSkipped: true as const } : {}) };
     }
@@ -287,13 +295,23 @@ export function committedOnlyState(s: SyncPathState): SyncPathState {
  * held the file and left as the database has it otherwise.
  */
 function gitWins(s: SyncPathState): Matched {
-  const verdict = gitVerdict(committedOnlyState(s));
-  const before = afterHold(s).cls;
+  const verdict: Matched = !lastWriteUndone(s) ? gitVerdict(committedOnlyState(s)) : s.undoneInGit === 'waiting' ? { cls: 'dirty', settled: true, action: 'none' } : { cls: 'import', settled: false, action: 'import' };
+  const before = afterHold(s, true).cls;
   return verdict.cls === before ? verdict : { ...verdict, gitWins: before };
 }
 
+/**
+ * #13712: whether the history shows that the page's last write was undone (git-undone-writes.ts) by bringing back a file its
+ * import record names. The record proves the page only at the write's own bytes, so the commit is imported, once the file on disk
+ * is that version too: until then the path is `dirty`, and the stamp records its stat (sync-removal-pending.ts).
+ */
+export function lastWriteUndone(s: SyncPathState): boolean {
+  return !!s.undoneInGit && !s.openWork && !s.spelling && !s.dbOnly && s.page?.live === true && !!s.attested?.hash
+    && s.level !== null && s.levelSha256 !== null && s.levelSha256 !== s.attested.hash && !!s.record?.blobOids.includes(s.level);
+}
+
 function gitVerdict(state: SyncPathState): Matched {
-  const rest = afterHold(state);
+  const rest = afterHold(state, true);
   const wins = (match: Matched): Matched => match;
   switch (rest.cls) {
     // G8a: a page no import record proves (legacy_unverified, typically the unknown side of a held drift) takes the commit too.
