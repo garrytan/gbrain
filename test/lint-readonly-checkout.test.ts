@@ -140,11 +140,16 @@ describe('lint in a checkout gbrain never writes', () => {
     expect(readFileSync(own, 'utf8')).not.toContain('Of course');
   }, 120_000);
 
-  test('gbrain\'s own clones folder is left alone when the brain is missing', () => {
+  const unreachable: Record<string, (home: string) => object> = {
+    'the brain is missing': home => ({ engine: 'pglite', database_path: join(home, 'gone', 'db') }),
+    'the brain is on another machine': () => ({ engine: 'postgres', remote_mcp: { issuer_url: 'https://brain.example.invalid', mcp_url: 'https://brain.example.invalid/mcp' } }),
+    'no brain is configured': () => ({}),
+  };
+  for (const [why, config] of Object.entries(unreachable)) test(`gbrain's own clones folder is left alone when ${why}`, () => {
     const home = mkdtempSync(join(dir, 'missing-'));
     const clone = join(home, '.gbrain', 'clones', 'team', 'widget.md');
     mkdirSync(join(home, '.gbrain', 'clones', 'team'), { recursive: true });
-    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(home, 'gone', 'db') }));
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify(config(home)));
     writeFileSync(clone, PAGE);
     Bun.spawnSync([process.execPath, '--no-env-file', join(import.meta.dir, '../src/cli.ts'), 'lint', clone, '--fix'], { cwd: home, env: { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home, GBRAIN_DISABLE_UPDATE_CHECK: '1' } });
     expect(readFileSync(clone, 'utf8')).toBe(PAGE);

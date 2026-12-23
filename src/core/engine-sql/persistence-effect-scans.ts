@@ -124,16 +124,17 @@ export async function selectClaimableCheckoutEffect<R = Record<string, unknown>>
   return row ?? null;
 }
 
-export interface CheckoutEffects { open: number; soon: number; waiting: number }
+export interface CheckoutEffects { open: number; soon: number; waiting: number; parked: number }
 /**
  * #13794: the checkout effects this host still owes. `open`: queued or running; `soon`: queued and due within a second,
- * but not yet; `waiting`: queued, or running under a claim that ran out.
+ * but not yet; `waiting`: queued, or running under a claim that ran out; `parked`: given up on.
  */
 export async function readOpenCheckoutEffects(exec: Pick<SqlExecutor, 'executeRaw'>, hostId: string): Promise<CheckoutEffects> {
-  const [row] = await exec.executeRaw<CheckoutEffects>(`SELECT count(*)::int AS open,
+  const [row] = await exec.executeRaw<CheckoutEffects>(`SELECT count(*) FILTER (WHERE e.state IN ('queued','running'))::int AS open,
       count(*) FILTER (WHERE e.state='queued' AND e.next_attempt_at>now() AND e.next_attempt_at<=now()+interval '1 second')::int AS soon,
-      count(*) FILTER (WHERE e.state='queued' OR e.claim_expires_at<now())::int AS waiting
+      count(*) FILTER (WHERE e.state='queued' OR e.state='running' AND e.claim_expires_at<now())::int AS waiting,
+      count(*) FILTER (WHERE e.state='failed')::int AS parked
     FROM persistence_effects e JOIN persistence_worktrees w ON w.id=e.worktree_id AND w.owner_host_id=$1::uuid
-    WHERE e.kind IN ('git','withdrawal-mirror') AND e.state IN ('queued','running')`, [hostId]);
+    WHERE e.kind IN ('git','withdrawal-mirror') AND e.state IN ('queued','running','failed')`, [hostId]);
   return row!;
 }

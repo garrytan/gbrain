@@ -9,15 +9,23 @@
  * pass before exit starts no waiting write, takes over an effect whose process
  * died, and does not wait for a worktree that is held for a recovery; and an
  * index entry another writer staged for the same file outlives a failed commit.
+ * When two sources share a checkout, a page that is pushed is recorded as
+ * pushed. The commands that turn commits off return only after a push that had
+ * begun has ended, or say that it goes on. And a claim already on its way when
+ * the command ends starts no write.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { bindSource, createGitCoalescingFixture, effectSql, git, gitStates, harden, pageContent, pageSlug, pass, pauseGitEffects, putPage, release, type CoalescingBrain, type Repo } from './helpers/git-coalescing-fixture.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { commitGitTargets, effectSeams } from '../src/core/persistence/effect-git.ts';
 import { commitBeforeCliExit, startPersistenceConsumer } from '../src/core/persistence/service.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
+import { runGitDurabilityAdministration } from '../src/core/persistence/git-durability-administration.ts';
+import { writerAdminState } from '../src/core/persistence/admin-intent.ts';
+import { runMirrorMode } from '../src/commands/sources-mirror.ts';
 
 const fixture = createGitCoalescingFixture('turned-off');
 afterAll(fixture.dispose);
@@ -61,6 +69,41 @@ for (const backend of testBackends()) {
       }), 120_000);
     }
 
+    test('two sources in one checkout, one turned off between commit and push: both pages are pushed and recorded so', () => withQueued(async (b, repo) => {
+      await bindSource(b.engine, 'second', repo);
+      await effectSql(b.engine, "UPDATE persistence_host_bindings SET git_durability='enabled'");
+      await pauseGitEffects(b.engine, () => putPage(b.ctx('second'), 2));
+      await release(b.engine);
+      effectSeams.beforeUpdateRef = async () => { await b.engine.executeRaw(`UPDATE sources SET config='{"mirror_read_only":true}'::jsonb WHERE id='second'`); };
+      try { await pass(b.engine); } finally { effectSeams.beforeUpdateRef = undefined; }
+      expect(git(repo.remote, 'ls-tree', '-r', '--name-only', 'main').split('\n')).toEqual(expect.arrayContaining([`${pageSlug(1)}.md`, `${pageSlug(2)}.md`]));
+      expect(await outcomes(b)).toMatchObject([{ git: 'committed', push: 'committed' }, { git: 'committed', push: 'committed' }]);
+    }), 120_000);
+
+    const commands: Record<string, (b: CoalescingBrain) => Promise<unknown>> = {
+      'sources mirror-readonly': b => runMirrorMode(b.engine, ['default'], true),
+      'git-durability --disable': async b => runGitDurabilityAdministration(b.engine, { source_id: 'default', disable: true, admin_intent: 'writer_git_durability', expected_state: await writerAdminState(b.engine) }),
+    };
+    for (const [what, command] of Object.entries(commands)) {
+      test(`${what} during a push returns only once that push has ended`, () => withQueued(async (b, repo) => {
+        await release(b.engine);
+        const hook = join(repo.remote, 'hooks', 'pre-receive'), started = join(b.home, 'started'), go = join(b.home, 'go');
+        writeFileSync(hook, `#!/bin/sh\ntouch '${started}'\nwhile [ ! -f '${go}' ]; do sleep 0.05; done\n`);
+        chmodSync(hook, 0o755);
+        const pushing = pass(b.engine);
+        try {
+          while (!existsSync(started)) await Bun.sleep(20);
+          let returned = false;
+          const turning = command(b).then(() => { returned = true; });
+          await Bun.sleep(1_500);
+          expect(returned).toBe(false);
+          writeFileSync(go, '');
+          await turning;
+          expect(git(repo.remote, 'ls-tree', '-r', '--name-only', 'main')).toContain(`${pageSlug(1)}.md`);
+        } finally { writeFileSync(go, ''); await pushing; }
+      }), 120_000);
+    }
+
     const exitPass = async (b: CoalescingBrain) => {
       startPersistenceConsumer(b.engine, { engine: b.engine.kind, embedding_disabled: true } as never);
       const started = performance.now();
@@ -75,6 +118,34 @@ for (const backend of testBackends()) {
       expect(await gitStates(b.engine)).toEqual({ committed: 1 });
       expect(repo.pushes()).toBe(1);
       expect(await b.engine.executeRaw('SELECT state FROM persistence_requests')).toEqual([{ state: 'queued' }]);
+    }), 120_000);
+
+    test('a claim on its way when the command ends starts no write', () => withQueued(async b => {
+      let arrived = () => {}, go = () => {};
+      const claiming = new Promise<void>(resolve => { arrived = resolve; }), held = new Promise<void>(resolve => { go = resolve; });
+      installFaultHook(async point => { if (point === 'consumer:claiming') { arrived(); await held; } });
+      try {
+        await effectSql(b.engine, "UPDATE persistence_requests SET state='queued',outcome=NULL");
+        await release(b.engine);
+        startPersistenceConsumer(b.engine, { engine: b.engine.kind, embedding_disabled: true } as never);
+        await claiming;
+        const ending = commitBeforeCliExit(b.engine);
+        await Bun.sleep(200);
+        go();
+        await ending;
+        await Bun.sleep(500);
+        expect(await b.engine.executeRaw('SELECT state FROM persistence_requests')).toEqual([{ state: 'queued' }]);
+      } finally { go(); installFaultHook(undefined); }
+    }), 120_000);
+
+    test('the pass before exit names a page change it had to give up on', () => withQueued(async (b, repo) => {
+      await release(b.engine);
+      writeFileSync(join(repo.root, '.gitignore'), 'notes/\n');
+      const written: string[] = [], write = process.stderr.write;
+      process.stderr.write = ((text: string) => { written.push(String(text)); return true; }) as never;
+      try { await exitPass(b); } finally { process.stderr.write = write; }
+      expect(await gitStates(b.engine)).toEqual({ failed: 1 });
+      expect(written.join('')).toContain('1 saved page change could not reach Git');
     }), 120_000);
 
     test('the pass before exit takes over an effect whose process died', () => withQueued(async (b, repo) => {
@@ -108,4 +179,30 @@ test('another writer stages the same file while the effect commits, and the comm
   finally { effectSeams.beforeUpdateRef = undefined; rmSync(lock, { force: true }); }
   expect(git(repo.root, 'show', `:${path}`)).toBe('An edit another writer staged.\n');
   expect(readFileSync(join(repo.root, path), 'utf8')).toBe(pageContent(1));
+}), 60_000);
+
+test('another writer stages the same file right after gbrain staged it, and the next step fails: that entry stays', () => fixture.withBrain('pglite', async b => {
+  const repo = fixture.makeRepo(b.home, 'brain'), path = `${pageSlug(1)}.md`, file = join(repo.root, path);
+  await Bun.write(file, pageContent(1));
+  const bin = join(b.home, 'bin'), done = join(b.home, 'done'), real = Bun.which('git')!;
+  mkdirSync(bin);
+  writeFileSync(join(b.home, 'theirs.md'), 'An edit another writer staged.\n');
+  writeFileSync(join(bin, 'git'), `#!/bin/sh
+case " $* " in
+  *" add "*) '${real}' "$@" || exit $?
+    [ -f '${done}' ] && exit 0
+    touch '${done}'
+    oid=$('${real}' -C '${repo.root}' hash-object -w '${join(b.home, 'theirs.md')}')
+    exec '${real}' -C '${repo.root}' update-index --cacheinfo "100644,$oid,${path}" ;;
+  *" diff --cached "*) exit 128 ;;
+esac
+exec '${real}' "$@"
+`);
+  chmodSync(join(bin, 'git'), 0o755);
+  await withEnv({ PATH: `${bin}${delimiter}${process.env.PATH}` }, async () => {
+    await expect(commitGitTargets(repo.root, [path])).rejects.toMatchObject({ code: 'git_unavailable' });
+  });
+  expect(existsSync(done)).toBe(true);
+  expect(git(repo.root, 'show', `:${path}`)).toBe('An edit another writer staged.\n');
+  expect(readFileSync(file, 'utf8')).toBe(pageContent(1));
 }), 60_000);

@@ -1374,12 +1374,15 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
       if (!lock) throw writerBusy(items[0]!.effect);
       const turnedOff = new Map<string, Awaited<ReturnType<typeof gitTurnedOff>>>();
       for (const id of new Set(items.map(item => item.effect.source_id))) turnedOff.set(id, await gitTurnedOff(engine, id, await getWorktreeBinding(engine, id, opts.hostId)));
-      for (const item of items.splice(0)) {
-        const off = turnedOff.get(item.effect.source_id);
-        if (off) await completeEffect(engine, item.effect, { ...item.outcome, push: off.push, reason: off.reason });
-        else items.push(item);
+      // A push takes the whole branch: while one source of this checkout still pushes, every commit goes along and says so.
+      if ([...turnedOff.values()].every(off => off)) {
+        for (const { effect, outcome, target } of items) {
+          const off = turnedOff.get(effect.source_id)!;
+          try { await completeEffect(engine, effect, { ...outcome, push: off.push, reason: off.reason }); }
+          catch (error) { await recordFailure(engine, effect, error, opts.signal, target); }
+        }
+        continue;
       }
-      if (!items.length) continue;
       pushed = await pushGitRoot(root, opts.signal);
     } catch (error) { failure = error; } finally { await lock?.release(); }
     await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);

@@ -439,11 +439,13 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     const timer = setTimeout(() => bound.abort(), boundMs);
     let capped: ReturnType<typeof setTimeout> | undefined;
     const cap = new Promise<'capped'>(resolve => { capped = setTimeout(() => resolve('capped'), capMs); });
+    const none = { waiting: 0, parked: 0 };
     const left = (async () => {
       const read = () => readOpenCheckoutEffects(this.statements, this.hostId);
-      if (!(await read()).open) return 0;
+      const first = await read();
+      if (!first.open) return none;
       const live = await probeLiveFullConsumer(this.engine, this.hostId);
-      if (live && live.kind !== 'sync') return 0;
+      if (live && live.kind !== 'sync') return none;
       this.effectsStop.abort();
       if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
       await Promise.all([this.tickPromise, this.effectsWorker]);
@@ -451,13 +453,16 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
       for (;;) {
         const ran = signal.aborted ? 0 : await runPersistenceEffects(this.engine, this.config, { hostId: this.hostId, limit: 20, signal, deadOwners: this.deadOwnerKeys, checkoutOnly: true });
         if (ran) continue;
-        const { soon, waiting } = await read();
-        if (!soon || signal.aborted) return waiting;
+        const { soon, waiting, parked } = await read();
+        if (!soon || signal.aborted) return { waiting, parked: parked - first.parked };
         await new Promise(resolve => setTimeout(resolve, this.pollMs));
       }
     })();
+    left.catch(() => undefined);
     try {
-      const waiting = await Promise.race([left, cap]);
+      const ended = await Promise.race([left, cap]);
+      const { waiting, parked } = ended === 'capped' ? { waiting: ended, parked: 0 } : ended;
+      if (parked > 0) process.stderr.write(`[gbrain] ${parked === 1 ? '1 saved page change' : `${parked} saved page changes`} could not reach Git, and gbrain does not try again by itself. Status: gbrain sources writer status --json\n`);
       if (waiting) process.stderr.write(`[gbrain] ${waiting === 'capped' ? 'Saved page changes have' : waiting === 1 ? '1 saved page change has' : `${waiting} saved page changes have`} not reached Git yet (commit and push); the next gbrain command or a running \`gbrain serve\` tries again. Status: gbrain sources writer status --json\n`);
     } finally {
       clearTimeout(timer);
@@ -836,6 +841,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       const claimed = laneClaim();
       try {
         await faultPoint('consumer:claiming');
+        if (this.housekeepingOnly) break;
         // A root where lanes run here owes the sync side no FIFO turn: the write publishes beside its groups.
         const row = await this.phase('claim', () => claimNextWrite(this.engine, this.hostId, this.opts.claimLeaseMs ?? 30_000, [...attemptedRoots],
           [...this.owesSyncTurn].filter(key => !laneRootKeys.includes(key)), laneRootKeys.filter(key => !attemptedRoots.has(key)), Object.fromEntries(this.syncHeadSeen)));
@@ -843,7 +849,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
         if (row.worktree_id && row.seen_sequence) this.syncHeadSeen.set(row.worktree_id, row.seen_sequence);
         if (String(row.intent?.kind ?? '').startsWith('managed_sync_')) this.owesSyncTurn.delete(row.worktree_id ?? `db:${row.source_incarnation}`);
         else if (row.passed_sync) this.passedSync.add(row.id);
-        if (this.stopping) { await releaseUnpublishedClaim(this.statements, row, 'consumer_stopping'); break; }
+        if (this.stopping || this.housekeepingOnly) { await releaseUnpublishedClaim(this.statements, row, 'consumer_stopping'); break; }
         const key = row.worktree_id ?? `db:${row.source_incarnation}`;
         attemptedRoots.add(key);
         // #5984 lanes: the FIFO head of an open lane run runs as the run's first lane.
@@ -895,6 +901,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
         const claimed = laneClaim();
         try {
           await faultPoint('consumer:claiming');
+          if (this.housekeepingOnly) break;
           const row = await this.phase('claim', () => claimNextLaneHead(this.engine, this.hostId, worktreeId, run, undefined, this.laneHeadSeen.get(run) ?? null));
           if (!row) break;
           this.laneHeadSeen.set(run, row.seen_sequence);

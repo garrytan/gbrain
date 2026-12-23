@@ -533,6 +533,7 @@ async function resolveLintContentSanity(
   let typePack: LintTypePack | null | undefined;
   let readOnly: ReadOnlyCheckout | 'unread' = null;
   let unread = false;
+  let asked = false;
   const packFromEngine = async (engine: BrainEngine) => {
     typePack = (await loadActivePackForLocalEngine(engine))?.manifest ?? null;
   };
@@ -558,6 +559,7 @@ async function resolveLintContentSanity(
     // engine): only attempt when the file/env config suggests a local host
     // engine is configured and present (missingBrainRefusal + guardMissingBrainAtLock
     // ensure a missing/unmounted PGLite directory is never initialized as an empty cluster).
+    asked = true;
     try {
       const { missingBrainRefusal, guardMissingBrainAtLock } = await import('./doctor/missing-brain.ts');
       if (!missingBrainRefusal('host')) {
@@ -591,7 +593,7 @@ async function resolveLintContentSanity(
     }
   }
 
-  if (unread) readOnly = isInsideManagedClonesDir(resolve(dir)) ? 'url_clone' : 'unread';
+  if (unread || !sharedEngine && !asked) readOnly = isInsideManagedClonesDir(resolve(dir)) ? 'url_clone' : unread ? 'unread' : null;
 
   // Operator literals: always attempt to load (cheap FS read; missing
   // file is the common case and returns []). Skip when kill-switch

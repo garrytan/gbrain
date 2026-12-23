@@ -972,7 +972,8 @@ seconds, unless a running `serve`, `jobs` or `autopilot` does it. It names what
 is left on stderr, and the next command tries again. Embeddings and other work
 that calls a provider stay in the queue. `gbrain hook` commands don't wait for
 Git. `--disable`, and `sources mirror-readonly`, also stop commits and pushes that
-are already queued (#13794).
+are already queued, and return once a push that had begun has ended, or say that
+it is still running (#13794).
 
 <a id="files-that-are-not-pages"></a>**Files that are not pages.** The owner's
 Git effect commits only the page paths it wrote (a `commit-tree` of them) and then

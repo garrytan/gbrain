@@ -665,8 +665,7 @@ async function indexSnapshot(session: GitSession, paths: string[]): Promise<Inde
  * already staged them in the checkout's shared index, and a parked effect that leaves them there makes every later
  * commit-push naming that folder refuse `commit_prestaged_paths`. Only entries that changed and still differ from HEAD
  * are rewritten, so a commit that landed before its step failed is never reversed in the index, and an entry another
- * writer staged in the meantime (`session.staged`) stays; a rewritten entry gets
- * its assume-unchanged or skip-worktree flag back. It runs without the session's abort signal, since an aborted step is
+ * writer staged in the meantime stays (#13794: `session.staged`, before that the file on disk); a rewritten entry gets its assume-unchanged or skip-worktree flag back. It runs without the session's abort signal, since an aborted step is
  * one it has to clean up after. Best effort: a failure here never hides the step's own.
  */
 async function restoreIndex(session: GitSession, prefix: string, paths: string[], before: IndexSnapshot): Promise<void> {
@@ -680,8 +679,14 @@ async function restoreIndex(session: GitSession, prefix: string, paths: string[]
       const [mode, , oid] = record.slice(0, record.indexOf('\t')).split(' ');
       return [record.slice(record.indexOf('\t') + 1), `${mode} ${oid} 0`] as const;
     }));
-    const staged = (path: string) => now.entries.get(path) !== head.get(path)
-      && (!session.staged?.has(local(path)) || now.entries.get(path) === session.staged.get(local(path)));
+    // Until `session.staged` holds a path, its entry is this step's only while it is the file on disk, which `git add` read.
+    const unknown = [...now.entries.keys()].filter(path => !session.staged?.has(local(path)) && existsSync(join(session.root, local(path))));
+    const hashed = unknown.length ? await git(session, ['hash-object', '--', ...unknown.map(local)]) : { code: 0, stdout: '' };
+    const oids = hashed.code !== 0 ? [] : hashed.stdout.split('\n');
+    const onDisk = new Map(unknown.map((path, i) => [path, oids[i]] as const));
+    const ours = (path: string) => session.staged?.has(local(path)) ? now.entries.get(path) === session.staged.get(local(path))
+      : !now.entries.has(path) || now.entries.get(path)!.split(' ')[1] === onDisk.get(path);
+    const staged = (path: string) => now.entries.get(path) !== head.get(path) && ours(path);
     const wanted = new Set(paths);
     const added = [...now.entries.keys()].filter(path => !before.entries.has(path) && staged(path));
     // An entry gone from the index comes back only for a file gone from disk, as the group's own removals are: a file
