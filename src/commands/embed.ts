@@ -51,7 +51,7 @@ import {
 } from '../core/pace-mode.ts';
 import type { DbLockHandle } from '../core/db-lock.ts';
 import { takeBackfillLocks } from '../core/embed-single-flight.ts';
-import { EmbedAllRun, embedAllLeftMessage, embedAllOutcomeLines, type EmbedAllAsk, type EmbedAllOutcome } from '../core/embed-all-run.ts';
+import { EmbedAllRun, embedAllContinueArgs, embedAllLeftMessage, embedAllOutcomeLines, type EmbedAllAsk, type EmbedAllOutcome } from '../core/embed-all-run.ts';
 import { AITransientError } from '../core/ai/errors.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { resolveEmbedConcurrency } from '../core/embed-concurrency.ts';
@@ -948,6 +948,8 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
         };
       },
       source: 'cli',
+      // #13396: the job answers the request as made at the price question; each --start-over is a request of its own.
+      ...(flags.includes('--all') && { unkeyed: { allAskedAt: consent?.plan?.asked_at }, afterCompleted: startOver }),
       // Fix wave 13 P1.18: the approval travels on the row; the worker meters the job under its cap.
       ...(authorization ? { spendAuthorization: jobSpendAuthorization(authorization, { command: 'embed', of: 1, argv: ['gbrain', 'embed', ...(consent?.plan?.continue_argv ?? args).filter(a => a !== '--yes')] }) } : {}),
     });
@@ -976,12 +978,13 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
   const pace = parsePaceArgs(args);
 
   let opts: EmbedOpts;
+  let allRun: string | undefined;
   if (slugsIdx >= 0) {
     const approvedPageCapUsd = await heldApprovalUsd(engine, args);
     opts = { slugs: slugsAfter(args, slugsIdx), dryRun, sourceId, batchSize, priority, catchUp, ...(approvedPageCapUsd !== undefined && { approvedPageCapUsd }) };
   } else if (all || stale) {
     // E-2: CLI-only single-flight for stale runs (the minion path locks itself).
-    opts = { all, stale, dryRun, sourceId, batchSize, priority, catchUp, ...(pace && { pace }), ...(stale && { singleFlight: true }), ...(all && { allAsk: { askedAt: consent?.plan?.asked_at, startOver, continueRun } }), ...(includeNullSignature && { includeNullSignature: true }) };
+    opts = { all, stale, dryRun, sourceId, batchSize, priority, catchUp, ...(pace && { pace }), ...(stale && { singleFlight: true }), ...(all && { allAsk: { askedAt: consent?.plan?.asked_at, startOver, continueRun, onRun: startedAt => { allRun = startedAt; } } }), ...(includeNullSignature && { includeNullSignature: true }) };
   } else {
     const slug = (await import('./embed-slug-args.ts')).embedSlugTarget(args);
     if (!slug) {
@@ -1009,7 +1012,7 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
     if (progressDone !== null) progress.finish();
     const capped = costCap?.hit();
     if (capped) {
-      noteEmbedCostStop(result, capped, args);
+      noteEmbedCostStop(result, capped, allRun ? embedAllContinueArgs(args, allRun) : args);
       (args.includes('--json') ? serr : slog)(embedCostStopVerdict(result, capped));
       return result;
     }
@@ -1037,7 +1040,7 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
     const capped = costCap?.hit();
     if (capped) {
       const stopped: EmbedResult = { embedded: 0, skipped: 0, would_embed: 0, total_chunks: 0, pages_processed: 0, failures: 0, failure_samples: [], dryRun: false, chunkless_pages_healed: 0 };
-      noteEmbedCostStop(stopped, capped, args);
+      noteEmbedCostStop(stopped, capped, allRun ? embedAllContinueArgs(args, allRun) : args);
       (args.includes('--json') ? serr : slog)(embedCostStopVerdict(stopped, capped));
       return stopped;
     }
@@ -1066,7 +1069,7 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
  * chunk read. A dry run only counts those rows.
  */
 async function embedSegmented(engine: BrainEngine, page: SegmentedEmbedPage, result: EmbedResult,
-  opts: { dryRun: boolean; signal?: AbortSignal; signature?: string; approvedCapUsd?: number; all?: boolean; isDone?: () => Promise<boolean> }): Promise<void> {
+  opts: { dryRun: boolean; signal?: AbortSignal; signature?: string; approvedCapUsd?: number; all?: boolean; isDone?: (column: string) => Promise<boolean> }): Promise<void> {
   if (opts.dryRun) {
     const counts = await countSegmentedEmbedRows(engine, page.id);
     result.total_chunks += counts.total;
@@ -1362,7 +1365,12 @@ async function embedAll(
     const segmented = await observed(pacer, () => readSealedSegmentedEmbedPage(engine, page, !dryRun));
     if (segmented) {
       if (!dryRun && run.columnMoved((await embeddingWriteTarget(engine)).column.name)) return;
-      await embedSegmented(engine, segmented, result, { dryRun, signal, signature, all: true, isDone: () => run.isDone(page.id) });
+      await embedSegmented(engine, segmented, result, { dryRun, signal, signature, all: true, isDone: async column => {
+        if (run.columnMoved(column) || await run.isDone(page.id)) return true;
+        // The path that finished this page stamps its signature after it released the lease; judge the page by its rows.
+        const stamp = await resolveProvenanceStamp(engine, signature);
+        return stamp !== undefined && await stampIfPageProvenanceComplete(engine, segmented.slug, segmented.source_id, stamp) && run.isDone(page.id);
+      } });
       return;
     }
     const prepared = await observed(pacer, () => readProjectionSnapshot(engine, page.slug, pageSourceId, { requireLiveSource: !dryRun }));

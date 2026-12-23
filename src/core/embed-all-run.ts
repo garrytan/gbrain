@@ -14,6 +14,7 @@ import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
 import { splitEmbeddingSignature } from './embedding-invalidation.ts';
 import { embeddingWriteTarget } from './page-state/projections.ts';
+import { shellQuote } from './shell-quote.ts';
 import {
   countEmbedAllPages, finishEmbedAllMark, readEmbedAllDone, readEmbedAllMark, startEmbedAllMark, touchEmbedAllMark,
   type EmbedAllMark, type EmbedAllPageState,
@@ -34,6 +35,15 @@ export interface EmbedAllAsk {
   startOver?: boolean;
   /** The start of the run whose rest the user approved paying for. */
   continueRun?: string;
+  /** Told the start of the run that answers this, before anything is sent: every command that resumes it names that start. */
+  onRun?: (startedAt: string) => void;
+}
+
+/** The arguments of `gbrain embed` that go on with the run begun at `startedAt`, and never begin another one. */
+export function embedAllContinueArgs(args: readonly string[], startedAt: string): string[] {
+  const kept = args.filter((a, i) => a !== '--start-over' && a !== '--continue-run' && args[i - 1] !== '--continue-run');
+  kept.splice(kept.indexOf('--all') + 1, 0, '--continue-run', startedAt);
+  return kept;
 }
 
 /** Nothing was sent to the provider, and asking again without a change would end the same way. */
@@ -64,6 +74,10 @@ export interface EmbedAllOutcome {
   pages_left_out: Partial<Record<EmbedAllPageState, number>>;
   /** The vector column the brain switched to during the run, which stopped it. */
   column_moved_to?: string;
+  /** With pages left: the command that goes on with this run and this scope only. */
+  continue_command?: string;
+  /** With pages left: the command for pages without a vector in this scope. */
+  stale_command?: string;
 }
 
 export class EmbedAllRun {
@@ -97,6 +111,7 @@ export class EmbedAllRun {
     const answers = mine !== null && (continueRun !== undefined || (askedAt !== undefined && mine.startedAt > askedAt));
     const goesOn = mine !== null && (answers || (!mine.finishedAt && !startOver));
     const mark = goesOn ? mine : await startEmbedAllMark(engine, scopeOf(sourceId), { signature: opts.signature, column: column.name });
+    if (mark) opts.ask?.onRun?.(mark.startedAt);
     const { done = 0, left = 0 } = !mark || mark.finishedAt ? {} : await countEmbedAllPages(engine, mark, sourceId);
     const note = mark?.finishedAt ? `nothing left to embed: the embed --all run that began ${began(mark)} has finished`
       : goesOn && mark ? `continues the embed --all run that began ${began(mark)}: ${done} page(s) done, ${left} left` : null;
@@ -153,7 +168,12 @@ export class EmbedAllRun {
     if (this.movedTo) this.counted = await countEmbedAllPages(this.engine, this.mark!, this.sourceId);
     const { done = 0, left = 0, ...leftOut } = this.counted;
     if (this.mark && !this.mark.finishedAt && left === 0 && !leftOut.archived) await finishEmbedAllMark(this.engine, scopeOf(this.sourceId), this.mark.startedAt);
-    return { pages_done: done, pages_left: left, pages_left_out: leftOut, ...(this.movedTo && { column_moved_to: this.movedTo }) };
+    const source = this.sourceId ? ['--source', this.sourceId] : [];
+    const command = (args: string[]): string => ['gbrain', 'embed', ...args, ...source].map(shellQuote).join(' ');
+    return {
+      pages_done: done, pages_left: left, pages_left_out: leftOut, ...(this.movedTo && { column_moved_to: this.movedTo }),
+      ...(left > 0 && { continue_command: command(this.mark ? embedAllContinueArgs(['--all'], this.mark.startedAt) : ['--all']), stale_command: command(['--stale']) }),
+    };
   }
 }
 
@@ -167,7 +187,7 @@ export function embedAllOutcomeLines(outcome: EmbedAllOutcome): string[] {
 }
 
 export function embedAllLeftMessage(outcome: EmbedAllOutcome): string {
-  if (outcome.column_moved_to) return `the active vector column changed to ${outcome.column_moved_to} during the run, so it stopped with ${outcome.pages_left} page(s) left. gbrain embed --stale embeds the pages that have no vector in the new column.`;
-  return `${outcome.pages_left} page(s) are not embedded yet (${outcome.pages_done} done). Run gbrain embed --all again, without --start-over, to continue without paying for the finished pages; `
-    + 'gbrain embed --stale also covers pages that have text but no chunks.';
+  if (outcome.column_moved_to) return `the active vector column changed to ${outcome.column_moved_to} during the run, so it stopped with ${outcome.pages_left} page(s) left. ${outcome.stale_command} embeds the pages that have no vector in the new column.`;
+  return `${outcome.pages_left} page(s) are not embedded yet (${outcome.pages_done} done). Run ${outcome.continue_command} to continue without paying for the finished pages; `
+    + `${outcome.stale_command} also covers pages that have text but no chunks.`;
 }

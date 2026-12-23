@@ -4,7 +4,7 @@
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 import { UnrecoverableError } from '../errors.ts';
-import { EmbedAllRefused, embedAllLeftMessage } from '../../embed-all-run.ts';
+import { EmbedAllRefused, embedAllContinueArgs, embedAllLeftMessage } from '../../embed-all-run.ts';
 import { embedAllJobAskedAt } from '../../engine-sql/embed-all-run.ts';
 import { rethrowIfAborted } from '../../abort-check.ts';
 import { assertEmbedNotStalled } from '../../embed-stall.ts';
@@ -24,8 +24,14 @@ export function makeEmbedHandler(engine: BrainEngine): MinionHandler {
       all: !!job.data.all,
       stale: job.data.all ? false : (job.data.stale !== false),
       // #13396: a repeat of this job goes on with the run it began, or finds it finished.
-      ...(!!job.data.all && { allAsk: { askedAt: await embedAllJobAskedAt(engine, job.id), startOver: job.data.startOver === true,
-        ...(typeof job.data.continueRun === 'string' && { continueRun: job.data.continueRun }) } }),
+      ...(!!job.data.all && { allAsk: { askedAt: await embedAllJobAskedAt(engine, job.id, job.data.allAskedAt), startOver: job.data.startOver === true,
+        ...(typeof job.data.continueRun === 'string' && { continueRun: job.data.continueRun }),
+        // A job stopped at its cost cap is resumed by the command on its authorization; from here on that names this run.
+        onRun: (startedAt: string) => {
+          const argv = job.spend?.record.argv;
+          if (argv) job.spend!.record.argv = ['gbrain', 'embed', ...embedAllContinueArgs(argv[1] === 'embed' ? argv.slice(2)
+            : ['--all', '--background', ...(typeof job.data.sourceId === 'string' && job.data.sourceId ? ['--source', job.data.sourceId] : [])], startedAt)];
+        } } }),
       // `embed --background` serializes dryRun into the payload (embed.ts's
       // job-args builder). Not reading it back here meant a backgrounded
       // preview embedded for real: API spend and NULL->vector writes from an

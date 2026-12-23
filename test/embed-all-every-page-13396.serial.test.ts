@@ -7,7 +7,7 @@ import { run as embedCommand } from '../src/cli/commands/embed.ts';
 import { currentExitCode, _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
 import { BudgetExhausted } from '../src/core/budget/budget-tracker.ts';
 import { noteEmbedCostStop } from '../src/core/embed-cost-cap.ts';
-import { embedAllClock } from '../src/core/engine-sql/embed-all-run.ts';
+import { embedAllClock, startEmbedAllMark } from '../src/core/engine-sql/embed-all-run.ts';
 import { runJobsSubmit } from '../src/commands/jobs/submit.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { spendRefusal } from '../src/core/minions/spend-authorization.ts';
@@ -16,6 +16,7 @@ import { makeEmbedHandler } from '../src/core/minions/handlers/embed.ts';
 import { planEmbedBackfill, requireEmbedBackfillConsent } from '../src/core/embed-consent.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
+import { conversationPage } from './helpers/conversation-page.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
 /** #13396: `gbrain embed --all` read one list of the newest 100,000 pages, reported success and paid for the same list again. */
@@ -84,6 +85,17 @@ async function stoppedRun(engine: BrainEngine, after: number, opts: Partial<Embe
   return result;
 }
 
+/** Run the real command and read its stdout and exit code. */
+async function runCommand(engine: BrainEngine, args: string[]) {
+  const out: string[] = [];
+  const [write, log] = [process.stdout.write, console.log];
+  process.stdout.write = ((chunk: string) => { out.push(String(chunk)); return true; }) as never;
+  console.log = (...line: unknown[]) => { out.push(line.join(' ')); };
+  _resetCliExitVerdictForTests();
+  try { await embedCommand(capped(engine), args, { SELECTED_CONFIG_BY_ENGINE: new Map() } as never); return { code: currentExitCode() ?? 0, out: out.join('\n') }; }
+  finally { process.stdout.write = write; console.log = log; _resetCliExitVerdictForTests(); process.exitCode = 0; }
+}
+
 for (const kind of ['pglite', 'postgres']) {
   describe.skipIf(kind === 'postgres' && !process.env.DATABASE_URL)(`embed --all goes through every page (${kind})`, () => {
     let engine: BrainEngine;
@@ -96,6 +108,11 @@ for (const kind of ['pglite', 'postgres']) {
       for (let n = 0; n < PAGES; n++) await write(engine, n, `body of ${note(n)}`);
       reset();
     });
+
+    const queued = async (data: Record<string, unknown>) => {
+      const { id } = await new MinionQueue(engine).add('embed', data);
+      return { id, data, updateProgress: async () => {} } as never;
+    };
 
     test('one run embeds every page once, however many one listing returns', async () => {
       const result = await embedAll(engine);
@@ -153,25 +170,16 @@ for (const kind of ['pglite', 'postgres']) {
     test('the approved command names the run it continues', async () => {
       await stoppedRun(engine, 8);
       const left = await missing(engine);
-      const command = async (args: string[]) => {
-        const out: string[] = [];
-        const [write, log] = [process.stdout.write, console.log];
-        process.stdout.write = ((chunk: string) => { out.push(String(chunk)); return true; }) as never;
-        console.log = (...line: unknown[]) => { out.push(line.join(' ')); };
-        _resetCliExitVerdictForTests();
-        try { await embedCommand(capped(engine), args, { SELECTED_CONFIG_BY_ENGINE: new Map() } as never); return { code: currentExitCode() ?? 0, out: out.join('\n') }; }
-        finally { process.stdout.write = write; console.log = log; _resetCliExitVerdictForTests(); process.exitCode = 0; }
-      };
-      const refused = await command(['--all', '--no-images', '--non-interactive', '--json']);
+      const refused = await runCommand(engine, ['--all', '--no-images', '--non-interactive', '--json']);
       expect(refused.code).toBe(3);
       const { argv } = (JSON.parse(refused.out) as { fix: { argv: string[] } }).fix;
       expect(argv.slice(0, 3)).toEqual(['gbrain', 'embed', '--continue-run']);
       expect(argv).toContain('--yes');
       reset();
-      await command(['--all', '--no-images', '--yes', '--', '--start-over']);
+      await runCommand(engine, ['--all', '--no-images', '--yes', '--', '--start-over']);
       expect(sent.length).toBe(left);
       reset();
-      expect((await command(argv.slice(2))).code).toBe(0);
+      expect((await runCommand(engine, argv.slice(2))).code).toBe(0);
       expect(sent.length).toBe(0);
     });
 
@@ -209,7 +217,7 @@ for (const kind of ['pglite', 'postgres']) {
     test('jobs submit does not queue a restart that its price question leaves out', async () => {
       const exit = spyOn(process, 'exit').mockImplementation((code?: unknown) => { throw new Error(`exit ${code}`); });
       try {
-        for (const extra of [{ startOver: new Date().toISOString() }, { startOver: true }, { continueRun: 'x' }]) {
+        for (const extra of [{ startOver: new Date().toISOString() }, { startOver: true }, { continueRun: 'x' }, { allAskedAt: '2999-01-01T00:00:00Z' }]) {
           const args = ['submit', 'embed', '--params', JSON.stringify({ all: true, ...extra }), '--queue-only', '--yes'];
           await expect(runJobsSubmit({ args, engine, queue: new MinionQueue(engine) } as never)).rejects.toThrow('exit 1');
         }
@@ -231,6 +239,105 @@ for (const kind of ['pglite', 'postgres']) {
       await makeEmbedHandler(capped(engine))(job);
       expect(sent.length).toBe(1);
     });
+
+    test('the command a failed run prints goes on with that run and that source only', async () => {
+      await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('team-a', 'team-a') ON CONFLICT DO NOTHING");
+      await write(engine, 100, `body of ${note(100)}`, 'team-a');
+      onText = text => { if (text.includes('body of n-007')) throw Object.assign(new Error('this text cannot be processed'), { status: 400 }); };
+      const { all_run: run } = await embedAll(engine, { sourceId: 'default' });
+      onText = undefined;
+      reset();
+      const args = run!.continue_command!.split(' ').slice(2);
+      expect((await runCommand(engine, [...args, '--no-images', '--yes'])).code).toBe(0);
+      expect(sent.map(text => /body of (\S+)/.exec(text)?.[1])).toEqual(['n-007']);
+      reset();
+      await runCommand(engine, [...args, '--no-images', '--yes']);
+      expect(sent.length).toBe(0);
+    });
+
+    test('the resume command of a run stopped at its cap sends nothing when that run finished in the meantime', async () => {
+      const stopped = await runCommand(engine, ['--all', '--start-over', '--no-images', '--max-usd', '0.000006']);
+      const resume = /Resume, after the user approves more spend: gbrain embed (.*) --max-usd <usd>/.exec(stopped.out)![1]!;
+      await embedAll(engine);
+      reset();
+      expect((await runCommand(engine, [...resume.split(' '), '--yes'])).code).toBe(0);
+      expect(sent.length).toBe(0);
+    });
+
+    test('the resume command of a queued job names the run the job began', async () => {
+      const producers = [['gbrain', 'embed', '--all', '--start-over', '--no-images', '--background'], ['gbrain', 'jobs', 'submit', 'embed', '--params', '{"all":true}']];
+      for (const argv of producers) {
+        const job = await queued({ all: true, sourceId: 'default' }) as unknown as { spend?: { record: { argv: string[] } } };
+        job.spend = { record: { argv } };
+        await makeEmbedHandler(capped(engine))(job as never);
+        const [saved] = await engine.executeRaw<{ at: string }>("SELECT completed_keys->0->>'started_at' AS at FROM op_checkpoints WHERE op = 'embed-all' AND fingerprint = 'source:default'");
+        const resumed = job.spend.record.argv;
+        expect(resumed.slice(0, 5)).toEqual(['gbrain', 'embed', '--all', '--continue-run', saved!.at]);
+        expect(resumed).toContain('--background');
+        expect(resumed).not.toContain('--start-over');
+        reset();
+        await runCommand(engine, [...resumed.slice(2).filter(a => a !== '--background'), '--source', 'default', '--no-images', '--yes']);
+        expect(sent.length).toBe(0);
+      }
+    });
+
+    test('a large page is not paid for again when only its signature stamp is still missing', async () => {
+      await engine.executeRaw('DELETE FROM pages');
+      await importFromContent(engine, 'notes/large', conversationPage(1_200_000, { seed: 11 }), { noEmbed: true });
+      await startEmbedAllMark(engine, 'every-source', { signature: `${SMALL}:1536`, column: 'embedding' });
+      await runEmbedCore(engine, { stale: true, quiet: true });
+      expect(sent.length).toBeGreaterThan(0);
+      expect(await missing(engine)).toBe(0);
+      await engine.executeRaw("UPDATE pages SET embedding_signature = NULL WHERE slug = 'notes/large'");
+      reset();
+      const result = await embedAll(engine);
+      expect({ sent: sent.length, left: result.all_run?.pages_left }).toEqual({ sent: 0, left: 0 });
+    }, 120_000);
+
+    test.skipIf(kind === 'pglite')('each finished --start-over job is followed by a new one, and a waiting one is reused', async () => {
+      const submit = async () => Number(/job_id=(\d+)/.exec((await runCommand(engine, ['--all', '--start-over', '--background', '--no-images', '--yes'])).out)![1]);
+      const ids: number[] = [];
+      for (let n = 0; n < 3; n++) {
+        ids.push(await submit());
+        expect(await submit()).toBe(ids[n]!);
+        await engine.executeRaw(`UPDATE minion_jobs SET status = 'completed', finished_at = now() WHERE id = ${ids[n]}`);
+      }
+      expect(new Set(ids).size).toBe(3);
+    });
+
+    test.skipIf(kind === 'pglite')('a job asked for before another run began is answered by that run, however late it is queued', async () => {
+      const insert = MinionQueue.prototype.add;
+      MinionQueue.prototype.add = async function (...args) { await embedAll(engine); return insert.apply(this, args); };
+      try { await runCommand(engine, ['--all', '--background', '--no-images', '--batch-size', '77', '--yes']); }
+      finally { MinionQueue.prototype.add = insert; }
+      const [row] = await engine.executeRaw<{ id: number; data: Record<string, unknown> }>("SELECT id, data FROM minion_jobs WHERE name = 'embed' ORDER BY id DESC LIMIT 1");
+      expect(sent.length).toBe(PAGES);
+      reset();
+      await makeEmbedHandler(capped(engine))({ ...row!, updateProgress: async () => {} } as never);
+      expect(sent.length).toBe(0);
+    });
+
+    test('a vector column that changes just before a large page is sent stops the run unpaid', async () => {
+      await engine.executeRaw('DELETE FROM pages');
+      await importFromContent(engine, 'notes/large', conversationPage(1_200_000, { seed: 11 }), { noEmbed: true });
+      await engine.executeRaw('ALTER TABLE content_chunks ADD COLUMN IF NOT EXISTS embedding_two vector(1536)');
+      await engine.setConfig('embedding_columns', JSON.stringify({ embedding_two: { provider: SMALL, dimensions: 1536, type: 'vector' } }));
+      const lateSwitch = new Proxy(engine, {
+        get(target, key) {
+          const value = Reflect.get(target, key, target);
+          if (key === 'executeRaw') return async (sql: string, params?: unknown[]) => {
+            const rows = await target.executeRaw(sql, params);
+            if (/FROM content_chunks/.test(sql) && /chunk_source/.test(sql) && /ORDER BY/.test(sql)) await target.setConfig('search_embedding_column', 'embedding_two');
+            return rows;
+          };
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      try {
+        const result = await embedAll(lateSwitch);
+        expect({ sent: sent.length, moved: result.all_run?.column_moved_to }).toEqual({ sent: 0, moved: 'embedding_two' });
+      } finally { await engine.executeRaw("DELETE FROM config WHERE key IN ('embedding_columns', 'search_embedding_column')"); }
+    }, 120_000);
 
     test('a page edited behind the walk is embedded with its new text, and only that page is sent twice', async () => {
       let edited = false;
@@ -321,11 +428,6 @@ for (const kind of ['pglite', 'postgres']) {
       expect(result.failures).toBe(0);
       expect(result.all_run).toEqual({ pages_done: PAGES - 1, pages_left: 0, pages_left_out: { embed_skip: 1 } });
     });
-
-    const queued = async (data: Record<string, unknown>) => {
-      const { id } = await new MinionQueue(engine).add('embed', data);
-      return { id, data, updateProgress: async () => {} } as never;
-    };
 
     test('a background job that leaves pages behind fails for good, and running it again takes only those', async () => {
       const job = await queued({ all: true });

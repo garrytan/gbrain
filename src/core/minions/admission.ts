@@ -63,11 +63,11 @@ export const QUOTA_MAX_WAITING_DEFAULT: Readonly<Record<string, number>> = {};
 /**
  * Keys excluded from the param hash: the hash's own storage key and the
  * `__submitter` display label (`job-insight.ts`), so a re-submit from another
- * local process still coalesces. `__owner_client_id` is deliberately INCLUDED
+ * local process still coalesces, and when an `embed --all` was asked for (#13396). `__owner_client_id` is deliberately INCLUDED
  * so coalescing never crosses owner lanes — one OAuth client's submit must not
  * be suppressed by (or handed a job id owned by) another client.
  */
-export const PARAM_HASH_EXCLUDED_KEYS: ReadonlySet<string> = new Set(['__param_hash', '__submitter']);
+export const PARAM_HASH_EXCLUDED_KEYS: ReadonlySet<string> = new Set(['__param_hash', '__submitter', 'allAskedAt']);
 
 /**
  * error_text prefix stamped by the waiting-TTL sweep. The 24h-cancellation

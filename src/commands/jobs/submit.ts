@@ -103,14 +103,15 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     const { setCliExitVerdict } = await import('../../core/cli-force-exit.ts');
     const { jobSpendAuthorization } = await import('../../core/minions/spend-authorization.ts');
     const argv = ['gbrain', 'jobs', ...args.filter(a => a !== '--yes')];
-    if (name === 'embed' && (data.startOver !== undefined || data.continueRun !== undefined)) {
-      console.error('Error: startOver and continueRun are set by gbrain embed, not by jobs submit, so nothing was queued. To embed every page again as a job, run gbrain embed --all --start-over --background.');
+    if (name === 'embed' && (data.startOver !== undefined || data.continueRun !== undefined || data.allAskedAt !== undefined)) {
+      console.error('Error: startOver, continueRun and allAskedAt are set by gbrain embed, not by jobs submit, so nothing was queued. To embed every page again as a job, run gbrain embed --all --start-over --background.');
       process.exit(1);
     }
     try {
       const scope = { all: !!data.all, ...(typeof data.sourceId === 'string' ? { sourceId: data.sourceId } : {}), unestimated: Array.isArray(data.slugs), noImages: true };
       const plan = await planEmbedBackfill(engine, scope);
       if (plan.continue_run !== null) data.continueRun = plan.continue_run;
+      if (name === 'embed' && data.all && plan.asked_at) data.allAskedAt = plan.asked_at;
       const auth = await requireEmbedBackfillConsent(engine, {
         command: 'jobs submit', preview_argv: [...argv, '--dry-run'], args, scope, plan,
         // The approved command names the run it continues, so it can't start another one (#13396).

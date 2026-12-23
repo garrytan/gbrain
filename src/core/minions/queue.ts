@@ -413,6 +413,12 @@ export class MinionQueue {
     return rows.length > 0 ? rowToMinionJob(rows[0]) : null;
   }
 
+  /** The completed job that holds `key`, if one does. */
+  async completedJobId(key: string): Promise<number | undefined> {
+    const [row] = await this.engine.executeRaw<{ id: number }>(`SELECT id FROM minion_jobs WHERE idempotency_key = $1 AND status = 'completed'`, [key]);
+    return row && Number(row.id);
+  }
+
   /** List jobs with optional filters. */
   async getJobs(opts?: {
     status?: MinionJobStatus;

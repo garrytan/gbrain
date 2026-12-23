@@ -65,10 +65,11 @@ export async function embedAllClock(raw: Raw): Promise<string | undefined> {
   return (await raw.executeRaw<{ at: string }>(text, params) ?? [])[0]?.at;
 }
 
-/** When a queued job was submitted. */
-export async function embedAllJobAskedAt(raw: Raw, jobId: number): Promise<string | undefined> {
+/** When a queued job was asked for: at the price question (`asked`, saved in the job), never later than the job was queued. */
+export async function embedAllJobAskedAt(raw: Raw, jobId: number, asked: unknown): Promise<string | undefined> {
   const { text, params } = renderFragment(sqlFragment`SELECT ${CREATED_ISO} AS at FROM minion_jobs WHERE id = ${jobId}`);
-  return (await raw.executeRaw<{ at: string }>(text, params) ?? [])[0]?.at;
+  const queuedAt = (await raw.executeRaw<{ at: string }>(text, params) ?? [])[0]?.at;
+  return typeof asked === 'string' && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(asked) && queuedAt !== undefined && asked < queuedAt ? asked : queuedAt;
 }
 
 /** The scope's saved run, finished or not, or null. */
