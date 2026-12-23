@@ -79,10 +79,11 @@ export async function loadRecommendationContext(
   const { embeddingProviderConfigured, HOSTED_EMBED_KEY_CONFIG, chatApiKeyConfigured } = await import(
     '../brain-score-recommendations.ts'
   );
+  const { savedProviderKeys } = await import('../ai/saved-provider-keys.ts');
   const embeddingConfigured = embeddingProviderConfigured(embeddingModel, (envVar) => {
     const cfgField = HOSTED_EMBED_KEY_CONFIG[envVar];
     const fromCfg = cfgField ? (fileCfg as Record<string, unknown> | null)?.[cfgField] : undefined;
-    return !!(process.env[envVar] || fromCfg);
+    return !!(process.env[envVar] || fromCfg || savedProviderKeys()[envVar]);
   });
   // D12: NULL-signature cohort (embedded chunks on pages with no recorded
   // embedding signature — pre-v108 or never stamped). computeRecommendations

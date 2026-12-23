@@ -48,6 +48,7 @@ import type { PageType } from '../types.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
 import type { ManagedFactsRefusal, ManagedFactsSession } from '../persistence/facts-maintenance.ts';
+import { refusedFence, type RefusedFence } from '../fence-repair/refusal.ts';
 import type { ExtractedFact } from './extract.ts';
 import type { GBrainConfig } from '../config.ts';
 import { isAvailable } from '../ai/gateway.ts';
@@ -237,8 +238,7 @@ export type FactsBackstopResult =
       dedup_vetoed?: number;
       /** #6506: candidates skipped because the exact claim was forgotten in this source and visibility. */
       withdrawn_skipped?: number;
-      /** #13259: the skipped candidates the retention purge took or the user replaced, by name and reason. */
-      skipped_claims?: SkippedClaim[];
+      /** #13259: the skipped candidates the retention purge took or the user replaced, by name and reason. */ skipped_claims?: SkippedClaim[];
       /** GBRA-130 A-36 (managed): entity requests refused for their own page; the other entities' facts committed. */
       refused?: ManagedFactsRefusal[];
       /** Large pages A7: the extractor read only part of the page (also stored in page_extraction_state). */
@@ -264,7 +264,7 @@ interface PipelineInput {
 }
 
 /** One page or turn pipeline run's counts (runPipelineWithBody). */
-interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; skipped_claims?: SkippedClaim[]; refused?: ManagedFactsRefusal[]; segmented_stop?: 'cap_reached' | 'purge_sweep_pending' | 'interrupted' | 'skipped'; noop_settled?: boolean }
+interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; skipped_claims?: SkippedClaim[]; refused?: ManagedFactsRefusal[]; refused_fences?: RefusedFence[]; refused_gone?: string[]; segmented_stop?: 'cap_reached' | 'purge_sweep_pending' | 'interrupted' | 'skipped'; noop_settled?: boolean }
 
 interface ParsedPageInput {
   slug: string;
@@ -722,10 +722,13 @@ export async function runFactsPipeline(
   dedup_vetoed?: number;
   /** #6506: candidates skipped because the exact claim was forgotten in this source and visibility. */
   withdrawn_skipped?: number;
-  /** #13259: the skipped candidates the retention purge took or the user replaced, by name and reason. */
-  skipped_claims?: SkippedClaim[];
+  /** #13259: the skipped candidates the retention purge took or the user replaced, by name and reason. */ skipped_claims?: SkippedClaim[];
   /** GBRA-130 A-36 (managed): entity requests refused for their own page; the other entities' facts committed. */
   refused?: ManagedFactsRefusal[];
+  /** #13277: the pages whose facts fence refused their facts, and the row or line at fault. */
+  refused_fences?: RefusedFence[];
+  /** #13277 (managed): the refused pages that were deleted since. */
+  refused_gone?: string[];
 }> {
   return runPipelineWithBody({
     turnText,
@@ -818,8 +821,9 @@ async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number,
     fact_ids: [...a.fact_ids, ...b.fact_ids], entity_slugs: [...new Set([...a.entity_slugs, ...b.entity_slugs])],
     skipped_reason: a.skipped_reason ?? b.skipped_reason, write_gate: mergeGateTally(a.write_gate, b.write_gate),
     fence_refused: sum(a.fence_refused, b.fence_refused), would_dedup_same_page: sum(a.would_dedup_same_page, b.would_dedup_same_page), dedup_vetoed: sum(a.dedup_vetoed, b.dedup_vetoed),
-    withdrawn_skipped: sum(a.withdrawn_skipped, b.withdrawn_skipped), skipped_claims: a.skipped_claims || b.skipped_claims ? [...a.skipped_claims ?? [], ...b.skipped_claims ?? []] : undefined,
-    refused: a.refused || b.refused ? [...a.refused ?? [], ...b.refused ?? []] : undefined,
+    withdrawn_skipped: sum(a.withdrawn_skipped, b.withdrawn_skipped), skipped_claims: a.skipped_claims || b.skipped_claims ? [...a.skipped_claims ?? [], ...b.skipped_claims ?? []] : undefined, refused: a.refused || b.refused ? [...a.refused ?? [], ...b.refused ?? []] : undefined,
+    refused_fences: a.refused_fences || b.refused_fences ? [...a.refused_fences ?? [], ...b.refused_fences ?? []] : undefined,
+    refused_gone: a.refused_gone || b.refused_gone ? [...a.refused_gone ?? [], ...b.refused_gone ?? []] : undefined,
   }), { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] });
   return stop ? { ...reduced, segmented_stop: stop } : reduced;
 }
@@ -884,9 +888,6 @@ async function runAndRecord(input: PipelineInput, ctx: FactsBackstopCtx, abortSi
   return result;
 }
 
-/** The unmanaged pipeline's running counters; `withdrawn_skipped` rides along only once a settled claim was left out. */
-interface PipelineCounts { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; withdrawn_skipped?: number; skipped_claims?: SkippedClaim[] }
-
 /**
  * #5575 B3: the unmanaged pipeline's gated writers. Every row passes the write
  * gate at the extraction's declared tier (ENG-18); the extractor rewrites
@@ -894,7 +895,7 @@ interface PipelineCounts { inserted: number; duplicate: number; superseded: numb
  * source text. `counts` accumulates the run's insert counters.
  */
 async function derivedFactWriter(ctx: FactsBackstopCtx, input: PipelineInput, derivation: Awaited<ReturnType<typeof factsDerivation>>,
-  counts: PipelineCounts, originalDedup: OriginalDedupContext) {
+  counts: Omit<PipelineResult, 'entity_slugs'>, originalDedup: OriginalDedupContext) {
   const { countSettledClaim, settledClaim } = await import('./settled-claims.ts');
   const originPages = input.pageSlug ? derivation.inputs.flatMap(i => i.table === 'pages' ? [String(i.id)] : []) : [];
   /** Whether the claim stays out (forgotten, purged, or #13259 corrected by the user), counted when it does. Asked again under each write's lock. */
@@ -1227,7 +1228,7 @@ async function runPipelineBodyInner(
       visibility, input.pageSlug, { withdrawn: 'skip', replaced: 'skip', originalSubjects: binding.originalSubjects }) : null);
   }
 
-  const counts: PipelineCounts = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped] };
+  const counts: Omit<PipelineResult, 'entity_slugs'> = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped] };
   let wouldDedupSamePageCount = 0, dedupVetoedCount = 0; const dedupVetoMode = await readDedupVetoMode(ctx.engine);
   const originalDedup = await resolveBackstopOriginalDedup(ctx, dedupVetoMode);
   const writer = await derivedFactWriter(ctx, input, derivation, counts, originalDedup);
@@ -1235,6 +1236,7 @@ async function runPipelineBodyInner(
   // Cathedral 5: slugs whose fence-write actually inserted a fact this run.
   const fencedSlugs = new Set<string>();
   let fenceRefused = 0;
+  const refusedFences: RefusedFence[] = [];
 
   // Phase 1: per-fact filter + dedup. Surviving facts (no dedup hit)
   // get grouped by entity_slug for the fence-write phase below.
@@ -1422,7 +1424,8 @@ async function runPipelineBodyInner(
       // every fact in this entity group as not-inserted (no fact_id
       // returned). Do NOT fall through to legacy DB-only — that
       // would write rows to a DB index whose fence is broken.
-      if (result.fenceRefusal) fenceRefused++;
+      fenceRefused++;
+      if (result.fenceRefusal) refusedFences.push(...refusedFence(slug, { error_code: result.fenceRefusal.canonicalCode, error_message: result.fenceRefusal.message }));
       continue;
     }
     if (result.stubGuardBlocked || result.targetUnresolvable) {
@@ -1493,5 +1496,5 @@ async function runPipelineBodyInner(
     if (result.inserted > 0) fencedSlugs.add(slug);
   }
 
-  return { ...counts, entity_slugs: [...fencedSlugs], write_gate, ...(fenceRefused ? { fence_refused: fenceRefused } : {}), ...shadow };
+  return { ...counts, entity_slugs: [...fencedSlugs], write_gate, ...(fenceRefused ? { fence_refused: fenceRefused, refused_fences: refusedFences } : {}), ...shadow };
 }
