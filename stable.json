@@ -24,6 +24,16 @@
       "version": "0.60.882.0",
       "reason": "Regressions #13599 and #13602",
       "fixed_in": "0.60.883.0"
+    },
+    {
+      "version": "0.60.883.0",
+      "reason": "In one setup it can delete your own old session transcripts (#13401)",
+      "fixed_in": "0.60.885.0"
+    },
+    {
+      "version": "0.60.884.0",
+      "reason": "In one setup it can delete your own old session transcripts (#13401)",
+      "fixed_in": "0.60.885.0"
     }
   ]
 }
