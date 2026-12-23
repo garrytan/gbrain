@@ -1,11 +1,12 @@
 /**
- * `gbrain imessage-attachment`: the text of one iMessage attachment, asked for by id, through GBrain Helper on this Mac
- * (attachment-client.ts). It saves nothing to the brain. Off until the owner names the token at the Mac.
+ * `gbrain imessage-attachment`: the text of one iMessage attachment, asked for by id, through GBrain Helper on this Mac,
+ * or on another Mac over a private network (attachment-client.ts). It saves nothing to the brain. Off until the owner names the token at the Mac.
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { resolveApiToken } from '../core/connectors/credentials.ts';
-import { ATTACHMENT_NOTICE, ATTACHMENT_TRUST, attachmentHelper, type AttachmentHelperOpts, type AttachmentProblem } from '../core/apple/attachment-client.ts';
+import { parseHelperHost, parseHelperPort, parseSocksProxy } from '../core/apple-contacts/source-config.ts';
+import { ATTACHMENT_NOTICE, ATTACHMENT_TRUST, attachmentHelper, type AttachmentHelperOpts, type AttachmentProblem, type RemoteHelper } from '../core/apple/attachment-client.ts';
 import { IMESSAGE_HELPER_PORT_KEY } from '../core/imessage/types.ts';
 import { OperationError } from '../core/ops/contract.ts';
 
@@ -14,7 +15,7 @@ const HELP = [
   '       gbrain imessage-attachment text --thread <thread id> --message <message id> --attachment <attachment id>',
   '                                       [--page <n> --sha256 <hash>] [--max-pages <n>] [--json]',
   '',
-  'Reads the text of one image or PDF from Messages on this Mac, through GBrain Helper. Nothing is saved to the brain.',
+  'Reads the text of one image or PDF from Messages, through GBrain Helper on this Mac. Nothing is saved to the brain.',
   'list shows the attachments of one message; text returns the text of one of them. Text that is in the picture is read on the Mac.',
   'Off until the owner allows it at the Mac: gbrain-apple-helper attachments-setup --token <name>.',
   '',
@@ -22,9 +23,12 @@ const HELP = [
   'Status: ok (every page was read; a page without text says no_text), partial (error says why it stopped), error (nothing was read).',
   'Exit 0 for ok, 1 for partial or error. To continue a partial result, pass --page and --sha256 from resume.',
   '--token-env <NAME> reads the helper token from that variable instead of the one the iMessage source uses.',
+  '',
+  'From another machine: add --helper-host <the Mac\'s Tailscale address> --helper-port <port>, and --proxy socks5h://<host>:<port> if this machine reaches the',
+  'private network through a proxy. The owner allows one machine at the Mac: gbrain-apple-helper attachments-setup --token <name> --from <its Tailscale address>.',
 ].join('\n');
 
-const VALUE_FLAGS = ['--thread', '--message', '--attachment', '--page', '--sha256', '--max-pages', '--token-env'];
+const VALUE_FLAGS = ['--thread', '--message', '--attachment', '--page', '--sha256', '--max-pages', '--token-env', '--helper-host', '--helper-port', '--proxy'];
 
 function badRequest(what: string): OperationError {
   return new OperationError('apple_attachment_bad_request', `${what} No attachment was read.`, HELP, 'docs/guides/apple-setup.md#read-one-attachment');
@@ -52,6 +56,19 @@ function count(flags: Map<string, string>, name: string): number | undefined {
   return value;
 }
 
+function remoteHelper(flags: Map<string, string>): RemoteHelper | undefined {
+  if (!flags.has('--helper-host')) {
+    if (flags.has('--helper-port') || flags.has('--proxy')) throw badRequest('--helper-port and --proxy need --helper-host.');
+    return undefined;
+  }
+  const host = parseHelperHost(flags.get('--helper-host')), port = parseHelperPort(flags.get('--helper-port'));
+  const proxy = flags.has('--proxy') ? parseSocksProxy(flags.get('--proxy')) : null;
+  if (!host) throw badRequest('--helper-host must be a host name or an IP address, with no scheme or port.');
+  if (!port) throw badRequest('--helper-host needs --helper-port, a whole number from 1 to 65535.');
+  if (flags.has('--proxy') && !proxy) throw badRequest('--proxy must be socks5h://<host>:<port>, with no user name or password in it.');
+  return { host, port, proxy };
+}
+
 const explain = (problem: AttachmentProblem) => `${problem.code}: ${problem.detail}${problem.fix ? `\n${problem.fix}` : ''}`;
 
 export async function runImessageAttachment(engine: BrainEngine, args: string[], seams: Pick<AttachmentHelperOpts, 'fetchImpl' | 'sleep' | 'now'> = {}): Promise<void> {
@@ -62,8 +79,9 @@ export async function runImessageAttachment(engine: BrainEngine, args: string[],
   const threadId = flags.get('--thread'), messageId = flags.get('--message'), attachmentId = flags.get('--attachment');
   if (!threadId || !messageId) throw badRequest(`${sub} needs --thread and --message.`);
   const page = count(flags, '--page'), maxPages = count(flags, '--max-pages');
-  const port = Number((await engine.getConfig(IMESSAGE_HELPER_PORT_KEY))?.trim() || NaN);
-  const helper = () => attachmentHelper({ port: Number.isSafeInteger(port) && port >= 1024 && port <= 65535 ? port : null,
+  const remote = remoteHelper(flags);
+  const port = remote ? NaN : Number((await engine.getConfig(IMESSAGE_HELPER_PORT_KEY))?.trim() || NaN);
+  const helper = () => attachmentHelper({ port: Number.isSafeInteger(port) && port >= 1024 && port <= 65535 ? port : null, remote,
     token: resolveApiToken('imessage', flags.get('--token-env'))?.token ?? null, ...seams });
 
   if (sub === 'list') {
