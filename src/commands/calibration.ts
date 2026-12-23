@@ -206,9 +206,13 @@ export async function runCalibration(
           `  ${result.nudges_purged} nudge log row(s)\n` +
           `  ${result.grade_cache_unapplied} grade-cache rows marked unapplied\n`,
       );
+      const scrubWarnings = result.warnings.filter(w => w.startsWith('gstack scrub failed:'));
+      for (const warning of result.warnings) {
+        if (!scrubWarnings.includes(warning)) process.stderr.write(`[calibration] ${warning}\n`);
+      }
       if (result.gstack_scrub_attempted) {
-        if (result.warnings.length > 0) {
-          process.stdout.write(`  gstack scrub: failed (${result.warnings.join('; ')})\n`);
+        if (scrubWarnings.length > 0) {
+          process.stdout.write(`  gstack scrub: failed (${scrubWarnings.join('; ')})\n`);
         } else {
           process.stdout.write(`  gstack scrub: ok\n`);
         }
