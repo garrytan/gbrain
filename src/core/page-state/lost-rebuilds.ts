@@ -29,9 +29,9 @@ const SCAN_WINDOW = 500;
 
 export interface LostRebuildScan { scans: number; after: number; ended_at: string | null; queued: number }
 
-export async function readLostRebuildScan(engine: Pick<BrainEngine, 'getConfig'>, key = LOST_REBUILD_SCAN_KEY): Promise<LostRebuildScan> {
+export async function readLostRebuildScan(engine: Pick<BrainEngine, 'getConfig'>, segmented = false): Promise<LostRebuildScan> {
   try {
-    const stored = JSON.parse(await engine.getConfig(key) ?? '{}') as Partial<LostRebuildScan>;
+    const stored = JSON.parse(await (segmented ? engine.getConfig(LOST_SEGMENTED_REBUILD_SCAN_KEY) : engine.getConfig(LOST_REBUILD_SCAN_KEY)) ?? '{}') as Partial<LostRebuildScan>;
     return { scans: Number(stored.scans) || 0, after: Number(stored.after) || 0, ended_at: stored.ended_at ?? null, queued: Number(stored.queued) || 0 };
   } catch { return { scans: 0, after: 0, ended_at: null, queued: 0 }; }
 }
@@ -75,7 +75,7 @@ export async function queueLostRebuilds(engine: BrainEngine, opts: ScanOpts = {}
 }
 
 async function continueScan(engine: BrainEngine, scan: Scan, startedAt: number, now: () => number, spent: () => boolean): Promise<{ queued: number; done: boolean }> {
-  const state = await readLostRebuildScan(engine, scan.key);
+  const state = await readLostRebuildScan(engine, scan.key === LOST_SEGMENTED_REBUILD_SCAN_KEY);
   if (state.scans >= SCANS) return { queued: 0, done: true };
   if (state.after === 0 && state.ended_at && startedAt - Date.parse(state.ended_at) < RESCAN_AFTER_MS) return { queued: 0, done: true };
   const save = () => engine.setConfig(scan.key, JSON.stringify(state));
