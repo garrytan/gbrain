@@ -10,7 +10,7 @@
  * 3. Real seams: `bun src/cli.ts setup` spawned against a temp HOME, and `serve` started with the entry it wrote.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -238,6 +238,35 @@ describe('gbrain setup on a brain one person uses', () => {
     expect((await setup(b, ['claude-code', '--as-owner', '--json'])).exitCode).toBe(0);
     expect(entryArgs(b).slice(-2)).toEqual(TIED);
     expect((await setup(b, ['codex', '--dry-run', '--json'])).doc.target.stdio_member).toBe(me);
+  }, 360_000);
+
+  test('a session that is open holds the brain: a no still counts later, and setup says to close it instead of tying nothing without a word', async () => {
+    const b = box();
+    await init(b);
+    expect((await setup(b, ['claude-code', '--no-stdio-member', '--json'])).exitCode).toBe(0);
+    expect((await gbrain(b, ['access', 'serves', 'tie-clear', '--json'])).exitCode).toBe(0);
+    rmSync(join(b.home, '.gbrain', 'setup-tie-declined'));
+    const e = entry(b);
+    const client = new Client({ name: 'test', version: '1' });
+    await client.connect(new StdioClientTransport({ command: e.command, args: e.args, stderr: 'ignore',
+      env: { PATH: process.env.PATH!, HOME: b.home, GBRAIN_HOME: b.home, OPENCLAW_STATE_DIR: join(b.root, 'openclaw-state'), HERMES_HOME: join(b.root, 'hermes') } }));
+    try {
+      const plain = await setup(b, ['claude-code', '--json']);
+      expect(plain.exitCode).toBe(0);
+      expect(plain.stderr).toContain('quit every session that uses gbrain');
+      const yes = await setup(b, ['claude-code', '--as-owner', '--json']);
+      expect(yes.exitCode).not.toBe(0);
+      expect(yes.stdout).toContain('Quit the claude-code session');
+      const no = await setup(b, ['claude-code', '--no-stdio-member', '--json']);
+      expect(no.exitCode).toBe(0);
+      expect(no.stderr).not.toContain('could not be saved');
+    } finally { await client.close(); }
+    for (const h of ['claude-code', 'codex']) expect((await setup(b, [h, '--dry-run', '--json'])).doc.target.stdio_member).toBeUndefined();
+    expect((await setup(b, ['claude-code', '--json'])).exitCode).toBe(0);
+    expect(entryArgs(b)).not.toContain('--stdio-member');
+    expect(await owner(b)).toBeNull();
+    expect((await setup(b, ['claude-code', '--as-owner', '--json'])).exitCode).toBe(0);
+    expect(entryArgs(b).slice(-2)).toEqual(TIED);
   }, 360_000);
 
   test('facts nobody but the owner reads count: replaced ones, and open ones from an owner-only source; so does a deleted private page', async () => {

@@ -70,7 +70,7 @@ import { finishFreshSetupMigrations } from './setup-migrations.ts';
 import { memoryLine, type MemoryCheck } from './init-first-value.ts';
 import { parseTeamRoster, teamBlocked, teamPreflight, teamRules } from './access-team.ts';
 import { hostBrainChosen, runTeamServerSetup } from './setup-team-server.ts';
-import { ensureSoloSetupAudience, isMultiUserSetup, loginOwnerId, nameSoloOwner, otherBrains, readServesStatus, soloOwner, blankBrain, saveTieAnswer, soloOwnerAsk, sharedStdioHarness, servesAfterLayout, servesApply, servesLines, servesOk, servesPreflight, type EntryBinding, type ServesOutcome, type ServesPlan } from './setup-serves.ts';
+import { ensureSoloSetupAudience, isMultiUserSetup, loginOwnerId, nameSoloOwner, otherBrains, readServesStatus, soloOwner, blankBrain, saveTieAnswer, tieDeclinedHere, soloOwnerAsk, sharedStdioHarness, servesAfterLayout, servesApply, servesLines, servesOk, servesPreflight, type EntryBinding, type ServesOutcome, type ServesPlan } from './setup-serves.ts';
 import type { ServesStatus } from './access-serves.ts';
 import type { McpSurface } from '../mcp/surface.ts';
 import {
@@ -668,7 +668,8 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     if (tie) { binding = { member: tie, previous: binding.previous }; plan = { ...plan, stdioMember: tie }; found = inspectClaudeSetup(plan); target.stdio_member = tie; say(out, `note: ${tieNote(tie)}`); }
     const notOurs = !!pluginOwner || handWritten(found.mcp.state, prior) || !!sharedStdioHarness() || claudeCodeMayBeShared();
     const severalBrains = !brainId && otherBrains();
-    const solo = tie || (severalBrains && !flags.asOwner) ? null : soloOwner(flags, servesPlan.status, !!cfg, binding, notOurs);
+    const solo = tie || ((severalBrains || tieDeclinedHere()) && !flags.asOwner) ? null : soloOwner(flags, servesPlan.status, !!cfg, binding, notOurs);
+    if (liveOwner?.ours && !binding.member && !tie && !notOurs && !severalBrains && !flags.noStdioMember && !tieDeclinedHere()) say(out, `note: ${LIVE_UNTIED}`);
     if (flags.asOwner && !solo && !binding.member) return refuse(asOwnerRefusal('claude-code', notOurs), out);
     const soloTied = !!solo && !solo.ask && (!cfg || flags.dryRun || !solo.name || soloNamed(launcher, solo.member, servesPlan.status, out));
     if (cfg && !flags.dryRun && (flags.noStdioMember || flags.asOwner || flags.stdioMember !== undefined)) rememberTieAnswer(launcher, flags.noStdioMember ? 'declined' : 'clear', out);
@@ -964,7 +965,8 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     if (tie) { binding = { member: tie, previous: binding.previous }; plan = { ...plan, stdioMember: tie }; found = inspectCodexSetup(plan); target.stdio_member = tie; say(out, `note: ${tieNote(tie)}`); }
     const notOurs = !!pluginOwner || handWritten(found.mcp.state, prior) || !!sharedStdioHarness();
     const severalBrains = !brainId && otherBrains();
-    const solo = tie || (severalBrains && !flags.asOwner) ? null : soloOwner(flags, servesPlan.status, !!cfg, binding, notOurs);
+    const solo = tie || ((severalBrains || tieDeclinedHere()) && !flags.asOwner) ? null : soloOwner(flags, servesPlan.status, !!cfg, binding, notOurs);
+    if (liveOwner?.ours && !binding.member && !tie && !notOurs && !severalBrains && !flags.noStdioMember && !tieDeclinedHere()) say(out, `note: ${LIVE_UNTIED}`);
     if (flags.asOwner && !solo && !binding.member) return refuse(asOwnerRefusal('codex', notOurs), out);
     const soloTied = !!solo && !solo.ask && (!cfg || flags.dryRun || !solo.name || soloNamed(launcher, solo.member, servesPlan.status, out));
     if (cfg && !flags.dryRun && (flags.noStdioMember || flags.asOwner || flags.stdioMember !== undefined)) rememberTieAnswer(launcher, flags.noStdioMember ? 'declined' : 'clear', out);
@@ -1158,6 +1160,8 @@ function asOwnerRefusal(harness: SetupHarnessId, shared: boolean): OperationErro
     : opError('invalid_params', `--as-owner refused: this brain has other members, no owner setup could name, or couldn't be read; nothing was written.`,
       `Name the owner and tie this connection to them: gbrain access owner set <you>, then gbrain setup ${harness} --stdio-member <you>. gbrain access serves shows who is on this brain.`);
 }
+
+const LIVE_UNTIED = "this connection belongs to nobody, so your agent can't read what is marked private. An open session holds the brain, so setup couldn't change that: quit every session that uses gbrain, then run the same command in a terminal";
 
 const soloNote = (owner: string): string => `this connection reads as you, the brain's owner (${owner}), so your agent finds what is marked private; --no-stdio-member leaves it bound to nobody`;
 

@@ -55,8 +55,8 @@ gbrain setup claude-code --no-stdio-member   # no; setup won't ask again
 ```
 
 A connection that belongs to nobody can save a private page and then not find it again. That is still the case for a
-gbrain plugin's connection, and for brains set up by an earlier version until you run setup again. On a brain with
-other members, name the owner and tie your own connection yourself:
+gbrain plugin's connection, and for brains set up by an earlier version. For those, quit the sessions that use gbrain
+and run setup again in a terminal. On a brain with other members, name the owner and tie your own connection yourself:
 
 ```bash
 gbrain access member add <your-id>
@@ -65,7 +65,8 @@ gbrain setup claude-code --stdio-member <your-id>
 ```
 
 Don't tie an agent that other people talk to, such as one in a group chat. It would read your private pages for
-whoever asks. If you add a chat channel to Claude Code later, run `gbrain setup claude-code --no-stdio-member`. The `gbrain` command on your own computer always reads everything.
+whoever asks. If you add a chat channel to Claude Code later, run `gbrain setup claude-code --no-stdio-member`. The
+`gbrain` command on your own computer always reads everything.
 
 ## What arrives marked
 

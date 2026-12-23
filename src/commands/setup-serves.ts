@@ -18,7 +18,7 @@
  *   - GBRA-585 C: turning a one-person brain shared while it holds open pages refuses (setup_history_choice_required)
  *     until the admin picks --labelled-only (keep that history private) or --open-history (members read it).
  */
-import { closeSync, existsSync, openSync, readSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { openclawStateDir } from '../core/setup/brain-first.ts';
@@ -27,7 +27,7 @@ import type { Notice } from '../core/agent-output.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
 import { ACCESS_ID_RE } from '../core/access/principals.ts';
 import { bunSpawnSync } from '../core/spawn.ts';
-import { isThinClient, loadConfig, loadConfigFileOnly } from '../core/config.ts';
+import { configDir, isThinClient, loadConfig, loadConfigFileOnly } from '../core/config.ts';
 import { loadMounts } from '../core/brain-registry.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { companyRuleLines, readRoster, readsLines, rosterEmpty, type ServesReceipt, type ServesStatus, receiptLines, receiptOk } from './access-serves.ts';
@@ -120,9 +120,17 @@ export function nameSoloOwner(launcher: string, member: string, status: ServesSt
   return null;
 }
 
-/** Keeps the no in the brain, or takes it back; the child's error when it can't. */
+/** This computer's copy of the no, next to config.json, one file per brain: an open session's server can hold the brain when the user says it. */
+const tieDeclinedFile = (): string => join(configDir(), `setup-tie-declined${(id => id ? `.${id.replace(/[^A-Za-z0-9._-]+/g, '-')}` : '')(chosenBrainEnv().GBRAIN_BRAIN_ID ?? process.env.GBRAIN_BRAIN_ID?.trim())}`);
+export const tieDeclinedHere = (): boolean => existsSync(tieDeclinedFile());
+
+/** Keeps the no in the brain and on this computer, or takes it back in both. A no needs one of the two; the error when neither works. */
 export function saveTieAnswer(launcher: string, answer: 'declined' | 'clear'): string | null {
   const r = child(launcher, ['access', 'serves', `tie-${answer}`, '--json']);
+  try {
+    if (answer === 'clear') rmSync(tieDeclinedFile(), { force: true });
+    else { writeFileSync(tieDeclinedFile(), 'gbrain setup: --no-stdio-member\n', { mode: 0o600 }); return null; }
+  } catch (e) { if (r.ok) return null; return (e as Error).message; } // silent-read-ok: the brain has the answer
   return r.ok ? null : (r.stderr || r.stdout).trim().split('\n')[0] || 'gbrain access serves failed';
 }
 
@@ -136,7 +144,7 @@ export function soloOwnerAsk(harness: string, label: string, solo: SoloOwner, fl
   const only = [...(owner ? [`This brain's owner is ${owner}; say yes only if that's you.`] : []), ...(keys ? [`${count(keys, 'other connection')[0]} can use this brain; say yes only if nobody else uses this one.`] : [])].join(' ');
   return { code: 'setup_private_unread', kind: 'ask',
     why: `${what ? `This brain keeps ${what} from this ${label} connection` : `This ${label} connection can't read what is marked private`}. It could once it belongs to the brain's owner, ${solo.member}.${only ? ` ${only}` : ''} Setup changed nothing about that.`,
-    user_message: `${what ? `Your brain has ${what} that only you can read. ${label} can't read them today.` : `${label} can't read what you mark private, not even what it saves itself.`} Should it, from now on?${only ? ` ${only}` : ''} If you keep something private from your own agent, say no.`,
+    user_message: `${what ? `Your brain has ${what} that only you can read. ${label} can't read ${pages + facts === 1 ? 'it' : 'them'} today.` : `${label} can't read what you mark private, not even what it saves itself.`} Should it, from now on?${only ? ` ${only}` : ''} If you keep something private from your own agent, say no.`,
     fix: { ask_user: true, argv: [...argv, '--as-owner'], consent: [], actor: 'user', requires_exclusive: false,
       why: `Ties only this ${label} entry to ${solo.member}, so its sessions read what is private. ${argv.join(' ')} --no-stdio-member leaves it as it is, and setup doesn't ask again.` } };
 }
@@ -320,14 +328,14 @@ export interface ServesPlan { roster: string[]; status: ServesStatus | null; own
  * The history question's preview runs on the brain's default source when this run adds the company source it labels
  * in (GST-4043), which does not exist yet and holds none of that history.
  */
-export function servesPreflight(flags: ServesFlags, launcher: string, harness: string, hasBrain: boolean, liveOurs: boolean, entry: EntryBinding = { member: null, previous: null }): ServesPlan | OperationError {
+export function servesPreflight(flags: ServesFlags & { asOwner?: boolean }, launcher: string, harness: string, hasBrain: boolean, liveOurs: boolean, entry: EntryBinding = { member: null, previous: null }): ServesPlan | OperationError {
   const roster = servesRoster(flags, harness);
   if (roster instanceof OperationError) return roster;
   const named = flags.stdioMember;
   if (named && flags.serves === 'several' && !roster.includes(named)) return opError('invalid_params', `--stdio-member ${named} is not one of the people in --members; nothing was written.`, 'Name a member listed in --members.');
   if (named && flags.serves !== 'several' && !hasBrain) return opError('invalid_params', `--stdio-member ${named} names a member, and this brain does not exist yet, so it has none; nothing was written.`, `Label the people it serves in the same run: gbrain setup ${harness} --serves several --members <ids> --stdio-member ${named}.`);
-  if ((flags.serves === 'several' || named) && liveOurs) {
-    return opError('setup_owner_conflict', `A live stdio serve started by this registration holds the PGLite brain, and ${flags.serves === 'several' ? 'labelling several people needs to write to it' : `checking that ${named} is an enabled member needs to read it`}; nothing was written.`,
+  if ((flags.serves === 'several' || named || flags.asOwner) && liveOurs) {
+    return opError('setup_owner_conflict', `A live stdio serve started by this registration holds the PGLite brain, and ${flags.serves === 'several' ? 'labelling several people needs to write to it' : named ? `checking that ${named} is an enabled member needs to read it` : 'naming its owner needs to write to it'}; nothing was written.`,
       `Quit the ${harness} session that started it, then run setup again.`, { reason: 'live_serve', docs: 'docs/guides/repair.md#setup-owner-conflict' });
   }
   const read = hasBrain && !liveOurs ? readServesStatus(launcher, { ownerOnly: true }) : null;

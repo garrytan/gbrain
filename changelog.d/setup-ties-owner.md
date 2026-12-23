@@ -8,6 +8,6 @@ Before, an agent set up with `gbrain setup claude-code` or `codex` could save a 
 - Nothing changes where OpenClaw, Hermes or a Claude Code chat-channel plugin is installed, because other people may talk to those agents.
 
 ### To get this
-- Run `gbrain setup claude-code` (or `codex`) once more on an existing install.
+- On an existing install, quit the sessions that use gbrain and run `gbrain setup claude-code` (or `codex`) once more in a terminal.
 
 <!-- behavior-change: setup_ties_owner -->
