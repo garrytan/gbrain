@@ -53,12 +53,9 @@ describe('redactPgUrl', () => {
   });
 
   test('an @ inside the query string is not mistaken for userinfo', () => {
-    expect(redactPgUrl('postgresql://host:5432/db?application_name=a@b')).toBe(
-      'postgresql://host:5432/db?application_name=a@b'
-    );
-    expect(redactPgUrl(['postgresql://u:p', 'host:5432/db?application_name=a', 'b'].join('@'))).toBe(
-      'postgresql://***@host:5432/db?application_name=a@b'
-    );
+    expect(redactPgUrl('postgresql://host:5432/db?application_name=a@b')).toBe('<redacted-url>');
+    expect(redactPgUrl(['postgresql://u:p', 'host:5432/db?application_name=a', 'b'].join('@'))).toBe('<redacted-url>');
+    expect(redactPgUrl('postgresql://u:p@host:5432/db?application_name=a%40b')).toBe('postgresql://***@host:5432/db?application_name=***');
   });
 
   test('returns sentinel for non-string input', () => {
@@ -70,6 +67,74 @@ describe('redactPgUrl', () => {
   test('returns sentinel for malformed URL', () => {
     expect(redactPgUrl('not a url')).toBe('<redacted-url>');
   });
+});
+
+describe('redactPgUrl for display', () => {
+  // Assembled at runtime so no credential-shaped URL sits in the source.
+  const url = (userinfo: string, rest: string) => `postgres://${userinfo}@${rest}`;
+  const PW = 'hidden-pw', HOST = 'db.example.com:5432/app';
+  test.each([
+    ['a slash', url(`user-example:abc/${PW}`, HOST), '<redacted-url>'],
+    ['a slash after digits', url(`user-example:12/${PW}`, HOST), '<redacted-url>'],
+    ['a hash', url(`user-example:abc#${PW}`, `${HOST}?sslmode=require`), '<redacted-url>'],
+    ['a slash and a hash', url(`user-example:a/b#${PW}`, HOST), '<redacted-url>'],
+    ['an @ and then a slash', url(`user-example:abc@x/${PW}`, HOST), '<redacted-url>'],
+    ['a question mark', url(`user-example:abc?${PW}`, HOST), '<redacted-url>'],
+    ['a question mark after digits', url(`user-example:12?${PW}`, HOST), '<redacted-url>'],
+    ['a question mark that reads as a parameter', url(`user-example:12?a=${PW}`, HOST), '<redacted-url>'],
+    ['an @ and then a question mark', url(`user-example:abc@x?${PW}`, HOST), '<redacted-url>'],
+    ['a harmless parameter name', url(`user-example:12?sslmode=${PW}`, HOST), '<redacted-url>'],
+    ['no host at all', `postgres://user-example:abc/${PW}`, '<redacted-url>'],
+    ['no host and a question mark', `postgres://user-example:abc?${PW}`, '<redacted-url>'],
+    ['the query', `postgres://${HOST}?password=${PW}&sslmode=require`, `postgres://${HOST}?password=***&sslmode=require`],
+    ['the query, with userinfo', url('user-example', `${HOST}?sslpassword=${PW}`), `postgres://***@${HOST}?sslpassword=***`],
+    ['the query, holding an @', `postgres://${HOST}?password=a@${PW}`, '<redacted-url>'],
+    ['the query, after a slash in userinfo', url(`user-example:a/b`, `${HOST}?password=c@${PW}`), '<redacted-url>'],
+    ['a parameter gbrain does not know', `postgres://${HOST}?user=user-example&PGPASS=${PW}`, `postgres://${HOST}?user=***&PGPASS=***`],
+    ['a fragment that holds an @', url('user-example:abc', `${HOST}#a@${PW}`), '<redacted-url>'],
+    ['a fragment that holds an @, right after the port', url('user-example:abc', `db.example.com:5432#a@${PW}`), '<redacted-url>'],
+    ['a fragment that holds an @, without userinfo', `postgres://${HOST}#a@${PW}`, '<redacted-url>'],
+    ['a slash, and a fragment that holds an @', url(`user-example:abc/${PW}`, `${HOST}#a@${PW}`), '<redacted-url>'],
+    ['the name of a shown parameter that takes free text', url(`user-example:12?application_name=${PW}`, HOST), '<redacted-url>'],
+    ['the name of that parameter, before a bare host', url(`user-example:12?application_name=${PW}`, 'h'), '<redacted-url>'],
+    ['the name of that parameter, after a slash', url(`user-example:12/${PW}?application_name=tail`, HOST), '<redacted-url>'],
+    ['the name of that parameter, after a slash, before a bare host', url(`user-example:12/${PW}?application_name=tail`, 'db.example.com'), '<redacted-url>'],
+    ['the name of that parameter, after an @', url(`user-example:p@12?application_name=${PW}`, HOST), '<redacted-url>'],
+    ['the PIN of a key on a token', `postgres://${HOST}?sslkey=${encodeURIComponent(`pkcs11:token=t;pin-value=${PW}`)}`, `postgres://${HOST}?sslkey=***`],
+    ['an address as application_name', `postgres://${HOST}?application_name=${url(`user-example:${PW}`, 'h')}`, '<redacted-url>'],
+    ['an encoded address as application_name', `postgres://${HOST}?application_name=${encodeURIComponent(url(`user-example:${PW}`, 'h'))}`, `postgres://${HOST}?application_name=***`],
+    ['an address encoded twice as application_name', `postgres://${HOST}?application_name=${encodeURIComponent(encodeURIComponent(url(`user-example:${PW}`, 'h')))}`, `postgres://${HOST}?application_name=***`],
+    ['an encoded pair as host', `postgres:///app?host=${encodeURIComponent(`user-example:${PW}@h`)}`, 'postgres:///app?host=***'],
+    ['an encoding that cannot be read', `postgres://${HOST}?application_name=%ZZ${PW}`, `postgres://${HOST}?application_name=***`],
+    ['a fragment after the query', `postgres://${HOST}?sslmode=require#a&application_name=${PW}`, '<redacted-url>'],
+    ['a fragment', url('user-example:abc', `${HOST}#${PW}`), '<redacted-url>'],
+    ['a space', url(`user-example:abc ${PW}`, HOST), `postgres://***@${HOST}`],
+    ['a line break', url(`user-example:abc/\n${PW}`, HOST), '<redacted-url>'],
+    ['capitals in the scheme', url(`user-example:abc/${PW}`, HOST).replace('postgres', 'POSTGRES'), '<redacted-url>'],
+    ['an @, and capitals in the scheme', url(`user-example:a@${PW}`, HOST).replace('postgres', 'POSTGRES'), `POSTGRES://***@${HOST}`],
+    ['the name of the free-text parameter, after a slash, before a one-word host', url(`user-example:12/${PW}?application_name=tail`, 'h'), '<redacted-url>'],
+    ['an empty port, and an @ in the fragment', url('user-example:abc', `db.example.com:/app#a@${PW}`), '<redacted-url>'],
+    ['an empty port, and an @ in the database name', url('user-example:abc', `db.example.com:/app@${PW}`), '<redacted-url>'],
+    ['another scheme', url(`user-example:${PW}`, HOST).replace('postgres', 'mysql'), '<redacted-url>'],
+  ])('%s', (_name, input, shown) => {
+    const out = redactPgUrl(input);
+    expect(out).toBe(shown);
+    expect(out).not.toContain(PW);
+    expect(out).not.toContain('user-example');
+    expect(redactDeep({ nested: [input] })).toEqual({ nested: [/postgres/i.test(input) ? shown : input] });
+  });
+
+  test.each(['db', 'db.example.com:6543/app', '[::1]:5432/app', 'h1:5432,h2:5433/app', '/app?host=/var/run/postgresql', '%2Fvar%2Frun/app',
+    'db/app?application_name=gbrain%20serve%3A101%3Aab', 'db?sslmode=verify-full&sslrootcert=/etc/ssl/ca.pem', 'db/app-1_x%20y'])('an address without a credential stays readable: %s', (rest) => {
+    expect(redactPgUrl(`postgresql://${rest}`)).toBe(`postgresql://${rest}`);
+    expect(redactPgUrl(`postgresql://alice:pw@${rest}`)).toBe(`postgresql://***@${rest}`);
+  });
+});
+
+test('redactPgUrl with an @ in the database name', () => {
+  const rest = ['db.example.com:5432/team', 'prod'].join('@');
+  expect(redactPgUrl(`postgres://alice:pw@${rest}`)).toBe('<redacted-url>');
+  expect(redactPgUrl(`postgres://${rest}`)).toBe('<redacted-url>');
 });
 
 describe('redactDeep', () => {

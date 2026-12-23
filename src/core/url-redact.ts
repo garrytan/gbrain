@@ -1,7 +1,7 @@
 /**
  * Postgres URL credential redaction (v0.30.1, finding F3).
  *
- * Strips userinfo from postgresql:// / postgres:// URLs so logging surfaces
+ * Strips userinfo and credential parameters from postgresql:// / postgres:// URLs so logging surfaces
  * never write credentials to disk. Used by every new v0.30.1 log site:
  *   - ~/.gbrain/upgrade-errors.jsonl
  *   - ~/.gbrain/audit/connection-events-*.jsonl
@@ -12,29 +12,50 @@
  * build if any new code path emits an unredacted postgresql:// URL.
  */
 
-const PG_URL_RE = /^(postgres(?:ql)?:\/\/)([^/?]*@)?([^?]*)(\?.*)?$/i;
+const PG_SCHEME_RE = /^postgres(?:ql)?:\/\//i;
+/** Hosts (a name, an IPv6 address or a socket path, comma-separated, each with an optional port) and at most one database name. */
+const PG_HOSTS_AND_DB_RE = /^(?:(?:\[[0-9a-f:.%]+\]|[\w.%-]*)(?::\d+)?(?:,|(?=\/|$)))+(?:\/[^\s/@:?#=&]*)?$/i;
+/** Query parameters shown with their value: none of them carries a credential. */
+const PG_SHOWN_PARAMS: ReadonlySet<string> = new Set(['application_name', 'channel_binding', 'connect_timeout', 'connection_limit', 'gssencmode', 'host',
+  'keepalives', 'keepalives_idle', 'max_pipeline', 'pgbouncer', 'pool_mode', 'pool_timeout', 'port', 'prepare', 'schema', 'search_path', 'sslcert',
+  'sslmode', 'sslrootcert', 'sslsni', 'statement_timeout', 'target_session_attrs', 'uselibpqcompat']);
+const REDACTED_URL = '<redacted-url>';
+
+/** The query with every value but a harmless parameter's hidden. */
+function shownPgQuery(query: string): string {
+  return query.split('&').map((param) => {
+    const [, name, value] = /^([a-z_]+)=(.*)$/i.exec(param) ?? [];
+    if (name === undefined) return param && '***';
+    let plain: string;
+    try { plain = decodeURIComponent(value!); } catch { plain = '%'; }
+    return PG_SHOWN_PARAMS.has(name.toLowerCase()) && /^[\w .,:/+-]*$/.test(plain) ? param : `${name}=***`;
+  }).join('&');
+}
 
 /**
- * Returns the URL with userinfo replaced by `***`. Preserves scheme, host,
- * port, db, and query string. Userinfo runs to the LAST `@` before the path
- * or query, which is where the driver splits it, so a raw `@` inside a
- * password is redacted whole instead of leaking the password's tail.
+ * A Postgres URL for display: userinfo becomes `***`, so does the value of every query parameter that isn't known to be
+ * harmless, and scheme, hosts, ports, database and harmless parameters stay. A URL that doesn't read with certainty as
+ * userinfo, hosts, ports, one database name and a query is not shown at all.
  *
  * Examples:
  *   redactPgUrl('postgresql://user:pass@host:5432/db')
  *     → 'postgresql://***@host:5432/db'
- *   redactPgUrl('postgresql://host:5432/db')
- *     → 'postgresql://host:5432/db'  (no userinfo, unchanged)
+ *   redactPgUrl('postgresql://host:5432/db?sslmode=require&password=pass')
+ *     → 'postgresql://host:5432/db?sslmode=require&password=***'
  *   redactPgUrl('not a url')
  *     → '<redacted-url>'
  */
 export function redactPgUrl(url: unknown): string {
-  if (typeof url !== 'string' || !url) return '<redacted-url>';
-  const match = url.match(PG_URL_RE);
-  if (!match) return '<redacted-url>';
-  const [, scheme, userinfo, hostPart, query] = match;
-  const userPart = userinfo ? '***@' : '';
-  return `${scheme}${userPart}${hostPart}${query ?? ''}`;
+  if (typeof url !== 'string') return REDACTED_URL;
+  const text = url.trim();
+  const scheme = PG_SCHEME_RE.exec(text)?.[0];
+  if (!scheme) return REDACTED_URL;
+  const rest = text.slice(scheme.length);
+  const at = rest.lastIndexOf('@');
+  if (rest.includes('#') || /[/?]/.test(rest.slice(0, at + 1))) return REDACTED_URL;
+  const [target, ...query] = rest.slice(at + 1).split('?');
+  if (!PG_HOSTS_AND_DB_RE.test(target!)) return REDACTED_URL;
+  return `${scheme}${at < 0 ? '' : '***@'}${target}${query.length ? `?${shownPgQuery(query.join('?'))}` : ''}`;
 }
 
 /**

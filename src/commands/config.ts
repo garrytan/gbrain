@@ -291,8 +291,8 @@ export function redactConfigValue(key: string, value: string): string {
   // Both scheme spellings — the old local regex only matched postgresql://,
   // so a postgres:// DSN's password echoed in the clear. redactPgUrl is the
   // canonical single home (drops the whole userinfo, both schemes).
-  if (/postgres(ql)?:\/\//.test(value)) return redactPgUrl(value);
   if (isSensitiveConfigKey(key)) return '***';
+  if (/postgres(ql)?:\/\//i.test(value)) return redactPgUrl(value);
   // #8920: userinfo (user:pass@) in a URL of any other scheme; an `@` after the host (a path, query or fragment) is not userinfo.
   return value.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/?#\s]*@/gi, '$1***@');
 }
