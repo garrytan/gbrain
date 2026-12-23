@@ -43,28 +43,38 @@ const TEXT_OPERATIONS = ['put_page', 'put_pages', 'capture', 'edit_page', 'appen
 /** A text to compare: its prose, or the content hash of a page over 1 MiB, whose row holds no body. */
 const comparableSql = (row: string) => `CASE WHEN ${row}.compiled_truth IS NULL THEN COALESCE(${row}.content_hash, '') ELSE ${proseSql(`${row}.compiled_truth`)} END`;
 /**
+ * The recorded origin of `row`'s text. An edit of a page over 1 MiB changes no column the trust trigger watches, so such a
+ * row keeps the origin of an earlier text: it counts only when it names the request that wrote this revision.
+ */
+const originSql = (row: string, requestId: string) => `(CASE WHEN ${row}.compiled_truth IS NOT NULL OR ${row}.write_origin->>'request_id' = ${row}.${requestId}::text THEN ${row}.write_origin END)`;
+/**
  * Who wrote the text of `row` (a page or a saved version), 'owner', 'system' or 'unknown': by its write channel, else by the
  * journaled request `requestId`. A transcript importer saves its pages as page edits, so its own mark comes first: on the
  * row, or for a text saved before rows had one, on the request the row names (a delete moves the page's own request column).
  */
-const writerSql = (row: string, requestId: string) => `CASE WHEN ${row}.write_origin->>'importer' IS NOT NULL
-        OR EXISTS (SELECT 1 FROM persistence_requests sdi WHERE sdi.id = COALESCE(CASE WHEN ${row}.write_origin->>'request_id' ~ '^[0-9a-f-]{36}$' THEN (${row}.write_origin->>'request_id')::uuid END, ${row}.${requestId}) AND sdi.intent->>'ingested_via' IN (${list(TRUSTED_IMPORTER_VIAS)})) THEN 'system'
-      WHEN ${channel(row)} !~ '${UNKNOWN_CHANNEL}' THEN CASE WHEN ${channel(row)} ~ '${SYSTEM_CHANNEL}' THEN 'system' ELSE 'owner' END
+const writerSql = (row: string, requestId: string) => {
+  const origin = originSql(row, requestId);
+  const via = `COALESCE(${origin}->>'channel', '')`;
+  return `CASE WHEN ${origin}->>'importer' IS NOT NULL
+        OR EXISTS (SELECT 1 FROM persistence_requests sdi WHERE sdi.id = COALESCE(CASE WHEN ${origin}->>'request_id' ~ '^[0-9a-f-]{36}$' THEN (${origin}->>'request_id')::uuid END, ${row}.${requestId}) AND sdi.intent->>'ingested_via' IN (${list(TRUSTED_IMPORTER_VIAS)})) THEN 'system'
+      WHEN ${via} !~ '${UNKNOWN_CHANNEL}' THEN CASE WHEN ${via} ~ '${SYSTEM_CHANNEL}' THEN 'system' ELSE 'owner' END
       ELSE COALESCE((SELECT CASE WHEN sdw.operation = 'submit_job' THEN 'system' WHEN sdw.operation IN (${list(TEXT_OPERATIONS)}) THEN 'owner' END
         FROM persistence_requests sdw WHERE sdw.id = ${row}.${requestId}), 'unknown') END`;
+};
 
 /**
  * The page's text, now or in a saved version, was written by a person or agent and not by its importer. A text whose writer
- * was not recorded counts when it differs from the oldest text saved, which is what the importer first wrote, or when older
- * versions were pruned and that text is gone; not when the page names its importer as the author of exactly this text.
+ * was not recorded counts when it differs from the oldest text saved, which is what the importer first wrote, or when that
+ * text is gone: older versions were pruned, or none was ever saved. It does not count when the page names its importer as the
+ * author of exactly this text.
  */
 export const OWNER_TEXT_SQL = (alias: string) => `EXISTS (SELECT 1 FROM (
-      SELECT ${comparableSql(alias)} AS body, CASE WHEN ${channel(alias)} ~ '${UNKNOWN_CHANNEL}' AND (starts_with(${alias}.content_author, 'connector:')
-          OR (${alias}.revision_write_request_id IS NULL AND ${alias}.content_author IN (${list(TRUSTED_IMPORTER_VIAS)}))) AND ${alias}.content_author_hash = ${alias}.content_hash
+      SELECT ${comparableSql(alias)} AS body, CASE WHEN COALESCE(${originSql(alias, 'revision_write_request_id')}->>'channel', '') ~ '${UNKNOWN_CHANNEL}'
+          AND (starts_with(${alias}.content_author, 'connector:') OR ${alias}.content_author IN (${list(TRUSTED_IMPORTER_VIAS)})) AND ${alias}.content_author_hash = ${alias}.content_hash
         THEN 'system' ELSE ${writerSql(alias, 'revision_write_request_id')} END AS writer
       UNION ALL SELECT ${comparableSql('sdv')}, ${writerSql('sdv', 'write_request_id')} FROM page_versions sdv WHERE sdv.page_id = ${alias}.id) sdx
       WHERE sdx.writer = 'owner' OR (sdx.writer = 'unknown'
-        AND (${alias}.version_history_gap_at IS NOT NULL OR sdx.body <> (SELECT ${comparableSql('sdo')} FROM page_versions sdo WHERE sdo.page_id = ${alias}.id ORDER BY sdo.id LIMIT 1))))`;
+        AND (${alias}.version_history_gap_at IS NOT NULL OR sdx.body IS DISTINCT FROM (SELECT ${comparableSql('sdo')} FROM page_versions sdo WHERE sdo.page_id = ${alias}.id ORDER BY sdo.id LIMIT 1))))`;
 
 /** Kinds whose deletions are not recorded: pages named after a person (#13087), and works the owner removes himself. */
 export const UNRECORDED_KINDS: readonly string[] = ['google', 'apple-contacts', 'published-works'];

@@ -13,7 +13,7 @@ important: data-loss
 - `gbrain migrate` doesn't copy hidden pages to the new database. It now says how many kept pages stay behind, so you can restore them first. (#13632)
 - When a page's file is gone, `gbrain restore` names a `--detach` command. That command now works as printed. Before, it failed because the page's revision was missing. (#13632)
 
-Your own text counts when you or your agent saved the page at any time, even if the source changed it later. On pages from before GBrain recorded who wrote what, it can't always tell your edits from the source's. It then keeps the page, so pages you never changed may show up in the list.
+Your own text counts when you or your agent saved the page at any time, even if the source changed it later. On pages from before GBrain recorded who wrote what, and on some pages over 1 MiB, it can't always tell your edits from the source's. It then keeps the page, so pages you never changed may show up in the list.
 
 Google mail, calendar and contacts and Apple Contacts work as before. A page you delete yourself is still erased after 72 hours.
 

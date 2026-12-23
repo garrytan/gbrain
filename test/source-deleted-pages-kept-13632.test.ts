@@ -376,6 +376,38 @@ describe('the owner\'s additions count however they were saved', () => {
     expect(await keptAfterPurge(engine, f.id, isManaged)).toEqual([]);
   }), 240_000);
 
+  test('an unrecorded edit with no saved version to compare it with', () => withEnv(env, async () => {
+    for (const engine of engines) try {
+      const f = await github(engine, false);
+      await edit(engine, f.id);
+      await unrecorded(engine, f.id, false, false);
+      await engine.executeRaw('DELETE FROM page_versions WHERE page_id=(SELECT id FROM pages WHERE source_id=$1 AND slug=$2)', [f.id, slug]);
+      await f.deleteItem();
+      expect(await keptAfterPurge(engine, f.id, false)).toEqual([{ ...NONE, edited_text: true }]);
+      const day = 'slack/c-example/2026-01-06';
+      await importFromContent(engine, day, '---\ntitle: Example day\n---\nSynthetic day text.\n', { sourceId: f.id, noEmbed: true, content_author: 'connector:slack' });
+      await engine.putPage(day, { type: 'note', title: 'Example day', compiled_truth: 'My own note', timeline: '', frontmatter: {} }, { sourceId: f.id });
+      expect(await engine.getVersions(day, { sourceId: f.id })).toEqual([]);
+      await softDeleteSourcePages(engine, f.id, [day], { deletedBy: 'slack' });
+      expect((await listKeptPages(engine, 0)).filter(page => page.slug === day && page.source_id === f.id).map(page => page.added.edited_text)).toEqual([true]);
+    } finally { await managed(engine, true); }
+  }), 240_000);
+
+  test('an edit of a page over 1 MiB that keeps the connector\'s mark', () => each(async (engine, isManaged) => {
+    await engine.setConfig('pages.segmented_storage', 'on');
+    try {
+      const f = await source(engine, githubConfig);
+      await managed(engine, false);
+      const large = (last: string) => `---\ntitle: Example issue\ntrust_tier: external_untrusted\n---\n${Array.from({ length: 24_000 }, (_, i) => `Synthetic line ${i} of a very long item at the source.`).join('\n')}\n${last}\n`;
+      for (const page of ['long/edited', 'long/untouched']) await importFromContent(engine, page, large(page), { sourceId: f.id, noEmbed: true, content_author: 'connector:github' });
+      await managed(engine, isManaged);
+      await op(engine, f.id, 'put_page', { slug: 'long/edited', content: large('My own note'), expected_revision: await revision(engine, f.id, 'long/edited') });
+      await managed(engine, false);
+      await softDeleteSourcePages(engine, f.id, ['long/edited', 'long/untouched'], { deletedBy: 'github' });
+      expect((await listKeptPages(engine, 0)).filter(page => page.source_id === f.id).map(page => page.slug)).toEqual(['long/edited']);
+    } finally { await engine.setConfig('pages.segmented_storage', 'off'); }
+  }), 360_000);
+
   test('an unrecorded edit of a page over 1 MiB, whose row holds no text', () => each(async (engine, isManaged) => {
     await engine.setConfig('pages.segmented_storage', 'on');
     try {
@@ -547,7 +579,7 @@ test('a database role that cannot read the records treats every deleted page as 
 describe('a transcript part that is gone after a re-import', () => {
   const stalePart = async (engine: BrainEngine, sourceId: string, page: string) => {
     await managed(engine, false);
-    await importFromContent(engine, page, '---\ntitle: Synthetic later part\n---\nlater messages\n', { sourceId, noEmbed: true });
+    await importFromContent(engine, page, '---\ntitle: Synthetic later part\n---\nlater messages\n', { sourceId, noEmbed: true, ingested_via: 'cli:transcripts-ingest' });
   };
   test('stays stored with the take on it, and without one it is erased', () => each(async (engine, isManaged) => {
     const f = await source(engine, githubConfig);
@@ -614,6 +646,33 @@ describe('a transcript part that is gone after a re-import', () => {
     expect((await listKeptPages(engine, 72)).filter(page => page.source_id === f.id).map(page => [page.slug, page.added.edited_text])).toEqual([[part(2), true], [part(3), true]]);
     for (const n of [4, 5]) expect(await stored(engine, f.id, part(n))).toEqual(GONE);
   }), 240_000);
+
+  test('of more than 1 MiB stays stored with the owner\'s text on it, and is erased without', () => each(async (engine, isManaged) => {
+    await engine.setConfig('pages.segmented_storage', 'on');
+    try {
+      const f = await source(engine, githubConfig);
+      await managed(engine, isManaged);
+      const provenance = { source_kind: 'transcript:chatgpt', source_uri: 'synthetic.json', ingested_via: 'cli:transcripts-ingest' };
+      const large = (n: number, last: string) => `---\ntitle: Synthetic part ${n}\ntype: conversation\ntrust_tier: external_untrusted\n---\n${Array.from({ length: 24_000 }, (_, i) => `Synthetic message ${i} of a very long conversation, part ${n}.`).join('\n')}\n${last}\n`;
+      const part = (n: number) => `conversations/chatgpt/long-p${n}`;
+      for (const n of [2, 3]) {
+        const wrote = isManaged ? await submitTranscriptPart(await makeContext(engine, { source: f.id }), engine, f.id, { slug: part(n), content: large(n, 'the end') } as never, provenance)
+          : await importFromContent(engine, part(n), large(n, 'the end'), { sourceId: f.id, noEmbed: true, ...provenance });
+        expect(wrote.status).toBe('imported');
+      }
+      await op(engine, f.id, 'put_page', { slug: part(2), content: large(2, 'My own note'), expected_revision: await revision(engine, f.id, part(2)) });
+      expect((await engine.executeRaw<{ body_storage: string }>('SELECT body_storage FROM pages WHERE source_id=$1 AND slug=ANY($2::text[])', [f.id, [part(2), part(3)]])).map(row => row.body_storage)).toEqual(['segmented', 'segmented']);
+      for (const n of [2, 3]) {
+        if (isManaged) await deleteStaleTranscriptPart(await makeContext(engine, { source: f.id }), engine, f.id, part(n));
+        else await softDeleteSourcePages(engine, f.id, [part(n)], { deletedBy: 'transcripts' });
+      }
+      await filler(engine, f.id, isManaged);
+      for (const n of [2, 3]) await age(engine, f.id, isManaged, part(n));
+      await purgeDeletedPagesForCycle(engine, 72);
+      expect((await listKeptPages(engine, 72)).filter(page => page.source_id === f.id).map(page => [page.slug, page.added.edited_text])).toEqual([[part(2), true]]);
+      expect(await stored(engine, f.id, part(3))).toEqual(GONE);
+    } finally { await engine.setConfig('pages.segmented_storage', 'off'); }
+  }), 360_000);
 
   test('the archive does the same', () => withEnv(env, async () => {
     for (const engine of engines) try {
