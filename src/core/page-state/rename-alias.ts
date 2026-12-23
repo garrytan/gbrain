@@ -145,7 +145,7 @@ export async function movePageIdReferences(
   tx: Pick<BrainEngine, 'executeRaw' | 'readTransactionSettings' | 'applyTransactionSettings'>,
   fromPageId: number,
   toPageId: number,
-  /** The slug the old page's records are filed under, when its row already has another one. */
+  /** The repair's provisional page: the slug its records are filed under; its text replaces the surviving page's. */
   fromSlug: string | null = null,
 ): Promise<void> {
   if (fromPageId === toPageId) return;
