@@ -346,6 +346,14 @@ export const WAVE_CHECKS: readonly WaveCheckSpec[] = [
     run: async (engine, scope) => (await import('./checks/google-calendar.ts')).googleCalendarReadableCheck(engine, scope.sourceIds),
   },
   {
+    id: 'apple_contacts_full_read', resolution: 'operator', registration: 'wave',
+    hostOnly: 'Connector state lives on the brain host, and the read needs GBrain Helper on the Mac.',
+    count: d => Number(d.count ?? 0),
+    impact: 'Reading every Apple contact is slow, so company, job title and group changes reach person pages later',
+    instruction: 'Run `gbrain sync --source <source> --full` to update the person pages now (docs/guides/apple-contacts.md#a-slow-mac).',
+    run: async (engine, scope) => (await import('./checks/apple-contacts-read.ts')).appleContactsFullReadCheck(engine, scope.sourceIds),
+  },
+  {
     id: 'google_api_access', resolution: 'operator', registration: 'wave',
     hostOnly: 'Connector state, the account address and the Google Cloud project live on the brain host.',
     count: d => Number(d.count ?? 0),

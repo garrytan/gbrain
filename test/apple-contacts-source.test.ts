@@ -3,7 +3,7 @@
  * local HTTP server on 127.0.0.1 and a local SOCKS5 proxy; no network, no Mac, synthetic contacts only).
  *
  * Covers: the first run reads the whole snapshot page by page and saves the change cursor; later runs read changes
- * only, saving the cursor after each page; 410 starts a snapshot; upserts are idempotent; op:delete soft-deletes and the
+ * and every contact again for the person pages, saving the cursor after each page of changes; 410 starts a snapshot; upserts are idempotent; op:delete soft-deletes and the
  * page can be restored; absence from a snapshot deletes only when the snapshot says full:true; the delete floor (more
  * than 20%, or an empty snapshot) writes nothing; the helper's refusals and a down helper stop the run with their codes
  * after bounded retries; the token file is refused when unsafe and the token never leaves the authorization header;
@@ -290,7 +290,9 @@ describe('sync (repo-less brain)', () => {
     const again = await run(id, cfg);
     expect(again.status).toBe('up_to_date');
     expect(again.added + again.modified + again.deleted).toBe(0);
-    expect(s.requests.map(r => r.path)).toEqual([`/v1/contacts/changes?cursor=seq%3A${s.seq}&limit=200`]);
+    // The changes since the saved cursor, then every contact again for the person pages (#13336).
+    expect(s.requests.map(r => r.path)).toEqual([`/v1/contacts/changes?cursor=seq%3A${s.seq}&limit=200`, '/v1/contacts/changes?limit=200',
+      ...[2, 4].map(at => `/v1/contacts/changes?cursor=snap%3A${at}%3A${s.seq}&limit=200`)]);
     for (const r of s.requests) expect(r.authorization).toBe(`Bearer ${STUB_TOKEN}`);
   });
 

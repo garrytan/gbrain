@@ -1,8 +1,9 @@
 /**
  * #13336: an apple-contacts source keeps what its cursor has already passed. A run that stops between two pages of
  * changes, or while it writes person-page facts, leaves those contacts' facts and identity reviews to the next run,
- * which works each person page out from the contacts linked to it; a fact the user ended stays ended; the weekly
- * checkpoint purge leaves held deletions and waiting reviews of a live source.
+ * which works each person page out from one complete read of Contacts and the person pages as they are now; a run that
+ * could not read or apply everything writes no person page; a fact the user ended stays ended; the weekly checkpoint
+ * purge leaves held deletions and waiting reviews of a live source.
  * Synthetic helper and contacts. Real PGLite, and real Postgres when DATABASE_URL is set.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -387,19 +388,6 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     expect(state!.v).not.toContain('Harbor Club');
   }, 60_000);
 
-  test('group names read before an earlier gbrain wrote the contact again are not used', async () => {
-    await person('quin', 'quin@example.invalid');
-    const { id, run } = await syncedSource(6);
-    stub.upsert('c-quin', { ...worker('quin'), groups: ['Team 415 555 0142'], phones: [{ label: null, value: '+1 415 555 0142' }] });
-    await run();
-    expect(await factsOf(id)).toEqual([FACTS[0]!, FACTS[2]!]);
-    // The older run wrote the page without that number and knows nothing of the names beside its fingerprint.
-    await engine.executeRaw(`UPDATE pages SET frontmatter=jsonb_set(jsonb_set(frontmatter,'{phones}','[]'),'{company}','"Quarry Example"') WHERE source_id=$1 AND frontmatter->>'apple_contact_id'='c-quin'`, [id]);
-    expect((await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,state,fps,c-quin}','"0123456789abcdef"') WHERE op='connector-db-cursor' AND completed_keys->0->'state'->'fps' ? 'c-quin' RETURNING op`)).length).toBe(1);
-    await run();
-    expect(await factsOf(id)).toEqual(['Company: Quarry Example', FACTS[2]!]);
-  }, 60_000);
-
   /** Everything a remote caller can read about one person page, and every stored copy of its text. */
   const readable = async (slug: string, words: string) => {
     const remote = { ...(ctxOf() as object), remote: true } as never;
@@ -442,6 +430,199 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     }
   }, 60_000);
 
+  for (const group of ['Team 415 555 0142', 'Sol Circle']) test(`a purged contact page that comes back in Contacts as it was gives its person page nothing (group ${group})`, async () => {
+    const name = group === 'Sol Circle' ? 'sol' : 'sia', slug = `people/${name}-example`;
+    await person(name, `${name}@example.invalid`);
+    const { id, run } = await syncedSource(6);
+    const first = { ...worker(name), groups: [group], ...(group === 'Sol Circle' ? {} : { phones: [{ label: null, value: '+1 415 555 0142' }] }) };
+    const { groups: _, phones: __, ...second } = { phones: [], ...first };
+    stub.upsert(`c-${name}`, first);
+    const card = async () => (await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'apple_contact_id'=$2", [id, `c-${name}`]))[0]!.slug;
+    // The owner matches the contact only later, so its first version has written nothing on the person page.
+    await person(name, `${name}-later@example.invalid`);
+    await run();
+    const page = await card();
+    await operationsByName.delete_page!.handler({ ...(ctxOf() as object), sourceId: id } as never, { slug: page, source_id: id, purge: true, expected_revision: (await engine.readPageSnapshot(page, { sourceId: id }))!.revision });
+    stub.upsert(`c-${name}`, second);
+    await run();
+    await person(name, `${name}@example.invalid`);
+    stub.upsert(`c-${name}`, first);
+    for (const full of [false, true, false]) {
+      await run({ full });
+      const seen = await readable(slug, group);
+      expect(seen).not.toContain(`Contacts group: ${group}`);
+      expect(seen.replace(/[^0-9]/g, '')).not.toContain('4155550142');
+      expect(await factsOf(id)).toEqual([]);
+    }
+    stub.upsert(`c-${name}`, second);
+    await run();
+    expect(await factsOf(id)).toEqual([]);
+  }, 60_000);
+
+  test('a contact that moved to another person gives neither of them its new facts when a step fails after its page was written', async () => {
+    await person('tara', 'tara@example.invalid');
+    await person('timo', 'timo@example.invalid');
+    const { id, run } = await syncedSource(6);
+    stub.upsert('c-tara', worker('tara'));
+    await run();
+    stub.upsert('c-tara', { ...worker('timo'), organization: 'Quarry Example', job_title: 'Buyer' });
+    let failed = false;
+    const moved = async () => (await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND frontmatter->>'apple_contact_id'='c-tara' AND frontmatter->>'role'='Buyer'`, [id])).length === 1;
+    await run({}, new Proxy(engine, { get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (key !== 'executeRaw') return typeof value === 'function' ? value.bind(target) : value;
+      return async (sql: string, params?: unknown[]) => {
+        if (!failed && sql.includes('entity_identities') && await moved()) { failed = true; throw new Error('synthetic failure'); }
+        return target.executeRaw(sql, params);
+      };
+    } }));
+    expect(failed).toBe(true);
+    expect(await activeOn('people/tara-example')).toEqual(FACTS);
+    expect(await activeOn('people/timo-example')).toEqual([]);
+    await run({ full: true });
+    expect(await activeOn('people/tara-example')).toEqual([]);
+    expect(await activeOn('people/timo-example')).toEqual(['Company: Quarry Example', FACTS[1]!, 'Job title: Buyer']);
+  }, 60_000);
+
+  /** Everything the run may write. */
+  const written = async (sourceId: string) => JSON.stringify([
+    await engine.executeRaw('SELECT id,content_hash,deleted_at FROM pages ORDER BY id'), await engine.executeRaw('SELECT id,fact,expired_at FROM facts ORDER BY id'),
+    await engine.executeRaw('SELECT id,entity_id FROM entity_identities ORDER BY id'), await engine.executeRaw("SELECT completed_keys->0->'state'->'cursor' AS c, fingerprint FROM op_checkpoints ORDER BY op, fingerprint"), sourceId]);
+  for (const full of [false, true]) test(`a run that cannot read the country code writes nothing (${full ? 'full' : 'changes'})`, async () => {
+    const name = full ? 'ugo' : 'ute', number = full ? '020 7946 0143' : '020 7946 0142';
+    await engine.setConfig('identity.phone_country_code', '44');
+    try {
+      await engine.putPage(`people/${name}-example`, { type: 'person', title: `${name} Example`, compiled_truth: 'Keeps notes here.', timeline: '', frontmatter: { phone: number.replace('0', '+44 ') } } as never, { sourceId: 'default' } as never);
+      const { id, run } = await syncedSource(6);
+      stub.upsert(`c-${name}`, { ...worker(name), emails: [], phones: [{ label: null, value: number }], groups: ['Harbor Club', `Team ${number}`] });
+      const before = await written(id);
+      const unreadable = new Proxy(engine, { get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (key === 'getConfig') return async (k: string) => { if (k === 'identity.phone_country_code') throw new Error('synthetic read failure'); return target.getConfig(k); };
+        return typeof value === 'function' ? value.bind(target) : value;
+      } });
+      await expect(run({ full }, unreadable)).rejects.toThrow('synthetic read failure');
+      expect(await written(id)).toBe(before);
+      await run({ full });
+      expect(await factsOf(id)).toEqual(FACTS);
+      expect((await readable(`people/${name}-example`, 'Orchard Team')).includes('Team 0')).toBe(false);
+    } finally { await engine.executeRaw("DELETE FROM config WHERE key='identity.phone_country_code'"); }
+  }, 60_000);
+
+  for (const how of ['stops halfway', 'does not end complete'] as const) test(`a read of every contact that ${how} changes no person page, and the next one does`, async () => {
+    const name = how === 'stops halfway' ? 'veda' : 'vico', slug = `people/${name}-example`;
+    await person(name, `${name}@example.invalid`);
+    const { id, run } = await syncedSource(6);
+    stub.pageSize = 4;
+    stub.upsert(`c-${name}`, worker(name));
+    await run();
+    stub.upsert(`c-${name}`, { ...worker(name), organization: 'Quarry Example' });
+    if (how === 'stops halfway') {
+      stub.queue = [null, null, DOWN, DOWN, DOWN, DOWN];
+      await expect(run()).rejects.toMatchObject({ code: 'apple_contacts_unreachable' });
+      stub.queue = [];
+    } else { stub.full = false; await run(); stub.full = true; }
+    expect(await activeOn(slug)).toEqual(FACTS);
+    await run();
+    expect(await activeOn(slug)).toEqual(['Company: Quarry Example', ...FACTS.slice(1)]);
+    expect((await factsOf(id)).length).toBe(3);
+  }, 60_000);
+
+  test('a change the helper left out of its history is applied from the read of every contact', async () => {
+    await person('wade', 'wade@example.invalid');
+    const { id, run } = await syncedSource(6);
+    stub.contacts.set('c-wade', worker('wade'));
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS);
+    stub.contacts.delete('c-wade');
+    await run();
+    expect(await livePages(id)).toBe(6);
+    expect(await factsOf(id)).toEqual([]);
+  }, 60_000);
+
+  test('a second person page with the contact\'s email leaves the facts where they are and asks the owner', async () => {
+    await person('xavi', 'xavi@example.invalid');
+    const { id, run } = await syncedSource(6);
+    stub.upsert('c-xavi', worker('xavi'));
+    await run();
+    await person('xavi', 'xavi@example.invalid', 'people-b');
+    stub.upsert('c1', { ...plain(1), nickname: 'One' });
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS);
+    expect((await readSyncStatus(engine, id)).identity_reviews?.map(r => r.needs_human)).toEqual([true]);
+    await run();
+    await engine.executeRaw("DELETE FROM pages WHERE slug='people/xavi-example' AND source_id='people-b'");
+    await run();
+    expect(await factsOf(id)).toEqual(FACTS);
+    expect((await readSyncStatus(engine, id)).identity_reviews ?? []).toEqual([]);
+  }, 60_000);
+
+  test('a company, title or group with an @ or seven or more digits never reaches a person page; one an earlier gbrain wrote comes off', async () => {
+    await person('yara', 'yara@example.invalid');
+    const { id, run } = await syncedSource(6);
+    const said = { ...worker('yara'), organization: 'desk＠example.invalid', job_title: 'Ext ٤١٥٥٥٥٠١٤٢', groups: ['Harbor Club', 'Class 20261222', 'Class 2026', 'ask yara @ home'] };
+    stub.upsert('c-yara', said);
+    await run();
+    expect(await factsOf(id)).toEqual(['Contacts group: Class 2026', FACTS[1]!]);
+    await operationsByName.forget!.handler(ctxOf(), { id: await factId('people/yara-example', FACTS[1]!), source_id: 'default' });
+    await operationsByName.remember!.handler(ctxOf(), { fact: 'Contacts group: Class 20261222', entity: 'people/yara-example', source_id: 'default', provenance: `apple-contacts:${id}`, infer_entity: false });
+    await asBefore(id, 'c-yara', null);
+    await run();
+    await run();
+    expect(await factsOf(id)).toEqual(['Contacts group: Class 2026']);
+  }, 60_000);
+
+  test('one person page that cannot be written leaves the others written, and the next run finishes it', async () => {
+    await person('zora', 'zora@example.invalid');
+    await person('zuri', 'zuri@example.invalid');
+    const { id, run } = await syncedSource(6);
+    stub.upsert('c-zora', worker('zora'));
+    stub.upsert('c-zuri', worker('zuri'));
+    let failed = false;
+    const result = await run({}, new Proxy(engine, { get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (key !== 'readPageSnapshot') return typeof value === 'function' ? value.bind(target) : value;
+      return async (slug: string, opts: never) => { if (!failed && slug === 'people/zora-example') { failed = true; throw new Error('synthetic failure'); } return target.readPageSnapshot(slug, opts); };
+    } }));
+    expect(result.status).toBe('partial');
+    expect(await activeOn('people/zora-example')).toEqual([]);
+    expect(await activeOn('people/zuri-example')).toEqual(FACTS);
+    await run();
+    expect((await factsOf(id)).length).toBe(6);
+  }, 60_000);
+
+  test('after a slow read of every contact the next ones are spaced out, changes still arrive, and doctor shows the time', async () => {
+    await person('abby', 'abby@example.invalid');
+    const { id, run } = await syncedSource(6);
+    let clock = Date.now(), slow = 0;
+    const [source] = await engine.executeRaw<{ config: Record<string, unknown> }>('SELECT config FROM sources WHERE id=$1', [id]);
+    const cfg = parseAppleContactsSourceConfig(source!.config);
+    const helper = appleContactsHelper({ sourceId: id, cfg, token: STUB_TOKEN, sleep: async () => {} });
+    const lines: string[] = [];
+    const at = (opts: Partial<SyncOpts> = {}) => runAppleContactsSync(engine, id, cfg, { ...options, ...opts } as SyncOpts,
+      { helper: { changes: async (cursor, signal) => { if (cursor === null) clock += slow; return helper.changes(cursor, signal); } }, now: () => clock, log: l => lines.push(l) });
+    const check = async () => (await import('../src/commands/doctor/checks/apple-contacts-read.ts')).appleContactsFullReadCheck(engine, [id]);
+    stub.pageSize = 500;
+    await at();
+    expect(await check()).toMatchObject({ status: 'ok' });
+    slow = 12_000;
+    await at();
+    expect(await check()).toMatchObject({ status: 'warn', message: expect.stringContaining('12.0 s') });
+    stub.upsert('c-abby', worker('abby'));
+    clock += 30 * 60_000;
+    stub.requests = [];
+    await at();
+    expect(stub.requests.length).toBe(1);
+    expect(await livePages(id)).toBe(7);
+    expect(await factsOf(id)).toEqual([]);
+    expect(lines.join('\n')).toContain('person pages are next updated after');
+    clock += 7 * 60_000;
+    slow = 1_000;
+    await at();
+    expect(await factsOf(id)).toEqual(FACTS);
+    expect(await check()).toMatchObject({ status: 'ok' });
+  }, 60_000);
+
   for (const now of ['nobody', 'someone else'] as const) test(`a contact the owner linked by hand gives its person page facts only while it matches (it now matches ${now})`, async () => {
     const name = now === 'nobody' ? 'tess' : 'thea';
     await person(name, `${name}@example.invalid`);
@@ -468,10 +649,9 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
   /** Drop one path of the saved state that knows this contact; how many states had it. */
   const dropState = async (contact: string, ...path: string[]) => (await engine.executeRaw(
     "UPDATE op_checkpoints SET completed_keys=completed_keys #- $2::text[] WHERE op='connector-db-cursor' AND completed_keys->0->'state'->'fps' ? $1 AND completed_keys #> $2::text[] IS NOT NULL RETURNING op", [contact, ['0', 'state', ...path]])).length;
-  /** The source's saved state and pages as gbrain wrote them before #13336: no applied facts, no group names, a holder row. */
+  /** The source's saved state and pages as gbrain wrote them before #13336: no applied facts, a holder row. */
   const asBefore = async (sourceId: string, contact: string, holders: Record<string, string> | null) => {
     expect(await dropState(contact, 'facts')).toBe(1);
-    expect(await dropState(contact, 'groups')).toBe(1);
     if (holders) await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('apple-contacts-person-facts',$1,$2::text::jsonb)`, [sourceId, JSON.stringify([holders])]);
   };
   const factRows = (sourceId: string) => engine.executeRaw('SELECT id,fact,expired_at,valid_until,superseded_by FROM facts WHERE source=$1 ORDER BY id', [`apple-contacts:${sourceId}`]);
@@ -502,7 +682,9 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     stub.upsert('c-wren', worker('wren'));
     await run();
     await asBefore(id, 'c-wren', { 'default\tpeople/wren-example': 'c-wren' });
+    // That gbrain wrote the contact page and stopped before the person page; the change history is past it.
     await engine.executeRaw(`UPDATE pages SET frontmatter=jsonb_set(frontmatter,'{company}','"Quarry Example"') WHERE source_id=$1 AND frontmatter->>'apple_contact_id'='c-wren'`, [id]);
+    stub.contacts.set('c-wren', { ...worker('wren'), organization: 'Quarry Example' });
     await run();
     expect(await factsOf(id)).toEqual(['Company: Quarry Example', ...FACTS.slice(1)]);
   }, 60_000);
@@ -532,6 +714,7 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     await engine.executeRaw("DELETE FROM pages WHERE source_id=$1 AND frontmatter->>'apple_contact_id'='c-ximo'", [id]);
     await asBefore(id, 'c-ximo', null);
     expect(await dropState('c-ximo', 'fps', 'c-ximo')).toBe(1);
+    stub.contacts.delete('c-ximo');
     await run();
     expect(await factsOf(id)).toEqual([]);
   }, 60_000);

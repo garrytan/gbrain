@@ -3,6 +3,9 @@
  * owner-only contact pages under the source's contacts directory (default contacts/apple), one per contact, owned by its
  * id (`apple_contact_id`). Plan GST-3256, route contract with ALPH-138 (11-20).
  *
+ * Two reads. Contact pages follow the helper's change history; the facts on person pages come from one complete read of
+ * every contact, made after the changes of the run are applied (below, "Person pages").
+ *
  * Cursor. With no saved cursor (first run, --full, or after 410 cursor_expired) the run reads the whole snapshot, page
  * by page while `meta.more`, before it writes anything, so the delete floor can refuse it whole; the cursor its last
  * page carries is saved after the snapshot is applied. With a cursor the run applies each page of changes and saves
@@ -21,10 +24,14 @@
  * contact the source owns.
  *
  * Identity (identity-match.ts) links a contact page to the one person page with the same email or phone; two or more
- * are an identity review for the owner, saved before the cursor moves past the contact. Person pages get only
- * person-facts.ts rows in their ## Facts fence (company, job title, groups), which only this source updates or retires.
- * Each run works every page's rows out from the contacts linked to it at its end and writes what differs, so nothing is
- * owed across runs; removals wait for a complete run and pass the delete floor with the contact deletions behind them.
+ * are an identity review for the owner, saved before the cursor moves past the contact.
+ *
+ * Person pages get only person-facts.ts rows in their ## Facts fence (company, job title, groups), which only this
+ * source updates or retires. The run reads every contact into memory, applies whatever the change history left out, and
+ * works every page's rows out from that one copy, so nothing is owed across runs (#13336). A run writes none of them
+ * when the read did not end complete, a contact failed, or the run was cancelled; a deletion that waits at the floor
+ * leaves its rows. When a complete read takes longer than READ_BUDGET_MS the next ones are spaced out (nextReadAt) and
+ * gbrain doctor shows the time (apple_contacts_full_read).
  *
  * Records: on a brain with a repository the source can record to Git (--record git with --dir; commits through the
  * door, connectors/api-source.ts); otherwise the database is the record. The source is owner-only.
@@ -51,7 +58,8 @@ import { parsePhoneCountryCode, PHONE_COUNTRY_CODE_CONFIG_KEY } from '../phone-k
 import { appleContactsError, appleContactsHelper, AppleContactsCursorExpiredError, AppleContactsShapeDriftError, readAppleContactsToken, type AppleContactsHelper } from '../apple/contacts-client.ts';
 import { appleBaseSlug, appleContactFingerprint, appleContactRender, appleTombstoneSlugs, renderAppleContactPage } from './render.ts';
 import { APPLE_CONTACTS_LINK_ORIGIN, decidedDifferent, linkContactPage, readIdentityReviews, unlinkContact, writeIdentityReviews, type IdentityReview } from './identity-match.ts';
-import { contactPageKey, firstAppliedFacts, reconcilePersonFacts, type AppliedFactsByPage } from './person-facts.ts';
+import { reconcilePersonFacts, type AppliedFactsByPage } from './person-facts.ts';
+import { nextReadAt, type FullRead } from './full-read.ts';
 import { readPendingDeletes, writePendingDeletes, type HeldDeletes } from './review-status.ts';
 import { APPLE_CONTACT_ID_KEY, APPLE_CONTACTS_DELETE_FLOOR, APPLE_CONTACTS_KIND, appleContactHoldKey, type AppleContact, type AppleContactChange, type AppleContactsSourceConfig } from './types.ts';
 
@@ -60,17 +68,12 @@ export interface AppleContactsState extends Record<string, unknown> {
   cursor: string | null;
   /** Each contact's fingerprint as last written (contact id → fingerprint). */
   fps: Record<string, string>;
-  /**
-   * Each contact's group names behind the fingerprint and the page they were read with (contact id → [fingerprint,
-   * contactPageKey, ...names]). The page holds them only as tags, next to tags people add; another key there would
-   * change its text, which is what a purged page is recognized by. Unknown when the fingerprint is not the contact's
-   * (an earlier gbrain wrote it since) or the page says something else (a run wrote it and got no further).
-   */
-  groups?: Record<string, string[]>;
   /** What each person page was last brought to (person-facts.ts), so the next run writes only what a contact says anew. */
   facts?: AppliedFactsByPage;
   /** Contacts an earlier gbrain still owed an identity decision; decided once, then dropped. */
   deferred?: string[];
+  /** The last complete read of every contact: when it ended and how long it took. */
+  full_read?: FullRead;
   item_holds?: unknown;
 }
 
@@ -122,7 +125,7 @@ export async function runAppleContactsSync(engine: BrainEngine, sourceId: string
   if (opts.dryRun || (result.status !== 'synced' && result.status !== 'up_to_date')) return result;
   const log = deps.log ?? ((line: string) => process.stderr.write(`${line}\n`));
   try {
-    const countryCode = parsePhoneCountryCode(await engine.getConfig(PHONE_COUNTRY_CODE_CONFIG_KEY).catch(() => null));
+    const countryCode = parsePhoneCountryCode(await engine.getConfig(PHONE_COUNTRY_CODE_CONFIG_KEY));
     const record = await runAppleContactsEnrichment(engine, sourceId, cfg, countryCode, { send: deps.enrichSend, now: deps.now });
     if (record?.note) log('[apple-contacts] ' + sourceId + ': enrichment: ' + record.note + ': gbrain apple-contacts enrich status --source ' + sourceId);
   } catch (error) {
@@ -156,7 +159,8 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
   const cursorKey = connectorDbCursorKey(sourceId, source!.incarnation, identity);
   const state: AppleContactsState = managed ? { ...emptyState(), ...managed.state<AppleContactsState>(emptyState()) }
     : { ...emptyState(), ...(await readConnectorDbCursor(engine, cursorKey)).state as AppleContactsState | null };
-  const countryCode = parsePhoneCountryCode(await engine.getConfig(PHONE_COUNTRY_CODE_CONFIG_KEY).catch(() => null));
+  // Not caught: with the wrong country code a phone number matches the wrong people, so the run stops before it writes.
+  const countryCode = parsePhoneCountryCode(await engine.getConfig(PHONE_COUNTRY_CODE_CONFIG_KEY));
 
   const summary: Summary = { status: 'synced', added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0, failedFiles: 0 };
   const holds = await ConnectorHoldSession.open(engine, sourceId, managed, emptyState(), state.item_holds, { full: opts.full });
@@ -166,10 +170,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
   const reviewsKey = () => JSON.stringify([...reviews.values()].map(r => [r.contact_id, r.slug, r.candidates.map(c => [c.source_id, c.slug]), r.decided ?? null]).sort());
   let savedReviews = reviewsKey();
   const recheck = !!opts.full || !state.cursor;
-  const noteGroups = (contact: AppleContact, fingerprint: string, page: Record<string, unknown>) => { (state.groups ??= {})[contact.id] = [fingerprint, contactPageKey(page), ...contact.groups]; };
-  const groupsOf = (id: string, page: string) => { const [of, on, ...names] = state.groups?.[id] ?? []; return of !== undefined && of === state.fps[id] && on === page ? names : null; };
   const owed = new Set(state.deferred ?? []);
-  const facts = state.facts ??= await firstAppliedFacts(engine, sourceId, countryCode, groupsOf, owed);
   const touched = new Set<string>();
   /** Contacts the helper reported deleted whose deletion waits for the end of the run (the delete floor), kept in the database. */
   const pendingRow = await readPendingDeletes(engine, sourceId);
@@ -208,7 +209,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     await unlinkOurs(slugifyPath(relPath));
     await deleteConnectorPage(ctx, relPath, `apple-contacts(${sourceId}): remove ${relPath}`, 'the contact was deleted in Apple Contacts', { soft: true });
   };
-  const io = (id: string, render: ReturnType<typeof appleContactRender> | null, onWrite: (relPath: string, page: Record<string, unknown>) => void) => ({
+  const io = (id: string, render: ReturnType<typeof appleContactRender> | null, onWrite: (relPath: string) => void) => ({
     existingPath: () => existingPath(id),
     owner: ownerOf,
     baseSlug: () => (render ? appleBaseSlug(render, cfg.contactsDir) : null),
@@ -221,7 +222,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       const slug = slugifyPath(relPath);
       const landed = managed ? await managed.page(slug) : await engine.getPage(slug, { sourceId });
       if (landed?.frontmatter?.[APPLE_CONTACT_ID_KEY] !== id) return null;
-      onWrite(relPath, landed.frontmatter);
+      onWrite(relPath);
       return slug;
     },
     remove: removePage,
@@ -246,14 +247,13 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       return;
     }
     pending.delete(contact.id);
-    let written = null as { relPath: string; page: Record<string, unknown> } | null;
-    if (!await applyContactPage(contact.id, false, io(contact.id, render, (relPath, page) => { written = { relPath, page }; }))) return;
+    let written: string | null = null;
+    if (!await applyContactPage(contact.id, false, io(contact.id, render, relPath => { written = relPath; }))) return;
     touched.add(contact.id);
-    const slug = written !== null ? slugifyPath(written.relPath) : null;
+    const slug = written !== null ? slugifyPath(written) : null;
     if (slug) await decideIdentity(contact.id, slug, render.data.emails, render.data.phones);
     else reviews.delete(contact.id);
     state.fps[contact.id] = appleContactFingerprint(contact);
-    if (written) noteGroups(contact, state.fps[contact.id]!, written.page);
   };
   const applyDelete = async (id: string) => {
     await applyContactPage(id, true, io(id, null, () => {}));
@@ -279,8 +279,11 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     }
   };
 
-  /** No cursor: read the whole snapshot, check the floor, then apply it. Returns whether it ended with full:true. */
-  const snapshot = async (): Promise<boolean> => {
+  const hasPage = (contact: AppleContact) => renderAppleContactPage(appleContactRender(contact), false, cfg.contactsDir) !== null;
+
+  /** Every contact, page by page while `meta.more`; nothing is written. */
+  const readAll = async () => {
+    const started = now();
     const items = new Map<string, AppleContactChange>();
     let cursor: string | null = null;
     let meta = { nextCursor: null as string | null, more: true, full: false };
@@ -292,23 +295,27 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       meta = page.meta;
       cursor = page.meta.nextCursor;
     }
+    if (meta.full) state.full_read = { at: new Date(now()).toISOString(), ms: now() - started };
+    else log(`[apple-contacts] ${sourceId}: the snapshot did not end with full:true; nothing is deleted for being absent and no person page is changed`);
+    return { items, meta };
+  };
+  const contactsOf = (items: Map<string, AppleContactChange>) => new Map([...items.values()].flatMap(i => (i.op === 'upsert' ? [[i.id, i.contact] as const] : [])));
+
+  /** No cursor: read the whole snapshot, check the floor, then apply it. Returns every contact when it ended with full:true. */
+  const snapshot = async (): Promise<Map<string, AppleContact> | null> => {
+    const { items, meta } = await readAll();
     const owned = await ownedContacts();
     const upserts = [...items.values()].filter((i): i is Extract<AppleContactChange, { op: 'upsert' }> => i.op === 'upsert');
     // A contact with no email and no phone renders no page: the page it owned is a deletion, counted against the floor.
-    const blank = new Set(upserts.filter(i => !renderAppleContactPage(appleContactRender(i.contact), false, cfg.contactsDir)).map(i => i.id));
+    const blank = new Set(upserts.filter(i => !hasPage(i.contact)).map(i => i.id));
     const deletes = new Set([...items.values()].filter(i => (i.op === 'delete' || blank.has(i.id)) && owned.has(i.id)).map(i => i.id));
     if (meta.full) for (const id of owned) if (!items.has(id) || items.get(id)!.op === 'delete') deletes.add(id);
     await checkSnapshotFloor(sourceId, owned.size, upserts.length - blank.size, deletes.size);
-    if (!meta.full) log(`[apple-contacts] ${sourceId}: the snapshot did not end with full:true; nothing is deleted for being absent and no person-page fact is retired`);
     for (const change of upserts) pending.delete(change.id);
     for (const change of upserts) {
-      if (signal?.aborted) return meta.full;
+      if (signal?.aborted) return null;
       if (blank.has(change.id)) continue;
-      if (!opts.full && owned.has(change.id) && state.fps[change.id] === appleContactFingerprint(change.contact)) {
-        const { data } = appleContactRender(change.contact);
-        noteGroups(change.contact, state.fps[change.id]!, { emails: data.emails, phones: data.phones, company: data.organization, role: data.title });
-        continue;
-      }
+      if (!opts.full && owned.has(change.id) && state.fps[change.id] === appleContactFingerprint(change.contact)) continue;
       await handle(change);
     }
     for (const id of deletes) await handle({ op: 'delete', id });
@@ -317,11 +324,38 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     if (meta.full && !blocked) pending.clear();
     await persistPending(pending.size ? pendingRow.held : null);
     if (!blocked) state.cursor = meta.nextCursor;
-    return meta.full;
+    return meta.full ? contactsOf(items) : null;
+  };
+
+  /**
+   * After the changes: every contact again, for the person pages. A contact the change history did not bring as it is
+   * now (it changed since, or the helper passed over it) is applied here. Null when the read is not due or not complete.
+   */
+  const readEveryone = async (): Promise<Map<string, AppleContact> | null> => {
+    const due = nextReadAt(state.full_read);
+    if (now() < due) {
+      log(`[apple-contacts] ${sourceId}: the last read of every contact took ${(state.full_read!.ms / 1000).toFixed(1)} s, so person pages are next updated after ${new Date(due).toISOString()} (gbrain sync --source ${sourceId} --full does it now)`);
+      return null;
+    }
+    const { items, meta } = await readAll();
+    if (!meta.full) return null;
+    const contacts = contactsOf(items), owned = await ownedContacts(), waiting = pending.size;
+    let absent = false;
+    for (const [id, contact] of contacts) {
+      if (signal?.aborted) return null;
+      if (!hasPage(contact)) { if (owned.has(id) && !pending.has(id)) { pending.add(id); absent = true; } continue; }
+      pending.delete(id);
+      if (state.fps[id] !== appleContactFingerprint(contact)) await handle({ op: 'upsert', id, contact });
+    }
+    for (const id of owned) if (!contacts.has(id) && !pending.has(id)) { pending.add(id); absent = true; }
+    if (blocked) return null;
+    if (absent || pending.size !== waiting) { await persistPending(pendingRow.held); await settlePending(); }
+    state.cursor = meta.nextCursor ?? state.cursor;
+    return contacts;
   };
 
   /** A saved cursor: apply each page of changes, saving its next_cursor once it is applied. */
-  const incremental = async (): Promise<boolean> => {
+  const incremental = async (): Promise<Map<string, AppleContact> | null> => {
     let cursor = state.cursor;
     for (;;) {
       let page;
@@ -337,7 +371,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
         if (await existingPath(change.id) !== null) pending.add(change.id);
         else delete state.fps[change.id];
       }
-      if (blocked || signal?.aborted) return true;
+      if (blocked || signal?.aborted) return null;
       // The page is applied (upserts written, deletions pending in the database) before its cursor goes back.
       await persistPending(pendingRow.held);
       state.cursor = page.meta.nextCursor ?? cursor;
@@ -346,11 +380,12 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
       if (!page.meta.more) break;
     }
     await settlePending();
-    return true;
+    return blocked || signal?.aborted ? null : readEveryone();
   };
 
   /** The end of an incremental run: apply the pending deletions when they pass the delete floor, else keep them. */
   const settlePending = async () => {
+    floor.refusal = null;
     const owned = await ownedContacts();
     // A page already gone is a deletion a stopped run applied: the contact is no longer one of the source's.
     for (const id of [...pending]) if (!owned.has(id)) { pending.delete(id); delete state.fps[id]; }
@@ -370,7 +405,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
   };
 
   try {
-    const complete = opts.full || !state.cursor ? await snapshot() : await incremental();
+    const contacts = opts.full || !state.cursor ? await snapshot() : await incremental();
 
     // Contacts waiting for the owner that this run did not reach are decided again from their own pages.
     for (const id of new Set([...reviews.keys(), ...owed])) {
@@ -384,18 +419,22 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     const waiting = [...reviews.values()].filter(r => !r.decided).length;
     if (waiting) log(`[apple-contacts] ${sourceId}: ${waiting} contact(s) match two or more people and wait for the owner: gbrain sync status --source ${sourceId}`);
 
-    const live = await ownedContacts();
-    for (const id of Object.keys(state.groups ?? {})) if (!live.has(id)) delete state.groups![id];
-    const unsure = (id: string) => holds.isHeld(appleContactHoldKey(id)) || (state.fps[id] !== undefined && !live.has(id));
-    await reconcilePersonFacts(engine, sourceId, {
-      countryCode, groupsOf, applied: facts, recheck, complete: complete && !blocked && !signal?.aborted, log,
-      unsure: id => (id !== null ? unsure(id) : holds.holds.heldKeys().length > 0 || Object.keys(state.fps).some(unsure)),
-      failed: (slug, error) => {
-        if (stopsRun(error)) throw error;
-        summary.failedFiles++;
-        log('[apple-contacts] ' + sourceId + ': the facts on ' + slug + ' were not updated: ' + (error instanceof Error ? error.message : String(error)));
-      },
-    });
+    if (contacts && !blocked && !signal?.aborted) {
+      const { applied, ambiguous } = await reconcilePersonFacts(engine, sourceId, {
+        contacts, countryCode, applied: state.facts, owed, recheck, log, held: new Set(holds.holds.heldKeys().map(k => k.slice(appleContactHoldKey('').length))),
+        failed: (slug, error) => {
+          if (stopsRun(error)) throw error;
+          summary.failedFiles++;
+          log('[apple-contacts] ' + sourceId + ': the facts on ' + slug + ' were not updated: ' + (error instanceof Error ? error.message : String(error)));
+        },
+      });
+      state.facts = applied;
+      // A second person page with the contact's email or phone came later: the owner decides, and its facts stay until then.
+      for (const id of ambiguous) {
+        const page = reviews.has(id) ? null : await storedContact(engine, sourceId, id);
+        if (page) await decideIdentity(id, page.slug, page.emails, page.phones);
+      }
+    } else if (blocked) log(`[apple-contacts] ${sourceId}: a contact could not be applied, so no person page was changed; the next run works them out again`);
     delete state.deferred;
 
     if (summary.failedFiles > 0 || blocked || floor.refusal) summary.status = 'partial';

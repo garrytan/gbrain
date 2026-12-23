@@ -52,7 +52,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'access_owner_reads_restricted', 'access_page_readers_backfill', 'access_pages_read_by_nobody',
   'access_policy_invalid', 'access_policy_pending', 'access_policy_store_mismatch', 'access_policy_widening_held',
   'access_raw_only_rules', 'access_readers_malformed', 'access_recent_narrowings', 'access_shared_source_unread',
-  'access_unknown_readers', 'agent_contract', 'agent_session_facts', 'alternative_providers',
+  'access_unknown_readers', 'agent_contract', 'agent_session_facts', 'alternative_providers', 'apple_contacts_full_read',
   'atom_provenance_drift', 'atom_retirements_restorable', 'attest_read_shared_scope', 'auto_chronicle',
   'auto_chronicle_default_on', 'autopilot_fanout_concurrency', 'autopilot_lock_scope', 'backup_coverage',
   'batch_retry_health', 'behavior_changes', 'belief_ledger_coverage', 'bootstrap_durability_job',
