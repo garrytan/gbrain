@@ -418,7 +418,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     if (type !== null && !CREDENTIAL_TYPES.includes(type)) throw invalid('--type has to be ssh_private_key, secret_file or rclone_config.', { detail: { field: 'type' } });
     if (!run.person) throw custodyError('custody_edit_needs_terminal', 'Editing a credential needs a person at a terminal.');
     const tell = (line: string): void => { (deps.stderr ?? (text => { process.stderr.write(text); }))(`${shown(line)}\n`); };
-    const editor = deps.open ? null : pickEditor();
+    const editor = deps.open ? null : pickEditor(process.env);
     if (!deps.open && !editor) throw custodyError('custody_edit_unsafe', 'None of the editors that keep no copies is installed.', { reason: 'no_editor', next: 'Install vim, nano or emacs. Or pipe the new value into gbrain custody put.' });
     if (editor?.instead) tell(`gbrain can't tell where ${editor.instead} keeps copies, so this opens in ${editor.name}.`);
     if (swapIsReadable()) await requireYes(run, 'This computer can write memory to an unencrypted disk (swap), and the open text could end up there. Open it anyway?');
@@ -710,7 +710,7 @@ async function leftNotices(said: readonly Notice[] = []): Promise<Notice[]> {
 }
 
 export async function runCustody(args: string[], deps: CustodyDeps = {}): Promise<number> {
-  if (args.length === 1 && args[0] === BESIDE_EDITOR) return runBesideEditor();
+  if (args.length === 1 && args[0] === BESIDE_EDITOR) return runBesideEditor(process.env);
   let taken: Promise<string | null> = Promise.resolve(null);
   const out = deps.stdout ?? (text => { taken = new Promise(resume => process.stdout.write(text, error => resume(error ? (error as NodeJS.ErrnoException).code ?? 'unknown error' : null))); });
   const err = deps.stderr ?? (text => { process.stderr.write(text); });

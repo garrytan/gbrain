@@ -11,12 +11,14 @@ import { swapIsReadable } from '../src/core/custody/memory-folder.ts';
 import { __trustFoldersAboveForTest } from '../src/core/custody/native.ts';
 import { cleanMachines, findLeaks, hasSshKeygen, machine, memoryStorage, piped, sshKey, tree, type Answer, type Machine } from './helpers/custody-home.ts';
 import { launchTty, ptySupported, type TtySession } from './helpers/tty-harness.ts';
-import { withEnv } from './helpers/with-env.ts';
 
 const PLACE = process.platform === 'darwin' ? tmpdir() : '/dev/shm';
-const editFolders = (): string[] => readdirSync(PLACE).filter(name => name.startsWith('gbrain-edit-')).map(name => join(PLACE, name));
+const foldersNow = (): string[] => readdirSync(PLACE).filter(name => name.startsWith('gbrain-edit-')).map(name => join(PLACE, name));
+/** Those of another process on this machine don't count. */
+const elsewhere = new Set(foldersNow());
+const editFolders = (): string[] => foldersNow().filter(path => !elsewhere.has(path));
 const sessions: TtySession[] = [];
-afterEach(async () => { __trustFoldersAboveForTest(null); for (const session of sessions.splice(0)) await session.close(); cleanMachines(); });
+afterEach(async () => { __trustFoldersAboveForTest(null); for (const session of sessions.splice(0)) await session.close(); for (const path of editFolders()) { if (process.platform === 'darwin') Bun.spawnSync(['umount', '-f', join(path, 'disk')]); rmSync(path, { recursive: true, force: true }); } cleanMachines(); });
 
 const closed = (text: string | Buffer): Edited => ({ end: 'closed', text: Buffer.from(text), why: null, left: { folder: null, processes: [] } });
 interface Sitting { done: Answer; shown: string[]; asked: string[]; said: string }
@@ -155,19 +157,19 @@ describe('what an edit refuses', () => {
     const failed = (value: string) => (old: string): Edited => ({ ...closed(old.replace('one', value)), end: 'failed' });
     expect([(await edit(m, ['demo'], [failed('one')])).asked, (await edit(m, ['demo'], [failed('two')], ['no'])).done.json.changed, await text(m, 'demo', key)]).toEqual([[], false, 'value one']);
     expect([(await edit(m, ['demo'], [failed('two')], ['yes'])).done.json.changed, await text(m, 'demo', key)]).toEqual([true, 'value two']);
-    const stopped = await edit(m, ['demo'], [old => ({ ...closed(old.replace('two', 'three')), end: 'stopped' })]);
-    expect([stopped.done.exit, stopped.said.includes('Nothing was stored'), await text(m, 'demo', key)]).toEqual([1, true, 'value two']);
+    const stopped = await m.text(['edit', 'demo'], { person: true, ask: async () => 'yes', open: async (_name, old) => ({ ...closed(old.toString().replace('two', 'three')), end: 'stopped' }) });
+    expect([stopped.exit, stopped.err.includes('Nothing was stored'), await text(m, 'demo', key)]).toEqual([1, true, 'value two']);
   });
 });
 
-test('only editors that keep no copies are used, also when a setting names another one', async () => {
+test('only editors that keep no copies are used, also when a setting names another one', () => {
   const folder = join(machine().root, 'editors'); mkdirSync(folder);
   const program = (name: string, says: string): void => { writeFileSync(join(folder, name), `#!/bin/sh\necho '${says}'\n`); chmodSync(join(folder, name), 0o755); };
-  const pick = (EDITOR: string) => withEnv({ PATH: `${folder}:/nowhere`, EDITOR, VISUAL: undefined }, async () => { const found = pickEditor(EDITOR); return found && [found.name, found.instead]; });
-  expect(await pick('vi')).toBeNull();
-  program('vi', 'nvi 1.81'); expect(await pick('vi')).toBeNull();
-  program('nano', ' GNU nano, version 7.2'); expect(await pick('code --wait')).toEqual(['nano', 'code']);
-  program('vim', 'VIM - Vi IMproved 9.1'); expect([await pick('nano -m'), await pick(''), await pick('/usr/bin/emacs')]).toEqual([['nano', null], ['vim', null], ['vim', 'emacs']]);
+  const pick = (EDITOR: string): Array<string | null> | null => { const found = pickEditor({ PATH: `${folder}:/nowhere`, EDITOR }); return found && [found.name, found.instead]; };
+  expect(pick('vi')).toBeNull();
+  program('vi', 'nvi 1.81'); expect(pick('vi')).toBeNull();
+  program('nano', ' GNU nano, version 7.2'); expect(pick('code --wait')).toEqual(['nano', 'code']);
+  program('vim', 'VIM - Vi IMproved 9.1'); expect([pick('nano -m'), pick(''), pick('/usr/bin/emacs')]).toEqual([['nano', null], ['vim', null], ['vim', 'emacs']]);
 });
 
 test('swap counts as readable unless it is in memory or encrypted', () => {
@@ -184,7 +186,7 @@ trap '' TERM HUP INT
 file="\${@: -1}"; cat "$file"
 while IFS= read -r -t 60 line; do case "$line" in
   save*) sed -i.old "s/on disk only/$(printf %s "\${line#save }")/" "$file"; rm -f "$file.old"; echo SAVED;;
-  helper) ( setsid bash -c 'trap "" TERM HUP INT; for i in $(seq 600); do cat * > /dev/null 2>&1; sleep 0.1; done' > /dev/null 2>&1 < /dev/null & ); echo HELPING;;
+  helper) ( perl -e 'use POSIX "setsid"; setsid(); $SIG{$_} = "IGNORE" for qw(TERM HUP INT); $| = 1; print "HELPER $$.\\n"; open STDOUT, ">/dev/null"; open STDERR, ">/dev/null"; open STDIN, "</dev/null"; open my $f, "<", "demo.yaml"; sleep 60' & );;
   quit) exit 0;;
   crash) kill -9 $$;;
 esac; done
@@ -196,7 +198,7 @@ async function openReal(editor?: string): Promise<Open> {
   await put(m, 'demo', `${canary} on disk only\n`);
   const bin = join(m.root, 'bin'); mkdirSync(bin);
   if (!editor) { writeFileSync(join(bin, 'vim'), EDITOR); chmodSync(join(bin, 'vim'), 0o755); }
-  const session = launchTty([process.execPath, CLI, 'custody', 'edit', 'demo'], { env: { ...Object.fromEntries(Object.entries(m.env).filter((item): item is [string, string] => item[1] !== undefined)), PATH: `${bin}:${process.env.PATH}`, EDITOR: editor ?? 'vim' }, dropEnv: ['CI', 'GITHUB_ACTIONS'], timeoutMs: 90_000 });
+  const session = launchTty([process.execPath, CLI, 'custody', 'edit', 'demo'], { env: { ...Object.fromEntries(Object.entries(m.env).filter((item): item is [string, string] => item[1] !== undefined)), TERM: 'xterm-256color', PATH: `${bin}:${process.env.PATH}`, EDITOR: editor ?? 'vim' }, dropEnv: ['CI', 'GITHUB_ACTIONS'], timeoutMs: 90_000 });
   sessions.push(session);
   await session.waitForAny([/Type yes:/, new RegExp(canary)], { timeoutMs: 30_000 });
   if (/Type yes:/.test(session.visible())) { session.send('yes\r'); await session.waitFor(new RegExp(canary), { timeoutMs: 30_000 }); }
@@ -207,7 +209,7 @@ const until = async (done: () => boolean, ms = 15_000): Promise<boolean> => { fo
 const leaks = (m: Machine, canary: string): string[] => findLeaks(m.root, [Buffer.from(canary)]);
 
 describe.skipIf(!ptySupported() || !['linux', 'darwin'].includes(process.platform))('the open text is only in memory', () => {
-  const real = ['vim', 'nano'].filter(name => { const path = Bun.which(name); return path !== null && pickEditor(name)?.name === name && existsSync(realpathSync(path)); });
+  const real = ['vim', 'nano'].filter(name => { const path = Bun.which(name); return path !== null && pickEditor({ PATH: process.env.PATH, EDITOR: name })?.name === name && existsSync(realpathSync(path)); });
   test.each(real)('a real %s saves, and leaves nothing', async name => {
     const { m, key, session, canary } = await openReal(name);
     await session.waitForQuiet({ quietMs: 300 });
@@ -223,7 +225,8 @@ describe.skipIf(!ptySupported() || !['linux', 'darwin'].includes(process.platfor
   const cases = (['gbrain', 'beside', 'editor'] as const).flatMap(part => (['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGKILL'] as const).map(signal => [part, signal] as const));
   test.each(cases)('%s gets %s after a save: the version stays, and nothing is on disk or running', async (part, signal) => {
     const open = await openReal(), { m, key, session, canary } = open;
-    session.send('helper\r'); await session.waitFor(/HELPING/, { timeoutMs: 10_000 });
+    session.send('helper\r'); await session.waitFor(/HELPER \d+\./, { timeoutMs: 10_000 });
+    const helper = Number(/HELPER (\d+)\./.exec(session.visible())![1]);
     session.send('save other words\r'); await session.waitFor(/SAVED/, { timeoutMs: 10_000 });
     const [beside, editor, folders] = [open.beside(), open.editor(), editFolders()];
     expect([beside > 0, editor > 0, folders.length, leaks(m, canary)]).toEqual([true, true, 1, []]);
@@ -233,7 +236,7 @@ describe.skipIf(!ptySupported() || !['linux', 'darwin'].includes(process.platfor
     if (goesOn) { await Bun.sleep(500); expect(editFolders()).toEqual(folders); session.send('quit\r'); }
     if (part === 'editor' && signal === 'SIGKILL') { await session.waitFor(/Use what it saved/, { timeoutMs: 20_000 }); session.send('no\r'); }
     const code = await session.waitForExit(20_000);
-    expect(await until(() => !ps().some(item => item.id === editor || item.id === beside || item.command.includes('seq 600')))).toBe(true);
+    expect(await until(() => !ps().some(item => [editor, beside, helper].includes(item.id)))).toBe(true);
     expect([goesOn ? code : code !== 0 || part === 'editor', leaks(m, canary)]).toEqual([goesOn ? 0 : true, []]);
     if (part === 'beside' && signal === 'SIGKILL') {
       expect(editFolders()).toEqual(folders);

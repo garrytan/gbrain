@@ -17,8 +17,8 @@ const OPTIONS: Record<Kind, readonly string[]> = {
   emacs: ['-Q', '-nw', '--eval', '(setq make-backup-files nil auto-save-default nil auto-save-list-file-prefix nil create-lockfiles nil enable-local-variables nil kill-emacs-hook nil)'],
 };
 /** What a program at this path is, from its own words. `vi` is often vim, and sometimes something that keeps recovery files. */
-function kindOf(path: string): Kind | null {
-  const { stdout, status } = spawnSync(path, ['--version'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], env: { PATH: process.env.PATH ?? '', TERM: 'dumb', HOME: '/nonexistent' } });
+function kindOf(path: string, PATH: string): Kind | null {
+  const { stdout, status } = spawnSync(path, ['--version'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], env: { PATH, TERM: 'dumb', HOME: '/nonexistent' } });
   if (status !== 0) return null;
   const first = stdout.split('\n', 2).join(' ');
   return /^VIM - Vi IMproved/.test(first) ? 'vim' : /^NVIM /.test(first) ? 'nvim' : /GNU nano/.test(first) ? 'nano' : /^GNU Emacs/.test(first) ? 'emacs' : null;
@@ -27,10 +27,10 @@ const NAMES = ['vim', 'nvim', 'vi', 'nano', 'emacs'];
 
 export interface Editor { argv: string[]; name: string; /** What the owner's settings ask for, when that one can't be used. */ instead: string | null }
 /** The owner's editor when it is one of these, otherwise the first of them that is installed. Null when none is. */
-export function pickEditor(wanted = process.env.VISUAL || process.env.EDITOR || ''): Editor | null {
-  const asked = basename(wanted.trim().split(/\s+/)[0] ?? '');
+export function pickEditor({ PATH = '', VISUAL, EDITOR }: NodeJS.ProcessEnv): Editor | null {
+  const wanted = VISUAL || EDITOR || '', asked = basename(wanted.trim().split(/\s+/)[0] ?? '');
   for (const name of [...(NAMES.includes(asked) ? [asked] : []), ...NAMES]) {
-    const found = Bun.which(name), path = found && realpathSync(found), kind = path && kindOf(path);
+    const found = Bun.which(name, { PATH }), path = found && realpathSync(found), kind = path && kindOf(path, PATH);
     if (path && kind) return { argv: [path, ...OPTIONS[kind]], name: kind, instead: asked && asked !== name ? asked : null };
   }
   return null;

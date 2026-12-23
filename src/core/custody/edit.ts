@@ -95,16 +95,16 @@ export async function editCredential(dirs: CustodyDirs, input: EditInput): Promi
       if (await again(why)) continue;
       throw custodyError('custody_edit_invalid', why, { detail: { id: input.id, ...(error instanceof DocumentError ? { line: error.line } : {}) } });
     }
-    const now = await openStore(dirs), entry = entryIn(now.state, input.id);
+    const now = await openStore(dirs), entry = entryIn(now.state, input.id), isStill = (there: IndexEntry | null): boolean => there?.current.version_id === before.entry?.current.version_id && older(there) === older(entry);
     let cover: Cover | null = null;
-    if (entry && entry.previous.length > 0) {
+    if (isStill(entry) && entry && entry.previous.length > 0) {
       if (mayGo(now.state, entry, input.storage)) cover = await input.heldElsewhere(now.state, entry.previous);
       if (!cover && agreed !== older(entry)) await agreeTo(entry);
       cover ??= ownerAcceptsLoss();
     }
     const stored = await withStore(dirs, async session => {
       const { state } = session, there = entryIn(state, input.id);
-      if (there?.current.version_id !== before.entry?.current.version_id || older(there) !== older(entry) || state.unverified.some(record => record.id === input.id)) return null;
+      if (!isStill(there) || state.unverified.some(record => record.id === input.id)) return null;
       const { value, descriptor } = document, facts = value ? checkContent(descriptor.type, value, descriptor.remote) : null;
       const { state: next, record } = await storeVersion(session, {
         id: input.id, type: descriptor.type, bytes: value ?? Buffer.alloc(0), text: document.text, filename: before.base?.meta?.filename ?? null, mode: null, facts, existing: there, from: null,

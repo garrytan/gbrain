@@ -10,6 +10,7 @@
 import { spawn, spawnSync, type ChildProcess } from '../spawn.ts';
 import { closeSync, constants, createReadStream, fstatSync, openSync, readdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
+import { registerSignalOwner } from '../process-cleanup.ts';
 import { systemCall } from './libc.ts';
 import { makeMemoryFolder, usersOf } from './memory-folder.ts';
 import { whileEditing } from './stop.ts';
@@ -63,8 +64,8 @@ function giveTerminalBack(settings: string): void {
   try { writeSync(2, '\x1b[?1049l\x1b[?2004l\x1b[?25h\x1b[0m\r\n'); } catch { /* silent-read-ok: the terminal is gone */ }
 }
 /** Only what an editor needs to draw, so that no setting of the owner reaches it. Its own files would go to memory too. */
-const quietEnv = (folder: string): NodeJS.ProcessEnv => ({
-  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(?:PATH|TERM|COLORTERM|TERMINFO|TERMINFO_DIRS|LANG|LC_[A-Z]+)$/.test(name))),
+const quietEnv = (folder: string, given: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({
+  ...Object.fromEntries(Object.entries(given).filter(([name]) => /^(?:PATH|TERM|COLORTERM|TERMINFO|TERMINFO_DIRS|LANG|LC_[A-Z]+)$/.test(name))),
   HOME: folder, TMPDIR: folder, XDG_CONFIG_HOME: folder, XDG_CACHE_HOME: folder, XDG_STATE_HOME: folder, XDG_DATA_HOME: folder, XDG_RUNTIME_DIR: folder, SHELL: '/bin/false',
 });
 /** More than any credential takes as text. */
@@ -79,9 +80,11 @@ function savedText(path: string): Buffer | null {
 const pause = (ms: number): Promise<void> => new Promise(resume => { setTimeout(resume, ms); });
 
 /** The process beside the editor. It reads one line on handle 3 and answers in lines on handle 4. */
-export async function runBesideEditor(): Promise<number> {
+export async function runBesideEditor(env: NodeJS.ProcessEnv): Promise<number> {
   let stop = false, wake = (): void => {};
   const end = (): void => { stop = true; wake(); };
+  // gbrain's own answer to a signal would end this process before it has cleaned up. Ctrl-C belongs to the editor.
+  registerSignalOwner('gbrain custody edit', signal => { if (signal === 'SIGTERM' || signal === 'SIGHUP') end(); });
   for (const signal of ['SIGTERM', 'SIGHUP'] as const) process.on(signal, end);
   for (const signal of ['SIGINT', 'SIGQUIT', 'SIGPIPE'] as const) process.on(signal, () => {});
   const start = await new Promise<Start | null>(resolve => {
@@ -102,7 +105,7 @@ export async function runBesideEditor(): Promise<number> {
     try { writeFileSync(file, Buffer.from(start.text_b64, 'base64'), { mode: 0o600, flag: 'wx' }); }
     catch { result = { end: 'unsafe', text_b64: null, why: 'no_memory_folder' }; } // silent-read-ok: it is said in the answer
     if (!stop && result.end !== 'unsafe') {
-      editor = spawn(start.argv[0]!, [...start.argv.slice(1), start.name], { cwd: folder.path, env: quietEnv(folder.path), stdio: ['inherit', 'inherit', 'inherit'] });
+      editor = spawn(start.argv[0]!, [...start.argv.slice(1), start.name], { cwd: folder.path, env: quietEnv(folder.path, env), stdio: ['inherit', 'inherit', 'inherit'] });
       const closed = new Promise<void>(resolve => { editor!.on('error', () => { code = 127; resolve(); }).on('exit', value => { code = value ?? 1; resolve(); }); });
       const watch = MAC ? setInterval(() => mine(known), 500) : null;
       await Promise.race([closed, new Promise<void>(resolve => { wake = resolve; if (stop) resolve(); })]);
