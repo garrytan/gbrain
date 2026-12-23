@@ -22,12 +22,13 @@ const POLL_TIMEOUT_MS = 30_000;
 const STOP_TIMEOUT_MS = 2_000;
 const QUESTION_BEAT_MS = 10_000;
 
-export type HostedSend = (params: Record<string, unknown>) => Promise<Record<string, unknown>>;
+/** Once `unless` is aborted, a request still waiting for room is not sent. */
+export type HostedSend = (params: Record<string, unknown>, unless?: AbortSignal) => Promise<Record<string, unknown>>;
 
 /** Sends one run's requests to the owner; `ownerGone` is what the CLI says when that process stopped in between. */
 export function hostedRunSender(operation: PersistenceAdminExtension, runId: string, config: GBrainConfig, ownerGone: () => Error): HostedSend {
-  return async params => {
-    const answer = await maybeDelegateLocalAdministration(operation, { run_id: runId, ...params }, config, { timeoutMs: params.action === 'stop' ? STOP_TIMEOUT_MS : POLL_TIMEOUT_MS });
+  return async (params, unless) => {
+    const answer = await maybeDelegateLocalAdministration(operation, { run_id: runId, ...params }, config, { timeoutMs: params.action === 'stop' ? STOP_TIMEOUT_MS : POLL_TIMEOUT_MS, unless });
     if (!answer.handled) throw ownerGone();
     return answer.result as Record<string, unknown>;
   };
@@ -59,8 +60,9 @@ export async function followHostedRun(owner: ResidentOwner, send: HostedSend, cl
   /** SIGTERM and SIGHUP too reach work that stops by itself, whose result is then waited for. */
   passSignals?: boolean;
 }): Promise<void> {
+  const interrupt = new AbortController();
   let interrupted = false, stopped = false, asking = false, stops = !client.passSignals;
-  const tell = () => send({ action: 'stop' }).then(() => { stopped = true; }, () => undefined);
+  const tell = () => { interrupt.abort(); return send({ action: 'stop' }).then(() => { stopped = true; }, () => undefined); };
   // The first signal stops the work and waits for what it reports; at a question, a second time, or when the work does not stop by itself, it ends this process.
   const onSignal = (code: number, signal?: string) => {
     if (interrupted) process.exit(code);
@@ -82,7 +84,8 @@ export async function followHostedRun(owner: ResidentOwner, send: HostedSend, cl
       try {
         // A stop the owner was too busy to take is sent again before the next poll.
         if (interrupted && !stopped) { await send({ action: 'stop' }); stopped = true; }
-        poll = await send({ action: 'poll', after }) as unknown as HostedPoll;
+        // The first poll starts the work, so one still waiting for room when the signal comes is not sent before the stop.
+        poll = await send({ action: 'poll', after }, stopped ? undefined : interrupt.signal) as unknown as HostedPoll;
       } catch (error) {
         // The owner had no room for the call for as long as it could wait, and the run goes on there.
         if (refusedAttempt(error)) continue;
