@@ -23,6 +23,7 @@ import { authorizePageVisibility } from './page-visibility.ts';
 import { initializeLocalPersistence } from './page-mutations.ts';
 import { prepareFileTarget } from './page-prepare.ts';
 import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
+import { readRefreshHoldingSource } from '../engine-sql/persistence-admission.ts';
 import { getWorktreeBinding, managedPersistenceEnabled, probeWorktreeWriter, type WorktreeBinding } from './ownership.ts';
 import { authorizeFactsBackstop } from './effect-facts.ts';
 import { admitWriteInTransaction, getWriteRequest, getWriteRequestById, receiptFor } from './journal.ts';
@@ -78,6 +79,17 @@ export function isPreExtractionWriterBusy(err: unknown): err is OperationError {
     && err.code === 'writer_lock_unavailable'
     && err.writeRequest === undefined
     && (err as unknown as Record<symbol, unknown>)[PRE_EXTRACTION_WRITER_BUSY] === true;
+}
+/**
+ * GST-6991: the refusal a managed facts write to this source would get now because a refresh holds its checkout, or null. Asked
+ * before the model call: admission refuses only afterwards, when the answer is already paid for and nothing keeps it.
+ */
+export async function factsWriteRefreshRefusal(engine: BrainEngine, sourceId: string): Promise<OperationError | null> {
+  if (/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true')) return null;
+  const refresh = await readRefreshHoldingSource(engine, sourceId);
+  return refresh && opError('worktree_refreshing', `Refresh ${refresh.id} holds source ${sourceId}'s checkout (${refresh.state}); extraction has not started.`,
+    `Nothing was admitted. The extraction runs once the refresh ends; if it does not end, gbrain sources writer status ${sourceId} shows why.`,
+    { fix: ownerStatusFix(sourceId) });
 }
 export interface ManagedFactOrigin { slug: string; pageId: number; revision: string; }
 export type FrozenExtractedFact = Omit<NewFact, 'embedding' | 'valid_from' | 'valid_until' | 'expired_at'> & {
@@ -864,10 +876,14 @@ function sameSignature(a: FactEmbeddingSignature | null | undefined, b: FactEmbe
 /**
  * #6048: admit the refused requests' retained facts as `followUp` with
  * `withdrawn: 'skip'`, or return null (nothing admitted) while any refused page
- * still fails the canonical file check. Each refused request must still be
- * authorized under its stored authority and its page under the current writer
- * grant; facts target the page's current revision and are never wider than the
- * current default visibility. No extraction runs again.
+ * still fails the canonical file check or is no longer the page the request
+ * named (a page created again under the slug has another id). A refresh moves
+ * the file before it imports the page, so a failed check throws
+ * `worktree_refreshing`, for the caller to try again later, while a refresh holds
+ * the checkout or when the page has moved since it was read. Each refused
+ * request must still be authorized under its stored authority and its page
+ * under the current writer grant; facts target the page's current revision and
+ * are never wider than the current default visibility. No extraction runs again.
  */
 async function readmitRefusedFacts(engine: BrainEngine, followUp: ManagedFactsSession, refused: WriteRequest[]): Promise<WriteRequest[] | null> {
   const { sourceId, remote } = followUp.authority;
@@ -878,12 +894,17 @@ async function readmitRefusedFacts(engine: BrainEngine, followUp: ManagedFactsSe
     await authorizeStoredRequest(engine, row);
     await authorizeWrite(engine, followUp.authority, 'extract_facts', row.slug);
     const page = await engine.readPageSnapshot(row.slug, { sourceId });
-    if (!page) return null;
+    if (!page || row.page_id !== null && page.page.id !== row.page_id) return null;
     try {
       await prepareFileTarget(engine, { source_id: sourceId, worktree_id: followUp.binding?.worktree_id ?? null, slug: row.slug }, page, null, undefined, { activePack, remote });
     } catch (refusal) {
-      if (refusal instanceof OperationError) return null;
-      throw refusal;
+      if (!(refusal instanceof OperationError)) throw refusal;
+      const refresh = await factsWriteRefreshRefusal(engine, sourceId);
+      if (refresh) throw refresh;
+      const current = await engine.readPageSnapshot(row.slug, { sourceId });
+      if (current?.page.id !== page.page.id || current.revision === page.revision) return null;
+      throw opError('worktree_refreshing', `Page ${row.slug} in source ${sourceId} changed while its file was being checked.`,
+        'Nothing was saved and the extracted facts are kept. The next try checks the page again.', { fix: ownerStatusFix(sourceId) });
     }
     const { expected_revision: _refusedRevision, facts, ...kept } = row.intent as ManagedFactIntent;
     entities.push({ slug: row.slug, pageId: page.page.id, intent: { ...kept, batchKey: followUp.batchKey, withdrawn: 'skip', expected_revision: page.revision,
@@ -897,8 +918,8 @@ async function readmitRefusedFacts(engine: BrainEngine, followUp: ManagedFactsSe
  * `withdrawn: 'skip'`. Each refused request must still be authorized under
  * its stored authority and its page under the current writer grant; facts
  * target the entity page's current revision (the retained origin revision is
- * re-checked at preparation) and are never wider than the current default
- * visibility. No extraction runs again.
+ * re-checked at preparation), only while it is still the page the request named,
+ * and are never wider than the current default visibility. No extraction runs again.
  */
 async function readmitWithdrawnFacts(engine: BrainEngine, followUp: ManagedFactsSession, refused: WriteRequest[]): Promise<WriteRequest[] | null> {
   const { sourceId } = followUp.authority;
@@ -909,7 +930,7 @@ async function readmitWithdrawnFacts(engine: BrainEngine, followUp: ManagedFacts
     await authorizeWrite(engine, followUp.authority, 'extract_facts', row.slug);
     const page = await engine.readPageSnapshot(row.slug, { sourceId });
     const { expected_revision: _refusedRevision, facts, ...kept } = row.intent as ManagedFactIntent;
-    if (!page && (row.page_id !== null || facts!.some(fact => fact.entity_slug === row.slug))) return null;
+    if (row.page_id !== null ? page?.page.id !== row.page_id : !page && facts!.some(fact => fact.entity_slug === row.slug)) return null;
     entities.push({ slug: row.slug, pageId: page?.page.id ?? null, intent: { ...kept, batchKey: followUp.batchKey, withdrawn: 'skip',
       ...(page ? { expected_revision: page.revision } : {}), facts: facts!.map(narrowed) } });
   }
