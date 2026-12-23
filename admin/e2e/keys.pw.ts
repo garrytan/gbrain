@@ -159,3 +159,38 @@ test('replacing a key keeps what was saved about it', async ({ page, brain }) =>
   const list = await page.evaluate(async () => (await fetch('/admin/api/v1/connections?store=vault')).json());
   expect(list.connections.find((row: { credential_id: string }) => row.credential_id === 'router:default')).toMatchObject(details);
 });
+
+test('the agent logins are listed below the keys, without the login itself, and a failed load leaves the keys alone', async ({ page, brain }) => {
+  await page.goto(await brain.loginLink());
+  await page.goto(`${brain.url}/admin/#keys`);
+  await expect(page.getByText('No agent has a login yet.')).toBeVisible();
+  const mint = (name: string) => page.evaluate(async made => (await (await fetch('/admin/api/api-keys', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: made, scopes: ['read'] }) })).json()) as { token: string }, name);
+  const { token } = await mint('phone agent');
+  await mint('old agent');
+  expect(token.length).toBeGreaterThan(20);
+  await page.route('**/admin/api/agents', async route => {
+    const rows = await (await route.fetch()).json();
+    await route.fulfill({ json: rows.map((row: { name: string }) => row.name === 'old agent' ? { ...row, status: 'revoked' } : row) });
+  });
+  await page.reload();
+  const table = page.getByRole('table', { name: 'Agent logins', exact: true });
+  const row = table.getByRole('row', { name: /phone agent/ });
+  await expect(row).toContainText('API key');
+  await expect(row).toContainText('read');
+  await expect(row).toContainText('Never');
+  await expect(row.getByRole('button')).toHaveCount(0);
+  await expect(table).not.toContainText('old agent');
+  await expect(page.locator('body')).not.toContainText(token);
+
+  await page.route('**/admin/api/agents', route => route.fulfill({ status: 503, json: { error: 'service_unavailable' } }));
+  await page.reload();
+  await expect(page.getByRole('alert')).toContainText('The agent logins could not be loaded.');
+  await save(page, 'Something else', 'still-works', FIRST);
+  await expect(page.getByRole('row', { name: /still-works/ })).toBeVisible();
+  await page.unroute('**/admin/api/agents');
+  await page.getByRole('button', { name: 'Load them again', exact: true }).click();
+  await expect(table.getByRole('row', { name: /phone agent/ })).toBeVisible();
+
+  await page.getByRole('link', { name: 'Agents', exact: true }).last().click();
+  await expect(page).toHaveURL(/#agents$/);
+});

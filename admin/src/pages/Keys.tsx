@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
+import { AgentLogins } from '../components/AgentLogins';
 import { Dialog } from '../components/Dialog';
 import { keyLinkName, savedKeyId, savedKeyName, sharesSignInName } from '../lib/saved-keys';
 
@@ -89,6 +90,7 @@ export function KeysPage() {
         </tr>;
       })}</tbody>
     </table></div>}
+    <AgentLogins />
     {list && (adding !== null || replacing) && <SaveKey key={replacing?.credential_id ?? `new:${adding}`} suggested={adding ?? ''} replacing={replacing} existing={list.connections} csrf={list.csrf_token} onClose={closeForm}
       onSaved={text => { closeForm(); setNotice(text); void load(); }} />}
     {removing && list && <Dialog title="Remove this key?" titleId="remove-key-title" onClose={() => setRemoving(undefined)}>
