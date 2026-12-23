@@ -255,22 +255,23 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
     if (git) await v.engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
     await v.sync();
     await databaseTag(v.engine, 'p/odd', 'database-only');
-    const kept = header('tags: "team, advisor"\n').replace('Works', 'Worked');
+    const kept = header('tags: "team, advisor"\n').replace('Works at', 'Met in the caf\uFFFD. Worked at');
     v.write('p/odd.md', kept);
     if (git) { inGit(v.dir, 'commit', '-qam', 'edit'); await v.sync(); } else await importFile(v.engine, join(v.dir, 'p/odd.md'));
     expect((await page(v.engine, 'p/odd'))?.compiled_truth).toContain('Worked at');
     expect([v.read('p/odd.md'), await v.engine.getTags('p/odd', { sourceId: S })]).toEqual([kept, ['advisor', 'database-only', 'team']]);
-    const edits: Array<[string, string, string]> = [['a tag removed from a list', 'p/list', header('tags: [team]\n')], ['a tag added to a list', 'p/list', header('tags: [team, advisor, new]\n')],
+    const edits: Array<[string, string, string | Buffer]> = [['a tag removed from a list', 'p/list', header('tags: [team]\n')], ['a tag added to a list', 'p/list', header('tags: [team, advisor, new]\n')],
       ['a list replaced by a map with a remark', 'p/list', header('tags: {team: "check with the owner on Friday"}\n')],
       ['a tag removed and a comment added in an entry that cannot be extended', 'p/odd', kept.replace('"team, advisor"', '"team" # advisor left in May')],
       ['a remark in such an entry', 'p/odd', kept.replace('"team, advisor"', '{team: "check with the owner on Friday"}')],
-      ['a tag added to such an entry', 'p/odd', kept.replace('advisor', 'advisor, new')], ['text beside such an entry', 'p/odd', kept.replace('Worked', 'Left')], ['a title beside such an entry', 'p/odd', kept.replace('of Acme', 'of Example')]];
+      ['a tag added to such an entry', 'p/odd', kept.replace('advisor', 'advisor, new')], ['text beside such an entry', 'p/odd', kept.replace('Worked', 'Left')], ['a letter corrected in another encoding', 'p/odd', Buffer.concat([Buffer.from(kept.split('\uFFFD')[0]!), Buffer.from([0xe9]), Buffer.from(kept.split('\uFFFD')[1]!)])], ['a title beside such an entry', 'p/odd', kept.replace('of Acme', 'of Example')]];
     // Older versions could record the disk hash of an edit they had not imported (#8071, #8089).
     if (git) await v.engine.executeRaw("UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,disk_sha256}',to_jsonb($1::text)) WHERE op='sync-import-provenance' AND completed_keys->0->>'origin'='p/list.md'", [sha256(edits[2]![2])]);
     for (const [name, slug, text] of edits) for (const [op, params] of [['add_timeline_entry', { date: '2026-05-04', summary: 'Checked' }], ['delete_page', {}]] as const) {
-      v.write(`${slug}.md`, text);
+      const file = join(v.dir, `${slug}.md`);
+      writeFileSync(file, text);
       const refused = await operations.find(item => item.name === op)!.handler({ ...v.ctx, sourceId: S }, { slug, ...params, ...(op === 'delete_page' ? { expected_revision: (await v.engine.readPageSnapshot(slug, { sourceId: S }))!.revision } : {}) }).then(() => 'written', (error: { code?: string }) => error.code);
-      expect([name, op, refused, v.read(`${slug}.md`)]).toEqual([name, op, 'source_changed', text]);
+      expect([name, op, refused, readFileSync(file, 'latin1')]).toEqual([name, op, 'source_changed', Buffer.from(text).toString('latin1')]);
     }
     v.write('p/odd.md', kept);
     await operations.find(item => item.name === 'add_timeline_entry')!.handler({ ...v.ctx, sourceId: S }, { slug: 'p/odd', date: '2026-05-04', summary: 'Checked with the owner' });

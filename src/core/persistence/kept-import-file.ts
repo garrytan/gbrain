@@ -130,11 +130,12 @@ export const lacksTag = (kept: Buffer | string | null, tags: string[]): boolean 
 
 /**
  * Whether `text` is exactly a file an import of the page read (`isImportedFile`), and differs from the page only in tags it
- * lacks. Such a file is no local edit, so a page write may replace it. A file somebody touched since that import is one.
+ * lacks; `hash` is that of its bytes. Such a file is no local edit, so a page write may replace it. A file somebody touched since that import is one.
  */
-export async function keptWithoutTag(engine: BrainEngine, row: { source_id: string; source_incarnation?: string; slug: string }, text: string, snapshot: PageSnapshot,
+export async function keptWithoutTag(engine: BrainEngine, row: { source_id: string; source_incarnation?: string; slug: string }, text: string, hash: string | null, snapshot: PageSnapshot,
   importPath: () => Promise<string>, activePack: ParseOpts['activePack'], stripped: Parameters<typeof fileMatchesSnapshot>[6]): Promise<boolean> {
-  if (!row.source_incarnation || !await isImportedFile(engine, row.source_id, row.source_incarnation, snapshot.page.id, text)) return false;
+  // `text` is decoded: a file that is not UTF-8 can decode to the same text as another one.
+  if (hash !== sha256(text) || !row.source_incarnation || !await isImportedFile(engine, row.source_id, row.source_incarnation, snapshot.page.id, text)) return false;
   const held = parseMarkdown(text, row.slug, { activePack }).tags;
   return fileMatchesSnapshot(engine, row.slug, text, { ...snapshot, tags: snapshot.tags.filter(tag => held.includes(tag)) }, importPath, activePack, stripped);
 }
