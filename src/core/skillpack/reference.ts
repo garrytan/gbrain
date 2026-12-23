@@ -225,26 +225,6 @@ export function runReferenceApply(opts: ReferenceApplyOptions): ReferenceApplyRe
   };
 }
 
-/** Two paths that lead to one file would let one update overwrite what the other just decided to keep. */
-function assertSeparateTargets(targetWorkspace: string, entries: readonly ScaffoldEntry[]): void {
-  const seen = new Map<string, string>();
-  for (const entry of entries) {
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relWorkspaceTarget comes from gbrain's own bundle; only resolved to compare paths, no read or write
-    const target = join(targetWorkspace, entry.relWorkspaceTarget);
-    if (!existsSync(target)) continue;
-    const file = realpathSync(target);
-    const other = seen.get(file);
-    if (other !== undefined) {
-      throw new BundleError(
-        `${other} and ${target} are the same file, because one links to the other. Nothing was changed. ` +
-          'Replace the link with its own copy, then run this again.',
-        'shared_target',
-      );
-    }
-    seen.set(file, target);
-  }
-}
-
 function applyOne(
   targetWorkspace: string,
   entry: ScaffoldEntry,
@@ -338,4 +318,24 @@ function diffOne(targetWorkspace: string, entry: ScaffoldEntry): ReferenceFileRe
     sourceBytes,
     targetBytes,
   };
+}
+
+/** Two paths that lead to one file would let one update overwrite what the other just decided to keep. */
+function assertSeparateTargets(targetWorkspace: string, entries: readonly ScaffoldEntry[]): void {
+  const seen = new Map<string, string>();
+  for (const entry of entries) {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- relWorkspaceTarget comes from gbrain's own bundle; only resolved to compare paths, no read or write
+    const target = join(targetWorkspace, entry.relWorkspaceTarget);
+    if (!existsSync(target)) continue;
+    const file = realpathSync(target);
+    const other = seen.get(file);
+    if (other !== undefined) {
+      throw new BundleError(
+        `${other} and ${target} are the same file, because one links to the other. Nothing was changed. ` +
+          'Replace the link with its own copy, then run this again.',
+        'shared_target',
+      );
+    }
+    seen.set(file, target);
+  }
 }
