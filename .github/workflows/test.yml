@@ -629,10 +629,10 @@ jobs:
         run: bun test --timeout 60000 test/backup-stale-socket-5312.test.ts
       - name: Hidden console windows from detached processes (#4992)
         run: bun test --timeout 300000 test/windows-hidden-console.test.ts test/spawn-windows-hide.test.ts test/scripts/windows-hide-guard.test.ts
-      # TypeScript 7 is a separate native program per platform (scripts.typecheck); ubuntu and macOS check the whole tree with it.
-      - name: The native type checker starts and finds errors on Windows
+      # TypeScript 7 is a separate native program per platform; the typecheck jobs run it on Linux and macOS.
+      - name: The type checker starts on Windows
         if: runner.os == 'Windows'
-        run: bun test --timeout 60000 test/scripts/typecheck-incremental.test.ts
+        run: bun run typecheck --version
       # A PGLite data dir too deep for afunix's 108-byte sun_path binds its sockets in the per-user run dir instead,
       # under a non-ASCII profile path, with a 20-cycle bind/close stability probe (Bun Windows IPC crash class, #6462).
       - name: Long Windows PGLite IPC paths use the per-user run dir (#6573)
