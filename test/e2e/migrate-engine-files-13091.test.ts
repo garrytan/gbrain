@@ -49,7 +49,7 @@ async function refusedThenFilesStep(source: BrainEngine, target: BrainEngine, mo
   for (const { source_id, slug } of await source.listAllPageRefs()) await copyPageToTarget(source, target, (await source.getPage(slug, { sourceId: source_id }))!);
   const files = await copyMigrationFiles(source, target);
   await copyMigrationConfig(source, target);
-  reportFileRowFailures(files, { targetEngine: target.kind });
+  reportFileRowFailures(files, { targetEngine: target.kind === 'pglite' ? 'pglite' : 'postgres' });
   await verifyFilesParity(target, await countMigrationFiles(source));
 }
 
