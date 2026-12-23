@@ -218,17 +218,15 @@ export async function checkSchemaPackSourceDrift(engine: BrainEngine, opts: { so
  * #1123 — multi_source_drift remediation advice. Exported so the regression
  * test can pin that it only references CLI surfaces that actually exist
  * (the pre-fix text pointed at 'gbrain sources rehome', which was never
- * built, and at 'gbrain delete <slug>' without explaining that delete
- * targets the ACTIVE source — following it literally on a multi-source
- * brain deletes the correctly-routed row).
+ * built). It names no delete command: the re-synced page holds only what the
+ * file holds, so the purge 72 hours after deleting the default page would
+ * take that page's own text, links, timeline, facts and history for good.
  */
 export function multiSourceDriftAdvice(count: number, sampleStr: string, managed = false): string {
-  // #4490: cause (3) + the --include-gitignored pointer must precede the
-  // delete step — an operator whose file is simply not git-tracked would
-  // otherwise re-sync (which imports nothing for that file) and then delete
-  // a row nothing will recreate. A managed brain's sync refuses a git pull
-  // and --include-gitignored, so its advice names `--no-pull` and drops the
-  // ignored-file walk.
+  // #4490: cause (3) + the --include-gitignored pointer cover a file that is
+  // not git-tracked, for which a re-sync imports nothing. A managed brain's
+  // sync refuses a git pull and --include-gitignored, so its advice names
+  // `--no-pull` and drops the ignored-file walk.
   return (
     `${count} page slug(s) appear at 'default' but NOT at the intended source ` +
     `(e.g., ${sampleStr}). Three possible causes: (1) pre-v0.30.3 putPage misroutes; ` +
@@ -241,10 +239,10 @@ export function multiSourceDriftAdvice(count: number, sampleStr: string, managed
       ? `for cause (3), commit the file (managed sync imports only committed files). `
       : `for cause (3), commit the file or use 'gbrain sync --source <id> --include-gitignored' ` +
         `(full filesystem walk that also picks up ignored/untracked syncable files). `) +
-    `Only if a misrouted default-source row remains after that, remove it with ` +
-    `'GBRAIN_SOURCE=default gbrain delete <slug> --force' — delete targets the active source, ` +
-    `so pin it to 'default' explicitly (--force: page writes are revisioned, and a delete ` +
-    `naming neither --force nor --expected-revision is refused with revision_conflict).`
+    `The page at 'default' stays, and the re-synced page has only what is in the file. ` +
+    `Do not delete the 'default' page because of this check: 72 hours after a delete, its text, links, timeline, facts and history are gone for good. ` +
+    `Compare the two pages, once with --source-id default and once with --source-id <id> ` +
+    `(gbrain get <slug> --source-id <id>, gbrain backlinks <slug> --source-id <id>, gbrain timeline <slug> --source-id <id>), and ask the user which one to keep.`
   );
 }
 
@@ -253,7 +251,7 @@ export function multiSourceDriftAdvice(count: number, sampleStr: string, managed
  * slug_root_mode='git-root' (#4342) were left out because git could not
  * place their local_path in a work tree, so the prefix their slugs carry is
  * unknown. They are unverified, not drifted: checking them against
- * local_path-relative slugs would invent drift and delete advice.
+ * local_path-relative slugs would invent drift.
  */
 export function multiSourceDriftGitRootSkipNote(skippedIds: string[]): string {
   return (
