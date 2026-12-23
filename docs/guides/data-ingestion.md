@@ -38,6 +38,15 @@ curl -X POST https://your-brain/ingest \
   -d "# a thought from a Shortcut"
 ```
 
+`202` means the capture is saved in the queue. On PGLite `gbrain serve --http`
+writes the page right after, and one that stopped first writes it at its next
+start. Captures for one page are written in the order they arrived. A capture
+left from before never replaces a page you changed since: serve saves it next to it
+as `<slug>-capture-<date>-<job>`, and serve's log names it.
+On Postgres the job worker writes captures (`gbrain jobs supervisor`). A `429`
+`ingest_backlog_full` means many captures arrived at once: send it again after
+the `Retry-After` seconds.
+
 For mobile capture, the inbox folder source watches `~/.gbrain/inbox/` for
 text files (`.md`, `.txt`, `.html`, `.json`) and convertible documents
 (`.docx`, `.xlsx`, `.pptx`, `.csv`, `.tsv`, `.svg`) dropped from iOS

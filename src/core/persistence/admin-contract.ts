@@ -16,7 +16,7 @@ export const PERSISTENCE_ADMIN_OPERATIONS = [
  * added there: the owner advertises it in `administration_extensions`, which older clients ignore, and a client calls
  * one only when the owner lists it.
  */
-export const PERSISTENCE_ADMIN_EXTENSIONS = ['writer_failures', 'writer_transfer_cancel', 'writer_settle_effects', 'owner_card'] as const;
+export const PERSISTENCE_ADMIN_EXTENSIONS = ['writer_failures', 'writer_transfer_cancel', 'writer_settle_effects', 'owner_card', 'loops_older_mail'] as const;
 export type PersistenceAdminExtension = typeof PERSISTENCE_ADMIN_EXTENSIONS[number];
 export type PersistenceAdminOperation = typeof PERSISTENCE_ADMIN_OPERATIONS[number] | PersistenceAdminExtension;
 export function isPersistenceAdminOperation(value: unknown): value is PersistenceAdminOperation {
@@ -43,6 +43,7 @@ export function isReadOnlyPersistenceAdmin(operation: string, params?: Record<st
   if (READ_ONLY_PERSISTENCE_ADMIN_OPS.has(operation)) return true;
   if (operation === 'writer_reconcile_backups' && params?.action === 'list') return true;
   if (operation === 'writer_settle_effects' && params?.apply !== true) return true;
+  if (operation === 'loops_older_mail' && params?.action === 'preview') return true;
   if (params?.dry_run === true) return true;
   const nested = params?.options;
   if (nested && typeof nested === 'object' && (nested as { dryRun?: unknown }).dryRun === true) return true;

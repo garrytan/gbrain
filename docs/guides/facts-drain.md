@@ -27,6 +27,10 @@ the brain:
 - `gbrain serve --http`;
 - the dream/autopilot cycle, as the `facts_drain` phase.
 
+The same runs also read new mail for promises
+([open loops](open-loops.md#who-runs-the-extractor)). Mail goes first, for at
+most half of a run's time, under its own daily amount.
+
 No command is needed. This is **on by default**. Each extracted page is one
 paid chat call to the configured facts model (`facts.extraction_model`). Unset,
 that is `anthropic:claude-haiku-5-5` when the reasoning tier resolves through

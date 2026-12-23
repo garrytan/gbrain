@@ -31,6 +31,7 @@ import * as processCleanup from '../src/core/process-cleanup.ts';
 import { _registeredCleanupCountForTests } from '../src/core/process-cleanup.ts';
 import { currentEngineScope } from '../src/core/engine-scope.ts';
 import * as factsDrainScheduler from '../src/core/facts/drain-scheduler.ts';
+import * as captureDrain from '../src/core/minions/capture-drain.ts';
 import { factsJobWillRun } from '../src/core/facts/drain-signal.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -144,5 +145,34 @@ test('#13122: runServeHttp with GBRAIN_SWEEP=0 records that no drain will run a 
     }
   } finally {
     errorSpy.mockRestore();
+  }
+}, 30_000);
+
+// #13296: a call started or left running while a slow capture is waited for is paid for again after the restart, and a facts job loses its page.
+test('runServeHttp stops the facts and mail drain while a capture is still being written, on both ways out', async () => {
+  const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+  let written = () => {};
+  const stopped: string[] = [];
+  const captureSpy = spyOn(captureDrain, 'createCaptureDrain').mockImplementation(() => ({ kick() {}, idle: async () => {},
+    stop: () => { stopped.push('capture'); return new Promise<void>(resolve => { written = resolve; }); } }));
+  const factsSpy = spyOn(factsDrainScheduler, 'startFactsDrainScheduler').mockImplementation(() => ({ tick: async () => null, running: false, stop: async () => { stopped.push('facts'); } }));
+  const cleanups = new Map<string, () => Promise<void>>();
+  const register = processCleanup.registerCleanup;
+  const cleanupSpy = spyOn(processCleanup, 'registerCleanup').mockImplementation(((name: string, run: () => Promise<void>) => { cleanups.set(name, run); return register(name, run); }) as typeof register);
+  const disconnectSpy = spyOn(engine, 'disconnect').mockImplementation(async () => {});
+  try {
+    const baseline = _registeredCleanupCountForTests();
+    const done = runServeHttp(engine, { port: 0, tokenTtl: 3600, enableDcr: false });
+    for (let i = 0; i < 200 && _registeredCleanupCountForTests() < baseline + 4; i++) await Bun.sleep(25);
+    for (const leave of [() => { void cleanups.get('pglite-engine-disconnect')!(); }, () => { process.emit('SIGINT'); }]) {
+      stopped.length = 0;
+      leave();
+      for (let i = 0; i < 40 && stopped.length < 2; i++) await Bun.sleep(25);
+      expect(stopped).toEqual(['capture', 'facts']);
+      written();
+    }
+    await done;
+  } finally {
+    for (const spy of [captureSpy, factsSpy, cleanupSpy, disconnectSpy, errorSpy]) spy.mockRestore();
   }
 }, 30_000);

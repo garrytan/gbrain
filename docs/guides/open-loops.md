@@ -223,6 +223,45 @@ thread whose job ran while extraction was off is analyzed later; a
 dead-lettered job is retried once. The catch-up honors the kill switch and
 the enqueue ceiling and marks itself done once every candidate is settled.
 
+### Who runs the extractor
+
+On Postgres the job worker does (`gbrain jobs supervisor`). A PGLite brain has
+no worker, so the [automatic drain](facts-drain.md) runs these jobs first in
+each of its runs: inside a resident `gbrain serve` (stdio or `--http`), and in
+the dream/autopilot cycle. A promise in a new mail reaches `gbrain waiting`
+within about 20 minutes of the sync on a quiet serve. Without a chat model key,
+with `loops.extraction_enabled false` or with
+`loops.extraction_max_usd_per_day 0`, the jobs wait with no attempt counted.
+Without a key, GBrain says so once per process instead of on every call.
+A queued thread counts toward the daily amount of the day it is read. Once that
+amount is used up, the queued threads wait for the next UTC day; none of them is
+given up. One call that failed or was stopped can use up the whole amount, since
+it may have been charged. A sweep that runs after that queues nothing, as above:
+those threads are read once they change (`gbrain sync --full` doesn't queue an
+unchanged thread again). A star added in Gmail on a later UTC day counts as a
+change; for Gmail read through gbrain.io, only a new message does.
+
+**Older mail on PGLite.** Before this ran, a PGLite brain queued a job per
+thread and never read it. GBrain now reads the mail that arrives after the
+first start with this version (`loops.mail_read_since`). Everything older,
+including older mail that a first Gmail sync brings in later, is set aside, and
+one notice names the command that reads it:
+
+```bash
+gbrain loops read-older --dry-run    # how many threads, their dates, the model, the estimated cost
+gbrain loops read-older              # the same, then asks (exit 3 for an agent) before it spends
+gbrain loops read-older --source work-mail --yes
+```
+
+It reads the threads it counted, each once, and new mail goes first. If other
+threads joined or left while you were asked, nothing is queued and it says to run
+the command again. The yes covers those threads, whatever they cost; add `--max-usd <n>` to set an amount as well. If that runs
+out before the end, the same command offers the rest again.
+
+**Say to your agent:** *"Check my older mail for promises too."* (your agent
+runs `gbrain loops read-older`, tells you the count and the cost, and starts
+after your yes)
+
 ### Quiet threads and grace holds
 
 A thread inside its waiting window (an inbound message under 24 h old, or

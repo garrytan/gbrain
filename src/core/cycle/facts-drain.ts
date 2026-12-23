@@ -1,8 +1,9 @@
 /**
  * `facts_drain` cycle phase (Lane D): one bounded run of the automatic facts
  * drain (src/core/facts/drain.ts) inside the cycle, so a PGLite brain run by
- * autopilot or `gbrain dream` extracts queued `facts-absorb` jobs without
- * `gbrain jobs work`. Postgres brains have a job worker and skip the phase,
+ * autopilot or `gbrain dream` extracts queued `facts-absorb` jobs, and checks
+ * new mail for promises (`loops_extract`), without `gbrain jobs work`.
+ * Postgres brains have a job worker and skip the phase,
  * except that it warns with the command that starts one when facts-absorb jobs
  * have waited past GBRAIN_QUEUE_NO_WORKER_WARN_HOURS (default 1) on a queue where
  * no job is running or started in that time (overtonxyz/gbrain#2772).
@@ -16,6 +17,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
 import { FACTS_DRAIN_DEFERRALS, FACTS_DRAIN_WALL_MS, runFactsDrain } from '../facts/drain.ts';
 import { CYCLE_DEADLINE_RESERVE_MS } from './base-phase.ts';
+import type { LoopsDrainResult } from '../google/loops-drain.ts';
 import { retryDeadFactsAbsorb, type DeadAbsorbRetryResult } from '../facts/dead-absorb-retry.ts';
 import { untakenWaitingJobs } from '../minions/no-worker.ts';
 
@@ -51,12 +53,21 @@ export async function runPhaseFactsDrain(engine: BrainEngine | null, opts: { dry
     spent_usd: r.spent_usd, unpriced_calls: r.unpriced_calls, backlog_before: r.backlog_before, backlog_after: r.backlog_after, model: r.model,
     ...(r.error ? { code: r.error.code, reason: r.error.reason, fix: r.error.fix } : {}),
     dead_retry,
+    ...(r.loops ? { loops: r.loops } : {}),
   };
-  if (r.outcome === 'disabled') return { ...base, status: 'skipped', summary: 'facts extraction is off (facts.extraction_enabled false)', details };
-  if (r.outcome === 'idle' || r.outcome === 'not_applicable') return { ...base, status: retryWarn ? 'warn' : 'ok', summary: `no queued facts-absorb jobs${retryNote}`, details };
+  const mailNote = mailSummary(r.loops);
+  const mailWarn = (r.loops?.failed ?? 0) > 0 || r.loops?.outcome === 'error';
+  if (r.outcome === 'disabled') return { ...base, status: mailWarn ? 'warn' : mailNote ? 'ok' : 'skipped', summary: `facts extraction is off (facts.extraction_enabled false)${mailNote}`, details };
+  if (r.outcome === 'idle' || r.outcome === 'not_applicable') return { ...base, status: retryWarn || mailWarn ? 'warn' : 'ok', summary: `no queued facts-absorb jobs${mailNote}${retryNote}`, details };
   const summary = `${r.completed} page(s) extracted (${r.facts_inserted} facts, $${r.spent_usd.toFixed(3)}), ${r.backlog_after ?? '?'} still queued` +
-    (r.error ? `: ${r.error.message}` : '') + retryNote;
-  return { ...base, status: FACTS_DRAIN_DEFERRALS.has(r.outcome) || r.failed > 0 || retryWarn ? 'warn' : 'ok', summary, details };
+    (r.error ? `: ${r.error.message}` : '') + mailNote + retryNote;
+  return { ...base, status: FACTS_DRAIN_DEFERRALS.has(r.outcome) || r.failed > 0 || retryWarn || mailWarn ? 'warn' : 'ok', summary, details };
+}
+
+function mailSummary(loops: LoopsDrainResult | undefined): string {
+  if (!loops || (loops.completed + loops.failed + loops.waiting + loops.older === 0 && loops.outcome !== 'error')) return '';
+  return `; ${loops.completed} mail thread(s) checked for promises${loops.failed ? `, ${loops.failed} failed` : ''}, ${loops.waiting} still queued` +
+    (loops.older ? `, ${loops.older} older one(s) need gbrain loops read-older` : '');
 }
 
 function formatAge(seconds: number): string {

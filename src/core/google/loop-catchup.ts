@@ -269,7 +269,7 @@ export async function pendingLoopsExtractDepth(engine: BrainEngine, sourceId: st
   try {
     const rows = await engine.executeRaw<{ n: string }>(
       `SELECT count(*)::text AS n FROM minion_jobs
-        WHERE name = $1 AND status IN ('waiting', 'delayed', 'active') AND data->>'sourceId' = $2`, [LOOPS_EXTRACT_JOB, sourceId]);
+        WHERE name = $1 AND status IN ('waiting', 'delayed', 'active') AND data->>'sourceId' = $2 AND data->>'older_mail' IS DISTINCT FROM 'approved'`, [LOOPS_EXTRACT_JOB, sourceId]);
     return parseInt(rows[0]?.n ?? '0', 10) || 0;
   } catch {
     return 0;

@@ -630,6 +630,7 @@ async function handleIngest(
         maxWaiting: 50,
       },
     );
+    ctx.captureDrain?.kick(); // also when the queue is full: only a pass makes room
     // At the cap the queue hands back the newest waiting job instead of inserting this capture. Answering 202 with
     // that job id would drop this body without a trace, so the caller is told to retry once the backlog drains.
     if (!legacyJob && job.idempotency_key !== idempotencyKey) {

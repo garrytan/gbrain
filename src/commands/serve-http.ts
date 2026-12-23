@@ -55,6 +55,7 @@ import { VERSION } from '../version.ts';
 import { NoticeLedger } from '../core/notice-ledger.ts';
 import { createSessionAdvisoryDedup, type SessionAdvisoryDedup } from '../core/persistence/page-advisories.ts';
 import { createReadinessCache, type ReadinessCache } from '../core/readiness.ts';
+import { createCaptureDrain, type CaptureDrain } from '../core/minions/capture-drain.ts';
 import { withLocalScope } from '../core/engine-scope-store.ts';
 
 export { extractGitHubItemRef, githubKindCoversRepo, selectGitHubItemSources } from './serve-http-webhooks.ts';
@@ -413,6 +414,8 @@ interface ServeHttpOptions {
   adoptServer?: AdoptableServer;
   /** Optional GBRAIN_HOME override for loopback /admin/api/usage/* sidecar reads (tests/isolated instances). */
   usageGbrainHome?: string; scopedGrants?: ScopedGrantStore; relayAudit?: RelayAuditSink; relayStore?: RelayStore; relayAdminToken?: string;
+  /** Runs what POST /ingest queues on a PGLite brain, which has no job worker; absent, a worker runs it. */
+  captureDrain?: CaptureDrain | null;
 }
 
 /**
@@ -508,6 +511,7 @@ export interface ServeHttpContext {
   sseClients: Set<express.Response>;
   broadcastEvent: (event: Record<string, unknown>) => void;
   usageGbrainHome?: string; scopedGrants?: ScopedGrantStore; relayAudit?: RelayAuditSink; relayStore?: RelayStore; relayAdminTokenHash?: string; requireRelayAdmin: RequestHandler;
+  captureDrain?: CaptureDrain | null;
 }
 
 /**
@@ -833,7 +837,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
     consumedNonces: new Set<string>(),
     requireAdmin, adminLimits, ccRateLimiter, ingestRateLimiter, githubWebhookLimiter,
     metricsCounters, sseClients, broadcastEvent,
-    usageGbrainHome: options.usageGbrainHome,
+    usageGbrainHome: options.usageGbrainHome, captureDrain: options.captureDrain,
   };
 
   mountOAuth(app, ctx);
@@ -856,8 +860,9 @@ export function runServeHttp(engine: BrainEngine, options: ServeHttpOptions) {
     const { port, tokenTtl, enableDcr, enableDcrInsecure } = options;
     // Express 5 app
     const app = express();
+    const captureDrain = createCaptureDrain(engine, (line) => console.error(line));
     const { bind, config, sql, issuerUrl, skillStatus, bootstrapToken, bootstrapFromEnv, suppressBootstrapPrint } =
-      await buildServeHttpApp(app, engine, options);
+      await buildServeHttpApp(app, engine, { ...options, captureDrain });
 
     // ---------------------------------------------------------------------------
     // Start server
@@ -922,6 +927,10 @@ ${bootstrapFromEnv
     });
     // Automatic facts drain (Lane D): the resident HTTP serve owns a PGLite brain the way stdio serve does.
     const factsDrain = await (await import('../core/facts/drain-signal.ts')).startHttpServeFactsDrain(engine, process.env.GBRAIN_SWEEP === '0');
+    if (captureDrain && process.env.GBRAIN_SWEEP !== '0') {
+      await (await import('../core/google/loops-older-mail.ts')).startReadingMail(engine);
+      captureDrain.kick();
+    }
     // #6317 (B4): one notice when a managed source's sync data stops moving (reader in persistence/sync-movement.ts).
     const { startMovementWatch } = await import('../core/persistence/sync-movement.ts');
     const movementWatch = startMovementWatch(engine, { log: (line) => console.error(line) });
@@ -936,7 +945,7 @@ ${bootstrapFromEnv
       ]);
     };
     const deregisterEngineCleanup = registerCleanup('pglite-engine-disconnect', async () => {
-      await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync(1_000);
+      await headWatcher.stop(); movementWatch.stop(); await Promise.all([captureDrain?.stop(), factsDrain?.stop()]); await stopDelegatedSync(1_000);
       await (await import('../core/facts/queue.ts')).stopFactsQueueForExit();
       await closeRelayResources(options.relayStore, options.relayAudit); await engine.disconnect();
     });
@@ -944,7 +953,7 @@ ${bootstrapFromEnv
       await waitForHttpServerLifecycle(httpServer);
     } finally {
       ipcBinding.close();
-      await headWatcher.stop(); movementWatch.stop(); await factsDrain?.stop(); await stopDelegatedSync();
+      await headWatcher.stop(); movementWatch.stop(); await Promise.all([captureDrain?.stop(), factsDrain?.stop()]); await stopDelegatedSync();
       await closeRelayResources(options.relayStore, options.relayAudit);
       deregisterIpcCleanup();
       deregisterEngineCleanup();

@@ -19,15 +19,17 @@
  *     row `facts.drain_state`, read by doctor `facts_drain` and the MCP
  *     readiness entry `facts_drain`.
  *
+ * Every run first checks new mail for promises (`loops_extract` jobs,
+ * src/core/google/loops-drain.ts), for at most half of the run's time; that
+ * half has its own switch, spend record and older-mail rule.
+ *
  * Opt out with `gbrain config set facts.extraction_enabled false`. Logging goes
  * to stderr only (stdio serve speaks JSON-RPC on stdout).
  */
-import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { Action, Notice } from '../agent-output.ts';
-import type { MinionJob } from '../minions/types.ts';
+import type { LoopsDrainResult } from '../google/loops-drain.ts';
 import { FACTS_DRAIN_KEYS, parseFactsDrainKey, type FactsDrainKey } from './drain-config.ts';
-import { OwnerShutdown } from '../abort-signals.ts';
 export { FACTS_DRAIN_KEYS, validateFactsDrainConfigValue, type FactsDrainKey } from './drain-config.ts';
 
 
@@ -272,7 +274,7 @@ function budgetFix(key: 'facts.drain_budget_usd' | 'facts.drain_daily_budget_usd
   };
 }
 
-export interface FactsDrainRunResult extends Omit<FactsDrainRunRecord, 'outcome'> { outcome: FactsDrainOutcome; notice?: Notice }
+export interface FactsDrainRunResult extends Omit<FactsDrainRunRecord, 'outcome'> { outcome: FactsDrainOutcome; notice?: Notice; loops?: LoopsDrainResult }
 
 export interface FactsDrainRunOpts {
   owner: FactsDrainOwner;
@@ -286,14 +288,16 @@ export interface FactsDrainRunOpts {
 
 /** Pending notice for the next stdio MCP call (dispatch takes it); one per reason per process. */
 let pendingNotice: Notice | null = null;
+let pendingLoopsNotice: Notice | null = null;
 const noticedReasons = new Set<string>();
 export function takeFactsDrainNotice(): Notice | null {
-  const n = pendingNotice;
-  pendingNotice = null;
+  const n = pendingNotice ?? pendingLoopsNotice;
+  if (pendingNotice) pendingNotice = null;
+  else pendingLoopsNotice = null;
   return n;
 }
 /** Test-only: reset the process-wide notice memo. */
-export function __resetFactsDrainNoticesForTests(): void { pendingNotice = null; noticedReasons.clear(); }
+export function __resetFactsDrainNoticesForTests(): void { pendingNotice = null; pendingLoopsNotice = null; noticedReasons.clear(); }
 
 function findError<T>(err: unknown, match: (e: unknown) => e is T): T | null {
   let cur: unknown = err;
@@ -318,11 +322,23 @@ async function estimateBacklogUsd(engine: BrainEngine, model: string, backlog: n
   return perJob === null ? null : perJob * backlog;
 }
 
-/**
- * Run one bounded drain pass. Never throws: failures become the `error`
- * outcome with the cause recorded in `facts.drain_state`.
- */
+/** Run one bounded drain pass: new mail first, then facts. Never throws. */
 export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts): Promise<FactsDrainRunResult> {
+  if (!(await import('../minions/inline-job.ts')).runsOwnJobs(engine) || (await import('../degraded-marker.ts')).isEngineDegraded(engine)) return drainFacts(engine, opts);
+  const wallClockMs = opts.wallClockMs ?? FACTS_DRAIN_WALL_MS;
+  const startedAt = Date.now();
+  const maxJobs = await factsDrainSettings(engine).then(s => s.maxJobs, () => FACTS_DRAIN_KEYS['facts.drain_max_jobs'].fallback);
+  const { runLoopsDrain } = await import('../google/loops-drain.ts');
+  const loops = await runLoopsDrain(engine, {
+    signal: opts.signal, deadlineAtMs: startedAt + wallClockMs / 2, maxJobs, yieldMs: opts.yieldMs,
+    log: opts.log ?? ((line: string) => { process.stderr.write(`${line}\n`); }),
+  });
+  if (loops.notice) pendingLoopsNotice = loops.notice;
+  return { ...await drainFacts(engine, { ...opts, wallClockMs: wallClockMs - (Date.now() - startedAt) }), loops };
+}
+
+/** The facts half. Failures become the `error` outcome with the cause recorded in `facts.drain_state`. */
+async function drainFacts(engine: BrainEngine, opts: FactsDrainRunOpts): Promise<FactsDrainRunResult> {
   const log = opts.log ?? ((line: string) => { process.stderr.write(`${line}\n`); });
   const startedAt = new Date();
   const result: FactsDrainRunResult = {
@@ -435,16 +451,11 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
 
     const { makeFactsAbsorbHandler } = await import('../minions/handlers/facts-absorb.ts');
     const { withFactsAbsorbHaltCooldown } = await import('../minions/llm-halt-cooldown.ts');
-    const { JobDeferredError, UnrecoverableError } = await import('../minions/errors.ts');
-    const { jobRefusal, refusedJobResult } = await import('../minions/refusal.ts');
-    const { RateLeaseUnavailableError, leaseFullBackoffMs } = await import('../minions/rate-leases.ts');
-    const { buildJobContext } = await import('../minions/job-context.ts');
-    const { authorizeJobExecution, withSubmissionAuthority } = await import('../minions/submission-authority.ts');
-    const { withChatPhase } = await import('../ai/chat-usage.ts');
-    const { calculateBackoff } = await import('../minions/backoff.ts');
-    const { defaultLockDurationMsFor } = await import('../minions/handler-timeouts.ts');
+    const { runInlineJob } = await import('../minions/inline-job.ts');
+    const { JobDeferredError } = await import('../minions/errors.ts');
+    const { RateLeaseUnavailableError } = await import('../minions/rate-leases.ts');
     const handler = withFactsAbsorbHaltCooldown(makeFactsAbsorbHandler(engine));
-    const lockMs = defaultLockDurationMsFor(FACTS_DRAIN_JOB) ?? 120_000;
+    const budgetStop = (e: unknown) => findError(e, (x): x is InstanceType<typeof BudgetExhausted> => x instanceof BudgetExhausted);
     const deadline = startedAt.getTime() + (opts.wallClockMs ?? FACTS_DRAIN_WALL_MS);
     let outcome: FactsDrainOutcome = 'drained';
     let stopReason: { reason: string; message: string; fix?: Action } | null = null;
@@ -468,78 +479,38 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
         }
         break;
       }
-      const lockToken = randomUUID();
-      const job: MinionJob | null = await queue.claim(lockToken, lockMs, FACTS_DRAIN_QUEUE, [FACTS_DRAIN_JOB]);
-      if (!job) { outcome = 'drained'; break; }
-      if (opts.signal?.aborted) {
-        await queue.deferJob(job.id, lockToken, 'deferred (shutdown): the owning process stopped before the job started', 0);
-        result.deferred++;
-        outcome = 'aborted';
-        break;
-      }
-
-      const abort = new AbortController();
-      const onShutdown = () => { if (!abort.signal.aborted) abort.abort(new Error('shutdown')); };
-      opts.signal?.addEventListener('abort', onShutdown, { once: true });
-      let renewing = false;
-      const renew = setInterval(() => {
-        if (renewing) return;
-        renewing = true;
-        queue.renewLock(job.id, lockToken, lockMs)
-          .then(ok => { if (!ok && !abort.signal.aborted) abort.abort(new Error('lock-lost')); }, () => undefined)
-          .finally(() => { renewing = false; });
-      }, Math.max(1000, Math.floor(lockMs / 3)));
-      let value: unknown;
-      let thrown: unknown = null;
-      try {
-        const authority = await authorizeJobExecution(engine, job);
-        const ctx = buildJobContext(engine, queue, job, lockToken, abort.signal, opts.signal ?? new AbortController().signal);
-        ctx.workerStopping = () => opts.signal?.reason instanceof OwnerShutdown;
-        value = await withBudgetTracker(tracker, () => withSubmissionAuthority(authority, () => withChatPhase(`job:${job.name}`, () => handler(ctx)), abort.signal));
-      } catch (e) {
-        thrown = e ?? new Error('facts-absorb failed');
-      } finally {
-        clearInterval(renew);
-        opts.signal?.removeEventListener('abort', onShutdown);
-      }
-
-      const budgetErr = thrown ? findError(thrown, (e): e is InstanceType<typeof BudgetExhausted> => e instanceof BudgetExhausted) : null;
-      if (!thrown) {
-        await queue.completeJob(job.id, lockToken, value != null && typeof value === 'object' ? value as Record<string, unknown> : undefined);
+      const ran = await runInlineJob(engine, queue, {
+        name: FACTS_DRAIN_JOB, queueName: FACTS_DRAIN_QUEUE, signal: opts.signal,
+        handler: (ctx) => withBudgetTracker(tracker, () => handler(ctx)),
+        deferOn: (e) => {
+          const stop = budgetStop(e);
+          return stop && { note: `deferred (${stop.reason === 'no_pricing' ? 'no_pricing' : 'budget_exhausted'}): ${stop.message}` };
+        },
+      });
+      if (ran.kind === 'empty') { outcome = 'drained'; break; }
+      if (ran.kind === 'completed') {
         result.completed++;
-        result.facts_inserted += Number((value as { inserted?: number } | null)?.inserted ?? 0);
-      } else if (opts.signal?.aborted) {
-        await queue.deferJob(job.id, lockToken, 'deferred (shutdown): the owning process stopped mid-job', 0);
+        result.facts_inserted += Number((ran.value as { inserted?: number } | null)?.inserted ?? 0);
+      } else if (ran.kind === 'aborted') {
         result.deferred++;
         outcome = 'aborted';
-      } else if (thrown instanceof JobDeferredError) {
-        await queue.deferJob(job.id, lockToken, `deferred (${thrown.reason}): ${thrown.message}`, thrown.retryInMs);
+      } else if (ran.kind === 'deferred') {
         result.deferred++;
-        if (thrown.reason === 'no_key') { outcome = 'no_key'; stopReason = { reason: 'no_key', message: thrown.message, fix: keySetupFix() }; }
-      } else if (thrown instanceof RateLeaseUnavailableError) {
-        await queue.deferJob(job.id, lockToken, `deferred (provider_halted): ${thrown.message}`, thrown.retryInMs ?? leaseFullBackoffMs());
-        result.deferred++;
-        outcome = 'provider_halted';
-        stopReason = { reason: 'provider_halted', message: `The chat provider for ${model} is refusing calls (${thrown.message}); queued pages wait for its cooldown.` };
-      } else if (budgetErr) {
-        await queue.deferJob(job.id, lockToken, `deferred (${budgetErr.reason === 'no_pricing' ? 'no_pricing' : 'budget_exhausted'}): ${budgetErr.message}`, 0);
-        result.deferred++;
-        outcome = budgetErr.reason === 'no_pricing' ? 'no_pricing' : capIsDaily ? 'daily_budget_exhausted' : 'budget_exhausted';
-        stopReason = { reason: outcome, message: budgetErr.message, ...(budgetErr.fix ? { fix: budgetErr.fix } : {}) };
-      } else if (abort.signal.aborted && String((abort.signal.reason as Error)?.message) === 'lock-lost') {
+        const e = ran.error;
+        const budgetErr = budgetStop(e);
+        if (e instanceof JobDeferredError) {
+          if (e.reason === 'no_key') { outcome = 'no_key'; stopReason = { reason: 'no_key', message: e.message, fix: keySetupFix() }; }
+        } else if (e instanceof RateLeaseUnavailableError) {
+          outcome = 'provider_halted';
+          stopReason = { reason: 'provider_halted', message: `The chat provider for ${model} is refusing calls (${e.message}); queued pages wait for its cooldown.` };
+        } else if (budgetErr) {
+          outcome = budgetErr.reason === 'no_pricing' ? 'no_pricing' : capIsDaily ? 'daily_budget_exhausted' : 'budget_exhausted';
+          stopReason = { reason: outcome, message: budgetErr.message, ...(budgetErr.fix ? { fix: budgetErr.fix } : {}) };
+        }
+      } else if (ran.kind === 'lock_lost') {
         result.failed++;
       } else {
-        const message = thrown instanceof Error ? thrown.message : String(thrown);
-        const refusal = jobRefusal(thrown);
-        const dead = refusal !== null || thrown instanceof UnrecoverableError || job.attempts_made + 1 >= job.max_attempts;
-        await queue.failJob(
-          job.id,
-          lockToken,
-          message,
-          dead ? 'dead' : 'delayed',
-          dead ? 0 : calculateBackoff({ ...job, attempts_made: job.attempts_made + 1 }),
-          refusal ? refusedJobResult(refusal) : undefined,
-        );
+        const { job, dead, message } = ran;
         result.failed++;
         result.error = { code: 'facts_drain_job_failed', reason: dead ? 'dead' : 'retrying', message: `facts-absorb job ${job.id} (${String(job.data.slug ?? '')}) failed: ${message}`,
           fix: { argv: ['gbrain', 'jobs', 'get', String(job.id), '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Shows the job\'s error and attempts; a retrying job runs again on a later drain.' } };
