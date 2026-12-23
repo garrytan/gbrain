@@ -143,6 +143,7 @@ async function quotedOutcome(outcome: Record<string, unknown>, slug: string): Pr
 }
 
 async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: WriteHealthFacts, opts?: { includeDanglingLinks?: boolean }): Promise<Record<string, unknown>> {
+  row = (await import('../persistence/purged-intent.ts')).asRefused(row);
   const { receiptFor } = await import('../persistence/journal.ts');
   const { gitReceiptState, publicEffectsForRequest } = await import('../persistence/effect-journal.ts');
   const { receiptDeliveredHint } = await import('../persistence/connector-errors.ts');

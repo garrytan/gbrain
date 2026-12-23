@@ -41,7 +41,7 @@ import {
   CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED, CORPUS_FAILURE_SUFFIX, corpusFailureJson, corpusFailureStopped, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_WINDOW_FAILURE_CAP,
   corpusFileCompletion, corpusFileFinished, parseCorpusProgress, parseWbFileName, readCorpusFailure, type CorpusFailureRecord,
 } from './corpus-segments.ts';
-import { breakStaleLock, corpusLockText, corpusMarksAreOwn, releaseCorpusText, replaceFile } from './corpus-marks.ts';
+import { breakStaleLock, corpusLockText, corpusMarksAreOwn, replaceFile } from './corpus-marks.ts';
 
 export { parseCorpusTurns, type CorpusTurn };
 
@@ -425,7 +425,6 @@ export async function retireCorpusFile(full: string, reason: string = 'writeback
     lease: null,
   }));
   if (!written) return false;
-  releaseCorpusText(full);
   await writeFile(full + '.ingested', JSON.stringify({ ingested_at: new Date().toISOString(), skipped: reason }) + '\n');
   return true;
 }

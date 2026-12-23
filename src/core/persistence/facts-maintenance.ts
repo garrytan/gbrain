@@ -993,10 +993,10 @@ function storedLeftOut(batch: WriteRequest[]): SkippedClaim[] {
 const settleBatch = (engine: BrainEngine, session: ManagedFactsSession) => async (batch: WriteRequest[]): Promise<WriteRequest[]> => {
   const settled: WriteRequest[] = [];
   for (const row of batch) {
-    const done = isTerminal(row) ? row : asRefused(session.wait.observe((await awaitWrite(engine, row, session.config, { waitMs: session.wait.ms(), signal: session.signal })).row));
+    const done = asRefused(isTerminal(row) ? row : session.wait.observe((await awaitWrite(engine, row, session.config, { waitMs: session.wait.ms(), signal: session.signal })).row));
     if ((done.intent as ManagedFactIntent | null)?.left_out) session.onPurgedClaim?.();
     // #13259: the journal keeps no purged claim of a refused group; the run that admitted it still knows which it was.
-    settled.push(done.state === 'committed' ? done : { ...done, intent: row.intent ?? done.intent });
+    settled.push(done.state === 'committed' || isTerminal(row) ? done : { ...done, intent: row.intent ?? done.intent });
   }
   return settled;
 };

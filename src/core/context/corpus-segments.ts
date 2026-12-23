@@ -32,7 +32,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { isOwnMark, releaseCorpusText, replaceFile } from './corpus-marks.ts';
+import { isOwnMark, replaceFile } from './corpus-marks.ts';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
 import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
@@ -171,12 +171,6 @@ export const CAPTURE_OFF_INFIX = '.capture-off.';
  * hook's resume rewrite never deletes them. */
 export const CORPUS_PROGRESS_SUFFIX = '.progress';
 export const CORPUS_PROGRESS_LOCK_SUFFIX = '.progress.lock';
-/**
- * #13259: beside a transcript that a read left a purged claim out of (keepCorpusText in corpus-marks.ts). The rest is
- * saved and the part is finished, but whether this read found every fact an earlier one failed to save cannot be known,
- * so retention doesn't delete the text. Written before the read's batch is stored, and never taken back by another read.
- */
-export const CORPUS_KEPT_SUFFIX = '.kept';
 
 /**
  * Inverse of `segmentFileName`: `{sessionId, hash}` when `name` is a corpus
@@ -945,7 +939,7 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
  * extracting (no sidecar, a non-terminal skip such as `chat_unavailable`
  * #6786, windows still pending, or rewritten since) stays until
  * `CORPUS_UNINGESTED_RETENTION_FACTOR` x `retentionMs` (E-N1), and past it once its extraction has started
- * (corpusFileStarted, #13438). A finished one with a CORPUS_KEPT_SUFFIX mark stays too (#13259). Best-effort per file; never throws.
+ * (corpusFileStarted, #13438). Best-effort per file; never throws.
  */
 export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now()): void {
   try {
@@ -957,7 +951,7 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
         if (age <= retentionMs) continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished ? !existsSync(p + CORPUS_KEPT_SUFFIX) : !corpusFileStarted(p))) rmSync(p, { force: true });
+        if (age > ageLimit && (finished || !corpusFileStarted(p))) rmSync(p, { force: true });
       } catch {
         /* per-file best effort */
       }
@@ -1018,11 +1012,6 @@ export function gcCorpusArtifacts(
         // reaps (adversarial review) — age them out with the ledgers.
         if (/\.tmp-\d+$/.test(name)) {
           if (statSync(p).mtimeMs < cutoff) rmSync(p, { force: true });
-          continue;
-        }
-        if (name.endsWith(CORPUS_KEPT_SUFFIX)) {
-          const base = p.slice(0, -CORPUS_KEPT_SUFFIX.length);
-          if (!existsSync(base)) releaseCorpusText(base);
           continue;
         }
         for (const suffix of sidecarSuffixes) {

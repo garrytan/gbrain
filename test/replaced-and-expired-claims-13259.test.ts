@@ -14,9 +14,9 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { Check } from '../src/commands/doctor.ts';
 import { factsExtractionEntry } from '../src/commands/doctor/checks/knowledge-health.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
@@ -26,7 +26,7 @@ import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { PAGE_EMBED_CAP_KEY } from '../src/core/page-embedding-budget.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../src/core/page-spend.ts';
-import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts'; import { compactReceipt, compactWriteReceipts } from '../src/core/persistence/journal.ts'; import { runMaintenanceSweep } from '../src/core/sweep.ts'; import { toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts'; import { CORPUS_FAILURE_SUFFIX, gcCorpusArtifacts, gcCorpusTurnFiles, listCorpusFailures } from '../src/core/context/corpus-segments.ts';
+import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts'; import { compactReceipt, compactWriteReceipts } from '../src/core/persistence/journal.ts'; import { runMaintenanceSweep } from '../src/core/sweep.ts'; import { toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts'; import { CORPUS_FAILURE_SUFFIX, corpusFileCompletion, corpusFileFinished, gcCorpusTurnFiles, listCorpusFailures } from '../src/core/context/corpus-segments.ts';
 import { openAppendBrain } from './helpers/append-brain.ts'; import { spoolPath } from './helpers/corpus-spool.ts';
 import { ALICE, BOB, noteFactsBrain, type NoteFactsBrain, type NoteRead } from './helpers/note-facts-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -548,11 +548,11 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
     expect(read.skipped_claims).toEqual([purged()]);
   });
 
-  /** One captured session: a sweep reads it, the cleanup of old transcripts follows, and `found` is what the model finds. */
+  /** One captured session: a sweep reads it, and `found` is what the model finds. */
   const session = async (b: NoteFactsBrain, run: (at: { file: string; page: string; say(text: string, file?: string): void; goesOn(text: string): void; found: string[]; calls: number;
-    read(): Promise<number>; expire(): Promise<void>; protocol(sql: string): Promise<void> }) => Promise<void>, name = 'example-session.txt') => {
+    read(): Promise<number>; copies(): string[]; /** Whether the text is still there once every finished transcript is deleted, which each version's cleanup does. */ kept(): boolean; expire(): Promise<void>; protocol(sql: string): Promise<void> }) => Promise<void>) => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-13259-corpus-'));
-    const file = spoolPath(dir, name, 'default');
+    const file = spoolPath(dir, 'example-session.txt', 'default');
     const protocol = (sql: string) => b.engine.transaction(async tx => {
       await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
       await tx.executeRaw(sql);
@@ -566,9 +566,10 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
         for (const { full, record } of listCorpusFailures(dirname(file))) writeFileSync(full + CORPUS_FAILURE_SUFFIX, JSON.stringify({ ...record, last_at: 0 }));
         const { corpusIngested } = await runMaintenanceSweep(b.engine, { sourceId: 'default', budgetMs: 60_000, log() {},
           capabilities: { embeddings: { available: false }, extraction: { available: true, provider: 'anthropic' }, search: 'keyword-only', mode: 'keyed' } });
-        gcCorpusTurnFiles(dirname(file), 0, Date.now() + 1000);
         return corpusIngested;
       },
+      copies: () => readdirSync(dirname(file)).filter(name => name.startsWith(`${basename(file)}.kept-`)),
+      kept: () => readdirSync(dirname(file)).some(name => (name !== basename(file) || !corpusFileFinished(corpusFileCompletion(file, name))) && readFileSync(join(dirname(file), name), 'utf8').includes(TRIP)),
       async expire() {
         await protocol("UPDATE persistence_requests SET completed_at=completed_at-interval '40 days' WHERE operation='extract_facts'");
         await compactWriteReceipts(b.engine, 30);
@@ -592,7 +593,7 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
 
   const WAYS = { 'an unknown claim, purged while saving': 'stop', 'a forgotten claim, purged while saving': 'stop',
     'a claim purged before, and a page edited by hand': 'edit', 'a claim purged while saving to a page edited by hand': 'edit' } as const;
-  for (const [way, kind] of Object.entries(WAYS)) for (const wait of ['a day later', '40 days later', '40 days later, saved by an older version'] as const) part(`a transcript that a purged claim was left out of is not deleted, so a fact that another read missed is not lost (${way}, ${wait})`, async b => {
+  for (const [way, kind] of Object.entries(WAYS)) for (const wait of ['a day later', '40 days later', '40 days later, saved by an older version'] as const) part(`a transcript that a purged claim was left out of is kept, so a fact that another read missed is not lost (${way}, ${wait})`, async b => {
     if (way.startsWith('a forgotten')) { await b.remember(OLD); await b.forget(OLD); }
     await session(b, async at => {
       const { readPageSnapshot } = b.engine, before = readFileSync(at.page, 'utf8');
@@ -624,7 +625,7 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
         expect(await at.read()).toBe(1);
         expect(await b.recalled()).toEqual([TRIP]);
         expect(at.calls).toBe(waits ? 2 : 1);
-        expect(existsSync(at.file)).toBe(true);
+        expect(at.kept()).toBe(true);
         expect(await b.engine.executeRaw("SELECT id FROM persistence_requests WHERE operation='extract_facts' AND intent::text LIKE '%'||$1::text||'%'", [OLD])).toEqual([]);
         return;
       }
@@ -636,11 +637,11 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
       at.found = [OLD];
       at.goesOn('Please update the project schedule next week.');
       expect(await at.read()).toBe(1);
-      expect(existsSync(at.file)).toBe(true);
+      expect(at.kept()).toBe(true);
       at.found = [];
       at.goesOn('Thanks, that is all for today.');
       expect(await at.read()).toBe(1);
-      expect(existsSync(at.file)).toBe(true);
+      expect(at.kept()).toBe(true);
       expect(await b.recalled()).toEqual([]);
       expect(at.calls).toBe(3);
     });
@@ -661,7 +662,7 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
     at.found = [];
     at.goesOn('Thanks, that is all for today.');
     expect(await at.read()).toBe(1);
-    expect(existsSync(at.file)).toBe(true);
+    expect(at.kept()).toBe(true);
   }));
 
   part('a poorer read whose purged claim was only found while the page file was refused keeps the text too, whichever version saves the rest', b => session(b, async at => {
@@ -677,57 +678,28 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
       return readPageSnapshot.call(this, slug, opts);
     } as typeof readPageSnapshot;
     expect(await at.read()).toBe(0);
-    expect(existsSync(`${at.file}.kept`)).toBe(true);
-    // An older version follows a stored file refusal, but not a purge refusal, and it writes no mark.
+    expect(at.copies()).toHaveLength(1);
+    // An older version follows a stored file refusal, but not a purge refusal, and it keeps no copy.
     expect(await b.engine.executeRaw("SELECT error_code,intent->'refused_as'->>'code' AS refused_as,intent::text LIKE '%'||$1::text||'%' AS purged FROM persistence_requests WHERE slug=$2 AND operation='extract_facts' AND intent IS NOT NULL",
       [OLD, ALICE])).toEqual([{ error_code: 'purged_content', refused_as: 'source_changed', purged: false }]);
-    // The process died before it wrote the mark; the next one writes it when it saves the rest.
-    rmSync(`${at.file}.kept`);
+    const [{ request_id }] = await b.engine.executeRaw<{ request_id: string }>("SELECT request_id FROM persistence_requests WHERE slug=$1 AND operation='extract_facts' AND intent IS NOT NULL", [ALICE]) as [{ request_id: string }];
+    expect(await b.op('get_write_request', { request_id })).toMatchObject({ write_error: 'source_changed' });
+    // The process died before it kept the copy; the next one keeps it when it saves the rest.
+    for (const copy of at.copies()) rmSync(join(dirname(at.file), copy));
     writeFileSync(at.page, before);
     at.found = [];
     expect(await at.read()).toBe(1);
     expect(await b.recalled()).toEqual([MOVED]);
     expect(at.calls).toBe(2);
-    expect(existsSync(at.file)).toBe(true);
+    expect(at.kept()).toBe(true);
   }));
 
-  part('a transcript without a purged claim is deleted as before, and a file of the user with the name of the mark is not touched', b => session(b, async at => {
+  part('a transcript without a purged claim is deleted as before, and nothing of it stays', b => session(b, async at => {
     expect(await at.read()).toBe(1);
     expect(await b.recalled()).toEqual([OLD, TRIP]);
+    expect(at.copies()).toEqual([]);
+    gcCorpusTurnFiles(dirname(at.file), 0, Date.now() + 1000);
     expect(existsSync(at.file)).toBe(false);
-    expect(existsSync(`${at.file}.kept`)).toBe(false);
-    const clean = () => { gcCorpusTurnFiles(dirname(at.file), 0, Date.now() + 1000); gcCorpusArtifacts(dirname(at.file), 0, []); };
-    for (const [n, own] of ['{"version":1,"reason":"reading","notes":"mine"}\n', '{"version":1,"reason":"purged_claim_left_out","notes":"mine"}\n', '\n'].entries()) {
-      at.say(`${HOME}. Part ${n}`);
-      writeFileSync(`${at.file}.kept`, own);
-      at.found = [HOME];
-      expect(await at.read()).toBe(1);
-      expect(existsSync(at.file)).toBe(true);
-      rmSync(at.file);
-      clean();
-      expect(readFileSync(`${at.file}.kept`, 'utf8')).toBe(own);
-      rmSync(`${at.file}.kept`);
-    }
-    // gbrain's own mark goes with its transcript.
-    await b.tombstone(MOVED, null, 'retention purge');
-    at.say(`${MOVED}. ${HOME}`);
-    at.found = [MOVED, HOME];
-    expect(await at.read()).toBe(1);
-    clean();
-    expect(existsSync(`${at.file}.kept`)).toBe(true);
-    rmSync(at.file);
-    clean();
-    expect(existsSync(`${at.file}.kept`)).toBe(false);
+    expect(at.kept()).toBe(false);
   }));
-
-  for (const name of ['example-session.txt', `example-session.wb-${'0123456789abcdef'.repeat(2)}.txt`]) part(`with capture turned off the text goes at the usual time (${name})`, b => session(b, async at => {
-    await b.engine.setConfig('memory.auto_writeback', 'salient');
-    await b.tombstone(OLD, null, 'retention purge');
-    appendFileSync(at.page, '\nA line by hand.\n');
-    expect(await at.read()).toBe(0);
-    expect(existsSync(`${at.file}.kept`)).toBe(true);
-    await b.engine.setConfig('memory.auto_writeback', 'off');
-    await at.read();
-    expect(existsSync(at.file)).toBe(false);
-  }, name));
 });

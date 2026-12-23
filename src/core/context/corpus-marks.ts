@@ -6,13 +6,11 @@
 import { createHash, randomInt } from 'node:crypto';
 import { constants, copyFileSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import {
-  CORPUS_FAILURE_SUFFIX, CORPUS_KEPT_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, HARVEST_RECEIPT_SUFFIX, SEAT_SIDECAR_SUFFIX,
+  CORPUS_FAILURE_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, HARVEST_RECEIPT_SUFFIX, SEAT_SIDECAR_SUFFIX,
   SESSION_SOURCE_LOCK_SUFFIX, SESSION_SOURCE_SUFFIX, SPEAKER_SIDECAR_SUFFIX, parseCorpusFailure,
 } from './corpus-segments.ts';
 
 type Mark = Record<string, unknown>;
-/** The whole text of a CORPUS_KEPT_SUFFIX mark. */
-const KEPT_TEXT = JSON.stringify({ version: 1, reason: 'purged_claim_left_out' }) + '\n';
 const isText = (value: unknown): boolean => typeof value === 'string';
 const isEmpty = (mark: Mark): boolean => JSON.stringify(mark) === '{}';
 const isLock = (text: string): boolean => /^(?:gbrain )?\d+$/.test(text);
@@ -54,19 +52,6 @@ export function corpusMarksAreOwn(full: string): boolean {
     .every(suffix => isOwnMark(full + suffix));
 }
 
-/** #13259: retention keeps the finished transcript `full` from now on. Whatever has the mark's name already does the same, so it isn't touched. */
-export function keepCorpusText(full: string): void {
-  try { writeFileSync(full + CORPUS_KEPT_SUFFIX, KEPT_TEXT, { mode: 0o600, flag: 'wx' }); } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-  }
-}
-
-/** Takes the mark away, never a file of the user's with its name: `full` is gone, or capture was turned off for it, so nothing reads it any more and it goes at plain retention. */
-export function releaseCorpusText(full: string): void {
-  const mark = full + CORPUS_KEPT_SUFFIX;
-  if (existsSync(mark) && lstatSync(mark).isFile() && readFileSync(mark, 'utf8') === KEPT_TEXT) rmSync(mark, { force: true });
-}
-
 /** Replaces `path` in one step. The new text goes into a file of its own first: a name that is taken may be the user's, or a link to a file of theirs. `lastLook` runs when only the rename is left. */
 export function replaceFile(path: string, text: string, lastLook?: () => void): void {
   const staged = `${path}.tmp-${process.pid}${randomInt(1e9, 1e10)}`;
@@ -102,6 +87,15 @@ export function keepReplacedText(file: string, next: string): void {
     throw e;
   }
   if (!Buffer.from(next).subarray(0, current.length).equals(current)) keepCopy(file, 'replaced');
+}
+
+/**
+ * #13259: a read left a purged claim out of the transcript `file`, so its part counts as read. Whether that read found
+ * every fact an earlier one failed to save cannot be known, so the text stays beside it under a name no sweep and no
+ * version's retention touches. Called before the read's batch is stored.
+ */
+export function keepCorpusText(file: string): void {
+  if (existsSync(file)) keepCopy(file, 'kept');
 }
 
 /** Copies `file` to `copy`; false when something has that name already. */

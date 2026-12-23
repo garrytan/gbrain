@@ -24205,7 +24205,6 @@ __export(exports_corpus_marks, {
   corpusLockText: () => corpusLockText,
   isOwnMark: () => isOwnMark,
   keepCorpusText: () => keepCorpusText,
-  releaseCorpusText: () => releaseCorpusText,
   replaceFile: () => replaceFile
 });
 import { createHash as createHash15, randomInt } from "node:crypto";
@@ -24219,19 +24218,6 @@ function isOwnMark(path) {
   } catch (e) {
     return e.code === "ENOENT";
   }
-}
-function keepCorpusText(full) {
-  try {
-    writeFileSync7(full + CORPUS_KEPT_SUFFIX, KEPT_TEXT, { mode: 384, flag: "wx" });
-  } catch (e) {
-    if (e.code !== "EEXIST")
-      throw e;
-  }
-}
-function releaseCorpusText(full) {
-  const mark = full + CORPUS_KEPT_SUFFIX;
-  if (existsSync16(mark) && lstatSync6(mark).isFile() && readFileSync16(mark, "utf8") === KEPT_TEXT)
-    rmSync4(mark, { force: true });
 }
 function replaceFile(path, text, lastLook) {
   const staged = `${path}.tmp-${process.pid}${randomInt(1e9, 10000000000)}`;
@@ -24251,6 +24237,10 @@ function breakStaleLock(path) {
     keepCopy(path, "stale");
   rmSync4(path, { force: true });
   return true;
+}
+function keepCorpusText(file) {
+  if (existsSync16(file))
+    keepCopy(file, "kept");
 }
 function copyToFreeName(file, copy) {
   try {
@@ -24273,7 +24263,7 @@ function keepCopy(file, label) {
       return;
   }
 }
-var KEPT_TEXT, isText = (value) => typeof value === "string", isEmpty = (mark) => JSON.stringify(mark) === "{}", isLock = (text) => /^(?:gbrain )?\d+$/.test(text), json2 = (own) => (text) => {
+var isText = (value) => typeof value === "string", isEmpty = (mark) => JSON.stringify(mark) === "{}", isLock = (text) => /^(?:gbrain )?\d+$/.test(text), json2 = (own) => (text) => {
   const mark = JSON.parse(text);
   return mark !== null && typeof mark === "object" && own(mark);
 }, versioned = (own) => json2((mark) => mark.version === 1 && own(mark)), marks = () => [
@@ -24292,8 +24282,6 @@ var KEPT_TEXT, isText = (value) => typeof value === "string", isEmpty = (mark) =
 `;
 var init_corpus_marks = __esm(() => {
   init_corpus_segments();
-  KEPT_TEXT = JSON.stringify({ version: 1, reason: "purged_claim_left_out" }) + `
-`;
 });
 
 // src/core/wsl-paths.ts
@@ -25366,7 +25354,6 @@ __export(exports_corpus_segments, {
   CORPUS_DETERMINISTIC_FAILURE_CODES: () => CORPUS_DETERMINISTIC_FAILURE_CODES,
   CORPUS_FACTS_REFUSED: () => CORPUS_FACTS_REFUSED,
   CORPUS_FAILURE_SUFFIX: () => CORPUS_FAILURE_SUFFIX,
-  CORPUS_KEPT_SUFFIX: () => CORPUS_KEPT_SUFFIX,
   CORPUS_NON_TERMINAL_SKIPS: () => CORPUS_NON_TERMINAL_SKIPS,
   CORPUS_PROGRESS_LOCK_SUFFIX: () => CORPUS_PROGRESS_LOCK_SUFFIX,
   CORPUS_PROGRESS_SUFFIX: () => CORPUS_PROGRESS_SUFFIX,
@@ -25951,7 +25938,7 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
           continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished ? !existsSync17(p + CORPUS_KEPT_SUFFIX) : !corpusFileStarted(p)))
+        if (age > ageLimit && (finished || !corpusFileStarted(p)))
           rmSync5(p, { force: true });
       } catch {}
     }
@@ -25999,12 +25986,6 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
             rmSync5(p, { force: true });
           continue;
         }
-        if (name.endsWith(CORPUS_KEPT_SUFFIX)) {
-          const base = p.slice(0, -CORPUS_KEPT_SUFFIX.length);
-          if (!existsSync17(base))
-            releaseCorpusText(base);
-          continue;
-        }
         for (const suffix of sidecarSuffixes) {
           if (!name.endsWith(suffix))
             continue;
@@ -26017,7 +25998,7 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
     }
   } catch {}
 }
-var SEGMENT_HASH_LEN = 24, CORPUS_SPOOL_SUBDIR = "sourced", CORPUS_UNRESOLVED_STAMP = "_unresolved", SOURCE_STAMP_RE, SEAT_SIDECAR_SUFFIX = ".seat.json", SPEAKER_SIDECAR_SUFFIX = ".speaker.json", SESSION_SOURCE_SUFFIX = ".source.json", SESSION_SOURCE_LOCK_SUFFIX = ".source.lock", SEAT_ORPHAN_GRACE_MS, HARVEST_RECEIPT_SUFFIX = ".receipt.json", CAPTURE_OFF_SUFFIX = ".capture-off.json", CAPTURE_OFF_INFIX = ".capture-off.", CORPUS_PROGRESS_SUFFIX = ".progress", CORPUS_PROGRESS_LOCK_SUFFIX = ".progress.lock", CORPUS_KEPT_SUFFIX = ".kept", CORPUS_UNINGESTED_RETENTION_FACTOR = 3, CORPUS_RETENTION_DAYS_DEFAULT = 30, INGESTED_SUFFIX = ".ingested", CLAIM_SUFFIX = ".in-progress", CORPUS_NON_TERMINAL_SKIPS, CORPUS_FAILURE_SUFFIX = ".failures.json", CORPUS_WINDOW_FAILURE_CAP = 5, CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED = "facts_refused";
+var SEGMENT_HASH_LEN = 24, CORPUS_SPOOL_SUBDIR = "sourced", CORPUS_UNRESOLVED_STAMP = "_unresolved", SOURCE_STAMP_RE, SEAT_SIDECAR_SUFFIX = ".seat.json", SPEAKER_SIDECAR_SUFFIX = ".speaker.json", SESSION_SOURCE_SUFFIX = ".source.json", SESSION_SOURCE_LOCK_SUFFIX = ".source.lock", SEAT_ORPHAN_GRACE_MS, HARVEST_RECEIPT_SUFFIX = ".receipt.json", CAPTURE_OFF_SUFFIX = ".capture-off.json", CAPTURE_OFF_INFIX = ".capture-off.", CORPUS_PROGRESS_SUFFIX = ".progress", CORPUS_PROGRESS_LOCK_SUFFIX = ".progress.lock", CORPUS_UNINGESTED_RETENTION_FACTOR = 3, CORPUS_RETENTION_DAYS_DEFAULT = 30, INGESTED_SUFFIX = ".ingested", CLAIM_SUFFIX = ".in-progress", CORPUS_NON_TERMINAL_SKIPS, CORPUS_FAILURE_SUFFIX = ".failures.json", CORPUS_WINDOW_FAILURE_CAP = 5, CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED = "facts_refused";
 var init_corpus_segments = __esm(() => {
   init_corpus_marks();
   init_claude_code_jsonl();
@@ -27448,7 +27429,6 @@ async function applyCaptureGate(full, decision) {
   await Promise.resolve().then(() => init_unused_dynamic_stub());
   if (decision.action === "retire") {
     if (parseWbFileName(name)) {
-      releaseCorpusText(full);
       await writeFile(full + ".ingested", writebackOffSidecarJson());
       return decision;
     }
