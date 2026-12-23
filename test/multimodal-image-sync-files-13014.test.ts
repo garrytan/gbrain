@@ -3122,10 +3122,147 @@ for (const backend of testBackends()) {
           });
           const afterOverwrite = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]!.holds[0]!;
           expect(afterOverwrite.meta.rename_from).toEqual(existing.meta.rename_from);
+
+          // Non-settle_mismatch rewrite (e.g. explicitIdVeto dropping rename_from) must NOT resurrect stale rename_from.
+          await writeGitHold(engine, {
+            source_id: existing.source_id,
+            incarnation: existing.incarnation,
+            path: existing.path,
+            source_path: existing.source_path,
+            slug: existing.slug,
+            page_id: existing.page_id,
+            code: 'frontmatter_slug_conflict',
+            message: 'different document replaced held path',
+            upstream_version: existing.upstream_version,
+            observed_at: new Date(Date.now() + 1000).toISOString(),
+            run_id: null,
+            mode: 'managed',
+            meta: { recovery_version: existing.meta.recovery_version },
+          });
+          const afterVetoOverwrite = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]!.holds[0]!;
+          expect(afterVetoOverwrite.meta.rename_from).toBeUndefined();
         } finally {
           await engine.setConfig('sync.include_working_tree', 'false');
           await engine.setConfig('sync.write_through', 'true');
         }
+      }), 240_000);
+
+    test('re-moving a held restricted photo from working tree or unstamped commit keeps it held and hidden, and explicitIdVeto drops rename_from cleanly', () =>
+      withEnv(env(), async () => {
+        const tag = randomUUID().slice(0, 6);
+        const bobAccess = { identity: ['member:bob-example'], restricted: true, hidePrivate: true, privateReadableSources: [] as string[], satisfiedRuleIds: [] as string[], owner: false, ownerReadsRestricted: false, lineage: false };
+
+        // T1 & T2: Working-tree held photo re-moved while still uncommitted (T1) or committed at a third path (T2).
+        for (const mode of ['uncommitted', 'committed'] as const) {
+          const a = `partners/alice-example/rmv-${mode}-${tag}.png`;
+          const b = `family/rmv-${mode}-${tag}.png`;
+          const c = `public/rmv-${mode}-${tag}.png`;
+          const { sourceId, root } = await setupManagedSource({ [a]: pngWithTag(`rmv-${mode}-${tag}`), 'README.md': '# Seed\n' });
+          await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [sourceId]);
+          await engine.executeRaw(
+            "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'alice-only', 'partners/alice-example/', ARRAY['member:alice-example']::text[], 1)",
+            [sourceId],
+          );
+          expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('first_sync');
+          await engine.setConfig('sync.include_working_tree', 'true');
+          try {
+            mkdirSync(join(root, 'family'), { recursive: true });
+            mkdirSync(join(root, 'public'), { recursive: true });
+            git(root, 'mv', a, b);
+            expect((await performManagedSync(engine, { sourceId, noPull: true })).status).toBe('synced');
+            expect((await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds.map(h => h.path)).toEqual([b]);
+
+            git(root, 'mv', b, c);
+            if (mode === 'committed') commit(root, `commit second move ${mode}`);
+            const s2 = await performManagedSync(engine, { sourceId, noPull: true });
+            expect(s2.status).toBe('synced');
+            expect(await engine.getPage(c, { sourceId, includeDeleted: true })).toBeNull();
+            expect(await engine.getPage(b, { sourceId, includeDeleted: true })).toBeNull();
+            expect(await engine.getPage(a, { sourceId })).not.toBeNull();
+            const holds = (await readGitSourceHolds(engine, { sourceIds: [sourceId] }))[0]?.holds ?? [];
+            expect(holds.map(h => h.path)).toEqual([c]);
+            expect(holds[0]).toMatchObject({
+              path: c,
+              code: 'page_write_failed',
+              meta: { rename_from: { slug: a }, write_failure: { origin: 'image_rename_folder_access' } },
+            });
+            expect(await withCallerAccess(bobAccess, () => callOp('list_pages', sourceId, {}, true))).toEqual([]);
+            expect(await withCallerAccess(bobAccess, () => callOp('file_list', sourceId, { slug: c }, true))).toEqual([]);
+          } finally {
+            await engine.setConfig('sync.include_working_tree', 'false');
+          }
+        }
+
+        // T6: Committed mode where first move a -> b is held while another file's 503 prevents last_commit stamp, then b -> c is committed.
+        const a6 = `partners/alice-example/rmv-t6-${tag}.png`;
+        const b6 = `family/rmv-t6-${tag}.png`;
+        const c6 = `public/rmv-t6-${tag}.png`;
+        const blocker6 = `zzz/blocker-t6-${tag}.png`;
+        const { sourceId: src6, root: root6 } = await setupManagedSource({ [a6]: pngWithTag(`rmv-t6-${tag}`), 'README.md': '# Seed\n' });
+        await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [src6]);
+        await engine.executeRaw(
+          "INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'alice-only', 'partners/alice-example/', ARRAY['member:alice-example']::text[], 1)",
+          [src6],
+        );
+        expect((await performManagedSync(engine, { sourceId: src6, noPull: true })).status).toBe('first_sync');
+        mkdirSync(join(root6, 'family'), { recursive: true });
+        mkdirSync(join(root6, 'public'), { recursive: true });
+        mkdirSync(join(root6, 'zzz'), { recursive: true });
+        git(root6, 'mv', a6, b6);
+        writeRepoFile(root6, blocker6, pngWithTag(`blocker-t6-${tag}`));
+        commit(root6, 'move restricted photo and add 503 blocker');
+        const savedFetch = globalThis.fetch;
+        globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+          if (String(url).includes('voyageai.com')) return new Response('service unavailable', { status: 503 });
+          return savedFetch(url as string, init);
+        }) as unknown as typeof fetch;
+        try {
+          const blocked = await performManagedSync(engine, { sourceId: src6, noPull: true });
+          expect(blocked.status).toBe('blocked_by_failures');
+          expect((await readGitSourceHolds(engine, { sourceIds: [src6] }))[0]?.holds.map(h => h.path)).toEqual([b6]);
+        } finally {
+          globalThis.fetch = savedFetch;
+        }
+        git(root6, 'mv', b6, c6);
+        commit(root6, 'move held photo again before stamp');
+        const afterT6 = await performManagedSync(engine, { sourceId: src6, noPull: true });
+        expect(afterT6.status).toBe('synced');
+        expect(await engine.getPage(c6, { sourceId: src6, includeDeleted: true })).toBeNull();
+        expect(await engine.getPage(blocker6, { sourceId: src6 })).not.toBeNull();
+        const holds6 = (await readGitSourceHolds(engine, { sourceIds: [src6] }))[0]?.holds ?? [];
+        expect(holds6.map(h => h.path)).toEqual([c6]);
+        expect(holds6[0]).toMatchObject({
+          path: c6,
+          code: 'page_write_failed',
+          meta: { rename_from: { slug: a6 }, write_failure: { origin: 'image_rename_folder_access' } },
+        });
+        const bobPages6 = await withCallerAccess(bobAccess, () => callOp('list_pages', src6, {}, true)) as Array<{ slug: string }>;
+        expect(bobPages6.map(p => p.slug)).toEqual([blocker6]);
+
+        // explicitIdVeto regression guard (#6729 / p16/red-team#2): replacing a held Markdown rename destination with a
+        // different frontmatter id drops rename_from instead of resurrecting it in writeGitHold.
+        const mdOld = `notes/id-old-${tag}.md`;
+        const mdNew = `notes/id-new-${tag}.md`;
+        const { sourceId: srcMd, root: rootMd } = await setupManagedSource({
+          [mdOld]: `---\nid: doc-old-${tag}\ntype: note\ntitle: Old Doc\n---\n# Old Doc\n`,
+          'notes/occupied.md': '---\ntype: note\ntitle: Occupied\n---\n# Occupied\n',
+        });
+        expect((await performManagedSync(engine, { sourceId: srcMd, noPull: true })).status).toBe('first_sync');
+        git(rootMd, 'mv', mdOld, mdNew);
+        writeRepoFile(rootMd, mdNew, `---\nid: doc-old-${tag}\nslug: notes/occupied\ntype: note\ntitle: Old Doc\n---\n# Old Doc\n`);
+        commit(rootMd, 'rename md with slug conflict');
+        expect((await performManagedSync(engine, { sourceId: srcMd, noPull: true })).status).toBe('synced');
+        const mdHold1 = ((await readGitSourceHolds(engine, { sourceIds: [srcMd] }))[0]?.holds ?? []).find(h => h.path === mdNew);
+        expect(mdHold1?.meta.rename_from?.sourcePath).toBe(mdOld);
+
+        // Replace mdNew with a different document (different frontmatter id) that still hits a slug conflict.
+        writeRepoFile(rootMd, mdNew, `---\nid: doc-other-${tag}\nslug: notes/occupied\ntype: note\ntitle: Other Doc\n---\n# Other Doc\n`);
+        commit(rootMd, 'replace held rename destination with different document id');
+        expect((await performManagedSync(engine, { sourceId: srcMd, noPull: true })).status).toBe('synced');
+        const mdHold2 = ((await readGitSourceHolds(engine, { sourceIds: [srcMd] }))[0]?.holds ?? []).find(h => h.path === mdNew);
+        expect(mdHold2?.code).toBe('frontmatter_slug_conflict');
+        expect(mdHold2?.meta.rename_from).toBeUndefined();
+        expect(await engine.getPage(`notes/id-old-${tag}`, { sourceId: srcMd })).toBeNull();
       }), 240_000);
   });
 }

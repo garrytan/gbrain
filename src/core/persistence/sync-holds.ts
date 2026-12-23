@@ -385,7 +385,7 @@ export async function writeGitHold(tx: Exec, input: Omit<GitHoldRecord, 'version
   // #6188/#6377: a re-screen of the same bytes under the same code keeps the last repair verdict; a changed file drops it.
   const sameBytes = existing && existing.code === input.code && existing.upstream_version === input.upstream_version;
   const keepDeleted = existing && !input.meta.keep_deleted ? await carriedKeepDeleted(tx, existing, input) : undefined;
-  const renameFrom = existing?.meta.rename_from && !input.meta.rename_from && !input.meta.deleted ? existing.meta.rename_from : undefined;
+  const renameFrom = input.code === 'settle_mismatch' && existing?.meta.rename_from && !input.meta.rename_from && !input.meta.deleted ? existing.meta.rename_from : undefined;
   const kept = sameBytes ? { ...(existing.meta.fence_repair && !input.meta.fence_repair ? { fence_repair: existing.meta.fence_repair } : {}),
     ...(existing.meta.content_repair && !input.meta.content_repair ? { content_repair: existing.meta.content_repair } : {}) } : {};
   const record: GitHoldRecord = { version: 1, ...input, meta: { ...kept, ...(keepDeleted ? { keep_deleted: keepDeleted } : {}), ...(renameFrom ? { rename_from: renameFrom } : {}), ...input.meta, attempts, ...escalationStamps(existing, input, now) },

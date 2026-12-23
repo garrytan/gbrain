@@ -796,7 +796,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
       continue;
     }
     // #5988: a held rename destination (or a held one renamed again) still owes its page the move; the deletion of a held path stays to clear its hold.
-    const held = holdByPath.get(winner.path)?.meta.rename_from ?? (deletion ? holdByPath.get(deletion.path)?.meta.rename_from : undefined);
+    const held = heldRenameForMove(holdByPath, winner.path, deletion?.path, from, originScope, path => relative(nativeGitRoot, join(nativeRoot, path)).split(sep).join('/'));
     const origin = held ? identities.find(page => page.id === held.pageId) : undefined;
     if (held && origin && !deleted.has(origin.id) && origin.source_path != null && sameSyncOrigin(origin.source_path, held.sourcePath, originScope, origin.slug) && !explicitIdVeto(incomingId(discovered, winner), origin.fm_id)) {
       if (origin.knowledge_revision === held.revision) winner.renameFrom = held;
@@ -817,6 +817,13 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   }
   return discovered;
 }
+function heldRenameForMove(holdByPath: Map<string, { path: string; meta: { rename_from?: SyncRename } }>, winnerPath: string, deletionPath: string | undefined, from: string | undefined,
+  originScope: SyncOriginScope | undefined, gitPathOf: (path: string) => string): SyncRename | undefined {
+  return holdByPath.get(winnerPath)?.meta.rename_from ?? (deletionPath ? holdByPath.get(deletionPath)?.meta.rename_from : undefined)
+    ?? (from === undefined ? undefined : [...holdByPath.values()].find(row => row.meta.rename_from
+      && (gitPathOf(row.path) === from || gitPathOf(row.meta.rename_from.sourcePath) === from || sameSyncOrigin(row.meta.rename_from.sourcePath, from, originScope, row.meta.rename_from.slug)))?.meta.rename_from);
+}
+
 export type LegacyIdentity = { id: number; slug: string; source_path: string | null; deleted_at: Date | string | null; fm_id: string | null };
 /**
  * #6727: per discovery, its live pages with no recorded origin whose slug the current fold changes, by folded slug. Built on

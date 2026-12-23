@@ -327,7 +327,8 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     // #5988: a held rename destination still owes its page the move: re-bound while the origin page is unchanged, else held rename_held.
     // A held destination renamed again (a Git rename of the held path) carries the held identity on.
     const heldAt = (path: string | undefined) => path === undefined ? undefined : level.heldRenames.find(row => row.path === path)?.rename;
-    const held = heldAt(winner.path) ?? (level.heldRenames.length ? heldAt((await gitRenames())?.get(winner.path)?.from) : undefined);
+    const heldFrom = (from: string | undefined) => from === undefined ? undefined : heldAt(from) ?? level.heldRenames.find(row => gitPathOfOrigin(row.rename.sourcePath) === from || syncOriginPath(row.rename.sourcePath) === from)?.rename;
+    const held = heldAt(winner.path) ?? (level.heldRenames.length ? heldFrom((await gitRenames())?.get(winner.path)?.from) : undefined);
     const origin = held ? (await engine.executeRaw<{ source_path: string | null; revision: string; deleted: boolean; fm_id: string | null }>(
       "SELECT source_path, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND id=$2", [level.sourceId, held.pageId]))[0] : undefined;
     if (held && origin && !origin.deleted && origin.source_path !== null && syncOriginPath(origin.source_path) === syncOriginPath(held.sourcePath)
