@@ -53,6 +53,7 @@ export { UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
 import { folderHoldingSlug, isHoldingSlug, UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
 import { facetOfMetric, PROFILE_METRIC_PREFIX } from '../profile/facets.ts';
 import { MEMBER_PAGE_PREFIX, RESERVED_OWNER_SLUG } from '../access/principals.ts';
+import type { ClaimOrigin } from './claim-origin.ts';
 
 export const FACT_DATE_SOURCES: ReadonlySet<string> = new Set(['event_date', 'date', 'published', 'filename']);
 
@@ -81,6 +82,8 @@ export type FenceExtractedFact = NewFact & {
    * a supersession.
    */
   superseded_by_row?: number;
+  /** Who made the claim, as its cell says (claim-origin.ts): a row new to the database is trusted no more than that. */
+  claim_origin?: ClaimOrigin;
 };
 
 /**
@@ -324,6 +327,7 @@ export function extractFactsFromFenceText(
       claim_unit:   f.claimUnit ?? null,
       claim_period: f.claimPeriod ?? null,
       attributed_to: f.attributedTo ?? null,
+      ...(f.origin ? { claim_origin: f.origin } : {}),
     };
     return row;
   });

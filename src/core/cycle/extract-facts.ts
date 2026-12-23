@@ -70,6 +70,7 @@ import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { withWriteTrust } from '../persistence/context.ts';
 import { deriveTrust, recordTaintEdges } from '../trust/taint.ts';
+import { claimOriginTrust, stampClaimOrigins } from '../trust/claim-origin-rows.ts';
 import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput, emptyGateTally, mergeGateTally, type GateTally } from '../trust/derived-gate.ts';
 import { decideFactWrite, recordFlaggedRow } from '../write-gate-store.ts';
@@ -248,17 +249,18 @@ async function refuseDestructiveReconcileOnStaleCache(
  * write_gate_holds, rejected rows are skipped; inserted rows get input edges
  * and flag receipts.
  */
-type ReconcileRow = Parameters<BrainEngine['insertFacts']>[0][number];
+type ReconcileRow = Parameters<BrainEngine['insertFacts']>[0][number] & Pick<FenceExtractedFact, 'claim_origin'>;
 async function insertReconciledFacts<F extends ReconcileRow>(
   tx: BrainEngine, sourceId: string, slug: string, inserts: F[], derivation: Awaited<ReturnType<typeof deriveTrust>>, tally: GateTally,
 ): Promise<{ inserted: { inserted: number; ids: number[] }; allowed: F[] }> {
   const cfg = inserts.length ? await derivedGateConfig(tx) : null;
-  const decisions = inserts.map(f => decideFactWrite(f, { sourceId, slug, payload: { ...(f as ReconcileRow), embedding: null }, input: derivedGateInput(derivation.trust), cfg: cfg! }));
+  const decisions = inserts.map(f => decideFactWrite(f, { sourceId, slug, payload: { ...(f as ReconcileRow), embedding: null }, input: derivedGateInput(claimOriginTrust(derivation.trust, f.claim_origin)), cfg: cfg! }));
   for (const d of decisions) if (d.action !== 'insert') await applyGateDecision(tx, d, { table: 'facts', sourceId }, async () => null, tally);
   const allowed = inserts.filter((_, i) => decisions[i].action === 'insert');
   const flags = decisions.filter(d => d.action === 'insert');
   const inserted = allowed.length === 0 ? { inserted: 0, ids: [] as number[] }
     : await tx.insertFacts(allowed.map(f => ({ ...f, superseded_by_row: undefined })), { source_id: sourceId }); // gbrain-allow-direct-insert: extract_facts cycle phase reconciles fence → DB
+  await stampClaimOrigins(tx, inserted.ids, allowed, () => derivation.trust);
   for (const [i, id] of inserted.ids.entries()) {
     await recordTaintEdges(tx, { table: 'facts', id, sourceId }, derivation.inputs);
     if (inserted.ids.length === allowed.length && await recordFlaggedRow(tx, flags[i], { table: 'facts', id, sourceId }) !== null) tally.flagged++;

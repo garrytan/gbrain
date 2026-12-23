@@ -41,12 +41,14 @@ import { insertTrustProposal } from './proposals.ts';
 import { recordContestedFact } from './supersede-handlers.ts';
 import { compareTrust, storedTrustTier, trustRankSql, type TrustTier, type WriteTrust } from './tier.ts';
 import { withEngineScope } from '../engine-scope.ts';
+import type { ClaimOrigin } from '../facts/claim-origin.ts';
+import { claimOriginTrust } from './claim-origin-rows.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { OWNER_ONLY_READ_MODE_FN, ownerOnlyForm, ownerOnlySourceSql, ownerOnlyTimelineSql } from '../access/owner-only.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 
 
-type FenceFact = NewFact & { row_num: number };
+type FenceFact = NewFact & { row_num: number; claim_origin?: ClaimOrigin };
 const WRITER_RANK = trustRankSql(`COALESCE(NULLIF(current_setting('gbrain.write_trust_tier', true), ''), 'unknown')`);
 
 export interface FenceGuard<T extends FenceFact> {
@@ -125,7 +127,10 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   // Only new rows are gated; owner-tier writers (tool_observed and above) never are, so they read no gate config.
   let trust: WriteTrust | null = null;
   const writerTrust = async (db: BrainEngine) => trust ??= await currentWriteTrust(db) ?? { tier: 'unknown', origin: null };
-  const cfg = rows.some(r => !occupied.has(r.row_num)) && compareTrust((await writerTrust(tx)).tier, 'tool_observed') < 0 ? await input.cfg(tx) : null;
+  // A row whose cell says an agent saved it or it came from outside is gated at that trust, whoever writes the page (facts/claim-origin.ts).
+  const below = (t: WriteTrust) => compareTrust(t.tier, 'tool_observed') < 0;
+  const added = rows.filter(r => !occupied.has(r.row_num));
+  const cfg = added.length && (below(await writerTrust(tx)) || added.some(r => r.claim_origin)) ? await input.cfg(tx) : null;
   // Only a row this write inserts at a guarded row's old position replaces it; a moved row never does.
   const fresh = new Set(rows.filter(r => !occupied.has(r.row_num)).map(r => r.row_num));
   // GST-2511: a new world row that replaces a guarded non-world row, or restates the claim of a non-world fact of this page
@@ -149,9 +154,11 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   if (widened.size) rows = rows.map(r => fresh.has(r.row_num) && widened.has(r.row_num) ? { ...r, visibility: widened.get(r.row_num)!.from } : r);
   for (const row of rows) {
     if (!cfg || occupied.has(row.row_num)) { inserted.push(row); continue; }
+    const rowTrust = claimOriginTrust(await writerTrust(tx), row.claim_origin);
+    if (!below(rowTrust)) { inserted.push(row); continue; }
     const decision = decideFactWrite({ fact: row.fact, context: row.context ?? null, source: row.source ?? null }, { sourceId, slug, pageId: input.pageId,
       payload: { fact: row.fact, kind: row.kind, visibility: row.visibility, entity_slug: row.entity_slug, source: row.source, context: row.context ?? null, row_num: row.row_num },
-      input: gateInput(await writerTrust(tx), null), cfg });
+      input: gateInput(rowTrust, null), cfg });
     if (decision.action === 'hold') { await recordWriteGateHold(tx, decision.hold!); continue; }
     if (decision.action === 'reject') continue;
     inserted.push(row);

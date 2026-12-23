@@ -4,6 +4,7 @@ import { editTableRows, escapeFenceCell, isSeparatorRow, parseRowCells } from '.
 import type { PageWithdrawal } from '../page-state/types.ts';
 import { OperationError } from '../ops/contract.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
+import { joinClaimOrigin } from './claim-origin.ts';
 
 export const WITHDRAWAL_MARKER_LIMIT = 16_384;
 export const WITHDRAWAL_LIMITS = { targets: 256, targetBytes: 1024 * 1024, scanMs: 10_000, batch: 128, matchRows: 16_384, matchBytes: 8 * 1024 * 1024 } as const;
@@ -186,7 +187,7 @@ export function dropFactsFenceRows(fence: string, rowNums: ReadonlySet<number>):
 }
 
 /**
- * Strike the rows in `strikeRows` inside a facts fence that parses without warnings, keeping every other line, such as a
+ * Strike the rows in `strikeRows` (or rewrite one that is still active) inside a facts fence that parses without warnings, keeping every other line, such as a
  * person's note, byte for byte. So does a row that is struck already, whose padding would otherwise set a page apart from its file.
  */
 export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<number, ParsedFact>): string {
@@ -255,11 +256,11 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
     if (!struck) { kept.push(line); continue; }
     const cr = line.endsWith('\r') ? '\r' : '';
     const before = cells.map(c => escapeFenceCell(c)), escaped = [...before];
-    if (claimCol >= 0 && claimCol < escaped.length) escaped[claimCol] = `~~${escapeFenceCell(struck.claim)}~~`;
+    if (claimCol >= 0 && claimCol < escaped.length) escaped[claimCol] = struck.active ? escapeFenceCell(struck.claim) : `~~${escapeFenceCell(struck.claim)}~~`;
     if (validUntilCol >= 0 && validUntilCol < escaped.length) escaped[validUntilCol] = escapeFenceCell(struck.validUntil ?? '');
-    if (contextCol >= 0 && struck.context !== undefined) {
+    if (contextCol >= 0 && (struck.context !== undefined || struck.active)) {
       while (escaped.length <= contextCol) escaped.push('');
-      escaped[contextCol] = escapeFenceCell(struck.context);
+      escaped[contextCol] = escapeFenceCell(joinClaimOrigin(struck.context, struck.origin));
     }
     kept.push(escaped.length === before.length && escaped.every((cell, at) => cell === before[at]) ? line : `| ${escaped.join(' | ')} |${cr}`);
   }

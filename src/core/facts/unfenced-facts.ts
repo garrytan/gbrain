@@ -64,6 +64,7 @@ import { fenceCellReadBackProblem, formatFenceDate, hasRepeatedSectionFactsFence
 import { fenceRefusal, scanCanonicalFences } from '../fence-repair/refusal.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
+import { storedClaimOrigin } from './claim-origin.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesystemLock } from '../minions/source-filesystem.ts';
 import { withPageLock } from '../page-lock.ts';
@@ -127,6 +128,7 @@ export interface UnfencedFactRow {
   /** Speaker attribution; the fence carries it in its 15th column, so adoption keeps it. */
   attributed_to?: FactAttribution | null;
   trust_tier?: string | null;
+  write_origin?: unknown;
   flagged?: boolean;
   page_exists: boolean;
 }
@@ -194,7 +196,7 @@ export interface UnadoptableFactRecord {
  * columns can lack the NOT NULL a fresh schema declares.
  */
 export type FenceRowInput = Pick<UnfencedFactRow, 'kind' | 'visibility' | 'context' | 'valid_from' | 'valid_until'
-  | 'source' | 'claim_metric' | 'claim_value' | 'claim_unit' | 'claim_period' | 'attributed_to'>
+  | 'source' | 'claim_metric' | 'claim_value' | 'claim_unit' | 'claim_period' | 'attributed_to' | 'trust_tier' | 'write_origin'>
   & { notability: UnfencedFactRow['notability'] | null; confidence: number | null };
 
 /**
@@ -203,7 +205,7 @@ export type FenceRowInput = Pick<UnfencedFactRow, 'kind' | 'visibility' | 'conte
  * kind and visibility are never defaulted: a NULL renders as is, the fence refuses the row, and `adoptableClaim` reports
  * it. Timestamps render as `formatFenceDate` writes them (date-only at midnight UTC, else the full instant), so the
  * projection derives back the value the row holds; optional columns (context, valid_until, the typed claim columns,
- * attributed_to) render only when present.
+ * attributed_to) render only when present. A row read with its `trust_tier` names who made the claim (claim-origin.ts).
  */
 export function fenceRowOf(row: FenceRowInput, rowNum: number, claim: string): ParsedFact {
   const validFromStr = row.valid_from == null ? undefined
@@ -211,6 +213,7 @@ export function fenceRowOf(row: FenceRowInput, rowNum: number, claim: string): P
   const validUntilStr = row.valid_until
     ? formatFenceDate(row.valid_until instanceof Date ? row.valid_until : new Date(row.valid_until))
     : undefined;
+  const origin = storedClaimOrigin(row);
   return {
     rowNum,
     active: true,
@@ -223,6 +226,7 @@ export function fenceRowOf(row: FenceRowInput, rowNum: number, claim: string): P
     validUntil: validUntilStr,
     source:     row.source,
     context:    row.context ?? undefined,
+    ...(origin ? { origin } : {}),
     ...(row.claim_metric ? { claimMetric: row.claim_metric } : {}),
     ...(row.claim_value != null ? { claimValue: Number(row.claim_value) } : {}),
     ...(row.claim_unit ? { claimUnit: row.claim_unit } : {}),
@@ -411,7 +415,7 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
  */
 export async function heldFenceFactRows(engine: BrainEngine, sourceId: string, slug: string): Promise<ParsedFact[]> {
   const rows = await engine.executeRaw<FenceRowInput & { id: number; row_num: number; fact: string; entity_slug: string | null }>(`SELECT id, row_num, fact, kind, visibility, notability, context,
-      valid_from, valid_until, source, confidence, claim_metric, claim_value, claim_unit, claim_period, attributed_to, entity_slug FROM facts
+      valid_from, valid_until, source, confidence, claim_metric, claim_value, claim_unit, claim_period, attributed_to, trust_tier, write_origin, entity_slug FROM facts
      WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL AND expired_at IS NULL
        AND COALESCE(source,'') NOT LIKE 'cli:extract-conversation-facts%' ORDER BY row_num, id`, [sourceId, slug]);
   if (!rows.length) return [];
@@ -546,7 +550,7 @@ function factsChangedSincePlanning(body: string, assignments: Array<{ id: string
     const cell = cells.get(a.row_num);
     const now = pinned.find(f => f.id === Number(a.id))?.value as unknown as UnfencedFactRow | undefined;
     if (!cell || !now || normalizeClaimWhitespace(String(now.fact)) !== normalizeClaimWhitespace(cell.claim)) return true;
-    return renderFactsTable([fenceRowOf(now, cell.rowNum, cell.claim)]) !== renderFactsTable([cell]);
+    return renderFactsTable([{ ...fenceRowOf(now, cell.rowNum, cell.claim), origin: cell.origin }]) !== renderFactsTable([cell]);
   });
 }
 
