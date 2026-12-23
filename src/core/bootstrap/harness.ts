@@ -43,7 +43,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { askHarnessConsent } from './harness-consent.ts';
 import { CONFIRMATION_REQUIRED_EXIT_CODE, HARNESS_CLEANUP_PENDING_EXIT_CODE, HARNESS_PENDING_VERIFY_EXIT_CODE } from '../exit-codes.ts';
-import { joinRecord, recordFor, splitRecord } from './harness-apps.ts';
+import { joinRecord, otherChoices, recordFor, splitRecord } from './harness-apps.ts';
 import { cleanupLines, cleanupOutcomeFields, convergeHarnessCleanup, credentialRevoked, defaultTokenStates, harnessCleanupReport, leaveRevokedEnrollment, type TokenStateLookup } from './harness-cleanup.ts';
 import { finishPendingVerify, harnessOutcomeFields, harnessVerifyPending, pendingVerifyStatusLine } from './harness-pending-verify.ts';
 import { dirname, join, resolve } from 'node:path';
@@ -966,16 +966,17 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
   const wireHooks = wireClaude && !flags.noHooks && !registrarMode; // Codex capture below: same consent, never registrar
   const wireCodexCapture = wireCodex && !flags.noHooks && !flags.noCapture && !registrarMode;
   const priorState = harnessReceiptStateForInstall(d.gbrainHome, flags.source);
-  const { prior, others, previousIds } = splitRecord(priorState.state === 'ok' ? priorState.receipt : null, flags.harness, wb.enabled);
+  const { prior, others, previousIds } = splitRecord(priorState.state === 'ok' ? priorState.receipt : null, flags.harness);
   const hosts: HarnessTarget['host'][] = [...(wireClaude ? ['claude-code' as const] : []), ...(wireCodex ? ['codex' as const] : []), ...(wireOpencode ? ['opencode' as const] : [])];
   // A re-run without --source keeps the source an earlier run named.
   const was = prior && recordFor(prior, hosts[0]!);
   const source = flags.source ?? (was && !registrarMode && (was.source_named ?? was.source_id !== 'default') ? was.source_id : undefined);
   const skillsPolicy = flags.skills ?? prior?.skills_policy ?? (priorState.state === 'absent' ? 'follow' : 'memory-only');
+  const follows = (host: HarnessTarget['host']) => (flags.skills ?? (prior && recordFor(prior, host).skills_policy) ?? skillsPolicy) === 'follow'; // without --skills, an app keeps its own choice
   const allowedOperations = await harnessOperationSnapshot(skillsPolicy === 'follow');
   const liveServe = () => liveServeRefusal({ tokenName: flags.tokenName, follow: skillsPolicy === 'follow', source: flags.source, prior, earlier: priorState.state !== 'absent' });
   const carries = flags.token !== undefined ? new Map<HarnessTarget['host'], TokenCarry>() : await planTokenCarries({
-    record: prior, firstInstall: priorState.state === 'absent', hosts, explicitSource: !!flags.source, allowedOperations,
+    record: prior, firstInstall: priorState.state === 'absent', hosts, explicitSource: !!flags.source, explicitPolicy: flags.skills !== undefined, allowedOperations,
     bearerOf: host => hostBearer({ host, name: flags.name, path: host === 'codex' ? d.codexConfig : d.opencodeConfig }, prior ? recordFor(prior, host).url : url, d),
   }, d);
   const hookScope = flags.projects.length > 0 ? `${flags.projects.length} project dir(s)` : 'user scope';
@@ -1244,8 +1245,8 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
       try {
         minted = await d.mint({
           name: hosts.length === 1 ? flags.tokenName : `${flags.tokenName}-${host}`,
-          scopes: skillsPolicy === 'follow' ? ['read', 'write', 'skills_member_self'] : ['read', 'write'],
-          allowedOperations,
+          scopes: follows(host) ? ['read', 'write', 'skills_member_self'] : ['read', 'write'],
+          allowedOperations: await harnessOperationSnapshot(follows(host)),
           ...(carry ? { carry } : {}),
           // [X2] --source is the write floor — a scalar grant, the stdio
           // env-tier mirror. An implicit non-default source carries its
@@ -1274,6 +1275,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
     }
     token = tokens.get(hosts[0])!;
     Object.assign(receipt, bindsTo, { skills_policy: skillsPolicy });
+    receipt.apps = otherChoices(receipt, hosts.filter(host => follows(host) !== (skillsPolicy === 'follow')));
     save();
   }
 
@@ -1858,12 +1860,15 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
   // the smoke (unlike step 9's wiring cleanup).
   if (!wb.enabled) {
     const candidatePaths = new Set<string>([d.claudeMemoryPath, d.codexAgentsPath]);
-    for (const pt of prior?.targets ?? []) {
+    for (const pt of [...(prior?.targets ?? []), ...(others?.targets ?? [])]) {
       if (pt.kind === 'instructions' && pt.path) candidatePaths.add(pt.path);
     }
+    // The setting is off for every app: a block of an app this run leaves alone goes too, and leaves the record once it has.
+    const heldBy = (path: string) => (t: HarnessTarget) => t.kind === 'instructions' && t.path === path;
+    const gone = (path: string) => { if (others?.targets.some(heldBy(path))) { others.targets = others.targets.filter(t => !heldBy(path)(t)); save(); } };
     for (const path of candidatePaths) {
       try {
-        if (!existsSync(path) || !ambientBlockPresent(readFileSync(path, 'utf8'))) continue;
+        if (!existsSync(path) || !ambientBlockPresent(readFileSync(path, 'utf8'))) { gone(path); continue; }
         const blockDir = dirname(path);
         const blockLock = await acquireBootstrapLock(blockDir);
         let r: { removed: boolean };
@@ -1875,6 +1880,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
         if (r.removed) {
           d.log(`ambient-writeback instruction block removed from ${path} (memory.auto_writeback is off — converged).`);
         }
+        gone(path);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         d.logError(
@@ -1885,14 +1891,15 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
         // receipt while STILL instructing every new session — record a
         // failed `instructions` target so --status shows it, --remove and
         // the next converge retry it, and doctor's off-branch probe warns.
-        receipt.targets.push({
+        const held = others?.targets.find(heldBy(path)), failed = { state: 'failed' as const, error: `converge-off: ${msg}` };
+        if (held) Object.assign(held, failed);
+        else receipt.targets.push({
           host: path === d.codexAgentsPath ? 'codex' : 'claude-code',
           kind: 'instructions',
-          state: 'failed',
           scope: 'user',
           path,
           mechanism: 'managed-block',
-          error: `converge-off: ${msg}`,
+          ...failed,
         });
         save();
       }
@@ -1914,8 +1921,8 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
   const allConfirmed = targets.every((t) => t.state === 'confirmed');
   let skillsReady = true;
   const currentSkills = new Set<NonNullable<HarnessReceipt['shared_skills']>[number]>();
-  if (smokeOk && skillsPolicy === 'follow') {
-    for (const host of hosts) {
+  if (smokeOk) {
+    for (const host of hosts.filter(follows)) {
       const mcp = targets.find(t => t.host === host && t.kind === 'mcp');
       if (mcp?.state !== 'confirmed') { skillsReady = false; continue; }
       const hostToken = tokens.get(host)!;

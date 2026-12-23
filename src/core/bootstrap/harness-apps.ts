@@ -27,6 +27,14 @@ export function recordFor(record: HarnessReceipt, app: App): HarnessReceipt {
   return own ? { ...record, source_pinned: undefined, source_named: undefined, skills_policy: undefined, ...own } : record;
 }
 
+/** The entries of the apps whose skills choice differs from the one the record names for the whole run. */
+export function otherChoices(record: HarnessReceipt, apps: App[]): HarnessReceipt['apps'] {
+  if (!apps.length) return undefined;
+  const { url, source_id, source_named, source_pinned, skills_policy } = record;
+  const entry = { url, source_id, ...(source_named === undefined ? {} : { source_named }), ...(source_pinned === false ? { source_pinned } : {}), skills_policy: skills_policy === 'follow' ? 'memory-only' as const : 'follow' as const };
+  return Object.fromEntries(apps.map(app => [app, entry]));
+}
+
 const mintedIds = (record: HarnessReceipt): string[] => [...new Set([
   ...(record.token.previous_ids ?? []), ...(record.token.minted && record.token.id ? [record.token.id] : []),
   ...Object.values(record.harness_tokens ?? {}).flatMap(t => t.minted && t.id ? [t.id] : []),
@@ -35,10 +43,9 @@ const mintedIds = (record: HarnessReceipt): string[] => [...new Set([
 /**
  * Split the record for a run: `prior` is the part it may change, `others` what it leaves alone (null for `all`), and
  * `previousIds` the earlier minted tokens it revokes once its own token works. While the connection of another app is
- * not confirmed that app may be back on any earlier token, so none is revoked. `instructions` is false when the
- * ambient-writeback blocks are switched off for every app, so none stays on the record.
+ * not confirmed that app may be back on any earlier token, so none is revoked.
  */
-export function splitRecord(record: HarnessReceipt | null, harness: App | 'all', instructions: boolean): { prior: HarnessReceipt | null; others: OtherApps | null; previousIds: string[] } {
+export function splitRecord(record: HarnessReceipt | null, harness: App | 'all'): { prior: HarnessReceipt | null; others: OtherApps | null; previousIds: string[] } {
   if (!record) return { prior: null, others: null, previousIds: [] };
   const ids = mintedIds(record);
   const isOther = ({ host }: { host: App }) => harness !== 'all' && host !== harness;
@@ -64,7 +71,7 @@ export function splitRecord(record: HarnessReceipt | null, harness: App | 'all',
       ...(record.harness_tokens ? { harness_tokens: record.harness_tokens[harness] ? { [harness]: record.harness_tokens[harness] } : {} } : {}),
     },
     others: {
-      targets: targets.filter(t => instructions || t.kind !== 'instructions'), tokens, skills, apps, previousIds: kept.filter(id => !current.has(id)),
+      targets, tokens, skills, apps, previousIds: kept.filter(id => !current.has(id)),
       note: `This run is only for ${LABEL[harness]}: ${Object.keys(apps).map(app => LABEL[app as App]).join(' and ')} stay${Object.keys(apps).length > 1 ? '' : 's'} as connected before.` +
         (unconfirmed.length ? ` The connection of ${unconfirmed.join(' and ')} is not confirmed, so no earlier token is revoked; \`gbrain bootstrap harness\` finishes it.` : ''),
     },

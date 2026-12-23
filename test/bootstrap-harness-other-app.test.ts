@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { harnessReceiptPath, type HarnessReceipt } from '../src/core/bootstrap/format.ts';
 import { applyHarness, mintHarnessToken, parseHarnessArgs, removeHarness, statusHarness, type HarnessDeps } from '../src/core/bootstrap/harness.ts';
+import { ambientBlockPresent } from '../src/core/bootstrap/instructions-block.ts';
 import { createEngine } from '../src/core/engine-factory.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { VERSION } from '../src/version.ts';
@@ -85,7 +86,7 @@ for (const backend of testBackends()) {
           targets: r.targets.filter((t) => t.host === host), token: r.harness_tokens?.[host], skills: r.shared_skills?.filter((s) => s.host === host),
         };
       };
-      return { run, remove: () => call(removeHarness, ['--remove', '--yes']), status: () => call(statusHarness, ['--status']), record, tokenOf, app, claude, paths, fail, here, home, text: () => log.join('\n') };
+      return { run, remove: () => call(removeHarness, ['--remove', '--yes']), status: () => call(statusHarness, ['--status']), record, tokenOf, app, claude, paths, fail, here, home, deps, text: () => log.join('\n') };
     }
 
     for (const first of APPS) {
@@ -202,6 +203,41 @@ for (const backend of testBackends()) {
       expect(m.app('claude-code').targets.map((t) => t.kind)).toEqual(['mcp', 'permission', 'hooks']);
       expect(read(memory)).not.toBe(before[1]);
       expect(await m.status(), m.text()).toBe(0);
+    }, 120_000);
+
+    test('switching the saved-facts instructions off reaches the file an app was connected with, also when a run for another app does it', async () => {
+      const m = machine(), configFile = join(m.home, '.gbrain', 'config.json'), custom = join(m.home, 'custom', 'config.toml'), agents = join(m.home, 'custom', 'AGENTS.md');
+      const config = JSON.parse(readFileSync(configFile, 'utf8'));
+      writeFileSync(configFile, JSON.stringify({ ...config, memory: { auto_writeback: 'salient' } }));
+      Object.assign(m.deps, { codexConfig: custom });
+      put(agents, '# Mine\n');
+      expect(await m.run('codex'), m.text()).toBe(0);
+      const kinds = () => m.app('codex').targets.map((t) => `${t.kind}:${t.state}`);
+      expect([ambientBlockPresent(read(agents)!), kinds().includes('instructions:confirmed')]).toEqual([true, true]);
+      Object.assign(m.deps, { codexConfig: m.paths.codex });
+      writeFileSync(configFile, JSON.stringify(config));
+      const block = read(agents)!;
+      writeFileSync(agents, block + block);
+      expect(await m.run('claude-code'), m.text()).toBe(0);
+      expect([kinds().filter((k) => k.startsWith('instructions')), m.app('claude-code').targets.map((t) => t.kind).includes('instructions')]).toEqual([['instructions:failed'], false]);
+      writeFileSync(agents, block);
+      expect(await m.run('claude-code'), m.text()).toBe(0);
+      expect([read(agents)!.startsWith('# Mine\n'), ambientBlockPresent(read(agents)!)]).toEqual([true, false]);
+      expect(kinds().filter((k) => k.startsWith('instructions'))).toEqual([]);
+    }, 120_000);
+
+    test('a run for every app gives an app shared skills only when it is asked to, whatever another app chose', async () => {
+      const m = machine();
+      m.here.delete('opencode');
+      const scopes = async (app: App) => (await withBrain((engine) => engine.executeRaw<{ scopes: string[] }>('SELECT scopes FROM access_tokens WHERE id::text=$1', [m.tokenOf(app)!])))[0]!.scopes;
+      expect(await m.run('claude-code', '--skills', 'memory-only'), m.text()).toBe(0);
+      expect(await m.run('codex', '--skills', 'follow'), m.text()).toBe(0);
+      expect([(await scopes('claude-code')).includes('skills_member_self'), (await scopes('codex')).includes('skills_member_self')]).toEqual([false, true]);
+      expect(await m.run('all'), m.text()).toBe(0);
+      expect([(await scopes('claude-code')).includes('skills_member_self'), (await scopes('codex')).includes('skills_member_self')]).toEqual([false, true]);
+      expect([m.record().shared_skills!.map((entry) => entry.host), m.text().includes('shared skills (claude-code)')]).toEqual([['codex'], false]);
+      expect(await m.run('all', '--skills', 'follow'), m.text()).toBe(0);
+      expect([(await scopes('claude-code')).includes('skills_member_self'), (await scopes('codex')).includes('skills_member_self')]).toEqual([true, true]);
     }, 120_000);
 
     test('an app the record has no entry for: the run names the command that narrows its token', async () => {

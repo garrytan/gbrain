@@ -9,7 +9,7 @@ import { grantFromTokenRow } from '../grants/model.ts';
 import { assertTokenLimitsReadable, describeTokenLimits, mintLegacyToken, mintReplacementToken, readStoredToken, TokenLimitsUnreadable, uncarriedPrivatePagesNote, type MintedLegacyToken } from '../token-mint.ts';
 import { NAME_THE_SOURCE, NOT_CHANGED, OTHER_LIMITS, REVOKE_EARLIER_TOKEN, type HarnessReceipt, type HarnessTarget } from './format.ts';
 import type { HarnessDeps } from './harness.ts';
-import { LABEL } from './harness-apps.ts';
+import { LABEL, recordFor } from './harness-apps.ts';
 import { BootstrapError } from './lock.ts';
 
 type Host = HarnessTarget['host'];
@@ -119,14 +119,15 @@ function limitsUnreadable(e: TokenLimitsUnreadable, outcome: string): BootstrapE
  * when nothing says what an app's token may read. An app gets no entry on a first install.
  */
 export async function planTokenCarries(run: {
-  record: HarnessReceipt | null; firstInstall: boolean; hosts: Host[]; explicitSource: boolean; allowedOperations: string[];
+  record: HarnessReceipt | null; firstInstall: boolean; hosts: Host[]; explicitSource: boolean; explicitPolicy: boolean; allowedOperations: string[];
   bearerOf: (host: Host) => Promise<string | null>;
 }, d: Pick<Required<HarnessDeps>, 'checkCarriedTokens' | 'pgliteLiveServe'>): Promise<Map<Host, TokenCarry>> {
   const carries = new Map<Host, TokenCarry>();
   if (run.firstInstall || run.record?.first_install) return carries;
-  const priorSnapshot = await harnessOperationSnapshot(run.record?.skills_policy === 'follow');
-  const policyAdded = run.allowedOperations.filter(op => !priorSnapshot.includes(op)); // #5893: what a skills-policy change adds
   for (const host of run.hosts) {
+    // #5893: what a skills-policy change adds to this app's token. Only --skills changes it: without one, another app's choice doesn't.
+    const before = run.explicitPolicy ? await harnessOperationSnapshot(!!run.record && recordFor(run.record, host).skills_policy === 'follow') : run.allowedOperations;
+    const policyAdded = run.allowedOperations.filter(op => !before.includes(op));
     // An app without its own entry may hold a token of its own; the shared one stands in only when it holds none.
     const own = run.record?.harness_tokens?.[host];
     const entry = own ?? run.record?.token;
