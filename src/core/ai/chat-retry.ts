@@ -22,8 +22,8 @@ export function refusedChatWaitMs(err: unknown, retry: number): number | null {
 /**
  * Send one capped chat request until the provider accepts it (#13159). Under a USD cap the SDK's own retries are off,
  * because they also repeat attempts that may have billed. A refused attempt has not, so the call keeps the one
- * reservation it was admitted with. The wait ends with the call: a cancel throws the caller's reason, the call's own
- * timeout the provider's error.
+ * reservation it was admitted with; a call without one (an unpriced model under a default cap) passes 0 retries.
+ * The wait ends with the call: a cancel throws the caller's reason, the call's own timeout the provider's error.
  */
 export async function sendUntilAccepted<T>(retries: number, wait: { abortSignal: AbortSignal; caller?: AbortSignal }, send: () => Promise<T>): Promise<T> {
   for (let retry = 0; ; retry++) {

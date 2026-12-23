@@ -3722,7 +3722,6 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     : undefined;
 
   const effectiveMaxRetries = hasAIInvocationGuard() || tracker?.cap !== undefined ? 0 : opts.maxRetries ?? tracker?.providerRetries;
-  // Without a reservation (an unpriced model under a default cap) nothing covers another attempt.
   const refusalRetries = tracker?.cap !== undefined && chatRecord.reservation && !hasAIInvocationGuard() ? opts.maxRetries ?? tracker.providerRetries ?? CHAT_RETRIES : 0;
   const generate = (out: typeof output, abortSignal = withDefaultTimeout(opts.abortSignal, opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS)) => sendUntilAccepted(refusalRetries, { abortSignal, caller: opts.abortSignal }, () => (lane
     ? (args: any) => _generateTextTransport({ ...args, maxRetries: 0 })
@@ -3735,9 +3734,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
     ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
     output: out,
-    // v0.42.20.0 — default a chat timeout (composes with the caller's signal,
-    // shorter wins). Covers native-anthropic (the default provider + facts Haiku).
-    // Fresh signal per generate() so the schemaless retry gets its own timeout.
+    // Always has a timeout (the caller's shorter signal wins); fresh per generate(), so the schemaless retry gets its own.
     abortSignal,
     providerOptions: Object.keys(providerOptions).length > 0 ? providerOptions : undefined,
     ...(requestHeaders ? { headers: requestHeaders } : {}),
