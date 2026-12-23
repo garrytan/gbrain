@@ -485,19 +485,21 @@ test('every page keeps its level of trust and where it came from, a deleted one 
   expect(await onTarget(trustOfPages)).toEqual(before);
 }, 180_000);
 
-test('a page trusted less on this brain while the move runs arrives that way', async () => {
+test.each(['external_untrusted', 'operator_curated'])('a page whose trust becomes %s on this brain while the move runs stops the switch, and the next run brings it along', async (tier) => {
   await source.putPage('notes/kept', note());
-  await setPageTrust(source, 'notes/kept', 'user_confirmed');
+  await setPageTrust(source, 'notes/kept', 'agent_written');
   await drainProjections(source);
   const run = source.executeRaw;
   source.executeRaw = async function (this: PGLiteEngine, ...call: Parameters<typeof run>) {
-    if (/'slug', slug, 'hash'/.test(call[0])) { source.executeRaw = run; const rows = await run.apply(this, call); await setPageTrust(source, 'notes/kept', 'external_untrusted'); return rows; }
+    if (/'slug', slug, 'hash'/.test(call[0])) { source.executeRaw = run; const rows = await run.apply(this, call); await setPageTrust(source, 'notes/kept', tier); return rows; }
     return run.apply(this, call);
   } as typeof run;
-  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
   expect(source.executeRaw).toBe(run);
-  expect(await onTarget(pageLevels)).toEqual({ 'notes/kept': 'external_untrusted' });
-  expect(await onTarget((target) => target.executeRaw('SELECT slug, reason FROM page_projection_jobs'))).toEqual([{ slug: 'notes/kept', reason: 'trust_tier_changed' }]);
+  expect(output.join('\n')).toContain('the trust of a page changed on this brain while the move ran');
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await onTarget(pageLevels)).toEqual({ 'notes/kept': tier });
+  expect(await onTarget((target) => target.executeRaw('SELECT slug FROM page_projection_jobs'))).toEqual([]);
 }, 180_000);
 
 const pageLevels = async (engine: PGLiteEngine) => Object.fromEntries((await engine.executeRaw<{ slug: string; trust_tier: string }>('SELECT slug, trust_tier FROM pages ORDER BY slug')).map((row) => [row.slug, row.trust_tier]));
@@ -531,6 +533,9 @@ test('trust that changed here since an interrupted run arrives as it is now, a h
   await setPageTrust(source, 'notes/short', 'agent_written');
   await queuePageProjection(source, 'default', 'notes/short', 'trust_tier_changed');
   for (const slug of ['notes/kept-there', 'notes/no-longer-known']) { await source.putPage(slug, note()); await setPageTrust(source, slug, 'agent_written'); }
+  for (const slug of ['notes/forgotten-there', 'notes/rewritten', 'notes/tagged', 'notes/gone']) { await source.putPage(slug, note()); await setPageTrust(source, slug, 'user_confirmed'); }
+  await source.softDeletePage('notes/gone');
+  await setPageTrust(source, 'notes/gone', 'user_confirmed');
   await drainProjections(source);
   const run = source.executeRaw;
   source.executeRaw = async function (this: PGLiteEngine, ...call: Parameters<typeof run>) {
@@ -540,14 +545,18 @@ test('trust that changed here since an interrupted run arrives as it is now, a h
   expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
   expect(source.executeRaw).toBe(run);
   expect(await onTarget(pageLevels)).toMatchObject({ 'notes/short': 'agent_written', 'notes/long': 'user_confirmed' });
-  await onTarget((target) => setPageTrust(target, 'notes/kept-there', 'external_untrusted'));
+  await onTarget(async (target) => { await setPageTrust(target, 'notes/kept-there', 'external_untrusted'); await setPageTrust(target, 'notes/forgotten-there', 'unknown'); });
+  await source.putPage('notes/rewritten', { ...note(), compiled_truth: 'a second version' });
+  await setPageTrust(source, 'notes/rewritten', 'user_confirmed');
+  await source.addTag('notes/tagged', 'new-tag');
   await setPageTrust(source, 'notes/no-longer-known', 'unknown');
   await setPageTrust(source, 'notes/short', 'user_confirmed');
   await queuePageProjection(source, 'default', 'notes/short', 'trust_tier_changed');
   await drainProjections(source);
   const before = await confirmedText(source);
   expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
-  expect(await onTarget(pageLevels)).toMatchObject({ 'notes/short': 'user_confirmed', 'notes/long': 'user_confirmed', 'notes/kept-there': 'external_untrusted', 'notes/no-longer-known': 'unknown' });
+  expect(await onTarget(pageLevels)).toEqual({ 'notes/short': 'user_confirmed', 'notes/long': 'user_confirmed', 'notes/kept-there': 'external_untrusted', 'notes/no-longer-known': 'unknown', 'notes/forgotten-there': 'unknown',
+    'notes/rewritten': 'user_confirmed', 'notes/tagged': 'user_confirmed', 'notes/gone': 'user_confirmed' });
   expect(await onTarget(confirmedText)).toEqual(before);
 }, 240_000);
 

@@ -167,8 +167,8 @@ export async function seedTrustedPages(source: BrainEngine): Promise<void> {
     await setPageTrust(source, `notes/${tier}`, tier);
   }
   await source.putPage('notes/confirmed-gone', page());
-  await setPageTrust(source, 'notes/confirmed-gone', 'user_confirmed');
   await source.softDeletePage('notes/confirmed-gone');
+  await setPageTrust(source, 'notes/confirmed-gone', 'user_confirmed');
   await source.executeRaw("UPDATE pages SET content_hash = NULL WHERE slug = 'notes/operator_curated'");
 }
 /** What is stored about each page's trust, and the pages a remote caller gets who asks for confirmed ones only. */

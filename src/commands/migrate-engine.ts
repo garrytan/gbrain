@@ -38,7 +38,7 @@ import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive, makeManifestKey } from './migrate-needs-rederive.ts';
 import { announceLeftBehind, assertReadRulesCanMove, copyDeletedAt, copySlugHistory, deletedPageRefs } from './migrate-access.ts';
-import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, copyPageTrust, copyTakesAndSwitch, emptyRefilledTables, factTrust, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
+import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, copyPageTrust, copyTakesAndSwitch, emptyRefilledTables, factTrust, markCopyRun, occupiedTargetTable, pageDigest, pageTier, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
 import { addedLinkedRows, copyMigrationConfig, dropRemovedAliases, linkedRows, MIGRATE_CONFIG_ENGINE_LOCAL_KEYS, type CopiedRecord } from './migrate-resume.ts';
 import {
   copyMigrationFiles,
@@ -678,7 +678,7 @@ const byPage = (saved?: Record<string, string>): Record<string, string> => Objec
 /** Gives the copied pages their trust levels first, because a rebuilt chunk shows which facts are trusted less than their page. */
 async function rebuildProjections(source: BrainEngine, target: BrainEngine, manifest: MigrateManifest): Promise<ProjectionDrainResult> {
   const page_trust = byPage(manifest.page_trust);
-  await target.transaction(tx => copyPageTrust(source, tx, { page_trust, key: makeManifestKey }));
+  manifest.page_levels = await target.transaction(tx => copyPageTrust(source, tx, page_trust, makeManifestKey));
   saveManifest(Object.assign(manifest, { page_trust }));
   return drainProjections(target, { reasons: MIGRATION_PROJECTION_REASONS });
 }
@@ -695,7 +695,7 @@ export async function copyMigrationPages(
   let migrated = 0;
   const failures: MigratePageFailure[] = [];
   const vanished: MigratePageRef[] = [];
-  const digests = manifest.page_digests = byPage(manifest.page_digests), states = manifest.source_states = byPage(manifest.source_states);
+  const digests = manifest.page_digests = byPage(manifest.page_digests), states = manifest.source_states = byPage(manifest.source_states), levels = manifest.page_trust = byPage(manifest.page_trust);
   for (const ref of refs) {
     try {
       const state = await pageDigest(sourceEngine, ref);
@@ -703,16 +703,18 @@ export async function copyMigrationPages(
       if (!page) vanished.push(ref);
       else {
         const key = makeManifestKey(page.source_id, page.slug);
-        const { counts, digest } = await targetEngine.transaction(async tx => {
+        const { counts, digest, reset } = await targetEngine.transaction(async tx => {
           await assertCopyUnchanged(sourceEngine, tx, page, digests[key]);
+          const ours = key in levels && await pageTier(tx, page) === levels[key];
           const counts = await copyPageToTarget(sourceEngine, tx, page);
           if (deleted) await copyDeletedAt(sourceEngine, tx, page);
-          return { counts, digest: await pageDigest(tx, page) };
+          return { counts, digest: await pageDigest(tx, page), reset: ours && await pageTier(tx, page) !== levels[key] };
         });
         for (const kind of Object.keys(counts) as Array<keyof PageCopyCounts>) rowCounts[kind] += counts[kind];
         if (!deleted) manifest.completed_slugs.push(key);
         if (digest) digests[key] = digest;
         if (state) states[key] = state;
+        if (reset) delete levels[key]; // the copy itself put it back to `unknown`
         saveManifest(manifest);
         migrated++;
       }

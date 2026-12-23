@@ -117,7 +117,7 @@ interface CopiedPages {
   /** The source's facts just before they were read for the copy, from `emptyRefilledTables`. */
   facts?: string;
   page_digests?: Readonly<Record<string, string>>;
-  page_trust?: Record<string, string>;
+  page_levels?: string;
   key: (sourceId: string, slug: string) => string;
 }
 
@@ -386,7 +386,7 @@ async function vectorSize(engine: BrainEngine): Promise<string | null> {
  * kept, because facts and several tables below refer to them by id; page ids are looked up again by source and slug.
  * It runs last, once everything else has landed, and only adds rows: it stops if the target has any about takes, if
  * another move is filling it now, or if something was purged on the source since the move started or a take changed while
- * they were copied. Those checks, the trust of pages, the read checks, the owner-only marks and the holds come after the
+ * they were copied. Those checks, the read checks, the owner-only marks and the holds come after the
  * rows and under `holdAccess`, which lasts until the switch: whatever changed before them counts, and nothing can change
  * between them and the switch.
  */
@@ -416,7 +416,7 @@ async function copyTakesThenSwitch(source: BrainEngine, target: BrainEngine, mov
         if (changed.length > 0) throw stopSwitch(`${changed.length} page(s) changed on this brain while the move ran, such as ${changed[0]}. Run the migration again, and it copies them again`);
         if (await factsState(stx) !== move.facts) throw stopSwitch('facts changed on this brain while the move ran. Run the migration again, and it copies them again');
         if (hasTakes && await takesState(stx) !== takes) throw stopSwitch('takes changed on this brain while they were copied. Run the migration again, and it copies them again');
-        await copyPageTrust(stx, tx, move);
+        if (await pageLevels(stx) !== move.page_levels) throw stopSwitch('the trust of a page changed on this brain while the move ran. Run the migration again, and it copies it again');
         if ((await tableColumns(stx, 'facts')).length > 0) await startIdsAbove(tx, 'facts', await highestId(stx, 'facts'));
         await assertReadRulesCanMove(stx, 'The move stopped before the switch, so this brain stays in use.');
         await copyOwnerOnlyMarks(stx, tx, hasTakes);
@@ -452,36 +452,45 @@ async function startIdsAbove(tx: BrainEngine, table: string, id: string): Promis
   await tx.executeRaw(`SELECT setval(pg_get_serial_sequence('${table}', 'id'), GREATEST($1::text::bigint, $2::text::bigint) + 1, false)`, [id, await highestId(tx, table)]);
 }
 
+export const pageTier = async (engine: BrainEngine, page: PageName) => (await engine.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE source_id = $1 AND slug = $2', [page.source_id, page.slug]))[0]?.trust_tier;
+/** How far each page is trusted and where it came from, in one value for the whole table. */
+async function pageLevels(source: BrainEngine): Promise<string | undefined> {
+  if (!(await tableColumns(source, 'pages')).includes('trust_tier')) return undefined;
+  return (await source.executeRaw<{ state: string }>(`SELECT count(*) || ' ' || COALESCE(md5(string_agg(md5(jsonb_build_array(id, trust_tier, write_origin)::text), '' ORDER BY id)), '') AS state FROM pages`))[0]!.state;
+}
+
 /**
  * Gives the pages on the target the trust stored with them on the source; the copy leaves them all `unknown`. A page whose
- * text changed on the target, or that was given a level there (one that `page_trust`, the levels this gave out so far,
- * doesn't have), is only ever lowered to what the source says. Runs before the text projections are rebuilt, because a chunk
- * shows which facts are trusted less than their page, and again under `holdAccess`; a page that changes is queued for that.
+ * text changed on the target, or that was given a level there, is only ever lowered to what the source says. `given` has
+ * the level this gave each page so far, unless the page was copied again since, so a retry can tell a level that was set
+ * there. Runs before the text projections are rebuilt, because a chunk shows which facts are trusted less than their page,
+ * and queues a rebuilt page that changes for another one. Returns the source's levels, so the switch can tell whether they changed since.
  */
-export async function copyPageTrust(source: BrainEngine, tx: BrainEngine, move: Pick<CopiedPages, 'page_trust' | 'key'>): Promise<void> {
-  if (!(await tableColumns(source, 'pages')).includes('trust_tier')) return;
-  const given = move.page_trust ?? {};
+export async function copyPageTrust(source: BrainEngine, tx: BrainEngine, given: Record<string, string>, key: CopiedPages['key']): Promise<string | undefined> {
+  const levels = await pageLevels(source);
+  if (levels === undefined) return undefined;
   const rows = await source.executeRaw<PageName & { row: string }>(
     `SELECT source_id, slug, jsonb_build_object('source_id', source_id, 'slug', slug, 'hash', content_hash, 'updated', date_trunc('milliseconds', updated_at),
               'tier', CASE WHEN ${trustRankSql('trust_tier')} > 0 THEN trust_tier ELSE 'external_untrusted' END, 'origin', write_origin)::text AS row
        FROM pages ${Object.keys(given).length > 0 ? '' : "WHERE trust_tier <> 'unknown' OR write_origin IS NOT NULL"}`);
   for (let at = 0; at < rows.length; at += 1000) {
-    const batch = rows.slice(at, at + 1000).map(r => `${r.row.slice(0, -1)},"given":${JSON.stringify(given[move.key(r.source_id, r.slug)] ?? null)}}`);
-    const changed = await withTrustBackfill(tx, () => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw<PageName & { trust_tier: string }>(
+    const batch = rows.slice(at, at + 1000).map(r => `${r.row.slice(0, -1)},"given":${JSON.stringify(given[key(r.source_id, r.slug)] ?? null)}}`);
+    const changed = await withTrustBackfill(tx, () => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw<PageName & { given: string }>(
       `UPDATE pages t SET trust_tier = p.tier, write_origin = NULLIF(p.origin, 'null'::jsonb)
          FROM jsonb_to_recordset($1::text::jsonb) AS p(source_id text, slug text, hash text, updated timestamptz, tier text, origin jsonb, given text)
         WHERE t.source_id = p.source_id AND t.slug = p.slug AND (t.trust_tier, t.write_origin) IS DISTINCT FROM (p.tier, NULLIF(p.origin, 'null'::jsonb))
-          AND ((t.trust_tier IN ('unknown', p.given) AND t.content_hash IS NOT DISTINCT FROM COALESCE(p.hash, t.content_hash) AND date_trunc('milliseconds', t.updated_at) = p.updated)
+          AND ((t.content_hash IS NOT DISTINCT FROM COALESCE(p.hash, t.content_hash) AND date_trunc('milliseconds', t.updated_at) = p.updated AND t.trust_tier = COALESCE(p.given, 'unknown'))
             OR (p.tier <> 'unknown' AND ${trustRankSql('p.tier')} < ${trustRankSql('t.trust_tier')}))
-       RETURNING t.source_id, t.slug, t.trust_tier`, [`[${batch.join(',')}]`])));
+       RETURNING t.source_id, t.slug, t.trust_tier AS given`, [`[${batch.join(',')}]`])));
     // A statement of its own, because a trigger removes a rebuilt page's job when the page is updated. A job that still waits stays.
     await tx.executeRaw(
       `INSERT INTO page_projection_jobs (source_incarnation, slug, revision, reason)
        SELECT s.incarnation, t.slug, t.knowledge_revision, 'trust_tier_changed' FROM jsonb_to_recordset($1::text::jsonb) AS c(source_id text, slug text)
          JOIN pages t ON t.source_id = c.source_id AND t.slug = c.slug AND t.deleted_at IS NULL JOIN sources s ON s.id = t.source_id
        ON CONFLICT (source_incarnation, slug) DO NOTHING`, [JSON.stringify(changed)]);
-    for (const page of changed) given[move.key(page.source_id, page.slug)] = page.trust_tier;
+    for (const page of changed) given[key(page.source_id, page.slug)] = page.given;
   }
+  return levels;
 }
 
 /** The last check before takes are saved: a page changed or shared while the move ran must not open its takes to more people. */
