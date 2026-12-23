@@ -357,9 +357,11 @@ async function runScan(engine: BrainEngine, args: string[]): Promise<void> {
 
   for (const ref of refs) {
     if (scanned >= limit) break;
-    scanned++;
     const page = await engine.getPage(ref.slug, { sourceId: ref.source_id });
     if (!page) continue;
+    // Only Markdown imports run this gate. Re-importing code or images as Markdown replaces their chunks.
+    if ((await engine.readPageIndexingState(page.id))?.page_kind !== 'markdown') continue;
+    scanned++;
     // Skip pages already marked (idempotent re-runs) — quarantined OR flagged,
     // so --apply doesn't re-chunk/re-embed already-flagged pages every run.
     const pfm = page.frontmatter as Record<string, unknown> | null;
