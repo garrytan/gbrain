@@ -79,7 +79,7 @@ describe('paid provider calls need authorization (doctor probe, remediation plan
     const report = oneDocument(doctor, 'doctor --json');
     const check = (report.checks as Array<Record<string, any>>).find(c => c.name === 'embedding_provider')!;
     expect(check.details).toMatchObject({ probed: false });
-    expect(check.fix.consent).toEqual(['paid', 'egress']);
+    expect(check.fix.consent).toEqual(['paid']);
     expect(check.fix.next).toBe('ask_user');
     expect(check.fix.argv).toEqual(expect.arrayContaining(['doctor', '--only', 'embedding_provider', '--probe', '--yes']));
 
@@ -109,7 +109,7 @@ describe('paid provider calls need authorization (doctor probe, remediation plan
     const refused = await cli(['doctor', '--only', 'embedding_provider', '--probe', '--json']);
     expect(refused.exitCode).toBe(3);
     const payload = oneDocument(refused, 'probe refusal');
-    expect(payload).toMatchObject({ code: 'confirmation_required', effects: ['paid', 'egress'] });
+    expect(payload).toMatchObject({ code: 'confirmation_required', effects: ['paid'] });
     expect(payload.fix.argv).toContain('--yes');
     expect(provider.embedCalls()).toBe(before);
 

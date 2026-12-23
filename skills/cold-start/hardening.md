@@ -114,8 +114,8 @@ was completed or skipped, and resume from `next_phase`.
      **Disclose before running:** setup begins live syncing immediately (no
      pre-write preview; use Path 2 Takeout if you want a pre-write preview) and
      sends synced mail/calendar text to the configured model provider for
-     open-loop and atom extraction by default. Confirm account, `--services`,
-     and whether to disable extraction first
+     open-loop and atom extraction by default. Confirm account and
+     `--services`. The user can turn extraction off at any time
      (`gbrain config set loops.extraction_enabled false` and
      `gbrain config set cycle.extract_atoms.connector_pages false`). Record
      connected services in `connector_managed_services` and **skip manual

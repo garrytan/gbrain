@@ -50,8 +50,8 @@ describe('remediation plan steps carry an Action with their effects', () => {
 });
 
 describe('doctor and embed fixes', () => {
-  test('the embedding probe is paid + egress for a billed provider and free for a local one', () => {
-    expect(embeddingProbeFix('openai:text-embedding-3-small').consent).toEqual(['paid', 'egress']);
+  test('the embedding probe is paid for a billed provider and free for a local one', () => {
+    expect(embeddingProbeFix('openai:text-embedding-3-small').consent).toEqual(['paid']);
     expect(embeddingProbeFix('openai:text-embedding-3-small').argv).toContain('--yes');
     expect(embeddingProbeFix('ollama:nomic-embed-text', true).consent).toEqual([]);
   });

@@ -2,7 +2,7 @@
  * `gbrain doctor --probe`: the only way doctor calls a model provider. Plain
  * doctor (and `--only`, `--remediation-plan`, MCP `run_doctor`) reports the
  * embedding provider as configured but not probed. The probe goes through the
- * consent matrix (`paid` + `egress`); an unauthorized non-TTY run exits 3
+ * consent matrix (`paid`); an unauthorized non-TTY run exits 3
  * before any check. A local provider that bills nothing (ollama,
  * llama-server, lmstudio) needs no consent. A provider-use decline recorded
  * by `gbrain setup` skips the probe outright (provider_consent).
@@ -27,7 +27,7 @@ export async function authorizeProviderProbe(engine: BrainEngine | null, args: s
   try {
     await requireConsent({
       command: 'doctor',
-      effects: ['paid', 'egress'],
+      effects: ['paid'],
       actor: 'agent',
       what: 'Probing the embedding provider',
       why: 'The probe sends one short fixed test string (no brain content) to the configured embedding provider to confirm the key, model and dimensions work.',

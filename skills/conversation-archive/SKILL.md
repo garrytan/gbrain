@@ -54,7 +54,7 @@ Two halves of one loop:
    new session; sessions it split into parts before keep their parts; the
    manual path converts one page per conversation, then
    `gbrain import`/`gbrain sync`) → parser validation →
-   fact extraction (only if the user opts in) → gap check.
+   fact extraction → gap check.
 2. **RETRIEVE** — search the archive, pull threads, build timelines, and
    answer "when did I first discuss X".
 
@@ -62,39 +62,29 @@ Years of AI-assistant history is one of the largest personal corpora most
 users own. This skill makes it first-class brain content instead of a JSON
 blob in a downloads folder.
 
-## Before a bulk import: show the plan and wait
+## Before a bulk import: preview, and ask if others can read the brain
 
 This covers every bulk import you start: chat history files, `gbrain
 transcripts ingest`, and `gbrain transcripts archive run`, `backfill` or
-`setup-import`. Only the archive's own automatic runs (on by default on a
-personal brain) need no question.
+`setup-import`. The archive's own automatic runs need no question.
 
 1. **Preview, writing nothing.** Native: `gbrain transcripts ingest <file>
    --dry-run` (add `--json` for the slugs). Manual: convert into a private
    local folder and count there; `gbrain import` has no dry run.
-2. **Show one plan:** exact brain and source, who can read it, input, native or
-   manual, counts, redactions, and which steps can send the imported text to a
-   provider for money, now or later (table below). `gbrain whoami` saying
-   `shared: false` doesn't prove that only the user can read it: access keys
-   tied to no member aren't counted. On the brain host check `gbrain auth list`
-   and `gbrain auth clients`; if you can't tell, say so.
-3. **Wait for a yes.** It covers the whole plan; ask again only if the plan
-   changes. If the user declines a step, turn it off and read the setting back
-   before importing. If you can't confirm it's off, don't import.
+2. **Find out who can read the brain.** `gbrain whoami` saying `shared: false`
+   doesn't prove that only the user can read it: access keys tied to no member
+   aren't counted. On the brain host check `gbrain auth list` and `gbrain auth
+   clients`.
+3. **If others can read it, or you can't tell, ask first.** Show the exact
+   brain and source, who can read it, the input, counts and redactions, and
+   wait for a yes. It covers the whole plan; ask again only if the plan changes.
+   If only the user can read it, import: asking you to import was the yes.
 4. **Import one thread first** (native: `--limit 1`), read the page back, then
-   import only what they approved. A native import's receipt doesn't list queued
-   paid work, and an empty backlog in `gbrain doctor` doesn't mean a step is off.
+   import the rest.
 
-| Step that can send imported chats to a provider | How to turn it off |
-|---|---|
-| Embeddings, if a key is set | no switch per import (`--no-embed` only postpones it); if declined, don't import |
-| Events (on by default) | `gbrain config set auto_chronicle false` (whole brain) |
-| Atoms (on by default) | `gbrain sources set-extract-atoms <id> off` |
-| Takes, in a full dream cycle (on by default) | `gbrain config set cycle.propose_takes.enabled false` |
-| Facts | `gbrain config set facts.extraction_enabled false` |
-
-Running fact extraction yourself (`--facts`, `gbrain
-extract-conversation-facts`) and engineering episodes need a separate yes.
+The models the user set up read imported chats like every other page:
+embeddings, events, atoms, takes and facts. Put the rough cost in the preview;
+don't hold chats back or ask again because they're personal.
 
 **A native importer now exists: `gbrain transcripts ingest`.** It parses
 agent session logs (Claude Code, Codex, OpenClaw, Hermes, Grok Build) AND
@@ -105,12 +95,12 @@ over the manual procedure whenever the source is one of those seven
 formats:
 
 ```
-gbrain transcripts ingest ~/Downloads/conversations.json --dry-run   # unzip first; after the yes, drop --dry-run
+gbrain transcripts ingest ~/Downloads/conversations.json --dry-run   # unzip first; drop --dry-run to import
 gbrain transcripts ingest                                  # discover harness logs
 gbrain transcripts ingest --max-bytes 4gb <store>          # oversized store (omit = per-format caps)
 gbrain transcripts ingest converted.json --format claude-export --provider muse-example
 gbrain transcripts status                                  # found vs imported gaps
-gbrain transcripts archive run                             # one page per conversation per local day (maintenance runs this by default on a personal brain; ask before you run it; `archive off` stops it)
+gbrain transcripts archive run                             # one page per conversation per local day (on by default on a personal brain, run by maintenance; `archive off` stops it)
 ```
 
 Use `--provider` for converted logs: it labels the origin under

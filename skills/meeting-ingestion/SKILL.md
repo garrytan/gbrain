@@ -207,6 +207,6 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 ## Anti-Patterns
 
 - Manufacturing quotes, timestamps, or speaker attributions on the notes-only branch.
-- Uploading raw audio to a cloud transcriber or mutating a shared brain without explicit user consent.
+- Uploading raw audio to a transcriber the user hasn't set up, or mutating a shared brain, without explicit user consent.
 - Using bold `**Attendees:**` markup or mismatched `attendees:` frontmatter that breaks canonical `attended` edge extraction.
 - Calling local-only `file_upload` on Hosted MCP instead of skipping raw audio cleanly.

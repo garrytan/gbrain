@@ -43,47 +43,35 @@ The Analysis section can interpret; the transcript section is sacred.
 
 The user sends an audio or voice message via any channel (a chat app, a
 voice memo upload, an agent host's audio attachment). The host agent typically provides
-the transcript text. If not, transcribe it on this machine first, as below.
+the transcript text. If not, transcribe it as below.
 
-## Ask before uploading or filing
+## Which transcriber
 
-- **Transcribe locally by default,** for example with a local `whisper`
-  (gbrain has no transcribe command). Only if that isn't possible, tell the
-  user the provider, the likely cost and how long it keeps the audio, and get
-  a yes before any raw audio leaves the machine. On a no, work from text they
-  supply.
-- **Before filing, show one preview and wait for a yes:** exact brain and
-  source, who can read it, slugs, changes, redactions, and where the text goes
-  next. That yes covers the whole preview; ask again only if it changes.
-- **Say that filing can send the text on.** The brain's embedding provider and
-  any model steps it has on (facts, events, atoms, takes) can read the page
-  now or later, for money. `facts_backstop: false` in the frontmatter stops only
-  the fact step. If the user doesn't want the rest and you can't confirm it's
-  off, keep the note in a private local file and don't file it.
-- **Don't promise that only the user can read it** because `gbrain whoami` says
-  `shared: false`: access keys tied to no member aren't counted. On the brain
-  host check `gbrain auth list` and `gbrain auth clients`; if you can't tell,
-  say so in the preview.
-- **Keep text only by default.** Keeping the audio is its own question in that
-  preview, naming the file and the storage backend, and works only in the
-  local CLI. If you found sensitive spans, don't keep the audio unless the user
-  cleared each one.
+- **Use the transcriber the user set up,** in your host or on this machine (for
+  example a local `whisper`; gbrain has no transcribe command). No question
+  needed.
+- **Ask before raw audio goes to a transcriber the user hasn't set up.** Name
+  the provider, the likely cost and how long it keeps the audio. On a no, work
+  from text they supply.
+- **File the note without a second question about its content.** The models the
+  user set up for the brain read it like every other page.
+- **Keep text only by default.** Keep the audio when the user wants it; that
+  works only in the local CLI.
 
 ## The pipeline
 
 ```
 1. TRANSCRIBE  → Use the agent-provided transcript verbatim, OR
-                 transcribe the audio locally if none was supplied.
+                 transcribe the audio (see above) if none was supplied.
 2. ROUTE       → Apply the decision tree (below) to find the right
                  destination directory.
-3. ASK         → Show the preview above and wait for a yes.
-4. WRITE       → Create / update the destination brain page; preserve the
+3. WRITE       → Create / update the destination brain page; preserve the
                  verbatim transcript in a block-quoted "User's Words"
                  section.
-5. CROSS-LINK  → For every entity mentioned (person, company), add a
+4. CROSS-LINK  → For every entity mentioned (person, company), add a
                  timeline back-link from THEIR brain page to THIS one
                  (Iron Law per conventions/quality.md).
-6. STORE       → Only if the user said yes to keeping the audio: upload it
+5. STORE       → Only if the user wants the audio kept: upload it
                  with `gbrain files upload-raw <audio> --page <slug>`
                  (S3 / Supabase Storage / local).
 ```

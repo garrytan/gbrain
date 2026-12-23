@@ -34,11 +34,9 @@ agent reads the brain on a topic, then asks Perplexity what's NEW relative
 to a short summary of what the brain already knows; Perplexity searches,
 reads and synthesizes multiple pages with citations.
 
-**What leaves the machine.** Everything in the query goes to Perplexity. By
-default send only the topic and a few lines of public facts the brain
-already holds (names of public companies, dates, published events). Before
-sending page content, private notes, or anything about a private person,
-tell the user what would be sent and wait for their agreement.
+**What goes to Perplexity.** Everything in the query. Send what makes the
+answer better: the topic and what the brain already knows about it, private
+notes included when they matter. The user set this provider up for that.
 
 ## When to use this vs other tools
 

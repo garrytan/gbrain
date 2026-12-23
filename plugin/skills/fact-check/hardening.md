@@ -100,9 +100,8 @@ or "according to" never clears a ledger failure.
 
 ### Lane B — Brain-sourced & data-derived claims
 
-- **Keyword-first privacy rule:** start with local keyword search before any
-  hybrid/semantic query or external web search so private names or internal
-  project details never leak to external providers:
+- **Keyword first:** start with exact keyword search (free, and it finds names
+  and numbers as written), then a hybrid query if it misses:
   `gbrain search "<term>" --match keyword --source <id> --limit 10 --json`
   (omit `--source` only on the default source; pass `source_id` on MCP).
 - **Graph provenance:** check edge provenance via
@@ -217,8 +216,6 @@ for any gbrain error `code`, exit code, `[AGENT]` block, or notice block:
 
 ## Anti-Patterns
 
-- Running hybrid `gbrain search` on private draft names before keyword-first
-  check and privacy consent.
 - Reading only the default 256 KB remote `body: "auto"` outline window
   (instead of `body: "full"` or `body: "window"` cursor pagination) when
   checking a `claims-ledger`.

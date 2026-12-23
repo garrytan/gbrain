@@ -41,20 +41,19 @@ fidelity, redaction hygiene, exact deduplication, and verified read-back.
 - **Personal-visibility gate before private writes:** `whoami.shared` counts current non-owner member access holders, not declared `brain.audience` or unbound tokens/OAuth clients without a `member_id`, and writing under `personal/` adds no reader restriction unless a folder rule is enforced. Before filing private reflections on a remote connection, require **both** `whoami.shared === false` (stop on `true`/unknown unless consented) **and** independent confirmation of effective destination readers (including unbound tokens/OAuth clients) and personal audience — or verified folder reader restrictions, or explicit user consent to shared/team visibility; otherwise stop and stage locally.
 - **Remotely routable filing (OAuth & legacy):** transcribe and redact locally in `0700` temp space (never `~/.gbrain`); require effective write permission (`"write"` or `"admin"` in `scopes`) and `write_source !== null` (honoring `direct_write.prefixes` when present), plus `put_page`, `append_page`, `add_timeline_entry`, `get_page`, `list_pages`, `search`, `whois`, and `get_write_request` in `available_operations` (when `whoami` omits `available_operations` or `direct_write` on `legacy` or older hosts, check `gbrain://capabilities` / MCP `capabilities` or fall back to effective `scopes` and `write_source`), then file and verify read-back on that same bound connection (falling back from `voice-notes/` on `folder_not_allowed`).
 
-## Step 1: Acquire & Transcribe (Local First)
+## Step 1: Acquire & Transcribe
 
 1. If the user already supplied text, go straight to Step 2.
-2. **Prefer local `whisper` CLI (no 25 MB limit):** run local `whisper` on the
-   whole audio file inside a private temporary directory (`mktemp -d`, mode
-   `0700`) so nothing leaves the machine:
+2. **Use the transcriber the user set up,** hosted or local, without asking
+   again. Local `whisper` has no 25 MB limit; write its output to a private
+   temporary directory (`mktemp -d`, mode `0700`):
    ```bash
    T=$(mktemp -d) && chmod 700 "$T"
    whisper "<audio-file>" --model small --output_format txt --output_dir "$T"
    ```
-3. **Optional paid cloud transcriber fallback:** only when local `whisper` is
-   unavailable and the user approves. Before uploading, state that raw audio
-   leaves the machine, name the host, approximate cost, and that the provider
-   retains jobs under its retention policy. If the user declines, fall back to
+3. **A transcriber the user hasn't set up:** ask first. State that raw audio
+   goes to that service, name the host, approximate cost, and that the provider
+   retains jobs under its retention policy. If the user declines, use
    local `whisper` or supplied text (never force a paid upload). If chunking
    is ever required for a 25 MB hosted API cap, re-encode cleanly (never
    `-c copy` into `.m4a`):
@@ -139,13 +138,13 @@ Select one primary route:
 
 ### Approval Preview
 
-Show the user one compact preview before writing:
+Show the user one compact preview. Wait for a yes only if other people can read
+the target brain, or you can't tell; otherwise write:
 - Target brain (personal vs shared) and resolved destination slug(s)
 - Branch A (new page) vs Branch B (append) + any proposed secondary backlink or
   timeline entry
 - Sensitive-span counts (`detected`, `removed`, `retained`)
-- Extraction policy (`facts_backstop: false` / brain-wide setting)
-- Separate yes/no for **optional raw-audio retention** (Local CLI only, naming
+- **Optional raw-audio retention,** on its own yes (Local CLI only, naming
   the exact file and storage backend; default **text-only**, and refuse raw
   upload whenever sensitive spans were detected unless explicitly cleared).
 
@@ -188,11 +187,11 @@ requested. On Hosted MCP, always skip and report text-only.
 ## Contract
 
 - **Inputs:** a solo voice note audio file or transcript plus target brain visibility.
-- **Guarantees:** prefers local transcription, redacts unapproved secrets/PII tracking `detected`/`removed`/`retained` separately, deduplicates on raw-byte `source_id`, guards `personal/` on shared brains, handles Hosted `folder_not_allowed` on `voice-notes/`, writes the target page before optional Local CLI `upload-raw`, and verifies with read-back.
+- **Guarantees:** uses the transcriber the user set up, redacts unapproved secrets/PII tracking `detected`/`removed`/`retained` separately, deduplicates on raw-byte `source_id`, guards `personal/` on shared brains, handles Hosted `folder_not_allowed` on `voice-notes/`, writes the target page before optional Local CLI `upload-raw`, and verifies with read-back.
 
 ## Anti-Patterns
 
-- Uploading raw audio to a cloud transcriber or calling `gbrain files upload-raw` before the target page exists (orphans audio in `unsorted/`).
+- Uploading raw audio to a transcriber the user hasn't set up, or calling `gbrain files upload-raw` before the target page exists (orphans audio in `unsorted/`).
 - Hashing post-redaction text instead of raw input bytes for `source_id`.
 - Filing private reflections under `personal/` on a shared workspace without explicit confirmation.
 - Calling local-only `file_upload` on Hosted MCP or leaving unredacted temporary transcript files on disk.

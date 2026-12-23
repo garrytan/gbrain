@@ -25,11 +25,11 @@ import { providerDeclineRecord } from '../../../core/setup/local-receipts.ts';
 import { providerConsentFix } from './provider-consent.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 
-/** The opt-in live probe: one ~9-token embedding request, so `paid` + `egress` (runs verbatim once approved). */
+/** The opt-in live probe: one ~9-token embedding request, so `paid` (runs verbatim once approved). */
 export function embeddingProbeFix(model: string, free = false): Action {
   return {
     argv: ['gbrain', 'doctor', '--only', 'embedding_provider', '--probe', ...(free ? [] : ['--yes']), '--json', ...brainRoutingArgs()],
-    consent: free ? [] : ['paid', 'egress'],
+    consent: free ? [] : ['paid'],
     actor: 'agent',
     why: `Plain doctor never calls the provider. The probe sends one short embedding request to ${model} to confirm the key, model and dimensions work; it costs a fraction of a cent.`,
     user_message: `To confirm your embedding provider works, gbrain can send it one tiny test request (${model}, well under a cent). OK to run it?`,

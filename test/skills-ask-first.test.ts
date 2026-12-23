@@ -1,11 +1,13 @@
 /**
- * Three skills keep their consent rule in SKILL.md itself, not only
- * in hardening.md. An agent that reads the short path must meet the question
- * before the first step that uploads audio, imports chats or goes live, and
- * inside the 4,096 body bytes the skill router indexes.
+ * Three skills keep their question in SKILL.md itself, not only in
+ * hardening.md: before raw audio goes to a transcriber the user hasn't set up,
+ * before a bulk import into a brain others can read, and before a webhook goes
+ * live. It sits before the first step it guards, inside the 4,096 body bytes
+ * the skill router indexes. No skill holds the user's own text back from the
+ * models they set up, or asks again because it is private.
  */
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { boundBody } from '@gskills/core/resolver/frontmatter';
 import { parseIngestArgs } from '../src/commands/transcripts.ts';
@@ -25,32 +27,28 @@ function gate(slug: string, heading: string, firstAction: string): string {
   return flat(section);
 }
 
-describe('skills that upload, import or go live ask first in SKILL.md', () => {
-  test('voice-note-ingest: local transcription, one preview, audio kept only on its own yes', () => {
-    const rule = gate('voice-note-ingest', '## Ask before uploading or filing', '## The pipeline');
-    expect(rule).toContain('Transcribe locally by default');
-    expect(rule).toContain('a yes before any raw audio leaves the machine');
-    expect(rule).toContain('show one preview and wait for a yes');
+describe('skills ask before audio leaves, others can read or a webhook goes live', () => {
+  test('voice-note-ingest: asks only for a transcriber the user has not set up', () => {
+    const rule = gate('voice-note-ingest', '## Which transcriber', '## The pipeline');
+    expect(rule).toContain('Use the transcriber the user set up,');
+    expect(rule).toContain("Ask before raw audio goes to a transcriber the user hasn't set up.");
+    expect(rule).toContain('File the note without a second question about its content.');
     expect(rule).toContain('Keep text only by default');
-    expect(rule).toContain("can't confirm it's off, keep the note in a private local file and don't file it");
-    expect(rule).toContain("Don't promise that only the user can read it");
     const text = read('voice-note-ingest');
     expect(text).not.toMatch(/Groq|OpenAI Whisper/);
-    const steps = ['1. TRANSCRIBE', '3. ASK', '4. WRITE', '6. STORE'].map(s => text.indexOf(s));
+    const steps = ['1. TRANSCRIBE', '3. WRITE', '5. STORE'].map(s => text.indexOf(s));
     expect(steps).not.toContain(-1);
     expect(steps).toEqual([...steps].sort((a, b) => a - b));
   });
 
-  test('conversation-archive: plan and yes before a bulk import, never for the automatic archive', () => {
-    const rule = gate('conversation-archive', '## Before a bulk import: show the plan and wait', '```\ngbrain transcripts ingest');
-    expect(rule).toContain('Wait for a yes');
-    expect(rule).toContain('`gbrain config set auto_chronicle false`');
+  test('conversation-archive: a bulk import asks when others can read the brain, never for the automatic archive', () => {
+    const rule = gate('conversation-archive', '## Before a bulk import: preview, and ask if others can read the brain', '```\ngbrain transcripts ingest');
+    expect(rule).toContain("If others can read it, or you can't tell, ask first.");
+    expect(rule).toContain('wait for a yes');
     expect(rule).toContain('`backfill` or `setup-import`');
-    expect(rule).toContain("Only the archive's own automatic runs (on by default on a personal brain) need no question");
-    for (const off of ['auto_chronicle false', 'set-extract-atoms <id> off', 'cycle.propose_takes.enabled false', 'facts.extraction_enabled false']) expect(rule).toContain(off);
-    expect(rule).toContain("If you can't confirm it's off, don't import");
+    expect(rule).toContain("The archive's own automatic runs need no question");
     expect(rule).toContain("doesn't prove that only the user can read it");
-    expect(rule).toContain('need a separate yes');
+    expect(rule).toContain("don't hold chats back or ask again because they're personal");
     expect(parseIngestArgs(['conversations.json', '--dry-run', '--json', '--limit', '1']))
       .toEqual({ paths: ['conversations.json'], dryRun: true, json: true, limit: 1 });
   });
@@ -59,13 +57,29 @@ describe('skills that upload, import or go live ask first in SKILL.md', () => {
     const rule = gate('webhook-transforms', '## Ask before going live', '## Phases');
     for (const step of ['start a listener', 'register a webhook', 'connect a sender', 'send a test POST', 'write to the brain']) expect(rule).toContain(step);
     expect(rule).toContain('Wait for an explicit yes');
-    expect(rule).toContain("which providers each event's text goes to for money");
     expect(rule).toContain('A request for code or a sample is not a yes');
     expect(read('webhook-transforms')).toContain('2. **Register webhook URL,** only after that yes.');
   });
 
   test('one yes covers the shown plan', () => {
-    for (const slug of ['voice-note-ingest', 'conversation-archive', 'webhook-transforms'])
-      expect(flat(read(slug))).toMatch(/covers the (?:whole (?:preview|plan)|steps you showed)[^.]*; ask again only if/);
+    for (const slug of ['conversation-archive', 'webhook-transforms'])
+      expect(flat(read(slug))).toMatch(/covers the (?:whole plan|steps you showed)[^.]*; ask again only if/);
+  });
+});
+
+describe("skills send the user's own text to the models the user set up", () => {
+  test('two-tier-extraction filters credentials and named exclusions, nothing by topic', () => {
+    const skill = read('two-tier-extraction');
+    const text = flat(skill + readFileSync(join(import.meta.dir, '..', 'skills', 'two-tier-extraction', 'hardening.md'), 'utf8'));
+    expect(text).toContain("The user's own text goes to the models they set up");
+    expect(text).toContain('quarantine the whole item locally');
+    expect(text).toContain('Empty until the user names one.');
+    expect(text).not.toMatch(/privacy wall|cloud_opt_in_personal|SENSITIVE_PATTERNS|High-sensitivity keywords/i);
+  });
+
+  test.each(['academic-verify', 'fact-check', 'perplexity-research'])('%s asks about cost, not about private text', slug => {
+    const dir = join(import.meta.dir, '..', 'skills', slug);
+    const text = flat(readFileSync(join(dir, 'SKILL.md'), 'utf8') + (existsSync(join(dir, 'hardening.md')) ? readFileSync(join(dir, 'hardening.md'), 'utf8') : ''));
+    expect(text).not.toMatch(/non-disclosing|sanitized (?:query|topic)|never leak to external providers|privacy consent/i);
   });
 });

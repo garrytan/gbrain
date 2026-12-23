@@ -95,37 +95,31 @@ Before writing any page on either lane:
      in the export, redact a staged copy locally first or switch to the Manual
      Lane.
 
-## Step 2: Paid-Flow Disclosure, Approval Preview & Canary Receipt Check
+## Step 2: Preview, Who Can Read It & Canary
 
-Present one concise consent preview before writing:
+Present one concise preview before writing:
 
-- **Target brain & visibility:** personal vs shared workspace (from `status` /
-  `whoami`).
+- **Target brain & readers:** personal vs shared workspace, and who can read it.
 - **Exact input path & lane:** Native search copy vs Manual verbatim archive,
   exact destination prefix (`conversations/<provider>/` or
   `conversations/sessions/`).
 - **Counts & redactions:** thread count, date range, oversized threads split or
   skipped, and total redacted spans by category (never raw values).
-- **Real paid-flow disclosure (exact GBrain eligibility):**
-  - `type: conversation` pages **skip** page-write `facts_backstop`
-    (`conversation_pipeline`), so `facts_backstop: false` is a harmless belt
-    only.
-  - Real paid sweeps for conversation pages are controlled by
-    **`auto_chronicle`** (default ON — one paid call per conversation page, e.g.
-    4,000 calls for 4,000 threads) and **`cycle.conversation_facts_backfill.enabled`**
-    (plus brain-wide `gbrain config set facts.extraction_enabled false`).
-  - If the user declines paid background processing, confirm `auto_chronicle`
-    and backfill are disabled (`gbrain config set auto_chronicle false`,
-    `gbrain config set facts.extraction_enabled false`) — or stop before
-    importing if policy status cannot be verified on Hosted MCP.
+- **Likely cost:** the models the user set up read conversation pages like every
+  other page. `auto_chronicle` (on by default) makes one paid call per
+  conversation page; `cycle.conversation_facts_backfill.enabled` adds facts.
+  `type: conversation` pages skip the page-write `facts_backstop`
+  (`conversation_pipeline`).
 
-Wait for explicit approval, then run **one canary write** (or native dry-run)
-and inspect `facts_backstop` and `chronicle_backstop` in the write receipt
-before releasing any bulk wave. `gbrain transcripts ingest` doesn't print
-those fields, and a zero backlog in `gbrain doctor` doesn't show that a step is
-off: before a native canary, turn off every step the user declined (table in
-[SKILL.md](SKILL.md)) and read each setting back. If any receipt shows an
-unapproved paid flow queued, stop immediately.
+**Wait for a yes when other people can read the brain, or you can't tell.** On a
+brain only the user reads, their request to import is the yes. If the user turned
+a step off, or asks you to, read the setting back before importing
+(`gbrain config set auto_chronicle false`, `gbrain config set
+facts.extraction_enabled false`); a zero backlog in `gbrain doctor` doesn't show
+that a step is off.
+
+Then run **one canary write** (or native dry-run), read it back, and release the
+rest.
 
 ## Step 3A: Native Lane (Local CLI)
 
@@ -139,7 +133,7 @@ unapproved paid flow queued, stop immediately.
    ```
    Verify the dry-run output selected the exact supplied path (not ambient logs)
    and the expected destination prefix.
-3. After user approval, run live without `--dry-run`:
+3. Run live without `--dry-run` (after the yes from Step 2, if one was needed):
    ```bash
    gbrain transcripts ingest /path/to/conversations.json --format chatgpt --provider chatgpt
    ```
