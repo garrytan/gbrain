@@ -101,6 +101,12 @@ for (const kind of testBackends()) {
       expect(notice?.why).toContain(PRIVATE);
       expect(notice?.why).not.toContain(OPEN);
     });
+
+    test('a check that fails says so instead of keeping quiet', async () => {
+      const broken = { executeRaw: async () => { throw new Error('connection lost'); } } as unknown as BrainEngine;
+      const [notice] = await privateItemsNotices(broken, operations.find(o => o.name === 'search')!, [{ slug: PRIVATE, source_id: 'default' }], 'default');
+      expect(notice?.why).toContain('could not check whether something in this result is private');
+    });
   });
 }
 

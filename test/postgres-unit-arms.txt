@@ -1043,7 +1043,7 @@ test/policy-hook-serve.test.ts
 test/policy-hooks-b2.test.ts
 test/policy-rule-text.test.ts
 test/privacy-label-ignored.test.ts
-test/private-mark-follows.test.ts
+test/private-mark-page-content.test.ts
 test/private-mark.test.ts
 test/projection-rebuild-progress-9192.test.ts
 test/provenance-drift-7891.test.ts

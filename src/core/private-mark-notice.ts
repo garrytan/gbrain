@@ -1,7 +1,7 @@
 /**
  * What a read says when it hands over something private: one notice naming the pages, facts and answers in the result that
  * only their owner can read, so the agent knows it and can decide about what it writes next (private-mark.ts). It names
- * only what the result already holds, changes nothing else in it, and a failure adds no notice.
+ * only what the result already holds and changes nothing else in it. When the check fails, the notice says so.
  */
 import type { BrainEngine } from './engine.ts';
 import type { Notice } from './agent-output.ts';
@@ -63,7 +63,7 @@ export async function privateItemsNotices(engine: BrainEngine, op: { outputRedac
     const what = [...(names.length ? [`${rows.length === 1 ? 'page' : 'pages'} ${names.join(', ')}${more}`] : []),
       ...(privateFacts.size ? [`${privateFacts.size === 1 ? 'fact' : 'facts'} ${[...privateFacts].sort((a, b) => a - b).slice(0, SHOWN).join(', ')}`] : [])].join('; ');
     return [{ code: 'private_items', kind: 'info', why: `Private in this result (only the owner can get it through GBrain): ${what}. Everything else in it is open to anyone the owner has added. ${PRIVATE_REPEATS}` }];
-  } catch {
-    return [];
+  } catch { // capability-refusal-ok: the read already succeeded and is served unchanged; the notice says it was not checked
+    return [{ code: 'private_items', kind: 'info', why: 'GBrain could not check whether something in this result is private. Before you write it down elsewhere or share it, read the page and look for visibility: private.' }];
   }
 }

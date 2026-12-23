@@ -1,16 +1,14 @@
 /**
- * What GBrain itself makes of a page goes with that page's private mark, also when the mark is set or removed later.
+ * A page marked private keeps its own content from everyone but the owner, also when the mark is set or removed later.
  *
- * 1. Protects: once the owner marks a page private, somebody else he added gets nothing from it: its text, excerpts,
- *    timeline lines, facts, takes, old versions, tags, the words around its links, the event pages, atoms and concepts
- *    made from it, and the open loops found in it. Taking the mark off brings all of it back.
+ * 1. Protects: once the owner marks a page private, somebody else he added gets nothing from it: its text, title, tag,
+ *    old versions, timeline lines, facts, takes, links and the words around them. Taking the mark off brings it all back.
  * 2. Fails when: any read tool returns one of those to him while the page is private, or keeps one back afterwards.
  * 3. Real seams: a member-bound token dispatched through MCP dispatch; pages are saved with put_page.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { runChronicleExtract } from '../src/core/chronicle/extract-events.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
@@ -55,8 +53,8 @@ ${facts('Charlie signs the factword lease')}
 - **${day}** | Meeting — The lineword was agreed
 `;
 
-/** What GBrain made of the page, and the reads that hand it out while the page is open. */
-const MADE: Array<[string, string, Array<[string, Record<string, unknown>]>]> = [
+/** What the page holds, and the reads that hand it out while the page is open. */
+const HOLDS: Array<[string, string, Array<[string, Record<string, unknown>]>]> = [
   ['its text', 'quayword', [['search', { query: 'quayword', match: 'keyword' }], ['query', { query: 'quayword', expand: false }], ['get_page', { slug: ORIGIN }], ['fetch', { id: ORIGIN }], ['get_chunks', { slug: ORIGIN }]]],
   ['an old version', 'draftword', [['get_versions', { slug: ORIGIN, include_body: true }]]],
   ['its title in lists', 'Harbor review', [['list_pages', { limit: 50 }], ['find_pages', { pattern: 'meetings/' }]]],
@@ -67,14 +65,10 @@ const MADE: Array<[string, string, Array<[string, Record<string, unknown>]>]> = 
   ['a take in it', 'takeword', [['takes_list', { page_slug: ORIGIN }], ['takes_search', { query: 'the takeword plan holds' }]]],
   ['the words around its link', 'anchorword', [['get_backlinks', { slug: HARBOR }], ['search', { query: 'anchorword', match: 'keyword' }]]],
   ['its link', ORIGIN, [['get_backlinks', { slug: CHARLIE }], ['traverse_graph', { slug: ORIGIN, depth: 1 }], ['get_links', { slug: ORIGIN }]]],
-  ['an event page', 'eventword', [['search', { query: 'eventword', match: 'keyword' }], ['list_pages', { type: 'event', limit: 50 }], ['chronicle_day', { date: day }], ['chronicle_since', { date: day }], ['get_timeline', { slug: ORIGIN }]]],
-  ['an atom', 'atomword', [['search', { query: 'atomword', match: 'keyword' }], ['get_page', { slug: 'atoms/harbor-atom' }]]],
-  ['a concept', 'conceptword', [['search', { query: 'conceptword', match: 'keyword' }], ['get_page', { slug: 'concepts/harbor-concept' }]]],
-  ['an open loop', 'loopword', [['open_loops', {}]]],
 ];
 
 for (const kind of testBackends()) {
-  describe(`what GBrain made of a page follows its mark (${kind})`, () => {
+  describe(`a private page keeps its own content from others (${kind})`, () => {
     let engine: BrainEngine;
     let close: () => Promise<void>;
     const tokens: Record<string, string> = {};
@@ -94,7 +88,7 @@ for (const kind of testBackends()) {
     /** `op what` for every read that returns the word. */
     async function found(who: string): Promise<string[]> {
       const out: string[] = [];
-      for (const [what, word, reads] of MADE) for (const [op, params] of reads) {
+      for (const [what, word, reads] of HOLDS) for (const [op, params] of reads) {
         const text = (await read(who, op, params)).replaceAll(JSON.stringify(params).slice(1, -1), '');
         const echo = Object.values(params).some(v => String(v) === word);
         const rows = echo ? text.split('\n').filter(l => !l.includes('"query"')).join('\n') : text;
@@ -102,7 +96,7 @@ for (const kind of testBackends()) {
       }
       return out;
     }
-    const ALL = MADE.flatMap(([what, , reads]) => reads.map(([op]) => `${op}: ${what}`));
+    const ALL = HOLDS.flatMap(([what, , reads]) => reads.map(([op]) => `${op}: ${what}`));
 
     beforeAll(async () => {
       if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
@@ -120,12 +114,6 @@ for (const kind of testBackends()) {
       await put(ORIGIN, origin(null, 'draftword body'));
       await put(ORIGIN, origin(null));
       await engine.executeRaw(`UPDATE facts SET entity_slug=$1 WHERE source_markdown_slug=$2`, [CHARLIE, ORIGIN]);
-      const events = await runChronicleExtract(engine, { slug: ORIGIN, judge: async () => ({ events: [{ when: day, who: [], what: 'The eventword contract was signed', kind: 'decision' }] }) });
-      expect(events.status).toBe('extracted');
-      await put('atoms/harbor-atom', `---\ntype: atom\ntitle: Harbor atom\nvisibility: world\nsource_slug: ${ORIGIN}\n---\nThe atomword of the review.\n`);
-      await put('concepts/harbor-concept', `---\ntype: concept\ntitle: Harbor concept\nvisibility: world\nsynthesized_by: synthesize_concepts-v0.41\n---\nThe conceptword in short.\n`);
-      await engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source) SELECT c.id, a.id, 'synthesized_from', '', 'concept-provenance' FROM pages c, pages a WHERE c.slug='concepts/harbor-concept' AND a.slug='atoms/harbor-atom'`);
-      await engine.executeRaw(`INSERT INTO open_loops (source_id, dedup_key, loop_type, counterparty_slug, summary, page_slug, detector) VALUES ('default', 'harbor', 'commitment_owed_by_me', $1, 'Send the loopword', $2, 'llm_extract')`, [CHARLIE, ORIGIN]);
     }, 240_000);
     afterAll(async () => { await close?.(); }, 60_000);
 

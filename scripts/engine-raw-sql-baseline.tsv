@@ -1006,6 +1006,7 @@ src/core/planner-stats.ts	execute_raw	14
 src/core/policy/saved-rules.ts	execute_raw	2	GST-7184: the sources that hold a saved rule, and the facts with the same words by gbrain_fact_fingerprint, which no engine read returns
 src/core/policy/store.ts	execute_raw	1	GST-3824 L1: the policy page revision author (pages.revision_principal_kind/id), which no engine read returns
 src/core/post-upgrade-reembed.ts	execute_raw	1
+src/core/private-mark-notice.ts	execute_raw	2	the private_items notice looks up which pages and facts of a finished result are private, with the read policy's own privacyPartSql; that policy (access/, search/private-visibility.ts) is still raw SQL and converts with it
 src/core/published-works/import-archive.ts	execute_raw	2	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
 src/core/published-works/linker.ts	execute_raw	4	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
 src/core/published-works/lock.ts	execute_raw	4	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)

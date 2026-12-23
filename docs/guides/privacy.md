@@ -10,10 +10,8 @@ someone.
 ## What we do
 
 - **We keep a private page from everyone but the owner.** It doesn't appear for them in search, page reads, lists,
-  links, timelines, facts or answers. They get the same "not found" as for a page that doesn't exist.
-- **What GBrain makes from a page goes with it.** That's its search excerpts, facts, timeline lines, links, open loops
-  and the event pages and short notes GBrain wrote from it. It doesn't matter when you set the mark. If you remove it,
-  all that was open before is readable again. What GBrain wrote while the page was private can stay private.
+  links, timelines, facts or answers. They get the same "not found" as for a page that doesn't exist. You can set
+  or remove the mark at any time.
 - **We tell the owner's agent when something it read is private.** The result ends with a notice that names the private
   pages and facts, so the agent knows it before it writes or answers.
 - **We tell your agent how to use the mark.** This is the whole text. It's in the instructions that `gbrain setup`
@@ -29,10 +27,6 @@ GBrain has one privacy mark: private. Only the owner can get a private page thro
 - On a brain shared with others, mark a page private only for the brain's owner. If someone else wants to keep something to themselves, tell them this brain can't do that yet, and don't save it here.
 - When someone other than the user asks, judge what to share from who they are to the owner.
 <!-- END GENERATED private-mark -->
-
-**Not finished yet:** a sentence copied from a private page onto another page stays readable there. That can be a dated
-line on a person's page that names a meeting as its source, or a fact from that meeting saved on the person's page. If
-you mark a page private later, look at the pages of the people in it too.
 
 ## How to use it
 
@@ -66,6 +60,8 @@ whoever asks. The `gbrain` command on your own computer always reads everything.
 
 - **We don't decide what is private.** GBrain won't mark a page because of its words, its type or the pages it was
   written from.
+- **We don't follow what was made from a page.** Pages, facts and timeline lines made from a page before you marked it,
+  or copied from it to another page, stay readable. Your agent can mark or delete them.
 - **We don't stop your agent from talking.** Once your agent has read a private page, what it says and writes is up to
   the agent and to what you told it. That's why GBrain tells it which pages are private.
 - **We don't hide your files.** The mark works on what people get *through GBrain*. It isn't encryption. Whoever can
