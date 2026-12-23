@@ -422,7 +422,7 @@ shasum -a 256 open-custody-backup.py
 ```
 
 The script that belongs to this guide has the SHA-256
-`305e14283e9938a9fc7b0965ed5bfcf43a38364f4175cb4b20ccd2c96392f438`. **Save the script and this page with
+`273e0855bc59867dc90bb4e0372ce425ca112f07b3768a837af213a448a773f6`. **Save the script and this page with
 your recovery key,** so you never depend on a download.
 
 **3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved
@@ -431,8 +431,9 @@ else can open it there.
 
 **Run it only in a folder that nobody else can change,** such as one in your home folder, as above. The same goes for each
 folder that yours is in. Otherwise another user of the computer can make the readable files land in a different folder of
-yours. The script looks at each folder and link on the way and stops when it finds one. When it can't tell, it says so and
-goes on. A new folder directly in `/tmp` or `/dev/shm` is fine.
+yours. The script looks at each folder and link on the way and stops when it finds one. When it can't tell who is in a folder's
+group, it says so and goes on, so that you still get your credentials. **At the end it says where the files really are.** If
+you don't know that place, or it is kept in Git, delete them there. A new folder directly in `/tmp` or `/dev/shm` is fine.
 
 ```bash
 python3 -I open-custody-backup.py gbrain-credentials.age gbrain-recovery.key opened <the saved SHA-256>

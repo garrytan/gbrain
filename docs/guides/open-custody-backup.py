@@ -321,8 +321,13 @@ def clean(parent, work, place, made, files):
     os.rmdir(work, dir_fd=parent)
 
 
+def path_of(fd):
+    """Where an open folder really is, whatever a link that led there says by now."""
+    return os.fsdecode(fcntl.fcntl(fd, 50, bytes(1024)).rstrip(b"\0")) if sys.platform == "darwin" else os.readlink(f"/proc/self/fd/{fd}")
+
+
 def write(folder, files):
-    """Signals are held back here and looked at between two files, so no file is ever made without being known."""
+    """Returns where the files really are, or None when that can't be found out. Signals are held back here and looked at between two files, so no file is ever made without being known."""
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     wanted = len(files) + 64
     if soft != resource.RLIM_INFINITY and soft < wanted:
@@ -355,6 +360,10 @@ def write(folder, files):
         except OSError:
             sys.exit(f"Stopped: {shown(path)} is still there and can hold readable secrets. Something in it is not what this script wrote, could not be checked or deleted, or is open in another program. Look at it, then delete it. A name that starts with .checking- ends in what that file was called.")
         raise
+    try:
+        return path_of(place)
+    except OSError:
+        return None
 
 
 def main():
@@ -369,7 +378,7 @@ def main():
     try:
         step = changeable(os.path.dirname(folder))
     except (OSError, LookupError, RecursionError):
-        step = print("The script can't tell whether another user of this computer can change a folder on the way to the new one. If nobody else uses it, that doesn't matter.")
+        step = print("The script can't tell whether another user of this computer can change a folder on the way to the new one. If nobody else uses it, that doesn't matter. Otherwise a new folder directly in /tmp is the safe way.")
     need(step is None, f"another user of this computer can change {shown(step or '')}, so the files could land somewhere else. Name a folder that only you can change, or a new one directly in /tmp.")
     try:
         key, key_is_shared = read_key(key_file)
@@ -386,12 +395,17 @@ def main():
         stop(f"the backup could not be read ({error.strerror}).")
     except Exception:
         stop("its content is damaged, or not what gbrain writes.")
+    real = folder
     if files:
         try:
-            write(folder, files)
+            real = write(folder, files)
         except OSError as error:
-            stop(f"the new folder could not be filled ({error.strerror}).")
+            stop(f"the new folder could not be filled ({error.strerror}). Name another one, for example a new folder directly in /tmp.")
     print("\n".join(lines))
+    if files:
+        print(f"The files are in {shown(real or folder)}.")
+    if real != folder:
+        print("That is not the path that you typed. A link led there. If you don't know this place, or it is shared or kept in Git, delete the files there." if real else "The script can't tell whether a link led somewhere else. Look whether the files are there.")
     if kept is not None:
         print("Only the credentials were checked and opened, not the memory in this archive.")
     if len(sys.argv) == 4 and sealed is None:

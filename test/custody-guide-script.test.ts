@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { openBundle } from '../src/core/custody/bundle.ts';
 import { authKeyOf, newIdentity, openEnvelope, openRaw, recipientOf, sealEnvelope, sealRaw } from '../src/core/custody/envelope.ts';
@@ -424,6 +424,26 @@ describe.skipIf(!AGE && !REQUIRED)('a folder on the way that another user could 
     for (const folder of [join(open, 'opened'), join(m.root, 'own', 'opened')]) expect([run(folder), readdirSync(folder)]).toMatchObject([{ ok: true }, ['deploy']]);
     const missing = run(join(mine, 'not', 'there'));
     expect([missing.ok, missing.out.includes('Nothing was written')]).toEqual([false, true]);
+  }, 60_000);
+
+  test('says where the files really are, also when a link was changed while it wrote', async () => {
+    const { m, mine, run } = await ready(), here = realpathSync(mine), own = join(realpathSync(m.root), 'own'), other = join(m.root, 'other');
+    const straight = run(join(here, 'opened'));
+    expect([straight.ok, straight.out.includes(`The files are in ${here}/opened.`), straight.out.includes('not the path that you typed')]).toEqual([true, true, false]);
+    symlinkSync(here, own); mkdirSync(other);
+    const linked = run(join(own, 'linked'));
+    expect([linked.ok, linked.out.includes(`The files are in ${here}/linked.`), linked.out.includes('not the path that you typed')]).toEqual([true, true, true]);
+    const swapped = `import os,runpy,sys\ndef hook(event,args):\n  if event=='os.rename' and os.readlink(${JSON.stringify(own)})!=${JSON.stringify(other)}: os.unlink(${JSON.stringify(own)}); os.symlink(${JSON.stringify(other)},${JSON.stringify(own)})\nsys.addaudithook(hook)\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')`;
+    const done = spawnSync('python3', ['-I', '-c', swapped, SCRIPT, join(m.root, 'copies', 'store.age'), join(m.root, 'recovery.key'), join(own, 'late')], { encoding: 'utf8', env: { PATH: `${dirname(AGE!)}${delimiter}${process.env.PATH}` } });
+    expect([done.status, done.stdout.includes(`The files are in ${here}/late.`), done.stdout.includes('not the path that you typed'), readdirSync(join(here, 'late')), readdirSync(other)]).toEqual([0, true, true, ['deploy'], []]);
+  }, 60_000);
+
+  const team = process.getgroups!().find(group => group !== 0 && group !== process.getuid!());
+  test.skipIf(process.platform !== 'linux' || team === undefined)('a group that may hold others never goes by in silence', async () => {
+    const { m, run } = await ready(), at = join(m.root, 'team');
+    mkdirSync(at); chownSync(at, -1, team!); chmodSync(at, 0o775);
+    const done = run(join(at, 'opened'));
+    expect([done.out.includes(done.ok ? 'can\'t tell whether another user' : 'another user of this computer can change'), done.out.includes('directly in /tmp')]).toEqual([true, true]);
   }, 60_000);
 
   test('what the script cannot find out gives a line and does not stop it', async () => {
