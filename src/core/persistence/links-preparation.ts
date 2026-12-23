@@ -154,10 +154,9 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
   const sources = makeLinkSourceResolver(slug, sourceId, endpoints, policy);
   const { candidates, unresolved, attendanceComplete, temporalBody } = await extract(
     { ...opts, temporal: true, targetType: (targetSlug, targetSourceId) => {
-      const target = retarget({ targetSlug, targetSourceId });
-      const resolved = sources.resolve({ targetSlug: target.targetSlug, targetSourceId: target.targetSourceId, linkType: '', context: '' });
-      return resolved.ok ? (target.targetSlug === slug && resolved.toSourceId === sourceId ? page.type
-        : metadata.get(`${resolved.toSourceId}\0${target.targetSlug}`)?.type) : undefined;
+      const resolved = sources.resolve({ targetSlug, targetSourceId, linkType: '', context: '' });
+      return resolved.ok ? (targetSlug === slug && resolved.toSourceId === sourceId ? page.type
+        : metadata.get(`${resolved.toSourceId}\0${targetSlug}`)?.type) : undefined;
     } });
   const originRow = metadata.get(`${sourceId}\0${slug}`);
   const suppressWanted = isTranscriptOriginForWantedLinks({ source_kind: page.source_kind ?? originRow?.source_kind, frontmatter: page.frontmatter });
