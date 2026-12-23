@@ -79,6 +79,23 @@ for (const backend of testBackends()) {
     }
   }
 
+  test.each(['small', 'large'])(`[${backend}] sync holds only the file of a %s page an older gbrain hashed and purged with its indentation`, size => managedBrain(async ({ engine, root }) => {
+    const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });
+    const content = doc(size === 'large' ? `${BODIES.text}\n\n${'A long line of prose about widgets.\n\n'.repeat(35_000)}End.` : BODIES.text);
+    await performManagedSync(engine, OPTS);
+    await engine.executeRaw("INSERT INTO page_purges(source_id,content_hash,slug) VALUES ('default',$1,$2)", [contentHash(parseMarkdown(content, `${SLUG}.md`), true), SLUG]);
+    writeFileSync(join(root, 'notes/a.md'), doc('First.', 'A')); writeFileSync(join(root, `${SLUG}.md`), content); writeFileSync(join(root, 'notes/z.md'), doc('Last.', 'Z'));
+    git('add', '-A'); git('commit', '-qm', 'the file comes back between two others');
+    await performManagedSync(engine, OPTS);
+    expect((await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id='default' AND deleted_at IS NULL ORDER BY 1")).map(row => row.slug)).toEqual(['notes/a', 'notes/keep', 'notes/z']);
+    expect((await engine.executeRaw<{ code: string }>("SELECT completed_keys->0->>'code' AS code FROM op_checkpoints WHERE op='sync-hold'")).map(row => row.code)).toEqual(['purged_content']);
+  }, { databaseUrl, setup: ({ root }) => {
+    const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });
+    mkdirSync(join(root, 'notes'));
+    writeFileSync(join(root, 'notes/keep.md'), doc('Keep.', 'Keep'));
+    git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'pages');
+  } }), 180_000);
+
   describe(`[${backend}] an import on a brain gbrain does not manage`, () => {
     let engine: BrainEngine, close: () => Promise<void>;
     beforeAll(async () => {
