@@ -71,7 +71,7 @@ import { loadImportRedactionPatterns, PAGE_CEILING_FILL, redactSession, type Red
 import { deleteStaleTranscriptPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import { redactAgain, type KnownRedaction } from './known-secrets.ts';
 import {
-  addDays, assertTimeZone, keepSavedDay, localDay, pendingStates, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
+  addDays, assertTimeZone, keepSavedDay, renamedPages, localDay, pendingStates, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
   type ArchiveChannel, type DayIndexEntry,
 } from './archive-day.ts';
 import { keepAddedText } from './saved-page.ts';
@@ -1050,9 +1050,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       }
       const embeddingHold = hold === 'backfill' ? ARCHIVE_BACKFILL_HOLD_REASON : hold === 'open' ? ARCHIVE_OPEN_DAY_HOLD_REASON : undefined;
       if (embeddingHold) rendered = renderArchiveDay({ ...dayInput, embeddingHold });
-      const renamed = before?.slug && before.slug !== rendered.baseSlug
-        ? [before.slug, ...Array.from({ length: Math.max(0, (before.parts ?? 1) - 1) }, (_, i) => before.slug + '-p' + (i + 2))]
-        : [];
+      const renamed = renamedPages(before, rendered.baseSlug);
       await keepAddedText(engine, sourceId, before?.slug ?? rendered.baseSlug, rendered.parts, onDisk);
       batch.push({
         outcome,

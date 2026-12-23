@@ -218,6 +218,10 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
   return { baseSlug, parts, messages: slice.messages.length };
 }
 
+/** The part pages a day has under the name it had before. */
+export const renamedPages = (before: ArchiveLedgerEntry | undefined, baseSlug: string): string[] =>
+  (before?.slug && before.slug !== baseSlug ? [before.slug, ...Array.from({ length: Math.max(0, (before.parts ?? 1) - 1) }, (_, i) => `${before.slug}-p${i + 2}`)] : []);
+
 /** The states of the coordinator writes a day still waits for. */
 export const pendingStates = async (engine: BrainEngine, pending: { requests: string[] }) =>
   (await engine.executeRaw<{ state: WriteRequestState }>('SELECT state FROM persistence_requests WHERE request_id::text = ANY($1::text[])', [pending.requests])).map(r => r.state);
