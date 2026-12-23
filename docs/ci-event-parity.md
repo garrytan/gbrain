@@ -113,7 +113,8 @@ check. GitHub counts a required check only from its workflow's newest run: a run
 that skips the job blocks the pull request, even when an earlier run passed. So
 no workflow with a required check, `contributor-gate` included, starts on an
 edit or a label. After a pull request moves to `master` from another base
-branch, push (or close and reopen it) to start them.
+branch, push (or close and reopen it) to start them. `contributor-gate` alone
+runs for every base branch, so its result is there before such a move.
 
 `doc-deletion-guard` and `Rust master preserved (base)`, which GitHub doesn't
 require, also listen to `edited` and run on it only when the base branch
