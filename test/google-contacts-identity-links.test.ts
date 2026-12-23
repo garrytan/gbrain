@@ -317,7 +317,7 @@ describe('gbrain dedupe link-contacts (Google Contacts)', () => {
     const drained: string[][] = [];
     const deps = {
       managed: {
-        async page(slug: string) { return slug === 'people/tessa-example' ? { frontmatter: { google_contact_id: 'people/c-tessa' } } : null; },
+        async page(slug: string) { return slug === 'people/tessa-example' ? { type: 'person', compiled_truth: 'Contact: tessa@example.invalid. [Source: Google Contacts]', frontmatter: { google_contact_id: 'people/c-tessa' } } : null; },
         async importMarkdown() { return { slug: 'people/tessa-example', chunks: 0, status: 'skipped' as const, created: false }; },
         async delete() { return false; },
         async drainPending(opts?: { slugs?: ReadonlySet<string> }) {

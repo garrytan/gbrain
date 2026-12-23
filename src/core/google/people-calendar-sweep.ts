@@ -24,7 +24,7 @@ import { classifyConnectorError } from '../connectors/item-holds.ts';
 import { assertConnectorIdentity } from '../connectors/connector-text.ts';
 import { classifyItemFailure } from '../item-failure.ts';
 import { applyContactPage } from '../contact-page-apply.ts';
-import { contactOf, currentPagePath, nameHeldByOther, ownedPagePaths, reportPagesLeftBehind } from '../connectors/page-names.ts';
+import { contactOf, currentPagePath, itemIdIn, nameHeldByDeletedPage, nameHeldByOther, ownedPagePaths, reportPagesLeftBehind, type ItemName } from '../connectors/page-names.ts';
 import { opError } from '../ops/contract.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
@@ -35,7 +35,7 @@ import { keepPageLabelGuard } from '../trust/page-write.ts';
 
 import { CALENDAR_HORIZON_DAYS, CalendarSyncWindow, planCalendarPage, staleCalendarPages } from './calendar-window.ts';
 import { CalendarClient, calendarUnreadableStatus, CONTACT_PERSON_FIELDS, GoogleCursorExpiredError, GoogleSyncTokenRejectedError, PeopleClient } from './google-clients.ts';
-import { calendarRelPath, contactIdSlug, personSlugFromContact, renderCalendarEventPage, renderPersonPage, withPrivateVisibility } from './google-render.ts';
+import { calendarRelPath, contactIdSlug, contactTitle, personSlugFromContact, renderCalendarEventPage, renderPersonPage, withPrivateVisibility } from './google-render.ts';
 import { contactHoldKey, DEFAULT_CALENDAR_ID, eventHoldKey, type CalendarEventData, type ContactData, type GoogleSourceState } from './types.ts';
 import { deletePageByRelPath, importRendered, markPartial, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
 import { readIdentityReviews } from '../apple-contacts/identity-match.ts';
@@ -295,8 +295,8 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
   // (contact-page-apply.ts); the id lookup mirrors the calendar sweep's event_id keying.
   const slugs = [personSlugFromContact(c, false, contactsDir), personSlugFromContact(c, true, contactsDir), contactIdSlug(c.resourceName, contactsDir)];
   await applyContactPage(c.resourceName, !!c.deleted, {
-    existingPath: async () => currentPagePath(await ownedPagePaths(deps.engine, deps.sourceId, 'google_contact_id', c.resourceName, !c.deleted), slugs),
-    heldName: (slug) => nameHeldByOther(deps.engine, deps.sourceId, slug, 'google_contact_id', c.resourceName, (line) => deps.log(`[google] ${line}`)),
+    existingPath: async () => currentPagePath(await ownedPagePaths(deps.engine, deps.sourceId, 'google_contact_id', c.resourceName, deps.managed && !c.deleted ? { title: contactTitle(c) } : null), slugs),
+    heldName: (slug) => nameHeldByOther(deps.engine, deps.sourceId, slug, 'google_contact_id', c.resourceName, { title: contactTitle(c) }, (line) => deps.log(`[google] ${line}`)),
     owner: (relPath) => contactOwner(deps, relPath),
     baseSlug: () => personSlugFromContact(c, false, contactsDir),
     tombstoneSlugs: () => slugs,
@@ -334,8 +334,10 @@ async function contactOwner(deps: GoogleSyncDeps, relPath: string): Promise<stri
   const stored = page ? contactOf(page, 'google_contact_id') : null;
   const filePath = join(deps.cfg.dir, relPath);
   if (deps.managed || !existsSync(filePath)) return stored;
-  const onDisk = contactOf(readFileSync(filePath, 'utf-8'), 'google_contact_id');
-  if (stored !== null && onDisk !== 'hand-authored' && onDisk !== stored) {
+  const text = readFileSync(filePath, 'utf-8');
+  const onDisk = contactOf(text, 'google_contact_id');
+  const named = stored === 'hand-authored' ? onDisk : itemIdIn(text, 'google_contact_id');
+  if (stored !== null && named !== null && named !== stored) {
     throw opError('contact_page_owned', `The stored contact page and the checkout file at ${relPath} disagree about which contact they belong to.`,
       `Neither copy was changed, and the contact is retried on the next sync and held after repeated refusals. Compare the file with gbrain get ${slug}, then keep the right one: re-save the stored page, or import the file with gbrain sync.`);
   }
@@ -526,8 +528,17 @@ async function applyCalendarList(deps: GoogleSyncDeps, events: CalendarEventData
   return !deps.opts.signal?.aborted;
 }
 
-const eventPagePaths = (deps: GoogleSyncDeps, eventId: string, returning = false) =>
-  ownedPagePaths(deps.engine, deps.sourceId, 'event_id', eventId, returning);
+const eventPagePaths = (deps: GoogleSyncDeps, eventId: string, back: ItemName | null = null) =>
+  ownedPagePaths(deps.engine, deps.sourceId, 'event_id', eventId, back);
+
+/** Where a new page of an event goes: its own name, numbered when a deleted page that isn't coming back holds it. A number someone's page or file has is passed over. */
+async function newEventPath(deps: GoogleSyncDeps, relPath: string, eventId: string, name: ItemName): Promise<string> {
+  for (let n = 1; ; n++) {
+    const path = n === 1 ? relPath : relPath.replace(/\.md$/, `-${n}.md`);
+    if (n > 1 && (await deps.engine.getPage(slugifyPath(path), { sourceId: deps.sourceId }) || !deps.managed && existsSync(join(deps.cfg.dir, path)))) continue;
+    if (!await nameHeldByDeletedPage(deps.engine, deps.sourceId, slugifyPath(path), 'event_id', eventId, name, (line) => deps.log(`[google] ${line}`))) return path;
+  }
+}
 
 /** The other page an earlier version left for an event that is private now: it turns private too, with its own text and with its labels held as before. */
 async function hidePage(deps: GoogleSyncDeps, relPath: string, ctx: CalendarSweepCtx): Promise<void> {
@@ -549,7 +560,8 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
   // Nothing is written or removed for an event that already ended before
   // the window, so skip the page lookup.
   if (side === 'before') return;
-  const owned = await eventPagePaths(deps, ev.id, page !== null && side === 'inside');
+  const name = { title: ev.summary, start: ev.startIso };
+  const owned = await eventPagePaths(deps, ev.id, deps.managed && page && side === 'inside' ? name : null);
   const current = currentPagePath(owned, [slugifyPath(calendarRelPath(ev))]);
   const change = planCalendarPage(side, page?.relPath ?? null, current, calendarRelPath(ev));
   if (change.kind === 'remove') {
@@ -561,7 +573,8 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
   }
   if (change.kind !== 'write' || !page) return;
   const legacyPage = /^\d{4}-\d{2}-\d{2}/.test(ev.startIso) ? renderCalendarEventPage(ev, { includeEventDate: false }) : null;
-  await importRendered(deps, change.relPath, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs, {}, legacyPage?.markdown);
+  const relPath = current ?? await newEventPath(deps, change.relPath, ev.id, name);
+  await importRendered(deps, relPath, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs, {}, legacyPage?.markdown);
   if (isPrivatePage(parseMarkdown(page.markdown, page.relPath))) {
     for (const relPath of owned) if (relPath !== current) await hidePage(deps, relPath, ctx);
   }

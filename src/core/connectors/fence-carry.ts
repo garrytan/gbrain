@@ -1,4 +1,5 @@
 /** Carrying gbrain's own fences into a connector re-render (shared by the unmanaged Google and meetings sweeps). */
+import { isDeepStrictEqual } from 'node:util';
 import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { conceptPreservationHold, preserveCanonicalFences } from '../cycle/concept-publication.ts';
@@ -10,7 +11,7 @@ import type { BrainEngine } from '../engine.ts';
 import { bodyHasTimelineEntries, materializeTimeline, type TimelineWritePolicy } from '../persistence/canonical-projections.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import { opError } from '../ops/contract.ts';
-import { ITEM_ID_KEYS } from './page-names.ts';
+import { ITEM_ID_KEYS, pagesCarryingItem } from './page-names.ts';
 import type { Page } from '../types.ts';
 
 export const hasFence = (text: string | null | undefined) => [FACTS_FENCE_BEGIN, TAKES_FENCE_BEGIN].some(begin => (text ?? '').includes(begin));
@@ -83,6 +84,23 @@ export function storedAccessLabels(stored: { type?: string | null; frontmatter?:
   const labels: Record<string, unknown> = Object.fromEntries(ACCESS_KEYS.filter(key => own[key] !== undefined && rendered[key] === undefined).map(key => [key, own[key]]));
   if (isPrivacyPrivatePage(stored) && rendered.visibility !== 'private') labels.visibility = 'private';
   return labels;
+}
+
+/**
+ * The labels a new page of a contact or event starts with (#13087): the same text can be on another page that carries the item's
+ * id, live or deleted, which sync didn't recognise or may not bring back, and a new page never makes it readable by more people.
+ * A numbered event page (`…-3`) follows the pages at the event's lower numbers too. The new page is private when
+ * those pages have different labels, or one is under an access rule that doesn't cover the new name.
+ */
+export async function itemAccessLabels(engine: BrainEngine, sourceId: string, slug: string, rendered: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const idKey = ITEM_ID_KEYS.find(key => typeof rendered[key] === 'string');
+  if (!idKey || rendered.visibility === 'private') return {};
+  const numbered = idKey === 'event_id' ? slug.match(/^(.*-[0-9a-f]{8})-(\d+)$/) : null;
+  const lower = numbered ? Array.from({ length: Number(numbered[2]) - 1 }, (_, i) => (i ? `${numbered[1]}-${i + 1}` : numbered[1]!)) : [];
+  const restricted = (await pagesCarryingItem(engine, sourceId, idKey, rendered[idKey] as string, slug, lower)).filter(page => page.ruled || isPrivatePage(page));
+  if (!restricted.length) return {};
+  const [labels, ...others] = restricted.map(page => storedAccessLabels(page, rendered));
+  return !restricted.some(page => page.ruled) && Object.keys(labels!).length && others.every(other => isDeepStrictEqual(other, labels)) ? labels! : { visibility: 'private' };
 }
 
 /**

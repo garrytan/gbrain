@@ -169,7 +169,7 @@ function harness(state: Partial<GoogleSourceState> = {}, opts: { idLookup?: bool
   const managed = {
     async page(slug: string) {
       const p = pages.get(slug);
-      return p ? { frontmatter: p.contact_id ? { google_contact_id: p.contact_id } : {} } : null;
+      return p ? { type: 'person', compiled_truth: 'Contact: bob@example.invalid. [Source: Google Contacts]', frontmatter: p.contact_id ? { google_contact_id: p.contact_id } : {} } : null;
     },
     async importMarkdown(source_path: string, markdown: string) {
       opts.onImport?.(source_path);
@@ -345,7 +345,7 @@ describe('sweepContacts cursor contract (#6324)', () => {
     let drainClears = false;
     const drainArgs: Array<{ slugs?: string[]; hasSignal: boolean }> = [];
     const managed = {
-      async page(slug: string) { const p = pages.get(slug); return p ? { frontmatter: p.contact_id ? { google_contact_id: p.contact_id } : {} } : null; },
+      async page(slug: string) { const p = pages.get(slug); return p ? { type: 'person', compiled_truth: 'Contact: bob@example.invalid. [Source: Google Contacts]', frontmatter: p.contact_id ? { google_contact_id: p.contact_id } : {} } : null; },
       async importMarkdown(source_path: string, markdown: string) {
         const slug = source_path.replace(/\.md$/, '');
         pages.set(slug, { slug, source_path, contact_id: markdown.match(/^google_contact_id: "([^"]+)"/m)?.[1] ?? null, markdown });

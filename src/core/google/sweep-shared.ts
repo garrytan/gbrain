@@ -15,12 +15,12 @@ import { isWriteTargetContained } from '../path-confine.ts';
 import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
 import { replaceableFile, type StoredBody } from '../facts/file-body-guard.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, replaceOrInsertFactsFence } from '../facts-fence.ts';
-import { carryStoredFences, hasFence, withAddedTags } from '../connectors/fence-carry.ts';
+import { carryStoredFences, hasFence, itemAccessLabels, withAddedTags } from '../connectors/fence-carry.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { OperationError } from '../ops/contract.ts';
 import { slugifyPath } from '../sync.ts';
 import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
-import { withPrivateVisibility } from './google-render.ts';
+import { withLabels, withPrivateVisibility } from './google-render.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
@@ -284,10 +284,12 @@ export async function importRendered(
     const legacy = connectorRender(legacyPurgeCheckMarkdown, { path: relPath, account: deps.cfg.account, ...identity });
     for (const candidate of new Set([legacy, withPrivateVisibility(legacy)])) if (await purged(candidate)) return null;
   }
-  // The label is gbrain's, not the provider's: with it, a purged render would no longer match.
-  if (labels && isPrivacyPrivatePage(labels) && withPrivateVisibility(markdown) !== markdown) {
+  // The labels are gbrain's, not the provider's: with them, a purged render would no longer match.
+  const access = labels ? (isPrivacyPrivatePage(labels) ? { visibility: 'private' } : {}) : await itemAccessLabels(deps.engine, deps.sourceId, slug, parseMarkdown(markdown, relPath).frontmatter);
+  const labelled = withLabels(markdown, access);
+  if (labelled !== markdown) {
     if (await purged(markdown)) return null;
-    markdown = withPrivateVisibility(markdown);
+    markdown = labelled;
   }
   if (deps.managed) {
     const result = await deps.managed.importMarkdown(relPath, markdown);
@@ -370,7 +372,7 @@ export async function deletePageByRelPath(
   summary: GoogleSyncSummary,
 ): Promise<void> {
   const rows = await deps.engine.executeRaw<{ slug: string }>(
-    `SELECT slug FROM pages WHERE source_id = $1 AND COALESCE(source_path, slug || '.md') = $2 AND deleted_at IS NULL`,
+    `SELECT slug FROM pages WHERE source_id = $1 AND (source_path = $2 OR (source_path IS NULL AND slug || '.md' = $2)) AND deleted_at IS NULL`,
     [deps.sourceId, relPath],
   );
   if (deps.managed) {

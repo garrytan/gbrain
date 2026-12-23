@@ -45,7 +45,8 @@ import { slugifyPath } from '../sync.ts';
 import { decidedSets } from '../entities/identity-decisions.ts';
 import type { IdentityMemberRef } from '../engine-sql/identity-decisions.ts';
 import { applyContactPage } from '../contact-page-apply.ts';
-import { contactOf, currentPagePath, nameHeldByOther, ownedPagePaths, reportPagesLeftBehind } from '../connectors/page-names.ts';
+import { contactOf, currentPagePath, nameHeldByOther, ownedPagePaths, reportPagesLeftBehind, type ItemName } from '../connectors/page-names.ts';
+import { contactTitle } from '../google/google-render.ts';
 import { listEntityIdentities } from '../entity-identity.ts';
 import { parsePhoneCountryCode, PHONE_COUNTRY_CODE_CONFIG_KEY } from '../phone-key.ts';
 import { appleContactsError, appleContactsHelper, AppleContactsCursorExpiredError, AppleContactsShapeDriftError, readAppleContactsToken, type AppleContactsHelper } from '../apple/contacts-client.ts';
@@ -171,7 +172,7 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     }
     return null;
   };
-  const existingPath = async (id: string, slugs: Array<string | null> = [], returning = false) => currentPagePath(await ownedPagePaths(engine, sourceId, APPLE_CONTACT_ID_KEY, id, returning), slugs);
+  const existingPath = async (id: string, slugs: Array<string | null> = [], back: ItemName | null = null) => currentPagePath(await ownedPagePaths(engine, sourceId, APPLE_CONTACT_ID_KEY, id, back), slugs);
   const ownedContacts = async () => new Set((await engine.executeRaw<{ id: string }>(
     `SELECT frontmatter->>'${APPLE_CONTACT_ID_KEY}' AS id FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter ? '${APPLE_CONTACT_ID_KEY}'`, [sourceId])).map(r => r.id));
 
@@ -184,8 +185,8 @@ async function runInner(engine: BrainEngine, sourceId: string, cfg: AppleContact
     await deleteConnectorPage(ctx, relPath, `apple-contacts(${sourceId}): remove ${relPath}`, 'the contact was deleted in Apple Contacts', { soft: true });
   };
   const io = (id: string, render: ReturnType<typeof appleContactRender> | null, onWrite: (relPath: string) => void) => ({
-    existingPath: () => existingPath(id, [render ? appleBaseSlug(render, cfg.contactsDir) : null, ...appleTombstoneSlugs(id, cfg.contactsDir)], render !== null),
-    heldName: (slug: string) => nameHeldByOther(engine, sourceId, slug, APPLE_CONTACT_ID_KEY, id, line => log(`[apple-contacts] ${line}`)),
+    existingPath: () => existingPath(id, [render ? appleBaseSlug(render, cfg.contactsDir) : null, ...appleTombstoneSlugs(id, cfg.contactsDir)], managed && render ? { title: contactTitle(render.data) } : null),
+    heldName: (slug: string) => nameHeldByOther(engine, sourceId, slug, APPLE_CONTACT_ID_KEY, id, { title: render ? contactTitle(render.data) : '' }, line => log(`[apple-contacts] ${line}`)),
     owner: ownerOf,
     baseSlug: () => (render ? appleBaseSlug(render, cfg.contactsDir) : null),
     tombstoneSlugs: () => appleTombstoneSlugs(id, cfg.contactsDir),

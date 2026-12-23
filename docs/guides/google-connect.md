@@ -320,13 +320,21 @@ title, phone numbers and user-created contact groups:
   own page back until deleted pages are purged (on an unmanaged brain a deleted
   Google page is gone at once, so it gets a new one, and an Apple contact gets
   its old page back only under its old name). A page you deleted with
-  `gbrain delete` is not brought back under another name; the item gets a new
-  page. If an earlier version left
+  `gbrain delete` comes back only while the item is still called what it was
+  called then; under another name the item gets a new page. A new page for an
+  item that has another page, also a deleted one, starts with that page's
+  private label or named readers; if its pages have different ones, or an
+  access rule covers the old page and not the new one, it starts private. If an
+  earlier version left
   an item with two pages, sync updates one, leaves the other as it is (it turns
   private when the event does) and merges neither; `gbrain delete` the one you
   do not need after moving what you want to keep. A deleted page that still
   holds notes for an item with another page is named at each sync until it is
   purged, unless you deleted it yourself.
+- Sync writes to and deletes only the pages it made. For an event that is a
+  page under `calendar/` whose name ends in the event's own code; for a contact,
+  a page that has the contact's ID and opens with the line `Contact: … [Source: Google
+  Contacts]`. If you remove that line, sync leaves the page alone.
 - <a id="contact_page_owned"></a>`contact_page_owned`: when the path a new
   contact renders to already belongs to another contact, the contact is
   refused before anything is written, retried on the next sync and held after

@@ -124,6 +124,7 @@ src/core/connectors/api-source.ts	publishConnectorPage	field	INLINE	GST-5495: st
 src/core/connectors/fence-carry.ts	withStoredAdditions	call:serializePageToMarkdown	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
 src/core/connectors/fence-carry.ts	withStoredAdditions	field	INLINE	moved from google/sweep-shared.ts: asserts inline (assertInlineBody); importRendered refuses a segmented page first
 src/core/connectors/fence-carry.ts	withFrontmatter	call:serializePageToMarkdown	INLINE	#13087: serializes the provider's render, not the stored body; both callers assert the stored page inline first
+src/core/connectors/page-names.ts	contactOf	field	INLINE	#13087: a segmented page's body is never read (bodyUnread): it counts as hand-authored, so sync doesn't write to it; the string branch reads a file's parsed text
 src/core/content-repair/judgment.ts	judgmentParticipant	field	STREAM	
 src/core/content-sanity.ts	assessContentSanity	field	STREAM	
 src/core/context/proactive-brief.ts	editItem	field	INLINE	reads the body only at or under 64 KiB, below the segmented threshold; a segmented page's NULL body skips the edit arm

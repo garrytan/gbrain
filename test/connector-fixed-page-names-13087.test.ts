@@ -20,6 +20,8 @@ import { connectorFactsSession } from '../src/core/facts/retire.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { calendarRelPath } from '../src/core/google/google-render.ts';
 import type { CalendarEventData } from '../src/core/google/types.ts';
+import { importFile } from '../src/core/import-file.ts';
+import { compactReceipt } from '../src/core/persistence/journal.ts';
 import { withCoordinatedWrite, withTrustPromotion } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { consentedPurgeDeletedPages } from '../src/core/persistence/purge-deleted.ts';
@@ -44,7 +46,7 @@ const ID_KEY: Record<Kind, string> = { calendar: 'event_id', google: 'google_con
 /** Enough other contacts that deleting one is under Apple's delete floor. */
 const KEPT: Item[] = Array.from({ length: 12 }, (_, i) => ({ id: `keep${i}`, name: `Keep${i} Person` }));
 
-interface Item { id: string; name: string; day?: number; /** Text the page's body shows: the event's description, the person's organization. */ note?: string; private?: boolean }
+interface Item { id: string; name: string; day?: number; /** Text the page's body shows: the event's description, the person's organization. */ note?: string; private?: boolean; /** The person's job title. */ role?: string }
 interface OpResult { isError: boolean; body: Record<string, any> }
 
 const dayIso = (day = 1) => `${new Date(Date.now() + day * 86_400_000).toISOString().slice(0, 10)}T15:00:00.000Z`;
@@ -64,7 +66,7 @@ async function openBrain(engine: BrainEngine, sourceId: string, dir: string, kin
     start: { dateTime: dayIso(item.day) }, end: { dateTime: dayIso(item.day).replace('T15', 'T16') },
     organizer: { email: ACCOUNT }, attendees: [{ email: ACCOUNT, self: true, responseStatus: 'accepted' }],
   });
-  const person = (item: Item) => ({ ...contact(item.id, item.name), ...(item.note ? { organizations: [{ name: item.note }] } : {}) });
+  const person = (item: Item) => ({ ...contact(item.id, item.name), ...(item.note ? { organizations: [{ name: item.note, ...(item.role ? { title: item.role } : {}) }] } : {}) });
   const fetch = withGoogleAccount(async (url: string) => {
     const path = new URL(url).pathname;
     if (path.endsWith('/events')) return json({ items: [...listed.map((i) => event(i)), ...[...gone.values()].map((i) => event(i, 'cancelled'))], nextSyncToken: 'token' });
@@ -93,7 +95,7 @@ async function openBrain(engine: BrainEngine, sourceId: string, dir: string, kin
         gone.delete(item.id);
         const [given, ...family] = item.name.split(' ');
         if (JSON.stringify(listed.find((i) => i.id === item.id)) !== JSON.stringify(item)) {
-          stub?.upsert(item.id, { given_name: given!, family_name: family.join(' '), emails: [{ label: null, value: `${item.id}@example.invalid` }], ...(item.note ? { organization: item.note } : {}) } as never);
+          stub?.upsert(item.id, { given_name: given!, family_name: family.join(' '), emails: [{ label: null, value: `${item.id}@example.invalid` }], ...(item.note ? { organization: item.note, ...(item.role ? { job_title: item.role } : {}) } : {}) } as never);
         }
       }
       listed = items;
@@ -224,6 +226,17 @@ async function restore(b: Brain, slug: string) {
     if (detach) throw new Error(JSON.stringify(result.body));
   }
 }
+
+/** Whether anyone remote can read `text` on any live or deleted page, or in any fact, of the item. */
+async function readableRemotely(b: Brain, id: string, text: string): Promise<string[]> {
+  const pages = await b.engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id = $1 AND frontmatter->>$2::text = $3', [b.sourceId, ID_KEY[b.kind], b.itemId(id)]);
+  const found: string[] = [];
+  for (const { slug } of pages) for (const [name, params] of [['get_page', { slug, include_content: true }], ['recall', { entity: slug }], ['search', { query: 'Alice' }]] as const) {
+    if (JSON.stringify((await b.op(name, params, true)).body).includes(text)) found.push(`${name} ${slug}`);
+  }
+  return found;
+}
+const deletePage = async (b: Brain, slug: string) => b.must('delete_page', { slug, expected_revision: (await b.engine.readPageSnapshot(slug, { sourceId: b.sourceId } as never))!.revision });
 
 const A: Item = { id: 'c1', name: 'Alice Example' };
 const HELD: Item = { id: 'c2', name: 'Alice Chen' };
@@ -373,6 +386,139 @@ for (const managed of [true, false]) {
             expect((await b.slugsOf('c1')).length).toBe(items === others ? 1 : 2);
             const page = await b.engine.getPage(slug, { sourceId: b.sourceId });
             expect([page?.title, page?.compiled_truth?.includes('Written by hand.')]).toEqual(['Personal notes', true]);
+          }
+        }), TIMEOUT);
+      }
+    }
+
+    for (const kind of ['calendar', 'google'] as const) {
+      for (const label of ['visibility: private', 'readable_by: [alice]']) {
+        for (const known of [true, false]) {
+          test(`${kind}: a page with "${label}" edited ${known ? 'in its fields' : 'until sync cannot tell it wrote it'} never gets a second page more people can read`, () => eachEngine(kind, managed, async (b) => {
+            const renamed = { ...A, name: 'Alice Chen', note: 'Restricted words' };
+            await b.sync([A]);
+            await b.sync([renamed]);
+            const slug = b.slug(A);
+            expect(await readableRemotely(b, 'c1', 'Restricted words')).not.toEqual([]);
+            await b.edit(slug, (content) => {
+              const edited = content.replace(/^---\n/, `---\n${label}\n`).replace(/^type:.*$/m, 'type: note').replace(/^(aliases|attendees):.*\n(?:\s+- .*\n)*/m, '');
+              return known ? edited : `${edited.replace(/ ?\[Source: Google Contacts\]/, '')}\nA line written by hand.\n`;
+            });
+            expect(await readableRemotely(b, 'c1', 'Restricted words')).toEqual([]);
+            for (const step of [renamed, { ...renamed, note: 'Restricted words, changed' }, { ...renamed, name: 'Alice Third' }]) {
+              expect((await b.sync([step])).failed).toBe(0);
+              expect(await readableRemotely(b, 'c1', 'Restricted words')).toEqual([]);
+              if (kind === 'google') expect((await b.slugsOf('c1')).length).toBe(2);
+              if (kind === 'google' && !known) expect((await b.engine.getPage(slug, { sourceId: b.sourceId }))?.compiled_truth).toContain('A line written by hand.');
+            }
+          }), TIMEOUT);
+        }
+      }
+    }
+
+    for (const kind of CONTACT_KINDS) {
+      test(`${kind}: a contact whose company has two lines, or whose page someone added to, keeps its page`, () => eachEngine(kind, managed, async (b) => {
+        const named = { ...A, note: 'First (line)+ \\w\n- Second line. With at. dots' };
+        await b.sync([named, ...KEPT]);
+        let first = true;
+        for (const item of [{ ...named, name: 'Alice Chen' }, { ...A, name: 'Alice Third' }, { ...named, name: 'Alice Fourth', role: 'Head of. Sales' }, { ...named, role: 'Head of. Sales' }]) {
+          await b.edit(b.slug(A), (content) => `${content.replace(/^\\- Second/m, '- Second')}\nA line written by hand.\n`);
+          if (first) expect((await b.engine.getPage(b.slug(A), { sourceId: b.sourceId }))?.compiled_truth).toMatch(/^- Second/m);
+          first = false;
+          expect((await b.sync([item, ...KEPT])).failed).toBe(0);
+          expect(await b.slugsOf('c1')).toEqual([b.slug(A)]);
+          expect((await b.engine.getPage(b.slug(A), { sourceId: b.sourceId }))?.title).toBe(item.name);
+        }
+      }), TIMEOUT);
+    }
+
+    for (const kind of ['calendar', 'google'] as const) {
+      test(`${kind}: an item's new page is private when its other pages name different readers`, () => eachEngine(kind, managed, async (b) => {
+        const renamed = { ...A, name: 'Alice Chen', note: 'Restricted words' };
+        const readers = async () => Promise.all((await b.slugsOf('c1')).map(async (slug) => {
+          const seen = async (member: string) => JSON.stringify(await dispatchToolCall(b.engine, 'get_page', { slug, include_content: true }, { remote: true, sourceId: b.sourceId, auth: { member: { id: member, groups: [] } } } as never)).includes('Restricted words');
+          return [await seen('alice'), await seen('bob')];
+        }));
+        await b.sync([A]);
+        await b.sync([renamed]);
+        const slug = b.slug(A);
+        await b.edit(slug, (content) => content.replace(/^---\n/, '---\nreadable_by: [alice]\n').replace(/^type:.*$/m, 'type: note').replace(/^aliases:.*\n(?:\s+- .*\n)*/m, ''));
+        if (kind === 'calendar') await b.seed('UPDATE pages SET source_path = NULL WHERE source_id = $1 AND slug = $2', [b.sourceId, slug]);
+        await b.must('put_page', { slug: kind === 'calendar' ? 'calendar/another' : 'notes/another', content: `---\ntitle: Another\ntype: note\n${ID_KEY[kind]}: ${b.itemId('c1')}\nreadable_by: [bob]\n---\n# Another\n\nMy log.\n` });
+        expect((await readers()).filter(([, bob]) => bob)).toEqual([]);
+        expect((await b.sync([renamed])).failed).toBe(0);
+        expect((await b.slugsOf('c1')).length).toBe(3);
+        expect((await readers()).filter(([, bob]) => bob)).toEqual([]);
+      }), TIMEOUT);
+    }
+
+    for (const [kind, how] of [['google', 'edited'], ...(managed ? [] : [['google', 'deleted'], ['calendar', 'deleted']])] as Array<['google' | 'calendar', string]>) {
+      test(`${kind}: an item whose page under an access rule was ${how} gets a page as restricted`, () => eachEngine(kind, managed, async (b) => {
+        const renamed = { ...A, name: 'Alice Chen', note: 'Restricted words' };
+        const slug = b.slug(A);
+        const rule = async (prefix: string) => expect((await proposeRevision(b.engine, b.sourceId, [{ id: 'one', prefix, readable_by: ['member:alice'] }], { origin: 'cli', store: 'database' })).state).toBe('applied');
+        await b.sync([A]);
+        await b.sync([renamed]);
+        await rule(slug);
+        expect(await readableRemotely(b, 'c1', 'Restricted words')).toEqual([]);
+        if (how === 'edited') await b.edit(slug, (content) => content.replace(/^type:.*$/m, 'type: note').replace(/^aliases:.*\n(?:\s+- .*\n)*/m, '').replace(/ ?\[Source: Google Contacts\]/, ''));
+        else await deletePage(b, slug);
+        for (const step of [renamed, { ...renamed, note: 'Restricted words, changed' }]) {
+          expect((await b.sync([step])).failed).toBe(0);
+          expect(await b.slugsOf('c1')).toContain(b.slug(renamed));
+          expect(await readableRemotely(b, 'c1', 'Restricted words')).toEqual([]);
+        }
+      }), TIMEOUT);
+    }
+
+    test('google: a new page under the same access rule as the old one keeps to that rule', () => eachEngine('google', managed, async (b) => {
+      await b.sync([A]);
+      expect((await proposeRevision(b.engine, b.sourceId, [{ id: 'all', prefix: 'people/', readable_by: ['member:alice'] }], { origin: 'cli', store: 'database' })).state).toBe('applied');
+      await b.edit(b.slug(A), (content) => content.replace(/^type:.*$/m, 'type: note').replace(/^aliases:.*\n(?:\s+- .*\n)*/m, ''));
+      expect((await b.sync([{ ...A, name: 'Alice Chen', note: 'Restricted words' }])).failed).toBe(0);
+      expect((await b.engine.getPage(b.slug({ ...A, name: 'Alice Chen' }), { sourceId: b.sourceId }))?.frontmatter?.visibility).toBeUndefined();
+      expect(await readableRemotely(b, 'c1', 'Restricted words')).toEqual([]);
+    }), TIMEOUT);
+
+    for (const held of managed ? ['a page', 'its own page without its id'] as const : ['a page', 'its own page without its id', 'a file'] as const) {
+      test(`calendar: a numbered name that ${held} has is passed over`, () => eachEngine('calendar', managed, async (b) => {
+        const slug = b.slug(A), numbered = `${slug}-2`, file = join(b.dir, `${numbered}.md`);
+        const text = `---\ntitle: My followup\ntype: note\n${held.startsWith('its') ? 'visibility: private\n' : ''}---\n# My followup\n\nWritten by hand.\n`;
+        await b.sync([A]);
+        await b.sync([{ ...A, name: 'Alice Chen' }]);
+        await deletePage(b, slug);
+        if (held === 'a file') { mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, text); } else await b.must('put_page', { slug: numbered, content: text });
+        for (const items of [[{ ...A, note: 'Restricted words' }], [{ ...A, note: 'Restricted words, changed' }], []]) {
+          expect((await b.sync(items)).failed).toBe(0);
+          expect(await b.slugsOf('c1')).toEqual(items.length ? [`${slug}-3`] : []);
+          if (held.startsWith('its')) expect(await readableRemotely(b, 'c1', 'Restricted words')).toEqual([]);
+          if (held === 'a file') expect(readFileSync(file, 'utf8')).toBe(text);
+          else expect((await b.engine.getPage(numbered, { sourceId: b.sourceId }))?.compiled_truth).toContain('Written by hand.');
+        }
+      }), TIMEOUT);
+    }
+
+    if (!managed) for (const kind of KINDS) {
+      for (const type of kind === 'calendar' ? ['note', 'synced'] as const : ['note', 'synced', 'quoting Google', 'quoting Apple', 'text under its heading', 'line in a sentence', 'line in a sentence, with a role'] as const) {
+        test(`${kind}: a file someone wrote and imported, with an item's id and fields (${type}), is never written or deleted`, () => eachEngine(kind, false, async (b) => {
+          const others = kind === 'calendar' ? [{ id: 'keep', name: 'Standing meeting' }] : KEPT;
+          const slug = kind === 'calendar' ? 'calendar/my-notes' : 'meetings/my-notes';
+          const fields = kind === 'calendar' ? `account: ${ACCOUNT}\nstart: "${dayIso()}"\nend: "${dayIso()}"\nattendees: [${ACCOUNT}]` : `emails: [other@example.invalid]\naliases: [Other]\ncompany: Acme Example${type.endsWith('role') ? '\nrole: Manager' : ''}`;
+          const quoted = (from: string) => `Contact: other@example.invalid. [Source: ${from} Contacts]\n`;
+          const own = kind === 'apple' ? 'Apple' : 'Google';
+          const body = type === 'text under its heading' ? `# Personal notes\nWritten by hand.\n\n${quoted(own)}`
+            : type.startsWith('line in a sentence') ? `# Personal notes\n\nWritten by hand. Met her at the fair. ${quoted(own)}`
+              : `# Personal notes\n\nWritten by hand. [Source: Google Contacts]\n${type.startsWith('quoting') ? `\n${quoted(type.slice(8))}` : ''}`;
+          const text = `---\ntitle: Personal notes\ntype: ${type !== 'synced' ? 'note' : kind === 'calendar' ? 'meeting' : 'person'}\n${ID_KEY[kind]}: ${b.itemId('c1')}\n${fields}\n---\n${body}`;
+          const file = join(b.dir, `${slug}.md`);
+          mkdirSync(join(file, '..'), { recursive: true });
+          writeFileSync(file, text);
+          expect((await importFile(b.engine, file, `${slug}.md`, { noEmbed: true, sourceId: b.sourceId })).status).toBe('imported');
+          for (const items of [[A, ...others], [{ ...A, name: 'Alice Chen', note: 'Changed' }, ...others], others, [{ ...A, name: 'Alice Third' }, ...others], others]) {
+            expect((await b.sync(items)).failed).toBe(0);
+            expect((await b.slugsOf('c1')).length).toBe(items === others ? 1 : 2);
+            const page = await b.engine.getPage(slug, { sourceId: b.sourceId });
+            expect([page?.title, page?.compiled_truth?.includes('Written by hand.'), readFileSync(file, 'utf8')]).toEqual(['Personal notes', true, text]);
           }
         }), TIMEOUT);
       }
@@ -736,6 +882,62 @@ describe('a name that is still held (managed brain)', () => {
         await expectHiddenRemotely(b, [mine], 'FIRST');
         await expectHiddenRemotely(b, [named], 'OTHER');
       }
+    }), TIMEOUT);
+
+    test(`${kind}: a private page a sync deleted comes back to its own name after its receipt was compacted`, () => eachEngine(kind, true, async (b) => {
+      const others = kind === 'calendar' ? [{ id: 'keep', name: 'Standing meeting' }] : KEPT;
+      await b.sync([A, ...others]);
+      const slug = b.slug(A);
+      await b.edit(slug, (content) => (content.includes('visibility: private') ? content : content.replace(/^---\n/, '---\nvisibility: private\n')));
+      for (const name of ['Alice Chen', 'Alice Third']) {
+        await b.sync(others);
+        const [receipt] = await b.engine.executeRaw<{ id: string; principal_kind: never; principal_id: string }>(`SELECT id, principal_kind, principal_id FROM persistence_requests
+          WHERE source_id = $1 AND slug = $2 AND intent->>'kind' = 'connector_v2_delete' AND state = 'committed' ORDER BY sequence DESC LIMIT 1`, [b.sourceId, slug]);
+        expect(await compactReceipt(b.engine, receipt!)).toHaveProperty('freed_bytes');
+        expect((await b.sync([{ ...A, name, note: 'Restricted words' }, ...others])).failed).toBe(0);
+        expect(await b.slugsOf('c1')).toEqual([slug]);
+        expect(await readableRemotely(b, 'c1', 'Restricted words')).toEqual([]);
+      }
+    }), TIMEOUT);
+
+    test(`${kind}: a private page someone deleted after a rename comes back when its item is still called that, and gives a page as private under another name`, () => eachEngine(kind, true, async (b) => {
+      const others = kind === 'calendar' ? [{ id: 'keep', name: 'Standing meeting' }] : KEPT;
+      const renamed = { ...A, name: 'Alice Chen', note: 'Restricted words' };
+      await b.sync([A, ...others]);
+      await b.sync([renamed, ...others]);
+      const slug = b.slug(A);
+      await b.edit(slug, (content) => (content.includes('visibility: private') ? content : content.replace(/^---\n/, '---\nvisibility: private\n')));
+      await deletePage(b, slug);
+      expect((await b.sync([{ ...renamed }, ...others].reverse())).failed).toBe(0);
+      expect((await b.sync([{ ...renamed, note: 'Restricted words, changed' }, ...others])).failed).toBe(0);
+      expect(await b.slugsOf('c1')).toEqual([slug]);
+      expect(await readableRemotely(b, 'c1', 'Restricted words')).toEqual([]);
+      await deletePage(b, slug);
+      const third = { ...renamed, name: 'Alice Third', note: 'Restricted words, again' };
+      expect((await b.sync([third, ...others])).failed).toBe(0);
+      expect(await b.slugsOf('c1')).toEqual([b.slug(third)]);
+      expect((await b.engine.getPage(b.slug(third), { sourceId: b.sourceId }))?.compiled_truth).toContain('Restricted words, again');
+      expect(await readableRemotely(b, 'c1', 'Restricted words')).toEqual([]);
+    }), TIMEOUT);
+
+    test(`${kind}: what was added to a page someone deleted after a rename stays hidden when its item gets its first name back`, () => eachEngine(kind, true, async (b) => {
+      const others = kind === 'calendar' ? [{ id: 'keep', name: 'Standing meeting' }] : KEPT;
+      await b.sync([A, ...others]);
+      await b.sync([{ ...A, name: 'Alice Chen' }, ...others]);
+      const slug = b.slug(A);
+      await b.remember(slug, 'FIRST');
+      const before = await b.memory(slug);
+      await deletePage(b, slug);
+      for (const note of ['Back', 'Back again']) {
+        const run = await b.sync([{ ...A, note }, ...others]);
+        expect(run.failed).toBe(0);
+        const live = await b.slugsOf('c1');
+        expect([live.length, live[0]!.startsWith(`${slug}-`)]).toEqual([1, true]);
+        await expectHiddenRemotely(b, [slug, live[0]!], 'FIRST');
+        expect((await b.memory(live[0]!)).facts).toEqual([]);
+      }
+      await restore(b, slug);
+      for (const part of ['takes', 'tags', 'timeline'] as const) expect([part, (await b.memory(slug))[part]]).toEqual([part, before[part]]);
     }), TIMEOUT);
 
     test(`${kind}: a purge of the name an item now has upstream refuses no sync`, () => eachEngine(kind, true, async (b) => {
