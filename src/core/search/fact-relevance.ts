@@ -30,6 +30,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
+import { FACT_LIST_COLUMNS } from '../engine-sql/facts.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { addDays } from '../temporal-grammar.ts';
@@ -420,18 +421,18 @@ export async function readPooledFacts<T>(engine: BrainEngine, scope: FactPoolSco
   return readPoolRows<T>(engine, scope, filters, n => `f.id = ANY($${n + 1}::bigint[])`, [[...ids]]);
 }
 
-/** Whole fact rows in the pool that also match `rest`, whose own params follow the pool's `n`. */
-function readPoolRows<T>(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters | undefined, rest: (n: number) => string, restParams: unknown[]): Promise<T[]> {
+/** Fact rows in the pool that also match `rest`, whose own params follow the pool's `n`. */
+function readPoolRows<T>(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters | undefined, rest: (n: number) => string, restParams: unknown[], columns = 'f.*'): Promise<T[]> {
   const { where, params } = poolPredicate(scope, filters);
-  return engine.executeRaw<T>(`SELECT f.* FROM facts f WHERE ${where} AND ${rest(params.length)}`, [...params, ...restParams]);
+  return engine.executeRaw<T>(`SELECT ${columns} FROM facts f WHERE ${where} AND ${rest(params.length)}`, [...params, ...restParams]);
 }
 
-/** Whole rows of `entities`' facts newer than `after`, newest first, under exactly the pool's read policy and filters (#13260, facts/newer-value.ts). */
+/** `entities`' facts (no embeddings) newer than `after`, newest first, under exactly the pool's read policy and filters (#13260, facts/newer-value.ts). */
 export function readNewerEntityFacts<T>(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters | undefined,
   entities: ReadonlyArray<{ source_id: string; entity_slug: string }>, after: Date, limit: number): Promise<T[]> {
   return readPoolRows<T>(engine, scope, { ...filters, entities: entities.map(e => ({ sourceId: e.source_id, slug: e.entity_slug })) },
     n => `f.entity_slug = ANY($${n + 1}::text[]) AND COALESCE(f.valid_from, f.created_at) > $${n + 2}::text::timestamptz
-     ORDER BY COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT $${n + 3}`, [[...new Set(entities.map(e => e.entity_slug))], after.toISOString(), limit]);
+     ORDER BY COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT $${n + 3}`, [[...new Set(entities.map(e => e.entity_slug))], after.toISOString(), limit], `${FACT_LIST_COLUMNS}, dimension`);
 }
 
 /**

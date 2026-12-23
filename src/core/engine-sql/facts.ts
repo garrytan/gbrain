@@ -463,7 +463,8 @@ export async function listFactsByEntity(
     return rows.map(rowToFact);
   }
 
-const FACT_LIST_COLUMNS = 'id, source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, valid_until, expired_at, superseded_by, consolidated_at, consolidated_into, source, source_session, confidence, embedding_model, embedded_text_hash, embedded_at, created_at, attributed_to, trust_tier, write_origin, claim_metric, claim_value, claim_unit, claim_period';
+/** Every column a fact read returns except the embedding itself. */
+export const FACT_LIST_COLUMNS = 'id, source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, valid_until, expired_at, superseded_by, consolidated_at, consolidated_into, source, source_session, confidence, embedding_model, embedded_text_hash, embedded_at, created_at, attributed_to, trust_tier, write_origin, claim_metric, claim_value, claim_unit, claim_period';
 
 export async function listFactsSince(
   exec: LegacyUnscopedRead,
