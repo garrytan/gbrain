@@ -38,7 +38,7 @@ import { slugifySegment } from '../sync.ts';
 import { validatePageSlug } from '../ops/context.ts';
 import { privatePagesFilterFragment, strictestVisibility, type Visibility } from '../search/private-visibility.ts';
 import { maintenancePreflight } from '../persistence/prepared-maintenance.ts';
-import { checkoutRefreshWait } from '../persistence/refresh-hold.ts';
+import { checkoutRefreshWait, type RefreshWait } from '../persistence/refresh-hold.ts';
 import { derivedWriteThrough, reportDerivedWriteThrough } from './derived-write-through.ts';
 import { addSpellingRedirects, canonicalConceptStem, loadConceptRedirects, loadLiveConceptStems } from './concept-redirects.ts';
 import { conceptProvenanceCovers, conceptPublicationHold, conceptPublishesDatabaseOnly, stripFenceSections } from './concept-publication.ts';
@@ -249,6 +249,17 @@ async function checkPrefetchedConceptSkip(
     }
   }
   return 'unchanged';
+}
+
+/**
+ * #13967: a refresh refuses the save of a concept with a file, so a paid concept (`refresh` is null for a free one) waits
+ * for it before the model call, and its page is read again as the refresh left it.
+ */
+async function readAfterRefresh<T>(read: () => Promise<T>, refresh: RefreshWait | null, databaseOnly: (page: T) => boolean) {
+  const page = await read();
+  if (!refresh || databaseOnly(page)) return { existingSnapshot: page, refreshing: null };
+  const refreshing = await refresh();
+  return { existingSnapshot: refreshing ? page : await read(), refreshing };
 }
 
 export async function runPhaseSynthesizeConcepts(
@@ -470,14 +481,9 @@ export async function runPhaseSynthesizeConcepts(
     if (prefetchSkip) { skippedUnchanged.push(conceptSlug); if (prefetchSkip === 'unchanged_restored') provenanceRestored.push(conceptSlug); continue; }
     // A concept page this phase did not write belongs to a human (or another
     // writer). Check before any spend; never replace its body.
-    const readExisting = () => engine.readPageSnapshot(conceptSlug, { sourceId: opts.sourceId ?? 'default', includeDeleted: true });
-    let existingSnapshot = await readExisting();
-    // #13967: a refresh refuses the save of a concept with a file, so its paid call waits; the page is read again as the refresh left it.
-    if (refresh && hashModel && !conceptPublishesDatabaseOnly(conceptSlug, existingSnapshot, opts.brainDir)) {
-      const refreshing = await refresh();
-      if (refreshing) { publicationDeferred.push({ concept: group.conceptSlug, reason: `${refreshing.code}: ${refreshing.message}` }); continue; }
-      existingSnapshot = await readExisting();
-    }
+    const { existingSnapshot, refreshing } = await readAfterRefresh(() => engine.readPageSnapshot(conceptSlug, { sourceId: opts.sourceId ?? 'default', includeDeleted: true }),
+      hashModel ? refresh : null, page => conceptPublishesDatabaseOnly(conceptSlug, page, opts.brainDir));
+    if (refreshing) { publicationDeferred.push({ concept: group.conceptSlug, reason: `${refreshing.code}: ${refreshing.message}` }); continue; }
     // #6161: a deleted concept is never resurrected, except (#9653) one hidden only by an input purge and carrying nothing
     // stated: after the model call its tombstone is purged and a fresh page written from the current members (concept-rebuild.ts).
     const rebuild = existingSnapshot?.page.deleted_at ? await conceptRebuildFor(engine, src, existingSnapshot, group, !!opts.dryRun, rebuildKept) : null;

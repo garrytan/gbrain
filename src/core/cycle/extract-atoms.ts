@@ -1083,8 +1083,7 @@ export async function runPhaseExtractAtoms(
       else pagesSkipped++;
       continue;
     }
-    const refreshing = await refresh?.(); // #13967: before the page is read, so the call sees the page the refresh imported
-    if (refreshing) { failures.push({ source: item.kind === 'transcript' ? item.filePath : item.slug, error: `stopping phase: ${refreshing.message} [transient — retried next run]` }); break; }
+    const refreshing = await refresh?.(); if (refreshing) { failures.push({ source: item.kind === 'transcript' ? item.filePath : item.slug, error: `stopping phase: ${refreshing.message} [transient — retried next run]` }); break; } // #13967: asked before the page is read
     if (item.kind === 'page') { const current = await currentPageInput(engine, sourceId, item, opts); if (!current) continue; item = current; } // GST-4061
 
     const originLabel = item.kind === 'transcript' ? item.filePath : item.slug;

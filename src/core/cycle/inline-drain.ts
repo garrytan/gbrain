@@ -39,6 +39,7 @@ import { MinionQueue } from '../minions/queue.ts';
 import type { MinionHandler, MinionJob, MinionJobContext } from '../minions/types.ts';
 import { JobDeferredError, UnrecoverableError } from '../minions/types.ts';
 import { jobRefusal, refusedJobResult } from '../minions/refusal.ts';
+import { HELD_MARK, holdPaidSynthesis } from '../engine-sql/held-synthesis.ts';
 import { makeSubagentHandler } from '../minions/handlers/subagent.ts';
 import { REFRESH_DEFERRAL } from '../minions/handlers/subagent-refresh-hold.ts';
 import { RateLeaseUnavailableError, leaseFullBackoffMs } from '../minions/rate-leases.ts';
@@ -158,6 +159,23 @@ export async function runSubagentsInline(
   return drained;
 }
 
+/** A child that left with JobDeferredError keeps its attempt; #13989: one a refresh stopped is held when a model was already paid. */
+async function deferChild(engine: BrainEngine, queue: MinionQueue, job: MinionJob, lockToken: string, error: JobDeferredError, drained: InlineDrainResult): Promise<void> {
+  const note = `deferred (${error.reason}): ${error.message}`;
+  if (error.reason === REFRESH_DEFERRAL && error.cause instanceof OperationError) {
+    drained.refreshHeld = error.cause;
+    if (await holdPaidSynthesis(engine, job.id, lockToken, note)) return;
+  }
+  await queue.deferJob(job.id, lockToken, note, error.retryInMs);
+}
+
+/** Cancel a stopped run's child, except a paid one a refresh stopped now or before: that is held (reconcilePrivateQueue gives the latter back). */
+async function cancelChild(engine: BrainEngine, queue: MinionQueue, job: MinionJob, lockToken: string, error: unknown): Promise<void> {
+  if (job.stacktrace.includes(HELD_MARK)) return;
+  if (error instanceof JobDeferredError && error.reason === REFRESH_DEFERRAL && await holdPaidSynthesis(engine, job.id, lockToken, error.message)) return;
+  await queue.cancelJob(job.id);
+}
+
 async function drainLoop(
   engine: BrainEngine,
   queue: MinionQueue,
@@ -196,8 +214,7 @@ async function drainLoop(
       // Shared-abort check: a sibling loop hit a non-retryable failure. Stop
       // claiming new children; the sibling's rejection carries the cause.
       if (poolAbort?.signal.aborted) return;
-      // #13989: a checkout refresh refuses every child of this source alike; the phase waits for it, then drains again.
-      if (drained.refreshHeld) return;
+      if (drained.refreshHeld) return; // #13989: it refuses every child alike; the phase waits for it, then drains again.
       // #4077: external cancellation unwinds the drain — unclaimed children
       // stay 'waiting' for the phase finally's reconcilePrivateQueue.
       throwIfAborted(signal, '[dream] inline drain');
@@ -408,15 +425,7 @@ async function drainLoop(
           // Lock-token mismatch (stall sweep won) — fall through to failJob,
           // which no-ops under the same fence.
         }
-        if (handlerErr instanceof JobDeferredError) {
-          const note = `deferred (${handlerErr.reason}): ${handlerErr.message}`;
-          if (handlerErr.reason === REFRESH_DEFERRAL && handlerErr.cause instanceof OperationError) {
-            drained.refreshHeld = handlerErr.cause;
-            if (await queue.holdPaidSynthesis(job.id, lockToken, note)) return;
-          }
-          await queue.deferJob(job.id, lockToken, note, handlerErr.retryInMs);
-          return;
-        }
+        if (handlerErr instanceof JobDeferredError) return deferChild(engine, queue, job, lockToken, handlerErr, drained);
         await failChild(queue, job, lockToken, handlerErr, abort.signal.aborted);
       };
       try {
@@ -425,7 +434,7 @@ async function drainLoop(
         // burned delayed retry. Cancel is best-effort; the phase finally's
         // reconcilePrivateQueue is the backstop.
         if (signal?.aborted) {
-          try { await queue.cancelJob(job.id); } catch { /* reconcile backstop */ }
+          try { await cancelChild(engine, queue, job, lockToken, handlerErr); } catch { /* reconcile backstop */ }
           throwIfAborted(signal, '[dream] inline drain');
         }
         try {

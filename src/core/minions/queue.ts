@@ -25,10 +25,10 @@ import { keepRemovedBackfillSpend } from '../embed-backfill-spend.ts';
 import { withSubmitterLabel } from './job-insight.ts';
 import { adoptSpendAuthorization, legacyDefaultClaimSetSql, legacyDefaultClaimParams, type SpendAuthorization } from './spend-authorization.ts';
 import { validateAttachment } from './attachments.ts';
+import { giveBackHeldSynthesis } from '../engine-sql/held-synthesis.ts';
 import {
   DEFAULT_PRIVATE_QUEUE_LEASE_MS,
   DREAM_INLINE_PRIVATE_QUEUE_PREFIX,
-  HELD_SYNTHESIS_QUEUE,
   deriveWedgeSignal as deriveWedgeSignalWithThreshold,
   isDreamInlinePrivateQueue,
   PRIVATE_QUEUE_RECONCILE_REASON_PREFIX,
@@ -513,6 +513,7 @@ export class MinionQueue {
     if (!reason.startsWith(PRIVATE_QUEUE_RECONCILE_REASON_PREFIX)) {
       reason = `${PRIVATE_QUEUE_RECONCILE_REASON_PREFIX}: ${reason}`;
     }
+    await giveBackHeldSynthesis(this.engine, queueName); // #13989
     const rows = await this.engine.executeRaw<{ id: number }>(
       `SELECT id FROM minion_jobs
         WHERE queue = $1
@@ -1728,55 +1729,6 @@ export class MinionQueue {
       [note, Math.max(0, delayMs), id, lockToken],
     );
     return rows.length === 0 ? null : rowToMinionJob(rows[0]);
-  }
-
-  /**
-   * #13989: park a claimed synthesis child a checkout refresh stopped, no attempt counted, when a model was already paid
-   * for it: `paused` in HELD_SYNTHESIS_QUEUE, outside the run's private queue, which is cancelled when the run ends or
-   * dies. False when nothing was paid (or the claim is lost): the caller defers it like any other job.
-   */
-  async holdPaidSynthesis(id: number, lockToken: string, note: string): Promise<boolean> {
-    requireLegacyPart5Sql(this.engine, 'delayActiveJob');
-    const rows = await this.engine.executeRaw<{ id: number }>(
-      `UPDATE minion_jobs SET
-        status = 'paused', queue = $1, error_text = $2,
-        private_queue_owner_job_id = NULL, private_queue_owner_token = NULL, private_queue_lease_until = NULL,
-        started_at = NULL, timeout_at = NULL, delay_until = NULL,
-        lock_token = NULL, lock_until = NULL, updated_at = now()
-       WHERE id = $3 AND status = 'active' AND lock_token = $4
-         AND (tokens_input > 0 OR tokens_output > 0 OR EXISTS (SELECT 1 FROM subagent_tool_executions t WHERE t.job_id = minion_jobs.id))
-       RETURNING id`,
-      [HELD_SYNTHESIS_QUEUE, note, id, lockToken],
-    );
-    return rows.length > 0;
-  }
-
-  /** The held synthesis children whose key starts with `keyPrefix`, oldest first. */
-  async listHeldSynthesis(keyPrefix: string): Promise<Array<{ id: number; idempotency_key: string }>> {
-    requireLegacyPart5Sql(this.engine, 'delayActiveJob');
-    const rows = await this.engine.executeRaw<{ id: number; idempotency_key: string }>(
-      `SELECT id, idempotency_key FROM minion_jobs
-        WHERE queue = $1 AND status IN ('paused', 'waiting') AND name = 'subagent' AND left(idempotency_key, length($2)) = $2
-        ORDER BY id`,
-      [HELD_SYNTHESIS_QUEUE, keyPrefix],
-    );
-    return rows.map(row => ({ id: Number(row.id), idempotency_key: row.idempotency_key }));
-  }
-
-  /** Take held synthesis children into a running phase's private queue, under its lease. */
-  async releaseHeldSynthesis(ids: number[], queueName: string, owner: { jobId: number | null; token: string }): Promise<number> {
-    requireLegacyPart5Sql(this.engine, 'delayActiveJob');
-    if (!isDreamInlinePrivateQueue(queueName)) throw new Error(`refusing to release into non-private queue '${queueName}'`);
-    const rows = await this.engine.executeRaw<{ id: number }>(
-      `UPDATE minion_jobs SET
-        status = 'waiting', queue = $1, error_text = NULL,
-        private_queue_owner_job_id = $2, private_queue_owner_token = $3,
-        private_queue_lease_until = now() + ($4::double precision * interval '1 millisecond'), updated_at = now()
-       WHERE id = ANY($5::bigint[]) AND queue = $6 AND status IN ('paused', 'waiting')
-       RETURNING id`,
-      [queueName, owner.jobId, owner.token, DEFAULT_PRIVATE_QUEUE_LEASE_MS, ids, HELD_SYNTHESIS_QUEUE],
-    );
-    return rows.length;
   }
 
   async releaseConfigurationJob(

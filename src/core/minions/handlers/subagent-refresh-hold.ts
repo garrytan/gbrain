@@ -6,6 +6,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { checkoutRefreshRefusal, isCheckoutRefreshRefusal } from '../../persistence/refresh-hold.ts';
+import { snapshotFromJob } from '../delegated-policy.ts';
 import { JobDeferredError } from '../errors.ts';
 import { isPendingReceipt } from '../tool-write-identity.ts';
 import type { MinionJobContext, SubagentHandlerData } from '../types.ts';
@@ -26,8 +27,9 @@ export interface SubagentRefreshHold {
 export type SubagentJobContext = MinionJobContext & Partial<SubagentRefreshHold>;
 
 /** Undefined for every other job: only a managed brain's own synthesis children carry `dream_output`, a field a delegated job is never trusted with. */
-export function subagentRefreshHold(engine: BrainEngine, data: SubagentHandlerData, delegated: boolean): SubagentRefreshHold | undefined {
-  if (delegated || !data.dream_output) return undefined;
+export function subagentRefreshHold(engine: BrainEngine, job: MinionJobContext): SubagentRefreshHold | undefined {
+  const data = (job.data ?? {}) as unknown as SubagentHandlerData;
+  if (!data.dream_output || snapshotFromJob(job.data) !== null) return undefined;
   const sourceId = data.source_id ?? 'default';
   const defer = (cause: Error): never => { throw new JobDeferredError(REFRESH_DEFERRAL, cause.message, DEFER_MS, { cause }); };
   const deferWhileRefreshing = async () => {

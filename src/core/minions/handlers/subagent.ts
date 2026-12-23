@@ -309,7 +309,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       oneshotTokens?: { in: number; out: number; cache_read: number; cache_create: number };
     } = {};
     const submitted = snapshotFromJob(ctx.data);
-    const inner = await withDelegatedSpend(engine, submitted, ctx.id, () => subagentHandlerInner(ctx, modeState));
+    const inner = await withDelegatedSpend(engine, submitted, ctx.id, () => subagentHandlerInner({ ...ctx, ...subagentRefreshHold(engine, ctx) }, modeState));
     // #4216: stamp which execution path produced the result. Jobs with no
     // `mode` field keep the legacy result shape (REGRESSION pin).
     // Honesty rule: 'agentic_fallback' is stamped ONLY when the oneshot
@@ -351,19 +351,16 @@ export function makeSubagentHandler(deps: SubagentDeps) {
   };
 
   async function subagentHandlerInner(
-    job: MinionJobContext,
+    ctx: SubagentJobContext,
     modeState: {
     fallbackReason?: OneshotFallbackReason;
     oneshotTokens?: { in: number; out: number; cache_read: number; cache_create: number };
   } = {},
   ): Promise<SubagentResult> {
-    const data = { ...(job.data ?? {}) } as unknown as SubagentHandlerData;
-    const submitted = snapshotFromJob(job.data);
-    const ctx: SubagentJobContext = { ...job, ...subagentRefreshHold(engine, data, submitted !== null) };
+    const data = { ...(ctx.data ?? {}) } as unknown as SubagentHandlerData;
+    const submitted = snapshotFromJob(ctx.data);
     await applyDelegatedData(engine, submitted, ctx.id, data);
-    if (!data.prompt || typeof data.prompt !== 'string') {
-      throw new Error('subagent job data.prompt is required (string)');
-    }
+    if (!data.prompt || typeof data.prompt !== 'string') throw new Error('subagent job data.prompt is required (string)');
     if (!submitted) await (await import('../../cycle/synthesize-source-routing.ts')).refuseChangedSessionSource(engine, data); // #7850
 
     // v0.38 (S1.5 + S1.7) — capability-based gate replaces the v0.31.12

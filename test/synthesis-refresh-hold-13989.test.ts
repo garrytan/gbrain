@@ -4,14 +4,16 @@
  *   - a refresh that never ends or needs a person: no run pays again, and each run waits a bounded time
  *   - a refresh at the last publish puts the publish off instead of failing the phase
  *   - oneshot and agentic children, `persistence.refresh_barrier` off and on
- *   - queue recovery never cancels a held child, a transcript that grew meanwhile does not lose the paid pages, and an
- *     explicit run finishes only its own transcripts
+ *   - queue recovery, a stopped run, a dead one and one out of time never cancel a held child
+ *   - a transcript that grew meanwhile keeps its paid pages, and an explicit run finishes only its own transcripts
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { releaseHeldSynthesis } from '../src/core/engine-sql/held-synthesis.ts';
+import { CYCLE_DEADLINE_RESERVE_MS } from '../src/core/cycle/base-phase.ts';
 import { runPhaseSynthesize } from '../src/core/cycle/synthesize.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { _setRepairRefreshWaitForTests } from '../src/core/persistence/admission-retry.ts';
@@ -184,6 +186,34 @@ for (const backend of testBackends()) describe(`#13989 (${backend}): a paid synt
     // The held answer's two pages, the other transcript's two and the grown version's two: one call each.
     expect({ paid: paid.calls, pages: await pages(f) }).toEqual({ paid: 3, pages: 6 });
   }), 90_000);
+
+  for (const how of ['is stopped', 'has no time left', 'dies'] as const) test(`a run that ${how} while it finishes a held answer gives it back`, () => fixture(async f => {
+    _setRepairRefreshWaitForTests(300);
+    const paid = provider(async call => { if (call === 1) await refreshStarts(engine, f.sourceId); });
+    await runPhaseSynthesize(engine, f.opts);
+    if (how !== 'has no time left') await refreshEnds(engine, f.sourceId);
+    if (how === 'is stopped') {
+      const stop = new AbortController();
+      await runPhaseSynthesize(engine, { ...f.opts, signal: stop.signal, yieldDuringPhase: async () => {
+        if ((await jobs(f))[0]?.status === 'active') stop.abort(new Error('stopped'));
+      } }).catch(() => {});
+    } else if (how === 'has no time left') {
+      // Enough time for a child (2 min) when the run starts, not when the refresh it waits for ends.
+      _setRepairRefreshWaitForTests(null);
+      setTimeout(() => void refreshEnds(engine, f.sourceId), 1_500);
+      await runPhaseSynthesize(engine, { ...f.opts, deadlineAtMs: Date.now() + CYCLE_DEADLINE_RESERVE_MS + 121_000 });
+      expect((await engine.executeRaw("SELECT 1 FROM persistence_worktree_refreshes WHERE state<>'completed' AND $1=ANY(source_ids)", [f.sourceId])).length).toBe(0);
+    } else {
+      const queueName = `dream-inline-died-${f.sourceId}`;
+      await releaseHeldSynthesis(engine, [(await jobs(f))[0]!.id], { queueName, ownerJobId: null, ownerToken: 'gone', leaseMs: -60_000 });
+      expect(await new MinionQueue(engine).claim('gone', 1, queueName, ['subagent'])).toBeTruthy();
+      await engine.executeRaw("UPDATE minion_jobs SET lock_until=now()-interval '1 hour',updated_at=now()-interval '1 hour' WHERE queue=$1", [queueName]);
+      await new MinionQueue(engine).reconcileOrphanedPrivateQueues({ reason: 'startup recovery' });
+    }
+    expect({ paid: paid.calls, jobs: (await jobs(f)).map(job => job.status) }).toEqual({ paid: 1, jobs: ['paused'] });
+    expect((await runPhaseSynthesize(engine, f.opts)).status).toBe('ok');
+    expect({ paid: paid.calls, jobs: (await jobs(f)).map(job => job.status), pages: await pages(f) }).toEqual({ paid: 1, jobs: ['completed'], pages: 2 });
+  }), 60_000);
 
   test('an explicit run finishes only its own held transcripts', () => fixture(async f => {
     const { opts } = await corpus(f, ['2026-09-21-first.txt']);
