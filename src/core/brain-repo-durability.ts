@@ -508,6 +508,7 @@ export function patchManagedDurabilityBlock(repoPath: string, sourceId: string, 
 /** Patch the active resolver file with the managed block (idempotent). */
 function patchResolverFile(repoPath: string, dryRun: boolean, managed?: { sourceId: string }): { status: StepStatus; detail: string } {
   const existing = findResolverFile(repoPath);
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- repoPath is the operator's own checkout and the name is a literal
   const target = existing ?? join(repoPath, RESOLVER_FILENAMES[1]); // default AGENTS.md
   const block = renderManagedBlock(repoPath, managed);
   const name = relative(repoPath, target) || target;
