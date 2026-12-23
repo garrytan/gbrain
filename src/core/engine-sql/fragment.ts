@@ -74,8 +74,8 @@ export function sqlFragment(template: TemplateStringsArray, ...args: unknown[]):
  * placeholders passes their values as `params` (`$1` is `params[0]`); the
  * render numbers them again where the text is spliced.
  */
-export function trustedSql(text: string): TrustedText;
 export function trustedSql(text: string, params: readonly unknown[]): SqlFragment;
+export function trustedSql(text: string): TrustedText;
 export function trustedSql(text: string, params?: readonly unknown[]): TrustedText | SqlFragment {
   if (!params) return { [TRUSTED]: text };
   const pieces = text.split(/\$(\d+)/);
