@@ -155,7 +155,6 @@ export const MAX_PENDING_FLOWS = 256;
 export const MAX_PENDING_TICKETS = 256;
 export const DEFAULT_OAUTH_STATE_TTL_MS = 10 * 60_000;
 export const DEFAULT_COMPLETION_TICKET_TTL_MS = 60_000;
-export const UPLOADED_CLIENT_TTL_MS = 60 * 60_000;
 
 export interface PendingOAuthFlow {
   nonce: string;
@@ -174,13 +173,6 @@ export interface PendingOAuthFlow {
   createdAt: number;
   expiresAt: number;
   consumed: boolean;
-}
-
-/** A client file the owner sent, kept in memory until a sign-in with it succeeds. */
-export interface UploadedClient {
-  record: ProviderClientRecord;
-  redirectUris: string[];
-  expiresAt: number;
 }
 
 export interface PendingCompletionTicket {

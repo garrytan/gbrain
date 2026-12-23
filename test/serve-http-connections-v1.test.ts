@@ -756,6 +756,8 @@ describe('POST /admin/api/v1/connections/:id/client: the owner\'s own Google cli
     expect(await clientOf({ redirect_uri: PAGE, client_id: NEW_ID })).toBe(NEW_ID);
     expect(await clientOf({ redirect_uri: PAGE, client_id: OLD_ID })).toBe(OLD_ID);
     expect(await clientOf({})).toBe('OAUTH_REDIRECT_NOT_REGISTERED');
+    expect((await signIn({ client_id: OLD_ID })).done.status).toBe(200);
+    expect(await clientOf({ redirect_uri: PAGE })).toBe(NEW_ID);
     h.advanceTime(60 * 60_000);
     expect(await clientOf({ redirect_uri: PAGE })).toBe(OLD_ID);
     expect(await clientOf({ redirect_uri: PAGE, client_id: NEW_ID })).toBe('OAUTH_CLIENT_NOT_CONFIGURED');

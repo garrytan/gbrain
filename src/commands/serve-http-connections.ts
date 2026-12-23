@@ -562,7 +562,7 @@ export function mountAdminConnections(
 
   app.post('/admin/api/v1/connections/:id/client', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'client', pathSuffix: 'client', allowEmpty: false, requireIdempotencyKey: false },
-      async ({ id, body, correlationId, secrets }) => service.saveClientFile(id, body, correlationId, secrets)));
+      async ({ id, body, correlationId, secrets }) => service.clientFiles.save(id, body, correlationId, secrets)));
 
   app.post('/admin/api/v1/connections/:id/oauth/start', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'oauth_start', pathSuffix: 'oauth/start', allowEmpty: true, requireIdempotencyKey: false },
