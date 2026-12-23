@@ -106,7 +106,7 @@ function cursorPath(sourceId: string, variant: CursorVariant, connKey?: string |
  *  - missing file (first run)
  *  - corrupt JSON / unexpected shape
  *  - timestamp parses but lands in the future (clock-skew sanity check). A paged position is a stored fact's save time
- *    on the brain host's clock, so it may be ahead of this one
+ *    on the brain host's clock, so it may be up to an hour ahead of this one
  * Each null-return path emits a stderr warn (except missing-file, which is
  * the normal first-run case).
  */
@@ -150,7 +150,7 @@ export function readCursor(sourceId: string, variant: CursorVariant = 'briefing'
     process.stderr.write(`[recall] cursor timestamp unparseable at ${path}; falling back to default window\n`);
     return null;
   }
-  if (ms > Date.now() + 60_000 && !pagedPoint(rec, ms)) {
+  if (ms > Date.now() + (pagedPoint(rec, ms) ? 3_600_000 : 60_000)) {
     process.stderr.write(`[recall] cursor timestamp is in the future at ${path}; falling back to default window\n`);
     return null;
   }

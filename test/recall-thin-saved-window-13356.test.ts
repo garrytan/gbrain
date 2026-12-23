@@ -273,6 +273,17 @@ for (const backend of testBackends()) describe(`thin-client recall (${backend})`
     expect((await recall('--since-last-run')).texts).toHaveLength(1);
   }, 60_000);
 
+  test('a fact saved while the host clock was far ahead does not hide the ones after it', async () => {
+    await recall('--since-last-run');
+    const [, late] = [await save(ALICE, 'alice note 1'), await save(ALICE, 'alice note 2')];
+    await engine.executeRaw(`UPDATE facts SET created_at = now() + interval '1 year' WHERE id = $1`, [late]);
+    expect((await recall('--since-last-run', '--limit', '2')).texts).toHaveLength(2);
+    await save(BOB, 'bob note');
+    const run = await recall('--since-last-run');
+    expect(run.texts).toContain('bob note');
+    expect(run.err).toContain('in the future');
+  }, 60_000);
+
   test('a save-time page reaches an agent whole, also when it is long', async () => {
     for (let i = 0; i < 40; i++) await save(ALICE, `alice note ${i} ${'details '.repeat(90)}`);
     const reply = await host({ since: new Date(Date.now() - DAY).toISOString(), since_by: 'saved' });
