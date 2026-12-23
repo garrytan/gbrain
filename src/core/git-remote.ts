@@ -415,7 +415,7 @@ export function isRepoTopLevel(path: string): boolean {
 function isRewriteOfSameRepo(rewritten: string, original: string): boolean {
   const repoPath = (path: string) => path.replace(/^\/+|\/+$/g, '').replace(/\.git$/, '');
   const { host, hostname, pathname } = new URL(original);
-  const sameSshHost = (name: string) => name === hostname || name === `ssh.${hostname}` || name.startsWith(`${hostname}-`) || !/[.:]/.test(name);
+  const sameSshHost = (name: string) => [hostname, `ssh.${hostname}`].includes(name.toLowerCase()) || !/[.:]/.test(name.startsWith(`${hostname}-`) ? name.slice(hostname.length) : name);
   const scp = rewritten.includes('://') ? null : /^(?:[^@/:\s]+@)?([^@/:\s]+):(.+)$/.exec(rewritten);
   if (scp) return sameSshHost(scp[1]!) && repoPath(scp[2]!) === repoPath(pathname);
   try {

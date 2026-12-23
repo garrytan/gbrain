@@ -116,6 +116,7 @@ describe('a Git rule that rewrites addresses', () => {
   for (const [what, base] of [
     ['another repository', 'ssh://git@github.com/mirror/'], ['plain http', 'http://github.com/'], ['an internal address', 'https://127.0.0.1/'],
     ['another https host', 'https://gitlab.example/'], ['another SSH host', 'ssh://git@gitlab.example/'], ['another SSH host in the short form', 'git@gitlab.example:'],
+    ['a host that only starts with the same name', 'git@github.com-work.example:'],
   ]) {
     test(`a rule that leads to ${what} is refused, and the message names the rule`, async () => {
       rewriteGithubTo(base);
@@ -125,7 +126,7 @@ describe('a Git rule that rewrites addresses', () => {
     });
   }
 
-  for (const base of ['git@github.com:', 'git@github-work:', 'git@github.com-work:', 'ssh://git@ssh.github.com:443/']) {
+  for (const base of ['git@github.com:', 'git@github-work:', 'git@github.com-work:', 'git@GitHub.com:', 'ssh://git@ssh.github.com:443/']) {
     test(`a rule that leads to ${base} is accepted`, async () => {
       rewriteGithubTo(base);
       expect(await withEnv(env(), async () => validateRepoState(clone, REMOTE))).toBe('healthy');
