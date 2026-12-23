@@ -417,7 +417,7 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
       test('an intent that never committed publishes, named unverified, as PGLite does', async () => {
         const { archive } = await withMirror(s => [intent(PURGE, s)]);
         const into = fresh('restored');
-        const result = await restoreBackup({ archive, into, addon }) as { purge_replay: { state: string; replays: Array<{ request: string }> }; reconnect_required: string[] };
+        const result = await restoreBackup({ archive, into, addon, confirmRecord: async () => true }) as { purge_replay: { state: string; replays: Array<{ request: string }> }; reconnect_required: string[] };
         expect(result.purge_replay).toMatchObject({ state: 'unverified', replays: [{ request: PURGE }] });
         expect(result.reconnect_required.join('\n')).toContain('never confirmed committed');
       });
@@ -429,13 +429,21 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
         const result = await restoreBackup({ archive: gone.archive, into: fresh('restored'), addon }) as { purge_replay: { state: string } };
         expect(result.purge_replay.state).toBe('unavailable');
         const other = await withMirror(s => [{ ...intent(PURGE, s), source_incarnation: '00000000-0000-4000-8000-000000000000' }, { kind: 'committed', request: PURGE }]);
-        expect((await restoreBackup({ archive: other.archive, into: fresh('restored'), addon }) as { purge_replay: { state: string } }).purge_replay.state).toBe('none');
+        expect((await restoreBackup({ archive: other.archive, into: fresh('restored'), addon, confirmRecord: async () => true }) as { purge_replay: { state: string } }).purge_replay.state).toBe('none');
+      });
+      test('nothing is published while a record that names a purge may be an older copy, until the owner says it is not', async () => {
+        const { archive } = await withMirror(s => [{ ...intent(PURGE, s), source_incarnation: '00000000-0000-4000-8000-000000000000' }, { kind: 'committed', request: PURGE }]);
+        const { into, error } = await refusal(archive);
+        expect(error).toMatchObject({ code: 'restore_step_unsupported', reason: 'purge_record_open' });
+        expect(existsSync(join(into, '.gbrain'))).toBe(false);
+        const { purge_replay } = await restoreBackup({ archive, into: fresh('restored'), addon, confirmRecord: async () => true }) as { purge_replay: PurgeReplayResult };
+        expect(purge_replay).toMatchObject({ state: 'none', record_confirmed: true });
       });
       test('a record that lost its last purge restores as incomplete and names it; with no record and no sign of one, the restore warns', async () => {
         const named = async (last: string | null) => {
           const { root, archive } = await withMirror(() => null), into = fresh('restored');
           if (last) writeFileSync(join(root, '.gbrain', PURGE_LAST_FILE), marker([last]));
-          const { purge_replay, reconnect_required } = await restoreBackup({ archive, into, addon }) as { purge_replay: PurgeReplayResult; reconnect_required: string[] };
+          const { purge_replay, reconnect_required } = await restoreBackup({ archive, into, addon, confirmRecord: async () => true }) as { purge_replay: PurgeReplayResult; reconnect_required: string[] };
           expect(JSON.parse(readFileSync(join(into, '.gbrain', PURGE_LAST_FILE), 'utf8')).request).toBeNull();
           return { purge_replay, exit: purgeReplayExitCode(purge_replay), said: reconnect_required.join('\n') };
         };

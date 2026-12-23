@@ -168,7 +168,7 @@ for (const kind of testBackends()) {
         if (record !== null) writeFileSync(path, record);
         if (count !== null) writeFileSync(join(home, PURGE_LAST_FILE), count);
         const read = readPurgeRecord(path);
-        return { path, replay: await replayPurges(on, { lines: read.lines, record: read, archivedAt: at, apply }) };
+        return { path, replay: await replayPurges(on, { lines: read.lines, record: read, archivedAt: at, apply, confirmed: count !== null }) };
       };
       const uncut = (await replayOf(text, marker)).replay;
       expect(report(uncut)).toEqual({ state: 'complete', exit: 0 });
