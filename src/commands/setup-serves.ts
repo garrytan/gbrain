@@ -79,11 +79,11 @@ function isScript(path: string | null): boolean {
  * A one-person brain's own agent: the owner this run ties the harness entry to, so the agent reads what is marked private.
  * `name`: the brain has no owner yet, so setup names this one. `ask`: what the entry would read from now on and doesn't
  * today; the user says yes first (--as-owner). Null leaves the entry as it is: several people, an owner nobody recorded,
- * a harness here that several people talk to, a plugin's entry, --no-stdio-member, or a brain that couldn't be read.
+ * a harness here that several people talk to, a plugin's entry, a user who said no (--no-stdio-member, now or in an earlier run), or a brain that couldn't be read.
  */
 export interface SoloOwner { member: string; name: boolean; ask: { pages: number; facts: number } | null }
-export function soloOwner(flags: ServesFlags & { noStdioMember?: boolean; asOwner?: boolean }, status: ServesStatus | null, hasBrain: boolean, entry: EntryBinding, shared: boolean): SoloOwner | null {
-  if (flags.serves === 'several' || flags.noStdioMember || entry.member || shared || (hasBrain && !status)) return null;
+export function soloOwner(flags: ServesFlags & { asOwner?: boolean }, declined: boolean, status: ServesStatus | null, hasBrain: boolean, entry: EntryBinding, shared: boolean): SoloOwner | null {
+  if (flags.serves === 'several' || declined || entry.member || shared || (hasBrain && !status)) return null;
   const member = status?.owner ?? loginOwnerId();
   if (!member || (status && (status.serves !== 'one' || status.stdio_member || (!status.owner && (status.owner_inactive || status.enabled_members.some(m => m !== member)))))) return null;
   const only = status ? status.owner_only ?? null : { pages: 0, facts: 0 };
@@ -108,7 +108,7 @@ export function soloOwnerAsk(harness: string, label: string, solo: SoloOwner): N
     why: `This brain keeps ${what} private, and this ${label} connection can't read them. It could once it belongs to the brain's owner, ${solo.member}. Setup changed nothing about that.`,
     user_message: `Your brain has ${what} that only you can read. ${label} can't read them today. Should it, from now on? It would then also find again what it marks private itself. If you kept something private from your own agent, say no.`,
     fix: { ask_user: true, argv: ['gbrain', 'setup', harness, '--as-owner'], consent: [], actor: 'user', requires_exclusive: false,
-      why: `Ties only this ${label} entry to ${solo.member}, so its sessions read what is private. gbrain setup ${harness} --no-stdio-member leaves it as it is, without this question.` } };
+      why: `Ties only this ${label} entry to ${solo.member}, so its sessions read what is private. gbrain setup ${harness} --no-stdio-member leaves it as it is, and setup doesn't ask again.` } };
 }
 
 export interface ProofLine { member: string; own: number; leaked: string[] }

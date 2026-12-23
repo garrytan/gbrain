@@ -469,7 +469,9 @@ function resolveConsent(flags: SetupFlags, prior: { consent: SetupConsent } | nu
   }
   const providers: SetupConsent['providers'] = flags.providers !== undefined ? { value: flags.providers ? 'accepted' : 'declined', source: 'flag' }
     : prior ? { value: prior.consent.providers.value, source: 'prior' } : { value: 'declined', source: 'default' };
-  return { wiring_scope: wiring, capture, providers };
+  const privateReads: SetupConsent['private_reads'] = flags.noStdioMember ? { value: 'declined', source: 'flag' }
+    : prior?.consent.private_reads && !flags.asOwner && flags.stdioMember === undefined ? { value: 'declined', source: 'prior' } : undefined;
+  return { wiring_scope: wiring, capture, providers, ...(privateReads ? { private_reads: privateReads } : {}) };
 }
 
 function hookEvents<E extends string>(consent: SetupConsent, harness: SetupHarnessId): E[] {
@@ -662,7 +664,8 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     const unbound = householdTieRefusal(flags, servesPlan, binding, !!pluginOwner, tie, 'claude-code');
     if (unbound) return refuse(unbound, out);
     if (tie) { binding = { member: tie, previous: binding.previous }; plan = { ...plan, stdioMember: tie }; found = inspectClaudeSetup(plan); target.stdio_member = tie; say(out, `note: ${tieNote(tie)}`); }
-    const solo = tie ? null : soloOwner(flags, servesPlan.status, !!cfg, binding, !!pluginOwner || !!sharedStdioHarness() || claudeCodeChannelPlugins().length > 0);
+    const solo = tie ? null : soloOwner(flags, !!consent.private_reads, servesPlan.status, !!cfg, binding, !!pluginOwner || !!sharedStdioHarness() || claudeCodeChannelPlugins().length > 0);
+    if (flags.asOwner && !solo && !binding.member) return refuse(asOwnerRefusal('claude-code', !!pluginOwner || !!sharedStdioHarness() || claudeCodeChannelPlugins().length > 0), out);
     const soloTied = !!solo && !solo.ask && (!cfg || flags.dryRun || !solo.name || soloNamed(launcher, solo.member, out));
     if (solo && soloTied) {
       const pin = brainId ?? pinSetupBrain(prior?.brain_id, true);
@@ -954,7 +957,8 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     const unbound = householdTieRefusal(flags, servesPlan, binding, !!pluginOwner, tie, 'codex');
     if (unbound) return refuse(unbound, out);
     if (tie) { binding = { member: tie, previous: binding.previous }; plan = { ...plan, stdioMember: tie }; found = inspectCodexSetup(plan); target.stdio_member = tie; say(out, `note: ${tieNote(tie)}`); }
-    const solo = tie ? null : soloOwner(flags, servesPlan.status, !!cfg, binding, !!pluginOwner || !!sharedStdioHarness());
+    const solo = tie ? null : soloOwner(flags, !!consent.private_reads, servesPlan.status, !!cfg, binding, !!pluginOwner || !!sharedStdioHarness());
+    if (flags.asOwner && !solo && !binding.member) return refuse(asOwnerRefusal('codex', !!pluginOwner || !!sharedStdioHarness()), out);
     const soloTied = !!solo && !solo.ask && (!cfg || flags.dryRun || !solo.name || soloNamed(launcher, solo.member, out));
     if (solo && soloTied) {
       const pin = brainId ?? pinSetupBrain(prior?.brain_id, true);
@@ -1126,6 +1130,15 @@ function householdTieRefusal(flags: SetupFlags, plan: ServesPlan, entry: EntryBi
   return opError('setup_household_unbound', `The household template sets this brain to serve several people, and ${why}; the owner's own agent would then read none of the household records. Nothing was written.`,
     shared ? `Give the owner a key over HTTP instead (gbrain auth create <name> --member <owner>); or run gbrain setup ${harness} --shape household --household-members none for the owner alone.`
       : `Drop --no-stdio-member, or run gbrain setup ${harness} --shape household --household-members none for the owner alone.`);
+}
+
+/** --as-owner where setup ties nothing by itself: say why instead of leaving the entry as it was without a word. */
+function asOwnerRefusal(harness: SetupHarnessId, shared: boolean): OperationError {
+  return shared
+    ? opError('invalid_params', `--as-owner refused: OpenClaw, Hermes, a chat channel or a gbrain plugin runs here, so other people may talk to this ${harness} connection, or setup doesn't write it; nothing was written.`,
+      `Run gbrain setup ${harness} without --as-owner. Private pages stay readable with the gbrain command on this computer.`)
+    : opError('invalid_params', `--as-owner refused: this brain has other members, no owner setup could name, or couldn't be read; nothing was written.`,
+      `Name the owner and tie this connection to them: gbrain access owner set <you>, then gbrain setup ${harness} --stdio-member <you>. gbrain access serves shows who is on this brain.`);
 }
 
 const soloNote = (owner: string): string => `this connection reads as you, the brain's owner (${owner}), so your agent finds what is marked private; --no-stdio-member leaves it bound to nobody`;

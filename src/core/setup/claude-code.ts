@@ -52,6 +52,8 @@ export interface SetupConsent {
   wiring_scope: Decision<{ scope: WiringScope; hooks: 'read-context' | 'none' }>;
   capture: Decision<'accepted' | 'declined'>;
   providers: Decision<'accepted' | 'declined'>;
+  /** --no-stdio-member: no, this agent doesn't read what the brain keeps private. Kept for later runs until --as-owner or --stdio-member. */
+  private_reads?: Decision<'declined'>;
 }
 
 type HookHashes = Partial<Record<ClaudeHookEvent, string>>;
@@ -225,7 +227,7 @@ export function desiredHookHashes(plan: ClaudeSetupPlan): HookHashes {
   return out;
 }
 
-const consentValues = (c: SetupConsent): string => JSON.stringify([c.wiring_scope.value.scope, c.wiring_scope.value.hooks, c.capture.value, c.providers.value]);
+const consentValues = (c: SetupConsent): string => JSON.stringify([c.wiring_scope.value.scope, c.wiring_scope.value.hooks, c.capture.value, c.providers.value, c.private_reads?.value]);
 
 const values = (h: HookHashes | undefined): string[] => Object.values(h ?? {}).filter((v): v is string => typeof v === 'string');
 

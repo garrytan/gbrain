@@ -27,8 +27,7 @@ const owner = async (b: Box) => JSON.parse((await gbrain(b, ['access', 'serves',
 const init = async (b: Box) => expect((await gbrain(b, ['init', '--pglite', '--no-embedding', '--json'])).exitCode).toBe(0);
 
 /** get_page through the MCP entry setup wrote, as the harness starts it. */
-async function readThroughEntry(b: Box, slug: string): Promise<string> {
-  const e = entry(b);
+async function readThroughEntry(b: Box, slug: string, e = entry(b)): Promise<string> {
   const client = new Client({ name: 'test', version: '1' });
   await client.connect(new StdioClientTransport({ command: e.command, args: e.args, stderr: 'ignore',
     env: { PATH: process.env.PATH!, HOME: b.home, GBRAIN_HOME: b.home, OPENCLAW_STATE_DIR: join(b.root, 'openclaw-state'), HERMES_HOME: join(b.root, 'hermes') } }));
@@ -82,6 +81,25 @@ describe('gbrain setup on a brain one person uses', () => {
     expect(await owner(b)).toBe(me);
   }, 360_000);
 
+  test('a first other person joins later: the owner\'s entry still reads private pages, every connection that names nobody or them does not', async () => {
+    const b = box();
+    await init(b);
+    await put(b, 'notes/plan');
+    await setup(b, ['claude-code', '--no-stdio-member', '--json']);
+    const unbound = entry(b);
+    expect((await setup(b, ['claude-code', '--as-owner', '--json'])).exitCode).toBe(0);
+    await put(b, 'notes/health', 'private');
+    expect(await readThroughEntry(b, 'notes/health', unbound)).not.toContain('Harbor notes.');
+    expect((await gbrain(b, ['access', 'member', 'add', 'ben-example'])).exitCode).toBe(0);
+    expect(await readThroughEntry(b, 'notes/health')).toContain('Harbor notes.');
+    expect(await readThroughEntry(b, 'notes/health', unbound)).not.toContain('Harbor notes.');
+    const asBen = { ...unbound, args: [...unbound.args, '--stdio-member', 'ben-example'] };
+    expect(await readThroughEntry(b, 'notes/health', asBen)).not.toContain('Harbor notes.');
+    expect(await readThroughEntry(b, 'notes/plan', asBen)).toContain('Harbor notes.');
+    expect((await setup(b, ['claude-code', '--json'])).exitCode).toBe(0);
+    expect(entryArgs(b).slice(-2)).toEqual(TIED);
+  }, 360_000);
+
   test('never by itself where OpenClaw is installed, with --no-stdio-member, or with another member on the brain', async () => {
     const b = box();
     await init(b);
@@ -90,8 +108,14 @@ describe('gbrain setup on a brain one person uses', () => {
       expect(entryArgs(b)).not.toContain('--stdio-member');
       expect(await owner(b)).toBeNull();
     }
-    expect((await gbrain(b, ['access', 'member', 'add', 'ben-example'])).exitCode).toBe(0);
     expect((await setup(b, ['claude-code'])).exitCode).toBe(0);
+    expect(entryArgs(b)).not.toContain('--stdio-member');
+    expect(await owner(b)).toBeNull();
+    expect((await gbrain(b, ['access', 'member', 'add', 'ben-example'])).exitCode).toBe(0);
+    const refused = await setup(b, ['claude-code', '--as-owner', '--json']);
+    expect({ code: refused.exitCode === 0, error: refused.doc.code }).toEqual({ code: false, error: 'invalid_params' });
+    expect((await setup(b, ['codex'])).exitCode).toBe(0);
+    expect(readFileSync(join(b.home, '.codex', 'config.toml'), 'utf8')).not.toContain('--stdio-member');
     expect(entryArgs(b)).not.toContain('--stdio-member');
     expect(await owner(b)).toBeNull();
   }, 360_000);
@@ -100,17 +124,17 @@ describe('gbrain setup on a brain one person uses', () => {
     const unbound = { member: null, previous: null };
     const flags = { dryRun: false };
     const status = (s: Partial<ServesStatus>): ServesStatus => ({ serves: 'one', from: 'members', enabled_members: [], since: null, owner: null, stdio_member: null, owner_only: { pages: 0, facts: 0 }, ...s });
-    expect(soloOwner(flags, null, false, unbound, false)).toEqual({ member: me, name: true, ask: null });
-    expect(soloOwner(flags, null, true, unbound, false)).toBeNull();
-    expect(soloOwner(flags, status({ owner_only: undefined }), true, unbound, false)).toBeNull();
-    expect(soloOwner(flags, status({ owner: 'alice-example', enabled_members: ['alice-example'] }), true, unbound, false)).toEqual({ member: 'alice-example', name: false, ask: null });
-    expect(soloOwner(flags, status({ owner_only: { pages: 0, facts: 1 } }), true, unbound, false)?.ask).toEqual({ pages: 0, facts: 1 });
-    expect(soloOwner({ ...flags, asOwner: true }, status({ owner_only: { pages: 3, facts: 1 } }), true, unbound, false)?.ask).toBeNull();
+    expect(soloOwner(flags, false, null, false, unbound, false)).toEqual({ member: me, name: true, ask: null });
+    expect(soloOwner(flags, false, null, true, unbound, false)).toBeNull();
+    expect(soloOwner(flags, false, status({ owner_only: undefined }), true, unbound, false)).toBeNull();
+    expect(soloOwner(flags, false, status({ owner: 'alice-example', enabled_members: ['alice-example'] }), true, unbound, false)).toEqual({ member: 'alice-example', name: false, ask: null });
+    expect(soloOwner(flags, false, status({ owner_only: { pages: 0, facts: 1 } }), true, unbound, false)?.ask).toEqual({ pages: 0, facts: 1 });
+    expect(soloOwner({ ...flags, asOwner: true }, false, status({ owner_only: { pages: 3, facts: 1 } }), true, unbound, false)?.ask).toBeNull();
     for (const s of [{ enabled_members: ['ben-example'] }, { owner_inactive: true as const }, { serves: 'several' as const, enabled_members: [me, 'ben-example'], owner: me }, { stdio_member: 'ben-example' }]) {
-      expect(soloOwner({ ...flags, asOwner: true }, status(s), true, unbound, false)).toBeNull();
+      expect(soloOwner({ ...flags, asOwner: true }, false, status(s), true, unbound, false)).toBeNull();
     }
-    expect(soloOwner(flags, status({}), true, unbound, true)).toBeNull();
-    expect(soloOwner({ ...flags, noStdioMember: true }, status({}), true, unbound, false)).toBeNull();
-    expect(soloOwner(flags, status({}), true, { member: 'alice-example', previous: 'alice-example' }, false)).toBeNull();
+    expect(soloOwner(flags, false, status({}), true, unbound, true)).toBeNull();
+    expect(soloOwner(flags, true, status({}), true, unbound, false)).toBeNull();
+    expect(soloOwner(flags, false, status({}), true, { member: 'alice-example', previous: 'alice-example' }, false)).toBeNull();
   });
 });
