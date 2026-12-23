@@ -114,6 +114,18 @@ describe('a Gemini CLI chat that compressed itself', () => {
     expect(await turns([...live(early), ...compression, ...live(next), { $rewindTo: 's1' }, ...live([later])])).toEqual(said([...early.slice(0, 4), later]));
   });
 
+  test('a tool call that says nothing yet is not taken for the summary of an earlier compression, so what it says later stays', async () => {
+    const again = swap(['s1', 'a1', 'c5', 'c6', 'n1', 'n2'], [summary('s2', 30), ack('a2', 30), say('d1', 30, 'user', 'Tell Bob.'), say('d2', 30, 'gemini', 'Bob knows.'), say('t1', 30, 'gemini', '')], 30);
+    const log = [...live(early), ...compression, ...live(next), ...again];
+    expect(await turns(log)).toEqual(said([...early, ...next]));
+    const answer = say('t1', 30, 'gemini', 'The deploy went through.');
+    for (const later of [answer, { $patch: { id: 't1', content: answer.content } }]) {
+      const session = await parse([...log, later, tick(31)]);
+      expect(session.messages.map(m => [m.timestamp, m.role, m.text])).toEqual(said([...early, ...next, answer]));
+      expect(session.filteredMessageIds ?? []).not.toContain(archiveMessageId({ role: 'assistant', timestamp: at(30), text: 'The deploy went through.' }));
+    }
+  });
+
   test('a rewind after a compression takes back what the user chose, also past the copy of a tool call or of two messages sent as one', async () => {
     const used = [{ id: 'm3c', timestamp: at(3), type: 'gemini', content: '', toolCalls: [{ id: 't1', name: 'read_file', status: 'success' }] },
       { id: 'm3r', timestamp: at(3), type: 'user', content: [{ functionResponse: { id: 't1', name: 'read_file', response: { output: 'owner: Alice' } } }] }];

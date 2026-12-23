@@ -565,7 +565,7 @@ class GeminiLog {
         continue;
       }
       const what = saidBy(news[i]);
-      const turn = turns.findLast((one) => free.has(one) && (one.what === what || one.whole === what));
+      const turn = what ? turns.findLast((one) => free.has(one) && (one.what === what || one.whole === what)) : undefined;
       if (!turn) continue;
       free.delete(turn);
       found.set(added[i]!, this.standIns.has(turn.id) ? null : turn.id);
