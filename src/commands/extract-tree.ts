@@ -366,7 +366,7 @@ async function loadFilePages(engine: Partial<Pick<BrainEngine, 'executeRaw'>>, s
 
 /** Whether the source's `source_path` values start at `dir`. A source inside a Git checkout records them from the Git root, unless it is pinned `source-root`. */
 async function recordsPathsFrom(engine: Partial<Pick<BrainEngine, 'executeRaw' | 'getConfig'>>, dir: string, opts: PreservedLinkTargetsOpts): Promise<boolean> {
-  if (opts.rowRoot !== undefined) return resolve(opts.rowRoot) === resolve(dir);
+  if (opts.rowRoot !== undefined) return relative(opts.rowRoot, dir) === '';
   if (!sourceGitScope(dir)?.length) return true;
   const sourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
   const mode = await readSlugRootMode(engine as BrainEngine, sourceId) ?? (sourceId === DEFAULT_SOURCE_ID ? await readSlugRootMode(engine as BrainEngine, undefined) : null);
