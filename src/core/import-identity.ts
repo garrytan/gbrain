@@ -3,11 +3,13 @@
  * slug collisions. Pure reads; the importer applies the decision.
  */
 
-import { existsSync, realpathSync } from 'fs';
+import { existsSync, lstatSync, realpathSync } from 'fs';
 import { basename, resolve, sep } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
+import { maintenanceBeliefTransaction } from './belief/writers.ts';
 import { classifyPreservedSourcePath } from './classic-file-holds.ts';
+import { bindOrigin } from './persistence/origin-guard.ts';
 import {
   classicDbOnlyVerdict,
   hasClassicDbOnlyConfig,
@@ -15,6 +17,7 @@ import {
   type ClassicDbOnlyScope,
 } from './persistence/source-storage.ts';
 import { slugifyPath } from './sync.ts';
+import { normalizeSlug } from './utils.ts';
 
 export interface ImportIdentityInput {
   sourceId: string;
@@ -69,15 +72,59 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
   const dupPage = await engine.getPage(dup.slug, { sourceId: input.sourceId });
   const dupFmId = (dupPage?.frontmatter as Record<string, unknown> | undefined)?.id;
   const sameExternalId = input.frontmatterId !== null && dupFmId === input.frontmatterId;
-  if (!sameExternalId) return { kind: 'shared_hash', dupSlug: dup.slug };
+  const dupSourcePath = dupPage?.source_path ?? null;
+  if (!sameExternalId) {
+    // #13034: a pure in-tier db_only -> db_only rename without frontmatter.id
+    // first seen by full sync or an amended commit has identical content_hash
+    // and an absent origin on disk. Moving the row in place preserves DB-only
+    // visibility labels instead of creating an unlabelled readable duplicate.
+    if (input.frontmatterId === null && (dupFmId === undefined || dupFmId === null)
+      && dupPage && dupPage.content_hash === input.hash && dupSourcePath !== null
+      && input.sourceRoot !== undefined && input.sourcePath !== undefined && dupSourcePath !== input.sourcePath
+      && await isInTierDbOnlyPureMove(engine, input.sourceId, dupPage, dupSourcePath, input.slug, input.sourceRoot, input.sourcePath, input.dbOnlyScope)) {
+      return { kind: 'move', dupSlug: dup.slug, dupSourcePath };
+    }
+    return { kind: 'shared_hash', dupSlug: dup.slug };
+  }
   const sameContent = dupPage?.content_hash === input.hash || (!!dupPage && dupPage.title === input.body.title
     && dupPage.compiled_truth === input.body.compiled_truth && (dupPage.timeline ?? '') === input.body.timeline);
-  const dupSourcePath = dupPage?.source_path ?? null;
   if (dupPage && dupSourcePath !== null && input.sourceRoot !== undefined && input.sourcePath !== undefined && dupSourcePath !== input.sourcePath
-    && await hasMoveEvidence(engine, input.sourceId, dupPage, dupSourcePath, input.sourceRoot, input.sourcePath, sameContent, input.body.title, input.dbOnlyScope)) {
+    && await hasMoveEvidence(engine, input.sourceId, dupPage, dupSourcePath, input.slug, input.sourceRoot, input.sourcePath, sameContent, input.body.title, input.dbOnlyScope)) {
     return { kind: 'move', dupSlug: dup.slug, dupSourcePath };
   }
   return sameContent ? { kind: 'duplicate', dupSlug: dup.slug } : { kind: 'shared_id', dupSlug: dup.slug };
+}
+
+function isOriginFileAbsent(filePath: string): boolean {
+  try {
+    lstatSync(filePath);
+    return false;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    return code === 'ENOENT' || code === 'ENOTDIR';
+  }
+}
+
+async function isInTierDbOnlyPureMove(
+  engine: BrainEngine,
+  sourceId: string,
+  dup: Page,
+  dupSourcePath: string,
+  destSlug: string,
+  sourceRoot: string,
+  sourcePath: string,
+  dbOnlyScope?: ClassicDbOnlyScope,
+): Promise<boolean> {
+  if (normalizeSlug(destSlug) === normalizeSlug(dup.slug)) return false;
+  const origin = await recordedOrigin(engine, sourceId, dup, dupSourcePath);
+  const incoming = pathUnderRoot(sourceRoot, sourcePath);
+  if (!origin || !incoming || !isOriginFileAbsent(origin.file)) return false;
+  if (canonicalPath(origin.root) !== canonicalPath(sourceRoot)) return false;
+  if (classifyPreservedSourcePath(origin.root, dupSourcePath)) return false;
+  const scope = await resolveSourceDbOnlyScope(engine, sourceId, origin.root, dbOnlyScope);
+  if (!scope || !hasClassicDbOnlyConfig(scope)) return false;
+  return classicDbOnlyVerdict(scope, dup.slug, { recordedPath: dupSourcePath }) === true
+    && classicDbOnlyVerdict(scope, destSlug, { recordedPath: sourcePath }) === true;
 }
 
 /**
@@ -93,17 +140,28 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
  *     and an origin that is gone, not hidden by a sparse checkout or a symlink (#12406).
  */
 async function hasMoveEvidence(engine: BrainEngine, sourceId: string, dup: Page, dupSourcePath: string,
-  sourceRoot: string, sourcePath: string, sameContent: boolean, title: string, dbOnlyScope?: ClassicDbOnlyScope): Promise<boolean> {
+  destSlug: string, sourceRoot: string, sourcePath: string, sameContent: boolean, title: string, dbOnlyScope?: ClassicDbOnlyScope): Promise<boolean> {
   const origin = await recordedOrigin(engine, sourceId, dup, dupSourcePath);
   const incoming = pathUnderRoot(sourceRoot, sourcePath);
   if (!origin || !incoming) return false;
   if (existsSync(origin.file)) return canonicalPath(origin.file) === canonicalPath(incoming);
+  if (!isOriginFileAbsent(origin.file)) return false;
   if (canonicalPath(origin.root) !== canonicalPath(sourceRoot)) return false;
   // #13034: an absent file under a declared storage.db_only or invalid-config
-  // directory is expected to be untracked/absent on disk and is never move evidence.
+  // directory is not move evidence onto a non-db_only path (or under an invalid
+  // config). Allow an in-tier db_only -> db_only move to a distinct canonical
+  // slug so DB-only privacy labels stay attached to the moved row.
   const scope = await resolveSourceDbOnlyScope(engine, sourceId, origin.root, dbOnlyScope);
-  if (scope && hasClassicDbOnlyConfig(scope) && classicDbOnlyVerdict(scope, dup.slug, { recordedPath: dupSourcePath }) !== false) {
-    return false;
+  if (scope && hasClassicDbOnlyConfig(scope)) {
+    const originVerdict = classicDbOnlyVerdict(scope, dup.slug, { recordedPath: dupSourcePath });
+    if (originVerdict !== false) {
+      const destVerdict = originVerdict === true
+        ? classicDbOnlyVerdict(scope, destSlug, { recordedPath: sourcePath })
+        : false;
+      if (!(originVerdict === true && destVerdict === true && normalizeSlug(destSlug) !== normalizeSlug(dup.slug))) {
+        return false;
+      }
+    }
   }
   if (sameContent) return true;
   return (basename(dupSourcePath) === basename(sourcePath) || dup.title === title) && !classifyPreservedSourcePath(origin.root, dupSourcePath);
@@ -208,6 +266,42 @@ export async function protectedDbOnlySlugCollisionOwner(
   const scope = await resolveSourceDbOnlyScope(engine, sourceId, sourceRoot, dbOnlyScope);
   if (!scope || !hasClassicDbOnlyConfig(scope)) return null;
   return classicDbOnlyVerdict(scope, existing.slug, { recordedPath: owner }) !== false ? owner : null;
+}
+
+export async function skipOnProtectedDbOnlySlugCollision(
+  engine: Pick<BrainEngine, 'getSource' | 'getConfig'>,
+  sourceId: string,
+  existing: Pick<Page, 'slug' | 'source_path' | 'deleted_at'> | null,
+  slug: string,
+  sourceRoot: string | undefined,
+  sourcePath: string | undefined,
+  dbOnlyScope?: ClassicDbOnlyScope,
+): Promise<{ slug: string; status: 'skipped'; chunks: 0; skip_reason: 'slug_collision' } | null> {
+  const owner = await protectedDbOnlySlugCollisionOwner(engine, sourceId, existing, sourceRoot, sourcePath, dbOnlyScope);
+  if (!owner) return null;
+  process.stderr.write(
+    `[import] slug collision: ${sourcePath} and ${owner} both map to ${slug} ` +
+    `in source ${sourceId}; keeping ${owner}. Rename one file to import both.\n`
+  );
+  return { slug, status: 'skipped', chunks: 0, skip_reason: 'slug_collision' };
+}
+
+export async function applyImportIdentityMove(
+  engine: BrainEngine,
+  input: { sourceId: string; fromSlug: string; toSlug: string; sourcePath?: string },
+): Promise<boolean> {
+  const moved = await maintenanceBeliefTransaction(
+    engine,
+    { sourceId: input.sourceId, slugs: [input.fromSlug, input.toSlug], op: 'import_move' },
+    async (tx) => {
+      const n = await tx.updateSlug(input.fromSlug, input.toSlug, { sourceId: input.sourceId });
+      if (n > 0 && input.sourcePath) {
+        await bindOrigin(tx, { sourceId: input.sourceId, slug: input.toSlug, sourcePath: input.sourcePath });
+      }
+      return n;
+    },
+  );
+  return moved > 0;
 }
 
 /**

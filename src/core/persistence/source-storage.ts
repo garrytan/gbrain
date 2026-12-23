@@ -352,9 +352,9 @@ function realpathOrResolved(dir: string): string {
 /**
  * Resolve the authoritative `ClassicDbOnlyScope` for a source. Honors an
  * explicit verified sync scope first, else the source's configured checkout
- * root (ignoring external rogue directories outside it, #11182), consulting
- * `fallbackRoot` only when it is inside the configured root or no configured
- * root exists.
+ * root (keeping destination-root authority for standalone imports from external
+ * or nested directories, #11182/#13034), falling back to `fallbackRoot` only
+ * when no configured root exists.
  */
 export async function resolveSourceDbOnlyScope(
   engine: Pick<BrainEngine, 'getSource' | 'getConfig'>,
@@ -368,15 +368,7 @@ export async function resolveSourceDbOnlyScope(
   if (!configuredRoot && sourceId === 'default' && typeof engine.getConfig === 'function') {
     configuredRoot = (await engine.getConfig('sync.repo_path')) || null;
   }
-  let scopeRoot = configuredRoot;
-  if (configuredRoot && fallbackRoot && existsSync(configuredRoot) && existsSync(fallbackRoot)) {
-    const cfgReal = realpathOrResolved(configuredRoot);
-    const fbReal = realpathOrResolved(fallbackRoot);
-    const rel = gitRelativePath(cfgReal, fbReal);
-    if (rel && !rel.startsWith('..')) scopeRoot = fbReal;
-  } else if (!scopeRoot) {
-    scopeRoot = fallbackRoot || null;
-  }
+  const scopeRoot = configuredRoot || fallbackRoot || null;
   if (!scopeRoot || !existsSync(scopeRoot)) return null;
   const syncScopeRoot = realpathOrResolved(scopeRoot);
   const gitContextRoot = realpathOrResolved(findGitRootDir(syncScopeRoot));

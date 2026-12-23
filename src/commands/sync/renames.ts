@@ -40,7 +40,8 @@ import type { SyncPlan, SyncRun, SyncProgress } from './sync-run.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import { recordFallbackRename } from '../../core/belief/identity.ts';
 import { markBeliefCommits } from '../../core/belief/append.ts';
-import { classicDbOnlyVerdict, destinationSlugOf, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, isWithinDbOnlyMove } from './db-only.ts';
+import { chainVacatedOrigins, classicDbOnlyVerdict, destinationSlugOf, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, isOriginAbsentOnDisk, isWithinDbOnlyMove, orderChainedRenames } from './db-only.ts';
+import { normalizeSlug } from '../../core/utils.ts';
 
 type RenamePlan = Pick<SyncPlan, 'opts' | 'company' | 'filtered' | 'manifest' | 'lastCommit' | 'pin' | 'gitContextRoot' | 'modePath' | 'syncImportRoot' | 'syncActivePack' | 'holds' | 'reasons' | 'dbOnlyScope'>;
 
@@ -51,6 +52,7 @@ type RenameContext = {
   fromSlugByPath: Map<string, string>;
   renameSentinelAlreadyOpen: (to: string) => boolean;
   noEmbed: boolean;
+  vacatedOrigins: ReadonlySet<string>;
 };
 
 /** The rename drain. Returns a partial result when the run aborts mid-drain. */
@@ -73,7 +75,7 @@ export async function runRenamesPhase(
   // only the upfront slug-resolve N+1 gets batched. The try/catch around
   // updateSlug for slug-doesn't-exist preserves verbatim.
   // v0.42.x (#1794): resume-filter renames on the destination path.
-  const renamesToDo = filtered.renamed.filter(r => !completed.has(r.to));
+  const renamesToDo = orderChainedRenames(filtered.renamed.filter(r => !completed.has(r.to)));
   if (renamesToDo.length > 0) {
     progress.start('sync.renames', renamesToDo.length);
     // v0.18.0+ multi-source: scope updateSlug so the rename only touches the
@@ -194,7 +196,8 @@ export async function runRenamesPhase(
       openRenameSentinels.has(renameSentinelPath(to));
 
 
-    const ctx: RenameContext = { renameOpts, slugLiveness, renameOldSlugs, fromSlugByPath, renameSentinelAlreadyOpen, noEmbed };
+    const vacatedOrigins = chainVacatedOrigins(renamesToDo, plan.syncImportRoot);
+    const ctx: RenameContext = { renameOpts, slugLiveness, renameOldSlugs, fromSlugByPath, renameSentinelAlreadyOpen, noEmbed, vacatedOrigins };
     for (const { from, to, identityHead } of renamesToDo) {
       const aborted = await applyRename(run, plan, ctx, progress, from, to, identityHead);
       if (aborted) return aborted;
@@ -284,11 +287,17 @@ async function applyRename(
   let originProtected = false;
   if (oldSlug !== undefined && !plan.company && hasClassicDbOnlyConfig(plan.dbOnlyScope)) {
     const verdict = classicDbOnlyVerdict(plan.dbOnlyScope, oldSlug, { recordedPath: from });
-    if (verdict !== false && !isWithinDbOnlyMove(verdict, oldSlug, plan.dbOnlyScope, to, syncImportRoot)) {
+    if (verdict !== false && !isWithinDbOnlyMove(verdict, oldSlug, plan.dbOnlyScope, to, syncImportRoot, from, syncImportRoot, ctx.vacatedOrigins.has(from))) {
       originProtected = true;
       emitClassicDbOnlyNotices(verdict === true ? [oldSlug] : [], verdict === 'unknown' ? [oldSlug] : []);
-      if (verdict === 'unknown') run.storageInvalidKeptPaths.add(from);
-      if (newSlug === oldSlug || destinationSlugOf(syncImportRoot, to) === oldSlug) {
+      if (verdict === 'unknown') {
+        run.storageInvalidKeptPaths.add(from);
+        if (isOriginAbsentOnDisk(syncImportRoot, from)) {
+          progress.tick(1, newSlug);
+          return undefined;
+        }
+      }
+      if (normalizeSlug(newSlug) === normalizeSlug(oldSlug) || destinationSlugOf(syncImportRoot, to) === normalizeSlug(oldSlug)) {
         serr(`\n  WARNING: skipped importing ${to} because it resolves to the same protected storage.db_only slug (${oldSlug}) as ${from}; keeping the canonical database page intact.`);
         progress.tick(1, newSlug);
         return undefined;

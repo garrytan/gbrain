@@ -31,7 +31,7 @@ import {
 } from './takes-write.ts';
 import { getWorktreeBinding, managedPersistenceEnabled } from './persistence/ownership.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from './write-through.ts';
-import { isDbOnly, loadStorageConfig } from './storage-config.ts';
+import { isDbOnlyOrUnresolved, loadStorageConfig } from './storage-config.ts';
 import { serializePageToMarkdown } from './markdown.ts';
 import { BudgetMeter, loadPricingOverrides } from './cycle/budget-meter.ts';
 import { parseTakesFence } from './takes-fence.ts';
@@ -165,9 +165,9 @@ async function databaseOnlyPage(engine: BrainEngine, slug: string, sourceId: str
   if (!target.ok) return false;
   try {
     const storage = loadStorageConfig(target.writeRoot);
-    return storage !== null && isDbOnly(slug, storage);
+    return isDbOnlyOrUnresolved(target.writeRoot, slug, storage);
   } catch {
-    return false;
+    return true;
   }
 }
 

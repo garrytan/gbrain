@@ -48,6 +48,12 @@ import { commitAndPush } from '../src/core/git/commit-push.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { classicDbOnlyVerdict } from '../src/commands/sync/db-only.ts';
+import { writeDreamPageFile } from '../src/core/cycle/derived-write-through.ts';
+import { importFromFile } from '../src/core/import-file.ts';
+import { protectedDbOnlySlugCollisionOwner } from '../src/core/import-identity.ts';
+import { readPageBodyPolicy } from '../src/core/page-body/limits.ts';
+import { isImportDbOnlySlug } from '../src/core/persistence/source-storage.ts';
+import { hasUnresolvedDbOnlyDeclaration, loadStorageConfig } from '../src/core/storage-config.ts';
 import { missingRecordedFilesEntry } from '../src/commands/doctor/checks/missing-recorded-files.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import type { Check } from '../src/commands/doctor.ts';
@@ -1784,6 +1790,386 @@ for (const backend of testBackends()) {
       const full = await runClassicSync(wipe.home, { repoPath: wipe.repo, sourceId: wipe.sourceId, full: true });
       expect(full.deleted).toBe(0);
       expect((await liveSlugs(engine, wipe.sourceId)).filter(s => s.startsWith('people/')).length).toBe(9);
+    }, 150_000);
+
+    test('Pass 4 F1 + B2 + M2: nested/quoted/glob/mapping db_only fails closed and trailing comma stays valid for writeDreamPageFile', async () => {
+      // B2: trailing comma in flow list must stay valid (master parity) and protect writeDreamPageFile.
+      const trailing = await makeClassicSource('p4-trailing-comma');
+      writeFileSync(join(trailing.repo, 'gbrain.yml'), 'storage:\n  db_only: [meetings/, people/,]\n');
+      writeMd(trailing.repo, 'people/alice-example.md', 'Alice Example');
+      commitAll(trailing.repo, 'seed trailing comma config');
+      await runClassicSync(trailing.home, { repoPath: trailing.repo, sourceId: trailing.sourceId });
+
+      const parsedTrailing = loadStorageConfig(trailing.repo);
+      expect(parsedTrailing?.db_only).toEqual(['meetings/', 'people/']);
+      expect(hasUnresolvedDbOnlyDeclaration(trailing.repo, parsedTrailing)).toBe(false);
+      await engine.putPage('meetings/z', {
+        type: 'meeting',
+        title: 'Private Z',
+        compiled_truth: 'PRIVATE DREAM BODY',
+        timeline: '',
+        frontmatter: { visibility: 'private' },
+      }, { sourceId: trailing.sourceId });
+      const dreamRes = await writeDreamPageFile(engine, trailing.repo, 'meetings/z', trailing.sourceId, {
+        nativeSourceId: trailing.sourceId,
+        markdown: '---\ntitle: Private Z\n---\nPRIVATE DREAM BODY\n',
+      });
+      expect(dreamRes).toEqual({ written: false, skipped: 'db_only' });
+      expect(existsSync(join(trailing.repo, 'meetings/z.md'))).toBe(false);
+
+      // F1 + M2 + B2 malformed: nested block list, quoted inline storage, multi-line flow storage, mapping item, glob item, unclosed quote
+      const badYamls = [
+        'storage:\n  db_only:\n    - - private/\n      - meetings/\n',
+        '"storage": {db_only: [private/]}\n',
+        'storage: {\n  db_tracked: [people/], db_only: [private/]\n}\n',
+        'storage:\n  db_only:\n    - dir: private/\n',
+        'storage:\n  db_only:\n    - private/**\n',
+        'storage:\n  db_only:\n    - "private/\n',
+      ];
+      for (const [idx, yml] of badYamls.entries()) {
+        const { sourceId, repo, home } = await makeClassicSource(`p4-bad-yml-${idx}`);
+        writeMd(repo, 'private/a.md', 'Private A');
+        writeMd(repo, 'people/alice-example.md', 'Alice Example');
+        commitAll(repo, 'seed bad yml');
+        await runClassicSync(home, { repoPath: repo, sourceId });
+
+        writeFileSync(join(repo, 'gbrain.yml'), yml);
+        expect(hasUnresolvedDbOnlyDeclaration(repo, loadStorageConfig(repo))).toBe(true);
+        // writeDreamPageFile must also fail closed on unresolved db_only declaration.
+        const dreamBad = await writeDreamPageFile(engine, repo, 'private/z', sourceId, {
+          nativeSourceId: sourceId,
+          markdown: '---\ntitle: Z\n---\nSECRET\n',
+        });
+        expect(dreamBad).toEqual({ written: false, skipped: 'db_only' });
+        expect(existsSync(join(repo, 'private/z.md'))).toBe(false);
+
+        git(repo, 'rm', '-q', 'private/a.md');
+        commitAll(repo, 'delete private/a under malformed yml');
+        const inc = await runClassicSync(home, { repoPath: repo, sourceId });
+        expect(inc.deleted).toBe(0);
+        expect(inc.storage_invalid_kept).toBe(1);
+        expect(await liveSlugs(engine, sourceId)).toEqual(['people/alice-example', 'private/a']);
+      }
+    }, 150_000);
+
+    test('Pass 4 F2: case-only rename with raw-case frontmatter slug (.md and .mdx) does not rebind or overwrite canonical db_only row', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('p4-case-rename');
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - media/x/\n');
+      const bodyA = 'Shared content body for case-only rename protection test A.\n'.repeat(6);
+      const bodyB = 'Shared content body for case-only held replay protection test B.\n'.repeat(6);
+      writeMd(repo, 'media/x/A.md', 'Alpha', 'slug: media/x/A', bodyA);
+      writeMd(repo, 'media/x/B.mdx', 'Beta', 'slug: media/x/B', bodyB);
+      writeMd(repo, 'people/alice-example.md', 'Alice Example');
+      git(repo, 'add', '-f', 'gbrain.yml', 'media/x/A.md', 'media/x/B.mdx', 'people/alice-example.md');
+      commitAll(repo, 'seed uppercase media/x files');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+
+      // Update DB canonical text + private label on both rows.
+      await engine.executeRaw(
+        `UPDATE pages SET compiled_truth = 'CANONICAL DB ALPHA', frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'media/x/a'`,
+        [sourceId],
+      );
+      await engine.executeRaw(
+        `UPDATE pages SET compiled_truth = 'CANONICAL DB BETA', frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'media/x/b'`,
+        [sourceId],
+      );
+
+      // Rename media/x/A.md -> media/x/a.md retaining slug: media/x/A and older body.
+      git(repo, 'mv', 'media/x/A.md', 'media/x/a.md');
+      commitAll(repo, 'case-only rename media/x/A.md -> media/x/a.md');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+
+      const rowsA = await engine.executeRaw<{ compiled_truth: string; source_path: string; vis: string | null }>(
+        `SELECT compiled_truth, source_path, frontmatter->>'visibility' AS vis FROM pages WHERE source_id = $1 AND slug = 'media/x/a' AND deleted_at IS NULL`,
+        [sourceId],
+      );
+      expect(rowsA.length).toBe(1);
+      expect(rowsA[0]!.compiled_truth).toBe('CANONICAL DB ALPHA');
+      expect(rowsA[0]!.source_path).toBe('media/x/A.md');
+      expect(rowsA[0]!.vis).toBe('private');
+
+      // Held rename replay with .mdx case-only destination: initially held by mismatched slug, then fixed to slug: media/x/B.
+      git(repo, 'mv', 'media/x/B.mdx', 'media/x/b.mdx');
+      writeMd(repo, 'media/x/b.mdx', 'Beta', 'slug: wrong/other', bodyB);
+      commitAll(repo, 'hold media/x/b.mdx rename via frontmatter slug conflict');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+
+      writeMd(repo, 'media/x/b.mdx', 'Beta', 'slug: media/x/B', bodyB);
+      commitAll(repo, 'fix media/x/b.mdx to raw-case frontmatter slug');
+      await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+
+      const rowsB = await engine.executeRaw<{ compiled_truth: string; source_path: string; vis: string | null }>(
+        `SELECT compiled_truth, source_path, frontmatter->>'visibility' AS vis FROM pages WHERE source_id = $1 AND slug = 'media/x/b' AND deleted_at IS NULL`,
+        [sourceId],
+      );
+      expect(rowsB.length).toBe(1);
+      expect(rowsB[0]!.compiled_truth).toBe('CANONICAL DB BETA');
+      expect(rowsB[0]!.source_path).toBe('media/x/B.mdx');
+      expect(rowsB[0]!.vis).toBe('private');
+    }, 150_000);
+
+    test('Pass 4 F3: standalone import from child directory inside configured source root keeps destination storage.db_only authority', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('p4-child-import');
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - media/x/\n');
+      writeMd(repo, 'media/x/a.md', 'Tracked A', '', 'Original A.');
+      writeMd(repo, 'media/x/Alias.md', 'Alias Page', '', 'Original Alias.');
+      git(repo, 'add', '-f', 'gbrain.yml', 'media/x/a.md', 'media/x/Alias.md');
+      commitAll(repo, 'seed destination repo');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+
+      // Mark media/x/a private with a managed takes fence; untrack media/x/Alias.md and mark private.
+      await engine.executeRaw(
+        `UPDATE pages SET compiled_truth = 'Original A.\n\n## Takes\n<!-- gbrain:takes:begin -->\n- Durable take\n<!-- gbrain:takes:end -->', frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'media/x/a'`,
+        [sourceId],
+      );
+      await engine.executeRaw(
+        `UPDATE pages SET compiled_truth = 'CANONICAL ALIAS DB', frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'media/x/alias'`,
+        [sourceId],
+      );
+      git(repo, 'rm', '-q', 'media/x/Alias.md');
+      commitAll(repo, 'remove Alias.md');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+
+      // Import from child directory <repo>/staging containing media/x/a.md and media/x/alias.md into the same source.
+      const stagingDir = join(repo, 'staging');
+      writeMd(stagingDir, 'media/x/a.md', 'Tracked A', '', 'Updated A from staging.');
+      writeMd(stagingDir, 'media/x/alias.md', 'Alias Page', '', 'STALE STAGING ALIAS');
+
+      expect(await isImportDbOnlySlug(engine, sourceId, 'media/x/a', stagingDir, 'media/x/a.md')).toBe(true);
+      const aliasPage = await engine.getPage('media/x/alias', { sourceId });
+      expect(await protectedDbOnlySlugCollisionOwner(engine, sourceId, aliasPage, stagingDir, 'media/x/alias.md')).toBe('media/x/Alias.md');
+
+      await importFromFile(engine, join(stagingDir, 'media/x/a.md'), 'media/x/a.md', { noEmbed: true, sourceId });
+      const resAlias = await importFromFile(engine, join(stagingDir, 'media/x/alias.md'), 'media/x/alias.md', { noEmbed: true, sourceId });
+      expect(resAlias.skip_reason).toBe('slug_collision');
+
+      const rowA = await engine.executeRaw<{ compiled_truth: string; vis: string | null }>(
+        `SELECT compiled_truth, frontmatter->>'visibility' AS vis FROM pages WHERE source_id = $1 AND slug = 'media/x/a' AND deleted_at IS NULL`,
+        [sourceId],
+      );
+      expect(rowA[0]!.vis).toBe('private');
+      expect(rowA[0]!.compiled_truth).toContain('<!-- gbrain:takes:begin -->');
+      const rowAlias = await engine.executeRaw<{ compiled_truth: string; vis: string | null; source_path: string }>(
+        `SELECT compiled_truth, frontmatter->>'visibility' AS vis, source_path FROM pages WHERE source_id = $1 AND slug = 'media/x/alias' AND deleted_at IS NULL`,
+        [sourceId],
+      );
+      expect(rowAlias[0]!.compiled_truth).toBe('CANONICAL ALIAS DB');
+      expect(rowAlias[0]!.vis).toBe('private');
+      expect(rowAlias[0]!.source_path).toBe('media/x/Alias.md');
+    }, 150_000);
+
+    test('Pass 4 B1 + F4 + L2: in-tier db_only moves on sync --full, amended commits, and chained renames keep visibility: private with zero public copies', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('p4-intier-full-chain');
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+      const bodyId = 'Private meeting with external frontmatter id for full sync and amend move test.\n'.repeat(5);
+      const bodyNoId = 'Private meeting without frontmatter id for first-seen full sync rename test.\n'.repeat(5);
+      const bodyP1 = 'Chained private meeting one content.\n'.repeat(5);
+      const bodyP2 = 'Chained private meeting two content.\n'.repeat(5);
+      writeMd(repo, 'meetings/a.md', 'With ID', 'id: move-id-1', bodyId);
+      writeMd(repo, 'meetings/old.md', 'No ID', '', bodyNoId);
+      writeMd(repo, 'meetings/p1.md', 'Chain One', '', bodyP1);
+      writeMd(repo, 'meetings/p2.md', 'Chain Two', '', bodyP2);
+      writeMd(repo, 'people/alice-example.md', 'Alice Example');
+      git(repo, 'add', '-f', 'gbrain.yml', 'meetings', 'people');
+      commitAll(repo, 'seed in-tier full/chain fixtures');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+
+      // Mark all 4 db_only rows private in DB only (not in markdown frontmatter).
+      await engine.executeRaw(
+        `UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug LIKE 'meetings/%'`,
+        [sourceId],
+      );
+
+      const remoteCtx = { engine, remote: true, localFederatedSourceIds: [sourceId] } as unknown as OperationContext;
+
+      // (a) B1: git mv with frontmatter.id + edit + amended commit -> sync --full must move in place keeping private.
+      git(repo, 'mv', 'meetings/a.md', 'meetings/b.md');
+      writeMd(repo, 'meetings/b.md', 'With ID', 'id: move-id-1', bodyId + '\nAmended edit.');
+      git(repo, 'add', '-f', 'meetings/b.md');
+      git(repo, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '--amend', '--no-edit');
+      await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+      expect(await liveSlugs(engine, sourceId)).not.toContain('meetings/a');
+      expect(await liveSlugs(engine, sourceId)).toContain('meetings/b');
+      await expect(operationsByName.get_page.handler(remoteCtx, { slug: 'meetings/b', source_id: sourceId })).rejects.toThrow('Page not found');
+
+      // Delayed B1 variant: pure identical git mv -> sync --full -> subsequent edit stays private single row.
+      git(repo, 'mv', 'meetings/b.md', 'meetings/c.md');
+      commitAll(repo, 'identical move meetings/b -> meetings/c');
+      await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+      writeMd(repo, 'meetings/c.md', 'With ID', 'id: move-id-1', bodyId + '\nAmended edit.\nSecond edit.');
+      commitAll(repo, 'edit meetings/c after identical full-sync move');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      expect(await liveSlugs(engine, sourceId)).not.toContain('meetings/b');
+      expect(await liveSlugs(engine, sourceId)).toContain('meetings/c');
+      await expect(operationsByName.get_page.handler(remoteCtx, { slug: 'meetings/c', source_id: sourceId })).rejects.toThrow('Page not found');
+
+      // (b) F4: pure rename WITHOUT frontmatter.id first observed by sync --full (before any incremental sync).
+      git(repo, 'mv', 'meetings/old.md', 'meetings/new.md');
+      commitAll(repo, 'pure rename without id');
+      await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+      expect(await liveSlugs(engine, sourceId)).not.toContain('meetings/old');
+      expect(await liveSlugs(engine, sourceId)).toContain('meetings/new');
+      await expect(operationsByName.get_page.handler(remoteCtx, { slug: 'meetings/new', source_id: sourceId })).rejects.toThrow('Page not found');
+
+      // (c) L2: chained rename inside db_only (p2 -> p3 and p1 -> p2 in one commit) keeps both private.
+      git(repo, 'mv', 'meetings/p2.md', 'meetings/p3.md');
+      git(repo, 'mv', 'meetings/p1.md', 'meetings/p2.md');
+      commitAll(repo, 'chained rename p2->p3 and p1->p2');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+      expect(await liveSlugs(engine, sourceId)).not.toContain('meetings/p1');
+      expect(await liveSlugs(engine, sourceId)).toContain('meetings/p2');
+      expect(await liveSlugs(engine, sourceId)).toContain('meetings/p3');
+      await expect(operationsByName.get_page.handler(remoteCtx, { slug: 'meetings/p2', source_id: sourceId })).rejects.toThrow('Page not found');
+      await expect(operationsByName.get_page.handler(remoteCtx, { slug: 'meetings/p3', source_id: sourceId })).rejects.toThrow('Page not found');
+    }, 150_000);
+
+    test('Pass 4 F5 + L1: paired untrack+copy inside db_only does not rekey still-present origin, and invalid-config rename holds destination without leaking private copy', async () => {
+      const { sourceId, repo, home } = await makeClassicSource('p4-untrack-and-invalid-mv');
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+      const copyBody = 'Identical body for paired untrack+copy inside same db_only tier.\n'.repeat(6);
+      const secretBody = 'Confidential note moved while gbrain.yml is temporarily invalid.\n'.repeat(6);
+      writeMd(repo, 'meetings/old.md', 'Old Stay', '', copyBody);
+      writeMd(repo, 'meetings/secret.md', 'Secret Move', '', secretBody);
+      writeMd(repo, 'people/alice-example.md', 'Alice Example');
+      git(repo, 'add', '-f', 'gbrain.yml', 'meetings', 'people');
+      commitAll(repo, 'seed F5 and L1 fixtures');
+      await runClassicSync(home, { repoPath: repo, sourceId });
+
+      await engine.executeRaw(
+        `UPDATE pages SET compiled_truth = 'CANONICAL OLD DB', frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/old'`,
+        [sourceId],
+      );
+      await engine.executeRaw(
+        `UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'meetings/secret'`,
+        [sourceId],
+      );
+
+      // F5: git rm --cached keeps meetings/old.md on disk + force-add identical meetings/copy.md in same tier.
+      git(repo, 'rm', '-q', '--cached', 'meetings/old.md');
+      writeMd(repo, 'meetings/copy.md', 'Old Stay', '', copyBody);
+      git(repo, 'add', '-f', 'meetings/copy.md');
+      git(repo, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'paired untrack + copy inside db_only');
+      expect(git(repo, 'diff', '--name-status', '-M', 'HEAD~1', 'HEAD')).toContain('R100\tmeetings/old.md\tmeetings/copy.md');
+      expect(existsSync(join(repo, 'meetings/old.md'))).toBe(true);
+      await runClassicSync(home, { repoPath: repo, sourceId });
+
+      const oldRows = await engine.executeRaw<{ compiled_truth: string; vis: string | null }>(
+        `SELECT compiled_truth, frontmatter->>'visibility' AS vis FROM pages WHERE source_id = $1 AND slug = 'meetings/old' AND deleted_at IS NULL`,
+        [sourceId],
+      );
+      expect(oldRows.length).toBe(1);
+      expect(oldRows[0]!.compiled_truth).toBe('CANONICAL OLD DB');
+      expect(oldRows[0]!.vis).toBe('private');
+
+      // L1: real git mv inside db_only while gbrain.yml is invalid MUST NOT publish an unlabelled copy.
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_tracked:\n    - meetings/\n  db_only:\n    - meetings/\n');
+      git(repo, 'mv', 'meetings/secret.md', 'meetings/moved-invalid.md');
+      git(repo, 'add', 'gbrain.yml');
+      git(repo, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'rename inside db_only while gbrain.yml is invalid');
+      const invRes = await runClassicSync(home, { repoPath: repo, sourceId });
+      expect(invRes.storage_invalid_kept).toBeGreaterThanOrEqual(1);
+      expect(await liveSlugs(engine, sourceId)).toContain('meetings/secret');
+      expect(await liveSlugs(engine, sourceId)).not.toContain('meetings/moved-invalid');
+
+      const remoteCtx = { engine, remote: true, localFederatedSourceIds: [sourceId] } as unknown as OperationContext;
+      await expect(operationsByName.get_page.handler(remoteCtx, { slug: 'meetings/moved-invalid', source_id: sourceId })).rejects.toThrow('Page not found');
+
+      // Fixing gbrain.yml and running full sync moves meetings/secret -> meetings/moved-invalid keeping private!
+      writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
+      git(repo, 'add', 'gbrain.yml');
+      git(repo, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'fix gbrain.yml');
+      await runClassicSync(home, { repoPath: repo, sourceId, full: true });
+      expect(await liveSlugs(engine, sourceId)).toContain('meetings/moved-invalid');
+      await expect(operationsByName.get_page.handler(remoteCtx, { slug: 'meetings/moved-invalid', source_id: sourceId })).rejects.toThrow('Page not found');
+    }, 150_000);
+
+    test('Pass 4 F6 + F7: flattened code aliases and >24MiB streamed Markdown respect protected db_only ownership and privacy', async () => {
+      // F6: flattened --strategy code alias colliding with untracked db_only code file.
+      const code = await makeClassicSource('p4-code-alias');
+      writeFileSync(join(code.repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - media/x/\n');
+      mkdirSync(join(code.repo, 'media/x'), { recursive: true });
+      writeFileSync(join(code.repo, 'media/x/a.ts'), 'export const canonicalSecret = 1;\n');
+      git(code.repo, 'add', '-f', 'gbrain.yml', 'media/x/a.ts');
+      commitAll(code.repo, 'seed db_only code file');
+      await runClassicSync(code.home, { repoPath: code.repo, sourceId: code.sourceId, strategy: 'code' });
+
+      git(code.repo, 'rm', '-q', 'media/x/a.ts');
+      writeFileSync(join(code.repo, 'media-x-a.ts'), 'export const spoofAlias = 2;\n');
+      git(code.repo, 'add', '-f', 'media-x-a.ts');
+      commitAll(code.repo, 'replace db_only code file with flattened alias');
+
+      await runClassicSync(code.home, { repoPath: code.repo, sourceId: code.sourceId, strategy: 'code' });
+      await runClassicSync(code.home, { repoPath: code.repo, sourceId: code.sourceId, strategy: 'code', full: true });
+
+      const codeRows = await engine.executeRaw<{ compiled_truth: string; source_path: string }>(
+        `SELECT compiled_truth, source_path FROM pages WHERE source_id = $1 AND slug = 'media-x-a-ts' AND deleted_at IS NULL`,
+        [code.sourceId],
+      );
+      expect(codeRows.length).toBe(1);
+      expect(codeRows[0]!.source_path).toBe('media/x/a.ts');
+      expect(codeRows[0]!.compiled_truth).toContain('canonicalSecret');
+
+      // Deleting the alias file must NOT delete the original db_only code page.
+      git(code.repo, 'rm', '-q', 'media-x-a.ts');
+      commitAll(code.repo, 'remove alias file');
+      await runClassicSync(code.home, { repoPath: code.repo, sourceId: code.sourceId, strategy: 'code' });
+      expect(await liveSlugs(engine, code.sourceId)).toContain('media-x-a-ts');
+
+      // F7: >24MiB streamed Markdown must hold db_only edits (preserving visibility: private) and skip protected aliases.
+      const prevSeg = await engine.getConfig('pages.segmented_storage');
+      await engine.setConfig('pages.segmented_storage', 'on');
+      try {
+        const big = await makeClassicSource('p4-streamed-md');
+        writeFileSync(join(big.repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - media/x/\n    - "Meeting Notes/"\n');
+        writeMd(big.repo, 'media/x/big.md', 'Big Private', '', 'Original private text.');
+        writeMd(big.repo, 'Meeting Notes/big-alias.md', 'Big Alias', '', 'Original alias text.');
+        git(big.repo, 'add', '-f', 'gbrain.yml', 'media/x/big.md', 'Meeting Notes/big-alias.md');
+        commitAll(big.repo, 'seed streamed db_only pages');
+        await runClassicSync(big.home, { repoPath: big.repo, sourceId: big.sourceId });
+
+        await engine.executeRaw(
+          `UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug IN ('media/x/big', 'meeting-notes/big-alias')`,
+          [big.sourceId],
+        );
+        git(big.repo, 'rm', '-q', 'Meeting Notes/big-alias.md');
+        commitAll(big.repo, 'remove Meeting Notes/big-alias.md');
+        await runClassicSync(big.home, { repoPath: big.repo, sourceId: big.sourceId });
+
+        const policy = await readPageBodyPolicy(engine);
+        expect(policy.segmented).toBe(true);
+        const hugePad = 'Valid markdown paragraph text for streamed import guard verification.\n\n'.repeat(380_000);
+        writeFileSync(join(big.repo, 'media/x/big.md'), `---\ntitle: Big Private\n---\n${hugePad}`);
+        mkdirSync(join(big.repo, 'meeting-notes'), { recursive: true });
+        writeFileSync(join(big.repo, 'meeting-notes/big-alias.md'), `---\ntitle: Big Alias\n---\n${hugePad}`);
+
+        const bigEditRes = await importFromFile(engine, join(big.repo, 'media/x/big.md'), 'media/x/big.md', {
+          noEmbed: true, sourceId: big.sourceId, bodyPolicy: policy,
+        });
+        expect(bigEditRes.status).toBe('skipped');
+        expect(bigEditRes.skip_reason).toBe('file_too_large');
+        expect(bigEditRes.error).toContain('db_only page edits require inline privacy and fence preservation');
+
+        const bigAliasRes = await importFromFile(engine, join(big.repo, 'meeting-notes/big-alias.md'), 'meeting-notes/big-alias.md', {
+          noEmbed: true, sourceId: big.sourceId, bodyPolicy: policy,
+        });
+        expect(bigAliasRes.status).toBe('skipped');
+        expect(bigAliasRes.skip_reason).toBe('slug_collision');
+
+        const bigRows = await engine.executeRaw<{ slug: string; vis: string | null; source_path: string }>(
+          `SELECT slug, frontmatter->>'visibility' AS vis, source_path FROM pages WHERE source_id = $1 AND slug IN ('media/x/big', 'meeting-notes/big-alias') AND deleted_at IS NULL ORDER BY slug`,
+          [big.sourceId],
+        );
+        expect(bigRows).toEqual([
+          { slug: 'media/x/big', vis: 'private', source_path: 'media/x/big.md' },
+          { slug: 'meeting-notes/big-alias', vis: 'private', source_path: 'Meeting Notes/big-alias.md' },
+        ]);
+      } finally {
+        if (prevSeg === null || prevSeg === undefined) {
+          await engine.executeRaw(`DELETE FROM config WHERE key = 'pages.segmented_storage'`, []);
+        } else {
+          await engine.setConfig('pages.segmented_storage', prevSeg);
+        }
+      }
     }, 150_000);
   });
 }

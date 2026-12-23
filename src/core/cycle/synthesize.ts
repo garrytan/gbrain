@@ -91,7 +91,7 @@ import { loadAllowedSlugPrefixes } from './filing-rules.ts';
 export { loadAllowedSlugPrefixes };
 import { DEFAULT_EXCLUDE_PATTERNS, type DiscoveredTranscript, conversationPagesOptedIn, conversationPagesNotConsumed, parseTranscriptDate, withTranscriptSeats } from './transcript-discovery.ts';
 import { discoverSynthesisCandidates, previewSynthesisCandidates } from './synthesize-discovery.ts';
-import { loadStorageConfig, isDbOnly } from '../storage-config.ts';
+import { loadStorageConfig, isDbOnlyOrUnresolved } from '../storage-config.ts';
 import { serializeMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import type { Page, PageType } from '../types.ts';
 import { safeSplitIndex, truncateUtf8 } from '../text-safe.ts';
@@ -3172,10 +3172,9 @@ async function writeSummaryPage(
   if (fileWriteEnabled && brainDir !== null) {
     try {
       const storage = loadStorageConfig(brainDir);
-      dbOnlyTier = storage !== null && isDbOnly(summarySlug, storage);
+      dbOnlyTier = isDbOnlyOrUnresolved(brainDir, summarySlug, storage);
     } catch {
-      // Unreadable gbrain.yml — keep the dual-write default (fail-open to
-      // pre-#4506 behavior; sync owns loud storage-config validation).
+      dbOnlyTier = true;
     }
   }
   if (!fileWriteEnabled || dbOnlyTier) {

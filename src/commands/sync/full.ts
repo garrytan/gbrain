@@ -56,7 +56,7 @@ import {
 import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, matchUnreadableDir, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
-import { classicDbOnlyVerdict, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, partitionClassicDbOnlyItems, type ClassicDbOnlyScope } from './db-only.ts';
+import { classicDbOnlyVerdict, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, partitionClassicDbOnlyItems, replayFullSyncDbOnlyRenames, type ClassicDbOnlyScope } from './db-only.ts';
 import { heldRenameOrigins, holdClassicFile, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
@@ -124,7 +124,11 @@ export async function performFullSync(
   const _fullImportT0 = Date.now();
   serr(`[gbrain phase] sync.fullsync.import start strategy=${opts.strategy ?? 'markdown'}`);
   opts.onProgress?.({ phase: 'full_import' });
-  await moveHeldRenames(engine, holds, holdRoot, gitContextRoot, !company ? { gitContextRoot, syncScopeRoot, slugRootMode } : undefined);
+  const fullDbOnlyScope: ClassicDbOnlyScope | undefined = !company ? { gitContextRoot, syncScopeRoot, slugRootMode } : undefined;
+  await moveHeldRenames(engine, holds, holdRoot, gitContextRoot, fullDbOnlyScope);
+  if (fullDbOnlyScope) {
+    await replayFullSyncDbOnlyRenames(engine, { sourceId: opts.sourceId, gitContextRoot, syncScopeRoot, slugRootMode, headCommit, dbOnlyScope: fullDbOnlyScope });
+  }
   // GBRA-217: a re-import of a source that already has pages reads its reasons from the whole history (a first sync creates
   // every page, so it archives no snapshot to annotate and runs no scan).
   const [known] = await engine.executeRaw<{ any: boolean }>('SELECT EXISTS (SELECT 1 FROM pages WHERE source_id = $1) AS any', [opts.sourceId ?? 'default']);

@@ -60,7 +60,8 @@ import { assertUnmanagedCanonicalWriter } from '../persistence/maintenance.ts';
 import { maintenanceAttribution, maintenanceTransaction, ownerSourceGateInput, trustMarkerChanged, writeTrustOfGate } from '../persistence/attribution.ts';
 import { assertImportBase } from '../page-state/import-guard.ts';
 import { stabilizeSafetyAssessments } from '../persistence/reconcile-safety.ts';
-import { collidingSlugOwner, decideImportIdentity, fileOriginUri } from '../import-identity.ts';
+import { collidingSlugOwner, decideImportIdentity, fileOriginUri, skipOnProtectedDbOnlySlugCollision } from '../import-identity.ts';
+import { isImportDbOnlySlug, type ClassicDbOnlyScope } from '../persistence/source-storage.ts';
 import { classifyStoredType } from '../schema-pack/type-usage.ts';
 import { addPageTags } from '../page-state/tags.ts';
 import { computeEffectiveDate, fallbackCreatedAt } from '../effective-date.ts';
@@ -101,6 +102,7 @@ type StreamedImportOptions = {
   history?: import('../page-state/versions.ts').VersionHistory;
   /** GST-4056: the channel of this write, stored as the page's content author; default the content's own `ingested_via`. */
   content_author?: string | null;
+  dbOnlyScope?: ClassicDbOnlyScope;
   /**
    * A page write of the file's content (`gbrain put|capture --file` on the trusted local CLI), not a file import: the
    * file records no origin (no source_path or file source_uri), no other file's slug claim applies, the staging is a
@@ -403,6 +405,16 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     process.stderr.write(`[import] slug collision: ${relativePath} and ${collisionOwner} both map to ${slug} in source ${sourceId}; keeping ${collisionOwner}. Rename one file to import both.\n`);
     return { slug, status: 'skipped', chunks: 0, skip_reason: 'slug_collision' };
   }
+  if (!opts.content) {
+    const protectedSkip = await skipOnProtectedDbOnlySlugCollision(engine, sourceId, existing, slug, sourceRoot, relativePath, opts.dbOnlyScope);
+    if (protectedSkip) return protectedSkip;
+    if (existing && !existing.deleted_at && (
+      await isImportDbOnlySlug(engine, sourceId, slug, sourceRoot, relativePath, opts.dbOnlyScope)
+      || await isImportDbOnlySlug(engine, sourceId, existing.slug, sourceRoot, existing.source_path ?? undefined, opts.dbOnlyScope)
+    )) {
+      return hold(slug, size, 'db_only page edits require inline privacy and fence preservation');
+    }
+  }
   if (parsed.typeExplicit !== true && existing && !opts.coordinated?.moved) parsed.type = existing.type;
   resolveParsedSubtype(parsed, existing);
   if (parsed.type === 'household' || (existing && !existing.deleted_at && existing.type === 'household') || parsed.frontmatter.household_role !== undefined || existing?.frontmatter?.household_role !== undefined) {
@@ -458,7 +470,8 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
       validate: async () => {}, apply: async () => {} }) : skipped;
   }
   const identity = opts.coordinated?.moved || opts.content ? { kind: 'none' as const }
-    : await decideImportIdentity(engine, { sourceId, slug, hash, frontmatterId: null, sourcePath: relativePath, sourceRoot, body: { title: parsed.title, compiled_truth: '', timeline: '' } });
+    : await decideImportIdentity(engine, { sourceId, slug, hash, frontmatterId: null, sourcePath: relativePath, sourceRoot, dbOnlyScope: opts.dbOnlyScope, body: { title: parsed.title, compiled_truth: '', timeline: '' } });
+  if (identity.kind === 'move') return hold(slug, size, 'moving a db_only page requires inline privacy and fence preservation');
   if (identity.kind === 'shared_hash') process.stderr.write(`[import] WARNING: ${relativePath} shares content_hash with ${identity.dupSlug} in source ${sourceId}. Indexing both.\n`);
   const nowDate = new Date();
   const { loadBrainTimeZone } = await import('../import-file.ts');

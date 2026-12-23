@@ -20,7 +20,7 @@ import { serializeMarkdown, parseMarkdown } from '../markdown.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence, replaceOrInsertFactsFence, stripFactsFence } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence, stripTakesFence } from '../takes-fence.ts';
 import { countOutsideCode, locateOutsideCode } from '../fence-scan.ts';
-import { isDbOnly, loadStorageConfig } from '../storage-config.ts';
+import { isDbOnlyOrUnresolved, loadStorageConfig } from '../storage-config.ts';
 import { publishMaintenancePages, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { withCoordinatedWrite, withWriteAttribution } from '../persistence/context.ts';
 import { keepsCanonicalFile } from '../persistence/git-declared.ts';
@@ -77,10 +77,9 @@ export function conceptPublishesDatabaseOnly(slug: string, snapshot: PageSnapsho
   if (!snapshot || !keepsCanonicalFile(snapshot.page)) return true;
   try {
     const storage = loadStorageConfig(brainDir);
-    return storage !== null && isDbOnly(slug, storage);
-  // silent-read-ok: unreadable gbrain.yml keeps the recorded canonical file; sync reports the config
+    return isDbOnlyOrUnresolved(brainDir, slug, storage);
   } catch {
-    return false;
+    return true;
   }
 }
 

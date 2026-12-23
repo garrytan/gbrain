@@ -75,8 +75,16 @@ function isQuotedScalar(raw: string): boolean {
 }
 
 function isMalformedBlockItem(raw: string): boolean {
-  if (!raw || isQuotedScalar(raw)) return false;
-  return raw.startsWith('"') || raw.startsWith("'") || /[\[\]{}]/.test(raw);
+  if (!raw) return true;
+  if (isQuotedScalar(raw)) return false;
+  return (
+    raw.startsWith('"')
+    || raw.startsWith("'")
+    || /^-(?:\s|$)/.test(raw)
+    || /^[&!*]/.test(raw)
+    || /[\[\]{}*]/.test(raw)
+    || /:(?:\s|$)/.test(raw)
+  );
 }
 
 function parseFlowList(text: string): string[] | null {
@@ -88,7 +96,7 @@ function parseFlowList(text: string): string[] | null {
   let i = 0;
   while (i < inner.length) {
     while (i < inner.length && /\s/.test(inner[i]!)) i++;
-    if (i >= inner.length) return null;
+    if (i >= inner.length) break;
     const ch = inner[i]!;
     if (ch === '"' || ch === "'") {
       const end = inner.indexOf(ch, i + 1);
@@ -96,20 +104,22 @@ function parseFlowList(text: string): string[] | null {
       const val = inner.slice(i + 1, end);
       i = end + 1;
       while (i < inner.length && /\s/.test(inner[i]!)) i++;
+      if (val) items.push(val);
       if (i < inner.length) {
         if (inner[i] !== ',') return null;
         i++;
-        if (i >= inner.length) return null;
+        while (i < inner.length && /\s/.test(inner[i]!)) i++;
+        if (i >= inner.length) break;
       }
-      if (val) items.push(val);
     } else {
       const comma = inner.indexOf(',', i);
       const raw = (comma === -1 ? inner.slice(i) : inner.slice(i, comma)).trim();
-      if (!raw || /[\s"'\[\]{}]/.test(raw)) return null;
+      if (!raw || /^[&!*]/.test(raw) || /[\s"'\[\]{}*]/.test(raw)) return null;
       items.push(raw);
       if (comma === -1) break;
       i = comma + 1;
-      if (i >= inner.length) return null;
+      while (i < inner.length && /\s/.test(inner[i]!)) i++;
+      if (i >= inner.length) break;
     }
   }
   return items;
@@ -437,14 +447,36 @@ export function hasUnresolvedDbOnlyDeclaration(repoPath: string, config: Storage
  * `hasUnresolvedDbOnlyDeclaration` over gbrain.yml's content. #8015: a db_only or supabase_only key whose inline value
  * the parser refuses counts even when another key resolved, so a partly read declaration never answers "not db_only".
  */
+export function isDbOnlyOrUnresolved(repoPath: string | null | undefined, slug: string, config: StorageConfig | null): boolean {
+  if (config && isDbOnly(slug, config)) return true;
+  if (typeof repoPath !== 'string' || repoPath.length === 0) return false;
+  try {
+    return hasUnresolvedDbOnlyDeclaration(repoPath, config);
+  } catch {
+    return true;
+  }
+}
+
 export function unresolvedDbOnlyIn(content: string, config: StorageConfig | null): boolean {
   const keys: string[] = [];
   let inDbOnlyBlock = false;
+  let dbOnlyBlockIndent = -1;
+  let inStorageFlow = false;
   for (const rawLine of content.split('\n')) {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
     const noComment = trimmed.replace(/\s+#.*$/, '');
-    if (/^storage\s*:\s*\{.*\b(?:db_only|supabase_only)\b/.test(noComment)) return true;
+    const indent = rawLine.length - rawLine.trimStart().length;
+    if (/^["']?storage["']?\s*:\s*\{/.test(noComment)) {
+      if (/(?:^|[{,\s])["']?(?:db_only|supabase_only)["']?\s*:/.test(noComment)) return true;
+      inStorageFlow = !noComment.includes('}');
+      continue;
+    }
+    if (inStorageFlow) {
+      if (/(?:^|[{,\s])["']?(?:db_only|supabase_only)["']?\s*:/.test(noComment)) return true;
+      if (noComment.includes('}')) inStorageFlow = false;
+      continue;
+    }
     if (/^["'](db_only|supabase_only)["']\s*:/.test(noComment)) return true;
     const key = /^(db_only|supabase_only)\s*:(.*)$/.exec(noComment);
     if (key) {
@@ -452,9 +484,10 @@ export function unresolvedDbOnlyIn(content: string, config: StorageConfig | null
       if (value !== '' && parseFlowList(value) === null) return true;
       keys.push(value);
       inDbOnlyBlock = value === '';
+      dbOnlyBlockIndent = indent;
       continue;
     }
-    if (inDbOnlyBlock && noComment.startsWith('-')) {
+    if (inDbOnlyBlock && indent > dbOnlyBlockIndent && noComment.startsWith('-')) {
       if (isMalformedBlockItem(noComment.slice(1).trim())) return true;
       continue;
     }

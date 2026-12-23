@@ -1280,7 +1280,7 @@ async function computeFilteredDelta(
   // is protected so Git rename detection cannot move or soft-delete a db_only row.
   const dbOnlyScope: ClassicDbOnlyScope = { gitContextRoot, syncScopeRoot, slugRootMode };
   const storageInvalidKeptCount = !company
-    ? await applyPreflightDbOnlyProtection(engine, filtered, renameOriginInScope, opts.sourceId, dbOnlyScope, syncImportRoot)
+    ? await applyPreflightDbOnlyProtection(engine, filtered, renameOriginInScope, opts.sourceId, dbOnlyScope, syncImportRoot, { lastCommit, pin })
     : 0;
 
   // Working-tree mass-delete valve: merged working-tree deletes bypass the

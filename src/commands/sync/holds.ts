@@ -38,6 +38,7 @@ import { bindOrigin } from '../../core/persistence/origin-guard.ts';
 import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, isUnchangedSinceHead, type ClassicFileHold } from '../../core/classic-file-holds.ts';
 import { listSkipWorktreePaths } from '../../core/sync-reconcile.ts';
 import { classicDbOnlyVerdict, destinationSlugOf, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, isWithinDbOnlyMove, type ClassicDbOnlyScope } from './db-only.ts';
+import { normalizeSlug } from '../../core/utils.ts';
 import { probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 
 /** The file at a repo-relative path from git or a hold row, or null when it is missing or resolves outside the source root. */
@@ -523,7 +524,7 @@ export async function moveHeldRenames(
     if (!current) continue;
     if (dbOnlyScope && hasClassicDbOnlyConfig(dbOnlyScope)) {
       const verdict = classicDbOnlyVerdict(dbOnlyScope, origin.slug, { recordedPath: origin.sourcePath });
-      if (verdict !== false && !isWithinDbOnlyMove(verdict, origin.slug, dbOnlyScope, record.path, root)) {
+      if (verdict !== false && !isWithinDbOnlyMove(verdict, origin.slug, dbOnlyScope, record.path, root, origin.sourcePath ?? undefined, root)) {
         emitClassicDbOnlyNotices(verdict === true ? [origin.slug] : [], verdict === 'unknown' ? [origin.slug] : []);
         if (verdict === 'unknown') {
           await recordLegacyHold(engine, holds, {
@@ -536,7 +537,7 @@ export async function moveHeldRenames(
               message: `${record.path} is a held rename of ${origin.slug}, and gbrain.yml's storage config is invalid or ambiguous about db_only; fix gbrain.yml and run gbrain sync --full again.`,
             },
           });
-        } else if (destinationSlugOf(root, record.path) === origin.slug) {
+        } else if (destinationSlugOf(root, record.path) === normalizeSlug(origin.slug)) {
           await holdChangedRename(engine, holds, record.path, origin, screen.upstreamVersion);
         }
         continue;

@@ -882,10 +882,8 @@ src/core/cycle/budget-meter.ts#loadAllowUnpriced	promise_catch_empty	1
 src/core/cycle/connector-atoms.ts#connectorAtomPagesEnabled	promise_catch_empty	1
 src/core/cycle/decide-datasets.ts#registerWritePathDatasets<anon@2>	catch_empty	1
 src/core/cycle/decide-slot.ts#resolveCycleDecideSlot	promise_catch_empty	1
-src/core/cycle/derived-write-through.ts#derivedFileTarget	catch_empty	1
 src/core/cycle/derived-write-through.ts#derivedWriteThroughEnabled	promise_catch_empty	1
 src/core/cycle/derived-write-through.ts#restoreDerived	capability_refusal_swallowed	1
-src/core/cycle/derived-write-through.ts#writeDreamFile	catch_empty	1
 src/core/cycle/dream-provenance.ts#stampDreamProvenance	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/cycle/extract-atoms-cost-gate.ts#readExtractAtomsNoPricing	catch_empty	1
 src/core/cycle/extract-atoms-cost-gate.ts#resolveEmbedModelForCostGate	catch_empty	1
@@ -940,7 +938,6 @@ src/core/cycle/synthesize-source-routing.ts#refuseChangedSessionSource	promise_c
 src/core/cycle/synthesize.ts#runPhaseSynthesizeInner	capability_refusal_swallowed	3
 src/core/cycle/synthesize.ts#runPhaseSynthesizeInner	catch_empty	2
 src/core/cycle/synthesize.ts#runPhaseSynthesizeInner	promise_catch_empty	1
-src/core/cycle/synthesize.ts#writeSummaryPage	catch_empty	1
 src/core/cycle/transcript-discovery.ts#listTextFiles>walk	catch_empty	1
 src/core/db-lock.ts#buildTenantLockId	capability_refusal_swallowed	1
 src/core/db-repair-receipts.ts#readReceipts	catch_empty	1
@@ -1011,7 +1008,6 @@ src/core/eval-contradictions/cost-prompt.ts#readLastPromptVersion	capability_ref
 src/core/eval-contradictions/cost-prompt.ts#readLastPromptVersion	catch_empty	1
 src/core/eval/drift-watch.ts#resolveGbrainSourceRoot	catch_empty	1
 src/core/extract-frontmatter.ts#resolveIncludeFrontmatter	catch_empty	1
-src/core/extract-takes-from-pages.ts#databaseOnlyPage	catch_empty	1
 src/core/extract-takes-from-pages.ts#extractTakesFromPages	catch_empty	1
 src/core/extract-takes-from-pages.ts#resolveBudgetUsd	promise_catch_empty	1
 src/core/extract/rollup-writer.ts#readRecordedHaltReasons7d	capability_refusal_swallowed	1
@@ -1132,7 +1128,7 @@ src/core/imessage/imessage-source.ts#runIMessageSyncInner	promise_catch_empty	1
 src/core/import-checkpoint.ts#clearCheckpoint	catch_empty	1
 src/core/import-checkpoint.ts#loadCheckpoint	catch_empty	1
 src/core/import-file.ts#importFromContent>importScreened	promise_catch_empty	1
-src/core/import-file.ts#importFromContent>importScreened<anon@4><anon@2>	catch_empty	1
+src/core/import-file.ts#importFromContent>importScreened<anon@3><anon@2>	catch_empty	1
 src/core/import-file.ts#importFromContent>importScreened>applyPrepared	promise_catch_empty	1
 src/core/import-file.ts#importImageFile>spec.after	catch_empty	1
 src/core/import-file.ts#loadBrainTimeZone	promise_catch_empty	1
