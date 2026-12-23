@@ -21,6 +21,7 @@ import { __setChatTransportForTests, configureGateway, resetGateway, type ChatOp
 import { CORPUS_EXCLUDED_SUFFIX, CORPUS_UNINGESTED_RETENTION_FACTOR, corpusBacklog, gcCorpusTurnFiles, noteFactsSwitch } from '../src/core/context/corpus-segments.ts';
 import { DISABLED_DEFAULT_EXCLUSIONS_KEY, EXCLUDE_PATTERNS_KEY } from '../src/core/cycle/conversation-exclusions.ts';
 import { readDerivedCoverageRowSql } from '../src/core/engine-sql/derived-coverage.ts';
+import { runFactsCatchUp } from '../src/core/facts/catch-up.ts';
 import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { __resetFactsQueueForTests, getFactsQueue } from '../src/core/facts/queue.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
@@ -28,6 +29,7 @@ import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { CORPUS_INGESTED_SUFFIX, runMaintenanceSweep, type SweepReport } from '../src/core/sweep.ts';
 import { spoolPath } from './helpers/corpus-spool.ts';
+import { managedBrain } from './helpers/managed-brain.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -304,6 +306,86 @@ for (const backend of testBackends()) {
         expect(w.sent).toHaveLength(1);
         expect(result.pages_skipped_excluded).toBe(1);
       });
+    }, 180_000);
+
+    test('facts catch-up: counts first, then makes the skipped facts once, and never sends an excluded conversation', async () => {
+      await world(async w => {
+        for (const [slug, type, word] of [['meetings/a', 'meeting', 'weekly'], ['notes/a', 'note', 'medical'], ['meetings/x', 'meeting', 'therapy']] as const) {
+          await put(w, slug, type, body(word));
+          await backstop(w, slug, 'queue'); // facts are off: recorded
+        }
+        await put(w, 'conversations/a', 'conversation', speakers('ordinary'));
+        await put(w, 'conversations/x', 'conversation', speakers('medical'));
+        const since = new Date(Date.now() - DAY);
+
+        expect(await runFactsCatchUp(w.engine, { sourceId: 'default' })).toMatchObject({ applied: false, pages: 2, conversations: 0, excluded: 1, by_reason: { extraction_disabled: 2 } });
+        const preview = await runFactsCatchUp(w.engine, { sourceId: 'default', since });
+        expect(preview).toMatchObject({ pages: 2, conversations: 1, excluded: 2, by_reason: { extraction_disabled: 2, changed_since: 1 } });
+        expect(preview.estimated_usd).toBeGreaterThan(0);
+        await expect(runFactsCatchUp(w.engine, { sourceId: 'default', since, apply: true, maxUsd: 1 })).rejects.toThrow('switched off');
+        expect(w.sent).toEqual([]);
+
+        await factsOn(w);
+        await expect(runFactsCatchUp(w.engine, { sourceId: 'default', since, apply: true })).rejects.toThrow('limit in dollars');
+        const run = await runFactsCatchUp(w.engine, { sourceId: 'default', since, apply: true, maxUsd: 5 });
+        expect(run).toMatchObject({ done: 3, failed: [], stopped: null, excluded: 2 });
+        expect(run.spent_usd).toBeGreaterThan(0);
+        expect(w.sent.sort()).toEqual(['medical', 'ordinary', 'weekly']); // the note is not a conversation
+        expect(await record(w, 'meetings/x')).toEqual({ outcome: 'skipped_policy', reason: 'excluded_conversation' });
+
+        w.sent.length = 0;
+        expect(await runFactsCatchUp(w.engine, { sourceId: 'default', since, apply: true, maxUsd: 5 })).toMatchObject({ pages: 0, done: 0 });
+        expect(w.sent).toEqual([]);
+        await w.engine.setConfig(DISABLED_DEFAULT_EXCLUSIONS_KEY, '["therapy"]');
+        await runFactsCatchUp(w.engine, { sourceId: 'default', apply: true, maxUsd: 5 });
+        expect(w.sent).toEqual(['therapy']);
+      });
+    }, 180_000);
+
+    test('facts catch-up: excluded pages do not fill --limit, and unreadable exclusions stop it', async () => {
+      await world(async w => {
+        for (const n of ['a', 'b']) { await put(w, `meetings/${n}`, 'meeting', `${body('therapy')} ${n}`); await backstop(w, `meetings/${n}`, 'queue'); }
+        for (const n of ['y', 'z']) { await put(w, `meetings/${n}`, 'meeting', `${body('weekly')} ${n}`); await backstop(w, `meetings/${n}`, 'queue'); }
+        await factsOn(w);
+        const broken = failing(w.engine, EXCLUDE_PATTERNS_KEY);
+        try { await expect(runFactsCatchUp(w.engine, { sourceId: 'default', apply: true, maxUsd: 5 })).rejects.toThrow('exclusions cannot be read'); } finally { broken.mockRestore(); }
+        expect(w.sent).toEqual([]);
+        expect(await runFactsCatchUp(w.engine, { sourceId: 'default', limit: 1, apply: true, maxUsd: 5 })).toMatchObject({ pages: 1, done: 1, has_more: true });
+        expect(w.sent).toEqual(['weekly']);
+      });
+    }, 180_000);
+
+    test('facts catch-up: the amount is a hard stop, and the pages it did not reach stay listed', async () => {
+      await world(async w => {
+        for (const n of ['a', 'b', 'c']) { await put(w, `meetings/${n}`, 'meeting', `${body('weekly')} ${n}`); await backstop(w, `meetings/${n}`, 'queue'); }
+        await factsOn(w);
+        expect(await runFactsCatchUp(w.engine, { sourceId: 'default', apply: true, maxUsd: 0.000001 })).toMatchObject({ done: 0, stopped: 'budget', failed: [] });
+        expect(w.sent).toEqual([]);
+        expect(await runFactsCatchUp(w.engine, { sourceId: 'default' })).toMatchObject({ pages: 3, by_reason: { extraction_disabled: 3 } });
+      });
+    }, 180_000);
+
+    test('facts catch-up on a managed brain: a page saved while facts were off is recorded and caught up', async () => {
+      await managedBrain(async ({ engine, ctx, root }) => {
+        configureGateway({ chat_model: MODEL, embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: { ANTHROPIC_API_KEY: 'sk-test' } } as never);
+        const sent: string[] = [];
+        __setChatTransportForTests(async (o: ChatOpts): Promise<ChatResult> => {
+          sent.push(wordIn(o));
+          const text = '{"facts":[{"fact":"The plan is looked at again in two weeks.","kind":"commitment","entity":null,"confidence":1,"notability":"high"}]}';
+          return { text, blocks: [{ type: 'text', text }], stopReason: 'end', usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: MODEL, providerId: 'anthropic' };
+        });
+        try {
+          const w = { engine, ctx, root } as World;
+          await engine.setConfig('facts.extraction_enabled', 'false');
+          await put(w, 'meetings/a', 'meeting', body('weekly'));
+          await put(w, 'meetings/x', 'meeting', body('medical'));
+          expect(await record(w, 'meetings/a')).toEqual({ outcome: 'skipped_policy', reason: 'extraction_disabled' });
+          await engine.setConfig('facts.extraction_enabled', 'true');
+          expect(await runFactsCatchUp(engine, { sourceId: 'default', apply: true, maxUsd: 5 })).toMatchObject({ pages: 1, done: 1, excluded: 1, facts_inserted: 1, failed: [] });
+          expect(sent).toEqual(['weekly']);
+          expect(await runFactsCatchUp(engine, { sourceId: 'default' })).toMatchObject({ pages: 0, excluded: 1 });
+        } finally { __setChatTransportForTests(null); resetGateway(); }
+      }, { databaseUrl });
     }, 180_000);
   });
 }
