@@ -25,6 +25,7 @@ import type { SpeakerOwnerBasis } from '../identity/speaker-owner.ts';
 import type { VoiceOriginatingEvent } from '../voice-ref/identity.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import { slugifySegment } from '../sync.ts';
+import { archiveMessageId } from './archive-message-id.ts';
 
 export type TranscriptFormat =
   | 'claude-code'
@@ -188,7 +189,8 @@ let filtered: WeakMap<ParsedSession, readonly TranscriptMessage[]> | undefined;
 /** The messages behind `filteredMessageIds`, which a page saved earlier may still show (saved-turns.ts drops them there). */
 export const filteredMessages = (session: ParsedSession): readonly TranscriptMessage[] => filtered?.get(session) ?? [];
 export function setFilteredMessages(session: ParsedSession, messages: readonly TranscriptMessage[]): void {
-  if (messages.length) (filtered ??= new WeakMap()).set(session, messages);
+  // Each once: a log can record a message several times, and every one named here takes one turn off the page.
+  if (messages.length) (filtered ??= new WeakMap()).set(session, [...new Map(messages.map((m) => [archiveMessageId(m), m])).values()]);
 }
 
 /** Whether the chat file dates its messages; Grok's has one time for the chat. */

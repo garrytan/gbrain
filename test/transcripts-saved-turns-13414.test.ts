@@ -20,11 +20,12 @@ import { disposePersistenceConsumer, stopPersistenceConsumer } from '../src/core
 import { ARCHIVE_TIMEZONE_KEY, archiveGroupPrincipal, readArchiveLedger, runTranscriptArchive, setArchiveEnabled, type ArchiveReader } from '../src/core/transcripts/archive.ts';
 import { archiveMessageId } from '../src/core/transcripts/archive-message-id.ts';
 import { fileArchiveReaders } from '../src/core/transcripts/archive-readers.ts';
+import { geminiCliAdapter } from '../src/core/transcripts/gemini-cli.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import { defaultUserPatternsPath, redactSession, renderSessionParts } from '../src/core/transcripts/render.ts';
 import { redactAgain } from '../src/core/transcripts/known-secrets.ts';
 import { keepSavedTurns, parseSavedTurns, sameWords } from '../src/core/transcripts/saved-turns.ts';
-import { setFilteredMessages, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from '../src/core/transcripts/types.ts';
+import { filteredMessages, setFilteredMessages, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from '../src/core/transcripts/types.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { resetPgliteState, truncateCascade } from './helpers/reset-pglite.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -125,6 +126,21 @@ describe('lining up a saved page with a shorter chat file', () => {
     const undated = chat([full[5]!, say(6, 'five')]);
     setFilteredMessages(undated, [{ role: 'user', timestamp: '', text: 'one' }]);
     expect(again(bodies(chat(full)), undated)).toMatchObject({ kept: 5, removed: 0 });
+  });
+
+  test('a message taken back, though the log records it more than once, takes one turn off the page', async () => {
+    const [first, second] = [0, 30].map(second => ({ role: 'user' as const, timestamp: at(5).replace(':00.000Z', `:${String(second).padStart(2, '0')}.000Z`), text: 'Try again.' }));
+    const now = chat([say(6, 'six', 'user')]);
+    setFilteredMessages(now, [second!, second!]);
+    expect(texts(again(bodies(chat([first!, second!, say(6, 'six', 'user')])), now))).toEqual(['Try again.', 'six']);
+    // As Gemini CLI writes it: every message once when it is said, and gbrain reads it once more for the turn it keeps.
+    const file = join(base, 'gemini', '.gemini', 'tmp', 'p', 'chats', 'session-2026-12-08T11-05-ab123456.jsonl');
+    mkdirSync(dirname(file), { recursive: true });
+    const row = (id: string, m: TranscriptMessage) => ({ id, timestamp: m.timestamp, type: 'user', content: [{ text: m.text }] });
+    writeFileSync(file, lines([{ sessionId: 'ab123456-1111-4222-8333-444455556666', projectHash: 'p', startTime: at(5), lastUpdated: at(5), kind: 'main' },
+      row('m2', second!), { $set: { lastUpdated: at(5) } }, { $rewindTo: 'm2' }, row('m3', say(6, 'six', 'user')), { $set: { lastUpdated: at(6) } }]));
+    const read = (await geminiCliAdapter.parse(file).next()).value as ParsedSession;
+    expect(filteredMessages(read)).toEqual([second!]);
   });
 
   test('a long message taken back leaves every part of it', () => {
