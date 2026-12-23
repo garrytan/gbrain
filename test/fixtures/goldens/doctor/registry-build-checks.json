@@ -1267,6 +1267,10 @@
       },
       {
         "category": "brain",
+        "name": "unify_types_restricted_links"
+      },
+      {
+        "category": "brain",
         "name": "rename_identity_downgrades"
       },
       {

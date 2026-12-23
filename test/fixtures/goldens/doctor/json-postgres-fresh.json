@@ -4175,6 +4175,18 @@
         {
           "category": "brain",
           "details": {
+            "count": 0,
+            "docs": "docs/architecture/pack-upgrade-mechanism.md#links-made-from-restricted-pages"
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "No saved link has a type and form that unify-types could have made.",
+          "name": "unify_types_restricted_links",
+          "priority": "hygiene",
+          "status": "ok"
+        },
+        {
+          "category": "brain",
+          "details": {
             "by_source": [],
             "count": 0,
             "docs": "docs/guides/live-sync.md#renaming-a-page",

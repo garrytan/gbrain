@@ -230,6 +230,18 @@ warnings, completion timestamp. Privacy: page slugs are NOT logged in
 bulk (only the per-rule sample_slugs[≤10]); for forensic debugging
 a `GBRAIN_AUDIT_FULL=1` escape hatch has been proposed but is not yet wired.
 
+## Links made from restricted pages
+
+`unify-types` keeps a relationship page that not everyone may read. Older
+versions turned such a page into a link too, and a link is shown to everyone
+who may read the two pages it connects. `gbrain doctor --only
+unify_types_restricted_links --json` finds these links again: it compares the
+saved links with the restricted relationship pages that are still stored and
+with the Markdown files left in the checkout. It only reads. For each link,
+`details.links` gives the page it matches and the `gbrain unlink` command that
+removes it. Keep a link you added on purpose; the check cannot tell the two
+apart. It cannot find a link whose page and file are both gone.
+
 ## What's NOT yet supported
 
 - Subprocess sandbox for the publish-gate

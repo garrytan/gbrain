@@ -4733,6 +4733,18 @@
           {
             "category": "brain",
             "details": {
+              "count": 0,
+              "docs": "docs/architecture/pack-upgrade-mechanism.md#links-made-from-restricted-pages"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No saved link has a type and form that unify-types could have made.",
+            "name": "unify_types_restricted_links",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
               "by_source": [],
               "count": 0,
               "docs": "docs/guides/live-sync.md#renaming-a-page",
@@ -10930,6 +10942,18 @@
             "elapsed_ms": "<volatile>",
             "message": "Every live page's slug is the one its recorded file path derives (0 candidate(s) inspected).",
             "name": "slug_path_mismatch",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "count": 0,
+              "docs": "docs/architecture/pack-upgrade-mechanism.md#links-made-from-restricted-pages"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No saved link has a type and form that unify-types could have made.",
+            "name": "unify_types_restricted_links",
             "priority": "hygiene",
             "status": "ok"
           },

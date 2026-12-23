@@ -119,7 +119,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'timeline_dedup_index', 'timeline_history', 'timeline_orphans', 'tracked_ownership_marker',
   'transcript_archive_freshness', 'trust_release_unpreviewed_fields', 'trust_scan', 'trust_sources_unclaimed',
   'trust_tiers', 'two_consumers_on_host', 'type_proliferation', 'unattended_maintenance', 'unbound_source',
-  'undeclared_db_only_pages', 'unified_multimodal_coverage', 'unindexed_files', 'unlinked_facts',
+  'undeclared_db_only_pages', 'unified_multimodal_coverage', 'unify_types_restricted_links', 'unindexed_files', 'unlinked_facts',
   'unverified_extractions', 'unwithdrawn_facts', 'upgrade_errors', 'url_source_origin', 'vector_plan',
   'voice_gate_health', 'volunteer_channels', 'wakeshift', 'wakeshift_openclaw', 'whoknows_health',
   'worktree_refresh_stuck', 'write_gate_hold_ambiguous', 'write_gate_holds_stranded', 'writer_version',

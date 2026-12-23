@@ -197,6 +197,7 @@ import { attestReadAccessEntry } from './checks/attest-read-access.ts';
 import { guestSourceEntry } from './checks/guest-source.ts';
 import { originTwinsEntry } from './checks/origin-twins.ts';
 import { slugPathMismatchEntry } from './checks/slug-path-mismatch.ts';
+import { unifyTypesRestrictedLinksEntry } from './checks/unify-types-restricted-links.ts';
 import { renameIdentityDowngradesEntry } from './checks/rename-identity-downgrades.ts';
 import { legacySlugSpellingsEntry } from './checks/legacy-slug-spellings.ts';
 import { unindexedFilesEntry } from './checks/unindexed-files.ts';
@@ -414,6 +415,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   ghostPagesEntry,
   originTwinsEntry,
   slugPathMismatchEntry,
+  unifyTypesRestrictedLinksEntry,
   renameIdentityDowngradesEntry,
   legacySlugSpellingsEntry,
   purgeParkedPagesEntry,

@@ -39,7 +39,7 @@ interface Mismatch { source_id: string; slug: string; source_path: string; impor
 type Checkout = { root: string; mode: 'git-root' | 'source-root' } | null;
 
 /** This host's checkout of a source (its bound owner worktree, else its local path, else sync.repo_path for default), or null. */
-async function checkoutOf(engine: BrainEngine, sourceId: string): Promise<Checkout> {
+export async function checkoutOf(engine: BrainEngine, sourceId: string): Promise<Checkout> {
   const binding = await getWorktreeBinding(engine, sourceId);
   const [source] = binding ? [] : await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [sourceId]);
   const root = binding ? binding.owner_host_id === localHostId() && binding.local_path ? join(binding.local_path, binding.relative_path) : null

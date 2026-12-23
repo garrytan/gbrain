@@ -339,6 +339,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'origin_twins',
   // #7305: live pages whose slug their recorded file path does not derive, and whose file lacks the slug: stamp (doctor/checks/slug-path-mismatch.ts).
   'slug_path_mismatch',
+  // Links the type migration made from pages that not everyone may read (doctor/checks/unify-types-restricted-links.ts).
+  'unify_types_restricted_links',
   // #6729: inexact renames whose identity sync did not keep, until the pair gets a disposition (doctor/checks/rename-identity-downgrades.ts).
   'rename_identity_downgrades',
   // Pages stored under an older spelling of their name, until `gbrain repair slug-spelling` moves them (doctor/checks/legacy-slug-spellings.ts).

@@ -169,6 +169,7 @@ test/doctor-session-lane-gbra133.test.ts
 test/doctor-strict-facts-outside-git.test.ts
 test/doctor-sync-freshness-skill-pack-6076.test.ts
 test/doctor-typed-reads-deadline.test.ts
+test/doctor-unify-types-restricted-links.test.ts
 test/doctor-write-gate-holds-stranded.test.ts
 test/dry-run-locks-12396.test.ts
 test/dry-run-sources-files-12321.test.ts

@@ -60,6 +60,16 @@ export async function readConversionPages(engine: BrainEngine, type: string, sou
   return { pages: rows.slice(0, limit).map(readPage), limited: rows.length > limit };
 }
 
+/** Pages of any of `types` that some readers may not see, deleted ones included while the purge has not removed them; up to `limit`. */
+export async function readRestrictedPages(engine: BrainEngine, types: readonly string[], limit: number): Promise<Array<ConversionPage & { type: string; deleted: boolean }>> {
+  const rows = await engine.executeRaw<StoredPage & { type: string; deleted: boolean }>(
+    `SELECT * FROM (SELECT ${storedPageSql(engine)}, p.type, p.deleted_at IS NOT NULL AS deleted FROM pages p WHERE p.type = ANY($1::text[])) stored
+     WHERE restricted ORDER BY source_id, slug LIMIT ${limit}`,
+    [types],
+  );
+  return rows.map(row => ({ ...row, ...readPage(row) }));
+}
+
 function readFrontmatter(stored: Record<string, unknown> | string | null, body: string): Record<string, unknown> | null {
   if (typeof stored !== 'string') return stored ?? {};
   try {
