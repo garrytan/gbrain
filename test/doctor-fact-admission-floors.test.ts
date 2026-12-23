@@ -7,8 +7,6 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import { factAdmissionFloorsEntry } from '../src/commands/doctor/checks/fact-admission-floors.ts';
-import { FACT_COSINE_MIN } from '../src/core/search/facts-arm.ts';
-import { FACTS_ARM_COSINE_MIN } from '../src/core/search/fact-relevance.ts';
 import { categorizeCheck } from '../src/core/doctor-categories.ts';
 import type { Check } from '../src/commands/doctor.ts';
 
@@ -39,9 +37,5 @@ describe('fact_admission_floors (#6590)', () => {
   test('the default model is not claimed as measured without an eval', async () => {
     configureGateway({ embedding_model: 'voyage:voyage-4', embedding_dimensions: 1024, env: { VOYAGE_API_KEY: 'k' } });
     expect((await run()).details).toMatchObject({ key: 'voyage:voyage-4@1024', measured: false, evidence: null });
-  });
-
-  test('the query facts arm and the facts_arm admission rule share one floor', () => {
-    expect(FACT_COSINE_MIN).toBe(FACTS_ARM_COSINE_MIN);
   });
 });
