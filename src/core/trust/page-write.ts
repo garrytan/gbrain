@@ -216,6 +216,16 @@ export function keptReaderLabels(page: { frontmatter?: Record<string, unknown> |
   return Object.fromEntries([...PRIVACY_FLAG_KEYS, READERS_KEY].filter(key => Object.hasOwn(stored, key)).map(key => [key, stored[key]]));
 }
 
+/** The label a page gets when the person or agent that has gbrain save it asks for a private page. */
+export const PRIVATE_LABEL = { visibility: 'private' } as const;
+
+/** Whether a save's `--visibility` asks for a private page. Any other value refuses, so a misspelled one never saves an open page. */
+export function privateSaveRequested(value: string | undefined, where: string): boolean {
+  if (value === undefined) return false;
+  if (value === PRIVATE_LABEL.visibility) return true;
+  throw opError('invalid_params', `${where} takes only the value private.`, `Write ${where} private, or leave it out: anyone you added to the brain or source can then read the page.`);
+}
+
 /** GST-2518: the labels a held write asked to change: the stored values the page kept and the requested ones (null: absent). */
 export interface HeldPrivacyLabels { keys: string[]; kept: Record<string, unknown>; requested: Record<string, unknown> }
 

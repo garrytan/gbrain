@@ -43,7 +43,7 @@ import { evidenceTitlesEnabled } from '../search/evidence-date.ts';
 import { startThinkDecide, thinkAbstainResult, type ThinkAbstention } from './decide.ts';
 import { classifyIntent } from './intent.ts';
 import { declareDerivation, deriveTrust, type TaintRef } from '../trust/taint.ts';
-import { keptReaderLabels } from '../trust/page-write.ts';
+import { keptReaderLabels, PRIVATE_LABEL } from '../trust/page-write.ts';
 import { withGuestAnswer, type GuestStamp } from '../guests/marker.ts';
 import { publishSinglePage, THINK_SYNTHESIS_KIND } from '../generations/adapters/single-page.ts';
 import { maintenancePreflight, publishMaintenancePage } from '../persistence/prepared-maintenance.ts';
@@ -1179,11 +1179,12 @@ function synthesisSlug(question: string, today: string): string {
  * GST-3612: a managed brain publishes the page through the maintenance coordinator (a receipted, revision-bound
  * `managed_maintenance_page` request at the synthesis's derived tier, database-only like the unmanaged page); a page that
  * changed meanwhile refuses `revision_conflict`, and a request still publishing throws `write_pending` with its receipt.
+ * `scope.private` (the caller asked for it) writes the page with `visibility: private` in the same write as its text.
  */
 export async function persistSynthesis(
   engine: BrainEngine,
   result: ThinkResult,
-  scope: { sourceId?: string; allowedSources?: string[] } = {},
+  scope: { sourceId?: string; allowedSources?: string[]; private?: boolean } = {},
 ): Promise<{ slug: string; evidenceInserted: number; warnings: string[] }> {
   // #1698: never persist an empty synthesis. Returned signal (NOT a throw, F3) so
   // the MCP `think` op can return the gather result + warning instead of a bare error
@@ -1220,6 +1221,7 @@ export async function persistSynthesis(
     pages_gathered: result.pagesGathered,
     takes_gathered: result.takesGathered,
     ...keptReaderLabels(prior?.page),
+    ...(scope.private ? PRIVATE_LABEL : {}),
     ...(result.persist?.unverified_claims.length ? { unverified_claims: result.persist.unverified_claims.map(c => ({ ...c, sources: ['think evidence'], detected_at: today })) } : {}),
   };
   const maintenance = await maintenancePreflight(engine, sourceId);

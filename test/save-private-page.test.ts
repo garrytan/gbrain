@@ -1,0 +1,202 @@
+/**
+ * Asking gbrain to save a page as private.
+ *
+ * Protects: `--visibility private` on think, brainstorm and lsd, and `dream.drift.visibility`, give the saved page the
+ * owner's private mark in the write that stores its text, so nobody else reads it at any moment; without them a page is open.
+ * Fails when: a page that was asked for as private is stored open even once, or a value gbrain can't use saves an open page
+ * or pays for a model call.
+ * Seams: injected chat transport. PGLite in the unit lane; the e2e wrapper reruns the cases on Postgres.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { ChunkInput } from '../src/core/types.ts';
+import { __setChatTransportForTests, __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { runPhaseDrift } from '../src/core/cycle/drift.ts';
+import { runThinkCli } from '../src/commands/think.ts';
+import { persistSavedIdea, runBrainstormCommand, runLsdCommand } from '../src/commands/brainstorm.ts';
+import { persistSynthesis } from '../src/core/think/index.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { serializeMarkdown } from '../src/core/markdown.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { installFixtureChunks } from './helpers/page-projection.ts';
+import { managedBrain } from './helpers/managed-brain.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const DAY = new Date().toISOString().slice(0, 10);
+const SAID = 'Quartz heron opens in spring';
+const NOTE = 'notes/launch-review';
+const QUESTION = 'launch review';
+const ANSWER = `synthesis/launch-review-${DAY}`;
+
+/** Records the label of every row version of a page that is written. */
+const watchLabels = async (on: BrainEngine) => {
+  await on.executeRaw('CREATE TABLE IF NOT EXISTS stored_labels (n serial, slug text, label text)');
+  await on.executeRaw(`CREATE OR REPLACE FUNCTION keep_stored_label() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+    INSERT INTO stored_labels (slug, label) VALUES (NEW.slug, COALESCE(NEW.frontmatter->>'visibility', 'open')); RETURN NULL; END $f$`);
+  await on.executeRaw('CREATE OR REPLACE TRIGGER keep_stored_label AFTER INSERT OR UPDATE ON pages FOR EACH ROW EXECUTE FUNCTION keep_stored_label()');
+};
+const storedLabels = async (on: BrainEngine, slug: string) => [...new Set((await on.executeRaw<{ label: string }>('SELECT label FROM stored_labels WHERE slug=$1 ORDER BY n', [slug])).map(row => row.label))];
+const answered = (text: string) => ({ question: QUESTION, answer: text, citations: [], gaps: [], pagesGathered: 1, takesGathered: 0, graphHits: 0, modelUsed: 'm', rounds: 1, warnings: [], synthesisOk: true,
+  taint_refs: [{ table: 'pages', sourceId: 'default', slug: NOTE }] }) as never;
+const idea = (text: string) => serializeMarkdown({ question: 'q', source_kind: 'brainstorm' }, text, '', { type: 'note', title: 'Launch ideas', tags: [] });
+
+for (const kind of testBackends()) {
+  describe(`a page saved as private (${kind})`, () => {
+    let engine: BrainEngine;
+    let close: (() => Promise<void>) | undefined;
+    let calls = 0;
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-save-private-'));
+
+    beforeAll(async () => {
+      configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, chat_model: 'anthropic:claude-sonnet-4-6', env: { ANTHROPIC_API_KEY: 'fake-not-used', OPENAI_API_KEY: 'fake-not-used' } });
+      __setEmbedTransportForTests((async ({ values }: { values: string[] }) => ({ embeddings: values.map(() => Array.from({ length: 1536 }, (_, i) => i === 10 ? 1 : 0)), usage: { tokens: 1 } })) as never);
+      __setChatTransportForTests(async (opts: any) => {
+        calls++;
+        const seen = (opts.messages as Array<{ content: unknown }>).map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\n');
+        const text = /\(close=.* × far=.*\)/.test(seen)
+          ? JSON.stringify({ ideas: [...seen.matchAll(/## Idea (\S+)/g)].map(m => ({ id: m[1], scores: { originality: 4, resistance: 4, thesis_density: 4, concrete_grounding: 4, cognitive_load: 4 }, note: 'ok' })) })
+          : seen.includes('## Idea 1') ? `1. ${SAID} one\n2. ${SAID} two` : JSON.stringify({ answer: `${SAID}.`, citations: [], gaps: [] });
+        return { text, blocks: [{ type: 'text', text }], stopReason: 'end', model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic',
+          usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 } } as never;
+      });
+      if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(requirePostgresTestDatabase()));
+      else { const pglite = new PGLiteEngine(); await pglite.connect({}); await pglite.initSchema(); engine = pglite; }
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await watchLabels(engine);
+    }, 120_000);
+    afterAll(async () => {
+      __setChatTransportForTests(null);
+      __setEmbedTransportForTests(null);
+      if (close) await close(); else await engine.disconnect();
+      resetGateway();
+      rmSync(home, { recursive: true, force: true });
+    });
+    beforeEach(async () => {
+      calls = 0;
+      await engine.unsetConfig('dream.drift.visibility');
+      await engine.executeRaw('DELETE FROM pages');
+      await engine.executeRaw('DELETE FROM stored_labels');
+      for (const [i, slug] of [NOTE, 'notes/launch-venue', 'concepts/tide-a', 'concepts/tide-b', 'people/alice-example', 'people/bob-example'].entries()) {
+        const text = i < 2 ? `launch review anchor ${slug}` : `Far content about tides ${slug}`;
+        const page = await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: text, timeline: '' }, { sourceId: 'default' });
+        await installFixtureChunks(engine, slug, [{ chunk_index: 0, chunk_text: text, chunk_source: 'compiled_truth', embedding: Float32Array.from({ length: 1536 }, (_, d) => d === (i < 2 ? 10 + i : 200 + i) ? 1 : 0), token_count: 6 }] satisfies ChunkInput[]);
+        if (i === 0) {
+          await engine.addTakesBatch([{ page_id: page.id, row_num: 1, claim: 'The launch is ready', kind: 'take', holder: 'world', weight: 0.6 }]);
+          await engine.addTimelineEntriesBatch(['a', 'b'].map(summary => ({ slug, date: DAY, source: 'meeting', summary: `Reviewed ${summary}` })));
+        }
+      }
+    });
+
+    const remote = async (op: string, args: Record<string, unknown>) => JSON.stringify(await dispatchToolCall(engine, op, args,
+      { remote: true, transport: 'http', sourceId: 'default', takesHoldersAllowList: ['world'] }).catch(error => String(error)));
+    const othersSee = async (slug: string) => (await Promise.all([remote('get_page', { slug }), remote('get_versions', { slug, include_body: true }), remote('search', { query: 'quartz heron' }), remote('list_pages', {})])).join('\n');
+    const ownerSees = async (slug: string) => JSON.stringify(await dispatchToolCall(engine, 'get_page', { slug }, { remote: false, sourceId: 'default' }));
+    /** Runs a command as the CLI does; `exit` is the code it left with, `said` what it printed to stderr. */
+    const cli = async (run: () => Promise<void>): Promise<{ exit: number | null; said: string }> => {
+      const said: string[] = [];
+      const left = new Error('left');
+      let exit: number | null = null;
+      const spies = [spyOn(console, 'log').mockImplementation(() => {}), spyOn(console, 'error').mockImplementation((...parts) => { said.push(parts.join(' ')); }),
+        spyOn(process.stderr, 'write').mockImplementation(((text: string) => { said.push(String(text)); return true; }) as never),
+        spyOn(process, 'exit').mockImplementation(((code?: number) => { exit = code ?? 0; throw left; }) as never)];
+      try { await withEnv({ GBRAIN_HOME: home, GBRAIN_NO_BRAINSTORM_PREVIEW: '1' }, run); } catch (error) { if (error !== left) throw error; } finally { for (const spy of spies) spy.mockRestore(); }
+      return { exit, said: said.join('\n') };
+    };
+    const saved = async (pattern: string) => (await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE slug LIKE $1', [pattern])).map(row => row.slug);
+
+    test('think saves an answer that only the owner reads, from its first write', async () => {
+      expect(await cli(() => runThinkCli(engine, [QUESTION, '--save', '--visibility', 'private']))).toMatchObject({ exit: null });
+      expect(await saved('synthesis/%')).toEqual([ANSWER]);
+      expect(await storedLabels(engine, ANSWER)).toEqual(['private']);
+      expect(await othersSee(ANSWER)).not.toContain(SAID);
+      expect(await ownerSees(ANSWER)).toContain(SAID);
+    }, 60_000);
+
+    test('without the option an answer is open, and asking for private closes that page and its older versions', async () => {
+      await cli(() => runThinkCli(engine, [QUESTION, '--save']));
+      expect(await storedLabels(engine, ANSWER)).toEqual(['open']);
+      expect(await othersSee(ANSWER)).toContain(SAID);
+      await cli(() => runThinkCli(engine, [QUESTION, '--save', '--visibility', 'private']));
+      expect(await storedLabels(engine, ANSWER)).toEqual(['open', 'private']);
+      expect(await othersSee(ANSWER)).not.toContain(SAID);
+      await cli(() => runThinkCli(engine, [QUESTION, '--save']));
+      expect((await storedLabels(engine, ANSWER)).at(-1)).toBe('private');
+      expect(await othersSee(ANSWER)).not.toContain(SAID);
+    }, 60_000);
+
+    test.each([['brainstorm', runBrainstormCommand, []], ['lsd', runLsdCommand, ['--save']]] as const)('%s saves an idea page that only the owner reads, from its first write', async (name, run, flags) => {
+      await cli(() => run(engine, [QUESTION, ...flags]));
+      const [open] = await saved(`wiki/ideas/%-${name}-%`);
+      expect(await storedLabels(engine, open!)).toEqual(['open']);
+      expect(await othersSee(open!)).toContain(SAID);
+      await engine.executeRaw('DELETE FROM pages WHERE slug=$1', [open]);
+      expect(await cli(() => run(engine, [QUESTION, ...flags, '--visibility', 'private']))).toMatchObject({ exit: null });
+      const [closed] = await saved(`wiki/ideas/%-${name}-%`);
+      expect(await storedLabels(engine, closed!)).toEqual(['private']);
+      expect(await othersSee(closed!)).not.toContain(SAID);
+      expect(await ownerSees(closed!)).toContain(SAID);
+    }, 60_000);
+
+    test('a value gbrain cannot use, or nothing to save, refuses before a model is called', async () => {
+      const runs: Array<() => Promise<void>> = [];
+      for (const value of [['Private'], ['world'], ['']]) {
+        runs.push(() => runThinkCli(engine, [QUESTION, '--save', '--visibility', ...value]), () => runBrainstormCommand(engine, [QUESTION, '--visibility', ...value]));
+      }
+      runs.push(() => runThinkCli(engine, [QUESTION, '--save', '--visibility']), () => runBrainstormCommand(engine, [QUESTION, '--visibility']), () => runThinkCli(engine, [QUESTION, '--visibility', 'private']),
+        () => runBrainstormCommand(engine, [QUESTION, '--no-save', '--visibility', 'private']), () => runBrainstormCommand(engine, [QUESTION, '--json', '--visibility', 'private']), () => runLsdCommand(engine, [QUESTION, '--visibility', 'private']));
+      for (const run of runs) {
+        const { exit, said } = await cli(run);
+        expect(exit).toBeGreaterThan(0);
+        expect(said).toContain('--visibility');
+      }
+      expect(calls).toBe(0);
+      expect(await saved('synthesis/%')).toEqual([]);
+      expect(await saved('wiki/ideas/%')).toEqual([]);
+    }, 60_000);
+
+    test('dream.drift.visibility makes new drift reports the owner\'s, and a label set on a report wins', async () => {
+      await engine.setConfig('dream.drift.enabled', 'true');
+      const slug = `reports/drift-${DAY}`;
+      let judged = 0;
+      const drift = () => runPhaseDrift(engine, { dryRun: false, auditPath: join(home, 'audit.jsonl'), judge: async () => { judged++; return { drifted: true, confidence: 0.9, reasoning: `${SAID} ${judged}` }; } });
+      await engine.setConfig('dream.drift.visibility', 'Private');
+      const refused = await drift();
+      expect(refused.status).toBe('failed');
+      expect(refused.detail).toContain('dream.drift.visibility');
+      expect(judged).toBe(0);
+      expect(await saved('reports/%')).toEqual([]);
+      await engine.setConfig('dream.drift.visibility', 'private');
+      await drift();
+      expect(await storedLabels(engine, slug)).toEqual(['private']);
+      expect(await othersSee(slug)).not.toContain(SAID);
+      expect(await ownerSees(slug)).toContain(SAID);
+      await engine.executeRaw(`UPDATE pages SET frontmatter=frontmatter||'{"visibility":"world"}' WHERE slug=$1`, [slug]);
+      await drift();
+      expect(await othersSee(slug)).toContain(SAID);
+    }, 60_000);
+
+    test('a managed brain stores the label with the text, in the database and in the file', async () => {
+      await managedBrain(async ({ engine: managed, root }) => {
+        await watchLabels(managed);
+        const others = async (slug: string) => JSON.stringify(await dispatchToolCall(managed, 'get_page', { slug }, { remote: true, transport: 'http', sourceId: 'default' }).catch(error => String(error)));
+        await persistSynthesis(managed, answered(SAID), { sourceId: 'default', private: true });
+        const slug = 'wiki/ideas/managed';
+        expect(await persistSavedIdea(managed, { slug, content: idea(SAID), provenanceVia: 'brainstorm', private: true })).toMatchObject({ dbSaved: true });
+        for (const page of [ANSWER, slug]) {
+          expect([page, await storedLabels(managed, page)]).toEqual([page, ['private']]);
+          expect(await others(page)).not.toContain(SAID);
+          expect((await managed.getPage(page, { sourceId: 'default' }))!.compiled_truth).toContain(SAID);
+        }
+        expect(readFileSync(join(root, `${slug}.md`), 'utf8')).toMatch(/^visibility: private$/m);
+      }, { ...(kind === 'postgres' ? { databaseUrl: requirePostgresTestDatabase() } : {}), setup: async ({ engine: managed }) => {
+        await managed.putPage(NOTE, { type: 'note', title: 'Launch', compiled_truth: 'Launch notes.', timeline: '' }, { sourceId: 'default' });
+      } });
+    }, 120_000);
+  });
+}

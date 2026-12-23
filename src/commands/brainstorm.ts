@@ -26,7 +26,7 @@ import { loadConfig } from '../core/config.ts';
 import { StructuredAgentError } from '../core/errors.ts';
 import { parseMarkdown, serializeMarkdown } from '../core/markdown.ts';
 import { importFromContent } from '../core/import-file.ts';
-import { keptReaderLabels } from '../core/trust/page-write.ts';
+import { keptReaderLabels, PRIVATE_LABEL, privateSaveRequested } from '../core/trust/page-write.ts';
 import { privateRequestRefusal } from '../core/persistence/visibility-request.ts';
 import { misspelledReaderKeys, readersNoncanonicalRefusal } from '../core/persistence/readers-request.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget, writePageThrough, type WriteThroughResult } from '../core/write-through.ts';
@@ -43,6 +43,8 @@ export interface BrainstormCliArgs {
   question?: string;
   json: boolean;
   save?: boolean;
+  /** `--visibility private`: save the page so that only the owner reads it. */
+  private?: boolean;
   yes: boolean;
   limit?: number;
   /** Cost ceiling in USD (`--max-usd`, legacy `--max-cost`); null = off; undefined = the $5 default. */
@@ -82,6 +84,13 @@ export function parseBrainstormArgs(args: string[]): BrainstormCliArgs {
       out.save = true;
     } else if (arg === '--no-save') {
       out.save = false;
+    } else if (arg === '--visibility') {
+      try {
+        out.private = privateSaveRequested(args[++i] ?? '', arg);
+      } catch (err) {
+        out.error = (err as Error).message;
+        return out;
+      }
     } else if (arg === '--yes' || arg === '-y') {
       out.yes = true;
     } else if (arg === '--limit') {
@@ -163,6 +172,7 @@ Options:
   --json                          Emit BrainstormResult as JSON (for agents)
   --save                          Save to wiki/ideas/<date>-brainstorm-<slug>.md (default ON)
   --no-save                       Don't save; print only
+  --visibility private            Only the brain's owner can read the saved page through gbrain
   --yes, -y                       Skip the 10s cost-preview wait (TTY only)
   --limit N                       Override the far-bank size (default 6 brainstorm / 12 LSD)
   --max-usd USD|off               Abort if estimated cost exceeds USD (default 5;
@@ -202,6 +212,7 @@ implicit axiom. Output is ephemeral by default — pass --save if an idea lands.
 Options:
   --json                          Emit BrainstormResult as JSON
   --save                          Persist to wiki/ideas/<date>-lsd-<slug>.md (default OFF)
+  --visibility private            With --save: only the brain's owner can read the saved page through gbrain
   --yes, -y                       Skip the 10s cost-preview wait (TTY only)
   --limit N                       Override the far-bank size (default 12)
   --max-usd USD|off               Abort if estimated cost exceeds USD (default 5;
@@ -294,6 +305,11 @@ async function runBrainstormCli(
   // under, and the re-scored page overwrites it instead of forking a second
   // page under a fresh nonce.
   const shouldSave = parsed.save ?? profile.default_save;
+  if (parsed.private && (!shouldSave || parsed.json)) {
+    console.error(`gbrain ${profile.label}: --visibility private needs a saved page, and this command saves none. ${parsed.json ? '--json only prints the result: leave it out' : profile.default_save ? 'Leave --no-save out' : 'Add --save'}, or leave --visibility out.`);
+    process.exit(2);
+    return;
+  }
   const freshSlug = buildIdeaSlug(parsed.question, profile.label);
   let result;
   try {
@@ -349,7 +365,7 @@ async function runBrainstormCli(
     const body = formatBrainstormMarkdown(result, { onlyPassed: false, includeMeta: true });
     const content = serializeMarkdown(fmObj, body, '', { type: 'note', title, tags: [] });
 
-    const outcome = await persistSavedIdea(engine, { slug, content, provenanceVia: profile.label });
+    const outcome = await persistSavedIdea(engine, { slug, content, provenanceVia: profile.label, private: parsed.private });
     const msg = formatSaveOutcome(outcome, { profileLabel: profile.label, slug });
     if (msg.stdout) console.log(msg.stdout);
     for (const line of msg.stderr) console.error(line);
@@ -398,11 +414,12 @@ export interface SaveMessage {
  * #6982: before importing, the page's file (a `--resume` reuses the slug) must
  * hold nothing the database lacks (`replaceableFile`); otherwise nothing is
  * saved and `held` says why. The file write is bound to the bytes compared, so
- * an edit landing during the save is kept (`skipped: 'file_changed'`). The page keeps the labels that say who reads it.
+ * an edit landing during the save is kept (`skipped: 'file_changed'`). The page keeps the labels that say who reads it,
+ * and `private` (the caller asked for it) adds `visibility: private` in the same write.
  */
 export async function persistSavedIdea(
   engine: BrainEngine,
-  args: { slug: string; content: string; sourceId?: string; provenanceVia: string },
+  args: { slug: string; content: string; sourceId?: string; provenanceVia: string; private?: boolean },
 ): Promise<SaveOutcome> {
   const sourceId = args.sourceId ?? 'default';
   const wait = currentCliWriteWait();
@@ -412,7 +429,7 @@ export async function persistSavedIdea(
   // overwrite binds to the revision it read (expected_revision), and the door's compare-before-replace guards the file.
   try {
     prior = await engine.readPageSnapshot(args.slug, { sourceId, includeDeleted: true });
-    const labels = keptReaderLabels(prior?.page);
+    const labels = { ...keptReaderLabels(prior?.page), ...(args.private ? PRIVATE_LABEL : {}) };
     if (Object.keys(labels).length) content = withLabels(args.content, labels);
     if (await managedPersistenceEnabled(engine)) {
       const response = await submitPageMutation({ engine, config: loadConfig() ?? { engine: engine.kind } as never, remote: false, dryRun: false, sourceId,
