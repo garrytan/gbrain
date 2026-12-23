@@ -15,10 +15,10 @@ import { configureGateway, resetGateway, type ChatResult } from '../src/core/ai/
 import type { ChronicleJudge } from '../src/core/chronicle/extract-events.ts';
 import { runPhaseChronicle } from '../src/core/cycle/chronicle.ts';
 import { runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
+import { setOwner } from '../src/core/access/owner.ts';
 import { privateSourceOwner } from '../src/core/access/private-source.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
@@ -26,6 +26,7 @@ import { completeBaselineSweep, googleConfig, json, options, withGoogleAccount }
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { callWithToken, mintMemberToken } from './helpers/token-caller.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const op = (name: string) => operations.find(candidate => candidate.name === name)!;
@@ -66,8 +67,12 @@ for (const backend of testBackends()) describe(`[${backend}] a private source co
   for (const remote of [false, true]) test(`a git-canonical private source commits new and edited private pages (remote=${remote}); a sync keeps them`, () => managedBrain(async ({ engine, ctx, root }) => {
     await patch(engine, { canonical: 'git', private_to: 'owner' });
     // The owner's agent over MCP (`remote`), or the command line.
-    const asOwner = <T>(run: () => Promise<T>) => remote ? withCallerAccess({ identity: ['member:owner-example'], owner: true, hidePrivate: false, privateReadableSources: [] }, run) : run();
-    const save = (slug: string, content: string, revision?: string) => asOwner(() => put({ ...ctx, remote }, slug, content, revision));
+    await engine.executeRaw("INSERT INTO access_members(id) VALUES ('owner-example')");
+    await setOwner(engine, 'owner-example');
+    const token = await mintMemberToken(engine, 'owner', 'owner-example', ['default']);
+    const save = (slug: string, content: string, revision?: string) => remote
+      ? callWithToken(engine, token, 'put_page', { slug, content, request_id: randomUUID(), wait_ms: 30_000, ...(revision ? { expected_revision: revision } : {}) }).then(({ body }) => body)
+      : put(ctx, slug, content, revision);
     const cases: Array<[string, string]> = [
       ['notes/secret', page('Secret', 'The first private text.', 'visibility: private\n')],
       ['notes/aliased', page('Aliased', 'Private by its label.', 'access: private\n')],

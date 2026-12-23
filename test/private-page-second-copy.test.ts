@@ -7,19 +7,14 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
-import { bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
-import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
-import { noGrantFederatedScope } from '../src/core/source-resolver.ts';
-import { sqlQueryForEngine } from '../src/core/sql-query.ts';
-import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { callWithToken, mintMemberToken } from './helpers/token-caller.ts';
 
 const PRIVATE = 'private-notes', OWNER = 'owner-example', COLLEAGUE = 'alice-example';
 const page = (title: string, body: string, extra = '') => `---\ntype: note\ntitle: ${title}\n${extra}---\n\n${body}\n`;
@@ -30,14 +25,7 @@ for (const backend of testBackends()) describe(`[${backend}] a private page save
   let close: () => Promise<void>;
   const tokens: Record<string, string> = {};
 
-  async function call(who: string, tool: string, params: Record<string, unknown>) {
-    const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
-    const auth = await provider.verifyAccessToken(tokens[who]!) as unknown as AuthInfo;
-    const sourceId = auth.sourceId ?? 'default';
-    const federated = await noGrantFederatedScope(engine, auth.hasSourceGrant, sourceId);
-    const out = await dispatchToolCall(engine, tool, params, { remote: true, transport: 'http', auth, sourceId, takesHoldersAllowList: ['world'], ...(federated ? { localFederatedSourceIds: federated } : {}) });
-    return { isError: out.isError === true, body: JSON.parse(out.content.map(part => part.text).join('\n')) as Record<string, any> };
-  }
+  const call = (who: string, tool: string, params: Record<string, unknown>) => callWithToken(engine, tokens[who]!, tool, params);
   const inMain = async (slug: string) => (await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true }))?.page.compiled_truth ?? null;
   const inPrivate = async (slug: string) => (await engine.readPageSnapshot(slug, { sourceId: PRIVATE }))!;
 
@@ -53,9 +41,7 @@ for (const backend of testBackends()) describe(`[${backend}] a private page save
     await seed('team', OPEN, page('Open', 'An open page of the team.'));
     for (const id of [OWNER, COLLEAGUE]) await engine.executeRaw('INSERT INTO access_members(id) VALUES ($1)', [id]);
     for (const [name, member, sources] of [['owner', OWNER, ['default', PRIVATE, 'team']], ['owner-private', OWNER, [PRIVATE, 'default']], ['colleague', COLLEAGUE, ['default', PRIVATE]], ['outside', COLLEAGUE, ['default']]] as const) {
-      const minted = await mintLegacyToken(engine, { name, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [...sources] });
-      tokens[name] = minted.token;
-      await bindCredential(engine, { kind: 'token', id: minted.id }, { member });
+      tokens[name] = await mintMemberToken(engine, name, member, sources);
     }
     await setOwner(engine, OWNER);
   }, 240_000);
