@@ -14,8 +14,10 @@ import type { BrainEngine } from '../engine.ts';
 import type { CapabilityReport } from '../capability.ts';
 import { MAX_TURN_TEXT_CHARS } from '../facts/extract.ts';
 import { acquireCorpusClaim, CORPUS_CLAIM_SUFFIX, corpusTurnAt, corpusWriterPreflight } from '../sweep.ts';
-import { CORPUS_SPOOL_SUBDIR, corpusSpoolDir, droppedCommandTurns, listDroppedCommandFiles } from './corpus-segments.ts';
-import { adoptFinishedCorpusFile, corpusFactTime, markCommandArgsRead, planCorpusWindows, readCorpusProgress, type CorpusWindow } from './corpus-windows.ts';
+import { CORPUS_SPOOL_SUBDIR, corpusFileCompletion, corpusFileFinished, corpusSpoolDir, droppedCommandTurns, listDroppedCommandFiles } from './corpus-segments.ts';
+import {
+  acquireCorpusLease, adoptFinishedCorpusFile, corpusFactTime, corpusFileStat, markCommandArgsRead, planCorpusWindows, readCorpusProgress, releaseCorpusLease, type CorpusWindow,
+} from './corpus-windows.ts';
 import type { CorpusTurn } from './corpus-turns.ts';
 import { speakerOf } from './session-speaker.ts';
 
@@ -91,14 +93,30 @@ export async function droppedCommandsRefusal(engine: BrainEngine, capabilities?:
   return await isFactsExtractionEnabled(engine) ? null : 'extraction_disabled';
 }
 
-/** Run `work` on `f` under the sweep's claim with its dropped turns read again; a string is why the file is left. */
-async function underClaim(f: DroppedCommandFile, work: (turns: () => CorpusTurn[]) => Promise<string | null>): Promise<string | null> {
+interface HeldFile {
+  /** The dropped turns as they stand now. */
+  turns: () => CorpusTurn[];
+  mark: (hashes: string[]) => Promise<boolean>;
+}
+
+/** Run `work` on `f` under the sweep's claim and progress lease; a string is why the file is left. */
+async function underClaim(f: DroppedCommandFile, work: (file: HeldFile) => Promise<string | null>): Promise<string | null> {
   const claim = f.full + CORPUS_CLAIM_SUFFIX;
   if (!(await acquireCorpusClaim(claim))) return 'corpus_in_progress';
   try {
     // Marks live in `.progress`; a file finished before that existed gets one that records its current turns as done.
-    if (!(await readCorpusProgress(f.full)) && !(await adoptFinishedCorpusFile(f.full))) return 'corpus_changed';
-    return await work(() => droppedCommandTurns(f.full, f.name));
+    // Only the finished snapshot: turns a resumed session added since the plan still wait for the sweep.
+    if (!(await readCorpusProgress(f.full))) {
+      const seen = corpusFileStat(await stat(f.full));
+      if (!corpusFileFinished(corpusFileCompletion(f.full, f.name)) || !(await adoptFinishedCorpusFile(f.full, seen))) return 'corpus_changed';
+    }
+    const lease = await acquireCorpusLease(f.full);
+    if (!lease) return 'corpus_in_progress';
+    try {
+      return await work({ turns: () => droppedCommandTurns(f.full, f.name), mark: (hashes) => markCommandArgsRead(f.full, lease, hashes) });
+    } finally {
+      await releaseCorpusLease(f.full, lease).catch(() => {});
+    }
   } finally {
     await rm(claim, { force: true }).catch(() => {});
   }
@@ -120,7 +138,7 @@ export async function readDroppedCommands(engine: BrainEngine, corpusDir: string
   let stopped: string | null = null;
 
   for (const f of files) {
-    const reason = stopped ?? await underClaim(f, async (droppedTurns) => {
+    const reason = stopped ?? await underClaim(f, async (held) => {
       // Writeback off or unknown reads nothing and retires nothing here: letting the text go is the owner's call.
       const decision = gate[captureLaneForFile(f.name)];
       if (decision.action !== 'extract') return decision.reason;
@@ -132,9 +150,9 @@ export async function readDroppedCommands(engine: BrainEngine, corpusDir: string
       if (bound && (bound.id !== source.sourceId || bound.incarnation !== source.incarnation)) return 'corpus_source_changed';
       if (await writerRefused(source.sourceId)) return 'writer_coordinator_required';
 
-      const turns = droppedTurns();
+      const turns = held.turns();
       const turnAt = corpusTurnAt(f.name, corpusFactTime((await stat(f.full)).mtimeMs), log);
-      // A window the model declined leaves its turns unread; the other windows of the file still run.
+      // A window the model declined, or whose facts a page refused, leaves its turns unread; the other windows of the file still run.
       let declined: string | null = null;
       const unread = new Set<string>();
       let next = 0;
@@ -146,16 +164,17 @@ export async function readDroppedCommands(engine: BrainEngine, corpusDir: string
             engine, sourceId: source.sourceId, sessionId: `sweep:corpus:${f.name}`, source: 'sweep:corpus',
             ...speakerOf(f.full), mode: 'inline', remote: false, turnAt, reAdmitFileRefusals: true,
           });
-          if (r.skipped_reason) {
-            if (r.skipped_reason === 'chat_unavailable') return (stopped = r.skipped_reason);
-            declined = r.skipped_reason;
+          const unsaved = r.skipped_reason ?? (r.fence_refused || r.refused?.length ? 'facts_refused' : null);
+          if (unsaved) {
+            if (unsaved === 'chat_unavailable') return (stopped = unsaved);
+            declined = unsaved;
             for (const t of turns.slice(next, win.endTurn + 1)) unread.add(t.sha256);
           }
           out.facts_inserted += r.inserted;
           out.facts_duplicate += r.duplicate;
         }
         const read = turns.slice(next, end).map((t) => t.sha256).filter((h) => !unread.has(h));
-        if (read.length && !(await markCommandArgsRead(f.full, read))) return 'corpus_in_progress';
+        if (read.length && !(await held.mark(read))) return 'corpus_in_progress';
         out.turns += read.length;
         next = end;
       }
@@ -175,9 +194,9 @@ export async function readDroppedCommands(engine: BrainEngine, corpusDir: string
 export async function releaseDroppedCommands(files: DroppedCommandFile[]): Promise<Pick<DroppedCommandOutcome, 'turns' | 'left'>> {
   const out: Pick<DroppedCommandOutcome, 'turns' | 'left'> = { turns: 0, left: [] };
   for (const f of files) {
-    const reason = await underClaim(f, async (droppedTurns) => {
-      const turns = droppedTurns();
-      if (turns.length && !(await markCommandArgsRead(f.full, turns.map((t) => t.sha256)))) return 'corpus_in_progress';
+    const reason = await underClaim(f, async (held) => {
+      const turns = held.turns();
+      if (turns.length && !(await held.mark(turns.map((t) => t.sha256)))) return 'corpus_in_progress';
       out.turns += turns.length;
       return null;
     }).catch(failureReason);

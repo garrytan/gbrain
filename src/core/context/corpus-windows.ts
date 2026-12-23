@@ -387,10 +387,12 @@ function resultOf(p: CorpusProgress): PipelineResult {
 /**
  * V6 — record a file finished before windowed extraction as fully extracted
  * at its current turns, so later growth extracts only the appended turns and
- * the head is never re-sent. Writes only when no progress exists yet.
+ * the head is never re-sent. Writes only when no progress exists yet, and only
+ * for the snapshot the caller saw finished when it passes `seen`.
  */
-export async function adoptFinishedCorpusFile(full: string): Promise<boolean> {
+export async function adoptFinishedCorpusFile(full: string, seen?: CorpusFileStat): Promise<boolean> {
   const st = corpusFileStat(await stat(full));
+  if (seen && !sameCorpusFileStat(seen, st)) return false;
   const raw = await readFile(full, 'utf8');
   const after = corpusFileStat(await stat(full));
   if (!sameCorpusFileStat(st, after)) return false;
@@ -462,11 +464,29 @@ function mergeCommandArgsRead(cur: CorpusProgress, hashes: readonly string[]): P
 }
 
 /**
- * #13131: record slash-command turns of a file with `.progress` as read (or released by the owner), so retention no
- * longer keeps the file for them. Touches nothing else. False when there is no progress or its lock stayed busy.
+ * #13131: hold the lease of a file's `.progress` outside a window run (the hook deletes `.in-progress` when it rewrites
+ * a resumed file, so the claim alone does not keep another extractor out). Null when there is no progress, another
+ * extractor holds a live lease, or the lock stayed busy.
  */
-export async function markCommandArgsRead(full: string, hashes: readonly string[]): Promise<boolean> {
-  return await updateProgress(full, (cur) => cur && { ...cur, ...mergeCommandArgsRead(cur, hashes) }) !== null;
+export async function acquireCorpusLease(full: string): Promise<string | null> {
+  const owner = `${process.pid}:${randomUUID()}`;
+  const now = Date.now();
+  const held = await updateProgress(full, (cur) =>
+    !cur || (cur.lease && now - cur.lease.at < CORPUS_PROGRESS_LEASE_STALE_MS) ? null : { ...cur, lease: { owner, at: now } });
+  return held ? owner : null;
+}
+
+export async function releaseCorpusLease(full: string, owner: string): Promise<void> {
+  await updateProgress(full, (cur) => cur?.lease?.owner === owner ? { ...cur, lease: null } : null);
+}
+
+/**
+ * #13131: record slash-command turns as read (or released by the owner), so retention no longer keeps the file for
+ * them. Touches nothing else. False when `owner` no longer holds the lease or the lock stayed busy.
+ */
+export async function markCommandArgsRead(full: string, owner: string, hashes: readonly string[]): Promise<boolean> {
+  return await updateProgress(full, (cur) =>
+    cur?.lease?.owner === owner ? { ...cur, ...mergeCommandArgsRead(cur, hashes), lease: { owner, at: Date.now() } } : null) !== null;
 }
 
 function mergeTurns(recorded: CorpusProgress['turns'], turns: CorpusTurn[]): CorpusProgress['turns'] {

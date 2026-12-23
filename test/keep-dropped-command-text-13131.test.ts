@@ -5,7 +5,8 @@
  * Protects: retention keeps such a file (finished, resumed, or impossible to check) at any age until the text was
  * read or the owner let it go, and deletes every other file exactly as before; `gbrain sweep --read-dropped-commands`
  * shows files, model calls and an estimate without a model call, and with --apply sends only the dropped messages,
- * once; a failed read marks nothing; no sweep pays for them by itself; text this build reads is never listed; doctor
+ * once; a failed read, or one whose facts a page refused, marks nothing; a file resumed or being extracted meanwhile
+ * is left to its sweep; no sweep pays for them by itself; text this build reads is never listed; doctor
  * counts the files and prints the command. The conversation archive holds the same text.
  *
  * Imports only modules that predate the fix, so it runs against the old tree. Both engines: PGLite always, Postgres
@@ -23,6 +24,7 @@ import { __setChatTransportForTests, configureGateway, resetGateway, type ChatRe
 import type { CapabilityReport } from '../src/core/capability.ts';
 import { ensureCorpusSpoolDir, gcCorpusTurnFiles, sessionCorpusFileName, wbFileName } from '../src/core/context/corpus-segments.ts';
 import { parseCorpusTurns } from '../src/core/context/corpus-turns.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../src/core/facts-fence.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { runMaintenanceSweep } from '../src/core/sweep.ts';
@@ -49,7 +51,8 @@ for (const kind of testBackends()) {
     let home: string;
     let dir: string;
     let sent: string[];
-    let fail: (() => void) | null;
+    let during: (() => void | Promise<void>) | null;
+    let entity: string | null;
     let err: string[] = [];
 
     beforeAll(async () => {
@@ -85,12 +88,13 @@ for (const kind of testBackends()) {
       await engine.setConfig('dream.synthesize.session_corpus_dir', dir);
       configureGateway({ env: { ANTHROPIC_API_KEY: 'test-key' } });
       sent = [];
-      fail = null;
+      during = null;
+      entity = null;
       __setChatTransportForTests(async (request): Promise<ChatResult> => {
         const text = String(request.messages[0]?.content ?? '');
         sent.push(text);
-        fail?.();
-        const facts = text.includes(SAID) ? [{ fact: SAID, kind: 'event', entity: null, confidence: 0.9, notability: 'high' }] : [];
+        await during?.();
+        const facts = text.includes(SAID) ? [{ fact: SAID, kind: 'event', entity, confidence: 0.9, notability: 'high' }] : [];
         return {
           text: JSON.stringify({ facts }), blocks: [], stopReason: 'end', model: 'anthropic:test-stub', providerId: 'anthropic',
           usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 },
@@ -207,7 +211,7 @@ for (const kind of testBackends()) {
       expect(sent).toEqual([]);
 
       let shownBeforeFirstCall: string | null = null;
-      fail = () => { shownBeforeFirstCall ??= err.join('\n'); };
+      during = () => { shownBeforeFirstCall ??= err.join('\n'); };
       const applied = await cli('--read-dropped-commands', '--apply');
       expect(shownBeforeFirstCall!).toContain('2 session file(s) hold 2 slash-command message(s)');
       expect(shownBeforeFirstCall!).toMatch(/2 model call\(s\), at most about \$\d+\.\d\d/);
@@ -227,15 +231,73 @@ for (const kind of testBackends()) {
 
     test('a read that fails marks nothing: the file stays, and the next run reads it', async () => {
       const file = oldBuild('a.txt', session(slash('note', SAID)));
-      fail = () => { throw new Error('provider down'); };
+      during = () => { throw new Error('provider down'); };
       const failed = await cli('--read-dropped-commands', '--apply');
       expect(failed.json.outcome).toMatchObject({ turns: 0, facts_inserted: 0, left: [{ file: 'a.txt' }] });
       gc();
       expect(existsSync(file)).toBe(true);
       expect(existsSync(file + '.in-progress')).toBe(false);
-      fail = null;
+      during = null;
       expect((await cli('--read-dropped-commands', '--apply')).json.outcome).toMatchObject({ turns: 1, facts_inserted: 1, left: [] });
       expect(await facts()).toEqual([SAID]);
+    }, 60_000);
+
+    test('facts a page refuses to store leave the message unread: the file stays, and the next run after the repair saves them', async () => {
+      const file = oldBuild('a.txt', session(slash('note', SAID)));
+      const page = join(home, 'people', 'alice-example.md');
+      const header = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|';
+      const body = (row: string) => `---\ntitle: Alice\ntype: person\n---\n# Alice\n\n## Facts\n\n${FACTS_FENCE_BEGIN}\n${header}\n${row}\n${FACTS_FENCE_END}\n`;
+      mkdirSync(join(home, 'people'));
+      writeFileSync(page, body('| 1 | Alice likes tea | fact | 1.0 | world | medium | 2026-01-02 |'));
+      entity = 'people/alice-example';
+      await engine.putPage(entity, { type: 'person', title: 'Alice', compiled_truth: '# Alice', timeline: '', frontmatter: {} });
+      await engine.executeRaw("UPDATE sources SET local_path = $1 WHERE id = 'default'", [home]);
+      try {
+        expect((await cli('--read-dropped-commands', '--apply')).json.outcome).toEqual({ turns: 0, model_calls: 1, facts_inserted: 0, facts_duplicate: 0, left: [{ file: 'a.txt', reason: 'facts_refused' }] });
+        gc();
+        expect(existsSync(file)).toBe(true);
+        writeFileSync(page, body('| 1 | Alice likes tea | fact | 1.0 | world | medium | 2026-01-02 |  | manual |  |'));
+        expect((await cli('--read-dropped-commands', '--apply')).json.outcome).toMatchObject({ turns: 1, facts_inserted: 1, left: [] });
+        expect(await facts()).toContain(SAID);
+      } finally {
+        await engine.executeRaw("UPDATE sources SET local_path = NULL WHERE id = 'default'");
+        await engine.executeRaw('DELETE FROM pages WHERE slug = $1', [entity]);
+      }
+    }, 60_000);
+
+    test('a file resumed after it was listed is left to the sweep, which reads the new messages', async () => {
+      oldBuild('a.txt', session(slash('note', 'Bob Example prefers mornings.')));
+      const resumed = oldBuild('b.txt', session(slash('note', SAID)), { progress: false });
+      during = () => {
+        during = null;
+        writeFileSync(resumed, session(slash('note', SAID), 'A later plain question.'));
+        rmSync(resumed + '.ingested');
+      };
+      expect((await cli('--read-dropped-commands', '--apply')).json.outcome).toMatchObject({ turns: 1, left: [{ file: 'b.txt', reason: 'corpus_changed' }] });
+      await sweep();
+      expect(sent.join('\n')).toContain('A later plain question.');
+      expect(await facts()).toContain(SAID);
+    }, 60_000);
+
+    test('when a resumed session removed the claim, a running sweep or read still keeps a second reader out', async () => {
+      const file = oldBuild('a.txt', session(slash('note', SAID), 'A later plain question.'), { recorded: 2, finished: false, sidecar: null });
+      const second: any[] = [];
+      const secondReader = async () => {
+        during = null;
+        rmSync(file + '.in-progress');
+        second.push((await cli('--read-dropped-commands', '--apply')).json.outcome);
+      };
+      const refused = { turns: 0, model_calls: 0, left: [{ file: 'a.txt', reason: 'corpus_in_progress' }] };
+      during = secondReader;
+      await sweep();
+      await sweep();
+      expect(second).toMatchObject([refused]);
+      expect(sent.filter((t) => t.includes('A later plain question.'))).toHaveLength(1);
+      during = secondReader;
+      expect((await cli('--read-dropped-commands', '--apply')).json.outcome).toMatchObject({ turns: 1, facts_inserted: 1, left: [] });
+      expect(second).toMatchObject([refused, refused]);
+      expect(sent).toHaveLength(2);
+      expect(JSON.parse(readFileSync(file + '.progress', 'utf8')).lease).toBeNull();
     }, 60_000);
 
     test('discarding calls no model and deletes nothing itself; retention then treats the file as any other', async () => {
