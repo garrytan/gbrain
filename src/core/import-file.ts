@@ -468,6 +468,7 @@ export async function importFromContent(
       ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows) : null;
     const fenceFields = { ...fences.fields, ...(kept?.count ? { privateRowsKept: kept } : {}) };
     const { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } = await import('./facts/withdrawal.ts');
+    const incoming = { compiled_truth: parsed.compiled_truth.trim(), timeline: parsed.timeline.trim() };
     parsed.compiled_truth = (await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed.compiled_truth, slug)).trim();
     parsed.timeline = (await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed.timeline, slug)).trim();
 
@@ -515,6 +516,7 @@ export async function importFromContent(
       frontmatter: parsed.frontmatter,
       tags: parsed.tags,
     });
+    await (await import('./facts/purge-overlay.ts')).refusePurgedIncoming(engine, sourceId ?? 'default', { ...parsed, ...incoming }, hash);
 
     const parsedPage: ParsedPage = {
       type: parsed.type,

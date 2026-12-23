@@ -442,6 +442,33 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect((await pages()).map(p => p.body).join()).toContain('that is all for today');
   }, 120_000);
 
+  test.skipIf(managed)('a day keeps its messages when its old page was removed although the removal reported an error and the chat tool shortens the chat next', async () => {
+    const run = (at: string, turns: Turn[], named = true) => local(() => runTranscriptArchive(engine, { mode: 'run', now: new Date(`${at}:00:00Z`), makeContext: source => makeContext(engine, { source, dry_run: false }),
+      readers: [staticReader('claude-code', [conversation('claude-code', KEY, turns, named ? { chatType: 'direct', verified: true } : undefined)])] }));
+    const slug = await save(), { deletePages } = engine;
+    engine.deletePages = async (slugs, opts) => { await deletePages.call(engine, slugs, opts); throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }); };
+    try { await run('2026-11-10T13', [...morning, noon]).catch(() => {}); } finally { Object.assign(engine, { deletePages }); }
+    const before = (await pages()).map(p => [p.slug, p.body]);
+    expect(before).toHaveLength(1);
+    expect(before[0]![0]).not.toBe(slug);
+    expect((await run('2026-11-10T14', [noon])).days.map(d => d.status)).toEqual(['kept']);
+    expect((await pages()).map(p => [p.slug, p.body])).toEqual(before);
+    expect((await run('2026-11-10T15', [...morning, noon])).days.map(d => d.status)).toEqual(['written']);
+    expect((await run('2026-11-10T16', [...morning, noon])).days.map(d => d.status)).toEqual(['unchanged']);
+  }, 120_000);
+
+  test.skipIf(managed)('a part that an unfinished update saved is left when the chat has lost its messages since', async () => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    expect(await archive('2026-11-10T09', longDay(12))).toMatchObject({ errors: [], written: 1 });
+    expect(await refusing('-p4', '23514', () => archive('2026-11-10T10', longDay(24)))).toMatchObject({ days: [{ status: 'error' }] });
+    const part3 = async () => (await pages()).find(p => p.slug.endsWith('-p3'))?.body;
+    const before = await part3();
+    expect(before).toContain('Note 19: ');
+    expect((await archive('2026-11-10T13', [...longDay(12), noon])).days.map(d => d.status)).toEqual(['written']);
+    expect(await part3()).toBe(before);
+    expect((await archive('2026-11-10T14', [...longDay(12), noon])).days.map(d => d.status)).toEqual(['unchanged']);
+  }, 120_000);
+
   test.skipIf(managed)('the spare pages of a day are removed in the end when the run stopped between two of them and the next update failed', async () => {
     await engine.setConfig('pages.max_bytes', '50000');
     expect(await archive('2026-11-10T09', longDay(24))).toMatchObject({ errors: [], written: 1 });
@@ -510,6 +537,73 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
       expect((await run('2026-11-10T14', [noon], { named: true })).days.map(d => d.status)).toEqual(['written']);
       expect((await run('2026-11-10T16', [noon, ['user', '2026-11-10T15:00:00.000Z', 'The lid is teal.']], { named: true })).days.map(d => d.status)).toEqual(['written']);
       expect((await pages()).map(p => [p.slug, p.body.includes('The lid is teal.')])).toEqual([[DM, true]]);
+    }, 120_000);
+
+    const cancel = (where = 'true') => engine.executeRaw(`UPDATE persistence_requests SET state = 'cancelled' WHERE state NOT IN ('committed', 'failed', 'cancelled', 'conflict') AND ${where}`);
+    const later: Turn = ['user', '2026-11-10T11:30:00.000Z', 'The lid is teal.'], draft: Turn = ['user', '2026-11-10T11:00:00.000Z', 'A draft.'];
+    const growsWithoutTheDraft = async (turns: Turn[]) => {
+      expect((await run('2026-11-10T14', [...turns, later])).days.map(d => d.status)).toEqual(['written']);
+      expect((await run('2026-11-10T15', [...turns, later, noon])).days.map(d => d.status)).toEqual(['written']);
+      expect((await pages()).map(p => p.body).join()).toContain('that is all for today');
+      expect((await run('2026-11-10T16', [...turns, later, noon])).days.map(d => d.status)).toEqual(['unchanged']);
+    };
+
+    test('goes on growing after two updates that waited at the same time came to nothing and a draft in them was replaced', async () => {
+      await save();
+      const publish = await stall();
+      for (const turns of [[...morning, draft], [...morning, draft, later]]) expect((await run('2026-11-10T13', turns, { wait: 1500 })).days.map(d => d.status)).toEqual(['accepted']);
+      await cancel();
+      await publish();
+      await growsWithoutTheDraft(morning);
+    }, 120_000);
+
+    test('goes on growing after an accepted update came to nothing, the next one was refused at part 2 and a draft in them was replaced', async () => {
+      await engine.setConfig('pages.max_bytes', '50000');
+      expect(await run('2026-11-10T09', longDay(12))).toMatchObject({ errors: [], written: 1 });
+      const publish = await stall();
+      expect((await run('2026-11-10T12', [...longDay(12), draft], { wait: 1500 })).days.map(d => d.status)).toEqual(['accepted']);
+      await cancel();
+      expect((await refusing('-p2', '23514', () => run('2026-11-10T13', [...longDay(12), draft, later], { wait: 1500 }), 'persistence_requests')).days.map(d => d.status)).toEqual(['error']);
+      await cancel();
+      await publish();
+      await growsWithoutTheDraft(longDay(12));
+    }, 120_000);
+
+    test('stays gone when its page is deleted after a save under a new name came to nothing', async () => {
+      const slug = await save(), publish = await stall();
+      expect((await run('2026-11-10T10', morning, { named: true, wait: 1500 })).days.map(d => d.status)).toEqual(['accepted']);
+      await cancel();
+      await publish();
+      expect((await pages()).map(p => p.slug)).toEqual([slug]);
+      await remove(slug, false);
+      expect((await run('2026-11-10T14', [...morning, noon], { named: true })).days.map(d => d.status)).toEqual(['deleted']);
+      expect(await pages()).toEqual([]);
+    }, 120_000);
+
+    test('is saved again when the save came to nothing, the old page was removed and the run had stopped before it could say so', async () => {
+      const slug = await save(), publish = await stall(), { setConfig } = engine;
+      let writes = 0;
+      engine.setConfig = async (key: string, value: string) => { if (key.includes('.ledger.') && writes++) throw new Error('Connection terminated unexpectedly'); return setConfig.call(engine, key, value); };
+      try { await run('2026-11-10T10', morning, { named: true, wait: 1500 }).catch(() => {}); } finally { Object.assign(engine, { setConfig }); }
+      await cancel("operation = 'put_page'");
+      await publish();
+      expect((await pages()).map(p => p.slug)).not.toContain(slug);
+      expect((await run('2026-11-10T14', [noon], { named: true })).days.map(d => d.status)).toEqual(['written']);
+      expect((await pages()).map(p => p.slug)).toEqual([DM]);
+    }, 120_000);
+
+    test.each([['deleted', false], ['purged', true]] as const)('stays gone when a part that only the first of two waiting updates saved is %s', async (_, purge) => {
+      await engine.setConfig('pages.max_bytes', '50000');
+      const publish = await stall();
+      expect((await run('2026-11-10T09', longDay(12), { wait: 1500 })).days.map(d => d.status)).toEqual(['accepted']);
+      const first = (await engine.executeRaw<{ id: string }>('SELECT id::text AS id FROM persistence_requests')).map(r => r.id);
+      expect((await run('2026-11-10T10', longDay(14), { wait: 1500 })).days.map(d => d.status)).toEqual(['accepted']);
+      await cancel(`slug LIKE '%-p2' AND NOT id::text IN (${first.map(id => `'${id}'`).join()})`);
+      await publish();
+      const slug = (await pages()).map(p => p.slug).find(name => name.endsWith('-p2'))!;
+      await remove(slug, purge);
+      expect((await run('2026-11-10T13', longDay(14))).days.map(d => d.status)).toEqual(['deleted']);
+      expect((await pages()).map(p => p.slug)).not.toContain(slug);
     }, 120_000);
 
     test.each([['the page name', false], ['a new page name', true]] as const)('keeps its messages when a queued update of it under %s came to nothing and the chat tool shortened the chat', async (_, named) => {

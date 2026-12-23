@@ -6,12 +6,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { publishConnectorPage, type ConnectorPublishCtx } from '../src/core/connectors/api-source.ts';
 import { PAGE_ITEMS, pageItemKeys, slugItemKeys } from '../src/core/facts/page-items.ts';
+import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { screenImportContent } from '../src/core/import-screen.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
@@ -113,6 +114,37 @@ for (const backend of testBackends()) describe(`[${backend}] a purged item`, () 
     await call('unpurge_page', { slug: item.slug, source_id: S });
     expect(await save(item.renamed, edited)).toBe('imported');
   }, 60_000);
+
+  for (const [kind, lines] of [['meeting', 22_000], ['slack_day', 22_000], ['published_work', 22_000], ['github', 22_000], ['note', 22_000], ['note', 20]] as const) test(`${kind}: a page of ${lines} lines that has a saved fact stays away from a full sync`, async () => {
+    const { performSync } = await import('../src/commands/sync.ts');
+    const repo = mkdtempSync(join(home, 'repo-')), { slug, fm } = ITEMS[kind] ?? { slug: 'notes/plan', fm: 'tags: [plan]' }, file = join(repo, `${slug}.md`);
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', '-c', 'commit.gpgsign=false', ...args]);
+    const facts = '## Facts\n\n<!--- gbrain:facts:begin -->\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|\n| 1 | The lid is teal | fact | 1.0 | private | high | 2026-12-18 | | example | |\n<!--- gbrain:facts:end -->\n';
+    const write = (title: string) => {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, page(fm, title, `${'- one more line of the planning notes, long enough to fill a segment\n'.repeat(lines)}\n${facts}`));
+      git('add', '-A');
+      git('commit', '-q', '--allow-empty', '-m', title);
+    };
+    const sync = () => withEnv({ GBRAIN_HOME: home }, () => performSync(engine, { repoPath: repo, sourceId: S, full: true, noPull: true, noEmbed: true, noExtract: true, concurrency: 1 }));
+    await engine.setConfig('pages.segmented_storage', 'on');
+    try {
+      git('init', '-q', '-b', 'main');
+      write('First');
+      await sync();
+      await withEnv({ GBRAIN_HOME: home }, () => runExtractFacts(engine, { sourceId: S, slugs: [slug] }));
+      expect(await engine.executeRaw('SELECT body_storage FROM pages WHERE source_id = $1 AND slug = $2', [S, slug])).toEqual([{ body_storage: lines > 1000 ? 'segmented' : 'inline' }]);
+      expect((await engine.executeRaw('SELECT fact FROM facts WHERE source_id = $1', [S])).length).toBe(1);
+      await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility": "private"}'::jsonb WHERE source_id = $1 AND slug = $2`, [S, slug]);
+      await engine.executeRaw('UPDATE sources SET local_path = NULL WHERE id = $1', [S]);
+      await purge(slug);
+      for (const title of kind === 'note' ? ['First'] : ['First', 'Changed']) {
+        write(title);
+        expect((await sync()).held).toMatchObject([{ slug, code: 'purged_content' }]);
+        expect(await live()).not.toContain(slug);
+      }
+    } finally { await engine.setConfig('pages.segmented_storage', 'off'); }
+  }, 120_000);
 
   test('a purge from before the id was kept holds by the page name and by the id hash at its end', async () => {
     const contact = ITEMS.google_contact!, meeting = ITEMS.meeting!;

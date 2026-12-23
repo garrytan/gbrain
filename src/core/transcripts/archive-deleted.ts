@@ -22,10 +22,12 @@ import type { OperationContext } from '../ops/contract.ts';
 import { isUneditedDayIndex } from './archive-day.ts';
 import { effectiveSource, ledgerKey, queueDayIndexes, readArchiveLedger, writeLedger, type ArchiveLedgerEntry, type ArchiveRunResult } from './archive.ts';
 
-const layoutOf = (day: ArchiveLedgerEntry) => Array.from({ length: Math.max(1, day.hash || day.pending ? day.parts ?? 1 : 0) }, (_, i) => (i ? `${day.slug}-p${i + 1}` : day.slug!));
+const pagesOf = (slug: string, parts: number) => Array.from({ length: Math.max(1, parts) }, (_, i) => (i ? `${slug}-p${i + 1}` : slug));
+const layoutOf = (day: ArchiveLedgerEntry) => pagesOf(day.slug!, day.hash || day.pending ? day.parts ?? 1 : 0);
+const baseOf = (day: ArchiveLedgerEntry) => (day.base ? pagesOf(day.base.slug!, day.base.parts ?? 1) : day.hash ? layoutOf(day) : []);
 
 /** The names of the day's pages, also of those a write that did not finish added or had to remove. */
-export const partsOf = (day: ArchiveLedgerEntry) => [...new Set([...layoutOf(day), ...day.saved ?? [], ...day.unsure ?? []])];
+export const partsOf = (day: ArchiveLedgerEntry) => [...new Set([...layoutOf(day), ...baseOf(day), ...(day.steps ?? []).map(step => step.slug)])];
 const partNumber = (slug: string) => Number(/-p(\d+)$/.exec(slug)?.[1] ?? 1);
 
 type DayId = Pick<ArchiveLedgerEntry, 'harness' | 'conversation_key_hash' | 'day'>;
@@ -117,58 +119,76 @@ function missingFiles(root: string, slugs: string[]): { tracked: Set<string>; re
   return { tracked, removed: list(['log', '-z', '--relative', '--no-renames', '--diff-filter=D', '--name-only', '--format=', 'HEAD'], files.filter(file => !tracked.has(file.slice(0, -'.md'.length)))) };
 }
 
-/** Of these days, the pages (`dayKey`, a space, the name) the coordinator had only accepted when the day was recorded, and has published since. */
-async function publishedSince(engine: BrainEngine, days: ArchiveLedgerEntry[]): Promise<Set<string>> {
-  const waiting = days.filter(day => day.pending?.requests.length);
-  if (!waiting.length) return new Set();
-  const rows = await engine.executeRaw<{ id: string; slug: string }>("SELECT request_id::text AS id, slug FROM persistence_requests WHERE state = 'committed' AND operation <> 'delete_page' AND request_id::text = ANY($1::text[])", [waiting.flatMap(day => day.pending!.requests)]);
-  const slugs = new Map(rows.map(row => [row.id, row.slug]));
-  return new Set(waiting.flatMap(day => day.pending!.requests.flatMap(id => (slugs.has(id) ? [`${dayKey(day)} ${slugs.get(id)}`] : []))));
+/**
+ * What a write of a chat day that is not finished did to one page: the messages it put there (`ids`), or without them the
+ * page's removal, begun or done. With `request` it was only accepted, so it may still wait or have come to nothing.
+ */
+export interface PageStep { slug: string; ids?: string[]; request?: string }
+
+/** By `dayKey`, the steps of these days without those that came to nothing; only one that still waits keeps its `request`. A row of an earlier release names just its requests. */
+async function stepsOf(engine: BrainEngine, days: ArchiveLedgerEntry[]): Promise<Map<string, PageStep[]>> {
+  const requests = days.flatMap(day => day.steps?.flatMap(step => step.request ?? []) ?? day.pending?.requests ?? []);
+  const rows = requests.length ? await engine.executeRaw<{ id: string; slug: string; operation: string; state: string }>('SELECT request_id::text AS id, slug, operation, state FROM persistence_requests WHERE request_id::text = ANY($1::text[])', [requests]) : [];
+  const found = new Map(rows.map(row => [row.id, row]));
+  const named = (request: string): PageStep[] => { const row = found.get(request); return row ? [{ slug: row.slug, request, ...(row.operation === 'delete_page' ? {} : { ids: [] }) }] : []; };
+  return new Map(days.map(day => [dayKey(day), (day.steps ?? (day.pending?.requests ?? []).flatMap(named)).flatMap(({ request, ...step }): PageStep[] => {
+    const state = request && found.get(request)?.state;
+    if (!request || state === 'committed') return [step];
+    return state && !isTerminalWriteState(state as WriteRequestState) ? [{ ...step, request }] : [];
+  })]));
 }
 
-const isSaved = (day: ArchiveLedgerEntry, slug: string, published: Set<string>) => (day.saved ? day.saved.includes(slug) : !!day.hash) || published.has(`${dayKey(day)} ${slug}`);
+/** The day's pages known to be saved: one of them that is missing was taken away by the user. */
+function savedPages(day: ArchiveLedgerEntry, steps: PageStep[]): Set<string> {
+  const out = new Set(baseOf(day));
+  for (const step of steps) if (!step.ids) out.delete(step.slug); else if (!step.request) out.add(step.slug);
+  return out;
+}
+
+/** Did the coordinator accept the day's write, and has none of it come to nothing? `done`: is all of it published? */
+async function acceptedWhole(engine: BrainEngine, day: ArchiveLedgerEntry, done = false): Promise<boolean> {
+  if (!day.pending?.requests.length) return false;
+  const rows = await engine.executeRaw<{ state: string }>('SELECT state FROM persistence_requests WHERE request_id::text = ANY($1::text[])', [day.pending.requests]);
+  return rows.length === day.pending.requests.length && rows.every(({ state }) => state === 'committed' || (!done && !isTerminalWriteState(state as WriteRequestState)));
+}
 
 /**
- * Records a write of a day that did not finish, or is about to remove pages (`cleaning`). A write that was accepted has a
- * record of its own. Any other leaves the record before it as it was, so the next run judges the day by what was saved
- * whole, and only adds which pages there are now.
+ * Records a write of a day that did not finish, or is about to remove pages. A write that was accepted has a record of its
+ * own, with the last version saved whole (`base`). Any other leaves the record before it as it was and only adds its steps.
  */
-export async function recordUnfinished(engine: BrainEngine, write: { ledger?: ArchiveLedgerEntry; prior?: ArchiveLedgerEntry; outcome: { status: string }; staleSlugs: string[]; pending?: string[]; published?: string[]; queued?: string[]; cleaning?: boolean }): Promise<void> {
+export async function recordUnfinished(engine: BrainEngine, write: { ledger?: ArchiveLedgerEntry; prior?: ArchiveLedgerEntry; outcome: { status: string } }, steps: PageStep[]): Promise<void> {
   if (!write.ledger) return;
-  const { hash, complete, ids, messages, source, ...day } = write.ledger;
-  const { prior, pending = [], published = [], queued = [] } = write, accepted = write.outcome.status === 'accepted', cleaning = accepted || !!write.cleaning;
-  const before = prior?.slug ? await publishedSince(engine, [prior]) : new Set<string>();
-  const leaving = cleaning ? write.staleSlugs : [];
-  const saved = [...new Set([...prior?.slug ? partsOf(prior).filter(slug => isSaved(prior, slug, before)) : [], ...published])].filter(slug => !leaving.includes(slug));
-  const unsure = [...new Set([...prior?.unsure ?? [], ...queued, ...leaving])].filter(slug => !saved.includes(slug));
-  const held = accepted && prior ? await savedMessages(engine, prior) : undefined;
-  await writeLedger(engine, { ...(accepted ? { ...day, ids, messages, source, ...(held ? { before: { ids: held.ids, messages: held.messages } } : {}) } : prior?.slug ? prior : day), saved, unsure,
-    pending: { requests: [...new Set([...cleaning ? [] : prior?.pending?.requests ?? [], ...pending])], hash: accepted ? hash ?? '' : '', complete: accepted && complete === true } });
+  const { hash, complete, ids, messages, source, ...day } = write.ledger, prior = write.prior?.slug ? write.prior : undefined;
+  const all = [...prior ? (await stepsOf(engine, [prior])).get(dayKey(prior))! : [], ...steps];
+  const row = { steps: all.filter((step, i) => !all.slice(i + 1).some(later => later.slug === step.slug && !later.request && (later.ids || !step.request))) };
+  if (write.outcome.status !== 'accepted') return writeLedger(engine, { ...prior ?? day, ...row, pending: { requests: prior?.pending?.requests ?? [], hash: '', complete: false } });
+  const whole = prior && (prior.hash || await acceptedWhole(engine, prior, true) ? prior : prior.base);
+  await writeLedger(engine, { ...day, ids, messages, source, ...row, ...(whole ? { base: { slug: whole.slug, parts: whole.parts, ids: whole.ids, messages: whole.messages } } : {}),
+    pending: { requests: steps.flatMap(step => step.request ?? []), hash: hash ?? '', complete: complete === true } });
 }
 
-/** Is there a page the day no longer has (`parts` are its pages), because it was only published after its removal? */
-export async function leftoverPages(engine: BrainEngine, day: ArchiveLedgerEntry, parts: string[]): Promise<boolean> {
-  const others = (day.unsure ?? []).filter(slug => !parts.includes(slug));
-  if (!others.length) return false;
-  const states = await pageStates(engine, day.source_id, others);
-  return others.some(slug => states.get(slug)?.state === 'live' && states.get(slug)!.shows === dayKey(day));
+/** The last version of the day that is on its pages whole, or will be once what waits is published: a chat that lost some of its messages does not replace the day. */
+export async function savedVersion(engine: BrainEngine, day: ArchiveLedgerEntry): Promise<ArchiveLedgerEntry['base']> {
+  if (!day.slug || (day.hash && !day.steps)) return day.slug ? day : undefined;
+  if (!day.hash && await acceptedWhole(engine, day)) return day;
+  const pages = baseOf(day), steps = (await stepsOf(engine, [day])).get(dayKey(day))!;
+  const states = await pageStates(engine, day.source_id, pages);
+  const version = day.base ?? (day.hash ? day : undefined);
+  if (!version || pages.some(slug => states.get(slug)?.state === 'live' || !steps.some(step => step.slug === slug && !step.ids))) return version;
+  const moved = new Set(steps.flatMap(step => step.ids ?? [])); // its pages were removed, so what counts is what the day's new pages have of it
+  return moved.size ? { ...version, ids: version.ids?.filter(id => moved.has(id)) } : undefined;
 }
 
-/** The messages the day's pages hold, or will once what waits is published: a chat that lost some of them does not replace the day. */
-export async function savedMessages(engine: BrainEngine, day: ArchiveLedgerEntry): Promise<ArchiveLedgerEntry['before']> {
-  if (day.hash) return day;
-  if (!day.slug || !day.pending) return undefined;
-  let whole: boolean;
-  if (day.pending.hash) {
-    const requests = await engine.executeRaw<{ state: string }>('SELECT state FROM persistence_requests WHERE request_id::text = ANY($1::text[])', [day.pending.requests]);
-    whole = requests.length > 0 && requests.every(({ state }) => state === 'committed' || !isTerminalWriteState(state as WriteRequestState));
-  } else {
-    const published = await publishedSince(engine, [day]);
-    whole = layoutOf(day).every(slug => isSaved(day, slug, published));
-  }
-  if (whole || !day.before) return whole ? day : undefined;
-  const states = await pageStates(engine, day.source_id, partsOf(day));
-  return [...states.values()].some(({ state, shows }) => state === 'live' && shows === dayKey(day)) ? day.before : undefined;
+/** Of the pages the day no longer has (`parts` are its pages now) those to remove. One stays when a write that did not finish put messages on it that the chat has lost since (`has`). */
+export async function sparePages(engine: BrainEngine, day: ArchiveLedgerEntry, parts: string[], has: (id: string) => boolean): Promise<string[]> {
+  if (!day.slug) return [];
+  const steps = (await stepsOf(engine, [day])).get(dayKey(day))!;
+  return partsOf(day).filter(slug => !parts.includes(slug) && steps.every(step => step.slug !== slug || !step.ids || step.ids.every(has)));
+}
+
+/** Is one of these pages there, and is it the day's? */
+export async function anyLive(engine: BrainEngine, day: ArchiveLedgerEntry, slugs: string[]): Promise<boolean> {
+  return slugs.length > 0 && [...(await pageStates(engine, day.source_id, slugs)).values()].some(({ state, shows }) => state === 'live' && shows === dayKey(day));
 }
 
 /**
@@ -194,16 +214,16 @@ export async function deletedDays(engine: BrainEngine, days: ArchiveLedgerEntry[
       : absent.has(slug) && ((!states.has(slug) && !!day.deleted) || (!files!.tracked.has(slug) && files!.removed.has(slug))));
     const replaced = (day: ArchiveLedgerEntry, slug: string) => (states.get(slug)?.state === 'live' && states.get(slug)!.shows !== dayKey(day))
       || (!!root && beforeWrite && existsSync(join(root, `${slug}.md`)) && ![dayKey(day), null].includes(fileShows(join(root, `${slug}.md`))));
-    const published = await publishedSince(engine, own);
+    const steps = await stepsOf(engine, own);
     // A row of an update accepted by an earlier release does not say that the day was saved before; its deleted page does, and the mark an earlier run gave it.
-    const saved = (day: ArchiveLedgerEntry, slug: string) => isSaved(day, slug, published) || (slug === day.slug && !!day.deleted);
+    const saved = (day: ArchiveLedgerEntry, slug: string) => savedPages(day, steps.get(dayKey(day))!).has(slug) || (slug === day.slug && !!day.deleted);
     const moved = await movedPages(engine, sourceId, own, leaving), purged = await purgedDays(engine, sourceId, own);
     const gone = (day: ArchiveLedgerEntry, slug: string) => {
       const state = states.get(slug)?.state;
       if (state !== 'live' && (state === 'purged' || purged.has(dayKey(day))) && (slug === day.slug || saved(day, slug))) return true;
       const elsewhere = moved.get(dayKey(day))!.filter(page => page.part === partNumber(slug));
       if (elsewhere.some(page => page.live)) return false;
-      if (!saved(day, slug)) return slug === day.slug && !day.unsure?.includes(slug) && away(slug);
+      if (!saved(day, slug)) return slug === day.slug && !day.steps?.some(step => step.slug === slug) && away(slug);
       return away(slug) || removed(day, slug) || replaced(day, slug) || (elsewhere.length > 0 && !states.has(slug) && !(root && !absent.has(slug)));
     };
     for (const day of own) if (partsOf(day).some(slug => gone(day, slug))) out.add(day);

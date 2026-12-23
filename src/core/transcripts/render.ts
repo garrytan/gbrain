@@ -322,6 +322,8 @@ export interface RenderedPart {
   /** The keys this collector renders (and so owns on re-ingest), and the body. */
   frontmatter: Record<string, unknown>;
   body: string;
+  /** The messages on the page, by their place in the session. */
+  messages?: number[];
 }
 
 export function renderPartContent(frontmatter: Record<string, unknown>, body: string): string {
@@ -520,7 +522,7 @@ export function renderSessionParts(
     if (opts.provider !== undefined) fm.trust_tier = 'external_untrusted';
     if (owner) fm[SPEAKER_OWNER_KEY] = owner;
     const body = group.map((b) => b.text).join('\n\n');
-    return { slug, content: renderPartContent(fm, body), frontmatterId, part, frontmatter: fm, body };
+    return { slug, content: renderPartContent(fm, body), frontmatterId, part, frontmatter: fm, body, messages: [...new Set(group.map((b) => b.message))] };
   });
 
   return { parts, baseSlug, dateIso };

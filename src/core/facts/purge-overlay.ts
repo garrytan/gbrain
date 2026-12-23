@@ -11,6 +11,8 @@ import type { BrainEngine } from '../engine.ts';
 import { renderFactsTable } from '../facts-fence.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence, renderTakesFence } from '../takes-fence.ts';
+import { opError } from '../ops/contract.ts';
+import { contentHash } from '../utils.ts';
 import { withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
 
 /** True when the source has any fact or take purge tombstone (one indexed probe). */
@@ -80,4 +82,17 @@ export function dropFactFenceRowsByNumber(body: string, keep: (row: { rowNum: nu
     if (kept.length !== block.parsed.facts.length) body = body.slice(0, block.start) + renderFactsTable(kept) + body.slice(block.end);
   }
   return body;
+}
+
+/**
+ * Refuse a page that is saved as it came in under a page purge, when the overlay dropped rows of it: the pages guard only
+ * sees the hash without those rows, and the purge computed that one with the page's own frontmatter, not with the file's.
+ */
+export async function refusePurgedIncoming(engine: BrainEngine, sourceId: string, incoming: Parameters<typeof contentHash>[0], overlaidHash: string): Promise<void> {
+  const hash = contentHash(incoming);
+  if (hash === overlaidHash || engine.capabilities?.has('raw_sql') === false) return;
+  if ((await engine.executeRaw('SELECT 1 FROM page_purges WHERE source_id=$1 AND content_hash=$2', [sourceId, hash])).length) {
+    throw opError('purged_content', 'purged_content: this page was purged from this source and cannot be saved again',
+      'Purged content stays out of the brain. Only the owner can let it back in, with gbrain pages unpurge.');
+  }
 }
