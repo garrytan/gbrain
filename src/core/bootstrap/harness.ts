@@ -59,7 +59,7 @@ import {
   renderAmbientInstructionBlock,
   stripAmbientWritebackBlockAt,
 } from './instructions-block.ts';
-import { harnessTurnRuleHosts, removeHarnessBrainFirst, removeHarnessTurnHooks, turnRuleConsentLine, writeHarnessBrainFirst, writeHarnessTurnHooks } from './harness-brain-first.ts';
+import { harnessFilesUnreadable, harnessTurnRuleHosts, removeHarnessBrainFirst, removeHarnessTurnHooks, turnRuleConsentLine, writeHarnessBrainFirst, writeHarnessTurnHooks } from './harness-brain-first.ts';
 import { removeHarnessSkillsIndex, writeHarnessSkillsIndex } from './harness-skills-index.ts';
 import { isSkillLoading, skillsOutcomeFailed, type SkillLoading } from '../setup/skills-block.ts';
 import { createEngine } from '../engine-factory.ts';
@@ -1032,6 +1032,8 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
     ...(instructionsPaths.length > 0 ? { instructionsPaths } : {}),
     turnRuleHosts: harnessTurnRuleHosts({ off: flags.noHooks || registrarMode || flags.noInstructions, wireClaude, claudeHooksWired: wireHooks, wireCodex }),
   });
+  if (harnessFilesUnreadable({ install: { hosts: [...(wireClaude ? ['claude-code' as const] : []), ...(wireCodex ? ['codex' as const] : []), ...(wireOpencode ? ['opencode' as const] : [])], optOut: flags.noInstructions === true, paths: d },
+    ambient: instructionsPaths, stale: wb.enabled ? [] : [d.claudeMemoryPath, d.codexAgentsPath], receipt: prior }, d.logError)) return 1;
   d.log(consent);
   const harnesses = [wireClaude ? 'Claude Code' : null, wireCodex ? 'Codex' : null, wireOpencode ? 'opencode' : null].filter(Boolean).join(', ');
   if (!(await askHarnessConsent({ flags, url, harnesses, skillsPolicy, wireHooks, hookScope }, d))) return CONFIRMATION_REQUIRED_EXIT_CODE;
@@ -2004,8 +2006,8 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
 
   // 10b. Brain-first instructions beside each confirmed MCP entry; 10c. the same rule next to every turn where this lane wires no UserPromptSubmit hook.
   const mcpHosts = hosts.filter((h) => targets.some((t) => t.host === h && t.kind === 'mcp' && t.state === 'confirmed'));
-  writeHarnessBrainFirst({ hosts: mcpHosts, server: flags.name, optOut: flags.noInstructions === true, paths: d, log: d.log });
-  const turnHooks = writeHarnessTurnHooks({ hosts: mcpHosts, claudeHooksWired: wireHooks, noHooks: flags.noHooks || registrarMode, gbrainBin: d.gbrainBin, userSettingsPath: d.userSettingsPath, codexConfig: d.codexConfig, log: d.log, logError: d.logError });
+  const instructionsWritten = writeHarnessBrainFirst({ hosts: mcpHosts, server: flags.name, optOut: flags.noInstructions === true, paths: d, log: d.log, logError: d.logError });
+  const turnHooks = writeHarnessTurnHooks({ hosts: mcpHosts, claudeHooksWired: wireHooks, noHooks: flags.noHooks || registrarMode, optOut: flags.noInstructions === true, gbrainBin: d.gbrainBin, userSettingsPath: d.userSettingsPath, codexConfig: d.codexConfig, log: d.log, logError: d.logError });
   const skillsIndex = writeHarnessSkillsIndex({ hosts: mcpHosts, launcher: flags.gbrainBin ?? d.gbrainBin ?? 'gbrain', optOut: flags.noInstructions === true,
     skillLoading: flags.skillLoading, paths: d, settingsPath: d.userSettingsPath, log: d.log });
   const skillsIndexFailed = skillsIndex.some(skillsOutcomeFailed);
@@ -2032,7 +2034,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
     emitJson(
       JSON.stringify(
         {
-          schema_version: 1, ...harnessOutcomeFields(pendingFix, allConfirmed && smokeOk && !skillsIndexFailed),
+          schema_version: 1, ...harnessOutcomeFields(pendingFix, allConfirmed && smokeOk && !skillsIndexFailed && instructionsWritten),
           ...cleanupOutcomeFields(cleanup, !pendingFix && allConfirmed && smokeOk, flags.raw),
           url,
           engine: health.engine ?? null,
@@ -2054,7 +2056,7 @@ export async function applyHarness(flags: HarnessFlags, rawDeps: HarnessDeps): P
     );
   }
   const code = pendingFix ? HARNESS_PENDING_VERIFY_EXIT_CODE : allConfirmed && smokeOk && turnHooks.ok ? (cleanup.length ? HARNESS_CLEANUP_PENDING_EXIT_CODE : 0) : 1;
-  return code === 0 && skillsIndexFailed ? 1 : code;
+  return code === 0 && (skillsIndexFailed || !instructionsWritten) ? 1 : code;
 }
 
 // ── Remove [C9/F2/C8] ───────────────────────────────────────────────────────
@@ -2078,6 +2080,7 @@ export async function removeHarness(flags: HarnessFlags, rawDeps: HarnessDeps): 
     return 1;
   }
   const receipt = state.receipt;
+  if (harnessFilesUnreadable({ receipt }, d.logError)) return 1;
   if (flags.dryRun) return previewHarnessRemoval(receipt, { ...d, gbrainBin: flags.gbrainBin ?? d.gbrainBin });
   const save = () => writeHarnessReceipt(d.gbrainHome, receipt);
   let anyFailed = false;
@@ -2289,11 +2292,11 @@ export async function removeHarness(flags: HarnessFlags, rawDeps: HarnessDeps): 
     d.log('current token was supplied via --token — not revoked (not ours to revoke).');
   }
 
-  removeHarnessBrainFirst(flags.name, d.log);
+  const instructionsDone = removeHarnessBrainFirst(flags.name, d.log, d.logError);
   removeHarnessTurnHooks({ userSettingsPath: d.userSettingsPath, codexConfig: d.codexConfig, log: d.log });
   const skillsIndexDone = !removeHarnessSkillsIndex(flags.name, d.log).some(skillsOutcomeFailed);
 
-  if (remaining.length === 0 && tokenDone && skillsDone && skillsIndexDone) {
+  if (remaining.length === 0 && tokenDone && skillsDone && instructionsDone && skillsIndexDone) {
     deleteHarnessReceipt(d.gbrainHome);
     d.log('harness wiring fully removed; receipt consumed.');
     return 0;

@@ -26,7 +26,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { buildAmbientWritebackSection } from '../facts/writeback-instructions.ts';
 import { atomicWriteTextFile } from './atomic-write.ts';
-import { blockPresent, probeBlock, removeBlock, spliceBlock, type BlockMarkers } from '../managed-block.ts';
+import { blockPresent, probeBlock, removeBlock, spliceBlock, unreadableFileRefusal, type BlockMarkers } from '../managed-block.ts';
 
 export const AMBIENT_WRITEBACK_BLOCK_BEGIN = '<!-- gbrain:ambient-writeback:begin -->';
 export const AMBIENT_WRITEBACK_BLOCK_END = '<!-- gbrain:ambient-writeback:end -->';
@@ -109,15 +109,20 @@ export function renderAmbientInstructionBlock(opts: AmbientInstructionBlockOpts)
  * Byte-identical content skips the write (#10096): a current file behind a
  * symlink into a read-only directory converges; a stale one still fails. */
 export function installAmbientWritebackBlockAt(path: string, body: string): void {
+  const unreadable = unreadableFileRefusal(path);
+  if (unreadable) throw unreadable;
   const existing = existsSync(path) ? readFileSync(path, 'utf8') : '';
   const next = spliceAmbientWritebackBlock(existing, body);
   if (next !== existing) atomicWriteTextFile(path, next);
 }
 
 /** Read-strip-write helper. Absent file / no markers → `removed: false`;
- * the file itself is NEVER deleted, even when left empty of our content. */
+ * the file itself is NEVER deleted, even when left empty of our content.
+ * A file that is not UTF-8 text and holds the block throws and keeps its bytes. */
 export function stripAmbientWritebackBlockAt(path: string): { removed: boolean } {
   if (!existsSync(path)) return { removed: false };
+  const unreadable = unreadableFileRefusal(path, AMBIENT_WRITEBACK_BLOCK_BEGIN);
+  if (unreadable) throw unreadable;
   const r = removeAmbientWritebackBlock(readFileSync(path, 'utf8'));
   if (r.removed) atomicWriteTextFile(path, r.text);
   return { removed: r.removed };

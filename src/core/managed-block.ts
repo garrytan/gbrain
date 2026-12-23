@@ -11,6 +11,9 @@
  * next splice. Text outside the markers is never touched.
  */
 
+import { readFileSync } from 'node:fs';
+import { lossyRewriteRefusal } from './lossy-rewrite.ts';
+
 export interface BlockMarkers {
   begin: string;
   end: string;
@@ -89,6 +92,15 @@ export function removeBlock(m: BlockMarkers, existing: string): { text: string; 
   const out = [...lines.slice(0, scan.begin), ...lines.slice(after)];
   const bom = scan.begin === 0 && lines[0].startsWith('\uFEFF') ? '\uFEFF' : '';
   return { text: bom + out.join('\n'), removed: true };
+}
+
+/**
+ * The refusal for a file gbrain cannot read exactly (saved as Windows-1252 or UTF-16), null for every other file (#13615).
+ * With `begin`, only when the file holds that marker: UTF-16 puts a zero byte beside each letter, so no line there reads as one.
+ */
+export function unreadableFileRefusal(path: string, begin: string | RegExp = ''): Error | null {
+  const refusal = lossyRewriteRefusal(path, '\uFFFD');
+  return refusal && readFileSync(path, 'latin1').replaceAll('\0', '').search(begin) >= 0 ? refusal : null;
 }
 
 /** True when any exact marker line is present, well-formed or damaged. */

@@ -413,7 +413,11 @@ place. `--dry-run` previews it, `--no-instructions` (or
 `GBRAIN_AGENT_INSTRUCTIONS=0`) removes it and remembers the opt-out,
 `--instructions` opts back in, `--instructions-only` manages only the block,
 and `--remove` takes it out with the rest. A hand-edited block with damaged
-markers is left alone and reported. Clients with no instruction file gbrain can
+markers is left alone and reported. A file that is not UTF-8 text (saved as
+Windows-1252 or UTF-16, for example by an older editor or `>` in Windows
+PowerShell 5.1) keeps every byte: setup, `gbrain connect --install` and
+`gbrain bootstrap harness` stop before they change anything and name it. Save it as UTF-8 and run the same command again, or pass
+`--no-instructions` to set up without the block. Clients with no instruction file gbrain can
 write (Claude Desktop, ChatGPT, Perplexity, Grok Build, Grok Bot, Muse) get the
 block printed to paste. `gbrain connect --install` and
 `gbrain bootstrap harness` write the same block beside the connection they

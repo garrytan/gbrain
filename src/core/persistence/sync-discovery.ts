@@ -83,7 +83,7 @@ export interface SyncEntry { path: string; sourcePath: string; action: 'import' 
   heldDeletion?: { commit: string; blob_oid: string }; }
 /** Files that map to a slug another origin keeps; they are left out of the manifest until one is renamed. */
 export interface SyncSlugCollision { slug: string; kept: string; skipped: string[]; }
-/** #5032: a file sync skipped on this host with a named refusal, without failing the run. #11623: `file_not_utf8` in a plain directory, whose import rewrites the file. */
+/** #5032: a file sync skipped on this host with a named refusal, without failing the run. #11623: `file_not_utf8` in a plain directory, where only the file still has the letters the page would lose. */
 export interface SyncFileRefusal { path: string; code: 'colon_slug_windows_write_through' | 'file_not_utf8'; message: string; suggestion: string; docs: string; }
 export interface SyncDiscovery { binding: WorktreeBinding; root: string; gitRoot: string; sourceId: string; incarnation: string;
   companyPlan?: CompanyBrainPlan; slugCollisions?: SyncSlugCollision[]; fileRefusals?: SyncFileRefusal[];
