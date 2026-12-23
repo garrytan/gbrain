@@ -36,6 +36,7 @@ import { withTrustPromotion } from '../persistence/context.ts';
 import { digest } from '../persistence/digest.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { prepareFenceFactAppend } from '../facts/fence-fact-append.ts';
+import { databaseOnlyNote } from '../persistence/database-only-note.ts';
 import { assertFactNotWithdrawn } from '../facts/single-prepare.ts';
 import { FENCE_SOURCE_DEFAULT } from '../facts/extract-from-fence.ts';
 import { isHoldingSlug, parseFactsFenceFor, UNATTRIBUTED_MEMORY_SLUG, type ParsedFact } from '../facts-fence.ts';
@@ -267,14 +268,15 @@ export async function prepareTrustReleaseMutation(engine: BrainEngine, row: Writ
   };
   const page = append.prepared;
   return {
-    ...(page ?? {}), observedRevision: snapshot?.revision ?? null,
+    ...(page ?? {}), observedRevision: snapshot?.revision ?? null, ...(append.rowNum === null ? { databaseOnlyReason: 'connector_page' as const } : {}),
     trust: { tier: 'user_confirmed', origin: { channel: 'trust_release', ...(hold.request_id ? { request_id: hold.request_id } : {}),
       ...(indexed ? { fields_previewed: true as const } : {}) } },
     validate: async tx => { await lockHold(tx); await assertFactNotWithdrawn(tx, row.source_id, claim); await page?.validate?.(tx); },
     apply: tx => withTrustPromotion(tx, 'user_confirmed', async () => {
       if (!(await releaseWriteGateHold(tx, intent.hold_id, intent.by))) throw decidedMeanwhile(intent.hold_id);
       const { id, pageReceipt } = await append.apply(tx);
-      return { ...pageReceipt, ...append.fencesNormalized, status: 'released', hold_ref: `h${intent.hold_id}`, fact_id: id, row_num: append.rowNum, slug: row.slug };
+      return { ...pageReceipt, ...append.fencesNormalized, status: 'released', hold_ref: `h${intent.hold_id}`, fact_id: id, row_num: append.rowNum, slug: row.slug,
+        ...(append.rowNum === null ? { database_only: true, note: databaseOnlyNote('it is about a page a connector writes', 'fact') } : {}) };
     }),
   } as PreparedMutation;
 }

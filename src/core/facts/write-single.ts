@@ -215,6 +215,8 @@ export async function writeSingleFact(
   const localPath = resolvedSlug ? await lookupSourceLocalPath(engine, sourceId) : null;
   const fenceable = resolvedSlug !== null && localPath !== null;
 
+  /** A row of the page's own `## Facts` table that this fact replaces: struck there once the new row exists. */
+  let strikeId: number | null = null;
   if (fenceable) {
     const result = await writeFactsToFence(
       engine,
@@ -270,6 +272,7 @@ export async function writeSingleFact(
     // stubGuardBlocked / legacyFallback (sync.write_through off, or the
     // defensive null-localPath echo) / targetUnresolvable (#4204: source
     // tree unusable) → DB-only path below.
+    if (result.databaseOnlyReason === 'connector_page') { strikeId = supersedeId; supersedeId = null; }
   }
 
   const inserted = await maintenanceTransaction(engine, async tx => {
@@ -281,6 +284,8 @@ export async function writeSingleFact(
     if (row.status !== 'duplicate' && input.gate) await recordFlaggedRow(tx, input.gate, { table: 'facts', id: row.id, sourceId });
     return row;
   }, input.derivation?.trust);
+
+  if (strikeId !== null && await expireSuperseded(engine, strikeId, inserted.id)) supersedeId = strikeId;
 
   return {
     id: inserted.id,

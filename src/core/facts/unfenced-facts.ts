@@ -23,7 +23,8 @@
  * exists on this host. Everything else is counted and left alone: a NULL
  * entity slug, a missing page or file, a source without a checkout here, or
  * (unmanaged, #6946, #7098) a clone gbrain owns or a read-only mirror, whose
- * checkout is never written.
+ * checkout is never written, and a page the source's connector writes, which
+ * takes no fact rows (connector-pages.ts).
  *
  * Adoption oracle (#6278, `adoptableClaim`): the fence codec trims a claim,
  * folds CRLF/CR to LF, reads `~~x~~` as a struck row and `<br>` as a line
@@ -56,6 +57,7 @@
 import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 
 import type { BrainEngine } from '../engine.ts';
+import { connectorPages } from './connector-pages.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { isDurabilityHardened } from '../brain-repo-durability.ts';
 import { factsFenceHeld } from '../generations/fence-evidence.ts';
@@ -143,6 +145,8 @@ export interface UnfencedFactsOutcome {
   skipped_mirror_read_only: number;
   /** GST-4027: rows whose entity is a standing rule page stay unfenced; only the rules owner edits that page. */
   skipped_rule_page: number;
+  /** Rows about a page the source's connector writes, which stay in the facts table alone (connector-pages.ts); present only when there are any. */
+  skipped_connector_page?: number;
   pages_touched: number;
   /** `<slug> (<reason>)` per page whose fence write failed; its rows stay unfenced. */
   failed_pages: string[];
@@ -377,6 +381,13 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
     if (isRuleSlug(row.entity_slug)) { outcome.skipped_rule_page += 1; continue; }
     const key = `${row.source_id}\0${row.entity_slug}`;
     groups.set(key, [...groups.get(key) ?? [], row]);
+  }
+  for (const sourceId of new Set(rows.map(row => row.source_id))) {
+    const slugs = [...groups.keys()].filter(key => key.startsWith(`${sourceId}\0`)).map(key => key.slice(sourceId.length + 1));
+    for (const slug of await connectorPages(engine, sourceId, slugs)) {
+      outcome.skipped_connector_page = (outcome.skipped_connector_page ?? 0) + groups.get(`${sourceId}\0${slug}`)!.length;
+      groups.delete(`${sourceId}\0${slug}`);
+    }
   }
   const filePaths = new Map<string, string>();
   const databaseOnly = new Map<string, NonNullable<WriteAuthority['databaseOnlyReason']> | null>();

@@ -24,6 +24,7 @@ import { registerEngineView } from '../persistence/switches.ts';
 import { syncPreparationBudgetMs } from '../persistence/sync-waivers.ts';
 import { requestConfigValue } from '../config-snapshot.ts';
 import { isRuleSlug } from '../rules/record.ts';
+import { isConnectorPage } from './connector-pages.ts';
 import { isFenceHold, pageHasFile, planManagedPage, type UnfencedFactRow } from './unfenced-facts.ts';
 
 export interface HeldFactMoveOutcome {
@@ -317,6 +318,7 @@ export async function moveHeldFacts(engine: BrainEngine, sourceId: string, bound
         const [page] = await engine.executeRaw<{ source_path: string | null; source_uri: string | null }>(
           'SELECT source_path, source_uri FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL', [sourceId, slug], reads);
         if (!page) { unmovable(slug, group.map(r => r.id), kind === 'rehome' ? 'holding_page_deleted' : 'entity_page_deleted'); continue; }
+        if (await isConnectorPage(engine, sourceId, slug)) { unmovable(slug, group.map(r => r.id), 'connector_page'); continue; }
         // A held row in Git moved into a page kept out of Git would be struck there with no file holding the fact; a row
         // re-homed because a folder rule now covers it moves whatever the folder's storage class (the rule applies at once).
         const [held] = await engine.executeRaw<{ source_path: string | null; source_uri: string | null }>(

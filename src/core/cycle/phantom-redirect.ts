@@ -69,6 +69,7 @@ import { nativeFileTarget } from '../persistence/native-file-target.ts';
 import type { PageFileOrigin } from '../engine-sql/facts-cycle.ts';
 import { fileBodyMatchesStored, fileDatabaseDriftToken, mirrorFileBody, readStoredBody, replaceStoredBody, replaceableFile } from '../facts/file-body-guard.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
+import { isConnectorPage } from '../facts/connector-pages.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { ItemRun } from '../item-failure.ts';
@@ -788,6 +789,13 @@ export async function tryRedirectPhantom(
       reason: 'phantom facts fence does not parse cleanly',
     });
     return { outcome: 'drift', canonical };
+  }
+
+  // The rows would move into the canonical page's file, which takes none on a page a connector writes: the phantom keeps them.
+  if ((parseFactsFence(page.compiled_truth ?? '').facts.length > 0 || await engine.maxFenceRowNum(sourceId, page.slug) > 0)
+    && await isConnectorPage(engine, sourceId, canonical)) {
+    logPhantomEvent({ phantom_slug: page.slug, outcome: 'no_canonical', source_id: sourceId, reason: `${canonical} is a page a connector writes` });
+    return { outcome: 'no_canonical' };
   }
 
   // Managed brains resolve their own worktree binding (or run unbound for

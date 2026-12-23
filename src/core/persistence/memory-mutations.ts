@@ -43,6 +43,7 @@ import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { isGitCheckoutRoot } from '../git-checkout.ts';
 import { crossEntityDuplicateNotice, entityPageMissingNotice } from '../interop-notices.ts';
 import { findCrossEntityDuplicates } from '../facts/cross-entity-duplicate.ts';
+import { isConnectorPage } from '../facts/connector-pages.ts';
 import { boundedReads } from './bounded-reads.ts';
 import { startClaimPhase } from './claim-phase.ts';
 
@@ -175,7 +176,9 @@ async function planRememberTarget(ctx: OperationContext, sourceId: string, sourc
   // An inferred link is optional: a canonical file it could not publish (missing,
   // or carrying an uncoordinated edit) falls back to the unattributed save
   // instead of failing the whole remember at preparation.
-  if (inferred && binding && snapshot) {
+  // A fact about a page a connector writes puts no row into its file, so an edit waiting there does not matter to it.
+  const connectorPage = snapshot !== null && !held && await isConnectorPage(ctx.engine, sourceId, slug);
+  if (inferred && binding && snapshot && !connectorPage) {
     const { prepareFileTarget } = await import('./page-prepare.ts');
     const { serializePageToMarkdown } = await import('../markdown.ts');
     try {
@@ -185,8 +188,8 @@ async function planRememberTarget(ctx: OperationContext, sourceId: string, sourc
       throw new InferredTargetRejected('ENTITY_LINK_FAILED');
     }
   }
-  return held && fence ? { slug: holdingSlug!, authority, snapshot: page, fence, binding, writeThrough, heldFor: entitySlug }
-    : { slug, authority, snapshot, fence, binding, writeThrough, heldFor: null };
+  return held && fence ? { slug: holdingSlug!, authority, snapshot: page, fence, binding, writeThrough, connectorPage, heldFor: entitySlug }
+    : { slug, authority, snapshot, fence, binding, writeThrough, connectorPage, heldFor: null };
 }
 
 /** The caller's remember parameters and whether it named a visibility (the verb fills the v1 default otherwise). */
@@ -388,8 +391,8 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
       inference = { warning: 'ENTITY_LINK_FAILED' }; linked = null; entitySlug = null;
     }
   }
-  const { slug, authority, snapshot, fence, binding, writeThrough } = plan;
-  if (writeThrough && binding && snapshot && fence) {
+  const { slug, authority, snapshot, fence, binding, writeThrough, connectorPage } = plan;
+  if (writeThrough && binding && snapshot && fence && !connectorPage) {
     const { precheckUncommittedLocalEdit } = await import('./uncommitted-precheck.ts');
     await precheckUncommittedLocalEdit(ctx.engine, {
       operation: 'remember',
@@ -492,7 +495,7 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
       }));
     }
   }
-  return { ...response, ...(intent?.fence === true ? { page: row.slug } : {}), ...(response.held ? { visibility: 'private' } : intent?.visibility === 'world' || intent?.visibility === 'private' ? { visibility: intent.visibility } : {}) };
+  return { ...response, ...(intent?.fence === true && response.database_only !== true ? { page: row.slug } : {}), ...(response.held ? { visibility: 'private' } : intent?.visibility === 'world' || intent?.visibility === 'private' ? { visibility: intent.visibility } : {}) };
 }
 
 /**

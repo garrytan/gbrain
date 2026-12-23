@@ -53,6 +53,7 @@ const DETAIL: Record<FactsHomeRow['group'], (row: FactsHomeRow) => string> = {
   held_over_30_days: row => `held for ${row.entity_slug} since ${row.held_since} and the page still does not exist; ${row.nearest ? `the nearest existing page is ${row.nearest}` : 'no existing page resolves to it'}`,
   fenced_page_missing: row => `a row of ${row.reason}, which was deleted; restore the page (gbrain restore ${row.reason}) or purge it`,
   ontology_observation: row => `an ontology observation (${row.reason}) of ${row.entity_slug}; it has no row on any page's Facts table, so it stays`,
+  connector_page: row => `${row.entity_slug} is a page a connector writes, whose Facts table takes no new rows; the fact stays in the database only, and a database backup keeps it`,
 };
 
 const hashParts = (scope: RepairScope, scan: FactsHomeScan, approved: ApprovedFact[], rows: readonly FactsHomeRow[] = scan.rows) =>

@@ -34,7 +34,7 @@ export interface ConnectorFactRetirementIntent extends Record<string, unknown> {
 interface OwnedRow { id: number; row_num: number | null; source_markdown_slug: string | null; source: string | null; expired_at: string | null }
 
 async function ownedRows(db: BrainEngine, row: WriteRequest, intent: ConnectorFactRetirementIntent, lock = false): Promise<OwnedRow[]> {
-  const rows = await db.executeRaw<OwnedRow>('SELECT id,row_num,source_markdown_slug,source,expired_at FROM facts WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND source_markdown_slug=$4 AND expired_at IS NULL ORDER BY id'
+  const rows = await db.executeRaw<OwnedRow>('SELECT id,row_num,source_markdown_slug,source,expired_at FROM facts WHERE source_id=$1 AND id=ANY($2::int[]) AND source=$3 AND COALESCE(source_markdown_slug, entity_slug)=$4 AND expired_at IS NULL ORDER BY id'
     + (lock ? ' FOR UPDATE' : ''), [row.source_id, intent.fact_ids, intent.fact_source, row.slug]);
   return rows.map(r => ({ ...r, id: Number(r.id), row_num: r.row_num === null ? null : Number(r.row_num) }));
 }

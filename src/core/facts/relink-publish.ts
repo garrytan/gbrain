@@ -25,6 +25,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
+import { isConnectorPage } from './connector-pages.ts';
 import { factsFenceSection, formatFenceDate, parseFactsFence, upsertFactRow } from '../facts-fence.ts';
 import { withHeldFactsFence } from './unfenced-facts.ts';
 import { digest } from '../persistence/digest.ts';
@@ -49,7 +50,8 @@ export interface RelinkIntentFact { id: number; hash: string; tier: string; mode
 export interface RelinkIntent { kind: 'relink_facts'; run_id: string; queue_conflict: boolean; facts: RelinkIntentFact[] }
 
 export interface RelinkGroupOutcome {
-  linked: Array<{ id: number; row_num: number }>;
+  /** `row_num` null: the page is one a connector writes, so the fact names it and its Facts table is left alone. */
+  linked: Array<{ id: number; row_num: number | null }>;
   deduped: Array<{ id: number; duplicate_of: number }>;
   skipped: Array<{ id: number; reason: RelinkSkipReason }>;
   queued: number;
@@ -199,12 +201,13 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
   const planned = await classify(engine, row, intent, false);
   const byId = new Map(intent.facts.map(f => [f.id, f]));
   const links = planned.filter((c): c is Extract<Classified, { action: 'link' }> => c.action === 'link');
+  const fencedLinks = await isConnectorPage(engine, row.source_id, row.slug) ? [] : links;
 
   let body = snapshot.page.compiled_truth;
   let timeline = snapshot.page.timeline;
   let normalized: Record<string, unknown> = {};
   const rowNums = new Map<number, number>();
-  if (links.length) {
+  if (fencedLinks.length) {
     // #6188 (D20): Tier 1 normalizes the entity's stored fence in this write; a residual refuses typed `target_fence_malformed`.
     const target = await normalizeTargetFences(engine, { sourceId: row.source_id, slug: row.slug, kind: 'facts', page: snapshot.page });
     ({ compiled_truth: body, timeline } = await withHeldFactsFence(engine, row.source_id, row.slug, { compiled_truth: target.page.compiled_truth, timeline: target.page.timeline }));
@@ -214,7 +217,7 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
     const fenced = { compiled_truth: body, timeline: timeline ?? '' };
     const max = await engine.maxFenceRowNum(row.source_id, row.slug);
     let next = Math.max(max, 0, ...[fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFence(text).facts.map(f => f.rowNum))) + 1;
-    for (const link of links) {
+    for (const link of fencedLinks) {
       const v = link.value;
       const rowNum = next++;
       rowNums.set(link.id, rowNum);
@@ -227,7 +230,7 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
   const pendingNums: number[] = [];
   let pendingTier: TrustTier | null = null;
   let pendingUnconfirmed = false;
-  for (const link of links) {
+  for (const link of fencedLinks) {
     if (link.trustTier && link.trustTier !== 'user_confirmed') {
       pendingNums.push(rowNums.get(link.id)!);
       pendingTier = pendingTier ? minTrust(pendingTier, link.trustTier) : link.trustTier;
@@ -237,7 +240,7 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
   const prepareRelinkPage = async () => (await import('../persistence/page-prepare.ts')).preparePageMutation(engine, { ...row, intent: {
     content: serializePageToMarkdown({ ...snapshot.page, compiled_truth: body, timeline }, snapshot.tags), expected_revision: observedRevision, force: false,
   } }, config);
-  const page = links.length
+  const page = fencedLinks.length
     ? await (pendingNums.length && pendingTier
       ? withPendingFenceRows({ sourceId: row.source_id, slug: row.slug, rowNums: pendingNums, tier: pendingTier, unconfirmed: pendingUnconfirmed }, prepareRelinkPage)
       : prepareRelinkPage())
@@ -258,9 +261,11 @@ export async function prepareRelinkMutation(engine: BrainEngine, row: WriteReque
     for (const c of planned) {
       const f = byId.get(c.id)!;
       if (c.action === 'link') {
-        const rowNum = rowNums.get(c.id)!;
-        const moved = await tx.placeRelinkedFact(row.source_id, { factId: c.id, action: 'link', slug: row.slug,
-          rowNum, context: appendContextNote(c.value.context as string | null, f.note) });
+        const rowNum = rowNums.get(c.id) ?? null;
+        const context = appendContextNote(c.value.context as string | null, f.note);
+        const moved = rowNum !== null ? await tx.placeRelinkedFact(row.source_id, { factId: c.id, action: 'link', slug: row.slug, rowNum, context })
+          : (await tx.executeRaw(`UPDATE facts SET entity_slug=$3, context=$4 WHERE source_id=$1 AND id=$2 AND entity_slug IS NULL AND row_num IS NULL
+              AND source_markdown_slug IS NULL AND expired_at IS NULL RETURNING id`, [row.source_id, c.id, row.slug, context])).length === 1;
         if (!moved) throw changed('A relinked fact was moved by another writer.');
         outcome.linked.push({ id: c.id, row_num: rowNum });
       } else if (c.action === 'retire') {
