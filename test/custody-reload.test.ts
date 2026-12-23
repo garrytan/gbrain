@@ -1,7 +1,7 @@
 /** The encrypted copies follow the files that programs read, and no older version is lost for it. */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { runPhaseBookkeepingGc } from '../src/core/cycle/bookkeeping-gc.ts';
 import { __setBundleLimitForTest } from '../src/core/custody/bundle.ts';
@@ -226,9 +226,11 @@ describe('the maintenance pass', () => {
     expect(existsSync(empty.gbrain)).toBe(false);
     const { m, key } = await set('demo', 'value A');
     renew(m, 'demo', 'value B');
+    const facts = (): unknown => { const { ino, mode, mtimeNs, ctimeNs } = lstatSync(at(m, 'demo'), { bigint: true }); return [readFileSync(at(m, 'demo'), 'latin1'), ino, mode, mtimeNs, ctimeNs]; }, before = facts();
     const phase = await withEnv(m.env, () => runPhaseBookkeepingGc(engine, false));
     expect(phase.details).toMatchObject({ custody_sealed_count: 1 });
     expect([JSON.stringify(phase).includes('demo'), await every(m, 'demo', key)]).toEqual([false, ['value B', 'value A']]);
+    expect(facts()).toEqual(before);
     renew(m, 'demo', 'value C');
     const trial = await withEnv(m.env, () => runPhaseBookkeepingGc(engine, true));
     expect([JSON.stringify(trial).includes('custody'), (await every(m, 'demo', key))[0]]).toEqual([false, 'value B']);

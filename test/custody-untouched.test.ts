@@ -36,8 +36,10 @@ async function moved(h: Home): Promise<string[]> {
 const COMMANDS: Record<string, (h: Home) => Promise<string[]> | string[]> = {
   'put --replace --source': h => ['put', 'demo', '--type', 'secret_file', '--replace', '--accept-loss', '--from-file', h.path, '--source', h.path],
   'put --replace with another value': h => { const other = join(h.m.root, 'other'); writeFileSync(other, 'the third value', { mode: 0o600 }); return ['put', 'demo', '--type', 'secret_file', '--replace', '--accept-loss', '--from-file', other, '--source', h.path]; },
+  'put --replace without --source': h => ['put', 'demo', '--type', 'secret_file', '--replace', '--accept-loss', '--from-file', h.path],
   'reload of a new version': h => { writeFileSync(`${h.path}.new`, 'the third value', { mode: 0o600 }); renameSync(`${h.path}.new`, h.path); return ['reload']; },
   'backup --out': h => ['backup', '--out', join(h.m.root, 'saved', 'one.age')],
+  'backup --to-storage': h => { h.m.env.CUSTODY_TEST_STORAGE = join(h.m.root, 'storage'); mkdirSync(h.m.env.CUSTODY_TEST_STORAGE); return ['backup', '--to-storage']; },
   'get --out onto it': h => ['get', 'demo', ...withKey(h), '--previous', '--out', h.path],
   'recovery rotate': h => ['recovery', 'rotate', ...withKey(h), '--recovery-out', join(h.m.root, 'new-recovery.key')],
   'machine-key new': h => ['machine-key', 'new', ...withKey(h), '--machine-key', join(h.m.root, 'new-machine', 'key')],
