@@ -1,7 +1,7 @@
 {
   "name": "fixture-good",
   "scripts": {
-    "build": "bun build --compile --no-compile-autoload-bunfig --outfile bin/tool src/cli.ts",
-    "build:all": "bun build --compile --no-compile-autoload-bunfig --target=bun-linux-x64 --outfile bin/tool-linux src/cli.ts"
+    "build": "bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --define GBRAIN_DOTENV_AUTOLOAD_OFF=true --outfile bin/tool src/cli.ts",
+    "build:all": "bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --define GBRAIN_DOTENV_AUTOLOAD_OFF=true --target=bun-linux-x64 --outfile bin/tool-linux src/cli.ts"
   }
 }
