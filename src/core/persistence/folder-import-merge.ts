@@ -42,8 +42,8 @@ const ofKinds = (kinds: readonly ManagedFenceKind[]) => MANAGED_FENCES.filter(sp
 const without = (text: string, kinds: readonly ManagedFenceKind[]) => extractAndStripManagedFences(text, ofKinds(kinds)).stripped;
 const KINDS = MANAGED_FENCES.map(spec => spec.kind);
 /** Timeline text as entries: a list item, a heading or a bold date at the margin starts one, and every other line belongs to the entry above. */
-const entriesOf = (timeline: string) => trimmed(timeline).split(/\n(?=(?:[-*+]|#{1,6}|\d+[.)])[ \t]|\*\*\d)/).map(entry => entry.trimEnd()).filter(Boolean);
-const entryKey = (entry: string) => digest(entry.replace(/[ \t\r]+$/gm, '')).slice(0, 8);
+const entriesOf = (timeline: string) => trimmed(timeline).split(/\n(?=(?:[-*+]|#{1,6}|\d+[.)])[ \t]|\*\*\d)/).map(entry => entry.replace(/(?:\r?\n[ \t]*)+$|\r$/, '')).filter(Boolean);
+const entryKey = (entry: string) => digest(entry.replace(/\r$/gm, '')).slice(0, 8);
 const entryKeys = (timeline: string) => entriesOf(timeline).map(entryKey);
 
 function partsOf(page: PageText): Parts {

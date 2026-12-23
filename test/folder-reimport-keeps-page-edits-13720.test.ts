@@ -202,15 +202,15 @@ for (const backend of testBackends()) describe(`a folder imported again (${backe
     expect(await f.timeline()).toEqual(['Joined', 'Signed the renewal', 'Visited Acme']);
   });
 
-  inFolder('a timeline entry whose indentation was changed in the brain is an edit', async f => {
-    const entry = '- **2026-01-05** | notes — Example:\n  ```python\n  if approved:\n      sign()\n  archive()\n  ```';
+  for (const [what, before, after] of [['indentation', '\n  archive()', '\n      archive()'], ['last column', '\n  a\t1\n', '\n  a\t1\t\n']] as const) inFolder(`a timeline entry whose ${what} was changed in the brain is an edit`, async f => {
+    const entry = '- **2026-01-05** | notes — Example:\n  ```\n  if approved:\n      sign()\n  archive()\n  a\t1\n  ```';
     const file = (...entries: string[]) => f.save(FILE, note(`Alice runs sales.\n\n## Timeline\n\n${entries.join('\n')}`));
     file(entry);
     expect((await f.importFolder()).counts).toEqual(counts(1, 1));
-    await f.edit('\n  archive()', '\n      archive()');
+    await f.edit(before, after);
     file(entry, '- **2026-11-05** | notes — Visited Acme');
     expect((await f.importFolder()).refused[0]).toContain('its timeline was changed in the brain');
-    expect(await f.text()).toContain('\n      archive()');
+    expect(await f.text()).toContain(after);
   });
 
   inFolder('what an agent wrote does not gain trust when the file around it is imported', async f => {
