@@ -320,15 +320,20 @@ for (const kind of testBackends()) for (const managed of [false, true]) {
 }
 
 for (const kind of testBackends()) for (const managed of [false, true]) {
-  test(`a guest's own fact is saved on a brain with no members (${kind}, repo-less${managed ? ', managed' : ''})`, async () => {
+  describe(`a guest's own fact on a brain with no members (${kind}, repo-less${managed ? ', managed' : ''})`, () => {
     const home = mkdtempSync(join(tmpdir(), 'gbrain-facts-guest-')), saved = 'Acme Example moved its harbor ledgers to a new vault';
-    const { engine, close } = kind === 'postgres' ? await isolatedPersistencePostgres(process.env.DATABASE_URL!)
-      : await (async () => { const lite = new PGLiteEngine(); await lite.connect({ engine: 'pglite' } as never); await lite.initSchema(); return { engine: lite as BrainEngine, close: () => lite.disconnect() }; })();
-    try {
+    let engine: BrainEngine;
+    let close: () => Promise<void>;
+    let provider: GBrainOAuthProvider;
+    let client: Awaited<ReturnType<GBrainOAuthProvider['registerClientManual']>>;
+
+    beforeAll(async () => {
       configureGateway({ embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: DIMS, chat_model: 'openai:gpt-4o-mini', env: { OPENAI_API_KEY: 'test' } } as never);
       __setEmbedTransportForTests((async ({ values }: { values: string[] }) => ({ embeddings: values.map(() => VEC) })) as never);
       __setChatTransportForTests((async () => ({ text: JSON.stringify({ facts: [{ fact: saved, kind: 'fact', entity: ACME, confidence: 1.0, notability: 'high' }] }),
         blocks: [], stopReason: 'end', usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'test:stub', providerId: 'test' })) as never);
+      if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+      else { engine = new PGLiteEngine(); await engine.connect({ engine: 'pglite' } as never); await engine.initSchema(); close = () => engine.disconnect(); }
       await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [SRC]);
       await engine.setConfig('search.remote_private_pages', 'visible');
       __resetPrivateVisibilityCacheForTests();
@@ -337,18 +342,22 @@ for (const kind of testBackends()) for (const managed of [false, true]) {
       }
       await engine.insertFact({ fact: saved, kind: 'fact', entity_slug: ACME, visibility: 'world', source: 'test' } as never, { source_id: SRC });
       await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'meetings/board-example', row_num = 1 WHERE source_id = $1", [SRC]);
-      const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
-      const client = await provider.registerClientManual('shared-example', ['client_credentials'], 'read write', [], SRC);
+      provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+      client = await provider.registerClientManual('shared-example', ['client_credentials'], 'read write', [], SRC);
       await bindCredential(engine, { kind: 'client', id: client.clientId }, { mayActFor: ['guest'] });
       await engine.executeRaw('UPDATE persistence_brain SET enabled=$1 WHERE singleton=1', [managed]);
+    }, 180_000);
+    afterAll(async () => {
+      __setEmbedTransportForTests(null); __setChatTransportForTests(null); resetGateway(); __resetPrivateVisibilityCacheForTests();
+      await disposePersistenceConsumer(engine); await close(); rmSync(home, { recursive: true, force: true });
+    });
+
+    test('is saved', async () => {
       const auth = await provider.verifyAccessToken((await provider.exchangeClientCredentials(client.clientId, client.clientSecret ?? '')).access_token) as unknown as AuthInfo;
       const out = await withEnv({ GBRAIN_HOME: home }, () => dispatchToolCall(engine, 'extract_facts', { turn_text: `In our call today: ${saved}.`, entity_hints: [ACME], visibility: 'world' },
         { remote: true, transport: 'http', auth, sourceId: SRC, takesHoldersAllowList: ['world'], onBehalfOf: { requestMeta: { on_behalf_of: ['guest'] } } } as never));
       expect(JSON.parse(out.content.map(c => c.text).join(''))).toMatchObject({ inserted: 1, duplicate: 0 });
       expect(await engine.executeRaw('SELECT id FROM facts WHERE source_id = $1 AND fact = $2', [SRC, saved])).toHaveLength(2);
-    } finally {
-      __setEmbedTransportForTests(null); __setChatTransportForTests(null); resetGateway(); __resetPrivateVisibilityCacheForTests();
-      await disposePersistenceConsumer(engine); await close(); rmSync(home, { recursive: true, force: true });
-    }
-  }, 180_000);
+    }, 60_000);
+  });
 }
