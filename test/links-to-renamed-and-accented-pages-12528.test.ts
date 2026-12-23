@@ -47,16 +47,16 @@ for (const kind of testBackends()) describe(`links to renamed and accented pages
     if (close) await close(); else await engine.disconnect();
   });
 
-  async function source(mode: 'classic' | 'managed', files: Record<string, string>) {
+  async function source(mode: 'classic' | 'managed', files: Record<string, string>, subfolder = '', config: Record<string, unknown> = {}) {
     const id = `${mode[0]}${randomUUID().replace(/-/g, '').slice(0, 14)}`, root = join(home, id);
     const write = (path: string, body: string) => { mkdirSync(join(root, path, '..'), { recursive: true }); writeFileSync(join(root, path), body); };
     mkdirSync(root, { recursive: true }); git(root, 'init', '-q', '-b', 'main');
     for (const [path, body] of Object.entries(files)) write(path, body);
     commit(root);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-    await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{\"federated\":false}')", [id, root]);
+    await engine.executeRaw('INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,$3::text::jsonb)', [id, join(root, subfolder), JSON.stringify({ federated: false, ...config })]);
     if (mode === 'managed') {
-      await claimWorktree(engine, id, root);
+      await claimWorktree(engine, id, join(root, subfolder));
       await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
     }
     const quietly = async <T>(run: () => Promise<T>): Promise<T> => {
@@ -66,7 +66,7 @@ for (const kind of testBackends()) describe(`links to renamed and accented pages
     const extract = (...args: string[]) => quietly(() => runExtract(engine, [...args, '--source-id', id]));
     return {
       id, root, write, extract,
-      sync: (extra: Partial<SyncOpts> = {}) => quietly(() => performSync(engine, { ...(mode === 'classic' ? { repoPath: root } : {}), sourceId: id, noPull: true, noEmbed: true, ...extra })),
+      sync: (extra: Partial<SyncOpts> = {}) => quietly(() => performSync(engine, { ...(mode === 'classic' ? { repoPath: join(root, subfolder) } : {}), sourceId: id, noPull: true, noEmbed: true, ...extra })),
       stale: () => extract('--stale'),
       touch: () => engine.executeRaw('UPDATE pages SET links_extracted_at=NULL WHERE source_id=$1', [id]),
       links: async () => (await engine.executeRaw<{ edge: string }>(`SELECT DISTINCT f.slug||' '||l.link_type||' '||t.slug AS edge FROM links l
@@ -166,6 +166,23 @@ for (const kind of testBackends()) describe(`links to renamed and accented pages
       await claimWorktree(engine, s.id, s.root);
       await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
       await s.extract('links', '--dir', s.root); await same();
+    });
+
+    if (mode === 'classic') for (const pin of ['source-root', 'git-root'] as const) it(`a source in a subfolder, pinned ${pin}, never reads a file outside it for an accented page`, async () => {
+      const slug = pin === 'source-root' ? 'notes/café' : 'docs/notes/café', bar = pin === 'source-root' ? 'notes/bar' : 'docs/notes/bar';
+      const s = await source(mode, {
+        'docs/notes/cafe.md': note('Cafe', `See [[${bar}]].\n\n## Timeline\n\n- **2026-01-05** | Opened`, 'note', `slug: ${slug}\n`),
+        'docs/notes/bar.md': note('Bar', `See [[${slug}]].`),
+        'notes/cafe.md': note('Elsewhere', 'Not in the source.\n\n## Timeline\n\n- **2026-01-05** | Elsewhere'),
+      }, 'docs', { slug_root_mode: pin });
+      await s.sync(); await s.stale();
+      const links = await s.links(), timeline = [`${slug} Opened`];
+      expect(links.map(edge => edge.replace(/ \S+ /, ' -> '))).toEqual([`${bar} -> ${slug}`, `${slug} -> ${bar}`].sort());
+      expect(await s.timeline()).toEqual(timeline);
+      s.write('docs/notes/cafe.md', note('Cafe', `Edited. See [[${bar}]].\n\n## Timeline\n\n- **2026-01-05** | Opened`, 'note', `slug: ${slug}\n`));
+      commit(s.root); await s.sync(); await s.stale();
+      expect(await s.links()).toEqual(links);
+      expect(await s.timeline()).toEqual(timeline);
     });
   });
 });
