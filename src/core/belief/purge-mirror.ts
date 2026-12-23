@@ -53,7 +53,7 @@ import { buildSegmentedProjection, hasStaleChunks, liveOccurrenceIds, STALE_CHUN
 import { continueDerivationPurges, derivationPurgeState, recordDerivationPurge } from '../page-body/segment-derive.ts';
 import { rebuildPendingPageProjections, type ProjectionRebuildFailure } from '../page-state/projections.ts';
 import { redactRequestIntents, sweepRequestsForGroups, type IntentRedactionTarget } from '../persistence/intent-redaction.ts';
-import { keptClaimTexts, redactKeptClaims } from '../persistence/kept-claims.ts';
+import { dropKeptLinkedEntries, keptClaimTexts, redactKeptClaims } from '../persistence/kept-claims.ts';
 import { closeKeptDerived, dropKeptPages } from '../persistence/kept-pages.ts';
 import { declarePersistenceProtocol } from '../persistence/protocol.ts';
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
@@ -559,6 +559,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
     const replayed = run.facts.get(src) ?? { requests: [], ids: [], claims: [] };
     run.facts.set(src, { requests: [...replayed.requests, intent.request], ids: [...replayed.ids, ...purgedIds], claims: [...replayed.claims, ...factClaims] });
     if (run.present.has('config')) await recordPurgedFacts(tx, src, purgedIds);
+    if (run.present.has('kept_pages')) await dropKeptLinkedEntries(tx, src, purgedIds);
     inputs = [...rows.map(r => ({ table: 'facts', id: Number(r.id) })), ...takes.map(t => ({ table: 'takes', id: Number(t.id) })), ...linked.map(t => ({ table: 'timeline_entries', id: t.id }))];
     const factHashes = unknown ? [] : [...new Set(intent.facts.map(f => f.fact_hash))];
     if (claims.length || factHashes.length) removeRows = async () => {
@@ -758,7 +759,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   await removeRows();
   if (run.present.has('kept_pages')) {
     // The archive may hold the purged text in an erased page's copy only, so the purge's hashes are looked up there as well.
-    if (intent.scope === 'page' && intent.slug) await dropKeptPages(tx, src, { slugs: [intent.slug] });
+    if (intent.scope === 'page' && intent.slug) await dropKeptPages(tx, src, { slugs: [intent.slug], before: intent.recorded_at });
     const stated = intent.scope === 'fact' ? claims : pageReplayDerivedClaims;
     await redactKeptClaims(tx, src, [...new Set([...stated, ...await keptClaimTexts(tx, src, intent.scope === 'fact' ? intent.facts.map(f => f.fact_hash) : pageReplayDerivedHashes)])]);
   }

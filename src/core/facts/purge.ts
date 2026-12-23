@@ -19,7 +19,7 @@
  * as `gbrain: purge fact <hash8>`; verification then probes each store.
  */
 
-import { redactKeptClaims } from '../persistence/kept-claims.ts';
+import { dropKeptLinkedEntries, redactKeptClaims } from '../persistence/kept-claims.ts';
 import { closeKeptDerived } from '../persistence/kept-pages.ts';
 import { assertPreviewNamed } from '../persistence/purge-params.ts';
 import { randomUUID } from 'node:crypto';
@@ -727,7 +727,7 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       const versions = await redactPageVersions(tx, p.sourceId, current.fact, pageIds);
       const ledger = await (await import('../generations/ledger-scrub.ts')).scrubGenerationLedger(tx, p.sourceId, { needles: [current.fact] });
       prose = versions.prose;
-      const keptRows = await redactKeptClaims(tx, p.sourceId, [current.fact]);
+      const keptRows = await redactKeptClaims(tx, p.sourceId, [current.fact]) + await dropKeptLinkedEntries(tx, p.sourceId, ids);
       await closeKeptDerived(tx, [...ids.map(id => ({ table: 'facts', id })), ...plan.takes.map(t => ({ table: 'takes', id: t.id })), ...plan.derived.rows]);
       const segments = await purgeSegmentStorage(tx, p.sourceId, current.fact, plan, [...new Set([...bodies.segmented, ...versions.segmentedPages])],
         [...bodies.replaced, ...versions.replaced], admitted.id);

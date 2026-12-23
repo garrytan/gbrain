@@ -4,6 +4,8 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { mirroredFactTimelineDetails } from '../engine-sql/facts-purge.ts';
+import { mirrorDetailSql } from '../engine-sql/timeline.ts';
 import { escapeFenceCell } from '../fence-shared.ts';
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
 import { reasonNeedle } from '../facts/purge-verify.ts';
@@ -115,6 +117,13 @@ export async function redactKeptClaims(tx: BrainEngine, sourceId: string, claims
     changed += await cutSegments(tx, Number(copy.id), needles);
   }
   return changed;
+}
+
+/** Removes from the copies the timeline entries linked to purged facts, as the purge does in the live timeline: their wording can differ from the claim's. */
+export async function dropKeptLinkedEntries(tx: Sql, sourceId: string, factIds: readonly number[]): Promise<number> {
+  const details = mirroredFactTimelineDetails(factIds);
+  return !details.length ? 0 : (await tx.executeRaw(`DELETE FROM kept_page_rows r USING kept_pages k WHERE k.id = r.kept_id AND k.source_id = $1 AND r.tbl = 'timeline_entries'
+    AND strpos(r.data->>'detail', 'fact_id=') > 0 AND ${mirrorDetailSql("r.data->>'detail'")} = ANY($2::text[]) RETURNING 1`, [sourceId, details])).length;
 }
 
 /** The claims behind purge hashes, as the source's copies state them: a restored archive may hold the text nowhere else. */
