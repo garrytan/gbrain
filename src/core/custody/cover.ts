@@ -5,10 +5,11 @@
  * Only the functions here make a cover, and `applyChange` and `discard` refuse to end a copy without one.
  */
 import { randomBytes } from 'node:crypto';
-import { lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, unlinkSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { deleteSeen } from './alone.ts';
 import { receiptHolds, type OpenedEntry, type StoreTarget } from './bundle.ts';
-import { ChangeConflictError, dropSealed, reachedStep } from './change.ts';
+import { ChangeConflictError, dropSealed, reachedStep, removeEmpty } from './change.ts';
 import { openVersion } from './entries.ts';
 import { openEnvelope, sealedDigest } from './envelope.ts';
 import { custodyError, isCustodyError } from './errors.ts';
@@ -83,7 +84,14 @@ export function discard(path: string, given: Cover | null, seen: string | string
   renameSync(path, leaving);
   reachedStep(`moved ${path}`);
   if (contentsOf([leaving])[0]!.join('\n') !== contents.join('\n')) throw changedMeanwhile(moveNew(leaving, path) === 'moved' ? path : leaving);
-  rmSync(leaving, { recursive: true });
+  for (const item of readdirSync(leaving, { recursive: true, withFileTypes: true }).reverse()) {
+    const file = join(item.parentPath, item.name), kept = contents.find(line => line.startsWith(`${relative(leaving, file)}\0`))?.split('\0')[1];
+    if (item.isDirectory()) removeEmpty(file);
+    else if (!item.isFile()) unlinkSync(file);
+    else if (!deleteSeen(file, file, bytes => sealedDigest(bytes) === kept, () => unlinkSync(file))) throw changedMeanwhile(leaving);
+  }
+  removeEmpty(leaving);
+  if (existsSync(leaving)) throw changedMeanwhile(leaving);
 }
 const notCovered = (): Error => custodyError('custody_unprotected_loss', 'Nothing was deleted, because no other copy was read back first.');
 const changedMeanwhile = (path: string): Error => custodyError('custody_preview_changed', `Another program changed ${shellPath(path)} at that moment, so it was not deleted.`, { changed: 'unknown', next: 'Look at it. Then preview again.' });

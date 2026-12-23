@@ -8,17 +8,18 @@
  * A file is never deleted under the name that it had. It first moves to a new random name, is looked at there, and only then
  * goes. So a file that another program put at the old name after the last look is moved, known as another one, and put back.
  * It never replaces anything: when its name is taken again, it stays beside it. The random name ends in the old one, so after
- * a kill in between every command can say what the file was called.
+ * a kill in between every command can say what the file was called. A file that another program can still write into stays
+ * too: see `alone.ts`.
  *
  * After a kill nothing is held any more, so no later command deletes any of it. It is private to its owner, and is named.
  *
  * Not covered: another program of the same user that puts a file at a random name that gbrain made up a moment ago, or that
- * writes into gbrain's own file through a handle in the moment after the look, or that puts something at a new name before
- * gbrain opens it there. An empty folder that another program puts in the place of one of gbrain's can go. It holds nothing.
+ * puts something at a new name before gbrain opens it there. An empty folder that another program puts in the place of one of gbrain's can go. It holds nothing.
  */
 import { randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { deleteAlone } from './alone.ts';
 import { reachedStep } from './change.ts';
 import { moveToFree, systemCall } from './libc.ts';
 import { isPrivateFolder } from './owner-only.ts';
@@ -39,7 +40,7 @@ const remove = (folder: number, name: string, isFolder: boolean): boolean => cal
 
 const ASIDE = /^\.gbrain-checking-[0-9a-f]{32}-(.+)$/s;
 /** A name that nothing else can have. It says what the file was called. */
-export const asideName = (name: string): string => `.gbrain-checking-${randomBytes(16).toString('hex')}-${name}`;
+export const asideName = (name: string): string => `.gbrain-checking-${randomBytes(16).toString('hex')}-${calledBefore(name) ?? name}`;
 /** What a file was called before a command moved it aside, or null. */
 export const calledBefore = (name: string): string | null => ASIDE.exec(name)?.[1] ?? null;
 /** Moves a name in an open folder to a free one there. The second way is for a disk that can't refuse to replace: nothing has a new random name. */
@@ -51,24 +52,27 @@ const moveAside = (folder: number, from: string, to: string): boolean => {
 function putBack(folder: number, aside: string, name: string): void {
   if (moveToFree(aside, name, folder) === 'refused' && calls.linkat()?.(folder, aside, folder, name, 0).result === 0) remove(folder, aside, false);
 }
+/** What stands at a name in an open folder. On Linux without opening it, which would end the lease that gbrain has on it. */
+function statIn(folder: number, name: string): BigIntStats | null {
+  if (process.platform === 'linux') return lstatSync(`/proc/self/fd/${folder}/${name}`, { bigint: true, throwIfNoEntry: false }) ?? null;
+  const fd = openIn(folder, name);
+  if (fd === null) return null;
+  try { return statOf(fd); } finally { closeSync(fd); }
+}
 /**
  * Runs `then` when the thing at a name in an open folder is the one that is open as `held` and has not changed since `before`.
  * Nothing else happens between that look and `then`.
  */
 function whenStill(folder: number, name: string, before: BigIntStats, then: () => boolean): boolean {
-  const fd = openIn(folder, name);
-  if (fd === null) return false;
-  try {
-    const now = statOf(fd);
-    return keyOf(now) === keyOf(before) && now.ctimeNs === before.ctimeNs && (now.isDirectory() || now.isFile() && now.nlink === before.nlink) && then();
-  } finally { closeSync(fd); }
+  const now = statIn(folder, name);
+  return now !== null && keyOf(now) === keyOf(before) && now.ctimeNs === before.ctimeNs && (now.isDirectory() || now.isFile() && now.nlink === before.nlink) && then();
 }
 /** Deletes an empty file that is open as `held`. False when it stays, because it isn't that one or isn't empty. */
 export function dropEmpty(path: string, held: number): boolean {
   const folder = openFolder(dirname(path));
   try {
     const before = statOf(held);
-    return before.size === 0n && whenStill(folder, basename(path), before, () => remove(folder, basename(path), false));
+    return deleteAlone({ fd: held, path, was: path, same: () => statOf(held).size === 0n, remove: () => whenStill(folder, basename(path), before, () => remove(folder, basename(path), false)) });
   } catch { return false; } finally { closeSync(folder); } // silent-read-ok: the caller names it
 }
 
@@ -116,11 +120,7 @@ export class Made {
   isPrivate(): boolean { return this.#root !== null && isPrivateFolder(this.path, this.#root); }
 
   #look({ folder, name, path }: Omit<Item, 'held'>): Item {
-    const fd = openIn(folder, name);
-    if (fd === null) throw new Error('It can\'t be opened.');
-    let stat: BigIntStats;
-    try { stat = statOf(fd); } finally { closeSync(fd); }
-    const held = this.#all.get(keyOf(stat));
+    const stat = statIn(folder, name), held = stat && this.#all.get(keyOf(stat));
     if (!held || (held.bytes === null ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== held.links || !hasBytes(held))) throw new Error('This command did not make it like that.');
     return { folder, name, path, held };
   }
@@ -138,7 +138,9 @@ export class Made {
       reachedStep(`moved ${path}`);
       // The move changed its time. Its bytes are read last, so a write that came before the move shows too.
       const now = statOf(held.fd);
-      gone = hasBytes(held) && whenStill(folder, aside, now, () => remove(folder, aside, false));
+      const same = (): boolean => hasBytes(held), last = (): boolean => whenStill(folder, aside, now, () => remove(folder, aside, false));
+      // With a second name only a name goes, and the file stays.
+      gone = held.links > 1n ? same() && last() : deleteAlone({ fd: held.fd, path: join(dirname(path), aside), was: path, same, remove: last });
     } finally { if (!gone) { reachedStep(`back ${path}`); putBack(folder, aside, name); } }
     return gone;
   }

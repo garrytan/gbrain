@@ -9,6 +9,7 @@ import { basename, dirname, join } from 'node:path';
 import { mkdirPrivate } from '../atomic-write.ts';
 import { flushDirectory, flushFile } from '../fs-durable.ts';
 import { acquireNativeLockSync } from '../persistence/native-lock.ts';
+import { canAsk } from './alone.ts';
 import { reachedStep, writeNewPrivateFile, type CustodyDirs } from './change.ts';
 import { KEY_FILE_BYTES } from './destination.ts';
 import { custodyError, isCustodyError } from './errors.ts';
@@ -178,7 +179,7 @@ function nameNew(file: UnnamedFile, path: string): void {
   if (!named) throw noUnnamedFiles();
 }
 
-const folderLeft = (folder: string) => (): Error => custodyError('custody_storage_error', `The file is in place, but gbrain could not delete its own temporary folder ${shellPath(folder)}, because something in it is not what gbrain put there, or could not be checked.`, { changed: 'partial', next: `Look at that folder. To delete it: rm -r -- ${shellPath(folder)}` });
+const folderLeft = (folder: string) => (): Error => custodyError('custody_storage_error', `The file is in place, but gbrain could not delete its own temporary folder ${shellPath(folder)}, because something in it is not what gbrain put there, could not be checked, or is open in another program.`, { changed: 'partial', next: `Look at that folder. To delete it: rm -r -- ${shellPath(folder)}` });
 /** Opens the file that is to be replaced, which has to be the one that was checked, and keeps its bytes, so that it is known again after the swap. */
 function openOld(path: string, checked: Stats): { fd: number; bytes: Buffer; links: bigint } {
   const cannot = (why: string): Error => custodyError('custody_destination_unsafe', `The file at the output path ${why}, so gbrain cannot make sure that it replaces only that one. Nothing was replaced.`, { next: 'Write to a new path, and then replace the file yourself.', detail: { field: 'out' } });
@@ -189,8 +190,14 @@ function openOld(path: string, checked: Stats): { fd: number; bytes: Buffer; lin
     const now = fstatSync(fd);
     if ((['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs'] as const).some(part => now[part] !== checked[part])) throw changedThere(path);
     if (now.size > KEY_FILE_BYTES) throw cannot('is too large');
+    if (!canAsk(fd)) throw cannot('is on a disk that cannot say whether another program has it open');
     return { fd, bytes: readFileSync(fd), links: BigInt(now.nlink) };
   } catch (error) { closeSync(fd); throw error; }
+}
+/** SQLite keeps new rows in a file beside its database, and would mix them into the one that gbrain writes. */
+function requireNoRowsBeside(path: string): void {
+  const beside = ['-wal', '-journal'].map(end => `${path}${end}`).find(item => (lstatSync(item, { throwIfNoEntry: false })?.size ?? 0) > 0);
+  if (beside) throw custodyError('custody_destination_unsafe', `${shellPath(beside)} holds rows of a database at the output path, which would be mixed into this file. Nothing was written.`, { reason: 'database_in_use', next: 'Close the program that uses the database. If that file is still there then, write to a new path instead.', detail: { field: 'out' } });
 }
 const changedThere = (path: string): Error => custodyError('custody_storage_error', 'Another program changed a file at that moment, so nothing was replaced. Its file was kept.', { next: `Look at ${shellPath(path)}. Then run the same command again.` });
 /**
@@ -247,6 +254,7 @@ export async function writeOutputs(dirs: CustodyDirs, files: ReadonlyArray<{ pat
       }
       for (const [index, { path, bytes }] of files.entries()) {
         const file = ready[index]!;
+        if (!made) requireNoRowsBeside(path);
         if (replace !== undefined) { await swap(dirs, path, bytes, file, mode, named, replace); continue; }
         nameNew(file, path);
         named.add(path);

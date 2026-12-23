@@ -313,7 +313,7 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
     const file = saveAs(m, (await bundleOf(key, Array.from({ length: 12 }, (_, index) => ({ id: `file-${index}`, value: Buffer.from(`value ${index}`), version: `cu_${String(index).padStart(16, '0')}` })))).bytes), saved = saveAs(m, Buffer.from(key));
     const env = { PATH: `${dirname(AGE!)}${delimiter}${process.env.PATH}`, HOME: m.home }, THEIRS = 'another program wrote this';
     // The hook runs right before the system call. The first one that takes a file's name away finds another program's file there.
-    const hooked = (work: string, then: string): string => `import os,runpy,signal,sys\nwork=${JSON.stringify(work)}\nmade=[0]\nname=[None]\ndef put(at,text):\n  with open(work+'/.new','w') as new: new.write(text)\n  os.replace(work+'/.new',work+'/'+at)\ndef hook(event,args):\n  if event=='open' and str(args[0]).startswith('file-'):\n    made[0]+=1\n    if made[0]==9: os.kill(os.getpid(),signal.SIGINT)\n  if event in ('os.remove','os.rename') and str(args[0]).startswith('file-') and name[0] is None:\n    name[0]=args[0]\n    put(args[0],${JSON.stringify(THEIRS)})\n  elif name[0] and ((event=='os.link') if ${JSON.stringify(then)}!='kill at once' else (event=='os.stat')):\n    ${then.startsWith('kill') ? 'os.kill(os.getpid(),signal.SIGKILL)' : then === 'taken' ? "put(name[0],'a third one')" : 'pass'}\nsys.addaudithook(hook)\n${then === 'kill at once' ? "real=os.stat\ndef stat(*a,**k):\n  if name[0] and str(a[0]).startswith('.checking-'): os.kill(os.getpid(),signal.SIGKILL)\n  return real(*a,**k)\nos.stat=stat\n" : ''}sys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')`;
+    const hooked = (work: string, then: string): string => `import os,runpy,signal,sys\nwork=${JSON.stringify(work)}\nmade=[0]\nname=[None]\ndef put(at,text):\n  with open(work+'/.new','w') as new: new.write(text)\n  os.replace(work+'/.new',work+'/'+at)\ndef hook(event,args):\n  if event=='open' and str(args[0]).startswith('file-'):\n    made[0]+=1\n    if made[0]==9: os.kill(os.getpid(),signal.SIGINT)\n  if event in ('os.remove','os.rename') and str(args[0]).startswith('file-') and name[0] is None:\n    name[0]=args[0]\n    put(args[0],${JSON.stringify(THEIRS)})\n  elif name[0] and ((event=='os.link') if ${JSON.stringify(then)}!='kill at once' else (event=='fcntl.fcntl')):\n    ${then.startsWith('kill') ? 'os.kill(os.getpid(),signal.SIGKILL)' : then === 'taken' ? "put(name[0],'a third one')" : 'pass'}\nsys.addaudithook(hook)\n${then === 'kill at once' ? "real=os.stat\ndef stat(*a,**k):\n  if name[0] and str(a[0]).startswith('.checking-'): os.kill(os.getpid(),signal.SIGKILL)\n  return real(*a,**k)\nos.stat=stat\n" : ''}sys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')`;
     for (const then of ['back', 'taken', 'kill', 'kill at once']) {
       const folder = join(m.root, then.replaceAll(' ', '-')), work = `${folder}.unfinished`, done = spawnSync('python3', ['-I', '-c', hooked(work, then), SCRIPT, file, saved, folder], { env, encoding: 'utf8' });
       const theirs = readdirSync(work).filter(name => readFileSync(join(work, name), 'utf8') === THEIRS);
@@ -321,6 +321,31 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
       expect([then, theirs[0]]).toEqual([then, then === 'back' ? expect.stringMatching(/^file-\d+$/) : expect.stringMatching(/^\.checking-[0-9a-f]{32}-file-\d+$/)]);
       if (then === 'taken') expect(readFileSync(join(work, theirs[0]!.slice(43)), 'utf8')).toBe('a third one');
       if (!then.startsWith('kill')) expect([then, done.status, done.stderr]).toEqual([then, 1, expect.stringContaining(`${work} is still there and can hold readable secrets`)]);
+    }
+  }, 60_000);
+
+  test('a file that another program has open for writing stays when the script deletes its own, and is named', async () => {
+    const m = machine(); const { key } = await m.init();
+    const file = saveAs(m, (await bundleOf(key, Array.from({ length: 12 }, (_, index) => ({ id: `file-${index}`, value: Buffer.from(`value ${index}`), version: `cu_${String(index).padStart(16, '0')}` })))).bytes), saved = saveAs(m, Buffer.from(key));
+    const env = { PATH: `${dirname(AGE!)}${delimiter}${process.env.PATH}`, HOME: m.home }, folder = join(m.root, 'opened'), work = `${folder}.unfinished`, sign = join(m.root, 'sign');
+    // Another program opens the first file that is to go, right before the script moves it, and writes when the script has ended.
+    const writer = `(exec 3<>"$1"; touch "$2.open"; for i in $(seq 2000); do [ -e "$2.go" ] && break; sleep 0.01; done; printf 'WRITTEN LATE' >&3; exec 3>&-; touch "$2.done") </dev/null >/dev/null 2>&1 & while [ ! -e "$2.open" ]; do sleep 0.005; done`;
+    const hooked = `import os,runpy,signal,subprocess,sys\nmade=[0]\nseen=[False]\ndef hook(event,args):\n  if event=='open' and str(args[0]).startswith('file-'):\n    made[0]+=1\n    if made[0]==9: os.kill(os.getpid(),signal.SIGINT)\n  if event in ('os.remove','os.rename') and str(args[0]).startswith('file-') and not seen[0]:\n    seen[0]=True\n    subprocess.run(['bash','-c',${JSON.stringify(writer)},'writer',${JSON.stringify(work)}+'/'+args[0],${JSON.stringify(sign)}])\nsys.addaudithook(hook)\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')`;
+    const done = spawnSync('python3', ['-I', '-c', hooked, SCRIPT, file, saved, folder], { env, encoding: 'utf8' });
+    expect(existsSync(`${sign}.open`)).toBe(true);
+    writeFileSync(`${sign}.go`, ''); while (!existsSync(`${sign}.done`)) await Bun.sleep(5);
+    const left = existsSync(work) ? readdirSync(work).filter(name => readFileSync(join(work, name), 'utf8').startsWith('WRITTEN LATE')) : [];
+    expect([left, done.status, done.stderr]).toEqual([[expect.stringMatching(/^file-\d+$/)], 1, expect.stringContaining(`${work} is still there and can hold readable secrets`)]);
+  }, 60_000);
+
+  test.skipIf(process.platform !== 'linux')('on a network disk, and on one that a program serves, the script deletes nothing when it fails', async () => {
+    const m = machine(); const { key } = await m.init();
+    const file = saveAs(m, (await bundleOf(key, ['a', 'b'].map((id, index) => ({ id, value: Buffer.from(`value ${index}`), version: `cu_${String(index).padStart(16, '0')}` })))).bytes), saved = saveAs(m, Buffer.from(key)), env = { PATH: `${dirname(AGE!)}${delimiter}${process.env.PATH}`, HOME: m.home };
+    for (const [disk, stays] of [['ext4 /dev/sda', false], ['nfs4 server:/x', true], ['fuse.sshfs me@host:/x', true], ['fuse.cloud cloud', true], ['fuseblk /dev/sdb1', false]] as const) {
+      const folder = join(m.root, disk.replace(/\W/g, '')), work = `${folder}.unfinished`;
+      const hooked = `import builtins,io,os,re,runpy,signal,sys\nreal=open\ndef other(path,*a,**k):\n  if path!='/proc/self/mountinfo': return real(path,*a,**k)\n  with real(path) as f: return io.StringIO(re.sub(r'(?m) - \\S+ \\S+',' - ${disk}',f.read()))\nbuiltins.open=other\ndef hook(event,args):\n  if event=='open' and args[0]=='b' and args[2] & os.O_CREAT: raise OSError(28,'No space left on device')\nsys.addaudithook(hook)\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')`;
+      const done = spawnSync('python3', ['-I', '-c', hooked, SCRIPT, file, saved, folder], { env, encoding: 'utf8' });
+      expect([disk, done.status, existsSync(work) ? readdirSync(work) : [], done.stderr.includes(`${work} is still there and can hold readable secrets`)]).toEqual([disk, 1, stays ? ['a'] : [], stays]);
     }
   }, 60_000);
 

@@ -12,13 +12,15 @@
  *
  * No step replaces or deletes a file that it hasn't just seen. An old file first moves to a new random name in the staging
  * folder and is compared there, and a new one only takes a free name. So another program's file that arrives after the last
- * look is given back its name, or stays under the random one, which ends in the old one, and is named.
+ * look is given back its name, or stays under the random one, which ends in the old one, and is named. A file that another
+ * program can still write into stays as well: see `alone.ts`.
  */
 import { randomBytes } from 'node:crypto';
 import { existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { flushDirectory } from '../fs-durable.ts';
+import { deleteSeen } from './alone.ts';
 import { isCovered, type Cover } from './cover.ts';
 import { sealedDigest } from './envelope.ts';
 import { custodyError } from './errors.ts';
@@ -93,14 +95,24 @@ const stagingFolder = (dirs: CustodyDirs, target: string, op: string): string =>
   dirname(target) === dirs.creds ? join(dirs.creds, `.staged-${op}`) : join(dirs.custody, 'staged', op);
 
 const stagingFolders = (dirs: CustodyDirs, op: string): string[] => [join(dirs.creds, `.staged-${op}`), join(dirs.custody, 'staged', op)];
+type IsOurs = (bytes: Buffer) => boolean;
 /** Deletes what this change staged or moved there. Anything else stays, with its folder. */
-function removeStaging(dirs: CustodyDirs, op: string, isOurs: (path: string) => boolean): void {
-  for (const folder of stagingFolders(dirs, op)) {
-    for (const name of namesIn(folder)) if (isOurs(join(folder, name))) unlinkSync(join(folder, name));
-    removeEmpty(folder);
-  }
+function removeStaging(dirs: CustodyDirs, op: string, isOurs: IsOurs): void {
+  for (const folder of stagingFolders(dirs, op)) dropFrom(folder, isOurs);
   removeEmpty(join(dirs.custody, 'staged'));
 }
+/** Deletes a folder with the files in it that are ours. When another one is in it, that one stays, and so does the folder. */
+export function dropFrom(folder: string, isOurs: IsOurs, isRecord: (name: string) => boolean = () => false): void {
+  if (!existsSync(folder)) return;
+  for (const item of readdirSync(folder, { withFileTypes: true })) {
+    const path = join(folder, item.name);
+    if (item.isDirectory()) dropFrom(path, isOurs, isRecord);
+    else if (item.isFile()) try { if (isRecord(item.name)) drop(path, () => true); else if (isOurs(readFileSync(path))) drop(path, isOurs); } catch (error) { if (!(error instanceof ChangeConflictError)) throw error; }
+  }
+  removeEmpty(folder);
+}
+/** What was written of these bytes so far. */
+export const beginsAny = (all: Iterable<Uint8Array>): IsOurs => { const list = [...all]; return bytes => list.some(item => bytes.length <= item.length && bytes.equals(item.subarray(0, bytes.length))); };
 const namesIn = (folder: string): string[] => existsSync(folder) ? readdirSync(folder) : [];
 export function removeEmpty(folder: string): void { try { rmdirSync(folder); } catch { /* silent-read-ok: absent, or something is still in it */ } }
 
@@ -113,7 +125,8 @@ export function placeNew(from: string, to: string, itself = false): boolean {
   const linked = linkNew(from, to);
   if (linked === 'exists' || linked === 'refused' && itself) return false;
   if (linked === 'refused') try { writeNewPrivateFile(to, readFileSync(from)); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false; throw error; }
-  unlinkSync(from);
+  // With a second name the file itself stays. A copy that somebody still writes into stays beside the new one, for the sweep.
+  if (linked === 'moved') unlinkSync(from); else deleteSeen(from, from, bytes => bytes.equals(readFileSync(to)), () => unlinkSync(from));
   return true;
 }
 const isSealedAs = (path: string, digest: string | null): boolean => { try { return digest !== null && digestAt(path) === digest; } catch (error) { if (error instanceof ChangeConflictError) return false; throw error; } };
@@ -132,10 +145,16 @@ function takeAside(path: string, folder: string, isExpected: (path: string) => b
   if (!isExpected(aside)) throw giveBack(aside, path);
   return aside;
 }
-/** Deletes one encrypted file, if it still is the one that was looked at. Throws when it isn't, and then the file is there. */
-export function dropSealed(path: string, digest: string): void {
-  const aside = takeAside(path, dirname(path), at => isSealedAs(at, digest));
-  if (aside !== null) unlinkSync(aside);
+/** Deletes one file of the store, if it still is ours. Throws when it isn't, or when somebody can still write into it, and then the file is there. */
+function drop(path: string, isOurs: IsOurs): void {
+  const aside = takeAside(path, dirname(path), at => lstatSync(at).isFile() && isOurs(readFileSync(at)));
+  if (aside !== null) dropAside(aside, path, isOurs);
+}
+const isSealed = (digest: string): IsOurs => bytes => sealedDigest(bytes) === digest;
+export const dropSealed = (path: string, digest: string): void => drop(path, isSealed(digest));
+/** Deletes a file that has its random name. */
+function dropAside(aside: string, was: string, isOurs: IsOurs): void {
+  if (!deleteSeen(aside, was, isOurs, () => unlinkSync(aside))) throw giveBack(aside, was);
 }
 
 /** Files that an unfinished change moved out of the way and that are not the old ones that it knows. */
@@ -184,13 +203,13 @@ export function finishChange(dirs: CustodyDirs, state: CustodyState): CustodySta
   onStep('sync placed');
   for (const folder of touched) flushDirectory(folder);
   // The old files that were moved out of the way go while the record still knows them.
-  for (const file of pending.files) for (const path of movedAside(dirs, file.target, pending.op)) if (isSealedAs(path, file.old_sha256)) { onStep(`drop ${path}`); unlinkSync(path); }
+  for (const file of pending.files) for (const path of movedAside(dirs, file.target, pending.op)) if (file.old_sha256 !== null && isSealedAs(path, file.old_sha256)) { onStep(`drop ${path}`); dropAside(path, file.target, isSealed(file.old_sha256)); }
   const done: CustodyState = { ...state, applying: null };
   onStep('clear');
   writeState(dirs, done);
   onStep('sweep');
   const known = new Set(pending.files.flatMap(file => [file.old_sha256, file.new_sha256]));
-  removeStaging(dirs, pending.op, path => [...known].some(digest => isSealedAs(path, digest)));
+  removeStaging(dirs, pending.op, bytes => known.has(sealedDigest(bytes)));
   return done;
 }
 
@@ -205,7 +224,7 @@ export function applyChange(dirs: CustodyDirs, kind: string, next: CustodyState,
   }
   const op = randomBytes(8).toString('hex');
   const files: ChangeFile[] = [];
-  const folders = new Set<string>(), written = new Set<string>();
+  const folders = new Set<string>(), written: Uint8Array[] = [];
   // The name says which version it is, so that after a kill it goes only when that version is stored here.
   const versions = new Map([...next.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...next.unverified].map(record => [record.sealed_sha256, record.version_id]));
   const stage = (target: string, bytes: Buffer): string => {
@@ -213,7 +232,7 @@ export function applyChange(dirs: CustodyDirs, kind: string, next: CustodyState,
     if (!existsSync(folder)) { mkdirSync(folder, { recursive: true, mode: 0o700 }); folders.add(dirname(folder)); }
     const version = versions.get(sealedDigest(bytes)), staged = join(folder, `${files.length}${version ? `-${version}` : ''}.age`);
     onStep(`stage ${target}`);
-    written.add(staged);
+    written.push(bytes);
     writeNewPrivateFile(staged, bytes);
     folders.add(folder);
     return staged;
@@ -235,7 +254,7 @@ export function applyChange(dirs: CustodyDirs, kind: string, next: CustodyState,
     onStep('sync staged');
     for (const folder of folders) flushDirectory(folder);
   } catch (error) {
-    removeStaging(dirs, op, path => written.has(path));
+    removeStaging(dirs, op, beginsAny(written));
     throw error;
   }
   const applying: PendingChange | null = files.length ? { op, kind, files } : null;

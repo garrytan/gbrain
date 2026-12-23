@@ -489,7 +489,7 @@ export async function previewRestore(dirs: CustodyDirs, input: RestoreInput): Pr
   return planOf(dirs, input, groups, proof, session?.state ?? null);
 }
 /** Refused in the preview already, and again before anything is written. */
-const requireRoomToWrite = (dirs: CustodyDirs, input: RestoreInput, groups: Group[]): void => { const folder = exportFolder(dirs, input); if (folder) { requireUnnamed(folder.path, readableOf(groups).length); requireOwnerOnly(folder.path, 'out'); } };
+const requireRoomToWrite = (dirs: CustodyDirs, input: RestoreInput, groups: Group[]): void => { const folder = exportFolder(dirs, input); if (folder) { requireOwnerOnly(folder.path, 'out'); requireUnnamed(folder.path, readableOf(groups).length); } };
 function exportFolder(dirs: CustodyDirs, input: RestoreInput): ReturnType<typeof checkDestination> | null {
   const folder = input.writeFiles === null ? null : checkDestination(input.writeFiles, 'folder', input.rules);
   if (folder?.existing) throw custodyError('custody_destination_exists', 'The folder for --write-files already exists.');
