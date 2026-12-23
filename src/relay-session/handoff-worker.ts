@@ -23,8 +23,9 @@ import {
   markWorktreeActivated,
   preflightHandoffExportAsync,
   readWorktreeOwnerMarker,
-  resolveActivatedWorktree,
+  resolveSessionWorktree,
   stageHandoffWorkspaceAsync,
+  writeStagingMarker,
   writeWorktreeOwnerMarker,
 } from './handoff.ts';
 import { sha256Hex } from './store-rows.ts';
@@ -192,7 +193,7 @@ export async function execWorkerHandoffExport(ctx: HandoffWorkerContext, cmd: Pu
 
   const managed = ctx.sessions.get(cmd.session_id);
   const ws = ctx.resolveWorkspaceEntry(cmd.session.workspace_handle);
-  const ownWorktree = managed ? null : resolveActivatedWorktree(cmd.session_id, cmd.expected_epoch, ctx.env);
+  const ownWorktree = managed ? null : resolveSessionWorktree(cmd.session_id, cmd.expected_epoch, ctx.env);
   if (ownWorktree?.state === 'missing' && strategy !== 'transcript_only') {
     await ctx.ackCmd(cmd, {
       outcome: 'rejected',
@@ -437,6 +438,10 @@ export async function execWorkerHandoffStage(ctx: HandoffWorkerContext, cmd: Pul
     const ws = ctx.resolveWorkspaceEntry(cmd.session.workspace_handle);
     if (!bundleRef) {
       if (expectedTransport === 'transcript_only') {
+        if (!ws) {
+          await ctx.ackCmd(cmd, { outcome: 'rejected', error_code: 'unknown_workspace_handle' });
+          return;
+        }
         const existingOwner = readWorktreeOwnerMarker(cmd.session_id, ctx.env);
         if (
           existingOwner &&
@@ -446,20 +451,16 @@ export async function execWorkerHandoffStage(ctx: HandoffWorkerContext, cmd: Pul
           await ctx.ackCmd(cmd, { outcome: 'rejected', error_code: 'handoff_worktree_active_conflict' });
           return;
         }
-        writeWorktreeOwnerMarker(
+        writeStagingMarker(
           {
             handoff_id: handoffId,
             session_id: cmd.session_id,
             to_epoch: cmd.expected_epoch,
-            state: 'staging',
             worktree_dir: '',
             remote_ref_name: null,
             handoff_commit_oid: null,
             push_remote: null,
-            native_session_id: null,
-            activation_receipt_id: null,
             transcript_summary: transcriptSummary,
-            updated_at: new Date().toISOString(),
           },
           ctx.env,
         );
@@ -469,7 +470,7 @@ export async function execWorkerHandoffStage(ctx: HandoffWorkerContext, cmd: Pul
           toEpoch: cmd.expected_epoch,
           transport: 'transcript_only',
           worktreeDir: null,
-          baseRepoDir: ws?.root ?? null,
+          baseRepoDir: ws.root,
           remoteRefName: null,
           pushRemote: null,
           pinnedRemoteUrl: null,
@@ -513,9 +514,6 @@ export async function execWorkerHandoffStage(ctx: HandoffWorkerContext, cmd: Pul
         result: { error_code: staged.error_code, message: staged.message },
       });
       return;
-    }
-    if (staged.keptWorktreeDir) {
-      ctx.onLog?.(`[worker] handoff_stage kept the earlier worktree of ${cmd.session_id} at ${staged.keptWorktreeDir}`);
     }
     if (expectedTransport && staged.manifest.transport !== expectedTransport) {
       abortHandoffWorkspace({ sessionId: cmd.session_id, handoffId, env: ctx.env });

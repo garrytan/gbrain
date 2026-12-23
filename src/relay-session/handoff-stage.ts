@@ -12,7 +12,6 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
-  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,23 +23,25 @@ import {
   UNICODE_FORMAT_RE,
   auditGitTreeBeforeCheckout,
   buildHandoffRemoteRefName,
+  createStagingWorktreeDir,
   extractPatchPaths,
   isSafeRelativeRepoPath,
   isSecretGlobPath,
   isSensitiveConfigPath,
   isValidHandoffRemoteRefName,
+  ownsStaging,
   readWorktreeOwnerMarker,
   recordStagedWorktreeTrackingRefs,
+  releaseStagedHandoff,
   resolveGitCommonObjectsDir,
   resolveHandoffWorktreeDir,
   restoreCommitBundleIntoWorktree,
   runHardenedGit,
   runHardenedGitAsync,
-  setAsideEarlierWorktree,
   sha256Text,
   validatePinnedGitRemoteUrl,
   validateRemoteName,
-  writeWorktreeOwnerMarker,
+  writeStagingMarker,
   type HandoffFailure,
   type HandoffGitRefManifest,
   type HandoffManifest,
@@ -139,7 +140,7 @@ export interface StageHandoffWorkspaceOpts {
   toEpoch: number;
   manifestJson: string;
   expectedManifestSha256?: string | null;
-  /** Dst operator-registered local repo root (may be omitted for transcript_only). */
+  /** Dst operator-registered local repo root. */
   dstRepoRoot?: string | null;
   /** Dst operator-pinned remote URLs (never read from source manifest!). */
   dstPinnedPushRemotes?: Readonly<Record<string, string>>;
@@ -156,15 +157,14 @@ export type StageHandoffWorkspaceResult =
       worktreeDir: string;
       manifest: HandoffManifest;
       fileCount: number;
-      /** Where the worktree of an earlier visit went, when there was one. */
-      keptWorktreeDir?: string | null;
     }
   | HandoffFailure;
 
 /**
  * PREPARE-ONLY destination staging (Fence C): validates manifest digest, checks
  * policy BEFORE checkout/apply, materializes isolated standalone .git repo into
- * <GBRAIN_HOME>/relay-worktrees/<session_id>/, and runs full-tree audit.
+ * <GBRAIN_HOME>/relay-worktrees/<session_id>/ (or a new folder beside an earlier
+ * visit's), and runs full-tree audit.
  * Never starts any harness.
  */
 type PreparedStageWorktree =
@@ -175,7 +175,6 @@ type PreparedStageWorktree =
       worktreeDir: string;
       allowSensitive: boolean;
       cleanupOnFail: () => void;
-      keptWorktreeDir: string | null;
       fetchMissingBase?: { url: string; allowLoopbackHttp: boolean };
     }
   | {
@@ -184,7 +183,6 @@ type PreparedStageWorktree =
       worktreeDir: string;
       allowSensitive: boolean;
       cleanupOnFail: () => void;
-      keptWorktreeDir: string | null;
       dstPinnedUrl: string;
       allowLoopbackHttp: boolean;
       localStageRef: string;
@@ -212,7 +210,7 @@ function prepareStageWorktreeLocal(opts: StageHandoffWorkspaceOpts): PreparedSta
     return { kind: 'done', result: { ok: false, error_code: 'handoff_manifest_binding_mismatch', message: 'Handoff manifest session/handoff/epoch binding mismatch' } };
   }
 
-  const { worktreeRoot, worktreeDir, ownerMarkerPath } = resolveHandoffWorktreeDir(opts.sessionId, opts.env);
+  const { worktreeRoot } = resolveHandoffWorktreeDir(opts.sessionId, opts.env);
   const existingMarker = readWorktreeOwnerMarker(opts.sessionId, opts.env);
   if (existingMarker && existingMarker.state === 'activated') {
     const canSupersede = opts.allowSupersedePriorEpoch === true && existingMarker.to_epoch < opts.toEpoch;
@@ -221,50 +219,28 @@ function prepareStageWorktreeLocal(opts: StageHandoffWorkspaceOpts): PreparedSta
     }
   }
 
-  ensurePrivateDir(worktreeRoot, 'relay worktrees root');
-  const allowSensitive = opts.allowSensitiveConfigFiles === true;
-  const ownHalfMade =
-    existingMarker?.state === 'staging' && existingMarker.handoff_id === opts.handoffId && existingMarker.worktree_dir === worktreeDir;
-  const makeWay = (): { ok: true; keptDir: string | null } | { ok: false; result: PreparedStageWorktree } => {
-    if (ownHalfMade) {
-      try { rmSync(worktreeDir, { recursive: true, force: true }); } catch { /* silent-read-ok */ }
-      return { ok: true, keptDir: null };
-    }
-    const moved = setAsideEarlierWorktree(worktreeDir);
-    return moved.ok ? moved : {
-      ok: false,
-      result: { kind: 'done', result: { ok: false, error_code: 'handoff_earlier_worktree_not_moved', message: 'The destination still has this session\'s earlier worktree and could not move it aside; nothing was changed' } },
-    };
-  };
-
-  if (manifest.transport === 'transcript_only') {
-    const targetDir = opts.dstRepoRoot ? realpathSync(resolve(opts.dstRepoRoot)) : worktreeDir;
-    let keptWorktreeDir: string | null = null;
-    if (!opts.dstRepoRoot) {
-      const way = makeWay();
-      if (!way.ok) return way.result;
-      keptWorktreeDir = way.keptDir;
-      mkdirSync(worktreeDir, { recursive: true, mode: 0o700 });
-    }
-    writeWorktreeOwnerMarker({
-      handoff_id: opts.handoffId,
-      session_id: opts.sessionId,
-      to_epoch: opts.toEpoch,
-      state: 'staging',
-      worktree_dir: targetDir,
-      remote_ref_name: null,
-      handoff_commit_oid: null,
-      push_remote: null,
-      native_session_id: null,
-      activation_receipt_id: null,
-      updated_at: new Date().toISOString(),
-    }, opts.env);
-    return { kind: 'done', result: { ok: true, worktreeDir: targetDir, manifest, fileCount: 0, keptWorktreeDir } };
-  }
-
   if (!opts.dstRepoRoot) {
     return { kind: 'done', result: { ok: false, error_code: 'unknown_workspace_handle', message: 'Destination target lacks registered workspace repo for handoff' } };
   }
+
+  ensurePrivateDir(worktreeRoot, 'relay worktrees root');
+  const allowSensitive = opts.allowSensitiveConfigFiles === true;
+
+  if (manifest.transport === 'transcript_only') {
+    const targetDir = realpathSync(resolve(opts.dstRepoRoot));
+    releaseStagedHandoff(opts.sessionId, opts.handoffId, opts.env);
+    writeStagingMarker({
+      handoff_id: opts.handoffId,
+      session_id: opts.sessionId,
+      to_epoch: opts.toEpoch,
+      worktree_dir: '',
+      remote_ref_name: null,
+      handoff_commit_oid: null,
+      push_remote: null,
+    }, opts.env);
+    return { kind: 'done', result: { ok: true, worktreeDir: targetDir, manifest, fileCount: 0 } };
+  }
+
   const dstRepoReal = realpathSync(resolve(opts.dstRepoRoot));
   const dstObjectsDir = resolveGitCommonObjectsDir(dstRepoReal, opts.env);
   if (!dstObjectsDir) {
@@ -310,29 +286,19 @@ function prepareStageWorktreeLocal(opts: StageHandoffWorkspaceOpts): PreparedSta
     }
   }
 
-  const cleanupOnFail = () => {
-    const curM = readWorktreeOwnerMarker(opts.sessionId, opts.env);
-    if (curM && curM.handoff_id === opts.handoffId && curM.state === 'staging') {
-      try { rmSync(worktreeDir, { recursive: true, force: true }); } catch { /* silent-read-ok */ }
-      try { unlinkSync(ownerMarkerPath); } catch { /* silent-read-ok */ }
-    }
-  };
+  const cleanupOnFail = () => { releaseStagedHandoff(opts.sessionId, opts.handoffId, opts.env); };
 
-  const way = makeWay();
-  if (!way.ok) return way.result;
-  mkdirSync(worktreeDir, { recursive: true, mode: 0o700 });
-  writeWorktreeOwnerMarker({
+  cleanupOnFail();
+  const worktreeDir = createStagingWorktreeDir(opts.sessionId, opts.toEpoch, opts.env);
+  writeStagingMarker({
     handoff_id: opts.handoffId,
     session_id: opts.sessionId,
     to_epoch: opts.toEpoch,
-    state: 'staging',
     worktree_dir: worktreeDir,
+    created_worktree: true,
     remote_ref_name: manifest.transport === 'git_ref' ? manifest.remote_ref_name : null,
     handoff_commit_oid: manifest.transport === 'git_ref' ? manifest.handoff_commit_oid : null,
     push_remote: manifest.transport === 'git_ref' ? manifest.push_remote : null,
-    native_session_id: null,
-    activation_receipt_id: null,
-    updated_at: new Date().toISOString(),
   }, opts.env);
 
   const initRes = runHardenedGit(worktreeDir, ['init', '--quiet'], { baseEnv: opts.env });
@@ -354,7 +320,7 @@ function prepareStageWorktreeLocal(opts: StageHandoffWorkspaceOpts): PreparedSta
         if (urlCheck.ok) fetchMissingBase = { url: firstRemote, allowLoopbackHttp: urlCheck.allowLoopbackHttp };
       }
     }
-    return { kind: 'patch_bundle', manifest, worktreeDir, allowSensitive, cleanupOnFail, keptWorktreeDir: way.keptDir, fetchMissingBase };
+    return { kind: 'patch_bundle', manifest, worktreeDir, allowSensitive, cleanupOnFail, fetchMissingBase };
   }
 
   const dstPinnedUrl = opts.dstPinnedPushRemotes?.[manifest.push_remote] ?? Object.values(opts.dstPinnedPushRemotes ?? {})[0];
@@ -373,7 +339,6 @@ function prepareStageWorktreeLocal(opts: StageHandoffWorkspaceOpts): PreparedSta
     worktreeDir,
     allowSensitive,
     cleanupOnFail,
-    keptWorktreeDir: way.keptDir,
     dstPinnedUrl,
     allowLoopbackHttp: urlCheck.allowLoopbackHttp,
     localStageRef: 'refs/gbrain-handoff-stage/' + opts.handoffId,
@@ -461,7 +426,7 @@ function finishStagePatchBundle(
     cleanupOnFail();
     return fullAudit;
   }
-  return { ok: true, worktreeDir, manifest, fileCount: fullAudit.fileCount, keptWorktreeDir: prep.keptWorktreeDir };
+  return { ok: true, worktreeDir, manifest, fileCount: fullAudit.fileCount };
 }
 
 function finishStageGitRef(
@@ -529,7 +494,7 @@ function finishStageGitRef(
     cleanupOnFail();
     return fullAudit;
   }
-  return { ok: true, worktreeDir, manifest, fileCount: fullAudit.fileCount, keptWorktreeDir: prep.keptWorktreeDir };
+  return { ok: true, worktreeDir, manifest, fileCount: fullAudit.fileCount };
 }
 
 export function stageHandoffWorkspace(opts: StageHandoffWorkspaceOpts): StageHandoffWorkspaceResult {
@@ -557,6 +522,9 @@ export function stageHandoffWorkspace(opts: StageHandoffWorkspaceOpts): StageHan
   return finishStageGitRef(opts, prep);
 }
 
+/** While a fetch ran, the handoff may have been aborted or replaced: its folder is then not this stage's to write. */
+const STAGE_SUPERSEDED: HandoffFailure = { ok: false, error_code: 'handoff_stage_superseded', message: 'The handoff was aborted or replaced while it was being staged' };
+
 export async function stageHandoffWorkspaceAsync(opts: StageHandoffWorkspaceOpts): Promise<StageHandoffWorkspaceResult> {
   const prep = prepareStageWorktreeLocal(opts);
   if (prep.kind === 'done') return prep.result;
@@ -567,6 +535,7 @@ export async function stageHandoffWorkspaceAsync(opts: StageHandoffWorkspaceOpts
         ['fetch', '--upload-pack=git-upload-pack', '--no-tags', prep.fetchMissingBase.url, prep.manifest.base_commit],
         { baseEnv: opts.env, allowLoopbackHttp: prep.fetchMissingBase.allowLoopbackHttp },
       );
+      if (!ownsStaging(opts.sessionId, opts.handoffId, opts.env)) return STAGE_SUPERSEDED;
     }
     return finishStagePatchBundle(opts, prep);
   }
@@ -575,6 +544,7 @@ export async function stageHandoffWorkspaceAsync(opts: StageHandoffWorkspaceOpts
     ['fetch', '--upload-pack=git-upload-pack', '--no-tags', prep.dstPinnedUrl, '+' + prep.manifest.remote_ref_name + ':' + prep.localStageRef],
     { baseEnv: opts.env, allowLoopbackHttp: prep.allowLoopbackHttp, timeoutMs: 25_000 },
   );
+  if (!ownsStaging(opts.sessionId, opts.handoffId, opts.env)) return STAGE_SUPERSEDED;
   if (!fetchRes.ok) {
     prep.cleanupOnFail();
     return { ok: false, error_code: 'handoff_git_fetch_failed', message: fetchRes.stderr.trim() || 'git fetch handoff ref failed' };

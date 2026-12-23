@@ -9,7 +9,7 @@
  *      failed_uncertain closed ONLY by command-bound receipt/reconcile (never plain heartbeat),
  *      and real source-offline lid-closed allow_unverified_fork: true E2E!
  */
-import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import { createServer as createNetServer } from 'node:net';
 import {
   chmodSync,
@@ -21,6 +21,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -38,6 +39,7 @@ import {
   preflightHandoffExportAsync,
   readWorktreeOwnerMarker,
   resolveHandoffWorktreeDir,
+  resolveSessionWorktree,
   writeWorktreeOwnerMarker,
   runHardenedGit,
   stageHandoffWorkspace,
@@ -3029,8 +3031,9 @@ describe('A relay session keeps its own worktree across handoffs', () => {
     const { worktreeRoot, worktreeDir } = resolveHandoffWorktreeDir(sid, { GBRAIN_HOME: homeTwo });
     writeFileSync(join(worktreeDir, 'draft.txt'), 'only in the worktree\n', 'utf8');
 
-    // Refused by the destination: the next message goes on where the session worked.
+    // Refused by the destination: the next message goes on where the session worked, however late it comes.
     expect((await handoff('worker-bare', 'patch_bundle', 'rolled_back')).error_code).toBe('unknown_workspace_handle');
+    store.prepareStatement('UPDATE relay_v2_sessions SET lease_expires_at = ? WHERE session_id = ?').run(new Date(Date.now() - 60_000).toISOString(), sid);
     const reply = await replyTo('READ_FILE:draft.txt');
     expect(reply).toContain('CWD_BASE:' + sid);
     expect(reply).toContain('only in the worktree');
@@ -3057,19 +3060,20 @@ describe('A relay session keeps its own worktree across handoffs', () => {
     const status = gitOk(worktreeDir, ['status', '--porcelain']);
 
     await handoff('worker-two', 'patch_bundle', 'completed');
-    const kept = readdirSync(worktreeRoot).filter((n) => n.startsWith(sid + '.kept-'));
-    expect(kept).toHaveLength(1);
-    const keptDir = join(worktreeRoot, kept[0]!);
-    expect(gitOk(keptDir, ['for-each-ref'])).toBe(refs);
-    expect(gitOk(keptDir, ['status', '--porcelain'])).toBe(status);
-    expect(readFileSync(join(keptDir, 'local.log'), 'utf8')).toBe('ignored\n');
-    expect(logs.some((l) => l.includes(keptDir))).toBe(true);
-    expect(existsSync(join(worktreeDir, 'draft.txt'))).toBe(true);
-    expect(existsSync(join(worktreeDir, 'local.log'))).toBe(false);
+    expect(gitOk(worktreeDir, ['for-each-ref'])).toBe(refs);
+    expect(gitOk(worktreeDir, ['status', '--porcelain'])).toBe(status);
+    expect(readFileSync(join(worktreeDir, 'local.log'), 'utf8')).toBe('ignored\n');
+    const second = join(worktreeRoot, sid + '.epoch-4');
+    expect(readFileSync(join(second, 'draft.txt'), 'utf8')).toBe('only in the worktree\n');
+    expect(existsSync(join(second, 'local.log'))).toBe(false);
+    expect(await replyTo('hello')).toContain(`CWD_BASE:${sid}.epoch-4`);
+    await waitFor(() => store.getSession(sid)?.status === 'idle');
+
+    // A machine without the repo refuses transcript_only before it takes the session over.
+    expect((await handoff('worker-bare', 'transcript_only', 'rolled_back')).error_code).toBe('unknown_workspace_handle');
 
     // Its worktree is gone: refused, instead of going on in the user's own checkout.
-    await handoff('worker-bare', 'patch_bundle', 'rolled_back');
-    rmSync(worktreeDir, { recursive: true, force: true });
+    rmSync(second, { recursive: true, force: true });
     await call('session_steer', { session_id: sid, text: 'READ_FILE:README.md', mode: 'auto' });
     const last = await waitFor(() => {
       const row = store.prepareStatement("SELECT status, error_code FROM relay_v2_commands WHERE session_id = ? AND kind = 'resume' ORDER BY rowid DESC LIMIT 1").get(sid) as { status: string; error_code: string | null };
@@ -3078,15 +3082,8 @@ describe('A relay session keeps its own worktree across handoffs', () => {
     expect(last.error_code).toBe('session_worktree_missing');
   }, 90_000);
 
-  function stageManifest(sessionId: string, handoffId: string, toEpoch: number, base: string) {
-    return JSON.stringify({
-      version: 1, transport: 'patch_bundle', handoff_id: handoffId, session_id: sessionId, from_epoch: toEpoch - 1, to_epoch: toEpoch,
-      base_commit: base, head_commit: base, branch: 'main', committed_diff: '', staged_diff: '', unstaged_diff: '', untracked_files: [],
-    });
-  }
-
   function makeDestination() {
-    const dir = makeTmpDir('gbrain-rv2-aside-');
+    const dir = makeTmpDir('gbrain-rv2-stay-');
     const repo = join(dir, 'repo');
     mkdirSync(repo);
     gitOk(repo, ['init', '-b', 'main']);
@@ -3096,57 +3093,100 @@ describe('A relay session keeps its own worktree across handoffs', () => {
     const env = { GBRAIN_HOME: join(dir, 'home') };
     mkdirSync(env.GBRAIN_HOME, { mode: 0o700 });
     const base = gitOk(repo, ['rev-parse', 'HEAD']).trim();
-    const stage = (handoffId: string, toEpoch: number) => stageHandoffWorkspace({
-      sessionId: 'sess_aside', handoffId, toEpoch, manifestJson: stageManifest('sess_aside', handoffId, toEpoch, base), dstRepoRoot: repo, allowSupersedePriorEpoch: true, env,
+    const opts = (handoffId: string, toEpoch: number, manifest: Record<string, unknown> = {}) => ({
+      sessionId: 'sess_stay', handoffId, toEpoch, dstRepoRoot: repo as string | null, allowSupersedePriorEpoch: true, env,
+      manifestJson: JSON.stringify({
+        version: 1, transport: 'patch_bundle', handoff_id: handoffId, session_id: 'sess_stay', from_epoch: toEpoch - 1, to_epoch: toEpoch,
+        base_commit: base, head_commit: base, branch: 'main', committed_diff: '', staged_diff: '', unstaged_diff: '', untracked_files: [], ...manifest,
+      }),
     });
-    const activate = (handoffId: string, toEpoch: number) => markWorktreeActivated({ sessionId: 'sess_aside', handoffId, toEpoch, nativeSessionId: 'nat', activationReceiptId: 'act', env });
-    return { env, stage, activate, ...resolveHandoffWorktreeDir('sess_aside', env) };
+    const paths = resolveHandoffWorktreeDir('sess_stay', env);
+    const visit = (handoffId: string, toEpoch: number) => {
+      const staged = stageHandoffWorkspace(opts(handoffId, toEpoch));
+      if (!staged.ok) throw new Error(staged.message);
+      markWorktreeActivated({ sessionId: 'sess_stay', handoffId, toEpoch, nativeSessionId: 'nat', activationReceiptId: 'act', env });
+      writeFileSync(join(staged.worktreeDir, 'draft.txt'), 'mine\n', 'utf8');
+      return staged.worktreeDir;
+    };
+    const abort = (handoffId: string) => abortHandoffWorkspace({ sessionId: 'sess_stay', handoffId, env });
+    const folders = () => readdirSync(paths.worktreeRoot).filter((n) => !n.startsWith('.')).sort();
+    const where = (epoch: number) => resolveSessionWorktree('sess_stay', epoch, env);
+    return { repo, env, opts, visit, abort, folders, where, ...paths };
   }
 
-  test('an earlier worktree that cannot be moved refuses the handoff and stays as it was', () => {
+  test('a stage that fails or is aborted removes only its own folder, and the epoch before keeps its worktree', () => {
     const d = makeDestination();
-    expect(d.stage('ho_first', 2).ok).toBe(true);
-    d.activate('ho_first', 2);
-    writeFileSync(join(d.worktreeDir, 'draft.txt'), 'mine\n', 'utf8');
-    const clock = spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
-    try {
-      const occupied = d.worktreeDir + '.kept-' + new Date(1_800_000_000_000).toISOString().replace(/[:.]/g, '-');
-      mkdirSync(occupied);
-      writeFileSync(join(occupied, 'x'), 'x', 'utf8');
-      const refused = d.stage('ho_second', 4);
-      expect(refused.ok).toBe(false);
-      if (!refused.ok) expect(refused.error_code).toBe('handoff_earlier_worktree_not_moved');
-    } finally {
-      clock.mockRestore();
+    const first = d.visit('ho_first', 2);
+    const missingBase = stageHandoffWorkspace(d.opts('ho_bad', 3, { base_commit: 'a'.repeat(40), head_commit: 'a'.repeat(40) }));
+    expect(missingBase.ok).toBe(false);
+    expect(d.folders()).toEqual(['sess_stay']);
+    expect(d.where(2)).toEqual({ state: 'found', dir: realpathSync(first) });
+
+    for (const attempt of [1, 2]) {
+      expect({ attempt, ok: stageHandoffWorkspace(d.opts('ho_second', 3)).ok }).toEqual({ attempt, ok: true });
+      expect(d.folders()).toEqual(['sess_stay', 'sess_stay.epoch-3']);
+      expect(d.where(2)).toEqual({ state: 'found', dir: realpathSync(first) });
     }
-    expect(abortHandoffWorkspace({ sessionId: 'sess_aside', handoffId: 'ho_second', env: d.env }).removed).toBe(false);
-    expect(readFileSync(join(d.worktreeDir, 'draft.txt'), 'utf8')).toBe('mine\n');
-    expect(readWorktreeOwnerMarker('sess_aside', d.env)?.handoff_id).toBe('ho_first');
+    expect(d.abort('ho_second').removed).toBe(true);
+    expect(d.folders()).toEqual(['sess_stay']);
+    expect(d.where(2)).toEqual({ state: 'found', dir: realpathSync(first) });
+    expect(readFileSync(join(first, 'draft.txt'), 'utf8')).toBe('mine\n');
+    expect(d.abort('ho_first').removed).toBe(false);
+    expect(stageHandoffWorkspace(d.opts('ho_first', 2)).ok).toBe(false);
+    expect(readFileSync(join(first, 'draft.txt'), 'utf8')).toBe('mine\n');
   });
 
-  test('a transcript_only handoff to a machine without the repo, then its abort, leaves the earlier worktree', () => {
+  test('aborting a transcript_only handoff never deletes the checkout it would have used, even an earlier worktree', () => {
     const d = makeDestination();
-    expect(d.stage('ho_first', 2).ok).toBe(true);
-    d.activate('ho_first', 2);
-    writeFileSync(join(d.worktreeDir, 'draft.txt'), 'mine\n', 'utf8');
-    const manifestJson = JSON.stringify({ version: 1, transport: 'transcript_only', handoff_id: 'ho_talk', session_id: 'sess_aside', from_epoch: 3, to_epoch: 4 });
-    const staged = stageHandoffWorkspace({ sessionId: 'sess_aside', handoffId: 'ho_talk', toEpoch: 4, manifestJson, dstRepoRoot: null, allowSupersedePriorEpoch: true, env: d.env });
-    expect(staged.ok).toBe(true);
-    abortHandoffWorkspace({ sessionId: 'sess_aside', handoffId: 'ho_talk', env: d.env });
-    const kept = readdirSync(d.worktreeRoot).filter((n) => n.startsWith('sess_aside.kept-'));
-    expect(kept).toHaveLength(1);
-    expect(readFileSync(join(d.worktreeRoot, kept[0]!, 'draft.txt'), 'utf8')).toBe('mine\n');
+    const first = d.visit('ho_first', 2);
+    const talk = { ...d.opts('ho_talk', 4, { transport: 'transcript_only' }), dstRepoRoot: first };
+    expect(stageHandoffWorkspace(talk).ok).toBe(true);
+    expect(d.abort('ho_talk').removed).toBe(true);
+    expect(readFileSync(join(first, 'draft.txt'), 'utf8')).toBe('mine\n');
+    const noRepo = stageHandoffWorkspace({ ...talk, dstRepoRoot: null });
+    expect(noRepo.ok).toBe(false);
+    if (!noRepo.ok) expect(noRepo.error_code).toBe('unknown_workspace_handle');
   });
 
-  test('a second try of the same handoff replaces its own half-made worktree, and an activated one is never staged over', () => {
+  test('a stage whose fetch outlives its handoff does not write into the worktree that replaced it', async () => {
     const d = makeDestination();
-    expect(d.stage('ho_first', 2).ok).toBe(true);
-    expect(d.stage('ho_first', 2).ok).toBe(true);
-    expect(readdirSync(d.worktreeRoot).filter((n) => n.includes('.kept-'))).toHaveLength(0);
-    d.activate('ho_first', 2);
-    writeFileSync(join(d.worktreeDir, 'draft.txt'), 'mine\n', 'utf8');
-    expect(d.stage('ho_first', 2).ok).toBe(false);
-    expect(readFileSync(join(d.worktreeDir, 'draft.txt'), 'utf8')).toBe('mine\n');
+    const slow = createNetServer();
+    await new Promise<void>((r) => slow.listen(0, '127.0.0.1', r));
+    cleanups.push(() => new Promise<void>((r) => slow.close(() => r())));
+    const connected = new Promise<import('node:net').Socket>((r) => slow.once('connection', r));
+    const url = `http://127.0.0.1:${(slow.address() as { port: number }).port}/demo.git`;
+    const late = stageHandoffWorkspaceAsync({ ...d.opts('ho_late', 2, { base_commit: 'a'.repeat(40) }), dstPinnedPushRemotes: { origin: url } });
+    const socket = await connected;
+    expect(d.abort('ho_late').removed).toBe(true);
+    const live = d.visit('ho_next', 3);
+    writeFileSync(join(live, 'a.txt'), 'edited\n', 'utf8');
+    socket.destroy();
+    const res = await late;
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error_code).toBe('handoff_stage_superseded');
+    expect(readFileSync(join(live, 'a.txt'), 'utf8')).toBe('edited\n');
+    expect(d.where(3).state).toBe('found');
+  });
+
+  test('a handed-off session is refused, not sent to the registered checkout, when its record or folder is gone', () => {
+    const d = makeDestination();
+    expect(d.where(1)).toEqual({ state: 'registered' });
+    const first = d.visit('ho_first', 2);
+    expect(d.where(3)).toEqual({ state: 'missing' });
+    rmSync(first, { recursive: true, force: true });
+    symlinkSync(d.repo, first);
+    expect(d.where(2)).toEqual({ state: 'missing' });
+    writeFileSync(d.ownerMarkerPath, '{', 'utf8');
+    expect(d.where(2)).toEqual({ state: 'missing' });
+    rmSync(d.ownerMarkerPath);
+    expect(d.where(2)).toEqual({ state: 'missing' });
+
+    // transcript_only works in the registered checkout; older versions recorded its path.
+    expect(stageHandoffWorkspace(d.opts('ho_talk', 4, { transport: 'transcript_only' })).ok).toBe(true);
+    const marker = markWorktreeActivated({ sessionId: 'sess_stay', handoffId: 'ho_talk', toEpoch: 4, nativeSessionId: 'nat', activationReceiptId: 'act', env: d.env })!;
+    expect(d.where(4)).toEqual({ state: 'registered' });
+    writeWorktreeOwnerMarker({ ...marker, worktree_dir: d.repo }, d.env);
+    expect(d.where(4)).toEqual({ state: 'registered' });
   });
 });
 
