@@ -16,6 +16,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../src/core/ai/gateway.ts';
+import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
 import { LockStolenError } from '../src/core/db-lock.ts';
 import { __resetShortLivedCliForTests, markShortLivedCliProcess } from '../src/core/facts/cli-process-mode.ts';
 import { reconcileDueFactsPages } from '../src/core/facts/durable-coverage.ts';
@@ -324,6 +325,21 @@ for (const backend of testBackends()) {
         await work();
         expect(paid()).toEqual([200]);
       }, 120_000);
+
+      test('checkpoint cleanup keeps an owed day while its source lives', async () => {
+        const id = await connectorSource(SLACK), fake = workspace(2);
+        await expect(slackRun(id, fake, {}, { days: 1, how: killed })).rejects.toThrow();
+        await engine.executeRaw(`UPDATE op_checkpoints SET updated_at = now() - interval '30 days'`);
+        await purgeStaleCheckpoints(engine);
+        await slackRun(id, fake);
+        await work();
+        expect([await orders(id), paid()]).toEqual([[100, 101], [100, 101]]);
+        await expect(slackRun(id, workspace(4), {}, { days: 1, how: killed })).rejects.toThrow();
+        await engine.executeRaw(`UPDATE op_checkpoints SET updated_at = now() - interval '30 days' WHERE op = 'facts-owed'`);
+        await engine.executeRaw('DELETE FROM sources WHERE id = $1', [id]);
+        await purgeStaleCheckpoints(engine);
+        expect(await waiting()).toEqual([]);
+      }, 60_000);
 
       test('one sync command queues at most fifty owed days', async () => {
         const id = await connectorSource({ ...SLACK, s_token_env: 'EARLY_STOP_SLACK_TOKEN' }), fake = workspace(56), real = globalThis.fetch;
