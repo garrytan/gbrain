@@ -55,13 +55,14 @@ async function unguarded(engine: BrainEngine, write: () => Promise<unknown>): Pr
   await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
   try { await write(); } finally { await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'); }
 }
-const legacy = (engine: BrainEngine, claim: string, entity: string | null) =>
-  unguarded(engine, () => engine.insertFact({ fact: claim, kind: 'fact', entity_slug: entity, visibility: 'world', source: 'legacy import' } as never, { source_id: 'default' }));
+const legacy = (engine: BrainEngine, claim: string, entity: string | null, source = 'legacy import') =>
+  unguarded(engine, () => engine.insertFact({ fact: claim, kind: 'fact', entity_slug: entity, visibility: 'world', source } as never, { source_id: 'default' }));
 
 const PAGELESS = 'The kitchen remodel starts in March.';
 const SUBJECTLESS = 'The quarterly offsite moved to May.';
 const PAGED = 'Hana Example cycles to work.';
-const UNRENDERABLE = 'Line one<br>line two of a pasted note.';
+/** Its source starts with a space, which a table cell can't keep. */
+const UNRENDERABLE = 'The boiler was serviced in May.';
 const RESTRICTED = 'The acquisition target is acme-example.';
 const OLD_HELD = 'Dana Example prefers morning calls.';
 
@@ -75,7 +76,7 @@ async function seeded(brain: ManagedBrain): Promise<void> {
   await writeSingleFact(engine, 'default', { fact: PAGELESS, entity: 'notes/kitchen-remodel', provenance: 'chat 2026-11-11', remote: false } as never);
   await publishManagedEntityFacts(engine, 'default', null, [extracted(SUBJECTLESS)]);
   await legacy(engine, PAGED, 'people/hana-example');
-  await legacy(engine, UNRENDERABLE, null);
+  await legacy(engine, UNRENDERABLE, null, ' legacy import');
   await legacy(engine, RESTRICTED, 'secret/project-x');
   await settleManagedGitEffects(engine);
   await engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);

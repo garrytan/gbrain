@@ -76,8 +76,8 @@ const qualitylessResolution = async (engine: BrainEngine, managed = false) => {
   const write = (tx: BrainEngine) => tx.executeRaw("UPDATE takes SET resolved_at=now(), resolved_outcome=true, resolved_quality=NULL, resolved_by='system' WHERE page_id=$1 AND row_num=1", [id]);
   await (managed ? withManagedFixtureWrite(engine, ['default'], write) : write(engine));
 };
-/** Evidence holding the literal text `<br>`, which a takes section cell reads back as a line break. */
-const LOSSY_EVIDENCE = 'Evidence says use <br> tags';
+/** Evidence that ends in a space, which a takes section cell drops. */
+const LOSSY_EVIDENCE = 'Evidence says use tags ';
 const lossyResolution = async (engine: BrainEngine, managed = false) => {
   const id = await pageId(engine);
   const write = (tx: BrainEngine) => tx.executeRaw("UPDATE takes SET resolved_at=now(), resolved_outcome=true, resolved_quality='correct', resolved_source=$2, resolved_by='system' WHERE page_id=$1 AND row_num=1", [id, LOSSY_EVIDENCE]);

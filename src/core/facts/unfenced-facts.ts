@@ -25,9 +25,8 @@
  * (unmanaged, #6946, #7098) a clone gbrain owns or a read-only mirror, whose
  * checkout is never written.
  *
- * Adoption oracle (#6278, `adoptableClaim`): the fence codec trims a claim,
- * folds CRLF/CR to LF, reads `~~x~~` as a struck row and `<br>` as a line
- * break, so a legacy claim is adopted only when `parseFactsFence(
+ * Adoption oracle (#6278, `adoptableClaim`): the fence codec trims a claim
+ * and folds CRLF/CR to LF, so a legacy claim is adopted only when `parseFactsFence(
  * renderFactsTable([row]))` hands it back active, non-empty, with the same
  * kind, visibility, validity and source, differing from the stored text by
  * whitespace and line endings alone. The parsed text is what the fence will
@@ -165,9 +164,8 @@ export interface UnfencedFactsOutcome {
 
 /**
  * What the fence codec would change about a legacy claim, by column or
- * character class: `empty` (whitespace-only), `struck` (`~~x~~` reads back
- * inactive), `line_break_markup` (a literal `<br>` reads back as a newline),
- * `claim` (any other change to the text), `kind` / `visibility` /
+ * character class: `empty` (whitespace-only), `claim` (any other change to
+ * the text, or a row that reads back inactive), `kind` / `visibility` /
  * `validity` / `source` (another column reads back different), `parse` (the
  * single-row fence does not parse at all), `whole_fence` (the row passes alone
  * but does not read back from the page's whole rendered fence; the page
@@ -175,7 +173,7 @@ export interface UnfencedFactsOutcome {
  * refused in the last day; it is retried a day after the refusal, or at once
  * when `FACT_FENCE_PLANNER` changes).
  */
-export type UnrenderableClass = 'empty' | 'struck' | 'line_break_markup' | 'claim' | 'kind' | 'visibility' | 'validity' | 'source' | 'parse'
+export type UnrenderableClass = 'empty' | 'claim' | 'kind' | 'visibility' | 'validity' | 'source' | 'parse'
   | 'whole_fence' | 'prior_refusal';
 
 /** One legacy row left unadopted, by location only: the claim text is never copied into a diagnostic. */
@@ -244,11 +242,8 @@ export function adoptableClaim(row: Pick<UnfencedFactRow, 'fact' | 'kind' | 'vis
   const once = parseFactsFence(renderFactsTable([desired]));
   const back = once.facts[0];
   if (once.warnings.length > 0 || once.facts.length !== 1 || !back) return { rejected: 'parse' };
-  if (!back.active) return { rejected: 'struck' };
   if (back.claim === '') return { rejected: 'empty' };
-  if (normalizeClaimWhitespace(back.claim) !== normalizeClaimWhitespace(row.fact)) {
-    return { rejected: /<br\s*\/?>/i.test(row.fact) ? 'line_break_markup' : 'claim' };
-  }
+  if (!back.active || normalizeClaimWhitespace(back.claim) !== normalizeClaimWhitespace(row.fact)) return { rejected: 'claim' };
   if (back.kind !== desired.kind) return { rejected: 'kind' };
   if (back.visibility !== desired.visibility) return { rejected: 'visibility' };
   if ((back.validFrom ?? '') !== (desired.validFrom ?? '') || (back.validUntil ?? '') !== (desired.validUntil ?? '')) return { rejected: 'validity' };
