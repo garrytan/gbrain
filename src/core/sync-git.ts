@@ -67,7 +67,7 @@ export interface RemovedPathSlugResolution {
   slugs: Map<string, string>;
   /** Foreign-origin fallbacks the caller must skip (and should log). */
   refused: RefusedSlugResolution[];
-  /** Paths whose slug was only derived from the name: no page records the file. */
+  /** Paths whose slug was only derived from the name, where the page there records no file: it may not be that file's page. */
   derived?: ReadonlySet<string>;
 }
 
@@ -211,6 +211,7 @@ export async function resolveSlugsForRemovedPaths(
       // Fail-open: without origin evidence, keep the legacy fallback.
     }
   }
+  const derived = new Set<string>();
   for (const f of fallbacks) {
     const origins = originsBySlug.get(f.slug) ?? [];
     // Allow when: no live row at the slug (harmless no-op delete), any legacy
@@ -227,9 +228,10 @@ export async function resolveSlugsForRemovedPaths(
       refused.push({ path: f.path, slug: f.slug, originPath: origins[0] as string });
     } else {
       slugs.set(f.path, f.slug);
+      if (anyNullOrigin && !anyMatch) derived.add(f.path);
     }
   }
-  return { slugs, refused, derived: new Set(fallbacks.map(f => f.path)) };
+  return { slugs, refused, derived };
 }
 
 /**

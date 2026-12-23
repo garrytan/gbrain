@@ -18,6 +18,18 @@ import type { SyncResult } from '../sync.ts';
 import { partial, markCompleted, maybeYield } from './sync-run.ts';
 import type { SyncPlan, SyncRun, SyncProgress } from './sync-run.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
+import { pagesWithTextOf, reportKeptPages } from './stale-page-origins.ts';
+
+/** The removed files whose name only leads to a page with another text; those pages are kept and named. */
+async function keepPagesWithOtherText(
+  engine: BrainEngine, plan: Pick<SyncPlan, 'gitContextRoot' | 'lastCommit' | 'syncScopeRelPath' | 'modePath'>, sid: string, removed: Array<{ path: string; slug: string }>,
+): Promise<Set<string>> {
+  const gitPath = (path: string) => { const inScope = `${plan.syncScopeRelPath}/${path}`; return plan.syncScopeRelPath && plan.modePath(inScope) === path ? inScope : path; };
+  const same = await pagesWithTextOf(engine, sid, plan.gitContextRoot, removed.map(({ path, slug }) => ({ slug, gitPath: gitPath(path), objects: [`${plan.lastCommit}:${gitPath(path)}`] })));
+  const others = removed.filter(({ slug }) => !same.has(slug));
+  reportKeptPages(sid, others.map(({ slug }) => slug), 'A file whose name leads to the same page was deleted, but the page records no file and has another text.');
+  return new Set(others.map(({ path }) => path));
+}
 
 export async function sweepUnsyncableModified(
   engine: BrainEngine,
@@ -102,7 +114,7 @@ export async function sweepUnsyncableModified(
 /** The removed-file drain. Returns a partial result when the run aborts mid-drain. */
 export async function runDeletesPhase(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'company' | 'excluded'>,
+  plan: Pick<SyncPlan, 'opts' | 'filtered' | 'lastCommit' | 'pin' | 'company' | 'gitContextRoot' | 'syncScopeRelPath' | 'modePath'>,
   progress: SyncProgress,
 ): Promise<SyncResult | undefined> {
   const { engine, completed, pagesAffected, deletedSlugs, failedFiles } = run;
@@ -178,8 +190,10 @@ export async function runDeletesPhase(
           // Deliberately handled — checkpoint so a resume doesn't re-refuse.
           await markCompleted(run, r.path);
         }
-        // #13778: an excluded file was never imported, so a page that doesn't record it isn't its page.
-        const deletable = batch.filter(p => resolution.slugs.has(p) && !(resolution.derived?.has(p) && !plan.company && plan.excluded(p)));
+        // #13778: a page that records no file is the removed file's page only when it holds the text of that file.
+        const others = plan.company ? new Set<string>() : await keepPagesWithOtherText(engine, plan, sid, [...resolution.derived ?? []].map(path => ({ path, slug: resolution.slugs.get(path)! })));
+        for (const p of others) await markCompleted(run, p);
+        const deletable = batch.filter(p => resolution.slugs.has(p) && !others.has(p));
         const slugs = deletable.map(p => resolution.slugs.get(p) as string);
 
         // Phase B: batch soft-delete (1 round-trip per batch). #4587: the

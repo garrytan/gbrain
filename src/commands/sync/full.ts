@@ -597,7 +597,7 @@ async function reconcileFullSyncDeletes(
     // #13778: before the bookmark moves on, fetch the history the synced commit is in, or remember that it is lost.
     let mayFetch = !opts.noPull;
     if (!company && previousCommit && !hasCommit(gitContextRoot, previousCommit)) {
-      if (!mayFetch || !(await hasSyncedCommit(gitContextRoot, previousCommit, sid, opts.signal))) await recordLostHistory(engine, sid, previousCommit, filePages);
+      if (!mayFetch || !(await hasSyncedCommit(gitContextRoot, previousCommit, sid, opts.signal))) await recordLostHistory(engine, sid, previousCommit, gitContextRoot, filePages);
       mayFetch = false;
     }
     // #774: a scoped full sync is authoritative ONLY for its scope — pages

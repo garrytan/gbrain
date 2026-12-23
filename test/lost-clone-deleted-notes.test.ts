@@ -55,7 +55,7 @@ async function cloneByHand(...how: string[]): Promise<void> {
   loseClone();
   clone = join(work, 'my-notes');
   git(work, 'clone', '-q', ...how, `file://${bare}`, clone);
-  await engine.executeRaw("UPDATE sources SET config = '{}'::jsonb, local_path = $1 WHERE id = 'notes'", [clone]);
+  await engine.executeRaw("UPDATE sources SET config = config - ARRAY['remote_url', 'url_clone', 'managed_clone'], local_path = $1 WHERE id = 'notes'", [clone]);
 }
 /** One note is deleted and one renamed upstream, not in the second it was imported: Git keeps whole seconds. */
 function deleteAndRename(): void { Bun.sleepSync(1100); git(seed, 'rm', '-q', 'gone.md'); git(seed, 'mv', 'old.md', 'new.md'); upstream('delete and rename'); }
@@ -210,7 +210,7 @@ exec '${realGit}' "$@"
     await cloneByHand('--depth=1');
     const said = await sync({ full: true });
     expect(await slugs()).toEqual(['gone', 'keep', 'memo', 'more', 'old']);
-    expect(said).toContain('Git last deleted a file of that name before the page was made');
+    expect(said).toContain('never with the text of the page');
     expect(untracked()).toBe('');
   }, 90_000);
 
@@ -239,6 +239,55 @@ exec '${realGit}' "$@"
     expect(await slugs()).toContain('diary');
   }, 90_000);
 
+  test('a file excluded in one run and not in the next leads to the slug of a page that is not its own', async () => {
+    writeFileSync(join(seed, 'diary-.md'), note('not for the brain')); upstream('diary');
+    await sync({ exclude: ['diary-.md'] });
+    await brainOnly('diary');
+    git(seed, 'rm', '-q', 'diary-.md'); upstream('no diary');
+    loseClone();
+    expect(await sync()).toContain('the page records no file and has another text');
+    expect(await slugs()).toContain('diary');
+  }, 90_000);
+
+  test('a page from before gbrain recorded files goes with its file, unless it was changed in the brain', async () => {
+    await engine.executeRaw("UPDATE pages SET source_path = NULL WHERE source_id = 'notes'", []);
+    await engine.putPage('old', { type: 'note', title: 'old', compiled_truth: 'Changed in the brain only.', timeline: '', frontmatter: {} }, { sourceId: 'notes' });
+    git(seed, 'rm', '-q', 'gone.md', 'old.md'); upstream('delete both');
+    const said = await sync();
+    expect(await slugs()).toEqual(['keep', 'more', 'old']);
+    expect(said).toContain("Kept 1 page(s) of source 'notes' whose file is gone: old.");
+  }, 90_000);
+
+  test('another file of that name came and went upstream after the last sync: the note only the brain has stays', async () => {
+    await cloneByHand('--depth=1');
+    writeFileSync(join(clone, 'memo.md'), note('my memo'));
+    await sync({ full: true });
+    expect(await slugs()).toContain('memo');
+    await Bun.sleep(1100); // Git keeps whole seconds
+    writeFileSync(join(seed, 'memo.md'), note('another memo')); upstream('memo');
+    git(seed, 'rm', '-q', 'memo.md'); upstream('no memo');
+    await cloneByHand('--depth=1');
+    const said = await sync({ full: true });
+    expect(await slugs()).toEqual(['gone', 'keep', 'memo', 'more', 'old']);
+    expect(said).toContain('never with the text of the page');
+    expect(untracked()).toBe('');
+  }, 90_000);
+
+  test('two clones were lost, the first with history upstream no longer has: finding the second again settles nothing', async () => {
+    git(seed, 'checkout', '-q', '--orphan', 'again'); git(seed, 'rm', '-qf', 'gone.md'); git(seed, 'commit', '-qm', 'unrelated history'); git(seed, 'branch', '-qM', 'main'); git(seed, 'push', '-q', '--force', bare, 'main');
+    git(bare, 'reflog', 'expire', '--expire=now', '--all'); git(bare, 'gc', '-q', '--prune=now');
+    await cloneByHand('--depth=1');
+    await sync();
+    expect(await slugs()).toContain('gone');
+    writeFileSync(join(seed, 'later.md'), note('later')); upstream('later');
+    await cloneByHand('--depth=1');
+    await sync({ noPull: true });
+    const said = await sync({ full: true });
+    expect(await slugs()).toEqual(['gone', 'keep', 'later', 'more', 'old']);
+    expect(untracked()).toBe('');
+    expect(said).not.toContain('Commit + push');
+  }, 90_000);
+
   test('the synced commit is there again after a run without it: a page that was never committed gets its file back', async () => {
     await brainOnly('mine');
     await engine.executeRaw("UPDATE pages SET source_path = 'mine.md' WHERE source_id = 'notes' AND slug = 'mine'", []);
@@ -259,7 +308,7 @@ exec '${realGit}' "$@"
     await engine.executeRaw("UPDATE pages SET source_path = 'launch.md' WHERE source_id = 'notes' AND slug = 'launch'", []);
     writeFileSync(join(seed, 'launch.md'), note('another launch')); upstream('launch');
     git(clone, 'fetch', '-q', 'origin', '+main:refs/remotes/origin/main');
-    expect(await sync({ full: true })).toContain('only on another branch');
+    expect(await sync({ full: true })).toContain('never with the text of the page');
     expect(await slugs()).toContain('launch');
     expect(untracked()).toBe('');
   }, 90_000);

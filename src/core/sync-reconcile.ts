@@ -164,37 +164,36 @@ export function planReconcileDeletes(
  * Forward-slash-normalized to match `normalizeReconcilePath` membership tests.
  */
 export function listEverCommittedPaths(repoPath: string): Set<string> | null {
-  const history = committedPathHistory(repoPath, ['--all']);
-  return history && new Set(history.keys());
+  const versions = committedFileVersions(repoPath);
+  return versions && new Set(versions.keys());
 }
 
 /**
- * The paths the history of `from` (commits or `--all`) added, with the time (ms) of the newest commit that deleted each, or
- * null for one no commit deleted. `-c` adds
- * what a merge commit itself added or deleted, which `git log` leaves out (#13778).
+ * Every path a commit of any branch, or of `lastSynced`, changed, with the blobs it held there. `-c` adds what a merge commit
+ * itself changed, which `git log` leaves out (#13778).
  */
-export function committedPathHistory(repoPath: string, from: readonly string[]): Map<string, number | null> | null {
+export function committedFileVersions(repoPath: string, lastSynced?: string): Map<string, Set<string>> | null {
   let stdout: string;
   try {
     stdout = execFileSync(
       'git',
-      ['-C', repoPath, 'log', '--no-renames', '-c', '--diff-filter=AD', '--format=%x01%ct', '--name-status', '-z', ...from, '--'],
+      ['-C', repoPath, 'log', '--all', ...(lastSynced ? [lastSynced] : []), '--no-renames', '-c', '--raw', '--no-abbrev', '-z', '--format=', '--'],
       { env: gitChildEnv(), encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] },
     );
   } catch {
     return null;
   }
-  const history = new Map<string, number | null>();
-  for (const commit of stdout.split('\x01').slice(1)) {
-    const [head, ...fields] = commit.split('\0');
-    const at = Number(head!.trim()) * 1000;
-    const entries = fields.map(field => field.replace(/^\n/, '')).filter(Boolean);
-    for (let i = 0; i + 1 < entries.length; i += 2) {
-      const path = entries[i + 1]!.replace(/\\/g, '/'), deleted = history.get(path) ?? null;
-      history.set(path, entries[i]!.startsWith('D') ? Math.max(at, deleted ?? 0) : deleted);
-    }
+  const versions = new Map<string, Set<string>>();
+  const fields = stdout.split('\0');
+  for (let i = 0; i + 1 < fields.length; i++) {
+    const change = fields[i]!.trimStart();
+    if (!change.startsWith(':')) continue;
+    const path = fields[++i]!.replace(/\\/g, '/');
+    const blobs = versions.get(path) ?? new Set<string>();
+    for (const blob of change.match(/\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b/g) ?? []) if (!/^0+$/.test(blob)) blobs.add(blob);
+    versions.set(path, blobs);
   }
-  return history;
+  return versions;
 }
 
 /**
