@@ -67,7 +67,7 @@ describe('gate plan', () => {
     const work = shardMatrix(plan).flatMap(s => JSON.parse(s.work) as Array<{ file: string; spares?: string[] }>);
     const { sample, spares } = plan.helpers[0]!;
     expect(new Set(work.map(w => w.file))).toEqual(new Set([...sample, 'test/changed.test.ts']));
-    for (const w of work) expect([...(w.spares ?? [])].sort()).toEqual(w.file === 'test/changed.test.ts' ? [] : spares.filter(f => f !== imp(0)).sort());
+    for (const w of work) expect([...(w.spares ?? [])].sort()).toEqual(w.file === 'test/changed.test.ts' ? [] : spares.filter(f => f !== imp(0) && f !== 'test/changed.test.ts').sort());
   });
 
   test('a changed file with no measured weight is planned at its lane p95 and split under the 12-minute budget', () => {

@@ -758,18 +758,17 @@ describe('owner-only marks the store does not judge: a private read under the li
   const PAGE = 'notes/plain';
   const OTHER = 'notes/plain-two';
   type Brain = { dir: string; primary: PGLiteEngine; rust: RustEngine };
-  const brains = new Map<string, Promise<Brain>>();
+  const brains = new Map<string, Brain>();
   const MARKS: Record<string, Array<[string, string]>> = {
     unguarded: [['*', 'unguarded']], row_security: [['*', 'row_security']], row: [['timeline_entries', '1']], none: [],
   };
-  // The four brains differ only in their marks, so each is a copy of one migrated brain with the pages in it, built by the
-  // first test that reads it. One hook that migrated and seeded all four spent its whole minute on a macOS runner.
-  let pages: Promise<string> | null = null;
-  const brainOf = (name: string): Promise<Brain> => {
-    const built = brains.get(name) ?? (pages ??= unmarkedBrain()).then(dir => brainWith(dir, MARKS[name]!));
-    brains.set(name, built);
-    return built;
-  };
+  // The four brains differ only in their marks, so each is a copy of one migrated brain with the pages in it, built in a
+  // hook of its own. One hook that migrated and seeded all four spent its whole minute on a macOS runner.
+  let pages = '';
+  beforeAll(async () => { if (HAVE_ADDON) pages = await unmarkedBrain(); });
+  for (const [name, marks] of Object.entries(MARKS)) {
+    beforeAll(async () => { if (HAVE_ADDON) brains.set(name, await brainWith(marks)); });
+  }
   async function unmarkedBrain(): Promise<string> {
     const d = mkdtempSync(join(tmpdir(), 'gbrain-rust-private-reads-unmarked-'));
     const p = new PGLiteEngine();
@@ -783,7 +782,7 @@ describe('owner-only marks the store does not judge: a private read under the li
     await p.disconnect();
     return d;
   }
-  async function brainWith(pages: string, marks: Array<[string, string]>): Promise<Brain> {
+  async function brainWith(marks: Array<[string, string]>): Promise<Brain> {
     const d = mkdtempSync(join(tmpdir(), 'gbrain-rust-private-reads-marks-'));
     cpSync(pages, join(d, 'primary'), { recursive: true });
     const p = new PGLiteEngine();
@@ -800,15 +799,12 @@ describe('owner-only marks the store does not judge: a private read under the li
     return { dir: d, primary: p, rust: r };
   }
   afterAll(async () => {
-    for (const built of brains.values()) {
-      const b = await built.catch(() => null);
-      if (!b) continue;
+    for (const b of brains.values()) {
       await b.rust.disconnect().catch(() => undefined);
       await b.primary.disconnect().catch(() => undefined);
       rmSync(b.dir, { recursive: true, force: true });
     }
-    const dir = await pages?.catch(() => null);
-    if (dir) rmSync(dir, { recursive: true, force: true });
+    if (pages) rmSync(pages, { recursive: true, force: true });
   });
   const sample = async (b: Brain, op: string, run: (e: BrainEngine) => Promise<unknown>) => {
     const rig = await startRig({ primary: b.primary, isolatedChild: true });
@@ -833,7 +829,7 @@ describe('owner-only marks the store does not judge: a private read under the li
   for (const global of ['unguarded', 'row_security']) {
     for (const [op, run] of MARK_READS) {
       withAddon(`${op}: a global ('*', '${global}') mark refuses the callerless sample under its own name (owner_only_closed)`, async () => {
-        const b = await brainOf(global);
+        const b = brains.get(global)!;
         const row = await sample(b, op, run);
         expect(row).toMatchObject({ op, outcome: 'capability_missing', private_read: true, reason: expect.stringMatching(/:owner_only_closed$/) });
       });
@@ -853,7 +849,7 @@ describe('owner-only marks the store does not judge: a private read under the li
           throw new Error(`unexpected native read ${String(property)}`);
         } });
         const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
-        const error = await withEngineScope((await brainOf(global)).primary, () => members[member]!(brain as never, ...args)).then(() => null, (e: unknown) => e);
+        const error = await withEngineScope(brains.get(global)!.primary, () => members[member]!(brain as never, ...args)).then(() => null, (e: unknown) => e);
         expect(error).toMatchObject({ code: 'engine_capability_missing' });
         expect(namedRefusalOf(error)).toBe('owner_only_closed');
         // The seed-id read comes first for a page-policy member (the store decides its own native-or-seeded
@@ -865,7 +861,7 @@ describe('owner-only marks the store does not judge: a private read under the li
   }
 
   withAddon('getTimeline: a timeline-row mark the seed drops leaves the held flag on, so the guard holds, so the sample refuses (owner_only_lineage); a page read still compares', async () => {
-    const b = await brainOf('row');
+    const b = brains.get('row')!;
     const timeline = await sample(b, 'getTimeline', MARK_READS.find(([op]) => op === 'getTimeline')![1]);
     expect(timeline).toMatchObject({ op: 'getTimeline', outcome: 'capability_missing', private_read: true, reason: expect.stringMatching(/:owner_only_lineage$/) });
     const page = await sample(b, 'getPage', MARK_READS.find(([op]) => op === 'getPage')![1]);
@@ -873,7 +869,7 @@ describe('owner-only marks the store does not judge: a private read under the li
   });
 
   withAddon('with no mark at all, every read compares (match): the refusals above come from the marks', async () => {
-    const b = await brainOf('none');
+    const b = brains.get('none')!;
     for (const [op, run] of MARK_READS) {
       const row = await sample(b, op, run);
       expect({ op, outcome: row.outcome }).toEqual({ op, outcome: 'match' });
