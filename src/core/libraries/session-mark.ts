@@ -16,6 +16,9 @@ import { connectionSlugsInText, extractLibrarySlugsFromText, BINARY_NAME, hasLib
 
 export const LIBRARY_REPLY_WITHHELD = '[reply omitted: it followed text from a connected reference library]';
 
+/** Code of a conversation left unsaved because its record doesn't show what a gbrain read returned. */
+export const TOOL_RESULTS_MISSING = 'tool_results_missing';
+
 /** What withheld turns and tool calls said. Only the secret scan reads it; it is never saved. */
 let withheld: WeakMap<object, readonly string[]> | undefined;
 export const withheldText = (turn: object): readonly string[] => withheld?.get(turn) ?? [];
@@ -44,6 +47,8 @@ export function withholdInput<T extends { input: unknown }>(call: T): T {
 
 export const LIBRARY_SERVING_TOOL_RE = /(?:^|[_.:/-])(?:query|search|recall|library_cite)$/;
 const LIBRARY_LIST_TOOL_RE = /(?:^|[_.:/-])library_list$/;
+/** Searches of other services: their names end like a gbrain read. */
+const OTHER_SEARCH_TOOL_RE = /^(?:web|browser|conversation|file|image|gmail|drive|google_drive|slack|notion|github|api_tool)[._]search$/i;
 const SHELL_TOOL_RE = /^(?:bash|shell|exec|exec_command|local_shell|run_shell_command|run_terminal_cmd|terminal|execute)$/i;
 const GAP = String.raw`(?:[ \t]|\\\r?\n)+`;
 /** One shell word, quoted or not. Each alternative starts differently, so matching never backtracks far. */
@@ -80,7 +85,7 @@ const HANDLE_KEY_RE = /^(?:session|process|task|shell|bash)_?id$/i;
 const FILE_PATH_RE = /^(?:\/|~|[A-Za-z]:[\\/])/;
 const MAX_DEPTH = 6;
 
-interface ToolPart {
+export interface ToolPart {
   id: string | null;
   name: string | null;
   payload: unknown;
@@ -131,7 +136,10 @@ function collectParts(value: unknown, calls: ToolPart[], results: ToolPart[], de
     return;
   }
   if (name && (inCallList || CALL_TYPE_RE.test(type))) {
-    const payload = value.input ?? value.arguments ?? value.args;
+    // A call can fill more than one of these fields; every one it fills counts.
+    const given = [value.input, value.arguments, value.args].filter((v) => v !== undefined && v !== null);
+    const filled = given.filter((v) => !isRec(v) || Object.keys(v).length > 0);
+    const payload = filled.length > 1 ? { ...Object.assign({}, ...filled.filter(isRec)), filled } : filled[0] ?? given[0];
     calls.push({ id: partId(value), name, payload });
     if (value.result !== undefined) results.push({ id: partId(value), name, payload: value.result });
     return;
@@ -141,7 +149,15 @@ function collectParts(value: unknown, calls: ToolPart[], results: ToolPart[], de
   }
 }
 
-function payloadText(payload: unknown): string {
+/** The tool calls and results in one raw transcript record. */
+export function toolParts(entry: unknown): { calls: ToolPart[]; results: ToolPart[] } {
+  const calls: ToolPart[] = [];
+  const results: ToolPart[] = [];
+  collectParts(entry, calls, results);
+  return { calls, results };
+}
+
+export function payloadText(payload: unknown): string {
   if (typeof payload === 'string') return payload;
   try {
     return JSON.stringify(payload) ?? '';
@@ -179,6 +195,9 @@ export function servesLibraryText(name: string | null, payload: unknown): boolea
   if (SHELL_TOOL_RE.test(name)) return LIBRARY_COMMAND_RE.test(commandText(payload));
   return LIBRARY_SERVING_TOOL_RE.test(name);
 }
+
+/** Whether a call reads gbrain, so that its result has to be seen before the reply can be kept. */
+export const readsGbrain = (name: string | null, payload: unknown): boolean => servesLibraryText(name, payload) && !OTHER_SEARCH_TOOL_RE.test(name!);
 
 /** Whether a filtered command printed anything but "nothing found": without a library, `jq .library_evidence` prints null. */
 function holdsLibraryText(payload: unknown): boolean {
@@ -251,11 +270,19 @@ export class LibraryMarkTracker {
   /** Start marked, for a session that continues a marked one. */
   inherit(): void { this.isMarked = true; }
 
+  /** Learn the calls of a record that can stand after its result. */
+  learnCalls(entry: unknown): void {
+    this.noteCalls(toolParts(entry).calls);
+  }
+
   /** Look at one raw transcript record, before the parser drops its tool payloads. */
   observe(entry: unknown): void {
-    const calls: ToolPart[] = [];
-    const results: ToolPart[] = [];
-    collectParts(entry, calls, results);
+    const { calls, results } = toolParts(entry);
+    this.noteCalls(calls);
+    this.noteResults(results);
+  }
+
+  private noteCalls(calls: readonly ToolPart[]): void {
     for (const c of calls) {
       const serves = servesLibraryText(c.name, c.payload);
       if (serves) for (const s of librarySlugsInArguments(c.payload)) this.namedSet.add(s);
@@ -265,6 +292,9 @@ export class LibraryMarkTracker {
       if (serves || this.collectsPending(c.payload)) this.servingCallIds.add(c.id);
       else if (!this.opts.callsMayBeMissing || FILE_TOOL_RE.test(c.name ?? '')) this.otherCallIds.add(c.id);
     }
+  }
+
+  private noteResults(results: readonly ToolPart[]): void {
     for (const r of results) {
       const serves = this.isServing(r);
       if (serves) this.markFrom(r.payload);
