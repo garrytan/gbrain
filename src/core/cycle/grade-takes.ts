@@ -47,6 +47,7 @@ import { GRADE_TAKES_MAX_PARSE_ATTEMPTS, GradeParseBackoff, JudgeParseError, isJ
 import { QUARANTINE_KEY } from '../quarantine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { createGlobalLlmHaltTracker, haltedClassOf, type GlobalLlmErrorClass } from '../ai/errors.ts';
+import { isNativeAnthropicAdaptiveOnly } from '../ai/thinking-off.ts';
 import { splitProviderModelId } from '../model-id.ts';
 import { GBrainError } from '../types.ts';
 import type { OperationContext } from '../operations.ts';
@@ -67,10 +68,8 @@ import { isConfigTruthy } from '../config.ts';
 export const GRADE_TAKES_PROMPT_VERSION = 'hybrid-evidence-v2';
 /** Requested output cap for the single-JSON judge reply (with thinking: 'off' so reasoning cannot starve the verdict). */
 export const GRADE_TAKES_JUDGE_MAX_TOKENS = 800;
-/** Output cap for the native Anthropic models that always think (Opus 5.5, Fable 5.x); their reasoning bills against it. */
+/** Output cap for the native Anthropic models that always think (Opus 5.5, Opus and Sonnet 5.6, Fable 5.x); their reasoning bills against it. */
 const GRADE_TAKES_ADAPTIVE_MAX_TOKENS = 4096;
-/** Native Anthropic ids that reject thinking `disabled` and `enabled`: adaptive thinking only, steered by effort. */
-const NATIVE_ANTHROPIC_ADAPTIVE_ONLY_RE = /^claude-(?:opus-5-5|fable-5(?:-\d{1,2})?)(?:-\d{8})?$/;
 const TAKE_RECHECK_PAGE = 500;
 
 export interface GradeJudgeCallOptions {
@@ -82,14 +81,13 @@ export interface GradeJudgeCallOptions {
 
 /**
  * Resolve the gateway chat options and matching budget cap for the grade_takes judge.
- * Native Anthropic claude-opus-5-5 and claude-fable-5* always use adaptive thinking and reject
+ * Native Anthropic ids that `isNativeAnthropicAdaptiveOnly` names always use adaptive thinking and reject
  * `thinking: { type: 'disabled' }`, so they get no `thinking: 'off'`: the call pins adaptive
  * thinking at effort low (replacing any configured budget or effort) with explicit headroom,
  * and the budget prices that exact cap.
  */
 export function resolveGradeJudgeCallOptions(modelStr: string): GradeJudgeCallOptions {
-  const { provider, model } = splitProviderModelId(modelStr);
-  if (provider === 'anthropic' && NATIVE_ANTHROPIC_ADAPTIVE_ONLY_RE.test(model.trim().toLowerCase())) {
+  if (isNativeAnthropicAdaptiveOnly(modelStr)) {
     return {
       maxTokens: GRADE_TAKES_ADAPTIVE_MAX_TOKENS,
       providerOptions: { anthropic: { thinking: { type: 'adaptive' }, effort: 'low' } },
