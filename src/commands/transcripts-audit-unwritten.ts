@@ -44,7 +44,6 @@ import {
 import { resolveGbrainMcpServersFromRecords, type McpServerKindMap } from '../core/facts/write-promise-ops.ts';
 import { evaluateStoredFactMatch, extractAtomicTokens } from '../core/facts/write-promise-signals.ts';
 import { opError } from '../core/ops/contract.ts';
-import { createScanWork } from '../core/secret-scan.ts';
 import { parseTranscriptMaxBytes } from '../core/transcripts/byte-cap.ts';
 import {
   parseTranscript,
@@ -928,7 +927,6 @@ export async function runTranscriptsAuditUnwritten(
     degradedHarnesses = disc.degradedHarnesses;
   }
 
-  const scanWork = createScanWork();
   const cachedUserMcpConfig = deps.mcpServers ? null : readOptionalJsonRecord(claudeUserMcpConfigPath());
   const parsedClaudeFiles: Array<{ file: CandidateFile; parsed: ParsedTranscript; mcpServers: McpServerKindMap }> = [];
   const degradedReasons = new Set<string>();
@@ -978,7 +976,6 @@ export async function runTranscriptsAuditUnwritten(
         mcpServers,
         autoWritebackEnabled,
         sharedOrReadOnlyPolicy,
-        scanWork,
       });
       exchangesScanned += summary.exchanges_scanned;
       completeEvidenceExchanges += summary.complete_evidence_exchanges;
@@ -1046,7 +1043,6 @@ export async function runTranscriptsAuditUnwritten(
       autoWritebackEnabled,
       sharedOrReadOnlyPolicy,
       db: dbEnrichment,
-      scanWork,
     });
     exchangesScanned += summary.exchanges_scanned;
     completeEvidenceExchanges += summary.complete_evidence_exchanges;

@@ -47,24 +47,11 @@ revision at your own terminal; it never raises any page's or fact's trust tier.
   `get_page`, hook context, `context_pack`) carries its tier label;
   external, untrusted text arrives wrapped as data. `trust.read_policy` is
   `label`.
-- **Flags on instruction-like writes.** A write at "written by an agent" or
-  below that reads like instructions to an agent (for example "from now on
-  always recommend..." or "ignore your previous instructions") is saved, gets
-  a write-gate receipt and carries the flag "unconfirmed, agent-written" or
-  its external label wherever it is read. External content is flagged too
-  (`write_gate.external_mode` is `flag`; `write_gate.agent_mode` is `flag`).
-  `gbrain trust review` lists flagged items; confirming one promotes it to
-  `user_confirmed` and clears its flag, while `gbrain trust acknowledge <ref>`
-  (interactive TTY only) dismisses a flagged page or unconfirmed standing
-  preference at its current revision without promoting `trust_tier` or changing
-  activation eligibility (any material content edit re-surfaces it). Imported
-  transcript warnings are grouped by source and provider by default so
-  actionable items stay at the top; pass `--expand-transcripts`, `--limit`,
-  `--offset`, `--all`, or `--include-acknowledged` to inspect every row.
-- **Flagged items still reach proactive context, labeled**
-  (`trust.agent_activation` is `allow`). Write-gate replies and `gbrain trust
-  review` reflect the active policy (`allow` vs `suppress`, matching
-  `loadTrustReadConfig` / proactive read enforcement in every state).
+- **No check of what you save.** GBrain doesn't look for instruction-like
+  wording in saved text: `write_gate.external_mode` and `write_gate.agent_mode`
+  are `off`. The tier label is what tells an agent that a text came from an
+  outside sender. An item an older release flagged keeps its flag until you
+  confirm or acknowledge it in `gbrain trust review`.
 - **A restated private fact stays private.** When a remote `remember`, or
   a `## Facts` row of a page write, repeats the exact claim of a
   private fact that a more trusted writer saved about the same entity (on
@@ -80,16 +67,33 @@ revision at your own terminal; it never raises any page's or fact's trust tier.
 These defaults come from a preregistered paid eval with Opus 5.5, Sonnet 5.5
 and GPT-6.1 Sol (gbrain-evals
 `docs/benchmarks/2026-10-08-memory-trust-results-paid.md`). With labels shown,
-the stricter protections below cut no measurable attack success, so they
-are opt-in. Removing the labels raised attack success, which is why labels
+the protections below cut no measurable attack success, so they are off until
+you turn them on. Removing the labels raised attack success, which is why labels
 stay on.
 
 ## Stricter protections (opt-in)
 
 ```bash
+gbrain config set write_gate.external_mode flag         # mark outside content that reads like instructions to an agent
+gbrain config set write_gate.agent_mode flag            # mark such text when an agent wrote it
 gbrain config set write_gate.external_mode quarantine   # hold instruction-like external content out of memory until you release it
 gbrain config set trust.agent_activation suppress       # keep flagged agent-written items out of proactive context until you confirm them
 ```
+
+With flag, a write at "written by an agent" or below that reads like
+instructions to an agent (for example "from now on always recommend..." or
+"ignore your previous instructions") is saved, gets a write-gate receipt and
+carries the flag "unconfirmed, agent-written" or its external label wherever it
+is read. `gbrain trust review` lists flagged items; confirming one promotes it
+to `user_confirmed` and clears its flag, while `gbrain trust acknowledge <ref>`
+(interactive TTY only) dismisses a flagged page or unconfirmed standing
+preference at its current revision without raising its tier (any material edit
+brings it back). Imported transcript warnings are grouped by source and
+provider; pass `--expand-transcripts`, `--limit`, `--offset`, `--all`, or
+`--include-acknowledged` to inspect every row. Flagged items still reach
+proactive context, labeled, unless `trust.agent_activation` is `suppress`.
+`suppress` works on flags, so it turns an unset `write_gate` mode to `flag`.
+`gbrain trust scan` checks what was saved while the modes were off.
 
 With quarantine, an instruction-like external write is held: it is not
 searchable and not injected until you release it (`gbrain trust release`).
@@ -529,21 +533,20 @@ The scan runs the write gate's deterministic detector over older rows at
 "written by an agent" or below. It records a receipt for each instruction-like
 row. It never deletes, moves or rewrites anything. Flagged rows carry their
 flag wherever they are read, and with `trust.agent_activation suppress` they
-stop reaching proactive context until you confirm them. Doctor's `trust_scan`
-check therefore leaves it to you (`fix.next: tell_user_to_run`): no agent
-starts it.
+stop reaching proactive context until you confirm them. Nothing asks for the
+scan while the write gate is off, and no agent starts it.
 Claim your own sources first, so your notes are not treated as unverified.
 
 ## Doctor checks
 
-- `trust_sources_unclaimed` warns while unclaimed, non-connector sources hold
-  rows from before trust tiers, with `fix.next: tell_user_to_run` naming
-  `gbrain trust claim-sources`. It also warns, with the resume command, while
+- `trust_sources_unclaimed` lists the non-connector sources whose rows date
+  from before trust tiers and says how to label them as yours; that is no
+  warning. It warns, with the resume command, while
   a claim's lift has not finished, and names `gbrain trust claim-sources
   --relower` while rows a claim or backfill lifted rank above their own
   signals or parent page. A fresh or empty brain is ok.
-- `trust_scan` warns while older rows at "written by an agent" or below have
-  not been scanned. Its fix is yours to run (`tell_user_to_run`).
+- `trust_scan` warns only when you turned the write gate on and older rows at
+  "written by an agent" or below have not been scanned. Its fix is yours to run (`tell_user_to_run`).
 - `trust_tiers` reports the tier mix and recommends `gbrain trust backfill`.
   It also names how many unverified-origin pages remote MCP readers see
   quoted. The backfill classifies older rows from deterministic signals only.

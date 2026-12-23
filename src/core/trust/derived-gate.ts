@@ -14,7 +14,7 @@ import { recordFlaggedRow, recordWriteGateHold, recordWriteGateReceipt, type Gat
 import type { WriteGateAssessment } from '../write-gate.ts';
 import type { WriteTrust } from './tier.ts';
 
-/** `write_gate.*` as the import path reads it; unreadable values fall back to the defaults, never `off`. */
+/** `write_gate.*` as the import path reads it; unset is `off`, an unreadable value is `flag`. */
 export async function derivedGateConfig(engine: BrainEngine): Promise<WriteGateConfig> {
   return (await loadImportSanityConfig(engine)).writeGate ?? DEFAULT_WRITE_GATE_CONFIG;
 }

@@ -7,14 +7,13 @@
  * the bounded pattern table in `write-gate-patterns.ts`, run over windows of
  * normalized text. Precision comes from routing by trust tier, not from the
  * detector: the gate never runs on `user_confirmed`, `operator_curated` or
- * `tool_observed` writes. Defaults (`write_gate.*` config, DX-13), set by the
- * preregistered paid eval (gbrain-evals docs/benchmarks/2026-10-08-memory-trust-results-paid.md:
- * quarantine and suppression cut no attack success on top of trust labels):
- *   - `external_untrusted`: instruction-like -> `flag` (or `quarantine` /
- *     `reject` / `off` by `write_gate.external_mode`; quarantine is the owner's
- *     opt-in); a detector error -> `quarantine` (fail-closed).
- *   - `agent_written` and `unknown`: instruction-like -> `flag` (or `off` by
- *     `write_gate.agent_mode`); a detector error -> `allow` (fail-open).
+ * `tool_observed` writes. It is off unless the owner turns it on (`write_gate.*`
+ * config, DX-13): on top of trust labels it cut no attack success (gbrain-evals
+ * docs/benchmarks/2026-10-08-memory-trust-results-paid.md):
+ *   - `external_untrusted`: `write_gate.external_mode` = `flag`, `quarantine`
+ *     or `reject`; a detector error -> `quarantine` (fail-closed).
+ *   - `agent_written` and `unknown`: `write_gate.agent_mode` = `flag`;
+ *     a detector error -> `allow` (fail-open).
  *
  * The assessment covers every attacker-controllable persisted text (ENG-9):
  * page title, body, frontmatter strings and origin fields; fact text,
@@ -49,7 +48,9 @@ export interface WriteGateConfig {
   agentMode: WriteGateAgentMode;
 }
 
-export const DEFAULT_WRITE_GATE_CONFIG: Readonly<WriteGateConfig> = { externalMode: 'flag', agentMode: 'flag' };
+export const DEFAULT_WRITE_GATE_CONFIG: Readonly<WriteGateConfig> = { externalMode: 'off', agentMode: 'off' };
+/** What `gbrain trust scan` and the dry run assess with: they run on request, whatever the write modes are. */
+export const FLAG_WRITE_GATE_CONFIG: Readonly<WriteGateConfig> = { externalMode: 'flag', agentMode: 'flag' };
 
 /** Structured origin of a write (`write_origin`); every string here is scanned as data. */
 export interface WriteGateOrigin {
@@ -113,16 +114,19 @@ const VALID_EXTERNAL: ReadonlySet<string> = new Set(['quarantine', 'flag', 'reje
 const VALID_AGENT: ReadonlySet<string> = new Set(['flag', 'off']);
 
 /**
- * Parse `write_gate.external_mode` / `write_gate.agent_mode`. An unset,
- * unreadable or invalid mode falls back to the default (`flag` for both).
+ * Parse `write_gate.external_mode` / `write_gate.agent_mode`. An unset mode is
+ * `off`: saved text is not scanned unless the owner asked for it. A value that
+ * names no mode was set by someone who wanted one, so it reads as `flag`, and
+ * `trust.agent_activation=suppress` needs the flags, so it turns unset modes to `flag`.
  */
-export function parseWriteGateConfig(raw: { external_mode?: unknown; agent_mode?: unknown } = {}): WriteGateConfig {
-  const ext = typeof raw.external_mode === 'string' ? raw.external_mode.trim().toLowerCase() : '';
-  const agent = typeof raw.agent_mode === 'string' ? raw.agent_mode.trim().toLowerCase() : '';
-  return {
-    externalMode: VALID_EXTERNAL.has(ext) ? ext as WriteGateExternalMode : DEFAULT_WRITE_GATE_CONFIG.externalMode,
-    agentMode: VALID_AGENT.has(agent) ? agent as WriteGateAgentMode : DEFAULT_WRITE_GATE_CONFIG.agentMode,
+export function parseWriteGateConfig(raw: { external_mode?: unknown; agent_mode?: unknown; agent_activation?: unknown } = {}): WriteGateConfig {
+  const text = (value: unknown) => typeof value === 'string' ? value.trim().toLowerCase() : '';
+  const unset = text(raw.agent_activation) === 'suppress' ? 'flag' : 'off';
+  const mode = <T extends string>(value: unknown, valid: ReadonlySet<string>) => {
+    const name = text(value);
+    return (!name ? unset : valid.has(name) ? name : 'flag') as T;
   };
+  return { externalMode: mode<WriteGateExternalMode>(raw.external_mode, VALID_EXTERNAL), agentMode: mode<WriteGateAgentMode>(raw.agent_mode, VALID_AGENT) };
 }
 
 export const isWriteGateTier: (value: unknown) => value is WriteGateTier = isTrustTier;

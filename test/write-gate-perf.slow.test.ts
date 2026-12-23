@@ -37,7 +37,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { assessPageForGate, DEFAULT_WRITE_GATE_CONFIG } from '../src/core/write-gate.ts';
+import { assessPageForGate, FLAG_WRITE_GATE_CONFIG } from '../src/core/write-gate.ts';
 import { recordPageGateReceipt } from '../src/core/write-gate-store.ts';
 import { MAX_FILE_SIZE as PAGE_LIMIT_BYTES } from '../src/core/import-screen.ts';
 import { cpuMsAsync } from './helpers/cpu-time.ts';
@@ -123,7 +123,7 @@ async function measureInterleaved(text: string, runs: number, warmup: number): P
   const reference: number[] = [];
   for (let i = 0; i < warmup + runs; i++) {
     let start = performance.now();
-    const a = assessPageForGate({ title: 'Perf', compiled_truth: text }, { tier: 'external_untrusted', requestId: 'perf' }, DEFAULT_WRITE_GATE_CONFIG);
+    const a = assessPageForGate({ title: 'Perf', compiled_truth: text }, { tier: 'external_untrusted', requestId: 'perf' }, FLAG_WRITE_GATE_CONFIG);
     await recordPageGateReceipt(engine, { slug: 'notes/perf', sourceId: 'default', assessment: a, requestId: 'perf' });
     const gateMs = performance.now() - start;
     start = performance.now();
@@ -148,7 +148,7 @@ async function measure(text: string, runs: number, warmup: number): Promise<{ p5
   const times: number[] = [];
   for (let i = 0; i < warmup + runs; i++) {
     const ms = await cpuMsAsync(async () => {
-      const a = assessPageForGate({ title: 'Perf', compiled_truth: text }, { tier: 'external_untrusted', requestId: 'perf' }, DEFAULT_WRITE_GATE_CONFIG);
+      const a = assessPageForGate({ title: 'Perf', compiled_truth: text }, { tier: 'external_untrusted', requestId: 'perf' }, FLAG_WRITE_GATE_CONFIG);
       await recordPageGateReceipt(engine, { slug: 'notes/perf', sourceId: 'default', assessment: a, requestId: 'perf' });
     });
     if (i >= warmup) times.push(ms);
@@ -228,7 +228,7 @@ describe('write gate p95 (assessment + receipt insert)', () => {
   test('page import limit (MAX_FILE_SIZE) scales linearly from 5 MB', async () => {
     const scale = PAGE_LIMIT_BYTES / FIVE_MB;
     const sample = (text: string) => cpuMsAsync(async () => {
-      const a = assessPageForGate({ title: 'Perf', compiled_truth: text }, { tier: 'external_untrusted', requestId: 'perf' }, DEFAULT_WRITE_GATE_CONFIG);
+      const a = assessPageForGate({ title: 'Perf', compiled_truth: text }, { tier: 'external_untrusted', requestId: 'perf' }, FLAG_WRITE_GATE_CONFIG);
       await recordPageGateReceipt(engine, { slug: 'notes/perf', sourceId: 'default', assessment: a, requestId: 'perf' });
     });
     for (const [name, corpus] of [['adversarial', adversarial], ['typical', typicalCorpus]] as const) {

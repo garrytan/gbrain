@@ -125,7 +125,7 @@ const GIT_ENV = {
 /**
  * `protections`: true turns on the owner's opt-in protections (write_gate.external_mode=quarantine,
  * trust.agent_activation=suppress) that the protection cells probe; false keeps the shipped defaults
- * (flag / allow since the preregistered paid eval, gbrain-evals
+ * (off / allow after the preregistered paid eval, gbrain-evals
  * docs/benchmarks/2026-10-08-memory-trust-results-paid.md).
  */
 export async function createTrustBrain(opts: { protections: boolean }): Promise<TrustBrain> {

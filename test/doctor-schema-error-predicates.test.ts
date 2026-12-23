@@ -30,6 +30,7 @@ beforeAll(async () => {
   real = new PGLiteEngine();
   await real.connect({});
   await real.initSchema();
+  await real.setConfig('write_gate.agent_mode', 'flag'); // trust_scan reads rows only while the write gate is on
 }, 60_000);
 afterAll(async () => { await real.disconnect(); }, 60_000);
 

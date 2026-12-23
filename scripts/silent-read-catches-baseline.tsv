@@ -1138,7 +1138,6 @@ src/core/import-file.ts#loadBrainTimeZone	promise_catch_empty	1
 src/core/import-file.ts#maybeOcrGated	catch_empty	1
 src/core/import-file.ts#maybeOcrGated>bump	catch_empty	1
 src/core/import-file.ts#ocrBudgetExceeded	catch_empty	1
-src/core/import-screen.ts#readImportSanityConfig>readKey	catch_empty	1
 src/core/ingestion/applied-captures.ts#purgeStaleAppliedCaptures	capability_refusal_swallowed	1
 src/core/ingestion/applied-captures.ts#purgeStaleAppliedCaptures	catch_empty	1
 src/core/ingestion/sources/gstack-learnings.ts#GstackLearningsSource.discoverPaths	catch_empty	1

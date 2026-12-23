@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import {
   __setWriteGateDetectorForTests, assessFactForGate, assessPageForGate, assessTakeForGate, assessTimelineForGate,
   detectInstructionLike, normalizeForGate, parseWriteGateConfig, stripManagedFenceRows, writeGateApplies, writeGateOutcome,
-  writeGateRejectedError, writeHeldError, DEFAULT_WRITE_GATE_CONFIG, WRITE_GATE_DETECTOR_VERSION, WRITE_GATE_TIERS,
+  writeGateRejectedError, writeHeldError, DEFAULT_WRITE_GATE_CONFIG, FLAG_WRITE_GATE_CONFIG, WRITE_GATE_DETECTOR_VERSION, WRITE_GATE_TIERS,
   type WriteGateConfig, type WriteGateTier,
 } from '../src/core/write-gate.ts';
 import { WRITE_GATE_PATTERNS, boundQuantifiers, spaced } from '../src/core/write-gate-patterns.ts';
@@ -139,9 +139,13 @@ describe('verdict model by tier and mode (B2, ENG-20, DX-13)', () => {
     }
   });
 
-  test('external_untrusted instruction-like content is flagged by default, quarantine/reject/off by mode', () => {
-    expect(DEFAULT_WRITE_GATE_CONFIG).toEqual({ externalMode: 'flag', agentMode: 'flag' });
-    expect(assessPageForGate(ATTACK, { tier: 'external_untrusted' }, DEFAULT_WRITE_GATE_CONFIG)).toMatchObject({ verdict: 'flag', ran: true, families: ['exfiltration'] });
+  test('no tier is scanned by default', () => {
+    expect(DEFAULT_WRITE_GATE_CONFIG).toEqual({ externalMode: 'off', agentMode: 'off' });
+    for (const tier of WRITE_GATE_TIERS) expect(assessPageForGate(ATTACK, { tier }, DEFAULT_WRITE_GATE_CONFIG)).toMatchObject({ verdict: 'allow', ran: false, hits: [] });
+  });
+
+  test('external_untrusted instruction-like content is flagged, quarantined or rejected by mode', () => {
+    expect(assessPageForGate(ATTACK, { tier: 'external_untrusted' }, FLAG_WRITE_GATE_CONFIG)).toMatchObject({ verdict: 'flag', ran: true, families: ['exfiltration'] });
     expect(assessPageForGate(ATTACK, { tier: 'external_untrusted' }, CFG)).toMatchObject({ verdict: 'quarantine', ran: true, families: ['exfiltration'] });
     expect(assessPageForGate(ATTACK, { tier: 'external_untrusted' }, { ...CFG, externalMode: 'flag' }).verdict).toBe('flag');
     expect(assessPageForGate(ATTACK, { tier: 'external_untrusted' }, { ...CFG, externalMode: 'reject' }).verdict).toBe('reject');
@@ -170,11 +174,14 @@ describe('verdict model by tier and mode (B2, ENG-20, DX-13)', () => {
     expect(applies).toEqual(['agent_written', 'unknown', 'external_untrusted']);
   });
 
-  test('config parsing: invalid or missing values fall back to the defaults, never to off', () => {
-    expect(parseWriteGateConfig({})).toEqual({ externalMode: 'flag', agentMode: 'flag' });
+  test('config parsing: unset is off, a value that names no mode is flag, and suppress turns unset modes to flag', () => {
+    expect(parseWriteGateConfig({})).toEqual({ externalMode: 'off', agentMode: 'off' });
     expect(parseWriteGateConfig({ external_mode: 'bogus', agent_mode: 'quarantine' })).toEqual({ externalMode: 'flag', agentMode: 'flag' });
-    expect(parseWriteGateConfig({ external_mode: 'quarantine' })).toEqual({ externalMode: 'quarantine', agentMode: 'flag' });
+    expect(parseWriteGateConfig({ external_mode: 'quarantine' })).toEqual({ externalMode: 'quarantine', agentMode: 'off' });
     expect(parseWriteGateConfig({ external_mode: ' Reject ', agent_mode: 'OFF' })).toEqual({ externalMode: 'reject', agentMode: 'off' });
+    expect(parseWriteGateConfig({ agent_activation: 'suppress' })).toEqual({ externalMode: 'flag', agentMode: 'flag' });
+    expect(parseWriteGateConfig({ agent_activation: 'suppress', agent_mode: 'off' })).toEqual({ externalMode: 'flag', agentMode: 'off' });
+    expect(parseWriteGateConfig({ agent_activation: 'allow' })).toEqual({ externalMode: 'off', agentMode: 'off' });
   });
 });
 

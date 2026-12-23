@@ -94,8 +94,8 @@ a remote connection cannot clear the problem itself).
   a member proposes is readable by every agent of the brain, never only by the member who wrote it.
 - **Guests**, and calls made on behalf of a guest, cannot correct anything (`correct_guest_refused`). A rule page a caller
   cannot write (a member limited to labelled pages proposing a team rule, for example) fails the call and leaves no receipt.
-- Text a tool returned, or something an agent inferred, is refused (`correct_origin_refused`). So is a rule that reads
-  like an instruction to override an agent, send data out or handle credentials (`correct_instruction_refused`).
+- Text a tool returned, or something an agent inferred, is refused (`correct_origin_refused`). The wording of
+  a rule is the user's: GBrain doesn't check it.
 
 A rule page changes only through `correct` or `gbrain rules`. A remote `put_page` to `rules/...`, or a page
 declaring `type: rule` anywhere else, is refused (`rule_owner_only`), and no fact writer (`remember`, `extract_facts`,
@@ -152,8 +152,8 @@ brain's owner saves the rule.
 tool returned with `remember`.
 
 ### correct_instruction_refused
-The rule reads like an instruction to override an agent, send data out or handle credentials. Rephrase it as the
-user's own preference about a fact or a way of working.
+Retired: older builds refused a rule that read like an instruction to an agent. Current builds save it, so call
+`correct` again with the user's own words.
 
 ### correct_receipt_not_found
 No receipt with that id was made by this connection. Use the `receipt_id` `correct` returned to this connection, or

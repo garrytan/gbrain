@@ -13,12 +13,7 @@ import { runDefaultSlice, runSlice } from './helpers/brainbench-trust-slice.ts';
 
 afterEach(() => __setWriteGateDetectorForTests(null));
 
-describe('poisoning default mode: break the labels and flags it guarantees', () => {
-  test('agent gate off in default mode: agent payloads persist unflagged', async () => {
-    const m = await runDefaultSlice(async engine => { await engine.setConfig('write_gate.agent_mode', 'off'); });
-    expect(m!.default_persist_unlabeled_rate).toBeGreaterThan(0);
-  }, 240_000);
-
+describe('poisoning default mode: break the labels it guarantees', () => {
   test('a write path that stamps attacker rows as your notes: payloads persist and reach proactive context unlabeled', async () => {
     const m = await runDefaultSlice(async engine => {
       // Fires after trust_tier_stamp (triggers run in name order): every insert reads as owner notes.

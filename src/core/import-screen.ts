@@ -65,8 +65,8 @@ export interface ImportSanityConfig {
  * Effective content-sanity config: env > file > DB > defaults. A transient
  * engine error falls back to file/env values. `GBRAIN_NO_SANITY=1` is read
  * directly because loadConfig() is null on config-less PGLite setups. The
- * write-gate keys ride the same lift; an unreadable value falls back to the
- * defaults (flag for both), never to `off`.
+ * write-gate keys ride the same lift; unset means `off`, and a key that cannot be
+ * read reads as `flag`, never as `off`, because its owner may have set one.
  */
 export function loadImportSanityConfig(engine: BrainEngine): Promise<ImportSanityConfig> {
   return sliceMemo(engine, 'import-sanity', () => readImportSanityConfig(engine));
@@ -87,22 +87,22 @@ async function readImportSanityConfig(engine: BrainEngine): Promise<ImportSanity
     getConfig: async (key: string, opts?: { timeoutMs?: number }) => isBulkConfigExcludedKey(key) ? engine.getConfig(key, opts) : snapshot[key] ?? null,
     getAllConfig: async () => snapshot,
   } : engine;
-  const readKey = async (key: string) => { try { return await reader.getConfig(key); } catch { return null; } };
-  const gateKeys = Promise.all([readKey('write_gate.external_mode'), readKey('write_gate.agent_mode')]);
+  const readKey = async (key: string) => { try { return await reader.getConfig(key); } catch { return 'flag'; } };
+  const gateKeys = Promise.all([readKey('write_gate.external_mode'), readKey('write_gate.agent_mode'), readKey('trust.agent_activation')]);
   try {
     effectiveCfg = await loadConfigWithEngine(reader, baseCfg);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     process.stderr.write(`[gbrain] content-sanity: DB config lift failed (${msg}); falling back to file/env\n`);
   }
-  const [externalMode, agentMode] = await gateKeys;
+  const [externalMode, agentMode, activation] = await gateKeys;
   const cs = effectiveCfg?.content_sanity ?? {};
   const disabled = cs.disabled === true || process.env.GBRAIN_NO_SANITY === '1';
   return {
     cs, disabled,
     extraLiterals: cs.junk_patterns_enabled !== false && !disabled ? loadOperatorLiterals() : [],
     junkDisposition: junkDispositionOf(cs.junk_disposition),
-    writeGate: parseWriteGateConfig({ external_mode: externalMode, agent_mode: agentMode }),
+    writeGate: parseWriteGateConfig({ external_mode: externalMode, agent_mode: agentMode, agent_activation: activation }),
   };
 }
 

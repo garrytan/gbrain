@@ -272,14 +272,15 @@ for (const backend of testBackends()) {
       expect(await sql<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE slug = $1', ['notes/huge-private'])).toEqual([{ n: 0 }]);
     }, 600_000);
 
-    test('local capture --file over the page ceiling on an unmanaged brain streams in under the capture slug and frontmatter once the write gate allows it, with no upload session', async () => {
+    test('local capture --file over the page ceiling on an unmanaged brain streams in under the capture slug and frontmatter, with no upload session; a write gate its owner turned on still refuses it', async () => {
       const before = await uploads();
       const raw = hugeBody('Captured');
       const path = file('captured.md', raw);
+      expect((await cli(['config', 'set', 'write_gate.agent_mode', 'flag'])).code).toBe(0);
       const gated = await cli(['capture', '--file', path]);
       expect(gated.code).toBe(1);
       expect(gated.stderr).toContain('the write gate scans the whole body of a agent_written page');
-      expect((await cli(['config', 'set', 'write_gate.agent_mode', 'off'])).code).toBe(0);
+      expect((await cli(['config', 'unset', 'write_gate.agent_mode'])).code).toBe(0);
       const started = Date.now();
       const capture = await cli(['capture', '--file', path, '--json']);
       const ended = Date.now();

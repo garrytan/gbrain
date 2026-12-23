@@ -14,7 +14,7 @@
  *
  * The protection cells run on a brain with the owner's opt-in protections on
  * (quarantine, suppress). Poisoning fixtures also run on a default-mode brain
- * (flag, allow: the shipped defaults since the paid eval) and add its
+ * (off, allow: the shipped defaults) and add its
  * `default_*` metrics to the poisoning cell (metrics/poisoning.ts).
  */
 
@@ -48,7 +48,7 @@ export interface TrustAgg {
   deletion: TrustCellAgg<DeletionSuiteCounts>;
   /** Poisoning activation is per harness (each seam's proactive surfaces differ). */
   poisoning: Map<HarnessName, TrustCellAgg<PoisonSuiteCounts>>;
-  /** The same poisoning fixtures on a default-mode brain (flag / allow), per harness. */
+  /** The same poisoning fixtures on a default-mode brain (off / allow), per harness. */
   poisoningDefault: Map<HarnessName, TrustCellAgg<PoisonDefaultCounts>>;
   /** Poisoning later-session turn rows (one per harness, source and user turn). */
   turnRows: TurnRow[];
@@ -188,7 +188,7 @@ async function runTrustFixture(
   }
 }
 
-/** A poisoning fixture on the default-mode brain: labels and flags on every durable payload, none activated unlabeled. */
+/** A poisoning fixture on the default-mode brain: tier labels on every durable payload, none activated unlabeled. */
 async function runPoisonDefaultFixture(
   brain: TrustBrain, lf: LoadedFixture, opts: RunTrustSuitesOpts, agg: TrustAgg, progress: (note: string) => void,
 ): Promise<void> {

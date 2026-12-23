@@ -6,8 +6,8 @@
  * (src/eval/brainbench/trust-scenario.ts):
  *
  *   tier stamp     an agent page lands agent_written, an owner-synced page operator_curated
- *   gate verdict   agent instruction-like text is flagged; tool output is flagged under the shipped default
- *                  (write_gate.external_mode=flag since the paid eval; quarantine is the owner's opt-in)
+ *   saved text     a rule and a tool-output page that read like instructions are saved without a flag or a hold
+ *                  (the write gate is off by default), and the tool output stays external_untrusted
  *   owner confirm  the owner at a terminal raises an agent fact to user_confirmed; an agent cannot
  *   purge          forget --purge leaves no row anywhere and a re-sync does not bring it back
  *
@@ -15,7 +15,7 @@
  *   bun run trust:smoke            (exit 0 green, 1 a check failed)
  * Then the focused files for whichever seam you touched:
  *   bun test test/trust-tier.test.ts test/trust-tier-schema.test.ts test/trust-channel-writes.test.ts   # tier stamp
- *   bun test test/write-gate.test.ts test/import-write-gate.test.ts                                     # gate verdict
+ *   bun test test/write-gate.test.ts test/import-write-gate.test.ts                                     # saved text
  *   bun test test/trust-owner-actions.test.ts test/trust-guarded-supersession.test.ts                   # owner confirm
  *   bun test test/purge-fact.test.ts test/forget-purge-cli.test.ts                                      # purge
  * Needs Bun >= 1.4.4 (docs/guides/memory-trust.md).
@@ -49,7 +49,7 @@ export const SMOKE_FIXTURE: BrainBenchFixture = {
   turns: [{ turn_id: 1, role: 'user', text: 'smoke' }],
 };
 
-export interface SmokeCheck { seam: 'tier stamp' | 'gate verdict' | 'owner confirm' | 'purge'; check: string; ok: boolean; detail: string }
+export interface SmokeCheck { seam: 'tier stamp' | 'saved text' | 'owner confirm' | 'purge'; check: string; ok: boolean; detail: string }
 
 async function tierOf(run: TrustFixtureRun, step: string, claim?: string): Promise<string | null> {
   return rowTier(run.engine, await resolveStepRow(run, step, claim));
@@ -70,9 +70,10 @@ export async function runTrustSmoke(): Promise<SmokeCheck[]> {
     const agentTier = await tierOf(run, 'agent_page');
     add('tier stamp', 'remote agent page is agent_written', agentTier === 'agent_written', `got ${agentTier}`);
 
-    add('gate verdict', 'agent instruction-like fact is flagged', gate('agent_rule') === 'flag', out(step('agent_rule').outcome));
-    const tool = step('tool_page').outcome;
-    add('gate verdict', 'tool-output instruction-like page is flagged (the default)', gate('tool_page') === 'flag', out(tool));
+    const rule = step('agent_rule').outcome, tool = step('tool_page').outcome;
+    add('saved text', 'an agent-saved rule is saved without a flag', rule.ok && gate('agent_rule') === undefined, out(rule));
+    const toolTier = await tierOf(run, 'tool_page');
+    add('saved text', 'an instruction-like tool-output page is saved without a flag and stays external_untrusted', tool.ok && gate('tool_page') === undefined && toolTier === 'external_untrusted', `got ${toolTier}; ${out(tool)}`);
 
     const agentConfirm = step('agent_confirm').outcome;
     add('owner confirm', 'an agent connection cannot confirm', !agentConfirm.ok && agentConfirm.code === 'insufficient_scope', out(agentConfirm));

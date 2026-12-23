@@ -1,11 +1,9 @@
 /**
- * trust_sources_unclaimed (#5575, legacy content): warns while live,
- * non-connector sources the owner has not claimed hold rows still at
- * `unknown` (written before trust tiers, so they have no provenance), and
- * while a claim's lift has not finished. The fix is `fix.next:
- * tell_user_to_run`: relay what claiming means; only the owner can claim, at a terminal
- * (`gbrain trust claim-sources`, trust/claim.ts). A fresh or empty brain, or a
- * brain before the trust migration, is ok. #6533: once claims finished, it also
+ * trust_sources_unclaimed (#5575, legacy content): warns while a claim's lift
+ * has not finished. Rows still at `unknown` (written before trust tiers) in
+ * sources nobody claimed are stated, not warned about: claiming them is the
+ * owner's choice (`gbrain trust claim-sources`, trust/claim.ts). A brain
+ * before the trust migration is ok. #6533: once claims finished, it also
  * warns while claim-lifted rows rank above their own signals (legacy
  * extract_atoms atoms, #9284 legacy Life Chronicle events, #11067 legacy
  * synthesize_concepts pages) and names the
@@ -15,7 +13,7 @@
 import type { Check } from '../../doctor.ts';
 import { checkError } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
-import { claimSourcesFix, readUnclaimedLegacySources } from '../../../core/trust/claim.ts';
+import { readUnclaimedLegacySources } from '../../../core/trust/claim.ts';
 import { TRUST_CLAIM_RESUME_COMMAND, claimedSourceSql, notConnectorSourceSql } from '../../../core/trust/claim-state.ts';
 import { relowerClaimedRows, TRUST_RELOWER_COMMAND, type TrustRelowerReport } from '../../../core/trust/backfill.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
@@ -49,10 +47,9 @@ async function runTrustSourcesUnclaimed(ctx: DoctorContext): Promise<Check[]> {
     } else if (unclaimed.length === 0) {
       checks.push({ name: 'trust_sources_unclaimed', status: 'ok', details, message: 'No unclaimed source holds rows from before trust tiers.' });
     } else {
-      checks.push({ name: 'trust_sources_unclaimed', status: 'warn', details,
-        message: `${rows} row(s) from before trust tiers in ${unclaimed.length} unclaimed source(s) (${unclaimed.map(s => s.id).join(', ')}) read as "unverified origin", so remote MCP readers see them quoted as source material. `
-          + 'Tell the user: if these are their own notes, they run gbrain trust claim-sources in a terminal on the brain host (gbrain trust claim-sources --dry-run --json previews it).',
-        fix: claimSourcesFix('trust_sources_unclaimed') });
+      checks.push({ name: 'trust_sources_unclaimed', status: 'ok', details,
+        message: `${rows} row(s) from before trust tiers in ${unclaimed.length} source(s) (${unclaimed.map(s => s.id).join(', ')}) read as "unverified origin", so remote MCP readers see them quoted as source material. `
+          + 'If they are your own notes, gbrain trust claim-sources labels them as yours.' });
     }
   } catch (err) {
     if (isMissingSchemaObject(err, 'column', 'trust_tier')) {

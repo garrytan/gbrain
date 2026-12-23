@@ -39,7 +39,7 @@ import { planHeldMoves } from '../src/core/facts/held-fact-move.ts';
 import { factsHomeRepair } from '../src/core/repair/facts-home.ts';
 import { guardFenceRows } from '../src/core/trust/fence-guard.ts';
 import { withWriteTrust } from '../src/core/persistence/context.ts';
-import { DEFAULT_WRITE_GATE_CONFIG } from '../src/core/write-gate.ts';
+import { FLAG_WRITE_GATE_CONFIG } from '../src/core/write-gate.ts';
 import { renderFactsTable, replaceOrInsertFactsFence } from '../src/core/facts-fence.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { guardRemoteForget, restatedPrivateCopy } from '../src/core/trust/supersede-handlers.ts';
@@ -1518,7 +1518,7 @@ for (const backend of testBackends()) {
             slug: 'people/target-example',
             incoming: JSON.stringify([{ row_num: 1, fact: restateRow.fact, visibility: 'world' }]),
             rows: [restateRow],
-            cfg: async () => DEFAULT_WRITE_GATE_CONFIG,
+            cfg: async () => FLAG_WRITE_GATE_CONFIG,
           }, async () => {});
           const trusted = await tx.listTrustedPrivateCopies(sourceId, 'people/target-example', [{
             row_num: 1,
@@ -3455,7 +3455,7 @@ for (const backend of testBackends()) {
               slug: 'people/plain-p10',
               incoming: JSON.stringify([{ row_num: 1, fact: 'P30_SOFTDEL_PRIVATE_WIDEN_GUARD', visibility: 'world' }]),
               rows: [{ row_num: 1, fact: 'P30_SOFTDEL_PRIVATE_WIDEN_GUARD', entity_slug: 'people/plain-p10', visibility: 'world' as 'world' | 'private', source: 'manual' }],
-              cfg: async () => DEFAULT_WRITE_GATE_CONFIG,
+              cfg: async () => FLAG_WRITE_GATE_CONFIG,
             }, async () => {})));
           expect(p30Guarded.rows[0]?.visibility).toBe('private');
 

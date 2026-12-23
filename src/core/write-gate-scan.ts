@@ -18,7 +18,7 @@
  */
 import type { BrainEngine } from './engine.ts';
 import {
-  assessFactForGate, assessPageForGate, assessTakeForGate, assessTimelineForGate, DEFAULT_WRITE_GATE_CONFIG,
+  assessFactForGate, assessPageForGate, assessTakeForGate, assessTimelineForGate, FLAG_WRITE_GATE_CONFIG,
   WRITE_GATE_DETECTOR_VERSION, WRITE_GATE_TIERS, isWriteGateTier,
   type WriteGateAssessment, type WriteGateConfig, type WriteGateTier, type WriteGateVerdict,
 } from './write-gate.ts';
@@ -169,7 +169,7 @@ const SPECS: { [T in WriteGateScanTable]: TableSpec<ScanRow & Record<string, unk
 
 /** Scan existing memory and report what the gate would do, writing nothing. Run it inside a READ ONLY transaction. */
 export async function scanWriteGateExposure(exec: Exec, opts: WriteGateScanOptions = {}): Promise<WriteGateScanReport> {
-  const cfg = opts.cfg ?? { ...DEFAULT_WRITE_GATE_CONFIG };
+  const cfg = opts.cfg ?? { ...FLAG_WRITE_GATE_CONFIG };
   const batch = Math.max(1, Math.min(opts.batchSize ?? 500, 5000));
   const report: WriteGateScanReport = {
     schema_version: 1, detector_version: WRITE_GATE_DETECTOR_VERSION, config: cfg, read_only: true, source_id: opts.sourceId ?? null, tables: {},

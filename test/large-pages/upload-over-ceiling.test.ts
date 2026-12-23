@@ -113,7 +113,8 @@ for (const kind of testBackends()) {
     }, 120_000);
     afterAll(async () => { await close(); });
 
-    test('under the default write gate a remote writer is refused file_too_large at begin and nothing is staged', async () => {
+    test('under a write gate its owner turned on a remote writer is refused file_too_large at begin and nothing is staged', async () => {
+      await setConfig('write_gate.agent_mode', 'flag');
       const total = PAGE_MAX_BYTES + MiB;
       const refused = await refusal('begin_page_upload', { slug: 'notes/gated-huge', mode: 'create', total_bytes: total, sha256: 'a'.repeat(64), request_id: randomUUID() });
       expect({ code: refused.code, wire: JSON.stringify(refused.toJSON()).includes('file_too_large') }).toEqual({ code: 'request_too_large', wire: true });

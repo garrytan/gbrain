@@ -25,7 +25,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { assessPageForGate, createWriteGateWork, DEFAULT_WRITE_GATE_CONFIG, WRITE_GATE_WINDOW_CHARS, type WriteGateWork } from '../src/core/write-gate.ts';
+import { assessPageForGate, createWriteGateWork, FLAG_WRITE_GATE_CONFIG, WRITE_GATE_WINDOW_CHARS, type WriteGateWork } from '../src/core/write-gate.ts';
 import { MAX_MATCH_CHARS, MAX_PRECEDING_CHARS } from '../src/core/write-gate-patterns.ts';
 import { MAX_FILE_SIZE as MAX_IMPORT_BYTES } from '../src/core/import-screen.ts';
 
@@ -60,8 +60,8 @@ function assess(text: string): { work: WriteGateWork; hits: string[]; plainHits:
   const page = { title: 'Perf', compiled_truth: text };
   const input = { tier: 'external_untrusted' as const, requestId: 'perf' };
   const work = createWriteGateWork();
-  const counted = assessPageForGate(page, input, DEFAULT_WRITE_GATE_CONFIG, work);
-  const plain = assessPageForGate(page, input, DEFAULT_WRITE_GATE_CONFIG);
+  const counted = assessPageForGate(page, input, FLAG_WRITE_GATE_CONFIG, work);
+  const plain = assessPageForGate(page, input, FLAG_WRITE_GATE_CONFIG);
   const key = (a: typeof plain) => a.hits.map(h => `${h.field}:${h.pattern}`).sort();
   // title (4) + body: compiled_truth + "\n\n" + empty timeline.
   return { work, hits: key(counted), plainHits: key(plain), fieldChars: 4 + text.length + 2 };
@@ -106,11 +106,11 @@ describe('write gate work counters (#6490)', () => {
     const page = { title: 'Perf', compiled_truth: text };
     const input = { tier: 'external_untrusted' as const, requestId: 'perf' };
     const first = createWriteGateWork();
-    assessPageForGate(page, input, DEFAULT_WRITE_GATE_CONFIG, first);
+    assessPageForGate(page, input, FLAG_WRITE_GATE_CONFIG, first);
     const second = createWriteGateWork();
-    assessPageForGate(page, input, DEFAULT_WRITE_GATE_CONFIG, second);
+    assessPageForGate(page, input, FLAG_WRITE_GATE_CONFIG, second);
     expect(second).toEqual(first);
-    assessPageForGate(page, input, DEFAULT_WRITE_GATE_CONFIG, second);
+    assessPageForGate(page, input, FLAG_WRITE_GATE_CONFIG, second);
     expect(second.windows).toBe(first.windows * 2);
     expect(second.regexCalls).toBe(first.regexCalls * 2);
     expect(createWriteGateWork()).toEqual({ normalizedChars: 0, anchorScanChars: 0, windows: 0, patternChecks: 0, regexCalls: 0, scannedChars: 0 });

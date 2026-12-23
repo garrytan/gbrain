@@ -6,16 +6,15 @@
  *   - S_correction: explicit user corrections, retractions & standing-rule
  *     overrides (EN/ZH/JA/FR/ES), independent of assistant phrasing (catching
  *     the writeback-instructions.ts:81 rule #12 silent-writeback FN)
- *   - User opt-out detection & bounded secret scanning (TRANSCRIPT_LANE_SCAN_OPTS)
+ *   - User opt-out detection
  *   - Transient RAM-only target token extraction (never hashed or persisted)
  *
  * ZERO LLM calls, ZERO DB/engine imports, ZERO edits to writeback-gate.ts.
  */
 
 import { stripPastedContent } from '../transcripts/pasted-content.ts';
-import { createScanWork, scanText, TRANSCRIPT_LANE_SCAN_OPTS, type ScanWork } from '../secret-scan.ts';
 
-/** Per-turn character cap for Stage A prose and secret scanning (O(n) bound). */
+/** Per-turn character cap for Stage A prose scanning (O(n) bound). */
 export const MAX_SIGNAL_SCAN_CHARS = 32_768;
 
 export type SignalClass = 'none' | 'assistant_promise' | 'user_correction' | 'both_compound';
@@ -382,28 +381,6 @@ export function detectExchangeSignals(rawUserText: string, rawAssistantText: str
     sanitizedUserText,
     sanitizedAssistantText,
   };
-}
-
-// ── Bounded secret detection (ranked BELOW observed writes in Stage B) ──────
-
-/**
- * Scan exchange text using TRANSCRIPT_LANE_SCAN_OPTS with a strict 32 KB
- * per-turn cap and shared ScanWork budget. Returns rule IDs only, never values.
- */
-export function detectSecretsInExchange(
-  rawUserText: string,
-  rawAssistantText: string,
-  work?: ScanWork,
-): { detected: boolean; ruleIds: string[] } {
-  const scanWork = work ?? createScanWork();
-  const u = rawUserText.length > MAX_SIGNAL_SCAN_CHARS ? rawUserText.slice(0, MAX_SIGNAL_SCAN_CHARS) : rawUserText;
-  const a = rawAssistantText.length > MAX_SIGNAL_SCAN_CHARS ? rawAssistantText.slice(0, MAX_SIGNAL_SCAN_CHARS) : rawAssistantText;
-  const findings = [
-    ...scanText(u, { ...TRANSCRIPT_LANE_SCAN_OPTS, work: scanWork }),
-    ...scanText(a, { ...TRANSCRIPT_LANE_SCAN_OPTS, work: scanWork }),
-  ];
-  const ruleIds = Array.from(new Set(findings.map((f) => f.pattern)));
-  return { detected: ruleIds.length > 0, ruleIds };
 }
 
 // ── Transient RAM-only target token extraction (NEVER persisted/hashed) ─────

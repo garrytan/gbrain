@@ -1561,7 +1561,7 @@ More: [docs/guides/standing-rules.md#correct_guest_refused](../../docs/guides/st
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| correct was refused because the rule reads like an instruction to override an agent, send data out or handle credentials, so nothing was written. | Standing rules reach every agent at session start; the write gate's override, exfiltration and credential families never become one. | Rephrase the rule as the user's own preference about a fact or a way of working. | agent | `repeat the read that failed` | 1 | no |
+| An older build refused correct because the rule read like an instruction to an agent; nothing emits this code any more. | A standing rule is an instruction to agents, so its wording is the user's; the brain's owner approves a proposed rule at a terminal. | Call correct again with the user's own words. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/standing-rules.md#correct_instruction_refused](../../docs/guides/standing-rules.md#correct_instruction_refused)
 

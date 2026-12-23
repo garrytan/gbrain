@@ -69,10 +69,9 @@ for (const backend of testBackends()) {
       expect(tiers.message).toContain('Remote MCP readers see the 2 unverified-origin page(s) quoted as source material');
       expect(tiers.message).toContain('gbrain trust claim-sources');
       const unclaimed = (await trustSourcesUnclaimedEntry.run({ engine } as unknown as DoctorContext) as Check[])[0]!;
-      expect(unclaimed.status).toBe('warn');
+      expect(unclaimed.status).toBe('ok');
       expect(unclaimed.message).toContain('remote MCP readers see them quoted as source material');
-      expect(unclaimed.fix?.argv).toEqual(['gbrain', 'trust', 'claim-sources']);
-      expect(unclaimed.fix?.verify).toBeDefined();
+      expect(unclaimed.message).toContain('gbrain trust claim-sources');
     }, 120_000);
 
     test('after the claim and the backfill: the owner note reads raw, the agent-written page stays quoted', async () => {

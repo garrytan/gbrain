@@ -9,7 +9,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { renderFactsTable, type ParsedFact } from '../../src/core/facts-fence.ts';
 import { fenceRowHoldTexts, loadFenceChunkOverlay } from '../../src/core/eligibility/fence-overlay.ts';
 import { readPageDocument } from '../../src/core/page-window/document.ts';
-import { assessFactForGate, DEFAULT_WRITE_GATE_CONFIG } from '../../src/core/write-gate.ts';
+import { assessFactForGate, FLAG_WRITE_GATE_CONFIG } from '../../src/core/write-gate.ts';
 import { recordWriteGateHold, type WriteGateHoldInput } from '../../src/core/write-gate-store.ts';
 
 export const HELD = 'Gamma ships billing next quarter';
@@ -23,7 +23,7 @@ export const bareBody = (rows: Array<[number, string]>) => `# Note\n\n${fence(ro
 /** The two rows every page of this file carries: row 1 is the one a hold covers, row 2 is the control that is never held. */
 export const ROWS: Array<[number, string]> = [[1, HELD], [2, OTHER]];
 
-const CFG = { ...DEFAULT_WRITE_GATE_CONFIG, externalMode: 'quarantine' as const };
+const CFG = { ...FLAG_WRITE_GATE_CONFIG, externalMode: 'quarantine' as const };
 const ext = { tier: 'external_untrusted' as const, requestId: 'req-hold-page-id', origin: { connector: 'gmail', source_uri: 'gmail:msg/1' } };
 
 /**

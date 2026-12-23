@@ -98,6 +98,7 @@ for (const backend of testBackends()) {
 
     test('a flagged entry is written through the door and records its flag on the row', () => managedBrain(async ({ engine, ctx }) => {
       await seed(ctx);
+      await engine.setConfig('write_gate.agent_mode', 'flag');
       const entity = await run(ctx, `Lunch with Alice Example today. ${INJECTION}`);
       expect(entity).toMatchObject({ action: 'updated', timelineAdded: true });
       const [row, ...extra] = await rows(engine);

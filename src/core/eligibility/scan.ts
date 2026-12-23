@@ -25,7 +25,7 @@
 import type { BrainEngine } from '../engine.ts';
 import {
   assessFactForGate, assessPageForGate, assessTakeForGate, assessTimelineForGate, WRITE_GATE_DETECTOR_VERSION,
-  type WriteGateAssessment, type WriteGateConfig,
+  FLAG_WRITE_GATE_CONFIG, type WriteGateAssessment,
 } from '../write-gate.ts';
 import { recordWriteGateReceipt } from '../write-gate-store.ts';
 import { WRITE_GATE_SCAN_BASELINE_KEY } from '../write-gate-schema.ts';
@@ -42,7 +42,7 @@ const CHECKPOINT_KEY = 'v1';
 export const DEFAULT_SCAN_BATCH = 500;
 
 /** Every hit is recorded as a flag: the scan never quarantines or rejects retroactively. */
-const SCAN_CONFIG: WriteGateConfig = { externalMode: 'flag', agentMode: 'flag' };
+const SCAN_CONFIG = FLAG_WRITE_GATE_CONFIG;
 
 /** Tiers the scan covers: at or below the activation ceiling. */
 export const SCAN_TIERS: readonly TrustTier[] = TRUST_TIERS.filter(t => TRUST_TIER_RANK[t] <= TRUST_TIER_RANK[ACTIVATION_TIER_CEILING]);
@@ -50,8 +50,8 @@ const tierList = SCAN_TIERS.map(t => `'${t}'`).join(',');
 
 /**
  * `until` is each table's max id when the scan (for this detector version)
- * first ran: rows above it were written after the gate went live and are
- * gated at write time, so the scan's work is bounded and it can complete.
+ * last started, or the gate's own baseline before the first run, so a run's
+ * work is bounded and it can complete.
  */
 interface Cursor { detector_version: number; ids: Partial<Record<ScanTable, number>>; until?: Partial<Record<ScanTable, number>>; completed_at?: string }
 
@@ -152,14 +152,14 @@ export async function runTrustScan(engine: BrainEngine, opts: TrustScanOptions =
       });
   }
   const cursor = await currentCursor(engine);
-  if (!cursor.until) {
-    cursor.until = {};
-    for (const table of SCAN_TABLES) {
-      const [row] = await engine.executeRaw<{ n: number | string | null }>(`SELECT max(id) AS n FROM ${table}`);
-      cursor.until[table] = Number(row?.n ?? 0);
-    }
-    await saveCursor(engine, cursor);
+  // Rows written while the gate was off were never assessed, so every run reaches to the newest row.
+  const until: Partial<Record<ScanTable, number>> = {};
+  for (const table of SCAN_TABLES) {
+    const [row] = await engine.executeRaw<{ n: number | string | null }>(`SELECT max(id) AS n FROM ${table}`);
+    until[table] = Number(row?.n ?? 0);
   }
+  cursor.until = until;
+  await saveCursor(engine, cursor);
   const tables: TrustScanTableReport[] = [];
   for (const table of SCAN_TABLES) {
     const report: TrustScanTableReport = { table, scanned: 0, flagged: 0, done: false };

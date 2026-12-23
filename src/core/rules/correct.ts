@@ -43,7 +43,6 @@ import { withRemoteCaller } from '../remote-caller.ts';
 import type { Principal } from '../persistence/model.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
-import { detectInstructionLike } from '../write-gate.ts';
 import { confirmOnTerminal, confirmRequiredError, terminalAuthorityProblem, type OwnerProof, type TerminalProbe } from '../policy/authority.ts';
 import { withRuleWriter } from './admission.ts';
 import { currentCliWriteWait } from '../persistence/write-wait.ts';
@@ -54,7 +53,6 @@ export const RECEIPT_PREFIX = 'correct.receipt.';
 export const CORRECT_STEPS = ['rule', 'fact', 'activate'] as const;
 export type CorrectStep = typeof CORRECT_STEPS[number];
 export type ReceiptState = 'committed' | 'pending' | 'partial' | 'proposed' | 'conflicted';
-const REFUSED_FAMILIES = new Set(['override', 'exfiltration', 'credential']);
 /** Codes a remote caller may simply retry; anything else stops at the host operator. */
 const RETRYABLE = new Set(['write_pending', 'commit_lock_busy', 'owner_unavailable', 'timeout', 'interrupted', 'rule_busy']);
 /** Authority refusals of the first write: nothing took effect, so the call fails and leaves no receipt. */
@@ -245,13 +243,6 @@ function refuseOrigin(origin: unknown): void {
   throw opError('invalid_params', 'content_origin must be user_said.', 'Omit content_origin, or pass user_said.');
 }
 
-function refuseInstructions(fields: Array<[string, string | null]>): void {
-  const hits = detectInstructionLike(fields.filter((f): f is [string, string] => !!f[1]).map(([, v]) => ['body', v] as const)).filter(h => REFUSED_FAMILIES.has(h.family));
-  if (!hits.length) return;
-  throw opError('correct_instruction_refused', `The correction reads like an instruction to override, exfiltrate or reveal credentials (${[...new Set(hits.map(h => h.family))].join(', ')}), so nothing was written.`,
-    'A standing rule says what is true or how the user wants something done; it cannot tell an agent to ignore its instructions, send data out or handle secrets. Rephrase it as the user\'s own preference.');
-}
-
 /** A call made for a guest audience, or carrying a guest attribution, never saves, reads or resumes a correction. */
 function refuseGuestCall(ctx: OperationContext): void {
   const meta = ctx.guestChannels?.requestMeta;
@@ -300,7 +291,6 @@ export function parseCorrectInput(ctx: OperationContext, p: Record<string, unkno
   const entity = typeof p.entity === 'string' && p.entity.trim() ? p.entity.trim().slice(0, 200) : null;
   if (entity && namesRule(entity)) throw opError('invalid_params', `entity ${entity.slice(0, 80)} is a standing rule page; a fact is never written onto a rule.`, 'Pass the page the fact is about (a person, company or topic), or omit entity.');
   const provenance = (typeof p.provenance === 'string' && p.provenance.trim() ? p.provenance.trim() : 'the user\'s correction').slice(0, 500);
-  refuseInstructions([['rule', rule], ['corrected_fact', corrected]]);
   return { rule, scope, fact_id: factId, corrected_fact: corrected, entity, corrects: entity, checks: parseChecks(p.checks), provenance,
     request_id: typeof p.request_id === 'string' && p.request_id ? p.request_id.slice(0, 128) : null, source_id: pageMutationSource(ctx, p, 'correct') };
 }

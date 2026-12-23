@@ -22,6 +22,7 @@ import { openAppendBrain, type AppendBrain } from '../helpers/append-brain.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { runEmbedCore } from '../../src/commands/embed.ts';
 import { serializePageToMarkdown } from '../../src/core/markdown.ts';
+import { enableWriteGateFlags } from '../helpers/trust-protections.ts';
 
 const LOG = 'notes/append-log';
 const SMALL = 'notes/append-small';
@@ -134,6 +135,7 @@ for (const kind of testBackends()) {
     afterAll(() => brain.close(), 120_000);
 
     test('a remote agent append is flagged by the write gate exactly as put_page flags the same text', async () => {
+      await enableWriteGateFlags(brain.engine);
       // Seeded alike, so both writes carry the same gate tier (a stored tier lowers the writer's).
       await brain.seed(GATED_INLINE, fm('Vendor') + 'A short vendor note.\n');
       const put = await brain.call('put_page', { slug: GATED_INLINE, content: fm('Vendor') + ATTACK + '\n', request_id: randomUUID(),

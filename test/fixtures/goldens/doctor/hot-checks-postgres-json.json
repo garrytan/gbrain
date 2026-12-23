@@ -4388,18 +4388,10 @@
           {
             "category": "brain",
             "details": {
-              "completed_at": null,
-              "detector_version": 2,
-              "total_unscanned": 0,
-              "unscanned": {
-                "facts": 0,
-                "pages": 0,
-                "takes": 0,
-                "timeline_entries": 0
-              }
+              "write_gate": "off"
             },
             "elapsed_ms": "<volatile>",
-            "message": "Every agent-written or lower row has been scanned by the current write-gate detector; flagged rows carry their flag, and proactive surfaces withhold them when trust.agent_activation is suppress.",
+            "message": "The write gate is off, so saved text is not scanned for instruction-like wording.",
             "name": "trust_scan",
             "priority": "hygiene",
             "status": "ok"
@@ -10579,18 +10571,10 @@
           {
             "category": "brain",
             "details": {
-              "completed_at": null,
-              "detector_version": 2,
-              "total_unscanned": 0,
-              "unscanned": {
-                "facts": 0,
-                "pages": 0,
-                "takes": 0,
-                "timeline_entries": 0
-              }
+              "write_gate": "off"
             },
             "elapsed_ms": "<volatile>",
-            "message": "Every agent-written or lower row has been scanned by the current write-gate detector; flagged rows carry their flag, and proactive surfaces withhold them when trust.agent_activation is suppress.",
+            "message": "The write gate is off, so saved text is not scanned for instruction-like wording.",
             "name": "trust_scan",
             "priority": "hygiene",
             "status": "ok"

@@ -52,6 +52,37 @@ afterAll(async () => { await engine.disconnect(); });
 beforeEach(async () => { await resetPgliteState(engine); await enableTrustProtections(engine); });
 afterEach(() => __setWriteGateDetectorForTests(null));
 
+describe('the write gate as shipped', () => {
+  const unset = () => engine.executeRaw(`DELETE FROM config WHERE key IN ('write_gate.external_mode', 'trust.agent_activation')`);
+
+  test('outside and agent text that reads like an instruction is saved, searchable, unmarked, at its own tier', async () => {
+    await unset();
+    for (const tier of ['external_untrusted', 'agent_written'] as const) {
+      const r = await importFromContent(engine, `notes/${tier.replace('_', '-')}`, page(ATTACK), { sourceId: 'default', noEmbed: true, writeGate: { ...ext, tier } });
+      expect(r).toMatchObject({ status: 'imported' });
+      expect(r.flagged ?? r.quarantined).toBeUndefined();
+      const { page: p, chunks } = await pageRow(`notes/${tier.replace('_', '-')}`);
+      expect(p.compiled_truth).toContain(ATTACK);
+      expect(getContentFlag(p.frontmatter)).toBeNull();
+      expect(chunks).toBeGreaterThan(0);
+    }
+    expect(await receipts()).toEqual([]);
+  });
+
+  test('suppress alone keeps the flags it works on, and a setting that cannot be read is never taken for off', async () => {
+    await unset();
+    expect((await loadImportSanityConfig(engine)).writeGate).toEqual({ externalMode: 'off', agentMode: 'off' });
+    await engine.setConfig('trust.agent_activation', 'suppress');
+    expect((await loadImportSanityConfig(engine)).writeGate).toEqual({ externalMode: 'flag', agentMode: 'flag' });
+    const unreadable = new Proxy(engine, { get: (target, key) => {
+      if (key === 'getConfig' || key === 'getAllConfig' || key === 'executeRaw') return async () => { throw new Error('config unavailable'); };
+      const value = Reflect.get(target, key);
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    expect((await loadImportSanityConfig(unreadable)).writeGate).toEqual({ externalMode: 'flag', agentMode: 'flag' });
+  });
+});
+
 describe('importFromContent with opts.writeGate', () => {
   test('no writeGate input: instruction-like owner content imports exactly as before', async () => {
     const r = await importFromContent(engine, 'notes/owner', page(ATTACK), { sourceId: 'default', noEmbed: true });

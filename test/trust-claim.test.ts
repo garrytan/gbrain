@@ -11,9 +11,9 @@
  * tier; connector sources cannot be claimed; an interrupted lift resumes, and
  * until it does the scan refuses and explain shows the rows as owner tier;
  * `--dry-run` writes nothing; `sources set-trust` to a lower tier ends a
- * claim. Doctor `trust_sources_unclaimed` warns with tell_user_to_run while unclaimed
- * legacy rows exist and never on a fresh brain; doctor `trust_scan` leaves the
- * scan to the user; post-upgrade and the behavior-change notice name the claim.
+ * claim. Doctor `trust_sources_unclaimed` names unclaimed legacy rows without a
+ * warning; doctor `trust_scan` asks for nothing while the write gate is off and
+ * leaves the scan to the user once it is on; post-upgrade and the behavior-change notice name the claim.
  * None of these fixes carries consent effects (nothing is destructive).
  * Also pins the SQL frontmatter caps to `frontmatterTrustCaps`.
  */
@@ -273,20 +273,18 @@ describe('trust claim-sources', () => {
 });
 
 describe('the asks around claiming', () => {
-  test('doctor trust_sources_unclaimed: ok on a fresh brain, tell_user_to_run while unclaimed legacy rows exist', async () => {
+  test('doctor trust_sources_unclaimed: ok on a fresh brain; unclaimed legacy rows are named without a warning', async () => {
     expect((await doctor(trustSourcesUnclaimedEntry, fresh)).status).toBe('ok');
     expect(await trustClaimUpgradeNotice(fresh)).toBeNull();
     expect(await withTrustClaimAsk(fresh, { code: 'behavior_changes', kind: 'safety', why: 'w', fix: { argv: ['gbrain', 'doctor', '--only', 'behavior_changes', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'x' } }))
       .toMatchObject({ fix: { argv: ['gbrain', 'doctor', '--only', 'behavior_changes', '--json'] } });
     const s = await seed();
     const check = await doctor(trustSourcesUnclaimedEntry);
-    expect(check.status).toBe('warn');
+    expect(check.status).toBe('ok');
+    expect(check.fix).toBeUndefined();
     expect(check.message).toContain(s.src);
     expect(check.message).not.toContain(s.gh);
-    const fix = render(check.fix);
-    expect(fix.next).toBe('tell_user_to_run');
-    expect(fix.consent).toEqual([]);
-    expect(fix.argv).toEqual(['gbrain', 'trust', 'claim-sources']);
+    expect(check.message).toContain('gbrain trust claim-sources');
   });
 
   test('a row stored as unknown after the trust migrations is not legacy: no warning, and a claim never lifts it', async () => {
@@ -298,10 +296,14 @@ describe('the asks around claiming', () => {
     expect((await fresh.executeRaw<{ t: string }>('SELECT trust_tier AS t FROM pages WHERE id=$1', [page!.id]))[0]!.t).toBe('unknown');
   });
 
-  test('doctor trust_scan leaves the legacy scan to the user', async () => {
+  test('doctor trust_scan asks for nothing while the write gate is off, and leaves the legacy scan to the user once it is on', async () => {
     await seed();
     // These rows stand in for content from before the write gate: no scan baseline bounds them.
     await engine.executeRaw('DELETE FROM config WHERE key = $1', [WRITE_GATE_SCAN_BASELINE_KEY]);
+    const off = await doctor(trustScanEntry);
+    expect(off.status).toBe('ok');
+    expect(off.fix).toBeUndefined();
+    await engine.setConfig('write_gate.agent_mode', 'flag');
     const check = await doctor(trustScanEntry);
     expect(check.status).toBe('warn');
     const fix = render(check.fix);
