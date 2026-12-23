@@ -281,13 +281,14 @@ for (const kind of testBackends()) {
       });
 
       describe('without a sure record of its limits it cannot come back until they are stated', () => {
-        const REFUSAL = 'state them in this change: --bound-slug-prefixes <prefix/,...|none> --bound-brain <id|current> --delegated-slug-prefixes';
+        const REFUSAL = 'state them in this change: --bound-slug-prefixes <prefix/,...|none> --bound-brain <id|current> --delegated-slug-prefixes <prefix/,...|none> --operations <op,...|all|none> --takes-holders <world|holder,...|none>';
+        const STATED: GrantPatch = { boundSlugPrefixes: ['people/'], boundBrainId: null, delegatedSlugPrefixes: null, allowedOperations: ['search'], takesHolders: ['alice-example'] };
         /** Free on memory, then limited to people/, so an older record would lift the limit. */
         async function limitedLater() {
           const client = await register('read write');
           await change(client.clientId, WORK);
           await change(client.clientId, MEMORY);
-          await change(client.clientId, { boundSlugPrefixes: ['people/'] });
+          await change(client.clientId, { boundSlugPrefixes: ['people/'], allowedOperations: ['search'], takesHolders: ['alice-example'] });
           await change(client.clientId, WORK);
           return client.clientId;
         }
@@ -302,24 +303,29 @@ for (const kind of testBackends()) {
           ['the record of a limit set on work is null', async id => { await change(id, { boundSlugPrefixes: ['companies/'] }); await edit(id, `jsonb_set(after_grant, '{memoryLimits}', 'null')`); }],
           ['a repair was asked to fill it with no limits', async id => {
             await dropNewestRecord(id);
-            await rescopeClientGrant(engine, id, { boundSlugPrefixes: null, boundBrainId: null, delegatedSlugPrefixes: null }, { actor: 'operator:cli', repair: true });
+            await rescopeClientGrant(engine, id, { boundSlugPrefixes: null, boundBrainId: null, delegatedSlugPrefixes: null, allowedOperations: ['search', 'put_page'], takesHolders: ['world'], profile: 'memory-writer' }, { actor: 'operator:cli', repair: true });
           }],
           ['the record is not a set of limits', id => edit(id, `jsonb_set(after_grant, '{memoryLimits}', '"damaged"')`)],
           ['the record lacks one limit', id => edit(id, `after_grant #- '{memoryLimits,boundBrainId}'`)],
+          ['the record is from a version that kept no operation list', id => edit(id, `after_grant #- '{memoryLimits,allowedOperations}'`)],
+          ['its operation list is damaged', id => edit(id, `jsonb_set(after_grant, '{memoryLimits,allowedOperations}', '"all"')`)],
+          ['its holders are damaged', id => edit(id, `jsonb_set(after_grant, '{memoryLimits,takesHolders}', '[1]')`)],
         ];
         for (const [name, lose] of LOST) {
           test(name, async () => {
             const id = await limitedLater();
             await lose(id);
             const { scopes } = await readClientGrant(engine, id);
-            for (const patch of [MEMORY, { ...MEMORY, boundSlugPrefixes: ['people/'] }]) {
+            const { allowedOperations: _list, ...noList } = STATED;
+            const { takesHolders: _holders, ...noHolders } = STATED;
+            for (const patch of [MEMORY, { ...MEMORY, boundSlugPrefixes: ['people/'] }, { ...MEMORY, ...noList }, { ...MEMORY, ...noHolders }]) {
               for (const dryRun of [true, false]) await expect(change(id, patch, dryRun)).rejects.toMatchObject({ reasons: ['memory_limits_unknown'] });
             }
             await expect(change(id, MEMORY)).rejects.toThrow(REFUSAL);
             await expect(applyProfile(id, 'memory-writer')).rejects.toMatchObject({ reasons: ['memory_limits_unknown'] });
             expect((await readClientGrant(engine, id)).scopes).toEqual(scopes);
-            await change(id, { ...MEMORY, boundSlugPrefixes: ['people/'], boundBrainId: null, delegatedSlugPrefixes: null });
-            expect(await paths(id)).toEqual(['people/']);
+            await change(id, { ...MEMORY, ...STATED });
+            expect(await readClientGrant(engine, id)).toMatchObject({ boundSlugPrefixes: ['people/'], allowedOperations: ['search'], takesHolders: ['alice-example'] });
           });
         }
 
@@ -327,9 +333,18 @@ for (const kind of testBackends()) {
           const id = await limitedLater();
           await dropNewestRecord(id);
           await expect(change(id, { boundSlugPrefixes: ['people/'] })).rejects.toMatchObject({ reasons: ['memory_limits_unknown'] });
-          await change(id, { boundSlugPrefixes: ['people/'], boundBrainId: 'other-brain', delegatedSlugPrefixes: null });
+          await change(id, { ...STATED, boundBrainId: 'other-brain' });
           await change(id, MEMORY);
-          expect(await readClientGrant(engine, id)).toMatchObject({ boundSlugPrefixes: ['people/'], boundBrainId: 'other-brain' });
+          expect(await readClientGrant(engine, id)).toMatchObject({ ...STATED, boundBrainId: 'other-brain' });
+        });
+
+        test('a list and holders the work client has of its own need not be said again', async () => {
+          const id = await limitedLater();
+          await change(id, { allowedOperations: ['get_page'], takesHolders: ['world'] });
+          await dropNewestRecord(id);
+          await expect(change(id, MEMORY)).rejects.toThrow('--delegated-slug-prefixes <prefix/,...|none>');
+          await change(id, { ...MEMORY, boundSlugPrefixes: ['people/'], boundBrainId: null, delegatedSlugPrefixes: null });
+          expect(await readClientGrant(engine, id)).toMatchObject({ boundSlugPrefixes: ['people/'], allowedOperations: ['get_page'], takesHolders: ['world'] });
         });
       });
 
@@ -458,6 +473,29 @@ for (const kind of testBackends()) {
         expect(await limits(client.clientId)).toEqual({ ...before, allowedOperations: ['get_page'] });
       });
 
+      test('a list of work tools limits it on work, and its old memory list returns after', async () => {
+        const client = await memoryClient({ allowedOperations: ['search'] });
+        const before = await limits(client.clientId);
+        await change(client.clientId, WORK);
+        await expect(change(client.clientId, { allowedOperations: ['work_invented'] })).rejects.toThrow('operations_unavailable');
+        await change(client.clientId, { allowedOperations: ['work_get_status'] });
+        await rescopeClientGrant(engine, client.clientId, { allowedOperations: ['work_claim'] }, { actor: 'operator:cli', repair: true });
+        const auth = await expectNoMemoryTool(client);
+        expect(['work_get_status', 'work_claim'].map((name) => opAllowedForBoundClient(auth, { name } as Operation))).toEqual([true, false]);
+        await change(client.clientId, { scopes: ['read', 'write'] });
+        expect(await limits(client.clientId)).toEqual(before);
+        await expect(change(client.clientId, { allowedOperations: ['work_get_status'] })).rejects.toThrow('operations_unavailable');
+      });
+
+      test('a repair on work replaces neither its old list nor its old holders', async () => {
+        const client = await memoryClient({ allowedOperations: ['search'] });
+        const before = await limits(client.clientId);
+        await change(client.clientId, WORK);
+        await rescopeClientGrant(engine, client.clientId, { allowedOperations: ['search', 'put_page'], takesHolders: ['world'], profile: 'coding-agent' }, { actor: 'operator:cli', repair: true });
+        await change(client.clientId, { scopes: ['read', 'write'] });
+        expect(await limits(client.clientId)).toEqual(before);
+      });
+
       test('a client that had no limits gets none on the way back', async () => {
         const client = await register('read write');
         await change(client.clientId, WORK);
@@ -519,6 +557,17 @@ for (const kind of testBackends()) {
           expect([facts(recovered.grant).slice(0, 3), places(recovered.credentials)]).toEqual([stored, told]);
         });
       }
+
+      test('a new work client gets no memory profile or list unless one is asked for', async () => {
+        n++;
+        const plain = await provision({ patch: { scopes: ['work_claim', 'work_read'] } });
+        expect([plain.grant.profile, plain.grant.allowedOperations, (plain.credentials as { profile?: string }).profile]).toEqual([null, null, undefined]);
+        n++;
+        const listed = await provision({ patch: { scopes: ['work_read'], allowedOperations: ['work_get_status'] } });
+        expect(listed.grant.allowedOperations).toEqual(['work_get_status']);
+        n++;
+        expect((await provision({ patch: { scopes: ['read'] } })).grant.profile).toBe('memory-writer');
+      });
     });
 
     test('work logins, and tokens a work-limited client emptied, learn nothing from resources or the handshake', async () => {

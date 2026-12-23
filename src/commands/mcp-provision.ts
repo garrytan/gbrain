@@ -4,6 +4,7 @@ import { hasAnyWorkScope } from '../core/scope.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
 import { resolveGrantProfile, heldMemoryLimits, readClientGrant, rescopeClientGrantInTransaction, validateClientGrant, grantValidationContext,
   type GrantPatch, type GrantProfileId, type ClientGrant } from '../core/grants/service.ts';
+import { workMoveNotices } from '../core/grants/cli.ts';
 import { GRANT_PROFILES, GrantError, storedClientGrant } from '../core/grants/model.ts';
 import { harnessAdapter } from '../core/harness/registry.ts';
 import { assertSecureEndpoint, type HarnessCredentials } from '../core/harness/credentials.ts';
@@ -81,6 +82,9 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
       delegatedSlugPrefixes: patch.delegatedSlugPrefixes,
       delegatedNamespace: patch.delegatedNamespace,
     }) : {};
+    // The default profile lists memory tools only, so it would block every work tool of a new work client.
+    const plainWork = !existing && input.profile === undefined && hasAnyWorkScope(patch.scopes ?? []);
+    if (plainWork) Object.assign(resolved, { profile: null, allowedOperations: null });
     Object.assign(resolved, patch, input.sourceId === undefined ? {} : { sourceId });
     const follow = input.sharedSkills ?? (patch.allowedOperations !== undefined || patch.scopes !== undefined ? undefined
       : !existing || regrant && existing.scopes.includes('skills_member_self') ? 'follow' : undefined);
@@ -101,7 +105,7 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
     if (existing) {
       const result = await rescopeClientGrantInTransaction(tx, existing.clientId, resolved,
         { actor, expectedRevision: input.expectedRevision, dryRun: input.dryRun });
-      return { grant: result.after, before: result.before, dry_run: Boolean(input.dryRun), credentials: null as HarnessCredentials | null, credential_action: 'existing_credentials_preserved' };
+      return { grant: result.after, before: result.before, dry_run: Boolean(input.dryRun), ...workMoveNotices(result.after.clientId, { ...result, dryRun: input.dryRun }), credentials: null as HarnessCredentials | null, credential_action: 'existing_credentials_preserved' };
     }
     const duplicate = await sql`SELECT client_id FROM oauth_clients WHERE client_name = ${input.name} AND deleted_at IS NULL`;
     if (duplicate.length) throw new GrantError('grant_conflict', `client_already_exists: resume delivery with --resume --client ${String(duplicate[0].client_id)} --credentials-out <private-file>; no secret was rotated`);
@@ -124,7 +128,7 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
     const credentials: HarnessCredentials = { version: 1, mcp_url: normalized.url, issuer_url: normalized.url.replace(/\/mcp$/, ''),
       client_id: registered.clientId, client_secret: registered.clientSecret, access_token: tokens.access_token,
       expires_at: Math.floor(Date.now() / 1000) + (tokens.expires_in ?? prospective.tokenTtlSeconds ?? 3600),
-      profile, harness: adapter.id, source_id: hasAnyWorkScope(stored.scopes) ? undefined : sourceId,
+      profile: plainWork ? undefined : profile, harness: adapter.id, source_id: hasAnyWorkScope(stored.scopes) ? undefined : sourceId,
       shared_skills: { follow: stored.scopes.includes('skills_member_self'), source_ids: [...stored.federatedRead] } };
     // Failure here rolls back client + token + audit. A commit failure can leave
     // an orphaned private journal, but resume first requires the live client.

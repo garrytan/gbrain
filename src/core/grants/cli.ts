@@ -1,6 +1,19 @@
-import { GRANT_PROFILES, GrantError, validatePrincipalGrant, type GrantPatch, type GrantProfileId, type InactiveGrantSources, type PrivateFactsGrant, type PrivatePagesGrant } from './model.ts';
-import { parseScopeString, assertAllowedScopes, storedScopesForCli } from '../scope.ts';
+import { GRANT_PROFILES, GrantError, validatePrincipalGrant, type GrantPatch, type GrantProfileId, type ClientGrant, type InactiveGrantSources, type PrivateFactsGrant, type PrivatePagesGrant } from './model.ts';
+import { hasAnyWorkScope, parseScopeString, assertAllowedScopes, storedScopesForCli } from '../scope.ts';
 import { isValidHolder } from '../takes-fence.ts';
+
+/** What a move from memory to work cleared, and how to set it again. Nothing when it cleared nothing. */
+export function workMoveNotices(clientId: string, { before, after, dryRun }: { before: ClientGrant | null; after: ClientGrant; dryRun?: boolean }): { notices?: string[] } {
+  if (!before || hasAnyWorkScope(before.scopes) || !hasAnyWorkScope(after.scopes)) return {};
+  const gone = dryRun ? 'would be gone' : 'is gone';
+  const notices: string[] = [];
+  if (before.allowedOperations?.length && after.allowedOperations === null) {
+    notices.push(`The old list of allowed operations ${gone}: it was made for memory, and this client is moving to work, where it can use every work tool its scopes allow. `
+      + `To set a new list: gbrain auth rescope --client ${clientId} --operations <work_tool,...>. The old list comes back if the client moves back to memory.`);
+  }
+  if (before.takesHolders?.length && after.takesHolders === null) notices.push(`The old list of takes holders ${gone}. It comes back if the client moves back to memory.`);
+  return notices.length ? { notices } : {};
+}
 
 export function formatInactiveGrantSources(sources: InactiveGrantSources): string {
   const entries = (['write', 'read'] as const).flatMap(axis => sources[axis].map(({ id, status }) => `${axis} ${id} (${status})`));

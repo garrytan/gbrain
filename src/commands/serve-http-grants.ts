@@ -1,8 +1,9 @@
 import type { BrainEngine } from '../core/engine.ts';
 import express, { type Express, type Request, type Response, type RequestHandler } from 'express';
 import { normalizeScopesInput } from '../core/scope.ts';
-import { GRANT_PROFILES, GrantError, grantFromRow, normalizeGrantBrain, storedClientGrant, type ClientGrant, type GrantPatch, type MemoryLimits } from '../core/grants/model.ts';
+import { GRANT_PROFILES, GrantError, grantFromRow, normalizeGrantBrain, storedClientGrant, type ClientGrant, type GrantPatch, type HeldLimits } from '../core/grants/model.ts';
 import { grantValidationContext, validateClientGrant, resolveGrantProfile, grantCatalog, heldMemoryLimits, readClientGrant, rescopeClientGrant, delegationReasons } from '../core/grants/service.ts';
+import { workMoveNotices } from '../core/grants/cli.ts';
 import { provisionHarnessGrant } from './mcp-provision.ts';
 import { publicHarnessMetadata } from '../core/harness/registry.ts';
 import type { GBrainOAuthProvider } from '../core/oauth-provider.ts';
@@ -12,7 +13,7 @@ export const GRANT_TOKEN_IMPLICATIONS = 'Client credentials stay unchanged. Sour
 
 /** HTTP input validation is deliberately separate from canonical grant validation:
  * malformed JSON must produce a 400 before any transaction or credential exists. */
-export function parseAdminGrantRequest(body: Record<string, unknown>, existing?: ClientGrant, heldLimits?: MemoryLimits | null) {
+export function parseAdminGrantRequest(body: Record<string, unknown>, existing?: ClientGrant, heldLimits?: HeldLimits | null) {
   const patch: GrantPatch = {};
   const invalid = (field: string, expected: string): never => { throw new GrantError('invalid_grant', `${field} must be ${expected}`); };
   const arrays = ['federatedRead', 'boundSlugPrefixes', 'allowedOperations', 'boundTools', 'delegatedSlugPrefixes'] as const;
@@ -176,7 +177,7 @@ export function mountAdminGrantEdits(app: Express, requireAdmin: RequestHandler,
         const result = await rescopeClientGrant(engine, clientId, request.patch, {
           actor: 'admin-api', expectedRevision: request.expectedRevision ?? before.revision, dryRun: request.dryRun, repair: request.repair,
         });
-        res.json({ ...result, tokenImplications: GRANT_TOKEN_IMPLICATIONS });
+        res.json({ ...result, ...workMoveNotices(clientId, result), tokenImplications: GRANT_TOKEN_IMPLICATIONS });
         return;
       }
       if (federatedRead !== undefined &&
