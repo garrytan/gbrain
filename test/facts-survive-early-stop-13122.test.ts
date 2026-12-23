@@ -355,6 +355,20 @@ for (const backend of testBackends()) {
         expect([await orders(id), paid()]).toEqual([[300], [100, 300]]);
       }, 60_000);
 
+      for (const broken of [['max(id)'], []]) test(`a record that outlives its run costs no fact of the new text${broken.length ? ', also when the newest fact could not be read' : ''}`, async () => {
+        const id = await connectorSource(SLACK), fake = workspace(1);
+        await slackRun(id, fake);
+        await work();
+        fake.channels[0]!.messages[0]!.text = decision(200);
+        const db = new Proxy(engine, { get: (target, key, receiver) => key !== 'executeRaw' ? Reflect.get(target, key, receiver) : async (text: string, params?: unknown[]) =>
+          (Reflect.get(target, key, receiver) as BrainEngine['executeRaw']).call(receiver, ...([...broken, 'DELETE FROM op_checkpoints WHERE op=$1'].some(sql => text.includes(sql)) ? ['SELECT 1/0'] as const : [text, params] as const)) }) as BrainEngine;
+        await slackRun(id, fake, {}, null, { db });
+        await work();
+        for (let run = 0; run < 2; run++) await slackRun(id, fake);
+        await backgroundPass();
+        expect([await orders(id), paid()]).toEqual([[200], [100, 200]]);
+      }, 60_000);
+
       test('a record that cannot be written costs no page', async () => {
         const id = await connectorSource(SLACK), fake = workspace(1);
         const db = new Proxy(engine, { get: (target, key, receiver) => key !== 'executeRaw' ? Reflect.get(target, key, receiver) : async (text: string, params?: unknown[]) =>

@@ -12,8 +12,8 @@ export const FACTS_OWED_OP = 'facts-owed';
 
 export interface OwedFactsRow { page_id: string; run: string; text: string; remote: boolean; slug: string | null; retire: OwedRetirement | null }
 
-/** The old facts an update of the page withdraws: up to `upTo`, or all of them when that could not be read. */
-export interface OwedRetirement { reason: string; upTo?: string }
+/** The old facts an update of the page withdraws: those up to the fact `upTo`. */
+export interface OwedRetirement { reason: string; upTo: string }
 
 export async function recordOwedFactsSql(raw: Raw, page: { sourceId: string; pageId: number; slug: string; run: string; text: string; remote: boolean; retire?: OwedRetirement }): Promise<void> {
   await raw.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)

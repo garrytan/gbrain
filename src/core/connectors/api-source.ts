@@ -334,7 +334,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let markdown = page.markdown;
   let status: 'imported' | 'skipped';
   let created: boolean;
-  const retire: OwedRetirement = { reason: page.retireReason };
+  let retire: OwedRetirement | undefined;
   if (managed) {
     if (ctx.record === 'git' && !managed.bound) throw connectorBindingMissing(ctx.label, sourceId);
     const result = await managed.importMarkdown(relPath, markdown);
@@ -455,8 +455,9 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const result = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
       content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
       beforeCommit: async (tx, stored, unchanged) => {
-        if (existing && !unchanged) retire.upTo = await tx.transaction(newestFactIdSql).catch(error => { rethrowCapabilityRefusal(error); return undefined; });
-        await ctx.owed?.record(tx, stored, unchanged, existing ? retire : undefined);
+        if (existing && !unchanged) await tx.transaction(async savepoint => { retire = { reason: page.retireReason, upTo: await newestFactIdSql(savepoint) }; }).catch(rethrowCapabilityRefusal);
+        // An update is not recorded without that limit: a later run would withdraw the facts of the new text as well.
+        if (!existing || retire) await ctx.owed?.record(tx, stored, unchanged, retire);
       },
       ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}) });
     if (result.status === 'error' || result.error) throw new Error(result.error ?? `Import failed for ${relPath}`);
@@ -468,7 +469,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   summary.pagesAffected.push(slug);
   if (created) { summary.added++; return 'added'; }
   summary.modified++;
-  const retired = await retireFactsFromPage(engine, { sourceId, slug, managed: !!managed, ...retire });
+  const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed, upTo: retire?.upTo });
   summary.factsRetired += retired.retired;
   return 'modified';
 }
