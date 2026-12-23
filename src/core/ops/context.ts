@@ -806,6 +806,14 @@ export async function readPolicyOpts(
   };
 }
 
+/**
+ * The read policy for a page's saved versions. The filter always applies to a remote read: a version can name readers on a
+ * brain with no restricted page, where a relaxed `search.remote_private_pages` would skip it. The relaxed setting still opens
+ * private versions that name none.
+ */
+export const excludePrivateVersions = async (ctx: OperationContext): Promise<boolean> =>
+  appliesRemoteReadPolicy(ctx.remote) || resolveExcludePrivatePages(ctx.engine, ctx.remote);
+
 /** Map the operation-layer scope names onto runThink's public options. */
 export function thinkSourceScopeOpts(ctx: OperationContext): {
   sourceId?: string;

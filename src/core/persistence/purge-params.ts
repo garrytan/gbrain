@@ -15,6 +15,9 @@ export function assertPurgeParams(params: Record<string, unknown>, remote: boole
   if (params.concept_hold !== undefined && (params.retention !== true || remote !== false)) {
     throw opError('invalid_params', 'concept_hold is internal to the concept rebuild\'s retention purge.', 'Omit concept_hold; concept synthesis sets it.');
   }
+  if (params.google_hold_hours !== undefined && (typeof params.google_hold_hours !== 'number' || params.retention !== true || remote !== false)) {
+    throw opError('invalid_params', 'google_hold_hours is internal to the retention purge.', 'Omit google_hold_hours; the purge sets it.');
+  }
   if (params.automatic_retention !== undefined && (params.automatic_retention !== true || params.retention !== true || remote !== false)) {
     throw opError('invalid_params', 'automatic_retention is internal to the trusted local automatic retention purge.', 'Omit automatic_retention; automatic maintenance sets it.');
   }

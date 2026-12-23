@@ -60,6 +60,7 @@ import type { PreparedContentImport } from './prepared-import.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import { requestPrincipal, type SqlEngine, type WriteRequest } from './model.ts';
 import { isUnboundSourcePage } from './unbound-source.ts';
+import { putReadersBack, readersLostNotice, withOpenReaders } from '../google/open-readers.ts';
 import { fileIsOldRendering } from './unimported-file.ts';
 import { slugPathFile } from './unbound-pages.ts';
 import { isOriginTwinPage } from './origin-twins.ts';
@@ -113,7 +114,7 @@ import { protectedReconcileKey } from './reconcile-merge.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
 import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type PreparedPagePurge } from './page-purge.ts';
 import { originCommitted, readDeletesWithheld } from './sync-markers.ts';
-import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
+import { sourceSyncDeleteOrigin } from './sync-delete-tombstones.ts';
 import { withTrustKeep } from './context.ts';
 import { assertNotLoweringTrust, holdPrivacyLabels, isFenceEditWrite, labelGuardApplies, labelGuardOwner, labelGuardTier, pageGateTrust, privacyLabelGuard, pageWriteTrust, recordAgentPageLowering, stampPageTrustMarker, storedPageTier,
   type HeldPrivacyLabels, type LabelGuard } from '../trust/page-write.ts';
@@ -841,13 +842,13 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
   const retentionFile = purge && p.retention === true && snapshot.page.deleted_at != null && (!!file || !!verifyAbsentOverlong) && !shared && excludedPath === null;
   const committedNow = async (exec: BrainEngine) => await originCommitted(exec, row.source_id, snapshot.page.source_path)
     && (await exec.executeRaw(`SELECT 1 FROM persistence_requests r JOIN pages p ON p.id=$3 WHERE r.source_id=$1 AND r.slug=$2 AND (r.page_id IS NULL OR r.page_id=$3)
-      AND r.operation='delete_page' AND r.state='committed' AND r.outcome->'write_through'->>'written'='false' AND NOT ${syncDeleteOrigin('p')}
+      AND r.operation='delete_page' AND r.state='committed' AND r.outcome->'write_through'->>'written'='false' AND NOT ${sourceSyncDeleteOrigin('p')}
       AND NOT EXISTS (SELECT 1 FROM persistence_requests l WHERE l.source_id=r.source_id AND l.slug=r.slug AND l.state='committed' AND l.sequence > r.sequence
         AND l.operation IN ('restore_page', 'delete_page')) LIMIT 1`, [row.source_id, row.slug, snapshot.page.id])).length === 0;
   const committedFile = retentionFile && await committedNow(engine);
   let keepOrigin = false;
   if (committedFile) {
-    const [made] = await engine.executeRaw<{ sync: boolean }>(`SELECT ${syncDeleteOrigin('p')} AS sync FROM pages p WHERE p.id=$1`, [snapshot.page.id]);
+    const [made] = await engine.executeRaw<{ sync: boolean }>(`SELECT ${sourceSyncDeleteOrigin('p')} AS sync FROM pages p WHERE p.id=$1`, [snapshot.page.id]);
     // Only a file on disk can come back through sync: one off disk in working-tree mode is purged database-only instead.
     if (made?.sync && file && existsSync(file.path)) throw pageRefusal('revision_conflict', 'The file of this sync-deleted page is committed again, so the retention purge left the page and the file alone; the next sync restores the page.', row,
       `Page ${row.slug}'s file is committed in source ${row.source_id}'s checkout.`, pageFix(row.source_id, row.slug));
@@ -959,10 +960,11 @@ async function prepareUnreadRestore(engine: BrainEngine, row: WriteRequest, snap
       if (noop) return { ...pageNoopAdvisories(row), status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, chunks: 0, chunk_skip_reason: 'write_skipped' };
       await tx.createVersion(row.slug, source);
       await tx.restorePage(row.slug, source);
+      await putReadersBack(tx, pageId);
       const lowered = storedTier ? await recordAgentPageLowering(tx, row, { tier: storedTier, revision: snapshot.revision }) : null;
       if (complete) await sealSegmentedPage(tx, pageId);
       if (core) await core.record(tx, (await tx.readPageSnapshot(row.slug, source))?.revision ?? null);
-      return { ...pageNoopAdvisories(row), status: 'restored', slug: row.slug, source_id: row.source_id, chunks: 0, noop: false,
+      return { ...pageNoopAdvisories(row), status: 'restored', slug: row.slug, source_id: row.source_id, chunks: 0, noop: false, ...readersLostNotice(snapshot.page, row),
         ...(complete ? {} : { projection: 'pending' }), ...await sizeStateField(tx, row.source_id, row.slug, snapshot.page),
         ...(lowered ? { trust_lowered: lowered } : {}) };
     },
@@ -984,8 +986,9 @@ async function prepareGuestRestore(engine: BrainEngine, row: WriteRequest, snaps
       if (noop) return { ...pageNoopAdvisories(row), status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, chunks: 0, chunk_skip_reason: 'write_skipped' };
       await tx.createVersion(row.slug, source);
       await tx.restorePage(row.slug, source);
+      await putReadersBack(tx, Number(snapshot.page.id));
       await sealPageTextProjection(tx, row.slug, row.source_id);
-      return { ...pageNoopAdvisories(row), status: 'restored', slug: row.slug, source_id: row.source_id, chunks: 0, noop: false };
+      return { ...pageNoopAdvisories(row), status: 'restored', slug: row.slug, source_id: row.source_id, chunks: 0, noop: false, ...readersLostNotice(snapshot.page, row) };
     } };
 }
 
@@ -1161,7 +1164,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     ? await prepareSegmentedEditMutation(engine, row, stored) : null;
   if (segmented) return segmented;
   // Wave B: a segmented page within the single-string ceiling is compared and merged as strings.
-  const snapshot = await materializedSnapshot(unbounded, stored);
+  const snapshot = await withOpenReaders(engine, await materializedSnapshot(unbounded, stored));
   signal?.throwIfAborted();
   enterClaimStep(clock, 'revision_check');
   assertPageRevision(snapshot, preparedIntent ? { expectedRevision: preparedIntent.expectedRevision } : engineMutationPrecondition(parseMutationPrecondition(p)));
@@ -1427,7 +1430,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     return { ...advisories, ...(autoLinks ? {auto_links:autoLinks} : {}), ...(coreUsage ? { core: coreUsage } : {}),
       ...(removedTimeline ? { timeline_rows_removed: timelineRowsRemovedAdvisory(row, removedTimeline) } : {}), ...(ownerRewrite && ready.result.privateRowsKept ? { private_rows_kept: privateRowsKeptAdvisory(row, ready.result.privateRowsKept) } : {}),
       status: noop ? 'skipped' : row.operation === 'restore_page' ? 'restored' : row.operation === 'revert_version' ? 'reverted' : 'created_or_updated',
-      slug: row.slug, source_id: row.source_id, chunks: ready.result.chunks, noop, ...(projectionPending ? { projection: 'pending' } : {}),
+      slug: row.slug, source_id: row.source_id, chunks: ready.result.chunks, noop, ...(row.operation === 'restore_page' ? readersLostNotice(snapshot!.page, row) : {}), ...(projectionPending ? { projection: 'pending' } : {}),
       // Wave B: whether search sees a segmented write at commit; a pending one is re-read whenever its receipt is served (searchable.ts).
       ...(segmentedWrite ? { searchable: isQuarantined(ready.parsedPage.frontmatter) ? false : projectionPending ? 'pending' : true } : projectionPending ? { searchable: 'pending' } : {}),
       ...sizeState,

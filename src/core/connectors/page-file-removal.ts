@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import { firstTextWrite, replaceableFile } from '../facts/file-body-guard.ts';
+import { firstTextWrite, replaceableFile, type StoredBody } from '../facts/file-body-guard.ts';
 import { parseMarkdown, parseMarkdownHead, serializeMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
@@ -57,12 +57,12 @@ function plainFrontmatter(text: string, slug: string, stored: Record<string, unk
 const FOREIGN = 'it holds text that did not come from the sync';
 
 /** Null when the file holds nothing but what the sync or gbrain stored; otherwise why it stays. */
-async function reasonToKeep(source: PageFileSource, slug: string, file: string, bytes: Buffer): Promise<string | null> {
+async function reasonToKeep(source: PageFileSource, slug: string, file: string, bytes: Buffer, opts: RemovalOpts): Promise<string | null> {
   const { engine, sourceId } = source;
   const text = bytes.toString('utf8');
-  const snapshot = await engine.readPageSnapshot(slug, { sourceId });
+  const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   if (!snapshot) return 'the brain has no page left to compare it with';
-  const before = await firstTextWrite(engine, sourceId, slug);
+  const before = opts.rowStays ? null : await firstTextWrite(engine, sourceId, slug);
   const kept = before === null ? FOREIGN : 'someone changed the text of the page with gbrain, and the file may hold their words';
   try {
     parseMarkdown(text, `${slug}.md`);
@@ -71,9 +71,10 @@ async function reasonToKeep(source: PageFileSource, slug: string, file: string, 
   if (isSegmentedPage(snapshot.page)) {
     if (before !== null) return kept;
     const { segmentedFileMatches } = await import('../persistence/page-prepare.ts');
-    return await segmentedFileMatches(engine, slug, bytes, snapshot, async () => `${slug}.md`) ? null : kept;
+    if (await segmentedFileMatches(engine, slug, bytes, snapshot, async () => `${slug}.md`)) return null;
+    if (!opts.rowStays) return kept;
   }
-  const check = await replaceableFile(engine, sourceId, slug, file, withStoredFactsFence, { leaving: { textWrite: before } });
+  const check = await replaceableFile(engine, sourceId, slug, file, opts.alsoHeldAs ?? withStoredFactsFence, { leaving: { textWrite: before } });
   return check.ok && check.expectedFileBytes === text ? null : kept;
 }
 
@@ -82,13 +83,21 @@ const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex
 /** Call it before the pages' rows are deleted, and what it returns once they are. `slugs`: the pages recorded at `relPath`. */
 export async function planPageFileRemovals(source: PageFileSource, files: ReadonlyArray<{ relPath: string; slugs: readonly string[] }>): Promise<() => void> {
   const removals: Array<() => void> = [];
-  for (const { relPath, slugs } of files) removals.push(await planRemoval(source, relPath, slugs));
+  for (const { relPath, slugs } of files) removals.push((await planPageFileRemoval(source, relPath, slugs)).settle);
   return () => { for (const removeFile of removals) removeFile(); };
 }
 
-async function planRemoval(source: PageFileSource, relPath: string, slugs: readonly string[]): Promise<() => void> {
+/**
+ * `rowStays`: the page is only hidden, so its row and its versions stay in the brain and text someone saved into it is not
+ * lost with the file. `alsoHeldAs` as in `replaceableFile`.
+ */
+interface RemovalOpts { rowStays?: boolean; alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null }
+export interface PageFileRemoval { stays: boolean; settle: () => void }
+
+export async function planPageFileRemoval(source: PageFileSource, relPath: string, slugs: readonly string[], opts: RemovalOpts = {}): Promise<PageFileRemoval> {
   const file = join(source.dir, relPath);
-  const stays = (why: string) => () => source.log(`[${source.tag}] the page of ${relPath} left the brain. Its file ${file} stays: ${why}. Delete it yourself once you no longer need it.`);
+  const say = (why: string) => source.log(`[${source.tag}] the page of ${relPath} left the brain. Its file ${file} stays: ${why}. Delete it yourself once you no longer need it.`);
+  const stays = (why: string): PageFileRemoval => ({ stays: true, settle: () => say(why) });
   let bytes: Buffer;
   try {
     const at = lstatSync(file);
@@ -97,21 +106,21 @@ async function planRemoval(source: PageFileSource, relPath: string, slugs: reado
     bytes = readFileSync(file);
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException;
-    return code === 'ENOENT' || code === 'ENOTDIR' ? () => {} : stays(`it could not be read (${code})`);
+    return code === 'ENOENT' || code === 'ENOTDIR' ? { stays: false, settle: () => {} } : stays(`it could not be read (${code})`);
   }
   const reasons: Array<string | null> = [];
-  for (const slug of slugs) reasons.push(await reasonToKeep(source, slug, file, bytes));
+  for (const slug of slugs) reasons.push(await reasonToKeep(source, slug, file, bytes, opts));
   if (!reasons.includes(null)) return stays(reasons[0] ?? FOREIGN);
   const compared = digest(bytes);
-  return () => {
+  return { stays: false, settle: () => {
     try {
-      if (digest(readFileSync(file)) !== compared) return stays('it changed during the sync')();
+      if (digest(readFileSync(file)) !== compared) return say('it changed during the sync');
       rmSync(file);
     } catch (error) {
       const { code } = error as NodeJS.ErrnoException;
-      if (code !== 'ENOENT') stays(`it could not be deleted (${code})`)();
+      if (code !== 'ENOENT') say(`it could not be deleted (${code})`);
     }
-  };
+  } };
 }
 
 /** An item came back, or is new, and a file of the user's is at its path: the sync leaves the file and says what to do. */

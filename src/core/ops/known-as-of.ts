@@ -108,7 +108,7 @@ async function readable(ctx: OperationContext, read: PageAtTime, intervals: Page
   const out: GatedInterval[] = [];
   for (const i of intervals) {
     const ownerSees = ownerLifetime !== undefined && i.lifetime === ownerLifetime && (i.page ? callerReadersAllow(i.page.frontmatter, i.slug) : i.event.visibility === 'world');
-    if (!ownerSees && !(await remoteMayRead(ctx.engine, read.page_id, i))) continue;
+    if (!ownerSees && ((i.page && !callerReadersAllow(i.page.frontmatter, i.slug)) || !(await remoteMayRead(ctx.engine, read.page_id, i)))) continue;
     const view = quarantine(i.page?.frontmatter);
     const held = { sourceId: live.source_id, slug: live.slug };
     out.push(view?.body_omitted && i.page
@@ -186,8 +186,14 @@ export async function getVersionsKnownAsOf(ctx: OperationContext, p: Record<stri
   const owner = await ownerPageRule(ctx);
   const sourceId = await targetSource(ctx, p, 'get_versions', owner);
   const wantBody = p.include_body === true;
-  const read = await readAsCaller(ctx, { sourceId, slug, at, history: true, withBodies: wantBody || p.diff === true ? true : owner !== null ? 'frontmatter' : false }, true, owner);
-  const intervals = await readable(ctx, read, read.intervals, p.min_trust, owner);
+  const metadata = !wantBody && p.diff !== true;
+  const read = await readAsCaller(ctx, { sourceId, slug, at, history: true, withBodies: !metadata ? true : appliesRemoteReadPolicy(ctx.remote) ? 'frontmatter' : false }, true, owner);
+  let intervals = await readable(ctx, read, read.intervals, p.min_trust, owner);
+  // A version's own readers are in its frontmatter, which is read to judge the interval; only the owner gets it in a list without bodies.
+  if (metadata && owner === null && appliesRemoteReadPolicy(ctx.remote)) {
+    const admitted = new Set(intervals.map(i => i.event.id));
+    intervals = (await readPageAtTime(ctx.engine, { sourceId, slug, at, history: true, withBodies: false })).intervals.filter(i => admitted.has(i.event.id));
+  }
   if (!intervals.length) throw pageNotFoundError(ctx, slug, { includeDeleted: true, sourceIdParam: sourceId });
   const inlineMax = await inlineBodyBytes(ctx);
   const views = await Promise.all(intervals.map(async (i, n) => {

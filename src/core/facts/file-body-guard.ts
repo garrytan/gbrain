@@ -13,6 +13,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import { sanitizeText } from '../batch-rows.ts';
+import { openFrontmatterSql } from '../engine-sql/google-hidden.ts';
 import { parseMarkdown, parseMarkdownHead } from '../markdown.ts';
 import { contentHash, contentHashFrontmatterAndTags } from '../utils.ts';
 import { stableJson } from '../persistence/digest.ts';
@@ -96,6 +97,11 @@ export async function mirrorFileBody(tx: BrainEngine, sourceId: string, slug: st
 /** Writes that leave a page's own text alone: labels and links, and facts, which outlive the page. */
 const NOT_TEXT = ['add_tag', 'remove_tag', 'add_link', 'remove_link', 'remember', 'forget', 'forget_fact', 'correct', 'confirm_memory', 'submit_job'];
 
+/** SQL: the request `r` may have put someone's own text into the page `p`. */
+export const textWriteSql = (r: string, p: string): string => `(${r}.source_id = ${p}.source_id AND ${r}.state = 'committed' AND ${r}.operation NOT IN (${NOT_TEXT.map(op => `'${op}'`).join(', ')})
+        AND (${r}.page_id = ${p}.id OR ${r}.id = ${p}.revision_write_request_id
+          OR ${r}.page_id IS NULL AND ${r}.slug = ${p}.slug AND COALESCE(${r}.completed_at, ${r}.created_at) >= ${p}.created_at))`;
+
 /**
  * #13395: the id of the first request that may have put someone's own text into the page (`put_page`, a timeline entry, a
  * restored version, ...), or null. From then on no state of the page tells their text from the text a connector rendered:
@@ -103,10 +109,7 @@ const NOT_TEXT = ['add_tag', 'remove_tag', 'add_link', 'remove_link', 'remember'
  */
 export async function firstTextWrite(engine: BrainEngine, sourceId: string, slug: string): Promise<string | null> {
   const [write] = await engine.executeRaw<{ id: string }>(
-    `SELECT r.id FROM persistence_requests r JOIN pages p ON p.source_id = r.source_id
-      WHERE p.source_id = $1 AND p.slug = $2 AND r.state = 'committed' AND r.operation <> ALL($3::text[])
-        AND (r.page_id = p.id OR r.id = p.revision_write_request_id
-          OR r.page_id IS NULL AND r.slug = p.slug AND COALESCE(r.completed_at, r.created_at) >= p.created_at) ORDER BY r.sequence LIMIT 1`, [sourceId, slug, NOT_TEXT]);
+    `SELECT r.id FROM persistence_requests r JOIN pages p ON ${textWriteSql('r', 'p')} WHERE p.source_id = $1 AND p.slug = $2 ORDER BY r.sequence LIMIT 1`, [sourceId, slug]);
   return write?.id ?? null;
 }
 
@@ -118,6 +121,7 @@ interface StoredState extends StoredBody {
   title: string | null;
   type: string | null;
   tags: unknown;
+  segmented_id?: number | string | null;
 }
 
 /**
@@ -151,6 +155,8 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState, fewerTa
  * connector passes the file with that state's `## Facts` fence put back: that fence is gbrain's own content, which the
  * provider's render never had, so a file that lacks only it holds no edit the database lacks. Per state (#8645): the
  * live row stores the fence without the withdrawal overlay a page read adds, while versions store the overlaid view.
+ * A live body stored in segments is read back as strings for the comparison; one over the ceiling holds no file.
+ * A page a Google sync hid counts both with its readers closed, as an older gbrain writes it to the file, and as they were before.
  *
  * `leaving` (#13395): the page is about to be deleted for good. `textWrite` is what `firstTextWrite` found: when it is
  * set, only the versions older than that write count, and the live page does not. A tag the brain has and the file lacks
@@ -161,14 +167,23 @@ export async function replaceableFile(engine: BrainEngine, sourceId: string, slu
   if (!existsSync(filePath)) return { ok: true, expectedFileBytes: null };
   const bytes = readFileSync(filePath, 'utf-8');
   const states = await engine.executeRaw<StoredState>(
-    `(SELECT p.compiled_truth, p.timeline, p.frontmatter, p.title, p.type,
-             to_jsonb(ARRAY(SELECT t.tag FROM tags t WHERE t.page_id = p.id)) AS tags
-        FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND $3::uuid IS NULL)
+    `(SELECT p.compiled_truth, p.timeline, s.frontmatter, p.title, p.type,
+             to_jsonb(ARRAY(SELECT t.tag FROM tags t WHERE t.page_id = p.id)) AS tags, CASE WHEN p.body_storage = 'segmented' THEN p.id END AS segmented_id
+        FROM pages p, LATERAL (SELECT p.frontmatter UNION SELECT ${openFrontmatterSql('p')}) s WHERE p.source_id = $1 AND p.slug = $2 AND $3::uuid IS NULL)
      UNION ALL
-     (SELECT v.compiled_truth, v.timeline, v.frontmatter, v.title, v.type, v.tags FROM page_versions v JOIN pages p ON p.id = v.page_id
+     (SELECT v.compiled_truth, v.timeline, v.frontmatter, v.title, v.type, v.tags, NULL FROM page_versions v JOIN pages p ON p.id = v.page_id
        WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL
          AND ($3::uuid IS NULL OR v.archived_write_request_id = $3::uuid OR v.snapshot_at < (SELECT r.created_at FROM persistence_requests r WHERE r.id = $3::uuid)) ORDER BY v.id DESC LIMIT ${HISTORY_ROWS})`,
     [sourceId, slug, opts.leaving?.textWrite ?? null]);
+  const live = states.filter(state => state.segmented_id != null);
+  if (live.length > 0) {
+    const page = await engine.getPage(slug, { sourceId, includeDeleted: true });
+    const { materializedPage, segmentedOverCeiling } = await import('../persistence/segmented-apply.ts');
+    if (page && !segmentedOverCeiling(page)) {
+      const whole = await materializedPage(engine, page);
+      for (const state of live) Object.assign(state, { compiled_truth: whole.compiled_truth, timeline: whole.timeline });
+    }
+  }
   return states.some(state => {
     if (fileHeldBy(bytes, slug, state, !!opts.leaving)) return true;
     const candidate = alsoHeldAs?.(bytes, state) ?? null;

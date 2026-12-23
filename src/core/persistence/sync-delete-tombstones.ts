@@ -11,6 +11,9 @@
  * says how many of its set these are. A tombstone made before records existed is recognized by its uncompacted
  * committed `managed_sync_delete` receipt; once that receipt is compacted it is no longer recognized.
  *
+ * A page a Google sync hid has such a record too (google/hidden-pages.ts), only for an older gbrain on the same
+ * database; here its own record decides.
+ *
  * #13375: a classic sync under a folder claim no record explains keeps its deletions the same way (`keepingDeletions`).
  * An older gbrain left no trace when a person claimed a folder a save had already claimed, so that person may never have
  * agreed to this sync; its deletions must not become permanent after 72 hours without a review, a live twin or not
@@ -19,6 +22,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { googleHiddenPageSql } from '../engine-sql/google-hidden.ts';
 import { maintenanceTransaction } from './attribution.ts';
 
 export const SYNC_DELETE_TOMBSTONE_OP = 'sync-delete-tombstone';
@@ -65,6 +69,9 @@ export const syncDeleteOrigin = (alias: string): string => `(EXISTS (SELECT 1 FR
       AND sdr.intent IS NOT NULL AND NOT sdr.compacted AND sdr.state = 'committed' AND sdr.intent->>'kind' = 'managed_sync_delete'
       AND sdr.completed_at >= ${alias}.deleted_at))`;
 
+/** SQL: `syncDeleteOrigin`, without the pages a Google sync hid. */
+export const sourceSyncDeleteOrigin = (alias: string): string => `(NOT ${googleHiddenPageSql(alias)} AND ${syncDeleteOrigin(alias)})`;
+
 /**
  * Every tombstone a managed sync made whose content no live page of its source holds (`expired`: older than the cutoff),
  * whatever its age, so a purge that excludes them cannot race a tombstone across its cutoff. One made under a claim no
@@ -75,8 +82,8 @@ export async function readUnreviewedSyncTombstones(engine: Pick<BrainEngine, 'ex
   requireLegacyPart5Sql(engine, 'listUnreviewedSyncTombstones');
   const rows = await engine.executeRaw<{ id: number | string; source_id: string; slug: string; expired: boolean }>(
     `SELECT p.id, p.source_id, p.slug, p.deleted_at < now() - ($1 || ' hours')::interval AS expired FROM pages p
-      WHERE p.deleted_at IS NOT NULL AND ${syncDeleteOrigin('p')}
-        AND (NOT EXISTS (SELECT 1 FROM pages tw WHERE tw.source_id = p.source_id AND tw.deleted_at IS NULL AND tw.content_hash = p.content_hash)
+      WHERE p.deleted_at IS NOT NULL AND ((${sourceSyncDeleteOrigin('p')}
+            AND NOT EXISTS (SELECT 1 FROM pages tw WHERE tw.source_id = p.source_id AND tw.deleted_at IS NULL AND tw.content_hash = p.content_hash))
           OR EXISTS (SELECT 1 FROM op_checkpoints kept WHERE kept.op = '${SYNC_DELETE_TOMBSTONE_OP}' AND kept.fingerprint = p.id::text
             AND p.deleted_at = (kept.completed_keys->0->>'deleted_at')::timestamptz AND kept.completed_keys->0->>'unexplained_claim' = 'true'))
       ORDER BY p.deleted_at ASC, p.source_id ASC, p.slug ASC`, [String(Math.max(0, Math.floor(olderThanHours)))]);

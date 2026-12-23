@@ -16,7 +16,7 @@ import { hasScope } from '../scope.ts';
 import { opError, type Operation, type OperationContext } from './contract.ts';
 import type { McpCall } from '../agent-output.ts';
 import { opTransport, paramUse, readFix } from './op-fix.ts';
-import { readHolders, readPolicyOpts } from './context.ts';
+import { excludePrivateVersions, readHolders, readPolicyOpts } from './context.ts';
 import { isPageHiddenByRederive, projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
@@ -215,7 +215,7 @@ const get_write_attribution: Operation = {
     }
     const [createdView, lastView, liveView] = await resolveWriteAttributions(ctx.engine, [created, last, liveStored]);
     const versions = p.versions === true
-      ? (await attributeVersions(ctx.engine, (await ctx.engine.getVersions(page.slug, policy)).filter(v => Number(v.page_id) === Number(page.id))))
+      ? (await attributeVersions(ctx.engine, (await ctx.engine.getVersions(page.slug, { ...policy, excludePrivate: await excludePrivateVersions(ctx) })).filter(v => Number(v.page_id) === Number(page.id))))
         .map(v => ({ id: v.id, knowledge_revision: v.knowledge_revision ?? null, snapshot_at: iso(v.snapshot_at), trust_tier: v.trust_tier, written_by: v.written_by, archived_by: v.archived_by }))
       : undefined;
     return {

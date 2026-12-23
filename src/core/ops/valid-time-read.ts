@@ -14,13 +14,13 @@ import type { OperationContext, ParamDef } from './contract.ts';
 import { opError } from './contract.ts';
 import { hostFix, opTransport, readFix } from './op-fix.ts';
 import { renderAction, type Action } from '../agent-output.ts';
-import { assertExplicitSourceLive, federatedSearchScope, pageNotFoundError, parseSourceIdParam, readHolders, validatePageSlug } from './context.ts';
+import { assertExplicitSourceLive, excludePrivateVersions, federatedSearchScope, pageNotFoundError, parseSourceIdParam, readHolders, validatePageSlug } from './context.ts';
 import { inlineBodyBytes } from './get-page-body.ts';
 import { pageTrustForRead, readQuarantined } from './get-page-projection.ts';
 import { admitsTrust, type TrustTier } from '../trust/tier.ts';
 import { isCalendarDate } from '../link-validity.ts';
 import { replacedBecauseSql } from '../engine-sql/pages.ts';
-import { appliesRemoteReadPolicy, callerReadersAllowedSql, ownerFenceView, privacyForCaller, privateLinkOriginFilterFragment, privatePagesFilterForCaller, privatePagesFilterFragment, privateSnapshotFilterFragment, remoteReadFloorSql, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, callerReadersAllowedSql, ownerFenceView, privacyForCaller, privateLinkOriginFilterFragment, privatePagesFilterForCaller, privatePagesFilterFragment, privateSnapshotFilterFragment, remoteReadFloorSql, worldOnlyFacts } from '../search/private-visibility.ts';
 import { fenceTranscriptText, isQuotedPageType, neutralizeToolCalls, quotesStored } from '../search/transcript-quote.ts';
 import { quotedPageMeta } from './get-page-projection.ts';
 import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
@@ -317,7 +317,7 @@ export async function getPageAsOf(ctx: OperationContext, p: Record<string, unkno
   const sourceIdParam = parseSourceIdParam(p.source_id, 'get_page', { allowAll: true });
   const scope = federatedSearchScope(ctx, sourceIdParam);
   await assertExplicitSourceLive(ctx, sourceIdParam);
-  const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+  const excludePrivate = await excludePrivateVersions(ctx);
   const read = await ctx.engine.transaction(async tx => {
     await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     const identity = await resolveIdentity(tx, ctx, slug, scope, excludePrivate, asOf);

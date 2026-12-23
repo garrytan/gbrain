@@ -91,7 +91,7 @@ export async function sweepUnsyncableModified(
           // old 'default' fallback; softDeletePages requires an explicit
           // sourceId. The purge phase owns the eventual hard delete.
           swept += (await softDeleteSyncPages(engine, [slug], { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID })).length;
-          slog(`  Soft-deleted un-syncable page (recoverable 72h): ${slug}`);
+          slog(`  Soft-deleted un-syncable page (recoverable 72h by default): ${slug}`);
         }
       }
     } catch { /* ignore */ }

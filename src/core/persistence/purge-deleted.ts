@@ -28,6 +28,8 @@ import { ItemRun, type ItemFailure } from '../item-failure.ts';
 import { readUnreviewedSyncTombstones, syncDeleteHeld } from './sync-delete-tombstones.ts';
 import { APPROVED_PURGE_JOB } from '../minions/handlers/purge.ts';
 import { assertBulkPurgeSafe } from './bulk-purge-breaker.ts';
+import { keptGooglePageIds } from '../google/hidden-pages.ts';
+import { googleKeptPageSql } from '../engine-sql/google-hidden.ts';
 
 /**
  * #9653: concept tombstones the automatic purges keep, whatever their age: a concept hidden only because one of its
@@ -39,6 +41,29 @@ async function readRederiveHeldConcepts(engine: Pick<BrainEngine, 'executeRaw'>)
   const rows = await engine.executeRaw<{ id: number | string }>(`SELECT p.id FROM pages p WHERE p.deleted_at IS NOT NULL AND p.type = 'concept'
     AND EXISTS (SELECT 1 FROM needs_rederive n WHERE n.derived_table = 'pages' AND n.derived_id = p.id::text AND n.marked_at = p.deleted_at)`);
   return rows.map(row => Number(row.id));
+}
+
+/** The pages a Google sync hid and keeps, which no purge by age takes: only one that names the page, as the owner's `gbrain delete --purge` does, a held one (GST-2766) included. */
+async function heldGooglePages(engine: BrainEngine, olderThanHours: number): Promise<number[]> {
+  const ids = await keptGooglePageIds(engine, olderThanHours);
+  const named = new Set(ids.length ? (await readOwedPurges(engine)).map(owed => owed.page_id) : []);
+  return ids.filter(id => !named.has(id));
+}
+
+/** Tombstones a purge passes over: the hidden Google pages, and in an automatic one the concepts waiting for their re-derive. */
+const passedOver = async (engine: BrainEngine, olderThanHours: number, automatic: boolean | undefined, google?: readonly number[]): Promise<number[]> =>
+  [...automatic ? await readRederiveHeldConcepts(engine) : [], ...google ?? await heldGooglePages(engine, olderThanHours)];
+
+const googleHeld = async (engine: BrainEngine, ids: readonly number[], hours: number): Promise<Pick<PurgeSelection, 'google_held'>> => {
+  return ids.length ? { google_held: await engine.executeRaw<{ source_id: string; slug: string }>(`SELECT source_id, slug FROM pages
+    WHERE id = ANY($1::bigint[]) AND deleted_at < now() - make_interval(hours => $2::int) ORDER BY source_id, slug`, [[...ids], hours]) } : {};
+};
+
+/** The preview's lines on the hidden Google pages a purge by age leaves alone. */
+export function googleHeldNote(held: PurgeSelection['google_held']): string {
+  if (!held?.length) return '';
+  return [`${held.length} page(s) hidden by a Google sync stay: their mail is still in Gmail or left it only lately, or you added something to them. To erase one for good: gbrain delete <slug> --source-id <id> --purge`,
+    ...held.slice(0, 20).map(page => `  ${page.source_id}/${page.slug}`), ...(held.length > 20 ? [`  ...and ${held.length - 20} more`] : [])].join('\n');
 }
 
 /**
@@ -149,7 +174,7 @@ export async function consentedPurgeDeletedPages(engine: BrainEngine, olderThanH
   const approved = guard ? await guardPurgeSet(guard.ctx, guard.params, preview) : { needs_approval: [] as string[], only: undefined, claim: undefined };
   let result: DeletedPagePurge;
   try {
-    result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast), approved.only) });
+    result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast, preview.google_held), approved.only) });
   } catch (e) {
     if (approved.claim && e instanceof OperationError && e.code === 'bulk_purge_aborted') {
       await (await import('../policy/approvals.ts')).releaseClaim(engine, approved.claim.approval_id, approved.claim.claimed_at);
@@ -272,9 +297,9 @@ export function withApproved(only: PurgeFilter, approved?: PurgeFilter): PurgeFi
   return approved ? p => only(p) && approved(p) : only;
 }
 
-/** GST-2689: the run purges no origin its preview left out as held, even when the blocker clears in between. */
-export function notHeld(forecast: CarryForecast): PurgeFilter {
-  const held = new Set(forecast.hold.map(origin => `${origin.source_id}/${origin.slug}`));
+/** GST-2689: the run purges no origin its preview left out as held, even when the blocker clears in between; nor a hidden Google page it named as staying. */
+export function notHeld(forecast: CarryForecast, googleHeld: PurgeSelection['google_held'] = []): PurgeFilter {
+  const held = new Set([...forecast.hold, ...googleHeld].map(origin => `${origin.source_id}/${origin.slug}`));
   return page => !held.has(`${page.source_id}/${page.slug}`);
 }
 
@@ -344,7 +369,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
             const eligible = await tx.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE id = $1 AND deleted_at IS NOT NULL AND deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('pages')} AND ${atomRetirementPurgeHold('pages')} AND ${derivedRetirementPurgeHold('pages')} AND ${derivedOriginPurgeHold('pages')}
               AND ($3::text IS NULL OR floor(extract(epoch FROM deleted_at)*1000000)::bigint::text = $3) FOR UPDATE`,
               [row.id, hours, only ? row.deleted_us : null]);
-            if (!eligible.length) return false;
+            if (!eligible.length || (await keptGooglePageIds(tx, olderThanHours)).includes(row.id)) return false;
             if (!row.slug.includes('/')) await repointLegacyPhantomDerivationInputs(tx, row.id);
             if (automatic && await isPhantomResidueTombstone(tx, row.id)) {
               const liveTargets = (await readPhantomUnrepointableDerivedTargets(tx, [row.id])).get(row.id) ?? [];
@@ -463,6 +488,8 @@ export interface PurgeSelection {
   held: number;
   /** #7130: how many candidates are managed sync tombstones with no live twin (the manual preview and consent name them). */
   sync_unreviewed: number;
+  /** The hidden Google pages kept out of a purge a person runs; the preview names them. Absent in an automatic one. */
+  google_held?: Array<{ source_id: string; slug: string }>;
   /** #13009 `automatic`: phantom-redirect tombstones carrying unmoved data kept out of candidates (in `blocked`, code `phantom_redirect_residue_unreviewed`). */
   phantom_residue_held?: number;
   /** #13009: how many candidates are phantom-redirect tombstones still carrying unmoved data (named in manual preview and consent). */
@@ -482,11 +509,12 @@ export interface PurgeSelection {
 /**
  * What keeps an expired tombstone of page `page` (source `source`) out of every managed purge: an archived source, or the
  * rename-recovery, restorable-atom, derived-retirement or derived-origin hold; `released` (an SQL int[]) lifts the
- * derived-origin hold for the parked origins a manual purge's preview counts as released.
+ * derived-origin hold for the parked origins a manual purge's preview counts as released. A count, which passes none, leaves
+ * the hidden Google pages out too; the selection asks for them itself, since it lets the ones the owner named through.
  */
 export function purgeHoldsSql(page: string, source: string, released?: string): string {
   const origin = released ? `(${derivedOriginPurgeHold(page)} OR ${page}.id = ANY(${released}))` : derivedOriginPurgeHold(page);
-  return `NOT ${source}.archived AND ${identityDowngradePurgeHold(page)} AND ${atomRetirementPurgeHold(page)} AND ${derivedRetirementPurgeHold(page)} AND ${origin}`;
+  return `NOT ${source}.archived AND ${identityDowngradePurgeHold(page)} AND ${atomRetirementPurgeHold(page)} AND ${derivedRetirementPurgeHold(page)} AND ${origin}${released ? '' : ` AND NOT ${googleKeptPageSql(page)}`}`;
 }
 
 /**
@@ -497,6 +525,9 @@ export function purgeHoldsSql(page: string, source: string, released?: string): 
 export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours: number, opts: { retryParked?: boolean; automatic?: boolean; forecast?: CarryForecast; model?: boolean } = {}): Promise<PurgeSelection> {
   assertPurgeAge(olderThanHours);
   const release = (opts.forecast?.release ?? []).map(origin => origin.id), hold = (opts.forecast?.hold ?? []).map(origin => origin.id);
+  const hours = Math.max(0, Math.floor(olderThanHours));
+  // Read once: a page a sync gives up meanwhile is left out and named, never one without the other.
+  const google = await heldGooglePages(engine, olderThanHours);
   if (!await managedPersistenceEnabled(engine)) {
     const parked = (await recordedTombstones(engine, String(Math.floor(olderThanHours)), release))
       .filter((row): row is RecordedTombstone & { park: PurgePark } => isParked(row.park));
@@ -506,7 +537,8 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
     const keptSyncIds = new Set(kept.map(row => row.id));
     const phantomUnreviewed = (await readPhantomResidueTombstones(engine, olderThanHours)).filter(row => !skipped.has(row.id) && !keptSyncIds.has(row.id));
     const phantomKept = opts.automatic ? phantomUnreviewed : [];
-    const excludeIds = [...skipped, ...kept.map(row => row.id), ...phantomKept.map(row => row.id), ...hold, ...opts.automatic ? await readRederiveHeldConcepts(engine) : []];
+    const passed = await passedOver(engine, olderThanHours, opts.automatic, google);
+    const excludeIds = [...skipped, ...kept.map(row => row.id), ...phantomKept.map(row => row.id), ...hold, ...passed];
     const preview = await engine.purgeDeletedPages(olderThanHours, { dryRun: true, excludeIds });
     // The engine's preview keeps every parked origin; the ones the run frees are read here under the purge's other holds.
     const released = release.length ? (await engine.executeRaw<{ slug: string; source_id: string; deleted_at: Date | string }>(`SELECT p.slug, p.source_id, p.deleted_at FROM pages p
@@ -529,13 +561,12 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
         ...held.map(row => syncDeleteHeld(row, olderThanHours)),
         ...phantomHeld.map(row => phantomResidueHeld(row, olderThanHours, phantomDerivedMap.get(row.id) ?? []))],
       parked: parked.map(row => ({ source_id: row.source_id, slug: row.slug, failures: row.park.failures, code: row.park.code, retried: opts.retryParked === true })),
-      inactive: 0, held: held.length, sync_unreviewed: opts.automatic ? 0 : unreviewed.filter(row => row.expired).length,
+      inactive: 0, held: held.length, sync_unreviewed: opts.automatic ? 0 : unreviewed.filter(row => row.expired && !passed.includes(row.id)).length, ...opts.automatic ? {} : await googleHeld(engine, google, hours),
       ...(phantomHeld.length ? { phantom_residue_held: phantomHeld.length } : {}),
       ...(phantomResiduePages.length ? { phantom_residue_unreviewed: phantomResiduePages.length, phantom_residue_pages: phantomResiduePages } : {}),
       ...(phantomDerivedLiveTargets.length ? { phantom_derived_live_targets: phantomDerivedLiveTargets } : {}),
       writers: {}, rebuild: await readHeldConcepts(engine, opts.model ?? true) };
   }
-  const hours = Math.max(0, Math.floor(olderThanHours));
   const rows = await engine.executeRaw<{ id: number | string; source_id: string; slug: string; cutoff: string; deleted_us: string; store_pages?: number | string }>(
     `SELECT p.id, p.source_id, p.slug, (now() - ($1 || ' hours')::interval)::text AS cutoff,
       floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us,
@@ -549,10 +580,10 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
   const phantomResidue = new Set(rows.length ? (await readPhantomResidueTombstones(engine, hours)).map(row => row.id) : []);
   const phantomDerivedMap = phantomResidue.size ? await readPhantomUnrepointableDerivedTargets(engine, [...phantomResidue]) : new Map<number, string[]>();
   const managedDerivedTargets = new Set<string>();
-  const rederive = new Set(rows.length && opts.automatic ? await readRederiveHeldConcepts(engine) : []);
+  const kept = new Set(rows.length ? await passedOver(engine, hours, opts.automatic, google) : []);
   const rawStorePages = rows[0]?.store_pages;
   const managedStorePages = rawStorePages !== undefined && rawStorePages !== null && Number.isFinite(Number(rawStorePages)) ? Number(rawStorePages) : undefined;
-  const selection: PurgeSelection = { managed: true, count: 0, slugs: [], ...(managedStorePages !== undefined ? { store_pages: managedStorePages } : {}), candidates: [], blocked: [], parked: [], inactive: 0, held: 0, sync_unreviewed: 0, writers: {}, released_origins: [],
+  const selection: PurgeSelection = { managed: true, count: 0, slugs: [], ...(managedStorePages !== undefined ? { store_pages: managedStorePages } : {}), candidates: [], blocked: [], parked: [], inactive: 0, held: 0, sync_unreviewed: 0, ...opts.automatic ? {} : await googleHeld(engine, google, hours), writers: {}, released_origins: [],
     rebuild: await readHeldConcepts(engine, opts.model ?? true) };
   for (const { id, ...row } of rows) {
     const writer = states.get(row.source_id);
@@ -564,7 +595,7 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
         reason: `Source ${row.source_id}'s writer is ${writer!.state}${writer!.physical_error ? ` (${writer!.physical_error})` : ''}, so the purge submitted nothing; it resumes once gbrain sources writer status --source ${row.source_id} shows the writer ready.` });
       continue;
     }
-    if (rederive.has(Number(id))) continue;
+    if (kept.has(Number(id))) continue;
     const syncUnreviewed = unreviewed.has(Number(id));
     if (syncUnreviewed && opts.automatic) {
       selection.held++;
@@ -793,7 +824,7 @@ async function runCoordinatedPurgeWaves(
   selection: PurgeSelection,
   deferral: Awaited<ReturnType<typeof DreamWriteDeferralPass.start>>,
   reconciledFailures: ReadonlySet<string>,
-  opts: { automatic?: boolean; olderThanHours: number; deleteOnly?: PurgeFilter; owed?: ReadonlySet<number> },
+  opts: { automatic?: boolean; hours: number; olderThanHours: number; deleteOnly?: PurgeFilter; owed?: ReadonlySet<number> },
   acc: { slugs: string[]; blocked: DeletedPagePurge['blocked']; reparked: DerivedOriginPark[]; deferred: number; failed: number; capacityDeferred: number; phantomResidueHeld: number },
 ): Promise<void> {
   const share = resolveAdmissionOrigin() === 'background' ? await readBackgroundPauseShare(engine) : 1;
@@ -892,7 +923,7 @@ async function runCoordinatedPurgeWaves(
           waitMs: maintenancePublishWaitMs(),
           params: {
             slug: row.slug, source_id: row.source_id, purge: true,
-            ...(opts.owed?.has(Number(snapshot.page.id)) ? {} : { retention: true, ...(opts.automatic ? { automatic_retention: true } : {}) }),
+            ...(opts.owed?.has(Number(snapshot.page.id)) ? {} : { retention: true, google_hold_hours: opts.hours, ...(opts.automatic ? { automatic_retention: true } : {}) }),
             expected_revision: snapshot.revision, request_id: randomUUID(),
           },
         };
@@ -1008,9 +1039,9 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     const phantomKept = opts.automatic ? (await readPhantomResidueTombstones(engine, olderThanHours)).filter(row => !keptSyncIds.has(row.id)) : [];
     // GST-2766: a page an owner purge is owed for is left out of both expiries and purged as that purge, tombstones included.
     const owed = [...opts.owed ?? []].filter(id => !keptSyncIds.has(id) && !phantomKept.some(row => row.id === id));
-    const rederive = opts.automatic ? await readRederiveHeldConcepts(engine) : [];
-    const recorded = await expireRecordedTombstones(engine, olderThanHours, opts.retryParked === true, new Set([...kept.map(row => row.id), ...phantomKept.map(row => row.id), ...owed, ...rederive]), opts.only, opts.breakerAllowed, opts.automatic === true);
-    const exclude = [...recorded.exclude, ...kept.map(row => row.id), ...phantomKept.map(row => row.id), ...owed, ...rederive];
+    const silent = await passedOver(engine, olderThanHours, opts.automatic);
+    const recorded = await expireRecordedTombstones(engine, olderThanHours, opts.retryParked === true, new Set([...kept.map(row => row.id), ...phantomKept.map(row => row.id), ...owed, ...silent]), opts.only, opts.breakerAllowed, opts.automatic === true);
+    const exclude = [...recorded.exclude, ...kept.map(row => row.id), ...phantomKept.map(row => row.id), ...owed, ...silent];
     const reparked = [...recorded.reparked];
     const rebuiltBySource = new Map<string, { slugs: Set<string>; unsealed: Set<string>; pages: Map<string, RewrittenDerivedPage>; scrubbedBySlug: Record<string, ScrubbedFactMarker[]> }>();
     const deferredWalk: DeletedPagePurge['blocked'] = [];
@@ -1089,7 +1120,9 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
         if (latePhantomIds.size > 0) lateDerivedMap = await readPhantomUnrepointableDerivedTargets(tx, [...latePhantomIds]);
       }
       const doomedBySource = new Map<string, Array<{ id: number; slug: string }>>();
+      const heldSince = new Set(await keptGooglePageIds(tx, olderThanHours));
       for (const d of doomed) {
+        if (heldSince.has(Number(d.id))) continue;
         if (latePhantomIds?.has(Number(d.id))) {
           latePhantomHeld.push({ id: Number(d.id), source_id: d.source_id, slug: d.slug, liveTargets: lateDerivedMap?.get(Number(d.id)) ?? [] });
           continue;
@@ -1238,7 +1271,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     if (candidate) await recordPurgeFailure(engine, { source_id: candidate.source_id, slug: candidate.slug, deleted_us: candidate.deleted_us, code: entry.code, reason: entry.message });
   }
   const acc = { slugs, blocked, reparked, deferred, failed, capacityDeferred, phantomResidueHeld: reconciledPhantomHeld };
-  await runCoordinatedPurgeWaves(engine, config, selection, deferral, reconciledFailures, { automatic: opts.automatic, olderThanHours, deleteOnly, owed: opts.owed }, acc);
+  await runCoordinatedPurgeWaves(engine, config, selection, deferral, reconciledFailures, { automatic: opts.automatic, hours: Math.max(0, Math.floor(olderThanHours)), olderThanHours, deleteOnly, owed: opts.owed }, acc);
   ({ deferred, failed, capacityDeferred } = acc);
   const failures = blocked.filter(b => !b.code || !DEFERRAL_CODES.has(b.code) && b.code !== 'writer_not_active' && b.code !== 'purge_parked' && b.code !== 'write_capacity_deferred' && b.code !== 'sync_delete_unreviewed' && b.code !== PHANTOM_RESIDUE_HELD_CODE && b.code !== DREAM_WRITE_DEFERRED_CODE && b.code !== 'write_pending');
   const error = failed > 0 ? { class: 'ManagedPurgeFailed', code: 'managed_purge_failed',

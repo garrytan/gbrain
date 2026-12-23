@@ -116,7 +116,7 @@ async function withBrain(kind: string, open: OpenBrain, run: (b: Brain) => Promi
         const file = join(dir, item0.source_path ?? `${item0.slug}.md`);
         expect(existsSync(file)).toBe(true);
         await run({ engine, source, item, file, slug: item0.slug, livePages: async () => Number((await engine.executeRaw<{ n: number }>(
-          'SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND slug=$2', [source, item0.slug]))[0]!.n) });
+          `SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND slug=$2 ${kind.includes('GitHub') ? '' : 'AND deleted_at IS NULL'}`, [source, item0.slug]))[0]!.n) });
       } finally { await close(); }
     });
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -286,9 +286,9 @@ for (const backend of testBackends()) describe(`[${backend}] an item gone upstre
       expect(readFileSync(join(b.file, 'note.txt'), 'utf8')).toBe(NOTE);
     });
     on('a note saved while the sync compares the file stays', kind, async b => {
-      const read = b.engine.executeRaw.bind(b.engine);
-      b.engine.executeRaw = (async (sql: string, ...rest: never[]) => {
-        const rows = await (read as (...a: unknown[]) => Promise<unknown>)(sql, ...rest);
+      const read = b.engine.executeRaw;
+      b.engine.executeRaw = (async function (this: BrainEngine, sql: string, ...rest: never[]) {
+        const rows = await (read as (...a: unknown[]) => Promise<unknown>).call(this, sql, ...rest);
         if (sql.includes('FROM page_versions v JOIN pages p') && !readFileSync(b.file, 'utf8').includes(NOTE)) appendFileSync(b.file, NOTE);
         return rows;
       }) as typeof b.engine.executeRaw;

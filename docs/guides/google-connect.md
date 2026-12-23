@@ -490,7 +490,9 @@ until you run `gbrain sync --source <id>` once.
 ### When an item is deleted in Google
 
 A deleted contact, a cancelled event and, with `--full`, a mail thread that is
-gone take their page out of the brain; facts saved about them stay. The page's
+gone take their page out of the brain; facts saved about them stay. A mail or
+event page you added something to is only hidden (see "When a saved page goes
+away" below). The page's
 file goes with the page, unless it holds text of your own. On a brain without
 managed writes, such a file stays on disk and the sync names it:
 
@@ -502,12 +504,12 @@ old file does. Delete the file yourself once you no longer need it. If the item
 comes back, the sync leaves the file alone and asks you to move or delete it
 first.
 
-An edit you made with `gbrain put` is in the brain only, not in this file, and
-leaves with the page.
+An edit you made with `gbrain put` is in the brain only, not in this file. A
+hidden mail or event page keeps it; a contact's page is purged after 72 hours.
 
 Two limits:
 
-- If the page's text was ever changed with gbrain, for example with `gbrain put`
+- If a contact's text was ever changed with gbrain, for example with `gbrain put`
   or a timeline entry, the file stays unless it is still exactly what the sync
   wrote before that. The reason is then `someone changed the text of the page
   with gbrain, and the file may hold their words`.
@@ -528,6 +530,71 @@ calendar pages."*
   `gbrainio` readers. Unsent drafts never appear as replies, shift thread dates
   or labels, or count as sent turns in open-loop detection, and draft-only
   threads are skipped without creating pages.
+- **When a saved page goes away.** A thread can stop getting a page: you
+  removed its star, or its only message was trashed. Gmail sync then hides the
+  page or, when nothing is left to keep, removes it. A hidden page is out of search, `gbrain
+  recall` and every paid step, and only you can read it: `include_deleted`
+  shows it to no one else.
+  - While mail of the thread is still in Gmail, the page and what you added to
+    it (facts, tags, dated entries, takes, links, files) are kept until the thread
+    gets a page again, and then come back at the same address.
+  - When the whole thread left Gmail and you had added something to the page, it
+    stays hidden and stored, the text of the email included, until you erase it:
+    `gbrain delete <slug> --source-id <id> --purge`. The sync result names it
+    (`kept_for_additions`). The nightly entry for a past event, and facts
+    `gbrain extract-conversation-facts` took from the mail, don't count.
+  - `gbrain pages purge-deleted` leaves both kinds of page alone, and
+    `--dry-run` names them. Only the command above, with the page's name, erases one.
+  - When the whole thread left Gmail, or a message you removed was on the page,
+    and you had added nothing to it, the page goes away: at once without the
+    managed writer, and with it after 72 hours (`purge.retention_hours`), unless
+    the mail comes back first. A page you limited to some readers always gets the
+    72 hours. Mail that comes back later gets a new page without those limits.
+  - With `--access gbrainio`, sync sees a star only on the messages of the
+    period it reads, so a new message can hide a thread whose star is on an
+    older one. Star the newest message to get the page back.
+  - When a thread has several saved pages, hidden ones included, new mail is
+    only readable by people who may read all of them. To open such a thread,
+    change the limits on the hidden page too, or purge it.
+  - The page of a cancelled event follows the same rules. A removed contact's
+    page is purged after 72 hours also when you added something to it, so restore
+    it before that.
+  - The page of an event that moves to another day, or of a contact that is
+    renamed, keeps its address when you added something to it or limited its
+    readers.
+  - `gbrain restore <slug> --source-id <id>` brings a hidden page back
+    earlier. Without the managed writer add `--detach`: the page then lives in
+    the database only.
+  - A hidden page's list of readers is set aside and comes back with it. If you
+    change its readers in the meantime, your change stays. If the list can't be
+    read any more, the page stays closed to everyone but the brain's owner, and
+    the sync result names it (`readers_lost`) with the command that sets it.
+  - An older gbrain on the same database leaves a hidden page alone while its
+    mail is in Gmail or it is kept for what you added. A page it restores stays
+    closed to everyone but the brain's owner until this version's next sync
+    writes it. It still deletes pages itself, so upgrade every machine.
+- **Text you write into a Google page is kept.** When a sync writes the page of
+  an email, event or contact again, your text moves below it, under "Notes added
+  to this page", together with a title or field you changed. Edit or delete it
+  there. It isn't sent to the model that looks for open loops.
+- **A message you removed can stay in the page's history.** When a page has
+  additions, sync writes the remaining mail onto it, so the removed message
+  leaves the page, its file and search. The page's earlier version still has
+  it, and only you can read that version, on the command line. The
+  sync result lists these pages (`removed_mail_in_history`). To clear them,
+  preview `gbrain pages prune-history <slug> --source <id> --keep 0`, then
+  apply its `plan_hash` ([Removing saved versions](page-history.md#removing-saved-versions)).
+  Restore a hidden page first.
+- **A page can still show part of a removed message.** Its address keeps the
+  date and subject of the first message, and text you wrote may quote the mail.
+  When that subject is in no other message of the thread, or the page holds text
+  of yours, the page stays open to the same readers. The sync result names it
+  once (`removed_mail_on_page`) and prints the command that closes it. If you
+  cleared the page's history and remove a message before the next sync writes
+  the page, gbrain can't tell your text from that message. It then keeps both
+  under your notes, closes the page to everyone but the brain's owner
+  (`gbrain access owner set <member>`; to every agent without one), and tells you
+  to delete the message first.
 - **Links and timelines.** Every autopilot or dream cycle extracts links and
   timeline entries for connector pages straight from the database (a connector
   source has no checkout), source-scoped and bounded by the cycle's 3-minute
@@ -828,8 +895,9 @@ upstream failure rather than triggering a re-list.
   passwords with `[redacted:otp]`, `[redacted:login-link]`,
   `[redacted:credential]` or `[redacted:password]` before the text is stored,
   chunked or indexed, on every later sync of the thread too. A page stored
-  before you turned it on keeps its text until its thread syncs again, and
-  older page versions keep theirs. Unlabelled numbers and ordinary links are
+  before you turned it on keeps its text until its thread syncs again. Its
+  older versions keep theirs, and that sync closes them to other readers.
+  Unlabelled numbers and ordinary links are
   left alone, so a code with no label next to it is not caught.
 - Disconnect: `gbrain google disconnect <email>` removes local tokens; revoke
   Google-side at <https://myaccount.google.com/permissions>.

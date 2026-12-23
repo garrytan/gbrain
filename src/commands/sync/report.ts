@@ -5,6 +5,7 @@ import { isEmbeddingInfraCode, STRICT_REQUIRES_MANAGED } from '../../core/sync.t
 import { serr } from '../../core/console-prefix.ts';
 import { printManagedSyncDiagnostic, printManagedSyncNotes } from '../sync-diagnostics.ts';
 import type { SyncResult } from '../sync.ts';
+import { setReadersHint } from '../../core/google/open-readers.ts';
 
 /**
  * v0.42.7 (#1696, D5): which terminal sync statuses warrant the end-of-sync
@@ -106,6 +107,28 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
       `(${u.added} untracked/added, ${u.modified} modified, ${u.deleted} deleted) — ` +
       `commit them or run 'gbrain sync --working-tree'.`,
     );
+  for (const { source_id, slug } of result.kept_for_additions ?? []) {
+    write(`  NOTE: ${slug} was removed from Google, but you had added something to it. It stays stored and hidden, its text included, until you erase it: gbrain delete ${slug} --source-id ${source_id} --purge. To bring it back: gbrain restore ${slug} --source-id ${source_id}.`);
+  }
+  if (result.removed_mail_in_history?.length) {
+    write(`  NOTE: ${result.removed_mail_in_history.length} email page(s) keep a message that was removed from Gmail in their version history, which only you can read, on the command line: ${result.removed_mail_in_history.join(', ')}. `
+      + "'gbrain pages prune-history <slug> --keep 0' previews clearing it (gbrain restore a hidden page first).");
+  }
+  for (const { source_id, slug, where, closed, readers, owner } of result.removed_mail_on_page ?? []) {
+    const set = (list: string) => `gbrain repair visibility --source ${source_id} --slug ${slug} --readers ${list}`;
+    const edit = `if it declines the page, change the readable_by line yourself: gbrain get ${slug} --source ${source_id} > page.md, then gbrain put ${slug} --source-id ${source_id} < page.md`;
+    const close = (you: string | null, limited: string[] | null) => you ? `To close it to everyone but you: ${set(you)}` : limited ? `To change who can read it: ${set('<members>')}`
+      : `To close it to everyone but you: gbrain access member add <you>, gbrain access owner set <you>, gbrain auth rescope --token <your agent's token> --member <you>, then ${set('<you>')}`;
+    const why = where === 'address' ? 'its address still names a message that was removed from Gmail'
+      : where === 'text' ? 'the text you added may quote a message that was removed from Gmail'
+      : "a message that was removed from Gmail is still on it, in full, under 'Notes added to this page', because gbrain can't tell it from the text you added. Delete it there before you open the page again";
+    write(!closed ? `  NOTE: ${slug} stays open: ${why}. Everyone who can read the page can see that. ${close(owner, readers)} (${edit}).`
+      : `  NOTE: ${slug} was closed to ${owner ? `everyone but you (${owner})` : 'every agent, yours included, because gbrain knows no owner (gbrain access owner set <member>)'}: ${why}. `
+        + `To open it again${readers?.length ? ' to the same readers' : ''}: ${set(readers?.length ? readers.map(r => r.replace(/^member:/, '')).join(',') : 'none')} (${edit}).`);
+  }
+  for (const { source_id, slug } of result.readers_lost ?? []) {
+    write(`  NOTE: ${slug} is back, but the list of readers it had could not be read, so it stays closed to everyone but the brain's owner. ${setReadersHint(source_id, slug)}`);
+  }
   switch (result.status) {
     case 'up_to_date':
       write('Already up to date.');
@@ -114,7 +137,7 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
     case 'synced':
       // Connector sources have no commit range.
       write(result.toCommit ? `Synced ${result.fromCommit?.slice(0, 8) ?? '<initial>'}..${result.toCommit.slice(0, 8)}:` : 'Synced:');
-      write(`  +${result.added} added, ~${result.modified} modified, -${result.deleted} soft-deleted (recoverable 72h), R${result.renamed} renamed`);
+      write(`  +${result.added} added, ~${result.modified} modified, -${result.deleted} ${result.deletes_permanent || (result.deleted > 0 && result.deleted_for_good === result.deleted) ? 'deleted for good' : `soft-deleted (recoverable 72h by default${result.deleted_for_good ? `; ${result.deleted_for_good} of them deleted for good` : ''})`}, R${result.renamed} renamed`);
       write(`  ${result.chunksCreated} chunks created${result.embedded > 0 ? `, ${result.embedded} pages embedded` : ''}`);
       if (result.uncommitted) writeUncommittedNote(result.uncommitted);
       break;
