@@ -180,10 +180,8 @@ export const REASON_LOG_OPTIONS: readonly string[] = ['-z', '--first-parent', '-
  */
 export const HISTORY_LOG_OPTIONS: readonly string[] = ['-z', '--raw', '--no-abbrev', '--full-history', '--topo-order', '--root', '--diff-merges=first-parent', '--no-renames',
   '--no-relative', '--no-ext-diff', '--no-textconv', '--no-show-signature', '--format=%x1e%H%x1f%ct'];
-/** The same listing with each commit's parents and renames (#14001). Scoring a rename reads the two blobs; no filter, textconv or external diff runs. */
-export const RENAME_LOG_OPTIONS: readonly string[] = HISTORY_LOG_OPTIONS.map(option => option === '--no-renames' ? '--find-renames' : option.startsWith('--format=') ? '--format=%x1e%P' : option);
 /** Each `log` shape allowed: its options exactly, all of them. `--stdin` only with the full history shape. */
-const LOG_SHAPES: ReadonlyArray<readonly string[]> = [REASON_LOG_OPTIONS, HISTORY_LOG_OPTIONS, [...HISTORY_LOG_OPTIONS, '--stdin'], RENAME_LOG_OPTIONS];
+const LOG_SHAPES: ReadonlyArray<readonly string[]> = [REASON_LOG_OPTIONS, HISTORY_LOG_OPTIONS, [...HISTORY_LOG_OPTIONS, '--stdin']];
 
 /**
  * The exact options each allowed plumbing subcommand may take; anything not

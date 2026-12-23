@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { configDir } from '../config.ts';
-import { HISTORY_LOG_OPTIONS, RENAME_LOG_OPTIONS, hardenedGitStream, hardenedStreamComplete, NulRecordSplitter, type HardenedGitStreamResult } from '../hardened-git.ts';
+import { HISTORY_LOG_OPTIONS, hardenedGitStream, hardenedStreamComplete, NulRecordSplitter, type HardenedGitStreamResult } from '../hardened-git.ts';
 import { gitBlobOid, sha256 } from './digest.ts';
 import { readSyncFile } from './sync-discovery.ts';
 import { faultPointNow } from './fault-points.ts';
@@ -303,52 +303,6 @@ export async function pathBlobHistories(gitRoot: string, commit: string, paths: 
     }
   }
   return histories;
-}
-
-/**
- * What a range of commits did to one path: the blob it was last given, the commits (0 is the newest) that added and removed
- * it, and `from`, where its file was before the range as Git's renames show it commit by commit, merges aside (`exact`: with its bytes each time).
- */
-export interface PathMoves { blob?: string; added: number[]; removed: number[]; from?: { path: string; exact: boolean } }
-
-/** #14001: what the commits `head` has and `after` has not did to `paths` (a path they left alone has no entry); null when the range was not read in full. */
-export async function pathMoves(gitRoot: string, head: string, after: string, paths: Iterable<string>, signal?: AbortSignal): Promise<Map<string, PathMoves> | null> {
-  if (!OID.test(head) || !OID.test(after)) return null;
-  const wanted = new Set(paths), moves = new Map<string, PathMoves>(), splitter = new NulRecordSplitter();
-  // Where each file was at the commit being read, and the renames of that commit, which apply together at its end.
-  const trail = new Map([...wanted].map(path => [path, { to: path, exact: true }])), renames: Array<{ from: string; to: string; exact: boolean }> = [];
-  let raw: string | null = null, from: string | null = null, commit = -1, merge = false;
-  const endCommit = () => {
-    const files = renames.splice(0).map(rename => ({ rename, file: trail.get(rename.to) }));
-    for (const { rename } of files) trail.delete(rename.to);
-    for (const { rename, file } of files) if (file) trail.set(rename.from, { to: file.to, exact: file.exact && rename.exact });
-  };
-  const at = (path: string) => { const known = moves.get(path) ?? { added: [], removed: [] }; if (wanted.has(path)) moves.set(path, known); return known; };
-  const result = await gitStream(gitRoot, ['log', ...RENAME_LOG_OPTIONS, '--end-of-options', head, `^${after}`, '--'], { timeoutMs: READ_TIMEOUT_MS, ...(signal ? { signal } : {}), onChunk: chunk => {
-    for (const record of splitter.push(chunk)) {
-      const token = record.toString('utf8');
-      if (raw === null) {
-        const text = token.replace(/^\n+/, '');
-        if (text.startsWith(':')) raw = text;
-        else if (text.startsWith('\x1e')) { endCommit(); commit++; merge = text.includes(' '); }
-        continue;
-      }
-      const [, mode = '', was = '', oid = '', status = ''] = raw.slice(1).split(' ');
-      if (status.startsWith('R') && from === null) { from = token; continue; }
-      if (from !== null) { at(from).removed.push(commit); if (!merge) renames.push({ from, to: token, exact: was === oid }); }
-      raw = null;
-      const path = at(token);
-      if (status === 'D') path.removed.push(commit);
-      else if (status === 'A' || from !== null) path.added.push(commit);
-      if (status === 'A' && !merge) trail.delete(token);
-      from = null;
-      if (path.blob === undefined && REGULAR_MODES.has(mode)) path.blob = oid;
-    }
-  } });
-  if (!hardenedStreamComplete(result) || !splitter.atRecordBoundary) return null;
-  endCommit();
-  for (const [path, { to, exact }] of trail) if (path !== to) at(to).from = { path, exact };
-  return moves;
 }
 
 /**

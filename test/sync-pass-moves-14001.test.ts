@@ -8,8 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathMoves } from '../src/core/persistence/sync-git-stream.ts';
-import { keepMovedPages, moveClaims, type MoveEvidence } from '../src/core/persistence/sync-pass-moves.ts';
+import { keepMovedPages, moveClaims, pathMoves, type MoveEvidence } from '../src/core/persistence/sync-pass-moves.ts';
 import type { ShadowPath } from '../src/core/persistence/sync-pass.ts';
 
 const file = (path: string, level: string) => ({ path, state: { level } }) as ShadowPath;

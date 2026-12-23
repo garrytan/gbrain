@@ -8,8 +8,60 @@
  * left without one, and a round that deletes no page keeps its pairs. Where one note moved and another was removed, and the
  * file fits the one by its commits and the other by its last synced bytes, nothing tells which of them moved, and the pair stays.
  */
-import type { PathMoves } from './sync-git-stream.ts';
+import { execFileBounded } from '../bounded-child-exec.ts';
+import { GIT_READ_ENV, gitChildEnv } from '../git-env.ts';
+import { HARDENED_GIT_ARGS, noLazyFetchEnv } from '../hardened-git.ts';
 import type { ShadowPath } from './sync-pass.ts';
+import { loopYield } from './sync-yield.ts';
+
+const REGULAR_MODES = new Set(['100644', '100755']);
+
+/**
+ * What a range of commits did to one path: the blob it was last given, the commits (0 is the newest) that added and removed
+ * it, and `from`, where its file was before the range as Git's renames show it commit by commit, merges aside (`exact`: with its bytes each time).
+ */
+export interface PathMoves { blob?: string; added: number[]; removed: number[]; from?: { path: string; exact: boolean } }
+
+/** Each commit's parents and raw changes with its renames, the newest first and merges against their first parent. Scoring a rename reads the two blobs; no filter, textconv or external diff runs. */
+const LOG_OPTIONS = ['-z', '--raw', '--no-abbrev', '--topo-order', '--diff-merges=first-parent', '--find-renames', '--no-relative', '--no-ext-diff', '--no-textconv', '--no-show-signature', '--format=%x1e%P'];
+const LOG_MAX_BYTES = 256 * 1024 ** 2;
+const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** What the commits `head` has and `after` has not did to `paths` (a path they left alone has no entry); null when the range was not read in full. */
+export async function pathMoves(gitRoot: string, head: string, after: string, paths: Iterable<string>, signal?: AbortSignal): Promise<Map<string, PathMoves> | null> {
+  if (!OID.test(head) || !OID.test(after)) return null;
+  const read = await execFileBounded('git', [...HARDENED_GIT_ARGS, '-C', gitRoot, 'log', ...LOG_OPTIONS, '--end-of-options', head, `^${after}`, '--'],
+    { env: gitChildEnv({ ...GIT_READ_ENV, ...noLazyFetchEnv(), LC_ALL: 'C' }), timeout: 120_000, maxBuffer: LOG_MAX_BYTES, encoding: 'buffer', ...(signal ? { signal } : {}) });
+  if (read.error) return null;
+  const wanted = new Set(paths), moves = new Map<string, PathMoves>(), step = loopYield();
+  // Where each file was at the commit being read, and the renames of that commit, which apply together at its end.
+  const trail = new Map([...wanted].map(path => [path, { to: path, exact: true }])), renames: Array<{ from: string; to: string; exact: boolean }> = [];
+  let commit = -1, merge = false;
+  const endCommit = () => {
+    const files = renames.splice(0).map(rename => ({ rename, file: trail.get(rename.to) }));
+    for (const { rename } of files) trail.delete(rename.to);
+    for (const { rename, file } of files) if (file) trail.set(rename.from, { to: file.to, exact: file.exact && rename.exact });
+  };
+  const at = (path: string) => { const known = moves.get(path) ?? { added: [], removed: [] }; if (wanted.has(path)) moves.set(path, known); return known; };
+  let start = 0;
+  const next = () => { const end = read.stdout.indexOf(0, start), token = read.stdout.toString('utf8', start, end); start = end + 1; return token; };
+  while (read.stdout.indexOf(0, start) >= 0) {
+    if (step.due()) await step.pause();
+    const text = next().replace(/^\n+/, '');
+    if (text.startsWith('\x1e')) { endCommit(); commit++; merge = text.includes(' '); }
+    if (!text.startsWith(':')) continue;
+    const [, mode = '', was = '', oid = '', status = ''] = text.slice(1).split(' '), from = status.startsWith('R') ? next() : undefined, path = next(), change = at(path);
+    if (from !== undefined) at(from).removed.push(commit);
+    if (from !== undefined && !merge) renames.push({ from, to: path, exact: was === oid });
+    if (status === 'D') change.removed.push(commit);
+    if (status === 'A' || from !== undefined) change.added.push(commit);
+    if (status === 'A' && !merge) trail.delete(path);
+    if (change.blob === undefined && REGULAR_MODES.has(mode)) change.blob = oid;
+  }
+  endCommit();
+  for (const [path, { to, exact }] of trail) if (path !== to) at(to).from = { path, exact };
+  return moves;
+}
 
 /** More files than this with the same bytes are told apart by Git's pairs alone. */
 const SAME_BYTES_MAX = 50;
