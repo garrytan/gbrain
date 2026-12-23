@@ -79,7 +79,8 @@ gbrain starts Bun so that none of them count:
 - Release binaries are compiled with `--no-compile-autoload-bunfig` and
   `--no-compile-autoload-dotenv`, and Bun ignores `tsconfig.json` in a compiled
   program. A CI guard keeps every build invocation flagged.
-- On Windows, the empty file is `NUL` instead of `/dev/null`; the rest is the same.
+- On Windows, the empty file is `C:/Windows/NUL` instead of `/dev/null`; the rest is
+  the same.
 - `env -S` needs GNU coreutils, macOS or a BSD. On Alpine Linux, install it once
   with `apk add coreutils`.
 
@@ -91,7 +92,7 @@ the files of the directory you are in, and the checks below still drop what a
 In your own scripts, start gbrain with the `gbrain` command. If a script has to
 name Bun and the file, give Bun the same flags, so it starts the same way in
 every folder and keeps every setting you made before the start (on Windows, write
-`NUL` for `/dev/null`):
+`C:/Windows/NUL` for `/dev/null`):
 
 ```bash
 bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null /path/to/gbrain/src/cli.ts stats
