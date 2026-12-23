@@ -33,7 +33,7 @@ export interface HarnessCaptureSpec {
    * `collectToolCalls: false` (the memorable-off default path) skips the
    * tool-call/result collection + join entirely — that data exists only for
    * the receipt, and the gate answer is known before the parse. */
-  parse(path: string, opts?: { maxBytes?: number; collectToolCalls?: boolean }): ParsedTranscript;
+  parse(path: string, opts?: { maxBytes?: number; collectToolCalls?: boolean; checkSkippedForLibraries?: boolean }): ParsedTranscript;
   /** Optional bounded fallback when the payload carries no usable path.
    * `opts.root` is the same TEST SEAM as confine's — production callers walk
    * the harness's pinned store. */

@@ -17,12 +17,17 @@ on:
 permissions:
   contents: read
 
+# A title or description edit, or a label other than allow-large-doc-deletion,
+# changes nothing this check reads, so it starts no job, cancels no running one
+# and reports under another name (docs/ci-event-parity.md#description-edits).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ ((github.event.action == 'edited' && !github.event.changes.base.ref.from) || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'allow-large-doc-deletion')) && format('-edit-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   doc-deletion-guard:
+    name: ${{ ((github.event.action == 'edited' && !github.event.changes.base.ref.from) || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'allow-large-doc-deletion')) && 'doc-deletion-guard (text or label edit, not run)' || 'doc-deletion-guard' }}
+    if: ${{ !((github.event.action == 'edited' && !github.event.changes.base.ref.from) || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'allow-large-doc-deletion')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
