@@ -50,6 +50,11 @@ export interface GenerationAdapter<C = unknown> {
    * them where they are and never writes one; a managed plan keeps them without members and only retires (managed-retire.ts).
    */
   publishesInPlace?: boolean;
+  /**
+   * #13265: an operator release retires or overwrites only items that still say what the ledger recorded. Every other live
+   * item, one the ledger never recorded included, stays as it is and is named in the outcome. Page kinds a person may edit.
+   */
+  releaseKeepsEdited?: boolean;
   /** Page keys locked before the ledger row, in slug order with the input guard (D7). */
   lockKeys(key: GenerationKey, itemKeys: readonly string[]): Array<{ sourceId: string; slug: string }>;
   /** The input as stored now, or null when it is gone. `context` carries an input the database does not hold (a transcript). */

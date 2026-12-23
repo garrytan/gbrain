@@ -43,7 +43,9 @@ import type {
   TranscriptAdapter,
   TranscriptMessage,
 } from './types.ts';
+import { scanOnly } from './render.ts';
 import { TRANSCRIPT_JSONL_HARD_CAP } from './types.ts';
+import { LibraryMarkTracker } from '../libraries/session-mark.ts';
 
 export const GROK_SPEC_TARGET: HostSpecTarget = {
   id: 'grok-chat-history-2026-08',
@@ -332,6 +334,7 @@ export const grokAdapter: TranscriptAdapter = {
     let typedLines = 0;
     let malformedRows = 0;
     const messages: TranscriptMessage[] = [];
+    const library = new LibraryMarkTracker();
 
     for (const line of raw.split('\n')) {
       const t = line.trim();
@@ -343,6 +346,7 @@ export const grokAdapter: TranscriptAdapter = {
         skippedLines++;
         continue;
       }
+      library.observe(entry);
       const mapped = mapGrokLine(entry);
       if (mapped.kind === 'skip') continue;
       if (mapped.kind === 'malformed') {
@@ -354,7 +358,7 @@ export const grokAdapter: TranscriptAdapter = {
         continue;
       }
       typedLines++;
-      if (mapped.kind === 'message') messages.push(mapped.message);
+      if (mapped.kind === 'message') messages.push(library.keep(mapped.message));
     }
 
     const fromPath = identityFromPath(path);
@@ -384,11 +388,12 @@ export const grokAdapter: TranscriptAdapter = {
     let sessions = 0;
     if (messages.length > 0) {
       sessions = 1;
-      yield {
+      yield scanOnly({
         meta: {
           harness: 'grok',
           sessionId,
-          title: summary.title,
+          // Grok writes the title from the conversation, so it can repeat what an excerpt said.
+          title: library.marked ? undefined : summary.title,
           cwd,
           model: summary.model,
           startedAt: startedAt || messages[0].timestamp || undefined,
@@ -400,7 +405,7 @@ export const grokAdapter: TranscriptAdapter = {
           },
         },
         messages,
-      };
+      }, library.marked ? summary.title : undefined);
     }
     const expectedEmpty = sessions === 0 && typedLines > 0 && skippedLines === 0;
     return {
