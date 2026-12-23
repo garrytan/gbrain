@@ -23,7 +23,7 @@ import { CORPUS_EXCLUDED_SUFFIX, CORPUS_UNINGESTED_RETENTION_FACTOR, corpusBackl
 import { EXCLUDE_PATTERNS_KEY } from '../src/core/cycle/conversation-exclusions.ts';
 import { readDerivedCoverageRowSql } from '../src/core/engine-sql/derived-coverage.ts';
 import { runFactsCatchUp } from '../src/core/facts/catch-up.ts';
-import { sessionGate } from '../src/core/facts/exclusions.ts';
+import { pageSendCheck, sessionGate } from '../src/core/facts/exclusions.ts';
 import { isSegmentedPage } from '../src/core/page-body/page-shape.ts';
 import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { __resetFactsQueueForTests, getFactsQueue } from '../src/core/facts/queue.ts';
@@ -109,6 +109,10 @@ for (const backend of testBackends()) {
         await put(w, 'meetings/a', 'meeting', body('therapy'));
         await backstop(w, 'meetings/a');
         expect([...new Set(w.sent)].sort()).toEqual(['medical', 'therapy']);
+        const edited = pageSendCheck(w.engine, 'default', { slug: 'meetings/a', type: 'meeting', texts: ['read before'], unchanged: () => false });
+        expect(await edited()).toBe('send'); // the check for edits belongs to the list
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["acmeword"]');
+        expect(await edited()).toBe('exclusions_unreadable');
       });
     }, 180_000);
 
@@ -593,6 +597,7 @@ for (const backend of testBackends()) {
         try {
           const w = { engine, ctx, root } as World;
           await engine.setConfig('facts.extraction_enabled', 'false');
+          await engine.setConfig(EXCLUDE_PATTERNS_KEY, '["medical"]');
           await put(w, 'meetings/a', 'meeting', body('weekly'));
           await put(w, 'meetings/x', 'meeting', body('medical'));
           expect(await record(w, 'meetings/a')).toEqual({ outcome: 'skipped_policy', reason: 'extraction_disabled' });

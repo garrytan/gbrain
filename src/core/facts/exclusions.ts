@@ -136,6 +136,7 @@ export function pageSendCheck(engine: BrainEngine, sourceId: string, captured: C
   let revision = captured.revision;
   return () => decide(captured.slug, async () => {
     const patterns = await loadConversationExclusions(engine);
+    if (patterns.length === 0) return false;
     const live = await engine.getPage(captured.slug, { sourceId, includeDeleted: true });
     const conversation = isConversationPage(captured) || (live !== null && isConversationPage(live));
     if (conversation && isExcludedConversation(captured.texts, patterns, [captured.slug, captured.title])) return true;
@@ -178,6 +179,7 @@ async function sessionFiles(file: string): Promise<string[]> {
 export function sessionSendCheck(engine: BrainEngine, file: string, read: string): FactsSendCheck {
   return () => decide(basename(file), async () => {
     const patterns = await loadConversationExclusions(engine);
+    if (patterns.length === 0) return false;
     if (isExcludedConversation([read], patterns)) return true;
     for (const path of await sessionFiles(file)) {
       const text = await readFile(path, 'utf-8').catch((err: NodeJS.ErrnoException) => { if (err.code === 'ENOENT' && path !== file) return null; throw err; });
