@@ -1,6 +1,6 @@
 import { PACK_GAPS_PREFIX } from './pack-headings.ts';
 
-/** What a pack left out: saved facts, the card of `cards` of the `names` it was asked for, newer mentions, and entities the session holds that could not be read. */
+/** What a pack left out: saved facts, the cards of `cards` of the `names` it was asked for, newer mentions, and entities the session holds that could not be read. */
 export interface PackGaps { facts: boolean; cards: number; names: number; mentions: boolean; someEntities?: true }
 
 /**

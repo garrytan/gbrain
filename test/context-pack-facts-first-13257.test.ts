@@ -108,17 +108,47 @@ for (const backend of testBackends()) describe(`context_pack facts and cards (${
     return typeof value !== 'function' ? value : (...args: unknown[]) => hit(String(key), args) ? result() : value.apply(target, args);
   } });
 
-  test('every name without a card is counted, whatever the reason', async () => {
-    const got = await pack(withReads(engine, CARD_READ, fails), { entities: ['Bob Example', 'Hidden Example', 'Nobody Example'] });
-    expect(gapsOf(got.text)).toEqual([packGapLine({ facts: false, cards: 3, names: 3, mentions: false })]);
-    const healthy = await pack(engine, { entities: ['Bob Example', 'Hidden Example', 'Nobody Example', 'bob example'] });
-    expect(gapsOf(healthy.text)).toEqual([packGapLine({ facts: false, cards: 2, names: 3, mentions: false })]);
-    // The brain's owner may see every page, so only what failed is told.
-    const owner = await assembleContextPack(engine, { sourceId: 'default', includePrivate: true, entities: ['Hidden Example', 'Nobody Example'] });
-    expect(gapsOf(owner.text)).toEqual([]);
+  test('only a name whose lookup failed or ran out of time is counted, once, and a healthy brain says nothing', async () => {
+    const names = ['Bob Example', 'Hidden Example', 'Nobody Example', 'bob example'];
+    const got = await pack(withReads(engine, CARD_READ, fails), { entities: names });
+    expect(gapsOf(got.text)).toEqual([packGapLine({ facts: false, cards: 1, names: 3, mentions: false })]);
+    const unread = await pack(withReads(engine, ['resolveAliases'], fails), { entities: names });
+    expect(gapsOf(unread.text)).toEqual([packGapLine({ facts: false, cards: 3, names: 3, mentions: false })]);
+    for (const eligibility of [undefined, { floor: 'external_untrusted' as const }, { suppressFlagged: true }]) for (const includePrivate of [false, true]) {
+      const healthy = await assembleContextPack(engine, { sourceId: 'default', untrusted: !includePrivate, includePrivate, entities: names, eligibility });
+      expect(healthy.cards!.length).toBe(includePrivate ? 2 : 1);
+      expect(gapsOf(healthy.text)).toEqual([]);
+    }
     const failed = await assembleContextPack(withReads(engine, ['readPageTrustRows'], fails), { sourceId: 'default', includePrivate: true, entities: ['Bob Example', 'Nobody Example'] });
     expect(gapsOf(failed.text)).toEqual([packGapLine({ facts: false, cards: 1, names: 2, mentions: false })]);
+    const over = await pack(engine, { entities: [...NAMES, 'Ninth Example', 'Tenth Example', 'ninth example'] });
+    expect(gapsOf(over.text)).toEqual([packGapLine({ facts: false, cards: 2, names: 10, mentions: false })]);
   }, 60_000);
+
+  test('a name whose page is kept from the reader costs the same reads as a missing one', async () => {
+    // Settings are left out: they are cached by time, so any call may or may not read one.
+    await quarantine();
+    await engine.setPageAliases('people/hidden-example', 'default', ['quiet falcon']);
+    await engine.setPageAliases('people/bob-example', 'default', ['loud falcon']);
+    const reads = async (names: string[], more: object) => {
+      const log: string[] = [];
+      const watched = new Proxy(engine, { get(target, key) {
+        const value = Reflect.get(target, key, target);
+        return typeof value !== 'function' ? value : (...args: unknown[]) => { if (key !== 'getConfig') log.push(`${String(key)} ${typeof args[0] === 'string' ? args[0] : ''}`); return value.apply(target, args); };
+      } });
+      const got = await seen(watched, names, more);
+      return { ...got, log: log.sort() };
+    };
+    const floor = { floor: 'user_confirmed' as const };
+    for (const [names, eligibility] of [
+      [['quiet falcon', 'Hidden Example', 'Ivan Example'], undefined], [['quiet falcon', 'Hidden Example', 'Ivan Example'], { suppressFlagged: true }],
+      [['quiet falcon', 'Hidden Example', 'Ivan Example', 'Bob Example', 'people/bob-example', 'loud falcon'], floor],
+    ] as const) for (const sources of [['default'], ['default', 'second']]) {
+      const missing = await reads(['Nobody Example'], { eligibility, sources });
+      expect(missing.log.length).toBeGreaterThan(3);
+      for (const name of names) expect(await reads([name], { eligibility, sources }), `${name} ${JSON.stringify(eligibility)}`).toEqual(missing);
+    }
+  }, 120_000);
 
   test('a read that fails only because a hidden page matched does not give the page away', async () => {
     await quarantine();
@@ -142,15 +172,16 @@ for (const backend of testBackends()) describe(`context_pack facts and cards (${
     await engine.setPageAliases('people/hidden-example', 'default', ['quiet falcon']);
     const slow: Array<[string, (method: string, args: unknown[]) => boolean]> = [
       ['quiet falcon', (m, a) => m === 'executeRaw' && /slug = ANY\(\$2::text\[\]\)/.test(String(a[0]))],
-      ['Bob Example', (m, a) => m === 'readPageTrustRows' && JSON.stringify(a).includes('bob')], ['Bob Example', (m, a) => m === 'getLinks' && JSON.stringify(a).includes('bob')], ['Ivan Example', (m) => m === 'searchKeyword'],
+      ['Bob Example', (m) => m === 'readPageTrustRows'], ['Bob Example', (m, a) => m === 'getLinks' && JSON.stringify(a).includes('bob')], ['Ivan Example', (m) => m === 'searchKeyword'],
     ];
     for (const [hidden, hit] of slow) for (const rest of [[], ['Nobody Else']]) {
       const ask = async (name: string) => (await seen(breakReads(hit, never), [name, ...rest], { eligibility: { floor: 'user_confirmed' }, deadlineMs: 700 })).text;
       expect(await ask(hidden), hidden).toBe(await ask('Nobody Example'));
     }
-    // With a card shown and a name left over, the newer mentions a slow hidden page kept from being read are not told either.
-    const first = (name: string) => seen(breakReads((m, a) => m === 'getLinks' && JSON.stringify(a).includes('bob'), never), ['Alice Example', name], { eligibility: { suppressFlagged: true }, deadlineMs: 1500 });
-    expect((await first('Bob Example')).text).toBe((await first('Nobody Example')).text);
+    // A slow lookup after a card is told the same way too, with the newer mentions it kept from being read.
+    const second = async (name: string) => (await seen(breakReads((m, a) => m === 'resolveAliases' && !JSON.stringify(a).includes('alice'), never), ['Alice Example', name], { deadlineMs: 1500 })).text;
+    expect(gapsOf(await second('Hidden Example'))).toEqual([packGapLine({ facts: false, cards: 1, names: 2, mentions: true })]);
+    expect(await second('Hidden Example')).toBe(await second('Nobody Example'));
     // The alias of a private page is not followed at all, so its name still gets the pages that only mention it.
     await engine.putPage('notes/quiet-falcon-report', { type: 'note', title: 'Quiet Falcon Report', compiled_truth: 'The quiet falcon report.', timeline: '' });
     await installFixtureChunks(engine, 'notes/quiet-falcon-report', [{ chunk_index: 0, chunk_text: 'The quiet falcon report.', chunk_source: 'compiled_truth' }], { sourceId: 'default' });

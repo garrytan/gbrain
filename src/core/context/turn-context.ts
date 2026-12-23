@@ -47,7 +47,7 @@ import { filterRuleMetaCardFacts, isRuleMetaFact, shouldSuppressRuleMetaInHotMem
 import { mergeDraftOnlyCorrectionsIntoTurnText, reserveDraftOnlyCorrectionBytes, resolveDraftOnlyCorrectionLines, type OwnerTurnSessionContext } from '../memory-moment/draft-only-citation.ts';
 import { collapseHotFacts } from '../facts/capture-dedup.ts';
 import { toMicroIso, type ArmStatus, type RawFactRef } from './delta-cursor.ts';
-import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread } from '../verbs/entity-card.ts';
+import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread, type OmitPage } from '../verbs/entity-card.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { PINNED_QUESTION_MARKER, QUESTION_PAGE_TYPE } from '../questions/identity.ts';
 import { isQuarantined } from '../quarantine.ts';
@@ -810,6 +810,29 @@ function fallbackCandidates(shown: ReadonlySet<string>) {
   return { candidates, pushCand };
 }
 
+/** The asked names, each once: the same name in the same sources is one lookup, one card and one count. */
+function distinctNames<T extends { name: string; sources: readonly string[] }>(names: T[]): T[] {
+  const seen = new Set<string>();
+  return names.filter((n) => {
+    const key = JSON.stringify([n.name.trim().toLowerCase(), n.sources]);
+    return !seen.has(key) && seen.add(key);
+  });
+}
+
+/**
+ * Leaves a page below the trust floor, or one agent activation suppresses, out while its name is looked up. Every name
+ * then costs the same reads whether its page is missing or kept from this caller, so what the pack says of a lookup
+ * that failed or ran out of time does not tell the two apart (#13257). Undefined when the policy leaves nothing out.
+ */
+function pageOmitter(engine: BrainEngine, policy: ReadEligibility, onSuppressed: () => void): OmitPage | undefined {
+  if (!policy.floor && !policy.suppressFlagged) return undefined;
+  return async (page) => {
+    const verdict = (await pageActivationVerdicts(engine, [page], policy, { guestMarks: false })).get(pageKey(page));
+    if (verdict?.suppressed) onSuppressed();
+    return verdict !== undefined && (verdict.suppressed || verdict.belowFloor);
+  };
+}
+
 /**
  * pack mode — session-start / post-compaction bundle for a set of standing
  * entities: entity cards + open-threads + hot facts. World-only by default;
@@ -829,10 +852,10 @@ async function assemblePack(
   const remote = opts.includePrivate !== true; // fail-closed: only explicit true widens
   const maxEntities = clampPositive(opts.maxEntities, PACK_DEFAULT_MAX_ENTITIES);
   const sources = opts.sources?.length ? opts.sources : [opts.sourceId];
-  const requested = [
+  const requested = distinctNames([
     ...(opts.entities ?? []).filter((e) => typeof e === 'string' && e.trim()).map((name) => ({ name, sources, isRef: false })),
     ...(opts.entityRefs ?? []).map((ref) => ({ name: ref.name, sources: [ref.sourceId], isRef: true })),
-  ];
+  ]);
   const entities = requested.slice(0, maxEntities);
 
   // Cards and their newer mentions are keyed by (source_id, slug): two pages sharing a slug in two sources are two entities.
@@ -853,8 +876,9 @@ async function assemblePack(
   const policy: ReadEligibility = opts.eligibility ?? await proactiveEligibility({ engine }, 'context_pack').catch(() => ({ suppressFlagged: true }));
   let packSuppressRuleMeta = false;
   let factsRead = 'pending' as 'pending' | 'ok' | 'incomplete';
-  let mentionsRead = 'pending' as 'pending' | 'done' | 'failed';
+  let mentionsDone = false;
   const unreadCards = new Set(requested);
+  const omitPage = pageOmitter(engine, policy, () => { acc.withheld++; });
   const readFacts = async () => {
     const hot = await fetchHotFacts(engine, opts, remote, policy.floor, isStrictPushPack, packSuppressRuleMeta);
     acc.facts = hot.facts;
@@ -885,7 +909,7 @@ async function assemblePack(
     const modeMs = deadlineAt !== null ? Math.max(10, Math.min(500, deadlineAt - Date.now())) : 500;
     packSuppressRuleMeta = await shouldSuppressRuleMetaInHotMemory(engine, { timeoutMs: modeMs });
     if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
-    const mentionsEnabled = isNewerMentionsEnabled(engine).then((on) => { if (!on) mentionsRead = 'done'; return on; });
+    const mentionsEnabled = isNewerMentionsEnabled(engine).then((on) => { mentionsDone = !on; return on; });
     const facts = readFacts();
     if (engine.capabilities?.has('single_owner')) await facts;
     const missed: typeof entities = [];
@@ -893,14 +917,12 @@ async function assemblePack(
       const { name, sources: nameSources, isRef } = entity;
       if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
       try {
-        const readCard = () => buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources, ...(isStrictPushPack ? { forceExcludePrivate: true } : {}) });
+        const readCard = () => buildEntityCard(engine, nameSources[0]!, name, { remote, readerRemote: opts.untrusted === true, eligibility: policy, omitQuarantined: opts.includeQuarantined !== true, sources: nameSources, suggest: false, omitPage, ...(isStrictPushPack ? { forceExcludePrivate: true } : {}) });
         const res = isStrictPushPack ? await withStrictWorldAccess(readCard) : await readCard();
         if (res.degraded?.length) packDegradedStages.push(...res.degraded);
         const admitted = res.found && res.card ? await admitCard(res) : false;
         if (!res.found && !isRef && !res.withheld && !res.degraded?.length && opts.fallbackToKeyword === true) missed.push(entity);
-        // Every name without a card counts the same for a reader who may not see every page: a hidden one, a missing one, and one that failed.
-        const shown = res.card !== undefined && acc.cards.some((c) => keyOf(c) === keyOf(res.card!));
-        if (!(admitted && res.incomplete) && (remote ? shown : !res.degraded?.length)) unreadCards.delete(entity);
+        if (!(admitted && res.incomplete) && !res.degraded?.length) unreadCards.delete(entity);
       } catch (err) { // silent-read-ok: skip a single failing entity lookup unless an engine capability refusal fires
         rethrowCapabilityRefusal(err);
         packArmFailures.push(mapErrorToCoverageFailure(err, 'entity_card_lookup'));
@@ -993,22 +1015,21 @@ async function assemblePack(
           }
         }
         candidates.sort((a, b) => a.rank - b.rank || b.score - a.score);
-        let added = 0, whole = true;
+        let added = 0;
         for (const cand of candidates) {
           if (added >= perEntityCap || acc.cards.length >= maxEntities) break;
           if (deadlineAt !== null && Date.now() >= deadlineAt) { cooperativeCutoff = true; return; }
           try {
             const readFbCard = () => buildEntityCard(engine, cand.source_id, cand.slug, {
               remote, readerRemote: opts.untrusted === true, eligibility: policy,
-              omitQuarantined: opts.includeQuarantined !== true, sources: [cand.source_id],
+              omitQuarantined: opts.includeQuarantined !== true, sources: [cand.source_id], suggest: false, omitPage,
               ...(isStrictPushPack ? { forceExcludePrivate: true } : {}),
             });
             const res = isStrictPushPack ? await withStrictWorldAccess(readFbCard) : await readFbCard();
             if (res.degraded?.length) packDegradedStages.push(...res.degraded);
             if (await admitCard(res)) {
               added++;
-              whole &&= !res.incomplete;
-              if (whole) unreadCards.delete(missed[i]!); else unreadCards.add(missed[i]!);
+              if (res.incomplete) unreadCards.add(missed[i]!);
             }
           } catch (err) { // silent-read-ok: best-effort context_pack fallback skips one unreadable candidate card
             rethrowCapabilityRefusal(err);
@@ -1030,7 +1051,7 @@ async function assemblePack(
       cost: (card) => renderNewerMentionLines(card, sources[0], opts.untrusted === true).join('\n').length + 1,
     });
     if (read === 'deadline') cooperativeCutoff = true;
-    if (read !== 'deadline') mentionsRead = read === 'complete' ? 'done' : 'failed';
+    mentionsDone = read === 'complete';
   })();
 
   const remainingMs = deadlineAt !== null ? Math.max(1, deadlineAt - Date.now()) : undefined;
@@ -1043,11 +1064,7 @@ async function assemblePack(
   const mentions = new Map(acc.mentions);
   const cards = acc.cards.map((c) => (mentions.has(keyOf(c)) ? copyRecordVisibility(c, { ...c, newer_mentions: mentions.get(keyOf(c)) }) : c));
   const facts = [...acc.facts];
-  const distinct = (names: Iterable<(typeof requested)[number]>) => new Set([...names].map((e) => JSON.stringify([e.name.trim().toLowerCase(), e.sources]))).size;
-  const unread: PackGaps = { facts: factsRead !== 'ok', cards: distinct(unreadCards), names: distinct(requested),
-    // A slow lookup of a hidden page can be why the mentions were never read, so with a name left over that is not told.
-    mentions: cards.length > 0 && (mentionsRead === 'failed' || (mentionsRead === 'pending' && !(remote && unreadCards.size > 0))),
-    ...(opts.entitiesUnread ? { someEntities: true } : {}) };
+  const unread: PackGaps = { facts: factsRead !== 'ok', cards: unreadCards.size, names: requested.length, mentions: cards.length > 0 && !mentionsDone, ...(opts.entitiesUnread ? { someEntities: true } : {}) };
   // GST-687: an entity fact reaches an untrusted reader as hot memory does (quoteFacts); a failed lookup withholds them,
   // counted in `suppressed` as recall counts its own (#8377).
   let unquotable = 0;

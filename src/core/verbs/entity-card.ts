@@ -264,7 +264,14 @@ export interface EntityCardOpts {
   variants?: boolean;
   /** Strictly exclude private pages even if search.remote_private_pages=visible is configured (push surfaces). */
   forceExcludePrivate?: boolean;
+  /** Off: a miss lists no near misses and does not search for them. */
+  suggest?: false;
+  /** Leaves out a page this answers true for, and is asked about every name, so a page left out costs the reads a missing one does. */
+  omitPage?: OmitPage;
 }
+
+/** Whether to leave out the page a name resolved to; '' stands for a name without one, and must be read just the same. */
+export type OmitPage = (page: { source_id: string; slug: string }) => Promise<boolean>;
 
 export interface CardPageRow {
   slug: string;
@@ -318,7 +325,7 @@ export async function entityLookupScope(engine: BrainEngine, sourceId: string, r
  * Candidate selection for one name: `hit` with the best page row (its
  * bounded, withdrawal-overlaid `compiled_truth` prefix included) and up to SUGGESTION_CAP runners-up; `miss` with
  * keyword near-miss suggestions; `withheld` when every match is a quarantined
- * page `omitQuarantined` leaves out (no suggestion names it).
+ * page `omitQuarantined` leaves out, or `omitPage` leaves out the best one (no suggestion names it).
  */
 export type EntityCandidates =
   | { kind: 'hit'; row: CardPageRow; runnersUp: EntitySuggestion[]; match?: EntityNameMatch }
@@ -331,7 +338,7 @@ export async function selectEntityCandidates(
   sourceId: string,
   trimmed: string,
   scope: EntityLookupScope,
-  opts: { omitQuarantined?: boolean; suggest?: boolean; variants?: boolean; degraded?: DegradedStageEntry[] } = {},
+  opts: { omitQuarantined?: boolean; suggest?: boolean; variants?: boolean; degraded?: DegradedStageEntry[]; omitPage?: OmitPage } = {},
 ): Promise<EntityCandidates> {
   const { privatePagesFilterForCaller, remoteReadFloorSql } = await import('../search/private-visibility.ts');
   // Predicate text lives ONCE (private-visibility.ts) — both card queries
@@ -399,7 +406,7 @@ export async function selectEntityCandidates(
 
   // Hydrate alias-resolved slugs that arm 2 didn't fetch.
   const missing = [...rankBySlug.keys()].filter(s => !rowBySlug.has(s));
-  if (missing.length) {
+  if (missing.length || opts.omitPage) {
     try {
       const extra = await engine.executeRaw<CardPageRow>(
         `SELECT ${CARD_ROW_COLUMNS}
@@ -431,11 +438,14 @@ export async function selectEntityCandidates(
         : 0)
       || lastTouchedMs(b.row) - lastTouchedMs(a.row));
 
+  let withheld = false;
   if (opts.omitQuarantined && candidates.some(c => isQuarantined(c.row.frontmatter))) {
     const live = candidates.filter(c => !isQuarantined(c.row.frontmatter));
-    if (live.length === 0) return { kind: 'withheld' };
+    withheld = live.length === 0;
     candidates.splice(0, candidates.length, ...live);
   }
+  if (await opts.omitPage?.({ source_id: sourceId, slug: candidates[0]?.slug ?? '' })) withheld = true;
+  if (withheld) return { kind: 'withheld' };
   if (candidates.length === 0) {
     // #7160: the name-variant arm, after every precision arm missed.
     const variants = opts.variants && await nameVariantsEnabled(engine)
@@ -486,7 +496,7 @@ export async function selectAcrossSources(
   sources: readonly string[],
   trimmed: string,
   remote: boolean,
-  opts: { omitQuarantined?: boolean; scopes?: Map<string, Promise<EntityLookupScope>>; variants?: boolean; degraded?: DegradedStageEntry[]; forceExcludePrivate?: boolean } = {},
+  opts: { omitQuarantined?: boolean; scopes?: Map<string, Promise<EntityLookupScope>>; variants?: boolean; degraded?: DegradedStageEntry[]; forceExcludePrivate?: boolean; suggest?: false; omitPage?: OmitPage } = {},
 ): Promise<{ sourceId: string; scope: EntityLookupScope; selected: EntityCandidates; anyWithheld?: true }> {
   let first: { sourceId: string; scope: EntityLookupScope; selected: EntityCandidates } | undefined;
   let firstWithheld: { sourceId: string; scope: EntityLookupScope; selected: EntityCandidates } | undefined;
@@ -495,7 +505,7 @@ export async function selectAcrossSources(
   for (const sourceId of sources) {
     if (opts.scopes && !opts.scopes.has(sourceId)) opts.scopes.set(sourceId, entityLookupScope(engine, sourceId, remote, opts.forceExcludePrivate));
     const scope = await (opts.scopes?.get(sourceId) ?? entityLookupScope(engine, sourceId, remote, opts.forceExcludePrivate));
-    const selected = await selectEntityCandidates(engine, sourceId, trimmed, scope, { omitQuarantined: opts.omitQuarantined, suggest: first === undefined, variants: opts.variants, degraded: opts.degraded });
+    const selected = await selectEntityCandidates(engine, sourceId, trimmed, scope, { omitQuarantined: opts.omitQuarantined, suggest: opts.suggest !== false && first === undefined, variants: opts.variants, degraded: opts.degraded, omitPage: opts.omitPage });
     // #7160: an exact hit in any source beats a name-variant guess, and a guess must be unique across every source read.
     if (selected.kind === 'hit' && !selected.match) return { sourceId, scope, selected };
     if (selected.kind === 'hit') variantHits.push({ sourceId, scope, selected });
@@ -525,7 +535,7 @@ export async function buildEntityCard(
   // #6723: the source with the hit owns the card; every read below uses it.
   const sources = opts.sources?.length ? opts.sources : [sourceId];
   const lookupDegraded: DegradedStageEntry[] = [];
-  const { sourceId: hitSource, scope, selected, anyWithheld } = await selectAcrossSources(engine, sources, trimmed, opts.remote, { omitQuarantined: opts.omitQuarantined, variants: opts.variants, degraded: lookupDegraded, forceExcludePrivate: opts.forceExcludePrivate });
+  const { sourceId: hitSource, scope, selected, anyWithheld } = await selectAcrossSources(engine, sources, trimmed, opts.remote, { omitQuarantined: opts.omitQuarantined, variants: opts.variants, degraded: lookupDegraded, forceExcludePrivate: opts.forceExcludePrivate, suggest: opts.suggest, omitPage: opts.omitPage });
   // A failed lookup read rides every outcome below: the caller must not read a miss (or the best of what was read) as final.
   const degraded = lookupDegraded.length ? { degraded: lookupDegraded } : {};
   const withheldFlag = anyWithheld ? { withheld: true as const } : {};
