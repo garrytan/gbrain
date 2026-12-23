@@ -5,7 +5,7 @@
  * then runs, so a command always starts from a whole set.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, type BigIntStats } from 'node:fs';
+import { chmodSync, closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { mkdirPrivate } from '../atomic-write.ts';
@@ -14,7 +14,7 @@ import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { isOpenElsewhere } from './alone.ts';
 import { ChangeConflictError, digestAt, dropFrom, dropSealed, finishChange, fromRecord, isSealedAs, locateSealed, newFiles, placeNew, recordText, removeEmpty, STORED_PATH, reachedStep, statePath, writeNewPrivateFile, writeState, type CustodyDirs } from './change.ts';
 import { EnvelopeError, isRecipient, machineKeyIdOf, openRaw, recoveryCheck, recoveryIdOf, sameHex, sealedDigest } from './envelope.ts';
-import { custodyError } from './errors.ts';
+import { custodyError, isCustodyError } from './errors.ts';
 import { holdFolder, isHolding } from './made.ts';
 import { requireStoreDisk } from './owner-only.ts';
 import { keyLeftAt, openMachineKey, writeKeyFile, type OpenKey } from './keys.ts';
@@ -152,6 +152,8 @@ export const awayFrom = (dirs: Pick<CustodyDirs, 'home'>, stamp: string): Away =
 /** The same for a name that ends in the stamp. */
 export const nameAway = (dirs: Pick<CustodyDirs, 'home'>, name: string): Away => awayFrom(dirs, name.slice(-16));
 
+function readSwitch(dirs: CustodyDirs): SwitchRecord | null { try { return JSON.parse(readFileSync(switchPath(dirs), 'utf8')) as SwitchRecord; } catch { return null; } } // silent-read-ok: finishing it says that the record can't be read
+
 /** Finishes the folder moves of `init --start-over`. Each is skipped when it was already made. Call only under the lock. */
 export function finishSwitch(dirs: CustodyDirs, detail: Record<string, unknown> = {}): void {
   if (!existsSync(switchPath(dirs))) return;
@@ -229,8 +231,20 @@ export function isState(value: unknown): value is CustodyState {
 /** Whether both keys in a record are the ones that their ids name. Otherwise nothing says which key the store uses. */
 const keysMatch = ({ recovery, machine_key: machine }: CustodyState): boolean => isRecipient(recovery.recipient) && recoveryIdOf(recovery.recipient) === recovery.recovery_id && isRecipient(machine.recipient) && machineKeyIdOf(machine.recipient) === machine.id;
 
+/** Says what a stopped `init --start-over` left. Its new keys are named, because the store needs them as soon as it is finished. */
+function unfinishedStartOver(dirs: CustodyDirs): never {
+  const record = readSwitch(dirs), building = record && join(dirs.home, record.building);
+  const next = building && existsSync(building) ? recordAt(join(building, 'state.json')) : record && existsSync(join(dirs.home, record.previous)) ? recordAt(statePath(dirs)) : null;
+  const recovery_key = next?.recovery.written_to ?? null, machine_key = next?.machine_key.path ?? null;
+  throw custodyError('custody_state_unusable', [
+    'A start-over was stopped before everything was in its new place. No credential is gone: the old store is kept whole.',
+    ...(recovery_key ? [`The new recovery key is in ${shellPath(recovery_key)}. Keep it.`] : []), ...(machine_key ? [`The new machine key is in ${shellPath(machine_key)}. Keep it.`] : []),
+  ].join(' '), { reason: 'start_over_unfinished', next: 'Run gbrain custody remove --leftover-notices. It finishes the start-over and deletes no key and no credential. Then gbrain custody doctor says how to bring the old credentials back.', detail: { recovery_key, machine_key } });
+}
+
 /** Reads the record without any key. Throws when there is no store, or when it cannot be trusted. */
 export function readState(dirs: CustodyDirs): CustodyState {
+  if (existsSync(switchPath(dirs))) return unfinishedStartOver(dirs);
   const status = storeStatus(dirs);
   if (status === 'absent') throw custodyError('custody_not_initialized', 'This gbrain home has no encrypted credential store yet.');
   if (status === 'damaged') return unusable('missing', 'The store\'s record is missing, but some of its files are still here.');
@@ -247,14 +261,25 @@ export function readState(dirs: CustodyDirs): CustodyState {
 }
 
 /** Opens the store with this machine's key and proves the recovery setting before anything relies on it. */
-export async function openStore(dirs: CustodyDirs): Promise<Session> {
-  const state = readState(dirs);
+export async function openStore(dirs: CustodyDirs): Promise<Session> { const state = readState(dirs); return { dirs, state, ...await openRecordKeys(state) }; }
+async function openRecordKeys(state: CustodyState): Promise<{ machine: OpenKey; authKey: Buffer }> {
   const machine = await openMachineKey(state.machine_key);
   let authKey: Buffer;
   try { authKey = await openRaw(Buffer.from(state.recovery.auth_key_sealed_b64, 'base64'), machine.identity, 1); }
   catch (error) { if (error instanceof EnvelopeError) return unusable('check_failed', 'The store\'s recovery setting cannot be opened with this machine\'s key.'); throw error; }
   if (!sameHex(state.recovery.check, recoveryCheck(authKey, state.recovery.recipient))) return unusable('check_failed', 'The store\'s recovery setting was changed or is damaged.');
-  return { dirs, state, machine, authKey };
+  return { machine, authKey };
+}
+/** The keys of a store that was moved aside here, as long as its machine key still opens it. Null for any other folder. */
+export async function keysOfOldStore(dirs: CustodyDirs, folder: string): Promise<{ key: OpenKey; authKey: Buffer; machine_key: string } | null> {
+  if (existsSync(switchPath(dirs)) || storeStatus(dirs) !== 'present' || !isFolder(folder)) return null;
+  const set = allOldStores(dirs).find(item => item.folders.some(path => realpathSync(path) === realpathSync(folder)));
+  const record = set ? recordAt(join(dirs.home, set.name, 'state.json')) : null;
+  if (!record || !keysMatch(record)) return null;
+  try {
+    const { machine, authKey } = await openRecordKeys(record);
+    return { key: { id: record.recovery.recovery_id, recipient: record.recovery.recipient, identity: machine.identity }, authKey, machine_key: record.machine_key.path };
+  } catch (error) { if (isCustodyError(error)) return null; throw error; }
 }
 
 /** The names of the encrypted files are the credentials' names, so only the owner may list the folder. */

@@ -1,0 +1,103 @@
+/** A start-over that is killed at any step says what happened, and every way on brings all credentials back, with and without the old recovery key. */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { cleanMachines, machine, piped, tree, type Machine } from './helpers/custody-home.ts';
+
+afterEach(cleanMachines);
+const environment = (m: Machine): Record<string, string> => Object.fromEntries(Object.entries({ ...process.env, ...m.env, NODE_ENV: undefined }).filter((item): item is [string, string] => item[1] !== undefined));
+const child = (name: string, m: Machine, args: string[], input = '') => spawnSync(process.execPath, [join(import.meta.dir, 'helpers', name), ...args], { env: environment(m), input });
+const IDS = ['one', 'two'];
+const value = (id: string): string => `synthetic value of ${id}, 0123456789`;
+async function stored(): Promise<{ m: Machine; key: string; out: string }> {
+  const m = machine(), { key } = await m.init();
+  for (const id of IDS) expect((await m.run(['put', id, '--type', 'secret_file', '--stdin'], piped(value(id)))).exit).toBe(0);
+  return { m, key, out: join(m.root, 'new.key') };
+}
+/** Every step after which the switch is recorded and not finished. */
+const STEPS = ['switch_recorded', 'switch_credential', 'switch_moved'];
+const kill = (m: Machine, at: string, out: string): void => expect(child('custody-kill-child.ts', m, [at, 'init', '--start-over', '--recovery-out', out]).signal).toBe('SIGKILL');
+const oldStore = (text: string): string => /gbrain custody restore (\S*custody\.old-[\w-]+)/.exec(text)![1]!;
+/** Restores with exactly the line that doctor prints, and reads each value. */
+async function bringBack(m: Machine, key: string | null, open: string): Promise<void> {
+  const doctor = await m.text(['doctor']), folder = oldStore(doctor.out + doctor.err), args = ['restore', folder, ...(key ? ['--recovery-key-stdin'] : [])], given = key ? piped(key) : {};
+  const plan = await m.run(args, given);
+  expect([plan.exit, plan.json.new, plan.json.unreadable, plan.json.missing]).toEqual([0, IDS, [], []]);
+  const done = await m.run([...args, '--apply', '--expect', plan.json.hash], given);
+  expect([done.exit, done.json.restored]).toEqual([0, IDS]);
+  for (const id of IDS) { expect((await m.run(['get', id, '--recovery-key-stdin', '--out', join(m.root, `out-${id}`)], piped(open))).exit).toBe(0); expect(readFileSync(join(m.root, `out-${id}`), 'utf8')).toBe(value(id)); }
+}
+const keyIn = (path: string): string => readFileSync(path, 'utf8').match(/AGE-SECRET-KEY-PQ-1[A-Z0-9]+/)![0];
+
+describe('a start-over that is killed', () => {
+  test.each(STEPS)('at %s is named with its new keys by every command that only looks, and nothing changes', async at => {
+    const { m, out } = await stored();
+    kill(m, at, out);
+    const before = tree(m.root), machineKeys = readdirSync(join(m.env.XDG_CONFIG_HOME!, 'gbrain-machine-key')).map(name => join(m.env.XDG_CONFIG_HOME!, 'gbrain-machine-key', name));
+    for (const command of ['status', 'list', 'doctor']) {
+      const done = await m.run([command]);
+      expect([command, done.exit]).toEqual([command, 1]);
+      if (command !== 'doctor') expect([done.json.reason, done.json.recovery_key, machineKeys.includes(done.json.machine_key)]).toEqual(['start_over_unfinished', out, true]);
+      const said = await m.text([command]), text = said.out + said.err;
+      expect([command, text.includes(out), text.includes('No credential is gone'), text.includes('record is missing')]).toEqual([command, true, true, false]);
+    }
+    expect(tree(m.root)).toBe(before);
+  }, 120_000);
+
+  test.each(STEPS)('at %s is finished by the printed command, and the old credentials come back with and without the old key', async at => {
+    for (const withKey of [true, false]) {
+      const { m, key, out } = await stored();
+      kill(m, at, out);
+      expect((await m.run(['remove', '--leftover-notices'])).exit).toBe(0);
+      expect((await m.run(['status'])).json.recovery_key_on_machine).toBe(true);
+      await bringBack(m, withKey ? key : null, keyIn(out));
+    }
+  }, 120_000);
+
+  test('is finished by the next command that writes, which then does its own work', async () => {
+    for (const at of STEPS) {
+      const { m, out } = await stored();
+      kill(m, at, out);
+      const said = await m.text(['put', 'three', '--type', 'secret_file', '--stdin'], piped('a third synthetic value, 0123456789'));
+      expect([at, said.exit, said.err.includes('is finished now'), existsSync(join(m.gbrain, 'custody-switch.json'))]).toEqual([at, 0, true, false]);
+      await bringBack(m, null, keyIn(out));
+      expect((await m.run(['list'])).json.credentials.map((item: { id: string }) => item.id)).toContain('three');
+    }
+  }, 120_000);
+});
+
+describe('the old recovery key is lost', () => {
+  test('a whole start-over still leaves a way back, and the credentials stay inactive until the owner accepts them', async () => {
+    const { m, out } = await stored();
+    expect((await m.run(['init', '--start-over', '--recovery-out', out])).exit).toBe(0);
+    await bringBack(m, null, keyIn(out));
+    expect((await m.run(['status'])).json).toMatchObject({ credentials: 0, unverified: 2, confirmed: false });
+  }, 60_000);
+
+  test('without the old machine key, or for a folder that was not moved aside here, the recovery key is still needed', async () => {
+    const { m, key, out } = await stored(), other = await stored();
+    const old = (await m.run(['status'])).json.machine_key.path as string;
+    expect((await m.run(['init', '--start-over', '--recovery-out', out])).exit).toBe(0);
+    rmSync(old);
+    const said = await m.text(['doctor']), doctor = said.out + said.err, folder = oldStore(doctor);
+    expect(doctor).not.toContain('or without it');
+    for (const path of [folder, other.m.gbrain]) expect((await m.run(['restore', path])).json.code).toBe('custody_recovery_key_required');
+    await bringBack(m, key, keyIn(out));
+  }, 60_000);
+
+  test('at a terminal it names rotate first and does nothing without a yes, and elsewhere it says so and goes on', async () => {
+    const { m, out } = await stored(), before = tree(m.root), asked: string[] = [];
+    const answer = (say: string) => ({ person: true, ask: async (question: string) => { asked.push(question); return say; } });
+    expect((await m.run(['init', '--start-over', '--recovery-out', out], answer('no'))).json.code).toBe('custody_owner_needed');
+    expect([asked.length, asked[0]!.includes('Run gbrain custody recovery rotate, not init --start-over'), tree(m.root)]).toEqual([1, true, before]);
+    expect((await m.run(['init', '--start-over', '--recovery-out', out], answer('yes'))).exit).toBe(0);
+    const next = await stored(), said = await next.m.text(['init', '--start-over', '--recovery-out', next.out]);
+    expect([said.exit, said.err.includes('Run gbrain custody recovery rotate, not init --start-over')]).toEqual([0, true]);
+  }, 60_000);
+});
+
+test.each(['SIGTERM', 'SIGHUP'] as const)('after %s outside a held part nothing new begins, so nothing is left', signal => {
+  const m = machine(), folder = join(m.root, 'left');
+  for (let turn = 0; turn < 5; turn++) { const done = child('custody-early-stop-child.ts', m, [signal, folder]); expect([done.status === 0, existsSync(folder)]).toEqual([false, false]); }
+});

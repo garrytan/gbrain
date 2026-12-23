@@ -202,7 +202,7 @@ export async function initStore(dirs: CustodyDirs, input: { recoveryOut: string;
 }
 
 /** How the owner gave the recovery key. Only a key typed at the prompt or piped in can confirm a saved copy. */
-export interface GivenKey { key: OpenKey; source: 'prompt' | 'pipe' | 'file'; path: string | null }
+export interface GivenKey { key: OpenKey; source: 'prompt' | 'pipe' | 'file' | /** The machine key of a store that was moved aside here. It confirms no recovery key. */ 'machine'; path: string | null }
 
 export function recordKeyFile(state: CustodyState, given: GivenKey | null): CustodyState {
   if (!given?.path || state.recovery.known_key_files.some(file => file.path === given.path && file.recovery_id === given.key.id)) return state;

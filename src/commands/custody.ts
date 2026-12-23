@@ -36,7 +36,7 @@ import { actionsOf, grantText, readPolicy } from '../core/custody/policy.ts';
 import { checkProtected, confirmRecovery } from '../core/custody/recovery.ts';
 import { resolveStored } from '../core/custody/resolver.ts';
 import { startOver } from '../core/custody/start-over.ts';
-import { allOldStores, custodyDirs, isFolder, readState, storeStatus, switchPath, withStore, withStoreLock } from '../core/custody/state.ts';
+import { allOldStores, custodyDirs, isFolder, keysOfOldStore, openStore, readState, storeStatus, switchPath, withStore, withStoreLock } from '../core/custody/state.ts';
 import { shellPath, visible } from '../core/custody/shown.ts';
 import { refuseTypedKeys } from '../core/custody/typed-key.ts';
 import { CREDENTIAL_TYPES, type CredentialType } from '../core/custody/types.ts';
@@ -186,6 +186,8 @@ function redirectedFile(): { isFile: boolean; path: string | null } {
 interface Run {
   parsed: Parsed; deps: CustodyDeps; person: boolean; key: () => Promise<GivenKey | null>; requireKey: () => Promise<GivenKey>;
   target: () => Promise<StoreTarget | null>;
+  /** Said at once and beside the answer, so it also stands when the command fails later. */
+  warn: (text: string) => void;
 }
 
 async function givenKey(parsed: Parsed, deps: CustodyDeps): Promise<GivenKey | null> {
@@ -223,7 +225,7 @@ const KEEP_KEY = 'Save the recovery key in two places away from this machine, an
 const notFound = (from: { unreadable: Array<{ file: string; reason: string }>; unreadable_total: number; missing: Array<{ kind: string; id: string; version_id: string | null }> }): string[] => [
   ...from.unreadable.map(item => `  did not open: ${visible(item.file)} (${item.reason})`), ...(from.unreadable_total > from.unreadable.length ? [`  and ${from.unreadable_total - from.unreadable.length} more that did not open`] : []), ...from.missing.map(item => `  missing: ${item.id}${item.version_id ? ` ${item.version_id}` : ''} (${item.kind.replace('_', ' ')})`),
 ];
-const movedTo = (done: object): string[] => 'previous_folders' in done ? [`The old store was moved, unchanged, to ${(done.previous_folders as string[]).map(shellPath).join(' and ')}. Automatic backup is ${(done as { auto_backup?: boolean }).auto_backup ? 'on' : 'off'}.`] : [];
+const movedTo = (done: object): string[] => 'previous_folders' in done ? [`The old store was moved, unchanged, to ${(done.previous_folders as string[]).map(shellPath).join(' and ')}. Automatic backup is ${(done as { auto_backup?: boolean }).auto_backup ? 'on' : 'off'}. To bring back what it holds, run gbrain custody doctor.`] : [];
 const LOSS_HINT = ['Back up first, and keep this until you no longer need anything in it. If the owner agrees to lose it, preview again with --accept-loss.'];
 /** The storage that the settings name now, without asking it anything. */
 const placeNow = async ({ deps }: Pick<Run, 'deps'>): Promise<{ storage: string | null; notices: Notice[] }> => {
@@ -327,6 +329,10 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     }
     if (out === null) throw invalid('init needs --recovery-out with a new file for the recovery key.', { detail: { field: 'recovery-out' } });
     if (parsed.has('recovery-key-file') || parsed.has('recovery-key-stdin')) throw invalid('init makes a new recovery key. To use one you already have, add --use-existing.', { detail: { field: 'recovery_key' } });
+    if (parsed.has('start-over') && await stillOpens(dirs)) {
+      if (run.person) await requireYes(run, `${ROTATE_INSTEAD} It keeps every credential in use. Starting over moves them all aside and begins with an empty store. Start over?`);
+      else run.warn(ROTATE_INSTEAD);
+    }
     const done = parsed.has('start-over') ? await startOver(dirs, { recoveryOut: out, machineKeyPath, rules }) : await initStore(dirs, { recoveryOut: out, machineKeyPath, rules });
     const notices = unsafePlaces(done.recovery_out!);
     return {
@@ -498,10 +504,11 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
       if (!target) throw noStorage();
       ({ bytes, recoveryId: wanted } = await readStoredBundle(target, object));
     }
-    const given = await run.requireKey();
+    const asked = await run.key(), old = asked || !folder ? null : await keysOfOldStore(dirs, folder);
+    const given: GivenKey = old ? { key: old.key, source: 'machine', path: null } : asked ?? await run.requireKey();
     const only = parsed.value('only')?.split(',').map(item => requireId(item.trim())) ?? null;
     const input: RestoreInput = {
-      bundle: folder ? await openFolder(folder, given.key) : await openBundle(bytes!, given.key, wanted), object, given, only, bundleSha256: parsed.value('bundle-sha256'),
+      bundle: folder ? await openFolder(folder, given.key, old?.authKey) : await openBundle(bytes!, given.key, wanted), object, given, only, bundleSha256: parsed.value('bundle-sha256'),
       writeFiles: parsed.value('write-files') === null ? null : resolve(parsed.value('write-files')!), machineKeyPath: parsed.value('machine-key'), rules: await rulesFor(run),
     };
     if (expect === null) {
@@ -619,6 +626,9 @@ function expected(parsed: Parsed): string | null {
 
 const rulesFor = (run: Run, needSources = true) => destinationRules(custodyDirs(), needSources ? run.deps.openEngine ?? null : null, { git: run.parsed.has('allow-git-destination'), unchecked: !needSources || run.parsed.has('allow-unchecked-destination') });
 
+const ROTATE_INSTEAD = 'Lost the recovery key, but this computer still opens your credentials? Run gbrain custody recovery rotate, not init --start-over.';
+const stillOpens = async (dirs: CustodyDirs): Promise<boolean> => { try { return (await openStore(dirs)).state.credentials.length > 0; } catch { return false; } }; // silent-read-ok: a store that does not open is what starting over is for
+
 async function requireYes(run: Run, question: string): Promise<void> {
   const answer = await (run.deps.ask ?? (prompt => promptLineStderr(prompt)))(`${shown(question)} Type yes: `);
   if (answer?.trim().toLowerCase() !== 'yes') throw custodyError('custody_owner_needed', 'The owner did not say yes.');
@@ -648,6 +658,13 @@ async function withKeyWhenNeeded<T>(run: Run, input: AcceptInput, work: () => Pr
 
 /** These change nothing at all, a preview included, so they leave the records of what a killed command left as they are. Every other command first drops those of things that are gone. */
 const onlyLooks = ({ command, has }: Parsed): boolean => ['list', 'status', 'doctor'].includes(command) || command === 'backup' && has('list') || ['restore', 'accept', 'remove'].includes(command) && !has('apply');
+/** Every command that may write first finishes a start-over that was stopped, so none meets a store that is half moved. */
+async function finishStartOver(run: Run): Promise<void> {
+  const dirs = custodyDirs();
+  if (!existsSync(switchPath(dirs))) return;
+  await withStoreLock(dirs, async () => {});
+  run.warn('A start-over that was stopped is finished now, and the store in use is the new, empty one. No credential is gone. gbrain custody doctor says how to bring the old ones back.');
+}
 /** Every command names what stopped commands left, unless its own answer already does. */
 async function leftNotices(said: readonly Notice[] = []): Promise<Notice[]> {
   const dirs = custodyDirs(), left = readableLeft(dirs);
@@ -672,7 +689,7 @@ export async function runCustody(args: string[], deps: CustodyDeps = {}): Promis
       const person = deps.person ?? personAtTerminal();
       const key = async () => givenKey(parsed, deps);
       const run: Run = {
-        parsed, deps, person, key, target: async () => deps.target !== undefined ? deps.target : configuredTarget(),
+        parsed, deps, person, key, warn: text => err(`! ${shown(text)}\n`), target: async () => deps.target !== undefined ? deps.target : configuredTarget(),
         requireKey: async () => {
           const given = await key();
           if (given) return given;
@@ -681,7 +698,7 @@ export async function runCustody(args: string[], deps: CustodyDeps = {}): Promis
           return typed ? { key: await parseRecoveryKey(typed), source: 'prompt', path: null } : keyRequired();
         },
       };
-      if (!onlyLooks(parsed)) await settleOutputs(custodyDirs());
+      if (!onlyLooks(parsed)) { await finishStartOver(run); await settleOutputs(custodyDirs()); }
       const reply = await HANDLERS[parsed.command]!(run);
       exit = reply.exit ?? 0;
       const left = await leftNotices(reply.result.notices);
@@ -692,7 +709,7 @@ export async function runCustody(args: string[], deps: CustodyDeps = {}): Promis
   } catch (caught) {
     if (caught instanceof StoppedError) {
       const left = await leftNotices();
-      err(`${shown([left.length > 0 ? 'Stopped. The file was not written.' : 'Stopped. The file was not written, and nothing readable of it is left.', ...say(left)].join('\n'))}\n`);
+      err(`${shown([caught.early ? 'Stopped.' : left.length > 0 ? 'Stopped. The file was not written.' : 'Stopped. The file was not written, and nothing readable of it is left.', ...say(left)].join('\n'))}\n`);
     }
     else {
       const failure = custodyFailure(caught);
