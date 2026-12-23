@@ -53,6 +53,27 @@ test('while gbrain serve holds the brain', async () => {
   } finally { server.kill('SIGKILL'); await new Promise(done => server.exitCode !== null || server.signalCode ? done(null) : server.once('exit', done)); }
 }, 120_000);
 
+test('while a process that cannot be asked holds it, only the owner can go on', async () => {
+  const engine = new PGLiteEngine();
+  await engine.connect({ engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') });
+  try {
+    for (const result of tryDestinations('held')) expect(result).toMatchObject({ exit: 2, made: false });
+    expect(tryDestinations('allowed', ['--allow-unchecked-destination'])[2]).toMatchObject({ exit: 0, made: true });
+  } finally { await engine.disconnect(); }
+}, 180_000);
+
+test('on a machine whose brain is on a server, where there is no source to check', () => {
+  const thin = join(root, 'thin'); mkdirSync(join(thin, '.gbrain'), { recursive: true });
+  writeFileSync(join(thin, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', remote_mcp: { mcp_url: 'http://127.0.0.1:9/mcp', issuer_url: 'http://127.0.0.1:9', oauth_client_id: 'synthetic' } }));
+  const run = (...args: string[]) => spawnSync(process.execPath, ['--no-env-file', CLI, 'custody', ...args, '--json'], { env: { ...env(), GBRAIN_HOME: thin }, cwd: root, input: 'synthetic' });
+  const file = join(root, 'thin.key');
+  for (const args of [['init', '--recovery-out', file, '--machine-key', join(root, 'thin-machine.key')], ['put', 'one', '--type', 'secret_file', '--stdin'], ['auto-backup', 'off'], ['status']]) {
+    const done = run(...args);
+    expect([args[0], done.status, `${done.stdout}${done.stderr}`.match(/custody_destination_unsafe|refused/)]).toEqual([args[0], 0, null]);
+  }
+  expect(existsSync(file)).toBe(true);
+}, 120_000);
+
 test('a running stdio server lists a credential while the policy grants it, and gbrain call follows the same policy', async () => {
   expect(cli('custody', 'init', '--recovery-out', join(root, 'grants.key'), '--machine-key', join(root, 'grants-machine.key')).exit).toBe(0);
   const stored = spawnSync(process.execPath, ['--no-env-file', CLI, 'custody', 'put', 'granted', '--type', 'secret_file', '--stdin', '--source', join(root, 'native')], { env: env(), cwd: root, input: 'synthetic value for the server' });
@@ -86,24 +107,3 @@ test('a running stdio server lists a credential while the policy grants it, and 
   for (const name of ['credentials-list', 'credentials_list']) { const done = cli(name); expect([name, done.exit === 0, /unknown command/i.test(done.out)]).toEqual([name, false, true]); }
   for (const left of [policy, join(home, '.gbrain', 'custody'), join(home, '.gbrain', 'creds')]) rmSync(left, { recursive: true });
 }, 180_000);
-
-test('while a process that cannot be asked holds it, only the owner can go on', async () => {
-  const engine = new PGLiteEngine();
-  await engine.connect({ engine: 'pglite', database_path: join(home, '.gbrain', 'brain.pglite') });
-  try {
-    for (const result of tryDestinations('held')) expect(result).toMatchObject({ exit: 2, made: false });
-    expect(tryDestinations('allowed', ['--allow-unchecked-destination'])[2]).toMatchObject({ exit: 0, made: true });
-  } finally { await engine.disconnect(); }
-}, 180_000);
-
-test('on a machine whose brain is on a server, where there is no source to check', () => {
-  const thin = join(root, 'thin'); mkdirSync(join(thin, '.gbrain'), { recursive: true });
-  writeFileSync(join(thin, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres', remote_mcp: { mcp_url: 'http://127.0.0.1:9/mcp', issuer_url: 'http://127.0.0.1:9', oauth_client_id: 'synthetic' } }));
-  const run = (...args: string[]) => spawnSync(process.execPath, ['--no-env-file', CLI, 'custody', ...args, '--json'], { env: { ...env(), GBRAIN_HOME: thin }, cwd: root, input: 'synthetic' });
-  const file = join(root, 'thin.key');
-  for (const args of [['init', '--recovery-out', file, '--machine-key', join(root, 'thin-machine.key')], ['put', 'one', '--type', 'secret_file', '--stdin'], ['auto-backup', 'off'], ['status']]) {
-    const done = run(...args);
-    expect([args[0], done.status, `${done.stdout}${done.stderr}`.match(/custody_destination_unsafe|refused/)]).toEqual([args[0], 0, null]);
-  }
-  expect(existsSync(file)).toBe(true);
-}, 120_000);
