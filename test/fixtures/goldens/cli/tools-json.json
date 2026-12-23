@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366131,
-    "stdoutSha256": "787284eb9e82568b28533d295a545c03c660df38ab7da79f0e91f919fc15874a",
+    "stdoutBytes": 366178,
+    "stdoutSha256": "c1e8dd82245b40dd0abdced3e012db80babe19d7add679a348b04e10e471e521",
     "toolNames": [
       "remember",
       "entity",
@@ -9402,7 +9402,7 @@
               "type": "boolean"
             },
             "mode": {
-              "description": "inherit | off | salient | all.",
+              "description": "inherit (salient unless the operator set another mode) | off | salient | all.",
               "enum": [
                 "inherit",
                 "off",

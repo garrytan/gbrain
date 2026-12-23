@@ -8665,7 +8665,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "salient",
           "all"
         ],
-        "description": "inherit | off | salient | all."
+        "description": "inherit (salient unless the operator set another mode) | off | salient | all."
       },
       "dry_run": {
         "type": "boolean",
