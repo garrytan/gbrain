@@ -1,5 +1,6 @@
 import type { BrainEngine } from '../core/engine.ts';
 import { isValidSourceId, ALL_SOURCES } from '../core/source-id.ts';
+import { resolveSourceForRepoPath } from '../core/source-resolver.ts';
 import { isEngineDegraded } from '../core/degraded-marker.ts';
 import { opError } from '../core/ops/contract.ts';
 import { readFix } from '../core/ops/op-fix.ts';
@@ -70,18 +71,22 @@ export async function assertStdioSourceBindable(
 }
 
 /**
- * #13509: what still answers while the source a setting names is gone: who the caller is, what the brain holds, how it is
- * doing, and what became of a save. An agent needs these to help its user choose a source. They read and save no notes.
+ * #13509: what still answers while the source a setting names is gone. An agent needs these to help its user choose a source:
+ * who the caller is, what the brain holds, how it is doing, what became of a save. An upload keeps the source it began with.
  */
 const SOURCE_FREE_TOOLS: ReadonlySet<string> = new Set([
   'whoami', 'capabilities', 'request_tools', 'sources_list', 'sources_status', 'sources_inspect', 'sources_resolve_path', 'sources_add', 'sources_remove',
   'run_doctor', 'get_health', 'get_brain_health', 'get_status_snapshot', 'get_write_request',
+  'upload_page_part', 'get_page_upload', 'commit_page_upload', 'abort_page_upload',
 ]);
 
 /** False when the call itself names the source it means. "Every source" doesn't: this server would search only `default`. */
-export function needsBoundSource(tool: string, params: Record<string, unknown> | undefined): boolean {
+export async function needsBoundSource(engine: BrainEngine, tool: string, params: Record<string, unknown> | undefined): Promise<boolean> {
   if (SOURCE_FREE_TOOLS.has(tool)) return false;
   const scope = params?.scope as { source?: unknown } | null | undefined;
-  const named = (value: unknown) => typeof value === 'string' && value.trim() !== '' && value !== ALL_SOURCES;
-  return !(named(params?.source_id) || Array.isArray(params?.source_ids) && params.source_ids.some(named) || typeof scope === 'object' && named(scope?.source));
+  const named = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '' && value !== ALL_SOURCES;
+  if (named(params?.source_id) || Array.isArray(params?.source_ids) && params.source_ids.some(named) || typeof scope === 'object' && named(scope?.source)) return false;
+  // The folder names the source here; one that names an unavailable source gets the handler's own error.
+  if (tool === 'sync_brain' && named(params?.repo)) return (await resolveSourceForRepoPath(engine, params.repo).catch(() => undefined)) === null;
+  return true;
 }

@@ -1281,7 +1281,7 @@ async function dispatchResolvedCall(
   // F5: an owner-only op is never listed on MCP; a call gets the exact CLI command.
   if (op.cliOnly && opts.remote !== false) return errorResult(cliOnlyRefusal(op), opts, { op: name });
 
-  if (opts.sourceRefusal && needsBoundSource(name, params)) { logVerb(false); return errorResult(opts.sourceRefusal, opts, { op: name }); }
+  if (opts.sourceRefusal && await needsBoundSource(engine, name, params)) { logVerb(false); return errorResult(opts.sourceRefusal, opts, { op: name }); }
 
   // --source-guard (plugin lanes): fail-closed write routing. A user-global
   // plugin serve has no per-workspace source binding, so an ambient-tier

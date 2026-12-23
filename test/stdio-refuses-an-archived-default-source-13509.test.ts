@@ -5,6 +5,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -100,6 +101,29 @@ for (const kind of testBackends()) describe(`stdio MCP refuses an archived defau
     expect((await call('whoami')).error).toBe(false);
     expect((await call('sources_list')).body.sources.map((source: { id: string }) => source.id)).toContain('default');
     expect((await call('list_pages', { source_id: 'default' })).error).toBe(false);
+  });
+
+  test('sync_brain works in the folder of an active source, and is refused in a folder of none', async () => {
+    const other = `other-${run}`, folder = join(home, other);
+    mkdirSync(folder);
+    writeFileSync(join(folder, 'plan.md'), '# Plan\n\nShip in spring.\n');
+    for (const args of [['init', '-q'], ['add', '-A'], ['-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'notes']]) spawnSync('git', args, { cwd: folder });
+    await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', [other, folder]);
+    await softDeleteSource(engine, notes);
+    const { error, body } = await call('sync_brain', { repo: folder, no_pull: true, no_embed: true });
+    expect({ error, code: body.code }).toEqual({ error: false, code: undefined });
+    expect((await engine.getPage('plan', { sourceId: other }))?.title).toBe('Plan');
+    expect((await call('sync_brain', { repo: cwd, no_pull: true, no_embed: true })).body.code).toBe('unknown_source');
+    await softDeleteSource(engine, other);
+  });
+
+  test('an upload that named its source when it began can be finished', async () => {
+    await softDeleteSource(engine, notes);
+    const text = '# Plan\n\nShip in spring.\n', sha = createHash('sha256').update(text).digest('hex'), slug = `uploads/plan-${run}`;
+    const { body: { upload_id } } = await call('begin_page_upload', { slug, mode: 'create', source_id: 'default', total_bytes: text.length, sha256: sha, request_id: randomUUID() });
+    expect((await call('upload_page_part', { upload_id, part: 0, text, part_sha256: sha })).error).toBe(false);
+    expect((await call('commit_page_upload', { upload_id })).error).toBe(false);
+    expect((await engine.getPage(slug, { sourceId: 'default' }))?.title).toBe('Plan');
   });
 
   test('restoring the source, or clearing the setting, ends the refusal without a restart', async () => {
