@@ -2,7 +2,7 @@
  * The one way to change part of a file the user also edits (a resolver, AGENTS.md, a bootstrap script): read it exactly or
  * refuse, then replace it in one step, and only when it still holds what was read.
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { atomicWriteTextFile } from './bootstrap/atomic-write.ts';
 import { lossyRewriteRefusal } from './lossy-rewrite.ts';
 
@@ -22,6 +22,7 @@ export function openUserFile(path: string): UserFile {
   return {
     text: before?.toString('utf8') ?? '',
     write(next, backupPath) {
+      if (before) accessSync(path, constants.W_OK); // the rename below would also replace a file made read-only
       if (backupPath && before) writeFileSync(backupPath, before);
       atomicWriteTextFile(path, next, { freshMode: 0o644, beforeReplace: () => {
         const now = read();

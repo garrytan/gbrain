@@ -52,6 +52,7 @@ import {
   updateCompiledCoreRecord,
   type CompiledViewRecord,
   type CompiledViewRenderedRef,
+  compiledHeaderInfo,
 } from '../core/context/compiled-core.ts';
 import {
   blockContentSha256,
@@ -214,13 +215,15 @@ export function defaultOutPath(target: CompileTarget, cwd: string): string {
   }
 }
 
-/** True when `text` is the output recorded as `sha256` with something appended to it. */
-function textAddedAfter(text: string, sha256: string | null | undefined): boolean {
-  if (!sha256 || blockContentSha256(text) === sha256) return false;
-  for (let end = text.indexOf('\n') + 1; end > 0; end = text.indexOf('\n', end) + 1) {
-    if (blockContentSha256(text.slice(0, end)) === sha256) return text.slice(end).trim() !== '';
+/** Throws for a whole-file target whose file holds text gbrain did not write there: a file of the user's, or gbrain's own that was edited since. */
+function refuseUserText(path: string, target: CompileTarget, text: string, record: CompiledViewRecord | null): void {
+  if (SPLICE_TARGETS.has(target) || !text.trim()) return;
+  const why = !compiledHeaderInfo(text.trimStart()) ? 'was not written by gbrain compile-context'
+    : record?.block_sha256 && blockContentSha256(text) !== record.block_sha256 ? 'was changed after gbrain compile-context wrote it' : null;
+  if (why) {
+    throw new Error(`${path} ${why}, so it was left unchanged: --target ${target} replaces the whole file. ` +
+      `Move your own text to another file and delete this one, pass another path with --out, or use --target codex, which only keeps its own block in the file.`);
   }
-  return false;
 }
 
 /** Removes the managed block from a splice target, leaving the user's own text; damaged markers throw. */
@@ -480,6 +483,15 @@ export async function runCompileContext(
     const outPath = flags.out !== undefined ? resolve(cwd, flags.out) : defaultOutPath(flags.target, cwd);
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
     const absOutPath = resolve(cwd, outPath);
+    const priorRecord = !flags.stdout
+      ? (() => {
+        const state = readCompiledViewsState();
+        return state.ok ? (state.files.find(r => r.path === absOutPath) ?? null) : null;
+      })()
+      : null;
+    // Before anything is written, .git/info/exclude included.
+    if (!flags.stdout && !flags.check) refuseUserText(outPath, flags.target, openUserFile(outPath).text, priorRecord);
+
     // Core reaches every session that loads this file, so it never goes into a shared (git-tracked) file.
     // --check is strictly read-only and never edits .git/info/exclude.
     if ((flags.includeCore || flags.includeRules) && !flags.stdout) {
@@ -490,13 +502,6 @@ export async function runCompileContext(
         return EXIT_ERROR;
       }
     }
-
-    const priorRecord = !flags.stdout
-      ? (() => {
-        const state = readCompiledViewsState();
-        return state.ok ? (state.files.find(r => r.path === absOutPath) ?? null) : null;
-      })()
-      : null;
 
     const existingForCheck = flags.check && !flags.stdout && existsSync(outPath) ? readFileSync(outPath, 'utf-8') : null;
 
@@ -622,15 +627,7 @@ export async function runCompileContext(
       process.stdout.write(flags.json ? `${JSON.stringify(envelope({}))}\n` : `compile-context: removed core memory from ${outPath}\n`);
       return EXIT_OK;
     }
-    // The other targets own their whole file, so text gbrain did not write there would be lost.
-    if (!SPLICE_TARGETS.has(flags.target) && existingForWrite.trim()) {
-      const foreign = !compiledHeaderInfo(existingForWrite.trimStart()) ? 'was not written by gbrain compile-context'
-        : textAddedAfter(existingForWrite, priorRecord?.block_sha256) ? 'has text of your own after what gbrain compile-context wrote' : null;
-      if (foreign) {
-        throw new Error(`${outPath} ${foreign}, so it was left unchanged: --target ${flags.target} replaces the whole file. ` +
-          `Move your text to another file, pass another path with --out, or use --target codex, which only keeps its own block in the file.`);
-      }
-    }
+    refuseUserText(outPath, flags.target, existingForWrite, priorRecord);
     const fileText =
       SPLICE_TARGETS.has(flags.target) ? spliceCompiledBlock(existingForWrite, text) : text;
     outFile.write(fileText);

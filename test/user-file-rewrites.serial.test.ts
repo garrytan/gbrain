@@ -344,6 +344,25 @@ describe('the skill resolver and AGENTS.md', () => {
     expect(readdirSync(w).filter((name) => name.includes('.tmp-'))).toEqual([]);
   });
 
+  test('a read-only file is not replaced', () => {
+    if (process.getuid?.() === 0) return; // root ignores modes
+    const { w, path } = workspace(RULES);
+    chmodSync(path, 0o444);
+    expect(patchManagedDurabilityBlock(w, 'default', false).status).toBe('needs_attention');
+    same(path, RULES);
+    expect(fs.statSync(path).mode & 0o777).toBe(0o444);
+  });
+
+  test('a file rewritten by root stays the user\'s', () => {
+    const { path } = workspace(RULES), { uid, gid } = fs.statSync(path), chown = spyOn(fs, 'chownSync').mockImplementation(() => {});
+    spies.push(chown, spyOn(process, 'getuid' as never).mockImplementation((() => 0) as never), spyOn(fs, 'statSync').mockImplementation((() => ({ uid: uid || 1000, gid, mode: 0o600 })) as never));
+    openUserFile(path).write('gbrain\n');
+    const calls = [...chown.mock.calls];
+    while (spies.length) spies.pop()!.mockRestore();
+    expect(calls.map(([target, ...ids]) => [String(target).startsWith(`${path}.tmp-`), ...ids])).toEqual([[true, uid || 1000, gid]]);
+    same(path, 'gbrain\n');
+  });
+
   test('gbrain skillpack migrate-fence keeps the rows after a broken "Installed by gbrain" reminder', () => {
     const rest = `<!-- Installed by gbrain 0.5\n${ROW}<!-- my note -->\n`;
     const { w, path } = workspace(`${RULES}<!-- gbrain:skillpack:begin -->\n${rest}<!-- gbrain:skillpack:end -->\n`);
@@ -378,7 +397,7 @@ describe('gbrain compile-context', () => {
     }, 60_000);
   }
 
-  test('a CLAUDE.md with the codex block, or with a note after gbrain\'s own output, is not replaced', async () => {
+  test('a CLAUDE.md with the codex block, or gbrain\'s own output that the user changed, is not replaced', async () => {
     const cwd = tempDir('gbrain-user-compile-'), path = join(cwd, 'CLAUDE.md'), whole = ['--target', 'claude-code', '--out', 'CLAUDE.md'];
     expect((await compile(cwd, '--target', 'codex', '--out', 'CLAUDE.md')).code).toBe(0);
     const block = readFileSync(path, 'utf8') + NOTES;
@@ -388,12 +407,26 @@ describe('gbrain compile-context', () => {
     expect(r.text).toContain('was not written by gbrain compile-context');
     rmSync(path);
     expect((await compile(cwd, ...whole)).code).toBe(0);
-    const added = readFileSync(path, 'utf8') + NOTES;
-    put(path, added);
-    const again = await compile(cwd, ...whole);
-    same(path, added);
-    expect(again.code).toBe(2);
-    expect(again.text).toContain('has text of your own after what gbrain compile-context wrote');
+    const own = readFileSync(path, 'utf8'), second = own.indexOf('\n') + 1;
+    for (const edited of [own + NOTES, own.slice(0, second) + NOTES + own.slice(second)]) {
+      put(path, edited);
+      const again = await compile(cwd, ...whole);
+      same(path, edited);
+      expect(again.code).toBe(2);
+      expect(again.text).toContain('was changed after gbrain compile-context wrote it');
+    }
+    put(path, own);
+    expect((await compile(cwd, ...whole)).code).toBe(0);
+  }, 60_000);
+
+  test('hermes --include-core refuses a .hermes.md the user wrote before it hides the file from Git', async () => {
+    const cwd = tempDir('gbrain-user-compile-'), exclude = join(cwd, '.git', 'info', 'exclude');
+    expect(Bun.spawnSync(['git', 'init', '-q', cwd]).exitCode).toBe(0);
+    put(join(cwd, '.hermes.md'), NOTES);
+    const before = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
+    expect((await compile(cwd, '--target', 'hermes', '--include-core')).code).toBe(2);
+    expect(existsSync(exclude) ? readFileSync(exclude, 'utf8') : '').toBe(before);
+    same(join(cwd, '.hermes.md'), NOTES);
   }, 60_000);
 
   test('codex refuses AGENTS.md whose first end marker has a space after it', async () => {

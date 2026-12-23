@@ -5,7 +5,7 @@
  * (`resolveAutopilotJob`) and by the wrapper path each definition runs. Split
  * out of src/commands/autopilot.ts, which installs, uninstalls and reports.
  */
-import { existsSync, readFileSync, unlinkSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
 import { dirname, join, resolve as resolvePath } from 'path';
 import { execSync } from '../../core/spawn.ts';
 import {
@@ -15,6 +15,7 @@ import {
   type AutopilotJob,
 } from '../../core/autopilot-paths.ts';
 import { errorFor } from '../../core/errors.ts';
+import { assertCrontabUnchanged } from '../../core/user-crontab.ts';
 import { openUserFile } from '../../core/user-file.ts';
 import type { InstallTarget } from '../autopilot.ts';
 
@@ -68,6 +69,18 @@ export function cronLineBelongsToBrain(line: string, job: AutopilotJob): boolean
   const wrapper = scriptWrapperPath(line);
   if (!wrapper) return job.kind === 'default';
   return autopilotWrapperOwner(wrapper, job.homeDir).owner === 'own';
+}
+
+/** Replaces the crontab that read `before`; throws, changing nothing, when it holds something else by now. */
+export function replaceCrontab(brainHome: string, before: string, next: string): void {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- brainHome is configDir() of the local operator's own brain
+  const tmpFile = join(brainHome, 'crontab.tmp');
+  mkdirSync(brainHome, { recursive: true });
+  writeFileSync(tmpFile, next);
+  try {
+    assertCrontabUnchanged(before);
+    execSync(`crontab ${shellQuote(tmpFile)}`, { stdio: 'pipe', env: process.env });
+  } finally { try { unlinkSync(tmpFile); } catch { /* best-effort */ } }
 }
 
 /** `GBRAIN_HOME=<parent> gbrain autopilot <verb>` for the brain whose home is `brainHome`. */

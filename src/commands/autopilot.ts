@@ -26,7 +26,7 @@ import { readAutopilotStatusHeartbeat } from '../core/autopilot-heartbeat.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { join, dirname, isAbsolute, resolve as resolvePath } from 'path';
 import { execSync } from '../core/spawn.ts';
-import { assertCrontabUnchanged, crontabLines, readUserCrontab } from '../core/user-crontab.ts';
+import { crontabLines, readUserCrontab } from '../core/user-crontab.ts';
 import { openUserFile } from '../core/user-file.ts';
 import { defaultRelaunchDeps, relaunchAfterSwap, type RelaunchDeps } from './autopilot/relaunch.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -89,6 +89,7 @@ import {
   plistWrapperPath,
   readIfExists,
   refuseForeignJob,
+  replaceCrontab,
   replaceLegacySharedJob,
   scriptWrapperPath,
   shellQuote,
@@ -1317,15 +1318,7 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
       console.log('  The next cron tick relaunches it with the refreshed wrapper and env file.');
       return;
     }
-    // Use a temp file instead of echo pipe to avoid shell escaping issues (#1)
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- homeDir is configDir() of the local operator's own brain
-    const tmpFile = join(job.homeDir, 'crontab.tmp');
-    mkdirSync(job.homeDir, { recursive: true });
-    writeFileSync(tmpFile, [...crontabLines(existing), cronLine, ''].join('\n'));
-    try {
-      assertCrontabUnchanged(table);
-      execSync(`crontab '${tmpFile.replace(/'/g, "'\\''")}'`, { stdio: 'pipe', env: process.env });
-    } finally { try { unlinkSync(tmpFile); } catch { /* best-effort */ } }
+    replaceCrontab(job.homeDir, table, [...crontabLines(existing), cronLine, ''].join('\n'));
     console.log('Installed crontab entry for gbrain autopilot (every 5 minutes)');
     console.log('  Uninstall: gbrain autopilot --uninstall');
   } catch (e: unknown) {
@@ -1447,13 +1440,7 @@ export function uninstallDaemon() {
     const lines = existing.split('\n');
     const filtered = lines.filter(l => !cronLineBelongsToBrain(l, job));
     if (filtered.length !== lines.length) {
-      const tmpFile = join(job.homeDir, 'crontab.tmp');
-      mkdirSync(job.homeDir, { recursive: true });
-      writeFileSync(tmpFile, filtered.join('\n'));
-      try {
-        assertCrontabUnchanged(existing);
-        execSync(`crontab '${tmpFile.replace(/'/g, "'\\''")}'`, { stdio: 'pipe', env: process.env });
-      } finally { try { unlinkSync(tmpFile); } catch { /* best-effort */ } }
+      replaceCrontab(job.homeDir, existing, filtered.join('\n'));
       console.log('Removed crontab entry for gbrain autopilot');
       removed++;
     }

@@ -22,6 +22,7 @@
 import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
+  chownSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -78,6 +79,8 @@ export function atomicWriteTextFile(
   assertNotLossyRewrite(target, text);
   mkdirSync(dirname(target), { recursive: true });
   let mode: number | undefined;
+  // Root rewriting someone's file must not take it from them.
+  const owner = process.getuid?.() === 0 ? statSync(target, { throwIfNoEntry: false }) : undefined;
   if (opts?.forceMode !== undefined) {
     mode = opts.forceMode;
   } else {
@@ -93,6 +96,7 @@ export function atomicWriteTextFile(
   // user's config — unlink it best-effort and rethrow the original error.
   try {
     writeFileSync(tmp, text, { encoding: 'utf8', ...(mode !== undefined ? { mode } : {}) });
+    if (owner && owner.uid !== 0) chownSync(tmp, owner.uid, owner.gid);
     if (mode !== undefined) chmodSync(tmp, mode);
     opts?.beforeReplace?.();
     renameSync(tmp, target);
