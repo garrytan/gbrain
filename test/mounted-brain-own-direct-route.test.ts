@@ -16,9 +16,11 @@ import { runImport } from '../src/commands/import.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { BrainRegistry, type MountEntry } from '../src/core/brain-registry.ts';
 import { loadConfig, loadConfigFileOnly, toEngineConfig } from '../src/core/config.ts';
+import { connectWithRetry } from '../src/core/db.ts';
 import { persistenceConfigForBrain } from '../src/core/persistence/local-client.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
+import { connectWorkersOf } from '../src/core/postgres-engine/worker-database.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -118,6 +120,12 @@ describe.skipIf(!process.env.DATABASE_URL)('a mounted Postgres brain beside a ho
         const engine = (await registry.getBrain('team')).engine as PostgresEngine;
         expect(await engine.executeRawDirect(where)).toEqual([{ db: teamDatabase }]);
         expect(await engine.transactionDirect((tx) => tx.executeRaw(where))).toEqual([{ db: teamDatabase }]);
+
+        const worker = new PostgresEngine();
+        try {
+          await connectWorkersOf(engine, connectWithRetry)(worker, { database_url: team.databaseUrl, poolSize: 1 });
+          expect(await worker.executeRawDirect(where)).toEqual([{ db: teamDatabase }]);
+        } finally { await worker.disconnect(); }
       } finally { await registry.disconnectAll(); }
 
       for (const pool of [{ poolSize: 1 }, {}]) {
