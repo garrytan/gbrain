@@ -29,5 +29,6 @@ describe('the text of an article page', () => {
       expect(await article('', Buffer.from(TEXT), type)).toBe(TEXT);
       expect(await article('', Buffer.concat([Buffer.from('Reunión en León '), Buffer.from([0xff]), Buffer.from(' y café')]), type)).toBe('Reunión en León \ufffd y café');
     }
+    for (const type of ['text/html; charset=utf-8', 'text/html']) expect(await article('', Buffer.from('Status: \ufffd'), type)).toBe('Status: \ufffd');
   });
 });

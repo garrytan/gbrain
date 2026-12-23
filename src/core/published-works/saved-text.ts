@@ -15,7 +15,9 @@ import { extractProviderTranscript, hasOwnerTranscriptFence, stripOwnerTranscrip
 import { PUBLISHED_WORKS_KIND, type NormalizedWorkItem, type TranscriptStatus, type WorkRecord } from './types.ts';
 
 /** `WorkRecord.text_hash` of a page gbrain wrote back with somebody's edit in it (a transcript attached, a role confirmed). */
-export const EDITED_TEXT = 'edited';
+const EDITED_TEXT = 'edited';
+/** The same for a page of an earlier gbrain that nothing shows to be edited or not. */
+const UNKNOWN_TEXT = 'unknown';
 
 /** A body without the parts every rewrite carries over by itself. */
 const ownText = (body: string): string => stripFenceSections(stripOwnerTranscriptBlock(body));
@@ -68,10 +70,32 @@ function splitArticle(own: string, hasCaptions: boolean): { article: string; tra
 const savedDescription = (saved: SavedWorkPage): string | null =>
   /^## Description[ \t]*\n([\s\S]*)$/m.exec(stripProviderTranscriptSection(ownText(saved.snapshot.page.compiled_truth ?? '')))?.[1]?.trim() || null;
 
-/** Whether gbrain wrote the text the page holds now. */
-export async function isOwnWorkText(engine: BrainEngine, saved: SavedWorkPage, record: WorkRecord | undefined): Promise<boolean> {
-  if (record?.text_hash) return saved.hash === record.text_hash || saved.hash === record.prev_text_hash;
-  return await verifiedContentAuthor(engine, saved.snapshot.page.id, saved.snapshot.revision) === `${CONNECTOR_AUTHOR_PREFIX}${PUBLISHED_WORKS_KIND}`;
+export type TextOwner = 'gbrain' | 'somebody' | 'unknown';
+/** A run stamps its record and saves the version it replaces within this time of each other. */
+const RUN_MS = 10 * 60_000;
+
+/**
+ * Who wrote the text the page holds now. An earlier gbrain kept no fingerprint, and any change of the page, a fact or a
+ * dated line too, clears its author: then the text is somebody's when a version saved after gbrain's last write has other
+ * words, and otherwise nobody can tell.
+ */
+export async function textOwner(engine: BrainEngine, saved: SavedWorkPage, record: WorkRecord | undefined): Promise<TextOwner> {
+  if (record?.text_hash === UNKNOWN_TEXT) return 'unknown';
+  if (record?.text_hash) return saved.hash === record.text_hash || saved.hash === record.prev_text_hash ? 'gbrain' : 'somebody';
+  const { page, revision } = saved.snapshot;
+  if (await verifiedContentAuthor(engine, page.id, revision) === `${CONNECTOR_AUTHOR_PREFIX}${PUBLISHED_WORKS_KIND}`) return 'gbrain';
+  if (!record) return 'unknown';
+  const since = Date.parse(record.updated_at) + RUN_MS;
+  const versions = await engine.getVersions(page.slug, { sourceId: page.source_id });
+  return versions.some((v) => Date.parse(String(v.snapshot_at)) > since && v.compiled_truth != null && workTextHash(v.compiled_truth) !== saved.hash) ? 'somebody' : 'unknown';
+}
+
+/** After a command wrote a page back with its text: the text's owner stays who it was. */
+export function recordRewrittenText(rec: WorkRecord, before: SavedWorkPage | null, owner: TextOwner, body: string): void {
+  if (owner === 'gbrain') {
+    rec.text_hash = workTextHash(body);
+    rec.prev_text_hash = before!.hash;
+  } else rec.text_hash ??= owner === 'unknown' ? UNKNOWN_TEXT : EDITED_TEXT;
 }
 
 const TAIL_RE = /\s*(?:\\?\[\s*(?:…|\.\.\.)\s*\\?\]|…|\.\.\.|\(more\)|(?:continue reading|read more|read the rest)\b[^.]{0,200}\W*|the post\b.{0,300}\bappeared first on\b.{0,200})\s*$/i;

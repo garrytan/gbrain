@@ -1,4 +1,5 @@
 /** #13360: the text of a feed, an article page or a caption track in the character set it is written in. */
+import { isUtf8 } from 'node:buffer';
 
 const decoder = (label: string): TextDecoder | null => {
   try { return new TextDecoder(label); } catch { return null; }
@@ -28,7 +29,7 @@ export function decodeResponseText(res: { body: Uint8Array; headers: { get(name:
   if (body[0] === 0xff && body[1] === 0xfe) return new TextDecoder('utf-16le').decode(body);
   if (body[0] === 0xfe && body[1] === 0xff) return new TextDecoder('utf-16be').decode(body);
   const utf8 = body.toString('utf8');
-  if (!utf8.includes('\ufffd')) return utf8;
+  if (isUtf8(body)) return utf8;
   const declared = declaredCharset(body, res.headers.get('content-type') ?? '');
   if (mostlyUtf8(utf8)) return utf8;
   const named = declared ? decoder(declared) : null;

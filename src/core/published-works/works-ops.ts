@@ -42,7 +42,7 @@ import {
 import { folderRestrictedSql, isDerivationPrivate, privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { shellQuote } from '../shell-quote.ts';
 import { decodeResponseText } from './decode-text.ts';
-import { EDITED_TEXT, isOwnWorkText, readSavedWorkPage, workTextHash, type SavedWorkPage } from './saved-text.ts';
+import { readSavedWorkPage, recordRewrittenText, textOwner } from './saved-text.ts';
 import { updateAttributionLine } from './render.ts';
 import {
   buildEntityMatcherIndex,
@@ -528,14 +528,6 @@ export async function worksRefresh(
   );
 }
 
-/** After a command wrote a page back with its text: still gbrain's own text when it was before, otherwise still somebody's edit. */
-function recordRewrittenText(rec: WorkRecord, before: SavedWorkPage | null, own: boolean, body: string): void {
-  if (own) {
-    rec.text_hash = workTextHash(body);
-    rec.prev_text_hash = before!.hash;
-  } else rec.text_hash ??= EDITED_TEXT;
-}
-
 /**
  * Attach a local transcript (.txt / .vtt / .srt) into a durable owner-transcript fence that
  * takes strict precedence over provider captions and survives file deletion & retitled re-syncs.
@@ -570,7 +562,7 @@ export async function worksAttachTranscript(
       assertInlineBody(existing, 'published-works attach-transcript');
 
       const before = await readSavedWorkPage(engine, sourceId, rec.slug);
-      const own = before !== null && await isOwnWorkText(engine, before, rec);
+      const textFrom = before ? await textOwner(engine, before, rec) : 'unknown';
       const cleanedBody = stripProviderTranscriptSection(stripOwnerTranscriptBlock(existing.compiled_truth ?? ''));
       const combinedBody = [cleanedBody, `## Transcript (Owner Attached)\n\n${block}`].filter(Boolean).join('\n\n');
       const nextFm: Record<string, unknown> = { ...(existing.frontmatter ?? {}), transcript_status: 'owner_attached' };
@@ -594,7 +586,7 @@ export async function worksAttachTranscript(
       if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): attach owner transcript for ${rec.slug}`, { assertLease });
       rec.transcript_status = 'owner_attached';
       rec.transcript_sha = sha256;
-      recordRewrittenText(rec, before, own, combinedBody);
+      recordRewrittenText(rec, before, textFrom, combinedBody);
       rec.updated_at = nowIso;
       await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary, assertLease });
       return { source_id: sourceId, slug: rec.slug, work_key: rec.work_key, transcript_status: 'owner_attached', transcript_sha: sha256 };
@@ -683,7 +675,7 @@ export async function worksConfirmRole(
         const existingFm = (existing.frontmatter ?? {}) as Record<string, unknown>;
         const existingBody = existing.compiled_truth ?? '';
         const before = await readSavedWorkPage(engine, sourceId, rec.slug);
-        const own = before !== null && await isOwnWorkText(engine, before, rec);
+        const textFrom = before ? await textOwner(engine, before, rec) : 'unknown';
         const nextBody = updateAttributionLine(existingBody, role, 'first_party');
         const cleanDesc = extractDescriptionFromBody(existingBody);
         const preservedTags = snapshot.tags;
@@ -731,7 +723,7 @@ export async function worksConfirmRole(
         rec.origin = 'first_party';
         rec.owner_role = role;
         rec.confirmed_role = role;
-        recordRewrittenText(rec, before, own, nextBody);
+        recordRewrittenText(rec, before, textFrom, nextBody);
         rec.updated_at = nowIso;
         targetKey = rec.work_key;
         targetSlug = rec.slug;

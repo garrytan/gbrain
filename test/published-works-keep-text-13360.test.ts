@@ -2,7 +2,7 @@
  * #13360: a saved article keeps its text when the blog's feed carries only an excerpt, and keeps what somebody wrote in it.
  * Synthetic blog, faked HTTP.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
@@ -174,6 +174,59 @@ for (const backend of testBackends()) {
         expect((await text()).includes(`Version B${mine}.`)).toBe(!mine);
       }
       expect(await text()).toContain('Eleven customers');
+    });
+
+    /** The catalog as an earlier gbrain left it a day ago: without fingerprints. */
+    const asEarlierGbrain = async () => {
+      const day = new Date(Date.now() - 86_400_000).toISOString();
+      const changed = await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys = regexp_replace(regexp_replace(completed_keys::text, '"(prev_)?text_hash": ?"[^"]*", ?', '', 'g'),
+        '"updated_at": ?"[^"]*"', '"updated_at": "${day}"', 'g')::jsonb WHERE completed_keys::text LIKE '%"text_hash"%' AND completed_keys::text LIKE '%' || $1 || '%' RETURNING 1`, [(await page()).page.slug]);
+      expect(changed.length).toBeGreaterThan(0);
+      await engine.executeRaw(`UPDATE page_versions SET snapshot_at = $2::timestamptz WHERE page_id = (SELECT id FROM pages WHERE source_id = $1 AND deleted_at IS NULL)`, [source, day]);
+    };
+    const syncOutput = async () => {
+      const lines: string[] = [];
+      const write = spyOn(process.stderr, 'write').mockImplementation((line) => { lines.push(String(line)); return true; });
+      try { const result = await sync(); return { result, out: lines.filter((line) => line.startsWith('[published-works]')).join('') }; } finally { write.mockRestore(); }
+    };
+
+    test('a page of an earlier gbrain with a fact added to it follows the feed again: the first run names it, and its text is in the history', async () => {
+      for (const command of [false, true]) {
+        feedText = `${FULL} Version A${command}.`;
+        await sync();
+        await asEarlierGbrain();
+        await edit((body) => upsertFactRow(body, { claim: `The floor is 4${command ? 1 : 0} seats`, kind: 'fact', confidence: 1, visibility: 'world', notability: 'medium', active: true }).body);
+        const before = await text();
+        const { slug } = (await page()).page;
+        if (command) await worksConfirmRole(engine, source, slug, 'author', { http });
+        feedText = `${FULL} Version B${command}.`;
+        const first = await syncOutput();
+        expect(first.result.modified).toBe(1);
+        expect(first.out).toContain(`${slug} got a newer version`);
+        expect(await text()).toContain(`Version B${command}.`);
+        expect(await text()).toContain('| The floor is 40 seats |');
+        expect((await engine.getVersions(slug, { sourceId: source })).map((v) => v.compiled_truth)).toContain(before);
+        feedText = `${FULL} Version C${command}.`;
+        const second = await syncOutput();
+        expect(second.result.modified).toBe(1);
+        expect(second.out).toBe('');
+      }
+    });
+
+    test('an edit of the words made under an earlier gbrain stays', async () => {
+      feedText = FULL;
+      await sync();
+      await asEarlierGbrain();
+      await edit((body) => `${body}\n\n${MINE}`);
+      const edited = await text();
+      const { slug } = (await page()).page;
+      feedText = `${FULL} Update: the floor is now 40 seats.`;
+      expect((await sync()).keptEdited).toEqual([slug]);
+      expect(await text()).toBe(edited);
+      await worksConfirmRole(engine, source, slug, 'author', { http });
+      feedText = `${FULL} Update: the floor is now 50 seats.`;
+      expect((await sync()).keptEdited).toEqual([slug]);
+      expect(await text()).toContain(MINE);
     });
 
     test('a post the feed repeats in its description is not cut down to an excerpt either', async () => {

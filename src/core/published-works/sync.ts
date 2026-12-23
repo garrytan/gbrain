@@ -49,7 +49,7 @@ import {
 import { shellQuote } from '../shell-quote.ts';
 import { decodeResponseText } from './decode-text.ts';
 import { assignPinnedSlug, renderedItemText, renderPublishedWorkPage } from './render.ts';
-import { captionsDue, captionStatusOf, isOwnWorkText, keptArticle, readSavedWorkPage, renderedTextHash, withSupplied } from './saved-text.ts';
+import { captionsDue, captionStatusOf, keptArticle, readSavedWorkPage, renderedTextHash, textOwner, withSupplied } from './saved-text.ts';
 import { feedAuthorMismatch, rateLimitWaitMs } from './errors.ts';
 import {
   PUBLISHED_WORKS_KIND,
@@ -442,7 +442,7 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
   };
   // What the item brings by itself, before anything of the saved page is carried into it.
   const offered = render(newTranscript).hash;
-  const own = !saved || saved.hash === offered || await isOwnWorkText(ctx.engine, saved, existingRecord);
+  const textFrom = !saved || saved.hash === offered ? 'gbrain' : await textOwner(ctx.engine, saved, existingRecord);
   const savedArticle = keptArticle(saved, item, renderedItemText(item), existingRecord, Boolean(opts.feedId));
   // A publish with no replacement captions (a refresh whose provider fetch failed, a snapshot re-add) keeps the ones already indexed.
   const rendered = render(newTranscript ?? saved?.transcript ?? null, savedArticle);
@@ -484,7 +484,7 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
     ...(captions && effectiveTranscriptStatus === 'unavailable' ? { captions } : {}),
   };
 
-  if (!own && !opts.replaceEdited && !existingRecord?.replace_edited) {
+  if (textFrom === 'somebody' && !opts.replaceEdited && !existingRecord?.replace_edited) {
     // The page stays as its editor left it; the record keeps what it says about that text.
     const kept = existingRecord ?? { ...nextRecord, text_hash: undefined, prev_text_hash: undefined,
       transcript_status: captionStatusOf(saved!.snapshot.page.frontmatter?.transcript_status) ?? 'unavailable' };
@@ -506,6 +506,9 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
     },
   });
 
+  if (textFrom === 'unknown' && textChanged && outcome === 'modified') {
+    process.stderr.write(`[published-works] ${ctx.sourceId}: ${pinned.slug} got a newer version. An earlier gbrain saved it, so gbrain cannot tell whether somebody had edited its text. The text it had is in the page's history: gbrain history ${shellQuote(pinned.slug)} --source-id ${shellQuote(ctx.sourceId)} --include-body\n`);
+  }
   // A page that changed is not link-reconciled until the run reconciles it; the record says so in every checkpoint.
   if (outcome !== 'unchanged') nextRecord.stage = 'imported';
   state.works[item.work_key] = nextRecord;
