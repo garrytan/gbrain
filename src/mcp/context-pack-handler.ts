@@ -23,7 +23,7 @@ import { assembleContextPack } from '../core/context/turn-context.ts';
 import { extractCandidatesFromWindow } from '../core/context/entity-salience.ts';
 import {
   getCheckpointManifest,
-  getSessionContextStateWithManifest,
+  getSessionContextStateWithManifest, sessionStateUnread,
   upsertSessionContextState,
 } from '../core/context/session-state.ts';
 import { scheduleCheckpointHarvest, type HarvestAck } from '../core/context/checkpoint-harvest.ts';
@@ -182,7 +182,7 @@ export function makeContextPackIpcHandler(
       // PreCompact banking: persist the standing set for the post-compaction
       // SessionStart; no assembly, empty block.
       // A failed read must not replace what is banked with the little this request named.
-      if (sessionId && bankEntities.length && !bankState?.failed) {
+      if (sessionId && bankEntities.length && !sessionStateUnread(bankState)) {
         await upsertSessionContextState(engine, sessionSource, null, sessionId, {
           standingEntities: bankEntities.slice(0, PUSH_PACK_MAX_ENTITIES * 2),
         });
@@ -253,7 +253,7 @@ export function makeContextPackIpcHandler(
     ]);
     const state = sessionRead?.state ?? null;
     const banked = state?.standing_entities ?? [];
-    const entitiesUnread = sessionRead?.failed === true;
+    const entitiesUnread = sessionStateUnread(sessionRead);
     const entities = Array.from(new Set([...fromReq, ...fromWindow, ...banked]));
     const firstSections = first?.section ? fitSessionStartSections([first.section]).kept : [];
     const deadlineAt = startedAt + (opts.deadlineMs ?? CONTEXT_PACK_SERVER_BUDGET_MS);

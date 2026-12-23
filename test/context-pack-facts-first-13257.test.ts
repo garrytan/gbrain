@@ -172,7 +172,7 @@ for (const backend of testBackends()) describe(`context_pack facts and cards (${
     await engine.putPage('notes/quiet-falcon-report', { type: 'note', title: 'Quiet Falcon Report', compiled_truth: 'The quiet falcon report.', timeline: '' });
     await installFixtureChunks(engine, 'notes/quiet-falcon-report', [{ chunk_index: 0, chunk_text: 'The quiet falcon report.', chunk_source: 'compiled_truth' }], { sourceId: 'default' });
     const mentioned = await assembleContextPack(hydration(fails), { sourceId: 'default', untrusted: true, fallbackToKeyword: true, boundedMemory: { enabled: false, surface: 'context_pack_pull' }, entities: ['quiet falcon'] });
-    expect(mentioned.cards.map((c) => c.entity.slug)).toEqual(['notes/quiet-falcon-report']);
+    expect(mentioned.cards?.map((c) => c.entity.slug)).toEqual(['notes/quiet-falcon-report']);
     expect(mentioned.degradedStages ?? []).toEqual([]);
   }, 60_000);
 

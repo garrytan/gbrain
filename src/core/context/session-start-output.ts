@@ -754,7 +754,7 @@ function scanPackSegments(
     }
     const rawKnown = canSplit ? classifyPackHeading(line.content) : null;
     // The not-loaded line opens its pack; the same words further down are page text.
-    const misplaced = rawKnown?.isBrief ? seenNonBriefSection : rawKnown?.key === 'pack:gaps' && !(pendingEnvLine && !current);
+    const misplaced: boolean = rawKnown?.isBrief ? seenNonBriefSection : rawKnown?.key === 'pack:gaps' && !(pendingEnvLine && !current);
     const known: ReturnType<typeof classifyPackHeading> = misplaced ? null : rawKnown;
     const isUnknownH2 = canSplit && !known && /^## /.test(line.content) && !(current && current.isBrief);
 
@@ -783,7 +783,7 @@ function scanPackSegments(
 
     if (known || isUnknownH2) {
       seenNonBriefSection = true;
-      const spec = known ?? { key: 'pack:other', priority: 45 };
+      const spec: NonNullable<typeof known> = known ?? { key: 'pack:other', priority: 45 };
       const wasBrief = current?.isBrief === true;
       closeCurrent();
       if (pendingEnvLine) openPendingEnvelope();
