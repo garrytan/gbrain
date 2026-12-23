@@ -114,6 +114,96 @@ describe('a Gemini CLI chat that compressed itself', () => {
     expect(await turns([...live(early), ...compression, ...live(next), { $rewindTo: 's1' }, ...live([later])])).toEqual(said([...early.slice(0, 4), later]));
   });
 
+  test('a rewind after a compression takes back what the user chose, also past the copy of a tool call or of two messages sent as one', async () => {
+    const used = [{ id: 'm3c', timestamp: at(3), type: 'gemini', content: '', toolCalls: [{ id: 't1', name: 'read_file', status: 'success' }] },
+      { id: 'm3r', timestamp: at(3), type: 'user', content: [{ functionResponse: { id: 't1', name: 'read_file', response: { output: 'owner: Alice' } } }] }];
+    const chat: Message[] = [...early.slice(0, 3), ...used, ...early.slice(3)];
+    const copy = (m: Message) => ({ ...m, id: m.id.replace('m', 'c'), timestamp: at(20) });
+    const call = { ...copy(used[0]!), content: [{ functionCall: { id: 't1', name: 'read_file', args: {} } }], toolCalls: undefined };
+    const copies = [summary('s1', 20), ack('a1', 20), copy(early[2]!), call, copy(used[1]!), ...early.slice(3).map(copy)];
+    for (const compress of [swap(chat.map(m => m.id), copies, 20), [{ $set: { messages: copies, lastUpdated: at(20) } }]]) {
+      const log = [...live(chat), ...compress];
+      expect(await turns([...log, ...live(next)])).toEqual(said([...early, ...next]));
+      for (const [to, left] of [['c5', 4], ['c3', 2]] as const) for (const more of [[], live(next)]) {
+        const rewound = [...log, ...more, { $rewindTo: to }, ...live([say('n3', 30, 'user', 'Tell Carol.')])];
+        expect(await turns(rewound)).toEqual(said([...early.slice(0, left), say('n3', 30, 'user', 'Tell Carol.')]));
+        expect(await unclear(rewound)).toBe(0);
+        const lost = (await parse(rewound)).filteredMessageIds ?? [];
+        expect((await parse(live(chat))).messages.slice(left).map(archiveMessageId).filter(id => !lost.includes(id))).toEqual([]);
+      }
+    }
+    // Two messages in a row reach the model as one, which matches neither. What the user took back is then not certain, so
+    // the turns stay and the run says so.
+    const both = [say('m1', 1, 'user', 'Summarize the roadmap.'), say('m2', 2, 'user', 'In one line.'), ...early.slice(3)];
+    const joined = say('c1', 20, 'user', 'Summarize the roadmap.\nIn one line.');
+    const log = [...live(both), ...swap(both.map(m => m.id), [summary('s1', 20), ack('a1', 20), joined, ...early.slice(3).map(copy)], 20)];
+    for (const [to, left] of [['c5', [...both, joined]], ['c1', both]] as const) {
+      const rewound = [...log, { $rewindTo: to }, ...live(next)];
+      expect(await turns(rewound)).toEqual(said([...left, ...next]));
+      expect(await unclear(rewound)).toBe(1);
+    }
+  });
+
+  test('two messages sent as one are not taken for an older message that says the same, so a rewind to them keeps what came before', async () => {
+    const old = [say('m1', 1, 'user', 'Summarize the roadmap. In one line.'), say('m2', 2, 'gemini', 'The original deadline was May.')];
+    const pair = [say('m7', 7, 'user', 'Summarize the roadmap.'), say('m8', 8, 'user', 'In one line.'), say('m9', 9, 'gemini', 'Ship in June.')];
+    const copies = [summary('s1', 20), ack('a1', 20), say('c7', 20, 'user', 'Summarize the roadmap.\nIn one line.'), say('c9', 20, 'gemini', 'Ship in June.')];
+    const middle = [say('m3', 3, 'user', 'Check for updates.'), say('m4', 4, 'user', 'Use notes.'), say('m5', 5, 'gemini', 'The latest deadline is June.'), say('m6', 6, 'gemini', 'Details in notes.')];
+    const more = [say('c3', 20, 'user', 'Check for updates.\nUse notes.'), say('c5', 20, 'gemini', 'The latest deadline is June.\nDetails in notes.')];
+    for (const [chat, history] of [[[...old, ...pair], copies], [[...old, ...middle, ...pair], [...copies.slice(0, 2), ...more, ...copies.slice(2)]]] as const)
+      for (const compress of [swap(chat.map(m => m.id), [...history], 20), [{ $set: { messages: history } }]]) {
+        const rewound = [...live([...chat]), ...compress, { $rewindTo: 'c7' }, ...live(next)];
+        const kept = (await turns(rewound)).map(([, , text]) => text);
+        for (const m of old) expect(kept).toContain((m.content as Array<{ text: string }>)[0]!.text);
+        expect(await unclear(rewound)).toBe(1);
+      }
+  });
+
+  test('a question asked twice is taken back at its last place, also when the model was sent a shortened one', async () => {
+    const call = (id: string, minute: number): Message => ({ id, timestamp: at(minute), type: 'gemini', content: [{ functionCall: { id: 't1', name: 'read_file', args: {} } }] });
+    const result = (id: string, minute: number): Message => ({ id, timestamp: at(minute), type: 'user', content: [{ functionResponse: { id: 't1', name: 'read_file', response: { output: 'owner: Alice' } } }] });
+    const chat = [say('m1', 1, 'user', 'Summarize the roadmap.'), say('m2', 2, 'gemini', 'The original deadline was May.'), say('m3', 3, 'user', 'Check the file.'), call('mt', 3), result('mr', 3),
+      say('m5', 5, 'user', 'Summarize the roadmap.'), say('m6', 6, 'gemini', 'Ship in June.')];
+    for (const asked of ['Summarize the roadmap.', 'Summarize …']) {
+      const copies = [summary('s1', 20), ack('a1', 20), call('ct', 20), result('cr', 20), say('c5', 20, 'user', asked), say('c6', 20, 'gemini', 'Ship in June.')];
+      for (const compress of [swap(chat.map(m => m.id), copies, 20), [{ $set: { messages: copies } }]]) {
+        const log = [...live(chat), { $patch: { id: 'm5', content: 'Summarize …' } }, ...compress];
+        expect(await turns([...log, { $rewindTo: 'c5' }, ...live(next)])).toEqual(said([...chat.slice(0, 3), ...next]));
+      }
+    }
+  });
+
+  test('two messages sent as one are not taken for an older, shortened message, so a rewind to them removes nothing', async () => {
+    const chat = [say('m1', 1, 'user', 'Summarize the roadmap. In one line.'), say('m2', 2, 'gemini', 'May.'), say('m7', 7, 'user', 'Summarize the roadmap.'), say('m8', 8, 'user', 'In one line.'),
+      say('m9', 9, 'gemini', 'Do not ship in May.'), say('m10', 10, 'gemini', 'Ship in June.')];
+    const copies = [summary('s1', 20), ack('a1', 20), say('c7', 20, 'user', 'Summarize the roadmap.\nIn one line.'), say('c9', 20, 'gemini', 'Do not ship in May.\nShip in June.')];
+    for (const compress of [swap(chat.map(m => m.id), copies, 20), [{ $set: { messages: copies } }]]) {
+      const log = [...live(chat), { $patch: { updates: [{ id: 'm1', content: 'Summarize …' }, { id: 'm7', content: 'Summarize …' }] } }, ...compress, { $rewindTo: 'c7' }, ...live(next)];
+      const parsed = await parse(log);
+      for (const turn of (await parse(live(chat))).messages) {
+        expect(parsed.messages.map(m => m.text)).toContain(turn.text);
+        expect(parsed.filteredMessageIds ?? []).not.toContain(archiveMessageId(turn));
+      }
+      expect(await unclear(log)).toBe(1);
+    }
+  });
+
+  test('a history written again whole is the same turns, whether the copies are shortened or not', async () => {
+    for (const text of ['Summarize …', (early[0]!.content as Array<{ text: string }>)[0]!.text]) {
+      const copies = early.map((m, i) => ({ ...m, id: `c${i}`, timestamp: at(20), ...(i ? {} : { content: [{ text }] }) }));
+      const log = [...live(early), { $patch: { id: 'm1', content: 'Summarize …' } }, ...swap(early.map(m => m.id), copies, 20), ...live(next)];
+      expect(await turns(log)).toEqual(said([...early, ...next]));
+    }
+  });
+
+  test('the copies of a long history are not turns, though each is written a moment after the one before', async () => {
+    const chat = Array.from({ length: 200 }, (_, i) => ({ ...say(`l${i}`, 1, i % 2 ? 'gemini' : 'user', `${i % 2 ? 'Answer' : 'Question'} ${i}`), timestamp: new Date(Date.parse(at(1)) + i * 5_000).toISOString() }));
+    const again = (of: Message[], from: number) => of.map((m, i) => ({ ...m, id: `c-${m.id}`, timestamp: new Date(Date.parse(at(40)) + (from + i) * 2).toISOString() }));
+    for (const history of [[summary('s1', 40), ack('a1', 40), ...again(chat.slice(60), 1)], again(chat, 0)])
+      for (const compress of [swap(chat.map(m => m.id), history, 41), [{ $set: { messages: history } }]])
+        expect(await turns([...live(chat), ...compress, ...live([say('n1', 42, 'user', 'Tell Bob.')])])).toEqual(said([...chat, say('n1', 42, 'user', 'Tell Bob.')]));
+  });
+
   test('a copy the log writes again when its tool call ends is still a copy', async () => {
     const again = { ...compressed[3]!, toolCalls: [{ id: 't1', name: 'read_file', status: 'success' }] };
     expect(await turns([...live(early), ...compression, again, ...live(next)])).toEqual(said([...early, ...next]));
