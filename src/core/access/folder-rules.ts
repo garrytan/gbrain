@@ -31,9 +31,10 @@
  * `gbrain access apply --yes`. Turning covers_derived off (a rule stops closing its pages' lineage) widens; turning it
  * back on narrows. A moved prefix is both: the rule applies at its
  * new prefix at once, and its old prefix keeps the old readers under a held
- * rule (heldRuleId) whose release waits for apply. Its target (what is applied
- * now) is never wider than the applied rulebook: a rule whose readers both lose
- * and gain entries applies the intersection.
+ * rule (heldRuleId) whose release waits for apply, however often the rule moves
+ * before that. Its target (what is applied now) is never wider than the applied
+ * rulebook or the desired one: a rule whose readers both lose and gain entries
+ * applies the intersection.
  */
 import { createHash } from 'node:crypto';
 import { JSON_SCHEMA } from 'js-yaml';
@@ -266,9 +267,19 @@ export type ChangeKind = 'added' | 'removed' | 'readers_removed' | 'readers_adde
 
 const HELD_RULE_RE = /\.held-[0-9a-f]{8}$/;
 
-/** The id that keeps rule `id`'s old `prefix` restricted after the rule moved, until an operator approves the release. */
-export function heldRuleId(id: string, prefix: string): string {
-  return `${id.slice(0, 50).replace(/[._-]+$/, '')}.held-${createHash('sha256').update(`${id}\u0000${prefix}`).digest('hex').slice(0, 8)}`;
+/** The id that keeps rule `id`'s old `prefix` restricted after the rule moved, until an operator approves the release; `n` counts further rules held on the same prefix. */
+export function heldRuleId(id: string, prefix: string, n = 0): string {
+  return `${id.slice(0, 50).replace(/[._-]+$/, '')}.held-${createHash('sha256').update(`${id}\u0000${prefix}${n ? `\u0000${n}` : ''}`).digest('hex').slice(0, 8)}`;
+}
+
+/** The held rule that keeps `b`'s prefix to its readers once it moved, or null when a rule held by an earlier move already does. */
+function heldAfterMove(b: FolderRule, before: ReadonlyMap<string, FolderRule>, after: ReadonlyMap<string, FolderRule>): FolderRule | null {
+  for (let n = 0; ; n++) {
+    const held = { ...b, id: heldRuleId(b.id, b.prefix, n) };
+    const earlier = before.get(held.id);
+    if (!earlier && !after.has(held.id)) return held;
+    if (earlier && !after.has(held.id) && rulebookDigest([earlier]) === rulebookDigest([held])) return null;
+  }
 }
 
 export interface RuleChange {
@@ -299,10 +310,10 @@ export function classifyRulebook(applied: readonly FolderRule[], desired: readon
     const b = before.get(id);
     if (!b) { target.push(a); changes.push({ rule: id, kind: 'added', narrowing: true, prefix: a.prefix }); continue; }
     if (b.prefix !== a.prefix) {
-      const held = { id: heldRuleId(id, b.prefix), prefix: b.prefix, readable_by: b.readable_by, ...(coversDerived(b) ? {} : { covers_derived: false as const }) };
-      if (before.has(held.id) || after.has(held.id)) { target.push(b); changes.push({ rule: id, kind: 'prefix_moved', narrowing: false, prefix: a.prefix }); continue; }
-      target.push(a, held);
-      changes.push({ rule: id, kind: 'prefix_moved', narrowing: true, prefix: a.prefix }, { rule: held.id, kind: 'prefix_released', narrowing: false, prefix: b.prefix });
+      target.push(a);
+      changes.push({ rule: id, kind: 'prefix_moved', narrowing: true, prefix: a.prefix });
+      const held = heldAfterMove(b, before, after);
+      if (held) { target.push(held); changes.push({ rule: held.id, kind: 'prefix_released', narrowing: false, prefix: b.prefix }); }
       continue;
     }
     const removed = b.readable_by.filter(p => !a.readable_by.includes(p));

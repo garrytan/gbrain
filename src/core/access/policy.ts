@@ -18,8 +18,9 @@
  *    applyApproved (`gbrain access apply --yes --expect <plan_hash>`) installs a
  *    previewed revision; a plan hash over the desired and applied digests
  *    refuses `preview_changed` when either moved.
- *  - resume finishes an interrupted narrowing; it is idempotent and only ever
- *    restamps toward the applied rulebook.
+ *  - resume finishes an interrupted narrowing: it installs whatever the latest
+ *    revision narrows and the applied rulebook lacks, then restamps toward it. It
+ *    is idempotent and never widens.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { userInfo } from 'node:os';
@@ -300,13 +301,25 @@ export async function proposeRevision(engine: BrainEngine, sourceId: string, des
     change_kind: cls.kind, changes: cls.changes, held: cls.held, pages_restamped: restamp.pages_restamped };
 }
 
-/** Finishes an interrupted narrowing (pending coverage or stamps that drifted from the applied rulebook). Idempotent. */
+/** The narrowing changes of the latest revision that are not in force; none unless a run stopped before installing them. */
+export async function unappliedNarrowing(engine: Exec, sourceId: string, latest: Pick<RevisionRow, 'rules'>): Promise<RuleChange[]> {
+  return classifyRulebook(await appliedRules(engine, sourceId), latest.rules).changes.filter(c => c.narrowing);
+}
+
+/** Finishes an interrupted narrowing (one the applied rulebook lacks, pending coverage, or stamps that drifted from it). Idempotent. */
 export async function resumePolicy(engine: BrainEngine, sourceId: string, onProgress?: (p: RestampProgress) => void): Promise<RestampProgress & { pending_before: string[] }> {
   await readAccessStore(engine, sourceId);
   await requireReadableAccessState(engine);
-  const pending = (await coverageRows(engine, sourceId)).filter(c => c.reason === 'pending').map(c => c.prefix);
   const [state] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM access_policy_state WHERE source_id = $1', [sourceId]);
   if (!state?.n) return { pages_scanned: 0, pages_restamped: 0, pending_before: [] };
+  await engine.transaction(async tx => {
+    await lockSource(tx, sourceId);
+    const latest = await getRevision(tx, sourceId);
+    if (latest && (await unappliedNarrowing(tx, sourceId, latest)).length) {
+      await installRulebook(tx, sourceId, classifyRulebook(await appliedRules(tx, sourceId), latest.rules).target, latest.revision, localActor());
+    }
+  });
+  const pending = (await coverageRows(engine, sourceId)).filter(c => c.reason === 'pending').map(c => c.prefix);
   const progress = await restampSource(engine, sourceId, { onProgress });
   return { ...progress, pending_before: pending };
 }
@@ -338,6 +351,15 @@ function planHash(sourceId: string, revision: number, desiredDigest: string, app
   return createHash('sha256').update(JSON.stringify({ sourceId, revision, desiredDigest, appliedDigest })).digest('hex').slice(0, 16);
 }
 
+/**
+ * The rulebook that approving `desired` installs: its rules, narrowed by every revision proposed after it. A folder a newer
+ * rule closed stays closed, and what the newer revisions widen waits for its own approval.
+ */
+async function approvedTarget(engine: Exec, sourceId: string, desired: RevisionRow): Promise<{ target: FolderRule[]; held: RuleChange[] }> {
+  const later = await engine.executeRaw<{ rules: unknown }>('SELECT rules FROM access_policy_revisions WHERE source_id = $1 AND revision > $2 ORDER BY revision', [sourceId, desired.revision]);
+  return later.reduce<{ target: FolderRule[]; held: RuleChange[] }>((step, row) => classifyRulebook(step.target, rulesFromJson(row.rules)), { target: desired.rules, held: [] });
+}
+
 /** What `gbrain access apply` would install: each held widening with the pages and members gaining access, and the plan hash binding it. */
 export async function previewApply(engine: BrainEngine, sourceId: string, revision?: number): Promise<ApplyPreview> {
   const store = await readAccessStore(engine, sourceId);
@@ -349,7 +371,8 @@ export async function previewApply(engine: BrainEngine, sourceId: string, revisi
     .map(r => ({ revision: r.revision, change_kind: r.change_kind, proposed_by: r.proposed_by, created_at: r.created_at }));
   const base = { source_id: sourceId, store, applied_digest: appliedDigest, proposals };
   if (!desired) return { ...base, desired: null, widening: [], plan_hash: null };
-  const cls = classifyRulebook(current, desired.rules);
+  const { target } = await approvedTarget(engine, sourceId, desired);
+  const cls = classifyRulebook(current, target);
   const desiredView = { revision: desired.revision, digest: desired.digest, proposed_by: desired.proposed_by, created_at: desired.created_at, origin: desired.origin };
   if (!cls.held.length && rulebookDigest(cls.target) === appliedDigest) return { ...base, desired: desiredView, widening: [], plan_hash: null };
   const members = (await listMembers(engine)).filter(m => m.status === 'enabled');
@@ -366,7 +389,7 @@ export async function previewApply(engine: BrainEngine, sourceId: string, revisi
     const slugs = (await engine.executeRaw<{ slug: string }>(
       'SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM unnest($2::text[]) AS pfx WHERE starts_with(slug, pfx)) ORDER BY slug',
       [sourceId, prefixes])).map(r => r.slug);
-    const gaining = (identity: string[]) => slugs.filter(s => !folderRulesAllow(s, current, identity) && folderRulesAllow(s, desired.rules, identity));
+    const gaining = (identity: string[]) => slugs.filter(s => !folderRulesAllow(s, current, identity) && folderRulesAllow(s, target, identity));
     const unbound = gaining([]);
     const pages = new Set(unbound);
     const gainers: string[] = [];
@@ -380,7 +403,7 @@ export async function previewApply(engine: BrainEngine, sourceId: string, revisi
   return { ...base, desired: desiredView, widening, plan_hash: planHash(sourceId, desired.revision, desired.digest, appliedDigest) };
 }
 
-/** Installs a previewed revision in full (its widening included) when `expect` still matches its plan hash. */
+/** Installs a previewed revision (its widening included, narrowed by any later revision: approvedTarget) when `expect` still matches its plan hash. */
 export async function applyApproved(engine: BrainEngine, sourceId: string, opts: { revision?: number; expect: string; approvedBy?: string; onProgress?: (p: RestampProgress) => void }): Promise<ProposalResult & { plan_hash: string }> {
   await readAccessStore(engine, sourceId);
   await ensurePolicyState(engine, sourceId);
@@ -394,20 +417,16 @@ export async function applyApproved(engine: BrainEngine, sourceId: string, opts:
       throw opError('preview_changed', `Source ${sourceId}'s folder rules changed since the preview (approved plan ${opts.expect}, current plan ${hash ?? 'none'}); nothing was applied.`,
         `Preview again with gbrain access apply --source ${sourceId}${opts.revision ? ` --revision ${opts.revision}` : ''} and approve the new plan_hash.`);
     }
-    const cls = classifyRulebook(current, desired.rules);
-    const needs = await installRulebook(tx, sourceId, desired.rules, desired.revision, actor);
+    const { target, held } = await approvedTarget(tx, sourceId, desired);
+    const cls = classifyRulebook(current, target);
+    const needs = await installRulebook(tx, sourceId, target, desired.revision, actor);
     await tx.executeRaw('UPDATE access_policy_revisions SET approved_by = $3, approved_at = now() WHERE source_id = $1 AND revision = $2', [sourceId, desired.revision, actor]);
     if (!needs) await tx.executeRaw('UPDATE access_policy_revisions SET applied_at = now() WHERE source_id = $1 AND applied_at IS NULL AND revision <= $2', [sourceId, desired.revision]);
-    return { desired, cls, needs, hash: hash! };
+    return { desired, cls, held, needs, hash: hash! };
   });
   const restamp = installed.needs ? await restampSource(engine, sourceId, { onProgress: opts.onProgress }) : { pages_restamped: 0 };
-  const latest = await getRevision(engine, sourceId);
-  let held: RuleChange[] = [];
-  if (latest && latest.revision > installed.desired.revision) {
-    held = (await proposeRevision(engine, sourceId, latest.rules, { origin: latest.origin as ProposeMeta['origin'], proposedBy: actor, onProgress: opts.onProgress })).held;
-  }
-  return { source_id: sourceId, operation_id: installed.desired.operation_id, revision: installed.desired.revision, state: held.length ? 'recorded' : 'applied',
-    change_kind: installed.cls.kind, changes: installed.cls.changes, held, pages_restamped: restamp.pages_restamped, plan_hash: installed.hash };
+  return { source_id: sourceId, operation_id: installed.desired.operation_id, revision: installed.desired.revision, state: installed.held.length ? 'recorded' : 'applied',
+    change_kind: installed.cls.kind, changes: installed.cls.changes, held: installed.held, pages_restamped: restamp.pages_restamped, plan_hash: installed.hash };
 }
 
 export interface PolicyStatus {

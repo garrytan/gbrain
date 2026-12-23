@@ -90,6 +90,48 @@ describe('folder-rule grammar', () => {
     expect(classifyRulebook([], desired).kind).toBe('narrowing');
     expect(classifyRulebook(desired, desired).kind).toBe('unchanged');
   });
+
+  test('moves of one rule and the rules they hold', () => {
+    const [ab, a] = [['alice-example', 'bob-example'], ['alice-example']];
+    const through = (steps: FolderRule[]) => steps.reduce<FolderRule[]>((applied, r) => classifyRulebook(applied, [r]).target, []);
+    const [one, two] = [heldRuleId('mv', 'one/'), heldRuleId('mv', 'two/')];
+    expect(through([rule('mv', 'one/', a), rule('mv', 'two/', a), rule('mv', 'one/', a), rule('mv', 'three/', a)]))
+      .toEqual([rule('mv', 'three/', a), rule(one, 'one/', a), rule(two, 'two/', a)].sort((x, y) => (x.id < y.id ? -1 : 1)));
+    // The rule left one/ twice, for different readers: both restrictions are held.
+    const twice = through([rule('mv', 'one/', ab), rule('mv', 'two/', ab), rule('mv', 'one/', a), rule('mv', 'two/', a)]);
+    expect(twice.filter(r => r.prefix === 'one/').map(r => r.readable_by.join()).sort()).toEqual([rule('x', 'one/', a), rule('x', 'one/', ab)].map(r => r.readable_by.join()).sort());
+    expect(classifyRulebook(twice, [rule('mv', 'two/', a)]).target).toEqual(twice);
+  });
+
+  test('property: generated edit sequences keep the target within the applied and the desired rulebook', () => {
+    let seed = 7;
+    const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+    const prefixes = ['one/', 'two/', 'three/', 'one/sub/', 'one'], readers = ['alice-example', 'bob-example', 'group:team-a'];
+    const slugs = ['one', 'one/x', 'one/sub/x', 'two/x', 'three/x', 'free/x'];
+    const callers = [[], ['member:alice-example'], ['member:bob-example'], ['member:alice-example', 'group:team-a'], ['member:carol-example', 'group:team-a']];
+    const lineage = (rules: readonly FolderRule[]) => rules.filter(r => r.covers_derived !== false);
+    const wider: unknown[] = [];
+    for (let run = 0; run < 3000; run++) {
+      let applied: FolderRule[] = [];
+      for (let step = 0; step < 6; step++) {
+        const desired: FolderRule[] = [];
+        for (const id of ['a', 'b']) {
+          const prefix = prefixes[rnd(prefixes.length)]!;
+          if (!rnd(4) || desired.some(r => r.prefix === prefix)) continue;
+          const named = readers.filter(() => rnd(2));
+          desired.push({ ...rule(id, prefix, named.length ? named : [readers[rnd(3)]!]), ...(rnd(5) ? {} : { covers_derived: false as const }) });
+        }
+        if (!rnd(6)) applied = desired;
+        const { target } = classifyRulebook(applied, desired);
+        for (const slug of slugs) for (const who of callers) for (const part of [(r: readonly FolderRule[]) => r, lineage]) {
+          if (folderRulesAllow(slug, part(target), who) && !(folderRulesAllow(slug, part(applied), who) && folderRulesAllow(slug, part(desired), who))) wider.push({ slug, who, applied, desired, target });
+        }
+        expect(classifyRulebook(target, desired).target).toEqual(target);
+        applied = target;
+      }
+    }
+    expect(wider.slice(0, 1)).toEqual([]);
+  });
 });
 
 const SRC = 'fr-team';
@@ -447,6 +489,72 @@ for (const kind of testBackends()) {
       for (const who of ['bob', 'unbound']) expect({ who, old: await ok(who, 'canaryfrmvold'), new: await ok(who, 'canaryfrmvnew') }).toEqual({ who, old: true, new: false });
       expect((await stamps())[`${SRC}:projects/old-example/doc`]).toBeNull();
       expect((await policyStatus(engine, SRC)).held).toEqual([]);
+    }, 240_000);
+
+    /** A fresh source with one page per folder, and whether `who` reads that page. */
+    async function folders(source: string, names: string[]) {
+      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [source]);
+      for (const name of names) await importFromContent(engine, `${name}/doc`, pageText(name, `canary${name}`), { sourceId: source });
+      const minted: Record<string, AuthInfo> = {};
+      for (const who of ['alice', 'bob']) {
+        const t = await mintLegacyToken(engine, { name: `${source}-${who}`, scopes: ['read'], takesHolders: ['world'], sourceGrant: [source] });
+        await engine.executeRaw('UPDATE access_tokens SET member_id = $2 WHERE id = $1::uuid', [t.id, `${who}-example`]);
+        minted[who] = await provider().verifyAccessToken(t.token) as unknown as AuthInfo;
+      }
+      return async (who: string, folder: string) => (await dispatchToolCall(engine, 'get_page', { slug: `${folder}/doc`, source_id: source }, {
+        remote: true, transport: 'http', auth: minted[who], sourceId: source, takesHoldersAllowList: ['world'],
+      })).content.map(c => c.text).join('').includes(`canary${folder}`);
+    }
+
+    test('moves of one rule through several folders, then an approval', async () => {
+      const src = 'fr-moves';
+      const ok = await folders(src, ['one', 'two', 'three']);
+      const move = (prefix: string, readers = ['alice-example', 'bob-example']) => proposeRevision(engine, src, [rule('mv', prefix, readers)], { origin: 'cli', store: 'database' });
+      for (const prefix of ['one/', 'two/', 'one/']) await move(prefix);
+      expect(await ok('bob', 'two')).toBe(true);
+      await move('two/', ['alice-example']);
+      expect({ one: await ok('bob', 'one'), two: await ok('bob', 'two') }).toEqual({ one: true, two: false });
+      await move('one/', ['alice-example']);
+      const last = await move('three/', ['alice-example']);
+      expect(last.held.map(h => h.kind)).not.toContain('prefix_moved');
+      for (const folder of ['one', 'two', 'three']) expect({ folder, alice: await ok('alice', folder), bob: await ok('bob', folder) }).toEqual({ folder, alice: true, bob: false });
+      await applyApproved(engine, src, { expect: (await previewApply(engine, src)).plan_hash! });
+      expect({ one: await ok('bob', 'one'), two: await ok('bob', 'two'), three: await ok('bob', 'three') }).toEqual({ one: true, two: true, three: false });
+      expect((await policyStatus(engine, src)).held).toEqual([]);
+    }, 240_000);
+
+    test('approvals of any revision, also when the apply is interrupted', async () => {
+      for (const interrupted of [false, true]) {
+        const src = interrupted ? 'fr-earlier-stopped' : 'fr-earlier';
+        const ok = await folders(src, ['plans', 'old', 'pay', 'desk']);
+        const plans = (readers: string[]) => rule('plans', 'plans/', readers), pay = rule('pay', 'pay/', ['alice-example']), desk = rule('desk', 'desk/', ['alice-example']);
+        await proposeRevision(engine, src, [plans(['alice-example']), rule('old', 'old/', ['alice-example'])], { origin: 'cli', store: 'database' });
+        const widened = await proposeRevision(engine, src, [plans(['alice-example', 'bob-example'])], { origin: 'cli' });
+        await proposeRevision(engine, src, [plans(['alice-example', 'bob-example']), pay, desk], { origin: 'cli' });
+        // The latest revision drops desk again, which waits for its own approval.
+        await proposeRevision(engine, src, [plans(['alice-example', 'bob-example']), pay], { origin: 'cli' });
+        const preview = await previewApply(engine, src, widened.revision!);
+        expect(preview.widening.map(w => ({ rule: w.change.rule, gains: w.gains }))).toEqual([{ rule: 'plans', gains: ['bob-example'] }, { rule: 'old', gains: 'every_source_reader' }]);
+        const during: boolean[] = [];
+        const transaction = engine.transaction;
+        engine.transaction = (async (...args: Parameters<typeof transaction>) => {
+          engine.transaction = transaction;
+          try { during.push(await ok('bob', 'pay'), await ok('bob', 'desk')); } finally { engine.transaction = observed; }
+          return transaction.apply(engine, args);
+        }) as typeof transaction;
+        const observed = engine.transaction;
+        const run = applyApproved(engine, src, { revision: widened.revision!, expect: preview.plan_hash!, ...(interrupted ? { onProgress: () => { throw new Error('interrupted'); } } : {}) });
+        try {
+          if (interrupted) await expect(run).rejects.toThrow('interrupted');
+          else expect((await run).held.map(h => `${h.kind}:${h.rule}`)).toEqual(['removed:desk']);
+        } finally { engine.transaction = transaction; }
+        expect(during.length).toBeGreaterThan(interrupted ? 0 : 2);
+        expect(during).not.toContain(true);
+        const view = async () => ({ plans: await ok('bob', 'plans'), old: await ok('bob', 'old'), pay: await ok('bob', 'pay'), desk: await ok('bob', 'desk') });
+        expect({ pay: (await view()).pay, desk: (await view()).desk }).toEqual({ pay: false, desk: false });
+        await resumePolicy(engine, src);
+        expect(await view()).toEqual({ plans: true, old: true, pay: false, desk: false });
+      }
     }, 240_000);
 
     test('property: the SQL predicate and the row helper agree on generated slugs, rules and identities', async () => {

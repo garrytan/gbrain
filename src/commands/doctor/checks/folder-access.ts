@@ -4,8 +4,9 @@
  * narrowing-only command whose `verify` is the check itself.
  *
  *  - access_policy_pending: prefixes still reading as nobody because a
- *    narrowing was not finished, or pages whose stamp drifted from the
- *    applied rulebook; `gbrain access resume` restamps toward the applied rules.
+ *    narrowing was not finished, a recorded narrowing that is not applied, or
+ *    pages whose stamp drifted from the applied rulebook; `gbrain access resume`
+ *    applies the narrowing and restamps toward the applied rules.
  *  - access_policy_widening_held: a desired revision widens the applied rules
  *    and waits for `gbrain access apply` (preview, then the user's approval).
  *  - access_policy_invalid: a committed policy file that does not validate;
@@ -21,7 +22,7 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import { agentFix, checkError, doctorVerify, infoCheck } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { classifyRulebook } from '../../../core/access/folder-rules.ts';
-import { appliedRules, coverageRows, getRevision, readAccessStore } from '../../../core/access/policy.ts';
+import { appliedRules, coverageRows, getRevision, readAccessStore, unappliedNarrowing } from '../../../core/access/policy.ts';
 import { isGitWorkTree, sourcePolicyRoot } from '../../../core/access/policy-git.ts';
 import { ignoredPolicyPaths } from '../../../core/access/policy-migrate.ts';
 import { readLatestSwitchedAccessMigration } from '../../../core/engine-sql/access-policy.ts';
@@ -34,19 +35,23 @@ async function policySources(engine: BrainEngine): Promise<string[]> {
 
 async function pending(engine: BrainEngine, sources: string[]): Promise<Check> {
   const name = 'access_policy_pending';
-  const found: Array<{ source: string; prefixes: string[]; drifted: number }> = [];
+  const found: Array<{ source: string; prefixes: string[]; drifted: number; not_in_force?: string[] }> = [];
   for (const source of sources) {
     const prefixes = (await coverageRows(engine, source)).filter(c => c.reason === 'pending').map(c => c.prefix || '(whole source)');
     const [row] = await engine.executeRaw<{ n: number }>(
       'SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND folder_rule_ids IS DISTINCT FROM gbrain_access_folder_rules(source_id, slug)', [source]);
-    if (prefixes.length || row?.n) found.push({ source, prefixes, drifted: Number(row?.n ?? 0) });
+    const latest = await getRevision(engine, source);
+    const missing = latest ? [...new Set((await unappliedNarrowing(engine, source, latest)).map(c => c.prefix))] : [];
+    if (prefixes.length || row?.n || missing.length) found.push({ source, prefixes, drifted: Number(row?.n ?? 0), ...(missing.length ? { not_in_force: missing } : {}) });
   }
   if (!found.length) return { name, status: 'ok', details: { sources: [] }, message: 'Every folder rule is fully applied: no prefix is pending and every page is stamped from the applied rules.' };
   const first = found[0]!;
   return { name, status: 'warn', details: { sources: found },
-    message: `Folder rules are not fully applied in ${found.map(f => `${f.source} (${f.prefixes.length ? `pending: ${f.prefixes.join(', ')}` : ''}${f.prefixes.length && f.drifted ? '; ' : ''}${f.drifted ? `${f.drifted} page(s) stamped from other rules` : ''})`).join('; ')}. `
-      + 'Pending prefixes read as nobody for remote callers until the apply finishes; resume restamps toward the applied rules and never widens.',
-    fix: agentFix(['gbrain', 'access', 'resume', '--source', first.source], 'Restamps pages toward the applied folder rules and clears the pending prefixes; narrowing only, idempotent.', name, { docs: DOCS }) };
+    message: `Folder rules are not fully applied in ${found.map(f => `${f.source} (${[
+      f.prefixes.length ? `pending: ${f.prefixes.join(', ')}` : '', f.not_in_force ? `recorded but not in force: ${f.not_in_force.join(', ')}` : '',
+      f.drifted ? `${f.drifted} page(s) stamped from other rules` : ''].filter(Boolean).join('; ')})`).join('; ')}. `
+      + 'Pending prefixes read as nobody for remote callers until the apply finishes; resume puts recorded restrictions in force, restamps the pages and never widens.',
+    fix: agentFix(['gbrain', 'access', 'resume', '--source', first.source], 'Puts recorded folder restrictions in force, restamps pages toward them and clears the pending prefixes; narrowing only, idempotent.', name, { docs: DOCS }) };
 }
 
 async function held(engine: BrainEngine, sources: string[]): Promise<Check> {

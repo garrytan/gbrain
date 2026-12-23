@@ -154,7 +154,7 @@ export async function enforcedGate(input: EnforcedGateInput): Promise<EnforcedCl
 export interface EnforcedAccess {
   member: string;
   access: Partial<CallerAccess> & { identity: string[]; satisfiedRuleIds: string[] };
-  /** Other members' personal sources: outside this member's reads and writes. */
+  /** Other members' personal sources and owner-only sources: outside this member's reads and writes. */
   hiddenSources: Set<string>;
 }
 
@@ -171,16 +171,16 @@ export async function enforcedAccess(engine: BrainEngine, command: string): Prom
   let resolved: EnforcedAccess | null = null;
   try {
     if (member && ACCESS_ID_RE.test(member)) {
-      const [{ memberIdentity }, { ownerMemberId }, { remoteCallerAccess }, { hiddenPersonalSources }] = await Promise.all([
-        import('../core/access/members.ts'), import('../core/access/owner.ts'), import('../core/access/caller.ts'), import('../core/access/member-sources.ts')]);
+      const [{ memberIdentity }, { ownerMemberId }, { remoteCallerAccess }, { hiddenPersonalSources }, { READ_SOURCE_OWNER_ONLY_SQL }] = await Promise.all([
+        import('../core/access/members.ts'), import('../core/access/owner.ts'), import('../core/access/caller.ts'), import('../core/access/member-sources.ts'), import('../core/access/owner-only.ts')]);
       const { member: id } = await memberIdentity(engine, member);
       if (id === member && await ownerMemberId(engine) !== member) {
         const base = await remoteCallerAccess(engine, undefined, [], 'stdio', null, member);
-        const sources = await engine.executeRaw<{ id: string }>('SELECT id FROM sources');
+        const sources = await engine.executeRaw<{ id: string; owner_only: boolean | null }>(`SELECT id, ${READ_SOURCE_OWNER_ONLY_SQL} AS owner_only FROM sources read_source`);
         resolved = {
           member,
           access: { ...base, identity: [...base.identity ?? []], satisfiedRuleIds: [...base.satisfiedRuleIds ?? []], hidePrivate: true, owner: false, privateReadableSources: [], applyRemoteReadPolicy: false },
-          hiddenSources: await hiddenPersonalSources(engine, sources.map(s => s.id), member, false),
+          hiddenSources: new Set([...await hiddenPersonalSources(engine, sources.map(s => s.id), member, false), ...sources.filter(s => s.owner_only).map(s => s.id)]),
         };
       }
     }
@@ -190,7 +190,7 @@ export async function enforcedAccess(engine: BrainEngine, command: string): Prom
   return resolved;
 }
 
-/** Refuses a named source the member cannot read: another member's personal source, or one that is not registered (the same refusal, so the two read alike). */
+/** Refuses a named source the member cannot read: another member's personal source, an owner-only one, or one that is not registered (the same refusal, so they read alike). */
 export async function checkEnforcedSource(engine: BrainEngine, command: string, sourceId: string): Promise<void> {
   const ea = await enforcedAccess(engine, command);
   const [row] = ea.hiddenSources.has(sourceId) ? [] : await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id = $1 AND archived = false', [sourceId]);

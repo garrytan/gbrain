@@ -11,7 +11,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { folderAccessEntry } from '../src/commands/doctor/checks/folder-access.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
-import { markPolicyInvalid, clearPolicyInvalid, policySeams, proposeRevision, resumePolicy, writeAccessStore } from '../src/core/access/policy.ts';
+import { appliedRules, markPolicyInvalid, clearPolicyInvalid, policySeams, proposeRevision, resumePolicy, writeAccessStore } from '../src/core/access/policy.ts';
 
 const SRC = 'fd-team';
 const page = (title: string) => ['---', 'type: note', 'title: ' + title, '---', '# ' + title, '', 'Body.'].join('\n');
@@ -42,6 +42,18 @@ describe('folder-rule doctor checks (pglite, repo-less)', () => {
     expect(c).toMatchObject({ status: 'warn', fix: { argv: ['gbrain', 'access', 'resume', '--source', SRC], verify: { argv: ['gbrain', 'doctor', '--only', 'access_policy_pending', '--json'] } } });
     expect(c.details.sources[0]).toMatchObject({ source: SRC, prefixes: ['partners/alice-example/'], drifted: 1 });
     await resumePolicy(engine, SRC);
+    expect((await run()).access_policy_pending.status).toBe('ok');
+  }, 60_000);
+
+  test('pending names recorded rules, and resume applies them', async () => {
+    await engine.executeRaw('DELETE FROM access_rules WHERE source_id = $1', [SRC]);
+    await engine.executeRaw('UPDATE pages SET folder_rule_ids = NULL WHERE source_id = $1', [SRC]);
+    const c = (await run()).access_policy_pending;
+    expect(c).toMatchObject({ status: 'warn', fix: { argv: ['gbrain', 'access', 'resume', '--source', SRC] } });
+    expect(c.details.sources).toEqual([{ source: SRC, prefixes: [], drifted: 0, not_in_force: ['partners/alice-example/'] }]);
+    expect(c.message).toContain('recorded but not in force: partners/alice-example/');
+    expect((await resumePolicy(engine, SRC)).pending_before).toEqual(['partners/alice-example/']);
+    expect((await appliedRules(engine, SRC)).map(r => r.id)).toEqual(['alice']);
     expect((await run()).access_policy_pending.status).toBe('ok');
   }, 60_000);
 
