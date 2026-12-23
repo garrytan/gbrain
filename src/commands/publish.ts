@@ -133,11 +133,6 @@ export function makeShareable(content: string): string {
   // Remove [Source: ...] citations (all formats)
   clean = clean.split(/\[Source:[^\]]*\]/).map((part, i, parts) => i < parts.length - 1 ? part.trimEnd() : part).join('');
 
-  // Remove confirmation numbers
-  clean = clean.replace(/\*\*Confirmation:\*\*\s*[A-Z0-9]{6,}/gi, '**Confirmation:** on file');
-  clean = clean.replace(/Confirmation[:#]?\s*[A-Z0-9]{6,}/gi, 'Confirmation: on file');
-  clean = clean.replace(/\bconf\s*#?\s*[A-Z0-9]{6,}/gi, 'Confirmation: on file');
-
   // Remove brain cross-links but keep display text
   clean = clean.replace(/\[([^\]]+)\]\(\.[^)]*\/[^)]+\)/g, '$1');
 
@@ -647,6 +642,8 @@ export function refuseOutOverPage(
   if (same) throw opError('invalid_params', `--out ${outPath} is the page itself, so the published copy would replace it; nothing was written.`, 'Pass a different --out path.');
 }
 
+const READ_BEFORE_SHARING = 'The text of the page is published as it is. Read it before you share it.';
+
 export async function runPublish(args: string[]) {
   const inputPath = args.find(a => !a.startsWith('--'));
   const outIdx = args.indexOf('--out');
@@ -659,6 +656,7 @@ export async function runPublish(args: string[]) {
     console.error('');
     console.error('  Generates a shareable HTML page from brain markdown.');
     console.error('  Strips private data (frontmatter, citations, timeline, brain links).');
+    console.error(`  ${READ_BEFORE_SHARING}`);
     console.error('  Optionally encrypts with AES-256-GCM (client-side, no server needed).');
     console.error('');
     console.error('  --password          Auto-generate a password');
@@ -686,6 +684,7 @@ export async function runPublish(args: string[]) {
       throw e;
     }
     console.log(`Stripped markdown: ${outPath}`);
+    console.log(`  ${READ_BEFORE_SHARING}`);
     return;
   }
   const explicitTitle = titleIdx >= 0 ? args[titleIdx + 1] : null;
@@ -716,4 +715,5 @@ export async function runPublish(args: string[]) {
   } else {
     console.log('  (no password, content in cleartext)');
   }
+  console.log(`  ${READ_BEFORE_SHARING}`);
 }
