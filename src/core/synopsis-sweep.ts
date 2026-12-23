@@ -31,7 +31,7 @@ import { reservationCostUsd } from './budget/reservation-cost.ts';
 import { thinkingOffOutputCap } from './ai/gateway.ts';
 import type { CRMode } from './types.ts';
 import { requireLegacyPart5Sql } from './legacy-part5-surface.ts';
-import { releaseCompletedKeysWithoutResult } from './engine-sql/jobs.ts';
+import { releaseUnsettledCompletedKeys } from './engine-sql/jobs.ts';
 
 export const SYNOPSIS_SWEEP_JOB = 'contextual_reindex_per_chunk';
 export const SYNOPSIS_SWEEP_ARGV = ['gbrain', 'reindex', '--synopsis'] as const;
@@ -254,10 +254,12 @@ export function synopsisSweepKey(page: Pick<SynopsisSweepPage, 'source_id' | 'sl
  * #13113: frees the keys of the plan's jobs that completed before it was read and recorded no `fallback_kind`, so the
  * sweep queues those pages again. A job that finished later may have paid for its page already, so it keeps its key.
  * Only a recorded kind (the model's answer was refused, empty or malformed) settles a page below the synopsis tier. A
- * job that ran before the kind was recorded may have been spend pressure, and a skipped one paid for nothing.
+ * job queued before the kind was recorded (no `expected_page_id`) may have been spend pressure, and a skipped one paid
+ * for nothing. A newer job keeps its key even when an older worker ran it and recorded no kind, so no page is paid for
+ * at every sweep.
  */
 export async function releaseUnsettledSweepKeys(engine: BrainEngine, plan: Pick<SynopsisSweepPlan, 'pages' | 'read_at'>): Promise<void> {
-  await releaseCompletedKeysWithoutResult(engine, SYNOPSIS_SWEEP_JOB, plan.pages.map(synopsisSweepKey), 'fallback_kind', plan.read_at);
+  await releaseUnsettledCompletedKeys(engine, SYNOPSIS_SWEEP_JOB, plan.pages.map(synopsisSweepKey), 'fallback_kind', 'expected_page_id', plan.read_at);
 }
 
 /** The newest finished sweep job and how many ever ran (null when the queue table is unreadable). */

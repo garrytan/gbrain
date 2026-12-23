@@ -104,13 +104,16 @@ async function releaseIdempotencyKey(tx: Raw, row: JobRow, key: string): Promise
   );
 }
 
-/** Frees `keys` held by `name` jobs that completed before `before` with no `field` in their result, so each can be queued again (#13113). */
-export async function releaseCompletedKeysWithoutResult(tx: Raw, name: string, keys: readonly string[], field: string, before: string | null): Promise<void> {
+/**
+ * Frees `keys` held by `name` jobs that completed before `before`, so each can be queued again (#13113): a job that
+ * skipped its page, and one with neither `field` in its result nor `marker` in its data.
+ */
+export async function releaseUnsettledCompletedKeys(tx: Raw, name: string, keys: readonly string[], field: string, marker: string, before: string | null): Promise<void> {
   await tx.executeRaw(
     `UPDATE minion_jobs SET idempotency_key = NULL, data = data || jsonb_build_object('__released_idempotency_key', idempotency_key)
       WHERE name = $1 AND status = 'completed' AND idempotency_key = ANY($2::text[]) AND result->>$3::text IS NULL
-        AND finished_at < $4::text::timestamptz`,
-    [name, keys, field, before]);
+        AND (data->>$4::text IS NULL OR result->>'skip_reason' IS NOT NULL) AND finished_at < $5::text::timestamptz`,
+    [name, keys, field, marker, before]);
 }
 
 /** The row holding `key`, when `decide` coalesces onto it; null once a releasable key was freed (or none exists). */

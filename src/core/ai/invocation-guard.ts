@@ -63,14 +63,20 @@ export function withAIInvocationGuard<T>(guard: AIInvocationGuard, run: () => Pr
       defer: async usage => { await settleOrDefer(outer, usage); await settleOrDefer(inner, usage); } };
   }, run);
 }
-export function withAIInvocationPreflight<T>(preflight: (call: AIInvocation) => Promise<void>, run: () => Promise<T>): Promise<T> {
+const preflightOnly = new WeakSet<AIInvocationGuard>();
+/** `keepRetries`: with no guard around it the preflight only checks, so `hasAIInvocationGuard` stays false and the SDK keeps its own retries. */
+export function withAIInvocationPreflight<T>(preflight: (call: AIInvocation) => Promise<void>, run: () => Promise<T>, opts: { keepRetries?: boolean } = {}): Promise<T> {
   const parent = guards.getStore();
-  return guards.run(async call => {
+  const guard: AIInvocationGuard = async call => {
     await preflight(call);
     return parent ? parent(call) : { settle: async () => {} };
-  }, run);
+  };
+  if (opts.keepRetries && !hasAIInvocationGuard()) preflightOnly.add(guard);
+  return guards.run(guard, run);
 }
-export function hasAIInvocationGuard(): boolean { return guards.getStore() !== undefined; }
+export function hasAIInvocationGuard(): boolean { return guards.getStore() !== undefined && !hasAIInvocationPreflightOnly(); }
+/** True inside a `keepRetries` preflight with no guard around it: each call must still go through `invokeAI`. */
+export function hasAIInvocationPreflightOnly(): boolean { const guard = guards.getStore(); return guard !== undefined && preflightOnly.has(guard); }
 
 /**
  * Who a model call is for: the write request, effect, job or cycle phase that

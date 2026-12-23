@@ -93,10 +93,15 @@ export function resolveContextualSynopsisLeaseSettings(
  * and a page missing from that source fails the job without re-embedding
  * anything. Lets the submitter (mode-switch hook with known per-source
  * plans) catch its own staleness.
+ *
+ * `expected_page_id` is optional: another page that took over the slug before
+ * the job ran is not sent. A sweep's job always has it, which also tells
+ * `releaseUnsettledSweepKeys` that the job is not from before #13113.
  */
 export interface ContextualReindexJobData {
   page_slug: string;
   expected_source_id?: string;
+  expected_page_id?: number;
 }
 
 export interface MakeContextualReindexHandlerOpts {
@@ -148,6 +153,9 @@ export function makeContextualReindexHandler(opts: MakeContextualReindexHandlerO
           : `Page not found for slug '${data.page_slug}'. ` +
             `Submitter should include expected_source_id or the page may have been deleted.`,
       );
+    }
+    if (data.expected_page_id !== undefined && foundPage.id !== data.expected_page_id) {
+      throw new UnrecoverableError(`Slug '${data.page_slug}' now belongs to another page than the one this job was queued for; nothing was sent or re-embedded.`);
     }
 
     // Load the resolved CR mode + kill switch via the canonical search
@@ -234,7 +242,8 @@ function parseJobData(raw: Record<string, unknown> | undefined): ContextualReind
   }
   const expectedSourceId =
     typeof raw.expected_source_id === 'string' ? raw.expected_source_id : undefined;
-  return { page_slug: pageSlug, expected_source_id: expectedSourceId };
+  const expectedPageId = typeof raw.expected_page_id === 'number' ? raw.expected_page_id : undefined;
+  return { page_slug: pageSlug, expected_source_id: expectedSourceId, expected_page_id: expectedPageId };
 }
 
 /**
@@ -246,10 +255,10 @@ function parseJobData(raw: Record<string, unknown> | undefined): ContextualReind
 async function tryLoadPageAcrossSources(
   engine: BrainEngine,
   pageSlug: string,
-): Promise<{ source_id: string } | null> {
+): Promise<{ id: number; source_id: string } | null> {
   // First try default. Most brains live here.
   const defaultPage = await engine.getPage(pageSlug, { sourceId: 'default' });
-  if (defaultPage) return { source_id: defaultPage.source_id };
+  if (defaultPage) return { id: defaultPage.id, source_id: defaultPage.source_id };
 
   // Fall back to walking sources.
   const sources = await engine.executeRaw<{ id: string }>(
@@ -258,7 +267,7 @@ async function tryLoadPageAcrossSources(
   for (const { id } of sources) {
     if (id === 'default') continue; // already tried
     const p = await engine.getPage(pageSlug, { sourceId: id });
-    if (p) return { source_id: p.source_id };
+    if (p) return { id: p.id, source_id: p.source_id };
   }
   return null;
 }

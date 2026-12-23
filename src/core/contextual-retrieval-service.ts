@@ -63,7 +63,7 @@ import {
 } from './page-summary.ts';
 import type { SynopsisFailureKind } from './audit-synopsis.ts';
 import { runSlidingPool } from './worker-pool.ts';
-import { hasAIInvocationGuard, isAIInvocationPolicyError } from './ai/invocation-guard.ts';
+import { hasAIInvocationGuard, isAIInvocationPolicyError, withAIInvocationPreflight } from './ai/invocation-guard.ts';
 import type { BrainEngine } from './engine.ts';
 import type { ChunkInput, CRMode, Page } from './types.ts';
 import type { SourceRow } from './sources-ops.ts';
@@ -381,9 +381,15 @@ function pageSendCheck(args: ReembedPageArgs, page: { id: number; slug: string; 
   };
 }
 
-async function sendEmbeddings(sending: SendCheck, texts: string[], abortSignal: AbortSignal | undefined): Promise<Float32Array[]> {
+/** Runs `send` after the check, and checks again before each later request it makes (the next embedding batch, a fallback model). */
+async function sendChecked<T>(sending: SendCheck, send: () => Promise<T>): Promise<T> {
   await sending.check();
-  return embedBatch(texts, { abortSignal });
+  let first = true;
+  return withAIInvocationPreflight(async () => { if (first) first = false; else await sending.check(); }, send, { keepRetries: true });
+}
+
+async function sendEmbeddings(sending: SendCheck, texts: string[], abortSignal: AbortSignal | undefined): Promise<Float32Array[]> {
+  return sendChecked(sending, () => embedBatch(texts, { abortSignal }));
 }
 
 async function reembedPage(args: ReembedPageArgs, sending: SendCheck): Promise<ReembedPageResult> {
@@ -915,8 +921,7 @@ async function buildWrappedChunkText(opts: {
       }
       leaseAcquired = true;
     }
-    await opts.sending.check();
-    synopsisResult = await (args.generateSynopsis ?? generatePerChunkSynopsis)({
+    synopsisResult = await sendChecked(opts.sending, () => (args.generateSynopsis ?? generatePerChunkSynopsis)({
       documentText: sourceText,
       chunkText: c.chunk_text,
       pageTitle: title,
@@ -926,7 +931,7 @@ async function buildWrappedChunkText(opts: {
       model: synopsisModel,
       abortSignal: args.abortSignal,
       maxTokens: synopsisMaxTokens,
-    });
+    }));
   } finally {
     if (leaseAcquired && args.releaseSynopsisLease) {
       try {

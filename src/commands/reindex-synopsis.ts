@@ -177,7 +177,7 @@ export async function runReindexSynopsis(engine: BrainEngine, args: string[], op
   await releaseUnsettledSweepKeys(engine, plan);
   const jobs: MinionJob[] = [];
   for (const page of plan.pages) {
-    jobs.push(await queue.add(SYNOPSIS_SWEEP_JOB, { page_slug: page.slug, expected_source_id: page.source_id },
+    jobs.push(await queue.add(SYNOPSIS_SWEEP_JOB, { page_slug: page.slug, expected_source_id: page.source_id, expected_page_id: page.id },
       { idempotency_key: synopsisSweepKey(page) },
       { allowProtectedSubmit: true, spendAuthorization: spend }));
   }

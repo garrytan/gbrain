@@ -42,7 +42,9 @@ let calls = 0;
 let fallbackCalls = 0;
 let stopReason: 'end' | 'refusal' = 'end';
 let afterCall: (() => Promise<void>) | null = null;
+let afterEmbed: (() => Promise<void>) | null = null;
 const embedSizes: number[] = [];
+const embedRetries: unknown[] = [];
 
 beforeAll(() => {
   home = mkdtempSync(join(tmpdir(), 'gbrain-synopsis-pressure-'));
@@ -52,8 +54,10 @@ beforeAll(() => {
   delete process.env.GBRAIN_CONTEXTUAL_CHUNK_CONCURRENCY;
   delete process.env.GBRAIN_CONTEXTUAL_SYNOPSIS_RPM;
   configureGateway(GATEWAY);
-  __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
+  __setEmbedTransportForTests((async ({ values, maxRetries }: { values: string[]; maxRetries?: number }) => {
     embedSizes.push(values.length);
+    embedRetries.push(maxRetries);
+    await afterEmbed?.();
     return { embeddings: values.map(() => new Array(DIMS).fill(0.001)), usage: { tokens: values.length * 200 } };
   }) as never);
   __setChatTransportForTests(async ({ model }) => {
@@ -96,17 +100,18 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
 
   const seed = (slug: string, paragraphs?: number) => importFromContent(engine, slug, body(slug, paragraphs), { sourceId: 'default' });
   const chunkCount = async (slug: string) => Number((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM content_chunks c JOIN pages p ON p.id = c.page_id WHERE p.slug = $1', [slug]))[0]!.n);
-  const claimed = async (slug: string, capUsd: number) => {
+  const claimed = async (slug: string, capUsd: number, pageId?: number) => {
     const spend = jobSpendAuthorization({ consented_effects: ['paid'], cap_usd: capUsd, cap_source: 'user', via: 'max_usd' }, { command: 'reindex --synopsis' });
-    await new MinionQueue(engine).add(SYNOPSIS_SWEEP_JOB, { page_slug: slug, expected_source_id: 'default' }, {}, { allowProtectedSubmit: true, spendAuthorization: spend });
+    await new MinionQueue(engine).add(SYNOPSIS_SWEEP_JOB, { page_slug: slug, expected_source_id: 'default', ...(pageId ? { expected_page_id: pageId } : {}) }, {}, { allowProtectedSubmit: true, spendAuthorization: spend });
     const job = (await new MinionQueue(engine).claim('tok', 60_000, 'default', [SYNOPSIS_SWEEP_JOB]))!;
     const ctx = { id: job.id, name: job.name, data: job.data, attempts_made: 0, signal: new AbortController().signal } as never;
     const attempt = () => quiet(() => runWithJobSpend(engine, job, ctx, makeContextualReindexHandler({ engine })));
+    const uncapped = () => quiet(() => makeContextualReindexHandler({ engine })(ctx));
     // Another job's hold over the whole cap, whatever this page has reserved: every later call is refused until it settles.
     const fillCap = async () => (await engine.executeRaw<{ id: string }>(`INSERT INTO mcp_spend_reservations (reservation_id, budget_key, estimated_cents, model, provider, status, expires_at, estimate_known)
         VALUES (gen_random_uuid(), $1, $2, $3, 'anthropic', 'pending', now() + interval '10 minutes', true) RETURNING reservation_id::text AS id`, [`group:${spend.group_id}`, capUsd * 100, MODEL]))[0]!.id;
     const drop = () => engine.executeRaw('DELETE FROM minion_jobs WHERE id = $1', [job.id]);
-    return { spend, attempt, fillCap, drop };
+    return { spend, attempt, uncapped, fillCap, drop };
   };
   const modeOf = async (slug: string) => (await engine.executeRaw<{ mode: string | null }>('SELECT contextual_retrieval_mode AS mode FROM pages WHERE slug = $1', [slug]))[0]!.mode;
   const sweep = (...args: string[]) => quiet(() => runReindexSynopsis(engine, ['--synopsis', '--yes', ...args], { pollMs: 50 }));
@@ -216,6 +221,46 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     await engine.executeRaw('DELETE FROM pages WHERE id = $1', [page.id]);
   }, 60_000);
 
+  test('a page excluded while the first model answers is not sent to the fallback model', async () => {
+    configureGateway({ ...GATEWAY, chat_fallback_chain: [FALLBACK], chat_fallback_on_refusal: true });
+    stopReason = 'refusal';
+    try {
+      await seed('notes/pi-example');
+      expect(await changedAfter('notes/pi-example', () => engine.executeRaw(`UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"embed_skip": true}'::jsonb WHERE slug = 'notes/pi-example'`)))
+        .toMatchObject({ skip_reason: 'embed_skip', chunks_embedded: 0 });
+      expect(fallbackCalls).toBe(0);
+    } finally { configureGateway(GATEWAY); }
+  }, 60_000);
+
+  for (const capped of [true, false]) test(`a page deleted during its first embedding request sends no second one (${capped ? 'capped' : 'uncapped'})`, async () => {
+    const slug = `notes/rho-${capped ? 'capped' : 'uncapped'}-example`;
+    await seed(slug, 330);
+    const total = await chunkCount(slug);
+    const { attempt, uncapped, drop } = await claimed(slug, 5);
+    embedSizes.length = embedRetries.length = 0;
+    afterEmbed = async () => { if (embedSizes.length === 1) await engine.softDeletePage(slug, { sourceId: 'default' }); };
+    try {
+      expect(await (capped ? attempt : uncapped)()).toMatchObject({ skip_reason: 'soft_deleted', chunks_embedded: 0 });
+    } finally { afterEmbed = null; await drop(); }
+    await engine.executeRaw('DELETE FROM pages WHERE slug = $1', [slug]);
+    // Without a cap the check leaves the SDK its own retries.
+    expect(embedRetries).toEqual([capped ? 0 : undefined]);
+    expect(embedSizes[0]).toBeLessThan(total);
+  }, 60_000);
+
+  test('a queued job does not send another page that took over its slug', async () => {
+    const slug = 'notes/sigma-example';
+    await seed(slug);
+    const { attempt, drop } = await claimed(slug, 1, (await engine.getPage(slug, { sourceId: 'default' }))!.id);
+    await engine.executeRaw(`UPDATE pages SET slug = 'notes/sigma-moved' WHERE slug = $1`, [slug]);
+    await seed(slug);
+    embedSizes.length = 0;
+    expect(await attempt().catch(error => error)).toMatchObject({ name: 'UnrecoverableError' });
+    expect({ calls, embedSizes }).toEqual({ calls: 0, embedSizes: [] });
+    await drop();
+    await engine.executeRaw(`DELETE FROM pages WHERE slug LIKE 'notes/sigma-%'`);
+  }, 60_000);
+
   test('text taken off a page during its run is not sent, to the synopsis model or the embedding model', async () => {
     const slug = 'notes/nu-example';
     for (const last of [false, true]) {
@@ -317,8 +362,13 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     expect(calls).toBe(0);
     expect(await modeOf('notes/delta-example')).toBe('title');
 
-    // The row as a version before #13113 left it: completed at the title tier with no kind recorded.
+    // An older worker ran the job and recorded no kind: the page is still not paid for again.
     await engine.executeRaw(`UPDATE minion_jobs SET result = result - 'fallback_kind' WHERE id = $1`, [first.run!.job_ids[0]]);
+    expect((await sweep('--max-usd', '5')).run).toMatchObject({ synopsis: 0, title: 1, already_attempted: 1 });
+    expect(calls).toBe(0);
+
+    // The row as a version before #13113 left it: queued without the page's id, completed at the title tier with no kind recorded.
+    await engine.executeRaw(`UPDATE minion_jobs SET data = data - 'expected_page_id' WHERE id = $1`, [first.run!.job_ids[0]]);
     const recovered = await sweep('--max-usd', '5');
     expect(recovered.run).toMatchObject({ synopsis: 1, title: 0, failed: 0, already_attempted: 0 });
     expect(calls).toBe(recovered.plan!.chunks);
