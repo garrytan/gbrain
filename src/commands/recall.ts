@@ -1240,7 +1240,7 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
   if (purge.routesToForgetPurge(args)) return purge.runForgetPurge(engine, args);
   const idArg = ids[0];
   if (!idArg) {
-    process.stderr.write('Usage: gbrain forget <fact-id> [--reason <text>] [--source <id>] [--request-id <uuid>] [--json]\n');
+    process.stderr.write('Usage: gbrain forget <fact-id> [--reason <text>] [--also <id,id>] [--source <id>] [--request-id <uuid>] [--json]\n');
     process.exit(1);
   }
   const id = parseInt(idArg, 10);
@@ -1276,7 +1276,14 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
     if (await reportPersistenceCliError(error, json)) return;
     throw error;
   }
-  const params: Record<string, unknown> = { id: String(id), request_id: requestId, ...(reason !== undefined ? { reason } : {}) };
+  const alsoIndex = args.findIndex(arg => arg === '--also' || arg.startsWith('--also='));
+  const alsoValue = alsoIndex < 0 ? undefined : args[alsoIndex]!.startsWith('--also=') ? args[alsoIndex]!.slice('--also='.length) : args[alsoIndex + 1];
+  if (alsoIndex >= 0 && !/^\d+(,\d+)*$/.test(alsoValue ?? '')) {
+    const error = opError('invalid_params', '--also requires fact ids separated by commas.', `Give --also the ids the refusal named, e.g. gbrain forget ${id} --also 41,42.`);
+    if (await reportPersistenceCliError(error, json)) return;
+    throw error;
+  }
+  const params: Record<string, unknown> = { id: String(id), request_id: requestId, ...(reason !== undefined ? { reason } : {}), ...(alsoValue ? { also: alsoValue.split(',') } : {}) };
 
   // v0.33: thin-client routing. Without this, `gbrain forget <id>` on a
   // thin-client install would call the local fence helper against the empty

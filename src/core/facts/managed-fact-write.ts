@@ -25,13 +25,13 @@ export async function managedFactWritePreflight(engine: BrainEngine, sourceId: s
  * replays its receipt; `requestedAt` makes each call its own request. Returned ids follow input order.
  */
 export async function publishManagedEntityFacts(engine: BrainEngine, sourceId: string, entity: string | null,
-  facts: FenceInputFact[], options: { supersede?: boolean; attributeFallback?: boolean; requestedAt?: Date; derivation?: { trust: WriteTrust; inputs: readonly TaintInput[] } } = {}): Promise<{ inserted: number; duplicate: number; superseded: number; ids: number[] }> {
+  facts: FenceInputFact[], options: { supersede?: boolean; extracted?: { updates: number | null }; attributeFallback?: boolean; requestedAt?: Date; derivation?: { trust: WriteTrust; inputs: readonly TaintInput[] } } = {}): Promise<{ inserted: number; duplicate: number; superseded: number; ids: number[] }> {
   const out = { inserted: 0, duplicate: 0, superseded: 0, ids: new Array<number>(facts.length) };
   for (const visibility of ['private', 'world'] as const) {
     const positions = facts.flatMap((fact, i) => fact.visibility === visibility ? [i] : []);
     if (!positions.length) continue;
     const group = positions.map(i => facts[i]);
-    const ctx = factsContext(engine, sourceId, { writer: 'fence_write', entity, visibility, supersede: options.supersede === true,
+    const ctx = factsContext(engine, sourceId, { writer: 'fence_write', entity, visibility, supersede: options.supersede === true, ...(options.extracted ? { extracted: options.extracted } : {}),
       ...(options.attributeFallback ? { attribute_fallback: true } : {}),
       ...(options.requestedAt ? { requested_at: options.requestedAt.toISOString() } : {}),
       facts: group.map(f => [f.fact, f.kind, f.source, f.notability, f.confidence ?? 1, f.validFrom?.toISOString() ?? null,
@@ -48,7 +48,7 @@ export async function publishManagedEntityFacts(engine: BrainEngine, sourceId: s
       const originalSubjects = new Map<ExtractedFact, string>();
       group.forEach((f, i) => { if (f.originalSubject) originalSubjects.set(extracted[i], f.originalSubject); });
       result = await publishManagedFacts(engine, session, ctx, extracted, visibility, undefined,
-        { supersede: options.supersede, explicitContext: true, attributeFallback: options.attributeFallback, originalSubjects });
+        { supersede: options.supersede, extracted: options.extracted, explicitContext: true, attributeFallback: options.attributeFallback, originalSubjects });
     }
     out.inserted += result.inserted;
     out.duplicate += result.duplicate;

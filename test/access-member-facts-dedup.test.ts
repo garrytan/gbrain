@@ -111,6 +111,7 @@ describe('member-page facts never crowd the dedup candidate cap (pglite, repo-le
     __resetPrivateVisibilityCacheForTests();
     await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [SRC]);
     for (const id of [...CROWD, 'bob-example']) await addMember(engine, id);
+    await engine.setConfig('facts.dedup_veto', 'off'); // the world fact is worded differently, which by default keeps both (#13216)
     await engine.setConfig('facts.supersession_thresholds', JSON.stringify({ 'openai:text-embedding-3-small@1536': 0.95 }));
     await importFromContent(engine, ACME, '---\ntype: company\ntitle: Acme Example\n---\n# Acme Example\n\nAcme example builds harbor ledgers.', { sourceId: SRC });
     for (const who of [...CROWD, 'bob-example']) {

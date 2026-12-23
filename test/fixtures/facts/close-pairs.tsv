@@ -1,0 +1,209 @@
+# Made-up fact pairs that voyage-4 places at cosine 0.95 or higher (#13216, #13167): language, label, claim, claim.
+de	different	Der jährliche Termin von Clara Muster beim Zahnarzt findet dieses Jahr bereits am Montag statt.	Der jährliche Termin von Clara Muster beim Zahnarzt findet dieses Jahr bereits am Mittwoch statt.
+de	different	Das große Update für die Buchhaltungssoftware von Widget Example erscheint erst im August.	Das große Update für die Buchhaltungssoftware von Widget Example erscheint erst im September.
+de	different	Die Familie von Jonas Beispiel besitzt seit letztem Sommer genau zwei kleine Hunde.	Die Familie von Jonas Beispiel besitzt seit letztem Sommer genau drei kleine Hunde.
+de	different	Der aktuelle Wartungsvertrag zwischen Acme Example und Widget Example läuft über vier Jahre.	Der aktuelle Wartungsvertrag zwischen Acme Example und Widget Example läuft über sechs Jahre.
+de	different	Bob Example zahlt für seinen privaten Tiefgaragenplatz im Innenhof jeden Monat achtzig Euro.	Bob Example zahlt für seinen privaten Tiefgaragenplatz im Innenhof jeden Monat neunzig Euro.
+de	different	Alice Example bleibt während ihrer Geschäftsreise für fünf Nächte im kleinen Hotel am Bahnhof.	Alice Example bleibt während ihrer Geschäftsreise für acht Nächte im kleinen Hotel am Bahnhof.
+de	different	Der Liefervertrag mit der Druckerei von Clara Muster enthält eine Klausel zur schnellen Kündigung.	Der Liefervertrag mit der Druckerei von Clara Muster enthält keine Klausel zur schnellen Kündigung.
+de	different	Das wichtige Gespräch mit dem Berater von Widget Example findet direkt vor der Mittagspause statt.	Das wichtige Gespräch mit dem Berater von Widget Example findet direkt nach der Mittagspause statt.
+de	different	Die Sicherungskopien der Kundendaten von Widget Example werden jeden Abend lokal gespeichert.	Die Sicherungskopien der Kundendaten von Widget Example werden jeden Abend extern gespeichert.
+de	different	Die kleine Wohnung von Nora Test im dritten Stock am Park wird möbliert vermietet.	Die kleine Wohnung von Nora Test im dritten Stock am Park wird unmöbliert vermietet.
+de	different	Alice Example schickt Bob Example am Ende jeder Woche eine ausführliche Übersicht aller offenen Aufgaben.	Bob Example schickt Alice Example am Ende jeder Woche eine ausführliche Übersicht aller offenen Aufgaben.
+de	different	Die fertigen Bauteile werden monatlich direkt von Acme Example zu Widget Example geliefert.	Die fertigen Bauteile werden monatlich direkt von Widget Example zu Acme Example geliefert.
+de	reworded	Alice Example bekommt bei Acme Example ein monatliches Gehalt von 5.400 Euro.	Alice Example erhält bei Acme Example ein monatliches Gehalt von 5.400 Euro.
+de	reworded	Bob Example bezahlt für seine Wohnung im Beispielweg 14 monatlich 1.150 Euro Miete.	Bob Example zahlt für seine Wohnung im Beispielweg 14 monatlich 1.150 Euro Miete.
+de	reworded	Die wöchentliche Besprechung von Acme Example beginnt jeden Montag pünktlich um 9 Uhr.	Die wöchentliche Besprechung von Acme Example startet jeden Montag pünktlich um 9 Uhr.
+de	reworded	Clara Example hat den neuen Liefervertrag mit Widget Example am 3. April unterschrieben.	Clara Example hat den neuen Liefervertrag mit Widget Example am 3. April unterzeichnet.
+de	reworded	David Example feiert am 19. August gemeinsam mit seiner älteren Schwester seinen vierzigsten Geburtstag.	David Example feiert am 19. August zusammen mit seiner älteren Schwester seinen vierzigsten Geburtstag.
+en	different	Alice Example leads the quarterly product planning meeting every Tuesday morning at Acme Example.	Alice Example leads the quarterly product planning meeting every Thursday morning at Acme Example.
+en	different	Bob Example must pay the apartment rent increase starting in March this coming year.	Bob Example must pay the apartment rent increase starting in May this coming year.
+en	different	Carol Example booked a train ticket to visit her sister in October for the holiday.	Carol Example booked a train ticket to visit her sister in November for the holiday.
+en	different	Alice Example manages four junior software engineers on the billing team at Widget Example.	Alice Example manages six junior software engineers on the billing team at Widget Example.
+en	different	Bob Example signed a lease requiring two months of security deposit for his studio.	Bob Example signed a lease requiring three months of security deposit for his studio.
+en	different	Carol Example will stay in the coastal hotel for five nights during the conference.	Carol Example will stay in the coastal hotel for seven nights during the conference.
+en	different	Acme Example requires every employee account to keep eight recent passwords in the history.	Acme Example requires every employee account to keep twelve recent passwords in the history.
+en	different	David Example has two younger brothers living in the same town as his parents.	David Example has three younger brothers living in the same town as his parents.
+en	different	Alice Example always drinks black tea during the morning standup meeting at Acme Example.	Alice Example always drinks black coffee during the morning standup meeting at Acme Example.
+en	different	Bob Example prefers to receive urgent project updates by email rather than in chat.	Bob Example prefers to receive urgent project updates by phone rather than in chat.
+en	different	Carol Example takes her blood pressure pill before eating breakfast every single morning.	Carol Example takes her blood pressure pill after eating breakfast every single morning.
+en	different	David Example wants to rent a furnished apartment close to the central train station.	David Example wants to buy a furnished apartment close to the central train station.
+en	different	Alice Example mentored Bob Example during the onboarding program at Acme Example last year.	Bob Example mentored Alice Example during the onboarding program at Acme Example last year.
+en	different	Acme Example supplies custom packaging materials to Widget Example under a multiyear regional agreement.	Widget Example supplies custom packaging materials to Acme Example under a multiyear regional agreement.
+en	different	Carol Example flew from the northern airport to the southern airport for the summit.	Carol Example flew from the southern airport to the northern airport for the summit.
+en	different	At Acme Example, the billing service sends encrypted invoice files to the reporting service nightly.	At Acme Example, the reporting service sends encrypted invoice files to the billing service nightly.
+en	different	David Example borrowed a winter coat from Eve Example before the mountain cabin trip.	Eve Example borrowed a winter coat from David Example before the mountain cabin trip.
+en	different	Alice Example is a current board advisor for the logistics division at Widget Example.	Alice Example is a former board advisor for the logistics division at Widget Example.
+en	different	The mobile app at Acme Example lets managers approve travel expenses from their phones.	The mobile app at Acme Example lets only managers approve travel expenses from their phones.
+en	different	Carol Example also invited the marketing interns to the welcome lunch on the patio.	Carol Example only invited the marketing interns to the welcome lunch on the patio.
+en	different	David Example paid the monthly utility bill for the ground floor office at Widget Example.	David Example partially paid the monthly utility bill for the ground floor office at Widget Example.
+en	different	Clara Fenwick owns three cottages near the lake.	Clara Fenwick owns five cottages near the lake.
+en	different	Acme Example employs twelve engineers at its northern branch.	Acme Example employs twenty engineers at its northern branch.
+en	different	Brindleford Textiles imports cotton from overseas suppliers.	Brindleford Textiles imports wool from overseas suppliers.
+en	different	Felix Thornwick lent Nora Bellmere a camping tent.	Nora Bellmere lent Felix Thornwick a camping tent.
+en	different	Alderwick Foods supplies fresh vegetables to Mornvale Kitchens.	Mornvale Kitchens supplies fresh vegetables to Alderwick Foods.
+en	different	Greta Pinewick offers free tutoring to students.	Greta Pinewick offers free tutoring to local students.
+en	different	Cresthollow Motors provides insurance coverage for employees.	Cresthollow Motors provides insurance coverage for permanent employees.
+en	different	Oliver Example owns three bicycles and a kayak.	Oliver Example owns five bicycles and a kayak.
+en	different	Birchvale Example employs twelve engineers at its headquarters.	Birchvale Example employs twenty engineers at its headquarters.
+en	different	Henry Example prefers reading historical novels before bedtime.	Henry Example prefers reading historical biographies before bedtime.
+en	different	Fernwick Example manufactures wooden furniture for local restaurants.	Fernwick Example manufactures metal furniture for local restaurants.
+en	different	Nora Example lent Daniel Example a gardening book.	Daniel Example lent Nora Example a gardening book.
+en	different	Cedarbrook Example supplies Oakmere Example with recycled paper.	Oakmere Example supplies Cedarbrook Example with recycled paper.
+en	different	Emma Example accepts photography assignments throughout the year.	Emma Example accepts outdoor photography assignments throughout the year.
+en	different	Silverfern Example provides health insurance to all employees.	Silverfern Example provides health insurance to all permanent employees.
+en	different	Clara Testwell keeps three tomato plants on her balcony.	Clara Testwell keeps five tomato plants on her balcony.
+en	different	Acme Example offers seven vegetarian dishes on its lunch menu.	Acme Example offers nine vegetarian dishes on its lunch menu.
+en	different	Hugo Sample drives Iris Mockford to her medical appointments.	Iris Mockford drives Hugo Sample to her medical appointments.
+en	different	Jonas Testwell teaches Laura Example how to prepare vegetable soup.	Laura Example teaches Jonas Testwell how to prepare vegetable soup.
+en	different	Marta Mockford allows pets in her rental apartments.	Marta Mockford allows pets in her furnished rental apartments.
+en	different	Acme Example provides free breakfast to hotel guests.	Acme Example provides free breakfast to overnight hotel guests.
+en	different	Cedarplume Labs raised five million dollars from private investors.	Cedarplume Labs raised eight million dollars from private investors.
+en	different	Alice Example hired Daniel Example as a financial consultant.	Daniel Example hired Alice Example as a financial consultant.
+en	different	Willowcrest Example supplied Birchstone Example with custom packaging materials.	Birchstone Example supplied Willowcrest Example with custom packaging materials.
+en	different	Copperfern Technologies offers relocation assistance to new employees.	Copperfern Technologies offers relocation assistance to new executives.
+en	reworded	Alice Example pays 1,850 dollars in monthly rent for her downtown apartment.	Alice Example pays 1,850 dollars in monthly rent for her downtown flat.
+en	reworded	Bob Example began his engineering job at Acme Example on March 12.	Bob Example started his engineering job at Acme Example on March 12.
+en	reworded	The weekly product meeting at Widget Example occurs every Tuesday at 10 a.m.	The weekly product meeting at Widget Example happens every Tuesday at 10 a.m.
+en	reworded	Acme Example signed a three-year maintenance contract with Widget Example last Friday.	Acme Example signed a three-year maintenance agreement with Widget Example last Friday.
+en	reworded	Clara Example drives her two children to elementary school every weekday morning.	Clara Example drives her two kids to elementary school every weekday morning.
+en	reworded	David Example takes fifty milligrams of his daily allergy medication after breakfast.	David Example takes fifty milligrams of his daily allergy medicine after breakfast.
+en	reworded	Alice Example booked a direct flight to the annual conference on October 4.	Alice Example reserved a direct flight to the annual conference on October 4.
+en	reworded	The billing software at Acme Example requires version 4.2 to run properly.	The billing software at Acme Example needs version 4.2 to run properly.
+en	reworded	Alice Example chooses window seats whenever she travels on long train trips.	Alice Example selects window seats whenever she travels on long train trips.
+en	reworded	Widget Example completed the quarterly security audit two days ahead of schedule.	Widget Example finished the quarterly security audit two days ahead of schedule.
+en	reworded	On the first of each month, Bob Example pays his rent to Summit Example.	Bob Example pays his rent to Summit Example on the first of each month.
+en	reworded	Alice Example has managed the logistics team at Acme Example since 2021.	Since 2021, Alice Example has managed the logistics team at Acme Example.
+en	reworded	The budget review meeting will be chaired by Clara Example tomorrow afternoon.	Clara Example will chair the budget review meeting tomorrow afternoon.
+en	reworded	Acme Example renewed its five-year supply contract with Widget Example in June.	In June, Acme Example renewed its five-year supply contract with Widget Example.
+en	reworded	Every December, Alice Example hosts dinner for her parents at her house.	Alice Example hosts dinner for her parents at her house every December.
+en	reworded	Because of a severe peanut allergy, Bob Example carries an epinephrine injector everywhere.	Bob Example carries an epinephrine injector everywhere because of a severe peanut allergy.
+en	reworded	To reach the Widget Example headquarters, Clara Example takes the blue subway line.	Clara Example takes the blue subway line to reach the Widget Example headquarters.
+en	reworded	The database backup script runs automatically at midnight on every Acme Example server.	At midnight on every Acme Example server, the database backup script runs automatically.
+en	reworded	For morning meetings, David Example prefers green tea instead of black coffee.	David Example prefers green tea instead of black coffee for morning meetings.
+en	reworded	The mobile application redesign was completed by Alice Example and Bob Example.	Alice Example and Bob Example completed the mobile application redesign.
+en	reworded	Alice Example confirmed that her apartment lease expires on August 31.	Alice Example confirmed her apartment lease expires on August 31.
+en	reworded	Bob Example is going to lead the Acme Example onboarding workshop next week.	Bob Example will lead the Acme Example onboarding workshop next week.
+en	reworded	Clara Example rescheduled the client review meeting in order to accommodate Bob Example.	Clara Example rescheduled the client review meeting to accommodate Bob Example.
+en	reworded	David Example said that the vendor agreement requires two executive signatures.	David Example said the vendor agreement requires two executive signatures.
+en	reworded	Alice Example has got two golden retrievers named Maple and Cedar.	Alice Example has two golden retrievers named Maple and Cedar.
+en	reworded	Bob Example needs to schedule a dental checkup before the end of November.	Bob Example has to schedule a dental checkup before the end of November.
+en	reworded	Clara Example stayed at a quiet hotel near the main train station.	Clara Example stayed in a quiet hotel near the main train station.
+en	reworded	The Acme Example analytics tool helps users to export monthly sales reports.	The Acme Example analytics tool helps users export monthly sales reports.
+en	reworded	David Example likes both quiet jazz and soft classical music while he is working.	David Example likes both quiet jazz and soft classical music while working.
+en	reworded	All of the Widget Example employees receive twenty paid vacation days each year.	All the Widget Example employees receive twenty paid vacation days each year.
+en	reworded	Alice Example purchased a blue bicycle last Tuesday.	Alice Example bought a blue bicycle last Tuesday.
+en	reworded	Bram Example resides in a small coastal village.	Bram Example lives in a small coastal village.
+en	reworded	Cloverpine Example employs exactly 45 permanent workers.	Cloverpine Example employs exactly 45 permanent employees.
+en	reworded	Nora Example postponed her dental appointment until Friday.	Nora Example delayed her dental appointment until Friday.
+en	reworded	Leo Example joined Amberleaf Example in March 2023.	In March 2023, Leo Example joined Amberleaf Example.
+en	reworded	Mira Example designed the new logo for Pebblecrest Example.	The new logo for Pebblecrest Example was designed by Mira Example.
+en	reworded	Every Saturday, Felix Example teaches piano to three children.	Felix Example teaches piano to three children every Saturday.
+en	reworded	Hazelbrook Example operates two warehouses near the airport.	Two warehouses near the airport are operated by Hazelbrook Example.
+en	reworded	Oakpetal Example offers free shipping on orders over $50.	Orders exceeding $50 qualify for free shipping from Oakpetal Example.
+en	reworded	Silverfern Example may open a third branch next year.	A third Silverfern Example branch could open next year.
+en	reworded	Alice Example purchased a small cottage near the village of Larkmere in June 2023 and plans to spend every summer there with her two younger sisters.	Alice Example bought a small cottage near the village of Larkmere in June 2023 and intends to spend every summer there with her two younger sisters.
+en	reworded	Alice Example purchased a blue bicycle in March 2024.	Alice Example bought a blue bicycle in March 2024.
+en	reworded	Acme Example employs exactly 45 software engineers.	Acme Example has exactly 45 software engineers on staff.
+en	reworded	Daniel Example postponed his dental appointment until Friday.	Daniel Example delayed his dental appointment until Friday.
+en	reworded	Clara Example occasionally visits her grandparents in winter.	Clara Example sometimes visits her grandparents in winter.
+en	reworded	Maya Example moved to Lisbon in September 2022.	In September 2022, Maya Example moved to Lisbon.
+en	reworded	Northpine Example acquired Silverbrook Example for three million dollars.	Silverbrook Example was acquired by Northpine Example for three million dollars.
+en	reworded	Every Tuesday, Leo Example teaches piano lessons at home.	Leo Example teaches piano lessons at home every Tuesday.
+en	reworded	Nora Example gave Oliver Example two concert tickets.	Oliver Example received two concert tickets from Nora Example.
+en	reworded	Emma Example has never owned a car.	At no point has Emma Example been a car owner.
+en	reworded	Brightleaf Example plans to open its first overseas office in 2027.	Brightleaf Example intends to establish its first office abroad in 2027.
+en	reworded	Felix Example is allergic to both peanuts and almonds.	Felix Example has allergies to peanuts and almonds.
+en	reworded	Iris Example spends two hours practicing violin every Saturday.	Each Saturday, Iris Example devotes two hours to violin practice.
+en	reworded	Alice Example booked a flight to Rome for June 12.	Alice Example reserved a flight to Rome for June 12.
+en	reworded	Ben Example prefers homemade bread to store-bought bread.	Ben Example favors homemade bread over store-bought bread.
+en	reworded	Clara Example takes a daily walk after breakfast.	Clara Example takes a daily stroll after breakfast.
+en	reworded	Daniel Example purchased a three-bedroom house last September.	Daniel Example bought a three-bedroom house last September.
+en	reworded	Every summer, Ella Example travels to Greece by ferry.	Ella Example travels to Greece by ferry every summer.
+en	reworded	Acme Example serves vegetarian lunches on Mondays and Wednesdays.	On Mondays and Wednesdays, Acme Example serves vegetarian lunches.
+en	reworded	Before going to bed, Felix Example checks his blood pressure.	Felix Example checks his blood pressure before going to bed.
+es	different	Marta Ejemplo programó su revisión dental anual en Clínica Ejemplo para el mes de octubre.	Marta Ejemplo programó su revisión dental anual en Clínica Ejemplo para el mes de noviembre.
+es	different	Diego Ejemplo debe renovar el alquiler de su apartamento con Inmobiliaria Ejemplo en agosto.	Diego Ejemplo debe renovar el alquiler de su apartamento con Inmobiliaria Ejemplo en septiembre.
+es	different	Elena Ejemplo y su esposo tienen dos perros pequeños en su casa de las afueras.	Elena Ejemplo y su esposo tienen tres perros pequeños en su casa de las afueras.
+es	different	El servidor principal de Nube Ejemplo realiza copias de seguridad cada cuatro horas sin falta.	El servidor principal de Nube Ejemplo realiza copias de seguridad cada seis horas sin falta.
+es	different	Carlos Ejemplo supervisa actualmente a siete ingenieros nuevos en el laboratorio de Widget Ejemplo.	Carlos Ejemplo supervisa actualmente a nueve ingenieros nuevos en el laboratorio de Widget Ejemplo.
+es	different	Sofía Ejemplo paga el alquiler mensual de su estudio durante los primeros cinco días.	Sofía Ejemplo paga el alquiler mensual de su estudio durante los primeros diez días.
+es	different	Lucía Ejemplo es alérgica a los frutos secos según su ficha médica en Clínica Ejemplo.	Lucía Ejemplo no es alérgica a los frutos secos según su ficha médica en Clínica Ejemplo.
+es	different	Carlos Ejemplo siempre revisa las notas del proyecto antes de la reunión semanal.	Carlos Ejemplo siempre revisa las notas del proyecto después de la reunión semanal.
+es	different	Marta Ejemplo suele pedir té caliente sin azúcar durante las pausas en Widget Ejemplo.	Marta Ejemplo suele pedir café caliente sin azúcar durante las pausas en Widget Ejemplo.
+es	different	Alicia Ejemplo revisa el código que escribe Roberto Ejemplo en el proyecto de Widget Ejemplo.	Roberto Ejemplo revisa el código que escribe Alicia Ejemplo en el proyecto de Widget Ejemplo.
+es	different	El tren nocturno que toma Sofía Ejemplo viaja desde Villa Ejemplo hasta Puerto Ejemplo.	El tren nocturno que toma Sofía Ejemplo viaja desde Puerto Ejemplo hasta Villa Ejemplo.
+es	different	Acme Ejemplo suministra componentes electrónicos esenciales a la fábrica principal de Widget Ejemplo.	Widget Ejemplo suministra componentes electrónicos esenciales a la fábrica principal de Acme Ejemplo.
+es	reworded	Alice Example comenzó a trabajar como ingeniera en Acme Example el quince de marzo.	Alice Example empezó a trabajar como ingeniera en Acme Example el quince de marzo.
+es	reworded	Bob Example paga mil doscientos euros mensuales por el alquiler de su piso céntrico.	Bob Example abona mil doscientos euros mensuales por el alquiler de su piso céntrico.
+es	reworded	La junta semanal del equipo de Widget Example siempre tiene lugar los martes por la mañana.	La reunión semanal del equipo de Widget Example siempre tiene lugar los martes por la mañana.
+es	reworded	Acme Example firmó un contrato anual con Widget Example por cuarenta mil dólares en total.	Acme Example suscribió un contrato anual con Widget Example por cuarenta mil dólares en total.
+es	reworded	El hermano menor de Clara Example vive actualmente en una casa cerca del río.	El hermano menor de Clara Example reside actualmente en una casa cerca del río.
+fi	different	Liisa Malli matkustaa junalla tapaamaan Esimerkkiyhtiö Oy:n uutta asiakasta ensi keskiviikkona.	Liisa Malli matkustaa junalla tapaamaan Esimerkkiyhtiö Oy:n uutta asiakasta ensi perjantaina.
+fi	different	Pekka Esimerkki käy yksityisellä lääkäriasemalla vuotuisessa terveystarkastuksessa aina syyskuussa töiden jälkeen.	Pekka Esimerkki käy yksityisellä lääkäriasemalla vuotuisessa terveystarkastuksessa aina lokakuussa töiden jälkeen.
+fi	different	Alice Example maksaa pienestä keskustakaksiostaan vuokraa yhdeksänsataa euroa kuukaudessa ilman vesimaksua.	Alice Example maksaa pienestä keskustakaksiostaan vuokraa kahdeksansataa euroa kuukaudessa ilman vesimaksua.
+fi	different	Pekka Esimerkillä ja hänen puolisollaan on kotonaan kolme pientä lasta sekä koira.	Pekka Esimerkillä ja hänen puolisollaan on kotonaan neljä pientä lasta sekä koira.
+fi	different	Acme Example palkkasi tänä syksynä kuusi uutta ohjelmistokehittäjää pääkonttorin tuotekehitystiimiin.	Acme Example palkkasi tänä syksynä yhdeksän uutta ohjelmistokehittäjää pääkonttorin tuotekehitystiimiin.
+fi	different	Bob Example osallistuu joka viikko kahteen pitkään asiakaspalaveriin Esimerkkiyhtiö Oy:n toimistolla.	Bob Example osallistuu joka viikko viiteen pitkään asiakaspalaveriin Esimerkkiyhtiö Oy:n toimistolla.
+fi	different	Alice Example tilaa lounaan jälkeen kahvilassa aina kupin kuumaa teetä työkavereidensa kanssa.	Alice Example tilaa lounaan jälkeen kahvilassa aina kupin kuumaa kahvia työkavereidensa kanssa.
+fi	different	Alice Example opastaa Bob Examplea uuden kirjanpito-ohjelmiston käytössä toimistolla joka aamu.	Bob Example opastaa Alice Examplea uuden kirjanpito-ohjelmiston käytössä toimistolla joka aamu.
+fi	different	Malliesimerkki Oy ostaa kaikki toimiston tietokoneet ja palvelimet Esimerkkiyhtiö Oy:ltä vuosittain.	Esimerkkiyhtiö Oy ostaa kaikki toimiston tietokoneet ja palvelimet Malliesimerkki Oy:ltä vuosittain.
+fi	different	Liisa Malli muutti pysyvästi työn perässä Tampereelta Ouluun viime kesän lopulla.	Liisa Malli muutti pysyvästi työn perässä Oulusta Tampereelle viime kesän lopulla.
+fi	different	Pekka Esimerkki vuokraa kalustetun kaksion kesäksi työkaverilleen Liisa Mallille keskustan läheltä.	Liisa Malli vuokraa kalustetun kaksion kesäksi työkaverilleen Pekka Esimerkille keskustan läheltä.
+fi	different	Maija Malli siirsi asiakasprojektin vastuun kokonaan Kalle Keksitylle ennen pitkää kesälomaansa.	Kalle Keksitty siirsi asiakasprojektin vastuun kokonaan Maija Mallille ennen pitkää kesälomaansa.
+fi	reworded	Alice Example aloittaa uutena projektipäällikkönä Acme Examplen toimistossa ensi vuoden tammikuun viidentenä päivänä.	Alice Example aloittaa uutena projektipäällikkönä Acme Examplen konttorissa ensi vuoden tammikuun viidentenä päivänä.
+fi	reworded	Bob Example maksaa kaksionsa 1200 euron kuukausivuokran aina jokaisen kuukauden toisena päivänä.	Bob Example suorittaa kaksionsa 1200 euron kuukausivuokran aina jokaisen kuukauden toisena päivänä.
+fi	reworded	Malliyhtiö Oy:n viikoittainen tiimikokous pidetään joka tiistai kello yhdeksän pääkonttorin kolmannessa kerroksessa.	Malliyhtiö Oy:n viikoittainen tiimipalaveri pidetään joka tiistai kello yhdeksän pääkonttorin kolmannessa kerroksessa.
+fi	reworded	Widget Examplen ja Esimerkkipalvelut Oy:n välinen huoltosopimus päättyy vuoden 2027 joulukuun lopussa.	Widget Examplen ja Esimerkkipalvelut Oy:n välinen huoltosopimus umpeutuu vuoden 2027 joulukuun lopussa.
+fi	reworded	Mikko Mallisen nuorempi sisar opiskelee arkkitehtuuria Tampereella ja valmistuu keväällä 2028.	Mikko Mallisen pikkusisko opiskelee arkkitehtuuria Tampereella ja valmistuu keväällä 2028.
+fr	different	Alice Example organise la réunion mensuelle du projet chez Acme Example chaque mardi matin.	Alice Example organise la réunion mensuelle du projet chez Acme Example chaque jeudi matin.
+fr	different	David Example loue un petit appartement lumineux avec deux chambres près du parc.	David Example loue un petit appartement lumineux avec trois chambres près du parc.
+fr	different	Emma Example et son mari ont quatre enfants qui fréquentent la même école primaire.	Emma Example et son mari ont cinq enfants qui fréquentent la même école primaire.
+fr	different	Lucas Example dirige une équipe de huit ingénieurs logiciels au bureau de Widget Example.	Lucas Example dirige une équipe de douze ingénieurs logiciels au bureau de Widget Example.
+fr	different	Alice Example passera six jours en vacances en Bretagne avec toute sa famille.	Alice Example passera dix jours en vacances en Bretagne avec toute sa famille.
+fr	different	La présentation budgétaire de Bob Example chez Acme Example dure généralement quinze minutes.	La présentation budgétaire de Bob Example chez Acme Example dure généralement trente minutes.
+fr	different	David Example souhaite relire le rapport financier annuel avant la réunion de direction.	David Example souhaite relire le rapport financier annuel après la réunion de direction.
+fr	different	Emma Example a récemment acheté un bureau commercial près du centre de Marseille.	Emma Example a récemment vendu un bureau commercial près du centre de Marseille.
+fr	different	Claire Example supervise directement le travail quotidien de Bob Example chez Acme Example.	Bob Example supervise directement le travail quotidien de Claire Example chez Acme Example.
+fr	different	Widget Example fournit des composants électroniques sur mesure à son partenaire Acme Example.	Acme Example fournit des composants électroniques sur mesure à son partenaire Widget Example.
+fr	different	David Example prend le train rapide de Paris à Bordeaux pour ses réunions.	David Example prend le train rapide de Bordeaux à Paris pour ses réunions.
+fr	different	Marc Example prête régulièrement sa voiture familiale à son frère Lucas Example.	Lucas Example prête régulièrement sa voiture familiale à son frère Marc Example.
+fr	reworded	Alice Example débute son nouveau poste de directrice chez Acme Example lundi prochain.	Alice Example commence son nouveau poste de directrice chez Acme Example lundi prochain.
+fr	reworded	Bob Example paie un loyer mensuel de 1250 euros pour son appartement à Lyon.	Bob Example règle un loyer mensuel de 1250 euros pour son appartement à Lyon.
+fr	reworded	La réunion trimestrielle entre Acme Example et Widget Example aura lieu jeudi à 14 heures.	La réunion trimestrielle entre Acme Example et Widget Example se tiendra jeudi à 14 heures.
+fr	reworded	Le contrat annuel entre Acme Example et Bob Example expire le 30 juin 2026.	Le contrat annuel entre Acme Example et Bob Example prend fin le 30 juin 2026.
+fr	reworded	La sœur aînée de Bob Example habite dans une maison près de Nantes depuis 2019.	La sœur aînée de Bob Example réside dans une maison près de Nantes depuis 2019.
+ja	different	アリス・エグザンプルは毎週月曜日に定例会議へ参加している。	アリス・エグザンプルは毎週木曜日に定例会議へ参加している。
+ja	different	ボブ・エグザンプルには小学生の子供が二人いて郊外で暮らしている。	ボブ・エグザンプルには小学生の子供が三人いて郊外で暮らしている。
+ja	different	アクメ・エグザンプルの新規開発チームは五人の技術者で構成される。	アクメ・エグザンプルの新規開発チームは八人の技術者で構成される。
+ja	different	アリス・エグザンプルの事務所の家賃は毎月二十万円に設定されている。	アリス・エグザンプルの事務所の家賃は毎月三十万円に設定されている。
+ja	different	ウィジェット・エグザンプルのアプリは端末を三台まで同時に接続できる。	ウィジェット・エグザンプルのアプリは端末を五台まで同時に接続できる。
+ja	different	ボブ・エグザンプルは健康のために毎日二時間ほど近所を歩いている。	ボブ・エグザンプルは健康のために毎日一時間ほど近所を歩いている。
+ja	different	ウィジェット・エグザンプルは旧型のクラウド製品を今も提供している。	ウィジェット・エグザンプルは旧型のクラウド製品をもう提供していない。
+ja	different	アリス・エグザンプルは駅前のマンションの家賃を自分で支払っている。	アリス・エグザンプルは駅前のマンションの家賃を自分で支払っていない。
+ja	different	アリス・エグザンプルは仕事の合間に熱い紅茶を飲むのを好んでいる。	アリス・エグザンプルは仕事の合間に熱いコーヒーを飲むのを好んでいる。
+ja	different	アリス・エグザンプルは海外出張の前に上司と面談を行う予定だ。	アリス・エグザンプルは海外出張の後に上司と面談を行う予定だ。
+ja	different	アリス・エグザンプルはボブ・エグザンプルに新商品の設計を教えた。	ボブ・エグザンプルはアリス・エグザンプルに新商品の設計を教えた。
+ja	different	アクメ・エグザンプルはウィジェット・エグザンプルへ部品を供給する。	ウィジェット・エグザンプルはアクメ・エグザンプルへ部品を供給する。
+ja	reworded	アリス・エグザンプルは毎月12万円の家賃を支払っている。	アリス・エグザンプルは毎月12万円の家賃を払っている。
+ja	reworded	ボブ・エグザンプルはアクメ・エグザンプルで働いている。	ボブ・エグザンプルはアクメ・エグザンプルに勤務している。
+ja	reworded	アクメ・エグザンプルの定例会議は毎週月曜の10時に始まる。	アクメ・エグザンプルの定例会議は毎週月曜の10時に開始する。
+ja	reworded	ウィジェット・エグザンプルとの契約は2026年3月末に終了する。	ウィジェット・エグザンプルとの契約は2026年3月末に終わる。
+ja	reworded	アリス・エグザンプルの両親は現在、札幌に住んでいる。	アリス・エグザンプルの父母は現在、札幌に住んでいる。
+vi	different	Lan Example đặt vé máy bay đi công tác chi nhánh mới vào thứ Năm.	Lan Example đặt vé máy bay đi công tác chi nhánh mới vào thứ Sáu.
+vi	different	Bob Example hiện đang quản lý trực tiếp năm kỹ sư phần mềm tại văn phòng.	Bob Example hiện đang quản lý trực tiếp bảy kỹ sư phần mềm tại văn phòng.
+vi	different	Alice Example ký hợp đồng thuê nhà nguyên căn với thời hạn hai năm liên tiếp.	Alice Example ký hợp đồng thuê nhà nguyên căn với thời hạn ba năm liên tiếp.
+vi	different	Minh Example và gia đình đang nuôi bốn con mèo nhỏ trong căn nhà ngoại ô.	Minh Example và gia đình đang nuôi sáu con mèo nhỏ trong căn nhà ngoại ô.
+vi	different	Lan Example thường đi bộ tám cây số mỗi buổi sáng để rèn luyện sức khỏe.	Lan Example thường đi bộ năm cây số mỗi buổi sáng để rèn luyện sức khỏe.
+vi	different	Công ty Acme Example vừa đặt mua chín máy chủ mới cho trung tâm dữ liệu.	Công ty Acme Example vừa đặt mua mười máy chủ mới cho trung tâm dữ liệu.
+vi	different	Alice Example luôn chọn trà nóng khi tiếp khách hàng mới tại phòng họp chính.	Alice Example luôn chọn cà phê nóng khi tiếp khách hàng mới tại phòng họp chính.
+vi	different	Bob Example muốn gửi báo cáo tài chính trước buổi họp ban lãnh đạo công ty.	Bob Example muốn gửi báo cáo tài chính sau buổi họp ban lãnh đạo công ty.
+vi	different	Alice Example đang hướng dẫn nghiệp vụ kế toán mới cho Bob Example tại văn phòng.	Bob Example đang hướng dẫn nghiệp vụ kế toán mới cho Alice Example tại văn phòng.
+vi	different	Công ty Acme Example cung cấp linh kiện điện tử cho công ty Widget Example.	Công ty Widget Example cung cấp linh kiện điện tử cho công ty Acme Example.
+vi	different	Lan Example chuyển hàng mẫu từ kho miền Bắc sang kho miền Nam bằng xe tải.	Lan Example chuyển hàng mẫu từ kho miền Nam sang kho miền Bắc bằng xe tải.
+vi	different	Hùng Example đã cho Mai Example mượn chiếc xe đạp mới vào dịp cuối tuần.	Mai Example đã cho Hùng Example mượn chiếc xe đạp mới vào dịp cuối tuần.
+vi	reworded	Alice Example đã hoàn thành báo cáo tài chính cho công ty Acme Example hôm qua.	Alice Example đã hoàn tất báo cáo tài chính cho công ty Acme Example hôm qua.
+vi	reworded	Bob Example phải trả tiền thuê căn hộ mới vào ngày mùng năm hàng tháng.	Bob Example phải thanh toán tiền thuê căn hộ mới vào ngày mùng năm hàng tháng.
+vi	reworded	Cuộc họp giữa Alice Example và đối tác Widget Example bị hoãn sang thứ sáu.	Buổi họp giữa Alice Example và đối tác Widget Example bị hoãn sang thứ sáu.
+vi	reworded	Công ty Acme Example sẽ chấm dứt hợp đồng thuê văn phòng vào cuối tháng mười.	Công ty Acme Example sẽ kết thúc hợp đồng thuê văn phòng vào cuối tháng mười.
+vi	reworded	Bố mẹ của Bob Example sống ở ngoại ô và thăm anh ấy mỗi cuối tuần.	Cha mẹ của Bob Example sống ở ngoại ô và thăm anh ấy mỗi cuối tuần.

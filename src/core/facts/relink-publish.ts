@@ -160,7 +160,7 @@ async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent
       }
     }
     const exact = await decideSingleFact(db, row.source_id,
-      { entity_slug: row.slug, fact: String(v.fact), kind: v.kind as never, visibility }, null);
+      { entity_slug: row.slug, fact: String(v.fact), kind: v.kind as never, visibility }, null, null, null, { dropOnly: true });
     if (exact.status === 'duplicate' && exact.candidate) {
       out.push({ id: f.id, action: 'retire', duplicateOf: Number(exact.candidate.id) });
       continue;

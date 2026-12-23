@@ -1390,6 +1390,7 @@ const forget_fact: Operation = {
     request_id: WRITE_REQUEST_PARAM,
     id: { type: 'number', required: true, description: 'Fact id to forget.' },
     reason: { type: 'string', required: false, description: 'Optional reason; written to the fence row\'s context cell as "forgotten: <reason>". Default: "forgotten".' },
+    also: { type: 'array', items: { type: 'string' }, required: false, description: 'After a claim_similar refusal: the ids of the other facts the user agreed to end with this one.' },
   },
   mutating: true,
   scope: 'write',
@@ -1405,8 +1406,7 @@ const forget_fact: Operation = {
 /**
  * recall's per-arm limit clamp — applied ONCE, before the per-source fan-out.
  * The doc contract is "Default 50, cap 100": each engine clamps its own query,
- * but the cross-source merge slices with THIS value, so an unclamped limit
- * (e.g. 150 across two granted sources) would return up to 200 rows.
+ * but the cross-source merge slices with THIS value, so an unclamped 150 over two sources returns up to 200 rows.
  * Invalid input (undefined / NaN / non-positive / non-integer) → default 50;
  * valid positive integers clamp to [1, 100]. Exported for the unit suite.
  */

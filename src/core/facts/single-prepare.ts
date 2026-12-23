@@ -5,7 +5,7 @@ import { cosineSimilarity } from './classify.ts';
 import { FACT_WITHDRAWN_MESSAGE, FACT_WITHDRAWN_SUGGESTION, isFactWithdrawn } from './withdrawal.ts';
 import { assertFactNotPurged } from './withdrawal.ts';
 import { cosineVerdict, isCaptureLane } from './capture-dedup.ts';
-import { readDedupVetoMode, type DedupVetoMode, type DedupVetoResult } from './idf-veto.ts';
+import { readDedupVetoMode, tokenizeForVeto, type DedupVetoMode, type DedupVetoResult } from './idf-veto.ts';
 import { interleaveFusion } from '../search/fusion-lists.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -18,7 +18,7 @@ import { ownerMemberId } from '../access/owner.ts';
 import { ACCESS_ID_RE, MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { callerMember, factOriginAllowedOnTargetSql, memberEntityAllowedSql, ownedPageWithdrawalSubject, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
-import { isHoldingSlug } from '../facts-fence.ts';
+import { claimMarks, isHoldingSlug, sameClaimText } from '../facts-fence.ts';
 import { sameClaimSlot } from './typed-claim.ts';
 
 export type FactCandidate = FactRow & { source_markdown_slug: string | null; row_num: number | null };
@@ -161,10 +161,22 @@ export function factDedupProvenanceSql(alias: string, pageSlug: string | undefin
   return ` AND ${remoteProvenanceFloorSql(alias)} AND ${callerAccessRecord() !== null ? privateEntityFilterForCaller(alias, true) : remoteEntityFloorSql(alias, true)}`;
 }
 
-export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: { excludePrivate?: boolean; dropOnly?: boolean; dedupVetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void } = {}): Promise<FactDecision> {
+const EXACT_MATCH_LIMIT = 50;
+
+const FILLER = new Set(['a', 'an', 'the', 'of', 'for', 'to']);
+/** #13216: a rewording may replace the older wording only when it keeps every word of it, since one sentence can hold two promises ("the deposit", "the balance"). */
+const keepsEveryWord = (older: string, newer: string) => {
+  const words = new Set(tokenizeForVeto(newer).map(token => token.lower));
+  return tokenizeForVeto(older).every(token => FILLER.has(token.lower) || words.has(token.lower));
+};
+
+/** #13216: how a fact gbrain read by itself is decided: only identical text is a duplicate, and `updates` is the one fact it may replace. */
+export const extractedDecision = (extracted: { updates: number | null }) => ({ dropOnly: true, dedupVetoMode: 'on' as const, updates: extracted.updates });
+
+export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: { excludePrivate?: boolean; updates?: number | null; dropOnly?: boolean; dedupVetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void } = {}): Promise<FactDecision> {
   if (opts.excludePrivate && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const runScoped = <T>(fn: () => Promise<T>) => (opts.excludePrivate ? withEngineScope(engine, fn) : fn());
-  const [exact] = await runScoped(() => engine.executeRaw<FactCandidate>(`WITH cand AS MATERIALIZED (
+  const matches = await runScoped(() => engine.executeRaw<FactCandidate>(`WITH cand AS MATERIALIZED (
     SELECT * FROM facts WHERE source_id=$1
       AND entity_slug IS NOT DISTINCT FROM $2 AND visibility=$3 AND expired_at IS NULL
       AND (valid_until IS NULL OR valid_until>now())
@@ -173,8 +185,15 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       AND ${input.page_slug ? 'source_markdown_slug=$6' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
   )
   SELECT * FROM cand facts WHERE ${projectionEligibleSql('facts', 'facts', undefined)}${factDedupProvenanceSql('facts', input.page_slug, opts.excludePrivate === true)}
-  ORDER BY id LIMIT 1`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null]));
+  ORDER BY fact=$4 DESC, id LIMIT ${EXACT_MATCH_LIMIT}`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null]));
+  // The fingerprint ignores case and punctuation, so "is -5" matches "is 5" and only the marks tell them apart. A save
+  // nobody asked for drops identical text only (#13216).
+  const textOnly = matches.length > 0 && opts.dropOnly && (opts.dedupVetoMode ?? await readDedupVetoMode(engine)) === 'on';
+  const marks = claimMarks(input.fact);
+  const exact = matches.find(match => textOnly ? sameClaimText(match.fact, input.fact) : claimMarks(match.fact) === marks);
   if (exact) return { status: 'duplicate', candidate: { ...exact, id: Number(exact.id) } };
+  // "is 5" beside a saved "is -5" is another fact, not a newer version of it or of a close one, so the save ends nothing.
+  if (matches.length && opts.dropOnly !== true) return { status: 'inserted', candidate: null };
   if (embedding && input.entity_slug) {
     const candidates = await listSupersessionCandidates(engine, sourceId, input.entity_slug, input.fact, embedding, embeddingModel, undefined, input.attributed_to ?? null,
       input.page_slug ? { onlyPage: input.page_slug } : { excludeMemberPages: true });
@@ -199,6 +218,8 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       scored.sort((a, b) => b.score - a.score);
       const threshold = (await readSupersessionThreshold(engine, embeddingModel, embedding.length)).threshold;
       const top = scored[0]!;
+      const own = opts.updates == null ? undefined : scored.find(entry => entry.candidate.id === opts.updates && entry.candidate.kind === input.kind);
+      if (own && threshold !== null && own.score >= threshold && keepsEveryWord(own.candidate.fact, input.fact)) return { status: 'superseded', candidate: own.candidate };
       // Preserve manual same-kind supersession on the highest-cosine candidate only (B1).
       if (opts.dropOnly !== true && top.candidate.kind === input.kind) {
         if (cosineVerdict(lane, top.score, input.fact, top.candidate.fact, threshold) === 'duplicate') {

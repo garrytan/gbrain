@@ -1,7 +1,8 @@
 import type { BrainEngine } from '../engine.ts';
-import type { ParsedFact } from '../facts-fence.ts';
+import { sameClaimText, type ParsedFact } from '../facts-fence.ts';
 import { OperationError, opError, type WithdrawnDetail } from '../ops/contract.ts';
 import { fenceOperationError } from '../fence-repair/refusal.ts';
+import { factWithdrawnArmSql } from '../eligibility/sql.ts';
 import { strikeFactsFenceRows, withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
 import { ambiguousFenceClaims, discoverWithdrawalTargets, withdrawalDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
@@ -97,16 +98,40 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
   return { visibility, fact, fact_hash, subject, expired: expired === true, existing, affected, slugs };
 }
 
-/** Whether withdrawing fact `id` would expire another active fact with it, among the rows `expireFactsByWithdrawal` reaches. */
-export async function withdrawsOtherFacts(engine: BrainEngine, id: number, sourceId: string): Promise<boolean> {
-  const rows = await engine.executeRaw(
-    `SELECT 1
-       FROM (SELECT visibility, gbrain_fact_fingerprint(fact) AS fact_hash, ${factWithdrawalSubjectSql('facts')} AS subject FROM facts WHERE id = $1 AND source_id = $2) t
+/** `text` without what never changes a statement: the kind of quote marks and the period at its end. */
+const withoutClosingMarks = (text: string) => text.replace(/[\u201c\u201d\u201e]/g, '"').replace(/[\u2018\u2019]/g, "'").replace(/[.\s]+$/, '');
+
+/** #13216: whether two claims that share a fingerprint, which ignores case and punctuation, may say different things: "is 5 degrees" and "is -5 degrees". */
+export const differentStatement = (a: string, b: string): boolean => !sameClaimText(withoutClosingMarks(a), withoutClosingMarks(b));
+
+/**
+ * #13216: whether a fact can still be lost: it is active, or it only expired because its page was soft-deleted, and restoring
+ * that page would bring it back. A withdrawal or purge of its claim ends such a fact for good.
+ */
+export function keepableFactSql(alias: string): string {
+  return `(${alias}.expired_at IS NULL OR (${deletedPageFactSql(alias)} AND ${alias}.superseded_by IS NULL AND NOT EXISTS (${factWithdrawnArmSql(alias)})))`;
+}
+
+/** Whether the fact is a Facts table row of a soft-deleted page. */
+export function deletedPageFactSql(alias: string): string {
+  return `(${alias}.row_num IS NOT NULL AND EXISTS (SELECT 1 FROM pages deleted_page WHERE deleted_page.source_id = ${alias}.source_id AND deleted_page.slug = ${alias}.source_markdown_slug AND deleted_page.deleted_at IS NOT NULL))`;
+}
+
+/**
+ * The other facts that withdrawing fact `id` would end with it: every row `expireFactsByWithdrawal` reaches, so also one
+ * that a later fact closed (`current` is false), and one that restoring its deleted page would bring back
+ * (`deleted_page`). With the text of both.
+ */
+interface OtherWithdrawnFact { id: number; fact: string; target: string; trust_tier: string | null; current: boolean; deleted_page: string | null }
+export async function otherWithdrawnFacts(engine: BrainEngine, id: number, sourceId: string): Promise<OtherWithdrawnFact[]> {
+  return (await engine.executeRaw<OtherWithdrawnFact>(
+    `SELECT o.id, o.fact, t.fact AS target, o.trust_tier, (o.valid_until IS NULL OR o.valid_until > now()) AS current,
+        CASE WHEN ${deletedPageFactSql('o')} THEN o.source_markdown_slug END AS deleted_page
+       FROM (SELECT fact, visibility, gbrain_fact_fingerprint(fact) AS fact_hash, ${factWithdrawalSubjectSql('facts')} AS subject FROM facts WHERE id = $1 AND source_id = $2) t
        JOIN facts o ON o.source_id = $2 AND o.visibility = t.visibility AND gbrain_fact_fingerprint(o.fact) = t.fact_hash AND o.id <> $1
         AND (t.subject = '*' OR o.entity_slug = t.subject OR (${unbackedEntitySql('o')} AND NOT ${ownedMemorySubjectSql('t.subject')}) OR (${onOwnedMemoryPageSql('o')} AND o.source_markdown_slug = t.subject))
-        AND o.expired_at IS NULL AND (o.valid_until IS NULL OR o.valid_until > now()) AND NOT ${outcomeMarkerSql('o')}
-      LIMIT 1`, [id, sourceId]);
-  return rows.length > 0;
+        AND ${keepableFactSql('o')} AND NOT ${outcomeMarkerSql('o')}
+      ORDER BY o.id`, [id, sourceId])).map(row => ({ ...row, id: Number(row.id) }));
 }
 
 export async function recordFactWithdrawal(

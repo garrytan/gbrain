@@ -34,7 +34,7 @@ import { activeUnlinkedCopy, prepareMemoryMutation } from './memory-prepare.ts';
 import { requestChannelTrust } from '../trust/channel.ts';
 import type { FactCandidate, SingleFactIntent } from '../facts/single-prepare.ts';
 import { storedClaim } from '../facts/typed-claim.ts';
-import { moreTrustedCopyTier, ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies, refuseMemberForgetReachingOtherCopies, refuseUndoReachingOtherFacts } from './forget-prepare.ts';
+import { moreTrustedCopyTier, ownerReachesFact, readForgetTarget, refuseForgetReachingDifferentFacts, refuseForgetReachingOtherCopies, refuseMemberForgetReachingOtherCopies, refuseUndoReachingOtherFacts } from './forget-prepare.ts';
 import { callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { READ_POLICY_KEY, resolveReadEligibility } from '../eligibility/policy.ts';
@@ -624,6 +624,9 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
   }
   if (ownPage) await refuseMemberForgetReachingOtherCopies(ctx.engine, sourceId, id, targetHidden, ownPage);
   else await refuseForgetReachingOtherCopies(ctx.engine, sourceId, fact, worldOnly, hidePrivate);
+  // #13216: before the owner is asked about a more trusted copy, because a fact with other text is not that copy. An undo has its own refusal first, below.
+  const refuseDifferent = () => refuseForgetReachingDifferentFacts(ctx.engine, sourceId, id, p.also, ownPage ? null : { remote: worldOnly, excludePrivate: hidePrivate }, remote);
+  if (p.only_copy !== true) await refuseDifferent();
   // A copy of the claim the withdrawal would also end counts like the fact named: a more trusted one asks the owner.
   const copyTier = remote ? await moreTrustedCopyTier(ctx.engine, sourceId, id) : null;
   if (copyTier) throw await forgetRequiresOwner(ctx.engine, { sourceId, factId: id, principal, reason, factTier: copyTier, writerTier: 'agent_written', copy: true });
@@ -633,7 +636,10 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
   const authority = await submissionAuthority(ctx, operation, sourceId, source.incarnation, slug)
     .catch((error: unknown) => { throw ownerReach && error instanceof OperationError && error.code === 'page_not_found' ? hostWithdraws() : error; });
   if (ownerReach && !await storedOwnerSpeaksForItself(ctx.engine, authority)) throw hostWithdraws();
-  if (p.only_copy === true) await refuseUndoReachingOtherFacts(ctx.engine, sourceId, id);
+  if (p.only_copy === true) {
+    await refuseUndoReachingOtherFacts(ctx.engine, sourceId, id);
+    await refuseDifferent();
+  }
   const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   const sandbox = ctx.viaSubagent === true && !(ctx.allowedSlugPrefixes?.length);
   // The pages a withdrawal strikes publish through the source's canonical worktree, as remember's do. A source whose

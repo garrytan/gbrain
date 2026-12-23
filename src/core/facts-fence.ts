@@ -552,6 +552,42 @@ export function normalizeClaimWhitespace(text: string): string {
 }
 
 /**
+ * #13216, #13167: whether two claims are the same statement. An embedding puts "leaves before breakfast" and "leaves
+ * after breakfast" as close together as two rewordings, in every language, and a merge drops one of the two for good, so
+ * only equal text counts, apart from extra spaces and the capital of a first word of four letters or more ("Said hello",
+ * "said  hello"; "Mg" is not "mg"). No other difference is safe: "No, more tests are needed" is not "No more tests are needed",
+ * `x²` is not `x2`, and "is in the red" is not "is in red".
+ */
+export function sameClaimText(a: string, b: string): boolean {
+  const written = (text: string) => normalizeClaimWhitespace(text).replace(/[^\S\n]+/g, ' ').replace(/^\p{Lu}(?=\p{Ll}{3})/u, first => first.toLowerCase());
+  return written(a) === written(b);
+}
+
+/**
+ * `<`, `>`, `!=`, `$`, `%`, a minus or `~` before a number or an amount, `-`, `/`, `:`, `*`, `^` or `,` between two digits,
+ * the plus or minus of a grade or blood group ("BBB-", "O-"), an amount in parentheses ("(12%)", a loss in accounting),
+ * and foot and inch marks. It reads text whose whitespace is single spaces, and no part of it can match a long run.
+ */
+const CLAIM_MARKS = /[<>]=?|!=|[$%]|(?<=\d ?)[-\u2013/:*^](?= ?\d)|(?<=\d),(?=\d)|(?<![\p{L}\p{N}])[-\u2013~](?= ?(?:\p{Sc}|[A-Z]{3}(?![\p{L}\p{N}]))? ?\.?\d)|(?<=(?<![\p{L}\p{N}])\p{Lu}{1,3})[-\u2013](?![\p{L}\p{N}])|\((?= ?(?:\p{Sc} ?[\d.,]{1,30} ?\p{L}{0,3}|[\d.,]{1,30} ?%) ?\))|(?<=\d)['"\u2019\u201d]/gu;
+const MARK_ALIAS: Readonly<Record<string, string>> = { '\u2013': '-', '\u2019': "'", '\u201d': '"' };
+
+/**
+ * The marks in a claim that change a number or a comparison, each with its place among the letters, digits and symbols.
+ * `gbrain_fact_fingerprint` turns them into spaces, so "is -5" and "is 5", or "< 5%" and "> 5%", share a fingerprint and
+ * are still two facts (#13216). Text that differs only in other punctuation, capitals or spacing has the same marks.
+ */
+export function claimMarks(claim: string): string {
+  const text = claim.replace(/\s+/g, ' ');
+  let marks = '', place = 0, read = 0;
+  for (const { 0: mark, index } of text.matchAll(CLAIM_MARKS)) {
+    place += text.slice(read, index).replace(/[\s\p{P}\p{S}]/gu, '').length;
+    read = index;
+    marks += `${place}${MARK_ALIAS[mark] ?? mark} `;
+  }
+  return marks;
+}
+
+/**
  * #6650: why a parsed fence cell does not read back as the legacy fact the
  * fact-fence adoption assigns to it, or null when it does. The planner runs it
  * on the whole fence it renders and the publisher re-checks it before
