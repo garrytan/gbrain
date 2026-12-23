@@ -46,6 +46,7 @@ import { renderRulePage, RULE_TYPE, ruleDigest } from '../../src/core/rules/reco
 import { stopPersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
+import { withOnWrite } from '../helpers/on-write.ts';
 
 const OWNER_DIRECT_ROOM = 'owner_direct';
 
@@ -439,7 +440,7 @@ for (const kind of testBackends()) {
       }
     }, 60_000);
 
-    test('single-store natural capture, fail-closed auth/visibility, scope isolation, anti-loosening, and I3/I4 isolation', async () => {
+    test('single-store natural capture, fail-closed auth/visibility, scope isolation, anti-loosening, and I3/I4 isolation', () => withOnWrite('redact', async () => {
       const sourceId = nextSource();
       const decision = await runBehavioralOracle(engine, sourceId);
 
@@ -677,9 +678,9 @@ for (const kind of testBackends()) {
         explicit_loosening_confirmed: true,
       });
       expect(l2.status).toBe('superseded');
-    }, 60_000);
+    }), 60_000);
 
-    test('resolveOwnerDirectRules enforces DB tenancy, room_key isolation, untrusted/future/override withholding, and secret redaction', async () => {
+    test('resolveOwnerDirectRules enforces DB tenancy, room_key isolation, untrusted/future/override withholding, and secret redaction', () => withOnWrite('redact', async () => {
       const sourceId = nextSource();
       await seedSource(sourceId);
 
@@ -815,7 +816,7 @@ for (const kind of testBackends()) {
       } finally {
         await engine.executeRaw("DELETE FROM config WHERE key IN ('access.serves', 'brain.audience')");
       }
-    }, 60_000);
+    }), 60_000);
 
     test('gbrain rules retire cascades durable withdrawal past 100 preference rows & across supersession (I3)', async () => {
       const sourceId = nextSource();
@@ -1132,7 +1133,7 @@ for (const kind of testBackends()) {
       expect(resolved.active_rules.length).toBe(0);
     }, 60_000);
 
-    test('p1 hardening: room_key matching, subject-scoped overlap, broad anti-loosening, concurrent initial capture, default-surface tenancy, scope filtering, and standing-rule withdrawal', async () => {
+    test('p1 hardening: room_key matching, subject-scoped overlap, broad anti-loosening, concurrent initial capture, default-surface tenancy, scope filtering, and standing-rule withdrawal', () => withOnWrite('redact', async () => {
       const sourceId = nextSource();
       await seedSource(sourceId);
 
@@ -1419,9 +1420,9 @@ for (const kind of testBackends()) {
       } finally {
         await engine.executeRaw("DELETE FROM config WHERE key = 'memory_moment.correction_mode'");
       }
-    }, 60_000);
+    }), 60_000);
 
-    test('p2 hardening: symmetric widening loosening guard, refusal secret redaction, contraction safety, invalid now fail-closed, future supersession refusal, standing-rule withdrawn_fact_ids, and superseded-only withdrawal', async () => {
+    test('p2 hardening: symmetric widening loosening guard, refusal secret redaction, contraction safety, invalid now fail-closed, future supersession refusal, standing-rule withdrawn_fact_ids, and superseded-only withdrawal', () => withOnWrite('redact', async () => {
       const sourceId = nextSource();
       await seedSource(sourceId);
 
@@ -1627,7 +1628,7 @@ for (const kind of testBackends()) {
         getConfig: () => Promise.reject(Object.assign(new Error('missing'), { code: 'engine_capability_missing' })),
       } as unknown as BrainEngine;
       await expect(getCorrectionMode(capErrEngine)).rejects.toThrow('missing');
-    }, 60_000);
+    }), 60_000);
 
     test('p1 hardening: cross-scope withdrawal isolation, withdrawn replaces_claim suppression, wildcard/stopword anti-loosening, allowlist validation, tenancy degraded_empty, strictness-first truncation, and pack/delta rule suppression', async () => {
       const sourceId = nextSource();

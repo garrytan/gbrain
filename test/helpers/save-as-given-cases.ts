@@ -16,11 +16,16 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { runCallImport } from '../../src/commands/import-calls.ts';
 import { materializeSegmentedBody } from '../../src/core/page-body/ingest.ts';
+import { resolveRepairScope } from '../../src/core/repair/core.ts';
+import { repairRunner } from '../../src/core/repair/registry.ts';
+import { applyRestore, previewRestore } from '../../src/core/secret-store/restore.ts';
+import { reveal } from '../../src/core/secret-store/store.ts';
 import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../../src/core/transcripts/archive.ts';
 import { runTranscriptsIngest } from '../../src/core/transcripts/ingest.ts';
 import { loadImportRedactionPatterns, redactSession } from '../../src/core/transcripts/render.ts';
 import type { ParsedSession } from '../../src/core/transcripts/types.ts';
 import { withOnWrite } from './on-write.ts';
+import { withEnv } from './with-env.ts';
 import { archivedPages, conversation, staticReader, type Turn } from './transcript-archive.ts';
 
 const KEY = ['AKIA', 'ABCDEFGHIJKLMNOP'].join('');
@@ -147,6 +152,51 @@ export function defineSaveAsGivenCases(getEngine: () => BrainEngine, reset: () =
     expect((await readArchiveLedger(engine, 'conversations')).length).toBe(1);
   });
 
+  run('archive: words left in the clear while the setting was on stay in the clear when it\'s off and the day grows', async engine => {
+    const both: Turn = ['user', '2026-10-01T10:02:30.000Z', `password: ${PASSWORD}\nplease keep ${PASSWORD} somewhere`];
+    const on = await withOnWrite('redact', () => archive(engine, [...day1, both]));
+    for (const kept of [`saved ${PASSWORD} for you`, `please keep ${PASSWORD} somewhere`]) expect(on.page.body).toContain(kept);
+    for (const mode of [undefined, 'redact', undefined]) {
+      const { page } = await withOnWrite(mode, () => archive(engine, [...day1, both, ...added]));
+      expect(page.body.startsWith(on.page.body.trimEnd())).toBe(true);
+    }
+  });
+
+  run('archive: a message added in the same minute as a hidden one is saved as given, and an equal one doesn\'t change the other', async engine => {
+    const before = await withOnWrite('redact', () => archive(engine, day1, { redact: earlier }));
+    const same: Turn[] = [['user', '2026-10-01T10:03:20.000Z', `and the new one is ${NEW_KEY}`], ['assistant', '2026-10-01T10:03:30.000Z', `saved ${PASSWORD} for you`]];
+    for (const tail of [[], added]) {
+      const { page } = await withOnWrite(undefined, () => archive(engine, [...day1, ...same, ...tail]));
+      expect(page.body.startsWith(before.page.body.trimEnd())).toBe(true);
+      expect(page.body).toContain(`and the new one is ${NEW_KEY}`);
+      expect(page.body.split(`saved ${PASSWORD} for you`).length).toBe(2);
+    }
+  });
+
+  for (const mode of [undefined, 'redact']) {
+    run(`archive: values that repair secret-spans hid stay recoverable when the day grows (secrets.on_write ${mode ?? 'off'})`, async engine => {
+      await withEnv({ GBRAIN_SECRET_STORE_KEY: Buffer.alloc(32, 9).toString('base64') }, async () => {
+        const mail: Turn = ['user', '2026-10-01T10:01:30.000Z', `use ${KEY} and mail ${EMAIL}`];
+        const turns = [day1[0]!, mail];
+        const { slug } = (await withOnWrite(undefined, () => archive(engine, turns))).page;
+        const scope = await resolveRepairScope(engine, 'conversations');
+        const options = { explicit: true, sourceFlag: 'conversations', slugs: [slug] };
+        const logger = { info() {}, warn() {}, error() {} };
+        const preview = await (await repairRunner(engine, { apply: false, logger })).run('secret-spans', scope, options);
+        await (await repairRunner(engine, { apply: true, logger })).run('secret-spans', scope, { ...options, expect: preview.preview_hash });
+        const hidden = (await archivedPages(engine)).find(page => page.slug === slug)!.body;
+        const id = /<REDACTED:aws_access_key:(ss_[0-9a-f]{12})>/.exec(hidden)![1]!;
+        expect(hidden).not.toContain(KEY);
+        const grown = (await withOnWrite(mode, () => archive(engine, [...turns, ['user', '2026-10-01T10:04:00.000Z', 'done']]))).page.body;
+        expect(grown.startsWith(mode ? hidden.trimEnd().replace(EMAIL, '<REDACTED:user-pattern>') : hidden.trimEnd())).toBe(true);
+        expect((await reveal(engine, id, 'test')).value).toBe(KEY);
+        await applyRestore(engine, id, (await previewRestore(engine, id)).hash, 'test');
+        const restored = (await archivedPages(engine)).find(page => page.slug === slug)!.body;
+        for (const [, , text] of turns) expect(restored).toContain(mode ? text.replace(EMAIL, '<REDACTED:user-pattern>') : text);
+      });
+    });
+  }
+
   // ── Chat imports ──────────────────────────────────────────────────────────
   type Message = [role: 'user' | 'assistant', at: string, text: string];
   const session = (path: string, messages: Message[]) => {
@@ -186,6 +236,24 @@ export function defineSaveAsGivenCases(getEngine: () => BrainEngine, reset: () =
     const again = await withOnWrite(undefined, () => ingest(engine, session(path, [...chat, ...added as Message[], ['assistant', '2026-10-01T10:06:00.000Z', 'done']])));
     expect(again.body).toContain(`and the new one is ${NEW_KEY}`);
     expect(again.body).not.toContain(KEY);
+  });
+
+  run('chat import: words left in the clear while the setting was on stay in the clear when it\'s off and the chat grows', async engine => {
+    const path = join(dir(), 'chat.jsonl');
+    const both: Message = ['user', '2026-10-01T10:02:30.000Z', `password: ${PASSWORD}\nplease keep ${PASSWORD} somewhere`];
+    const on = await withOnWrite('redact', () => ingest(engine, session(path, [...chat, both])));
+    for (const kept of [`saved ${PASSWORD} for you`, `please keep ${PASSWORD} somewhere`]) expect(on.body).toContain(kept);
+    const off = await withOnWrite(undefined, () => ingest(engine, session(path, [...chat, both, ...added as Message[]])));
+    expect(off.body.startsWith(on.body.trimEnd())).toBe(true);
+    expect(off.body).toContain(`and the new one is ${NEW_KEY}`);
+  });
+
+  run('chat import: a hidden message that got longer at its source keeps all its other words', async engine => {
+    const path = join(dir(), 'chat.jsonl');
+    await withOnWrite('redact', () => ingest(engine, session(path, chat)));
+    const longer = chat.map(([role, at, text]): Message => [role, at, text.replace(KEY, `${KEY} and then restart the workers`)]);
+    const { body } = await withOnWrite(undefined, () => ingest(engine, session(path, longer)));
+    expect(body).toContain('deploy with <REDACTED:aws_access_key> and then restart the workers');
   });
 
   run('chat import: a redacted message that changed at its source isn\'t brought back', async engine => {

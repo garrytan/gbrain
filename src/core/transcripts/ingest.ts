@@ -361,7 +361,7 @@ export async function runTranscriptsIngest(
             ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, titleOverCap: false, unmarked: false }
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
           const saved = stored.existingSlug ? await readSavedText(engine, opts.sourceId ?? 'default', stored.existingSlug) : null;
-          if (saved) redacted = keepHidden(redacted, save.hidden(session), saved);
+          if (saved) redacted = keepHidden(session, redacted, () => save.hidden(session), saved);
           outcome.redactions = redacted.redactionCount;
           outcome.imperatives = redacted.imperativesFlagged;
           if (ownerStamp === undefined) ownerStamp = opts.dryRun ? { member: null } : await sourceSpeakerOwnerStamp(engine, opts.sourceId ?? 'default');

@@ -45,6 +45,7 @@ import {
 import { stopPersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { onWriteHome } from '../helpers/on-write.ts';
 import { withEnv } from '../helpers/with-env.ts';
 
 const OWNER_DIRECT_KEY = 'agent:main:main';
@@ -551,7 +552,7 @@ for (const backend of testBackends()) {
     test('correct_explain redacts secrets, enforces CLI flags, handles non-personal/off modes, and aborts/drains shadow scans cleanly', async () => {
       const sourceId = nextSource();
       await seedPersonalSource(sourceId);
-      const tempHome = mkdtempSync(join(tmpdir(), 'gbrain-shadow-extra-'));
+      const tempHome = onWriteHome('redact');
       await withEnv({ GBRAIN_HOME: tempHome }, async () => {
         try {
           // 1. mode_not_shadow early return when mode is off or draft_only

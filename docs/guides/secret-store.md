@@ -16,6 +16,10 @@ the pages you name (its retained page versions get the same markers, so the stor
 and every publish of a brain checkout, which replaces them in commits that have not been pushed yet
 ([Publishing](#publishing)).
 
+What it doesn't hold: a value hidden while saving (`gbrain config set secrets.on_write redact`, and most ways of saving
+before that setting was off by default). Its marker has no entry id, and gbrain never kept the original: it's only where
+the text came from, such as the agent's own session file or the mailbox. By default nothing is hidden while saving.
+
 ## Reading an original
 
 | Who | How |

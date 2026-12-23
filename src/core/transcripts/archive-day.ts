@@ -128,10 +128,10 @@ export function archiveDayId(harness: TranscriptFormat, conversationKey: string,
 export function redactionCounts(messages: readonly TranscriptMessage[], extra?: string): Record<string, number> {
   const out: Record<string, number> = {};
   for (const m of messages) {
-    for (const hit of (m.text + '\n' + (m.speaker ?? '')).matchAll(/<REDACTED:([A-Za-z0-9_.-]+)>/g)) out[hit[1]!] = (out[hit[1]!] ?? 0) + 1;
+    for (const hit of (m.text + '\n' + (m.speaker ?? '')).matchAll(/<REDACTED:([A-Za-z0-9_.-]+)(?::ss_[0-9a-f]+)?>/g)) out[hit[1]!] = (out[hit[1]!] ?? 0) + 1;
   }
   if (extra) {
-    for (const hit of extra.matchAll(/<REDACTED:([A-Za-z0-9_.-]+)>/g)) out[hit[1]!] = (out[hit[1]!] ?? 0) + 1;
+    for (const hit of extra.matchAll(/<REDACTED:([A-Za-z0-9_.-]+)(?::ss_[0-9a-f]+)?>/g)) out[hit[1]!] = (out[hit[1]!] ?? 0) + 1;
   }
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => a.localeCompare(b)));
 }

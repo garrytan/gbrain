@@ -9,11 +9,13 @@
 - Core memory and `gbrain compile-context` leave a page out only when it matches your own patterns or word list, unless the setting is on.
 - Your own patterns in `~/.gbrain/harvest-private-patterns.txt` still apply, whatever the setting is.
 - Nothing already saved changes. A page that hides a value keeps hiding it, also when the chat grows; only the messages added since are saved as they are. Upgrading rewrites no archived day.
+- What was hidden while saving can't be restored from the brain: gbrain never kept those originals. Values that `gbrain repair secret-spans` or a publish replaced are in the secret store, and `gbrain secrets restore` still puts them back.
 - The check before a Git push and the hiding of GBrain's own credentials in errors and logs work as before. Private keys stay out of the search index; a page read shows them.
 
 ### Fixed
 - An ordinary link that happened to look like a Voyage key comes back whole from search (#13744). The check before a Git push still takes it for a key.
 - With redaction on, a value after a password label is hidden only beside that label. One `POSTGRES_PASSWORD: postgres` line used to erase every "postgres" from the whole conversation (#13618). Words already erased can't be brought back.
+- When an archived chat grew, a marker that `gbrain repair secret-spans` had left in it lost its entry id, so `gbrain secrets restore` no longer found it. The marker now stays.
 - `gbrain config get secrets.on_write` prints the setting instead of `***`, so you can check it. The same goes for `secrets.on_push`.
 - If the config file exists but can't be read, credentials are hidden instead of assuming the setting is off.
 

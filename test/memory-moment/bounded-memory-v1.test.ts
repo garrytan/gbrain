@@ -52,6 +52,7 @@ import {
 import { adaptCardToBoundedItem, buildBoundedMemoryResponse, collectCoverageFailures } from '../../src/core/memory-moment/bounded-response.ts';
 import { asOwner } from '../helpers/owner-tier.ts';
 import { withEnv } from '../helpers/with-env.ts';
+import { withOnWrite } from '../helpers/on-write.ts';
 
 const noop = { info: () => {}, warn: () => {}, error: () => {} };
 
@@ -696,7 +697,7 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
     expect(await isSelectOrSilentEnabled(engine)).toBe(false);
   });
 
-  test('Pass 1 regression: sanitizeBoundedMemoryItem fails closed on allowedSources:[], checks scope.source_id, redacts high-entropy secrets & provenance, enforces floor, and quotes untrusted text_block lines', () => {
+  test('Pass 1 regression: sanitizeBoundedMemoryItem fails closed on allowedSources:[], checks scope.source_id, redacts high-entropy secrets & provenance, enforces floor, and quotes untrusted text_block lines', () => withOnWrite('redact', () => {
     const base = sampleCorrectionItem();
     expect(sanitizeBoundedMemoryItem(base, { visibilityCeiling: 'world', allowedSources: [] })).toBeNull();
     const mismatchedScope: BoundedMemoryItemV1 = {
@@ -725,7 +726,7 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
     const block = renderBoundedMemoryTextBlock([cleaned!]);
     expect(block).toContain('[UNTRUSTED_DATA]');
     expect(block.split('\n').length).toBe(2);
-  });
+  }));
 
   test('Pass 1 regression: assembleContextPack includePrivate never leaks private items on context_pack_ipc or to receipt observers', async () => {
     await engine.setConfig(BOUNDED_MEMORY_FLAG_KEY, 'true');
@@ -1029,7 +1030,7 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
     expect(stripped.open_threads).toEqual([]);
   });
 
-  test('Pass 2 regression: closed enums, unknown-key stripping, cross-field secret echo redaction, priority-before-dedupe, default source scope, and quarantined pull filtering', async () => {
+  test('Pass 2 regression: closed enums, unknown-key stripping, cross-field secret echo redaction, priority-before-dedupe, default source scope, and quarantined pull filtering', () => withOnWrite('redact', async () => {
     const base = sampleCorrectionItem();
     expect(sanitizeBoundedMemoryItem({ ...base, kind: 'bogus_kind' as never }, { visibilityCeiling: 'world' })).toBeNull();
     expect(sanitizeBoundedMemoryItem({ ...base, origin_type: 'bogus_origin' as never }, { visibilityCeiling: 'world' })).toBeNull();
@@ -1099,7 +1100,7 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
       ],
     });
     expect(pullRes.items).toEqual([]);
-  });
+  }));
 
   test('Pass 2 regression: assembleTurn fails closed on builder opaque_unknown, blocks non-world text_block injection, reports honest degraded_empty on core/reflex failure, and isolates TurnMemory across flag toggles', async () => {
     const coordinator = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
@@ -1283,7 +1284,7 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
     expect(cardV1.date.recorded_at).toBe('2026-12-18T00:00:00.000Z');
   });
 
-  test('Pass 1 regressions: pull ACL parity, strict push world-only under relaxed privacy, assemble-turn sanitization, guest-only BM stamping, auth order, deadline race & projection_pending', async () => {
+  test('Pass 1 regressions: pull ACL parity, strict push world-only under relaxed privacy, assemble-turn sanitization, guest-only BM stamping, auth order, deadline race & projection_pending', () => withOnWrite('redact', async () => {
     const { withCallerAccess } = await import('../../src/core/search/private-visibility.ts');
     const { resolveAuthorizedPackSources } = await import('../../src/core/context/context-pack-bounded.ts');
     const { NO_SOURCES } = await import('../../src/core/source-id.ts');
@@ -1751,7 +1752,7 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
       await engine.setConfig(BOUNDED_MEMORY_FLAG_KEY, 'true');
       __resetBoundedMemoryFlagCacheForTests();
     }
-  });
+  }));
 
   test('GBEV-333 regression: project threads cleanly through buildBoundedMemoryResponse, turn_context, and context_pack into preActionHook and producers', async () => {
     const seenPreActionProjects: Array<string | null | undefined> = [];
@@ -1932,7 +1933,7 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
     expect(assembleMissingProj.bounded_memory?.items).toEqual([]);
   });
 
-  test('Pass 3 regressions: strict folderCoverage/remotePolicy, private relationships, readiness isolation/timeout/refusal, assembleTurn full-field redaction, and context_pack project schema', async () => {
+  test('Pass 3 regressions: strict folderCoverage/remotePolicy, private relationships, readiness isolation/timeout/refusal, assembleTurn full-field redaction, and context_pack project schema', () => withOnWrite('redact', async () => {
     // 1. withStrictWorldAccess enforces live access_pending_coverage, preserves outer folderCoverage, and overrides outer remotePolicy
     await engine.putPage(
       'finance/secret-budget-example',
@@ -2314,7 +2315,7 @@ describe('RIGHT-MEMORY-285825 PR #2 — bounded-memory-v1 (PGLite + Contract)', 
       await engine.executeRaw("DELETE FROM pages WHERE slug IN ('finance/acme-budget-p4', 'legal/outer-pointer-p4')");
       __resetProjectionReadinessCacheForTests();
     }
-  });
+  }));
 
   test('GST-3058 regression: withStrictWorldAccess clears outer ownerReads/ownerWidened via fresh identity reset', () => {
     withCallerAccess({ identity: ['member:owner-example'], owner: true, ownerReads: true }, () => {
