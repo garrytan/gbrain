@@ -602,12 +602,14 @@ function backupReply(done: BackupResult): Reply {
 }
 
 /** Deletes nothing. It ends the notices that would otherwise stay although the owner has decided, and says which ones only a deleted file ends. */
-async function endNotices({ parsed }: Run): Promise<Reply> {
+async function endNotices(run: Run): Promise<Reply> {
+  const { parsed } = run;
   if (parsed.positionals.length > 0 || ['version', 'pending', 'old-set', 'accept-loss', 'apply', 'expect'].some(name => parsed.has(name))) throw invalid('--leftover-notices goes alone.', { detail: { field: 'leftover-notices' } });
+  await finishStartOver(run);
   const dirs = custodyDirs(), before = await leftovers(dirs);
   // What needs no record of the store goes first, so a damaged store never keeps a notice.
   await settleOutputs(dirs, true);
-  if (before.length > 0 || existsSync(switchPath(dirs))) await withStoreLock(dirs, async () => {});
+  if (before.length > 0) await withStoreLock(dirs, async () => {});
   await settleOutputs(dirs, true);
   const ended = readableLeft(dirs)?.away ? await withStoreLock(dirs, async () => forgetElsewhere(dirs, readState(dirs))) : [];
   const left = await leftovers(dirs), readable = readableLeft(dirs), still = [...left.map(item => item.path), ...(readable?.files ?? [])];
@@ -627,7 +629,7 @@ function expected(parsed: Parsed): string | null {
 const rulesFor = (run: Run, needSources = true) => destinationRules(custodyDirs(), needSources ? run.deps.openEngine ?? null : null, { git: run.parsed.has('allow-git-destination'), unchecked: !needSources || run.parsed.has('allow-unchecked-destination') });
 
 const ROTATE_INSTEAD = 'Lost the recovery key, but this computer still opens your credentials? Run gbrain custody recovery rotate, not init --start-over.';
-const stillOpens = async (dirs: CustodyDirs): Promise<boolean> => { try { return (await openStore(dirs)).state.credentials.length > 0; } catch { return false; } }; // silent-read-ok: a store that does not open is what starting over is for
+const stillOpens = async (dirs: ReturnType<typeof custodyDirs>): Promise<boolean> => { try { return (await openStore(dirs)).state.credentials.length > 0; } catch { return false; } }; // silent-read-ok: a store that does not open is what starting over is for
 
 async function requireYes(run: Run, question: string): Promise<void> {
   const answer = await (run.deps.ask ?? (prompt => promptLineStderr(prompt)))(`${shown(question)} Type yes: `);
@@ -662,7 +664,7 @@ const onlyLooks = ({ command, has }: Parsed): boolean => ['list', 'status', 'doc
 async function finishStartOver(run: Run): Promise<void> {
   const dirs = custodyDirs();
   if (!existsSync(switchPath(dirs))) return;
-  await withStoreLock(dirs, async () => {});
+  await withStoreLock(dirs, async () => {}, run.parsed.has('leftover-notices'));
   run.warn('A start-over that was stopped is finished now, and the store in use is the new, empty one. No credential is gone. gbrain custody doctor says how to bring the old ones back.');
 }
 /** Every command names what stopped commands left, unless its own answer already does. */
