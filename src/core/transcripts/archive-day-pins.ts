@@ -1,6 +1,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { ArchiveLedgerEntry, ArchiveScanEntry } from './archive.ts';
 import { archiveMessageId, daySignature } from './archive-message-id.ts';
+import { speakerLabel } from './render.ts';
 import { readSavedTurns, shownUntil } from './saved-turns.ts';
 import { transcriptFullId, type ParsedSession } from './types.ts';
 
@@ -65,7 +66,8 @@ export function daysMissingTurns(entry: ArchiveScanEntry, from: string, archived
  * reply given twice at one time once, so the page tells which messages were the day's: the ones the log begins with, as
  * long as the page shows them one after another. A tool that shortened its log can put a summary first, so the page's last
  * turns, two or more, count further down too. What follows is newer, also when it repeats an earlier message. Otherwise
- * they are the day's only if the log still holds every archived id. Null: a log that was reset.
+ * they are the day's only if the log begins with every archived id. A session without a creation time has to begin with
+ * the whole page. Null: a log that was reset.
  */
 async function legacyDayTimes(engine: BrainEngine, sourceId: string, row: { slug: string; ids: string[] }, session: ParsedSession, taken: (index: number) => boolean): Promise<Map<number, string> | null> {
   const { messages, meta: { createdAt } } = session;
@@ -85,31 +87,40 @@ async function legacyDayTimes(engine: BrainEngine, sourceId: string, row: { slug
   const turns = starts.length ? (await readSavedTurns(engine, sourceId, row.slug, String(page.frontmatter.id).slice(0, -1)))?.turns ?? [] : [];
   const runFrom = (start: number, at: number) => {
     const run = new Map<number, string>();
-    const whole = !start && !at;
+    const fromTop = !start && !at;
     for (let n = start; n < free.length && at < turns.length; n++) {
       const times = stampsOf(free[n]!);
-      const next = times.length ? shownUntil(turns, at, messages[free[n]!]!.text) : 0;
+      const next = times.length && turns[at]!.label === speakerLabel(messages[free[n]!]!) ? shownUntil(turns, at, messages[free[n]!]!.text) : 0;
       if (!next) break;
       run.set(free[n]!, times[next === turns.length ? times.length - 1 : 0]!);
       at = next;
     }
-    // Without a creation time a log that leaves the page early may be another chat, so all of it is new, as before.
-    if (!createdAt && at < turns.length) return new Map<number, string>();
+    const whole = fromTop && at === turns.length;
+    // Without a creation time a log that does not begin with the whole page may be another chat, so all of it is new, as before.
+    if (!createdAt && !whole) return new Map<number, string>();
     // The log's first message, or one the session still dates to that day.
     const first = !start || stampsOf(free[start]!).includes(messages[free[start]!]!.timestamp);
-    if (!(whole && at === turns.length) && newLast(run)) run.delete(messages.length - 1);
+    if (!whole && newLast(run)) run.delete(messages.length - 1);
     return first || (at === turns.length && run.size > 1) ? run : new Map<number, string>();
   };
   for (const n of starts) {
     const best = turns.map((_, at) => runFrom(n, at)).reduce((a, b) => (b.size > a.size ? b : a), new Map<number, string>());
     if (best.size) return best;
   }
-  const missing = new Set(row.ids);
+  // The page does not show them so: the log's first messages are the day's if they are all of its ids, in their order. A
+  // day after the session's first held only its last message then, and those before it were never archived.
+  if (!createdAt) return null;
+  const later = createdAt < stamps[0]!;
+  const order = [...new Set(row.ids)];
   const times = new Map<number, string>();
-  // One the session still dates to that day comes before any other with the same text.
-  for (const dated of [true, false]) for (const i of free) {
-    const time = times.has(i) ? undefined : stamps.find(timestamp => (!dated || timestamp === messages[i]!.timestamp) && missing.delete(idAt(i, timestamp)));
-    if (time) times.set(i, time);
+  for (let n = 0, next = 0; next < order.length; n++) {
+    if (n === free.length) return null;
+    const known = stamps.map(time => [time, order.indexOf(idAt(free[n]!, time))] as const).filter(([, at]) => at >= 0 && at <= next);
+    if (!known.length && later && !next) continue;
+    if (!known.length) return null;
+    const [time, at] = known.reduce((a, b) => (b[1] > a[1] ? b : a));
+    times.set(free[n]!, time);
+    if (at === next) next++;
   }
-  return missing.size === 0 && !(times.size < free.length && newLast(times)) ? new Map([...times].sort(([a], [b]) => a - b)) : null;
+  return times.size < free.length && newLast(times) ? null : times;
 }

@@ -316,13 +316,17 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect((await page('2026-11-12')).split('**User**').length - 1).toBe(saved - 1);
   }, 120_000);
 
-  const [FIRST, REPLY, THEN] = [['user', 'Should I deploy application one now?'], ['assistant', 'Permission granted.'], ['user', 'And application two?']] as const;
+  const [FIRST, REPLY, THEN, LAST] = [['user', 'Should I deploy application one now?'], ['assistant', 'Permission granted.'], ['user', 'And application two?'], ['assistant', 'That one is live too.']] as const;
   for (const [what, before, now, times, expected] of [
     ['one message left, created that day', [FIRST, REPLY, THEN], [THEN], { created_at: '2026-11-12T12:00:00Z', last_active_at: '2026-11-12T13:00:00Z' }, 1],
     ['one message left, creation time unchanged', [FIRST, REPLY, THEN], [THEN], { created_at: '2026-11-10T10:00:00Z', last_active_at: '2026-11-12T13:00:00Z' }, 1],
     ['no activity time', [FIRST, REPLY], [FIRST, THEN], { created_at: '2026-11-12T12:00:00Z' }, 2],
     ['created and active at one time', [FIRST, REPLY], [FIRST, THEN], { created_at: '2026-11-12T12:00:00Z', last_active_at: '2026-11-12T12:00:00Z' }, 2],
     ['no creation time', [FIRST, REPLY], [FIRST, THEN], { last_active_at: '2026-11-12T12:00:00Z' }, 2],
+    ['no creation time, the same messages in another order', [FIRST, REPLY, THEN, LAST], [THEN, REPLY, FIRST, LAST], { last_active_at: '2026-11-12T13:00:00Z' }, 4],
+    ['no creation time, the last message first', [FIRST, REPLY], [REPLY, THEN], { last_active_at: '2026-11-12T13:00:00Z' }, 2],
+    ['no creation time, a question that was asked twice', [FIRST, REPLY, FIRST, LAST], [FIRST, REPLY, LAST, FIRST], { last_active_at: '2026-11-12T13:00:00Z' }, 4],
+    ['the same words from the other speaker', [['user', 'yes'], ['assistant', 'yes']], [['assistant', 'yes'], ['user', 'yes']], { created_at: '2026-11-10T10:00:00Z', last_active_at: '2026-11-12T13:00:00Z' }, 1],
   ] as const) test(`a chat that started over with an earlier message is archived on its own day: ${what}`, async () => {
     const write = (messages: ReadonlyArray<readonly [string, string]>) => writeFileSync(log, SYSTEM + messages.map(([role, text]) => (role === 'user' ? user(text) : assistant(text))).join(''));
     write(before);
