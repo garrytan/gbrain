@@ -1325,7 +1325,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
         }
         for (const stale of w.staleSlugs) {
           if (writeMode === 'coordinator') accepted.push(...await coordinated(ctx => deleteStaleTranscriptPart(ctx, engine, sourceId, stale)));
-          else await engine.deletePages([stale], { sourceId });
+          else await (await import('../persistence/attribution.ts')).maintenanceTransaction(engine, tx => tx.deletePages([stale], { sourceId }));
         }
         w.outcome.status = accepted.length ? 'accepted' : 'written';
         if (accepted.length && w.ledger) w.pending = accepted;

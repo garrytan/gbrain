@@ -280,6 +280,34 @@ describe('#9068 the transcript stale-part delete scrubs what names the part', ()
   }), 180_000);
 });
 
+describe('the transcript stale-part delete expires the facts filed on the part', () => {
+  test('a re-ingest that shrinks a split session leaves no active fact on a deleted part, and recall no longer returns it', () => withEnv({ GBRAIN_HOME: home }, async () => {
+    for (const engine of engines) {
+      const dir = mkdtempSync(join(home, 'sessions-')), id = `facts-${engine.kind}`;
+      const ingest = (path: string) => runTranscriptsIngest(engine, { paths: [path], sourceId: 'default', userPatternsPath: '/nonexistent-patterns.txt' });
+      await engine.setConfig('pages.max_bytes', '100000');
+      let parts: number;
+      try { parts = (await ingest(session(dir, id, 150))).pages.imported; } finally { await engine.unsetConfig('pages.max_bytes'); }
+      expect(parts).toBeGreaterThan(1);
+      const stale = `${buildTranscriptSlug('openclaw', '2026-08-10T08:00:00.000Z', { sessionId: id })}-p2`;
+      const kept = buildTranscriptSlug('openclaw', '2026-08-10T08:00:00.000Z', { sessionId: id });
+      const remember = (entity: string, fact: string) => op('remember').handler(ctx(engine), { fact, entity, provenance: 'fixture', visibility: 'world' });
+      await remember(stale, `Example claim canarystalepart ${engine.kind}`);
+      await remember(kept, `Example claim canarykeptpart ${engine.kind}`);
+      const active = async () => (await engine.executeRaw<{ slug: string }>(
+        'SELECT source_markdown_slug AS slug FROM facts WHERE source_id = $1 AND source_markdown_slug = ANY($2::text[]) AND expired_at IS NULL ORDER BY 1', ['default', [stale, kept]])).map(r => r.slug);
+      expect(await active()).toEqual([kept, stale]);
+      expect((await ingest(session(dir, id, 2))).partsDeleted).toBe(parts - 1);
+      expect(await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id = 'default' AND slug = $1`, [stale])).toHaveLength(0);
+      expect({ engine: engine.kind, active: await active() }).toEqual({ engine: engine.kind, active: [kept] });
+      // The expiry carries the maintenance principal, like the retention purge's.
+      expect(await engine.executeRaw('SELECT 1 FROM facts WHERE source_markdown_slug = $1 AND last_write_principal_kind IS NULL', [stale])).toHaveLength(0);
+      const recalled = JSON.stringify(await op('recall').handler(ctx(engine), { entity: stale }));
+      expect(recalled).not.toContain('canarystalepart');
+    }
+  }), 180_000);
+});
+
 describe('#9068 removing a source scrubs every row that names its pages', () => {
   test('unmanaged removeSource drops the source\'s rows and strips its slugs from eval candidates', () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const engine of engines) {

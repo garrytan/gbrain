@@ -360,7 +360,7 @@ export async function deletePageByRelPath(
     return;
   }
   if (rows.length > 0) {
-    await deps.engine.deletePages(rows.map((r) => r.slug), { sourceId: deps.sourceId });
+    await (await import('../persistence/attribution.ts')).maintenanceTransaction(deps.engine, tx => tx.deletePages(rows.map((r) => r.slug), { sourceId: deps.sourceId }));
     summary.deleted += rows.length;
   }
   // Same containment guard as the write path: a hostile/corrupt DB path

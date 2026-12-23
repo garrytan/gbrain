@@ -595,7 +595,7 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
       const { maintenanceTransaction } = await import('../persistence/attribution.ts');
       await maintenanceTransaction(engine, tx => tx.softDeletePages([slug], { sourceId }));
     }
-    else await engine.deletePages([slug], { sourceId });
+    else await (await import('../persistence/attribution.ts')).maintenanceTransaction(engine, tx => tx.deletePages([slug], { sourceId }));
     summary.deleted++;
   }
 }
