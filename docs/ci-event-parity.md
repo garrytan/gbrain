@@ -18,7 +18,7 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | Workflow | Condition | Class | Covered by |
 | --- | --- | --- | --- |
 | `test.yml` | `security-regressions` Bun matrix | Parity: every supported Bun version on every OS, every event, except the macOS cell ([below](#macos-runners)) | — |
-| `test.yml` | `security-regressions` macos-26 cell: left out of pull requests, of a full-ci dispatch whose changes `scripts/ci-macos-scope.sh` does not select, and of a master push that reuses a run whose macOS jobs passed | Named exception ([below](#macos-runners)) | A full-ci dispatch the scope selects (or the `macos-validation` label forces), every master push that runs in full, the merge queue and the nightly Test schedule |
+| `test.yml` | `security-regressions` macos-26 cell: left out of pull requests, of a full-ci dispatch whose changes `scripts/ci-macos-scope.sh` does not select, and of a master push that reuses a run whose macOS jobs passed or weren't needed | Named exception ([below](#macos-runners)) | A full-ci dispatch the scope selects (or the `macos-validation` label forces), every master push that runs in full, the merge queue and the nightly Test schedule |
 | `test.yml` | `changes` native scope (`smoke`/`primary`/`full`) | Named exception | Every push to master and the nightly Test schedule (`full`) |
 | `test.yml` | `gitleaks` commit range by event | Parity: each event scans the range it introduces | — |
 | `test.yml` | `dependency-audit` blocking scope | Named exception with a rule ([below](#dependency-audit-rule)) | Every push to master and the nightly Test schedule (always blocking) |
@@ -39,8 +39,8 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `engine-pregate-nightly.yml` | Report-only check that PGLite, Postgres and Rust each work from a fresh `gbrain init` (import smoke test, the memory-verb conformance checks over the CLI and MCP, 48 LongMemEval-S questions against `scripts/engine-pregate-baseline.json`): schedule and dispatch, plus pull requests that change the workflow, `scripts/engine-pregate.ts`, `scripts/engine-pregate-issue.ts` or the baseline; outside `test-status`, and it fails only when the Rust addon is missing, this run did not build it, or the Rust engine did not get a working brain: its import smoke test did not write and read back a page, or retrieval scored no question, gave no usable score or stopped early (`Rust engine: FAIL` in the report; a Rust pass needs no error, no degraded arm and every arm scored on every question; the known `persistence_journal` import refusal on master is named as expected, still fails, and is reported as expected only when nothing else in the Rust run failed; nightly-watch does not watch this workflow; its own `issue` job runs `scripts/engine-pregate-issue.ts` after a red scheduled run, which updates the standing `Nightly known-red: Engine pre-gate nightly` issue only when the report proves the known refusal is the only failure (PGLite and Postgres with no verb-suite error and every search arm present, scored on every question and not degraded) and opens a new issue for anything else, a missing or unreadable report included). It also publishes a non-blocking fresh-init diagnostic artifact: separate CLI and MCP brains attempt PGLite and Rust initialization, then a keyless fixture attempts import, search, query, get, remember and recall; MCP import uses `put_pages`. The report records a Rust init refusal rather than changing an engine, gate or threshold. Each engine's questions share a 15-minute budget, every gbrain call ends by one run deadline and each snapshot restore is killed past its 180 s limit, so the report lands inside the 90-minute step | Named exception | Itself (nightly Engine pre-gate schedule) |
 | `persistence-validation.yml` | `SOAK_OPERATIONS` 2,500 vs 10,000 | Named exception | Every push to master and the nightly Test schedule |
 | `persistence-validation.yml` | Crash robot `--robot-scope=pr` (Postgres lease-bound seams skipped, 820 s PGLite and 620 s Postgres ceilings) vs `full` (1200 s PGLite, 880 s Postgres; [ceilings](#crash-robot-ceilings)); the nightly adds that day's exploration seeds | Named exception | The full-ci dispatch, every push to master (same fixed list, so it may reuse that run) and the nightly Test schedule |
-| `native-locks.yml` | `inputs.scope` (OpenClaw, musl, Windows probes, cross-target cells) | Named exception | Every push to master and the nightly Test schedule (`full`) |
-| `native-locks.yml` | darwin-arm64 and darwin-x64 cells and the darwin-x64 heartbeat finalize: never on a pull request, and on a full-ci dispatch only when `scripts/ci-macos-scope.sh` selects the change | Named exception ([below](#macos-runners)) | A full-ci dispatch the scope selects (or the `macos-validation` label forces), every push to master, the merge queue and the nightly Test schedule |
+| `native-locks.yml` | `inputs.scope` (OpenClaw, musl, cross-target cells); the Windows console probe on the nightly only; `win32-arm64` and the Windows ACL probe left out of a full-ci dispatch with `darwin: skip` | Named exception | Every push to master and the nightly Test schedule (`full`) |
+| `native-locks.yml` | darwin-arm64 and darwin-x64 cells and the darwin-x64 heartbeat finalize: never on a pull request, and on a full-ci dispatch only when `scripts/ci-macos-scope.sh` selects the change | Named exception ([below](#macos-runners)) | A full-ci dispatch the scope selects (or the `macos-validation` label forces), every push to master that runs in full, the merge queue and the nightly Test schedule |
 | `e2e.yml` | Doc-only merge-queue entry selects no E2E file | Named exception | Every push to master (whole corpus) and the nightly E2E schedule |
 | `e2e.yml` | Full-corpus coverage lanes and their `e2e-status` checks | Named exception | Nightly E2E schedule (or a `full_corpus` dispatch) |
 | `e2e.yml` | `openclaw-skill-resolver` (keyless, real OpenClaw gateway, one cell per OpenClaw version) | Named exception | Nightly E2E schedule (or a `full_corpus` dispatch); `scripts/require-executed-tests.ts` fails an all-skip run |
@@ -48,7 +48,7 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `heavy-tests.yml` | Label-gated jobs on pull requests | Named exception | Nightly Heavy Tests schedule |
 | `heavy-tests.yml` | `grok-door` (label or input only) | Recorded decision: no scheduled run until the `XAI_API_KEY` secret exists | None yet, by decision |
 | `heavy-tests.yml` | `opencode-door-canary` | Named exception: schedule-only, non-gating canary | Itself |
-| `macos-validation.yml` | Label-gated on pull requests; on a dispatch, both macOS jobs run only when the `macos` input is set or `scripts/ci-macos-scope.sh` selects the open pull request's diff — or, for a PR-less `refs/heads/gbrain-train/*` shadow branch, its `master...HEAD` compare diff (a skipped `macOS 26 validation` prints `GSTACK_SKIP` for the `macos-validation.yml/macos-26` pregate profile) | Named exception | Nightly macOS validation schedule |
+| `macos-validation.yml` | Label-gated on pull requests; on a dispatch, both macOS jobs run only when the `macos` input is set or `scripts/ci-macos-scope.sh` selects the open pull request's diff, or that of the pull requests a `gbrain-train/*` branch adds (a skipped `macOS 26 validation` prints `GSTACK_SKIP` for the `macos-validation.yml/macos-26` pregate profile) | Named exception | Nightly macOS validation schedule |
 | `apple-helper.yml` | Pull requests and master pushes that touch `apple/**` or the workflow; not a required check | Named exception: the Swift helper is inert files to every other workflow | Every push to master that touches those paths |
 | `rust-addon-required.yml` | Every pull request to master and every push to master, with no path filter; not run by the merge queue or a schedule ([below](#rust-addon-required)) | Parity: pull requests and pushes to master run the same files | — |
 | `rust-engine.yml` | Path-scoped to `rust/**`, `rust/Cargo.{toml,lock}`, `rust/**/Cargo.{toml,lock}` (excluding unrelated trees such as `rust-next/**`), Rust wiring/shadow paths, and `package.json`; `scope` skips all downstream jobs on pull requests and master pushes when `package.json` changed only its top-level `version` (`scripts/ci-manifest-diff.sh`) and no other changed or renamed path matches `on.<event>.paths`; `rust-engine-tree` uploads `tree.json` for the `rust-engine.yml/addon` pregate profile strictly on `workflow_dispatch` and `push` after all eight upstream jobs succeed with full scope | Named exception | Every non-skipped push to master, `workflow_dispatch`, and the daily Rust engine schedule |
@@ -58,7 +58,7 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `semgrep.yml` | PR diff scan vs full-tree scan | Named exception | Weekly Semgrep schedule |
 | `osv-scanner.yml` | Pull requests scan only on a manifest change | Named exception | Weekly OSV schedule; `dependency-audit` on every PR |
 | `nightly-watch.yml` | `workflow_run` event guard | Not a test scope: it files issues from qualifying scheduled and push-to-master runs | — |
-| `fix-wave-gate.yml`, `fix-wave-closeout.yml` | Pull-request action and merge state | Not a test scope: merge-process automation | — |
+| `fix-wave-gate.yml`, `fix-wave-closeout.yml` | Pull-request action and merge state ([description edits](#description-edits)) | Not a test scope: merge-process automation | — |
 | `vorflux-notify.yml` | Capy and maintainer comments and reviews, merge or close, and failed full runs on `rust-engine` pull requests from this repository at once; a schedule at :05 and :35 sends everything else on them as one digest | Not a test scope: notifies the Rust engine agent | — |
 | `readme-quickstart.yml` | `pull_request` path-scoped to `README.md`, `src/**`, `skills/**`, `templates/**`, `patches/**`, package/Bun/TS config, and quickstart CI scripts/workflow; `push` to `master` and `workflow_dispatch` run unconditionally | Named exception: skips non-runtime docs/test/Rust/changelog/unrelated-workflow PRs | Every push to master and `workflow_dispatch` |
 | `harness-check.yml` | `pull_request` only (no workflow-level `paths`/`paths-ignore` because `keyless` is a required check on `master`); same-repo PRs only via job-level `if` (fork heads skip cleanly instead of failing red); a missing `HARNESS_EVALS_READ_TOKEN` skips the job, and an in-job fail-open `scope` step skips the heavy Docker/harness build quickly on non-runtime PRs (docs/Rust/`rust-next`/internal/changelog/test/root-markdown) while still reporting a passing `keyless` check | Named exception: required PR check with in-job non-runtime skip ([below](#harness-check)) | None: pushes to master and schedules do not run it; the pin bump runs its steps by hand on master |
@@ -106,6 +106,24 @@ produce either one. Each uploads `full-suite-tree` / `e2e-full-suite-tree`,
 a `tree.json` recording the tested tree (`scripts/ci-full-suite-tree.sh`).
 Pushes to master, the merge queue and schedules always run the full profile.
 
+## Description edits
+
+A pull request's title or description edit starts no full run and restarts no
+check. GitHub counts a required check only from its workflow's newest run: a run
+that skips the job blocks the pull request, even when an earlier run passed. So
+no workflow with a required check, `contributor-gate` included, starts on an
+edit or a label. After a pull request moves to `master` from another base
+branch, push (or close and reopen it) to start them. `contributor-gate` alone
+runs for every base branch, so its result is there before such a move.
+
+`doc-deletion-guard` and `Rust master preserved (base)`, which GitHub doesn't
+require, also listen to `edited` and run on it only when the base branch
+changed. For any other edit the job is skipped without a runner, in its own
+concurrency group so it cancels nothing, and under another name so a skipped
+job can't replace a failed check. `doc-deletion-guard` treats a label the same
+way unless it is `allow-large-doc-deletion`.
+`test/scripts/ci-text-edit-events.test.ts` evaluates the expressions.
+
 ## macOS runners
 
 GitHub's macOS runners are scarce. In busy hours of 2026-11-16 to 11-17 a
@@ -117,8 +135,12 @@ darwin-arm64 and darwin-x64. The one exception is the path-gated `Apple helper`
 workflow (`apple-helper.yml`), which runs a macos-26 job only when files under
 `apple/` change and is not a required check. A master push that reuses a passed full run of
 its exact tree ([below](#master-push-reuse)) also leaves out the macOS cells
-when the reused run's three macOS jobs passed on that tree; when any of them
-did not, the push runs just those cells (`native-locks` with `darwin: only`).
+when the reused run's three macOS jobs passed on that tree, or when its
+`macos-scope` job found that the change can't affect macOS; when any of them
+failed, the push runs just those cells (`native-locks` with `darwin: only`).
+
+`win32-arm64` and the Windows ACL probe follow the same decision on a dispatch.
+Every release runs them, because it changes `package.json`.
 
 The full-ci dispatch runs the macOS cells only for changes that can break on
 macOS. On the 2026-11-29 full run its three macOS jobs waited 63 to 69 minutes
@@ -135,9 +157,13 @@ cells' tests name (imports, mocked modules, spawned helpers), a
 renamed file is judged by its old path as well as its new one. When a dispatch
 runs on a PR-less ephemeral shadow branch matching `refs/heads/gbrain-train/*`
 (zero open pull requests, matching `HEAD`), `macos-scope` (and
-`macos-validation.yml`'s `changes` job) diffs `master...$GITHUB_SHA` through
-the GitHub compare API instead of unconditionally running macOS, failing closed
-to `run` on any API error, non-ahead/empty diff, or 300-file compare cap.
+`macos-validation.yml`'s `changes` job) judges only the pull requests the branch
+name says it adds, `gbrain-train/u<place>-<pull request>...-<tree>`: the ones in
+front have runs of their own, and one of them used to start the macOS jobs of
+every train behind it. If a named pull request can't be read, or its head isn't
+in the commit, it diffs `master...$GITHUB_SHA` through the GitHub compare API,
+failing closed to `run` on any API error, non-ahead/empty diff, or 300-file
+compare cap.
 Anything else `macos-scope` cannot read (any other PR-less ref, more than one
 open pull request, a head that is not the dispatched commit, a pull request onto
 another base such as a stacked PR or `rust-engine/main`, a head that moved
@@ -278,6 +304,40 @@ reused run in its summary, and runs the `reused-full-suite` job with the
 reusing push only with a readable `reuse.json` naming the same workflow, the
 push head and a valid source run. It prints the reused run per workflow and
 writes `test_reused_run_id` / `e2e_reused_run_id`. Schedules never reuse.
+
+## Release notes only
+
+A pull request that changes nothing but `changelog.d/*.md` may land without the
+full-ci dispatch. `bun scripts/release-notes-only.ts --head <sha>` decides, at
+landing time:
+
+- It merges the head into current master in memory and lists every path that
+  would differ from master, so the whole change counts and not the last push.
+  Every path must be a plain-file fragment. A different file, a rename out of
+  the folder, a symlink, `changelog.d/README.md`, a conflict or a git error
+  prints `FULL_SUITES` (exit 3).
+- `behavior-changes.d/` is not a release note: its text is generated into
+  `src/core/behavior-changes.generated.ts` and ships.
+- The head's tree must equal the merged tree, so its checks read what lands.
+- That master must still be master on GitHub, so a checkout that has not fetched
+  lately approves nothing (exit 4).
+- Every check the master ruleset names, `cheap-tier (full suite not run)` and
+  every enumeration and census shard must have succeeded on the head. A
+  skipped, running, failed or missing one prints `NOTES_ONLY_NOT_READY`
+  (exit 4). Those are the checks that read fragments: `verify` builds the
+  notice table from them, and the census tests resolve each `gbrain` command
+  they name.
+
+The dependency check runs once more right before the merge, in blocking mode
+(`scripts/ci-dependency-audit.sh`). A new advisory needs no code change to
+appear, and `dependency-audit` only warns on a pull request that changes no
+dependency manifest ([rule](#dependency-audit-rule)).
+
+Nothing is dispatched and nothing is skipped, so there is no green run for
+tests that did not execute and [master-push reuse](#master-push-reuse) has
+nothing to mistake for a full run. The landing's push to master runs the full
+suites on the new tree, and the release gate still needs that run.
+`test/scripts/release-notes-only.test.ts` covers both directions.
 
 ## Remote-gate reuse
 
@@ -446,6 +506,13 @@ entry after its `ignoreUntil` date, and `scripts/ci-dependency-audit.sh` passes
 each id to the admin `bun audit` until that date, then reports
 `audit_ignore_expired`, which blocks like an advisory. No ignore entries are
 currently active (GHSA-fc5q-39xc-vjpf was withdrawn upstream on 2026-11-18).
+
+## Downloaded history
+
+`fetch-depth: 0` downloads every branch with every old file, which took about
+two minutes in December 2026. The Semgrep check starts from a one-commit checkout
+and fetches only its own branch's commits, without file contents
+(`--filter=blob:none`); git downloads the few files the scan compares.
 
 ## Crash robot ceilings
 

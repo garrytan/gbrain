@@ -1,5 +1,6 @@
 import { withConnectorSync, rethrowConnectorWriteError, pendingConnectorResult, type ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { resolveGoogleAccount } from '../persistence/connector-account.ts';
+import { keepDeletedPages } from '../persistence/sync-delete-tombstones.ts';
 import { googleApiProblem, googleUserinfo } from './api-access.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
 import { carryLegacyFailCounts } from '../connectors/item-holds.ts';
@@ -1032,9 +1033,10 @@ async function deleteEmailPages(deps: GoogleSyncDeps, pages: Array<{ slug: strin
     for (const page of pages) if (await deps.managed.delete(page.slug, page.source_path)) deleted++;
     return deleted;
   }
+  const slugs = pages.map((p) => p.slug);
   const removeFiles = await planPageFileRemovals({ engine: deps.engine, sourceId: deps.sourceId, dir: deps.cfg.dir, tag: 'google', log: deps.log },
     pages.flatMap((p) => p.source_path ? [{ relPath: p.source_path, slugs: [p.slug] }] : []));
-  await deps.engine.deletePages(pages.map((p) => p.slug), { sourceId: deps.sourceId });
+  if (!await keepDeletedPages(deps.engine, deps.sourceId, slugs)) await deps.engine.deletePages(slugs, { sourceId: deps.sourceId });
   removeFiles();
   return pages.length;
 }

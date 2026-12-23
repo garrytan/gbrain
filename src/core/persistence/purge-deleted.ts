@@ -122,7 +122,7 @@ export interface DeletedPagePurge {
 export function purgeConsentRequest(count: number, olderThanHours: number, json: boolean, args: readonly string[], retryParked = false, parked = 0, syncUnreviewed = 0, approvalArgv: readonly string[] = []): ConsentRequest {
   const retry = retryParked ? ['--retry-parked'] : [];
   const retried = retryParked && parked > 0 ? `, including ${parked} parked page(s) retried once more` : '';
-  const sync = syncUnreviewed > 0 ? `; ${syncUnreviewed} of them were deleted by a managed sync, not a person, and no live page has their content` : '';
+  const sync = syncUnreviewed > 0 ? `; ${syncUnreviewed} of them were deleted by a managed sync, not a person, and nobody has reviewed that; their saved versions go too` : '';
   return {
     command: 'pages purge-deleted', effects: ['destructive'], actor: 'agent',
     what: `Permanently purge ${count} soft-deleted page(s)${retried}${sync}`,
