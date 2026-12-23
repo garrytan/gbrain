@@ -565,7 +565,7 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
   const current = currentPagePath(owned, [slugifyPath(calendarRelPath(ev))]);
   const change = planCalendarPage(side, page?.relPath ?? null, current, calendarRelPath(ev));
   if (change.kind === 'remove') {
-    // With no page of its own, the event's name can hold a page or file someone wrote by hand; only the event's own leftover file goes.
+    // With no page of its own, the event's name can hold a page or file someone wrote by hand; only the event's own leftover file is named in the log.
     const file = join(deps.cfg.dir, change.relPath);
     const leftover = current === null && !deps.managed && existsSync(file) && contactOf(readFileSync(file, 'utf-8'), 'event_id') === ev.id
       && !await deps.engine.getPage(slugifyPath(change.relPath), { sourceId: deps.sourceId });

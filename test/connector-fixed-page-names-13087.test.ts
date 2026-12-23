@@ -580,16 +580,17 @@ for (const managed of [true, false]) {
       expect((await b.engine.getPage(slug, { sourceId: b.sourceId }))?.compiled_truth).toContain('Written by hand.');
     }), TIMEOUT);
 
-    if (!managed) test('calendar: a cancelled event with no page removes its own leftover file, and no file written by hand', () => eachEngine('calendar', false, async (b) => {
+    if (!managed) test('calendar: a cancelled event with no page names its own leftover file, and leaves it and a file written by hand', () => eachEngine('calendar', false, async (b) => {
       const other: Item = { id: 'keep', name: 'Standing meeting' };
       await b.sync([A, other]);
       const file = join(b.dir, `${b.slug(A)}.md`);
       const own = readFileSync(file, 'utf8');
       await b.sync([other]);
-      for (const [content, kept] of [[own, false], ['---\ntitle: My notes\ntype: note\n---\n# My notes\n', true]] as const) {
+      expect(existsSync(file)).toBe(false);
+      for (const [content, named] of [[own, true], ['---\ntitle: My notes\ntype: note\n---\n# My notes\n', false]] as const) {
         writeFileSync(file, content);
-        expect((await b.cancel(A)).failed).toBe(0);
-        expect(existsSync(file)).toBe(kept);
+        const { failed, log } = await b.cancel(A);
+        expect([failed, log.includes(`Its file ${file} stays`), readFileSync(file, 'utf8')]).toEqual([0, named, content]);
       }
     }), TIMEOUT);
 
