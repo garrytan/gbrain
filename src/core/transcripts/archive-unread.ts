@@ -4,7 +4,6 @@
  * One such file never stops a run, so the run itself succeeds. It is counted instead, and the run, the archive status
  * and doctor say so: the harness deletes its own files after a while, and then what was said in them is gone.
  */
-import { statSync } from 'node:fs';
 import { effectiveArchiveMaxBytes, isSqliteTranscriptFormat } from './byte-cap.ts';
 import { TRANSCRIPT_JSONL_HARD_CAP, type TranscriptFormat } from './types.ts';
 
@@ -17,11 +16,6 @@ export type UnreadKind = keyof UnreadSessions;
 export function unreadBySize(format: TranscriptFormat, bytes: number, maxBytes?: number): UnreadKind | null {
   if (isSqliteTranscriptFormat(format) || bytes <= (effectiveArchiveMaxBytes(format, maxBytes) ?? TRANSCRIPT_JSONL_HARD_CAP)) return null;
   return format === 'codex' ? 'cut' : 'skipped';
-}
-
-/** Whether a file that failed to parse is still there: one deleted during the run is not unread. */
-export function stillThere(path: string): boolean {
-  try { statSync(path); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== 'ENOENT'; }
 }
 
 /** One sentence for people, without the final period; null when every session was read. */

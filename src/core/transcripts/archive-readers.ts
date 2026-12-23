@@ -17,7 +17,7 @@ import { archiveMessageId, type ArchiveConversation, type ArchiveReader } from '
 import { addScanOnlyTurn, scanOnlyTurns, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
 import { effectiveArchiveMaxBytes, isSqliteTranscriptFormat } from './byte-cap.ts';
 import type { HermesSnapshotPool } from './hermes-snapshot.ts';
-import { stillThere, unreadBySize, type UnreadKind } from './archive-unread.ts';
+import { unreadBySize, type UnreadKind } from './archive-unread.ts';
 import { mergeMessageVoiceMetadata, type ParsedSession, type ParseSessionsOpts, type TranscriptFormat, type TranscriptMessage } from './types.ts';
 
 const NO_SESSIONS = (harness: string) => 'no readable sessions for ' + harness + '; use gbrain connectors or an export with gbrain transcripts ingest';
@@ -115,8 +115,8 @@ export async function* parseFile(
     }
   } catch (err) {
     if (opts.strict) throw err;
-    // One unreadable or oversized file never stops the harness; the run and doctor count it.
-    if (stillThere(path)) opts.onUnread?.('skipped');
+    // One unreadable or oversized file never stops the harness; the run and doctor count it, unless it was deleted meanwhile.
+    if (existsSync(path)) opts.onUnread?.('skipped');
   }
 }
 
