@@ -59,21 +59,25 @@ export const parseSavedTurns = (pages: ReadonlyArray<readonly string[]>): SavedT
 /**
  * The saved turns of the session or day whose part pages are `baseSlug`, `baseSlug-p2`, ... and carry the ids
  * `${idPrefix}1`, ..., without what someone added under them; null when none is live. `now`: the messages the file has,
- * as the page would show them. `raw`: the same before redaction, which alone know what a left-out reply said.
+ * as the page would show them. `raw`: the same before redaction, which alone know what a left-out reply said. `undated`:
+ * their times are the chat's, which moves its last message when it goes on, so what a page ends with can be any of them.
  * `ids`: what the ledger of a release that knew no `position` names for a Grok day. They prove where a turn's words end,
  * so there `now` is not asked.
  */
-export async function readSavedTurns(engine: BrainEngine, sourceId: string, baseSlug: string, idPrefix: string, now: readonly TranscriptMessage[], raw: readonly TranscriptMessage[], ids?: readonly string[]): Promise<SavedTurns | null> {
+export async function readSavedTurns(engine: BrainEngine, sourceId: string, baseSlug: string, idPrefix: string, now: readonly TranscriptMessage[], raw: readonly TranscriptMessage[],
+  { undated, ids }: { undated: boolean; ids?: readonly string[] }): Promise<SavedTurns | null> {
   const parts = await readSavedParts(engine, sourceId, baseSlug, idPrefix);
   const [first] = parts;
   if (!first) return null;
   const turnOf = (m: TranscriptMessage, text: string): SavedTurn => ({ label: speakerLabel(m), timestamp: m.timestamp ? `${new Date(m.timestamp).toISOString().slice(0, 16)}:00.000Z` : '', text: pageText(text) });
-  const leftOut = raw.flatMap(m => leftOutWords(m).map(text => turnOf(m, text)));
+  const last = undated ? [...new Set(parts.map(part => part.turns.at(-1)?.timestamp))].filter(time => time !== undefined) : [];
+  const anyPlace = (turn: SavedTurn) => [turn, ...last.map(timestamp => ({ ...turn, timestamp }))];
+  const leftOut = raw.flatMap(m => leftOutWords(m).flatMap(text => anyPlace(turnOf(m, text))));
   const own = await readOwnText(engine, sourceId, baseSlug);
   // A left-out reply that the page shows redacted, in the page's words.
   const redacted = parts.flatMap(part => part.turns).filter(turn => turn.text.includes('<REDACTED:')).map(turn => ({ ...turn,
     text: turn.text.slice(0, endOf(turn, leftOut.filter(one => one.label === turn.label && (!one.timestamp || one.timestamp === turn.timestamp)).map(one => one.text))) })).filter(turn => turn.text);
-  const pages = parts.map(part => withoutAddedText(part, ids ? [] : [...now.map(m => turnOf(m, m.text)), ...leftOut, ...redacted], own));
+  const pages = parts.map(part => withoutAddedText(part, ids ? [] : [...now.flatMap(m => anyPlace(turnOf(m, m.text))), ...leftOut, ...redacted], own));
   if (ids) {
     const cut = cutByLedger(new Set(ids), [first.firstTime, first.lastTime].filter(time => time !== undefined), raw, pages.flat());
     parts.forEach((part, i) => { if (part.edited) pages[i] = pages[i]!.map(turn => ({ ...turn, text: turn.text.slice(0, cut(turn)) })); });

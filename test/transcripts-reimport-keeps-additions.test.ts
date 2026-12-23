@@ -300,6 +300,28 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     }
   }, 180_000);
 
+  for (const created of [true, false]) for (const from of [0, 1]) test(`a note under the last reply of a Grok chat an older version imported stays a note when the chat goes on${created ? '' : ', without a start time'}${from ? ', its first message gone' : ''}`, async () => {
+    const id = '01a2b3c4-1111-7222-8333-444455556666';
+    const dir = join(home, 'grok', '%2Fw', id);
+    mkdirSync(dir, { recursive: true });
+    const grok = (turns: readonly Said[], active: number) => {
+      const log = join(dir, 'chat_history.jsonl');
+      writeFileSync(log, [{ type: 'system', content: 'You are Grok.' }, ...turns.map(([, role, text]) => (role === 'user' ? { type: 'user', content: [{ type: 'text', text }] } : { type: 'assistant', content: text }))].map(row => JSON.stringify(row)).join('\n') + '\n');
+      writeFileSync(join(dir, 'summary.json'), JSON.stringify({ info: { id, cwd: '/w' }, ...(created ? { created_at: at(0) } : {}), last_active_at: at(active) }));
+      return local(async () => {
+        const { sessionsErrored } = await runTranscriptsIngest(engine, { paths: [log], sourceId: 'default', userPatternsPath: '/nonexistent-patterns.txt', ...(managed ? { context: await context('default') } : {}) });
+        expect(sessionsErrored).toBe(0);
+      });
+    };
+    await grok(FIRST, 10);
+    await annotate('default');
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.~own.%'");
+    for (const active of [30, 40]) {
+      await grok(MORE.slice(from), active);
+      await holds('default', MORE);
+    }
+  }, 180_000);
+
   test('what gbrain records of a page holds none of its words', async () => {
     await ingest(FIRST);
     const rows = await engine.executeRaw<{ value: string }>("SELECT value FROM config WHERE key LIKE 'transcripts.archive.ledger.~own.%'");
