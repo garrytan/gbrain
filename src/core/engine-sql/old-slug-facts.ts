@@ -7,7 +7,7 @@ import type { BrainEngine } from '../engine.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { isMissingSchemaObject } from '../utils.ts';
-import { renderFragment, sqlFragment } from './fragment.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
@@ -52,23 +52,26 @@ export async function readSlugRedirect(raw: Raw, sourceId: string, slugs: readon
  * Alias `a` names one page: no other page ever left that slug or was purged from it, none holds it (a row deleted when the
  * page left it is that page's own), and the page it leads to was not deleted and written again since.
  */
-const ONLY_ONE_PAGE_HAD_SLUG = `NOT EXISTS (SELECT 1 FROM slug_rename_history r WHERE r.source_id = a.source_id AND r.old_slug = a.alias_slug AND r.new_slug <> a.canonical_slug)
+const ONLY_ONE_PAGE_HAD_SLUG = sqlFragment`NOT EXISTS (SELECT 1 FROM slug_rename_history r WHERE r.source_id = a.source_id AND r.old_slug = a.alias_slug AND r.new_slug <> a.canonical_slug)
   AND NOT EXISTS (SELECT 1 FROM page_purges g WHERE g.source_id = a.source_id AND g.slug = a.alias_slug)
   AND NOT EXISTS (SELECT 1 FROM pages o WHERE o.source_id = a.source_id AND o.slug = a.alias_slug AND (o.deleted_at IS NULL OR o.deleted_at > a.created_at))
   AND NOT EXISTS (SELECT 1 FROM pages t JOIN page_versions v ON v.page_id = t.id WHERE t.source_id = a.source_id AND t.slug = a.canonical_slug AND v.is_deleted AND v.snapshot_at >= a.created_at)`;
 
 /** The one page that ever had `slug`, under the slug it has now; null when no page left it, or when it may name another page too. */
 export async function readRenamedPage(raw: Raw, sourceId: string, slug: string): Promise<string | null> {
-  const [row] = await withRenameTables(() => raw.executeRaw<{ canonical_slug: string }>(
-    `SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = $1 AND a.alias_slug = $2 AND ${ONLY_ONE_PAGE_HAD_SLUG}`, [sourceId, slug]));
+  const read = renderFragment(sqlFragment`SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = ${sourceId} AND a.alias_slug = ${slug} AND ${ONLY_ONE_PAGE_HAD_SLUG}`);
+  const [row] = await withRenameTables(() => raw.executeRaw<{ canonical_slug: string }>(read.text, read.params));
   return row?.canonical_slug ?? null;
 }
 
 /** The old slugs that only the page at `slug` ever had. With `excludePrivate`, none for a page the caller may not read. */
 export async function readOldSlugs(raw: Raw, sourceId: string, slug: string, excludePrivate: boolean): Promise<string[]> {
-  return (await withRenameTables(() => raw.executeRaw<{ alias_slug: string }>(
-    `SELECT a.alias_slug FROM slug_aliases a WHERE a.source_id = $1 AND a.canonical_slug = $2 AND a.alias_slug <> $2 AND ${ONLY_ONE_PAGE_HAD_SLUG}${
-      excludePrivate ? ` AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = a.source_id AND p.slug = a.canonical_slug AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')})` : ''} ORDER BY a.alias_slug`, [sourceId, slug]))).map(r => r.alias_slug);
+  const readable = excludePrivate
+    ? sqlFragment` AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = a.source_id AND p.slug = a.canonical_slug AND p.deleted_at IS NULL AND ${trustedSql(privatePagesFilterForCaller('p'))})`
+    : sqlFragment``;
+  const read = renderFragment(sqlFragment`SELECT a.alias_slug FROM slug_aliases a
+    WHERE a.source_id = ${sourceId} AND a.canonical_slug = ${slug} AND a.alias_slug <> ${slug} AND ${ONLY_ONE_PAGE_HAD_SLUG}${readable} ORDER BY a.alias_slug`);
+  return (await withRenameTables(() => raw.executeRaw<{ alias_slug: string }>(read.text, read.params))).map(r => r.alias_slug);
 }
 
 /**
