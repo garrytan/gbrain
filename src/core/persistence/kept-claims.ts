@@ -126,6 +126,20 @@ export async function dropKeptLinkedEntries(tx: Sql, sourceId: string, factIds: 
     AND strpos(r.data->>'detail', 'fact_id=') > 0 AND ${mirrorDetailSql("r.data->>'detail'")} = ANY($2::text[]) RETURNING 1`, [sourceId, details])).length;
 }
 
+/** Text that a restore sets, or that other pages wrote: it says nothing about whether somebody wrote in the copied page. */
+const NOT_ITS_OWN = new Set(['links', 'link_transitions', 'erased_claims', 'page_body_manifest']), SET_BY_GBRAIN = new Set(['write_origin', 'links_extract_failure', 'body_flags', 'visibility', 'readable_by', 'change_reason']);
+const strings = (value: unknown): string[] => typeof value === 'string' ? [value.trim()] : value && typeof value === 'object'
+  ? Object.entries(value).flatMap(([key, item]) => SET_BY_GBRAIN.has(key) ? [] : strings(item)) : value === null || value === undefined ? [] : [String(value)];
+
+/** Whether everything written in a copy is in one of the copies `than` too. */
+export async function addsNoText(tx: Sql, keptId: number, than: readonly number[]): Promise<boolean> {
+  const rows = await tx.executeRaw<{ kept_id: number; tbl: string; data: Record<string, unknown> }>('SELECT kept_id, tbl, data FROM kept_page_rows WHERE kept_id = ANY($1::bigint[])', [[keptId, ...than]]);
+  const texts = (mine: boolean) => rows.filter(row => (Number(row.kept_id) === keptId) === mine && !NOT_ITS_OWN.has(row.tbl)).flatMap(({ tbl, data }) =>
+    strings(tbl === 'page_segment_texts' ? data.body : Object.fromEntries((TEXT_FIELDS[tbl] ?? []).map(field => [field, data[field]]))).map(text => `${tbl === 'page_versions' ? 'pages' : tbl}\0${text}`));
+  const known = new Set(texts(false));
+  return texts(true).every(text => known.has(text));
+}
+
 /** The claims behind purge hashes, as the source's copies state them: a restored archive may hold the text nowhere else. */
 export async function keptClaimTexts(tx: Sql, sourceId: string, hashes: readonly string[]): Promise<string[]> {
   if (!hashes.length) return [];

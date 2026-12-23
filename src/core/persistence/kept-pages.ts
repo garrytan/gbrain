@@ -16,6 +16,7 @@ import { folderRestrictedSql, originAllowedSql, privacyAliasSql, privacyPartSql 
 import { contentHash } from '../utils.ts';
 import { raisePageLabelGuard } from '../trust/page-write.ts';
 import { opError } from '../ops/contract.ts';
+import { addsNoText } from './kept-claims.ts';
 import { withStoredAttribution, withTrustBackfill, withTrustPromotion } from './context.ts';
 
 type Sql = Pick<BrainEngine, 'executeRaw'>;
@@ -120,40 +121,34 @@ export async function dropKeptPages(tx: Sql, sourceId: string, which: { slugs?: 
 /**
  * What a page purge removes when it is replayed in a restored brain, where text written since can stand at that name or in a
  * page with that number. It drops the copies of the purged page, known as replayedPage knows a live one: by one of its
- * `lifetimes`, or by its number, when they were there at the time of the backup and have its name or one of its recorded texts
- * (a record without a number: its name and its recorded text). Another page can have started from the same text. As the purge
- * did, it also drops what was at that name then. Of other copies it takes the rows that came from the dropped pages, or from
- * that name then.
+ * `lifetimes`, or by its number, when they were there at the time of the backup and have its name or its recorded text (a
+ * record without a number: its name and its recorded text). Another page can have started from the same text. As the purge
+ * did, it also drops what was at that name then, and a later copy of it with nothing added. Of other copies it takes the
+ * rows that came from the dropped pages, or from that name then.
  */
 export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slug: string; pageId?: number; purgedAt: string; archivedAt: string; hashes: readonly string[]; lifetimes?: readonly string[]; restoredId?: number }): Promise<void> {
   const then = Date.parse(purge.archivedAt) < Date.parse(purge.purgedAt) ? purge.archivedAt : purge.purgedAt;
-  const lifetime = purge.lifetimes ? 'k.page_id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($5::uuid[]))' : 'false';
-  const near = await tx.executeRaw<{ id: number; page_id: number; same_name: boolean; proven: boolean; same_page: boolean; older: boolean; old: boolean }>(`SELECT k.id, k.page_id, k.slug = $2 AS same_name, ${lifetime} AS proven,
-      COALESCE(k.page_id = $3::bigint, false) AS same_page, (r.data->>'created_at')::timestamptz <= $4::timestamptz AS older,
-      LEAST(k.kept_at, GREATEST((r.data->>'updated_at')::timestamptz, k.deleted_at)) <= $4::timestamptz AS old
-    FROM kept_pages k JOIN kept_page_rows r ON r.kept_id = k.id AND r.tbl = 'pages' WHERE k.source_id = $1 AND (k.slug = $2 OR k.page_id = $3::bigint OR ${lifetime}) FOR UPDATE OF k`,
-  [sourceId, purge.slug, purge.pageId ?? null, then, ...purge.lifetimes ? [purge.lifetimes] : []]);
-  const gone: typeof near = [];
-  for (const copy of near) {
-    const numbered = purge.pageId !== undefined;
-    if (copy.proven || copy.same_name && copy.old || copy.older && (numbered ? copy.same_page && (copy.same_name || await holdsRecorded(tx, Number(copy.id), purge.hashes, true))
-      : copy.same_name && await holdsRecorded(tx, Number(copy.id), purge.hashes, false))) gone.push(copy);
+  const lifetime = purge.lifetimes ? 'c.page_id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($6::uuid[]))' : 'false';
+  const copies = (await tx.executeRaw<{ id: number; page_id: number; purged: boolean; stood: boolean }>(`SELECT c.id, c.page_id,
+      ${lifetime} OR c.created <= $4::timestamptz AND CASE WHEN $3::bigint IS NULL THEN c.slug = $2 AND c.hash = ANY($5::text[]) ELSE c.page_id = $3::bigint AND (c.slug = $2 OR c.hash = ANY($5::text[])) END AS purged,
+      c.slug = $2 AND LEAST(c.kept_at, GREATEST(c.updated, c.deleted_at)) <= $4::timestamptz AS stood
+    FROM (SELECT k.*, (r.data->>'created_at')::timestamptz AS created, (r.data->>'updated_at')::timestamptz AS updated, COALESCE(r.data->>'content_hash', '') AS hash
+      FROM kept_pages k JOIN kept_page_rows r ON r.kept_id = k.id AND r.tbl = 'pages' WHERE k.source_id = $1) c`,
+  [sourceId, purge.slug, purge.pageId ?? null, then, [...purge.hashes], ...purge.lifetimes ? [purge.lifetimes] : []])).map(copy => ({ ...copy, id: Number(copy.id), page_id: Number(copy.page_id) }));
+  // A copy brought back carries the number its page has now, so a copy made of that page later has it too. A move to another engine leaves 0.
+  const purged = new Set(copies.filter(copy => copy.purged && copy.page_id).map(copy => copy.page_id));
+  const stood = copies.filter(copy => copy.stood), gone: typeof copies = [];
+  for (const copy of copies) {
+    const earlier = stood.filter(old => old.page_id === copy.page_id && old.page_id).map(old => old.id);
+    if (copy.purged || copy.stood || purged.has(copy.page_id) || earlier.length && await addsNoText(tx, copy.id, earlier)) gone.push(copy);
   }
-  await dropKeptPages(tx, sourceId, { ids: gone.map(copy => Number(copy.id)) });
+  await dropKeptPages(tx, sourceId, { ids: gone.map(copy => copy.id) });
   // A page brought back from its copy still has its number, and its rows are its own.
-  const back = new Set((await tx.executeRaw<{ id: number }>('SELECT id FROM pages WHERE id = ANY($1::int[])', [gone.map(copy => Number(copy.page_id))])).map(row => Number(row.id)));
-  const pages = [...gone.map(copy => Number(copy.page_id)).filter(id => !back.has(id)), ...(purge.restoredId === undefined ? [] : [purge.restoredId])];
+  const back = new Set((await tx.executeRaw<{ id: number }>('SELECT id FROM pages WHERE id = ANY($1::int[])', [gone.map(copy => copy.page_id)])).map(row => Number(row.id)));
+  const pages = [...gone.map(copy => copy.page_id).filter(id => id && !back.has(id)), ...(purge.restoredId === undefined ? [] : [purge.restoredId])];
   await tx.executeRaw(`DELETE ${KEPT_FROM_PAGES_SQL}`, keptFromPagesParams(sourceId, [], pages));
   await tx.executeRaw(`DELETE FROM kept_page_rows WHERE id IN (SELECT r.id ${KEPT_FROM_PAGES_SQL}) AND (SELECT k.kept_at FROM kept_pages k WHERE k.id = kept_id) <= $3::timestamptz`,
     [...keptFromPagesParams(sourceId, [purge.slug], []), then]);
-}
-
-/** Whether the copied page, or with `versions` an earlier version of it, has a content hash the purge recorded. */
-async function holdsRecorded(tx: Sql, keptId: number, hashes: readonly string[], versions: boolean): Promise<boolean> {
-  if (!hashes.length) return false;
-  const { pages = [], page_versions = [], tags = [] } = await readKeptRows(tx, keptId), known = new Set(hashes);
-  return [...pages.map(page => ({ ...page, tags: tags.map(row => row.tag) }) as Record<string, unknown>), ...(versions ? page_versions : [])].some(row => known.has(String(row.content_hash))
-    || row.body_storage !== 'segmented' && known.has(contentHash({ ...row, compiled_truth: String(row.compiled_truth ?? ''), timeline: String(row.timeline ?? ''), frontmatter: row.frontmatter ?? {} } as never)));
 }
 
 /** A deleted source takes its sentences and events out of the copies of other sources; its own copies go with its row. */

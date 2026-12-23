@@ -35,6 +35,7 @@ const night = async (engine: BrainEngine, slug: string) => {
 const copies = async (engine: BrainEngine) => Promise.all((await listKeptPages(engine)).map(async copy => ({ slug: copy.slug, rows: await readKeptRows(engine, copy.id) })));
 const pageId = async (engine: BrainEngine, slug: string) => Number((await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [slug]))[0]!.id);
 const purgePage = async (engine: BrainEngine, slug: string) => call(engine, 'delete_page', { slug, purge: true, expected_revision: (await call(engine, 'get_page', { slug })).revision, request_id: randomUUID() });
+const bringBack = (engine: BrainEngine, id: number) => restoreKeptPage({ engine, config: {}, sourceId: 'default', remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never, id);
 const purgeFact = async (engine: BrainEngine, id: number) => {
   const dry = await call(engine, 'purge_fact', { id, dry_run: true });
   return call(engine, 'purge_fact', { id, confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: randomUUID() });
@@ -116,7 +117,7 @@ for (const backend of testBackends()) {
     const [old] = await listKeptPages(restored);
     await put(restored, PLAN, 'The new plan.');
     await night(restored, PLAN);
-    if (back) await restoreKeptPage({ engine: restored, config: {}, sourceId: 'default', remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never, old!.id);
+    if (back) await bringBack(restored, old!.id);
     expect(await copies(restored)).toHaveLength(2);
     await replay(restored, archivedAt);
     expect((await copies(restored)).map(copy => String(copy.rows.pages![0]!.compiled_truth).trim())).toEqual(['The new plan.']);
@@ -131,6 +132,21 @@ for (const backend of testBackends()) {
     await night(restored, PLAN);
     await replay(restored, archivedAt);
     expect(await copies(restored)).toEqual([]);
+  });
+
+  for (const written of [false, true]) it(`a page purge replayed after a restore ${written ? 'keeps' : 'drops'} the second copy of a page brought back ${written ? 'and written in' : 'unchanged'}`, async (brain, replay) => {
+    await put(brain.engine, PLAN, 'The old plan.');
+    await night(brain.engine, PLAN);
+    const archivedAt = new Date().toISOString(), restored = await brain.copy();
+    await put(brain.engine, PLAN, 'The old plan.');
+    await purgePage(brain.engine, PLAN);
+
+    await bringBack(restored, (await listKeptPages(restored))[0]!.id);
+    if (written) await restored.addTimelineEntry(PLAN, { date: '2026-04-20', summary: 'The plan went on', source: 'test' }, { sourceId: 'default' });
+    await night(restored, PLAN);
+    expect(await copies(restored)).toHaveLength(2);
+    await replay(restored, archivedAt);
+    expect((await copies(restored)).map(copy => copy.rows.timeline_entries?.map(entry => entry.summary))).toEqual(written ? [['The plan went on']] : []);
   });
 
   it('a fact purge takes its linked timeline entry out of a copy', async ({ engine }) => {
