@@ -115,6 +115,18 @@ export function primaryFence(raw: RawSection, kind: FenceKind): RawFence | null 
   return raw.fences.find(f => f.kind === kind && f.primary) ?? null;
 }
 
+/** `body` with only these rows' `valid_until` cells of its facts table changed, every other byte kept; null when a row has no such cell. */
+export function withFactValidUntil(body: string, until: ReadonlyMap<number, string | undefined>): string | null {
+  const fence = primaryFence(extractRawRows(body), 'facts');
+  const edits: Array<RawCell & { value: string }> = [];
+  for (const [rowNum, value] of until) {
+    const cell = fence?.rows.find(row => row.accepted && rowNumOf(fence, row) === rowNum)?.byColumn.get('valid_until');
+    if (!cell) return null;
+    edits.push({ ...cell, value: value ?? '' });
+  }
+  return edits.sort((a, b) => b.start - a.start).reduce((text, edit) => text.slice(0, edit.start) + edit.value + text.slice(edit.end), body);
+}
+
 class LineIndex {
   private readonly starts: number[] = [0];
   constructor(readonly text: string) {

@@ -15,7 +15,9 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { checkFactAgainstSaved, runFactsBackstop } from '../../src/core/facts/backstop.ts';
 import { sameClaimText } from '../../src/core/facts-fence.ts';
 import { decideSingleFact } from '../../src/core/facts/single-prepare.ts';
+import { operationsByName, type OperationError } from '../../src/core/operations.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { handleToolCall } from '../../src/mcp/server.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -111,6 +113,7 @@ for (const backend of testBackends()) describe(`#13216 a saved fact is never mer
   beforeEach(async () => {
     await engine.executeRaw('DELETE FROM facts');
     await engine.executeRaw('DELETE FROM takes');
+    await engine.executeRaw('DELETE FROM fact_withdrawals');
     await engine.executeRaw("DELETE FROM config WHERE key = 'facts.dedup_veto'");
     __setEmbedTransportForTests((async ({ values }: { values: string[] }) => ({ embeddings: values.map(vectorOf) })) as never);
   });
@@ -192,9 +195,85 @@ for (const backend of testBackends()) describe(`#13216 a saved fact is never mer
     expect((await active()).length).toBe(4);
   }, 60_000);
 
+  test('consolidate ends no fact whose recorded value was edited after it read the group', async () => {
+    await insert(UNRELATED, 96);
+    const ids: number[] = [];
+    for (const hoursAgo of [72, 48]) ids.push((await insert('Acme Example quoted the price.', hoursAgo)).id);
+    await engine.executeRaw('UPDATE facts SET claim_value = 5 WHERE id = ANY($1::bigint[])', [ids]);
+    const real = engine.executeRaw;
+    let edits = 0;
+    engine.executeRaw = (async function (this: BrainEngine, sql: string, params?: unknown[]) {
+      const rows = await real.call(this, sql, params);
+      if (edits === 0 && sql.startsWith('SELECT id, claim_value, claim_metric')) { edits++; await real.call(this, 'UPDATE facts SET claim_value = 7 WHERE id = $1', [ids[1]]); }
+      return rows;
+    }) as typeof engine.executeRaw;
+    try { expect((await runPhaseConsolidate(engine, {})).details).toMatchObject({ facts_consolidated: 0, takes_written: 0, buckets_failed: 1 }); }
+    finally { engine.executeRaw = real; }
+    expect(edits).toBe(1);
+    expect((await active()).length).toBe(3);
+    expect(await engine.executeRaw('SELECT id FROM takes')).toEqual([]);
+  }, 60_000);
+
   test('a save drops the same text even when an older fact shares its fingerprint', async () => {
     for (const claim of ['The temperature is 5 degrees.', 'The temperature is -5 degrees.', 'The temperature is -5 degrees.']) await savePage(claim);
     expect(await active()).toEqual(['The temperature is 5 degrees.', 'The temperature is -5 degrees.']);
+  }, 60_000);
+
+  // Page saves now keep these pairs apart, and a forget matches a claim without its punctuation.
+  const PUNCTUATED = [['The temperature is 5 degrees.', 'The temperature is -5 degrees.'], ['The discount is 5.', 'The discount is 5%.'], ['Alice Example said no, more tests are needed.', 'Alice Example said no more tests are needed.']] as const;
+  const forget = (id: number, more: Record<string, unknown> = {}, ctx?: { remote: true }) => (ctx
+    ? operationsByName.forget!.handler({ engine, config: { engine: engine.kind }, remote: true, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as never, { id: String(id), ...more })
+    : handleToolCall(engine, 'forget', { id: String(id), ...more }));
+  const saved = () => engine.executeRaw<{ id: number; fact: string }>('SELECT id::int AS id, fact FROM facts WHERE expired_at IS NULL ORDER BY id');
+  for (const pair of PUNCTUATED) for (const target of [0, 1] as const) test(`a forget never ends a different fact unasked: "${pair[target]}" beside "${pair[1 - target]}"`, async () => {
+    for (const claim of pair) await savePage(claim);
+    const rows = await saved(), own = rows[target]!, other = rows[1 - target]!;
+    expect(rows.map(row => row.fact)).toEqual([...pair]);
+    const refusal = await forget(own.id).then(() => null, (error: OperationError) => error);
+    expect(refusal?.message).toContain(`would also end #${other.id}`);
+    expect(refusal?.message).not.toContain(other.fact);
+    expect(refusal?.fix).toMatchObject({ ask_user: true, argv: ['gbrain', 'forget', String(own.id), '--source', 'default', '--also', String(other.id)] });
+    expect(await active()).toEqual([...pair]);
+    await expect(forget(own.id, { also: ['999999'] })).rejects.toThrow('claim_similar');
+    expect(await active()).toEqual([...pair]);
+    // Keeping the other one: its text changes first.
+    await handleToolCall(engine, 'remember', { fact: `Checked again by Bob Example: ${target ? 'plus five' : 'the second reading'}.`, replaces: String(other.id), entity: ENTITY, provenance: 'the user said so' });
+    expect(await forget(own.id)).toMatchObject({ expired: true });
+    expect(await active()).toEqual([expect.stringContaining('Checked again by Bob Example')]);
+  }, 60_000);
+
+  test('a forget ends both facts when the user agreed to both', async () => {
+    for (const claim of PUNCTUATED[0]) await savePage(claim);
+    const [first, second] = await saved();
+    expect(await forget(second!.id, { also: [String(first!.id)] })).toMatchObject({ expired: true });
+    expect(await active()).toEqual([]);
+  }, 60_000);
+
+  test('a purge preview names the different fact it would remove too', async () => {
+    for (const claim of PUNCTUATED[0]) await savePage(claim);
+    const [first, second] = await saved();
+    expect(await handleToolCall(engine, 'purge_fact', { id: second!.id, dry_run: true })).toMatchObject({ next: [expect.stringContaining(`This also removes #${first!.id}`), expect.anything()] });
+    await engine.executeRaw('DELETE FROM facts WHERE id = $1', [first!.id]);
+    expect(await handleToolCall(engine, 'purge_fact', { id: second!.id, dry_run: true })).toMatchObject({ next: [expect.stringContaining('Review the residuals')] });
+  }, 60_000);
+
+  test('a remote forget is refused without naming a fact its caller cannot read', async () => {
+    for (const claim of PUNCTUATED[0]) await savePage(claim);
+    const [first, second] = await saved();
+    await engine.putPage('people/hidden-example', { type: 'person', title: 'Hidden Example', compiled_truth: 'Private.', timeline: '', frontmatter: { visibility: 'private' } });
+    await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/hidden-example' WHERE id = $1", [first!.id]);
+    const refusal = await forget(second!.id, {}, { remote: true }).then(() => null, (error: OperationError) => error);
+    expect(refusal?.message).toMatch(/^claim_(similar|linked): /);
+    expect(refusal?.message).not.toContain(`#${first!.id}`);
+    expect(await active()).toEqual([...PUNCTUATED[0]]);
+  }, 60_000);
+
+  test('control: a forget still ends a copy that differs only in quote marks or the closing period', async () => {
+    for (const claim of ['Alice Example calls it "Atlas".', 'Alice Example calls it \u201cAtlas\u201d']) await savePage(claim);
+    const [first] = await saved();
+    expect(await active()).toHaveLength(2);
+    expect(await forget(first!.id)).toMatchObject({ expired: true });
+    expect(await active()).toEqual([]);
   }, 60_000);
 
   test('control: facts.dedup_veto = off still merges by closeness alone', async () => {

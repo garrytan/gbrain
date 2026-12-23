@@ -147,6 +147,35 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       });
     }, 120_000);
 
+    for (const [kind, brain] of [['an unmanaged', withBrain], ['a managed', withManagedBrain]] as const) test(`on ${kind} brain a group with a fact made private since is listed as refused, and the group after it is restored`, async () => {
+      await brain(databaseUrl, async engine => {
+        await engine.setConfig('facts.dedup_veto', 'off');
+        const managed = await managedPersistenceEnabled(engine);
+        const raw = async (run: () => Promise<unknown>) => {
+          if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+          await run();
+          if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+        };
+        const sales = [1, 2, 3].map(n => ({ at: `2026-0${n}-15T00:00:00Z`, claim: { metric: 'mrr', unit: 'USD', period: 'monthly', value: n } }));
+        const ids: number[] = [], other: number[] = [];
+        await raw(async () => {
+          for (const [i, where] of ['board deck', 'investor letter', 'call notes'].entries()) ids.push(await seed(engine, claim(where), `2026-0${i + 1}-15T00:00:00Z`));
+          for (const row of sales) other.push(await seed(engine, `Monthly revenue is ${row.claim.value}.`, row.at, row.claim));
+        });
+        await runPhaseConsolidate(engine, {});
+        expect((await facts(engine)).filter(row => row.consolidated)).toHaveLength(6);
+        await raw(() => engine.executeRaw("UPDATE facts SET visibility = 'private' WHERE id = $1", [ids[0]]));
+        const before = await facts(engine);
+        const selection: GenerationsSelection = { kind: 'consolidation', mode: 'restore', since: '2026-01-01T00:00:00.000Z' };
+        const preview = await repair(engine, selection);
+        expect(preview.listing!.filter(entry => entry.detail!.includes('refused')).map(entry => entry.item)).toEqual([`default:entity:${SLUG}:cluster:${ids.join(',')}`]);
+        expect((await repair(engine, selection, preview.preview_hash)).outcomes).toEqual({ refused: 1, restored: 1 });
+        const now = await facts(engine);
+        expect(now.filter(row => ids.includes(row.id))).toEqual(before.filter(row => ids.includes(row.id)));
+        expect(now.filter(row => other.includes(row.id)).every(row => row.valid_until === null && !row.consolidated)).toBe(true);
+      });
+    }, 120_000);
+
     test('a forget that lands while a restore runs wins', async () => {
       await withBrain(databaseUrl, async engine => {
         const ids = [await seed(engine, claim('board deck'), '2026-01-15T00:00:00Z')];

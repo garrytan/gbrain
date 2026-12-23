@@ -25,6 +25,8 @@ import { performSync } from '../src/commands/sync.ts';
 import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { parseFactsFence, renderFactsTable, type ParsedFact } from '../src/core/facts-fence.ts';
 import { handleToolCall } from '../src/mcp/server.ts';
+import { maintenancePreflight, submitMaintenanceIntent } from '../src/core/persistence/prepared-maintenance.ts';
+import { isQuarantined } from '../src/core/quarantine.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
@@ -56,6 +58,7 @@ const factRows = async (engine: BrainEngine) => (await engine.executeRaw<{ id: n
      FROM facts WHERE source_id='default' AND entity_slug=$1 ORDER BY id`, [slug]))
   .map(r => ({ ...r, id: Number(r.id), row_num: r.row_num === null ? null : Number(r.row_num), consolidated_into: r.consolidated_into === null ? null : Number(r.consolidated_into) }));
 const byClaim = async (engine: BrainEngine, claim: string) => (await factRows(engine)).find(r => r.fact === claim && r.expired_at === null)!;
+const SINCE = new Date(Date.now() - 86_400_000).toISOString();
 const at = (value: string | null) => (value === null ? null : Date.parse(value));
 
 /**
@@ -63,8 +66,8 @@ const at = (value: string | null) => (value === null ? null : Date.parse(value))
  * the same metric, older than the series. The embeddings and the unfenced row are fixture data written with the
  * brain's managed mode off, as the #6023 managed test seeds its facts.
  */
-async function seed(engine: BrainEngine, ctx: OperationContext): Promise<void> {
-  await submitPageMutation(ctx, { operation: 'put_page', params: { slug, request_id: randomUUID(), content: content('Body.') } });
+async function seed(engine: BrainEngine, ctx: OperationContext, edit = (page: string) => page): Promise<void> {
+  await submitPageMutation(ctx, { operation: 'put_page', params: { slug, request_id: randomUUID(), content: edit(content('Body.')) } });
   await settleManagedGitEffects(engine);
   expect((await factRows(engine)).map(r => [r.fact, r.row_num])).toEqual(SERIES.map((s, i) => [s.claim, i + 1]));
   await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
@@ -87,6 +90,11 @@ async function reimport(engine: BrainEngine, root: string, prose: string): Promi
   const [page] = await engine.executeRaw<{ compiled_truth: string }>("SELECT compiled_truth FROM pages WHERE source_id='default' AND slug=$1", [slug]);
   expect(page!.compiled_truth).toContain(prose);
 }
+
+/** `gbrain repair generations --kind consolidation --mode restore` over the last day: the preview, or its apply with `expected`. */
+const restoreRun = async (engine: BrainEngine, expected?: string) => (await repairRunner(engine, { apply: expected !== undefined, noEmbed: true, logger: { info() {}, warn() {}, error() {} } }))
+  .run('generations', await resolveRepairScope(engine, 'default'), { explicit: true, sourceFlag: 'default',
+    generations: { kind: 'consolidation', mode: 'restore', since: SINCE }, ...(expected ? { expect: expected } : {}) });
 
 beforeAll(() => configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: {} }));
 afterAll(() => resetGateway());
@@ -128,10 +136,7 @@ for (const backend of testBackends()) {
       await runPhaseConsolidate(engine, { sourceId: 'default', minOldestAgeMs: 0 });
       await settleManagedGitEffects(engine);
       expect(cells(root).get(1)!.validUntil).toBe(SERIES[1].from);
-      const since = new Date(Date.now() - 86_400_000).toISOString();
-      const repair = async (expected?: string) => (await repairRunner(engine, { apply: expected !== undefined, noEmbed: true, logger: { info() {}, warn() {}, error() {} } }))
-        .run('generations', await resolveRepairScope(engine, 'default'), { explicit: true, sourceFlag: 'default', generations: { kind: 'consolidation', mode: 'restore', since },
-          ...(expected ? { expect: expected } : {}) });
+      const repair = (expected?: string) => restoreRun(engine, expected);
       expect((await repair((await repair()).preview_hash)).outcomes).toEqual({ restored: 1 });
       await settleManagedGitEffects(engine);
       expect(await factRows(engine)).toEqual(before);
@@ -146,6 +151,40 @@ for (const backend of testBackends()) {
       expect(await factRows(engine)).toEqual(before);
     }, { setup, databaseUrl }), 180_000);
 
+    // #13216: the close and the restore rewrote the whole table, which rounded another fact's confidence and lost a comment.
+    test('a close and its restore change only the valid_until cells of the merged facts', () => managedBrain(async ({ engine, ctx, root }) => {
+      const byHand = (page: string) => page.replace('| 0.8 | world |', '| 0.976 | world |').replace(/(\| 2 \|.*\n)/, '$1<!-- alice-example checked the rows above -->\n');
+      const table = () => { const page = readFileSync(file(root), 'utf8'); return page.slice(page.indexOf('<!--- gbrain:facts:begin'), page.indexOf('<!--- gbrain:facts:end')); };
+      await seed(engine, ctx, byHand);
+      const before = table();
+      expect(before).toContain('| 0.976 | world |');
+      expect(before).toContain('alice-example checked');
+      await runPhaseConsolidate(engine, { sourceId: 'default', minOldestAgeMs: 0 });
+      await settleManagedGitEffects(engine);
+      expect(table()).toBe(SERIES.slice(0, 2).reduce((text, s, i) => text.replace(`| ${s.from} |  |`, `| ${s.from} | ${SERIES[i + 1]!.from} |`), before));
+      expect(table()).not.toBe(before);
+      expect((await restoreRun(engine, (await restoreRun(engine)).preview_hash)).outcomes).toEqual({ restored: 1 });
+      await settleManagedGitEffects(engine);
+      expect(table()).toBe(before);
+    }, { setup, databaseUrl }), 180_000);
+
+    test('a restore keeps the page quarantined', () => managedBrain(async ({ engine, ctx, root }) => {
+      await seed(engine, ctx);
+      await runPhaseConsolidate(engine, { sourceId: 'default', minOldestAgeMs: 0 });
+      await settleManagedGitEffects(engine);
+      const authority = (await maintenancePreflight(engine, 'default'))!;
+      const snapshot = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      await submitMaintenanceIntent(engine, authority, slug, { kind: 'managed_maintenance_page', expected_revision: snapshot.revision,
+        content: readFileSync(file(root), 'utf8').replace(/^---\n/, '---\nquarantine:\n  reason: junk_pattern\n  detail: synthetic\n  assessed_at: 2026-03-02T00:00:00Z\n') }, randomUUID());
+      await settleManagedGitEffects(engine);
+      const quarantined = async () => isQuarantined((await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.frontmatter);
+      expect(await quarantined()).toBe(true);
+      expect((await restoreRun(engine, (await restoreRun(engine)).preview_hash)).outcomes).toEqual({ restored: 1 });
+      await settleManagedGitEffects(engine);
+      expect(cells(root).get(1)!.validUntil).toBeUndefined();
+      expect(await quarantined()).toBe(true);
+    }, { setup, databaseUrl }), 180_000);
+
     // #13216: a restore writes the page as well, so one that is refused must leave the file as the forget left it.
     for (const when of ['before', 'after'] as const) test(`a restore of a group whose fact was forgotten ${when} the preview leaves the page's file as it is`, () => managedBrain(async ({ engine, ctx, root }) => {
       await seed(engine, ctx);
@@ -155,10 +194,7 @@ for (const backend of testBackends()) {
         await handleToolCall(engine, 'forget', { id: String((await byClaim(engine, SERIES[0].claim)).id), reason: 'the user asked' });
         await settleManagedGitEffects(engine);
       };
-      const since = new Date(Date.now() - 86_400_000).toISOString();
-      const repair = async (expected?: string) => (await repairRunner(engine, { apply: expected !== undefined, noEmbed: true, logger: { info() {}, warn() {}, error() {} } }))
-        .run('generations', await resolveRepairScope(engine, 'default'), { explicit: true, sourceFlag: 'default', generations: { kind: 'consolidation', mode: 'restore', since },
-          ...(expected ? { expect: expected } : {}) });
+      const repair = (expected?: string) => restoreRun(engine, expected);
       const merged = readFileSync(file(root), 'utf8');
       if (when === 'before') await forget();
       const preview = await repair();

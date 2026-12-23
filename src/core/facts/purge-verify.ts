@@ -36,6 +36,7 @@ import { CARRYING_FIELDS } from '../belief/keys.ts';
 import { relationExists } from '../persistence/rebuildable-cache.ts';
 import { canonicalChangeReason } from '../persistence/change-reason.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
+import { differentStatement } from './withdrawal.ts';
 import { carriesClaimSql } from './claim-match-sql.ts';
 import { NAMED_ROW_PROBES, purgeProbeSelect, type PurgeProbe } from './purge-plan-statements.ts';
 import { holdResidueOfDeletedPageSql } from '../write-gate-binding.ts';
@@ -576,8 +577,11 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
   if (otherScope) residuals.push({ store: 'facts_other_scope', status: 'out_of_scope', reason: plan.subject === '*' ? 'other_visibility' : 'other_subject', remaining: otherScope,
     detail: `${otherScope} fact row(s) state the same claim about another entity or at another visibility; rerun with --all-subjects to purge every entity's copy.` });
   residuals.push(...stores.filter(s => s.reason === 'source_prose' || s.reason === 'probed_reported' || s.store === 'canonical_markdown' && s.status === 'out_of_scope'));
+  const different = dryRun ? (await engine.executeRaw<{ id: number; fact: string }>('SELECT id, fact FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[]) AND expired_at IS NULL ORDER BY id', [src, plan.factIds]))
+    .filter(row => Number(row.id) !== Number(target.id) && differentStatement(row.fact, target.fact)).map(row => Number(row.id)) : [];
   const next = dryRun
-    ? ['Review the residuals with the user, then confirm with the token printed above (gbrain forget <id> --purge asks for it on a terminal).']
+    ? [...(different.length ? [`This also removes ${different.map(id => `#${id}`).join(', ')}, whose text differs from fact #${target.id} in capitals or punctuation, such as a minus sign. Show each of them to the user before confirming.`] : []),
+      'Review the residuals with the user, then confirm with the token printed above (gbrain forget <id> --purge asks for it on a terminal).']
     : ['Poll completion with gbrain forget --purge --status --request-id <request_id> until it reports complete.'];
   return {
     summary: dryRun ? 'Dry run: nothing was removed. Counts are what the purge would remove from live stores.'

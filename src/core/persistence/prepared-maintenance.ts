@@ -14,7 +14,9 @@ import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
+import { withFactValidUntil } from '../fence-repair/raw-rows.ts';
 import { fenceOperationError, scanCanonicalFences } from '../fence-repair/refusal.ts';
+import type { ClaimShape } from '../cycle/phases/consolidate.ts';
 import { fenceCellReadBackProblem, formatFenceDate, normalizeClaimWhitespace, parseFactsFence, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, isHoldingSlug, UNATTRIBUTED_MEMORY_SLUG, type ParsedFact } from '../facts-fence.ts';
 import { heldRowsInVersions, prepareFenceRowRetirement } from '../facts/fence-fact-append.ts';
 import { noteBelief } from '../belief/ledger.ts';
@@ -514,9 +516,19 @@ export async function readFacts(engine: BrainEngine, sourceId: string, ids: numb
   return rows.map(row => ({ ...row, id: Number(row.id), flagged: row.flagged === true }));
 }
 
+/** Whether a fact no longer reads as it did when the consolidate phase clustered it: its text, date, source or typed claim, or it ended since. */
+export function changedSinceClustering(observed: FactRow, claim: ClaimShape | undefined, { value }: FactSnapshot): boolean {
+  const number = (n: unknown) => (n == null ? null : Number(n));
+  return value.fact !== observed.fact || value.confidence !== observed.confidence || value.source !== observed.source || value.source_session !== observed.source_session
+    || (value.valid_from == null ? null : Date.parse(String(value.valid_from))) !== (observed.valid_from?.getTime() ?? null)
+    || value.expired_at != null || value.consolidated_at != null
+    || claim !== undefined && (number(value.claim_value) !== number(claim.value) || (value.claim_metric ?? null) !== claim.metric
+      || (value.claim_unit ?? null) !== claim.unit || (value.claim_period ?? null) !== claim.period);
+}
+
 export async function submitMaintenanceConsolidation(engine: BrainEngine, authority: MaintenanceAuthority,
   slug: string, cluster: FactRow[], take: { claim: string; weight: number; source: string; since: string },
-  derivation?: DerivationDeclaration): Promise<Record<string, unknown>> {
+  derivation?: DerivationDeclaration, claims?: ReadonlyMap<number, ClaimShape>): Promise<Record<string, unknown>> {
   const sourceId = authority.writer.sourceId;
   const rawFacts = await readFacts(engine, sourceId, cluster.map(f => f.id));
   if (rawFacts.length !== cluster.length || rawFacts.some(f => f.value.visibility !== 'world' || f.value.expired_at || f.value.consolidated_at)) {
@@ -537,9 +549,7 @@ export async function submitMaintenanceConsolidation(engine: BrainEngine, author
   }
   for (const fact of facts) {
     const observed = cluster.find(f => f.id === fact.id)!;
-    if (fact.value.fact !== observed.fact || fact.value.entity_slug !== slug || fact.value.confidence !== observed.confidence ||
-      fact.value.source !== observed.source || fact.value.source_session !== observed.source_session ||
-      (fact.value.valid_from == null ? null : Date.parse(String(fact.value.valid_from))) !== (observed.valid_from?.getTime() ?? null)) {
+    if (fact.value.entity_slug !== slug || changedSinceClustering(observed, claims?.get(fact.id), fact)) {
       throw opError('revision_conflict', 'The consolidation input changed after clustering.',
         `A fact on ${slug} in '${sourceId}' was edited after clustering; nothing was submitted. The next consolidate run re-clusters the current facts.`);
     }
@@ -946,9 +956,10 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
         `Fact ${fact.id} on ${row.slug} in ${row.source_id} does not read back from fence row ${rowNum}, so consolidation request ${row.request_id} could not close it in the page and wrote nothing. The next extract_facts run reconciles the fence, and the next consolidate run re-clusters the current facts.`,
         { fix: receiptFix(row) });
     }
-    const rows = fence.facts.map(f => fenceCloses.has(f.rowNum) ? { ...f, validUntil: fenceCloseInstant(fenceCloses.get(f.rowNum)!.until) } : f);
-    closedRows = rows.filter(f => fenceCloses.has(f.rowNum));
-    return replaceOrInsertFactsFence(body, renderFactsTable(rows));
+    const until = new Map([...fenceCloses].map(([rowNum, close]) => [rowNum, fenceCloseInstant(close.until)]));
+    const rows = fence.facts.map(f => until.has(f.rowNum) ? { ...f, validUntil: until.get(f.rowNum) } : f);
+    closedRows = rows.filter(f => until.has(f.rowNum));
+    return withFactValidUntil(body, until) ?? replaceOrInsertFactsFence(body, renderFactsTable(rows));
   };
   const prepared = await prepareTakesMutation(engine, { ...row, operation: existing ? 'takes_update' : 'takes_add',
       intent: existing ? { source: p.source, row_num: Number(existing.row_num), expected_revision: p.expected_revision }

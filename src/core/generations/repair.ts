@@ -30,6 +30,7 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import type { GBrainConfig } from '../config.ts';
 import { parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence } from '../facts-fence.ts';
 import { assertFenceRewritable } from '../fence-shared.ts';
+import { withFactValidUntil } from '../fence-repair/raw-rows.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
@@ -148,7 +149,7 @@ async function planRestore(db: BrainEngine, adapter: GenerationAdapter<unknown>,
     const record = liveRecords.get(itemKey);
     const expectedNow = record?.action === 'retired' ? (row ? !row.live : false) : (row?.live === true && row.identityHash === record?.identity_hash);
     if (!record?.preimage || adapter.preimageIdentity(record.preimage) !== identity) { refused.push(`${itemKey}: no_preimage`); continue; }
-    if (!expectedNow) { refused.push(`${itemKey}: edited_since`); continue; }
+    if (!expectedNow || 'visibility' in record.preimage && row?.preimage().json?.visibility !== record.preimage.visibility) { refused.push(`${itemKey}: edited_since`); continue; }
     revive.push(itemKey); preimages.set(itemKey, record.preimage);
   }
   for (const [itemKey, identity] of current) {
@@ -561,15 +562,13 @@ async function pageWithReopenedFacts(engine: BrainEngine, adapter: GenerationAda
   let changed = false;
   const reopen = (body: string): string => {
     const fence = parseFactsFenceFor(body, { slug: input.page.slug });
-    const rewritten = fence.facts.map(fact => {
-      const cell = until.has(fact.rowNum) && until.get(fact.rowNum) !== null ? fenceCloseInstant(until.get(fact.rowNum)!) : undefined;
-      if (!until.has(fact.rowNum) || !fact.active || (fact.validUntil ? Date.parse(fact.validUntil) : null) === (cell ? Date.parse(cell) : null)) return fact;
-      changed = true;
-      return { ...fact, validUntil: cell };
-    });
-    if (rewritten.every((fact, i) => fact === fence.facts[i])) return body;
+    const cells = new Map(fence.facts.filter(fact => fact.active && until.has(fact.rowNum))
+      .map(fact => [fact.rowNum, until.get(fact.rowNum) == null ? undefined : fenceCloseInstant(until.get(fact.rowNum)!)] as const)
+      .filter(([rowNum, cell]) => { const now = fence.facts.find(fact => fact.rowNum === rowNum)!.validUntil; return (now ? Date.parse(now) : null) !== (cell ? Date.parse(cell) : null); }));
+    if (!cells.size) return body;
     assertFenceRewritable('facts', fence);
-    return replaceOrInsertFactsFence(body, renderFactsTable(rewritten));
+    changed = true;
+    return withFactValidUntil(body, cells) ?? replaceOrInsertFactsFence(body, renderFactsTable(fence.facts.map(fact => cells.has(fact.rowNum) ? { ...fact, validUntil: cells.get(fact.rowNum) } : fact)));
   };
   const page = { ...base, compiled_truth: reopen(base.compiled_truth), timeline: reopen(base.timeline ?? '') };
   return changed ? serializePageToMarkdown(page, input.tags) : null;
@@ -614,7 +613,8 @@ export async function prepareGenerationRestore(engine: BrainEngine, row: WriteRe
   if (p.content === undefined) return { observedRevision: p.expected_revision ?? null, noop: true, additionalPageKeys,
     apply: async tx => ({ restore: await restoreGeneration(tx, adapter, key, approved) }) };
   const { preparePageMutation } = await import('../persistence/page-prepare.ts');
-  const page = await preparePageMutation(engine, row, config);
+  // As the other page rewrites of the trusted local writer: this kind keeps a quarantine marker, which any other intent strips.
+  const page = await preparePageMutation(engine, { ...row, intent: { kind: 'managed_maintenance_page', content: p.content, expected_revision: p.expected_revision } }, config);
   return { ...page, additionalPageKeys: [...page.additionalPageKeys ?? [], ...additionalPageKeys], apply: async (tx, preimage) => {
     const restore = await restoreGeneration(tx, adapter, key, approved);
     if (restore === 'changed' || Array.isArray(restore)) throw opError('revision_conflict', 'The merged facts changed before their restore published.',

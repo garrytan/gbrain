@@ -21,7 +21,7 @@ import { verbError } from '../ops/contract.ts';
 import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
-import { planFactWithdrawal, recordFactWithdrawal, withdrawsOtherFacts } from '../facts/withdrawal.ts';
+import { planFactWithdrawal, differentStatement, otherWithdrawnFacts, recordFactWithdrawal } from '../facts/withdrawal.ts';
 import { rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { projectionEligibleSql, WITHDRAWALS_READABLE_SQL, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
@@ -107,10 +107,37 @@ export async function storedOwnerReader(engine: BrainEngine, authority: WriteAut
  * one learned fact, so it is refused while another active fact would end with it. It names none of them: the reader may not see them.
  */
 export async function refuseUndoReachingOtherFacts(tx: BrainEngine, sourceId: string, id: number): Promise<void> {
-  if (!await withdrawsOtherFacts(tx, id, sourceId)) return;
+  if (!(await otherWithdrawnFacts(tx, id, sourceId)).length) return;
   throw verbError('invalid_params',
     `claim_duplicate: other active facts read the same as fact #${id} once capitals and punctuation are ignored. Undoing it would remove them too and stop them from being saved again. Nothing was forgotten.`,
     `Ask the user whether all of them should go. If so, call forget with id ${id}.`);
+}
+
+/**
+ * #13216: the fingerprint of a withdrawal ignores case and punctuation, so forgetting "is -5 degrees" would also end "is
+ * 5 degrees", which a page save now keeps beside it. A forget is refused while it would end an active fact with other
+ * text, unless the caller names each of them in `also`. `reads` limits a remote caller to the facts it can read: any other is not named.
+ */
+export async function refuseForgetReachingDifferentFacts(tx: BrainEngine, sourceId: string, id: number, also: unknown, reads: { remote: boolean; excludePrivate: boolean } | null): Promise<void> {
+  const accepted = new Set((Array.isArray(also) ? also : []).map(Number));
+  const different = (await otherWithdrawnFacts(tx, id, sourceId))
+    .filter(other => !accepted.has(other.id) && differentStatement(other.fact, other.target)).map(other => other.id);
+  if (!different.length) return;
+  if (reads && (reads.remote || reads.excludePrivate)) {
+    if (reads.excludePrivate && schemaVersionSeen(tx) === undefined) await recordSchemaVersionIfKnown(tx);
+    const readable = () => tx.executeRaw(`SELECT id FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[]) AND ($3::boolean=false OR visibility='world')
+      AND ${projectionEligibleSql('facts', 'facts', undefined)}${reads.excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')} AND ${remoteEntityFloorSql('facts', true)}` : ''}`, [sourceId, different, reads.remote]);
+    if ((await (reads.excludePrivate ? withEngineScope(tx, readable) : readable())).length < different.length) throw verbError('invalid_params',
+      `claim_similar: forgetting fact #${id} would also end another active fact with different text, which this caller cannot read. Nothing was forgotten.`,
+      'Keep the fact, or ask the user to forget it on the brain host.');
+  }
+  const named = different.map(other => `#${other}`).join(', '), one = different.length === 1;
+  const error = verbError('invalid_params',
+    `claim_similar: forgetting fact #${id} would also end ${named}, because a forget ignores capitals and punctuation, such as a minus sign or a percent sign. Nothing was forgotten.`,
+    `Show the user #${id} and ${named}, and ask which should go. If all of them, forget #${id} again with also: ${JSON.stringify(different.map(String))}. To keep ${one ? named : 'one of them'}, first remember it in clearly different words with replaces: "${one ? different[0] : '<its id>'}", then forget #${id}.`);
+  error.fix = { ask_user: true, argv: ['gbrain', 'forget', String(id), '--source', sourceId, '--also', different.join(',')], consent: [], actor: 'agent', requires_exclusive: false,
+    why: `Forgets #${id} and ends ${named} with it.`, user_message: `Forgetting fact #${id} would also end ${named}, because gbrain ignores punctuation such as a minus sign when it forgets. Should ${one ? 'both' : 'all of them'} go?` };
+  throw error;
 }
 
 /**
@@ -258,9 +285,9 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       ...(companionFile ? { file: companionFile } : {}), apply: async () => undefined });
   }
   let pages: string[] = [];
-  // For an undo, the source lock keeps a fact saved meanwhile out until the withdrawal commits, so `validate` sees every fact it ends.
+  // The source lock keeps a fact saved meanwhile out until the withdrawal commits, so `validate` sees every fact it ends.
   const undo = p.only_copy === true;
-  const prepared: PreparedMutation = { ...(undo ? { sourceExclusive: true } : {}), observedRevision: held ? held.observedRevision : own?.revision ?? null, ...(file ? { file } : {}), ...(companions.length ? { companions } : {}),
+  const prepared: PreparedMutation = { sourceExclusive: true, observedRevision: held ? held.observedRevision : own?.revision ?? null, ...(file ? { file } : {}), ...(companions.length ? { companions } : {}),
     validate: async tx => {
       // Under the publication's locks: the fact is still visible, no more trusted than a remote caller, and reaches no other copy.
       const current = await readForgetTarget(tx, id, sourceId, worldOnly, excludePrivate, true, ownPage, remote, row.authority);
@@ -269,6 +296,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       if (remote && supersessionGuarded('agent_written', current.trust_tier)) throw remoteForgetRaced(id);
       if (!ownPage) await refuseForgetReachingOtherCopies(tx, sourceId, current, worldOnly, copiesHidden);
       if (undo) await refuseUndoReachingOtherFacts(tx, sourceId, id);
+      await refuseForgetReachingDifferentFacts(tx, sourceId, id, p.also, ownPage ? null : { remote: worldOnly, excludePrivate: copiesHidden });
       await held?.validate?.(tx);
     },
     apply: async (tx, preimage) => {

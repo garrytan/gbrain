@@ -515,6 +515,7 @@ const forget: Operation = {
     fact_id: { type: 'string', description: 'From remember/recall.' },
     id: { type: 'string', description: 'fact_id alias.' },
     reason: { type: 'string', description: 'Audit note.' },
+    also: { type: 'array', items: { type: 'string' }, description: 'After a claim_similar refusal: ids the user agreed to end too.' },
     semantic_review: { type: 'boolean', description: 'false: skip overnight rewording review.', fullSurfaceOnly: true },
   },
   mutating: true,

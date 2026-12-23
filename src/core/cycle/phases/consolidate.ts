@@ -35,8 +35,9 @@ import {
 import { sameInstantTies, type SameInstantTie } from '../../facts/claim-ties.ts';
 import { createHash } from 'node:crypto';
 import { isAborted } from '../../abort-check.ts';
+import { opError } from '../../ops/contract.ts';
 import { classifyItemFailure, ItemRun } from '../../item-failure.ts';
-import { chainStatement, consolidationCloses, maintenancePreflight, submitMaintenanceConsolidation, type MaintenanceAuthority } from '../../persistence/prepared-maintenance.ts';
+import { chainStatement, changedSinceClustering, consolidationCloses, maintenancePreflight, readFacts, submitMaintenanceConsolidation, type MaintenanceAuthority } from '../../persistence/prepared-maintenance.ts';
 import { clearConsolidationTies, consolidationRestored, factPreimages, holdConsolidationTie, recordConsolidationGeneration } from '../../generations/adapters/fact-rows.ts';
 import { managedPersistenceEnabled } from '../../persistence/ownership.ts';
 import { DreamWriteDeferralPass } from '../dream-write-deferral.ts';
@@ -371,7 +372,7 @@ export async function runPhaseConsolidate(
         if (maintenance) {
           const receipt = await submitMaintenanceConsolidation(engine, maintenance, b.entity_slug, cluster,
             { claim: best.fact, weight: clamp01(avgWeight), source: sources.slice(0, 200), since: sinceISO },
-            declareDerivation(derivation.trust, inputs));
+            declareDerivation(derivation.trust, inputs), claims);
           factsConsolidated += Number(receipt.facts_consolidated ?? 0);
           takesWritten += Number(receipt.takes_written ?? 0);
           if (receipt.reason === 'retired_take') clustersSkippedRetired++;
@@ -425,6 +426,11 @@ export async function runPhaseConsolidate(
           gateConfig ??= (await loadImportSanityConfig(engine)).writeGate ?? DEFAULT_WRITE_GATE_CONFIG);
         if (gate && gate.action !== 'insert') { if (gate.action === 'hold') clustersGateHeld++; else clustersGateRejected++; continue; }
         const written = await derivedMaintenanceTransaction<{ created: boolean; takeId: number | null } | null>(engine, derivation, async tx => {
+          const current = await readFacts(tx, b.source_id, cluster.map(f => f.id), true);
+          if (current.length !== cluster.length || current.some(fact => changedSinceClustering(cluster.find(f => f.id === fact.id)!, claims.get(fact.id), fact))) {
+            throw opError('revision_conflict', 'The consolidation input changed after clustering.',
+              `A fact on ${b.entity_slug} in '${b.source_id}' was edited after clustering; nothing was written. The next consolidate run re-clusters the current facts.`);
+          }
           let takeId: number;
           let created = false;
           if (existing.length > 0) {
