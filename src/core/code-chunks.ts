@@ -32,7 +32,9 @@ export const codeGraphPendingKey = (sourceId: string, slug: string) =>
 
 export async function installCodeChunkEdges(engine: BrainEngine, slug: string, sourceId: string,
   prepared: Awaited<ReturnType<typeof prepareCodeChunks>>): Promise<void> {
-  await engine.unsetConfig(codeGraphPendingKey(sourceId, slug));
+  const pendingKey = codeGraphPendingKey(sourceId, slug);
+  // Read first: a delete takes a write lock on config even when there is no mark, and must not fail a healthy import.
+  if (await engine.getConfig(pendingKey) !== null) await engine.unsetConfig(pendingKey);
   const stored = await engine.getChunks(slug, { sourceId, includeUnsealed: true });
   if (!stored.length) return;
   const ids = stored.map(c => c.id);

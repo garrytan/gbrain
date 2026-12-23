@@ -1372,7 +1372,7 @@ export async function importCodeFile(
   // Store. Every per-page tx call carries `txOpts.sourceId` so multi-source
   // brains write to the correct (source_id, slug) row instead of duplicating
   // under the schema DEFAULT.
-  let graphRefusal: { error: unknown } | null = null;
+  let graphRefusal: { error: unknown; unmarked?: boolean } | null = null;
   const apply = async (tx: BrainEngine) => {
     await assertImportBase(tx, slug, sourceId ?? 'default', existing);
     if (existing) await tx.createVersion(slug, { ...txOpts, ...opts.history });
@@ -1434,7 +1434,8 @@ export async function importCodeFile(
         await tx.transaction(graph => installCodeChunkEdges(graph, slug, txOpts.sourceId, code));
       } catch (error) {
         graphRefusal = { error };
-        await tx.setConfig(codeGraphPendingKey(txOpts.sourceId, slug), new Date().toISOString());
+        try { await tx.transaction(mark => mark.setConfig(codeGraphPendingKey(txOpts.sourceId, slug), new Date().toISOString())); }
+        catch { graphRefusal.unmarked = true; }
       }
     }
     // Read-back inside the transaction, as the markdown path does (#6011): a page is not written until it reads back,
@@ -1446,9 +1447,9 @@ export async function importCodeFile(
     return opts.prepare({ slug, parsedPage, observedRevision: existing?.knowledge_revision ?? null, noop: false, result, validate: async () => {}, apply });
   }
   await maintenanceTransaction(engine, apply);
-  const refused = graphRefusal as { error: unknown } | null;
+  const refused = graphRefusal as { error: unknown; unmarked?: boolean } | null;
   if (refused) {
-    console.warn(`[gbrain] ${slug} is saved without its call graph; the next import of the file writes it`);
+    console.warn(`[gbrain] ${slug} is saved without its call graph; ${refused.unmarked ? 'write it with: gbrain reindex --code --force --no-embed' : 'the next import of the file writes it'}`);
     throw refused.error;
   }
 

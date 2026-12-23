@@ -104,6 +104,20 @@ describe('importCodeFile', () => {
     expect(await engine.executeRaw("SELECT key FROM config WHERE key LIKE 'code_graph.%'")).toEqual([]);
   });
 
+  test('a config table nobody can write costs neither a healthy import nor the vectors of one without its graph', async () => {
+    await engine.executeRaw(`CREATE FUNCTION refuse_config() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'canceling statement due to lock timeout' USING ERRCODE='55P03'; END $f$`);
+    await engine.executeRaw('CREATE TRIGGER refuse_config BEFORE INSERT OR UPDATE OR DELETE ON config FOR EACH STATEMENT EXECUTE FUNCTION refuse_config()');
+    try {
+      const paid = await importRefused();
+      await acceptEdges();
+      expect((await importCodeFile(engine, 'src/y.ts', code, {})).status).toBe('imported');
+      expect(await edges()).toBe(1);
+      expect((await importCodeFile(engine, 'src/x.ts', code, {})).status).toBe('skipped');
+      expect((await importCodeFile(engine, 'src/x.ts', code, { noEmbed: true, force: true })).status).toBe('imported');
+      expect([await edges(), await vectors(), bought]).toEqual([2, 2 * paid, 2 * paid]);
+    } finally { await engine.executeRaw('DROP FUNCTION refuse_config() CASCADE'); }
+  });
+
   for (const rebuilt of [false, true]) test(`changing the page in between${rebuilt ? ', with a refused rebuild,' : ''} does not hide the missing graph`, async () => {
     const paid = await importRefused();
     await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"note":"x"}'::jsonb WHERE slug='src-x-ts'`);
@@ -200,6 +214,20 @@ describe('autopilot-global-maintenance', () => {
     stop.abort();
     await expect(job).rejects.toMatchObject({ code: '25006' });
     expect(ran).toEqual(['orphans']);
+  });
+
+  test('saving may use the time before the deadline in which no phase starts', async () => {
+    const now = Date.now();
+    let clock = now;
+    spies.push(spyOn(Date, 'now').mockImplementation(() => clock));
+    let refusals = 0;
+    refuseConfig((key, value) => { if ((key !== GLOBAL_MAINTENANCE_PROGRESS_KEY || JSON.parse(value).running_phase !== 'orphans') && refusals < 6) { refusals++; clock += 6_000; return true; } return false; });
+    const handler = makeAutopilotGlobalMaintenanceHandler(engine, { runCycle: runCycle as never, saveRetryDelaysMs: [0] });
+    const job = { id: 1, attempts_made: 0, deadlineAtMs: now + 64_000, data: { repoPath: '/tmp', phases: ['orphans', 'purge'] } };
+    expect(await handler(job as never)).toMatchObject({ status: 'partial', report: { resume_phase: 'purge' } });
+    clock += 3_600_000;
+    expect(await run(1)).toMatchObject({ status: 'ok' });
+    expect(ran).toEqual(['orphans', 'purge']);
   });
 
   test('a phase the saving left no time for waits for the next job', async () => {

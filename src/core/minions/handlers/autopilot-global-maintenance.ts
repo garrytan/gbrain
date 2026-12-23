@@ -52,8 +52,10 @@ export const GLOBAL_MAINTENANCE_PROGRESS_KEY = 'autopilot.global_maintenance.pro
 /** A phase is not started when its last measured duration would end within this reserve of the job deadline. */
 const DEADLINE_RESERVE_MS = 60_000;
 /** Waits between tries to save progress; the last one repeats. */
-const SAVE_RETRY_DELAYS_MS: readonly number[] = [500, 2_000, 5_000, 15_000, 30_000];
+const SAVE_RETRY_DELAYS_MS: readonly number[] = [500, 2_000, 5_000, 10_000];
 const SAVE_MIN_TRIES = 3;
+/** Saving may use the reserve no phase is started in, up to this long before the job deadline. */
+const SAVE_RESERVE_MS = 5_000;
 /** How long a job without a deadline keeps trying to save what it ran. */
 const SAVE_MAX_WAIT_MS = 10 * 60_000;
 /** Minutes between brain-wide passes (config `autopilot.global_floor_min` overrides). */
@@ -219,7 +221,7 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
      */
     const persist = async (key: string, value: () => string, what: string): Promise<unknown> => {
       const delays = deps.saveRetryDelaysMs ?? SAVE_RETRY_DELAYS_MS;
-      const giveUpAt = !phaseRan ? 0 : deps.saveMaxWaitMs !== undefined ? Date.now() + deps.saveMaxWaitMs : phaseDeadline ?? Date.now() + SAVE_MAX_WAIT_MS;
+      const giveUpAt = !phaseRan ? 0 : deps.saveMaxWaitMs !== undefined ? Date.now() + deps.saveMaxWaitMs : deadline !== null ? deadline - SAVE_RESERVE_MS : Date.now() + SAVE_MAX_WAIT_MS;
       for (let tries = 1; ; tries++) {
         try { await engine.setConfig(key, value()); return null; }
         catch (e) {
