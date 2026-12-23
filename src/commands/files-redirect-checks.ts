@@ -1,11 +1,11 @@
 /** What `gbrain files redirect` and `gbrain files clean` check before they delete a file: that nothing without another copy gets lost. */
 import { randomBytes } from 'crypto';
-import { closeSync, fsyncSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from 'fs';
+import { linkSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from 'fs';
 import { basename, dirname, join } from 'path';
 import type { StorageBackend, StorageConfig } from '../core/storage.ts';
 import { hashStoredObject, StorageAlreadyExistsError } from '../core/storage.ts';
 import { atomicStagingPath, atomicWriteFileSync, copyStagedExclusiveFallback, isHardlinkUnsupportedCode } from '../core/atomic-write.ts';
-import { flushDirectory } from '../core/fs-durable.ts';
+import { flushDirectory, flushFile } from '../core/fs-durable.ts';
 import { isPathContained } from '../core/path-confine.ts';
 import { assertManagedFilesystemWrite } from '../core/persistence/filesystem-guard.ts';
 import { parse as parseYaml } from '../core/yaml-lite.ts';
@@ -64,19 +64,6 @@ export function readRedirectPointer(filePath: string): { content: string; fields
   return (fields.storage_path && fields.target) || (fields.path && fields.moved_to) ? { content, fields } : null;
 }
 
-/** Writes what a program changed in memory to disk, because until then a further change there doesn't show in the file's times. */
-function flushFile(path: string): void {
-  if (!lstatSync(path).isFile()) return;
-  const fd = openSync(path, 'r');
-  try {
-    fsyncSync(fd);
-  } catch (error) {
-    if (process.platform !== 'win32') throw error; // Windows can't flush through a handle that only reads.
-  } finally {
-    closeSync(fd);
-  }
-}
-
 /** Differs after every write to a file, also one through a handle that was opened earlier. */
 const versionOf = (path: string): string => { const { dev, ino, size, mtimeNs, ctimeNs } = lstatSync(path, { bigint: true }); return [dev, ino, size, mtimeNs, ctimeNs].join(':'); };
 const placeOf = (path: string): string => { const { dev, ino } = statSync(path, { bigint: true }); return `${dev}:${ino}`; };
@@ -114,7 +101,8 @@ export function removeCheckedFile(path: string, isChecked: (movedTo: string) => 
   const movedTo = join(dirname(path), `${name}.gbrain-${randomBytes(8).toString('hex')}`);
   renameSync(path, movedTo);
   try {
-    flushFile(movedTo);
+    // Until a change that a program made in memory is on disk, a further one there doesn't show in the file's times.
+    if (lstatSync(movedTo).isFile()) flushFile(movedTo);
     const before = versionOf(movedTo);
     if (isChecked(movedTo) && versionOf(movedTo) === before) {
       unlinkSync(movedTo);
