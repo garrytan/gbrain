@@ -69,6 +69,7 @@ const REASON_HISTORY = 'History or a log: it keeps the spelling it was written u
 const REASON_DERIVED = 'Derived or cached state keyed by slug: a page rename (updateSlug) does not move it either; it is rebuilt or ages out.';
 const REASON_RECORD = 'A record about the page that a page rename (updateSlug) does not move either; it keeps the spelling it was created under.';
 const REASON_PREFIX = 'A folder prefix, not the slug of one page.';
+const REASON_LIBRARY = 'The name of an attached reference library, not the slug of a page.';
 
 /** Every column of the schema that holds a page slug and is re-keyed by this repair (through `updateSlug` or the attachment rekey). */
 export const SLUG_COLUMNS_MOVED: readonly string[] = [
@@ -94,6 +95,8 @@ export const SLUG_COLUMNS_EXEMPT: Readonly<Record<string, string>> = {
   'guest_marks.slug_at_write': REASON_HISTORY,
   'guest_promotions.target_slug': REASON_RECORD,
   'ingest_applied_captures.slug': REASON_HISTORY,
+  'libraries.library_slug': REASON_LIBRARY,
+  'library_session_taint.library_slug': REASON_LIBRARY,
   'learning_items.subject_slug': 'The subject a learning item named when it was derived, read with its target id; a page rename (updateSlug) does not move it either.',
   'memory_proposals.slug': REASON_RECORD,
   'memory_proposals.to_slug': REASON_RECORD,
