@@ -67,7 +67,7 @@ const broughtBack = async (brain: CopyableBrain, more = ''): Promise<{ restored:
 
 // The purges come from the record beside the brain, with the command gbrain prints, which does not know when the backup was
 // made; or, on Postgres, from the original database, with the backup's own time.
-for (const [backend, from] of testBackends().flatMap(kind => kind === 'postgres' ? [[kind, 'record'], [kind, 'database']] as const : [[kind, 'record']] as const)) {
+for (const [backend, from] of testBackends().flatMap(kind => (kind === 'postgres' ? ['record', 'database'] : ['record']).map(from => [kind, from] as const))) {
   const it = (name: string, run: (brain: CopyableBrain, replay: (engine: BrainEngine, archivedAt: string) => Promise<ReplayPurgesReport>) => Promise<void>) => test(`${backend}, ${from}: ${name}`, async () => {
     const root = mkdtempSync(join(tmpdir(), 'kept-replay-')), home = join(root, 'home');
     try {
@@ -139,6 +139,17 @@ for (const [backend, from] of testBackends().flatMap(kind => kind === 'postgres'
     await replay(restored, archivedAt);
     expect((await copies(restored)).map(copy => String(copy.rows.pages![0]!.compiled_truth).trim())).toEqual(['The new plan.']);
     expect(await restored.executeRaw('SELECT slug FROM pages WHERE slug = $1', [PLAN])).toEqual([]);
+  });
+
+  it('a page purge replayed after a restore keeps the copy of a newer page with that name made before the purge ran', async (brain, replay) => {
+    await put(brain.engine, PLAN, 'The old plan.');
+    const archivedAt = new Date().toISOString(), restored = await brain.copy();
+    await night(restored, PLAN);
+    await put(restored, PLAN, 'The new plan.');
+    await night(restored, PLAN);
+    await purgePage(brain.engine, PLAN);
+    await replay(restored, archivedAt);
+    expect((await copies(restored)).map(copy => String(copy.rows.pages![0]!.compiled_truth).trim())).toEqual(['The new plan.']);
   });
 
   it('a page purge replayed after a restore keeps the copy of the purged page when it was edited since, and says so', async (brain, replay) => {
