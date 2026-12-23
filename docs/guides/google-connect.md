@@ -318,7 +318,7 @@ title, phone numbers and user-created contact groups:
   longer name, and sync prints the command that restores the deleted one. When
   a deleted contact or event comes back, also under another name, it gets its
   own page back until deleted pages are purged (on an unmanaged brain a deleted
-  Google page is gone at once, so it gets a new one, and an Apple contact gets
+  Google page is usually gone at once, so it gets a new one, and an Apple contact gets
   its old page back only under its old name). A page you deleted with
   `gbrain delete` comes back only while the item is still called what it was
   called then; under another name the item gets a new page. A new page for an
@@ -334,8 +334,8 @@ title, phone numbers and user-created contact groups:
 - Sync writes to and deletes only the pages it made. For an event that is a
   page under `calendar/` whose name ends in the event's own code; for a contact,
   a page that has the contact's ID and opens with the line `Contact: … [Source: Google
-  Contacts]`. If you edit the role, the company or the opening lines, sync no
-  longer updates the page.
+  Contacts]`. If you change the company, the role beside it or the opening
+  lines, sync no longer updates the page.
 - <a id="contact_page_owned"></a>`contact_page_owned`: when the path a new
   contact renders to already belongs to another contact, the contact is
   refused before anything is written, retried on the next sync and held after

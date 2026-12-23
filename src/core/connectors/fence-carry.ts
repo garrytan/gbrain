@@ -8,7 +8,8 @@ import { assertInlineBody } from '../page-body/page-shape.ts';
 import { isPrivacyPrivatePage, isPrivatePage } from '../search/private-visibility.ts';
 import { carryOwnerTranscriptFence, hasOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
 import type { BrainEngine } from '../engine.ts';
-import { bodyHasTimelineEntries, materializeTimeline, type TimelineWritePolicy } from '../persistence/canonical-projections.ts';
+import { assertTimelineRowsShown, bodyHasTimelineEntries, materializeTimeline, type TimelineWritePolicy } from '../persistence/canonical-projections.ts';
+import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import { opError } from '../ops/contract.ts';
 import { ITEM_ID_KEYS, pagesCarryingItem } from './page-names.ts';
@@ -27,18 +28,33 @@ export const hasFence = (text: string | null | undefined) => [FACTS_FENCE_BEGIN,
  * Also carries GBrain owner-attached transcript fences (`owner-transcript`) with strict precedence over provider captions.
  * A purge is matched on the page's whole text, so a purged render refuses here: with something carried into it, it would
  * no longer match and the purged text would come back.
+ * `rows`: the timeline entries now in the text (a contact's or event's only), for publishCarried.
  */
-export async function carryStoredFences(engine: BrainEngine, sourceId: string, slug: string, relPath: string, existing: Page | null, markdown: string, label: string): Promise<string> {
+export async function carryStoredFences(engine: BrainEngine, sourceId: string, slug: string, relPath: string, existing: Page | null, markdown: string, label: string): Promise<{ markdown: string; rows: number[] }> {
   const out = await withStoredAdditions(engine, sourceId, slug, relPath, existing, markdown, label);
-  if (out !== markdown && await intentCarriesPurgedContent(engine, { source_id: sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true })) {
+  if (out.markdown !== markdown && await intentCarriesPurgedContent(engine, { source_id: sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true })) {
     throw opError('purged_content', 'purged_content: this page content was purged from this source and cannot be saved again',
       `Its page was left as it is. To let the content back in: gbrain pages unpurge ${slug} --source ${sourceId}`);
   }
   return out;
 }
 
-async function withStoredAdditions(engine: BrainEngine, sourceId: string, slug: string, relPath: string, existing: Page | null, markdown: string, label: string): Promise<string> {
-  if (!existing) return markdown;
+/**
+ * Publishes a text `rows` were carried into. `get_timeline` can start to leave one of them out while the text is prepared (what it
+ * came from was purged), and the text must not show it then. Asked before anything is written, and again before the commit.
+ */
+export async function publishCarried<T>(engine: BrainEngine, rows: readonly number[], publish: (engine: BrainEngine) => Promise<T>): Promise<T> {
+  if (!rows.length) return publish(engine);
+  return maintenanceTransaction(engine, async tx => {
+    await assertTimelineRowsShown(tx, rows);
+    const published = await publish(tx);
+    await assertTimelineRowsShown(tx, rows);
+    return published;
+  });
+}
+
+async function withStoredAdditions(engine: BrainEngine, sourceId: string, slug: string, relPath: string, existing: Page | null, markdown: string, label: string): Promise<{ markdown: string; rows: number[] }> {
+  if (!existing) return { markdown, rows: [] };
   assertInlineBody(existing, label);
   const render = parseMarkdown(markdown, relPath);
   const labels = storedAccessLabels(existing, render.frontmatter);
@@ -58,9 +74,9 @@ async function withStoredAdditions(engine: BrainEngine, sourceId: string, slug: 
   const parsed = parseMarkdown(out, relPath);
   const policy = addedTimelinePolicy(parsed, slug);
   const prior = policy ? await engine.readPageSnapshot(slug, { sourceId }) : null;
-  if (!prior) return out;
-  const { timeline, materialized } = await materializeTimeline(engine, parsed, slug, prior, 'preserving', policy);
-  return materialized ? serializePageToMarkdown({ ...existing, ...parsed, timeline, type: parsed.typeExplicit ? parsed.type : existing.type }, parsed.tags) : out;
+  if (!prior) return { markdown: out, rows: [] };
+  const { timeline, materialized, rows } = await materializeTimeline(engine, parsed, slug, prior, 'preserving', policy);
+  return { rows, markdown: materialized ? serializePageToMarkdown({ ...existing, ...parsed, timeline, type: parsed.typeExplicit ? parsed.type : existing.type }, parsed.tags) : out };
 }
 
 /**

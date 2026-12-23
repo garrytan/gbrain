@@ -15,7 +15,7 @@ import { isWriteTargetContained } from '../path-confine.ts';
 import { atomicWriteFileSync, mkdirPrivate } from '../atomic-write.ts';
 import { replaceableFile, type StoredBody } from '../facts/file-body-guard.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, replaceOrInsertFactsFence } from '../facts-fence.ts';
-import { carryStoredFences, hasFence, itemAccessLabels, withAddedTags } from '../connectors/fence-carry.ts';
+import { carryStoredFences, hasFence, itemAccessLabels, publishCarried, withAddedTags } from '../connectors/fence-carry.ts';
 import { assertInlineBody } from '../page-body/page-shape.ts';
 import { OperationError } from '../ops/contract.ts';
 import { slugifyPath } from '../sync.ts';
@@ -312,7 +312,8 @@ export async function importRendered(
   if (existing) assertInlineBody(existing, 'Google connector materialization');
   if (await purged(markdown)) return null;
   const rendered = markdown;
-  markdown = await carryStoredFences(deps.engine, deps.sourceId, slug, relPath, existing, markdown, 'Google connector fence carry');
+  const carried = await carryStoredFences(deps.engine, deps.sourceId, slug, relPath, existing, markdown, 'Google connector fence carry');
+  markdown = carried.markdown;
   if (markdown !== rendered && await purged(markdown)) return null;
   const databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
   const tags = existing && !databaseOnly ? await tagsAddedOnBrain(deps, slug, Number(existing.id), parseMarkdown(markdown, relPath).tags) : [];
@@ -341,9 +342,9 @@ export async function importRendered(
       ...(activePack ? { activePack } : {}),
       content_author: `${CONNECTOR_AUTHOR_PREFIX}google`,
     };
-    const result = databaseOnly
-      ? await importFromContent(deps.engine, slug, markdown, { ...opts, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true })
-      : await importFile(deps.engine, tmpPath, relPath, opts);
+    const result = await publishCarried(deps.engine, carried.rows, (engine) => databaseOnly
+      ? importFromContent(engine, slug, markdown, { ...opts, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true })
+      : importFile(engine, tmpPath, relPath, opts));
     if (result.status === 'error' || result.error) {
       throw new Error(result.error ?? `Import failed for ${relPath}`);
     }

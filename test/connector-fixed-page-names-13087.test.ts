@@ -21,6 +21,7 @@ import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/googl
 import { calendarRelPath } from '../src/core/google/google-render.ts';
 import type { CalendarEventData } from '../src/core/google/types.ts';
 import { importFile } from '../src/core/import-file.ts';
+import * as projections from '../src/core/persistence/canonical-projections.ts';
 import { compactReceipt } from '../src/core/persistence/journal.ts';
 import { withCoordinatedWrite, withTrustPromotion } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -595,6 +596,45 @@ for (const managed of [true, false]) {
           }
         }), TIMEOUT);
       }
+    }
+
+    for (const kind of KINDS) {
+      test(`${kind}: an entry whose origin is purged while a sync prepares the page never reaches its text`, () => eachEngine(kind, managed, async (b) => {
+        await b.sync([A]);
+        const slug = b.slug(A);
+        const origin = 'notes/agenda-origin';
+        await b.must('put_page', { slug: origin, content: '---\ntype: note\ntitle: Original\n---\n# Original\n\nSynthetic note.\n' });
+        const note = (await b.engine.readPageSnapshot(origin, { sourceId: b.sourceId }))!;
+        await b.seed(`INSERT INTO timeline_entries (page_id, date, source, summary, detail)
+          SELECT id, '2026-12-01', $3, 'FIRST met the founder', '' FROM pages WHERE source_id = $1 AND slug = $2`, [b.sourceId, slug, origin]);
+        await b.seed(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id)
+          SELECT 'timeline_entries', t.id::text, 'pages', $3, $1 FROM timeline_entries t JOIN pages p ON p.id = t.page_id WHERE p.source_id = $1 AND p.slug = $2`, [b.sourceId, slug, String(note.page.id)]);
+        const steps = [{ ...A, note: 'Changed' }, { ...A, note: 'Changed again' }, { ...A, name: 'Alice Chen', day: 3 }];
+        let purged = false;
+        const purge = async () => {
+          if (purged) return;
+          purged = true;
+          await b.must('delete_page', { slug: origin, purge: true, expected_revision: note.revision });
+        };
+        const prepared = projections.materializeTimeline;
+        const spy = spyOn(projections, 'materializeTimeline').mockImplementation(async (...args) => {
+          const out = await prepared(...args);
+          if (args[2] === slug && out.rows.length) await purge();
+          return out;
+        });
+        try { await b.sync([steps[0]!]); } finally { spy.mockRestore(); }
+        expect(purged).toBe(true);
+        for (const step of [null, ...steps.slice(1)]) {
+          if (step) expect((await b.sync([step])).failed).toBe(0);
+          await expectHiddenRemotely(b, [slug], 'FIRST');
+          const page = (await b.engine.getPage(slug, { sourceId: b.sourceId }))!;
+          expect(`${page.compiled_truth}\n${page.timeline}`).not.toContain('FIRST met');
+          const file = join(b.dir, `${slug}.md`);
+          if (existsSync(file)) expect(readFileSync(file, 'utf8')).not.toContain('FIRST met');
+        }
+        expect((await b.engine.getPage(slug, { sourceId: b.sourceId }))?.title).toContain('Alice Chen');
+        expect((await b.memory(slug)).timeline.length).toBe(1);
+      }), TIMEOUT);
     }
 
     test('calendar: a page saved before gbrain recorded the event date gets it when the event is next read', () => eachEngine('calendar', managed, async (b) => {
