@@ -137,23 +137,23 @@ export async function readOwnText(engine: BrainEngine, sourceId: string, baseSlu
  * added under it. They are what the importer recorded or what the chat's message says (`now`), whichever is more. A turn
  * neither of them knows (a page of an older version whose chat was shortened since) stays whole.
  */
-function ownLengths(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly SavedTurn[], own: OwnText): number[] {
+function ownLengths(part: Pick<SavedPart, 'edited' | 'turns'>, now: readonly SavedTurn[], own: OwnText, last: readonly string[] = []): number[] {
   const said = Map.groupBy(now, place);
-  return part.turns.map(turn => {
+  return part.turns.map((turn, i) => {
     const { text } = turn;
     if (!part.edited) return text.length;
     const ends = (length: number) => length > 0 && (length === text.length || text[length] === '\n');
     const lengths = [
-      ...[...(said.get(place(turn)) ?? []), ...(said.get(place({ ...turn, timestamp: '' })) ?? [])].map(one => one.text.trimEnd()).filter(one => text.startsWith(one)).map(one => one.length),
+      ...[...[...(said.get(place(turn)) ?? []), ...(said.get(place({ ...turn, timestamp: '' })) ?? [])].map(one => one.text), ...(i === part.turns.length - 1 ? last : [])].map(one => one.trimEnd()).filter(one => text.startsWith(one)).map(one => one.length),
       ...(own[hashOf(place(turn))] ?? []).map(one => one.split('.')).filter(([length, hash]) => ends(Number(length)) && hashOf(text.slice(0, Number(length))) === hash).map(([length]) => Number(length)),
     ];
     return Math.max(0, ...lengths.filter(ends)) || text.length;
   });
 }
 
-/** The part's turns without what someone added under them. `now`: the chat's messages as the page would show them. */
-export function withoutAddedText(part: SavedPart, now: readonly SavedTurn[], own: OwnText): SavedTurn[] {
-  const lengths = ownLengths(part, now, own);
+/** The part's turns without what someone added under them. `now`: the chat's messages as the page would show them. `last`: what its last turn can say whatever its time. */
+export function withoutAddedText(part: SavedPart, now: readonly SavedTurn[], own: OwnText, last: readonly string[] = []): SavedTurn[] {
+  const lengths = ownLengths(part, now, own, last);
   return part.turns.map((turn, i) => ({ ...turn, text: turn.text.slice(0, lengths[i]) }));
 }
 

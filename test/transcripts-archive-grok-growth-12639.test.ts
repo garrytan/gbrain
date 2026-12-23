@@ -241,6 +241,23 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect((await page('2026-11-12')).match(/^\*\*/gm)).toHaveLength(4);
   }, 120_000);
 
+  for (const note of ['', '\\n\\nMy own note.']) test(`a shorter answer to another question does not cut the last answer of an earlier release${note && ', with a note under it'}`, async () => {
+    const first = 'Yes.\nDo not deploy until Friday.';
+    const [start, end] = ['2026-11-10T10:00:00.000Z', '2026-11-10T10:05:00.000Z'];
+    writeFileSync(log, SYSTEM + user('first question') + assistant(first));
+    summary(start, end);
+    await run('2026-11-10T12:00:00Z');
+    await asEarlierRelease([['user', start, 'first question'], ['assistant', end, first]]);
+    if (note) await engine.executeRaw(`UPDATE pages SET compiled_truth = compiled_truth || E'${note}', source_kind = NULL, ingested_via = NULL WHERE slug LIKE 'conversations/grok/2026-11-10/%'`);
+    writeFileSync(log, SYSTEM + user('first question') + assistant('I will check.') + user('a different question') + assistant('Yes.'));
+    summary(start, '2026-11-10T13:00:00.000Z');
+    for (const hour of ['14', '15']) {
+      await run(`2026-11-10T${hour}:00:00Z`);
+      expect(await archive()).toContain('**Assistant** (2026-11-10 10:05 AM): ' + first);
+      expect((await archive()).split('Do not deploy until Friday.')).toHaveLength(2);
+    }
+  }, 120_000);
+
   for (const last of ['second answer', 'Next week. [Source: calendar]', 'Two parts:\r\n\r\n## Timeline\r\n- 2026-11-09: soon']) for (const [what, note] of [['a long note', 'My own note.' + '\\npoint'.repeat(300)], ['a note that quotes a redaction', 'My own note. <REDACTED:example>']] as const) test(`${what} on a page an earlier release archived leaves each turn on its day: ${JSON.stringify(last)}`, async () => {
     writeFileSync(log, SYSTEM + user('first question') + assistant('first answer') + user('second question') + assistant(last));
     const [start, end] = ['2026-11-10T10:00:00.000Z', '2026-11-10T10:05:00.000Z'];

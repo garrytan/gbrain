@@ -21,7 +21,7 @@ import { archiveMessageId, namedLines } from './archive-message-id.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { IMPERATIVE_RES, OVERLAP_MESSAGES, scanOnlyTurns, setScanOnlyTurns, speakerLabel, type RedactedSession } from './render.ts';
 import { namedByContext, stripped } from './known-secrets.ts';
-import { pageTurns, readOwnText, readSavedParts, withoutAddedText, type SavedTurn } from './saved-page.ts';
+import { pageTurns, readOwnText, readSavedParts, withoutAddedText, type SavedPart, type SavedTurn } from './saved-page.ts';
 import { fileHasTimes, filteredMessages, type ParsedSession, type TranscriptMessage } from './types.ts';
 
 /** What a reply said that is left out because it followed library text. */
@@ -60,7 +60,8 @@ export const parseSavedTurns = (pages: ReadonlyArray<readonly string[]>): SavedT
  * The saved turns of the session or day whose part pages are `baseSlug`, `baseSlug-p2`, ... and carry the ids
  * `${idPrefix}1`, ..., without what someone added under them; null when none is live. `now`: the messages the file has,
  * as the page would show them. `raw`: the same before redaction, which alone know what a left-out reply said. `undated`:
- * their times are the chat's, which moves its last message when it goes on, so what a page ends with can be any of them.
+ * their times are the chat's, which moves its last message when it goes on, so there a page's last turn is also the
+ * message that follows the same one.
  * `ids`: what the ledger of a release that knew no `position` names for a Grok day. They prove where a turn's words end,
  * so there `now` is not asked.
  */
@@ -70,14 +71,20 @@ export async function readSavedTurns(engine: BrainEngine, sourceId: string, base
   const [first] = parts;
   if (!first) return null;
   const turnOf = (m: TranscriptMessage, text: string): SavedTurn => ({ label: speakerLabel(m), timestamp: m.timestamp ? `${new Date(m.timestamp).toISOString().slice(0, 16)}:00.000Z` : '', text: pageText(text) });
-  const last = undated ? [...new Set(parts.map(part => part.turns.at(-1)?.timestamp))].filter(time => time !== undefined) : [];
-  const anyPlace = (turn: SavedTurn) => [turn, ...last.map(timestamp => ({ ...turn, timestamp }))];
-  const leftOut = raw.flatMap(m => leftOutWords(m).flatMap(text => anyPlace(turnOf(m, text))));
+  const leftOut = raw.flatMap(m => leftOutWords(m).map(text => turnOf(m, text)));
   const own = await readOwnText(engine, sourceId, baseSlug);
   // A left-out reply that the page shows redacted, in the page's words.
   const redacted = parts.flatMap(part => part.turns).filter(turn => turn.text.includes('<REDACTED:')).map(turn => ({ ...turn,
     text: turn.text.slice(0, endOf(turn, leftOut.filter(one => one.label === turn.label && (!one.timestamp || one.timestamp === turn.timestamp)).map(one => one.text))) })).filter(turn => turn.text);
-  const pages = parts.map(part => withoutAddedText(part, ids ? [] : [...now.flatMap(m => anyPlace(turnOf(m, m.text))), ...leftOut, ...redacted], own));
+  const wordsOf = (i: number) => [now[i]!.text, ...leftOutWords(raw[i]!)].map(pageText);
+  const lastWords = ({ turns }: SavedPart): string[] => {
+    const [last, before] = [turns.at(-1), turns.at(-2)];
+    if (!undated || !last) return [];
+    const follows = (i: number) => (before && i ? speakerLabel(now[i - 1]!) === before.label && endOf(before, wordsOf(i - 1)) > 0 : !before && !i);
+    const words = now.flatMap((m, i) => (speakerLabel(m) === last.label && follows(i) ? wordsOf(i) : []));
+    return [...words, last.text.slice(0, endOf(last, words))];
+  };
+  const pages = parts.map(part => (ids ? withoutAddedText(part, [], own) : withoutAddedText(part, [...now.map(m => turnOf(m, m.text)), ...leftOut, ...redacted], own, lastWords(part))));
   if (ids) {
     const cut = cutByLedger(new Set(ids), [first.firstTime, first.lastTime].filter(time => time !== undefined), raw, pages.flat());
     parts.forEach((part, i) => { if (part.edited) pages[i] = pages[i]!.map(turn => ({ ...turn, text: turn.text.slice(0, cut(turn)) })); });
