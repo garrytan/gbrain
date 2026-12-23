@@ -11,7 +11,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/operations.ts';
+import { registerBuiltinHandlers } from '../src/commands/jobs.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import { UnrecoverableError } from '../src/core/minions/errors.ts';
+import { MinionQueue } from '../src/core/minions/queue.ts';
+import { MinionWorker } from '../src/core/minions/worker.ts';
 import { makeUnifyTypesHandler } from '../src/core/minions/handlers/unify-types.ts';
 import { runPageToLinkCore } from '../src/core/schema-pack/page-to-link.ts';
 import { _resetPackCacheForTests } from '../src/core/schema-pack/registry.ts';
@@ -262,6 +266,12 @@ for (const backend of testBackends()) {
         const target_pack = pack('shared-pack', [{ kind: 'page_to_alias', from_type: 'named', canonical_from: 'body_first_link', alias_slug_from: { frontmatter_field: 'alias' }, notes_from: 'body_excerpt' }]);
         const shared = [await run({ target_pack, apply: false }), await run({ target_pack })].map(phases);
         for (const { alias: [would], kept: stays } of shared) expect([would, stays]).toEqual([1, ['default:atoms/two note_not_stored']]);
+
+        const bodies = { clear: 'See [[concepts/a]].', none: 'No link.', unclear: 'See [[concepts/a] or [[concepts/b]].', replacement: 'See [[concepts/a\uFFFDb]].' };
+        for (const [name, text] of Object.entries(bodies)) await put(`notes/${name}`, 'noted', { frontmatter: { canonical: 'concepts/kept' }, body: text });
+        const linkNotes = pack('link-note-pack', [{ kind: 'page_to_alias', from_type: 'noted', canonical_from: { frontmatter_field: 'canonical' }, alias_slug_from: 'slug', notes_from: 'body_first_link' }]);
+        for (const apply of [false, true]) expect(phases(await run({ target_pack: linkNotes, apply }))).toEqual({ link: [0, 0], alias: [2, apply ? 2 : 0], kept: ['default:notes/replacement note_not_stored', 'default:notes/unclear note_not_stored'] });
+        expect(await engine.executeRaw(`SELECT alias_slug, notes FROM slug_aliases WHERE alias_slug LIKE 'notes/%' ORDER BY 1`)).toEqual([{ alias_slug: 'notes/clear', notes: 'concepts/a' }, { alias_slug: 'notes/none', notes: null }]);
       });
     }, 60_000);
 
@@ -293,6 +303,41 @@ for (const backend of testBackends()) {
       });
     }, 60_000);
 
+    test('a page that not everyone may read stays and is named', async () => {
+      await withBrain(backend, ['team'], async ({ engine, put, run, live, links }) => {
+        for (const source of ['default', 'team']) {
+          await put(ALICE, 'person', { source });
+          await put(ACME, 'company', { source });
+          await put('edges/private', 'atom-partner-link', { source, frontmatter: { ...ends, visibility: 'private' } });
+          await put('edges/readers', 'atom-partner-link', { source, frontmatter: { ...ends, readable_by: ['member:alice-example'] } });
+          await put('names/private', 'concept-redirect', { source, frontmatter: { visibility: 'private' }, body: `Now [[${ACME}]].` });
+        }
+        const before = await live();
+        const preview = await run({ apply: false });
+        const result = await run();
+        const kept = ['default', 'team'].flatMap(source => ['edges/private', 'edges/readers', 'names/private'].map(slug => `${source}:${slug} restricted`));
+        expect(phases(preview)).toEqual({ link: [0, 0], alias: [0, 0], kept });
+        expect(phases(result)).toEqual({ link: [0, 0], alias: [0, 0], kept });
+        expect(await links()).toEqual([]);
+        expect(await engine.executeRaw('SELECT alias_slug FROM slug_aliases')).toEqual([]);
+        expect(await live()).toEqual(before);
+      });
+    }, 60_000);
+
+    test('a submitted job is claimed only by a worker that has this fix', async () => {
+      await withBrain(backend, [], async ({ engine }) => {
+        const queue = new MinionQueue(engine);
+        const ctx = { engine, config: { engine: backend }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
+        const job = await operationsByName.submit_job!.handler(ctx, { name: 'unify-types', data: { target_pack: 'gbrain-base-v2', source_id: 'default', apply: true } }) as { id: number };
+        const worker = new MinionWorker(engine, { queue: 'default' });
+        await registerBuiltinHandlers(worker, engine);
+        const names = worker.registeredNames;
+        expect(names).toContain('unify-types');
+        expect(await queue.claim('before-fix', 30_000, 'default', ['unify-types'])).toBeNull();
+        expect((await queue.claim('current', 30_000, 'default', names))?.id).toBe(job.id);
+      });
+    }, 60_000);
+
     test('a page whose text is stored in parts stays', async () => {
       await withBrain(backend, [], async ({ engine, put, run, pack, live }) => {
         await put(ALICE, 'person');
@@ -319,13 +364,19 @@ for (const backend of testBackends()) {
         await put('concepts/comment', 'concept-redirect', { body: '<!-- was [two](concepts/two)\nand [[concepts/two]] --> Redirect: [[concepts/one]].' });
         await put('concepts/escaped', 'concept-redirect', { body: 'Not \\[two](concepts/two) or \\[\\[concepts/two]] but \\\\[one](concepts/one).' });
         await put('concepts/wrapped', 'concept-redirect', { body: 'Redirect: [[concepts/one|the page\nit was renamed to]]. Related: [[concepts/two]].' });
+        await put('concepts/titled', 'concept-redirect', { body: '[spec](https://example.com/a(b) "was [[concepts/two]]") ![logo](logo(1).png "[[concepts/two]]") [notes](mailto:a@example.com) Redirect: [[concepts/one]].' });
         await put('concepts/bracketed', 'concept-redirect', { body: 'Redirect: [the [new] page](concepts/one). Related: [[concepts/two]].' });
         await put('concepts/bracketed-wiki', 'concept-redirect', { body: 'Redirect: [[concepts/one|the page [new]]]. Related: [[concepts/two]].' });
-        const unclear = { 'concepts/unclosed': '[[concepts/two', 'concepts/escaped-end': '[[concepts/two\\]]', 'concepts/half-closed': '[[concepts/two]', 'concepts/split-name': '[[concepts/\ntwo]]', 'concepts/empty': '[the page]()', 'concepts/reference': '[the page][1]' };
+        const unclear = { 'concepts/unclosed': '[[concepts/two', 'concepts/escaped-end': '[[concepts/two\\]]', 'concepts/half-closed': '[[concepts/two]', 'concepts/split-name': '[[concepts/\ntwo]]', 'concepts/empty': '[the page]()', 'concepts/reference': '[the page][1]', 'concepts/reference-short': '[the page]: concepts/one',
+          'concepts/unclosed-target': '[the page](concepts/two\n', 'concepts/parentheses': '[the page](concepts/topic(v2))', 'concepts/html': '<a href="concepts/one">the page</a>',
+          'concepts/web-title': '[spec](https://example.com "the [[concepts/two]] (page)', 'concepts/image-title': '![logo](logo.png "[[concepts/two]]',
+          'concepts/nested-web': '[the page](concepts/[spec](https://example.com))', 'concepts/nested-image': '[[concepts/![logo](logo.png)]]', 'concepts/nested-code': '[[concepts/two`/old`]]' };
+        await put('concepts/topic(v2', 'concept');
+        await put('concepts/elsewhere', 'concept');
         for (const [slug, link] of Object.entries(unclear)) await put(slug, 'concept-redirect', { body: `Redirect: ${link} or [[concepts/one]].` });
         const result = await run();
         expect(phases(result).kept).toEqual(Object.keys(unclear).map(slug => `default:${slug} canonical_unreachable`).sort());
-        for (const slug of ['concepts/old', 'concepts/code', 'concepts/logo', 'concepts/comment', 'concepts/escaped', 'concepts/wrapped', 'concepts/bracketed', 'concepts/bracketed-wiki']) expect(await engine.resolveSlugWithAlias(slug, 'default')).toBe('concepts/one');
+        for (const slug of ['concepts/old', 'concepts/code', 'concepts/logo', 'concepts/comment', 'concepts/escaped', 'concepts/wrapped', 'concepts/titled', 'concepts/bracketed', 'concepts/bracketed-wiki']) expect(await engine.resolveSlugWithAlias(slug, 'default')).toBe('concepts/one');
         expect(await links()).toEqual(['default:concepts/two relates_to default:concepts/three']);
       });
     }, 60_000);

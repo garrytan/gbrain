@@ -162,6 +162,7 @@ export const HANDLER_COVERAGE: Record<string, { covered: ContractCase } | { exem
   'subagent_aggregator': { exempt: 'agent runtime aggregator' },
   'sync-retry-failed': { exempt: 'checkout sync retry; connector retries are covered by persistence-connector-retry tests' },
   'unify-types': { exempt: 'operator type unification migration' },
+  'unify-types-checked': { exempt: 'operator type unification migration, as a submitted unify-types is queued' },
 };
 
 const USAGE = { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 };

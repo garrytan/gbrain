@@ -63,6 +63,8 @@ export const PROTECTED_JOB_NAMES: ReadonlySet<string> = new Set([
   // (the local CLI submit path sets allowProtectedSubmit for protected names
   // itself).
   'unify-types',
+  // What a submitted 'unify-types' is queued as (handlers/unify-types.ts).
+  'unify-types-checked',
   // v0.42.0.0 — SkillOpt: optimizer Sonnet/Opus loops over a benchmark.
   // Preemptive register entry (v1 is CLI-only foreground; future Minion
   // handler must reject MCP submission). Costs user money (optimizer +

@@ -5,10 +5,12 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { withEngineScope } from '../engine-scope.ts';
 import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
 import { stripCodeBlocks } from '../markdown-code.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { derivationPrivateSql, privatePagesFilterFragment, withoutCallerAccess } from '../search/private-visibility.ts';
 
 export interface ConversionPage {
   source_id: string;
@@ -17,22 +19,29 @@ export interface ConversionPage {
   compiled_truth: string | null;
   /** Null when the stored frontmatter cannot be read. */
   frontmatter: Record<string, unknown> | null;
+  /** Not everyone who may read the brain may read this page; it is kept. */
+  restricted: boolean;
 }
 
 export interface KeptPage<Reason extends string> { slug: string; source_id: string; reason: Reason }
 
 /** Why either conversion keeps a page: `still_linked` is a saved link of the page, or another name that leads to it. */
-export type SharedKeptReason = 'text_too_large' | 'parse_failed' | 'still_linked' | 'note_not_stored' | 'page_changed';
+export type SharedKeptReason = 'restricted' | 'text_too_large' | 'parse_failed' | 'still_linked' | 'note_not_stored' | 'page_changed';
 
 /** A page whose text and frontmatter were read, as the rules' resolvers need it. */
 export type ReadablePage = ConversionPage & { compiled_truth: string; frontmatter: Record<string, unknown> };
-export const unreadable = (page: ConversionPage): 'text_too_large' | 'parse_failed' | null =>
-  page.compiled_truth === null ? 'text_too_large' : page.frontmatter === null ? 'parse_failed' : null;
+/** Why a page stays whatever its rule says, or null when it is a ReadablePage. */
+export const mustStay = (page: ConversionPage): 'restricted' | 'text_too_large' | 'parse_failed' | null =>
+  page.restricted ? 'restricted' : page.compiled_truth === null ? 'text_too_large' : page.frontmatter === null ? 'parse_failed' : null;
 
 /** The first 240 characters of a page's text, as the note of its link or alias, without a last half character, which the database would store as another one. */
 export const noteExcerpt = (text: string) => text.slice(0, 240).replace(/[\uD800-\uDBFF]$/, '');
 
 export const pageRef = (page: { source_id: string; slug: string }) => `${page.source_id}:${page.slug}`;
+
+/** The columns of a StoredPage of `pages p`. A page whose limits cannot be told counts as restricted. */
+const storedPageSql = (engine: BrainEngine) => withEngineScope(engine, () => withoutCallerAccess(() =>
+  `p.source_id, p.slug, p.compiled_truth, p.frontmatter, (NOT ${privatePagesFilterFragment('p')} OR ${derivationPrivateSql('p')}) IS NOT FALSE AS restricted`));
 
 type StoredPage = Omit<ConversionPage, 'frontmatter'> & { frontmatter: Record<string, unknown> | string | null };
 const readPage = (row: StoredPage): ConversionPage =>
@@ -44,8 +53,8 @@ const readPage = (row: StoredPage): ConversionPage =>
  */
 export async function readConversionPages(engine: BrainEngine, type: string, sourceId: string | undefined, limit: number, replaced: ReadonlySet<string>): Promise<{ pages: ConversionPage[]; limited: boolean }> {
   const rows = (await engine.executeRaw<StoredPage>(
-    `SELECT source_id, slug, compiled_truth, frontmatter FROM pages
-     WHERE deleted_at IS NULL AND type = $1 AND ($2::text IS NULL OR source_id = $2) ORDER BY source_id, slug LIMIT ${limit + 1 + replaced.size}`,
+    `SELECT ${storedPageSql(engine)} FROM pages p
+     WHERE p.deleted_at IS NULL AND p.type = $1 AND ($2::text IS NULL OR p.source_id = $2) ORDER BY p.source_id, p.slug LIMIT ${limit + 1 + replaced.size}`,
     [type, sourceId ?? null],
   )).filter(row => !replaced.has(pageRef(row)));
   return { pages: rows.slice(0, limit).map(readPage), limited: rows.length > limit };
@@ -64,23 +73,32 @@ function readFrontmatter(stored: Record<string, unknown> | string | null, body: 
   }
 }
 
+/** Stands for what was taken out of a page's text. */
+const REMOVED = '\uFFFD';
 const LABEL = String.raw`(?:[^[\]]|\[[^[\]]*\])*`;
-const IMAGE = new RegExp(String.raw`!\[\[[^\]]*\]\]|!\[${LABEL}\]\([^)]*\)`, 'g');
-/** A `[[slug]]` or `[text](slug)` link, or else an opener or ending of one that is not complete. */
-const LINK = new RegExp(String.raw`\[\[([^[\]|\n]+)(?:\|${LABEL})?\]\]|\[${LABEL}\]\(([^)]*)\)|\[\[|\]\]\(|\]\[`, 'g');
+const LABEL_AND = String.raw`\[${LABEL}\]\(\s{0,9}`;
+/** A link's address, with one level of parentheses, and its title. */
+const REST = String.raw`[^\s()]*(?:\([^\s()]*\)[^\s()]*)*(?:\s{1,9}(?:"[^"]*"|'[^']*'))?\s{0,9}\)`;
+/** `\\`, an escaped bracket, or a whole `[text](slug)` whose opening bracket is escaped. */
+const ESCAPED = /\\\\|\\\[[^[\]]*\]\([^()[\]]*\)|\\[[\]]/g;
+/** An image, or a link to a web address. */
+const NOT_A_PAGE = new RegExp(String.raw`!\[\[[^\]]*\]\]|!${LABEL_AND}${REST}|${LABEL_AND}(?:[a-z][a-z0-9+.-]*:\/\/|mailto:)${REST}`, 'gi');
+/** A `[[slug]]` or `[text](slug)` link, or else a sign of one in another form or not complete: `[[`, `](`, `][`, `]:` or an HTML tag with attributes. */
+const LINK = new RegExp(String.raw`\[\[([^[\]|\n]+)(?:\|${LABEL})?\]\]|\[${LABEL}\]\(([^()\s]+)\)|\[\[|\][([:]|<[a-z][a-z0-9-]*\s`, 'i');
 
 /**
  * The slug of the first link in a page's text, `[[slug]]` or `[text](slug)`; code, comments, escaped brackets, images
- * and web addresses are not links to a page. Undefined when that first link is not complete: a later one may lead to
- * another page, and the page that is replaced is deleted.
+ * and web addresses are not links to a page. Undefined when there is none. Null when it is not complete, has another
+ * form or was not written with exactly this slug: another one may lead to another page, and the page that is replaced is
+ * deleted.
  */
-export function firstBodyLink(body: string): string | undefined {
-  const text = stripCodeBlocks(body, { onHtmlComment: () => {} }).replace(/\\[\\[\]]/g, '\uFFFD').replace(IMAGE, 'image');
-  for (const [, wiki, target] of text.matchAll(LINK)) {
-    const slug = (wiki ?? target)?.trim();
-    if (!slug || wiki || !/^(?:[a-z][a-z0-9+.-]*:\/\/|mailto:)/i.test(slug)) return slug || undefined;
-  }
-  return undefined;
+export function firstBodyLink(body: string): string | null | undefined {
+  const text = stripCodeBlocks(body, { onHtmlComment: () => {} }).replace(ESCAPED, REMOVED).replace(NOT_A_PAGE, REMOVED);
+  const link = text.match(LINK);
+  if (!link) return undefined;
+  const [, wiki, target] = link;
+  const slug = wiki ?? target ?? '';
+  return !slug.includes(REMOVED) && body.includes(`${wiki ? '[[' : ']('}${slug}`) ? slug.trim() || null : null;
 }
 
 /** The live pages among `refs`, each looked up in its own source: `source:slug` to its type. `hold` keeps them live until the transaction ends. */
@@ -123,7 +141,7 @@ export async function replacePage<Reason extends string>(engine: BrainEngine, { 
   return maintenanceTransaction(engine, async tx => {
     await tx.lockPageKeys([{ sourceId: source_id, slug }]);
     const [row] = await tx.executeRaw<StoredPage>(
-      `SELECT source_id, slug, compiled_truth, frontmatter FROM pages WHERE source_id = $1 AND slug = $2 AND type = $3 AND deleted_at IS NULL FOR UPDATE`,
+      `SELECT ${storedPageSql(tx)} FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.type = $3 AND p.deleted_at IS NULL FOR UPDATE OF p`,
       [source_id, slug, type],
     );
     if (!row) return 'page_changed';

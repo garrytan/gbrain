@@ -131,6 +131,7 @@ const KEPT_BECAUSE: Record<PageToLinkKeptReason | PageToAliasKeptReason, string>
   no_source: 'it does not say which page the link starts from',
   no_target: 'it does not say which page the link goes to',
   cycle: 'it links a page to itself',
+  restricted: 'not everyone may read it',
   parse_failed: 'its frontmatter cannot be read',
   text_too_large: 'its text is too large to carry over',
   source_missing: 'the page its link starts from does not exist in its source',

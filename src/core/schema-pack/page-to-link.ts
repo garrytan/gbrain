@@ -22,7 +22,7 @@ import { stripTakesFence } from '../takes-fence.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { loadActivePackBestEffort } from './best-effort.ts';
 import type { PackResolverSpec } from './manifest-v1.ts';
-import { firstBodyLink, noteExcerpt, pageRef, readConversionPages, readDependedOn, readLivePageTypes, replacePage, unreadable, type ConversionPage, type KeptPage, type ReadablePage, type SharedKeptReason } from './page-conversion.ts';
+import { firstBodyLink, noteExcerpt, pageRef, readConversionPages, readDependedOn, readLivePageTypes, replacePage, mustStay, type ConversionPage, type KeptPage, type ReadablePage, type SharedKeptReason } from './page-conversion.ts';
 
 export interface PageToLinkRule {
   from_type: string;
@@ -104,7 +104,7 @@ function resolveSlug(
     // configuration (covered by the object form below).
     return undefined;
   }
-  if (spec === 'body_first_link') return firstBodyLink(page.compiled_truth);
+  if (spec === 'body_first_link') return firstBodyLink(page.compiled_truth) ?? undefined;
   if (typeof spec === 'object' && spec !== null && 'frontmatter_field' in spec) {
     const val = page.frontmatter[spec.frontmatter_field];
     if (typeof val === 'string') return val.trim();
@@ -140,8 +140,8 @@ async function planLinks(engine: BrainEngine, rule: PageToLinkRule, pages: Conve
   const kept: KeptPage<PageToLinkKeptReason>[] = [];
   const keep = ({ slug, source_id }: ConversionPage, reason: PageToLinkKeptReason) => { kept.push({ slug, source_id, reason }); };
   for (const page of pages) {
-    const unread = unreadable(page);
-    if (unread) { keep(page, unread); continue; }
+    const stays = mustStay(page);
+    if (stays) { keep(page, stays); continue; }
     const view = page as ReadablePage;
     const from = resolveSlug(rule.source_slug_from, view);
     const to = resolveSlug(rule.target_slug_from, view);

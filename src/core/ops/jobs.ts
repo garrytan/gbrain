@@ -250,6 +250,7 @@ const submit_job: Operation = {
     }
 
     const { APPROVED_PURGE_JOB } = await import('../minions/handlers/purge.ts');
+    if (name === 'unify-types') name = (await import('../minions/handlers/unify-types.ts')).CHECKED_UNIFY_TYPES_JOB;
     const enqueue = (jobName: string, data: Record<string, unknown>) => queue.add(jobName, data, {
       queue: ctx.remote === false ? ((p.queue as string) || 'default') : REMOTE_SUBMIT_QUEUE,
       priority: ctx.remote === false ? ((p.priority as number) || 0) : REMOTE_SUBMIT_PRIORITY,

@@ -7,6 +7,9 @@ import { UnrecoverableError } from '../errors.ts';
 import { isValidSourceId } from '../../source-id.ts';
 import { OperationError } from '../../ops/contract.ts';
 
+/** The job a submitted `unify-types` is queued as. A worker from before #13393 never claims this name. */
+export const CHECKED_UNIFY_TYPES_JOB = 'unify-types-checked';
+
 const SETTINGS = ['target_pack', 'apply', 'source_id', 'sourceId'];
 /** What the queue itself adds to a job's data (queue.ts, job-insight.ts). */
 const QUEUE_FIELDS = ['__param_hash', '__opts_identity', '__submitter'];

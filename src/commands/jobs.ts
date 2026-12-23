@@ -35,7 +35,7 @@ import { makeReindexHandler } from '../core/minions/handlers/reindex.ts';
 import { repairJsonbHandler } from '../core/minions/handlers/repair-jsonb.ts';
 import { makeSyncRetryFailedHandler } from '../core/minions/handlers/sync-retry-failed.ts';
 import { makeSyncHandler } from '../core/minions/handlers/sync.ts';
-import { makeUnifyTypesHandler } from '../core/minions/handlers/unify-types.ts';
+import { CHECKED_UNIFY_TYPES_JOB, makeUnifyTypesHandler } from '../core/minions/handlers/unify-types.ts';
 import { runJobsAuthorizeLegacy } from './jobs/authorize-legacy.ts';
 import { runJobsSubmit } from './jobs/submit.ts';
 import { runJobsWait } from './jobs/wait.ts';
@@ -662,6 +662,7 @@ export async function registerBuiltinHandlers(
   worker.register('extract-timeline-from-meetings', makeExtractTimelineFromMeetingsHandler(engine));
   registerBuiltinJob(worker, engine, 'embed-catch-up', makeEmbedCatchUpHandler(engine));
   worker.register('unify-types', makeUnifyTypesHandler(engine));
+  worker.register(CHECKED_UNIFY_TYPES_JOB, makeUnifyTypesHandler(engine));
 
   // v0.42.0.0 SkillOpt Minion handler — for --background CLI invocations.
   // PROTECTED by name so MCP submission rejects (only trusted CLI can

@@ -19,6 +19,7 @@
 //   - still_linked: a saved link of the page, or another name, depends on it
 //   - self_reference: alias === canonical
 //   - canonical_unreachable: resolver couldn't extract canonical from body
+//   - restricted: not everyone may read the page
 //   - text_too_large: the page's text is stored in parts and was not read
 //   - parse_failed: page frontmatter could not be read
 //   - page_changed: the page was changed or deleted while the job ran
@@ -27,7 +28,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../operations.ts';
 import { loadActivePackBestEffort } from './best-effort.ts';
 import type { PackResolverSpec } from './manifest-v1.ts';
-import { firstBodyLink, noteExcerpt, pageRef, readConversionPages, readDependedOn, readLivePageTypes, replacePage, unreadable, type ConversionPage, type KeptPage, type ReadablePage, type SharedKeptReason } from './page-conversion.ts';
+import { firstBodyLink, noteExcerpt, pageRef, readConversionPages, readDependedOn, readLivePageTypes, replacePage, mustStay, type ConversionPage, type KeptPage, type ReadablePage, type SharedKeptReason } from './page-conversion.ts';
 
 export interface PageToAliasRule {
   from_type: string;
@@ -97,7 +98,7 @@ function resolveValue(
     return noteExcerpt(page.compiled_truth);
   }
   if (spec === 'frontmatter') return undefined;
-  if (spec === 'body_first_link') return firstBodyLink(page.compiled_truth);
+  if (spec === 'body_first_link') return firstBodyLink(page.compiled_truth) ?? undefined;
   if (typeof spec === 'object' && spec !== null && 'frontmatter_field' in spec) {
     const val = page.frontmatter[spec.frontmatter_field];
     if (typeof val === 'string') return val.trim();
@@ -106,8 +107,9 @@ function resolveValue(
   return undefined;
 }
 
-/** The page has a note that `resolveValue` cannot turn into text: a list or number, or a rule that names no field. */
+/** The page has a note that `resolveValue` cannot turn into text: a list or number, a first link that is not clear, or a rule that names no field. */
 const hasUnstorableNote = (spec: PackResolverSpec | undefined, page: ReadablePage) => spec === 'frontmatter'
+  || (spec === 'body_first_link' && firstBodyLink(page.compiled_truth) === null)
   || (typeof spec === 'object' && !['string', 'undefined'].includes(typeof (page.frontmatter[spec.frontmatter_field] ?? undefined)));
 
 /** Each alias in use or planned: `source:alias` to the slug it leads to and its note. */
@@ -132,8 +134,8 @@ async function planAliases(engine: BrainEngine, rule: PageToAliasRule, pages: Co
   const kept: KeptPage<PageToAliasKeptReason>[] = [];
   const keep = ({ slug, source_id }: ConversionPage, reason: PageToAliasKeptReason) => { kept.push({ slug, source_id, reason }); };
   for (const page of pages) {
-    const unread = unreadable(page);
-    if (unread) { keep(page, unread); continue; }
+    const stays = mustStay(page);
+    if (stays) { keep(page, stays); continue; }
     const view = page as ReadablePage;
     const alias = resolveValue(rule.alias_slug_from, view);
     const canonical = resolveValue(rule.canonical_from, view);
