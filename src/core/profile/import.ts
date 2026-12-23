@@ -115,7 +115,7 @@ function customInstructions(text: string): Raw[] {
   return out;
 }
 
-function claudeMemories(text: string): Raw[] {
+function claudeMemories(text: string, credentials: boolean): Raw[] {
   let doc: unknown;
   try { doc = JSON.parse(text); } catch {
     throw opError('invalid_params', 'profile import: the file is not valid JSON; nothing was sent.',
@@ -124,14 +124,14 @@ function claudeMemories(text: string): Raw[] {
   const list = Array.isArray(doc) ? doc : doc && typeof doc === 'object' ? (doc as { memories?: unknown }).memories : undefined;
   const out: Raw[] = [];
   const take = (v: unknown, n: number) => {
-    const secret = typeof v === 'string' ? scanText(v, TRANSCRIPT_LANE_SCAN_OPTS)[0] : undefined;
+    const secret = credentials && typeof v === 'string' ? scanText(v, TRANSCRIPT_LANE_SCAN_OPTS)[0] : undefined;
     if (secret) { out.push({ line: n, skip: `credential-shaped (${secret.pattern})` }); return; }
     if (typeof v === 'string') { out.push(...bullets(v, true).map(b => ({ ...b, line: n }))); return; }
     if (!v || typeof v !== 'object') return;
     const o = v as Record<string, unknown>;
     const fact = [o.content, o.memory, o.text].find(x => typeof x === 'string') as string | undefined;
     const date = realDate(([o.created_at, o.updated_at].find(x => typeof x === 'string') as string | undefined)?.slice(0, 10));
-    const factSecret = fact ? scanText(fact, TRANSCRIPT_LANE_SCAN_OPTS)[0] : undefined;
+    const factSecret = credentials && fact ? scanText(fact, TRANSCRIPT_LANE_SCAN_OPTS)[0] : undefined;
     if (factSecret) out.push({ line: n, skip: `credential-shaped (${factSecret.pattern})` });
     else if (fact) out.push({ line: n, fact, heading: typeof o.category === 'string' ? o.category : null, ...(date ? { valid_from: date } : {}) });
     else if (typeof o.conversations_memory === 'string') take(o.conversations_memory, n);
@@ -191,7 +191,7 @@ export function planImport(text: string, format: ImportFormat | 'auto'): ImportP
   const fmt = format === 'auto' ? sniffFormat(text) : format;
   const own = fmt === 'claude-memories' ? new Set<number>() : museBlockLines(text);
   const body = own.size ? text.split(/\r?\n/).map((l, i) => own.has(i + 1) ? '' : l).join('\n') : text;
-  const parsed = fmt === 'claude-memories' ? claudeMemories(text) : fmt === 'memory-text' ? memoryText(body)
+  const parsed = fmt === 'claude-memories' ? claudeMemories(text, credentials) : fmt === 'memory-text' ? memoryText(body)
     : fmt === 'custom-instructions' ? customInstructions(body) : bullets(body, fmt === 'chatgpt-memories');
   const inFile = !credentials || fmt === 'claude-memories' ? new Map<number, string>() : credentialLines(text);
   const facts = parsed.filter(r => !('skip' in r)) as Array<Extract<Raw, { fact: string }>>;

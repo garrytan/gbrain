@@ -31,6 +31,7 @@ import type { HarnessRoot } from '../src/core/transcripts/detect.ts';
 import { buildTranscriptSlug } from '../src/core/transcripts/types.ts';
 import { buildHermesFixture } from './fixtures/transcripts/hermes-fixture-builder.ts';
 import { PROVIDER_KEY_SHAPES } from './helpers/provider-keys.ts';
+import { redactWhileSaving } from './helpers/on-write.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const CODEX_SLUG = buildTranscriptSlug('codex', '2026-08-02T09:00:00.000Z', {
@@ -350,6 +351,8 @@ describe('idempotency', () => {
 });
 
 describe('redaction before write', () => {
+  redactWhileSaving();
+
   test('planted secret never reaches the page; redaction counted', async () => {
     const p = join(tmp, 'secret-session.jsonl');
     writeFileSync(
@@ -636,6 +639,8 @@ describe('all seven formats travel the FULL pipeline (parse → redact → rende
 });
 
 describe('raw metadata redaction [security: raw rides the REDACTED copy]', () => {
+  redactWhileSaving();
+
   test('secrets in session metadata never reach raw_data', async () => {
     const p = join(tmp, 'meta-secret.jsonl');
     writeFileSync(
@@ -783,6 +788,8 @@ function claudeCodeLine(type: 'user' | 'assistant', uuid: string, ts: string, co
 }
 
 describe('format-based redaction before write (unprefixed credential shapes)', () => {
+  redactWhileSaving();
+
   test('claude-code session: JWT / account SID / connection string / cloud keys land as placeholders only — and a bare echo in ANOTHER message goes with them', async () => {
     const p = join(tmp, 'poc-session.jsonl');
     writeFileSync(
@@ -833,6 +840,8 @@ describe('format-based redaction before write (unprefixed credential shapes)', (
 });
 
 describe('AI-provider keys (#7959) are redacted before write', () => {
+  redactWhileSaving();
+
   test('a bare key in a message lands as its own placeholder; neither body nor raw metadata keeps it', async () => {
     const keys = PROVIDER_KEY_SHAPES.map((s) => ({ pattern: s.pattern, key: s.make() }));
     const p = join(tmp, 'provider-keys-session.jsonl');

@@ -380,7 +380,7 @@ export async function runTranscriptsIngest(
             // the first N eligible sessions — an upper bound on what the write
             // path would import.
             newWorkSessions++;
-          } else if (await importSession(engine, opts, { coordinator, items, path, session, redacted, hides: () => save.hidden(session).session.meta.raw, rendered, outcome, result })) {
+          } else if (await importSession(engine, opts, { coordinator, items, path, session, redacted, hides: stored.existingSlug ? () => save.hidden(session).session.meta.raw : null, rendered, outcome, result })) {
             newWorkSessions++;
           }
           if (outcome.pending) {
@@ -433,7 +433,7 @@ export async function runTranscriptsIngest(
  * Returns whether the session was new work (a part that was not skipped).
  */
 async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, run: {
-  coordinator: OperationContext | null; items: ItemRun; path: string; session: ParsedSession; redacted: RedactedSession; hides: () => Record<string, unknown> | undefined;
+  coordinator: OperationContext | null; items: ItemRun; path: string; session: ParsedSession; redacted: RedactedSession; hides: (() => Record<string, unknown> | undefined) | null;
   rendered: RenderSessionResult; outcome: IngestSessionOutcome; result: TranscriptsIngestResult;
 }): Promise<boolean> {
   const { coordinator, items, path, session, redacted, hides, rendered, outcome, result } = run;
@@ -500,13 +500,12 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
     // import must refresh the stored copy, and a prior run can
     // have died before this write. Content-equal rows skip the
     // write so healthy re-runs stay write-free.
-    // Active rows only: the pages were just written or matched, so the
-    // base page is alive here; the read must never see through a
-    // soft-delete (no includeDeleted).
-    const existing = await engine.getRawData(resolvedBaseSlug, sourceKind, {
-      sourceId: opts.sourceId,
-    });
-    const raw = keepHiddenRaw(redacted.session.meta.raw, hides, existing[0]?.data);
+    // Active rows only, and only for a page that was there before this
+    // run: the read must never see through a soft-delete (no
+    // includeDeleted), and a resurrected page takes a fresh row.
+    const existing = hides || allSkipped
+      ? await engine.getRawData(resolvedBaseSlug, sourceKind, { sourceId: opts.sourceId }) : [];
+    const raw = hides ? keepHiddenRaw(redacted.session.meta.raw, hides, existing[0]?.data) : redacted.session.meta.raw;
     // Key-order-insensitive compare: JSONB hands keys back in
     // its own canonical order, so a plain JSON.stringify never
     // matched the freshly built object and every healthy re-run

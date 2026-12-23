@@ -229,7 +229,7 @@ export function redactSession(
     // TRANSCRIPT_LANE_SCAN_OPTS: transcripts opt into the assignment
     // heuristic, the labeled-credential detector and the transcript-only
     // rules (see doc comment above); the shared scanner keeps all off by default.
-    credentials ? planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues, labeledEcho: opts.labeledEcho })
+    credentials ? planRedaction(sanitizeForJsonb(text), { ...TRANSCRIPT_LANE_SCAN_OPTS, leadingDangling, echoValues, labeledEcho: opts.labeledEcho === true })
       : { redactions: [], echoValues, text: sanitizeForJsonb(text), claimed: [] };
 
   const apply = (p: RedactionPlan): string => {

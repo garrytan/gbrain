@@ -15,6 +15,9 @@ import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import type { ParsedSession } from '../src/core/transcripts/types.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { redactWhileSaving } from './helpers/on-write.ts';
+
+redactWhileSaving();
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 function minted(seed: number, length: number): string {

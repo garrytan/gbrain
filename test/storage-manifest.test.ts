@@ -40,6 +40,9 @@ import { withEnv } from './helpers/with-env.ts';
 import { runCycle } from '../src/core/cycle.ts';
 import { runEnrichCore } from '../src/commands/enrich.ts';
 import { resolveSourceWithTier } from '../src/core/source-resolver.ts';
+import { redactWhileSaving } from './helpers/on-write.ts';
+
+redactWhileSaving();
 
 let engine: PGLiteEngine;
 let home: string;

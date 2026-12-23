@@ -66,7 +66,7 @@ const FILE_PLANE_DOTTED_KEYS: ReadonlySet<string> = new Set([
   'push.allow_unverified_remote',
   'hooks.stop_push_debounce_min', 'context.prompt_cache_mode',
   'secrets.on_push', // GST-2988: every publisher reads it engine-free (git/redact-unpushed.ts onPushMode)
-  'secrets.on_write', // the brain host's operator alone sets it (persistence/write-secrets.ts onWriteMode)
+  'secrets.on_write', // the brain host's operator alone sets it (persistence/on-write-mode.ts)
   'backup.check_enabled',
   'backup.check_interval_days',
   // #4748: resolveMcpInstructions reads ONLY the file plane (all three MCP
@@ -597,7 +597,7 @@ async function setFilePlaneKey(key: string, value: string, tail: string[]): Prom
     console.log(`Set ${key} = ${value} (file plane: ~/.gbrain/config.json)`);
   } else if (key === 'secrets.on_write') {
     if (value !== 'off' && value !== 'redact' && value !== 'block') {
-      console.error(`[config] ${key} must be off (the default: remote page writes are stored as sent), redact (each secret is replaced by <REDACTED:pattern>) or block (the write is refused with secret_in_write)`);
+      console.error(`[config] ${key} must be off (the default: text is saved as it was given), redact (each secret is replaced by <REDACTED:pattern>) or block (a remote page write is refused with secret_in_write; chats and imports are redacted)`);
       process.exit(1);
     }
     cfg.secrets = { ...(cfg.secrets ?? {}), on_write: value };

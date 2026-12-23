@@ -63,6 +63,10 @@ describe('saving as given, without a brain', () => {
     const hidden = await withOnWrite('redact', facts);
     expect(hidden).toMatchObject({ facts: ['Likes tea'], dropped: 1 });
     expect(hidden.kept).not.toContain(KEY);
+    const json = JSON.stringify([{ content: `Deploys with ${KEY}` }, `Signs with ${KEY}`]);
+    const memories = () => planImport(json, 'claude-memories').items.map(i => i.fact);
+    expect(await withOnWrite(undefined, memories)).toEqual([`Deploys with ${KEY}`, `Signs with ${KEY}`]);
+    expect(await withOnWrite('redact', memories)).toEqual([]);
   });
 
   test('reasons for a change', async () => {

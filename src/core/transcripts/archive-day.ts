@@ -87,7 +87,7 @@ function redactCronJob(
   credentials = true,
 ): string {
   let out = credentials ? redactFindings(sanitizeForJsonb(raw), {
-    ...TRANSCRIPT_LANE_SCAN_OPTS,
+    ...TRANSCRIPT_LANE_SCAN_OPTS, labeledEcho: false,
     ...(echoValues?.size ? { echoValues } : {}),
   }).text : sanitizeForJsonb(raw);
   if (patterns) {

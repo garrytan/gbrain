@@ -26,6 +26,9 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { applyAdopt, applyFinalize, previewAdopt, previewFinalize, ADOPTED_TAG } from '../src/core/storage-manifest/adopt.ts';
 import { proposeRevision } from '../src/core/access/policy.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { redactWhileSaving } from './helpers/on-write.ts';
+
+redactWhileSaving();
 
 let engine: PGLiteEngine;
 

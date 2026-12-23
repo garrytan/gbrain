@@ -15,6 +15,9 @@ import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { applyImport, exportShelfJsonl, previewImport } from '../src/core/storage-manifest/jsonl.ts';
+import { redactWhileSaving } from './helpers/on-write.ts';
+
+redactWhileSaving();
 
 let source: PGLiteEngine;
 let target: PGLiteEngine;
