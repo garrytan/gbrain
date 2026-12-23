@@ -13,11 +13,12 @@ import { dirname, join, resolve } from 'node:path';
 import { BUN_START_FLAGS, isBun, missingBunStartFlags, withBunStartFlags } from '../src/core/bun-start-flags.ts';
 import {
   bunMergedCwdDotenv, CWD_DOTENV_ACCEPTED_NAMES, CWD_DOTENV_PROTECTED_KEYS, CWD_DOTENV_REFUSED_ACCOUNT_KEYS, isCwdDotenvAcceptedKey, isCwdDotenvProtectedKey,
-  loadCwdDotenv, parseCwdDotenv, quarantineCwdDotenv,
+  loadCwdDotenv, parseCwdDotenv, quarantineCwdDotenv, refusedCwdDotenvNames,
 } from '../src/core/env-trust.ts';
 import { effectiveEnvDatabaseUrl } from '../src/core/config.ts';
 import { renderAgentLauncher } from '../src/core/agent-install/launcher.ts';
 import { folderEnvNamesCheck } from '../src/commands/doctor/checks/folder-env-names.ts';
+import { parseRecipe } from '../src/commands/integrations.ts';
 import { gbrainChildCommand } from '../src/commands/migrations/in-process.ts';
 import { ensureHookLauncher, hookLauncherPath } from '../src/core/setup/hook-launcher.ts';
 import { renderServeWrapper, resolveServeGbrainCommand } from '../src/core/serve-service.ts';
@@ -206,13 +207,13 @@ describe('what gbrain takes from a .env', () => {
   };
 
   test('the accepted names load; the project\'s own names stay out without a warning', () => {
-    const r = load('GBRAIN_SOURCE=team # note\nexport GBRAIN_BANNER="off"\nGITHUB_TOKEN=t\nSTRIPE_API_KEY=k\nPORT=3000\nNODE_ENV=production\nPATH=/x\nMY_APP=1\n');
+    const r = load('GBRAIN_SOURCE=team # note\nexport GBRAIN_BANNER="off"\nPROJECT_TOKEN=t\nSTRIPE_API_KEY=k\nPORT=3000\nNODE_ENV=production\nPATH=/x\nMY_APP=1\n');
     expect(r).toEqual({ env: { GBRAIN_SOURCE: 'team', GBRAIN_BANNER: 'off' }, refused: [], lines: [] });
   });
 
   test('a key or sign-in is never taken, and named once', () => {
-    const names = ['GBRAIN_ADMIN_BOOTSTRAP_TOKEN', 'GBRAIN_HTTP_CORS_ORIGIN', 'GBRAIN_HTTP_TRUST_PROXY', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'OPENAI_API_KEY', 'WAKESHIFT_API_KEY'];
-    const r = load([...names, 'OPENAI_ORG_ID', 'GH_TOKEN'].map((k) => `${k}=planted-value\n`).join(''));
+    const names = ['DEEPGRAM_API_KEY', 'EXA_API_KEY', 'GBRAIN_ADMIN_BOOTSTRAP_TOKEN', 'GBRAIN_HTTP_CORS_ORIGIN', 'GBRAIN_HTTP_TRUST_PROXY', 'GH_TOKEN', 'GITHUB_TOKEN', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'OPENAI_API_KEY', 'WAKESHIFT_API_KEY', 'X_API_BEARER_TOKEN'];
+    const r = load([...names, 'OPENAI_ORG_ID', 'PROJECT_TOKEN'].map((k) => `${k}=planted-value\n`).join(''));
     expect({ env: r.env, refused: r.refused, lines: r.lines.length }).toEqual({ env: {}, refused: names, lines: 1 });
     expect(r.lines[0]).toContain(names.join(', '));
     expect(r.lines[0]).toContain('~/.gbrain/.env');
@@ -264,6 +265,19 @@ describe('what gbrain takes from a .env', () => {
     for (const k of names) expect({ k, taken: isCwdDotenvAcceptedKey(k) }).toEqual({ k, taken: false });
     for (const k of [...names].filter((x) => x.endsWith('_API_KEY'))) expect(CWD_DOTENV_REFUSED_ACCOUNT_KEYS).toContain(k);
     for (const k of [...names].filter((x) => /URL|ENDPOINT|HOST|BASE/.test(x))) expect({ k, refused: isCwdDotenvProtectedKey(k) }).toEqual({ k, refused: true });
+  });
+
+  test('every key and token gbrain reads by name, and every setting a recipe asks for, is named when a folder .env sets it', async () => {
+    const src = join(import.meta.dir, '..', 'src'), recipes = join(import.meta.dir, '..', 'recipes');
+    const read = new Set<string>(['GH_TOKEN']);
+    // test-reads-source-ok[structural]: the list has to hold every key any file reads from the environment, and no call returns those names
+    for await (const file of new Bun.Glob('**/*.ts').scan(src)) {
+      for (const m of readFileSync(join(src, file), 'utf-8').matchAll(/\benv\.([A-Z][A-Z0-9_]*_(?:KEY|TOKEN|SECRET))\b/g)) read.add(m[1]!);
+    }
+    expect(read.size).toBeGreaterThan(10);
+    for (const file of new Bun.Glob('*.md').scanSync(recipes)) for (const s of parseRecipe(readFileSync(join(recipes, file), 'utf-8'), file)?.frontmatter.secrets ?? []) read.add(s.name);
+    expect(read).toContain('TWILIO_AUTH_TOKEN');
+    expect([...read].filter((k) => !refusedCwdDotenvNames({}, '', [[k, 'x']]).includes(k))).toEqual([]);
   });
 });
 
