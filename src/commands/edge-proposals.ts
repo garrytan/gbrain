@@ -102,6 +102,13 @@ export async function runEdgeProposals(engine: BrainEngine, args: string[]): Pro
     out({ cleared: cleared.map(r => normalizeId(r.id)) }, `${cleared.length} held judge error(s) cleared; the next dream cycle judges those pairs again.`);
     return;
   }
+  if (sub === 'undo' && rest.includes('--all-applied')) {
+    const applied = await engine.executeRaw<{ id: number }>(`SELECT id FROM link_edge_proposals WHERE status = 'applied' ORDER BY id`);
+    const results = [];
+    for (const a of applied) results.push({ id: Number(a.id), ...(await undoEdgeProposal(engine, Number(a.id))) });
+    out(results, `${results.filter(r => r.status === 'undone').length} applied proposal(s) undone.`);
+    return;
+  }
   if (!Number.isSafeInteger(id) || id <= 0) { console.error(`${usage()}\n\nA proposal id is required (gbrain edge-proposals list shows them).`); setCliExitVerdict(2); return; }
   if (sub === 'show') {
     const [r] = await rows(engine, 'p.id = $1', [id]);
@@ -110,13 +117,6 @@ export async function runEdgeProposals(engine: BrainEngine, args: string[]): Pro
     return;
   }
   if (sub === 'accept' || sub === 'reject' || sub === 'undo') {
-    if (sub === 'undo' && rest.includes('--all-applied')) {
-      const applied = await engine.executeRaw<{ id: number }>(`SELECT id FROM link_edge_proposals WHERE status = 'applied' ORDER BY id`);
-      const results = [];
-      for (const a of applied) results.push({ id: Number(a.id), ...(await undoEdgeProposal(engine, Number(a.id))) });
-      out(results, `${results.filter(r => r.status === 'undone').length} applied proposal(s) undone.`);
-      return;
-    }
     const result = sub === 'accept' ? await applyEdgeProposal(engine, id) : sub === 'reject' ? await rejectEdgeProposal(engine, id) : await undoEdgeProposal(engine, id);
     out({ id, ...result }, `#${id}: ${result.status}${result.reason ? ` — ${result.reason}` : ''}`);
     if (!['applied', 'rejected', 'undone'].includes(result.status)) setCliExitVerdict(1);
