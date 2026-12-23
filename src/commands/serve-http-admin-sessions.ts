@@ -26,9 +26,8 @@ export class SavedAdminSessions implements AdminSessions {
   private readonly ends = new Map<string, number>();
 
   /** `ownerCredential` is the hash of a credential the owner set. A new one ends every sign-in made with the old one. Null when the server makes its own at each start. */
-  constructor(opts: { port: number; folder?: string; ownerCredential: string | null }) {
-    const folder = opts.folder ?? serveDir();
-    this.path = join(folder, `admin-sessions-${opts.port}.json`);
+  constructor(opts: { port: number; home?: string; ownerCredential: string | null }) {
+    this.path = join(opts.home ? join(opts.home, '.gbrain', 'serve') : serveDir(), `admin-sessions-${opts.port}.json`);
     this.cookieName = `${SHARED_COOKIE}_${sha256(this.path).slice(0, 8)}`;
     this.signedInWith = opts.ownerCredential === null ? 'generated' : sha256(`sign-ins ${opts.ownerCredential}`);
     this.load();

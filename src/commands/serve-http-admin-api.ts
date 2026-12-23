@@ -5,7 +5,7 @@
  * first (test/serve-http-admin-route-guard.test.ts).
  */
 import express, { type Express, type Request, type RequestHandler, type Response } from 'express';
-import { createHash, randomBytes } from 'crypto';
+import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import { safeHexEqual } from '../core/timing-safe.ts';
 import { normalizeTokenScopes } from '../core/legacy-token-scope.ts';
@@ -16,6 +16,7 @@ import { lifetimeUsage, readMcpLogRetentionDays } from '../core/mcp-request-log-
 import { readMcpUsageCoverage } from '../core/mcp-usage.ts';
 import { VERSION } from '../version.ts';
 import { mountAdminApiKeys } from './serve-http-api-keys.ts';
+import { endAdminSession, startAdminSession, type AdminSessions } from './serve-http-admin-sessions.ts';
 import { mountAdminClients } from './serve-http-clients.ts';
 import { mountAdminRegistration } from './serve-http-registration.ts';
 import { parseAdminGrantRequest, grantHttpStatus, GRANT_TOKEN_IMPLICATIONS, mountAdminGrantDiscovery, mountAdminGrantEdits } from './serve-http-grants.ts';

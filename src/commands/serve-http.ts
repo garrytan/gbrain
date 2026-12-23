@@ -737,7 +737,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
     forcePrint: options.printAdminToken === true,
     isTty: process.stderr.isTTY === true,
   });
-  const adminSessions = new SavedAdminSessions({ port, ownerCredential: bootstrapFromEnv ? bootstrapHash : null, folder: options.usageGbrainHome && join(options.usageGbrainHome, '.gbrain', 'serve') });
+  const adminSessions = new SavedAdminSessions({ port, ownerCredential: bootstrapFromEnv ? bootstrapHash : null, home: options.usageGbrainHome });
 
   // SSE clients for live activity feed
   const sseClients = new Set<express.Response>();

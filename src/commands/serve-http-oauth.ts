@@ -20,6 +20,7 @@ import { mcpAdministrationGuidance } from '../mcp/capabilities.ts';
 import { AGENT_LABEL_HEADER } from '../core/persistence/attribution.ts';
 import { GBRAIN_CLIENT_HEADER } from '../mcp/result-rows.ts';
 import { VERSION } from '../version.ts';
+import { startAdminSession } from './serve-http-admin-sessions.ts';
 import type { ServeHttpContext } from './serve-http.ts';
 
 /**

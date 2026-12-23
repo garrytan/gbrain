@@ -53,6 +53,7 @@ import type {
   RelayHandoffSummary,
   RelayStore,
 } from '../mcp/relay-store.ts';
+import type { AdminSessions } from './serve-http-admin-sessions.ts';
 import type { ServeHttpContext } from './serve-http.ts';
 
 const QUERY_TOKEN_KEYS = new Set([
