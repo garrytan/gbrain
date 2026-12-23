@@ -42,7 +42,7 @@ export async function unlessNamed(engine: BrainEngine, named: unknown, op?: Para
   if (named) return undefined;
   const current = await currentSource(engine, op);
   if (op?.mutating === true && current.sourceId === ALL_SOURCES) {
-    throw opError('invalid_params', 'A mutation must target exactly one source.', 'Name it with --source <id>; writes never fan out across sources.');
+    throw opError('invalid_params', 'A mutation must target exactly one source.', 'Name it with --source, for example --source default; writes never fan out across sources.');
   }
   return current;
 }
