@@ -11,11 +11,11 @@ important: data-loss
 
 ### Removed
 - **`gbrain dream --phase consolidate`** refuses and says so. The step also wrote takes from facts; that stops too. Remove the command from your schedule. The settings `cycle.consolidate.enabled` and `cycle.consolidate.cluster_threshold` do nothing now.
-- Requests that an earlier version left waiting end without changing anything.
+- A `consolidate` request that an earlier version left waiting ends without changing anything. A note merge that was already waiting is still finished.
 
 ### What to do about earlier changes
 - **A note that disappeared:** `gbrain restore <slug>` brings it back within 72 hours. Its facts stay on the page they were moved to, so check that page.
-- **A fact that was ended:** `gbrain repair generations --kind consolidation --mode restore` lists them and reopens them after you agree. On a brain with coordinated writes it can't; save the fact again there.
+- **A fact that was ended** is still saved. `gbrain recall <page> --include-expired` shows it with its end date. If it's still true, save it again.
 - Notes, facts and takes that are already saved don't change with this version.
 
 Reported by @DaCal90 (#13897).

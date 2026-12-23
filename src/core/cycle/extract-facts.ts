@@ -1175,7 +1175,7 @@ export async function runExtractFacts(
       } else {
         // #2821: same fail-open contract, never silently.
         result.warnings.push(
-          `${slug}: embedding gateway unavailable — ${toInsert.length} fact(s) need embeddings (vector recall misses them until re-embedded)`,
+          `${slug}: embedding gateway unavailable — ${toInsert.length} fact(s) need embeddings (NULL embeddings: vector recall misses them until re-embedded)`,
         );
       }
     }

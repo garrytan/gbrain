@@ -80,9 +80,9 @@ is gone. Facts and takes it already wrote stay. `consolidated_at` and
 `consolidated_into` still name the take a fact became.
 
 To replace an old fact, say which one: `remember` with `replaces: "<fact_id>"` and
-`valid_from`. `gbrain repair generations --kind consolidation --mode restore`
-lists the groups whose facts an earlier version ended. It can reopen them on a
-brain without coordinated writes; on one with them, save the fact again.
+`valid_from`. A fact an earlier version ended is still saved:
+`gbrain recall <page> --include-expired` shows it with its end date. If it is
+still true, save it again.
 
 ## Production Extraction Data
 

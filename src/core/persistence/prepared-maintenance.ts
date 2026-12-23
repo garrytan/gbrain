@@ -739,6 +739,11 @@ export async function prepareMaintenanceMutation(engine: BrainEngine, row: Write
 }
 
 /** `clock` (#6278): the claim's phase clock, threaded to the page and adoption preparers' step boundaries. */
+/** A request an earlier version queued for the consolidate step, which is gone: it ends without writing. */
+async function endRemovedConsolidate(row: WriteRequest): Promise<PreparedMutation> {
+  return { observedRevision: String(row.intent!.expected_revision), noop: true, apply: async () => ({ status: 'skipped', reason: 'step_removed', noop: true }) };
+}
+
 async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, clock?: ClaimPhaseClock): Promise<PreparedMutation> {
   if (row.authority.remote) throw trustedCliRequired('Remote maintenance publication is not supported.');
   enterClaimStep(clock, 'maintenance_dispatch');
@@ -812,10 +817,7 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
   if (row.intent?.kind === 'managed_maintenance_merge_legacy_twin') return (await import('../repair/legacy-twins.ts')).prepareLegacyTwinMerge(engine, row, config);
   if (row.intent?.kind === 'managed_maintenance_resolve_origin_twin') return (await import('../repair/origin-twins.ts')).prepareOriginTwinResolve(engine, row, config);
   if (row.intent?.kind === 'managed_maintenance_fold_moved_page') return (await import('../repair/moved-pages.ts')).prepareMovedPageFold(engine, row, config);
-  // Queued by an earlier version; the consolidate step is gone, so it ends without writing.
-  if (row.intent?.kind === 'managed_maintenance_consolidate') {
-    return { observedRevision: String(row.intent.expected_revision), noop: true, apply: async () => ({ status: 'skipped', reason: 'step_removed', noop: true }) };
-  }
+  if (row.intent?.kind === 'managed_maintenance_consolidate') return endRemovedConsolidate(row);
   throw opError('invalid_params', 'Unsupported maintenance request.',
     `Request ${row.request_id} for ${row.slug} in ${row.source_id} carries a maintenance kind this gbrain version does not publish (likely queued by a newer release); nothing changed. Upgrade gbrain on the brain host, and read the receipt before submitting anything new.`,
     { fix: receiptFix(row) });
