@@ -64,6 +64,7 @@ export const DRY_RUN_PREVIEWS: Readonly<Record<string, readonly PreviewForm[]>> 
   engine: paths('swap'),
   enrich: ANY,
   episodes: paths('import'),
+  eval: paths('prune'),
   extract: [{ notPaths: ['status', 'benchmark'], not: ['--explain'] }],
   'extract-conversation-facts': ANY,
   facts: paths('relink', 'retry-dead'),

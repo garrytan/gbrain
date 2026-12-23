@@ -1,0 +1,4 @@
+---
+kind: action
+---
+A flag that limits a run is refused (exit 2, before anything runs) on every gbrain command that never read it: `--max-usd`, `--max-cost`, `--max-cost-usd`, `--budget-usd`, `--exclude`, `--check-only`, `--cost-estimate` and `--max-runtime`. Until now `gbrain sync --max-usd 1`, `gbrain autopilot --max-cost 1`, `gbrain upgrade --check-only` and others accepted the flag, ignored it and did the full run. If one of your scripts passes such a flag, it now stops with an error: remove the flag, because it never had an effect. `gbrain dream --max-usd` is refused as well, only `gbrain dream retriage` has that cap. `gbrain import --exclude <glob>` is now honored, so files it names are no longer imported. Pages that an earlier import created from such files stay until you delete them. Commands that read these flags, such as `gbrain embed --stale --max-usd`, `gbrain sync --exclude` and `gbrain self-upgrade --check-only`, work as before.

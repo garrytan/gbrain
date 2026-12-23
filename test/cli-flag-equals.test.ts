@@ -340,7 +340,7 @@ describe('#7619 split rules', () => {
       'src/commands/sync/operator.ts': ['sync status'],
       'src/commands/trust-claim.ts': ['trust claim-sources'],
       'src/core/bounded-listing-cli.ts': ['orphans', 'sources status', 'sync status'],
-      'src/core/consent.ts': ['book-mirror', 'decide enable', 'doctor', 'embed', 'features', 'jobs submit', 'migrate', 'reindex', 'reindex-code', 'reinit-pglite'],
+      'src/core/consent.ts': ['book-mirror', 'doctor', 'embed', 'features', 'jobs submit', 'migrate', 'reindex', 'reindex-code', 'reinit-pglite'],
       'src/core/stable-channel.ts': ['upgrade'],
       'src/eval/decide-eval-flags.ts': ['eval retrieval-quality'], // also eval brainbench (exempt) and eval longmemeval (own)
 

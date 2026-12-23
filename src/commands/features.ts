@@ -13,6 +13,9 @@ import { heartbeatPath } from './integrations.ts';
 import { VERSION } from '../version.ts';
 import { cliRenderContext, renderNotice, type Notice } from '../core/agent-output.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
+import { loadPricingOverrides } from '../core/budget/budget-tracker.ts';
+import { formatUsdAmount } from '../core/budget/format-usd.ts';
+import { embedCostCap, type EmbedCostCap } from '../core/embed-cost-cap.ts';
 import { embeddingsDisabled } from '../core/embedding-disabled.ts';
 import { recordWeek1FeatureSnapshot } from '../core/onboard/week1-snapshot.ts';
 
@@ -240,7 +243,7 @@ export async function pitchableFeatures(engine: BrainEngine): Promise<FeatureRec
 
 // --- Auto-fix ---
 
-async function executeAutoFix(rec: FeatureRecommendation, engine: BrainEngine): Promise<{ success: boolean; output: string }> {
+async function executeAutoFix(rec: FeatureRecommendation, engine: BrainEngine, costCap: EmbedCostCap | null): Promise<{ success: boolean; output: string }> {
   try {
     switch (rec.id) {
       case 'missing-embeddings':
@@ -252,7 +255,12 @@ async function executeAutoFix(rec: FeatureRecommendation, engine: BrainEngine): 
         // this function's catch reports as { success: false }.
         const { runEmbedCore } = await import('./embed.ts');
         const { assertEmbedNotStalled } = await import('../core/embed-stall.ts');
-        const result = await runEmbedCore(engine, { stale: true, singleFlight: true });
+        const embed = () => runEmbedCore(engine, { stale: true, singleFlight: true, ...(costCap ? { signal: costCap.signal } : {}) });
+        const capped = () => { const hit = costCap?.hit(); return hit ? { success: false, output: `Stopped at the approved ${formatUsdAmount(hit.cap)} cost cap after spending ${formatUsdAmount(hit.spent)}; embeddings already written are kept` } : null; };
+        let result: Awaited<ReturnType<typeof runEmbedCore>>;
+        try { result = costCap ? await costCap.metered(embed) : await embed(); } catch (e) { const stop = capped(); if (stop) return stop; throw e; }
+        const stop = capped();
+        if (stop) return stop;
         assertEmbedNotStalled(result);
         return { success: true, output: 'Stale embeddings refreshed' };
       }
@@ -302,12 +310,14 @@ export async function runFeatures(engine: BrainEngine, args: string[]) {
   // F7: the auto-fix suggestion is a coaching notice on every surface (it was
   // printed only on a terminal); --json carries it under `notices`.
   const autoFixNotice = autoFix ? null : featuresAutoFixNotice(pitchable);
+  let costCap: EmbedCostCap | null = null;
   if (autoFix && pitchable.some(r => r.auto_fixable && PAID_AUTO_FIX_IDS.has(r.id))) {
     const { requireEmbedBackfillConsent } = await import('../core/embed-consent.ts');
     const { isConsentRefusal, printConsentRefusal } = await import('../core/consent.ts');
     const { setCliExitVerdict } = await import('../core/cli-force-exit.ts');
     try {
-      await requireEmbedBackfillConsent(engine, { command: 'features', argv: ['gbrain', 'features', ...args.filter(a => a !== '--yes')], args, scope: {} });
+      const auth = await requireEmbedBackfillConsent(engine, { command: 'features', argv: ['gbrain', 'features', ...args.filter(a => a !== '--yes')], args, scope: {} });
+      if (auth?.cap_usd != null) costCap = embedCostCap(auth.cap_usd, auth.cap_source, await loadPricingOverrides(engine));
     } catch (e) {
       if (!isConsentRefusal(e)) throw e;
       setCliExitVerdict(printConsentRefusal(e, { json: jsonMode }));
@@ -319,7 +329,7 @@ export async function runFeatures(engine: BrainEngine, args: string[]) {
     if (autoFix) {
       const fixedIds = new Set<string>();
       for (const rec of pitchable.filter(r => r.auto_fixable)) {
-        fixResults[rec.id] = await executeAutoFix(rec, engine);
+        fixResults[rec.id] = await executeAutoFix(rec, engine, costCap);
         if (fixResults[rec.id]!.success) fixedIds.add(rec.id);
         offers.accepted[rec.id] = { at: new Date().toISOString().slice(0, 10), version: scan.version };
       }
@@ -361,7 +371,7 @@ export async function runFeatures(engine: BrainEngine, args: string[]) {
     console.log('Running auto-fix...');
     const fixedIds = new Set<string>();
     for (const rec of pitchable.filter(r => r.auto_fixable)) {
-      const result = await executeAutoFix(rec, engine);
+      const result = await executeAutoFix(rec, engine, costCap);
       console.log(`  ${result.success ? 'OK' : 'FAIL'}: ${rec.title} — ${result.output}`);
       if (result.success) fixedIds.add(rec.id);
       offers.accepted[rec.id] = { at: new Date().toISOString().slice(0, 10), version: scan.version };

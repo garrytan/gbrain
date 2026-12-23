@@ -26,8 +26,6 @@ export const EQUALS_READERS: Readonly<Record<string, readonly string[]>> = {
   'code-refs': ['--limit', '--lang', '--source'],
   // compile-context.ts:74 flagValue (parseCompileFlags :88-115).
   'compile-context': ['--target', '--budget', '--include', '--out', '--source'],
-  // core/consent.ts:123 parseConsentFlags via enableConsent (decide.ts:348, effects paid); decide reads no --max-* itself.
-  'decide enable': ['--max-usd', '--max-cost'],
   // doctor/budget.ts:68 --tier/--budget-ms/--priority; cli/commands/doctor.ts:27 --tier (thin client); --scope is split (parseDoctorScope reads both forms, #7624);
   // doctor/registry.ts:332 --only; check-resolvable.ts:120 --skills-dir via doctor.ts:460; core/consent.ts:130 --expect (remediate-consent.ts:133).
   doctor: ['--tier', '--budget-ms', '--only', '--skills-dir', '--expect', '--priority'],

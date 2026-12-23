@@ -542,6 +542,7 @@
     "gbrain import --allow-noncanonical-root",
     "gbrain import --calls",
     "gbrain import --convert-documents",
+    "gbrain import --exclude",
     "gbrain import --fresh",
     "gbrain import --include-gitignored",
     "gbrain import --json",

@@ -771,10 +771,11 @@ export async function runDream(
   // retriage's flags into `dream`, so the pre-dispatch validator accepts
   // `gbrain dream --reconcile-queue` — but without the `retriage` positional,
   // parseArgs would ignore the flag and silently run the full (paid, writing)
-  // maintenance cycle instead of the reconciliation the user asked for.
+  // maintenance cycle instead of the reconciliation the user asked for. The
+  // limits are here for the same reason: the cycle has no per-run cap (#13431).
   {
-    const RETRIAGE_ONLY_FLAGS = ['--reconcile-queue', '--cancel-unmatched', '--audit-rejects'];
-    const stray = args.find(a => RETRIAGE_ONLY_FLAGS.includes(a));
+    const RETRIAGE_ONLY_FLAGS = ['--reconcile-queue', '--cancel-unmatched', '--audit-rejects', '--max-usd', '--limit', '--since', '--threshold'];
+    const stray = args.find(a => RETRIAGE_ONLY_FLAGS.includes(a.split('=', 1)[0]!))?.split('=', 1)[0];
     if (stray) {
       setCliExitVerdict(writeCliRefusal(usageError(
         `gbrain dream: ${stray} belongs to the 'retriage' subcommand — ` +
