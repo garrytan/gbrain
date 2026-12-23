@@ -508,9 +508,8 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
   // #5409: a read-only mirror's checkout belongs to its Git remote; nothing is written or removed there.
   if (await sourceMirrorReadOnly(engine, row.source_id)) return undefined;
   if (snapshot && !snapshot.page.source_path && await isMirrorOnlyPage(engine, row.source_id, row.slug)) return undefined;
-  // #5254: a page written while its source was unbound stays database-only in
-  // every state (live, tombstone, restore, revert, delete, purge); any file at
-  // its derived path is not its canonical file and is neither written nor removed.
+  // #5254: a page written while its source was unbound stays database-only in every state (live, tombstone, restore, revert,
+  // delete, purge); any file at its derived path is not its canonical file and is neither written nor removed.
   if (snapshot && !snapshot.page.source_path && await isUnboundSourcePage(engine, row.source_id, row.slug)) return undefined;
   // #6948: a page that gave its file up to a duplicate it was merged into never writes or removes a file again (restore,
   // edit, purge); any file at its slug path is another page's.
@@ -601,13 +600,11 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
   const withheld = !snapshot?.page.source_path && (Boolean(snapshot?.page.withheld_source_path) || (!before && !!snapshot && !snapshot.page.source_uri
     && isPrivacyClass((await engine.executeRaw<{ reason: string | null }>('SELECT database_only_reason AS reason FROM pages WHERE id=$1', [snapshot.page.id]))[0]?.reason)));
   if (!before && snapshot && !snapshot.page.deleted_at && !options.allowMissing && !withheld) {
-    // A declared db_only page has no canonical file by design and publishes to
-    // the database only. gbrain.yml is consulted only here, where the write
-    // would otherwise refuse, so an invalid config can only change the refusal.
-    // Derive-phase output (atoms/, concepts/, ...) is database-only by design and
-    // deliberately never declared in gbrain.yml. A page there that never recorded a
-    // canonical file publishes to the database only; a recorded file that went
-    // missing still refuses below.
+    // A declared db_only page has no canonical file by design and publishes to the database only. gbrain.yml is consulted
+    // only here, where the write would otherwise refuse, so an invalid config can only change the refusal. Derive-phase
+    // output (atoms/, concepts/, ...) is database-only by design and deliberately never declared in gbrain.yml. A page there
+    // that never recorded a canonical file publishes to the database only; a recorded file that went missing still refuses
+    // below.
     if (publishesDatabaseOnly(root, row.slug, snapshot)) return undefined;
     if (options.deleting === true && content === null && !snapshot.page.source_path && !capturedPath) return undefined;
     // G2: on a strict source a removal Git already holds (a replay after the door commit landed) completes in the database;
