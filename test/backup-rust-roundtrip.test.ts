@@ -13,14 +13,15 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import * as installState from '../src/core/agent-install/state.ts';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
-import { verifyStoreDir } from '../src/core/rust-engine/store.ts';
+import { openRustStore, verifyStoreDir } from '../src/core/rust-engine/store.ts';
 import { hashFile, readBackupManifest } from '../src/core/backup/archive.ts';
 import { createBackup as create, readMirrorForRestore, restoreBackup as restore, type RustBackupResult, type RustRestoreResult } from '../src/core/backup/rust-snapshot.ts';
 import { PURGE_LAST_FILE, PURGE_MIRROR_FILE, purgeReplayExitCode, type PurgeReplayResult } from '../src/core/belief/purge-mirror.ts';
+import { appendPurgeWithdrawn, readPurgeRecord } from '../src/core/belief/purge-record.ts';
 import { brainDir, forgeArchive, liveAuthority, makeHome, queueWrite, seedBrain, QUEUED_REQUEST, WRITER } from './helpers/rust-backup-fixture.ts';
 
 const TARGET = detectAddonTarget();
@@ -416,7 +417,7 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
       test('an intent that never committed publishes, named unverified, as PGLite does', async () => {
         const { archive } = await withMirror(s => [intent(PURGE, s)]);
         const into = fresh('restored');
-        const result = await restoreBackup({ archive, into, addon }) as { purge_replay: { state: string; replays: Array<{ request: string }> }; reconnect_required: string[] };
+        const result = await restoreBackup({ archive, into, addon, confirmRecord: async () => true }) as { purge_replay: { state: string; replays: Array<{ request: string }> }; reconnect_required: string[] };
         expect(result.purge_replay).toMatchObject({ state: 'unverified', replays: [{ request: PURGE }] });
         expect(result.reconnect_required.join('\n')).toContain('never confirmed committed');
       });
@@ -428,13 +429,34 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
         const result = await restoreBackup({ archive: gone.archive, into: fresh('restored'), addon }) as { purge_replay: { state: string } };
         expect(result.purge_replay.state).toBe('unavailable');
         const other = await withMirror(s => [{ ...intent(PURGE, s), source_incarnation: '00000000-0000-4000-8000-000000000000' }, { kind: 'committed', request: PURGE }]);
-        expect((await restoreBackup({ archive: other.archive, into: fresh('restored'), addon }) as { purge_replay: { state: string } }).purge_replay.state).toBe('none');
+        expect((await restoreBackup({ archive: other.archive, into: fresh('restored'), addon, confirmRecord: async () => true }) as { purge_replay: { state: string } }).purge_replay.state).toBe('none');
+      });
+      test('nothing is published while a record that names a purge may be an older copy, until the owner says it is not', async () => {
+        const { archive } = await withMirror(s => [{ ...intent(PURGE, s), source_incarnation: '00000000-0000-4000-8000-000000000000' }, { kind: 'committed', request: PURGE }]);
+        const { into, error } = await refusal(archive);
+        expect(error).toMatchObject({ code: 'restore_step_unsupported', reason: 'purge_record_open' });
+        expect(existsSync(join(into, '.gbrain'))).toBe(false);
+        const { purge_replay } = await restoreBackup({ archive, into: fresh('restored'), addon, confirmRecord: async () => true }) as { purge_replay: PurgeReplayResult };
+        expect(purge_replay).toMatchObject({ state: 'none', record_confirmed: true });
+      });
+      test('nothing is published without the record while the archived store itself holds a purge', async () => {
+        const root = fresh('home'); makeHome(root); await seedBrain(addon, root);
+        const store = await openRustStore(addon, join(root, '.gbrain', 'brain.rust'));
+        try { await store.brain.insertFactPurge({ sourceId: 'default', visibility: 'world', subject: '*', factHash: 'h', requestId: PURGE }); } finally { await store.close(); }
+        const archive = `${root}.gbrain-backup`;
+        await forgeArchive(addon, root, archive);
+        rmSync(join(root, '.gbrain', PURGE_MIRROR_FILE), { force: true });
+        const { into, error } = await refusal(archive);
+        expect(error).toMatchObject({ code: 'restore_step_unsupported', reason: 'purge_record_open' });
+        expect(existsSync(join(into, '.gbrain'))).toBe(false);
+        const { purge_replay } = await restoreBackup({ archive, into: fresh('restored'), addon, confirmRecord: async () => true }) as { purge_replay: PurgeReplayResult };
+        expect(purge_replay.record_confirmed).toBe(true);
       });
       test('a record that lost its last purge restores as incomplete and names it; with no record and no sign of one, the restore warns', async () => {
         const named = async (last: string | null) => {
           const { root, archive } = await withMirror(() => null), into = fresh('restored');
           if (last) writeFileSync(join(root, '.gbrain', PURGE_LAST_FILE), marker([last]));
-          const { purge_replay, reconnect_required } = await restoreBackup({ archive, into, addon }) as { purge_replay: PurgeReplayResult; reconnect_required: string[] };
+          const { purge_replay, reconnect_required } = await restoreBackup({ archive, into, addon, confirmRecord: async () => true }) as { purge_replay: PurgeReplayResult; reconnect_required: string[] };
           expect(JSON.parse(readFileSync(join(into, '.gbrain', PURGE_LAST_FILE), 'utf8')).request).toBeNull();
           return { purge_replay, exit: purgeReplayExitCode(purge_replay), said: reconnect_required.join('\n') };
         };
@@ -471,6 +493,26 @@ describe('the purge mirror a Rust restore reads', () => {
     const read = readMirrorForRestore(mirror([intent('r1'), committed('r1'), intent('r2')]));
     expect(read.state).toBe('ok');
     expect(read.state === 'ok' && read.lines.map(l => `${l.kind}:${l.request}`)).toEqual(['intent:r1', 'committed:r1', 'intent:r2']);
+  });
+
+  test('a purge the owner withdrew is not there to check', () => {
+    const path = mirror([intent('r1'), committed('r1'), intent('r2'), committed('r2')]);
+    expect(appendPurgeWithdrawn('r1', dirname(path))).toBe(true);
+    const read = readMirrorForRestore(path);
+    expect(read.state === 'ok' && read.lines.map(l => `${l.kind}:${l.request}`)).toEqual(['intent:r2', 'committed:r2']);
+  });
+
+  test('a damaged mark never takes out the purge it names', () => {
+    const purges = [intent('r1'), committed('r1'), intent('r2'), committed('r2')], path = mirror(purges);
+    appendPurgeWithdrawn('r1', dirname(path));
+    const mark = readFileSync(path, 'utf8').trimEnd().split('\n').at(-1)!;
+    for (const damaged of [mark.replace('"r1"', '"r2"'), mark.replace(/,"sum":"[^"]*"/, '')]) {
+      expect(damaged).not.toBe(mark);
+      const at = mirror([...purges, damaged]);
+      expect(readMirrorForRestore(at)).toEqual({ state: 'corrupt' });
+      const read = readPurgeRecord(at);
+      expect([read.lines.length, read.withdrawn, read.damaged.at(-1)?.line]).toEqual([4, undefined, 5]);
+    }
   });
 
   test('an absent mirror is "no purges" under a root that has a config, and "unavailable" when the root is gone', () => {

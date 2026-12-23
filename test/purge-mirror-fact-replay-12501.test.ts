@@ -1152,6 +1152,9 @@ describe('issue #12501: fact-purge replay chunks & request intent redaction (PGL
   }, 300_000);
 });
 
+/** The owner at a terminal, who says that the record lacks no later purge. */
+const owner = { interactive: () => true, ask: async () => 'no later purge' };
+
 for (const engineCase of testBackends().map(beliefEngineCase)) {
   if (engineCase.name !== 'postgres') continue;
 
@@ -1186,7 +1189,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           const afterDry = await countTokenAcrossStores(viaMirror!, SECRET_TOKEN);
 
           // Apply via purge mirror
-          const applied = await replayPurgesCli(viaMirror!, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply']);
+          const applied = await replayPurgesCli(viaMirror!, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply'], owner);
           const afterApply = await countTokenAcrossStores(viaMirror!, SECRET_TOKEN);
           const sealMirror = await pageSealState(viaMirror!, b.sourceId, slug);
           const mirrorBrain: BeliefBrain = { ...b, engine: viaMirror!, ctx: { ...b.ctx, engine: viaMirror! } };
@@ -1194,7 +1197,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           const keptSearch = await searchSlugs(mirrorBrain, KEPT_TOKEN);
 
           // Second --apply must be cleanly idempotent
-          const secondApply = await replayPurgesCli(viaMirror!, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply']);
+          const secondApply = await replayPurgesCli(viaMirror!, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply'], owner);
           const afterSecond = await countTokenAcrossStores(viaMirror!, SECRET_TOKEN);
 
           // Apply via pre-restore database
@@ -1266,7 +1269,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           url.pathname = `/${clone}`;
           await restored.connect({ database_url: url.toString(), poolSize: 2 });
 
-          const applied = await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply']);
+          const applied = await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply'], owner);
           const afterApply = await countTokenAcrossStores(restored, SEG_SECRET_TOKEN);
           const seal = await pageSealState(restored, b.sourceId, slug);
           const restoredBrain: BeliefBrain = { ...b, engine: restored, ctx: { ...b.ctx, engine: restored } };
@@ -1318,7 +1321,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           __setPurgeReplayFaultForTests('incomplete_census');
           let threw: string | null = null;
           try {
-            await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply']);
+            await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply'], owner);
           } catch (error) {
             threw = (error as { code?: string }).code ?? String(error);
           } finally {
@@ -1368,7 +1371,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           let sealBeforeRecovery = false;
           try {
             try {
-              await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply']);
+              await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply'], owner);
             } catch (error) {
               firstThrew = (error as { code?: string }).code ?? String(error);
             }
@@ -1381,7 +1384,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
             sealBeforeRecovery = (await pageSealState(restored, b.sourceId, slug)).sealed;
 
             try {
-              await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply']);
+              await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply'], owner);
             } catch (error) {
               secondThrew = (error as { code?: string }).code ?? String(error);
             }
@@ -1391,7 +1394,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           }
 
           await restored.executeRaw('DELETE FROM page_projection_jobs');
-          const recovered = await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply']);
+          const recovered = await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply'], owner);
           const statesAfterRecovery = (await readRestorePurgeReplay(restored)).map(x => x.purge_replay);
           const pendingAfterRecovery = (await readPendingPurgeReplays(restored)).map(x => x.source_id);
           const doctorAfterRaw = await beliefLedgerEntry.run({ engine: restored, tier: 'fast', doFix: false, dryRun: false } as unknown as DoctorContext);
@@ -1549,7 +1552,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
 
           let blockedCode: string | null = null;
           try {
-            await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply']);
+            await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply'], owner);
           } catch (error) {
             blockedCode = (error as { code?: string }).code ?? String(error);
           }
@@ -1559,7 +1562,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
             await declarePersistenceProtocol(tx);
             await tx.executeRaw("UPDATE persistence_requests SET state = 'cancelled' WHERE request_id = $1::uuid", [carryingPendingId]);
           });
-          const applied = await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply']);
+          const applied = await replayPurgesCli(restored, ['replay-purges', '--archived-at', archivedAt, '--purge-mirror', purgeMirrorPath(), '--apply'], owner);
           const afterApply = await countTokenAcrossStores(restored, SECRET_TOKEN);
           const [unrelatedRow] = await restored.executeRaw<{ state: string; has_intent: boolean }>(
             'SELECT state, intent IS NOT NULL AS has_intent FROM persistence_requests WHERE request_id = $1::uuid',

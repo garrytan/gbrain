@@ -214,7 +214,7 @@ for (const kind of testBackends()) {
         const lines = record.trimEnd().split('\n');
         if (name === 'damaged') lines[own] = lines[own]!.slice(0, lines[own]!.indexOf('"source_id"'));
         if (name !== 'missing') writeFileSync(join(at, PURGE_MIRROR_FILE), `${lines.join('\n')}\n`);
-        const read = readPurgeRecord(join(at, PURGE_MIRROR_FILE)), replay = await replayPurges(restored, { lines: read.lines, record: read, archivedAt, apply: true });
+        const read = readPurgeRecord(join(at, PURGE_MIRROR_FILE)), replay = await replayPurges(restored, { lines: read.lines, record: read, archivedAt, apply: true, confirmed: name === 'whole' });
         const found = { name, state: replay.state, exit: purgeReplayExitCode(replay), pages: (await restored.executeRaw('SELECT 1 FROM pages WHERE slug=$1', [slug])).length, facts: (await factIds(restored, fact)).length, search: (await restored.searchKeyword('LEDGERROOM', { sourceId: 'default' })).length > 0 };
         if (name === 'whole') {
           expect(found).toEqual({ name, state: 'complete', exit: 0, pages: 0, facts: 0, search: false });
@@ -446,9 +446,9 @@ describe('the purge record on disk', () => {
     });
     return { archive, ids };
   };
-  /** Restores without the original database, unless `beside`: then the restore can compare it with the record. */
-  const restore = async (fb: FileBeliefBrain, archive: string, beside = false) => {
-    const into = join(fb.home, `restored-${randomUUID()}`), run = () => restorePgliteBackup({ archive, into });
+  /** Restores without the original database, unless `beside`: then the restore can compare it with the record. `sure`: the owner says that no later purge was made. */
+  const restore = async (fb: FileBeliefBrain, archive: string, beside = false, sure = false) => {
+    const into = join(fb.home, `restored-${randomUUID()}`), run = () => restorePgliteBackup({ archive, into, confirmRecord: async () => sure });
     const { purge_replay: replay, reconnect_required } = await (beside ? run() : withoutOriginal(fb.home, run));
     const { brain, close } = await openFileBeliefBrain(join(into, '.gbrain', 'brain.pglite'), source, join(into, 'content'));
     try {
@@ -511,11 +511,11 @@ describe('the purge record on disk', () => {
       await fb.open(async b => { await purge(b.engine, ids[1]!, source); });
       expect(await restore(fb, archive)).toMatchObject({ exit: 19, replay: { state: 'incomplete', record: { lost_requests: [JSON.parse(whole.split('\n')[2]!).request_id] } }, facts: [], pages: 1 });
       // A restored brain that purged nothing since does not mistake the purges in its backup for lost ones.
-      const again = async (second: string) => {
-        const first = await restore(fb, archive);
+      const again = async (second: string, sure = false) => {
+        const first = await restore(fb, archive, false, sure);
         expect(existsSync(join(first.into, '.gbrain', PURGE_MIRROR_FILE))).toBe(false);
         await createPgliteBackup({ root: first.into, output: second });
-        return { first, then: await restore(fb, second) };
+        return { first, then: await restore(fb, second, false, sure) };
       };
       // The file that counts the purges still knows the last one, so this restore closes every source, and a backup of it stays closed.
       writeFileSync(mirrorOf(fb), whole);
@@ -523,7 +523,7 @@ describe('the purge record on disk', () => {
       expect(closed.first).toMatchObject({ exit: 19, replay: { state: 'incomplete' } });
       expect(closed.then).toMatchObject({ exit: 19, replay: { replays: [], closed_sources: ['default', source] }, facts: [ids[1]!], pages: 0 });
       writeFileSync(marker, counted);
-      const { first, then } = await again(join(fb.home, 'second.gbrain-backup'));
+      const { first, then } = await again(join(fb.home, 'second.gbrain-backup'), true);
       expect(first).toMatchObject({ exit: 0, replay: { state: 'complete' } });
       expect(first.replay.closed_sources).toBeUndefined();
       expect(then).toMatchObject({ exit: 0, replay: { state: 'none' }, facts: [ids[1]!], pages: 0 });
@@ -541,7 +541,7 @@ describe('the purge record on disk', () => {
         return `${ran.stdout}\n${ran.stderr}`;
       };
       const printed = (said: string, pattern: RegExp) => { const found = pattern.exec(said)?.[0]; expect({ pattern: String(pattern), found: !!found, said: found ? '' : said }).toEqual({ pattern: String(pattern), found: true, said: '' }); return found!; };
-      expect({ state: open.replay.state, facts: open.facts, pages: open.pages }).toEqual({ state: 'unverified', facts: ids, pages: 1 });
+      expect({ state: open.replay.state, facts: open.facts, pages: open.pages }).toEqual({ state: 'incomplete', facts: ids, pages: 1 });
       const copy = await openFileBeliefBrain(join(open.into, '.gbrain', 'brain.pglite'), source, join(open.into, 'content'));
       try { await copy.brain.put('notes/copy', page('notes/copy', gone)); } finally { await copy.close(); }
       run(printed(run(printed(open.said, /gbrain delete \S+ --source \S+ --purge --dry-run/), [0]), /gbrain delete \S+ --purge --source-id \S+ --expected-revision [\w-]+/), [19]);

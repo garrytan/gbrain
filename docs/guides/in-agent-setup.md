@@ -380,7 +380,9 @@ first reconnect line says so, and the receipt may still read `restoring`. The br
 is complete and was not rolled back (no failed receipt is written), so verify the
 root before use. A purge mirror that cannot be read (a permission or I/O error, not a
 missing file) or is malformed refuses the restore as `purge_mirror_unreadable`, and
-nothing is published.
+nothing is published. When the purge record or the backup knows of any purge, the
+restore stops too (`purge_record_open`, exit 3), because the record may be an older
+copy: run the restore at a terminal, where it asks you once.
 
 Read the reconnect inventory, restore excluded credentials using the platform's
 secure entry mechanism, and explicitly reattach external sources. Re-run the

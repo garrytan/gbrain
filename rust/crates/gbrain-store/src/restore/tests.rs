@@ -221,8 +221,12 @@ fn a_purge_the_ledgers_lack_is_named_and_one_they_hold_is_not() {
         .restore_census(&[PURGE.to_uppercase(), absent.into()])
         .unwrap();
     assert_eq!(
-        (census.purges_present, census.purges_missing),
-        (vec![PURGE.to_string()], vec![absent.to_string()])
+        (
+            census.purges_present,
+            census.purges_missing,
+            census.has_purges
+        ),
+        (vec![PURGE.to_string()], vec![absent.to_string()], true)
     );
     assert_eq!(
         census

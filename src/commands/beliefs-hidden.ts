@@ -21,7 +21,7 @@ function describe(item: Undecided): string {
   if (item.kind === 'entry') return item.pages.length ? `${item.pages.join(', ')} ${item.pages.length === 1 ? 'has an entry' : 'have entries'} that ${item.pages.length === 1 ? 'names' : 'name'} a purged fact (${item.ids.join(', ')})` : `an entry that named a purged fact (${item.ids.join(', ')}) is no longer there. If you did not take it off, its words may stand on another page now`;
   if (item.kind === 'page') return item.gone ? `page ${item.slug} is no longer there. If you did not delete it, its words may stand on another page now` : `page ${item.slug} may be the one you purged: that purge may not have finished, or this is another page`;
   if (!item.backup) return 'GBrain cannot read what a restore noted here, so something you purged may be back. It cannot say what or where';
-  return `the record of purges was damaged or incomplete when the backup of ${item.backup} was restored, so something you purged after it may be back. GBrain cannot say what or where`;
+  return `GBrain could not be sure to have every purge when the backup of ${item.backup} was restored, so something you purged after it may be back. GBrain cannot say what or where`;
 }
 /** The command that deletes just this item. A take has only its place for a name, so the command also carries the page's revision. */
 const commandOf = (item: Undecided, revision?: string): string[] | null => item.kind === 'fact' && !item.gone ? ['gbrain', 'forget', String(item.id), '--purge', '--dry-run', '--source', item.source_id]

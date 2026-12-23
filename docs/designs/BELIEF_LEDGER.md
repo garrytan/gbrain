@@ -894,7 +894,11 @@ id, recorded time), so reading them leaks nothing.
    at least its intent line. Restore reads that mirror under
    `metadata.original_root`, which restore records, or a copy the operator
    names. On Postgres, the replay reads the events from the pre-restore
-   database itself, which is complete by construction.
+   database itself, which is complete by construction, or from a mirror
+   together with that database when the config beside the mirror names it.
+   `gbrain pages unpurge` appends a second `committed` line with
+   `withdrawn: true` after its commit, and a replay skips that purge. An
+   earlier version reads the line as an ordinary one and applies the purge.
 2. Inside restore's existing transaction, before the root is published, it
    replays them in recorded order for the matching source incarnation: it
    writes the tombstone rows, finds the restored fact, take or page rows by

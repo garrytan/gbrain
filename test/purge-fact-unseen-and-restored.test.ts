@@ -457,7 +457,7 @@ test('a real PGLite backup file from before a Git rename and sync, restored afte
       await purge(b.engine, id, source);
     });
     const restore = async (name: string, check: (result: Awaited<ReturnType<typeof restorePgliteBackup>>, engine: BrainEngine) => Promise<void>) => {
-      const into = join(fb.home, name), result = await withoutOriginal(fb.home, () => restorePgliteBackup({ archive, into }));
+      const into = join(fb.home, name), result = await withoutOriginal(fb.home, () => restorePgliteBackup({ archive, into, confirmRecord: async () => true }));
       const { brain, close } = await openFileBeliefBrain(join(into, '.gbrain', 'brain.pglite'), source, join(into, 'content'));
       try { await check(result, brain.engine); } finally { await close(); }
     };
@@ -491,7 +491,7 @@ test('a real PGLite backup file: a purged page that states no fact is replayed a
     expect({ state: done.purge_replay.state, exit: purgeReplayExitCode(done.purge_replay), notes: purgeReplayNotes(done.purge_replay) }).toEqual({ state: 'complete', exit: 0, notes: [] });
     const mirrorFile = join(fb.home, '.gbrain', PURGE_MIRROR_FILE), lines = readFileSync(mirrorFile, 'utf8').trimEnd().split('\n');
     writeFileSync(mirrorFile, `${lines.filter(l => JSON.parse(l).kind === 'intent').join('\n')}\n`, { mode: 0o600 });
-    const into = join(fb.home, 'unproven'), open = await withoutOriginal(fb.home, () => restorePgliteBackup({ archive, into }));
+    const into = join(fb.home, 'unproven'), open = await withoutOriginal(fb.home, () => restorePgliteBackup({ archive, into, confirmRecord: async () => true }));
     expect({ state: open.purge_replay.state, exit: purgeReplayExitCode(open.purge_replay) }).toEqual({ state: 'unverified', exit: 19 });
     const command = /run gbrain (delete .* --dry-run) and then the command it prints\./.exec(open.reconnect_required.join('\n'))![1]!.split(' ');
     const child = { ...process.env, HOME: into, GBRAIN_HOME: into };

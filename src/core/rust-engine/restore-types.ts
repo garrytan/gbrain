@@ -36,6 +36,8 @@ export interface RestoreCensus {
   settings: Array<{ key: string; value: string }>;
   purges_present: string[];
   purges_missing: string[];
+  /** Whether the store records any purge; absent from an addon that does not say. */
+  has_purges?: boolean;
   /** Records of a kind this build's restore has not classified (for example `jobs 0x2b`). */
   unclassified: string[];
   blockers: Array<{ reason: RestoreBlockerReason; count: number; /** What `unclassified_state` found, by name when known (for example `access tokens (jobs 0x2b)`), or the ids `archived_authority` found. */ detail?: string }>;
