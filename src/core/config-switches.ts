@@ -42,6 +42,11 @@ export function onOffWord(raw: unknown): boolean | undefined {
 const plain = (...keys: string[]): Record<string, ConfigSwitch> => Object.fromEntries(keys.map(key => [key, {}]));
 const paid = (costs: string, more: Omit<ConfigSwitch, 'costs'> = {}): ConfigSwitch => ({ costs, ...more });
 
+/** Listed for `config set` and doctor only; core/search/private-visibility.ts is the one place that reads it. */
+const REMOTE_PRIVACY: ReadonlyArray<readonly [string, ConfigSwitch]> = [
+  ['search.remote_private_pages', { stored_on: ['visible', 'true', '1'], spelling: ['visible', 'private'] }],
+];
+
 export const CONFIG_SWITCHES: Readonly<Record<string, ConfigSwitch>> = {
   // Paid work, on unless turned off.
   'autopilot.auto_drain.enabled': paid('autopilot pays your chat model to extract atoms from new pages, up to its daily cap'),
@@ -84,7 +89,7 @@ export const CONFIG_SWITCHES: Readonly<Record<string, ConfigSwitch>> = {
   // Opens access, or changes something the person did not name: a stored word that did nothing keeps doing nothing.
   'access.owner_reads_restricted': { stored_on: ['1'], spelling: ['1', '0'] },
   'access.members_read_lineage': { stored_on: ['1'], spelling: ['1', '0'] },
-  'search.remote_private_pages': { stored_on: ['visible', 'true', '1'], spelling: ['visible', 'private'] },
+  ...Object.fromEntries(REMOTE_PRIVACY),
   'mcp.publish_skills': TRUE_ONLY, 'mcp.publish_advisor': TRUE_ONLY, 'mcp.publish_episodes': TRUE_ONLY, 'mcp.publish_memory_settings': TRUE_ONLY,
   'apple_contacts.destructive_writes': { stored_on: ['on'], any_case: true, spelling: ['on', 'off'] },
   'apple_contacts.enrich.create_cards': { stored_on: ['true', 'on'], any_case: true },
