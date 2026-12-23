@@ -12,7 +12,7 @@ import { getWorktreeBinding } from './ownership.ts';
 import { holdingHome, refuseUnheldFact } from '../facts/held-fact-move.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { wholeBodySnapshot } from './segmented-apply.ts';
-import { assertFactNotWithdrawn, decideSingleFact, factWithdrawnRefusal, type FactCandidate, type SingleFactIntent } from '../facts/single-prepare.ts';
+import { assertFactNotWithdrawn, decideSingleFact, extractedDecision, factWithdrawnRefusal, type FactCandidate, type SingleFactIntent } from '../facts/single-prepare.ts';
 import { supersededValidUntil } from '../facts/supersede-interval.ts';
 import { assertFactNotPurged, isFactWithdrawn } from '../facts/withdrawal.ts';
 import { samePageRewording, warnSamePageShadow } from '../facts/same-page-shadow.ts';
@@ -283,6 +283,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   let dedupVetoed = 0;
   const dedupVetoMode = await readDedupVetoMode(engine);
   const dropOnly = p.supersede !== true;
+  const own = p.extracted ? extractedDecision(p.extracted) : {};
   const hasOriginalSubjects = facts.some(item => item.originalSubject && item.originalSubject !== item.fact.entity_slug);
   const canReadPrivatePrepare = hasOriginalSubjects ? await canReadManagedOriginalPrivate(engine, row.authority) : false;
   const lockKeys = { keys: additionalPageKeys, seen: new Set(additionalPageKeys.map(key => `${key.sourceId}\0${key.slug}`)) };
@@ -296,12 +297,12 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
       && (!entries[i].originalDuplicate || entries[i].originalSubject === originalSubject));
     if (earlier !== undefined) { entries.push({ fact, originalSubject, duplicateId: null, duplicateOf: earlier }); continue; }
     seen.set(key, [...(seen.get(key) ?? []), entries.length]);
-    const decision = await decideSingleFact(engine, row.source_id, fact, dedupEmbedding(fact), fact.embedding_model, fact.source, { dropOnly, dedupVetoMode, onVeto: () => { dedupVetoed++; } });
+    const decision = await decideSingleFact(engine, row.source_id, fact, dedupEmbedding(fact), fact.embedding_model, fact.source, { dropOnly, dedupVetoMode, ...own, onVeto: () => { dedupVetoed++; } });
     const originalDuplicateId = decision.candidate ? null
       : await checkManagedOriginalDuplicate(engine, row, fact, originalSubject, { canReadPrivate: canReadPrivatePrepare, dedupVetoMode, onVeto: () => { dedupVetoed++; }, restrictedCache, lockKeys });
     const shadow = decision.candidate || originalDuplicateId !== null ? null : await samePageRewording(engine, row.source_id, fact, dedupEmbedding(fact), { vetoMode: dedupVetoMode });
     if (shadow) { wouldDedupSamePage++; warnSamePageShadow(fact.source_session ?? null, shadow.id, shadow.score); }
-    const supersedes = p.supersede === true && decision.status === 'superseded' ? decision.candidate! : undefined;
+    const supersedes = (p.supersede === true || p.extracted && decision.candidate?.id === p.extracted.updates) && decision.status === 'superseded' ? decision.candidate! : undefined;
     if (decision.candidate && !supersedes) { entries.push({ fact, originalSubject, duplicateId: decision.candidate.id }); continue; }
     if (originalDuplicateId !== null) { entries.push({ fact, originalSubject, duplicateId: originalDuplicateId, originalDuplicate: true }); continue; }
     const gate = taint ? decideFactWrite(fact, { sourceId: row.source_id, slug: row.slug, pageId: row.page_id, payload: { ...fact, embedding: null },
@@ -370,7 +371,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
           throw refusal;
         }
         if (entry.duplicateOf !== undefined) continue;
-        const current = await decideSingleFact(tx, row.source_id, entry.fact, dedupEmbedding(entry.fact), entry.fact.embedding_model, entry.fact.source, { dropOnly, dedupVetoMode: validateVetoMode });
+        const current = await decideSingleFact(tx, row.source_id, entry.fact, dedupEmbedding(entry.fact), entry.fact.embedding_model, entry.fact.source, { dropOnly, dedupVetoMode: validateVetoMode, ...own });
         const currentMatchId = current.candidate?.id
           ?? await checkManagedOriginalDuplicate(tx, row, entry.fact, entry.originalSubject, { canReadPrivate: canReadPrivateValidate, dedupVetoMode: validateVetoMode });
         if (currentMatchId !== (entry.duplicateId ?? entry.supersedes?.id ?? null)) throw factsRefusal('revision_conflict', FACTS_DEDUP_CHANGED_MESSAGE, row,

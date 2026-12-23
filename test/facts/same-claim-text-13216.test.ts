@@ -304,30 +304,60 @@ for (const backend of testBackends()) describe(`#13216 a saved fact is never mer
 
   // A promise gbrain reads in an email took the place of the closest saved one: the invoice for April ended the one for March.
   const PROMISES = ['Pay Acme Example the invoice for March 2026.', 'Pay Acme Example the invoice for April 2026.', 'Pay Acme Example the invoice for April 2026.'];
-  const readEmails = async (brain: BrainEngine, sourceId: string, put: (slug: string, content: string) => Promise<unknown>) => {
+  type Brain = { engine: BrainEngine; sourceId: string; put: (slug: string, content: string) => Promise<unknown> };
+  async function readEmail({ engine: brain, sourceId, put }: Brain, thread: number, text: string, quote = text, body = quote) {
     configureGateway({ embedding_model: MODEL, embedding_dimensions: DIMS, env: { OPENAI_API_KEY: 'test-key', ANTHROPIC_API_KEY: 'test-key' } });
-    for (const [i, text] of PROMISES.entries()) {
-      const slug = `emails/invoice-${i}`;
-      await put(slug, `---\ntype: email\ntitle: Invoice ${i}\nthread_id: thread-${i}\ndate: 2026-08-20T10:00:00Z\n---\n\nFrom: billing@acme-example.com\n\n${text}\n`);
-      __setChatTransportForTests((async () => ({ text: JSON.stringify({ commitments: [{ direction: 'owed_by_me', text, counterparty_name: 'Acme Example', counterparty_email: null, due_iso: null, quote: text }], decisions_pending: [] }), blocks: [], stopReason: 'end', model: 'test:stub', providerId: 'test',
-        usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 } })) as never);
-      expect((await runLoopsExtract(brain, { sourceId, slug })).status).toBe('extracted');
+    const slug = `emails/invoice-${thread}`;
+    await put(slug, `---\ntype: email\ntitle: Invoice ${thread}\nthread_id: thread-${thread}\ndate: 2026-08-20T10:00:00Z\n---\n\nFrom: billing@acme-example.com\n\n${body}\n`);
+    __setChatTransportForTests((async () => ({ text: JSON.stringify({ commitments: [{ direction: 'owed_by_me', text, counterparty_name: 'Acme Example', counterparty_email: null, due_iso: null, quote }], decisions_pending: [] }), blocks: [], stopReason: 'end', model: 'test:stub', providerId: 'test',
+      usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 } })) as never);
+    const result = await runLoopsExtract(brain, { sourceId, slug });
+    expect(result.status).toBe('extracted');
+    return result.loop_ids[0]!;
+  }
+  const promises = async (brain: BrainEngine) => (await brain.executeRaw<{ fact: string }>("SELECT fact FROM facts WHERE kind = 'commitment' AND expired_at IS NULL ORDER BY id")).map(row => row.fact);
+  const local = (brain: BrainEngine, sourceId: string) => ({ engine: brain, sourceId, remote: false as const, config: { engine: brain.kind, embedding_model: MODEL, embedding_dimensions: DIMS }, dryRun: false, logger: { info() {}, warn() {}, error() {} } }) as never;
+  async function onBrain(managed: boolean, run: (brain: Brain) => Promise<void>) {
+    if (!managed) {
+      await engine.executeRaw('DELETE FROM open_loops');
+      return run({ engine, sourceId: 'default', put: (slug, content) => importFromContent(engine, slug, content, { noEmbed: true, sourceId: 'default' }) });
     }
-    return (await brain.executeRaw<{ fact: string }>("SELECT fact FROM facts WHERE kind = 'commitment' AND expired_at IS NULL ORDER BY id")).map(row => row.fact);
-  };
-  test('promises read in two emails both stay, and the same promise is saved once', async () => {
-    expect(await readEmails(engine, 'default', (slug, content) => importFromContent(engine, slug, content, { noEmbed: true, sourceId: 'default' }))).toEqual(PROMISES.slice(0, 2));
-  }, 60_000);
-
-  test('promises read in two emails both stay on a managed brain', async () => {
     await managedSource(backend === 'postgres' ? process.env.DATABASE_URL : undefined, async s => { await s.put(ENTITY, PERSON('Acme Example', 'A synthetic company.')); }, async s => {
       await s.engine.setConfig('facts.supersession_thresholds', JSON.stringify({ [`${MODEL}@${DIMS}`]: 0.95 }));
       // The fixture's own `put` turns embeddings off for the brain's writer.
-      const ctx = { engine: s.engine, sourceId: s.sourceId, remote: false as const, config: { engine: s.engine.kind, embedding_model: MODEL, embedding_dimensions: DIMS }, dryRun: false, logger: { info() {}, warn() {}, error() {} } };
-      const put = (slug: string, content: string) => submitPageMutation(ctx as never, { operation: 'put_page', params: { slug, content, request_id: randomUUID() } });
-      expect(await readEmails(s.engine, s.sourceId, put)).toEqual(PROMISES.slice(0, 2));
+      await run({ engine: s.engine, sourceId: s.sourceId, put: async (slug, content) => submitPageMutation(local(s.engine, s.sourceId), { operation: 'put_page', params: { slug, content, request_id: randomUUID(),
+        expected_revision: (await s.engine.readPageSnapshot(slug, { sourceId: s.sourceId }))?.revision } }) });
     });
-  }, 180_000);
+  }
+  for (const managed of [false, true]) {
+    const where = managed ? 'on a managed brain' : 'on an unmanaged brain';
+    for (const veto of ['on', 'off']) test(`promises read in two emails both stay, and the same promise is saved once, ${where} with facts.dedup_veto ${veto}`, async () => {
+      await onBrain(managed, async brain => {
+        await brain.engine.setConfig('facts.dedup_veto', veto);
+        for (const [i, text] of PROMISES.entries()) await readEmail(brain, i, text);
+        expect(await promises(brain.engine)).toEqual(PROMISES.slice(0, 2));
+      });
+    }, 180_000);
+
+    test(`a promise worded differently when its thread is read again replaces only its own older wording, ${where}`, async () => {
+      await onBrain(managed, async brain => {
+        await readEmail(brain, 0, PROMISES[0]!);
+        const quote = 'I will pay it next week.', words = ['Pay Acme Example the invoice for May 2026.', 'Pay the May 2026 invoice of Acme Example.'];
+        const first = await readEmail(brain, 1, words[0]!, quote);
+        const again = await readEmail(brain, 1, words[1]!, quote, `${quote}\n\nThanks!`);
+        expect(again).toBe(first);
+        expect(await promises(brain.engine)).toEqual([PROMISES[0]!, words[1]!]);
+        // One sentence can hold two promises, and a later read can pick the other one.
+        const both = 'I will pay both invoices on Friday.';
+        await readEmail(brain, 2, 'Pay Acme Example the invoice for June 2026.', both);
+        await readEmail(brain, 2, 'Pay Acme Example the invoice for July 2026.', both, `${both}\n\nThanks!`);
+        expect((await promises(brain.engine)).slice(2)).toEqual(['Pay Acme Example the invoice for June 2026.', 'Pay Acme Example the invoice for July 2026.']);
+        // A finished promise leaves no wording behind.
+        expect(await operationsByName.loops_close!.handler(local(brain.engine, brain.sourceId), { id: again, status: 'done' })).toMatchObject({ closed: true, fact_expired: true });
+        expect((await promises(brain.engine)).slice(0, 2)).toEqual([PROMISES[0]!, 'Pay Acme Example the invoice for June 2026.']);
+      });
+    }, 180_000);
+  }
 
   test('a remote forget is refused without naming a fact its caller cannot read', async () => {
     for (const claim of PUNCTUATED[0]) await savePage(claim);

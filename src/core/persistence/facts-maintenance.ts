@@ -104,6 +104,8 @@ export interface ManagedFactIntent extends Record<string, unknown> {
   expected_revision?: string; facts?: FrozenExtractedFact[]; children?: string[];
   /** Direct single-fact writes keep writeSingleFact's supersession rule. */
   supersede?: true;
+  /** #13216: writeSingleFact's `extracted`: the one saved fact these facts may replace, and only identical text is a duplicate. */
+  extracted?: { updates: number | null };
   /**
    * #6506: automatic extraction only. A candidate whose exact claim was forgotten in this source and visibility is
    * skipped and counted (`withdrawn_skipped`) instead of refusing the entity's whole group; a purge tombstone still
@@ -972,7 +974,7 @@ async function readmitMovedFacts(engine: BrainEngine, followUp: ManagedFactsSess
 
 export async function publishManagedFacts(engine: BrainEngine, session: ManagedFactsSession, ctx: FactsBackstopCtx,
   facts: ExtractedFact[], visibility: 'private' | 'world', pageSlug?: string,
-  options: { supersede?: boolean; explicitContext?: boolean; attributeFallback?: boolean; withdrawn?: 'skip'; originalSubjects?: ReadonlyMap<ExtractedFact, string> } = {}): Promise<ManagedFactsResult> {
+  options: { supersede?: boolean; extracted?: { updates: number | null }; explicitContext?: boolean; attributeFallback?: boolean; withdrawn?: 'skip'; originalSubjects?: ReadonlyMap<ExtractedFact, string> } = {}): Promise<ManagedFactsResult> {
   const embedded = facts.some(fact => fact.embedding !== null && fact.embedding !== undefined);
   if (embedded) await assertManagedFactsEmbedding(engine, session.config, session.embedding);
   const sourceId = session.authority.sourceId;
@@ -1010,6 +1012,7 @@ export async function publishManagedFacts(engine: BrainEngine, session: ManagedF
     const intent: ManagedFactIntent = { kind: 'managed_facts_entity', batchKey: session.batchKey,
       inputDigest: session.inputDigest, origin: session.origin, originalRequestId: session.originalRequestId,
       embedding: session.embedding ?? null, ...(options.supersede ? { supersede: true as const } : {}),
+      ...(options.extracted ? { extracted: options.extracted } : {}),
       ...(options.attributeFallback ? { attribute_fallback: true as const } : {}),
       ...(options.withdrawn === 'skip' ? { withdrawn: 'skip' as const } : {}),
       ...(session.captureSource ? { capture_source: session.captureSource } : {}),
