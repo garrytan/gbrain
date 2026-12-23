@@ -25,7 +25,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
-import { runFactsPipeline, type FactsBackstopCtx } from '../src/core/facts/backstop.ts';
+import { runFactsBackstop, runFactsPipeline, type FactsBackstopCtx } from '../src/core/facts/backstop.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { disposePersistenceConsumer, persistenceConsumerStatus } from '../src/core/persistence/service.ts';
 import { getBrainHotMemoryMeta, __resetHotMemoryCacheForTests } from '../src/core/facts/meta-hook.ts';
@@ -230,6 +230,21 @@ for (const mode of ['unmanaged', 'managed'] as const) describe(mode, () => {
     }
     extracts([{ fact: PREF, attributed_to: 'assistant' }]);
     await capture('mcp:extract_facts', 'sess-a');
+    // The extractor can take the voice of a page for the user's: a turn read from outside text, and a page an agent wrote.
+    extracts([{ fact: PREF, attributed_to: 'user' }]);
+    const body = 'I want every weekly summary as three short bullets. '.repeat(4).trim();
+    const page = async (slug: string, content_origin: string) => {
+      const r = await call('put_page', { slug, content_origin, content: `---\ntitle: ${slug}\ntype: note\n---\n\n${body}\n` });
+      expect(r.isError, JSON.stringify(r.body)).toBe(false);
+    };
+    await page('notes/outside-text', 'tool_output');
+    expect(await capture('mcp:extract_facts', 'sess-outside', { sourceSlug: 'notes/outside-text' })).toMatchObject({ inserted: 0, duplicate: 1 });
+    await page('notes/agent-summary', 'inferred');
+    const stored = (await engine.readPageSnapshot('notes/agent-summary', { sourceId }))!.page;
+    const written = await runFactsBackstop({ slug: stored.slug, type: 'note', frontmatter: stored.frontmatter, compiled_truth: stored.compiled_truth },
+      { engine, sourceId, sessionId: null, source: 'mcp:put_page', mode: 'inline', remote: false, visibility: 'world' });
+    await settled();
+    expect(written).toMatchObject({ inserted: 0, duplicate: 1 });
     expect((await rows()).filter(r => r.last_confirmed_at)).toHaveLength(0);
     expect(await listed()).toEqual(before);
   }), 60_000);
@@ -344,6 +359,11 @@ test('an imported conversation counts the user at the time of the message, after
   const row = (fact: string, attributed_to: string) => ({ fact, entity_slug: ALICE, kind: 'preference', source: 'cli:extract-conversation-facts', visibility: 'world', attributed_to, valid_from: said });
   const publish = (...facts: unknown[]) => engine.transaction(tx => publishConversationFacts(tx, sourceId, 'chats/synthetic-chat', facts as never, { scope: 'window' }));
   expect((await publish(row(PREF, 'assistant'))).said_again).toBeUndefined();
+  await engine.putPage('chats/outside-chat', { type: 'conversation', title: 'Outside chat', compiled_truth: 'Alice Example: hello' }, { sourceId });
+  await engine.executeRaw("UPDATE pages SET trust_tier='external_untrusted' WHERE source_id=$1 AND slug='chats/outside-chat'", [sourceId]);
+  const outside = await engine.transaction(tx => publishConversationFacts(tx, sourceId, 'chats/outside-chat', [row(PREF, 'user')] as never, { scope: 'window' }));
+  expect(outside).toMatchObject({ duplicates_skipped: 1 });
+  expect(outside.said_again).toBeUndefined();
   const published = await publish(row(PREF, 'user'), row('Alice Example wants the budget in euros', 'user'));
   expect(published).toMatchObject({ facts_inserted: 1, duplicates_skipped: 1 });
   expect((await rows())[0].last_confirmed_at).toBeNull();

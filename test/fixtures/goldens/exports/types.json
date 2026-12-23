@@ -7216,6 +7216,7 @@
           "claim_unit?: string | null | undefined",
           "claim_value?: number | null | undefined",
           "confidence: number",
+          "confirmed_days?: string[] | undefined",
           "consolidated_at: Date | null",
           "consolidated_into: number | null",
           "context: string | null",
@@ -7231,6 +7232,7 @@
           "fact_fingerprint?: string | undefined",
           "id: number",
           "kind: FactKind",
+          "last_confirmed_at?: Date | null | undefined",
           "notability: \"low\" | \"medium\" | \"high\"",
           "source: string",
           "source_id: string",
@@ -7602,7 +7604,7 @@
         "kind": "type",
         "name": "RecallFactReadOpts",
         "signature": [
-          "FactListOpts & { entitySlug?: string; sourceMarkdownSlug?: string; }"
+          "FactListOpts & { entitySlug?: string; sourceMarkdownSlug?: string; confirmed?: boolean; }"
         ]
       },
       {

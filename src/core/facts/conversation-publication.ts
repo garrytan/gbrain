@@ -811,7 +811,7 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
       if (!match) { published.push(entry); continue; }
       duplicates++;
       // valid_from is the message time (or an earlier date it states); without one the repeat has no date to record.
-      if (row.attributed_to === 'user' && row.valid_from && new Date(row.valid_from) <= new Date()) saidAgain.push({ id: match.id, at: new Date(row.valid_from) });
+      if (derivation.trust.tier !== 'external_untrusted' && row.attributed_to === 'user' && row.valid_from && new Date(row.valid_from) <= new Date()) saidAgain.push({ id: match.id, at: new Date(row.valid_from) });
     }
     return { published, duplicates, saidAgain };
   };

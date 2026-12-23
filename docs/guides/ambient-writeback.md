@@ -532,8 +532,9 @@ What counts as said again:
 
 - Only the user's own words: `remember` with `content_origin: "user_said"`, and
   facts that `extract_facts`, automatic capture or a conversation import
-  attribute to the user. An agent that saves again what it read, or a save that
-  names no origin, changes nothing.
+  attribute to the user. An agent that saves again what it read, a save that
+  names no origin, facts extracted from a page, and a turn or conversation read
+  from outside text change nothing.
 - Only a repeat gbrain already answers with `duplicate`. A rewording it saves
   as a new fact has that day's date anyway.
 - Never a fact that was forgotten, purged, expired or replaced. It stays gone.

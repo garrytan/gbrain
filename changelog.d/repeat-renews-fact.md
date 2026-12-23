@@ -8,7 +8,7 @@ GBrain recognized a repeat but kept only the first date, so a preference you had
 - It works through `remember` with `content_origin: "user_said"`, `extract_facts`, automatic capture and conversation import. No model call and no new setting.
 
 ### What stays the same
-- Only your own words count. An agent that saves again what it just read changes nothing.
+- Only your own words count. An agent that saves again what it just read changes nothing, and neither does a page or a turn read from outside text.
 - A fact you forgot, purged or replaced, or one that expired, stays gone when someone repeats the old wording. A private fact stays private. Quoted and untrusted text doesn't move up.
 - Recall keeps its order and its confidence numbers. For a repeated fact, the session-start list can therefore show a higher confidence than `gbrain recall`.
 - The dates are kept in the database, not in the Markdown page. They survive syncs. If you rebuild a brain from its files alone, the fact ranks by its original date until you say it again.

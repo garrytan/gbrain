@@ -1215,7 +1215,8 @@ async function runPipelineBodyInner(
   }
 
   // [ENG-8] + #5888 + GST-6589: resolve visibility, bind restricted-origin facts, and dedup capture lanes before either writer.
-  const { binding, facts, dropped, saidAgain, resolveForRun } = await prepareOriginBinding(ctx, input, outcome.facts, managed, resolveEntitySlugWithSource);
+  const { binding, facts, dropped, saidAgain: repeats, resolveForRun } = await prepareOriginBinding(ctx, input, outcome.facts, managed, resolveEntitySlugWithSource);
+  const userSpoke = !input.pageSlug && derivation.trust.tier !== 'external_untrusted', saidAgain = userSpoke ? repeats : []; // A page, or a turn read from outside text, confirms nothing.
   const visibility = binding.visibility;
   if (!managed) await assertAmbientCaptureAdmissible(ctx.engine, ctx.source);
   if (managed) return publishCapturedFacts(managed, ctx, { facts, dropped, saidAgain, visibility, pageSlug: input.pageSlug, originalSubjects: binding.originalSubjects });
@@ -1280,7 +1281,7 @@ async function runPipelineBodyInner(
     if (matchedExistingId !== null) {
       counts.duplicate += 1;
       counts.fact_ids.push(matchedExistingId);
-      if (f.attributed_to === 'user') await confirmRepeatedFacts(ctx.engine, ctx.sourceId, [matchedExistingId], ctx.validFrom ?? ctx.turnAt);
+      if (userSpoke && f.attributed_to === 'user') await confirmRepeatedFacts(ctx.engine, ctx.sourceId, [matchedExistingId], ctx.validFrom ?? ctx.turnAt);
       continue;
     }
 
