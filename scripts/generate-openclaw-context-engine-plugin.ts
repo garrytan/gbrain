@@ -383,7 +383,7 @@ function createSlimBundlerPlugin(): Bun.BunPlugin {
       });
       build.onResolve(
         {
-          filter: /(?:context\/corpus-windows|^\.\/corpus-windows|facts\/extraction-availability|facts\/extract|facts\/backstop|persistence\/filesystem-guard)\.ts$/,
+          filter: /(?:context\/corpus-windows|^\.\/corpus-windows|facts\/extraction-availability|facts\/extract|facts\/backstop|facts\/exclusions|persistence\/filesystem-guard)\.ts$/,
         },
         (args) => {
           if (
