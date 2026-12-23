@@ -24,7 +24,7 @@ import { currentEmbeddingSignature, embedBatch } from '../embedding.ts';
 import { assertEmbeddingEnabled, EmbeddingDisabledError } from '../embedding-dim-check.ts';
 import { validateEmbeddingCreds, EmbeddingCredentialError } from '../embed-preflight.ts';
 import { wrapChunkTextsForStoredMode } from '../embedding-context.ts';
-import { isEmbedRetriableError, MAX_RATE_LIMIT_RETRIES, rateLimitDelayMs, restampIfDemotedToTitleTier, transientBackoffMs } from '../embed-retry.ts';
+import { isEmbedRetriableError, isTransientNetworkEmbedError, MAX_RATE_LIMIT_RETRIES, rateLimitDelayMs, restampIfDemotedToTitleTier, transientBackoffMs } from '../embed-retry.ts';
 import { AIConfigError, normalizeAIError } from '../ai/errors.ts';
 import { EMBEDDING_ZERO_NORM, isEmbeddingZeroNormError, type EmbeddingZeroNormError } from '../ai/embedding-guard.ts';
 import { isAIInvocationPolicyError, withAIInvocationPreflight } from '../ai/invocation-guard.ts';
@@ -46,6 +46,7 @@ import { assertSegmentedMirrorGate, resumeGatedMirrors } from './segmented-mirro
 import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import { EFFECT_FAULT_POINTS, faultPoint } from './fault-points.ts';
 import { dispatchFactsBackstopEffect } from './effect-facts.ts';
+import { embedPageFacts } from './effect-page-facts.ts';
 import { runLinksEffect } from './effect-links.ts';
 import { isGitHeadPin, PARK_AFTER_FAILURES, sameGitHeadPin, WITHHELD_BY_MIRROR, type EffectRecovery, type GitCommitNote, type GitHeadPin, type PersistenceEffect, type SkippedTarget } from './effect-model.ts';
 import { readFreshGitHeadPins, stampGitEffectHeadPin } from '../facts/derived-page-purge.ts';
@@ -666,6 +667,7 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
     `Page ${snapshot.page.slug} in source ${effect.source_id} was saved but cannot be embedded: this brain has no embedding provider. Pages and keyword search keep working; check embedding readiness and ask the user before configuring a paid provider.`,
     { fix: embeddingsFix() });
   if (isEmbedSkipped(snapshot.page.frontmatter)) { await completeEffect(engine, effect, { embedding: 'skipped', reason: 'embed_skip' }); return; }
+  if (!effect.data.source_scan) await embedSavedFacts(engine, config, effect, snapshot.page.slug, signature, opts);
   const segmented = await readSegmentedEmbedPage(engine, { id: snapshot.page.id });
   if (segmented) { await embedSegmentedEffect(engine, config, effect, snapshot, segmented, signature, opts); return; }
   await faultPoint('effect:embedding:page_read', { effectId: effect.id, requestId: effect.request_id, sourceId: effect.source_id });
@@ -787,6 +789,37 @@ async function embedPage(engine: BrainEngine, config: GBrainConfig, effect: Pers
     await completeEffect(engine, effect, { embedding: 'superseded', reason: 'revision_changed' }); return;
   }
   await finishPage(engine, effect, snapshot);
+}
+
+/**
+ * Embeds the facts saved with the page, before its chunks, so the effect completes only once both are done. A provider
+ * that is busy or unreachable retries the whole effect; any other failure is logged and leaves the facts to
+ * `gbrain embed --stale --facts`, because one bad fact must not keep the page itself out of search.
+ */
+async function embedSavedFacts(engine: BrainEngine, config: GBrainConfig, effect: PersistenceEffect, slug: string, signature: string, opts: EffectWorkerOptions): Promise<void> {
+  const claimLost = () => opError('write_claim_lost', 'The embedding claim changed.',
+    `Another worker took over the embedding of ${slug} in source ${effect.source_id}; this attempt stops without installing vectors and the owning claim finishes it.`,
+    { fix: effectStatusFix(effect) });
+  try {
+    await embedPageFacts(engine, effect, slug, { signature, signal: opts.signal, embedding: opts.embedding,
+      beforeCall: async () => {
+        opts.signal?.throwIfAborted();
+        if (!await renewPersistenceEffectClaim(engine, effect, { direct: true })) throw claimLost();
+        await assertEmbeddingEffectEnabled(engine, config);
+        if (!opts.embedding) validateEmbeddingCreds();
+      },
+      assertOwned: async tx => {
+        await guardEffectSource(tx, effect, opts.hostId);
+        const claim = await tx.lockEffectClaimRow(effect.id);
+        if (claim?.state !== 'running' || claim.execution_token !== effect.execution_token) throw claimLost();
+      } });
+  } catch (error) {
+    const lastAttempt = effect.attempts - (effect.data.embedding_retry_base ?? effect.data.embedding_attempt_base ?? 0) >= MAX_RATE_LIMIT_RETRIES;
+    if (opts.signal?.aborted || (error instanceof OperationError && error.code === 'write_claim_lost')
+      || error instanceof EmbeddingDisabledError || error instanceof EmbeddingCredentialError
+      || (!lastAttempt && (isEmbedRetriableError(error) || isTransientNetworkEmbedError(error) || transientDatabaseFailure(error)))) throw error;
+    process.stderr.write(`[persistence] phase=embedding reason=page_facts_not_embedded source=${effect.source_id} slug=${slug} code=${error instanceof OperationError ? error.code : 'provider_or_store'}\n`);
+  }
 }
 
 /**

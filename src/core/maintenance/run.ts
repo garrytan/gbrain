@@ -496,8 +496,8 @@ async function chunkFtsStep(engine: BrainEngine, remainingMs: number, signal: Ab
 /**
  * The search upkeep a brain-wide autopilot pass owes the brain. Free upkeep stands aside while autopilot owns the
  * brain, and no cycle phase embeds saved facts or fills the keyword projection, so autopilot's pass runs both here.
- * `maintenance.auto false` turns off free upkeep, not autopilot. A brain too large for a bounded index build is left
- * untouched for `gbrain repair chunk-fts --apply`.
+ * `maintenance.auto false` keeps the paid half off: the keyword projection is free and still finishes. A brain too
+ * large for a bounded index build is left untouched for `gbrain repair chunk-fts --apply`.
  */
 export async function runAutopilotSearchUpkeep(engine: BrainEngine, opts: { signal?: AbortSignal; deadlineMs?: number; embedding?: boolean } = {}): Promise<UpkeepStep[]> {
   const remaining = () => opts.deadlineMs === undefined ? Infinity : opts.deadlineMs - Date.now();
@@ -505,6 +505,7 @@ export async function runAutopilotSearchUpkeep(engine: BrainEngine, opts: { sign
   const keyword = await chunkFtsStep(engine, remaining(), opts.signal, { skipLarge: true });
   if (keyword) steps.push(keyword);
   if (!(opts.embedding ?? isAvailable('embedding')) || opts.signal?.aborted) return steps;
+  if (!await upkeepEnabled(engine)) return [...steps, { name: 'embed_facts', scope: 'global', status: 'skipped', reason: 'maintenance_disabled' }];
   if (remaining() < 1_000) return [...steps, { name: 'embed_facts', scope: 'global', status: 'skipped', reason: 'budget_exhausted' }];
   const budget = anyAbortSignal([...(opts.signal ? [opts.signal] : []), ...(opts.deadlineMs === undefined ? [] : [AbortSignal.timeout(remaining())])]);
   try {

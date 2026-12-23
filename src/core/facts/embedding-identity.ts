@@ -98,6 +98,24 @@ export async function countStaleFactEmbeddings(engine: Pick<BrainEngine, 'execut
   return { count: Number(row.count), chars: Number(row.chars) };
 }
 
+/** The page's facts that have no current vector under `model`, by id; a withdrawn fact is never listed. */
+export async function listPageFactsWithoutEmbedding(engine: Pick<BrainEngine, 'executeRaw'>,
+  opts: { sourceId: string; slug: string; model: string; dims: number; afterId: string; limit: number }): Promise<Array<{ id: string; fact: string; version: string }>> {
+  return engine.executeRaw(`SELECT f.id::text, f.fact, f.xmin::text AS version FROM facts f
+    WHERE f.source_id=$1 AND f.source_markdown_slug=$5 AND f.id>$6::bigint AND ${eligibleFactEmbedding} AND ${staleFactEmbedding}
+    ORDER BY f.id LIMIT $7`, [opts.sourceId, [...AUDIT_ROW_SOURCES], opts.model, opts.dims, opts.slug, opts.afterId, opts.limit]);
+}
+
+/** Of these embedding effects (persistence_effects ids), the ones whose page has a fact without a current vector. */
+export async function effectsWithFactsToEmbed(engine: Pick<BrainEngine, 'executeRaw'>,
+  opts: { ids: readonly string[]; model: string; dims: number }): Promise<string[]> {
+  const rows = await engine.executeRaw<{ id: string }>(`SELECT e.id::text AS id FROM persistence_effects e JOIN pages page ON page.id=(e.data->>'page_id')::int
+    WHERE e.id=ANY($1::text[]::bigint[]) AND EXISTS (SELECT 1 FROM facts f
+      WHERE f.source_id=page.source_id AND f.source_markdown_slug=page.slug AND ${eligibleFactEmbedding} AND ${staleFactEmbedding})`,
+  [[...opts.ids], [...AUDIT_ROW_SOURCES], opts.model, opts.dims]);
+  return rows.map(row => row.id);
+}
+
 export interface OversizedFact { id: string; source_id: string; slug: string | null; tokens: number }
 
 export const OVERSIZED_SCAN_CAP = 10_000;
