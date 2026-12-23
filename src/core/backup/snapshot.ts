@@ -16,6 +16,7 @@ import { withoutActingSettings } from './acting-settings.ts';
 import { leaveOutActingFiles } from './restored-files.ts';
 import { hasUnfinishedRecovery, quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
+import { isMissingSchemaObject } from '../utils.ts';
 import { protectNewBackupPath } from './private-path.ts';
 import { finalizeReplayedPurgeRestore, PURGE_MIRROR_FILE, readPurgeMirror, replayPurgesInRestore, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
 import { pgliteBackupPreflight, postgresBackupRefusal } from './preflight.ts';
@@ -135,8 +136,9 @@ const UNFINISHED_RECOVERY = 'This archive would not restore (restore_recovery_re
 
 /** What a restore would refuse this archive for. A warning only: the archive still holds every page. A schema from before the recovery columns has nothing to finish. */
 async function restoreBlockers(engine: PGLiteEngine): Promise<string[]> {
-  const pending = await hasUnfinishedRecovery(engine).catch((error: { code?: unknown }) => {
-    if (error.code === '42P01' || error.code === '42703') return false;
+  const pending = await hasUnfinishedRecovery(engine).catch((error: unknown) => {
+    if (isMissingSchemaObject(error, 'table', ['persistence_requests', 'persistence_effects', 'persistence_topology_changes', 'persistence_worktrees'])
+      || isMissingSchemaObject(error, 'column', ['recovery', 'recovery_bytes', 'publication_started'])) return false;
     throw error;
   });
   return pending ? [UNFINISHED_RECOVERY] : [];

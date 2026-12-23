@@ -414,7 +414,7 @@ under `--into`. Copy it into a separate gbrain home and export the pages:
 mkdir -p /srv/read/.gbrain
 cp -r /srv/restored/.restore-*/restored/.gbrain/brain.pglite /srv/read/.gbrain/
 printf '{"engine":"pglite","database_path":"/srv/read/.gbrain/brain.pglite"}' > /srv/read/.gbrain/config.json
-GBRAIN_HOME=/srv/read gbrain export --dir /srv/pages
+GBRAIN_HOME=/srv/read gbrain export --brain host --dir /srv/pages
 ```
 
 Use that copy only for reading. It has the identity and the access of the original,
