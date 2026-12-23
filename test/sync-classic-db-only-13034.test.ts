@@ -3272,10 +3272,7 @@ for (const backend of testBackends()) {
       // Warning 1: ambiguous tie under VALID gbrain.yml + sync.holds=fail does not falsely blame gbrain.yml and honors --skip-failed.
       {
         const { sourceId, repo, home } = await makeClassicSource('p7-w1-valid-tie');
-        writeFileSync(join(repo, 'gbrain.yml'), 'storage:
-  db_only:
-    - meetings/
-');
+        writeFileSync(join(repo, 'gbrain.yml'), 'storage:\n  db_only:\n    - meetings/\n');
         writeMd(repo, 'meetings/t1.md', 'Tpl', '', 'red orange yellow green blue indigo violet one');
         writeMd(repo, 'meetings/t2.md', 'Tpl', '', 'red orange yellow green blue indigo violet two');
         writeMd(repo, 'meetings/m.md', 'Tpl', '', 'north south east west up down left right');
