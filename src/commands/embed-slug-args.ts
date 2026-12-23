@@ -10,7 +10,7 @@ const SLUG_BOOLEAN_FLAGS = new Set(['--dry-run', '--catch-up', '--yes', '--json'
  * before anything is spent, instead of the next argument being looked up as a page.
  */
 export function embedSlugTarget(args: readonly string[]): string | undefined {
-  if (args.includes('--start-over')) {
+  if (args.includes('--start-over') && args[args.indexOf('--start-over') - 1] !== '--') {
     throw opError('invalid_params', '--start-over goes with --all.', 'It makes gbrain embed --all ignore a stopped run and embed every page again. Nothing was embedded.');
   }
   let slug: string | undefined;

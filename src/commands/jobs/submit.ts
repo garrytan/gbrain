@@ -97,16 +97,24 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
   // A4 + T8: queued paid work needs the user's authorization; it is stored on the row and the worker enforces its cap.
   let spendAuthorization: SpendAuthorization | undefined;
   // An explicit embedding backfill submitted from the CLI is paid work (the worker-side handlers keep running unattended).
-  const { EMBED_BACKFILL_JOB_NAMES, requireEmbedBackfillConsent } = await import('../../core/embed-consent.ts');
+  const { EMBED_BACKFILL_JOB_NAMES, planEmbedBackfill, requireEmbedBackfillConsent } = await import('../../core/embed-consent.ts');
   if (EMBED_BACKFILL_JOB_NAMES.has(name)) {
     const { isConsentRefusal, printConsentRefusal } = await import('../../core/consent.ts');
     const { setCliExitVerdict } = await import('../../core/cli-force-exit.ts');
     const { jobSpendAuthorization } = await import('../../core/minions/spend-authorization.ts');
     const argv = ['gbrain', 'jobs', ...args.filter(a => a !== '--yes')];
+    if (name === 'embed' && (data.startOver !== undefined || data.continueRun !== undefined)) {
+      console.error('Error: startOver and continueRun are set by gbrain embed, not by jobs submit, so nothing was queued. To embed every page again as a job, run gbrain embed --all --start-over --background.');
+      process.exit(1);
+    }
     try {
+      const scope = { all: !!data.all, ...(typeof data.sourceId === 'string' ? { sourceId: data.sourceId } : {}), unestimated: Array.isArray(data.slugs), noImages: true };
+      const plan = await planEmbedBackfill(engine, scope);
+      if (plan.continue_run !== null) data.continueRun = plan.continue_run;
       const auth = await requireEmbedBackfillConsent(engine, {
-        command: 'jobs submit', argv, preview_argv: [...argv, '--dry-run'], args,
-        scope: { all: data.all === true, ...(typeof data.sourceId === 'string' ? { sourceId: data.sourceId } : {}), unestimated: Array.isArray(data.slugs), noImages: true },
+        command: 'jobs submit', preview_argv: [...argv, '--dry-run'], args, scope, plan,
+        // The approved command names the run it continues, so it can't start another one (#13396).
+        argv: plan.continue_run === null ? argv : ['gbrain', 'embed', '--continue-run', plan.continue_run, '--all', '--background', ...(scope.sourceId ? ['--source', scope.sourceId] : [])],
       });
       if (auth?.cap_source === 'user' && Number.isFinite(auth.cap_usd)) spendAuthorization = jobSpendAuthorization(auth, { command: `jobs submit ${name}`, of: 1, argv });
     } catch (e) {

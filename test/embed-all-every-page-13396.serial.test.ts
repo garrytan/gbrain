@@ -1,9 +1,19 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runEmbedCore, type EmbedOpts } from '../src/commands/embed.ts';
+import { run as embedCommand } from '../src/cli/commands/embed.ts';
+import { currentExitCode, _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
+import { BudgetExhausted } from '../src/core/budget/budget-tracker.ts';
+import { noteEmbedCostStop } from '../src/core/embed-cost-cap.ts';
+import { embedAllClock } from '../src/core/engine-sql/embed-all-run.ts';
+import { runJobsSubmit } from '../src/commands/jobs/submit.ts';
+import { MinionQueue } from '../src/core/minions/queue.ts';
+import { spendRefusal } from '../src/core/minions/spend-authorization.ts';
+import { UnrecoverableError } from '../src/core/minions/errors.ts';
 import { makeEmbedHandler } from '../src/core/minions/handlers/embed.ts';
-import { requireEmbedBackfillConsent } from '../src/core/embed-consent.ts';
+import { planEmbedBackfill, requireEmbedBackfillConsent } from '../src/core/embed-consent.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -56,6 +66,7 @@ const capped = (engine: BrainEngine): BrainEngine => new Proxy(engine, {
   },
 });
 
+const databaseUrl = (db: string): string => { const url = new URL(process.env.DATABASE_URL!); url.pathname = `/${db}`; return url.toString(); };
 const note = (n: number) => `n-${String(n).padStart(3, '0')}`;
 const write = (engine: BrainEngine, n: number, body: string, sourceId?: string) =>
   importFromContent(engine, `notes/${note(n)}`, `---\ntype: note\ntitle: ${note(n)}\n---\n\n${body}\n`, { noEmbed: true, ...(sourceId && { sourceId }) });
@@ -125,17 +136,100 @@ for (const kind of ['pglite', 'postgres']) {
       expect(fresh).toContain(`${PAGES} text chunks`);
     });
 
-    test('--start-over embeds every page again, and a retried job does not start over twice', async () => {
+    test('an approval for the rest of a run never pays for another run', async () => {
       await stoppedRun(engine, 8);
-      const startOver = new Date(Date.now() + 1).toISOString();
-      await Bun.sleep(5);
+      const plan = await planEmbedBackfill(engine, { all: true, noImages: true });
+      const allAsk = { askedAt: plan.asked_at, continueRun: plan.continue_run! };
+      await embedAll(engine);
       reset();
-      await stoppedRun(engine, 8, { startOver });
+      const finished = await embedAll(engine, { allAsk });
+      expect({ failures: finished.failures, done: finished.all_run?.pages_done, sent: sent.length }).toEqual({ failures: 0, done: 0, sent: 0 });
+      await stoppedRun(engine, 8);
+      reset();
+      await expect(embedAll(engine, { allAsk })).rejects.toThrow('was replaced or has expired');
+      expect(sent.length).toBe(0);
+    });
+
+    test('the approved command names the run it continues', async () => {
+      await stoppedRun(engine, 8);
+      const left = await missing(engine);
+      const command = async (args: string[]) => {
+        const out: string[] = [];
+        const [write, log] = [process.stdout.write, console.log];
+        process.stdout.write = ((chunk: string) => { out.push(String(chunk)); return true; }) as never;
+        console.log = (...line: unknown[]) => { out.push(line.join(' ')); };
+        _resetCliExitVerdictForTests();
+        try { await embedCommand(capped(engine), args, { SELECTED_CONFIG_BY_ENGINE: new Map() } as never); return { code: currentExitCode() ?? 0, out: out.join('\n') }; }
+        finally { process.stdout.write = write; console.log = log; _resetCliExitVerdictForTests(); process.exitCode = 0; }
+      };
+      const refused = await command(['--all', '--no-images', '--non-interactive', '--json']);
+      expect(refused.code).toBe(3);
+      const { argv } = (JSON.parse(refused.out) as { fix: { argv: string[] } }).fix;
+      expect(argv.slice(0, 3)).toEqual(['gbrain', 'embed', '--continue-run']);
+      expect(argv).toContain('--yes');
+      reset();
+      await command(['--all', '--no-images', '--yes', '--', '--start-over']);
+      expect(sent.length).toBe(left);
+      reset();
+      expect((await command(argv.slice(2))).code).toBe(0);
+      expect(sent.length).toBe(0);
+    });
+
+    test('--start-over embeds every page again, once per request', async () => {
+      await stoppedRun(engine, 8);
+      const allAsk = { askedAt: await embedAllClock(engine), startOver: true };
+      reset();
+      await stoppedRun(engine, 8, { allAsk });
       const first = sent.length;
       reset();
-      await embedAll(engine, { startOver });
+      await embedAll(engine, { allAsk });
       expect(first).toBeLessThan(PAGES);
       expect(sent.length).toBe(PAGES - first);
+      reset();
+      await embedAll(engine, { allAsk });
+      expect(sent.length).toBe(0);
+    });
+
+    test('a stop at the cost cap resumes without starting over', () => {
+      const stop: Parameters<typeof noteEmbedCostStop>[0] = { embedded: 3 } as never;
+      noteEmbedCostStop(stop, new BudgetExhausted('cap', { reason: 'cost', spent: 1, cap: 1 }), ['--all', '--start-over', '--max-usd', '1']);
+      expect(stop.resume_command).toBe('gbrain embed --all');
+    });
+
+    test('a job stopped at its cost cap is resumed without starting over', async () => {
+      const refusal = await spendRefusal(engine, { id: 1, name: 'embed' }, {
+        version: 1, kind: 'authorized', group_id: 'embed-13396', command: 'embed', of: 1, cap_usd: 1, cap_source: 'user', via: 'max_usd',
+        consented_effects: ['paid'], authorized_at: new Date().toISOString(), argv: ['gbrain', 'embed', '--all', '--start-over', '--background'],
+      }, { kind: 'cost' });
+      const text = JSON.stringify([refusal, refusal.message], (_, v) => v instanceof Error ? { ...v, message: v.message } : v);
+      expect(text).toContain('--background');
+      expect(text).not.toContain('--start-over');
+    });
+
+    test('jobs submit does not queue a restart that its price question leaves out', async () => {
+      const exit = spyOn(process, 'exit').mockImplementation((code?: unknown) => { throw new Error(`exit ${code}`); });
+      try {
+        for (const extra of [{ startOver: new Date().toISOString() }, { startOver: true }, { continueRun: 'x' }]) {
+          const args = ['submit', 'embed', '--params', JSON.stringify({ all: true, ...extra }), '--queue-only', '--yes'];
+          await expect(runJobsSubmit({ args, engine, queue: new MinionQueue(engine) } as never)).rejects.toThrow('exit 1');
+        }
+      } finally { exit.mockRestore(); }
+      expect(await engine.executeRaw("SELECT 1 FROM minion_jobs WHERE name = 'embed' AND data->>'startOver' IS NOT NULL AND created_at > now() - interval '1 second'")).toEqual([]);
+    });
+
+    test.skipIf(kind === 'pglite')('a queued --start-over from a computer whose clock is ahead restarts once', async () => {
+      setSystemTime(new Date(Date.now() + 90_000));
+      try { await embedCommand(capped(engine), ['--all', '--start-over', '--background', '--no-images', '--yes'], { SELECTED_CONFIG_BY_ENGINE: new Map() } as never); }
+      finally { setSystemTime(); _resetCliExitVerdictForTests(); process.exitCode = 0; }
+      const [row] = await engine.executeRaw<{ id: number; data: Record<string, unknown> }>("SELECT id, data FROM minion_jobs WHERE name = 'embed' ORDER BY id DESC LIMIT 1");
+      expect(row!.data.startOver).toBeTruthy();
+      const job = { ...row!, updateProgress: async () => {} } as never;
+      onText = text => { if (text.includes('body of n-007')) throw Object.assign(new Error('this text cannot be processed'), { status: 400 }); };
+      await expect(makeEmbedHandler(capped(engine))(job)).rejects.toThrow();
+      onText = undefined;
+      reset();
+      await makeEmbedHandler(capped(engine))(job);
+      expect(sent.length).toBe(1);
     });
 
     test('a page edited behind the walk is embedded with its new text, and only that page is sent twice', async () => {
@@ -228,14 +322,115 @@ for (const kind of ['pglite', 'postgres']) {
       expect(result.all_run).toEqual({ pages_done: PAGES - 1, pages_left: 0, pages_left_out: { embed_skip: 1 } });
     });
 
-    test('a background job that leaves pages behind fails, and its retry takes only those', async () => {
-      const job = { id: 1, data: { all: true }, updateProgress: async () => {} } as never;
+    const queued = async (data: Record<string, unknown>) => {
+      const { id } = await new MinionQueue(engine).add('embed', data);
+      return { id, data, updateProgress: async () => {} } as never;
+    };
+
+    test('a background job that leaves pages behind fails for good, and running it again takes only those', async () => {
+      const job = await queued({ all: true });
       onText = text => { if (text.includes('body of n-007')) throw Object.assign(new Error('this text cannot be processed'), { status: 400 }); };
-      await expect(makeEmbedHandler(capped(engine))(job)).rejects.toThrow();
+      await expect(makeEmbedHandler(capped(engine))(job)).rejects.toBeInstanceOf(UnrecoverableError);
       onText = undefined;
       reset();
       await makeEmbedHandler(capped(engine))(job);
       expect(sent.length).toBe(1);
+    });
+
+    test('a job that is repeated after its work was done sends nothing, and a new job embeds every page', async () => {
+      const handler = makeEmbedHandler(capped(engine));
+      for (const data of [{ all: true }, { all: true, startOver: true }]) {
+        const job = await queued(data);
+        reset();
+        await handler(job);
+        expect(sent.length).toBe(PAGES);
+        await handler(job);
+        expect(sent.length).toBe(PAGES);
+      }
+    });
+
+    test('a job for the rest of a run sends nothing when that run finished while it waited', async () => {
+      await stoppedRun(engine, 8);
+      const plan = await planEmbedBackfill(engine, { all: true, noImages: true });
+      const job = await queued({ all: true, continueRun: plan.continue_run });
+      await embedAll(engine);
+      reset();
+      await makeEmbedHandler(capped(engine))(job);
+      expect(sent.length).toBe(0);
+    });
+
+    test('finished pages count as finished under every date style and time zone', async () => {
+      const db = kind === 'postgres' ? (await engine.executeRaw<{ db: string }>('SELECT current_database() AS db'))[0]!.db : null;
+      const settings = ["DateStyle TO 'SQL, MDY'", "TimeZone TO 'Asia/Shanghai'"];
+      if (db) for (const s of settings) await engine.executeRaw(`ALTER DATABASE "${db}" SET ${s}`);
+      const own = db ? new PostgresEngine() : engine;
+      try {
+        if (db) await own.connect({ database_url: databaseUrl(db) });
+        else for (const s of settings) await engine.executeRaw(`SET ${s}`);
+        const result = await embedAll(own);
+        expect(result.all_run).toMatchObject({ pages_done: PAGES, pages_left: 0 });
+      } finally {
+        if (db) { await own.disconnect(); await engine.executeRaw(`ALTER DATABASE "${db}" RESET ALL`); }
+        else { await engine.executeRaw('RESET DateStyle'); await engine.executeRaw('RESET TimeZone'); }
+      }
+    });
+
+    test('a vector column that changes during the run stops it before more is paid', async () => {
+      await engine.executeRaw('ALTER TABLE content_chunks ADD COLUMN IF NOT EXISTS embedding_two vector(1536)');
+      await engine.setConfig('embedding_columns', JSON.stringify({ embedding_two: { provider: SMALL, dimensions: 1536, type: 'vector' } }));
+      try {
+        onText = async () => { if (sent.length >= 2) await engine.setConfig('search_embedding_column', 'embedding_two'); };
+        const result = await embedAll(engine);
+        expect(result.failures).toBeGreaterThan(0);
+        expect(result.all_run?.column_moved_to).toBe('embedding_two');
+        expect(sent.length).toBeLessThan(PAGES);
+        onText = undefined;
+      } finally { await engine.executeRaw("DELETE FROM config WHERE key IN ('embedding_columns', 'search_embedding_column')"); }
+    });
+
+    test('a vector column the model does not fit is refused before anything is sent', async () => {
+      await engine.executeRaw('ALTER TABLE content_chunks ADD COLUMN IF NOT EXISTS embedding_small vector(1024)');
+      await engine.setConfig('embedding_columns', JSON.stringify({ embedding_small: { provider: SMALL, dimensions: 1024, type: 'vector' } }));
+      await engine.setConfig('search_embedding_column', 'embedding_small');
+      try {
+        await expect(makeEmbedHandler(capped(engine))(await queued({ all: true }))).rejects.toBeInstanceOf(UnrecoverableError);
+        expect(sent.length).toBe(0);
+      } finally { await engine.executeRaw("DELETE FROM config WHERE key IN ('embedding_columns', 'search_embedding_column')"); }
+    });
+
+    test('an empty --source counts, prices and embeds every source', async () => {
+      await stoppedRun(engine, 8, { sourceId: '' });
+      const left = await missing(engine);
+      const plan = await planEmbedBackfill(engine, { all: true, noImages: true, sourceId: '' });
+      expect(plan.work).toContain(`${left} text chunks`);
+      reset();
+      const result = await embedAll(engine, { sourceId: '' });
+      expect({ sent: sent.length, left: result.all_run?.pages_left }).toEqual({ sent: left, left: 0 });
+    });
+
+    test('a run that meets an archived source keeps its finished pages', async () => {
+      await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('team-b', 'team-b') ON CONFLICT DO NOTHING");
+      await write(engine, 200, 'body of n-200', 'team-b');
+      await engine.executeRaw("UPDATE sources SET archived = true WHERE id = 'team-b'");
+      try {
+        const result = await embedAll(engine);
+        expect(result.all_run).toMatchObject({ pages_done: PAGES, pages_left: 0, pages_left_out: { archived: 1 } });
+        reset();
+        await embedAll(engine);
+        expect(sent.length).toBe(0);
+      } finally { await engine.executeRaw("UPDATE sources SET archived = false WHERE id = 'team-b'"); }
+    });
+
+    test('a dry run works on an engine without raw SQL', async () => {
+      const typed = new Proxy(engine, {
+        get(target, key) {
+          if (key === 'capabilities') return { has: (name: string) => name !== 'raw_sql' && target.capabilities.has(name as never) };
+          if (key === 'executeRaw') return async () => { throw new Error('raw SQL is not supported'); };
+          const value = Reflect.get(target, key, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      expect((await embedAll(typed, { dryRun: true })).would_embed).toBe(PAGES);
     });
 
     test('a dry run writes no saved start and calls no provider', async () => {

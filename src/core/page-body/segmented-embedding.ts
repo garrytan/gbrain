@@ -43,6 +43,8 @@ export interface SegmentedEmbedOpts {
   approvedCapUsd?: number;
   /** Runs inside the install transaction after the page guard (ownership, effect claim); throwing installs nothing. */
   beforeInstall?: (tx: BrainEngine) => Promise<void>;
+  /** Asked under the page's embedding lease: true when another run embedded the page since this one began, so its rows are not paid for again. */
+  isDone?: () => Promise<boolean>;
   /** Runs before each wait for the page's embedding lease (page-embedding-lease.ts); an effect renews its claim there. */
   whileWaiting?: () => Promise<void>;
 }
@@ -112,6 +114,7 @@ export async function embedSegmentedRows(engine: BrainEngine, page: SegmentedEmb
   if (listed.length === 0) return { pending: 0, installed: 0 };
   await using lease = await acquirePageEmbeddingLease(engine, page.id, { signal: opts.signal, whileWaiting: opts.whileWaiting });
   if (lease.busy) return { pending: listed.length, installed: 0, busy: true };
+  if (await opts.isDone?.()) return { pending: 0, installed: 0 };
   const target = await embeddingWriteTarget(engine);
   const missing = opts.includeEmbedded ? null : await vectorlessChunkIndexes(engine, page.id, target.column.name);
   const rows = missing ? listed.filter(row => missing.has(row.chunk_index)) : listed;

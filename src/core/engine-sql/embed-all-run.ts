@@ -19,8 +19,11 @@ export const EMBED_ALL_OP = 'embed-all';
 /** What a run embeds with: `<provider:model>:<dims>` (null: unknown) and the vector column it writes. */
 export interface EmbedAllTarget { signature: string | null; column: string }
 
-/** A run's start as Postgres prints it (microseconds kept) and its target. */
-export interface EmbedAllMark extends EmbedAllTarget { startedAt: string }
+/** A run's start and end on the database's clock, as ISO UTC with microseconds: parsed the same under every DateStyle and time zone, and ordered as text. */
+export interface EmbedAllMark extends EmbedAllTarget { startedAt: string; finishedAt: string | null }
+
+const NOW_ISO = trustedSql(`to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`);
+const CREATED_ISO = trustedSql(`to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`);
 
 /** Why a page that is not done was left: `left` means the run still owes it, every other state is deliberate. */
 export type EmbedAllPageState = 'done' | 'left' | 'archived' | 'embed_skip' | 'quarantined' | 'held' | 'rederiving';
@@ -47,7 +50,7 @@ export interface EmbedAllTextRow { title: string | null; mode: CRMode | null; n:
 
 /** The chunk text a continued run still has to embed, per page. */
 export async function readEmbedAllRemainingText(raw: Raw, mark: EmbedAllMark, sourceId: string | undefined): Promise<EmbedAllTextRow[]> {
-  const source = sourceId === undefined ? sqlFragment`` : sqlFragment` AND p.source_id = ${sourceId}`;
+  const source = !sourceId ? sqlFragment`` : sqlFragment` AND p.source_id = ${sourceId}`;
   const { text, params } = renderFragment(sqlFragment`SELECT p.title, p.contextual_retrieval_mode AS mode, COUNT(*) AS n, COALESCE(SUM(length(c.chunk_text)), 0)::bigint AS chars,
         COALESCE(SUM(CASE WHEN c.chunk_source IS DISTINCT FROM 'fenced_code' THEN 1 ELSE 0 END), 0)::bigint AS wrappable
       FROM content_chunks c JOIN pages p ON p.id = c.page_id
@@ -56,29 +59,34 @@ export async function readEmbedAllRemainingText(raw: Raw, mark: EmbedAllMark, so
   return await raw.executeRaw<EmbedAllTextRow>(text, params) ?? [];
 }
 
-/** The scope's saved run, or null. */
-export async function readEmbedAllMark(raw: Raw, scope: string): Promise<EmbedAllMark | null> {
-  const [row] = await raw.executeRaw<{ started_at: string; signature: string | null; vector_column: string }>(
-    `SELECT completed_keys->0->>'started_at' AS started_at, completed_keys->0->>'signature' AS signature, completed_keys->0->>'column' AS vector_column
-       FROM op_checkpoints WHERE op = $1 AND fingerprint = $2 AND completed_keys->0->>'started_at' IS NOT NULL`, [EMBED_ALL_OP, scope]) ?? [];
-  return row ? { startedAt: row.started_at, signature: row.signature, column: row.vector_column } : null;
+/** The database's clock, for the moment a user asked for a run. */
+export async function embedAllClock(raw: Raw): Promise<string | undefined> {
+  const { text, params } = renderFragment(sqlFragment`SELECT ${NOW_ISO} AS at`);
+  return (await raw.executeRaw<{ at: string }>(text, params) ?? [])[0]?.at;
 }
 
-/**
- * Keep the scope's saved start when it has the same target and is newer than `notBefore`, else start now; one statement,
- * so two starters agree. `notBefore` is when the user asked to start over: a retried job does not start over twice.
- */
-export async function claimEmbedAllMark(raw: Raw, scope: string, target: EmbedAllTarget, notBefore: string | null): Promise<EmbedAllMark | null> {
-  const [row] = await raw.executeRaw<{ started_at: string }>(
-    `INSERT INTO op_checkpoints AS o (op, fingerprint, completed_keys, updated_at)
-     VALUES ($1, $2, jsonb_build_array(jsonb_build_object('started_at', now()::text, 'signature', $3::text, 'column', $4::text)), now())
-     ON CONFLICT (op, fingerprint) DO UPDATE SET updated_at = now(), completed_keys = CASE
-       WHEN o.completed_keys->0->>'signature' IS NOT DISTINCT FROM $3::text AND o.completed_keys->0->>'column' = $4::text
-         AND ($5::text IS NULL OR (o.completed_keys->0->>'started_at')::timestamptz > $5::text::timestamptz)
-       THEN o.completed_keys ELSE EXCLUDED.completed_keys END
-     RETURNING completed_keys->0->>'started_at' AS started_at`,
-    [EMBED_ALL_OP, scope, target.signature, target.column, notBefore]) ?? [];
-  return row ? { ...target, startedAt: row.started_at } : null;
+/** When a queued job was submitted. */
+export async function embedAllJobAskedAt(raw: Raw, jobId: number): Promise<string | undefined> {
+  const { text, params } = renderFragment(sqlFragment`SELECT ${CREATED_ISO} AS at FROM minion_jobs WHERE id = ${jobId}`);
+  return (await raw.executeRaw<{ at: string }>(text, params) ?? [])[0]?.at;
+}
+
+/** The scope's saved run, finished or not, or null. */
+export async function readEmbedAllMark(raw: Raw, scope: string): Promise<EmbedAllMark | null> {
+  const [row] = await raw.executeRaw<{ started_at: string; finished_at: string | null; signature: string | null; vector_column: string }>(
+    `SELECT completed_keys->0->>'started_at' AS started_at, completed_keys->0->>'finished_at' AS finished_at, completed_keys->0->>'signature' AS signature, completed_keys->0->>'column' AS vector_column
+       FROM op_checkpoints WHERE op = $1 AND fingerprint = $2 AND completed_keys->0->>'started_at' IS NOT NULL`, [EMBED_ALL_OP, scope]) ?? [];
+  return row ? { startedAt: row.started_at, finishedAt: row.finished_at, signature: row.signature, column: row.vector_column } : null;
+}
+
+/** Save a new run's start in place of the scope's last one; null when the engine returned no row for it. The caller holds the backfill locks. */
+export async function startEmbedAllMark(raw: Raw, scope: string, target: EmbedAllTarget): Promise<EmbedAllMark | null> {
+  const { text, params } = renderFragment(sqlFragment`INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+     VALUES (${EMBED_ALL_OP}, ${scope}, jsonb_build_array(jsonb_build_object('started_at', ${NOW_ISO}, 'signature', ${target.signature}::text, 'column', ${target.column}::text)), now())
+     ON CONFLICT (op, fingerprint) DO UPDATE SET updated_at = now(), completed_keys = EXCLUDED.completed_keys
+     RETURNING completed_keys->0->>'started_at' AS started_at`);
+  const [row] = await raw.executeRaw<{ started_at: string }>(text, params) ?? [];
+  return row ? { ...target, startedAt: row.started_at, finishedAt: null } : null;
 }
 
 /** Stamp the saved run as active, so the seven-day checkpoint purge counts from its last batch. */
@@ -86,9 +94,11 @@ export async function touchEmbedAllMark(raw: Raw, scope: string): Promise<void> 
   await raw.executeRaw('UPDATE op_checkpoints SET updated_at = now() WHERE op = $1 AND fingerprint = $2', [EMBED_ALL_OP, scope]);
 }
 
-/** Forget a finished run; a start another run has since replaced stays. */
-export async function deleteEmbedAllMark(raw: Raw, scope: string, startedAt: string): Promise<void> {
-  await raw.executeRaw(`DELETE FROM op_checkpoints WHERE op = $1 AND fingerprint = $2 AND completed_keys->0->>'started_at' = $3`, [EMBED_ALL_OP, scope, startedAt]);
+/** Record that the run is finished. The row stays, so a repeated job finds its work done. */
+export async function finishEmbedAllMark(raw: Raw, scope: string, startedAt: string): Promise<void> {
+  const { text, params } = renderFragment(sqlFragment`UPDATE op_checkpoints SET updated_at = now(), completed_keys = jsonb_build_array((completed_keys->0) || jsonb_build_object('finished_at', ${NOW_ISO}))
+    WHERE op = ${EMBED_ALL_OP} AND fingerprint = ${scope} AND completed_keys->0->>'started_at' = ${startedAt}`);
+  await raw.executeRaw(text, params);
 }
 
 /** Which of `pageIds` are done. A page of an archived source never is: the run reports it as refused. */
@@ -100,7 +110,7 @@ export async function readEmbedAllDone(raw: Raw, mark: EmbedAllMark, pageIds: re
 
 /** Live pages of the scope by state. */
 export async function countEmbedAllPages(raw: Raw, mark: EmbedAllMark, sourceId: string | undefined): Promise<Partial<Record<EmbedAllPageState, number>>> {
-  const source = sourceId === undefined ? sqlFragment`` : sqlFragment` AND p.source_id = ${sourceId}`;
+  const source = !sourceId ? sqlFragment`` : sqlFragment` AND p.source_id = ${sourceId}`;
   const { text, params } = renderFragment(sqlFragment`SELECT state, count(*)::int AS n FROM (SELECT CASE
         WHEN EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND s.archived) THEN 'archived'
         WHEN COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip' THEN 'embed_skip'
