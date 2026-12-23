@@ -395,6 +395,8 @@ src/core/generations/fence.ts	fenceInput	field	NONE	reads the fence block string
 src/core/generations/fence.ts	fenceReadOf	field	NONE	reads the fence block strings already read whole (inline, or from the marker segments of a segmented page), never a stored page body
 src/core/generations/fence.ts	readFenceBlocks	field	INLINE	a segmented page reads segmented (held fence_absent) before any body field is read
 src/core/generations/fence.ts	storedBlocks	field	NONE	reads the fence block strings of a FenceRead (already parsed), never a stored page body
+src/core/generations/repair.ts	pageWithReopenedFacts	call:serializePageToMarkdown	SEGW	#13216: rewrite of the body materializedPage read back within PAGE_MAX_BYTES; over it the throwing getters refuse (page_body_segmented) before the restore is submitted, so nothing changes
+src/core/generations/repair.ts	pageWithReopenedFacts	field	SEGW	#13216: the body materializedPage read back within PAGE_MAX_BYTES; over it the throwing getters refuse (page_body_segmented) before the restore is submitted, so nothing changes
 src/core/generations/repair.ts	releaseManaged	field	INLINE	assertInlineBody refuses a segmented origin page before the managed release reads its body to bind the origin
 src/core/google/loops-extract.ts	runLoopsExtract	field	STREAM	tail slice(-12000) of a getPage body; per-job: segmented page: getter throws page_body_segmented
 src/core/google/sweep-shared.ts	withStoredFactsFence	field	INLINE	asserts inline (assertInlineBody); importRendered refuses a segmented page first
