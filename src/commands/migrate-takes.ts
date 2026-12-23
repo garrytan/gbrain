@@ -474,7 +474,7 @@ export async function copyPageTrust(source: BrainEngine, tx: BrainEngine, move: 
           AND ((t.trust_tier IN ('unknown', p.given) AND t.content_hash IS NOT DISTINCT FROM COALESCE(p.hash, t.content_hash) AND date_trunc('milliseconds', t.updated_at) = p.updated)
             OR (p.tier <> 'unknown' AND ${trustRankSql('p.tier')} < ${trustRankSql('t.trust_tier')}))
        RETURNING t.source_id, t.slug, t.trust_tier`, [`[${batch.join(',')}]`])));
-    // A statement of its own: the update takes a rebuilt page's job away. One that still waits keeps its job.
+    // A statement of its own, because a trigger removes a rebuilt page's job when the page is updated. A job that still waits stays.
     await tx.executeRaw(
       `INSERT INTO page_projection_jobs (source_incarnation, slug, revision, reason)
        SELECT s.incarnation, t.slug, t.knowledge_revision, 'trust_tier_changed' FROM jsonb_to_recordset($1::text::jsonb) AS c(source_id text, slug text)
