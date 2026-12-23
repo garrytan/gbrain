@@ -166,6 +166,7 @@ describe('GST-3251 conversation fact extraction', () => {
   });
 
   test('a page with no speaker turns is listed in unparsed_pages with its cause', async () => {
+    await engine.setConfig('conversation_parser.llm_fallback_enabled', 'false');
     await put('conversations/prose', page(['The launch review moved to next quarter.', 'Budgets stay flat for now.']));
     const run = await extract('conversations/prose');
     expect(run.pages_skipped_unparsed).toBe(1);
