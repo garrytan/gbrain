@@ -72,6 +72,16 @@ test('a key GBrain can use has a switch, and a shown key hides by itself', async
   await expect(page.locator('body')).not.toContainText(SECOND);
 });
 
+test('without a clipboard, as on a plain http address of the local network, Copy says to copy by hand', async ({ page, brain }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined }));
+  await page.goto(await brain.loginLink());
+  await page.goto(`${brain.url}/admin/#keys`);
+  await save(page, 'Something else', 'router', FIRST);
+  await page.getByRole('button', { name: 'Show router', exact: true }).click();
+  await page.getByRole('button', { name: 'Copy router', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('Select the key above and copy it yourself.');
+});
+
 test('a link to a key form opens it after signing in', async ({ page, brain }) => {
   await page.goto(`${brain.url}/admin/#keys?add=exa`);
   await expect(page).toHaveURL(/#login$/);

@@ -132,10 +132,13 @@ function ShownKey({ id, name, allowed, csrf }: { id: string; name: string; allow
     } catch (cause) { if (active.current) setError(message(cause, 'The key could not be shown.')); }
     finally { if (active.current) setLoading(false); }
   };
+  const copy = async () => { // browsers give no clipboard to a plain http address other than this computer
+    try { await navigator.clipboard.writeText(secret!); setCopied(true); } catch { setError('Select the key above and copy it yourself.'); }
+  };
   if (secret !== undefined) return <div>
     <code style={{ fontFamily: 'var(--font-mono)', fontSize: 13, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>{secret}</code>
     <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
-      <button type="button" className="btn btn-secondary" aria-label={`Copy ${name}`} onClick={() => { void navigator.clipboard.writeText(secret).then(() => setCopied(true)).catch(() => setError('Select the key above and copy it yourself.')); }}>{copied ? 'Copied' : 'Copy'}</button>
+      <button type="button" className="btn btn-secondary" aria-label={`Copy ${name}`} onClick={() => void copy()}>{copied ? 'Copied' : 'Copy'}</button>
       <button type="button" className="btn btn-secondary" aria-label={`Hide ${name}`} onClick={hide}>Hide</button>
       <span style={{ color: 'var(--text-secondary)' }}>Hides in {left}s</span>
     </div>
