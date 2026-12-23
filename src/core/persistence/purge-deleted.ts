@@ -125,7 +125,7 @@ export interface DeletedPagePurge {
 export function purgeConsentRequest(count: number, olderThanHours: number, json: boolean, args: readonly string[], retryParked = false, parked = 0, syncUnreviewed = 0, approvalArgv: readonly string[] = [], phantomResidueUnreviewed = 0, phantomDerivedLiveTargets: readonly string[] = []): ConsentRequest {
   const retry = retryParked ? ['--retry-parked'] : [];
   const retried = retryParked && parked > 0 ? `, including ${parked} parked page(s) retried once more` : '';
-  const sync = syncUnreviewed > 0 ? `; ${syncUnreviewed} of them were deleted by a managed sync, not a person, and no live page has their content` : '';
+  const sync = syncUnreviewed > 0 ? `; ${syncUnreviewed} of them were deleted by a managed sync, not a person, and nobody has reviewed that; their saved versions go too` : '';
   const phantom = phantomResidueUnreviewed > 0 ? `; ${phantomResidueUnreviewed} of them were soft-deleted by a phantom redirect while still holding unmoved data` : '';
   const derivedLive = phantomDerivedLiveTargets.length > 0 ? `; purging will also permanently remove derived facts from other page(s) (live or soft-deleted and still restorable): ${phantomDerivedLiveTargets.join(', ')}` : '';
   return {
