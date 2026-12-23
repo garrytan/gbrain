@@ -16,6 +16,7 @@
  *    checked), so the door commits the strike before the database changes.
  */
 import type { BrainEngine } from '../engine.ts';
+import { factsFenceSection } from '../facts-fence.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 
@@ -70,7 +71,8 @@ export async function retireFactRows(engine: BrainEngine, rows: readonly FactRow
   for (const [slug, rowNums] of byPage) {
     const snapshot = await engine.readPageSnapshot(slug, { sourceId: input.sourceId });
     if (!snapshot || isSegmentedPage(snapshot.page)) { result.failed += rowNums.length; continue; }
-    let body = snapshot.page.compiled_truth ?? '';
+    const section = factsFenceSection(snapshot.page);
+    let body = snapshot.page[section] ?? '';
     let struck = 0;
     for (const rowNum of rowNums) {
       const next = strikeFenceRow(body, rowNum, fact => retiredFact(fact, today, input.reason, input.makePrivate));
@@ -81,7 +83,7 @@ export async function retireFactRows(engine: BrainEngine, rows: readonly FactRow
     result.failed += rowNums.length - struck;
     if (!struck) continue;
     await submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: input.sourceId,
-      content: serializePageToMarkdown({ ...snapshot.page, compiled_truth: body }, snapshot.tags), expected_revision: snapshot.revision } });
+      content: serializePageToMarkdown({ ...snapshot.page, [section]: body }, snapshot.tags), expected_revision: snapshot.revision } });
     result.retired += struck;
     result.pages.push(slug);
   }

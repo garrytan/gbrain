@@ -23,12 +23,14 @@ import { join, relative } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
+import type { Page } from '../types.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { ManagedConnectorSync } from '../persistence/connector-sync.ts';
 import { carryStoredFences } from './fence-carry.ts';
 import { hidePagesOfPrivateSource } from './source-private.ts';
-import { frontmatterBeforePrivate, rendersPrivate } from './private-pending.ts';
+import { frontmatterBeforePrivate, keepPrivatePending, rendersPrivate } from './private-pending.ts';
 import { connectorRender } from './connector-text.ts';
+import { hasHeaderComment } from './header-comment.ts';
 import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedError, ConnectorRunLimitError } from './client.ts';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
@@ -150,9 +152,17 @@ function sha256FileIfExists(filePath: string): string | null {
   return readWorkingFile(filePath)?.sha ?? null;
 }
 
-/** The content hash the index stores for a page, computed from markdown text. */
-function markdownContentHash(text: string, relPath: string): string {
-  return contentHash({ ...parseMarkdown(text, relPath) });
+/** The content hash the index stores for a page, computed from markdown text; with `waiting`, as an import stores it while the page with that frontmatter waits (keepPrivatePending). */
+function markdownContentHash(text: string, relPath: string, waiting?: Page['frontmatter']): string {
+  const parsed = parseMarkdown(text, relPath);
+  if (waiting) keepPrivatePending(parsed.frontmatter, waiting, null);
+  return contentHash({ ...parsed });
+}
+
+/** Whether the stored page has everything a file says, comments in its header included. */
+function storedPageHas(stored: Page, file: string, relPath: string): boolean {
+  return !!stored.content_hash && !hasHeaderComment(file)
+    && [undefined, stored.frontmatter].some(waiting => markdownContentHash(file, relPath, waiting) === stored.content_hash);
 }
 
 type GitRunner = typeof import('../git/git-run.ts').git;
@@ -446,7 +456,12 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         const { git } = await import('../git/git-run.ts');
         // A page that waits without its file: an earlier sync removed it and that commit failed, so the removal is committed now.
         const removed = frontmatterBeforePrivate(existing?.frontmatter) !== null && git(root, ['cat-file', '-e', `HEAD:${file}`]).code === 0;
-        if (existsSync(filePath) || removed) { rmSync(filePath, { force: true }); commitPathsLocked(ctx.dir, [file], page.privateMessage, { lockWaitMs: 30_000 }); }
+        const disk = readWorkingFile(filePath);
+        // The file goes only when the stored page has all of its text, comments in its header included, or Git history does; otherwise it stays and the page waits.
+        if (disk && !(existing && storedPageHas(existing, disk.text, relPath))) {
+          await assertReplaceableWorkingFile(ctx, root, relPath, disk, markdown, existing?.content_hash, !!existing);
+        }
+        if (disk || removed) { rmSync(filePath, { force: true }); commitPathsLocked(ctx.dir, [file], page.privateMessage, { lockWaitMs: 30_000 }); }
       } else {
         mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
         atomicWriteFileSync(filePath, markdown, { mode: 0o600 });

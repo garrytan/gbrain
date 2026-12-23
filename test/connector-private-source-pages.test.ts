@@ -467,6 +467,46 @@ function registerSuite(backend: TestBackend) {
     }
 
     for (const [name, make] of Object.entries({ slack, meetings })) {
+      for (const age of ['recent', 'old'] as const) {
+        for (const how of ['notes in the body', 'a comment in the header'] as const) {
+          test(`${name}, managed writes off: ${how} of the file of ${age === 'old' ? 'an item the sync no longer reads' : 'a recent item'} stay when it turns private, and the page is finished once they are settled`, async () => {
+            const s = await start(make(), false);
+            const day = age === 'old' ? 120 : 0;
+            if (age === 'old') { await s.sync(NOW + 60 * DAY); await s.sync(NOW + 120 * DAY); }
+            await before(s);
+            const original = how === 'notes in the body' ? readFileSync(s.file!, 'utf8') : annotate(s.file!);
+            if (how === 'notes in the body') appendFileSync(s.file!, NOTE);
+            const edited = readFileSync(s.file!, 'utf8');
+            const head = git(s.dir!, 'rev-parse', 'HEAD');
+            await s.turnPrivate();
+            for (let run = 1; run <= 2; run++) {
+              const said = await stderrOf(async () => { expect((await s.syncNoisy(NOW + day * DAY + run * HOUR)).status).not.toBe('threw'); });
+              expect(existsSync(s.file!) && readFileSync(s.file!, 'utf8')).toBe(edited);
+              expect(said).toContain('unindexed local edits');
+              expect(await s.shownTo(true)).toEqual([]);
+              expect(git(s.dir!, 'rev-parse', 'HEAD')).toBe(head);
+              expect((await s.page()).frontmatter).toMatchObject({ visibility: 'private', [PRIVATE_PENDING_KEY]: '' });
+            }
+            if (how === 'notes in the body') {
+              git(s.dir!, 'add', '-A');
+              git(s.dir!, 'commit', '-q', '-m', 'My notes');
+              await s.quietly(() => importFromContent(engine, s.slug, edited, { sourceId: s.id, sourcePath: `${s.slug}.md`, noEmbed: true }));
+              expect(await s.shownTo(true)).toEqual([]);
+            } else {
+              writeFileSync(s.file!, original);
+            }
+            await s.sync(NOW + (day + 3) * DAY);
+            expect(existsSync(s.file!)).toBe(false);
+            expect(git(s.dir!, 'ls-files').split('\n')).not.toContain(`${s.slug}.md`);
+            expect(PRIVATE_PENDING_KEY in (await s.page()).frontmatter).toBe(false);
+            if (how === 'notes in the body' && age === 'old') expect((await s.page()).compiled_truth).toContain(MINE);
+            expect(await s.shownTo(true)).toEqual([]);
+          }, 180_000);
+        }
+      }
+    }
+
+    for (const [name, make] of Object.entries({ slack, meetings })) {
       test(`${name}, managed writes off: a page someone wrote about the item stays as it is when the item turns private`, async () => {
         const s = await start(make(), false);
         const about = name === 'slack' ? 'slack_channel_id: CGENERAL01' : 'meeting_id: m-one';
@@ -667,6 +707,45 @@ function registerSuite(backend: TestBackend) {
     const ALL_READS = ['get_page', 'get_page as_of', 'get_versions', 'get_chunks', 'search', 'query', 'list_pages'];
     const bobRow = async (s: Awaited<ReturnType<typeof start>>) => (await engine.executeRaw<{ compiled_truth: string; frontmatter: Record<string, unknown> }>('SELECT compiled_truth,frontmatter FROM pages WHERE source_id=$1 AND slug=$2', [s.id, BOB]))[0]!;
     const asWriter = <T>(s: Awaited<ReturnType<typeof start>>, work: () => Promise<T>) => s.quietly(async () => withVerifiedLocalRegistration(engine, await registerLocalWriter(engine, 'cli'), work));
+
+    for (const kind of ['managed writes on', 'managed writes off', 'managed writes off, no files'] as const) {
+      test(`${kind}: a fact in a table below the timeline of a person's page is struck there, and everyone reads the page again without it`, async () => {
+        const managed = kind === 'managed writes on';
+        const database = kind === 'managed writes off, no files';
+        const s = await start(slack(), managed, { database });
+        const { body } = upsertFactRow('', { claim: `Bob heard: ${SECRET}`, kind: 'fact', confidence: 1, visibility: 'world', notability: 'medium', source: 'sync:import', context: s.slug });
+        const content = `---\ntype: person\ntitle: Bob Example\n---\n\nBob Example works on launches.\n\n<!-- timeline -->\n\n- **2026-01-05** | Joined Acme Example.\n\n${body}\n`;
+        if (managed) await asWriter(s, async () => { await s.call('put_page', { slug: BOB, content }, false); await writesEnd(s); });
+        else {
+          if (!database) {
+            mkdirSync(join(s.dir!, 'people'), { recursive: true });
+            writeFileSync(join(s.dir!, `${BOB}.md`), content);
+            git(s.dir!, 'add', '-A');
+            git(s.dir!, 'commit', '-q', '-m', 'Bob');
+          }
+          await s.quietly(() => importFromContent(engine, BOB, content, { sourceId: s.id, sourcePath: `${BOB}.md`, noEmbed: true }));
+        }
+        const row = async () => (await engine.executeRaw<{ compiled_truth: string; timeline: string; frontmatter: Record<string, unknown> }>('SELECT compiled_truth,timeline,frontmatter FROM pages WHERE source_id=$1 AND slug=$2', [s.id, BOB]))[0]!;
+        expect((await row()).timeline).toContain(`Bob heard: ${SECRET}`);
+        expect((await row()).compiled_truth).not.toContain(WORD);
+        await s.quietly(() => runExtractFacts(engine, { sourceId: s.id, slugs: [BOB] }));
+        expect(await factsOnPerson(s)).toEqual([{ visibility: 'world', active: true }]);
+        await s.turnPrivate();
+        for (let run = 1; run <= 2; run++) { await s.syncOnly(NOW + run * HOUR); if (managed) await writesEnd(s); }
+        const after = await row();
+        expect(after.frontmatter).not.toHaveProperty(WITHHELD_KEY);
+        expect(after.frontmatter.visibility).toBeUndefined();
+        expect(statedRows(after.timeline)).toEqual([]);
+        expect(after.timeline).toContain('Joined Acme Example.');
+        if (!database) expect(statedRows(readFileSync(join(s.dir!, `${BOB}.md`), 'utf8'))).toEqual([]);
+        expect(await waitingInDoctor(s)).toBeUndefined();
+        expect(await openFacts(s)).toBe(0);
+        const page = await s.call('get_page', { slug: BOB }, true);
+        expect(page).toContain('works on launches');
+        expect(page).not.toContain(WORD);
+        expect(await personShown(s)).toEqual([]);
+      }, 180_000);
+    }
 
     for (const mode of ['off', 'on', 'on, canonical in Git'] as const) {
       for (const settle of ['the edit is undone', 'the edit is in the brain'] as const) {

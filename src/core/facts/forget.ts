@@ -18,7 +18,7 @@ import { withPageLock } from '../page-lock.ts';
 import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesystemLock } from '../minions/source-filesystem.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
 import { readOnlyCheckout } from '../persistence/mirror-read-only.ts';
-import { formatFenceDate, parseFactsFence, renderFactsTable, type ParsedFact } from '../facts-fence.ts';
+import { factsFenceSection, formatFenceDate, parseFactsFence, renderFactsTable, type ParsedFact } from '../facts-fence.ts';
 import { contentHash } from '../utils.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -259,8 +259,7 @@ export async function forgetFactInFence(
   // active facts even if this best-effort mirror fails or a stale file returns.
   // Wave B (spec 11): a segmented page's row is struck in the segment holding its fence (a new generation; only the
   // rewritten occurrences' chunks are replaced), never by loading the body. As `strikeFenceRow` on the whole string,
-  // only the first facts fence is a candidate: of the compiled truth for the DB body, of truth then timeline for the
-  // file mirror (the file holds both); a first fence without the row strikes nothing.
+  // only the first facts fence, of truth then timeline, is a candidate; a first fence without the row strikes nothing.
   const strikeSegments = async (pageId: number, regions: readonly BodyRegion[], strikeRow = strike): Promise<void> => {
     let first = true;
     await maintenanceTransaction(engine, tx => rewriteLiveSegmentedFences(tx, pageId, async (fence, at) => {
@@ -276,8 +275,9 @@ export async function forgetFactInFence(
     const expected = await readStoredBody(engine, row.source_id, slug);
     const page = await engine.getPage(slug, { sourceId: row.source_id });
     if (!page) return;
-    if (isSegmentedPage(page)) return strikeSegments(page.id, ['truth']);
-    const struck = strikeFenceRow(page.compiled_truth ?? '', row.row_num, strike);
+    if (isSegmentedPage(page)) return strikeSegments(page.id, ['truth', 'timeline']);
+    const section = factsFenceSection(page);
+    const struck = strikeFenceRow(page[section] ?? '', row.row_num, strike);
     if (struck === null) return;
     // The FILE was not rewritten on this tier, so the row must NOT keep the
     // importer's hash: sync would see file == row and skip, leaving
@@ -292,7 +292,8 @@ export async function forgetFactInFence(
         return;
       }
       await tx.createVersion(slug, { sourceId: row.source_id });
-      await tx.refreshPageBody(slug, row.source_id, struck, page.timeline ?? '', contentHash({ ...page, compiled_truth: struck }));
+      const next = { ...page, [section]: struck };
+      await tx.refreshPageBody(slug, row.source_id, next.compiled_truth, next.timeline ?? '', contentHash(next));
     });
   };
 
