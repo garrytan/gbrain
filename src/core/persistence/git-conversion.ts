@@ -68,7 +68,7 @@ import { readManagedSyncRows, resolveManagedSyncContext, type ManagedSyncContext
 import { syncOwnerBinding } from './owner-refusal.ts';
 import { readShadowLevel, type ConversionBinding } from './sync-pass.ts';
 import { isPrivacyClass, PRIVACY_CLASSES, type PrivacyClass } from './git-declared.ts';
-import { bindOrigin } from './origin-guard.ts';
+import { assertOriginUnclaimed, bindOrigin } from './origin-guard.ts';
 import { privateSourceOwner } from '../access/private-source.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { classifySyncPath } from './sync-classify.ts';
@@ -771,11 +771,13 @@ function approvalItems(plan: GitConversionPlan): Record<string, string> {
  * evidence rather than to HEAD. Written by `--approval-out` (0600, outside every source root) and applied with `--approved`.
  */
 export interface ConversionApproval { kind: typeof APPROVAL_KIND; version: 1; source_id: string; incarnation: string; head: string | null; preview_hash: string;
+  /** Whose private source it was (access/private-source.ts); absent when it was nobody's. */
+  private_to?: string;
   categories: Record<string, Record<string, number>>; decisions: ConversionDecision[]; items: Record<string, string> }
 
 export function conversionApproval(plan: GitConversionPlan): ConversionApproval {
   const p = plan.preview;
-  return { kind: APPROVAL_KIND, version: 1, source_id: p.source_id, incarnation: plan.incarnation, head: p.head, preview_hash: p.preview_hash,
+  return { kind: APPROVAL_KIND, version: 1, source_id: p.source_id, incarnation: plan.incarnation, head: p.head, preview_hash: p.preview_hash, ...(plan.privateTo !== null ? { private_to: plan.privateTo } : {}),
     categories: { adopt: p.adopt.by, git_wins: p.git_wins.by, withhold: p.withhold.by, holds: p.holds.by, evidence: p.evidence.by, discard: p.discard.by },
     decisions: plan.decisions, items: approvalItems(plan) };
 }
@@ -803,6 +805,8 @@ export async function applyApprovedConversion(engine: BrainEngine, sourceId: str
   opts: { noEmbed?: boolean; noExtract?: boolean; onProgress?: (progress: ConversionProgress) => void; decisions?: ConversionDecision[] } = {}): Promise<GitConversionResult> {
   const plan = await planGitConversion(engine, sourceId, { decisions: approval.decisions });
   if (plan.incarnation !== approval.incarnation) throw opError('source_changed', `Source ${sourceId} was replaced since the approval, so nothing was applied.`,
+    `Preview again with gbrain sources canonical ${sourceId} --to git --dry-run --approval-out <file> and have the owner approve it.`);
+  if (plan.privateTo !== (approval.private_to ?? null)) throw opError('source_changed', `Whose private source ${sourceId} is changed since the approval, so nothing was applied.`,
     `Preview again with gbrain sources canonical ${sourceId} --to git --dry-run --approval-out <file> and have the owner approve it.`);
   const approved = new Map(approval.decisions.map(decision => [decision.slug, JSON.stringify(decision)]));
   const delta: ConversionDeltaItem[] = (opts.decisions ?? []).filter(decision => approved.get(decision.slug) !== JSON.stringify(decision))
@@ -1061,7 +1065,7 @@ async function adoptGroups(engine: BrainEngine, plan: GitConversionPlan, preview
       await faultPoint('conversion:adopt_group', { sourceId: context.sourceId, round: start / CONVERSION_GROUP_MAX + 1 });
       await engine.transaction(async tx => {
         await holdPrivateSource(tx, plan, changed);
-        await clearPrivateStamps(tx, context.sourceId, group.map(item => item.id));
+        if (plan.privateTo !== null) await clearPrivateStamps(tx, context.sourceId, group.map(item => item.id));
         for (const file of files) writeAtomically(root, file.path, file.bytes);
         const commit = await commitThroughDoor(root, files.map(file => ({ path: file.path, planned: sha256(file.bytes) })), lock);
         if (commit) { commits.push(commit); made.push(commit); }
@@ -1079,13 +1083,19 @@ async function holdPrivateSource(tx: BrainEngine, plan: GitConversionPlan, chang
   if (privateSourceOwner(parseSourceConfig(source?.config)) !== plan.privateTo) throw changed();
 }
 
-/** Clears the privacy class of pages that have their file in Git, and gives a page whose file its private transition took that path back. */
+/**
+ * Clears the privacy class of pages that have their file in Git, and gives a page whose file its private transition took
+ * that path back. The origin locks come first, as in every other write of an origin, so none waits for the other's row.
+ */
 async function clearPrivateStamps(tx: BrainEngine, sourceId: string, ids: string[]): Promise<void> {
   await declarePersistenceProtocol(tx);
-  const cleared = await tx.executeRaw<{ id: string; path: string | null }>(`UPDATE pages p SET database_only_reason=NULL, withheld_source_path=NULL
-    FROM (SELECT id, withheld_source_path AS path FROM pages WHERE source_id=$1 AND id=ANY($2::bigint[]) AND deleted_at IS NULL AND database_only_reason=ANY($3::text[])) stamped
-    WHERE p.id=stamped.id RETURNING p.id::text AS id, stamped.path`, [sourceId, ids, [...PRIVACY_CLASSES]]);
-  for (const page of cleared) if (page.path) await bindOrigin(tx, { sourceId, pageId: Number(page.id), sourcePath: page.path, onlyIfUnset: true, liveOnly: true });
+  const stamped = await tx.executeRaw<{ id: string; path: string | null }>(`SELECT id::text AS id, withheld_source_path AS path FROM pages
+    WHERE source_id=$1 AND id=ANY($2::bigint[]) AND deleted_at IS NULL AND database_only_reason=ANY($3::text[]) ORDER BY withheld_source_path, id`, [sourceId, ids, [...PRIVACY_CLASSES]]);
+  if (!stamped.length) return;
+  const taken = stamped.flatMap(page => page.path ? [{ sourceId, pageId: Number(page.id), sourcePath: page.path }] : []);
+  for (const origin of taken) await assertOriginUnclaimed(tx, origin);
+  for (const origin of taken) await bindOrigin(tx, { ...origin, onlyIfUnset: true, liveOnly: true });
+  await tx.executeRaw('UPDATE pages SET database_only_reason=NULL, withheld_source_path=NULL WHERE id=ANY($1::bigint[]) AND deleted_at IS NULL AND database_only_reason=ANY($2::text[])', [stamped.map(page => page.id), [...PRIVACY_CLASSES]]);
 }
 
 /**

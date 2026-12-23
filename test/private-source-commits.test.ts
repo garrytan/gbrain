@@ -22,7 +22,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { isSourceFederated } from '../src/core/sources-load.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
-import { applyGitConversion, planGitConversion } from '../src/core/persistence/git-conversion.ts';
+import { applyApprovedConversion, applyGitConversion, conversionApproval, planGitConversion } from '../src/core/persistence/git-conversion.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { completeBaselineSweep, googleConfig, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
@@ -150,8 +150,11 @@ for (const backend of testBackends()) describe(`[${backend}] a private source co
       .toEqual({ head: base, file: false, row: { live: true, reason: 'private', source_path: null, visibility: 'private' } });
     // The preview names whose source it was: an approval for the owner does not carry over to someone else.
     await engine.executeRaw("INSERT INTO access_members(id) VALUES ('alice-example')");
+    await patch(engine, { private_to: 'owner' });
+    const approval = conversionApproval(await planGitConversion(engine, 'default'));
     await patch(engine, { private_to: 'alice-example' });
     await expect(applyGitConversion(engine, 'default', preview.preview_hash, { noEmbed: true, noExtract: true })).rejects.toMatchObject({ code: 'preview_changed' });
+    await expect(applyApprovedConversion(engine, 'default', approval, { noEmbed: true, noExtract: true })).rejects.toMatchObject({ code: 'source_changed' });
     expect(head(root)).toBe(base);
   }, { databaseUrl, setup }), 120_000);
 
