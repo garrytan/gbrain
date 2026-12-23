@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { runMessages } from '../src/commands/messages.ts';
 import { MessageCollectors, type Pairing } from '../src/core/messages/collectors.ts';
+import { Outbox } from '../src/core/messages/outbox.ts';
 import { holdLock, openQueue } from '../src/core/messages/queue.ts';
 import type { ChatMessage } from '../src/core/messages/types.ts';
 import { WhatsAppLogin } from '../src/core/messages/whatsapp/login.ts';
@@ -290,6 +291,30 @@ run('WhatsApp collector', () => {
     queue.set('account', '15550007777');
     queue.close();
     await expect(moveLogin(folder, t.root, key, t.b)).rejects.toThrow('another WhatsApp account');
+  }, 60_000);
+
+  test('the script moves no login while a record of sent messages next to it is left behind', async () => {
+    const t = await setUp();
+    await t.linked();
+    await t.collectors.stop();
+    const { folder } = asFolder(t);
+    const record = join(t.root, 'sent.json');
+    writeFileSync(record, JSON.stringify({ 'approved-1': { jid: t.dana.pn, text: 'On my way', approval: '1', key: 'approved-1', at: '2026-12-23T18:00:00.000Z', state: 'sent', id: '3EB0OTHERPROGRAM', status: 2 } }));
+    const root = join(t.root, '.gbrain', 'messages');
+    mkdirSync(root, { recursive: true });
+    symlinkSync(packages!, join(root, 'packages'));
+    const move = (...more: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, '../scripts/move-whatsapp.ts'), '--login', folder, ...more], { env: { GBRAIN_HOME: t.root, PATH: process.env.PATH!, HOME: t.root } });
+    const refused = move();
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.stderr.toString()).toContain(`--sent ${record}`);
+    expect(readdirSync(root)).toEqual(['packages']);
+    expect(move('--sent', record).stdout.toString()).toContain('1 sent messages');
+    const queue = openQueue('whatsapp', root);
+    try {
+      const outbox = new Outbox(queue);
+      expect(outbox.add('approved-1', t.dana.pn, 'On my way').state).toBe('sent');
+      expect(outbox.take()).toBeNull();
+    } finally { queue.close(); }
   }, 60_000);
 
   test('takes over the login another Baileys program used, record by record, and reads on without a new link', async () => {

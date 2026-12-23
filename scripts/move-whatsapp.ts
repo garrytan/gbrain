@@ -5,12 +5,12 @@
  *   bun scripts/move-whatsapp.ts [--raw <folder of .jsonl files>] [--login <folder of useMultiFileAuthState> [--sent <its sent.json>]]
  *
  * Stop the other program for good before `--login`: two programs on one login lose messages, and going back to the old
- * copy once gbrain has connected ends the link. `--sent` is that program's record of what it sent, by ID: name it when
- * there is one, or an ID used there could send a second time here. Everything is only read. Running `--raw` again adds nothing twice.
+ * copy once gbrain has connected ends the link. `--sent` is that program's record of what it sent, by ID, so
+ * that none of them sends a second time here. Everything is only read. Running `--raw` again adds nothing twice.
  * A running gbrain server starts to collect within a few minutes.
  */
-import { readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { openVault } from '../src/core/creds/vault.ts';
@@ -37,6 +37,8 @@ if (values.raw) {
   } finally { queue.close(); }
 }
 if (values.login) {
+  const beside = join(dirname(resolve(values.login)), 'sent.json');
+  if (!values.sent && existsSync(beside)) throw new Error(`Next to the login is a record of sent messages. Move it too, so that nothing is sent twice: --sent ${beside}`);
   const sent = values.sent ? readSent(resolve(values.sent)) : [];
   const root = gbrainPath('messages');
   const packages = await ensurePackages(WHATSAPP_PACKAGES, join(root, 'packages'));

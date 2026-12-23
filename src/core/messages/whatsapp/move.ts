@@ -17,7 +17,7 @@ export interface BaileysFolder extends BaileysLogin {
 }
 const TYPES = ['pre-key', 'session', 'sender-key', 'sender-key-memory', 'app-state-sync-key', 'app-state-sync-version', 'lid-mapping', 'device-list', 'tctoken', 'identity-key', 'message-secret'];
 
-type Sent = { jid: string; text?: unknown; at: string; state: string; id?: string; name?: unknown };
+type Sent = { jid: string; text?: unknown; at: string; state: string; id?: string };
 const NOT_CONFIRMED = 'The program before gbrain sent this without a confirmation from WhatsApp. Look at the chat before you send it again.';
 const ENDS: Record<string, Pick<Earlier, 'state' | 'message'>> = {
   sending: { state: 'unknown', message: NOT_CONFIRMED }, submitted: { state: 'unknown', message: NOT_CONFIRMED },
@@ -30,7 +30,7 @@ const ENDS: Record<string, Pick<Earlier, 'state' | 'message'>> = {
 /** What the other program sent, by the ID each message was sent under. A group it created is no message and stays out. */
 export function readSent(path: string): Earlier[] {
   return Object.entries(JSON.parse(readFileSync(path, 'utf8')) as Record<string, Sent>).flatMap(([id, row]) => {
-    if (row.text === undefined && row.name !== undefined) return [];
+    if (row.text === undefined && ['creating', 'created'].includes(row.state)) return [];
     const at = Date.parse(row.at);
     if (typeof row.text !== 'string' || typeof row.jid !== 'string' || !Object.hasOwn(ENDS, row.state) || Number.isNaN(at)) throw new Error(`The record of sent messages has an entry gbrain can't read ("${id}"), so nothing was moved.`);
     return [{ id, chat: row.jid, text: row.text, wireId: row.id ?? null, at, ...ENDS[row.state]! }];

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { compareReports, noteStart, possibleGap } from '../src/core/messages/gap.ts';
 import { JsonLines } from '../src/core/messages/json-lines.ts';
 import { parseConversation } from '../src/core/conversation-parser/parse.ts';
 import { messageLines, pageHead } from '../src/core/messages/page.ts';
@@ -289,5 +290,30 @@ describe('what the collector reports', () => {
     await saveWaiting(queue, brain.writer, { timezone: 'UTC', now: () => T0 });
     finishRun(queue, startRun(queue, T0), { ok: true, received: 1 }, 120_000, T0);
     expect(messageConnection(queue)).toMatchObject({ state: 'failing', unsaved_messages: 1, problem: { code: 'save_failed', since: new Date(T0).toISOString() } });
+  });
+
+  test('an old copy of the file names the time from its own last report, whatever starts it still remembers', () => {
+    const HOUR = 3_600_000;
+    const gapAfter = (work: (queue: MessageQueue, report: (hour: number) => void) => number | null) => {
+      const queue = new MessageQueue('whatsapp', ':memory:');
+      try {
+        const report = (hour: number) => finishRun(queue, startRun(queue), { ok: true, received: 0 }, 1000, T0 + hour * HOUR);
+        report(1);
+        noteStart(queue);
+        report(2);
+        const known = work(queue, report);
+        expect(compareReports(queue, known)).toBe(Number(queue.get('last_ok_at')));
+        const gap = possibleGap(queue, T0 + 10 * HOUR);
+        return gap && [gap.from, gap.to].map(at => (Date.parse(at) - T0) / HOUR);
+      } finally { queue.close(); }
+    };
+    // Copied before the first look at the database, which then heard of a report at 8.
+    expect(gapAfter((queue, report) => { noteStart(queue); noteStart(queue); report(9); return T0 + 8 * HOUR; })).toEqual([2, 9]);
+    // Put back once; the database can only be asked after two more starts.
+    expect(gapAfter((queue, report) => { noteStart(queue); report(9); noteStart(queue); report(9.5); return T0 + 8 * HOUR; })).toEqual([2, 9]);
+    // Only ordinary starts, looked at late.
+    expect(gapAfter((queue, report) => { noteStart(queue); report(3); return T0 + HOUR; })).toBeNull();
+    expect(gapAfter((queue, report) => { noteStart(queue); report(3); return T0 + 2 * HOUR; })).toBeNull();
+    expect(gapAfter(() => null)).toBeNull();
   });
 });

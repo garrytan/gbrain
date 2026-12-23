@@ -362,7 +362,7 @@ describe('the outbox', () => {
       expect(outbox.add('read', 'chat', 'text read')).toMatchObject({ state: 'sent', wireId: '3EB0read', to: 'chat', at: Date.parse('2026-12-23T18:00:00.000Z') });
       expect(() => outbox.add('read', 'chat', 'other text')).toThrow('another message');
       expect(outbox.leftAs('3EB0submitted')!.id).toBe('submitted');
-      for (const bad of [row('new-state'), row('toString'), row('sent', { text: 1 }), row('sent', { at: 'yesterday' }), row('sent', { jid: undefined })]) expect(() => record({ bad })).toThrow('"bad"');
+      for (const bad of [row('new-state'), row('toString'), row('sent', { text: 1 }), row('sent', { at: 'yesterday' }), row('sent', { jid: undefined }), row('sent', { text: undefined, name: 'Lunch' })]) expect(() => record({ bad })).toThrow('"bad"');
     } finally { queue.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 

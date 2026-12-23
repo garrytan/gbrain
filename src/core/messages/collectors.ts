@@ -224,6 +224,8 @@ export class MessageCollectors {
       try {
         const reported = compareReports(queue, await this.options.reports.get(app));
         if (reported !== null) await this.options.reports.set(app, reported);
+      } catch (error) { this.options.log(`[messages] the report time of ${app} could not be kept: ${error instanceof Error ? error.message : String(error)}`); }
+      try {
         if (queue.unsavedCount() + queue.heldCount() > 0) {
           const { writer, ...options } = await this.options.writer(app);
           await saveWaiting(queue, writer, { ...options, signal: this.stopping.signal });

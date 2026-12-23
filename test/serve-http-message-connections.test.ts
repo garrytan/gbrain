@@ -114,6 +114,18 @@ describe('/admin/api/v1/message-connections', () => {
     prepare.close();
   });
 
+  test('pages are saved even when the time of the last report cannot be kept', async () => {
+    t = await setUp();
+    const queue = openQueue('whatsapp', t.root);
+    finishRun(queue, startRun(queue), { ok: true, received: 1 }, 1000);
+    queue.receive([{ key: 'a', chat: 'x@example', chatName: 'Alice Example', group: false, sentAt: '2026-12-20T18:00:00Z', direction: 'in', sender: 'x@example', senderName: 'Alice Example', text: 'kept', attachments: [] }]);
+    queue.close();
+    t.reports.set = () => { throw new Error('no answer'); };
+    await t.collectors.save();
+    expect(t.saved.join()).toContain('kept');
+    expect(t.logs.join()).toContain('no answer');
+  });
+
   test('a QR code is only in the answer to its own GET, whole, and never in a log or a replayed answer', async () => {
     t = await setUp();
     const body = { method: 'qr' };
