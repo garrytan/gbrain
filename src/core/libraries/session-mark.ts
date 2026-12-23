@@ -12,7 +12,7 @@
  * gbrain, can mark a session. Text that merely mentions the excerpt format, such as
  * a source file the agent read, never does.
  */
-import { connectionSlugsInText, extractLibrarySlugsFromText, BINARY_NAME, hasLibraryQuoteFence, librarySlugsInArguments, librarySlugsInResult } from './envelope-markers.ts';
+import { connectionQuotesInText, extractLibrarySlugsFromText, BINARY_NAME, hasLibraryQuoteFence, librarySlugsInArguments, librarySlugsInResult } from './envelope-markers.ts';
 
 export const LIBRARY_REPLY_WITHHELD = '[reply omitted: it followed text from a connected reference library]';
 
@@ -223,7 +223,7 @@ export class LibraryMarkTracker {
   private readonly unmarkedOutputIds = new Set<string>();
   /** Filtered calls that mark the session until their result is seen and turns out to hold nothing. */
   private readonly unansweredCalls = new Set<string>();
-  private readonly connectedSet = new Set<string>();
+  private readonly connectedStamps = new Map<string, Set<string>>();
   private isMarked = false;
 
   /** `readSpilled` returns the text of a tool result the harness moved to a side file, or null when it can't be read. */
@@ -234,7 +234,9 @@ export class LibraryMarkTracker {
 
   get marked(): boolean { return this.isMarked || this.unansweredCalls.size > 0; }
   /** Libraries read over a token or for another person. */
-  get connected(): string[] { return [...this.connectedSet].sort(); }
+  get connected(): string[] { return [...this.connectedStamps.keys()].sort(); }
+  /** Who could read each of those when it was read (access-stamp.ts), one per read. */
+  get accessStamps(): ReadonlyMap<string, ReadonlySet<string>> { return this.connectedStamps; }
   get slugs(): string[] { return [...this.slugSet].sort(); }
   /** Libraries that gbrain calls and results named, with or without an excerpt. Naming one marks nothing. */
   get named(): string[] { return [...this.namedSet].sort(); }
@@ -328,7 +330,10 @@ export class LibraryMarkTracker {
     }
     this.isMarked = true;
     for (const s of extractLibrarySlugsFromText(body)) this.slugSet.add(s);
-    for (const text of [...strings(payload), body]) for (const s of connectionSlugsInText(text)) this.connectedSet.add(s);
+    for (const text of [...strings(payload), body]) for (const { slug, stamp } of connectionQuotesInText(text)) {
+      const stamps = this.connectedStamps.get(slug) ?? new Set<string>();
+      this.connectedStamps.set(slug, stamp ? stamps.add(stamp) : stamps);
+    }
   }
 
   /** The turn as personal memory may keep it. */

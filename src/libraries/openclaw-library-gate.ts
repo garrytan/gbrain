@@ -11,6 +11,7 @@ import { gbrainPath, loadConfig } from '../core/config.ts';
 import { getDirectPostgresEngine, isPostgres } from '../core/context/reflex.ts';
 import { hookResolveSocketForConfig, IPC_UNAVAILABLE, readIpcSecretForConfig, requestContextPack } from '../core/context/resolve-ipc.ts';
 import { readLibraryAccessDigests } from '../core/engine-sql/libraries.ts';
+import { accessStampHolds } from '../core/libraries/access-stamp.ts';
 import { readHostLibrarySlugsWithoutServe } from '../core/libraries/host-access.ts';
 import { isSummaryRole, libraryUseInMessages, removeRevokedLibraryText, type ScrubMessage, withoutNamedArguments, writtenAt } from '../core/libraries/prompt-scrub.ts';
 
@@ -97,15 +98,16 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
   /**
    * Whether everything that let someone read this library when the session first read it over a connection is still
    * there. Which token or person that was isn't known, so any loss counts. Only the first call that sees the text records
-   * what it finds; without that record the answer is no, because what was allowed then can't be told.
+   * what it finds, and only if access is still what it was when each excerpt was read; without that record the answer is
+   * no, because what was allowed then can't be told.
    */
-  const accessKept = (sessionId: string | null, slug: string, access: Readonly<Record<string, readonly string[]>>, justRead: boolean): boolean => {
-    if (sessionId === null) return justRead;
+  const accessKept = (sessionId: string | null, slug: string, access: Readonly<Record<string, readonly string[]>>, firstSeen: () => boolean): boolean => {
+    if (sessionId === null) return firstSeen();
     const live = new Set([...access[''] ?? [], ...access[slug] ?? []]);
     try {
       const file = join(sessionDir(sessionId), `${slug}.access`);
       if (statSync(file, { throwIfNoEntry: false })) return readFileSync(file, 'utf8').split(' ').every((digest) => live.has(digest));
-      if (!justRead) return false;
+      if (!firstSeen()) return false;
       writeFileSync(file, [...live].join(' '), { mode: 0o600, flag: 'wx' });
       return true;
     } catch (err) {
@@ -146,7 +148,7 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
   /** A session without an id keeps no record: its visible excerpts are still checked on every call. */
   return async function removeLostLibraryText<T extends ScrubMessage>(sessionId: string | null, lists: T[][]): Promise<T[][]> {
     const messages = lists[0] ?? [];
-    const { excerpts, reported, named, connected } = libraryUseInMessages(messages);
+    const { excerpts, reported, named, connected, accessStamps } = libraryUseInMessages(messages);
     // A library list or a coverage notice counts like an excerpt: a later reply can repeat its title and dates.
     const seen = new Map(reported);
     for (const [slug, i] of excerpts) seen.set(slug, Math.min(i, reported.get(slug) ?? i));
@@ -178,7 +180,8 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
       const overConnection = connectedAt !== undefined;
       // A serve that doesn't answer who may read over a connection leaves that unknown.
       const known = readable !== null && (!overConnection || !readable.has(slug) || readable.access !== undefined);
-      if (known && readable.has(slug) && (!overConnection || accessKept(sessionId, slug, readable.access!, recorded.get(slug)?.connectedAt === undefined && justRead(messages, connected.get(slug), now())))) {
+      if (known && readable.has(slug) && (!overConnection || accessKept(sessionId, slug, readable.access!, () => recorded.get(slug)?.connectedAt === undefined && justRead(messages, connected.get(slug), now())
+        && [...accessStamps?.get(slug) ?? []].every((stamp) => accessStampHolds(stamp, readable.access!, slug))))) {
         if (sessionId && lostAt !== undefined) clearLoss(sessionId, slug);
         continue;
       }

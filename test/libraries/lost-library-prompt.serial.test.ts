@@ -11,15 +11,20 @@ import { join } from 'node:path';
 import { createGBrainContextEngine } from '../../src/core/context-engine.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withLocalScope } from '../../src/core/engine-scope.ts';
+import { mutateClientLifecycle } from '../../src/core/grants/lifecycle.ts';
 import { fenceLibraryExcerpt } from '../../src/core/libraries/envelope.ts';
 import { readHostLibrarySlugs } from '../../src/core/libraries/host-access.ts';
 import { readOverConnection } from '../../src/core/libraries/envelope-markers.ts';
 import { LIBRARY_TEXT_REMOVED } from '../../src/core/libraries/prompt-scrub.ts';
+import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
+import { hashToken } from '../../src/core/utils.ts';
 import { createLibraryPromptGate, readLibrarySlugsForHost } from '../../src/libraries/openclaw-library-gate.ts';
-import { attachLibraryHost, disconnectLibraryHost, grantLibraryHost, revokeLibraryHost } from '../../src/libraries/runtime.ts';
+import { attachLibraryHost, disconnectLibraryHost, grantLibraryHost, indexLibraryHost, revokeLibraryHost } from '../../src/libraries/runtime.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { bindResolveIpcForServe } from '../../src/mcp/resolve-ipc-binding.ts';
+import { writeSyntheticNewspaperCorpus } from '../fixtures/libraries/synthetic-builders.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from '../helpers/test-backends.ts';
 
@@ -118,6 +123,8 @@ for (const backend of testBackends()) {
       ['a token may no longer act for a granted person', 'member:alice-example', () => engine.executeRaw("UPDATE access_tokens SET may_act_for = ARRAY['member:bob-example'] WHERE name = 'bridge-key'")],
       ['a token is bound to another person', 'member:alice-example', () => engine.executeRaw("UPDATE access_tokens SET member_id = 'bob-example' WHERE name = 'owner-key'")],
       ['an OAuth client is deleted with its row', 'client:room-client', () => engine.executeRaw("DELETE FROM oauth_clients WHERE client_id = 'room-client'")],
+      ["an OAuth client's tokens are invalidated", 'client:room-client', () => mutateClientLifecycle(engine, 'room-client', 'invalidate-tokens', { actor: 'test', dryRun: false, yes: true, expectedRevision: 0 })],
+      ['an OAuth client is revoked', 'client:room-client', () => mutateClientLifecycle(engine, 'room-client', 'revoke', { actor: 'test', dryRun: false, yes: true, expectedRevision: 0 })],
       ['someone leaves a granted group', 'group:team-a', () => engine.executeRaw("DELETE FROM access_group_members WHERE member_id = 'alice-example'")],
       ['a person is disabled', 'member:alice-example', () => engine.executeRaw("UPDATE access_members SET disabled_at = now() WHERE id = 'alice-example'")],
       ['the library needs a grant from now on', null, () => engine.executeRaw(`UPDATE libraries SET metadata_json = metadata_json || '{"visibility_scope":"shared"}'::jsonb WHERE library_slug = 'token-news'`)],
@@ -157,6 +164,56 @@ for (const backend of testBackends()) {
         }
       } finally {
         for (const table of ['library_grants', 'access_tokens', 'oauth_clients', 'access_group_members', 'access_members']) await engine.executeRaw(`DELETE FROM ${table}`);
+      }
+    }, 240_000);
+
+    test('text read over a token is removed when that access ends after the read and before the first check', async () => {
+      const archive = mkdtempSync(join(tmpdir(), 'gb-gap-news-'));
+      writeSyntheticNewspaperCorpus(archive);
+      const manifest = join(archive, 'library.manifest.json');
+      writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, 'utf8')), library_slug: 'gap-news' }));
+      await attachLibraryHost(engine, { librarySlug: 'gap-news', title: 'Gap news', adapterId: 'newspaper-ocr-v1', backend: 'local', bucketUri: archive, visibilityScope: 'grant_only', configuredBackupBucket: null, gbrainHome: home });
+      await indexLibraryHost(engine, { librarySlug: 'gap-news', gbrainHome: home });
+      const tables = ['library_grants', 'access_tokens', 'access_group_members', 'access_members'];
+      const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
+      const ends: Array<[string, () => Promise<unknown>]> = [
+        ['nothing changes', async () => {}],
+        ['the reader leaves the group', () => engine.executeRaw("DELETE FROM access_group_members WHERE member_id = 'alice-example'")],
+        ['the reader is disabled', () => engine.executeRaw("UPDATE access_members SET disabled_at = now() WHERE id = 'alice-example'")],
+        ['the token is revoked', () => engine.executeRaw("UPDATE access_tokens SET revoked_at = now() WHERE name = 'alice-key'")],
+        ['the grant is taken back', () => revokeLibraryHost(engine, 'gap-news', 'group:team-a')],
+      ];
+      try {
+        // The host itself keeps access throughout.
+        await engine.setConfig('access.owner_member', 'owner-example');
+        await engine.setConfig('mcp.stdio_member', 'owner-example');
+        for (const [what, end] of ends) for (const op of ['search', 'library_cite'] as const) {
+          for (const table of tables) await engine.executeRaw(`DELETE FROM ${table}`);
+          for (const id of ['owner-example', 'alice-example']) await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1)', [id]);
+          await engine.executeRaw("INSERT INTO access_groups (id) VALUES ('team-a') ON CONFLICT DO NOTHING");
+          await engine.executeRaw("INSERT INTO access_group_members (group_id, member_id) VALUES ('team-a', 'alice-example')");
+          await engine.executeRaw("INSERT INTO access_tokens (name, token_hash, scopes, member_id) VALUES ('alice-key', $1, ARRAY['read']::text[], 'alice-example')", [hashToken('alice-secret')]);
+          for (const who of ['group:team-a', 'member:owner-example']) await grantLibraryHost(engine, 'gap-news', who);
+          const auth = await provider.verifyAccessToken('alice-secret');
+          const call = async (name: string, args: Record<string, unknown>) => {
+            const res = await dispatchToolCall(engine, name, args, { remote: true, transport: 'http', sourceId: 'default', auth, includeMeta: true } as never);
+            expect(res.isError).toBeFalsy();
+            return res.content as Array<{ type: string; text: string }>;
+          };
+          let content = await call('search', { query: 'relief committees', libraries: ['gap-news'] });
+          if (op === 'library_cite') content = await call(op, { citation_id: /cit:v1:gap-news:[^"\\\s\]]+/.exec(JSON.stringify(content))![0] });
+          await end();
+          const at = Date.now();
+          const out = JSON.stringify(await assemble(nextSession(), [
+            { role: 'user', content: 'What did the archive say?', timestamp: at - 3 },
+            { role: 'assistant', content: [{ type: 'toolCall', id: 'gap', name: `gbrain__${op}`, arguments: {} }], timestamp: at - 2 },
+            { role: 'toolResult', toolCallId: 'gap', toolName: `gbrain__${op}`, content, timestamp: at - 1 },
+          ]));
+          expect([what, op, out.includes('[gbrain-library-quote library=gap-news')]).toEqual([what, op, what === 'nothing changes']);
+        }
+      } finally {
+        for (const table of tables) await engine.executeRaw(`DELETE FROM ${table}`);
+        rmSync(archive, { recursive: true, force: true });
       }
     }, 240_000);
 
