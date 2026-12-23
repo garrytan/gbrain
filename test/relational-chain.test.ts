@@ -13,7 +13,7 @@
 
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { runRelationalChain, linkFamily, type ChainAnchor, type ChainPlan } from '../src/core/search/relational-chain.ts';
+import { chainSignaturesWithLinkTypes, DEFAULT_CHAIN_LIMITS, runRelationalChain, runRelationalChainBySource, linkFamily, validateChainHops, type ChainAnchor, type ChainPlan } from '../src/core/search/relational-chain.ts';
 import { QUARANTINE_KEY } from '../src/core/quarantine.ts';
 
 let eng: PGLiteEngine;
@@ -137,6 +137,54 @@ describe('runRelationalChain', () => {
     expect(fund.score).toBeLessThan(dave.score);
   });
 
+  test('a company nodeType on the first investment hop excludes shared deals', async () => {
+    for (const [slug, type] of [
+      ['people/eve-example', 'person'], ['people/frank-example', 'person'], ['people/gail-example', 'person'],
+      ['companies/isolated-example', 'company'], ['deals/shared-deal-example', 'deal'],
+    ] as const) {
+      await eng.putPage(slug, { type: type as never, title: slug.split('/')[1], compiled_truth: `${slug} body`, timeline: '' });
+    }
+    await eng.addLink('people/eve-example', 'companies/isolated-example', 'eve backed isolated', 'invested_in', 'markdown');
+    await eng.addLink('people/gail-example', 'companies/isolated-example', 'gail backed isolated', 'invested_in', 'markdown');
+    await eng.addLink('people/eve-example', 'deals/shared-deal-example', 'eve backed the deal', 'invested_in', 'markdown');
+    await eng.addLink('people/frank-example', 'deals/shared-deal-example', 'frank backed the deal', 'invested_in', 'markdown');
+    const firstHop = { linkTypes: linkFamily('invested_in'), toward: 'object' as const };
+    const secondHop = { linkTypes: linkFamily('invested_in'), toward: 'subject' as const };
+    const seed = [await anchor('people/eve-example')];
+    const unconstrained = await runRelationalChain(eng, seed, { hops: [firstHop, secondHop], excludeAnchor: true }, {});
+    const constrained = await runRelationalChain(eng, seed, { hops: [{ ...firstHop, nodeType: 'company' }, secondHop], excludeAnchor: true }, {});
+    const answers = (rows: typeof unconstrained.rows) => rows.filter(r => r.role === 'answer').map(r => r.slug);
+    expect(answers(unconstrained.rows)).toContain('people/frank-example');
+    expect(answers(unconstrained.rows)).toContain('people/gail-example');
+    expect(answers(constrained.rows)).not.toContain('people/frank-example');
+    expect(answers(constrained.rows)).toContain('people/gail-example');
+  });
+
+  test('federated execution shares one frontier cap across sources', async () => {
+    await eng.executeRaw(`INSERT INTO sources (id, name) VALUES ('fed', 'fed') ON CONFLICT (id) DO NOTHING`);
+    for (const sourceId of ['default', 'fed'] as const) {
+      const pageOpts = sourceId === 'default' ? undefined : { sourceId } as never;
+      const linkOpts = sourceId === 'default' ? undefined : { fromSourceId: sourceId, toSourceId: sourceId } as never;
+      await eng.putPage('people/federated-anchor-example', { type: 'person' as never, title: 'federated anchor', compiled_truth: 'anchor body', timeline: '' }, pageOpts as never);
+      for (let i = 1; i <= 3; i++) {
+        const company = `companies/${sourceId}-frontier-${i}-example`;
+        const founder = `people/${sourceId}-frontier-${i}-example`;
+        await eng.putPage(company, { type: 'company' as never, title: company, compiled_truth: `${company} body`, timeline: '' }, pageOpts as never);
+        await eng.putPage(founder, { type: 'person' as never, title: founder, compiled_truth: `${founder} body`, timeline: '' }, pageOpts as never);
+        await eng.addLink('people/federated-anchor-example', company, 'backed the company', 'invested_in', 'manual', undefined, undefined, linkOpts);
+        await eng.addLink(founder, company, 'founded the company', 'founded', 'manual', undefined, undefined, linkOpts);
+      }
+    }
+    const anchorRows = await eng.executeRaw<{ id: number; source_id: string }>(`SELECT id, source_id FROM pages WHERE slug = 'people/federated-anchor-example' ORDER BY source_id`);
+    const anchors: ChainAnchor[] = anchorRows.map(r => ({ page_id: Number(r.id), slug: 'people/federated-anchor-example', source_id: r.source_id }));
+    const { rows, diagnostics } = await runRelationalChainBySource(
+      eng, anchors, investedThenFounders, {}, { ...DEFAULT_CHAIN_LIMITS, frontierCap: 5 }, chainSignaturesWithLinkTypes([]), () => chainSignaturesWithLinkTypes([]),
+    );
+    expect(diagnostics.cap_hit).toEqual({ cap: 'frontier', hop: 2 });
+    expect(diagnostics.per_hop[1]?.frontier).toBe(5);
+    expect(rows.filter(r => r.role === 'answer')).toHaveLength(5);
+  });
+
   test('the anchor can be an answer when the plan does not exclude it', async () => {
     const plan: ChainPlan = {
       hops: [{ linkTypes: ['founded'], toward: 'object' }, { linkTypes: linkFamily('invested_in'), toward: 'subject' }],
@@ -157,6 +205,59 @@ describe('runRelationalChain', () => {
     expect(later.diagnostics).toMatchObject({ status: 'empty_hop', empty_hop: 2 });
     const none = await runRelationalChain(eng, [], investedThenFounders, {});
     expect(none.diagnostics.status).toBe('anchor_not_found');
+  });
+
+
+  test('pack-declared chain signatures validate and orient custom verbs', async () => {
+    await eng.putPage('companies/vendor-example', { type: 'company' as never, title: 'vendor', compiled_truth: 'vendor', timeline: '' });
+    await eng.putPage('projects/tool-example', { type: 'project' as never, title: 'tool', compiled_truth: 'tool', timeline: '' });
+    await eng.putPage('deals/deal-example', { type: 'deal' as never, title: 'deal', compiled_truth: 'deal', timeline: '' });
+    await eng.addLink('companies/vendor-example', 'projects/tool-example', 'vendor built tool', 'built', 'markdown');
+    await eng.addLink('projects/tool-example', 'deals/deal-example', 'tool is proof for deal', 'reference_for', 'markdown');
+    const signatures = chainSignaturesWithLinkTypes([
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'] } },
+      { name: 'reference_for', chain: { subject_types: ['project'], object_types: ['deal'] } },
+    ]);
+    expect(validateChainHops([{ link_type: 'built', toward: 'object' }]).ok).toBe(false);
+    expect(validateChainHops([
+      { link_type: 'built', toward: 'object' },
+      { link_type: 'reference_for', toward: 'object' },
+    ], signatures)).toMatchObject({ ok: true });
+    const { rows, diagnostics } = await runRelationalChain(eng, [await anchor('companies/vendor-example')], {
+      hops: [{ linkTypes: ['built'], toward: 'object' }, { linkTypes: ['reference_for'], toward: 'object' }], excludeAnchor: false,
+    }, {}, DEFAULT_CHAIN_LIMITS, signatures);
+    expect(diagnostics.status).toBe('fired');
+    const deal = rows.find(r => r.role === 'answer' && r.slug === 'deals/deal-example');
+    expect(deal?.best_path.nodes).toEqual(['companies/vendor-example', 'projects/tool-example', 'deals/deal-example']);
+    expect(deal?.best_path.edges.map(e => e.link_type)).toEqual(['built', 'reference_for']);
+  });
+
+  test('a multi-type nodeTypes constraint admits those types and excludes unrelated signature types', async () => {
+    for (const [slug, type] of [
+      ['companies/broad-builder-example', 'company'], ['projects/broad-tool-example', 'project'],
+      ['meetings/broad-meeting-example', 'meeting'], ['events/broad-event-example', 'event'], ['deals/broad-deal-example', 'deal'],
+    ] as const) {
+      await eng.putPage(slug, { type: type as never, title: slug, compiled_truth: `${slug} body`, timeline: '' });
+    }
+    await eng.addLink('companies/broad-builder-example', 'projects/broad-tool-example', 'built the tool', 'built', 'markdown');
+    for (const target of ['meetings/broad-meeting-example', 'events/broad-event-example', 'deals/broad-deal-example']) {
+      await eng.addLink('projects/broad-tool-example', target, 'supports the target', 'supports', 'markdown');
+    }
+    const signatures = chainSignaturesWithLinkTypes([
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'] } },
+      { name: 'supports', chain: { subject_types: ['project'], object_types: ['meeting', 'event', 'deal'] } },
+    ]);
+    const { rows, diagnostics } = await runRelationalChain(eng, [await anchor('companies/broad-builder-example')], {
+      hops: [
+        { linkTypes: ['built'], toward: 'object', nodeType: 'project' },
+        { linkTypes: ['supports'], toward: 'object', nodeTypes: ['event', 'meeting'] },
+      ],
+      excludeAnchor: false,
+    }, {}, DEFAULT_CHAIN_LIMITS, signatures);
+    expect(diagnostics.status).toBe('fired');
+    const answers = rows.filter(r => r.role === 'answer').map(r => r.slug);
+    expect(answers).toEqual(expect.arrayContaining(['meetings/broad-meeting-example', 'events/broad-event-example']));
+    expect(answers).not.toContain('deals/broad-deal-example');
   });
 
   test('identical inputs give identical output (order, scores, paths)', async () => {

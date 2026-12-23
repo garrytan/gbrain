@@ -42,8 +42,8 @@ import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounde
 import { parseRelationalQuery, type RelationalQuery, type RelationVocab } from './relational-intent.ts';
 import { edgeValidityEnabled, normalizeStrictUtcTimestamp, parseStrictUtcMicros, strictUtcCutoffDay, temporalRelationshipFilterSql, type EdgeTemporalOpts } from '../link-validity.ts';
 import { stampEvidence, type EvidenceOpts } from './evidence.ts';
-import { parseRelationalPlan } from './relational-plan.ts';
-import { chainStoredEdge, LINK_SIGNATURES, presentEdgeContext, resolveChainAnchors, runRelationalChain, type ChainAnchor, type ChainDiagnostics, type ChainStatus, type RelationalChainRow } from './relational-chain.ts';
+import { chainHeadTypesWithPageTypes, chainLexiconWithLinkTypes, parseRelationalPlan, type LexEntry, type RelationalPlan } from './relational-plan.ts';
+import { chainSignaturesWithLinkTypes, chainStoredEdge, DEFAULT_CHAIN_LIMITS, LINK_SIGNATURES, presentEdgeContext, resolveChainAnchors, runRelationalChain, mergeChainResults, type ChainAnchor, type ChainDiagnostics, type ChainStatus, type RelationalChainRow, type ChainSignatureMap } from './relational-chain.ts';
 import { worldLinkContexts } from '../eligibility/fence-overlay.ts';
 import { chunkGenerationProbe, chunkManifestReads, protectedBodyFilter, protectedTakesFilter, requiresSafeChunks, safeChunksFilter } from './safe-chunks.ts';
 import { ownerOnlyTakeAllowedSql, ownerWidened, privatePagesFilterForCaller } from './private-visibility.ts';
@@ -51,6 +51,7 @@ import { rankingLinkSql } from '../link-ranking-policy.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { takeHitRowToHit } from '../utils.ts';
 import { isTimeoutError } from './hybrid/degraded.ts';
+import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 
 export interface RelationalArmOpts extends PageReadPolicy {
   sourceId?: string;
@@ -153,9 +154,9 @@ function titleSeedTypes(parsed: RelationalQuery): string[] {
 
 /** Resolve a seed phrase to all in-scope (source_id, slug) pairs that
  *  resolve to a REAL page (confidence gate D3 tier-1: drop fallback_slugify).
- *  When the entity resolver only slugifies, a live page of one of
- *  `titleTypes` whose title is exactly the phrase (case-insensitive, unique in
- *  the source) is the seed. */
+ *  A live page of one of `titleTypes` whose title is exactly the phrase
+ *  (case-insensitive, unique in the source) outranks a slugify, fuzzy, or
+ *  prefix-expansion guess; exact-page and exact-alias identity hits win. */
 function execRelationalRaw<T = Record<string, unknown>>(
   engine: BrainEngine,
   sql: string,
@@ -197,6 +198,7 @@ async function resolveSeedScoped(
   phrase: string,
   policy: PageReadPolicy & Pick<RelationalArmOpts, 'beforeDate' | 'beforeDateInclusive'>,
   titleTypes: string[] = [],
+  includeLegacyAttendanceTypes = true,
 ): Promise<Array<{ source_id: string; slug: string }>> {
   const out: Array<{ source_id: string; slug: string }> = [];
   const seen = new Set<string>();
@@ -212,22 +214,47 @@ async function resolveSeedScoped(
       liveReadPolicy: true,
     }
     : undefined;
+  const attendanceMetaClause = includeLegacyAttendanceTypes && titleTypes.includes('meeting')
+    ? " OR (p.type = 'source' AND (lower(COALESCE(p.frontmatter->>'subtype','')) IN ('meeting','transcript','call') OR lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call') OR lower(p.slug) LIKE 'meetings/%' OR lower(p.slug) LIKE 'meeting/%' OR lower(p.slug) LIKE 'transcripts/%' OR lower(p.slug) LIKE 'transcript/%' OR lower(p.slug) LIKE 'calls/%')) OR (p.type = 'note' AND lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call'))"
+    : '';
+  const exactTypedTitle = async (sid: string): Promise<string | null> => {
+    if (!titleTypes.length) return null;
+    const titledParams: unknown[] = [sid, titleTypes, phrase.trim()];
+    const titledFilter = pageReadFilter('p', singleSourcePolicy, titledParams, true);
+    const titledCutoff = temporalBoundsClause('p', { beforeDate: policy.beforeDate, beforeDateInclusive: policy.beforeDateInclusive }, titledParams);
+    const titled = await execRelationalRaw<{ slug: string }>(
+      engine,
+      `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND ${titledFilter}${titledCutoff} AND (p.type = ANY($2::text[])${attendanceMetaClause})
+         AND lower(p.title) = lower($3) AND NOT ${retiredPageSql('p')} LIMIT 2`,
+      titledParams,
+    );
+    return titled.length === 1 ? titled[0].slug : null;
+  };
+  const exactEntryType = async (sid: string, slug: string): Promise<boolean> => {
+    if (!titleTypes.length) return true;
+    const typeParams: unknown[] = [sid, slug, titleTypes];
+    const typeFilter = pageReadFilter('p', singleSourcePolicy, typeParams, true);
+    const typeCutoff = temporalBoundsClause('p', { beforeDate: policy.beforeDate, beforeDateInclusive: policy.beforeDateInclusive }, typeParams);
+    const rows = await execRelationalRaw<{ slug: string }>(
+      engine,
+      `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND ${typeFilter}${typeCutoff}
+         AND (p.type = ANY($3::text[])${attendanceMetaClause}) AND NOT ${retiredPageSql('p')} LIMIT 1`,
+      typeParams,
+    );
+    return rows.length === 1;
+  };
   for (const sid of sources) {
     let r = await resolveEntitySlugWithSource(engine, sid, phrase, resolveOpts);
-    if (r?.source === 'fallback_slugify' && titleTypes.length) {
-      const attendanceMetaClause = titleTypes.includes('meeting')
-        ? " OR (p.type = 'source' AND (lower(COALESCE(p.frontmatter->>'subtype','')) IN ('meeting','transcript','call') OR lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call') OR lower(p.slug) LIKE 'meetings/%' OR lower(p.slug) LIKE 'meeting/%' OR lower(p.slug) LIKE 'transcripts/%' OR lower(p.slug) LIKE 'transcript/%' OR lower(p.slug) LIKE 'calls/%')) OR (p.type = 'note' AND lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call'))"
-        : '';
-      const titledParams: unknown[] = [sid, titleTypes, phrase.trim()];
-      const titledFilter = pageReadFilter('p', singleSourcePolicy, titledParams, true);
-      const titledCutoff = temporalBoundsClause('p', { beforeDate: policy.beforeDate, beforeDateInclusive: policy.beforeDateInclusive }, titledParams);
-      const titled = await execRelationalRaw<{ slug: string }>(
-        engine,
-        `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND ${titledFilter}${titledCutoff} AND (p.type = ANY($2::text[])${attendanceMetaClause})
-           AND lower(p.title) = lower($3) AND NOT ${retiredPageSql('p')} LIMIT 2`,
-        titledParams,
-      );
-      if (titled.length === 1) r = { slug: titled[0].slug, source: 'exact_page' };
+    const weakGuess = !r || r.source === 'fallback_slugify' || r.source === 'fuzzy_match' || r.source === 'prefix_expansion';
+    const exactBasename = r?.exact_basename === true;
+    const typedTitle = (weakGuess || exactBasename) ? await exactTypedTitle(sid) : null;
+    // A unique exact title in the chain's entry types is stronger evidence
+    // than a fuzzy/prefix guess or an invented fallback slug. A basename hit
+    // is identity evidence only when that page can start the chain; otherwise
+    // a same-titled page of the requested type is the better seed. Two typed
+    // titles (LIMIT 2) remain ambiguous.
+    if (typedTitle && (weakGuess || (exactBasename && !(await exactEntryType(sid, r!.slug))))) {
+      r = { slug: typedTitle, source: 'exact_page' };
     }
     if (!r || r.source === 'fallback_slugify') continue;
     const key = `${sid}:${r.slug}`;
@@ -255,7 +282,7 @@ async function resolveSeedScoped(
  *  filtered on deleted_at alone and leaked private/archived pages. */
 async function hydrate(
   engine: BrainEngine,
-  rows: RelationalFanoutRow[],
+  rows: Array<RelationalFanoutRow & { seed_slug?: string }>,
   seedSlug: string,
   policy: PageReadPolicy & Pick<RelationalArmOpts, 'excludeSlugPrefixes' | 'includeSlugPrefixes' | 'beforeDate' | 'beforeDateInclusive' | 'afterDate' | 'afterDateInclusive'>,
 ): Promise<SearchResult[]> {
@@ -302,7 +329,7 @@ async function hydrate(
       stale: false,
       source_id: r.source_id,
       relational_via_link_types: r.via_link_types,
-      relational_seed: seedSlug,
+      relational_seed: r.seed_slug ?? seedSlug,
       relational_hop: r.hop,
       relational_path: r.path,
       relational_path_edges: r.path_edges,
@@ -577,35 +604,82 @@ async function planChain(
   opts: RelationalArmOpts,
   meta: RelationalArmMeta,
 ): Promise<SearchResult[] | null | 'unsupported'> {
-  const result = parseRelationalPlan(query);
-  if (result.kind === 'not_applicable') return null;
-  meta.kind = 'chain';
-  if (result.kind === 'unsupported') {
-    meta.plan = { status: 'unsupported', reason: result.reason };
-    return 'unsupported';
-  }
-  const { plan } = result;
   const bounds = normalizedTemporalBounds(opts);
   const hasBounds = Boolean(bounds.beforeDate || bounds.afterDate);
   if (hasBounds) requireLegacyPart5Sql(engine, 'buildRelationalArm');
   try {
     const scopedOpts: RelationalArmOpts = hasBounds ? { ...opts, ...bounds } : opts;
     const sources = await scopeSources(engine, scopedOpts);
-    const refs = await resolveSeedScoped(engine, sources, plan.anchor, scopedOpts);
-    const anchors: ChainAnchor[] = hasBounds
-      ? await resolveCutoffChainAnchors(engine, refs, scopedOpts, bounds)
-      : (await Promise.all(refs.map(ref => resolveChainAnchors(engine, ref.slug, { ...scopedOpts, sourceIds: undefined, sourceId: ref.source_id })))).flat();
-    meta.seeds_resolved = anchors.length;
-    // Live relationships by default; a tense marker on one relation ("formerly advised") sets that hop's status.
-    const asOf = cutoffAsOfDay(scopedOpts);
-    const temporal = await edgeValidityEnabled(engine) ? { status: 'live' as const, ...(asOf ? { asOf } : {}) } : undefined;
-    let hopIndex = 0;
-    const chainEngine = hasBounds
-      ? { relationalChainHop: (frontier: number[], hopOpts: ChainHopOpts) => cutoffChainHop(engine, frontier, hopOpts, bounds, ++hopIndex === plan.hops.length) }
-      : engine;
-    const { rows, diagnostics } = await runRelationalChain(chainEngine, anchors, { hops: plan.hops, excludeAnchor: plan.excludeAnchor }, temporal ? { ...scopedOpts, temporal } : scopedOpts);
+    const groups = await chainPackGroups(engine, sources);
+    const parsedGroups = groups.map(group => ({
+      group,
+      result: parseRelationalPlan(query, { signatures: group.signatures, extraLexicon: group.extraLexicon, headTypes: group.headTypes }),
+    }));
+    const planned = parsedGroups.flatMap(entry => entry.result.kind === 'plan' ? [{ group: entry.group, plan: entry.result.plan }] : []);
+    if (planned.length === 0) {
+      const unsupported = parsedGroups.find(entry => entry.result.kind === 'unsupported');
+      if (!unsupported) return null;
+      meta.kind = 'chain';
+      meta.plan = { status: 'unsupported', reason: unsupported.result.kind === 'unsupported' ? unsupported.result.reason : undefined };
+      return 'unsupported';
+    }
+    meta.kind = 'chain';
+
+    const runs: Array<{
+      rows: RelationalChainRow[];
+      diagnostics: ChainDiagnostics;
+      anchors: ChainAnchor[];
+      plan: RelationalPlan;
+    }> = [];
+    // Pack-specific parses can differ, but identical structural plans are one
+    // logical chain interpretation. Execute those once across their union of
+    // sources so the frontier cap is global; per-source signatures still
+    // partition orientation and vocabulary inside the coordinated walk.
+    const executions = new Map<string, { plan: RelationalPlan; groups: ChainPackGroup[] }>();
+    for (const { group, plan } of planned) {
+      const key = JSON.stringify([plan.anchor, plan.excludeAnchor, plan.hops.map(h => [h.linkTypes, h.toward, h.nodeType ?? null, h.nodeTypes ?? null, h.status ?? null])]);
+      const execution = executions.get(key) ?? { plan, groups: [] };
+      execution.groups.push(group);
+      executions.set(key, execution);
+    }
+    for (const { groups: planGroups, plan } of executions.values()) {
+      const refsByKey = new Map<string, { source_id: string; slug: string }>();
+      for (const group of planGroups) {
+        for (const ref of await resolveSeedScoped(engine, group.sources, plan.anchor, scopedOpts, chainAnchorTypes(plan, group.signatures), false)) {
+          refsByKey.set(`${ref.source_id}:${ref.slug}`, ref);
+        }
+      }
+      const refs = [...refsByKey.values()].sort((a, b) => a.source_id.localeCompare(b.source_id) || a.slug.localeCompare(b.slug));
+      const anchors: ChainAnchor[] = hasBounds
+        ? await resolveCutoffChainAnchors(engine, refs, scopedOpts, bounds)
+        : (await Promise.all(refs.map(ref => resolveChainAnchors(engine, ref.slug, { ...scopedOpts, sourceIds: undefined, sourceId: ref.source_id })))).flat();
+      meta.seeds_resolved += anchors.length;
+      // Live relationships by default; a tense marker on one relation ("formerly advised") sets that hop's status.
+      const asOf = cutoffAsOfDay(scopedOpts);
+      const temporal = await edgeValidityEnabled(engine) ? { status: 'live' as const, ...(asOf ? { asOf } : {}) } : undefined;
+      let currentHop = 1;
+      const chainEngine = hasBounds
+        ? { relationalChainHop: (frontier: number[], hopOpts: ChainHopOpts) => cutoffChainHop(engine, frontier, hopOpts, bounds, currentHop === plan.hops.length) }
+        : engine;
+      const signaturesBySource = new Map<string, ChainSignatureMap>();
+      for (const group of planGroups) for (const sourceId of group.sources) if (!signaturesBySource.has(sourceId)) signaturesBySource.set(sourceId, group.signatures);
+      const unionSignatures = Object.freeze(Object.assign({}, ...planGroups.map(group => group.signatures))) as ChainSignatureMap;
+      const run = await runRelationalChain(
+        chainEngine, anchors, { hops: plan.hops, excludeAnchor: plan.excludeAnchor },
+        temporal ? { ...scopedOpts, temporal } : scopedOpts, DEFAULT_CHAIN_LIMITS, unionSignatures,
+        sourceId => signaturesBySource.get(sourceId),
+        hasBounds ? { onHopStart: hopIndex => { currentHop = hopIndex; } } : undefined,
+      );
+      runs.push({ ...run, anchors, plan });
+    }
+
+    const merged = mergeChainResults(runs.map(({ rows, diagnostics }) => ({ rows, diagnostics })));
+    const rows = merged.rows;
+    const diagnostics = merged.diagnostics;
+    const anchors = runs.flatMap(run => run.anchors);
+    const first = runs[0];
     meta.plan = {
-      status: diagnostics.status, anchor: plan.anchor, anchor_slugs: anchors.map(a => a.slug),
+      status: diagnostics.status, anchor: first?.plan.anchor, anchor_slugs: anchors.map(a => a.slug),
       hops: diagnostics.per_hop, answers: rows.filter(r => r.role === 'answer').length,
       ...(diagnostics.cap_hit ? { cap_hit: diagnostics.cap_hit } : {}),
       ...(diagnostics.empty_hop ? { empty_hop: diagnostics.empty_hop } : {}),
@@ -624,6 +698,52 @@ async function planChain(
   }
 }
 
+interface ChainPackGroup {
+  sources: string[];
+  signatures: ChainSignatureMap;
+  extraLexicon: LexEntry[];
+  headTypes: Record<string, string[]>;
+}
+
+/** Page types the chain starts from: subject types when walking toward the object, object types when walking back toward the subject. */
+function chainAnchorTypes(plan: RelationalPlan, signatures: ChainSignatureMap): string[] {
+  const hop = plan.hops[0];
+  if (!hop) return [];
+  const out = new Set<string>();
+  for (const lt of hop.linkTypes) {
+    const sig = signatures[lt];
+    if (!sig) continue;
+    for (const type of hop.toward === 'object' ? sig.subject : sig.object) out.add(type);
+  }
+  return [...out].sort();
+}
+
+/** Group the request's effective sources by their resolved schema-pack chain vocabulary. */
+async function chainPackGroups(engine: BrainEngine, sources: string[]): Promise<ChainPackGroup[]> {
+  const groups = new Map<string, ChainPackGroup>();
+  await Promise.all(sources.map(async sourceId => {
+    let key = 'core-chain-vocabulary';
+    let signatures: ChainSignatureMap = LINK_SIGNATURES;
+    let extraLexicon: LexEntry[] = [];
+    let headTypes: Record<string, string[]> = {};
+    try {
+      const pack = await loadActivePackForEngine(engine, { remote: true, sourceId });
+      key = pack.identity;
+      signatures = chainSignaturesWithLinkTypes(pack.manifest.link_types);
+      extraLexicon = chainLexiconWithLinkTypes(pack.manifest.link_types);
+      headTypes = chainHeadTypesWithPageTypes(pack.manifest.page_types, signatures);
+    } catch {
+      // Pack resolution is best-effort on the search hot path; the core chain vocabulary remains available.
+    }
+    const group = groups.get(key) ?? { sources: [], signatures, extraLexicon, headTypes };
+    group.sources.push(sourceId);
+    groups.set(key, group);
+  }));
+  if (groups.size === 0) groups.set('core-chain-vocabulary', { sources: [], signatures: LINK_SIGNATURES, extraLexicon: [], headTypes: {} });
+  return [...groups.values()].map(group => ({ ...group, sources: group.sources.sort() }))
+    .sort((a, b) => (a.sources[0] ?? '').localeCompare(b.sources[0] ?? ''));
+}
+
 /** Answers first (up to the arm limit), then the evidence pages on their retained paths while room remains. */
 async function hydrateChain(
   engine: BrainEngine,
@@ -637,12 +757,13 @@ async function hydrateChain(
     ? rows.filter(r => !isHardExcludedSlug(r.slug, hardExcludes))
     : rows;
   const picked = eligible.slice(0, limit);
-  const fanoutShaped: RelationalFanoutRow[] = picked.map(r => ({
+  const seed = anchors[0]?.slug ?? '';
+  const fanoutShaped: Array<RelationalFanoutRow & { seed_slug?: string }> = picked.map(r => ({
     source_id: r.source_id, slug: r.slug, hop: r.hop, edge_count: r.path_count,
     via_link_types: [...new Set(r.best_path.edges.map(e => e.link_type))], path: r.best_path.nodes,
+    seed_slug: r.seed_slug ?? r.best_path.nodes[0] ?? seed,
     canonical_chunk_id: r.canonical_chunk_id,
   }));
-  const seed = anchors[0]?.slug ?? '';
   const hydrated = await hydrate(engine, fanoutShaped, seed, opts);
   const remote = requiresSafeChunks(opts);
   const byKey = new Map(picked.map(r => [`${r.source_id}:${r.slug}`, r] as const));
@@ -655,7 +776,7 @@ async function hydrateChain(
     return {
       ...h,
       relational: {
-        role: r.role, seed, hop: r.hop, path_count: r.path_count,
+        role: r.role, seed: r.seed_slug ?? r.best_path.nodes[0] ?? seed, hop: r.hop, path_count: r.path_count,
         edges: r.best_path.edges.slice(-3).map(e => ({ ...e, context: presentEdgeContext(contexts[next++] ?? null, remote) })),
       },
     };
@@ -899,6 +1020,8 @@ async function cutoffChainHop(
   const textGate = !requiresSafeChunks(policy) ? ''
     : !ownerWidened() ? `AND ${safeChunksFilter('ev')} AND NOT ${protectedBodyFilter('ev')}`
     : policy.takesHoldersAllowList === undefined ? '' : `AND ${safeChunksFilter('ev')} AND NOT ${protectedTakesFilter('ev')}`;
+  params.push(opts.customLinkTypes ?? []);
+  const customLinkTypes = `$${params.length}`;
   params.push(opts.toward);
   const toward = `$${params.length}`;
   let targetAfterSql = '';
@@ -911,6 +1034,12 @@ async function cutoffChainHop(
     cand AS (${outBranch} UNION ${inBranch}),
     classified AS (
       SELECT c.*, CASE
+          WHEN c.link_type = ANY(${customLinkTypes}::text[]) THEN CASE
+            WHEN c.from_type = ANY($2::text[]) AND c.to_type = ANY($3::text[])
+              AND c.to_type = ANY($2::text[]) AND c.from_type = ANY($3::text[]) THEN 'uncertain'
+            WHEN c.from_type = ANY($2::text[]) AND c.to_type = ANY($3::text[]) THEN 'stored'
+            WHEN c.to_type = ANY($2::text[]) AND c.from_type = ANY($3::text[]) THEN 'flipped'
+          END
           WHEN c.link_source IN ('frontmatter', 'manual') OR (c.link_type = 'attended' AND c.origin_page_id IS NOT NULL)
             THEN CASE WHEN c.from_type = ANY($2::text[]) AND c.to_type = ANY($3::text[]) THEN 'canonical' END
           WHEN c.from_type = ANY($2::text[]) AND c.to_type = ANY($3::text[])

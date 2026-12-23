@@ -198,6 +198,67 @@ bundled `gbrain-base` and `gbrain-base-v2` packs mark their `founded`,
 were extracted before v0.60.36.0 re-derives them with
 `gbrain extract links --source db`.
 
+## Typed-chain signatures
+
+`traverse_graph` with explicit `hops` walks the core typed relations
+(`founded`, `invested_in`/`led_round`, `advises`, `works_at`, `attended`,
+`yc_partner`). A pack can make its own verb chainable by declaring the page
+types on each side of the verb:
+
+```yaml
+link_types:
+  - name: built
+    inverse: built_by
+    temporal: event
+    chain:
+      subject_types: [company]
+      object_types: [project]
+  - name: reference_for
+    inverse: evidenced_by
+    temporal: state
+    chain:
+      subject_types: [project]
+      object_types: [deal]
+```
+
+The signature is semantic orientation, not inference: subject types perform
+the verb and object types receive it (`company —built→ project`). Chain
+execution uses it to orient edges even when the stored row was written from
+the reverse endpoint. Built-in chain relations keep their core signatures; a
+pack cannot override them. When a read selects one or more sources, chain
+validation and natural-language planning use each selected source's effective
+pack and merge only the answers walked inside those sources. `schema lint`
+and schema mutations reject chain subject/object types the merged pack does
+not declare; inherited endpoint types count through the same merge rules.
+
+This makes exact agent-structured chains work, for example
+`[{"link_type":"built","toward":"object"},{"link_type":"reference_for","toward":"object"}]`.
+
+A chain signature can also carry precision-reviewed natural-language phrases
+for the multi-hop planner. They affect question parsing only; extraction is
+unchanged:
+
+```yaml
+    chain:
+      subject_types: [company]
+      object_types: [project]
+      question:
+        verbs: [built, build, builds]
+```
+
+Forms follow the signature: active verbs have the subject acting on the
+object, passives invert it, agents name the subject, and outgoing nouns name
+the object. With `reference_for` declaring `verbs: [support, supports]`, a
+question such as "Which deals do the projects Acme Example built support?"
+can plan `built → reference_for` without an LLM. Phrases are deliberately not
+automatic: broad words can make the planner fire on ordinary prose, so pack
+authors own their precision. Single-token endpoint type names supply
+singular/plural question-head nouns (for example `artifact`/`artifacts`), and
+a typed exact-title lookup can seed a pack-only anchor type. Capitalized type
+words inside a proper name stay part of that name unless they occupy an
+explicit grammatical type position. Single-hop relational vocabulary remains
+a separate surface.
+
 ## How the agent uses the active pack
 
 Every read + write path consults the active pack at runtime:

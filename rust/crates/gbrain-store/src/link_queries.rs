@@ -244,6 +244,8 @@ pub struct ChainHopOptions {
     pub subject_types: Vec<String>,
     pub object_types: Vec<String>,
     pub degree_link_types: Vec<String>,
+    /// Chain-only verbs declared by a schema pack; frontmatter/manual rows of these orient by type signature.
+    pub custom_link_types: Vec<String>,
     pub neighbor_cap: usize,
     /// `temporal` with the hop's `excludePrivate`: the relationship filter on every step and
     /// degree edge.
@@ -1798,9 +1800,10 @@ impl Store {
                     && has(&options.object_types, &lt.page_type);
                 let reverse = has(&options.subject_types, &lt.page_type)
                     && has(&options.object_types, &lf.page_type);
-                let canonical_row =
-                    matches!(link.link_source.as_deref(), Some("frontmatter" | "manual"))
-                        || (link.link_type == "attended" && link.origin_page_id.is_some());
+                let custom_row = has(&options.custom_link_types, &link.link_type);
+                let canonical_row = !custom_row
+                    && (matches!(link.link_source.as_deref(), Some("frontmatter" | "manual"))
+                        || (link.link_type == "attended" && link.origin_page_id.is_some()));
                 let orientation = if canonical_row {
                     forward.then_some("canonical")
                 } else if forward && reverse {

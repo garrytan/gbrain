@@ -9,7 +9,8 @@
  * stay `not_applicable` so the one-hop parser keeps them.
  */
 import { describe, test, expect } from 'bun:test';
-import { parseRelationalPlan, isRelationalQuery } from '../src/core/search/relational-plan.ts';
+import { chainHeadTypesWithPageTypes, chainLexiconWithLinkTypes, parseRelationalPlan, isRelationalQuery } from '../src/core/search/relational-plan.ts';
+import { chainSignaturesWithLinkTypes } from '../src/core/search/relational-chain.ts';
 import { cpuMs } from './helpers/cpu-time.ts';
 
 type Hop = [string, 'object' | 'subject'];
@@ -158,5 +159,319 @@ describe('isRelationalQuery', () => {
     expect(isRelationalQuery(q, true)).toBe(true);
     expect(isRelationalQuery(q, false)).toBe(false);
     expect(isRelationalQuery('who invested in widget-co', false)).toBe(true);
+  });
+});
+
+describe('type nouns and entity names', () => {
+  test('a capitalized type word inside an entity name remains part of the anchor', () => {
+    const r = parseRelationalPlan('Who founded the companies that Widget Project Example invested in?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Widget Project Example',
+      hops: [
+        { linkTypes: ['invested_in', 'led_round'], toward: 'object' },
+        { linkTypes: ['founded'], toward: 'subject' },
+      ],
+    } });
+  });
+
+  test('a lowercase type word inside an entity name remains part of the anchor', () => {
+    const headTypes = chainHeadTypesWithPageTypes([{ name: 'person', aliases: ['partner'] }], {
+      founded: { subject: ['person'], object: ['company'] },
+      invested_in: { subject: ['person', 'company'], object: ['company'] },
+    });
+    const r = parseRelationalPlan('Who founded the companies that alex partner example invested in?', { headTypes });
+    expect(r).toMatchObject({ kind: 'plan', plan: { anchor: 'alex partner example' } });
+  });
+
+  test('a type noun after a preposition still introduces a zero-relative chain', () => {
+    const r = parseRelationalPlan('Investors in companies Alice Example founded');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Alice Example',
+      hops: [
+        { linkTypes: ['founded'], toward: 'object' },
+        { linkTypes: ['invested_in', 'led_round'], toward: 'subject' },
+      ],
+    } });
+  });
+
+  test('a portfolio complement type constrains the first investment hop', () => {
+    const r = parseRelationalPlan('Who invested in the companies in the portfolio of Alice Example?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Alice Example',
+      hops: [
+        { linkTypes: ['invested_in', 'led_round'], toward: 'object', nodeType: 'company' },
+        { linkTypes: ['invested_in', 'led_round'], toward: 'subject' },
+      ],
+    } });
+  });
+
+  test('a co-investor complement type constrains the folded first hop', () => {
+    const r = parseRelationalPlan('Who are the co-investors in the companies Erin Example has invested in?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Erin Example',
+      hops: [
+        { linkTypes: ['invested_in', 'led_round'], toward: 'object', nodeType: 'company' },
+        { linkTypes: ['invested_in', 'led_round'], toward: 'subject' },
+      ],
+    } });
+  });
+
+  test('an entity-final type word before an immediate passive remains part of the anchor', () => {
+    const r = parseRelationalPlan('Acme Company advised by whom, which companies did they found?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Company',
+      hops: [
+        { linkTypes: ['advises'], toward: 'subject' },
+        { linkTypes: ['founded'], toward: 'object' },
+      ],
+    } });
+  });
+
+  test('a standalone type noun before an immediate passive remains a complement', () => {
+    const r = parseRelationalPlan('Who invested in the companies advised by Alice Example?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Alice Example',
+      hops: [
+        { linkTypes: ['advises'], toward: 'object', nodeType: 'company' },
+        { linkTypes: ['invested_in', 'led_round'], toward: 'subject' },
+      ],
+    } });
+  });
+
+  test('a back-reference clause head binds to the last hop', () => {
+    const r = parseRelationalPlan('Alice Example founded which companies, and which people backed them?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Alice Example',
+      hops: [
+        { linkTypes: ['founded'], toward: 'object', nodeType: 'company' },
+        { linkTypes: ['invested_in', 'led_round'], toward: 'subject', nodeType: 'person' },
+      ],
+    } });
+  });
+
+  test('an entity-final type word before a marked passive remains part of the anchor', () => {
+    const r = parseRelationalPlan('Acme Company formerly advised by whom, which companies did they found?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Company',
+      hops: [
+        { linkTypes: ['advises'], toward: 'subject', status: 'ended' },
+        { linkTypes: ['founded'], toward: 'object' },
+      ],
+    } });
+  });
+
+  test('a validated tense-marked passive licenses the preceding type noun', () => {
+    const r = parseRelationalPlan('Who invested in the companies formerly advised by Alice Example?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Alice Example',
+      hops: [
+        { linkTypes: ['advises'], toward: 'object', status: 'ended' },
+        { linkTypes: ['invested_in', 'led_round'], toward: 'subject' },
+      ],
+    } });
+  });
+
+  test('a prepositional outgoing relation licenses the preceding type noun', () => {
+    const r = parseRelationalPlan('Who advises the companies in the portfolio of Alice Example?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Alice Example',
+      hops: [
+        { linkTypes: ['invested_in', 'led_round'], toward: 'object' },
+        { linkTypes: ['advises'], toward: 'subject' },
+      ],
+    } });
+  });
+
+  test('a possessive outgoing relation licenses the preceding type noun', () => {
+    const r = parseRelationalPlan("Who advises the companies in Alice Example's portfolio?");
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Alice Example',
+      hops: [
+        { linkTypes: ['invested_in', 'led_round'], toward: 'object' },
+        { linkTypes: ['advises'], toward: 'subject' },
+      ],
+    } });
+  });
+
+  test('folded co-relation verbs still license an omitted-relative type noun', () => {
+    const r = parseRelationalPlan('Who are the co-investors in the companies Erin Example has invested in?');
+    expect(r).toMatchObject({ kind: 'plan', plan: { anchor: 'Erin Example', excludeAnchor: true } });
+  });
+
+  test('a leading type word remains in an anchor when no zero-relative verb follows', () => {
+    const r = parseRelationalPlan('co-investors with fund alpha');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'fund alpha',
+      hops: [
+        { linkTypes: ['invested_in', 'led_round'], toward: 'object' },
+        { linkTypes: ['invested_in', 'led_round'], toward: 'subject' },
+      ],
+    } });
+  });
+
+  test('irregular endpoint plurals classify the answer head', () => {
+    const linkTypes = [
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['built'] } } },
+      { name: 'validates', chain: { subject_types: ['project'], object_types: ['analysis'], question: { verbs: ['validate'] } } },
+    ];
+    const signatures = chainSignaturesWithLinkTypes(linkTypes);
+    const r = parseRelationalPlan('Which analyses do the projects Acme Example built validate?', {
+      signatures,
+      extraLexicon: chainLexiconWithLinkTypes(linkTypes),
+      headTypes: chainHeadTypesWithPageTypes([{ name: 'analysis' }, { name: 'project' }, { name: 'company' }], signatures),
+    });
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Example',
+      hops: [
+        { linkTypes: ['built'], toward: 'object' },
+        { linkTypes: ['validates'], toward: 'object' },
+      ],
+    } });
+  });
+
+  test('the plural events noun still selects meeting for a built-in attendance chain', () => {
+    const r = parseRelationalPlan('Which events did the founders of acme-example attend?');
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'acme-example',
+      hops: [
+        { linkTypes: ['founded'], toward: 'subject' },
+        { linkTypes: ['attended'], toward: 'object' },
+      ],
+    } });
+  });
+
+  test('the plural events noun selects a pack event endpoint when the chain returns one', () => {
+    const linkTypes = [
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['built'] } } },
+      { name: 'supports', chain: { subject_types: ['project'], object_types: ['event'], question: { verbs: ['support'] } } },
+    ];
+    const signatures = chainSignaturesWithLinkTypes(linkTypes);
+    const r = parseRelationalPlan('Which events do the projects Acme Example built support?', {
+      signatures,
+      extraLexicon: chainLexiconWithLinkTypes(linkTypes),
+      headTypes: chainHeadTypesWithPageTypes([{ name: 'event' }, { name: 'project' }, { name: 'company' }], signatures),
+    });
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Example',
+      hops: [
+        { linkTypes: ['built'], toward: 'object', nodeType: 'project' },
+        { linkTypes: ['supports'], toward: 'object' },
+      ],
+    } });
+  });
+
+  test('capitalized type nouns in explicit grammatical positions remain scaffold', () => {
+    const r = parseRelationalPlan('Who founded the Companies that Widget Project Example invested in?');
+    expect(r).toMatchObject({ kind: 'plan', plan: { anchor: 'Widget Project Example' } });
+  });
+
+  test('the lowercase project/deal nouns still classify the documented chain question', () => {
+    const linkTypes = [
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['built'] } } },
+      { name: 'reference_for', chain: { subject_types: ['project'], object_types: ['deal'], question: { verbs: ['support'] } } },
+    ];
+    const r = parseRelationalPlan('Which deals do the projects Acme Example built support?', {
+      signatures: chainSignaturesWithLinkTypes(linkTypes),
+      extraLexicon: chainLexiconWithLinkTypes(linkTypes),
+    });
+    expect(r).toMatchObject({ kind: 'plan', plan: { anchor: 'Acme Example' } });
+  });
+});
+
+describe('pack-supplied chain lexicon', () => {
+  test('custom chain phrases plan in signature order', () => {
+    const linkTypes = [
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['built'] } } },
+      { name: 'reference_for', chain: { subject_types: ['project'], object_types: ['deal'], question: { verbs: ['support'] } } },
+    ];
+    const r = parseRelationalPlan('Which deals do the projects Acme Example built support?', {
+      signatures: chainSignaturesWithLinkTypes(linkTypes),
+      extraLexicon: chainLexiconWithLinkTypes(linkTypes),
+    });
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Example',
+      hops: [
+        { linkTypes: ['built'], toward: 'object' },
+        { linkTypes: ['reference_for'], toward: 'object' },
+      ],
+    } });
+  });
+
+  test('pack question phrases match regardless of manifest case or surrounding whitespace', () => {
+    const linkTypes = [
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['Built '] } } },
+      { name: 'reference_for', chain: { subject_types: ['project'], object_types: ['deal'], question: { verbs: [' support'] } } },
+    ];
+    const r = parseRelationalPlan('Which deals do the projects Acme Example built support?', {
+      signatures: chainSignaturesWithLinkTypes(linkTypes),
+      extraLexicon: chainLexiconWithLinkTypes(linkTypes),
+    });
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Example',
+      hops: [
+        { linkTypes: ['built'], toward: 'object' },
+        { linkTypes: ['reference_for'], toward: 'object' },
+      ],
+    } });
+  });
+
+  test('an overlapping answer noun carries its full narrowed type set', () => {
+    const linkTypes = [
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['built'] } } },
+      { name: 'supports', chain: { subject_types: ['project'], object_types: ['meeting', 'event', 'deal'], question: { verbs: ['support'] } } },
+    ];
+    const signatures = chainSignaturesWithLinkTypes(linkTypes);
+    const r = parseRelationalPlan('Which events do the projects Acme Example built support?', {
+      signatures,
+      extraLexicon: chainLexiconWithLinkTypes(linkTypes),
+      headTypes: chainHeadTypesWithPageTypes([{ name: 'company' }, { name: 'project' }, { name: 'meeting' }, { name: 'event' }, { name: 'deal' }], signatures),
+    });
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Example',
+      hops: [
+        { linkTypes: ['built'], toward: 'object', nodeType: 'project' },
+        { linkTypes: ['supports'], toward: 'object', nodeTypes: ['event', 'meeting'] },
+      ],
+    } });
+  });
+
+  test('an overlapping intermediate noun carries its full narrowed type set', () => {
+    const linkTypes = [
+      { name: 'produced', chain: { subject_types: ['company'], object_types: ['meeting', 'event', 'deal'], question: { verbs: ['produced'] } } },
+      { name: 'enables', chain: { subject_types: ['meeting', 'event'], object_types: ['project'], question: { verbs: ['enable'] } } },
+    ];
+    const signatures = chainSignaturesWithLinkTypes(linkTypes);
+    const r = parseRelationalPlan('Which projects do the events Acme Example produced enable?', {
+      signatures,
+      extraLexicon: chainLexiconWithLinkTypes(linkTypes),
+      headTypes: chainHeadTypesWithPageTypes([{ name: 'company' }, { name: 'project' }, { name: 'meeting' }, { name: 'event' }, { name: 'deal' }], signatures),
+    });
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Example',
+      hops: [
+        { linkTypes: ['produced'], toward: 'object', nodeTypes: ['event', 'meeting'] },
+        { linkTypes: ['enables'], toward: 'object' },
+      ],
+    } });
+  });
+
+  test('pack endpoint types supply singular and plural answer head nouns', () => {
+    const linkTypes = [
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['built'] } } },
+      { name: 'validates', chain: { subject_types: ['project'], object_types: ['artifact'], question: { verbs: ['validate'] } } },
+    ];
+    const signatures = chainSignaturesWithLinkTypes(linkTypes);
+    const r = parseRelationalPlan('Which artifacts do the projects Acme Example built validate?', {
+      signatures,
+      extraLexicon: chainLexiconWithLinkTypes(linkTypes),
+      headTypes: chainHeadTypesWithPageTypes([{ name: 'company' }, { name: 'project' }, { name: 'artifact' }], signatures),
+    });
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Example',
+      hops: [
+        { linkTypes: ['built'], toward: 'object' },
+        { linkTypes: ['validates'], toward: 'object' },
+      ],
+    } });
   });
 });

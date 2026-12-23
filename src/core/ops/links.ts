@@ -18,7 +18,7 @@ import { cutLinkPage, finishLinkPage, linkId, parseLinkListing, reportLinkPage }
 
 import { opError, type Operation } from './contract.ts';
 import type { Action } from '../agent-output.ts';
-import { chainStoredEdge, presentEdgeContext, resolveChainAnchors, runRelationalChain, validateChainHops, type ChainEvidenceEdge, type ChainPlan } from '../search/relational-chain.ts';
+import { chainPlanSupportedBySignatures, chainSignaturesWithLinkTypes, chainStoredEdge, DEFAULT_CHAIN_LIMITS, presentEdgeContext, resolveChainAnchors, runRelationalChainBySource, validateChainHops, type ChainEvidenceEdge, type ChainPlan, type ChainSignatureMap } from '../search/relational-chain.ts';
 import { storedEdge, worldLinkContexts } from '../eligibility/fence-overlay.ts';
 import { invalidParam, paramUse, readFix } from './op-fix.ts';
 import {
@@ -57,6 +57,7 @@ import {
   undeclaredLinkTypeMessage,
   undeclaredLinkTypeSuggestion,
 } from '../schema-pack/write-vocabulary.ts';
+import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 
 // --- Links ---
 
@@ -302,7 +303,7 @@ async function resolveLinkReadScope(
   ctx: OperationContext,
   p: Record<string, unknown>,
   opName: string,
-): Promise<{ requested: string | undefined; policy: PageReadPolicy }> {
+): Promise<{ requested: string | undefined; scope: { sourceId?: string; sourceIds?: string[] }; policy: PageReadPolicy }> {
   const sourceIdParam = parseSourceIdParam(p.source_id, opName, { allowAll: true });
   if (p.all_sources === true && sourceIdParam !== undefined && sourceIdParam !== ALL_SOURCES) {
     throw opError(
@@ -314,7 +315,7 @@ async function resolveLinkReadScope(
   const requested = p.all_sources === true ? ALL_SOURCES : sourceIdParam;
   const scope = federatedSearchScope(ctx, requested);
   await assertExplicitSourceLive(ctx, requested);
-  return { requested, policy: await readPolicyOpts(ctx, linkReadScopeOpts(ctx, scope)) };
+  return { requested, scope, policy: await readPolicyOpts(ctx, linkReadScopeOpts(ctx, scope)) };
 }
 
 const linkIdentity = (l: Link) => JSON.stringify([
@@ -585,18 +586,52 @@ const DEFAULT_TRAVERSE_DEPTH = 5;
  * each best path and per-hop diagnostics; a chain that finds nothing is a
  * successful result carrying a `relational_chain` notice with the next call.
  */
+async function loadChainPack(ctx: OperationContext, sourceId?: string) {
+  try { return await loadActivePackForEngine(ctx.engine, { remote: ctx.remote ?? true, sourceId }); }
+  catch { return null; }
+}
+
 async function traverseChain(ctx: OperationContext, p: Record<string, unknown>, slug: string) {
-  const parsed = validateChainHops(p.hops);
+  const { scope, policy } = await resolveLinkReadScope(ctx, p, 'traverse_graph');
+  const temporal = await resolveEdgeTemporal(ctx, p, 'traverse_graph');
+  reportTemporal(ctx, 'traverse_graph', p, temporal, null);
+  const anchors = await resolveChainAnchors(ctx.engine, slug, policy);
+  const ambientPack = await loadChainPack(ctx);
+  const ambientSignatures = chainSignaturesWithLinkTypes(ambientPack?.manifest.link_types);
+  let scopedSources = scope.sourceIds !== undefined
+    ? scope.sourceIds
+    : scope.sourceId !== undefined
+      ? [scope.sourceId]
+      : undefined;
+  if (!scopedSources) {
+    const live = await ctx.engine.executeRaw<{ id: string }>(`SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id`);
+    scopedSources = live.map(row => row.id);
+    if (scopedSources.length === 0) scopedSources = [...new Set(anchors.map(a => a.source_id))];
+  }
+  const signaturesBySource = new Map<string, ChainSignatureMap>();
+  await Promise.all(scopedSources.map(async sourceId => {
+    const pack = await loadChainPack(ctx, sourceId);
+    signaturesBySource.set(sourceId, chainSignaturesWithLinkTypes(pack?.manifest.link_types));
+  }));
+  const signatureParts = signaturesBySource.size > 0 ? [...signaturesBySource.values()] : [ambientSignatures];
+  const unionSignatures: ChainSignatureMap = Object.freeze(Object.assign({}, ...signatureParts));
+  const parsed = validateChainHops(p.hops, unionSignatures);
   if (!parsed.ok) {
     throw opError('invalid_params', `traverse_graph: ${parsed.path}: ${parsed.problem}.`,
       `Fix ${parsed.path} and retry; omit hops to walk the graph without a chain.`);
   }
-  const { policy } = await resolveLinkReadScope(ctx, p, 'traverse_graph');
-  const temporal = await resolveEdgeTemporal(ctx, p, 'traverse_graph');
-  reportTemporal(ctx, 'traverse_graph', p, temporal, null);
-  const anchors = await resolveChainAnchors(ctx.engine, slug, policy);
   const plan: ChainPlan = { hops: parsed.hops, excludeAnchor: false };
-  const { rows, diagnostics } = await runRelationalChain(ctx.engine, anchors, plan, temporal.disabled ? policy : { ...policy, temporal });
+  const runnable = scopedSources.some(sourceId => chainPlanSupportedBySignatures(plan, signaturesBySource.get(sourceId) ?? ambientSignatures));
+  const explicitSourceSelection = scope.sourceIds !== undefined || scope.sourceId !== undefined;
+  if ((explicitSourceSelection || anchors.length > 0) && !runnable) {
+    throw opError('invalid_params',
+      'traverse_graph: no selected source schema pack supports the whole hop chain.',
+      'Use hops declared by one selected source pack, or narrow the source selection to the pack that declares the whole chain.');
+  }
+  const { rows, diagnostics } = await runRelationalChainBySource(
+    ctx.engine, anchors, plan, temporal.disabled ? policy : { ...policy, temporal }, DEFAULT_CHAIN_LIMITS, unionSignatures,
+    sourceId => signaturesBySource.get(sourceId),
+  );
   const remote = appliesRemoteReadPolicy(ctx.remote);
   const edge = (e: ChainEvidenceEdge) => ({ ...e, context: presentEdgeContext(e.context, remote) });
   const answers = rows.filter(r => r.role === 'answer');

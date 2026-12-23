@@ -1769,6 +1769,8 @@ export interface ChainHopOpts extends PageReadPolicy {
   subjectTypes: string[];
   objectTypes: string[];
   degreeLinkTypes: string[];
+  /** Chain-only verbs declared by a schema pack; frontmatter/manual rows of these orient by type signature. */
+  customLinkTypes?: string[];
   /** Max logical edges returned per frontier node (deterministic: lowest link id first). */
   neighborCap: number;
   temporal?: import('./link-validity.ts').EdgeTemporalOpts; // relationship-validity policy per link row; absent = every edge

@@ -198,7 +198,7 @@ describe('source-scoped full basename resolution', () => {
       for (const raw of [basename, basename.replaceAll('-', ' ')]) {
         expect(await resolveEntitySlug(engine, 'default', raw)).toBe(slug);
         expect(await resolveEntitySlugWithSource(engine, 'default', raw)).toEqual({
-          slug, source: 'fuzzy_match',
+          slug, source: 'exact_page', exact_basename: true,
         });
       }
     }
@@ -310,8 +310,8 @@ describe('resolveEntitySlugWithSource — exact_page branch', () => {
   });
 });
 
-describe('resolveEntitySlugWithSource — fuzzy_match branch', () => {
-  it('returns fuzzy_match for a Title-cased display name', async () => {
+describe('resolveEntitySlugWithSource — exact basename branch', () => {
+  it('returns exact_page for a Title-cased display name matching the basename', async () => {
     const result = await resolveEntitySlugWithSource(
       engine as unknown as BrainEngine,
       'default',
@@ -319,7 +319,8 @@ describe('resolveEntitySlugWithSource — fuzzy_match branch', () => {
     );
     expect(result).not.toBeNull();
     expect(result!.slug).toBe('people/alice-example');
-    expect(result!.source).toBe<ResolutionSource>('fuzzy_match');
+    expect(result!.source).toBe<ResolutionSource>('exact_page');
+    expect(result!.exact_basename).toBe(true);
   });
 
 });

@@ -177,6 +177,24 @@ describe('linkTypesUndeclared', () => {
     });
     expect((await linkTypesUndeclared(m)).length).toBe(2);
   });
+
+  it('accepts chain subject/object types that are declared', async () => {
+    const m = mk({
+      page_types: [baseType({ name: 'company' }), baseType({ name: 'project' })],
+      link_types: [{ name: 'built', chain: { subject_types: ['company'], object_types: ['project'] } }],
+    });
+    expect(await linkTypesUndeclared(m)).toEqual([]);
+  });
+
+  it('flags undeclared chain subject/object types independently', async () => {
+    const m = mk({
+      page_types: [baseType({ name: 'company' })],
+      link_types: [{ name: 'built', chain: { subject_types: ['company', 'ghost-subject'], object_types: ['ghost-object'] } }],
+    });
+    const issues = await linkTypesUndeclared(m);
+    expect(issues.length).toBe(2);
+    expect(issues.map(i => i.rule)).toEqual(['link_types_undeclared_chain_type', 'link_types_undeclared_chain_type']);
+  });
 });
 
 describe('frontmatterLinksUndeclared', () => {

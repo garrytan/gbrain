@@ -49,6 +49,8 @@ export interface LintOpts {
    * re-review). Omitted = global scan (single-source brains, status quo).
    */
   sourceId?: string;
+  /** Effective inherited/borrowed page-type names available to reference checks when validating a raw child manifest. */
+  additionalPageTypes?: readonly string[];
 }
 
 export type LintRule = (manifest: SchemaPackManifest, opts?: LintOpts) =>
@@ -144,9 +146,9 @@ export const enrichableTypesUndeclared: LintRule = (manifest) => {
   return issues;
 };
 
-export const linkTypesUndeclared: LintRule = (manifest) => {
+export const linkTypesUndeclared: LintRule = (manifest, opts) => {
   const issues: LintIssue[] = [];
-  const typeNames = new Set(manifest.page_types.map((t) => t.name));
+  const typeNames = new Set([...manifest.page_types.map((t) => t.name), ...(opts?.additionalPageTypes ?? [])]);
   for (const lt of manifest.link_types) {
     if (lt.inference?.page_type && !typeNames.has(lt.inference.page_type)) {
       issues.push({
@@ -167,6 +169,18 @@ export const linkTypesUndeclared: LintRule = (manifest) => {
         link: lt.name,
         hint: `add a page_type for '${lt.inference.target_type}' OR remove inference.target_type`,
       });
+    }
+    for (const [field, types] of [['subject_types', lt.chain?.subject_types], ['object_types', lt.chain?.object_types]] as const) {
+      for (const type of types ?? []) {
+        if (typeNames.has(type)) continue;
+        issues.push({
+          rule: 'link_types_undeclared_chain_type',
+          severity: 'error',
+          message: `link_type '${lt.name}' chain.${field} references '${type}' which is not a declared page_type; add a page_type for '${type}' OR remove it from chain.${field}`,
+          pack: manifest.name,
+          link: lt.name,
+        });
+      }
     }
   }
   return issues;
@@ -531,11 +545,12 @@ export async function runAllLintRules(
  */
 export async function runFilePlaneLintRules(
   manifest: SchemaPackManifest,
+  opts?: LintOpts,
 ): Promise<LintReport> {
   const issues: LintIssue[] = [];
   for (const { rule, planeAware } of ALL_LINT_RULES) {
     if (planeAware) continue;
-    const out = await rule(manifest);
+    const out = await rule(manifest, opts);
     issues.push(...out);
   }
   return classify(issues);

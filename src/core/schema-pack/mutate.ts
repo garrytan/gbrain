@@ -65,6 +65,7 @@ import { invalidatePackCache } from './registry.ts';
 import { invalidateQueryCache } from './query-cache-invalidator.ts';
 import { logMutationFailure, logMutationSuccess, type MutationActor, type MutationOp } from './mutate-audit.ts';
 import { runFilePlaneLintRules } from './lint-rules.ts';
+import { resolveLoadedPackUncached } from './load-active.ts';
 import { withPackLock, type PackLockOpts } from './pack-lock.ts';
 import { BUNDLED_PACK_NAMES as BUNDLED_PACK_NAME_LIST, isValidPackName } from './bundled.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -384,6 +385,23 @@ export function writePackManifest(
  * The skeleton is the load-bearing piece for the cathedral's safety
  * contract; the primitives are pure data transformations.
  */
+/**
+ * File-plane validation for a proposed child manifest. Reference checks see
+ * the effective inherited/borrowed type names, but the proposed bytes are
+ * resolved without populating the active-pack cache. If the parent chain is
+ * unavailable, fall back to the historical child-only check rather than
+ * making unrelated mutations hostage to pack resolution.
+ */
+async function runMutationLintRules(next: SchemaPackManifest) {
+  let additionalPageTypes: string[] = [];
+  try {
+    additionalPageTypes = (await resolveLoadedPackUncached(next)).manifest.page_types.map(t => t.name);
+  } catch {
+    additionalPageTypes = [];
+  }
+  return runFilePlaneLintRules(next, { additionalPageTypes });
+}
+
 export async function withMutation(
   packName: string,
   opts: MutateOpts,
@@ -440,7 +458,7 @@ export async function withMutation(
     // Step 5: validation gate — file-plane lint rules only. DB-aware
     // rules deliberately skip pre-write to keep withMutation hermetic
     // (Phase 9 doctor surfaces DB-aware findings after the fact).
-    const lintReport = await runFilePlaneLintRules(next);
+    const lintReport = await runMutationLintRules(next);
     if (!lintReport.ok) {
       const msg = lintReport.errors.map((i) => `${i.rule}: ${i.message}`).join('; ');
       const err = new SchemaPackMutationError('INVALID_RESULT', `mutation would produce invalid pack: ${msg}`, { errors: lintReport.errors });
@@ -710,6 +728,7 @@ export interface AddLinkTypeOpts {
   name: string;
   inverse?: string;
   inference?: { regex?: string; page_type?: string; target_type?: string };
+  chain?: { subject_types: string[]; object_types: string[]; question?: { verbs?: string[]; passives?: string[]; agents?: string[]; out?: string[] } };
 }
 
 function buildAddLinkTypeMutator(opts: AddLinkTypeOpts): (m: SchemaPackManifest) => SchemaPackManifest {
@@ -728,6 +747,7 @@ function buildAddLinkTypeMutator(opts: AddLinkTypeOpts): (m: SchemaPackManifest)
       name: opts.name,
       ...(opts.inverse ? { inverse: opts.inverse } : {}),
       ...(opts.inference ? { inference: opts.inference } : {}),
+      ...(opts.chain ? { chain: opts.chain } : {}),
     } as PackLinkType;
     return { ...m, link_types: [...m.link_types, newLink] };
   };
@@ -856,6 +876,7 @@ function buildBatchMutator(
           name: m.name as string,
           inverse: m.inverse as string | undefined,
           inference: m.inference as { regex?: string; page_type?: string; target_type?: string } | undefined,
+          chain: m.chain as { subject_types: string[]; object_types: string[]; question?: { verbs?: string[]; passives?: string[]; agents?: string[]; out?: string[] } } | undefined,
         }),
         auditContext: { type: m.name as string },
       };
@@ -940,7 +961,7 @@ export async function applyMutationsAtomic(
         });
         throw wrapped;
       }
-      const lintReport = await runFilePlaneLintRules(next);
+      const lintReport = await runMutationLintRules(next);
       if (!lintReport.ok) {
         const msg = lintReport.errors.map((iss) => `${iss.rule}: ${iss.message}`).join('; ');
         const err = new SchemaPackMutationError('INVALID_RESULT', `mutation would produce invalid pack: ${msg}`, { index: i, errors: lintReport.errors });
