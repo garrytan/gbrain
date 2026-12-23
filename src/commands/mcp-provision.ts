@@ -85,7 +85,7 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
     // The default profile lists memory tools only, so it would block every work tool of a new work client.
     const plainWork = !existing && input.profile === undefined && hasAnyWorkScope(patch.scopes ?? []);
     // It is kept for a later move to memory, so that the client then gets what a new memory client gets.
-    const onMemory = plainWork ? movedLimitsOf({ profile: resolved.profile ?? null, allowedOperations: resolved.allowedOperations ?? null }) : undefined;
+    const onMemory = plainWork ? movedLimitsOf({ profile: resolved.profile ?? null, allowedOperations: resolved.allowedOperations ?? null, takesHolders: null }) : undefined;
     if (plainWork) Object.assign(resolved, { profile: null, allowedOperations: null });
     Object.assign(resolved, patch, input.sourceId === undefined ? {} : { sourceId });
     const follow = input.sharedSkills ?? (patch.allowedOperations !== undefined || patch.scopes !== undefined ? undefined
