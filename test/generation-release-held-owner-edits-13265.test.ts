@@ -80,7 +80,11 @@ async function heldSynthesis(engine: BrainEngine, opts: { root?: string; dream?:
   const sync = () => performSync(engine, { repoPath: root!, sourceId: S, noPull: true, noEmbed: true, full: true });
   if (root) {
     mkdirSync(root);
-    if (opts.git !== false) execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main']);
+    if (opts.git !== false) {
+      execFileSync('git', ['-C', root, 'init', '-q', '-b', 'main']);
+      execFileSync('git', ['-C', root, 'config', 'user.name', 'Test']);
+      execFileSync('git', ['-C', root, 'config', 'user.email', 'test@example.com']);
+    }
     await engine.executeRaw('UPDATE sources SET local_path=$1 WHERE id=$2', [root, S]);
     await engine.setConfig('sync.repo_path', root);
     await engine.setConfig('sync.write_through', 'true');
@@ -595,22 +599,20 @@ exec git "$@"
     test('managed: a page saved after the release looked for it, but queued before the release, is not overwritten', () => atomBrain(true, databaseUrl, async ({ engine, publish, put }) => {
       await heldAtoms({ engine, publish, put });
       const preview = await release(engine, 'atom');
-      const { readPageSnapshot, transaction } = engine;
-      let reads = 0, saved = false;
+      const read = engine.readPageSnapshot;
+      let reads = 0;
       engine.readPageSnapshot = async function (this: BrainEngine, slug, opts) {
-        if (this === engine && slug === MERGED) reads++;
-        return readPageSnapshot.call(this, slug, opts);
-      };
-      engine.transaction = async function (this: BrainEngine, ...args: Parameters<BrainEngine['transaction']>) {
-        if (this === engine && reads === 3 && !saved) {
-          saved = true;
+        const third = this === engine && slug === MERGED && ++reads === 3;
+        const found = await read.call(this, slug, opts);
+        if (third) {
+          expect(found).toBeNull();
           await put(MERGED, serializeMarkdown({ extracted_by: 'extract_atoms', source_slug: 'notes/origin', visibility: 'private' }, NOTE, '', { type: 'atom', title: 'Atom 9', tags: [] }));
         }
-        return transaction.apply(this, args);
-      } as BrainEngine['transaction'];
+        return found;
+      };
       try { expect((await release(engine, 'atom', preview.preview_hash!)).outcome_items).toEqual(changedSince(MERGED)); }
-      finally { Object.assign(engine, { readPageSnapshot, transaction }); }
-      expect(saved).toBe(true);
+      finally { engine.readPageSnapshot = read; }
+      expect(reads).toBeGreaterThanOrEqual(3);
       expect(await pageState(engine, 'atoms')).toEqual({ ...Object.fromEntries(ATOMS.map(slug => [slug, 'live'])), [MERGED]: 'live with the note' });
       expect((await engine.getPage(MERGED, { sourceId: S }))!.frontmatter.visibility).toBe('private');
       expect(await isHeld(engine)).toBe(true);
