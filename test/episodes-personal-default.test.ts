@@ -363,6 +363,11 @@ describe('Personal-brain private-by-default execution history + voice-ref linkag
       await engine.executeRaw("UPDATE access_tokens SET revoked_at = now() WHERE name = 'group-token-example'");
       expect(await eligibility()).toMatchObject({ eligible: true });
 
+      await engine.executeRaw("INSERT INTO oauth_clients (client_id, client_name, redirect_uris, member_id) VALUES ('group-client-example', 'Group Client', '{}', 'group-two-example')");
+      expect(await eligibility()).toMatchObject({ eligible: false, source: 'shared' });
+      await engine.executeRaw("UPDATE oauth_clients SET deleted_at = now() WHERE client_id = 'group-client-example'");
+      expect(await eligibility()).toMatchObject({ eligible: true });
+
       await engine.executeRaw("INSERT INTO access_members (id, display_name) VALUES ('alice-example', 'Alice')");
       expect(await eligibility()).toMatchObject({ eligible: false, source: 'shared' });
     });
