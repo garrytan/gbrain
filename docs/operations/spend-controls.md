@@ -254,7 +254,7 @@ A release on or after January 12, 2027 removes them. Every limit you set works u
 
 | Today | After the removal |
 |---|---|
-| A dollar setting, such as `cycle.propose_takes.budget_usd` | Has no effect; your `spend.hook` program decides. The amounts you had set were copied into the example program |
+| A dollar setting, such as `cycle.propose_takes.budget_usd` | Your `spend.hook` program decides. The amounts you had set were copied into the example program. Where an amount is still set and has no copy there, its paid work stops with a message until you add it or unset the setting |
 | A saved amount of 0 | Still keeps its step off |
 | The limit GBrain applies when you set none | Gone |
 | `--max-usd <n>` | The amount goes to your program; without one, the command refuses before it spends anything |
@@ -279,7 +279,8 @@ that script's `~/.gbrain/spend-limits.json`, installs the script as `spend.hook`
   then only lists the amounts.
 - A setting at 0 isn't copied: it turns its step off, which GBrain does itself.
 - `cycle.skillopt.per_skill_cap_usd`, `embed.max_usd_per_page`, `derive.max_usd_per_page`,
-  `skills.resolver.router_max_usd_per_day` and `decide.budget.remote_share` can't be copied.
+  `skills.resolver.router_max_usd_per_day` and `decide.budget.remote_share` can't be copied. After the built-in limits end, the paid work they limit stops until you
+  unset them.
 - `gbrain config unset spend.hook` removes the script from use, and it isn't installed again for that brain.
 - The setting holds full paths. If two machines or containers share one `~/.gbrain` under different paths, the script isn't
   found on one of them and its paid calls stop: give each its own `GBRAIN_HOME`, or unset the hook.

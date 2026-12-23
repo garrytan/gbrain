@@ -13,7 +13,7 @@ gbrain config set spend.hook "[\"$(command -v bun)\", \"$HOME/.gbrain/spend-limi
 ```
 
 `spend-limits.json` is read on every call, so a change works at once. The fields are explained at the top of
-[spend-limits.mjs](spend-limits.mjs). When GBrain changes the file, the version before is in `spend-limits.json.old`. The count is in `spend-limits.sqlite` next to it; delete that file to start at 0.
+[spend-limits.mjs](spend-limits.mjs). When GBrain changes the file, the version before is in `spend-limits.json.before-gbrain`. The count is in `spend-limits.sqlite` next to it; delete that file to start at 0.
 
 ```json
 {

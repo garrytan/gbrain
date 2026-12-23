@@ -260,8 +260,10 @@ for (const kind of testBackends()) {
 
       // Killed between setting the file aside and writing the new one.
       renameSync(file, `${file}.taken`);
+      writeFileSync(`${file}.old`, 'a backup of the user\'s');
       await here(() => editLimits(f => { f.limits[0]!.usd = 9; return true; }));
       expect(JSON.parse(text())).toMatchObject({ notes: expect.arrayContaining([0]), limits: [{ usd: 9 }] });
+      expect([readFileSync(`${file}.old`, 'utf8'), existsSync(`${file}.before-gbrain`)]).toEqual(['a backup of the user\'s', true]);
     }, 60_000);
 
     test('a program named while the example is tried stays, and a config.json nobody can read is not replaced', async () => {
@@ -304,7 +306,7 @@ for (const kind of testBackends()) {
       await engine.unsetConfig('cycle.enrich_thin.max_cost_usd');
       await engine.unsetConfig('dream.drift.budget');
       await engine.setConfig('embed.max_usd_per_page', '2');
-      expect(await move()).toContain('embed.max_usd_per_page can\'t be copied');
+      expect(await move()).toContain('embed.max_usd_per_page can\'t be copied. After that release, the paid work it limits stops until you run: gbrain config unset <setting>.');
     });
 
     test('the first limit of a brain that had none is copied by the next command', async () => {

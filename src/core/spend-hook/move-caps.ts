@@ -97,12 +97,12 @@ function place(from: string, file: string): boolean {
   try { linkSync(from, file); return true; }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false; throw error; }
 }
-/** Puts a version that was set aside back when nothing took its place, and keeps it as `<file>.old`. */
+/** Puts a version that was set aside back when nothing took its place, and keeps it as `<file>.before-gbrain`. */
 function settleTaken(file: string): void {
   const taken = `${file}.taken`;
   if (!existsSync(taken)) return;
   try { place(taken, file); } catch { if (!existsSync(file)) return renameSync(taken, file); }
-  renameSync(taken, `${file}.old`);
+  renameSync(taken, `${file}.before-gbrain`);
   rmSync(taken, { force: true });
 }
 /**
@@ -195,6 +195,9 @@ function addLimits(limits: SpendLimit[]): SpendLimit[] {
   return kept;
 }
 
+/** What the removal does with an amount that is still set and has no copy. */
+const UNCOPIED = 'From that release on, paid work stops where an amount is still set and has no copy in your limits.';
+
 const PER = { call: 'a call', run: 'a run', day: 'a day', all: 'in total' } as const;
 const amount = (l: SpendLimit) => `$${l.usd} ${PER[l.per]}${l.each ? ' for each source' : ''} (${l.note ?? l.from})`;
 
@@ -217,7 +220,7 @@ export async function moveUserCaps(engine: BrainEngine, config: GBrainConfig): P
   const finish = () => void writeFile(markerFile(), `${JSON.stringify({ ...readJson<Record<string, string>>(markerFile()), [brain]: new Date().toISOString() }, null, 2)}\n`);
   const list = limits.map(amount).join('; ');
   const rest = [
-    stay.length ? `${stay.join(', ')} can't be copied; only GBrain's built-in limit covers ${stay.length > 1 ? 'them' : 'it'}.` : '',
+    stay.length ? `${stay.join(', ')} can't be copied. After that release, the paid work ${stay.length > 1 ? 'they limit' : 'it limits'} stops until you run: gbrain config unset <setting>.` : '',
     unread.length ? `Not copied, because it isn't an amount: ${unread.join(', ')}.` : '',
   ].filter(Boolean).join(' ');
   const later = `A release on or after ${SPEND_LIMITS_END} removes GBrain's built-in limits. Until then they work as before.`;
@@ -228,7 +231,7 @@ export async function moveUserCaps(engine: BrainEngine, config: GBrainConfig): P
   }
   const ownProgram = () => {
     finish();
-    return `You set spending limits in GBrain: ${list}. ${later} After that only your own program (${SPEND_HOOK_KEY}) limits spending, so put the amounts you want to keep into it.${rest ? ` ${rest}` : ''}`;
+    return `You set spending limits in GBrain: ${list}. ${later} After that only your own program (${SPEND_HOOK_KEY}) limits spending, so put the amounts you want to keep into it, then unset the settings. ${UNCOPIED}${rest ? ` ${rest}` : ''}`;
   };
   if (readSpendHook() && !usesExample()) return ownProgram();
   const argv = [process.execPath, exampleProgramPath()];
@@ -238,7 +241,7 @@ export async function moveUserCaps(engine: BrainEngine, config: GBrainConfig): P
   try {
     if (!installed && existsSync(exampleProgramPath()) && readFileSync(exampleProgramPath(), 'utf8') !== program as unknown as string) {
       finish();
-      return `You set spending limits in GBrain: ${list}. ${later} They weren't copied to a program of your own, because ${exampleProgramPath()} exists and isn't GBrain's example; GBrain didn't run or change it. If it is your spending program, put the amounts into it and run: ${setIt}${rest ? ` ${rest}` : ''}`;
+      return `You set spending limits in GBrain: ${list}. ${later} They weren't copied to a program of your own, because ${exampleProgramPath()} exists and isn't GBrain's example; GBrain didn't run or change it. If it is your spending program, put the amounts into it and run: ${setIt} ${UNCOPIED}${rest ? ` ${rest}` : ''}`;
     }
     if (!existsSync(exampleProgramPath())) writeFile(exampleProgramPath(), program as unknown as string);
     kept = addLimits(limits);
@@ -252,7 +255,7 @@ export async function moveUserCaps(engine: BrainEngine, config: GBrainConfig): P
     }
     finish();
   } catch (error) {
-    return `Your spending limits couldn't be copied to a program of your own on this machine (${(error as Error).message}). GBrain's built-in limits work as before: ${list}. A release on or after ${SPEND_LIMITS_END} removes them, so set up your own program before you upgrade: gbrain config set ${SPEND_HOOK_KEY} '["/full/path/my-hook"]'`;
+    return `Your spending limits couldn't be copied to a program of your own on this machine (${(error as Error).message}). GBrain's built-in limits work as before: ${list}. A release on or after ${SPEND_LIMITS_END} removes them. ${UNCOPIED} To set up your own program: gbrain config set ${SPEND_HOOK_KEY} '["/full/path/my-hook"]'`;
   }
   const copied = limits.filter(limit => !kept.includes(limit));
   return [
