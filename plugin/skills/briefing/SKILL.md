@@ -85,6 +85,9 @@ Run these BEFORE composing the briefing sections. All four pulls are read-only.
       fact count in the window).
    3. **New facts since last briefing** — group the `facts` array under each
       entity from the rollup; include `kind`, `notability`, and `confidence`.
+   4. **Pending consolidation footer** — when `pending_consolidation_count > 0`,
+      note `N facts await dream-cycle consolidation` so the operator can decide
+      whether to run `gbrain dream` before reading further.
 
    The `--since-last-run` flag advances `~/.gbrain/recall-cursors/<source>.json`
    so the next briefing picks up exactly where this one left off. If you're
@@ -164,7 +167,8 @@ prep (`interview-prep`).
 
 - **Bind discovery and reads to one connection:** check transport once via `<root>/bin/gbrain whoami --json` (or MCP `whoami`) and keep every subsequent read on that **same** MCP connection or verified absolute `<root>/bin/gbrain` launcher — never mix MCP `whoami` with ambient `gbrain` on `PATH`. When `transport` is `"oauth"` or `"legacy"` (a `gbrain connect` thin client), never probe local Postgres/PGLite or `~/.gbrain`; never infer host CLI authority from `transport === "stdio"` alone. Check needed read ops in `available_operations` (when `whoami` omits `available_operations` on `legacy` or older hosts, consult `gbrain://capabilities` / MCP `capabilities` or fall back to `scopes` rather than treating absent metadata as denied).
 - **Recall cursor isolation & host switches:** under a managed thin-client launcher, `recall --since-last-run` writes `<root>/.gbrain/recall-cursors/<source>.json` (keyed by home, source, and variant — not endpoint or client ID). A fresh per-connection `<root>` starts cleanly with the default 24h replay. Because `recall --since` is mutually exclusive with `--since-last-run` and never updates the cursor file, after switching endpoint or credentials inside an **existing** `<root>`, either switch to a fresh per-connection `<root>` or remove/reset `<root>/.gbrain/recall-cursors/<source>.json` before resuming `--since-last-run` briefings.
-- **Open loops & host-only commands:** on current thin clients, CLI `gbrain waiting --json` calls the local engine and refuses with `requires_local_engine` (`--stale-ok` does not bypass that refusal) — use MCP `open_loops({ group_by: "none", limit: 20 })` directly and inspect `stale`, `stale_sources` (catches partial staleness when `stale` is `false`), and `truncated` (disclosing any truncation or stale sources; on CLI-only thin clients, disclose Waiting as unavailable). `gbrain dream` and `gbrain sync` are host-only (`requires_local_engine`, `fix.actor: "host_admin"`), and `gbrain google` is local-only (writes a local credential vault, never the remote host): report `pending_consolidation_count` and tell the host operator whether to run `gbrain dream` on the host, and on stale open loops surface the host-admin sync command (or stamp the Waiting section **STALE**).
+- **Leave out the pending consolidation footer from the pulls above, on every connection:** `pending_consolidation_count` counts facts that aren't part of a take, and `gbrain dream` no longer changes it.
+- **Open loops & host-only commands:** on current thin clients, CLI `gbrain waiting --json` calls the local engine and refuses with `requires_local_engine` (`--stale-ok` does not bypass that refusal) — use MCP `open_loops({ group_by: "none", limit: 20 })` directly and inspect `stale`, `stale_sources` (catches partial staleness when `stale` is `false`), and `truncated` (disclosing any truncation or stale sources; on CLI-only thin clients, disclose Waiting as unavailable). `gbrain dream` and `gbrain sync` are host-only (`requires_local_engine`, `fix.actor: "host_admin"`), and `gbrain google` is local-only (writes a local credential vault, never the remote host): on stale open loops surface the host-admin sync command (or stamp the Waiting section **STALE**).
 
 ### Pre-Briefing Context Pull
 
