@@ -267,16 +267,20 @@ jobs:
     # bound never applied (one seeded attempt ran 18 minutes, job 141897216077)
     # and a wedged runner sat out the whole 40-minute job (run 46416009911, 45
     # minutes, no log). The script now bounds each attempt itself, reports the
-    # runner's memory and swap when it ends one. Green runs take 5 to 10
-    # minutes in this step, so one 750 s attempt in a 13-minute step and a
-    # 15-minute job, and a wedged runner fails within 15 minutes.
+    # runner's memory and swap when it ends one.
+    # The attempt bound is 1500 s, from 145 runs of 2026-12-18 to 12-22:
+    # median 583 s, fastest 246 s, and 10 cut off at the old 750 s bound while
+    # tsc was still working (no swap, 74% or more memory free; these machines
+    # differ up to threefold in speed). A log-normal fit puts 1 run in 7 past
+    # 750 s and 1 in 2,000 past 1500 s. One attempt fits the 27-minute step and
+    # the 30-minute job.
     needs: changes
     if: |
       !cancelled() && (
         github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos-validation') ||
         github.event_name != 'pull_request' && needs.changes.outputs.macos != 'skip')
     runs-on: macos-26-intel
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
@@ -296,9 +300,9 @@ jobs:
             tsbuildinfo-${{ runner.os }}-${{ hashFiles('bun.lock', 'tsconfig.json') }}-
       - name: Typecheck (tsc, incremental; cold once more on an abort)
         id: tsc
-        timeout-minutes: 13
+        timeout-minutes: 27
         env:
-          GBRAIN_TYPECHECK_ATTEMPT_SECONDS: '750'
+          GBRAIN_TYPECHECK_ATTEMPT_SECONDS: '1500'
         run: bash scripts/ci-typecheck.sh bun run typecheck
       # Saved even when tsc finds type errors or another job fails: tsc
       # writes its state on an error too, so the next run starts warm. Not
