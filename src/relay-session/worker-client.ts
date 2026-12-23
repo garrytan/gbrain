@@ -54,7 +54,7 @@ import {
   type HandoffWorkerContext,
   type StagedHandoffEntry,
 } from './handoff-worker.ts';
-import { validatePinnedGitRemoteUrl, validateRemoteName } from './handoff-git.ts';
+import { resolveSessionWorktree, validatePinnedGitRemoteUrl, validateRemoteName } from './handoff-git.ts';
 import { sha256Hex } from './store-rows.ts';
 import type {
   RelayV2ApprovalDecision,
@@ -949,7 +949,9 @@ export class RelayV2WorkerDaemon {
       await this.ackCmd(cmd, { outcome: 'rejected', error_code: 'approval_policy_unenforceable' });
       return;
     }
-    const cwd = this.resolveWorkspaceRoot(cmd.session.workspace_handle);
+    const ownWorktree = resolveSessionWorktree(cmd.session_id, cmd.expected_epoch, this.opts.env);
+    if (ownWorktree.state === 'missing') { await this.ackCmd(cmd, { outcome: 'rejected', error_code: 'session_worktree_missing' }); return; }
+    const cwd = ownWorktree.state === 'found' ? ownWorktree.dir : this.resolveWorkspaceRoot(cmd.session.workspace_handle);
     if (!cwd) { await this.ackCmd(cmd, { outcome: 'rejected', error_code: 'unknown_workspace_handle' }); return; }
 
     let mcpPassthrough: { sessionId: string; sessionToken: string; mcpUrl: string } | undefined;
