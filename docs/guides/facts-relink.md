@@ -66,9 +66,9 @@ Relink finds a subject in three tiers, cheapest first: the page a fact was
 extracted from, a unique entity named in the text, and finally the configured
 fact-extraction model (`facts.extraction_model`) for whatever is left. The
 model's answer must quote the fact and name an existing entity page, so an
-invented or injected name never links. Private facts stay out of the model
-tier unless you pass `--include-private`. Before the first model call relink
-prints the provider and an estimated cost.
+invented or injected name never links. Private facts go to it like any other
+fact. Before the first model call relink prints the provider and an estimated
+cost.
 
 Each linked fact keeps its id, embedding and provenance and is written onto
 the entity page's `## Facts` fence exactly as a fresh `remember` with that

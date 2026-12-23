@@ -8,8 +8,7 @@
  * the batch's full 128-bit id; an unconfirmed submission is never resent and
  * is adopted only on an exact id match; results are mapped by id, a stray or
  * missing id quarantines the batch; a discarded item never takes its text;
- * private input needs a grant bound to the source incarnation; capture never
- * changes the transport of an interactive call.
+ * capture never changes the transport of an interactive call.
  * Fails when: any of those contracts regresses.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -83,7 +82,7 @@ describe('capture, submit, pickup, replay', () => {
   test('a whole round trip: capture spends nothing, submit holds at the batch rate, pickup settles and deletes, replay equals the normal route', async () => {
     const t = tracker();
     const first = await lane(t);
-    expect(await first.chat(page('1'), opts('page one'), { private: false })).toEqual({ kind: 'pending' });
+    expect(await first.chat(page('1'), opts('page one'))).toEqual({ kind: 'pending' });
     expect(fake.calls).toEqual([]);
     expect(t.totalSpent).toBe(0);
 
@@ -99,7 +98,7 @@ describe('capture, submit, pickup, replay', () => {
 
     // A second run before the batch ends: the same request is pending again, nothing new is sent.
     const second = await lane();
-    expect(await second.chat(page('1'), opts('page one'), { private: false })).toEqual({ kind: 'pending' });
+    expect(await second.chat(page('1'), opts('page one'))).toEqual({ kind: 'pending' });
     expect((await second.submit(allow)).submitted).toBe(0);
 
     fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
@@ -112,7 +111,7 @@ describe('capture, submit, pickup, replay', () => {
     const zero = tracker(0);
     const third = await lane(zero);
     const before = fake.calls.length;
-    const replay = await third.chat(page('1'), opts('page one'), { private: false });
+    const replay = await third.chat(page('1'), opts('page one'));
     expect(replay.kind).toBe('answer');
     if (replay.kind !== 'answer') return;
     expect(fake.calls.length).toBe(before);
@@ -125,17 +124,17 @@ describe('capture, submit, pickup, replay', () => {
 
   test('an edited input is a new request, never answered with the old text', async () => {
     const l = await lane();
-    await l.chat(page('1'), opts('version one'), { private: false });
+    await l.chat(page('1'), opts('version one'));
     await l.submit(allow);
     fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
     await pickupBatches(engine, { phase: 'extract_atoms', sourceId: 'default', deps: { transport: () => fake } });
     const next = await lane();
-    expect(await next.chat(page('1'), opts('version two'), { private: false })).toEqual({ kind: 'pending' });
+    expect(await next.chat(page('1'), opts('version two'))).toEqual({ kind: 'pending' });
   });
 
   test('the recheck runs before any network call: a dropped item is never counted or sent', async () => {
     const l = await lane();
-    await l.chat(page('1'), opts('opted out'), { private: false });
+    await l.chat(page('1'), opts('opted out'));
     const report = await l.submit(async () => false);
     expect(report).toMatchObject({ dropped_recheck: 1, submitted: 0 });
     expect(fake.calls).toEqual([]);
@@ -144,7 +143,7 @@ describe('capture, submit, pickup, replay', () => {
   test('counting unavailable reserves the model\'s enforced input ceiling', async () => {
     fake.countError = true;
     const l = await lane(tracker(1000));
-    await l.chat(page('1'), opts('dense'), { private: false });
+    await l.chat(page('1'), opts('dense'));
     const report = await l.submit(allow);
     const { resolveChatContextTokens } = await import('../../src/core/ai/model-resolver.ts');
     expect(report.reserved_usd).toBeCloseTo(worstCaseBatchUsd(MODEL, fake.created[0]![0]!.params, resolveChatContextTokens(MODEL)!)!);
@@ -153,8 +152,8 @@ describe('capture, submit, pickup, replay', () => {
   test('holds stop at the cap: what does not fit stays unsent', async () => {
     const one = worstCaseBatchUsd(MODEL, { max_tokens: 200 }, 50)!;
     const l = await lane(tracker(one * 1.5));
-    await l.chat(page('1'), opts('a'), { private: false });
-    await l.chat(page('2'), opts('b'), { private: false });
+    await l.chat(page('1'), opts('a'));
+    await l.chat(page('2'), opts('b'));
     const report = await l.submit(allow);
     expect(report).toMatchObject({ submitted: 1, budget_stopped: 1 });
   });
@@ -164,13 +163,13 @@ describe('unconfirmed submissions and results', () => {
   test('a send that never confirms is held, never resent, and adopted only on an exact id match', async () => {
     fake.createError = new Error('socket hang up');
     const l = await lane();
-    await l.chat(page('1'), opts('a'), { private: false });
+    await l.chat(page('1'), opts('a'));
     const report = await l.submit(allow);
     expect(report.unknown_submission).toBe(1);
     expect((await ledger.listBatches(engine))[0]!.state).toBe('unknown_submission');
     fake.createError = null;
     const again = await lane();
-    expect(await again.chat(page('1'), opts('a'), { private: false })).toEqual({ kind: 'pending' });
+    expect(await again.chat(page('1'), opts('a'))).toEqual({ kind: 'pending' });
     expect((await again.submit(allow)).submitted).toBe(0);
 
     // Another ended batch with the same request count but different ids is never adopted.
@@ -189,8 +188,8 @@ describe('unconfirmed submissions and results', () => {
 
   test('a result for an unknown id, or a missing id, quarantines the batch: nothing applied or deleted', async () => {
     const l = await lane();
-    await l.chat(page('1'), opts('a'), { private: false });
-    await l.chat(page('2'), opts('b'), { private: false });
+    await l.chat(page('1'), opts('a'));
+    await l.chat(page('2'), opts('b'));
     await l.submit(allow);
     fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
     fake.resultsFor.set('msgbatch_0', fake.resultsFor.get('msgbatch_0')!.slice(0, 1));
@@ -201,8 +200,8 @@ describe('unconfirmed submissions and results', () => {
 
   test('a member discarded after the send never takes its text; the other member applies and billing settles', async () => {
     const l = await lane();
-    await l.chat(page('1'), opts('a'), { private: false });
-    await l.chat(page('2'), opts('b'), { private: false });
+    await l.chat(page('1'), opts('a'));
+    await l.chat(page('2'), opts('b'));
     await l.submit(allow);
     expect(await ledger.discardOrigin(engine, 'default', page('1'))).toBe(1);
     fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
@@ -215,21 +214,21 @@ describe('unconfirmed submissions and results', () => {
 
   test('a configuration error sends the item to the normal route; a retryable error twice does too', async () => {
     const l = await lane();
-    await l.chat(page('1'), opts('a'), { private: false });
-    await l.chat(page('2'), opts('b'), { private: false });
+    await l.chat(page('1'), opts('a'));
+    await l.chat(page('2'), opts('b'));
     await l.submit(allow);
     fake.end('msgbatch_0', r => r.params.messages && JSON.stringify(r.params).includes('"a"')
       ? { type: 'errored', error: { type: 'error', error: { type: 'invalid_request_error' } } }
       : { type: 'errored', error: { type: 'error', error: { type: 'overloaded_error' } } });
     await pickupBatches(engine, { phase: 'extract_atoms', sourceId: 'default', deps: { transport: () => fake } });
     const next = await lane();
-    expect(await next.chat(page('1'), opts('a'), { private: false })).toEqual({ kind: 'sync', reason: 'item_returns_to_normal_route' });
-    expect(await next.chat(page('2'), opts('b'), { private: false })).toEqual({ kind: 'pending' });
+    expect(await next.chat(page('1'), opts('a'))).toEqual({ kind: 'sync', reason: 'item_returns_to_normal_route' });
+    expect(await next.chat(page('2'), opts('b'))).toEqual({ kind: 'pending' });
     await next.submit(allow);
     fake.end('msgbatch_1', () => ({ type: 'errored', error: { type: 'error', error: { type: 'api_error' } } }));
     await pickupBatches(engine, { phase: 'extract_atoms', sourceId: 'default', deps: { transport: () => fake } });
     const third = await lane();
-    expect(await third.chat(page('2'), opts('b'), { private: false })).toEqual({ kind: 'sync', reason: 'item_returns_to_normal_route' });
+    expect(await third.chat(page('2'), opts('b'))).toEqual({ kind: 'sync', reason: 'item_returns_to_normal_route' });
   });
 });
 
@@ -240,7 +239,7 @@ describe('exits for batches that cannot finish', () => {
   test('a send Anthropic never received is released once the provider window has passed: its request is asked again and its hold is freed', async () => {
     fake.createError = new Error('connect ECONNREFUSED');
     const l = await lane();
-    await l.chat(page('1'), opts('a'), { private: false });
+    await l.chat(page('1'), opts('a'));
     await l.submit(allow);
     fake.status.clear();
     fake.createError = null;
@@ -251,14 +250,14 @@ describe('exits for batches that cannot finish', () => {
     expect((await ledger.listBatches(engine))[0]!.state).toBe('failed');
     expect(await ledger.heldUsd(engine, 'default')).toBe(0);
     const again = await lane();
-    expect(await again.chat(page('1'), opts('a'), { private: false })).toEqual({ kind: 'pending' });
+    expect(await again.chat(page('1'), opts('a'))).toEqual({ kind: 'pending' });
     expect(again.capturedCount).toBe(1);
   });
 
   test('reconciliation pages back past newer batches to the one it sent', async () => {
     fake.createError = new Error('socket hang up');
     const l = await lane();
-    await l.chat(page('1'), opts('a'), { private: false });
+    await l.chat(page('1'), opts('a'));
     await l.submit(allow);
     fake.createError = null;
     fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
@@ -271,7 +270,7 @@ describe('exits for batches that cannot finish', () => {
 
   test('gbrain batch release previews, then frees a quarantined batch: deleted at Anthropic, its request asked again, its hold freed', async () => {
     const l = await lane();
-    await l.chat(page('1'), opts('a'), { private: false });
+    await l.chat(page('1'), opts('a'));
     await l.submit(allow);
     fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
     fake.resultsFor.set('msgbatch_0', []);
@@ -293,11 +292,11 @@ describe('exits for batches that cannot finish', () => {
     fake.createError = new BatchProviderError(400, 'invalid_request_error');
     for (let n = 0; n < MAX_BATCH_ATTEMPTS; n++) {
       const l = await lane();
-      expect(await l.chat(page('1'), opts('a'), { private: false })).toEqual({ kind: 'pending' });
+      expect(await l.chat(page('1'), opts('a'))).toEqual({ kind: 'pending' });
       expect((await l.submit(allow)).refused).toContain('400');
     }
     const last = await lane();
-    expect(await last.chat(page('1'), opts('a'), { private: false })).toEqual({ kind: 'sync', reason: 'item_returns_to_normal_route' });
+    expect(await last.chat(page('1'), opts('a'))).toEqual({ kind: 'sync', reason: 'item_returns_to_normal_route' });
   });
 
   test('a key refused at token counting is handled like a refused send: counted, so the request reaches the normal route', async () => {
@@ -305,16 +304,16 @@ describe('exits for batches that cannot finish', () => {
     fake.createError = new BatchScopeRefused(403);
     for (let n = 0; n < MAX_BATCH_ATTEMPTS; n++) {
       const l = await lane();
-      expect(await l.chat(page('1'), opts('a'), { private: false })).toEqual({ kind: 'pending' });
+      expect(await l.chat(page('1'), opts('a'))).toEqual({ kind: 'pending' });
       expect((await l.submit(allow)).refused).toContain('403');
     }
     const last = await lane();
-    expect(await last.chat(page('1'), opts('a'), { private: false })).toEqual({ kind: 'sync', reason: 'item_returns_to_normal_route' });
+    expect(await last.chat(page('1'), opts('a'))).toEqual({ kind: 'sync', reason: 'item_returns_to_normal_route' });
   });
 
   test('a key refused while deleting keeps the batch collected', async () => {
     const l = await lane();
-    await l.chat(page('1'), opts('a'), { private: false });
+    await l.chat(page('1'), opts('a'));
     await l.submit(allow);
     fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
     fake.deleteError = new BatchScopeRefused(403);
@@ -323,21 +322,7 @@ describe('exits for batches that cannot finish', () => {
   });
 });
 
-describe('privacy and eligibility', () => {
-  test('private input batches only with a grant bound to the current source incarnation', async () => {
-    let l = await lane();
-    expect(await l.chat(page('1'), opts('private'), { private: true })).toEqual({ kind: 'sync', reason: 'private_source_without_grant' });
-    const incarnation = (await ledger.sourceIncarnation(engine, 'default'))!;
-    await ledger.setSourceGrant(engine, 'default', incarnation, 1);
-    l = await lane();
-    expect(await l.chat(page('1'), opts('private'), { private: true })).toEqual({ kind: 'pending' });
-    // The source is recreated under the same id: the old grant no longer counts.
-    await engine.executeRaw(`UPDATE sources SET incarnation = gen_random_uuid() WHERE id = 'default'`);
-    expect(await ledger.hasSourceGrant(engine, 'default')).toBe(false);
-    l = await lane();
-    expect(await l.chat(page('1'), opts('private'), { private: true })).toEqual({ kind: 'sync', reason: 'private_source_without_grant' });
-  });
-
+describe('eligibility', () => {
   test('a proxy base URL, another provider or a missing key keeps the normal route', async () => {
     configureGateway({ chat_model: MODEL, env: { ANTHROPIC_API_KEY: 'sk-test', ANTHROPIC_BASE_URL: 'http://proxy.example' } } as never);
     expect(await openBatchLane(engine, { phase: 'extract_atoms', sourceId: 'default', model: MODEL, tracker: null })).toMatchObject({ unavailable: expect.stringContaining('base URL') });
@@ -356,7 +341,7 @@ describe('the normal route is untouched', () => {
     try {
       const sync = await chat(opts('golden'));
       const l = await lane();
-      expect(await l.chat(page('1'), opts('golden'), { private: false })).toEqual({ kind: 'pending' });
+      expect(await l.chat(page('1'), opts('golden'))).toEqual({ kind: 'pending' });
       const interactive = await chat(opts('interactive'));
       expect(interactive.text).toBe('[{"title":"t"}]');
       expect(live).toBe(2);
@@ -364,7 +349,7 @@ describe('the normal route is untouched', () => {
       await l.submit(allow);
       fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[{"title":"t"}]') }));
       await pickupBatches(engine, { phase: 'extract_atoms', sourceId: 'default', deps: { transport: () => fake } });
-      const replay = await (await lane()).chat(page('1'), opts('golden'), { private: false });
+      const replay = await (await lane()).chat(page('1'), opts('golden'));
       expect(replay.kind).toBe('answer');
       if (replay.kind === 'answer') expect(replay.result).toEqual(sync);
     } finally {
@@ -378,8 +363,8 @@ describe('second-model review fixes (round 3)', () => {
   const pickup = () => pickupBatches(engine, { phase: 'extract_atoms', sourceId: 'default', deps: deps() });
   const sendTwo = async () => {
     const l = await lane();
-    await l.chat(page('1'), opts('a'), { private: false });
-    await l.chat(page('2'), opts('b'), { private: false });
+    await l.chat(page('1'), opts('a'));
+    await l.chat(page('2'), opts('b'));
     await l.submit(allow);
   };
 
@@ -419,7 +404,7 @@ describe('second-model review fixes (round 3)', () => {
     await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('source-a', 'source-a')`);
     const opened = await openBatchLane(engine, { phase: 'extract_atoms', sourceId: 'source-a', model: MODEL, tracker: tracker(), deps: deps() });
     if ('unavailable' in opened) throw new Error(opened.unavailable);
-    await opened.chat(page('1'), opts('a'), { private: false });
+    await opened.chat(page('1'), opts('a'));
     await opened.submit(allow);
     await engine.executeRaw(`DELETE FROM sources WHERE id = 'source-a'`);
     fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
@@ -429,7 +414,7 @@ describe('second-model review fixes (round 3)', () => {
 
   test('an item the recheck drops as it joins a batch is never sent', async () => {
     const l = await lane();
-    await l.chat(page('1'), opts('a'), { private: false });
+    await l.chat(page('1'), opts('a'));
     let checks = 0;
     const report = await l.submit(async () => ++checks === 1);
     expect(report).toMatchObject({ submitted: 0, dropped_recheck: 1 });
@@ -475,10 +460,10 @@ describe('read-only review fixes (round 4)', () => {
   };
   const holds = () => engine.executeRaw<{ reservation_id: string; status: string }>(`SELECT reservation_id, status FROM mcp_spend_reservations`);
 
-  test('each item is rechecked right before its token count: a grant revoked while counting sends nothing more', async () => {
+  test('each item is rechecked right before its token count: an opt-out while counting sends nothing more', async () => {
     const l = await lane();
-    await l.chat(page('1'), opts('a'), { private: false });
-    await l.chat(page('2'), opts('b'), { private: false });
+    await l.chat(page('1'), opts('a'));
+    await l.chat(page('2'), opts('b'));
     const report = await l.submit(async () => !fake.calls.includes('count'));
     expect(fake.calls.filter(c => c === 'count').length).toBe(1);
     expect(fake.calls).not.toContain('create');
@@ -488,7 +473,7 @@ describe('read-only review fixes (round 4)', () => {
   test('pickup settles at the brain\'s pricing overrides, as the send held', async () => {
     await engine.setConfig('pricing.overrides', JSON.stringify({ [MODEL]: 10 }));
     const l = await lane();
-    await l.chat(page('1'), opts('a'), { private: false });
+    await l.chat(page('1'), opts('a'));
     await l.submit(allow);
     fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
     await pickup();
@@ -501,7 +486,7 @@ describe('read-only review fixes (round 4)', () => {
     const create = fake.create.bind(fake);
     fake.create = async requests => { atSend = (await engine.executeRaw<{ s: string | null }>(`SELECT spend_reservations AS s FROM model_batches`))[0]?.s ?? null; return create(requests); };
     const l = await lane();
-    await l.chat(page('1'), opts('a'), { private: false });
+    await l.chat(page('1'), opts('a'));
     await withAIInvocationGuard(guard, () => l.submit(allow));
     const [h] = await holds();
     expect(JSON.parse(atSend ?? '[]')).toEqual([h!.reservation_id]);
@@ -509,7 +494,7 @@ describe('read-only review fixes (round 4)', () => {
 
   test('a hold left open by a stop after the batch closed settles on the next pickup', async () => {
     const l = await lane();
-    await l.chat(page('1'), opts('a'), { private: false });
+    await l.chat(page('1'), opts('a'));
     await withAIInvocationGuard(guard, () => l.submit(allow));
     fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
     await pickup();

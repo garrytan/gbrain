@@ -5,18 +5,18 @@
  *   gbrain batch cancel <id>
  *   gbrain batch release <id> [--yes]
  *   gbrain batch pickup [--source <id>] [--wait <seconds>] [--json]
- *   gbrain batch allow <source-id> [--yes]
- *   gbrain batch revoke <source-id>
  *
  * Local owner CLI only (no MCP operation). `pickup` collects ended batches and
  * applies stored answers through extract_atoms' own code, capturing nothing
  * and calling no model, even when the phase is off. `--wait` polls every 30 s
  * up to one deadline, holding no cycle or page lock, and reopens the engine
  * for each poll so other commands can use a PGLite brain in between.
+ * `allow` and `revoke` gated private sources until every source batched alike;
+ * they stay as replies for old scripts.
  */
 
 import type { BrainEngine } from '../core/engine.ts';
-import { RETENTION_WARNING, RETENTION_WARNING_VERSION, cancelBatch, pickupBatches, releaseBatch, type BatchLaneDeps, type PickupReport } from '../core/ai/batch/lane.ts';
+import { cancelBatch, pickupBatches, releaseBatch, type BatchLaneDeps, type PickupReport } from '../core/ai/batch/lane.ts';
 import * as ledger from '../core/ai/batch/ledger.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 
@@ -31,8 +31,6 @@ export function printUsage(): void {
     '  cancel  <id>                           ask Anthropic to cancel one batch; confirmed unbilled requests release their hold',
     '  release <id> [--yes]                   free an unconfirmed or quarantined batch: delete it at Anthropic, ask its requests again',
     '  pickup  [--source <id>] [--wait <s>]   collect ended batches and apply stored answers; spends nothing new',
-    '  allow   <source-id> [--yes]            let a private source batch (prints the 29-day retention warning first)',
-    '  revoke  <source-id>                    stop batching that private source',
     '',
     'Turn the route on: gbrain config set cycle.extract_atoms.route batch',
   ].join('\n') + '\n');
@@ -127,20 +125,12 @@ export async function batchPickup(connect: () => Promise<BrainEngine>, release: 
   for (const e of last!.collected.errors) process.stderr.write(`  ${e}\n`);
 }
 
-export async function batchAllow(engine: BrainEngine, args: string[]): Promise<void> {
-  const sourceId = args[1];
-  if (!sourceId) { process.stderr.write('Usage: gbrain batch allow <source-id> [--yes]\n'); setCliExitVerdict(2); return; }
-  const incarnation = await ledger.sourceIncarnation(engine, sourceId);
-  if (!incarnation) { process.stderr.write(`gbrain batch allow: no source ${sourceId}\n`); setCliExitVerdict(1); return; }
-  process.stdout.write(`${RETENTION_WARNING}\nAllowing source ${sourceId} lets its private and owner-only text (transcripts included) go into batches.\n`);
-  if (!args.includes('--yes')) { process.stdout.write(`Nothing changed. To allow it: gbrain batch allow ${sourceId} --yes\n`); return; }
-  await ledger.setSourceGrant(engine, sourceId, incarnation, RETENTION_WARNING_VERSION);
-  process.stdout.write(`Allowed. The grant holds for this source only as it exists now; a source deleted and recreated under the same id needs a fresh grant. Undo: gbrain batch revoke ${sourceId}\n`);
+export function batchAllow(): void {
+  process.stdout.write('Nothing to allow: with the batch route on, private sources and chat transcripts batch like every other page.\n');
 }
 
-export async function batchRevoke(engine: BrainEngine, args: string[]): Promise<void> {
-  const sourceId = args[1];
-  if (!sourceId) { process.stderr.write('Usage: gbrain batch revoke <source-id>\n'); setCliExitVerdict(2); return; }
-  const removed = await ledger.revokeSourceGrant(engine, sourceId);
-  process.stdout.write(removed ? `Revoked. Private text from ${sourceId} no longer batches; requests already sent finish and are deleted at Anthropic once collected.\n` : `Source ${sourceId} had no batch grant.\n`);
+export function batchRevoke(): void {
+  process.stderr.write('gbrain batch revoke no longer holds anything back, so nothing changed. To stop batching: gbrain config set cycle.extract_atoms.route sync. '
+    + 'To leave a source out of atom extraction: gbrain sources set-extract-atoms <source-id> off\n');
+  setCliExitVerdict(1);
 }

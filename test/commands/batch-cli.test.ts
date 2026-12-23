@@ -1,7 +1,7 @@
 /**
- * #9820: `gbrain batch`, the batch route's owner surface. allow prints the
- * retention warning and changes nothing without --yes; the grant is bound to
- * the source as it exists now and revoke removes it; status lists batches with
+ * #9820: `gbrain batch`, the batch route's owner surface. allow and revoke no
+ * longer gate anything and say so (revoke fails, so a script that relied on it
+ * notices); status lists batches with
  * their next step; pickup --wait polls until no batch is waiting, reopening the
  * engine for every poll, and applies the stored answers.
  *
@@ -11,8 +11,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
 import { batchAllow, batchPickup, batchRevoke, batchStatus, BATCH_POLL_MS } from '../../src/commands/batch.ts';
-import { RETENTION_WARNING } from '../../src/core/ai/batch/lane.ts';
-import * as ledger from '../../src/core/ai/batch/ledger.ts';
 import { runPhaseExtractAtoms } from '../../src/core/cycle/extract-atoms.ts';
 import { EXTRACT_ATOMS_ROUTE_KEY } from '../../src/core/cycle/extract-atoms-batch-route.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
@@ -38,19 +36,10 @@ async function stdout(fn: () => Promise<void>): Promise<string> {
 }
 
 describe('gbrain batch', () => {
-  test('allow without --yes prints the retention warning and changes nothing; --yes grants; revoke removes it', async () => {
-    const preview = await stdout(() => batchAllow(engine, ['allow', 'default']));
-    expect(preview).toContain(RETENTION_WARNING);
-    expect(preview).toContain('Nothing changed');
-    expect(await ledger.hasSourceGrant(engine, 'default')).toBe(false);
-    await stdout(() => batchAllow(engine, ['allow', 'default', '--yes']));
-    expect(await ledger.hasSourceGrant(engine, 'default')).toBe(true);
-    expect(await stdout(() => batchRevoke(engine, ['revoke', 'default']))).toContain('Revoked');
-    expect(await ledger.hasSourceGrant(engine, 'default')).toBe(false);
-  });
-
-  test('allow refuses an unknown source', async () => {
-    await stdout(() => batchAllow(engine, ['allow', 'no-such-source', '--yes']));
+  test('allow and revoke answer old scripts: nothing needs allowing, and revoke fails because it holds nothing back', async () => {
+    expect(await stdout(async () => batchAllow())).toContain('Nothing to allow');
+    expect(process.exitCode ?? 0).toBe(0);
+    batchRevoke();
     expect(process.exitCode).toBe(1);
     process.exitCode = 0;
   });

@@ -4,11 +4,9 @@
  * facts and answers a label (person, public figure, service contact, assistant, not a person) and up to 3 suggested
  * aliases. Labels are advisory: the list shows them, and a suggested alias is added only when the owner passes --alias.
  *
- * Consent: `gbrain config set cycle.synthesize_people.enabled true` prints the provider and model that will receive
- * private facts and the sources included, and records consent bound to them and to each source's incarnation
- * (`cycle.synthesize_people.consent`). A different provider or model, a new source or a recreated source sends nothing
- * until the owner enables the check again. Before each call the switch and the consent are read again and the source
- * re-checked (still consented, same incarnation, not archived, not a guest source by its config or its guest_sources row,
+ * `gbrain config set cycle.synthesize_people.enabled true` is the only switch; it prints the provider, model and sources
+ * once. The check then reads every live source with whatever model is configured, private facts included. Before each call
+ * the switch and the source are read again (not archived, not a guest source by its config or its guest_sources row,
  * extraction on), and the prompt is built from the candidate's facts as they are then, sent only while their evidence
  * hash still matches. When the answer is accepted the source and evidence are checked again, and once more after the
  * label is stored: a label whose evidence changed meanwhile (a withdrawal or purge in between) is deleted.
@@ -34,7 +32,6 @@ export const PEOPLE_LABELS_ENABLED_KEY = 'cycle.synthesize_people.enabled';
 export const PEOPLE_LABELS_MAX_USD_KEY = 'cycle.synthesize_people.max_daily_cost_usd';
 export const PEOPLE_LABELS_MODEL_KEY = 'cycle.synthesize_people.model';
 export const PEOPLE_LABELS_ROUTE_KEY = 'cycle.synthesize_people.route';
-export const PEOPLE_LABELS_CONSENT_KEY = 'cycle.synthesize_people.consent';
 export const PEOPLE_LABELS_LEDGER: LedgerKey = Object.freeze({ scope: 'llm_labels', resolver: 'people' });
 export const PEOPLE_LABELS = ['person', 'public_figure', 'service_contact', 'assistant', 'not_a_person'] as const;
 const DEFAULT_MAX_USD = 0.25;
@@ -44,8 +41,6 @@ const MAX_OUTPUT_TOKENS = 200;
 /** Candidates one run labels per source. */
 const PER_SOURCE = 50;
 
-export interface PeopleLabelConsent { provider: string; model: string; sources: Array<{ id: string; incarnation: string }>; at: string }
-interface SourceRow { id: string; incarnation: string; archived: boolean | null; guest: boolean }
 
 const SYSTEM = `You label a name that keeps coming up in one person's chat notes. Read the name and the notes about it and answer
 one JSON object, nothing else: {"label": one of "person", "public_figure", "service_contact", "assistant", "not_a_person",
@@ -59,49 +54,28 @@ export async function peopleLabelModel(engine: BrainEngine): Promise<{ model: st
   return { model, provider: splitProviderModelId(model).provider ?? 'unknown' };
 }
 
-async function sourceRows(engine: BrainEngine): Promise<SourceRow[]> {
-  return engine.executeRaw<SourceRow>(`SELECT id, incarnation::text AS incarnation, archived,
-    COALESCE(config->>'guest', '') = 'true' OR EXISTS (SELECT 1 FROM guest_sources g WHERE g.source_id = s.id) AS guest FROM sources s ORDER BY id`);
-}
-
-/** What enabling the check sends where, and the consent it records: every live, non-guest source as it is now. */
-export async function peopleLabelDisclosure(engine: BrainEngine): Promise<{ consent: PeopleLabelConsent; text: string }> {
-  const { model, provider } = await peopleLabelModel(engine);
-  const sources = (await sourceRows(engine)).filter(s => !s.archived && !s.guest).map(s => ({ id: s.id, incarnation: s.incarnation }));
-  const consent = { provider, model, sources, at: new Date().toISOString() };
-  return { consent, text: `The people model check sends each candidate's name and up to ${MAX_FACTS} of its facts, private ones included, to ${provider} (model ${model}), `
-    + `for sources: ${sources.map(s => s.id).join(', ') || 'none'}. Spend is capped at $${DEFAULT_MAX_USD.toFixed(2)} a day unless ${PEOPLE_LABELS_MAX_USD_KEY} is set. `
-    + `A different model, a new source or a recreated source sends nothing until you enable the check again; gbrain config set ${PEOPLE_LABELS_ENABLED_KEY} false turns it off.` };
-}
-
-/** Records consent for what peopleLabelDisclosure printed (config set of the enabled key to true). */
-export async function recordPeopleLabelConsent(engine: BrainEngine): Promise<string> {
-  const { consent, text } = await peopleLabelDisclosure(engine);
-  await engine.setConfig(PEOPLE_LABELS_CONSENT_KEY, JSON.stringify(consent));
-  return text;
-}
-
-function parseConsent(raw: string | null): PeopleLabelConsent | null {
-  if (!raw) return null;
-  try {
-    const c = JSON.parse(raw) as PeopleLabelConsent;
-    return typeof c?.provider === 'string' && typeof c.model === 'string' && Array.isArray(c.sources) ? c : null;
-  } catch { return null; }
-}
-
-/** Whether the switch is still on and the recorded consent and model are still the ones this run started with. */
-async function stillConsented(engine: BrainEngine, consent: PeopleLabelConsent, model: string): Promise<boolean> {
-  if ((await engine.getConfig(PEOPLE_LABELS_ENABLED_KEY)) !== 'true') return false;
-  const now = parseConsent(await engine.getConfig(PEOPLE_LABELS_CONSENT_KEY));
-  return !!now && now.at === consent.at && now.model === consent.model && now.provider === consent.provider
-    && (await peopleLabelModel(engine)).model === model;
-}
-
-/** The consented sources still eligible now: present, same incarnation, not archived, not a guest source. */
-async function eligibleSources(engine: BrainEngine, consent: PeopleLabelConsent): Promise<string[]> {
+/** The sources the check reads: live, and not a guest source by its config or its guest_sources row. */
+async function eligibleSources(engine: BrainEngine): Promise<string[]> {
   if (!(await isFactsExtractionEnabled(engine))) return [];
-  const live = new Map((await sourceRows(engine)).map(s => [s.id, s]));
-  return consent.sources.filter(c => { const s = live.get(c.id); return !!s && !s.archived && !s.guest && s.incarnation === c.incarnation; }).map(c => c.id);
+  return (await liveOwnSources(engine)).map(s => s.id);
+}
+
+async function liveOwnSources(engine: BrainEngine): Promise<Array<{ id: string }>> {
+  return engine.executeRaw<{ id: string }>(`SELECT id FROM sources s WHERE archived IS NOT TRUE
+    AND COALESCE(config->>'guest', '') <> 'true' AND NOT EXISTS (SELECT 1 FROM guest_sources g WHERE g.source_id = s.id) ORDER BY id`);
+}
+
+/** What turning the check on sends where; printed once by `config set` of the enabled key. */
+export async function peopleLabelNotice(engine: BrainEngine): Promise<string> {
+  const { model, provider } = await peopleLabelModel(engine);
+  const sources = await liveOwnSources(engine);
+  return `The people model check sends each candidate's name and up to ${MAX_FACTS} of its facts, private ones included, to ${provider} (model ${model}), `
+    + `for sources: ${sources.map(s => s.id).join(', ') || 'none'}. Spend is capped at $${DEFAULT_MAX_USD.toFixed(2)} a day unless ${PEOPLE_LABELS_MAX_USD_KEY} is set. `
+    + `It follows the model and the sources you configure later; gbrain config set ${PEOPLE_LABELS_ENABLED_KEY} false turns it off.`;
+}
+
+async function stillEnabled(engine: BrainEngine): Promise<boolean> {
+  return (await engine.getConfig(PEOPLE_LABELS_ENABLED_KEY)) === 'true';
 }
 
 /** The label and aliases in a model answer, or null when it is not the asked-for JSON. */
@@ -120,13 +94,8 @@ const skipped = (summary: string, reason: string): PhaseResult => ({ phase: 'syn
 
 export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dryRun: boolean): Promise<PhaseResult> {
   if (!engine) return skipped('no database connected', 'no_database');
-  if ((await engine.getConfig(PEOPLE_LABELS_ENABLED_KEY)) !== 'true') return skipped(`off (${PEOPLE_LABELS_ENABLED_KEY} is not true)`, 'disabled');
-  const consent = parseConsent(await engine.getConfig(PEOPLE_LABELS_CONSENT_KEY));
-  if (!consent) return skipped(`no consent recorded; run gbrain config set ${PEOPLE_LABELS_ENABLED_KEY} true`, 'consent_missing');
-  const { model, provider } = await peopleLabelModel(engine);
-  if (model !== consent.model || provider !== consent.provider) {
-    return skipped(`the model changed since consent (${consent.model} to ${model}); run gbrain config set ${PEOPLE_LABELS_ENABLED_KEY} true again`, 'consent_stale');
-  }
+  if (!(await stillEnabled(engine))) return skipped(`off (${PEOPLE_LABELS_ENABLED_KEY} is not true)`, 'disabled');
+  const { model } = await peopleLabelModel(engine);
   if ((await engine.getConfig(PEOPLE_LABELS_ROUTE_KEY)) === 'batch') return skipped('the batch route needs the batch lane, which this build does not have', 'batch_unavailable');
   const capUsd = Number.parseFloat((await engine.getConfig(PEOPLE_LABELS_MAX_USD_KEY)) ?? '');
   const cap = Number.isFinite(capUsd) && capUsd >= 0 ? capUsd : DEFAULT_MAX_USD;
@@ -134,7 +103,7 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
   const overrides = dryRun ? undefined : await loadPricingOverrides(engine);
   const counts = { sources: 0, candidates: 0, labelled: 0, would_label: 0, discarded: 0, unparsed: 0, spent_usd: 0 };
   let stop: string | null = null;
-  for (const sourceId of await eligibleSources(engine, consent)) {
+  for (const sourceId of await eligibleSources(engine)) {
     counts.sources++;
     const labelled = new Map((await engine.executeRaw<{ candidate_id: string; evidence_hash: string }>(
       'SELECT candidate_id, evidence_hash FROM people_candidate_labels WHERE source_id = $1', [sourceId])).map(r => [r.candidate_id, r.evidence_hash]));
@@ -142,15 +111,15 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
     counts.candidates += todo.length;
     if (dryRun) { counts.would_label += todo.length; continue; }
     for (const c of todo) {
-      if (!(await stillConsented(engine, consent, model))) { stop = 'consent_changed'; break; }
-      if (!(await eligibleSources(engine, consent)).includes(sourceId)) break;
+      if (!(await stillEnabled(engine))) { stop = 'turned_off'; break; }
+      if (!(await eligibleSources(engine)).includes(sourceId)) break;
       const live = await readCandidateFacts(engine, sourceId, c.facts.map(f => f.id));
       if (evidenceHash(live) !== c.evidence_hash) { counts.discarded++; continue; }
       const outcome = await labelOne(ledger, { ...c, facts: live }, model, cap, overrides);
       if (outcome.kind === 'stop') { stop = outcome.reason; break; }
       counts.spent_usd += outcome.spent;
       if (outcome.kind === 'unparsed') { counts.unparsed++; continue; }
-      if (!(await eligibleSources(engine, consent)).includes(sourceId)
+      if (!(await eligibleSources(engine)).includes(sourceId)
         || evidenceHash(await readCandidateFacts(engine, sourceId, c.facts.map(f => f.id))) !== c.evidence_hash) { counts.discarded++; continue; }
       await engine.executeRaw(`INSERT INTO people_candidate_labels (source_id, candidate_id, evidence_hash, label, model, suggested_aliases, fact_ids)
         VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7::bigint[])
@@ -166,7 +135,7 @@ export async function synthesizePeopleCyclePhase(engine: BrainEngine | null, dry
     }
     if (stop) break;
   }
-  const status: PhaseResult['status'] = stop === 'budget_exhausted' ? 'warn' : stop && stop !== 'consent_changed' ? 'fail' : 'ok';
+  const status: PhaseResult['status'] = stop === 'budget_exhausted' ? 'warn' : stop && stop !== 'turned_off' ? 'fail' : 'ok';
   return { phase: 'synthesize_people', status, duration_ms: 0,
     summary: dryRun ? `${counts.would_label} people candidate(s) would be labelled` : `${counts.labelled} people candidate(s) labelled${stop ? `; stopped: ${stop}` : ''}`,
     details: { ...counts, spent_usd: Number(counts.spent_usd.toFixed(4)), cap_usd: cap, model, ...(stop ? { stopped: stop } : {}) } };

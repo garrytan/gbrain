@@ -1,8 +1,8 @@
 /**
  * #9906: the optional synthesize_people cycle phase and the people_promotions_pending doctor check.
  *
- * Protects: the phase sends nothing until consent is recorded, after the model changes, for a source added after consent,
- * or past the daily cap; it stores one label per candidate for its current evidence and discards an answer for evidence
+ * Protects: the phase sends nothing until it is turned on or past the daily cap; once on it follows the configured model
+ * and every live source of the owner's, private facts included; it stores one label per candidate for its current evidence and discards an answer for evidence
  * that changed during the call. It skips a guest source by its guest_sources row, stops sending when the check is turned
  * off mid-run, and prices a model that keeps reasoning at its reasoning headroom. The doctor check warns, without names, while a promote receipt is unsettled.
  * Seams: chat transport; PGLite, and Postgres through testBackends().
@@ -13,7 +13,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { ChatOpts } from '../src/core/ai/gateway.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../src/core/ai/gateway.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { parseLabelAnswer, peopleLabelDisclosure, recordPeopleLabelConsent, synthesizePeopleCyclePhase } from '../src/core/people/synthesize.ts';
+import { parseLabelAnswer, peopleLabelNotice, synthesizePeopleCyclePhase } from '../src/core/people/synthesize.ts';
 import { peoplePromotionsPendingCheck } from '../src/commands/doctor/checks/people-promotions.ts';
 import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -69,74 +69,63 @@ for (const backend of testBackends()) {
     }, 60_000);
     afterEach(async () => { if (close) { await disposePersistenceConsumer(engine); await close(); close = undefined; } });
 
-    test('off by default and without consent: nothing is sent', async () => {
+    test('off by default: nothing is sent', async () => {
       await seedPerson('default');
       expect((await synthesizePeopleCyclePhase(engine, false)).details).toMatchObject({ reason: 'disabled' });
-      await engine.setConfig('cycle.synthesize_people.enabled', 'true');
-      expect((await synthesizePeopleCyclePhase(engine, false)).details).toMatchObject({ reason: 'consent_missing' });
       expect(calls).toHaveLength(0);
     });
 
-    test('consent names the provider, model and sources; a later model change sends nothing', async () => {
+    test('turning it on is enough, and it follows a later model and a source added later', async () => {
       await seedPerson('default');
       await engine.setConfig('cycle.synthesize_people.enabled', 'true');
-      const text = await recordPeopleLabelConsent(engine);
-      expect(text).toContain('anthropic');
-      expect(text).toContain('default');
-      await engine.setConfig('cycle.synthesize_people.model', 'openai:gpt-6.1-terra');
-      expect((await synthesizePeopleCyclePhase(engine, false)).details).toMatchObject({ reason: 'consent_stale' });
-      expect(calls).toHaveLength(0);
-    });
-
-    test('labels the consented source once per evidence; a source added after consent sends nothing', async () => {
-      await seedPerson('default');
-      await engine.setConfig('cycle.synthesize_people.enabled', 'true');
-      await recordPeopleLabelConsent(engine);
-      await engine.executeRaw("INSERT INTO sources(id, name) VALUES('later-example', 'later-example')");
-      await seedPerson('later-example', 'bob-example');
-      const first = await synthesizePeopleCyclePhase(engine, false);
-      expect(first.details).toMatchObject({ sources: 1, labelled: 1 });
-      expect(calls).toHaveLength(1);
-      expect(JSON.stringify(calls[0]!.messages)).not.toContain('bob-example');
+      const notice = await peopleLabelNotice(engine);
+      expect(notice).toContain('anthropic');
+      expect(notice).toContain('default');
+      expect((await synthesizePeopleCyclePhase(engine, false)).details).toMatchObject({ sources: 1, labelled: 1 });
       expect(await labels()).toEqual([{ label: 'person', suggested_aliases: ['Alice'] }]);
-      expect(await labels('later-example')).toEqual([]);
       expect((await synthesizePeopleCyclePhase(engine, false)).details).toMatchObject({ labelled: 0, candidates: 0 });
       expect(calls).toHaveLength(1);
-      expect((await peopleLabelDisclosure(engine)).consent.sources.map(s => s.id)).toContain('later-example');
+
+      await engine.setConfig('cycle.synthesize_people.model', 'openai:gpt-6.1-terra');
+      await engine.executeRaw("INSERT INTO sources(id, name) VALUES('later-example', 'later-example')");
+      await seedPerson('later-example', 'bob-example');
+      expect((await synthesizePeopleCyclePhase(engine, false)).details).toMatchObject({ sources: 2, labelled: 1 });
+      expect(calls).toHaveLength(2);
+      expect(calls[1]!.model).toBe('openai:gpt-6.1-terra');
+      expect(JSON.stringify(calls[1]!.messages)).toContain('bob-example');
+      expect(await labels('later-example')).toHaveLength(1);
     });
 
     test('an answer for evidence that changed during the call is discarded', async () => {
       await seedPerson('default');
       await engine.setConfig('cycle.synthesize_people.enabled', 'true');
-      await recordPeopleLabelConsent(engine);
       onCall = async () => { await engine.executeRaw("UPDATE facts SET fact = 'alice-example moved away', last_written_at = now() WHERE id = (SELECT min(id) FROM facts)"); };
       expect((await synthesizePeopleCyclePhase(engine, false)).details).toMatchObject({ labelled: 0, discarded: 1 });
       expect(await labels()).toEqual([]);
     });
 
-    test('a source listed in guest_sources is never consented, even without the guest config mirror', async () => {
+    test('a source listed in guest_sources is never read, even without the guest config mirror', async () => {
       await engine.executeRaw("INSERT INTO sources(id, name) VALUES('guest-example', 'guest-example')");
       await engine.executeRaw("INSERT INTO guest_sources (source_id, writers, trust_ceiling) VALUES ('guest-example', '{}', 'external_untrusted')");
       await engine.setConfig('cycle.synthesize_people.enabled', 'true');
-      await recordPeopleLabelConsent(engine);
-      expect((await peopleLabelDisclosure(engine)).consent.sources.map(s => s.id)).toEqual(['default']);
+      expect(await peopleLabelNotice(engine)).not.toContain('guest-example');
+      expect((await synthesizePeopleCyclePhase(engine, false)).details).toMatchObject({ sources: 1, candidates: 0 });
+      expect(calls).toHaveLength(0);
     });
 
     test('turning the check off during a run sends nothing more', async () => {
       await seedPerson('default');
       await seedPerson('default', 'bob-example');
       await engine.setConfig('cycle.synthesize_people.enabled', 'true');
-      await recordPeopleLabelConsent(engine);
       onCall = async () => { await engine.setConfig('cycle.synthesize_people.enabled', 'false'); };
       const result = await synthesizePeopleCyclePhase(engine, false);
       expect(calls).toHaveLength(1);
-      expect([result.status, result.details?.stopped, result.details?.labelled]).toEqual(['ok', 'consent_changed', 1]);
+      expect([result.status, result.details?.stopped, result.details?.labelled]).toEqual(['ok', 'turned_off', 1]);
     });
 
     test('every spelling of the extraction off switch stops the phase before any call', async () => {
       await seedPerson('default');
       await engine.setConfig('cycle.synthesize_people.enabled', 'true');
-      await recordPeopleLabelConsent(engine);
       for (const off of ['off', 'NO', '0', ' False ']) {
         await engine.setConfig('facts.extraction_enabled', off);
         expect((await synthesizePeopleCyclePhase(engine, false)).details).toMatchObject({ sources: 0, labelled: 0 });
@@ -151,7 +140,6 @@ for (const backend of testBackends()) {
       }
       await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE slug LIKE 'conversations/day-%'`);
       await engine.setConfig('cycle.synthesize_people.enabled', 'true');
-      await recordPeopleLabelConsent(engine);
       expect((await synthesizePeopleCyclePhase(engine, false)).details).toMatchObject({ labelled: 0 });
       expect(calls).toHaveLength(0);
     });
@@ -161,7 +149,6 @@ for (const backend of testBackends()) {
       await engine.setConfig('cycle.synthesize_people.model', 'google:gemini-3.5-flash-lite');
       await engine.setConfig('cycle.synthesize_people.max_daily_cost_usd', '0.01');
       await engine.setConfig('cycle.synthesize_people.enabled', 'true');
-      await recordPeopleLabelConsent(engine);
       const result = await synthesizePeopleCyclePhase(engine, false);
       expect(result.details?.stopped).toBe('budget_exhausted');
       expect(calls).toHaveLength(0);
@@ -171,7 +158,6 @@ for (const backend of testBackends()) {
       await seedPerson('default');
       await engine.setConfig('cycle.synthesize_people.enabled', 'true');
       await engine.setConfig('cycle.synthesize_people.max_daily_cost_usd', '0');
-      await recordPeopleLabelConsent(engine);
       const result = await synthesizePeopleCyclePhase(engine, false);
       expect({ status: result.status, stopped: result.details?.stopped }).toEqual({ status: 'warn', stopped: 'budget_exhausted' });
       expect(calls).toHaveLength(0);

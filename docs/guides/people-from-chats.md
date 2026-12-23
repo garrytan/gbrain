@@ -89,9 +89,8 @@ promote preview show the label; it only informs them, and you still approve ever
 gbrain config set cycle.synthesize_people.enabled true
 ```
 
-Turning it on prints which provider and model will receive each candidate's name and up to 8 of its facts, private
-ones included, and for which sources, and records your consent to exactly that. A different model, a new source or a
-recreated source sends nothing until you turn it on again, and turning it off stops a run that is already going
-before its next call. Guest sources are never included. Spend is capped at $0.25 a day
+Turning it on prints once which provider and model will receive each candidate's name and up to 8 of its facts, private
+ones included, and for which sources. After that it uses whatever model and sources you configure. Turning it off stops
+a run that is already going before its next call. Guest sources are never included. Spend is capped at $0.25 a day
 (`cycle.synthesize_people.max_daily_cost_usd`). Pick the model with `cycle.synthesize_people.model`.
 `cycle.synthesize_people.route batch` asks for the batch lane, which this build does not have, so the step skips.

@@ -10,7 +10,7 @@
  *   reason, usage, cache tokens and refusals parse exactly as on the normal
  *   route. Neither touches the network, the budget tracker or usage records.
  * - submit: after the phase's loop, every captured item is rechecked (opt-out,
- *   permission, privacy), bounded, held against the run's cap at the batch
+ *   still live), bounded, held against the run's cap at the batch
  *   rate, written to the ledger and sent once.
  * - pickup: at the next phase start (or `gbrain batch pickup`), ended batches
  *   are collected under their fixed manifest, settled per attempt and deleted
@@ -44,11 +44,10 @@ export const UNCONFIRMED_RELEASE_MS = 25 * 60 * 60 * 1000;
 const MAX_LIST_PAGES = 50;
 /** Reconciliation reads the listing this far back past the send's time, so a clock that differs from Anthropic's by up to this much still finds the batch. */
 const LIST_SKEW_MS = 10 * 60 * 1000;
-/** Bumped when the private-upload warning text changes; a grant records the version the owner saw. */
-export const RETENTION_WARNING_VERSION = 1;
-export const RETENTION_WARNING =
+/** Printed once when the batch route is turned on. */
+export const BATCH_RETENTION_NOTICE =
   'Anthropic keeps a batch and its results for up to 29 days, and batches are not covered by zero data retention. ' +
-  'gbrain deletes each batch at Anthropic once its answers are stored, but until then the text you allow is held there.';
+  'gbrain deletes each batch at Anthropic once its answers are stored.';
 
 export interface BatchLaneDeps {
   /** The provider client for a key (tests inject a fake transport). */
@@ -148,8 +147,7 @@ export async function openBatchLane(engine: BrainEngine, opts: OpenLaneOpts): Pr
   if (!eligible.ok) return { unavailable: eligible.reason };
   if (!priceFor(opts.model, 'chat', opts.pricingOverrides)) return { unavailable: `no price is known for ${opts.model}, so its batch hold cannot be bounded` };
   if (!await ledger.ledgerPresent(engine)) return { unavailable: 'the batch ledger (migration v346) is not applied; run gbrain apply-migrations --yes' };
-  const grant = await ledger.hasSourceGrant(engine, opts.sourceId);
-  return new BatchLane(engine, opts, eligible.apiKey, grant);
+  return new BatchLane(engine, opts, eligible.apiKey);
 }
 
 export class BatchLane {
@@ -157,7 +155,7 @@ export class BatchLane {
   private readonly fingerprint: string;
   private submitDisabled: string | null = null;
 
-  constructor(private readonly engine: BrainEngine, private readonly opts: OpenLaneOpts, private readonly apiKey: string, readonly privateGrant: boolean) {
+  constructor(private readonly engine: BrainEngine, private readonly opts: OpenLaneOpts, private readonly apiKey: string) {
     this.fingerprint = scopeFingerprint(apiKey);
   }
 
@@ -167,12 +165,8 @@ export class BatchLane {
 
   get capturedCount(): number { return this.captured.size; }
 
-  /**
-   * One phase model call. `private` is the item's effective privacy: private
-   * input rides the lane only when the owner granted this source incarnation.
-   */
-  async chat(origin: BatchOrigin, chatOpts: ChatOpts, item: { private: boolean }): Promise<LaneChatOutcome> {
-    if (item.private && !this.privateGrant) return { kind: 'sync', reason: 'private_source_without_grant' };
+  /** One phase model call. */
+  async chat(origin: BatchOrigin, chatOpts: ChatOpts): Promise<LaneChatOutcome> {
     let replayed: ItemRow | null = null;
     const laneFetch = (async (_url: unknown, init?: RequestInit) => {
       if (headerValue(init?.headers, 'anthropic-beta')) throw new BatchLaneUnsupported('the request needs a beta header');
@@ -236,8 +230,7 @@ export class BatchLane {
 
   /**
    * Send what this run captured. Order (review round 2): recheck each item
-   * (`recheck` returns false for an item that opted out, lost permission or
-   * became private without a grant) right before its token count, then recheck
+   * (`recheck` returns false for an item that opted out or is gone) right before its token count, then recheck
    * it again as it joins a batch, hold its worst case against the run's cap,
    * then write the ledger and POST once. Nothing leaves the machine for an item
    * a recheck dropped.

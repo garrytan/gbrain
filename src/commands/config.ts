@@ -449,7 +449,8 @@ async function setConfigWithDecideHooks(engine: BrainEngine, key: string, value:
   await engine.setConfig(key, value); const capCache = await import('../cli/capacity-shared-cache.ts'); if (capCache.isCapacityConfigKey(key)) capCache.invalidateSharedCapacityCache(engine);
   if (key === 'search.contextual_retrieval') console.log((await import('./config/contextual-mode-hint.ts')).contextualModeHint());
   if (key === 'auto_chronicle') await acknowledgeAutoChronicle(engine, value);
-  if (key === 'cycle.synthesize_people.enabled' && value === 'true') console.log(await (await import('../core/people/synthesize.ts')).recordPeopleLabelConsent(engine));
+  if (key === 'cycle.synthesize_people.enabled' && value === 'true') console.log(await (await import('../core/people/synthesize.ts')).peopleLabelNotice(engine));
+  if (key === 'cycle.extract_atoms.route' && value.trim().toLowerCase() === 'batch') console.log((await import('../core/ai/batch/lane.ts')).BATCH_RETENTION_NOTICE);
   if (!key.startsWith('decide.slots.')) return;
   try {
     const { printEffectiveModeLines } = await import('./decide.ts');

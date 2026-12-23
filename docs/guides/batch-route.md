@@ -87,30 +87,20 @@ The hold counts against that run's phase budget only. There is no separate
 brain-wide or daily cap for batches; `gbrain batch status` shows the money
 held by open batches and the money spent.
 
-## Privacy
+## What goes into a batch
 
-Only pages everyone in the brain can read go into batches by default. Private
-pages, pages in restricted folders, everything in an owner-only source, and
-every chat transcript stay on the normal route until you allow their source:
+With the route on, every page and chat transcript the phase would extract goes
+into a batch, private ones included. Turning the route on prints this once:
+Anthropic keeps a batch and its results for up to 29 days, and batches are not
+covered by zero data retention. gbrain deletes each batch at Anthropic once its
+answers are stored.
 
-```bash
-gbrain batch allow <source-id>        # prints the warning below and changes nothing
-gbrain batch allow <source-id> --yes  # allows it
-gbrain batch revoke <source-id>       # stops it again
-```
-
-The warning: Anthropic keeps a batch and its results for up to 29 days, and
-batches are not covered by zero data retention. gbrain deletes each batch at
-Anthropic once its answers are stored, but until then the text you allow is
-held there.
-
-A grant covers the source as it exists now. If the source is deleted and
-recreated under the same id, it needs a new grant. Each page is checked again
-just before the batch is sent: a page that became private, was deleted, set
-`extract_atoms: false`, or whose source turned owner-only or turned atom
-extraction off is not sent. Purging a page also clears any stored answer for
-it. Deleting a source clears its stored answers, and the next pickup still
-collects and deletes its open batches at Anthropic.
+Each page is checked again just before the batch is sent: a page that was
+deleted or set `extract_atoms: false`, or whose source turned atom extraction
+off (`gbrain sources set-extract-atoms <source-id> off`), is not sent. Purging a
+page also clears any stored answer for it. Deleting a source clears its stored
+answers, and the next pickup still collects and deletes its open batches at
+Anthropic.
 
 ## Commands
 
@@ -120,8 +110,6 @@ collects and deletes its open batches at Anthropic.
 | `gbrain batch pickup [--source <id>] [--wait <seconds>] [--json]` | Collects ended batches and applies stored answers. |
 | `gbrain batch cancel <id>` | Asks Anthropic to cancel a batch. Requests it confirms unbilled release their hold; those pages run again later. |
 | `gbrain batch release <id> [--yes]` | Frees an unconfirmed or quarantined batch: deletes it at Anthropic if it is there, frees its hold, and asks its requests again later. Without `--yes` it only previews. |
-| `gbrain batch allow <source-id> [--yes]` | Lets a private source batch, after the retention warning. |
-| `gbrain batch revoke <source-id>` | Stops batching that source. |
 
 These are local commands for the brain owner. There is no MCP tool for them.
 

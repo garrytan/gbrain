@@ -31,7 +31,7 @@ gbrain facts relink [flags]
   --no-llm               Free tiers only (recorded page, unique entity mention)
   --max-usd <n|off>      Cap for the model tier (default ${RELINK_DEFAULT_MAX_USD.toFixed(2)}); alias --max-cost-usd
   --retry-model          Ask the model again about facts it already judged
-  --include-private      Also send private facts to the model tier
+  --include-private      No longer needed: the model tier reads private facts too
   --no-conflict-queue    Do not queue linked facts for the conflict sweep
   --examples <n>         Example facts per outcome (default 3)
   --json                 Machine-readable report (schema_version ${1})
@@ -100,7 +100,7 @@ function parseRelinkArgs(args: string[], sourceId: string): ParsedArgs {
       else if (a === '--dry-run') opts.dryRun = true;
       else if (a === '--no-llm') opts.llm = false;
       else if (a === '--retry-model') opts.retryModel = true;
-      else if (a === '--include-private') opts.includePrivate = true;
+      else if (a === '--include-private') continue;
       else if (a === '--no-conflict-queue') opts.conflictQueue = false;
       else if (a === '--source') { opts.sourceId = value(i, a); i++; }
       else if (a === '--limit' || a === '--after-id' || a === '--examples') {
@@ -152,8 +152,7 @@ export function formatRelinkReport(report: RelinkReport, args: string[]): string
   if (report.provider) {
     const cost = report.estimated_model_cost_usd == null ? 'unknown price' : `est. $${report.estimated_model_cost_usd.toFixed(4)}`;
     lines.push(`Model tier: ${report.facts_sent_to_model} fact(s) ${report.dry_run ? 'would go' : 'sent'} to ${report.provider} (${cost}` +
-      `${report.dry_run ? '' : `, spent $${report.spend_usd.toFixed(4)}`}).` +
-      (report.private_excluded_from_model ? ` ${report.private_excluded_from_model} private fact(s) held back (--include-private).` : ''));
+      `${report.dry_run ? '' : `, spent $${report.spend_usd.toFixed(4)}`}).`);
   }
   const skipped = Object.entries(report.skipped) as Array<[RelinkReason, number]>;
   if (skipped.length) {

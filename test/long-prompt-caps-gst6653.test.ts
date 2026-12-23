@@ -13,7 +13,7 @@ import { judgmentParticipant } from '../src/core/content-repair/judgment.ts';
 import { attemptStore } from '../src/core/fence-repair/attempts.ts';
 import { pageSha, type FenceTarget } from '../src/core/fence-repair/repair-io.ts';
 import { analyzeFences, runTier3 } from '../src/core/fence-repair/repair-tiers.ts';
-import { recordPeopleLabelConsent, synthesizePeopleCyclePhase } from '../src/core/people/synthesize.ts';
+import { synthesizePeopleCyclePhase } from '../src/core/people/synthesize.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { BudgetLedger, judgeCallCostUsd, runJudge } from '../src/eval/shared/judge-runner.ts';
@@ -482,7 +482,6 @@ describe('daily repair and people caps', () => {
       await engine.setConfig('cycle.synthesize_people.enabled', 'true');
       await engine.setConfig('cycle.synthesize_people.model', model);
       await engine.setConfig('cycle.synthesize_people.max_daily_cost_usd', String(cap));
-      await recordPeopleLabelConsent(engine);
       expect((await synthesizePeopleCyclePhase(engine, false)).details).toMatchObject({ stopped: 'budget_exhausted', spent_usd: 0 });
       expect(calls).toBe(0);
     });

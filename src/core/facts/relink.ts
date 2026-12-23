@@ -5,8 +5,7 @@
  *
  * Subject tiers, cheapest first: the recorded source page and a unique
  * entity mention (inferFactSubject, zero LLM), then the configured
- * fact-extraction model for the rest (capped by --max-usd, private facts only
- * with --include-private). Candidates are walked by id from --after-id, so a
+ * fact-extraction model for the rest (capped by --max-usd). Candidates are walked by id from --after-id, so a
  * fact that can never be linked never blocks the ones after it; every run
  * reports the continuation point.
  */
@@ -41,7 +40,6 @@ export interface RelinkOptions {
   retryModel?: boolean;
   /** USD cap for the model tier; null = uncapped. */
   maxUsd?: number | null;
-  includePrivate?: boolean;
   /** Queue linked facts for the conflict sweep when the slot is not off (default true). */
   conflictQueue?: boolean;
   examples?: number;
@@ -73,7 +71,6 @@ export interface RelinkReport {
   eligible_for_conflict: number;
   provider: string | null;
   facts_sent_to_model: number;
-  private_excluded_from_model: number;
   estimated_model_cost_usd: number | null;
   spend_usd: number;
   has_more: boolean;
@@ -93,7 +90,7 @@ function emptyReport(opts: RelinkOptions, runId: string): RelinkReport {
   return {
     schema_version: RELINK_SCHEMA_VERSION, run_id: runId, status: 'complete', dry_run: opts.dryRun === true, source_id: opts.sourceId,
     scanned: 0, linked: 0, linked_by_tier: { page: 0, mention: 0, model: 0 }, deduped: 0, skipped: {}, fence_owned: 0,
-    queued_for_conflict: 0, eligible_for_conflict: 0, provider: null, facts_sent_to_model: 0, private_excluded_from_model: 0,
+    queued_for_conflict: 0, eligible_for_conflict: 0, provider: null, facts_sent_to_model: 0,
     estimated_model_cost_usd: null, spend_usd: 0, has_more: false, next_after_id: null, examples: {},
   };
 }
@@ -253,7 +250,6 @@ async function runModelTier(engine: BrainEngine, opts: RelinkOptions, report: Re
     if (prior) skip(prior as RelinkReason, c, c.vetoedBy);
     // Two entities resolved in the text is real ambiguity; the model would only be picking one.
     else if (c.resolved.length > 1) skip(c.freeReason, c, c.vetoedBy);
-    else if (c.visibility === 'private' && !opts.includePrivate) { report.private_excluded_from_model += 1; skip(c.freeReason, c, c.vetoedBy); }
     else eligible.push(c);
   }
   if (eligible.length === 0) return;

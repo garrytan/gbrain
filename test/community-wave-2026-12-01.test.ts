@@ -21,7 +21,7 @@ import { findPagesOperations } from '../src/core/ops/find-pages.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../src/core/ai/gateway.ts';
-import { recordPeopleLabelConsent, synthesizePeopleCyclePhase } from '../src/core/people/synthesize.ts';
+import { synthesizePeopleCyclePhase } from '../src/core/people/synthesize.ts';
 import { checkSubagentHealth } from '../src/commands/doctor/checks/calibration.ts';
 import { PAIR_SCAN_CAP, personTitleDuplicatesEntry } from '../src/commands/doctor/checks/entity-duplicates.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
@@ -325,7 +325,6 @@ describe('#10839 / #10845 — synthesize_people honors pricing.overrides (loaded
     await engine.setConfig('cycle.synthesize_people.model', CUSTOM_MODEL);
     await engine.setConfig('pricing.overrides', JSON.stringify({ [CUSTOM_MODEL]: { input: 1, output: 1 } }));
     await engine.setConfig('cycle.synthesize_people.enabled', 'true');
-    await recordPeopleLabelConsent(engine);
 
     let overrideReads = 0;
     const origGetConfig = engine.getConfig.bind(engine);

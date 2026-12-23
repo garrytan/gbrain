@@ -1,6 +1,6 @@
 /**
- * The batch route's ledger (migration v346): batches, logical items, the
- * immutable attempt membership of each batch, and the owner's source grants.
+ * The batch route's ledger (migration v346): batches, logical items and the
+ * immutable attempt membership of each batch.
  * Every statement is scoped by phase and source. Database only, so a
  * repo-less brain keeps the same record.
  */
@@ -213,25 +213,6 @@ export async function expireStaleAnswers(db: Raw, phase: BatchPhase, sourceId: s
 export async function sourceIncarnation(db: Raw, sourceId: string): Promise<string | null> {
   const [row] = await db.executeRaw<{ incarnation: string | null }>(`SELECT incarnation::text AS incarnation FROM sources WHERE id=$1`, [sourceId]);
   return row?.incarnation ?? null;
-}
-
-/** The owner's private-upload consent for this source, valid only for the source incarnation it was given for. */
-export async function hasSourceGrant(db: Raw, sourceId: string): Promise<boolean> {
-  const rows = await db.executeRaw(
-    `SELECT 1 FROM model_batch_source_grants g JOIN sources s ON s.id=g.source_id
-      WHERE g.source_id=$1 AND g.source_incarnation = s.incarnation::text`, [sourceId]);
-  return rows.length > 0;
-}
-
-export async function setSourceGrant(db: Raw, sourceId: string, incarnation: string, warningVersion: number): Promise<void> {
-  await db.executeRaw(
-    `INSERT INTO model_batch_source_grants (source_id, source_incarnation, warning_version) VALUES ($1,$2,$3)
-     ON CONFLICT (source_id) DO UPDATE SET source_incarnation=EXCLUDED.source_incarnation, warning_version=EXCLUDED.warning_version, granted_at=now()`,
-    [sourceId, incarnation, warningVersion]);
-}
-
-export async function revokeSourceGrant(db: Raw, sourceId: string): Promise<boolean> {
-  return (await db.executeRaw(`DELETE FROM model_batch_source_grants WHERE source_id=$1 RETURNING 1`, [sourceId])).length > 0;
 }
 
 /** Money still held by open batches (reserved minus settled), per source. */

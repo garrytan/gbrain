@@ -12,9 +12,7 @@ import { openBatchLane, pickupBatches, DEFAULT_MAX_REQUESTS, type BatchLane, typ
 import * as ledger from '../ai/batch/ledger.ts';
 import type { BatchOrigin } from '../ai/batch/ledger.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
-import { effectiveVisibility, folderRestricted } from '../search/private-visibility.ts';
 import { sourceAtomPolicySkip } from './source-atom-policy.ts';
-import { sourceIsOwnerOnly } from '../access/owner-only.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 export const EXTRACT_ATOMS_ROUTE_KEY = 'cycle.extract_atoms.route';
@@ -123,13 +121,12 @@ type AtomBatchItem = Parameters<typeof atomBatchOrigin>[0];
  * One item's model call: a stored answer, the lane, or the normal route.
  * Null means no answer this run: the request waits on a batch (the item is
  * not stamped, so it comes back), or a replay-only run has nothing stored.
- * Input from an owner-only source counts as private, like a private page.
  */
-export async function atomBatchChat(engine: BrainEngine, sourceId: string, run: AtomBatchRun, item: AtomBatchItem, chatOpts: ChatOpts, isPrivate: boolean, normal: (o: ChatOpts) => Promise<ChatResult>): Promise<ChatResult | null> {
+export async function atomBatchChat(run: AtomBatchRun, item: AtomBatchItem, chatOpts: ChatOpts, normal: (o: ChatOpts) => Promise<ChatResult>): Promise<ChatResult | null> {
   if (!run.lane) return run.replayOnly ? null : normal(chatOpts);
   const origin = atomBatchOrigin(item);
   if (item.kind === 'page') run.slugs.set(origin.key, item.slug);
-  const outcome = await run.lane.chat(origin, chatOpts, { private: isPrivate || await sourceIsOwnerOnly(engine, sourceId) });
+  const outcome = await run.lane.chat(origin, chatOpts);
   if (outcome.kind === 'pending') { run.pending++; return null; }
   if (outcome.kind === 'skip') return null;
   if (outcome.kind === 'answer') { run.applied++; run.answered.set(origin.key, outcome.itemId); return outcome.result; }
@@ -164,23 +161,19 @@ export function atomBatchSummary(run: AtomBatchRun): string {
 
 /**
  * The submit-time recheck (review round 2, d7), run before counting and again as
- * each item joins a batch: the source's atom opt-out, the page still live, its
- * own `extract_atoms: false`, and its effective privacy now. Private input
- * (every transcript, private or folder-restricted pages, and everything in an
- * owner-only source) needs the owner's grant for this source incarnation.
+ * each item joins a batch: the source's atom opt-out, the page still live and its
+ * own `extract_atoms: false`. Private pages and transcripts batch like any other.
  * Nothing is sent for an item that fails.
  */
 export function atomBatchRecheck(engine: BrainEngine, sourceId: string, run: AtomBatchRun): (origin: BatchOrigin) => Promise<boolean> {
   return async origin => {
     if (await sourceAtomPolicySkip(engine, sourceId)) return false;
-    if (origin.kind === 'transcript') return ledger.hasSourceGrant(engine, sourceId);
+    if (origin.kind === 'transcript') return true;
     const slug = run.slugs.get(origin.key);
     if (!slug) return false;
     const page = await engine.getPage(slug, { sourceId });
     if (!page || (page as { deleted_at?: unknown }).deleted_at || (/^\d+$/.test(origin.key) && String(page.id) !== origin.key)) return false;
-    if (String((page.frontmatter as Record<string, unknown> | null | undefined)?.extract_atoms) === 'false') return false;
-    const visibility = effectiveVisibility({ kind: 'page', page: { ...page, folder_restricted: await folderRestricted(engine, sourceId, slug) } });
-    return (visibility === 'world' && !await sourceIsOwnerOnly(engine, sourceId)) || ledger.hasSourceGrant(engine, sourceId);
+    return String((page.frontmatter as Record<string, unknown> | null | undefined)?.extract_atoms) !== 'false';
   };
 }
 

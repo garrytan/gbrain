@@ -392,7 +392,6 @@ const MATRIX: Record<CyclePhase, Entry> = {
           VALUES($1,'alice-example',$2,'fact','cli:extract-conversation-facts','private',0.9,$3,$4::timestamptz)`,
           [sourceId, `Alice Example note ${i}`, `conversations/${at}/chat-example`, at]);
       }
-      await recordPeopleLabelConsent(engine);
     },
     reply: () => JSON.stringify({ label: 'person', aliases: ['Alice'] }),
     assert: async ({ engine, sourceId, result }) => {

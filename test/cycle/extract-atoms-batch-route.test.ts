@@ -145,17 +145,19 @@ describe('second-model review fixes (round 3)', () => {
   const countedReply = async (o: ChatOpts) => { normalCalls++; return syncReply(o); };
   beforeEach(() => { normalCalls = 0; });
 
-  test('a page of an owner-only source never batches without the owner\'s grant: it takes the normal route', async () => {
+  test('a private page, and any page of an owner-only source, batches like every other page', async () => {
     await engine.setConfig(EXTRACT_ATOMS_ROUTE_KEY, 'batch');
+    await engine.putPage('notes/private-one', { type: 'note', title: 'one', compiled_truth: BODY, timeline: '', frontmatter: { visibility: 'private' } } as never, { sourceId: 'default' });
+    await run({ _chat: countedReply });
+    expect(fake.created.length).toBe(1);
     await ownerOnly();
-    await seed('notes/one');
-    const res = await run({ _chat: countedReply });
-    expect(fake.calls).toEqual([]);
-    expect(normalCalls).toBe(1);
-    expect((res.details.model_batch as { normal_route: Record<string, number> }).normal_route).toEqual({ private_source_without_grant: 1 });
+    await seed('notes/two');
+    await run({ _chat: countedReply });
+    expect(fake.created.length).toBe(2);
+    expect(normalCalls).toBe(0);
   });
 
-  test('the recheck drops a page whose source turned owner-only, or that opted out with extract_atoms: false, since it was captured', async () => {
+  test('the recheck drops a page that opted out with extract_atoms: false since it was captured, and keeps one whose source turned owner-only', async () => {
     await seed('notes/one');
     await engine.putPage('notes/two', { type: 'note', title: 'two', compiled_truth: BODY, timeline: '', frontmatter: { extract_atoms: false } } as never, { sourceId: 'default' });
     const one = await pageId('notes/one'), two = await pageId('notes/two');
@@ -163,7 +165,7 @@ describe('second-model review fixes (round 3)', () => {
     expect(await recheck({ kind: 'page', key: one })).toBe(true);
     expect(await recheck({ kind: 'page', key: two })).toBe(false);
     await ownerOnly();
-    expect(await recheck({ kind: 'page', key: one })).toBe(false);
+    expect(await recheck({ kind: 'page', key: one })).toBe(true);
   });
 
   test('turning the route off keeps a page in a batch waiting and applies its paid answer, instead of asking the normal route again', async () => {
@@ -186,7 +188,6 @@ describe('second-model review fixes (round 3)', () => {
     const corpus = mkdtempSync(join(tmpdir(), 'batch-corpus-'));
     await engine.setConfig('dream.synthesize.session_corpus_dir', corpus);
     writeFileSync(join(ensureCorpusSpoolDir(corpus), sessionCorpusFileName('sess-a', 'default')), 'A careful session transcript about measured progress. '.repeat(40));
-    await ledger.setSourceGrant(engine, 'default', (await ledger.sourceIncarnation(engine, 'default'))!, 1);
     await engine.setConfig(EXTRACT_ATOMS_ROUTE_KEY, 'batch');
     await run({ _transcripts: undefined, _pages: [], brainDir: corpus });
     expect(fake.created.length).toBe(1);

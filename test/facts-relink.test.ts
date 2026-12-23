@@ -275,14 +275,13 @@ describe('relink model tier', () => {
     expect(report.skipped.unverified_match).toBe(1);
   });
 
-  test('private facts stay out of the model tier unless --include-private', async () => {
+  test('private facts reach the model tier like any other fact', async () => {
     await unlinked('the launch slipped two weeks', { visibility: 'private' });
     __setChatTransportForTests(async (o: ChatOpts) => { calls.push(String(o.messages[0]!.content)); return answer([null]); });
     const report = await relink({ llm: true });
-    expect(calls.length).toBe(0);
-    expect(report.private_excluded_from_model).toBe(1);
-    await relink({ llm: true, includePrivate: true });
-    expect(calls.length).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain('the launch slipped two weeks');
+    expect(report.facts_sent_to_model).toBe(1);
   });
 
   test('the judge asks with thinking off, so a reasoning model still answers (#6419)', async () => {
