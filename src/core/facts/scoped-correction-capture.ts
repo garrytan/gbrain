@@ -6,7 +6,7 @@ import type { BrainEngine, FactRow, FactVisibility } from '../engine.ts';
 import { withReservedConfigWrite } from '../config-snapshot.ts';
 import { SERVES_DERIVED_KEY, SERVES_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
 import { ruleSlugOf } from '../rules/record.ts';
-import { personalBrainEligibility, type TenancyCheckDiagnostic } from './brain-eligibility.ts';
+import { personalBrainEligibility } from './brain-eligibility.ts';
 import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { classifySessionOwnerScope, type SessionScopePolicy } from '../context/session-scope.ts';
 import { TURN_CONTEXT_ENVELOPE } from '../context/turn-context-envelope.ts';
@@ -984,9 +984,7 @@ async function recordScopedWithdrawnIdUnlocked(
   if (raw) {
     try {
       const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        map = parsed as Record<string, number[]>;
-      }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) map = parsed as Record<string, number[]>;
     } catch {
       map = {};
     }
@@ -1197,11 +1195,6 @@ export async function findActiveScopedCorrection(engine: BrainEngine, sourceId: 
   return { fact_id: saved.id, superseded_rule_ref: (replaced && refOf(replaced)) ?? null };
 }
 
-async function verifyPersonalBrainTenancy(engine: BrainEngine): Promise<TenancyCheckDiagnostic | null> {
-  const e = await personalBrainEligibility(engine);
-  return e.eligible ? null : e.diagnostic;
-}
-
 async function preCheckAndScanRules(
   engine: BrainEngine,
   sourceId: string,
@@ -1262,11 +1255,11 @@ export async function resolveOwnerDirectRules(
     preScanned = { rows: pre.rows, truncated: pre.truncated };
   }
 
-  const tenancyErr = input.every_rule === true ? null : await verifyPersonalBrainTenancy(engine);
-  if (tenancyErr !== null) {
+  const tenancy = input.every_rule === true ? null : await personalBrainEligibility(engine);
+  if (tenancy && !tenancy.eligible) {
     return {
       wire: CONSTANT_SILENT_WIRE_ENVELOPE,
-      internal_diagnostic: tenancyErr,
+      internal_diagnostic: tenancy.diagnostic,
       active_rule_count: 0,
     };
   }
