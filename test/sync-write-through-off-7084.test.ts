@@ -95,13 +95,14 @@ test('write_through on: the same upstream edit still gets its canonical correcti
     expect((await sync(sourceId)).status).toBe('first_sync');
     commitPage(root, BARE, 'drop frontmatter');
     expect((await sync(sourceId)).status).toBe('synced');
+    expect(await storedPage(sourceId)).toMatchObject({ title: 'Page', tags: ['alpha'] });
     const file = readFileSync(join(root, 'notes', 'page.md'), 'utf8');
-    expect(file).toContain('title: Page');
-    expect(file).toContain('alpha');
+    // #13398: only the tag the file does not say is added; the title is its heading, and every byte upstream wrote stays.
+    expect(file).toBe(`---\ntags: [alpha]\n---\n${BARE}`);
     // The checkout is durable (GST-3743), so the written-back correction is committed once its Git effect settles.
     await settleManagedGitEffects(engine, sourceId);
     expect(git(root, 'status', '--porcelain')).toBe('');
-    expect(git(root, 'show', 'HEAD:notes/page.md')).toContain('title: Page');
+    expect(git(root, 'show', 'HEAD:notes/page.md')).toContain('tags: [alpha]');
   }), 120_000);
 
 // Value: protects=a read-only mirror's checkout stays clean when the default source re-syncs it through sync.repo_path (#8118);

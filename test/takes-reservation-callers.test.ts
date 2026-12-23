@@ -23,6 +23,7 @@ const REVIEWED: Record<string, string> = {
   'src/core/fence-repair/refusal.ts': 'same warning and collision checks as page-checks',
   'src/core/page-body/segment-takes.ts': 'parses a segmented body\'s fence for extract-takes and the canonical projection, which project takes only; it never re-renders, so a reservation stays a reservation',
   'src/core/persistence/canonical-projections.ts': 'projects takes only, so a reservation projects no row and its old row is deleted',
+  'src/core/persistence/kept-import-file.ts': 'compares a fence with its own renderTakesFence output, reservations passed, to decide whether a file may be updated; what it writes is the imported page\'s text, never this rendering',
   'src/core/persistence/takes-prepare.ts': 'allocates with nextFreeRowNum, re-renders through upsertTakeRow/supersedeRow/replaceFence, and remove adds the reservation',
   'src/core/repair/accepted-takes.ts': 'reads the archived row at a removed take\'s number (reservations are never takes) and requires the live fence to reserve that number; it re-renders with renderTakesFence keeping every other reservation',
   'src/core/repair/atom-fence-rows.ts': 'reads `.takes` of each source-page fence to match their claims against atom text; a reservation carries no claim, the source page is never written, and the apply rewrites only the atom\'s own visibility with its body serialized verbatim, so no takes fence is re-rendered',

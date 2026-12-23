@@ -1143,9 +1143,9 @@
                 },
                 "worktree": {
                   "absent": 0,
-                  "clean": 0,
+                  "clean": 5,
                   "deleted": 0,
-                  "modified": 5,
+                  "modified": 0,
                   "untracked": 0
                 }
               }
