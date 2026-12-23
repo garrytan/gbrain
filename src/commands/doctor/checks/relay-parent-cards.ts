@@ -1,8 +1,10 @@
 /**
  * `relay_parent_cards`: a card from a child's device that `gbrain relay listen`
- * could not hand to the parent. Nothing else tells the parent: the child's
- * device only sees the message expire. Reads the standalone relay SQLite file,
- * never the brain database, and reports counts only (no child, no content).
+ * could not hand to the parent, or a device whose token has expired, so that
+ * the relay takes nothing but a safety alert from it. Nothing else tells the
+ * parent: the child's device only sees the message expire, or a 401. Reads the
+ * standalone relay SQLite file, never the brain database, and reports counts
+ * only (no child, no content).
  * Hosts that never ran a relay get no row.
  */
 import { existsSync } from 'node:fs';
@@ -24,21 +26,26 @@ export async function buildRelayParentCardsCheck(dbPath?: string, nowMs?: number
       counts.alerts_lost ? `${counts.alerts_lost} safety alert(s) never reached the parent in the last 7 days` : '',
       counts.alerts_waiting ? `${counts.alerts_waiting} safety alert(s) have waited more than 5 minutes and are still being tried` : '',
       counts.cards_lost ? `${counts.cards_lost} other request(s) or note(s) never reached the parent in the last 7 days` : '',
+      counts.devices_expired ? `the token of ${counts.devices_expired} child device(s) has expired, so the relay refuses everything they send except a safety alert` : '',
+      counts.devices_expiring ? `the token of ${counts.devices_expiring} child device(s) expires within 7 days` : '',
     ].filter(Boolean);
     if (parts.length === 0) return { name: NAME, status: 'ok', message: 'Every card from a child device reached the parent, or is still being handed over.', details };
     const message = `Relay: ${parts.join('; ')}.`;
+    const cards = counts.alerts_lost + counts.alerts_waiting + counts.cards_lost > 0;
+    const pairAgain = counts.devices_expired + counts.devices_expiring > 0
+      ? ' `gbrain relay token list` shows which device. Mint a new token with the same --device and --child (`gbrain relay token mint`) and put it on the device; this clears once the device has used it. Then revoke the old token, or only that if the device is no longer in use.' : '';
     return {
       name: NAME,
-      status: counts.alerts_lost || counts.alerts_waiting ? 'fail' : 'warn',
-      message: `${message} Check on the child, then check that \`gbrain relay listen\` is running and that the parent program it calls works.`,
+      status: counts.alerts_lost || counts.alerts_waiting || counts.devices_expired ? 'fail' : 'warn',
+      message: `${message}${cards ? ' Check on the child, then check that `gbrain relay listen` is running and that the parent program it calls works.' : ''}${pairAgain}`,
       details,
       fix: {
-        argv: ['gbrain', 'relay', 'status', '--json'],
+        argv: cards ? ['gbrain', 'relay', 'status', '--json'] : ['gbrain', 'relay', 'token', 'list', '--json'],
         consent: [],
         actor: 'user',
         requires_exclusive: false,
-        why: 'Only a person can check on the child and repair the parent program that refused or never answered.',
-        user_message: `${message} Check on the child first. Then make sure \`gbrain relay listen\` is running and its parent program works; waiting cards are handed over by themselves.`,
+        why: cards ? 'Only a person can check on the child and repair the parent program that refused or never answered.' : 'Only a person can put a new token on the device.',
+        user_message: `${message}${cards ? ' Check on the child first. Then make sure `gbrain relay listen` is running and its parent program works; waiting cards are handed over by themselves.' : ''}${pairAgain}`,
         verify: doctorVerify(NAME),
       },
     };

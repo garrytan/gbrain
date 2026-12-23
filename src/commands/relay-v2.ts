@@ -288,6 +288,10 @@ Subcommands:
 `);
 }
 
+/** What a token or grant is worth now; the lists show it, also with --json. */
+export const credentialState = (row: { expires_at: string; revoked_at?: string | null }): 'active' | 'expired' | 'revoked' =>
+  row.revoked_at ? 'revoked' : Date.parse(row.expires_at) > Date.now() ? 'active' : 'expired';
+
 export async function runRelayV2Grant(args: string[]): Promise<void> {
   const action = args[0];
   if (!action || action === '--help' || action === '-h' || action === 'help') {
@@ -479,14 +483,13 @@ export async function runRelayV2Grant(args: string[]): Promise<void> {
         principal_id: principalId,
         role: roleRaw as RelayV2Role | undefined,
         include_revoked: includeRevoked,
-      });
+      }).map((g) => ({ ...g, state: credentialState(g) }));
       const lines =
         grants.length === 0
           ? 'No Relay v2 grants found.'
           : grants
               .map((g) => {
-                const state = g.revoked_at ? `revoked(${g.revoked_at})` : `active(exp ${g.expires_at})`;
-                return `${g.grant_id}  principal=${g.principal_id}  role=${g.role}  route=${g.require_route}  ${state}`;
+                return `${g.grant_id}  principal=${g.principal_id}  role=${g.role}  route=${g.require_route}  ${g.state}(${g.revoked_at ?? `exp ${g.expires_at}`})`;
               })
               .join('\n');
       await emitV2Output(jsonMode, { grants }, lines);

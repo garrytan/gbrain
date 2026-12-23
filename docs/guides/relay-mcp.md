@@ -43,13 +43,20 @@ gbrain relay catalog-refresh \
   --daily-limit 45
 ```
 
+**Tokens and the canary run out.** A device token lasts 30 days (`--ttl-days <n>`, up to 366).
+
+- **After that,** the relay still takes a safety alert (`bobochang.crisis.alert.v1`) from the device, up to 20 an hour, and hands it to the parent. Everything else gets a `401`, which only the device sees.
+- **Where you see it:** `gbrain doctor` (`relay_parent_cards`) warns during the last 7 days and fails once the token has expired. `gbrain relay token list` shows `expired` and the date.
+- **What to do:** mint a new token with the same `--device` and `--child` and put it on the device. The check clears once the device has used it; then revoke the old token (`gbrain relay token revoke <token_id>`). Revoke the token of a device you no longer use or have lost, too: a revoked token can't send anything, not even an alert.
+- **The canary pass** lasts 24 hours, for the relay code and settings it ran on. After that `bobochang.ask_dad.note.v1` is off until `gbrain relay canary` passes again; `gbrain relay status` shows `canary_valid`.
+
 ## GHome `resolved.json` Reconciliation & Undo Window
 
 `gbrain relay listen` routes parent-approval intents (`youtube.channel_request`, `chore.checkin`, `reward.redeem`, `watch_digest.submit`, `crisis.alert`, and inert plain-text `ask_dad.note`) into `binary_decision` triage cards tagged `untrusted_external: true` with server-minted `queue_id: "bobochang:<op_id>"`.
 
 When you pass `--openclaw-bin <program>`, a card counts as delivered only once that program exits 0:
 
-- **Failed hand-off:** the message stays `dispatched` and the card is handed over again about every minute until the program takes it, the child cancels it, or it expires (7 days by default). The one exception is the audit card of an instant video approval: if it can't be handed over, the video is refused.
+- **Failed hand-off:** the message stays `dispatched` and the card is handed over again about every minute until the program takes it, the child cancels it, or it expires (7 days by default). A safety alert doesn't expire while it waits: it stays saved until it is handed over or cancelled, and the parent then has at least 7 days to answer it. The one exception is the audit card of an instant video approval: if it can't be handed over, the video is refused.
 - **Slow program:** the listener waits 2 seconds, then goes on with other messages while the program finishes. A late exit 0 still counts, so the card is sent once. A program still running after 2 minutes is stopped and the card is tried again. If it had already shown the card, or the listener itself was killed during the hand-off, the parent can get that card twice, with the same file name and `op_id`.
 - **Safety alerts first:** `crisis.alert` cards go ahead of every other card, and hung programs for other cards never hold them up.
 - **Undelivered cards:** `gbrain doctor` fails `relay_parent_cards` when a safety alert has waited more than 5 minutes or never arrived, and warns about other cards that never arrived in the last 7 days. The child's device sees such a message as `expired`; nothing else tells the parent.
