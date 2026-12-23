@@ -12,3 +12,6 @@ important: data-loss
 ### Known limits
 - Facts whose text differs only in capitals or punctuation are still one fact when they are saved, recalled, repaired, forgotten or purged. Saving `5ms` after `-5ms` is reported as a duplicate, as before.
 - When two pages state the same fact, GBrain still stores it under only one of them. If that page is deleted or purged, the fact goes with it. This release does not change that.
+
+Contributed by @thebergerking91 and @DaCal90
+Related to #6333
