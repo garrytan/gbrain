@@ -611,10 +611,10 @@ AS \$function\$
         ), marked AS (
           SELECT ord, run,
             CASE WHEN pg_catalog.strpos(before, pg_catalog.chr(2)) > 0 OR (pg_catalog.strpos(before, '<') > 0 AND pg_catalog.strpos(before, '>') > 0) OR (short AND NOT code AND last_gap ~ '[<>\\u0002][^ ]{0,3}\$') THEN ':'
-              WHEN pg_catalog.strpos(before, '!=') > 0 THEN '!' WHEN pg_catalog.strpos(before, '<') > 0 THEN '<' WHEN pg_catalog.strpos(before, '>') > 0 THEN '>' ELSE '' END AS compared,
+              WHEN pg_catalog.strpos(before, '!=') > 0 THEN '!' WHEN before ~ '[<>]' THEN pg_catalog.substring(before, '[<>]') || CASE WHEN pg_catalog.strpos(before, '=') > 0 THEN '=' ELSE '' END ELSE '' END AS compared,
             CASE WHEN word ~ '^[\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6]?\\.?[0-9]' AND before ~ '[^-\\u2014/]-[(\\["''*_~.]{0,3}([\$] ?)?[(\\["''*_.]{0,3}\$' AND NOT (code AND pg_catalog.left(gap, 1) = '-') THEN '-'
               WHEN before ~ '-|\\u2014[\$(\\["''*_.]*\$' OR (follows AND pg_catalog.left(gap, 1) = '—') OR (short AND NOT code AND last_gap ~ '-[^ ]{0,3}\$')
-                OR (before ~ '[(][\$"''*_.]*\$' AND after ~ '^[%\$ ]*[)]') OR after ~ '^[%\$]?-([ .,;:)]|\$)' THEN '?' ELSE '' END AS sign,
+                OR (before ~ '[(][\$"''*_.]*\$' AND after ~ '^([%\$ ]*[)]|,\$)') OR after ~ '^[%\$]?-([ .,;:)]|\$)' THEN '?' ELSE '' END AS sign,
             CASE WHEN follows THEN '' ELSE pg_catalog.regexp_replace(pg_catalog.substring(before, '[\$% .()\\["''*_~<>=!\\u0002\\]-]*\$'), '[^\$%]', '', 'g') END
               || pg_catalog.regexp_replace(CASE WHEN leads THEN after ELSE pg_catalog.substring(pg_catalog.regexp_replace(after, ' [\$]\$', ''), '^[\$% .)\\]"''*_]*') END, '[^\$%]', '', 'g') AS unit
           FROM read
@@ -630,11 +630,11 @@ CREATE OR REPLACE FUNCTION public.gbrain_fact_marks_cover(a text, b text)
  LANGUAGE sql
  IMMUTABLE STRICT
 AS \$function\$
-      SELECT a = '*' OR b = '*' OR a = b OR (SELECT NOT (EXISTS (SELECT 1 FROM (SELECT mark, pg_catalog.rtrim(mark, '-<>!\$%') AS place FROM pg_catalog.unnest(s.x) mark WHERE mark <> '' AND mark !~ '[?:]\$') m
+      SELECT a = '*' OR b = '*' OR a = b OR (SELECT NOT (EXISTS (SELECT 1 FROM (SELECT mark, pg_catalog.rtrim(mark, '-<>=!\$%') AS place FROM pg_catalog.unnest(s.x) mark WHERE mark <> '' AND mark !~ '[?:]\$') m
           WHERE CASE WHEN m.mark !~ '[\$%]\$' THEN NOT (m.mark = ANY(s.y) OR m.place || CASE WHEN m.mark ~ '-\$' THEN '?' ELSE ':' END = ANY(s.y))
             WHEN EXISTS (SELECT 1 FROM pg_catalog.unnest(s.y) held WHERE held ~ '[\$%]\$' AND pg_catalog.rtrim(held, '\$%') = m.place) THEN m.mark <> ALL(s.y)
             ELSE EXISTS (SELECT 1 FROM (VALUES ('\$'), ('%')) unit(sign) WHERE pg_catalog.strpos(m.mark, unit.sign) > 0 AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(s.y) held WHERE pg_catalog.strpos(held, unit.sign) > 0)) END)
-        OR EXISTS (SELECT 1 FROM (SELECT mark, pg_catalog.rtrim(mark, '-<>!\$%') AS place FROM pg_catalog.unnest(s.y) mark WHERE mark <> '' AND mark !~ '[?:]\$') m
+        OR EXISTS (SELECT 1 FROM (SELECT mark, pg_catalog.rtrim(mark, '-<>=!\$%') AS place FROM pg_catalog.unnest(s.y) mark WHERE mark <> '' AND mark !~ '[?:]\$') m
           WHERE CASE WHEN m.mark !~ '[\$%]\$' THEN NOT (m.mark = ANY(s.x) OR m.place || CASE WHEN m.mark ~ '-\$' THEN '?' ELSE ':' END = ANY(s.x))
             WHEN EXISTS (SELECT 1 FROM pg_catalog.unnest(s.x) held WHERE held ~ '[\$%]\$' AND pg_catalog.rtrim(held, '\$%') = m.place) THEN m.mark <> ALL(s.x)
             ELSE EXISTS (SELECT 1 FROM (VALUES ('\$'), ('%')) unit(sign) WHERE pg_catalog.strpos(m.mark, unit.sign) > 0 AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(s.x) held WHERE pg_catalog.strpos(held, unit.sign) > 0)) END)) FROM (SELECT pg_catalog.string_to_array(a, ' ') AS x, pg_catalog.string_to_array(b, ' ') AS y) s)

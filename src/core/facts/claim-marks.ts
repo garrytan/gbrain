@@ -43,14 +43,14 @@ const RE = {
   /** A minus that touches the amount after it and no word before it. */
   minus: '[^-\\u2014/]-[(\\["\'*_~.]{0,3}([$] ?)?[(\\["\'*_.]{0,3}$',
   /** Any other dash there, and an amount in parentheses, which is a loss in accounting. */
-  dash: '-|\\u2014[$(\\["\'*_.]*$', loss: '[(][$"\'*_.]*$', closed: '^[%$ ]*[)]', after: '^[%$]?-([ .,;:)]|$)',
+  dash: '-|\\u2014[$(\\["\'*_.]*$', loss: '[(][$"\'*_.]*$', closed: '^([%$ ]*[)]|,$)', after: '^[%$]?-([ .,;:)]|$)',
   before: '[$% .()\\["\'*_~<>=!\\u0002\\]-]*$', behind: '^[$% .)\\]"\'*_]*', ticker: ' [$]$',
 } as const;
 const JS = Object.fromEntries(Object.entries(RE).map(([name, source]) => [name, new RegExp(source, 'gu')])) as Record<keyof typeof RE, RegExp>;
 const is = (name: keyof typeof RE, text: string) => text.search(JS[name]) >= 0;
 const only = (name: keyof typeof RE, text: string) => (text.match(JS[name])?.[0] ?? '').replace(/[^$%]/g, '');
 
-/** The marks at each number of `claim`: `4-` for a minus at the fourth word, `4?` for what may be one, `4<`, `4>`, `4!` and `4:` alike, `4%` for the units of the numbers that start there. '*' stands for every spelling. */
+/** The marks at each number of `claim`: `4-` for a minus at the fourth word, `4?` for what may be one, `4<`, `4<=`, `4>`, `4!` and `4:` alike, `4%` for the units of the numbers that start there. '*' stands for every spelling. */
 export function ledgerMarks(claim: string): string {
   if (claim.length > LIMIT && [...claim].length > LIMIT) return '*';
   const text = ` ${claim} `.replace(JS.space, ' ').replace(/\u2013/g, '-').replace(/\u2015/g, '\u2014').replace(JS.arrow, '\u0002').replace(JS.bracket, '\u0002$1\u0002');
@@ -65,7 +65,7 @@ export function ledgerMarks(claim: string): string {
     const before = code ? previous!.gap + gap.replace(/^ +/, '') : gap;
     const after = next?.gap ?? '';
     const compared = before.includes('\u0002') || (before.includes('<') && before.includes('>')) || (short && !code && /[<>\u0002][^ ]{0,3}$/.test(previous!.gap)) ? ':'
-      : before.includes('!=') ? '!' : before.includes('<') ? '<' : before.includes('>') ? '>' : '';
+      : before.includes('!=') ? '!' : `${/[<>]/.exec(before)?.[0] ?? ''}${/[<>]/.test(before) && before.includes('=') ? '=' : ''}`;
     const sign = is('amount', word) && is('minus', before) && !(code && gap.startsWith('-')) ? '-'
       : is('dash', before) || (previous?.number && gap.startsWith('\u2014')) || (short && !code && /-[^ ]{0,3}$/.test(previous!.gap)) || (is('loss', before) && is('closed', after)) || is('after', after) ? '?' : '';
     if (!previous?.number) { start = i + 1; units = only('before', before); }
@@ -125,7 +125,7 @@ const MARKS_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fact_marks(claim T
         ), marked AS (
           SELECT ord, run,
             CASE WHEN pg_catalog.strpos(before, pg_catalog.chr(2)) > 0 OR (pg_catalog.strpos(before, '<') > 0 AND pg_catalog.strpos(before, '>') > 0) OR (short AND NOT code AND last_gap ~ '[<>\\u0002][^ ]{0,3}$') THEN ':'
-              WHEN pg_catalog.strpos(before, '!=') > 0 THEN '!' WHEN pg_catalog.strpos(before, '<') > 0 THEN '<' WHEN pg_catalog.strpos(before, '>') > 0 THEN '>' ELSE '' END AS compared,
+              WHEN pg_catalog.strpos(before, '!=') > 0 THEN '!' WHEN before ~ '[<>]' THEN pg_catalog.substring(before, '[<>]') || CASE WHEN pg_catalog.strpos(before, '=') > 0 THEN '=' ELSE '' END ELSE '' END AS compared,
             CASE WHEN ${has('amount', 'word')} AND ${has('minus', 'before')} AND NOT (code AND pg_catalog.left(gap, 1) = '-') THEN '-'
               WHEN ${has('dash', 'before')} OR (follows AND pg_catalog.left(gap, 1) = '\u2014') OR (short AND NOT code AND last_gap ~ '-[^ ]{0,3}$')
                 OR (${has('loss', 'before')} AND ${has('closed', 'after')}) OR ${has('after', 'after')} THEN '?' ELSE '' END AS sign,
@@ -139,7 +139,7 @@ const MARKS_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_fact_marks(claim T
         ) SELECT COALESCE(pg_catalog.string_agg(CASE WHEN units = '' THEN '' ELSE start || units || ' ' END || signs, '' ORDER BY run), '') FROM runs) END
     $fn$`;
 /** The marks in array `x` that `y` contradicts. */
-const conflictSql = (x: string, y: string) => `EXISTS (SELECT 1 FROM (SELECT mark, pg_catalog.rtrim(mark, '-<>!$%') AS place FROM pg_catalog.unnest(${x}) mark WHERE mark <> '' AND mark !~ '[?:]$') m
+const conflictSql = (x: string, y: string) => `EXISTS (SELECT 1 FROM (SELECT mark, pg_catalog.rtrim(mark, '-<>=!$%') AS place FROM pg_catalog.unnest(${x}) mark WHERE mark <> '' AND mark !~ '[?:]$') m
           WHERE CASE WHEN m.mark !~ '[$%]$' THEN NOT (m.mark = ANY(${y}) OR m.place || CASE WHEN m.mark ~ '-$' THEN '?' ELSE ':' END = ANY(${y}))
             WHEN EXISTS (SELECT 1 FROM pg_catalog.unnest(${y}) held WHERE held ~ '[$%]$' AND pg_catalog.rtrim(held, '$%') = m.place) THEN m.mark <> ALL(${y})
             ELSE EXISTS (SELECT 1 FROM (VALUES ('$'), ('%')) unit(sign) WHERE pg_catalog.strpos(m.mark, unit.sign) > 0 AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(${y}) held WHERE pg_catalog.strpos(held, unit.sign) > 0)) END)`;

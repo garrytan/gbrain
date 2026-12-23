@@ -128,9 +128,9 @@ for (const backend of testBackends()) describe(`v361 fact ledger marks (${backen
   }, 60_000);
 
   test('a claim written another way has marks that cover it, and one with another sign or unit has not', async () => {
-    const amounts = ['-12%', '<18', '> 18', '-$5', '$20', '20%', '-\u09f3500', '-USD 12', '< -12%', '-.5', '5 to 10%', '!= 7', '-US$5', '(-3%)', '2010-2014'];
+    const amounts = ['-12%', '<18', '> 18', '-$5', '$20', '20%', '-\u09f3500', '-USD 12', '< -12%', '-.5', '5 to 10%', '!= 7', '-US$5', '(-3%)', '-$1,200', '<= 4', '2010-2014'];
     const layouts: Array<(text: string) => string> = [
-      text => text.replace(/([-<>=])(?=\S)/g, '$1 '), text => text.replace(/([\d.]+)/g, '($1)'), text => text.replace(/([\d.]+)/g, '"$1"'), text => text.replace(/-(USD |US\$|\$)/g, '$1-'),
+      text => text.replace(/([-<>=])(?=[^\s=])/g, '$1 '), text => text.replace(/([\d.]+)/g, '($1)'), text => text.replace(/([\d.]+)/g, '"$1"'), text => text.replace(/-(USD |US\$|\$)/g, '$1-'),
       text => text.replace(/\$([\d.]+)/g, '$1$'), text => text.replace(/-/g, '\u2013'), text => text.toLowerCase(), text => text.toUpperCase(), text => text.replace(/ /g, '  '), text => `"${text}"`, text => `${text}.`,
     ];
     const claims = amounts.flatMap(one => amounts.map(two => `Margin was ${one}, then ${two} in 2026`));

@@ -41,7 +41,7 @@ const SPELLINGS = [
   ['Alice is 12% owner', 'Alice is "12%" owner'], ['The seat costs $5', 'The seat costs 5$'], ['The loss was -$5 per seat', 'The loss was $-5 per seat'],
   ['Margin stayed < -12%', 'Margin stayed < - 12%'], ['The rate was <18 degrees', 'The rate was <(18) degrees'], ['The total was -USD 12', 'The total was USD -12'], ['The fee went from 5% to 10%', 'The fee went from 5 to 10%'],
   ['Churn is 5%-10%', 'Churn is 5-10%'], ['The rate is $150-$180 per hour', 'The rate is $150-180 per hour'], ['The loss was ($12.3) million', 'The loss was $(12.3) million'],
-  ['Alice owns 12% of it', 'Alice owns **12**% of it'], ['The seat costs $500', 'The seat costs $"500"'], ['The result was -USD 5M', 'The result was USD -5M'],
+  ['Alice owns 12% of it', 'Alice owns **12**% of it'], ['The seat costs $500', 'The seat costs $"500"'], ['The result was -USD 5M', 'The result was USD -5M'], ['The result was -$1,200', 'The result was ($1,200)'],
 ] as const;
 const COMMA = 'Operating margin was 12%, in 2026';
 const row = (n: number, claim: string) => `| ${n} | ${claim} | fact | 1.0 | world | medium | 2026-01-01 |  | chat |  |`;
@@ -138,7 +138,7 @@ for (const backend of testBackends()) describe(`forgetting or purging a claim le
   }
 
   for (const [gone, kept] of [['The fee was -\u09f3500', 'The fee was \u09f3500'], ['Alice paid -$12 in 2026', 'Alice paid $12 in 2026'], ['COVID-19 cut revenue by -12%', 'COVID-19 cut revenue by 12%'], ['Q3 \u2014 -12% growth', 'Q3 \u2014 12% growth'], ['In 2024, -12% growth', 'In 2024, 12% growth'],
-    ['The fee changed from $5 to 7%', 'The fee changed from 5% to $7'], ['The fee changed from 5% to $7', 'The fee changed from $5 to 7%']] as const) {
+    ['The fee changed from $5 to 7%', 'The fee changed from 5% to $7'], ['The fee changed from 5% to $7', 'The fee changed from $5 to 7%'], ['The rate stays <18', 'The rate stays <=18']] as const) {
     test(`"${kept}" is kept beside a purged "${gone}"`, inHome(async () => {
       const { id } = await remember(gone);
       await remember(kept);

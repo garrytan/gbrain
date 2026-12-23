@@ -5960,7 +5960,7 @@ function ledgerMarks(claim) {
     const code = previous !== undefined && (is("code", previous.word) || short && previous.word.length < 4 && gap.startsWith("$"));
     const before = code ? previous.gap + gap.replace(/^ +/, "") : gap;
     const after = next?.gap ?? "";
-    const compared = before.includes("\x02") || before.includes("<") && before.includes(">") || short && !code && /[<>\u0002][^ ]{0,3}$/.test(previous.gap) ? ":" : before.includes("!=") ? "!" : before.includes("<") ? "<" : before.includes(">") ? ">" : "";
+    const compared = before.includes("\x02") || before.includes("<") && before.includes(">") || short && !code && /[<>\u0002][^ ]{0,3}$/.test(previous.gap) ? ":" : before.includes("!=") ? "!" : `${/[<>]/.exec(before)?.[0] ?? ""}${/[<>]/.test(before) && before.includes("=") ? "=" : ""}`;
     const sign = is("amount", word) && is("minus", before) && !(code && gap.startsWith("-")) ? "-" : is("dash", before) || previous?.number && gap.startsWith("—") || short && !code && /-[^ ]{0,3}$/.test(previous.gap) || is("loss", before) && is("closed", after) || is("after", after) ? "?" : "";
     if (!previous?.number) {
       start = i + 1;
@@ -5991,7 +5991,7 @@ function marksCover(a, b) {
   });
   return fits(left, right) && fits(right, left);
 }
-var FINGERPRINT_PUNCTUATION = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~‘’‚“”„«»‹›–—―…·•¡¿", SPACES = "\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff", CURRENCY = "\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6", LIMIT = 4000, EITHER = "\\u0002", classOf = (chars) => chars.replace(/[\\\]\[^-]/g, "\\$&").replace(/[^\0-\u007f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`), BREAK, RE, JS, is = (name, text) => text.search(JS[name]) >= 0, only = (name, text) => (text.match(JS[name])?.[0] ?? "").replace(/[^$%]/g, ""), sqlText = (value) => `'${value.replace(/'/g, "''")}'`, has = (name, text) => `${text} ~ ${sqlText(RE[name])}`, unitsSql = (text) => `pg_catalog.regexp_replace(${text}, '[^$%]', '', 'g')`, MARKS_FUNCTION_SQL, conflictSql = (x, y) => `EXISTS (SELECT 1 FROM (SELECT mark, pg_catalog.rtrim(mark, '-<>!$%') AS place FROM pg_catalog.unnest(${x}) mark WHERE mark <> '' AND mark !~ '[?:]$') m
+var FINGERPRINT_PUNCTUATION = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~‘’‚“”„«»‹›–—―…·•¡¿", SPACES = "\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff", CURRENCY = "\\u00a2-\\u00a5\\u058f\\u060b\\u07fe\\u07ff\\u09f2\\u09f3\\u09fb\\u0af1\\u0bf9\\u0e3f\\u17db\\u20a0-\\u20cf\\ua838\\ufdfc\\ufe69\\uff04\\uffe0\\uffe1\\uffe5\\uffe6", LIMIT = 4000, EITHER = "\\u0002", classOf = (chars) => chars.replace(/[\\\]\[^-]/g, "\\$&").replace(/[^\0-\u007f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`), BREAK, RE, JS, is = (name, text) => text.search(JS[name]) >= 0, only = (name, text) => (text.match(JS[name])?.[0] ?? "").replace(/[^$%]/g, ""), sqlText = (value) => `'${value.replace(/'/g, "''")}'`, has = (name, text) => `${text} ~ ${sqlText(RE[name])}`, unitsSql = (text) => `pg_catalog.regexp_replace(${text}, '[^$%]', '', 'g')`, MARKS_FUNCTION_SQL, conflictSql = (x, y) => `EXISTS (SELECT 1 FROM (SELECT mark, pg_catalog.rtrim(mark, '-<>=!$%') AS place FROM pg_catalog.unnest(${x}) mark WHERE mark <> '' AND mark !~ '[?:]$') m
           WHERE CASE WHEN m.mark !~ '[$%]$' THEN NOT (m.mark = ANY(${y}) OR m.place || CASE WHEN m.mark ~ '-$' THEN '?' ELSE ':' END = ANY(${y}))
             WHEN EXISTS (SELECT 1 FROM pg_catalog.unnest(${y}) held WHERE held ~ '[$%]$' AND pg_catalog.rtrim(held, '$%') = m.place) THEN m.mark <> ALL(${y})
             ELSE EXISTS (SELECT 1 FROM (VALUES ('$'), ('%')) unit(sign) WHERE pg_catalog.strpos(m.mark, unit.sign) > 0 AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(${y}) held WHERE pg_catalog.strpos(held, unit.sign) > 0)) END)`, COVER_FUNCTION_SQL, LEDGER_ID_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_ledger_claim_id(source_id TEXT, visibility TEXT, subject TEXT, claim_hash TEXT, marks TEXT) RETURNS TEXT
@@ -6043,7 +6043,7 @@ var init_claim_marks = __esm(() => {
     minus: `[^-\\u2014/]-[(\\["'*_~.]{0,3}([$] ?)?[(\\["'*_.]{0,3}$`,
     dash: `-|\\u2014[$(\\["'*_.]*$`,
     loss: `[(][$"'*_.]*$`,
-    closed: "^[%$ ]*[)]",
+    closed: "^([%$ ]*[)]|,$)",
     after: "^[%$]?-([ .,;:)]|$)",
     before: `[$% .()\\["'*_~<>=!\\u0002\\]-]*$`,
     behind: `^[$% .)\\]"'*_]*`,
@@ -6072,7 +6072,7 @@ var init_claim_marks = __esm(() => {
         ), marked AS (
           SELECT ord, run,
             CASE WHEN pg_catalog.strpos(before, pg_catalog.chr(2)) > 0 OR (pg_catalog.strpos(before, '<') > 0 AND pg_catalog.strpos(before, '>') > 0) OR (short AND NOT code AND last_gap ~ '[<>\\u0002][^ ]{0,3}$') THEN ':'
-              WHEN pg_catalog.strpos(before, '!=') > 0 THEN '!' WHEN pg_catalog.strpos(before, '<') > 0 THEN '<' WHEN pg_catalog.strpos(before, '>') > 0 THEN '>' ELSE '' END AS compared,
+              WHEN pg_catalog.strpos(before, '!=') > 0 THEN '!' WHEN before ~ '[<>]' THEN pg_catalog.substring(before, '[<>]') || CASE WHEN pg_catalog.strpos(before, '=') > 0 THEN '=' ELSE '' END ELSE '' END AS compared,
             CASE WHEN ${has("amount", "word")} AND ${has("minus", "before")} AND NOT (code AND pg_catalog.left(gap, 1) = '-') THEN '-'
               WHEN ${has("dash", "before")} OR (follows AND pg_catalog.left(gap, 1) = '—') OR (short AND NOT code AND last_gap ~ '-[^ ]{0,3}$')
                 OR (${has("loss", "before")} AND ${has("closed", "after")}) OR ${has("after", "after")} THEN '?' ELSE '' END AS sign,
