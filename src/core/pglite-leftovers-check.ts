@@ -28,6 +28,7 @@
 import { existsSync, lstatSync, opendirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { releaseLock, type LockHandle } from './pglite-lock.ts';
+import { shellQuote } from './shell-quote.ts';
 
 export interface PgliteLeftoverDir {
   path: string;
@@ -470,8 +471,8 @@ export function assessPgliteLeftovers(
         `${anyIncomplete ? 'at least ' : ''}${humanBytes(total, anyIncomplete)} of reclaimable disk ` +
         `(legacy migration receipt verified). It also inflates any backup that archives the gbrain home. ` +
         `Your live data is in the postgres engine; once you have verified that (a recent restore or backup of it), ` +
-        `the dir is safe to delete by hand — gbrain never deletes it for you. Preview: du -sh ${leftovers[0]!.path}; ` +
-        `then, after the user agrees: ${leftovers.map((l) => `rm -rf ${l.path}`).join('; ')}.`,
+        `the dir is safe to delete by hand — gbrain never deletes it for you. Preview: du -sh ${shellQuote(leftovers[0]!.path)}; ` +
+        `then, after the user agrees: ${leftovers.map((l) => `rm -rf ${shellQuote(l.path)}`).join('; ')}.`,
       leftovers,
       migration_proven: true,
     };
@@ -484,9 +485,9 @@ export function assessPgliteLeftovers(
       `tombstone or legacy migration receipt proving its data was moved to Postgres. It may still hold the ` +
       `only copy of your local pages (for example after gbrain config set database_url, gbrain init --url, ` +
       `or editing config.json). Do not delete it until you have verified your Postgres brain; to move its ` +
-      `pages, point config.json back at it (gbrain config set database_path ${leftovers[0]!.path}), check ` +
+      `pages, point config.json back at it (gbrain config set database_path ${shellQuote(leftovers[0]!.path)}), check ` +
       `gbrain stats, then run gbrain migrate --to postgres (docs/guides/move-to-postgres.md). ` +
-      `Preview: du -sh ${leftovers[0]!.path}.`,
+      `Preview: du -sh ${shellQuote(leftovers[0]!.path)}.`,
     leftovers,
     migration_proven: false,
   };
