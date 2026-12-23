@@ -287,6 +287,47 @@ function enabledAccessMembersExistsSql(accessMembersCols: readonly string[]): st
   return `EXISTS (SELECT 1 FROM access_members am WHERE ${filter})`;
 }
 
+/**
+ * Two tests of the live page row `alias`. `open`: a reader with no access of their own can read it. `unmigrated`: it is
+ * kept private by something the legacy copier leaves behind (a folder rule, its origin's access, or owner-only lineage
+ * that its source doesn't already give it), so a copy could be read by more people.
+ */
+export function pageReadGuardSql(alias: string, schemaVer: number, honorAliases: boolean, hasSources: boolean): { open: string; unmigrated: string } {
+  const strict = (part: (a: string) => string) => withStrictAnonymousAccess(schemaVer, honorAliases, () => part(alias));
+  const ownerOnlySource = hasSources ? ownerOnlySourceSql(`${alias}.source_id`) : 'FALSE';
+  return {
+    open: strict(remoteReadFloorSql),
+    unmigrated: `(((${strict(folderRestrictedSql)}) IS NOT FALSE) OR ((${strict(originAllowedSql)}) IS NOT TRUE)
+        OR (((${ownerOnlyPageSql(alias, ownerOnlyForm(schemaVer))}) IS NOT FALSE) AND NOT COALESCE(${ownerOnlySource}, FALSE)))`,
+  };
+}
+
+export interface MigrationReadPolicy {
+  sourceVersion: number | undefined;
+  targetVersion: number | undefined;
+  honorAliases: boolean;
+  /** People other than the owner can read one of the brains, or the target's read settings differ from the source's. */
+  differs: boolean;
+}
+
+/** Who can read each brain, for a copier that moves neither members nor access rules. */
+export async function migrationReadPolicy(source: BrainEngine, target: BrainEngine): Promise<MigrationReadPolicy> {
+  const [sourceCfg, targetCfg] = [await readConfigMapNoMutate(source), await readConfigMapNoMutate(target)];
+  const hasMembers = async (engine: BrainEngine) => {
+    const [row] = await engine.executeRaw<{ present: boolean }>(`SELECT ${enabledAccessMembersExistsSql(await tableColumns(engine, 'access_members'))} AS present`);
+    return row?.present === true;
+  };
+  const honorAliases = sourceCfg.ok ? parseHonorAliasesConfig(sourceCfg.map.get(HONOR_ALIASES_KEY)) : true;
+  // The target's own setting counts, because the source's is copied only after the takes.
+  const targetHonors = parseHonorAliasesConfig(targetCfg.map.get(HONOR_ALIASES_KEY));
+  return {
+    sourceVersion: await resolveSchemaVersion(source, sourceCfg),
+    targetVersion: await resolveSchemaVersion(target, targetCfg),
+    honorAliases,
+    differs: hasTargetPolicyMismatch(sourceCfg, targetCfg) || (honorAliases && !targetHonors) || await hasMembers(source) || await hasMembers(target),
+  };
+}
+
 function buildSourceFilesQuery(opts: {
   cols: readonly string[];
   sourceCols: readonly string[];
@@ -344,15 +385,10 @@ function buildSourceFilesQuery(opts: {
   };
 
   if (sourceHasFullAccess && sourceSchemaVer !== undefined && sourceSchemaVer >= FULL_ACCESS_PREDICATE_MIN_SCHEMA) {
-    const worldReadableSql = withStrictAnonymousAccess(sourceSchemaVer, sourceHonor, () => remoteReadFloorSql('sp'));
-    const folderRestricted = withStrictAnonymousAccess(sourceSchemaVer, sourceHonor, () => folderRestrictedSql('sp'));
-    const originAllowed = withStrictAnonymousAccess(sourceSchemaVer, sourceHonor, () => originAllowedSql('sp'));
-    const ownerOnlyPage = ownerOnlyPageSql('sp', ownerOnlyForm(sourceSchemaVer));
+    const guard = pageReadGuardSql('sp', sourceSchemaVer, sourceHonor, sourceHasSources);
     const ownerOnlySrc = sourceHasSources ? ownerOnlySourceSql('sp.source_id') : 'FALSE';
     const privacySql = withStrictAnonymousAccess(sourceSchemaVer, sourceHonor, () => privacyPartSql('sp'));
-    g.unmigrated = `CASE WHEN ${spDeletedExpr} THEN ((${worldReadableSql}) IS NOT TRUE)
-      ELSE (((${folderRestricted}) IS NOT FALSE) OR ((${originAllowed}) IS NOT TRUE)
-        OR (((${ownerOnlyPage}) IS NOT FALSE) AND NOT COALESCE(${ownerOnlySrc}, FALSE))) END`;
+    g.unmigrated = `CASE WHEN ${spDeletedExpr} THEN ((${guard.open}) IS NOT TRUE) ELSE ${guard.unmigrated} END`;
     g.needsReaders = "COALESCE(sp.page_readers IS NOT NULL OR (sp.frontmatter ? 'readable_by'), FALSE)";
     g.pageReaders = 'sp.page_readers';
     g.hasReadableBy = "COALESCE(sp.frontmatter ? 'readable_by', FALSE)";
@@ -568,16 +604,17 @@ async function deleteAllTargetFiles(target: BrainEngine): Promise<void> {
   await target.executeRaw('DELETE FROM files');
 }
 
-export async function targetHasFileRows(target: BrainEngine): Promise<boolean> {
+export async function tableHasRows(target: BrainEngine, table: string): Promise<boolean> {
   try {
-    const rows = await target.executeRaw<{ one: number }>('SELECT 1 AS one FROM files LIMIT 1');
-    return rows.length > 0;
-  } catch (err) { // silent-read-ok: older pre-files target schema has no files table to protect
+    return (await target.executeRaw<{ one: number }>(`SELECT 1 AS one FROM ${table} LIMIT 1`)).length > 0;
+  } catch (err) { // silent-read-ok: a table this schema lacks has nothing to protect; every other error throws
     rethrowCapabilityRefusal(err);
-    if (isMissingSchemaObject(err, 'table', 'files')) return false;
+    if (isMissingSchemaObject(err, 'table', table)) return false;
     throw err;
   }
 }
+
+export const targetHasFileRows = (target: BrainEngine): Promise<boolean> => tableHasRows(target, 'files');
 
 /**
  * Count `files` rows that `copyMigrationFiles` is expected to migrate (live-page
@@ -606,7 +643,7 @@ export async function countMigrationFiles(engine: BrainEngine): Promise<number> 
 /**
  * Copy the `files` table from source to target (#13091):
  * - Wipes target `files` before copying (idempotent across `--force` and retries),
- *   even when the source schema predates the `files` table.
+ *   even when the source schema predates the `files` table. With `emptied`, the caller did that and it deletes nothing.
  * - Remaps `page_id` via the source page's `(source_id, slug)` -> target `pages.id`
  *   lookup (fail-closed: an orphaned `page_id` or missing target page records a
  *   `missing_target_page` row failure and blocks the config flip).
@@ -623,6 +660,7 @@ export async function copyMigrationFiles(
   source: BrainEngine,
   target: BrainEngine,
   onRow?: () => void,
+  emptied = false,
 ): Promise<MigrateSimpleTableResult> {
   const result: MigrateSimpleTableResult = { copied: 0, failed: [], table_missing: false, skipped: 0 };
   const [
@@ -639,7 +677,7 @@ export async function copyMigrationFiles(
     tableColumns(target, 'access_members'),
   ]);
   if (sourceCols.length === 0) {
-    if (targetCols.length > 0) await deleteAllTargetFiles(target);
+    if (targetCols.length > 0 && !emptied) await deleteAllTargetFiles(target);
     return { copied: 0, failed: [], table_missing: true };
   }
   if (targetCols.length === 0) {
@@ -672,7 +710,7 @@ export async function copyMigrationFiles(
   const targetHasSources = targetSourcesCols.length > 0;
 
   // Wipe before inserting so retries and --force runs never accumulate stale rows.
-  await deleteAllTargetFiles(target);
+  if (!emptied) await deleteAllTargetFiles(target);
 
   // Build (source_id, slug) -> target pages.id map for live target pages and probe stale target access_members in one query.
   const targetPageMap = new Map<string, number>();

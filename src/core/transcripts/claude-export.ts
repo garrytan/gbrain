@@ -19,7 +19,10 @@ import type {
   TranscriptAdapter,
   TranscriptMessage,
 } from './types.ts';
+import { withholdReply } from '../libraries/session-mark.ts';
+import { afterLibraryText, unclearClaudeReads, withheldKey, type ExportRow } from './export-library-check.ts';
 import { loadExportConversations } from './export-json.ts';
+import { scanOnly } from './render.ts';
 import { utcTimestamp } from './types.ts';
 
 export const CLAUDE_EXPORT_SPEC_TARGET: HostSpecTarget = {
@@ -61,44 +64,47 @@ export const claudeExportAdapter: TranscriptAdapter = {
       const c = conv as Record<string, unknown>;
       const rows = Array.isArray(c.chat_messages) ? c.chat_messages : null;
       if (!rows) continue;
+      const records = rows.filter((row): row is ExportRow => typeof row === 'object' && row !== null);
       const messages: TranscriptMessage[] = [];
-      for (const row of rows) {
-        if (typeof row !== 'object' || row === null) continue;
-        const r = row as Record<string, unknown>;
+      const unclear = unclearClaudeReads(records);
+      const after = afterLibraryText(records);
+      for (const r of records) {
         const role = r.sender === 'human' ? 'user' : r.sender === 'assistant' ? 'assistant' : null;
-        if (!role) continue;
         const text = typeof r.text === 'string' ? r.text.trim() : '';
-        if (!text) continue;
-        messages.push({
-          role,
-          timestamp: utcTimestamp(r.created_at),
-          text,
-        });
+        if (!role || !text) continue;
+        const message: TranscriptMessage = { role, timestamp: utcTimestamp(r.created_at), text };
+        messages.push(role === 'assistant' && after.has(r) ? withholdReply(message) : message);
       }
       if (!messages.length) continue;
       // Content-derived fallback (see chatgpt-export.ts): a bare per-file
       // ordinal collides across export files.
-      const sessionId =
+      // Claude writes the name from the conversation, so it can repeat what an excerpt said.
+      const name = typeof c.name === 'string' && !after.size ? c.name : null;
+      const idWith = (label: string) =>
         (typeof c.uuid === 'string' && c.uuid) ||
-        `claude-export-fallback-${typeof c.name === 'string' ? c.name : ''}-${
+        `claude-export-fallback-${label}-${
           typeof c.created_at === 'string' ? c.created_at : ''
         }-${messages[0]?.timestamp ?? ''}-${sessions}`;
+      const hiddenName = withheldKey(c.name, records.find((r) => r.sender === 'human')?.text);
+      const sessionId = idWith(typeof c.name === 'string' && name === null ? hiddenName : name ?? '');
+      const safeId = idWith(hiddenName);
       sessions++;
-      yield {
+      yield scanOnly({
+        ...(unclear ? { unchecked: { ...unclear, safeId } } : {}),
         meta: {
           harness: 'claude-export',
           sessionId,
-          title: typeof c.name === 'string' && c.name ? c.name : undefined,
+          title: name || undefined,
           startedAt: utcTimestamp(c.created_at) || messages[0].timestamp || undefined,
           raw: {
             conversation_uuid: sessionId,
-            name: typeof c.name === 'string' ? c.name : null,
+            name,
             source_path: path,
           },
           ownerBasis: 'export_user',
         },
         messages,
-      };
+      }, name === null && typeof c.name === 'string' ? c.name : undefined);
     }
     return {
       bytesRead: size,

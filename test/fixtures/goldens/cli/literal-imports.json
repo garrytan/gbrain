@@ -140,6 +140,9 @@
       "ledger": [
         "./commands/ledger.ts"
       ],
+      "library": [
+        "./commands/library.ts"
+      ],
       "loops": [
         "./commands/loops.ts",
         "./core/config.ts",
