@@ -17,6 +17,7 @@ const GATE = /\b(?:decideFactWrite|decideTakeWrite|assess(?:Page|Fact|Take|Timel
 /** Writers that never persist new attacker-controllable text, or reach the gate through a callee, with the reason. */
 const EXEMPT: Record<string, string> = {
   'src/commands/extract-timeline-db.ts': 're-derives timeline rows from stored page text the page gate already assessed',
+  'src/commands/migrate-access.ts': 'migration helper of migrate-engine.ts; sets or clears the deletion time of a page it just copied and admits no content of its own',
   'src/commands/migrate-engine.ts': 'copies rows verbatim between engines; tiers and receipts travel with them',
   'src/commands/migrate-needs-rederive.ts': 'migration helper split from migrate-engine.ts; copies marked takes and event/prefixed timeline rows verbatim between engines with no new content',
   'src/commands/sync/holds.ts': 'held-file bookkeeping; writes no content',
