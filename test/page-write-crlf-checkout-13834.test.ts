@@ -27,6 +27,9 @@ const vault = (url: string | undefined, way: keyof typeof WAYS, commits: boolean
   mkdirSync(dir);
   git('init', '-q');
   git('config', 'core.autocrlf', WAYS[way].autocrlf);
+  // gbrain's own commits need an identity too, and a CI machine has none.
+  git('config', 'user.name', 'Example');
+  git('config', 'user.email', 'example@example.com');
   writeFileSync(join(dir, '.gitattributes'), WAYS[way].attributes);
   writeFileSync(file, way === 'no conversion' ? NOTE : crlf(NOTE));
   git('add', '.');
