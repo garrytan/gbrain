@@ -12,6 +12,7 @@ import type { HostedFailure, HostedPoll } from '../core/persistence/hosted-run.t
 import { ownerAdministers, PersistenceIpcTransportError } from '../core/persistence/ipc.ts';
 import { maybeDelegateLocalAdministration, residentOwnerCapabilities } from '../core/persistence/local-client.ts';
 import type { ResidentOwner } from '../core/persistence/resident-owner.ts';
+import { refusedAttempt } from '../core/persistence/write-wait.ts';
 import { registerCleanup, registerSignalOwner } from '../core/process-cleanup.ts';
 import { endSlowRead, noteInterrupted } from '../core/read-heartbeat.ts';
 import { CALLER_ENV, hookSessionCwd } from '../core/session-cwd.ts';
@@ -40,12 +41,12 @@ export const hostedStart = (args: string[], brain: string | null, brainId: strin
 
 /**
  * Whether the owner runs `operation`; an older owner, or a failure to reach it, leaves the command to its own path. An owner
- * too busy to answer within `timeoutMs` throws: it still holds the brain, so that path could only refuse.
+ * too busy to answer, or to take the question, within `timeoutMs` throws: it still holds the brain, so that path could only refuse.
  */
 export async function ownerHosts(owner: ResidentOwner, operation: PersistenceAdminExtension, timeoutMs?: number): Promise<boolean> {
   if (!owner.hostsRuns || !owner.socketPath) return false;
   try { return ownerAdministers(await residentOwnerCapabilities(owner.socketPath, owner.inspect, owner.holder, undefined, timeoutMs), operation); } catch (error) {
-    if (error instanceof PersistenceIpcTransportError && error.timedOut) throw error;
+    if (refusedAttempt(error) || error instanceof PersistenceIpcTransportError && error.timedOut) throw error;
     return false;
   }
 }
@@ -84,6 +85,8 @@ export async function followHostedRun(owner: ResidentOwner, send: HostedSend, cl
         if (interrupted && !stopped) { await send({ action: 'stop' }); stopped = true; }
         poll = await send({ action: 'poll', after }) as unknown as HostedPoll;
       } catch (error) {
+        // The owner had no room for the call for as long as it could wait, and the run goes on there.
+        if (refusedAttempt(error)) continue;
         // A long statement can hold the owner's event loop past one call; the same call is safe to repeat while it lives.
         const now = error instanceof PersistenceIpcTransportError ? await owner.inspect() : null;
         if (now?.held && now.pid === owner.holder.pid) { await new Promise(done => setTimeout(done, 250)); continue; }

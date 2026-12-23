@@ -80,7 +80,7 @@ Each change asks you to type a short code from the terminal, so you see what cha
 | `gbrain policy accept <revision>` | Approves a pending revision (see below). |
 | `gbrain policy enforce advisory\|enforced\|host` | Sets the [enforcement mode](#enforcement-modes). |
 | `gbrain policy approve <approval_id>` | Approves one action that enforcement held (see [Approving one action](#approving-one-action)). |
-| `gbrain policy release [<number>] [--json]` | The owner's command for [saved send rules](standing-rules.md#changing-a-saved-send-rule) while enforcement is on. Needs your own terminal. |
+| `gbrain policy release [<number>] [--json]` | Lists the saved send rules gbrain holds while enforcement is on; with a number, lets that one go (see [Changing a saved send rule](standing-rules.md#changing-a-saved-send-rule)). Needs your own terminal. |
 | `gbrain policy status [--json]` | The enforcement mode, each scope's state, which MCP clients fetched the policy last, and which harness hooks on this machine enforce it (`enforced_by`). |
 | `gbrain policy setup --harness claude-code\|codex\|openclaw [--preset <name>] [--dry-run]` | Turns enforcement on for one harness; see [Setting it up](#setting-it-up). |
 | `gbrain policy test <tool> [--input <json>] [--harness <h>]` | What the harness hook answers for that call, with `gbrain serve` and from `served.json`. Reads only. |
