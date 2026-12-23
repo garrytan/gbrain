@@ -21,6 +21,7 @@ import {
   deleteHandoffRemoteRefAsync,
   finalizeHandoffExportAfterQuiesceAsync,
   markWorktreeActivated,
+  markedWorktreePath,
   preflightHandoffExportAsync,
   readWorktreeOwnerMarker,
   resolveSessionWorktree,
@@ -612,7 +613,7 @@ export async function execWorkerHandoffActivate(ctx: HandoffWorkerContext, cmd: 
           : diskOwner.remote_ref_name
             ? 'git_ref'
             : 'patch_bundle',
-        worktreeDir: isTranscriptOnlyRecovered ? null : diskOwner.worktree_dir,
+        worktreeDir: isTranscriptOnlyRecovered ? null : markedWorktreePath(diskOwner, ctx.env) ?? diskOwner.worktree_dir,
         baseRepoDir: ws?.root ?? null,
         remoteRefName: diskOwner.remote_ref_name,
         pushRemote: diskOwner.push_remote,

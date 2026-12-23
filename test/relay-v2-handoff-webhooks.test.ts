@@ -13,6 +13,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { createServer as createNetServer } from 'node:net';
 import {
   chmodSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -3166,6 +3167,25 @@ describe('A relay session keeps its own worktree across handoffs', () => {
     if (!res.ok) expect(res.error_code).toBe('handoff_stage_superseded');
     expect(readFileSync(join(live, 'a.txt'), 'utf8')).toBe('edited\n');
     expect(d.where(3).state).toBe('found');
+  });
+
+  test('a relay home that was copied or is reached by another path never leads back to the old folder', () => {
+    const d = makeDestination();
+    const first = d.visit('ho_first', 2);
+    expect(stageHandoffWorkspace(d.opts('ho_second', 3)).ok).toBe(true);
+    const copy = { GBRAIN_HOME: d.env.GBRAIN_HOME + '-copy' };
+    cpSync(d.env.GBRAIN_HOME, copy.GBRAIN_HOME, { recursive: true });
+    const copied = resolveHandoffWorktreeDir('sess_stay', copy);
+    expect(resolveSessionWorktree('sess_stay', 2, copy)).toEqual({ state: 'found', dir: realpathSync(copied.worktreeDir) });
+    expect(abortHandoffWorkspace({ sessionId: 'sess_stay', handoffId: 'ho_second', env: copy }).removed).toBe(true);
+    expect(d.folders()).toEqual(['sess_stay', 'sess_stay.epoch-3']);
+    expect(readdirSync(copied.worktreeRoot).filter((n) => !n.startsWith('.'))).toEqual(['sess_stay']);
+
+    const link = { GBRAIN_HOME: d.env.GBRAIN_HOME + '-link' };
+    symlinkSync(d.env.GBRAIN_HOME, link.GBRAIN_HOME);
+    expect(resolveSessionWorktree('sess_stay', 2, link)).toEqual({ state: 'found', dir: realpathSync(first) });
+    rmSync(copied.worktreeDir, { recursive: true, force: true });
+    expect(resolveSessionWorktree('sess_stay', 2, copy)).toEqual({ state: 'missing' });
   });
 
   test('a handed-off session is refused, not sent to the registered checkout, when its record or folder is gone', () => {

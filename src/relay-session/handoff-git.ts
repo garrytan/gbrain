@@ -30,7 +30,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { spawn, spawnSync } from '../core/spawn.ts';
 import {
   assertWorktreeRootOutsideRelayDir,
@@ -700,6 +700,19 @@ export function readWorktreeOwnerMarker(
 }
 
 /**
+ * The session's worktree a marker names, under the root this worker uses now, or null when the marker names another
+ * folder. Only the folder's name is taken from the marker: a moved or copied relay home must not lead to the old path.
+ */
+export function markedWorktreePath(
+  marker: HandoffWorktreeOwnerMarker,
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  const name = basename(marker.worktree_dir);
+  if (name !== marker.session_id && !name.startsWith(marker.session_id + '.epoch-')) return null;
+  return join(resolveHandoffWorktreeDir(marker.session_id, env).worktreeRoot, name);
+}
+
+/**
  * Where a session works on this machine at `epoch`. A session starts at epoch 1 in the registered checkout and only a
  * handoff raises the epoch, so a later epoch without its activation record, or whose folder is gone, is `missing`: the
  * caller refuses instead of falling back to the user's own checkout.
@@ -711,13 +724,13 @@ export function resolveSessionWorktree(
 ): { state: 'registered' | 'missing' } | { state: 'found'; dir: string } {
   if (!(epoch > 1)) return { state: 'registered' };
   if (!SESSION_ID_SAFE_RE.test(sessionId)) return { state: 'missing' };
-  const { worktreeRoot } = resolveHandoffWorktreeDir(sessionId, env);
   const marker = readWorktreeOwnerMarker(sessionId, env);
   const active = [marker, marker?.previous].find((m) => m?.state === 'activated' && m.to_epoch === epoch);
   if (!active) return { state: 'missing' };
   // A transcript_only handoff works in the registered checkout; older versions recorded that checkout's path here.
-  if (!active.worktree_dir || dirname(resolve(active.worktree_dir)) !== resolve(worktreeRoot)) return { state: 'registered' };
-  return lstatOrNull(active.worktree_dir)?.isDirectory() ? { state: 'found', dir: realpathSync(active.worktree_dir) } : { state: 'missing' };
+  const dir = markedWorktreePath(active, env);
+  if (!dir) return { state: 'registered' };
+  return lstatOrNull(dir)?.isDirectory() ? { state: 'found', dir: realpathSync(dir) } : { state: 'missing' };
 }
 
 /**
@@ -764,8 +777,9 @@ export function ownsStaging(sessionId: string, handoffId: string, env: Record<st
 export function releaseStagedHandoff(sessionId: string, handoffId: string, env: Record<string, string | undefined> = process.env): boolean {
   const marker = readWorktreeOwnerMarker(sessionId, env);
   if (!marker || marker.state !== 'staging' || marker.handoff_id !== handoffId) return false;
-  if (marker.created_worktree === true && marker.worktree_dir) {
-    try { rmSync(marker.worktree_dir, { recursive: true, force: true }); } catch { /* silent-read-ok */ }
+  const created = marker.created_worktree === true ? markedWorktreePath(marker, env) : null;
+  if (created) {
+    try { rmSync(created, { recursive: true, force: true }); } catch { /* silent-read-ok */ }
   }
   if (marker.previous) {
     writeWorktreeOwnerMarker(marker.previous, env);
