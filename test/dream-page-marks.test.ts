@@ -203,6 +203,7 @@ for (const managed of [false, true]) describe(managed ? 'managed' : 'unmanaged',
       writeFileSync(join(f.corpus, 'own-header.txt'), `${header({ title: 'Own', visibility: 'private' })}${talk('zebraheader')}`);
       await chat(f, 'conversations/2026-09-20-planning-talk', 'zebrarendered', { visibility: 'private' });
       writeFileSync(join(f.corpus, '2026-09-20-planning-talk.txt'), `Exported.\n${talk('zebraname')}`);
+      writeFileSync(join(f.corpus, 'loose-header.txt'), `---\ntitle: Call: part one: notes\nvisibility: private\n---\n${talk('zebraloose')}`);
       writeFileSync(join(f.corpus, 'plain.txt'), `${header({ title: 'Plain' })}${talk('zebraplain')}`);
       freezeCorpusSessions(f.corpus, f.sourceId);
       await putPage(f, 'meetings/sync', `${header({ title: 'Sync', type: 'meeting', visibility: 'private' })}The minutes of the sync.`);
@@ -212,7 +213,7 @@ for (const managed of [false, true]) describe(managed ? 'managed' : 'unmanaged',
     }, async f => {
       stubSynthesis();
       expect((await synthesize(f)).status).toBe('ok');
-      for (const word of ['zebrasession', 'zebrasametext', 'zebraheader', 'zebrameeting', 'zebracall', 'zebraname']) await expectMark(f, word, true);
+      for (const word of ['zebrasession', 'zebrasametext', 'zebraheader', 'zebraloose', 'zebrameeting', 'zebracall', 'zebraname']) await expectMark(f, word, true);
       await expectMark(f, 'zebraplain', false);
     }, { 'dream.synthesize.conversation_pages': pagesSetting, 'dream.synthesize.meeting_transcripts_dir': '' });
   }, 240_000);

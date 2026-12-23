@@ -50,10 +50,13 @@ function fileText(ref: TranscriptRef): string | null {
   try { return readFileSync(ref.filePath, 'utf8'); } catch { return null; }
 }
 
-function bodyHashes(text: string): string[] {
-  let body = text;
-  try { body = parseMarkdown(text).compiled_truth; } catch { /* a plain-text transcript is its own body */ }
-  return [sha256(text.trim()), sha256(body.trim())];
+/** A transcript's header as an import of the file reads it (a block that strict YAML refuses is recovered), and the texts its page could hold. */
+function readFile(text: string): { header: Record<string, unknown>; bodies: string[] } {
+  const header = transcriptFrontmatter(text);
+  try {
+    const page = parseMarkdown(text);
+    return { header: Object.keys(header).length ? header : page.frontmatter, bodies: [text.trim(), page.compiled_truth.trim()] };
+  } catch { return { header, bodies: [text.trim()] }; }
 }
 
 /**
@@ -86,17 +89,21 @@ export async function privateTranscripts(engine: BrainEngine, refs: readonly Tra
       if (row.known ? row.closed !== false : opts.missing === 'private' && row.file.startsWith(CONVERSATION_PAGE_URI_PREFIX)) closed.add(row.file);
     }
   }
-  const open = files.filter(ref => !closed.has(ref.filePath)).map(ref => ({ filePath: ref.filePath, text: fileText(ref) }));
+  const open = files.filter(ref => !closed.has(ref.filePath)).map(ref => {
+    const text = fileText(ref);
+    return { filePath: ref.filePath, ...(text === null ? { header: {}, bodies: [] } : readFile(text)) };
+  });
   if (!open.length) return closed;
   const rows = await asOtherReader(engine, () => engine.executeRaw<{ slug: string; session: string | null; hash: string | null }>(
     `SELECT p.slug, p.frontmatter->'transcript_import'->>'session_id' AS session,
-            encode(sha256(convert_to(btrim(p.compiled_truth, E' \\n\\r\\t'), 'UTF8')), 'hex') AS hash
-       FROM pages p WHERE p.type NOT IN ('atom', 'concept', 'event', 'question') AND ${hiddenPageSql('p')}`));
+            CASE WHEN EXISTS (SELECT 1 FROM unnest($1::int[]) AS n(bytes) WHERE octet_length(p.compiled_truth) BETWEEN n.bytes AND n.bytes + 64)
+              THEN encode(sha256(convert_to(btrim(p.compiled_truth, E' \\n\\r\\t'), 'UTF8')), 'hex') END AS hash
+       FROM pages p WHERE p.type NOT IN ('atom', 'concept', 'event', 'question') AND ${hiddenPageSql('p')}`,
+    [[...new Set(open.flatMap(file => file.bodies.map(body => Buffer.byteLength(body, 'utf8'))))]]));
   const hashes = new Set(rows.flatMap(row => row.hash ? [row.hash] : []));
   const names = new Set(rows.map(row => sessionKey(row.slug.split('/').pop() ?? '')).filter(key => key.length >= NAME_KEY_MIN));
   const sessions = new Set(rows.flatMap(row => row.session ? [sessionKey(row.session)] : []).filter(Boolean));
-  for (const { filePath, text } of open) {
-    const header = text === null ? {} : transcriptFrontmatter(text);
+  for (const { filePath, header, bodies } of open) {
     const name = basename(filePath);
     const stem = sessionKey(name.replace(/\.(md|txt)$/i, ''));
     const named = [stem, sessionKey(corpusFileSessionId(name)),
@@ -104,7 +111,7 @@ export async function privateTranscripts(engine: BrainEngine, refs: readonly Tra
     if (isDerivationPrivate({ type: typeof header.type === 'string' ? header.type : null, frontmatter: header })
       || named.some(key => sessions.has(key)) || names.has(sessionKey(slugifyPath(name.replace(/\.(md|txt)$/i, ''))))
       || [...sessions].some(key => key.length >= NAME_KEY_MIN && stem.includes(key))
-      || (text !== null && bodyHashes(text).some(hash => hashes.has(hash)))) closed.add(filePath);
+      || bodies.some(body => hashes.has(sha256(body)))) closed.add(filePath);
   }
   return closed;
 }
