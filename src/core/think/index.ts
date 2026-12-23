@@ -43,7 +43,7 @@ import { evidenceTitlesEnabled } from '../search/evidence-date.ts';
 import { startThinkDecide, thinkAbstainResult, type ThinkAbstention } from './decide.ts';
 import { classifyIntent } from './intent.ts';
 import { declareDerivation, deriveTrust, type TaintRef } from '../trust/taint.ts';
-import { quotesHiddenRows, readsHiddenInput } from '../trust/hidden-inputs.ts';
+import { namesHiddenLink, quotesHiddenRows, readsHiddenInput } from '../trust/hidden-inputs.ts';
 import { savedPageLabels } from '../trust/page-write.ts';
 import { withGuestAnswer, type GuestStamp } from '../guests/marker.ts';
 import { publishSinglePage, THINK_SYNTHESIS_KIND } from '../generations/adapters/single-page.ts';
@@ -255,7 +255,7 @@ export interface ThinkResult {
    * names, and a calibration profile (no page or fact id, so the answer is unknown). Never feeds trust derivation.
    */
   room_extra?: Array<{ table: 'pages'; sourceId: string; slug: string } | { table: 'calibration'; id: number }>;
-  /** A passage in the prompt held a facts or takes row that other readers don't see on its page (only a trusted local run gathers such text). The op layer strips it. */
+  /** The prompt held a facts or takes row that other readers don't see on its page, or a link that only hidden pages state (only a trusted local run gathers such text). The op layer strips it. */
   quotes_hidden?: boolean;
   /** Only set when --save was true and the caller persisted a synthesis page. */
   savedSlug?: string;
@@ -1094,7 +1094,11 @@ export async function runThink(
     feedback_evidence: gather.pages.map(pg => ({ source_id: pg.source_id ?? 'default', slug: pg.slug, content_hash: pg.content_hash ?? null })),
     taint_refs: [...gather.pages.map(pg => ({ table: 'pages' as const, sourceId: pg.source_id ?? 'default', slug: pg.slug })),
       ...gather.takes.map(t => ({ table: 'takes' as const, id: t.take_id })), ...trajectoryFactIds.map(id => ({ table: 'facts' as const, id }))],
-    quotes_hidden: opts.remote === false && await quotesHiddenRows(engine, gather.pages.flatMap(pg => pg.page_id ? [Number(pg.page_id)] : []), pagesBlock),
+    quotes_hidden: opts.remote === false && (await quotesHiddenRows(engine, gather.pages.flatMap(pg => pg.page_id ? [Number(pg.page_id)] : []), pagesBlock)
+      || await namesHiddenLink(engine, [
+        ...gather.pages.flatMap(({ source_id: source = 'default', relational }) => (relational?.edges ?? []).map(e => ({ sourceId: source, from: e.stored_from, toSourceId: source, to: e.stored_to, type: e.link_type }))),
+        ...(graphBlock ? gather.graphLinks ?? [] : []).filter(l => gather.graphSlugs.slice(0, 30).some(slug => slug === l.from || slug === l.to)),
+      ], opts.sourceId ?? 'default')),
     room_extra: [...(graphBlock ? (gather.graphRefs ?? gather.graphSlugs.map(slug => ({ slug, sourceId: opts.sourceId ?? 'default' })))
       .filter(r => gather.graphSlugs.slice(0, 30).includes(r.slug)).map(r => ({ table: 'pages' as const, sourceId: r.sourceId, slug: r.slug })) : []),
       // The graph evidence of a page names the pages its links join.

@@ -194,6 +194,33 @@ for (const kind of testBackends()) {
       expect(await storedLabels(engine, quiet)).toEqual(['private']);
     }, 60_000);
 
+    test('an answer that names a link only a private page states is private', async () => {
+      const note = (slug: string, frontmatter: Record<string, unknown> = {}) => engine.putPage(slug, { type: 'note', title: slug, compiled_truth: '', timeline: '', frontmatter }, { sourceId: 'default' });
+      const link = (from: string, to: string, type: string, origin: string) => engine.addLink(from, to, '', type, 'manual', origin, 'body', { fromSourceId: 'default', toSourceId: 'default', originSourceId: 'default' });
+      const ask = async (question: string, ...more: string[]) => {
+        const before = await saved('synthesis/%');
+        prompts.length = 0;
+        await cli(() => runThinkCli(engine, [question, '--save', ...more]));
+        expect(prompts.join('\n')).toMatch(more.length ? /Reachable: [^\n]*companies\/open-example/ : /Graph evidence[^\n]*alice-example -invested_in-> companies\/open-example/);
+        const added = (await saved('synthesis/%')).filter(slug => !before.includes(slug));
+        expect(added).toHaveLength(1);
+        return [await storedLabels(engine, added[0]!), (await remote('get_page', { slug: added[0]! })).includes(SAID)];
+      };
+      for (const [slug, type, title] of [['people/alice-example', 'person', 'Alice Example'], ['people/bob-example', 'person', 'Bob Example'], ['companies/open-example', 'company', 'Open Example']] as const) {
+        await engine.putPage(slug, { type, title, compiled_truth: `# ${title}`, timeline: '' }, { sourceId: 'default' });
+        await installFixtureChunks(engine, slug, [{ chunk_index: 0, chunk_text: `# ${title}`, chunk_source: 'compiled_truth', token_count: 3 }]);
+      }
+      await note('meetings/quiet', { visibility: 'private' });
+      await note('meetings/open');
+      await link('people/alice-example', 'companies/open-example', 'invested_in', 'meetings/quiet');
+      await link('people/bob-example', 'companies/open-example', 'founded', 'meetings/open');
+      expect(await ask('Who founded the companies Alice Example invested in?')).toEqual([['private'], false]);
+      expect(await ask('What is around her?', '--anchor', 'people/alice-example')).toEqual([['private'], false]);
+      await link('people/alice-example', 'companies/open-example', 'invested_in', 'meetings/open');
+      expect(await ask('Who founded the companies that Alice Example invested in?')).toEqual([['open'], true]);
+      expect(await ask('What is there around her?', '--anchor', 'people/alice-example')).toEqual([['open'], true]);
+    }, 60_000);
+
     test('new text from a private page closes a page somebody had opened', async () => {
       await engine.setConfig('dream.drift.enabled', 'true');
       for (const [name, write, pattern] of writers().filter(([name]) => name === 'think' || name === 'drift')) {
