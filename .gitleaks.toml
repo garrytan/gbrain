@@ -249,6 +249,7 @@ condition = "AND"
 paths = [
   '''^test/libraries/(session-mark|memory-isolation-e2e\.serial)\.test\.ts$''',
   '''^test/session-receipts\.test\.ts$''',
+  '''^test/transcripts-export-tool-results\.test\.ts$''',
 ]
 regexTarget = "secret"
 # Character classes keep these exact fixture exceptions from resembling credentials.
