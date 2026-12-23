@@ -128,16 +128,15 @@ export async function dropKeptPages(tx: Sql, sourceId: string, which: { slugs?: 
  */
 export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slug: string; pageId?: number; purgedAt: string; archivedAt: string; hashes: readonly string[]; lifetimes?: readonly string[]; restoredId?: number }): Promise<void> {
   const then = Date.parse(purge.archivedAt) < Date.parse(purge.purgedAt) ? purge.archivedAt : purge.purgedAt;
-  const lifetime = purge.lifetimes ? 'c.page_id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($6::uuid[]))' : 'false';
+  const lifetime = purge.lifetimes ? 'c.page_id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($7::uuid[]))' : 'false';
   const copies = (await tx.executeRaw<{ id: number; page_id: number; purged: boolean; stood: boolean }>(`SELECT c.id, c.page_id,
-      ${lifetime} OR c.created <= $4::timestamptz AND CASE WHEN $3::bigint IS NULL THEN c.slug = $2 AND c.hash = ANY($5::text[]) ELSE c.page_id = $3::bigint AND (c.slug = $2 OR c.hash = ANY($5::text[])) END AS purged,
+      ${lifetime} OR c.created <= $4::timestamptz AND (COALESCE(c.page_id = $6::bigint, false) OR CASE WHEN $3::bigint IS NULL THEN c.slug = $2 AND c.hash = ANY($5::text[]) ELSE c.page_id = $3::bigint AND (c.slug = $2 OR c.hash = ANY($5::text[])) END) AS purged,
       c.slug = $2 AND LEAST(c.kept_at, GREATEST(c.updated, c.deleted_at)) <= $4::timestamptz AS stood
     FROM (SELECT k.*, (r.data->>'created_at')::timestamptz AS created, (r.data->>'updated_at')::timestamptz AS updated, COALESCE(r.data->>'content_hash', '') AS hash
       FROM kept_pages k JOIN kept_page_rows r ON r.kept_id = k.id AND r.tbl = 'pages' WHERE k.source_id = $1) c`,
-  [sourceId, purge.slug, purge.pageId ?? null, then, [...purge.hashes], ...purge.lifetimes ? [purge.lifetimes] : []])).map(copy => ({ ...copy, id: Number(copy.id), page_id: Number(copy.page_id) }));
+  [sourceId, purge.slug, purge.pageId ?? null, then, [...purge.hashes], purge.restoredId ?? null, ...purge.lifetimes ? [purge.lifetimes] : []])).map(copy => ({ ...copy, id: Number(copy.id), page_id: Number(copy.page_id) }));
   // A copy brought back carries the number its page has now, so a copy made of that page later has it too. A move to another engine leaves 0.
   const purged = new Set(copies.filter(copy => copy.purged && copy.page_id).map(copy => copy.page_id));
-  if (purge.restoredId !== undefined) purged.add(purge.restoredId);
   const stood = copies.filter(copy => copy.stood), gone: typeof copies = [];
   for (const copy of copies) {
     const earlier = stood.filter(old => old.page_id === copy.page_id && old.page_id).map(old => old.id);
@@ -145,8 +144,9 @@ export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slu
   }
   await dropKeptPages(tx, sourceId, { ids: gone.map(copy => copy.id) });
   // A page brought back from its copy, live or in a copy that stays, still has its number, and its rows are its own.
-  const back = new Set((await tx.executeRaw<{ id: number }>('SELECT id FROM pages WHERE id = ANY($1::int[]) UNION SELECT page_id FROM kept_pages WHERE page_id = ANY($1::bigint[])', [gone.map(copy => copy.page_id)])).map(row => Number(row.id)));
-  const pages = [...gone.map(copy => copy.page_id).filter(id => id && !back.has(id)), ...(purge.restoredId === undefined ? [] : [purge.restoredId])];
+  const numbers = [...gone.map(copy => copy.page_id), ...(purge.restoredId === undefined ? [] : [purge.restoredId])];
+  const back = new Set((await tx.executeRaw<{ id: number }>('SELECT id FROM pages WHERE id = ANY($1::int[]) UNION SELECT page_id FROM kept_pages WHERE page_id = ANY($1::bigint[])', [numbers])).map(row => Number(row.id)));
+  const pages = numbers.filter(id => id && !back.has(id));
   await tx.executeRaw(`DELETE ${KEPT_FROM_PAGES_SQL}`, keptFromPagesParams(sourceId, [], pages));
   await tx.executeRaw(`DELETE FROM kept_page_rows WHERE id IN (SELECT r.id ${KEPT_FROM_PAGES_SQL}) AND (SELECT k.kept_at FROM kept_pages k WHERE k.id = kept_id) <= $3::timestamptz`,
     [...keptFromPagesParams(sourceId, [purge.slug], []), then]);

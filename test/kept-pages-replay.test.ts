@@ -161,6 +161,21 @@ for (const backend of testBackends()) {
     expect((await copies(restored)).length).toBe(0);
   });
 
+  it('a page purge replayed after a restore keeps the copy of a page with its number that was made since', async (brain, replay) => {
+    await put(brain.engine, PERSON, 'Alice.');
+    const archivedAt = new Date().toISOString(), restored = await brain.copy(), label = 'trust_tier: agent_written\n';
+    await put(brain.engine, PLAN, 'Agenda.', 'Meeting', label);
+    await put(restored, LIST, 'A list.', 'Meeting');
+    expect(await pageId(restored, LIST)).toBe(await pageId(brain.engine, PLAN));
+    await restored.addTimelineEntry(LIST, { date: '2026-04-20', summary: 'Written since', source: 'test' }, { sourceId: 'default' });
+    await night(restored, LIST);
+    await bringBack(restored, (await listKeptPages(restored))[0]!.id);
+    await put(restored, LIST, 'Agenda.', 'Meeting', label);
+    await purgePage(brain.engine, PLAN);
+    await replay(restored, archivedAt);
+    expect((await copies(restored)).map(copy => copy.rows.timeline_entries!.map(entry => entry.summary))).toEqual([['Written since']]);
+  });
+
   it('a page purge replayed after a restore drops the second copy of a page brought back unchanged', async (brain, replay) => {
     const { restored, archivedAt } = await broughtBack(brain);
     await night(restored, PLAN);
