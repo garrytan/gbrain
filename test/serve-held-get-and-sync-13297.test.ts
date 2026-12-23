@@ -162,7 +162,7 @@ test('get and sync answer the same through a live serve, whose stdout stays JSON
   // `sync --repo $UNSET` in a shell whose GBRAIN_SOURCE names a connector.
   writeFileSync(slackLog, '');
   const dangling = await finish(start(['sync', '--repo', '--json'], undefined, { GBRAIN_SOURCE: 'chat-b' }));
-  expect({ code: dangling.code, slack: readFileSync(slackLog, 'utf8') }).toEqual({ code: 2, slack: '' });
+  expect({ code: dangling.code, message: JSON.parse(dangling.out).message, slack: readFileSync(slackLog, 'utf8') }).toEqual({ code: 1, message: '--repo requires a value.', slack: '' });
   for (const message of serveOut.split('\n').filter(Boolean)) expect(JSON.parse(message)).toMatchObject({ jsonrpc: '2.0' });
 }, 240_000);
 
@@ -200,9 +200,9 @@ test('while a connector sync waits on its provider the serve answers; Ctrl-C and
   serve!.kill('SIGSTOP');
   gone.kill('SIGTERM');
   expect(await gone.exited).toBe(143);
-  writeFileSync(gate, '');
   serve!.kill('SIGCONT');
   await new Promise(r => setTimeout(r, 3_000));
+  writeFileSync(gate, '');
   const again = await cli(['sync', '--source', 'chat-gone']);
   expect({ code: again.code, added: again.out.includes('+4 added'), err: again.code ? again.err : '' }).toEqual({ code: 0, added: true, err: '' });
   // The stopped run let go of the source, and the serve holds no run back: the next one starts and reaches Slack.
