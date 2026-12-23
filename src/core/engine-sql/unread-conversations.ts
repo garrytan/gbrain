@@ -20,7 +20,7 @@ export interface UnreadScope {
   strict: boolean;
   /** Scheduled OpenClaw jobs whose chats are kept; null keeps every job's. */
   cronJobs: readonly string[] | null;
-  /** A page touched more recently is still being written. */
+  /** A chat of the last days that was written to more recently is still going on. */
   quietMinutes: number;
 }
 
@@ -40,6 +40,8 @@ export interface ConversationRow {
 }
 
 const MAIL_TYPES = [...ALLOWED_TYPE_ALIASES.email];
+
+const MEETING_TYPES = pageTypesForAllowed(['meeting']);
 
 const CONVERSATION_TYPES = pageTypesForAllowed(['conversation', 'meeting', 'slack', 'email', 'imessage', 'imessage-daily']);
 
@@ -64,7 +66,9 @@ function conversationsWhere(scope: UnreadScope, params: unknown[]): string {
    AND NOT (p.frontmatter ? 'transcript_archive_index') AND (p.body_storage <> 'inline' OR BTRIM(p.compiled_truth) <> '')`;
 }
 
-const quietSql = (minutes: string) => `p.updated_at <= now() - make_interval(mins => ${minutes}::int)`;
+/** Not a chat that is still going on: only one that is itself recent can be, so what was just imported is listed at once, and so is a meeting. */
+const quietSql = (minutes: string, meetings: string) => `(p.updated_at <= now() - make_interval(mins => ${minutes}::int)
+     OR p.effective_date < now() - INTERVAL '36 hours' OR p.type = ANY(${meetings}::text[]))`;
 
 /** Unread conversations, newest first, without the pages in `skip`. */
 export async function listUnreadConversationsSql(engine: Pick<BrainEngine, 'executeRaw'>, scope: UnreadScope,
@@ -73,7 +77,7 @@ export async function listUnreadConversationsSql(engine: Pick<BrainEngine, 'exec
   const where = conversationsWhere(scope, params);
   const bind = (value: unknown) => `$${params.push(value)}`;
   return engine.executeRaw<ConversationRow>(`SELECT ${COLUMNS} ${FROM}
- WHERE ${where} AND ${quietSql(bind(scope.quietMinutes))} AND ${UNREAD}
+ WHERE ${where} AND ${quietSql(bind(scope.quietMinutes), bind(MEETING_TYPES))} AND ${UNREAD}
    AND (${bind(opts.mail)}::boolean OR p.type <> ALL(${bind(MAIL_TYPES)}::text[])) AND p.id <> ALL(${bind(opts.skip)}::int[])
  ORDER BY COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT ${bind(opts.limit)}`, params);
 }
@@ -82,7 +86,7 @@ export async function countUnreadConversationsSql(engine: Pick<BrainEngine, 'exe
   const params: unknown[] = [];
   const where = conversationsWhere(scope, params);
   const bind = (value: unknown) => `$${params.push(value)}`;
-  const quiet = quietSql(bind(scope.quietMinutes));
+  const quiet = quietSql(bind(scope.quietMinutes), bind(MEETING_TYPES));
   const mail = `p.type = ANY(${bind(MAIL_TYPES)}::text[])`;
   const [row] = await engine.executeRaw<Record<'unread' | 'mail' | 'active', number | string>>(`SELECT
        COUNT(*) FILTER (WHERE ${quiet} AND NOT ${mail}) AS unread,

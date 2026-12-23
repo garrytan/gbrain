@@ -122,12 +122,13 @@ for (const backend of testBackends()) {
       expect((await call({ mail: true })).slugs.sort()).toEqual(['chat', 'mail']);
     });
 
-    test('a conversation still being written waits, and is counted', async () => {
-      const page = await put('live');
-      await engine.executeRaw('UPDATE pages SET updated_at = now() WHERE id = $1', [page.id]);
+    test('a chat still going on waits, and is counted; an old one imported just now and a meeting do not', async () => {
+      const today = { effective_date: new Date() };
+      const ids = [await put('live', today), await put('imported'), await put('meeting', { ...today, type: 'meeting' })].map(page => page.id);
+      await engine.executeRaw('UPDATE pages SET updated_at = now() WHERE id = ANY($1::int[])', [ids]);
       const list = await call();
-      expect(list.slugs).toEqual([]);
-      expect(list.body).toMatchObject({ unread: 0, still_active: 1 });
+      expect(list.slugs).toEqual(['meeting', 'imported']);
+      expect(list.body).toMatchObject({ unread: 2, still_active: 1 });
     });
 
     test('a remote caller sees, marks and reopens only what it may read', async () => {

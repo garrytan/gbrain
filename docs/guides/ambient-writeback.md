@@ -755,8 +755,9 @@ gbrain unread-conversations --reopen '["<slug>"]' # list it again
 
 - A conversation that grows comes back. One that changed after it was listed is
   not marked (`not_marked`, reason `changed`): read it again.
-- A conversation touched in the last 3 hours waits and is counted in
-  `still_active`. Email is only listed with `mail: true`, and always counted in
+- A chat from the last days that was written to in the last 3 hours waits and is
+  counted in `still_active`. Older chats and meetings are listed as soon as they
+  are imported. Email is only listed with `mail: true`, and always counted in
   `unread_mail`.
 - Conversations GBrain's own extraction finished earlier count as read. So do
   scheduled OpenClaw jobs' chats, unless `facts.extract_cron_jobs` keeps them.

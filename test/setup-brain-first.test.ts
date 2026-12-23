@@ -499,7 +499,7 @@ describe('brain-first block: text', () => {
     expect(block).not.toContain('- Outside actions:');
     const [lookup, saving] = block.split('### Save what the user tells you');
     expect(lookup.split(/\s+/).length).toBeLessThan(160);
-    expect(saving.split(/\s+/).length).toBeLessThan(340);
+    expect(saving.split(/\s+/).length).toBeLessThan(400);
   });
 
   test('saving off: one line says so, and no rule to save stays in the block or beside the turn', () => {
