@@ -20,7 +20,7 @@ import { isOpPageSlug } from '../src/core/page-slug-grammar.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { nameKey, oldKey, resolveEntityForSave } from '../src/core/entities/name-key.ts';
-import { fallbackSlugify } from '../src/core/entities/resolve.ts';
+import { fallbackSlugify, sameEntityName } from '../src/core/entities/resolve.ts';
 import { withCallerAccess, type CallerAccess } from '../src/core/search/private-visibility.ts';
 import { resolveExtractedEntitiesForSave } from '../src/core/entities/resolve-on-save.ts';
 import { matchUnbackedKey } from '../src/core/search/fact-relevance.ts';
@@ -63,6 +63,18 @@ test('the shared table of names and keys: each key is what the name saves under,
     if (key === null) continue;
     expect(isOpPageSlug(key)).toBe(true);
     if (!key.includes('/')) expect(nameKey(key)).toBe(key);
+  }
+});
+
+test('names are compared with their signs, whatever the letters around them are', () => {
+  const same = (name: string, title: string) => sameEntityName(name, title, 'projects/other', true);
+  for (const name of ['C++', 'C#', 'Example+ Tools', 'Example#\uFE0F\u20E3Tools', '\u00D8rn+ Tools', '\u0141\u00F3d\u017A#', '\u00C6gir+', 'Caf\u00E9+']) {
+    expect({ name, title: same(name, name), key: same(nameKey(name)!, name) }).toEqual({ name, title: true, key: true });
+  }
+  expect(same('C\uFF0B\uFF0B', 'C++')).toBe(true);
+  expect(same('Cafe\u0301+', 'Caf\u00E9+')).toBe(true);
+  for (const [name, title] of [['Example+ Tools', 'Exampleplus Tools'], ['Example#\uFE0F\u20E3Tools', 'Example Tools'], ['C++', 'Cplusplus'], ['C#', 'Csharp'], ['C++', 'C+'], ['C++', 'C Plus Plus'], ['\u00D8rn+ Tools', '\u00D8rn Tools']]) {
+    expect({ name, title, same: same(name!, title!) || same(title!, name!) }).toEqual({ name, title, same: false });
   }
 });
 

@@ -398,10 +398,12 @@ export function isFactEntityPage(slug: string, type: string | null): boolean {
     && TYPED_FACT_ENTITY_DIRS.some(dir => slug.startsWith(dir) && !slug.slice(dir.length).includes('/'));
 }
 
-function nameTokens(value: string, signs = false): string {
-  const folded = foldNonDecomposingLatin(value).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
-  const tokens = (signs ? wordsWithSigns(folded) : folded.split(/[^\p{L}\p{N}]+/u)).filter(token => token && !NAME_NOISE_TOKENS.has(token));
-  return [...new Set(tokens)].sort().join(' ');
+const foldedWords = (text: string): string[] =>
+  foldNonDecomposingLatin(text).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+function nameTokens(value: string, keepSigns = false): string {
+  const tokens = keepSigns && isSignedName(value) ? wordsWithSigns(value, foldedWords) : foldedWords(value);
+  return [...new Set(tokens.filter(token => !NAME_NOISE_TOKENS.has(token)))].sort().join(' ');
 }
 
 /**
@@ -412,9 +414,8 @@ function nameTokens(value: string, signs = false): string {
  * different entity. With `keepSigns`, neither do "C" and "C++".
  */
 export function sameEntityName(reference: string, candidateTitle: string | null | undefined, candidateSlug: string, keepSigns = false): boolean {
-  const words = (name: string) => keepSigns && isSignedName(name) ? nameTokens(keyToName(name), true) : nameTokens(name);
-  const wanted = words(reference);
-  return wanted !== '' && (wanted === words(candidateTitle ?? '') || wanted === nameTokens(candidateSlug.split('/').pop() ?? ''));
+  const wanted = nameTokens(reference, keepSigns);
+  return wanted !== '' && (wanted === nameTokens(candidateTitle ?? '', keepSigns) || wanted === nameTokens(candidateSlug.split('/').pop() ?? ''));
 }
 
 /**
