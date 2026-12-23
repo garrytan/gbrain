@@ -207,6 +207,7 @@
     "custody_backup_incomplete",
     "custody_backup_unverified",
     "custody_damaged",
+    "custody_descriptor_invalid",
     "custody_destination_exists",
     "custody_destination_unsafe",
     "custody_entry_damaged",
