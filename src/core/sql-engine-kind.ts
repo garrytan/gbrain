@@ -5,7 +5,7 @@
  * falling silently into the Postgres or PGLite branch.
  */
 import type { SqlEngineKind } from './engine-capabilities.ts';
-import { capabilityMissing } from './rust-engine/errors.ts';
+import { capabilityMissing } from './engine-capability-errors.ts';
 
 /** Every engine kind. `BrainEngine.kind` widens to it with the `rust` config value (the addon PR); until then SQL-only paths take this type so their Rust refusal is already in place. */
 export type EngineKind = SqlEngineKind | 'rust';

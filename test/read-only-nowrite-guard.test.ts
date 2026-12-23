@@ -79,7 +79,7 @@ import {
   SCHEMA_MEMBERS,
   UNMAPPED_WRITE_MEMBERS,
   WRITE_MAP,
-} from '../src/shadow/write-map.ts';
+} from '../src/core/engine-write-map.ts';
 import { buildOperationContext, dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { handleToolCall } from '../src/mcp/server.ts';
 import { awaitPendingLastRetrievedWrites } from '../src/core/last-retrieved.ts';

@@ -43,7 +43,7 @@ import { applyFeedbackStage } from '../../src/core/search/feedback-boost.ts';
 import { _resetFeedbackSettingsCacheForTests } from '../../src/core/feedback/settings.ts';
 import { collapseResults } from '../../src/core/search/collapse.ts';
 import { structuralExactLookup } from '../../src/core/search/exact-lookup.ts';
-import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
+import { capabilityMissing } from '../../src/core/engine-capability-errors.ts';
 import { cutoffTimestampMs, filterRowsByDateBounds, isTimezoneLessIso, pageSatisfiesDateBoundsExact, resolveDateBoundary, resolveSearchDateBounds, toEpochMicros, withVectorCutoffGuard } from '../../src/core/search/date-bounds.ts';
 import { collapseFactReads } from '../../src/core/facts/capture-dedup.ts';
 import { expireSuperseded } from '../../src/core/facts/write-single.ts';

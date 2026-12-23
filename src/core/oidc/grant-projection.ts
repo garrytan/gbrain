@@ -21,7 +21,7 @@ import {
 import { readSharedFromColumns } from '../grants/model.ts';
 import { sharedSetFromRows, type SharedRow } from '../grants/read-shared.ts';
 import type { AuthInfo as CoreAuthInfo } from '../operations.ts';
-import { isCapabilityMissing } from '../rust-engine/errors.ts';
+import { isCapabilityMissing } from '../engine-capability-errors.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { parseScopeString } from '../scope.ts';
 import { OIDC_TOKEN_REJECTED_MESSAGE, OidcProviderUnavailableError } from './errors.ts';

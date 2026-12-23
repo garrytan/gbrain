@@ -19,7 +19,7 @@ import { readRecentMutations } from './mutate-audit.ts';
 import { classifyStoredType, sanitizeTypeForDisplay, safeCliToken } from './type-usage.ts';
 import { NESTED_QUANTIFIER_RE } from './redos-guard.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
-import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
+import { rethrowCapabilityMissing } from '../engine-capability-errors.ts';
 
 export type LintSeverity = 'error' | 'warning';
 

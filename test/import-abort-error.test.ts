@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { runImport, ImportAbortError } from '../src/commands/import.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { stubSourceMembers } from './helpers/source-members-stub.ts';
-import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
+import { capabilityMissing } from '../src/core/engine-capability-errors.ts';
 
 // The abort sites fire before any WRITE; the preamble runs a couple of
 // read-only lookups (sources, config), so the stub answers those with

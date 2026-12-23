@@ -199,6 +199,7 @@ describe('no PGLite or Postgres path raises engine_capability_missing', () => {
         if (!path.endsWith('.ts')) continue;
         const rel = relative(root, path).split(sep).join('/');
         if (rel.startsWith('core/rust-engine/') || rel === 'core/rust-engine.ts') continue;
+        if (rel === 'core/engine-capability-errors.ts') continue; // defines it
         if (/\bcapabilityMissing\s*\(/.test(readFileSync(path, 'utf8'))) callers.push(rel);
       }
     };

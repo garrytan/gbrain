@@ -29,7 +29,7 @@ import { OperationError, type OperationContext } from '../../src/core/ops/contra
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { applyCliOpNotices, captureRetrievalNotices } from '../../src/cli/op-notices.ts';
 import { KeywordSkippedAfterTimeoutError } from '../../src/core/postgres-engine/keyword-timeout-cache.ts';
-import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
+import { capabilityMissing } from '../../src/core/engine-capability-errors.ts';
 import type { HybridSearchMeta, SearchOpts, SearchResult } from '../../src/core/types.ts';
 import { installFixtureChunks } from '../helpers/page-projection.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
