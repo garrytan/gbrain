@@ -149,14 +149,14 @@ describe('unlinked_facts doctor check', () => {
   test("facts held in a page's Facts table get the review list, not a relink preview that skips them (#10671)", async () => {
     await seed(14);
     const held = await seed(6, { entity: null, rowNum: 1, mdSlug: 'memory/unattributed' });
-    const preview = await runFactsRelink(engine, { dryRun: true, llm: false, sourceId: 'default' });
+    const preview = await runFactsRelink(engine, { config: { engine: 'pglite' }, dryRun: true, llm: false, sourceId: 'default' });
     expect(preview).toMatchObject({ scanned: 0, fence_owned: 6 });
     const c = await check();
     expect(c.status).toBe('warn');
     expect(c.message).toContain("6 of these facts are in a page's Facts table");
     expect(c.message).toContain('gbrain extraction-pending');
     expect(c.message).not.toContain('gbrain facts relink');
-    const listed = await listUnattributedFacts(engine, { engine, remote: false } as OperationContext, ['default'], { limit: 50, offset: 0 });
+    const listed = await listUnattributedFacts(engine, { engine, remote: false } as unknown as OperationContext, ['default'], { limit: 50, offset: 0 });
     expect(listed.rows.map(row => Number(row.fact_id)).sort((a, b) => a - b)).toEqual(held);
     expect(listed.rows[0]!.actions[0]!.argv).toEqual(expect.arrayContaining(['remember', '--entity', '--replaces', listed.rows[0]!.fact_id]));
 
