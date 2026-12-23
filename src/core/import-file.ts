@@ -302,8 +302,8 @@ export async function importFromContent(
     reuseSegments?: SegmentedImport;
     /** Untrusted caller (remote MCP put_page: `ctx.remote !== false`); drives the remote fence merge and hidden rows. */
     remote?: boolean;
-    /** GST-2891: with `remote`, the writer read the page without its held fence rows (worldOnlyFacts), so the merge restores them as stored. */
-    restoreHeldRows?: boolean;
+    /** GST-2891: with `remote`, `restoreHeldRows` restores held rows; `ownerRemoteWriter` allows owner raw-fence repair; `preserveStoredFactsVerbatim` marks server-constructed writes carrying stored facts verbatim. */
+    restoreHeldRows?: boolean; ownerRemoteWriter?: boolean; preserveStoredFactsVerbatim?: boolean;
     /** With `remote`: whether a stored remote write is the owner's own; set by the stored-write paths, which the household non-owner rule binds. */
     householdOwner?: () => Promise<boolean>;
     /**
@@ -455,9 +455,9 @@ export async function importFromContent(
     // below the `<!-- timeline -->` sentinel is a normal placement, and #4547
     // strips its non-'world' rows for remote readers too — so a round-trip
     // write-back arrives missing those rows as well. Each column merges
-    // against its own existing counterpart (fences don't migrate between
-    // columns here; splitBody keeps them where the caller wrote them).
+    // against its own stored counterpart (splitBody keeps fences in place).
     // #6188 (E7): Tier 1 in place before the hidden-row merge and withdrawal preservation; the hash covers the normalized body.
+    const sent = { compiled_truth: parsed.compiled_truth, timeline: parsed.timeline };
     const fences = await applyImportFences({ engine, sourceId: sourceId ?? 'default', slug, mode: opts.fences ?? 'lenient', screened: opts.fenceScreen, screen, parsed, activePack: opts.activePack, remote: opts.remote === true, existing });
     if (fences.refused) return fences.refused;
     const carried = opts.preserveDbOnlyFences === true && existing && !existing.deleted_at && !bodyUnread(existing)
@@ -465,8 +465,8 @@ export async function importFromContent(
     if (carried?.unbalancedKinds.length) return unbalancedStoredFenceRefusal(slug, carried.unbalancedKinds);
     if (carried) { parsed.compiled_truth = carried.body; parsed.timeline = carried.tail; }
     const beforeOverlay = { compiled_truth: parsed.compiled_truth, timeline: parsed.timeline };
-    const kept = opts.remote === true && existing && !(carried?.preservedKinds.includes('facts') && !carried.unbalancedKinds.includes('facts'))
-      ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows) : null;
+    const kept = opts.remote === true && existing && (!opts.preserveStoredFactsVerbatim || bodyUnread(existing)) && !(carried?.preservedKinds.includes('facts') && !carried.unbalancedKinds.includes('facts'))
+      ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows, opts.ownerRemoteWriter, sent) : null;
     const fenceFields = { ...fences.fields, ...(kept?.count ? { privateRowsKept: kept } : {}) };
     const { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } = await import('./facts/withdrawal.ts');
     for (const part of ['compiled_truth', 'timeline'] as const) parsed[part] = (await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed[part], slug)).trim();
