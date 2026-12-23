@@ -52,7 +52,7 @@ is needed. A call that carries a guest attribution cannot read or resume any rec
 | `pending` | A step's write was accepted and is still being saved. Read the receipt again. |
 | `partial` | A step failed or the process stopped; `step` names it. Run `gbrain correct resume <receipt>`. |
 | `proposed` | The rule is saved as proposed and waits for the owner; the fact has not changed. |
-| `conflicted` | The rule page changed under the last step, so nothing more was written. |
+| `conflicted` | The rule page changed under the last step, or another write replaced the wrong fact first, or replaced, withdrew or purged the new one (error `target_superseded`), so nothing more was written. |
 
 `effect` says what has taken effect (rule `none`, `proposed` or `active`; fact `unchanged`, `replaced`,
 `withdrawn`, `already_withdrawn` (another write withdrew or replaced it first; this correction did not change it) or
@@ -140,6 +140,11 @@ gbrain rules check                      # keyless regression check of confirmed 
 page it corrects is in the top 5 results, every expected word is there and no rejected word is. `gbrain rules check <id>`
 fails on an id that names no rule, and exits non-zero for a rule it cannot check yet (proposed, retired or not
 confirmed), saying why. `gbrain doctor` runs the same check as `rules_regression`, for every source.
+
+## Changing a saved send rule
+
+While `policy.enforcement` is `enforced`, changing a saved rule needs the owner, in their own terminal. In `advisory` and
+`host` mode nothing changes.
 
 ## Errors
 

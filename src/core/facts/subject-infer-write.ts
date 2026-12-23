@@ -110,6 +110,5 @@ async function targetFenceClean(engine: BrainEngine, sourceId: string, slug: str
     throw error;
   }
   const { parseFactsFence } = await import('../facts-fence.ts');
-  const { fenceRewriteWarnings } = await import('../fence-shared.ts');
-  return fenceRewriteWarnings(parseFactsFence(body)).length === 0;
+  return parseFactsFence(body).warnings.length === 0;
 }
