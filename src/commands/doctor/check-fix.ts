@@ -175,10 +175,15 @@ export function fixLine(fix: CheckAgentFields['fix']): string | null {
 
 /**
  * E10: categories whose score is not evidence because their checks never ran.
- * When the `connection` check is present and not ok, no database check ran, so
- * a `brain` score of 100 would read as "healthy" — it is unknown.
+ * When the `connection` check is present and did not reach the database, no
+ * database check ran, so a `brain` score of 100 would read as "healthy" — it is unknown.
  */
 export function unknownScoreCategories(checks: readonly CheckLike[]): Array<'brain'> {
   const conn = checks.find((c) => c.name === 'connection');
-  return conn && conn.status !== 'ok' ? ['brain'] : [];
+  return conn && !reachedDatabase(conn) ? ['brain'] : [];
+}
+
+/** Whether a `connection` check proves the database checks ran: ok, or a warning stamped `details.database_reached` (#13330). */
+export function reachedDatabase(conn: Pick<CheckLike, 'status' | 'details'>): boolean {
+  return conn.status === 'ok' || (conn.status === 'warn' && conn.details?.database_reached === true);
 }
