@@ -173,7 +173,7 @@ describe('ending a session in a folder the user chose', () => {
     const now = new Date().toISOString();
     const mine: Array<[string, string]> = [
       ['page.source.json', '147\n'], ['page.src-_unresolved.txt.ingested', '147\n'], ['page.src-_unresolved.txt.in-progress', '147\n'],
-      ['bare.source.json', '{}\n'], ['bare.src-_unresolved.txt.in-progress', '{}\n'], ['bare.source.lock', '{}\n'],
+      ['bare.source.json', '{}\n'], ['bare.source.lock', '{}\n'],
       ['swap.source.json', JSON.stringify({ ingested_at: now })], ['swap.src-_unresolved.txt.ingested', JSON.stringify({ claimed_at: now })],
       ['swap.source.lock', JSON.stringify({ version: 1, session_id: 'swap' })],
     ];
