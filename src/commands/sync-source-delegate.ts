@@ -34,7 +34,7 @@ export async function maybeHostSourceSync(args: string[], config: GBrainConfig, 
   const run_id = randomUUID();
   if (owner.engine !== 'pglite' || !await hosts(owner)) return false;
   const start = await call({ action: 'start', run_id, args: args.map((arg, i) => args[i - 1] === '--repo' && !arg.startsWith('--') ? resolve(arg) : arg), cwd: hookSessionCwd(),
-    env: Object.fromEntries(CALLER_ENV.flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]]])), brain: getCliOptions().brain ?? null, brain_id: brainId,
+    env: Object.fromEntries(CALLER_ENV.flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]]])), brain: getCliOptions().brain ?? null, brain_id: brainId, pid: process.pid,
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY), ...(args.includes('--dry-run') ? { dry_run: true } : {}) });
   if (start.hosted !== true) return false;
   process.stderr.write(`[sync] Running inside the registered ${engineLabel(owner.engine)} owner (PID ${owner.holder.pid}), which holds this brain.\n`);
@@ -64,7 +64,8 @@ async function follow(args: string[], owner: ResidentOwner, send: (params: Recor
     if (asking) void told.then(() => process.exit(130));
   };
   process.on('SIGINT', onSigint);
-  // SIGTERM, SIGHUP and the hard deadline's own exit end this process at once, as they end a direct connector sync.
+  // SIGTERM, SIGHUP and the hard deadline's own exit end this process at once, as they end a direct connector sync. An
+  // owner too busy to take the stop sees that this process is gone.
   const release = registerCleanup('hosted-source-sync', async () => { await send({ action: 'stop' }).catch(() => undefined); });
   try {
     let after = 0, committed = 0, progressed = 0;

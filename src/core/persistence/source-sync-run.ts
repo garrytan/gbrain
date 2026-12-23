@@ -5,16 +5,18 @@
  * lines, the JSON document, the exit code and the refusals are the ones the same command gives with no owner running.
  *
  * - `start` answers `{ hosted: false }` for every other source or mode, and the CLI keeps its `writer_sync` path.
- * - `poll` returns the output after `after` (the entries before it are acknowledged and dropped), waiting briefly for some.
+ * - the first `poll` starts the work. Each `poll` returns the output after `after` (the entries before it are acknowledged and dropped), waiting briefly for some.
  * - `answer` replies to the cost question a run asks its CLI's terminal; `stop` cancels the run as Ctrl-C does.
  *
- * Every action needs a verified `cli` registration, re-verified on each call. A run whose CLI stops polling is cancelled,
- * as a CLI that dies takes its own sync with it, and the owner's disconnect cancels and awaits every run.
+ * Every action needs a verified `cli` registration, re-verified on each call. A run whose CLI is gone or stops polling is
+ * cancelled, as a CLI that dies takes its own sync with it, and the owner's disconnect cancels and awaits every run.
  */
+import { AsyncResource } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { SyncRunExit, type SyncRunIo } from '../sync-run-io.ts';
 import { redactConnectionInfo } from '../audit/redact-connection-info.ts';
+import { isPidAlive } from '../autopilot-lock.ts';
 import { installOutputCapture, OutputCapture, withOutputCapture } from '../cli-socket/output-capture.ts';
 import { serializeOperationError } from '../cli-socket/protocol.ts';
 import { withHumanLineSink } from '../console-prefix.ts';
@@ -24,6 +26,7 @@ import { OperationError, opError, type OperationContext } from '../ops/contract.
 import { trustedCliRequired } from '../ops/op-fix.ts';
 import { CALLER_ENV, withCallerShell, type CallerEnv } from '../session-cwd.ts';
 import { resolveSourceForRepoPath, resolveSourceWithTier } from '../source-resolver.ts';
+import { SYNC_FLAGS, type SyncFlagSpec } from '../sync-flags.ts';
 import { SyncLockBusyError } from '../sync-lock.ts';
 import { withAdmissionOrigin } from './admission-origin.ts';
 import { submissionAuthority } from './authority.ts';
@@ -50,15 +53,20 @@ export interface SourceSyncPoll {
 
 const POLL_WAIT_MS = 1_000;
 const POLL_BYTES = 1024 * 1024;
-const TICK_MS = 5_000;
+const TICK_MS = 1_000;
 /** Test seam: ticks without a poll before a run is cancelled. Ticks, not wall clock: a busy event loop delays the polls and the ticks alike. */
-export const sourceSyncAbandon = { ticks: 12, tickMs: TICK_MS };
+export const sourceSyncAbandon = { ticks: 60, tickMs: TICK_MS };
 /** Modes that are not one run of one source; the CLI keeps its own path for them. */
 const NOT_HOSTED = ['--all', '--watch', '--acknowledge-managed', '--break-lock', '--force-break-lock', '--status', '--help', '-h'];
 
 class HostedRun extends OutputCapture {
-  /** `owner`: the CLI registration that started the run; no other one may read, answer or stop it. */
-  constructor(readonly owner: string, readonly brain: string) { super(); }
+  /**
+   * `owner`: the CLI registration that started the run; no other one may read, answer or stop it. `cli`: that CLI's
+   * process, null when this one cannot see it (another PID namespace); then only its missing polls show that it left.
+   */
+  constructor(readonly owner: string, readonly brain: string, readonly cli: number | null) { super(); }
+  /** The work, until the first poll starts it: a CLI that ended while its start was on the way never polls. */
+  begin?: () => void;
   readonly controller = new AbortController();
   readonly entries: Array<[SourceSyncStream, string]> = [];
   dropped = 0;
@@ -72,6 +80,8 @@ class HostedRun extends OutputCapture {
     this.entries.push([stream, text]);
     this.wake();
   }
+  /** A CLI that a signal ended may not have reached a busy owner with its stop; its process being gone says the same. */
+  get orphaned(): boolean { return this.cli !== null && !isPidAlive(this.cli); }
   wake(): void {
     for (const settle of [...this.waiting]) settle();
   }
@@ -107,6 +117,7 @@ export async function runSourceSyncAdministration(engine: BrainEngine, params: R
     case 'poll': {
       const after = params.after;
       if (typeof after !== 'number' || !Number.isSafeInteger(after) || after < run.dropped) throw invalid();
+      if (!run.orphaned) run.begin?.();
       run.entries.splice(0, after - run.dropped);
       run.dropped = after;
       await run.news(after);
@@ -126,15 +137,15 @@ export async function runSourceSyncAdministration(engine: BrainEngine, params: R
 }
 
 async function startRun(engine: BrainEngine, id: string, owner: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const { args, cwd, env, brain, brain_id, interactive } = params;
+  const { args, cwd, env, brain, brain_id, interactive, pid } = params;
   if (!Array.isArray(args) || args.length > 1_000 || args.some(arg => typeof arg !== 'string' || arg.length > 32_768 || arg.includes('\0'))
-    || typeof cwd !== 'string' || typeof interactive !== 'boolean' || brain !== null && typeof brain !== 'string' || typeof brain_id !== 'string'
+    || typeof cwd !== 'string' || typeof interactive !== 'boolean' || brain !== null && typeof brain !== 'string' || typeof brain_id !== 'string' || !Number.isSafeInteger(pid)
     || typeof env !== 'object' || env === null || Object.entries(env).some(([key, value]) => !(CALLER_ENV as readonly string[]).includes(key) || typeof value !== 'string' || value.length > 4_096)
     || (params.dry_run === true) !== args.includes('--dry-run')) throw invalid();
   if (runs.has(id)) return { hosted: true };
   return withCallerShell(cwd, env as CallerEnv, async () => {
     if (!await hostsSync(engine, args as string[])) return { hosted: false };
-    if (!runs.has(id)) hostRun(engine, id, args as string[], { owner, brain: brain as string | null, brainId: brain_id, interactive });
+    if (!runs.has(id)) hostRun(engine, id, args as string[], { owner, brain: brain as string | null, brainId: brain_id, interactive, pid: pid as number });
     return { hosted: true };
   });
 }
@@ -142,9 +153,10 @@ async function startRun(engine: BrainEngine, id: string, owner: string, params: 
 /** Whether this command syncs one managed plain-folder or connector source; a Git source, an unmanaged brain or another mode keeps the CLI's own path. */
 async function hostsSync(engine: BrainEngine, args: string[]): Promise<boolean> {
   if (engine.kind !== 'pglite' || args[0] !== undefined && !args[0].startsWith('-') || NOT_HOSTED.some(flag => args.includes(flag))) return false;
+  // A value flag without its value keeps the CLI's own refusal: dropped, it would sync another source or a whole folder.
+  if (args.some((arg, i) => (SYNC_FLAGS as Record<string, SyncFlagSpec>)[arg]?.arity.match(/value|repeat/) && (!args[i + 1] || args[i + 1]!.startsWith('--')))) return false;
   if (!await readManagedMode(engine)) return false;
   const explicit = args.find((_, i) => args[i - 1] === '--source'), repoPath = args.find((_, i) => args[i - 1] === '--repo');
-  if (!explicit && args.includes('--source')) return false;
   // The source the run itself resolves (sync/run.ts resolveCliSyncSource), in the same caller's shell.
   const { source_id: sourceId } = !explicit && repoPath && await resolveSourceForRepoPath(engine, repoPath) || await resolveSourceWithTier(engine, explicit);
   // An unnamed sync that only falls back to `default` keeps the CLI's own refusals.
@@ -163,8 +175,8 @@ async function hostsSync(engine: BrainEngine, args: string[]): Promise<boolean> 
   return true;
 }
 
-function hostRun(engine: BrainEngine, id: string, args: string[], client: { owner: string; brain: string | null; brainId: string; interactive: boolean }): void {
-  const run = new HostedRun(client.owner, client.brainId);
+function hostRun(engine: BrainEngine, id: string, args: string[], client: { owner: string; brain: string | null; brainId: string; interactive: boolean; pid: number }): void {
+  const run = new HostedRun(client.owner, client.brainId, isPidAlive(client.pid) ? client.pid : null);
   runs.set(id, run);
   let exitCode: number | null = null;
   const io: SyncRunIo = {
@@ -183,16 +195,19 @@ function hostRun(engine: BrainEngine, id: string, args: string[], client: { owne
   const cancel = async () => { run.controller.abort(new Error('SIGINT')); run.question?.answer(false); await run.settled; };
   const unregister = engine.registerBeforeDisconnect(cancel);
   const ticker = setInterval(() => {
-    if (++run.quietTicks < sourceSyncAbandon.ticks) return;
-    if (!run.done) { void cancel(); return; }
+    if (++run.quietTicks < sourceSyncAbandon.ticks && !run.orphaned) return;
+    if (!run.done && !run.begin) { void cancel(); return; }
+    if (run.begin) unregister();
     clearInterval(ticker);
     runs.delete(id);
   }, sourceSyncAbandon.tickMs);
   ticker.unref?.();
-  installOutputCapture();
-  run.settled = (async () => {
+  const work = async () => {
     let failure: SourceSyncFailure | undefined;
+    installOutputCapture();
     try {
+      // Stopped before it began: nothing ran.
+      if (run.controller.signal.aborted) throw new SyncRunExit(130);
       const { runSync } = await import('../../commands/sync.ts');
       await withOutputCapture(run, () => withHumanLineSink((line, stream) => run.push(stream, `${line}\n`),
         () => withAdmissionOrigin('interactive', () => runSync(engine, args, { io }))));
@@ -203,7 +218,9 @@ function hostRun(engine: BrainEngine, id: string, args: string[], client: { owne
     unregister();
     run.done = { exit_code: exitCode, ...(failure ? { failure } : {}) };
     run.wake();
-  })();
+  };
+  // The first poll runs in its own caller's shell; the work keeps the one its start named.
+  run.begin = AsyncResource.bind(() => { run.begin = undefined; run.settled = work(); });
 }
 
 function failureOf(error: unknown): SourceSyncFailure {

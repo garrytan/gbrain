@@ -82,6 +82,36 @@ test('a connector sync stops where Slack paces it, resumes, and reports busy, no
   } finally { fetchSpy.mockRestore(); }
 }), 180_000);
 
+test('a stop on a classic brain is no failure of the channel it interrupted, whatever its reason', async () => withEnv({ ...env, EXAMPLE_SLACK_TOKEN: slackTestToken() }, async () => {
+  const answer = slackFetch(slack);
+  const real = globalThis.fetch;
+  let stop: AbortController | undefined;
+  const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async (input: string, init: RequestInit) => {
+    if (!String(input).startsWith('https://slack.com/')) return real(input, init);
+    if (stop && String(input).includes('conversations.history')) return new Promise((_, reject) => {
+      init.signal!.addEventListener('abort', () => reject(init.signal!.reason));
+      stop!.abort(new Error('SIGINT'));
+    });
+    return answer(String(input), init);
+  }) as typeof fetch);
+  try {
+    for (const engine of engines) {
+      const id = 'owned-classic';
+      await source(engine, id, null, { kind: 'slack', s_channels: 'CGENERAL01', s_record: 'database', s_token_env: 'EXAMPLE_SLACK_TOKEN', federated: false });
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      try {
+        for (let i = 0; i < 3; i++) {
+          stop = new AbortController();
+          expect(await runOwnedSourceSync(engine, { sourceId: id, holder, signal: stop.signal })).toMatchObject({ outcome: 'stopped' });
+          expect(await lastSync(engine, id)).toBeNull();
+        }
+        stop = undefined;
+        expect(await runOwnedSourceSync(engine, { sourceId: id, holder })).toMatchObject({ outcome: 'synced', result: { added: 2 } });
+      } finally { await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'); }
+    }
+  } finally { fetchSpy.mockRestore(); }
+}), 120_000);
+
 test('a plain folder imports, then has nothing new', async () => withEnv(env, async () => {
   for (const engine of engines) {
     const { id, dir } = await boundSource(engine, {});
@@ -104,7 +134,7 @@ test('a hosted run needs a verified CLI caller, asks only through its CLI, and i
   const engine = engines.find(e => e.kind === 'pglite');
   if (!engine) return;
   await source(engine, 'owned-hosted', null, { kind: 'slack', s_channels: 'CGENERAL01', s_record: 'database', s_token_env: 'EXAMPLE_SLACK_TOKEN', federated: false });
-  const start = { action: 'start', run_id: randomUUID(), args: ['--source', 'owned-hosted', '--no-embed'], cwd: folder, env: {}, brain: null, brain_id: 'host', interactive: false };
+  const start = { action: 'start', run_id: randomUUID(), args: ['--source', 'owned-hosted', '--no-embed'], cwd: folder, env: {}, brain: null, brain_id: 'host', interactive: false, pid: process.pid };
   await expect(runSourceSyncAdministration(engine, start)).rejects.toMatchObject({ code: 'permission_denied' });
   await registerLocalWriter(engine, 'cli');
   const registration = await readLocalWriter(engine, 'cli');
@@ -118,7 +148,11 @@ test('a hosted run needs a verified CLI caller, asks only through its CLI, and i
   Object.assign(sourceSyncAbandon, { ticks: 8, tickMs: 250 });
   try {
     expect(await call({ ...start, args: [...start.args, '--all'] })).toEqual({ hosted: false });
-    expect(await call({ ...start, args: ['--source'] })).toEqual({ hosted: false });
+    // A scope flag that lost its value is the CLI's to refuse; dropped, it would sync another source or a whole folder.
+    for (const args of [['--source'], ['--repo'], ['--source', 'owned-hosted', '--src-subpath'], ['--source', 'owned-hosted', '--exclude', '--no-embed'], ['--source', 'owned-hosted', '--include-hidden', '']]) {
+      expect(await call({ ...start, args })).toEqual({ hosted: false });
+    }
+    await withEnv({ GBRAIN_SOURCE: undefined }, async () => expect(await call({ ...start, args: ['--repo'], env: { GBRAIN_SOURCE: 'owned-hosted' } })).toEqual({ hosted: false }));
     await expect(call({ ...start, args: [...start.args, '--dry-run'] })).rejects.toMatchObject({ code: 'invalid_params' });
     await expect(call({ ...start, env: { PATH: folder } })).rejects.toMatchObject({ code: 'invalid_params' });
     expect(await call(start)).toEqual({ hosted: true });
@@ -140,6 +174,49 @@ test('a hosted run needs a verified CLI caller, asks only through its CLI, and i
   } finally { Object.assign(sourceSyncAbandon, abandon); fetchSpy.mockRestore(); _uninstallOutputCaptureForTests(); }
 }), 60_000);
 
+test('a hosted run starts with its first poll, and ends when the process of its CLI is gone', async () => withEnv({ ...env, EXAMPLE_SLACK_TOKEN: slackTestToken() }, async () => {
+  const engine = engines.find(e => e.kind === 'pglite');
+  if (!engine) return;
+  await source(engine, 'owned-orphan', null, { kind: 'slack', s_channels: 'CGENERAL01', s_record: 'database', s_token_env: 'EXAMPLE_SLACK_TOKEN', federated: false });
+  const registration = await registerLocalWriter(engine, 'cli');
+  const call = (params: Record<string, unknown>) => withVerifiedLocalRegistration(engine, registration, () => runSourceSyncAdministration(engine, params));
+  const real = globalThis.fetch;
+  let reached = 0, aborted = false;
+  const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(((input: string, init: RequestInit) => String(input).startsWith('https://slack.com/')
+    ? (reached++, new Promise((_, reject) => init.signal!.addEventListener('abort', () => { aborted = true; reject(init.signal!.reason); })))
+    : real(input, init)) as typeof fetch);
+  const begin = async () => {
+    const cli = Bun.spawn([process.execPath, '-e', 'setInterval(() => {}, 1000)'], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
+    const run_id = randomUUID();
+    expect(await call({ action: 'start', run_id, args: ['--source', 'owned-orphan', '--no-embed'], cwd: folder, env: {}, brain: null, brain_id: 'host', interactive: false, pid: cli.pid })).toEqual({ hosted: true });
+    return { cli, run_id };
+  };
+  const poll = async (run_id: string) => await call({ action: 'poll', run_id, after: 0 }) as unknown as SourceSyncPoll;
+  try {
+    // Its start arrived and its process ended before it could poll, or its only poll arrived after that.
+    const late = await begin();
+    late.cli.kill('SIGKILL');
+    await late.cli.exited;
+    await poll(late.run_id).catch(() => undefined);
+    // Stopped between its start and its first poll.
+    const stopped = await begin();
+    await call({ action: 'stop', run_id: stopped.run_id });
+    expect((await poll(stopped.run_id)).done).toEqual({ exit_code: 130 });
+    stopped.cli.kill('SIGKILL');
+    await new Promise(r => setTimeout(r, 1_500));
+    expect(reached).toBe(0);
+    // Gone without a stop, long before a missing poll would tell.
+    const running = await begin();
+    for (const end = Date.now() + 20_000; !reached && Date.now() < end;) await poll(running.run_id);
+    expect(reached).toBeGreaterThan(0);
+    expect(aborted).toBe(false);
+    running.cli.kill('SIGKILL');
+    for (const end = Date.now() + 5_000; !aborted && Date.now() < end;) await new Promise(r => setTimeout(r, 50));
+    expect(aborted).toBe(true);
+    expect(await lastSync(engine, 'owned-orphan')).toBeNull();
+  } finally { fetchSpy.mockRestore(); _uninstallOutputCaptureForTests(); }
+}), 60_000);
+
 test("an over-floor embedding cost is asked on the CLI's terminal, and never spent without one", async () => withEnv(env, async () => {
   const engine = engines.find(e => e.kind === 'pglite');
   if (!engine) return;
@@ -152,7 +229,7 @@ test("an over-floor embedding cost is asked on the CLI's terminal, and never spe
   const hosted = async (interactive: boolean, yes: boolean) => {
     const run_id = randomUUID();
     let out = '', asked = 0;
-    expect(await call({ action: 'start', run_id, args: ['--source', id], cwd: folder, env: {}, brain: null, brain_id: 'host', interactive })).toEqual({ hosted: true });
+    expect(await call({ action: 'start', run_id, args: ['--source', id], cwd: folder, env: {}, brain: null, brain_id: 'host', interactive, pid: process.pid })).toEqual({ hosted: true });
     for (let after = 0; ;) {
       const poll = await call({ action: 'poll', run_id, after }) as unknown as SourceSyncPoll;
       out += poll.output.map(([, text]) => text).join('');

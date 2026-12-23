@@ -21,11 +21,13 @@
  * live on the CALLER's signals, and long-lived callers (the autopilot daemon
  * passes its daemon-lifetime shutdown signal into every cycle tick) would
  * otherwise accumulate one listener + captured controller per invocation.
+ *
+ * `reasonOf` rewrites the reason the combined signal aborts with.
  */
-export function anyAbortSignal(signals: AbortSignal[]): { signal: AbortSignal; dispose: () => void } {
+export function anyAbortSignal(signals: AbortSignal[], reasonOf: (reason: unknown) => unknown = reason => reason): { signal: AbortSignal; dispose: () => void } {
   const c = new AbortController();
   const cleanups: Array<() => void> = [];
-  const forward = (s: AbortSignal) => { if (!c.signal.aborted) c.abort(s.reason); };
+  const forward = (s: AbortSignal) => { if (!c.signal.aborted) c.abort(reasonOf(s.reason)); };
   for (const s of signals) {
     if (!s) continue;
     if (s.aborted) { forward(s); break; }

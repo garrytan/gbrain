@@ -125,7 +125,7 @@ beforeAll(async () => {
     writeFileSync(join(home, `plain-${twin}`, `note-${twin}.md`), '# Example note\n\nAn observation about acme-example.\n');
     await ok(['sources', 'add', `plain-${twin}`, '--path', join(home, `plain-${twin}`), '--force']);
   }
-  for (const id of ['chat-a', 'chat-b', 'chat-stop']) await ok(['sources', 'add', id, '--kind', 'slack', '--channels', 'CGENERAL01', '--token-env', 'EXAMPLE_SLACK_TOKEN']);
+  for (const id of ['chat-a', 'chat-b', 'chat-stop', 'chat-gone']) await ok(['sources', 'add', id, '--kind', 'slack', '--channels', 'CGENERAL01', '--token-env', 'EXAMPLE_SLACK_TOKEN']);
   await ok(['put', 'big', '--source', 'default'], page('type: note\ntitle: Big page'));
   await ok(['put', 'transcripts/big', '--source', 'default'], page('type: transcript\ntitle: Big transcript'));
   await ok(['put', 'dated', '--source', 'default'], page('type: note\ntitle: Dated page\nvalid_from: 2026-01-01'));
@@ -159,6 +159,10 @@ test('get and sync answer the same through a live serve, whose stdout stays JSON
     const served = await runSync(sync, 'b');
     expect({ sync: name(sync.args), ...comparable(served, 'b') }).toEqual({ sync: name(sync.args), ...comparable(direct.get(name(syncArgs(sync, 'a')))!, 'a') });
   }
+  // `sync --repo $UNSET` in a shell whose GBRAIN_SOURCE names a connector.
+  writeFileSync(slackLog, '');
+  const dangling = await finish(start(['sync', '--repo', '--json'], undefined, { GBRAIN_SOURCE: 'chat-b' }));
+  expect({ code: dangling.code, slack: readFileSync(slackLog, 'utf8') }).toEqual({ code: 2, slack: '' });
   for (const message of serveOut.split('\n').filter(Boolean)) expect(JSON.parse(message)).toMatchObject({ jsonrpc: '2.0' });
 }, 240_000);
 
@@ -170,7 +174,7 @@ test('a remote or stdio registration can neither start, poll, answer nor stop a 
   const stdio = JSON.parse(readFileSync(join(home, '.gbrain', 'persistence', `${brain_id}.stdio.json`), 'utf8'));
   for (const action of ['start', 'poll', 'answer', 'stop']) {
     await expect(requestPersistenceAdministration(socket, { version: 1, kind: 'administration', brain_id, operation: 'writer_source_sync', registration: { ...stdio, lane: 'cli' },
-      params: { action, run_id: crypto.randomUUID(), args: ['--source', 'plain-b'], cwd: home, env: {}, brain: null, brain_id: 'host', interactive: false, after: 0, yes: true } })).rejects.toMatchObject({ code: 'permission_denied' });
+      params: { action, run_id: crypto.randomUUID(), args: ['--source', 'plain-b'], cwd: home, env: {}, brain: null, brain_id: 'host', interactive: false, pid: process.pid, after: 0, yes: true } })).rejects.toMatchObject({ code: 'permission_denied' });
   }
 }, 60_000);
 
@@ -189,6 +193,18 @@ test('while a connector sync waits on its provider the serve answers; Ctrl-C and
     expect({ signal, code: (await ran).code }).toEqual({ signal, code });
     expect(Date.now() - sent).toBeLessThan(5_000);
   }
+  // An owner too busy to take the stop drops the run of a CLI that is gone, as soon as it is free again.
+  writeFileSync(slackLog, '');
+  const gone = start(['sync', '--source', 'chat-gone']);
+  await until(() => readFileSync(slackLog, 'utf8').includes('conversations.history'), 'the sync to reach Slack');
+  serve!.kill('SIGSTOP');
+  gone.kill('SIGTERM');
+  expect(await gone.exited).toBe(143);
+  writeFileSync(gate, '');
+  serve!.kill('SIGCONT');
+  await new Promise(r => setTimeout(r, 3_000));
+  const again = await cli(['sync', '--source', 'chat-gone']);
+  expect({ code: again.code, added: again.out.includes('+4 added'), err: again.code ? again.err : '' }).toEqual({ code: 0, added: true, err: '' });
   // The stopped run let go of the source, and the serve holds no run back: the next one starts and reaches Slack.
   await stopServe();
   expect(await lastSync('chat-stop')).toBeNull();
