@@ -626,15 +626,15 @@ for (const backend of testBackends()) {
           expect(await engine.executeRaw("SELECT 1 FROM pages WHERE id=$1 AND deleted_at IS NOT NULL", [made])).toHaveLength(1);
         }, 120_000);
 
-        for (const how of forms) test(`one of two with the same text that was moved gets its own page (${how})`, async () => {
+        for (const how of forms) for (const [kept, gone] of [['a', 'b'], ['b', 'a']] as const) test(`one of two with the same text that was moved gets its own page (${kept}, ${how})`, async () => {
           await sync(); mkdirSync(at('projects'));
           for (const name of ['a', 'b']) writeFileSync(at(`notes/${name}.md`), same);
           await sync({ workingTree: true });
-          await page2('notes/a', 'From a'); const b = await page2('notes/b', 'From b');
-          unlinkSync(at('notes/a.md')); renameSync(at('notes/b.md'), at('projects/b.md')); await sync(extra(how));
-          expect(await page('projects/b')).toBe(b);
-          expect(await timeline('projects/b')).toEqual(['From b']);
-          expect(await page('notes/a')).toBeUndefined();
+          await page2(`notes/${gone}`, 'From the removed one'); const made = await page2(`notes/${kept}`, 'From the moved one');
+          unlinkSync(at(`notes/${gone}.md`)); renameSync(at(`notes/${kept}.md`), at(`projects/${kept}.md`)); await sync(extra(how));
+          expect(await page(`projects/${kept}`)).toBe(made);
+          expect(await timeline(`projects/${kept}`)).toEqual(['From the moved one']);
+          expect(await page(`notes/${gone}`)).toBeUndefined();
         }, 120_000);
 
         for (const how of forms) test(`when two fit it both pages stay, and so does their history (${how})`, async () => {
