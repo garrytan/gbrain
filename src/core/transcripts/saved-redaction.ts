@@ -192,8 +192,11 @@ function storedSpans(text: string, stored: string, earlier: () => string | undef
       continue;
     }
     known ??= hiddenSpans(text, earlier() ?? '') ?? [];
-    // When all of it is hidden there too, but as more values, one was added.
-    if (!known.some(k => k.from <= from && to <= k.to && (to - from < k.to - k.from || k.marker.split(HIDDEN).length <= marker.split(HIDDEN).length))) return null;
+    // Hidden there as another number of values, it isn't the same text; only a part of it can be fewer.
+    if (!known.some(k => {
+      const more = k.marker.split(HIDDEN).length - 1 - values.length;
+      return k.from <= from && to <= k.to && (more === 0 || (more > 0 && to - from < k.to - k.from));
+    })) return null;
     if (values.every(value => value === null)) kept.push({ from, to, marker });
     let at = from;
     for (const [i, value] of values.entries()) {
@@ -228,16 +231,20 @@ function grownSpans(text: string, stored: string, earlier: () => string, origina
 
 /** `text` with `spans` hidden, and whatever they leave of `more`. */
 function hide(text: string, spans: Span[], more: Span[]): string {
-  let out = '';
-  let at = 0;
+  const outer = (of: Span[]) => {
+    let at = 0;
+    return of.sort((a, b) => a.from - b.from || b.to - a.to).filter(s => s.from >= at && (at = s.to));
+  };
+  const kept = outer([...spans]);
   const others = more.flatMap(m => {
-    const within = spans.filter(s => s.from < m.to && m.from < s.to).sort((a, b) => a.from - b.from);
+    const within = kept.filter(s => s.from < m.to && m.from < s.to);
     const markers = m.marker.match(MARKER) ?? [];
     if (!within.length) return [m];
     return [...within, null].map((s, i) => ({ from: i ? within[i - 1]!.to : m.from, to: s ? s.from : m.to, marker: markers.at(i ? -1 : 0)! })).filter(gap => gap.from < gap.to);
   });
-  for (const { from, to, marker } of [...spans, ...others].sort((a, b) => a.from - b.from || b.to - a.to)) {
-    if (from < at) continue;
+  let out = '';
+  let at = 0;
+  for (const { from, to, marker } of outer([...kept, ...others])) {
     out += text.slice(at, from) + marker;
     at = to;
   }
@@ -247,25 +254,15 @@ function hide(text: string, spans: Span[], more: Span[]): string {
 /** A stored speaker with its markers as they were before speakerLabel took their colon. */
 const storedSpeaker = (label: string) => label.replace(/<REDACTED ([^<>]+)>/g, (_, rule: string) => `<REDACTED:${rule.replaceAll(' ', ':')}>`);
 
-/** Takes the block that holds `text`, or the run of pieces of a message too long for one page, out of `blocks`. `follows`: the block the message before took. */
-function takeBlock(blocks: SavedBlock[], follows: SavedBlock | undefined, label: string, text: string, earlier: () => string, original: SavedText['original']): { spans: Span[]; speaker: string; block?: SavedBlock } | null {
-  const spoken = (block: SavedBlock) => hiddenSpans(label, storedSpeaker(block.speaker)) !== null;
-  const single = [...blocks.filter(block => block.of && block.of === follows), ...blocks.filter(block => !block.of)];
-  for (const named of [true, false]) {
-    for (const block of single) {
-      const spans = named && !spoken(block) ? null : storedSpans(text, block.text.trimEnd(), earlier, original);
-      if (!spans) continue;
-      blocks.splice(blocks.indexOf(block), 1);
-      return { spans, speaker: storedSpeaker(block.speaker), block };
-    }
-  }
-  if (blocks.length < 2) return null;
+/** The blocks that `text` starts with, and runs of them that are pieces of one message too long for a page, joined as they were in it. */
+function* startsOf(blocks: SavedBlock[], label: string, text: string): Generator<{ run: SavedBlock[]; joined: string }> {
   const gaps = [...new Set(['\n', '', ...text.match(/\s+/g) ?? []])];
   for (const pieces of [blocks.filter(block => !block.of), blocks]) {
     for (const [from, first] of pieces.entries()) {
-      const run = [first];
+      let run = [first];
       let joined = first.text.trimEnd();
-      if (!spoken(first) || !hiddenSpans(text, joined, true)) continue;
+      if (!hiddenSpans(label, storedSpeaker(first.speaker)) || !hiddenSpans(text, joined, true)) continue;
+      if (!first.of) yield { run, joined };
       for (const block of pieces.slice(from + 1)) {
         // A page's last piece lost the white space it ended with.
         const end = joined.length + hiddenSpans(text, joined, true)!.reduce((n, span) => n + span.to - span.from - span.marker.length, 0);
@@ -274,13 +271,33 @@ function takeBlock(blocks: SavedBlock[], follows: SavedBlock | undefined, label:
         const longer = seams.map(gap => (joined + gap + block.text).trimEnd()).find(read => hiddenSpans(text, read, true));
         if (longer === undefined) { if (block.of) continue; break; }
         joined = longer;
-        run.push(block);
-        const spans = storedSpans(text, joined, earlier, original);
-        if (!spans) continue;
-        for (const piece of run) blocks.splice(blocks.indexOf(piece), 1);
-        return { spans, speaker: storedSpeaker(first.speaker) };
+        run = [...run, block];
+        yield { run, joined };
       }
     }
+  }
+}
+
+/** Takes the block that holds `text`, or the run of pieces of a message too long for one page, out of `blocks`. `follows`: the block the message before took. */
+function takeBlock(blocks: SavedBlock[], follows: SavedBlock | undefined, label: string, text: string, earlier: () => string, original: SavedText['original']): { spans: Span[]; speaker: string; block?: SavedBlock } | null {
+  const spoken = (block: SavedBlock) => hiddenSpans(label, storedSpeaker(block.speaker)) !== null;
+  const single = [...blocks.filter(block => block.of && block.of === follows), ...blocks.filter(block => !block.of)];
+  for (const named of [true, false]) {
+    for (const block of single) {
+      // Under another speaker, a block that shows nothing but markers without ids says nothing about whose it is.
+      if (named ? !spoken(block) : !block.text.replace(MARKER, marker => storeId(marker) ?? '').trim()) continue;
+      const spans = storedSpans(text, block.text.trimEnd(), earlier, original);
+      if (!spans) continue;
+      blocks.splice(blocks.indexOf(block), 1);
+      return { spans, speaker: storedSpeaker(block.speaker), block };
+    }
+  }
+  if (blocks.length < 2) return null;
+  for (const { run, joined } of startsOf(blocks, label, text)) {
+    const spans = run.length > 1 ? storedSpans(text, joined, earlier, original) : null;
+    if (!spans) continue;
+    for (const piece of run) blocks.splice(blocks.indexOf(piece), 1);
+    return { spans, speaker: storedSpeaker(run[0]!.speaker) };
   }
   return null;
 }
@@ -354,35 +371,51 @@ export function keepHidden(session: ParsedSession, saves: RedactedSession, earli
   /** The speaker of message `i`, whose stored block names `stored`; undefined when that hides nothing. */
   const spoken = (i: number, stored: string) => (stored.includes(HIDDEN)
     ? keepHiddenField(label(given, i), label({ ...saves.session, messages }, i), stored, () => label(earlier().session, i), saved.original) : undefined);
-  const missing: number[] = [];
+  /** What each message takes from the page; `missing`: those that take no whole block. */
+  const taken = new Map<number, Span[]>();
+  const missing = new Set<number>();
+  const unread = (i: number) => saved.minutes.get(minuteOf.get(i)!) ?? [];
   let follows: SavedBlock | undefined;
   for (const i of held) {
     if (added(i)) { follows = undefined; continue; }
-    const { text, rest, before, now } = texts(i);
-    const block = takeBlock(saved.minutes.get(minuteOf.get(i)!) ?? [], follows, label(given, i), text, before, saved.original);
+    const { text, before } = texts(i);
+    const block = takeBlock(unread(i), follows, label(given, i), text, before, saved.original);
     follows = block?.block;
-    if (block) set(i, block.spans.length ? hide(text, block.spans, now()) + rest : null, spoken(i, block.speaker));
-    else missing.push(i);
+    taken.set(i, block?.spans ?? []);
+    if (block) set(i, null, spoken(i, block.speaker));
+    else missing.add(i);
   }
   for (const i of missing) {
-    const unread = saved.minutes.get(minuteOf.get(i)!) ?? [];
-    const minute = unread.filter(block => !block.of);
-    const { text, rest, before, now } = texts(i);
-    let grown: Span[] | undefined;
-    const shorter = minute.find(block => hiddenSpans(label(given, i), storedSpeaker(block.speaker)) && (grown = grownSpans(text, block.text.trimEnd(), before, saved.original)?.spans));
-    if (shorter) {
-      unread.splice(unread.indexOf(shorter), 1);
-      set(i, hide(text, grown!, now()) + rest, spoken(i, storedSpeaker(shorter.speaker)));
-      continue;
+    const { text, before } = texts(i);
+    let grown: { spans: Span[]; end: number; run: SavedBlock[] } | undefined;
+    for (const { run, joined } of startsOf(unread(i), label(given, i), text)) {
+      const start = grownSpans(text, joined, before, saved.original);
+      if (start && start.end > (grown?.end ?? 0)) grown = { ...start, run };
     }
-    const values = (of: string, own: Span[], here: string[]) => [...storedValues(of, here.join('\n'), saved.original),
-      ...(own.length ? storedValues(of, saved.markers, saved.original).filter(v => own.some(s => s.from < v.to && v.from < s.to)) : [])];
+    if (!grown) continue;
+    for (const piece of grown.run) unread(i).splice(unread(i).indexOf(piece), 1);
+    taken.set(i, grown.spans);
+    set(i, null, spoken(i, storedSpeaker(grown.run[0]!.speaker)));
+  }
+  // A value that a block no message took holds with an id keeps it: anywhere in a text that changed, elsewhere only where
+  // a marker without an id would hide it, because that marker was another message's.
+  for (const [i, spans] of taken) {
+    const { text, rest, now } = texts(i);
     const own = now();
-    const known = values(text, own, minute.map(block => block.text));
-    const name = label(given, i);
-    const ownName = hiddenSpans(name, label({ ...saves.session, messages }, i)) ?? [];
-    const names = values(name, ownName, minute.map(block => storedSpeaker(block.speaker)));
-    set(i, known.length ? hide(text, known, own) + rest : null, names.length ? hide(name, names, ownName) : undefined);
+    const left = unread(i).filter(block => !block.of);
+    const values = (of: string, hidden: Span[], here: string[]) => [...storedValues(of, here.join('\n'), saved.original),
+      ...(hidden.length ? storedValues(of, saved.markers, saved.original).filter(v => hidden.some(s => s.from < v.to && v.from < s.to)) : [])];
+    const within = (v: Span, s: Span) => !storeId(s.marker) && s.from <= v.from && v.to <= s.to;
+    const known = missing.has(i) ? values(text, own, left.map(block => block.text)) : storedValues(text, left.map(block => block.text).join('\n'), saved.original).filter(v => spans.some(s => within(v, s)));
+    const hidden = [...spans.filter(s => !known.some(v => within(v, s))), ...known];
+    let speaker: string | undefined;
+    if (missing.has(i) && !spans.length) {
+      const name = label(given, i);
+      const ownName = hiddenSpans(name, label({ ...saves.session, messages }, i)) ?? [];
+      const names = values(name, ownName, left.map(block => storedSpeaker(block.speaker)));
+      if (names.length) speaker = hide(name, names, ownName);
+    }
+    set(i, hidden.length ? hide(text, hidden, own) + rest : null, speaker);
   }
   const meta = { ...saves.session.meta };
   const hiddenTitles = saved.titles.map(stored => stored.replace(/ \(part \d+\)$/, '')).filter(stored => stored.includes(HIDDEN) || (stored.endsWith('…') && CUT_MARKER.test(stored)));

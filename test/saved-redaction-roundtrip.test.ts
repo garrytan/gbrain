@@ -28,7 +28,7 @@ test('a page that hides values reads the same when its chat is saved again, and 
     let at = Date.UTC(2026, 9, 1, 10);
     const startedAt = new Date(at).toISOString();
     const message = (step: number, dated = true): ParsedSession['messages'][number] => ({
-      role: below(2) ? 'user' : 'assistant', timestamp: new Date(at += step).toISOString(), ...(dated ? {} : { timestamp: undefined }),
+      role: below(2) ? 'user' : 'assistant', timestamp: new Date(at += step).toISOString(), ...(dated ? {} : { timestamp: '' }),
       ...(below(4) ? {} : { speaker: below(2) ? 'alice-example' : `bob ${KEY}` }),
       text: Array.from({ length: 1 + below(4) }, () => TEXTS[below(TEXTS.length)]!).join(below(2) ? '\n' : ' '),
     });
@@ -177,7 +177,7 @@ test('a title or metadata value that ends in an ellipsis keeps every word added 
 
 test('an undated opening message of an archived day keeps its store id, and so does a moved one while the setting is on', () => {
   const patterns = loadImportRedactionPatterns('/nonexistent');
-  const session: ParsedSession = { meta: { harness: 'codex', sessionId: 'chat', startedAt: '2026-10-01T09:00:00.000Z' }, messages: [{ role: 'user', timestamp: undefined, text: `deploy ${KEY}` }, { role: 'assistant', timestamp: '2026-10-01T10:00:00.000Z', text: 'done' }] };
+  const session: ParsedSession = { meta: { harness: 'codex', sessionId: 'chat', startedAt: '2026-10-01T09:00:00.000Z' }, messages: [{ role: 'user', timestamp: '', text: `deploy ${KEY}` }, { role: 'assistant', timestamp: '2026-10-01T10:00:00.000Z', text: 'done' }] };
   const at = Date.UTC(2026, 9, 1, 10);
   const again = (minute: number, on: boolean) => keepHidden(session, redactSession(session, on ? { patterns } : { patterns: [], credentials: false }), () => redactSession(session, { patterns, labeledEcho: true }),
     { titles: [], markers: MARKER, minutes: new Map([[minute, [{ at: minute, speaker: 'User', text: `deploy ${MARKER}` }]]]), original: () => KEY, cronJob: null }, [0, 1]).session.messages[0]!.text;
@@ -206,16 +206,47 @@ test('a stored value beside one without an id keeps every character that was add
   expect(again(`mail ${KEY}${value}`, true)).toEqual(all(`mail <REDACTED:user-pattern>${marker}`));
 });
 
-test('whatever is edited at its source, putting the stored originals back gives the text as it is there now', async () => {
+test('a message split over pages keeps the store id of every piece when it grows or changes at its source', async () => {
+  const patterns = loadImportRedactionPatterns('/nonexistent');
+  const other = ['AKIA', 'QRSTUVWXYZABCDEF'].join('');
+  const filler = 'the staging host takes this one '.repeat(17);
+  const again = async (edit: (text: string) => string, on = false) => {
+    const chat = (text: string): ParsedSession => ({ meta: { harness: 'openclaw', sessionId: 'chat', startedAt: '2026-10-01T10:00:00.000Z' }, messages: [{ role: 'user', timestamp: '2026-10-01T10:00:00.000Z', text }] });
+    const text = `deploy ${other} ${filler}\n${filler}then ${KEY} ok`;
+    const stored = renderSessionParts({ session: chat(text.replace(other, '<REDACTED:aws_access_key>').replace(KEY, MARKER)), redactionCount: 2 }, { sourcePath: '', layout: 'split', partTargetBytes: 650 }).parts.map(p => p.body);
+    expect(stored.map(body => [body.includes('<REDACTED:aws_access_key>'), body.includes(MARKER)])).toEqual([[true, false], [false, true]]);
+    const read = await readSavedText({ executeRaw: async (sql: string) => sql.includes('secret_store') ? [] : stored.map((body, id) => ({ id, title: 'about work', body, segmented: false, cron_job: null, hides: true })) } as unknown as BrainEngine, 'default', 'chat');
+    const session = chat(edit(text));
+    return keepHidden(session, redactSession(session, on ? { patterns } : { patterns: [], credentials: false }), () => redactSession(session, { patterns, labeledEcho: true }), { ...read!, original: () => KEY }).session.messages[0]!.text;
+  };
+  const kept = `deploy <REDACTED:aws_access_key> ${filler}\n${filler}then ${MARKER} ok`;
+  for (const on of [false, true]) {
+    expect(await again(text => `${text} and more`, on)).toBe(`${kept} and more`);
+    expect(await again(text => text.replace('then', 'but then'), on)).toBe(kept.replace('then', 'but then'));
+  }
+});
+
+test('with the setting on, a hidden value that holds two stored ones, one inside the other, stays hidden to its end', () => {
+  const patterns = loadImportRedactionPatterns('/nonexistent');
+  const inner = 'cD4wZ8eF5vQ7';
+  const outer = `aB3xY9${inner}gH6uR2iJ7tS1kL8p`;
+  const ids = new Map([['ss_00000000000a', outer], ['ss_00000000000b', inner]]);
+  const session: ParsedSession = { meta: { harness: 'openclaw', sessionId: 'chat', startedAt: '2026-10-01T10:00:00.000Z' }, messages: [{ role: 'user', timestamp: '2026-10-01T10:00:00.000Z', text: `Authorization: Bearer ${outer}ZZZZZZ999999` }] };
+  const at = Date.UTC(2026, 9, 1, 10);
+  const saved = { titles: [], markers: '', minutes: new Map([[at, [{ at, speaker: 'User', text: 'one <REDACTED:bearer:ss_00000000000a> two <REDACTED:bearer:ss_00000000000b>' }]]]), original: (id: string) => ids.get(id)!, cronJob: null };
+  expect(keepHidden(session, redactSession(session, { patterns }), () => redactSession(session, { patterns, labeledEcho: true }), saved).session.messages[0]!.text).toBe('Authorization: Bearer <REDACTED:bearer:ss_00000000000a><REDACTED:bearer>');
+});
+
+test('whatever is edited at its source, putting the stored originals back gives the text as it is there now, and every stored value still in it keeps its id', async () => {
   let seed = 3;
   const below = (n: number) => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) >>> 12) % n;
   const pick = <T,>(of: readonly T[]) => of[below(of.length)]!;
   const patterns = loadImportRedactionPatterns('/nonexistent');
   const originals = new Map([[KEY, 'ss_00000000000a'], [PASSWORD, 'ss_00000000000b'], ['alice@example.com', 'ss_00000000000c'], [PEM, 'ss_00000000000d']]);
   const values = new Map([...originals].map(([value, id]) => [id, value]));
-  const words = ['deploy', 'now', 'password:', ' ', '\n', '', 'x', 'munity', '1', '…', '**bold**', 'bob@example.com', ['AKIA', 'QRSTUVWXYZABCDEF'].join(''), 'z'.repeat(300), ...originals.keys(), ...originals.keys()];
+  const words = ['deploy', 'now', 'password:', ' ', '\n', '', 'x', 'munity', '1', '…', '**bold**', 'bob@example.com', ['AKIA', 'QRSTUVWXYZABCDEF'].join(''), 'z'.repeat(300), 'long text '.repeat(40), 'long text '.repeat(40), ...originals.keys(), ...originals.keys()];
   const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const lost: string[] = [];
+  const lost: string[] = [], unmarked: string[] = [];
   let changed = 0;
   for (let run = 0; run < 1200; run++) {
     let at = Date.UTC(2026, 9, 1, 10);
@@ -235,13 +266,16 @@ test('whatever is edited at its source, putting the stored originals back gives 
       const from = below(given.length + 1);
       return pick([given, given, `${given}${pick(words)}`, `${pick(words)}${given}`, `${given.slice(0, from)}${pick(words)}${given.slice(from)}`, given.slice(0, from) + given.slice(from + 1 + below(20)), given.replaceAll(pick([...originals.keys()]), pick(words))]);
     };
-    const messages = session.messages.map(m => ({ ...m, text: edit(m.text), ...(m.speaker ? { speaker: edit(m.speaker) || 'x' } : {}) }));
+    const was = new Map<ParsedSession['messages'][number], string>();
+    const messages: ParsedSession['messages'] = session.messages.map(m => ({ ...m, text: edit(m.text), ...(m.speaker ? { speaker: edit(m.speaker) || 'x' } : {}) }));
+    messages.forEach((m, i) => was.set(m, saved.session.messages[i]!.text));
     if (!below(4)) messages.splice(below(messages.length), 1);
     if (!below(3) || !messages.length) messages.splice(below(messages.length + 1), 0, { ...message(), timestamp: (messages[0] ?? session.messages[0]!).timestamp });
     const edited: ParsedSession = { meta: { ...session.meta, title: edit(session.meta.title!) || 'x', raw: { cwd: edit(session.meta.raw!.cwd as string) } }, messages };
     changed++;
     const original = (id: string) => values.get(id) ?? null;
-    const now = redactSession(edited, { patterns: [], credentials: false });
+    const plain = redactSession(edited, { patterns: [], credentials: false });
+    const now = run % 2 ? redactSession(edited, { patterns }) : plain;
     const earlier = () => redactSession(edited, { patterns, labeledEcho: true });
     const kept = keepHidden(edited, now, earlier, { ...found, original });
     const raw = keepHiddenRaw(edited, now.session.meta.raw!, earlier, saved.session.meta.raw!, original).cwd as string;
@@ -250,13 +284,17 @@ test('whatever is edited at its source, putting the stored originals back gives 
       const parts = b.split(/(<REDACTED:[^<>\s]+>)/).map((part, i) => i % 2 === 0 ? literal(part) : (original(/ss_[0-9a-f]{12}/.exec(part)?.[0] ?? '') ?? '') ? literal(neutralizeOutsideText(original(/ss_[0-9a-f]{12}/.exec(part)![0])!)) : '[^]+?');
       if (!new RegExp(`^${parts.join('')}$`).test(a)) lost.push(`chat ${run} ${what}: ${JSON.stringify(a)} is now ${JSON.stringify(b)}`);
     };
-    check('title', now.session.meta.title!, kept.session.meta.title!);
+    check('title', plain.session.meta.title!, kept.session.meta.title!);
     check('cwd', edited.meta.raw!.cwd as string, raw);
     for (const [i, m] of edited.messages.entries()) {
       check(`message ${i}`, m.text, kept.session.messages[i]!.text);
-      if (m.speaker) check(`speaker ${i}`, speakerLabel(now.session.messages[i]!), speakerLabel(kept.session.messages[i]!));
+      const count = (messages: ParsedSession['messages'], id: string) => messages.map(message => message.text).join('').split(id).length;
+      // Another message of the minute may have taken the marker, when it now reads like the value.
+      for (const [value, id] of originals) if (was.get(m)?.includes(id) && m.text.includes(value) && !kept.session.messages[i]!.text.includes(id) && count(kept.session.messages, id) < count(saved.session.messages, id)) unmarked.push(`chat ${run} message ${i} lost ${id}`);
+      if (m.speaker) check(`speaker ${i}`, speakerLabel(plain.session.messages[i]!), speakerLabel(kept.session.messages[i]!));
     }
   }
   expect(changed).toBeGreaterThan(1000);
   expect(lost).toEqual([]);
+  expect(unmarked).toEqual([]);
 });
