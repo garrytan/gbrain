@@ -107,18 +107,18 @@ export async function policySetup(engine: BrainEngine, o: PolicySetupOptions): P
   else steps.push({ step: 'policy', state: 'pending', detail: `the owner policy is ${owner.state}, so agents get ask-first answers until the owner fixes it`, ...(stateFix(owner)?.argv ? { next: stateFix(owner)!.argv! } : {}) });
 
   // 2. enforcement: the one code.
-  let wrote = false;
+  const said = o.harness === 'openclaw' ? null : inspectPolicyHook(o.harness, o.paths);
   const before = await readEnforcement(engine);
   if (before.mode === 'enforced' && !before.unverified) steps.push({ step: 'enforcement', state: 'kept', detail: 'already enforced' });
   else if (o.dryRun) steps.push({ step: 'enforcement', state: 'planned', detail: `${before.mode} → enforced` });
   else try {
-    const { hooks } = await setEnforcement(engine, 'enforced', { probe: o.probe });
-    wrote = hooks.some(h => h.harness === o.harness && h.state === 'updated');
+    await setEnforcement(engine, 'enforced', { probe: o.probe });
     steps.push({ step: 'enforcement', state: 'done', detail: `${before.mode} → enforced` });
   } catch (e) { fail('enforcement', e, confirmNext(e) ?? ['gbrain', 'policy', 'enforce', 'enforced']); }
 
   // 3. hooks, after the code: only a brain the owner enforced may take over a hook that is enforced for another one
   let hookState: 'active' | 'restart' | 'needs_retrust' | 'missing' = 'missing';
+  let wrote = false;
   if (o.harness === 'openclaw') {
     let version: number | null = null;
     const need = (await import('../core/setup/openclaw-skill-plugin-code.ts')).OPENCLAW_SKILL_PLUGIN_CODE_VERSION;
@@ -132,7 +132,7 @@ export async function policySetup(engine: BrainEngine, o: PolicySetupOptions): P
     const out = syncPolicyHook({ harness: o.harness, enforcement: await policyHookEnforcement(engine), gbrainBin: o.gbrainBin, ...(o.gbrainHome ? { gbrainHome: o.gbrainHome } : {}), ...(o.paths ? { paths: o.paths } : {}), dryRun: o.dryRun, rerun: argvOf(o).join(' ') });
     if (out.action === 'print') { diagnostic ??= out.detail; steps.push({ step: 'hooks', state: 'failed', detail: out.detail, ...(out.next ? { next: out.next.split(' ') } : {}) }); }
     else steps.push({ step: 'hooks', state: o.dryRun ? 'planned' : out.action === 'keep' ? 'kept' : 'done', detail: out.detail });
-    wrote ||= out.restart;
+    wrote = out.restart;
   }
 
   // 4. served
@@ -159,6 +159,8 @@ export async function policySetup(engine: BrainEngine, o: PolicySetupOptions): P
     }
     if (o.harness !== 'openclaw') {
       const seen = inspectPolicyHook(o.harness, o.paths);
+      // Turning enforcement on writes the hook too, also when it fails afterwards.
+      wrote ||= seen.mark !== said?.mark || seen.brain !== said?.brain;
       const failed = steps.some(s => s.step === 'hooks' && s.state === 'failed');
       hookState = seen.state === 'needs_retrust' ? 'needs_retrust' : seen.state === 'active' && seen.mark === 'enforced' && !failed ? (wrote ? 'restart' : 'active') : 'missing';
       if (seen.state === 'needs_retrust') steps.push({ step: 'hooks', state: 'pending', detail: seen.detail });

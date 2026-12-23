@@ -740,7 +740,7 @@ describe('setup, enforce and doctor (PGLite)', () => {
     });
   });
 
-  for (const mode of ['enforced', 'advisory'] as const) for (const lost of ['the saved send rules cannot be copied or dropped', 'the database connection drops right after the change is saved'] as const) test(`an enforcement change to ${mode} reaches the hooks although ${lost}`, async () => {
+  for (const mode of ['enforced', 'advisory'] as const) for (const lost of ['the saved send rules cannot be copied or dropped', 'the database connection drops right after the change is saved'] as const) test(`an enforcement change to ${mode} ${mode === 'advisory' && lost.startsWith('the database') ? 'leaves the hooks enforced until the brain confirms it, when' : 'reaches the hooks although'} ${lost}`, async () => {
     const r = root();
     await setEnforcement(engine, mode === 'enforced' ? 'advisory' : 'enforced', { probe: owner });
     const { brain } = await policyHookEnforcement(engine);
@@ -760,7 +760,51 @@ describe('setup, enforce and doctor (PGLite)', () => {
       for (const harness of HARNESSES) syncPolicyHook({ harness, enforcement: says(mode !== 'enforced', brain), gbrainBin: '/usr/local/bin/gbrain', rerun: 'x' });
       await expect(setEnforcement(broken, mode, { probe: owner })).rejects.toThrow(/connection lost|could not be read/);
       expect((await policyHookEnforcement(engine)).enforced).toBe(mode === 'enforced');
+      for (const harness of HARNESSES) expect(inspectPolicyHook(harness)).toMatchObject({ state: 'active', mark: mode === 'enforced' || dropped ? 'enforced' : 'not_enforced', brain });
+      expect((await setEnforcement(engine, mode, { probe: owner })).status).toBe('unchanged');
       for (const harness of HARNESSES) expect(inspectPolicyHook(harness)).toMatchObject({ state: 'active', mark: mode === 'enforced' ? 'enforced' : 'not_enforced', brain });
+    });
+  });
+
+  test('turning enforcement off, held up while the owner turns it on again, never lowers the hooks once the connection is gone', async () => {
+    const r = root();
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    const { brain } = await policyHookEnforcement(engine);
+    let gone = false;
+    const late = new Proxy(engine, { get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== 'function') return value;
+      return async (...args: unknown[]) => {
+        if (gone) throw new Error('connection lost');
+        const result = await value.apply(target, args);
+        if (key === 'setConfig') { await setEnforcement(engine, 'enforced', { probe: owner }); gone = true; }
+        return result;
+      };
+    } }) as unknown as BrainEngine;
+    await withEnv({ GBRAIN_HOME: r, CLAUDE_CONFIG_DIR: join(r, 'claude'), CODEX_HOME: join(r, 'codex') }, async () => {
+      for (const harness of HARNESSES) syncPolicyHook({ harness, enforcement: says(true, brain), gbrainBin: '/usr/local/bin/gbrain', rerun: 'x' });
+      await expect(setEnforcement(late, 'advisory', { probe: owner })).rejects.toThrow('connection lost');
+      expect((await policyHookEnforcement(engine)).enforced).toBe(true);
+      for (const harness of HARNESSES) expect(inspectPolicyHook(harness)).toMatchObject({ state: 'active', mark: 'enforced', brain });
+    });
+  });
+
+  for (const harness of HARNESSES) test(`${harness}: setup asks for a new session although the saved send rules could not be copied after it changed the hook`, async () => {
+    const r = root();
+    await setEnforcement(engine, 'advisory', { probe: owner });
+    await withEnv({ GBRAIN_HOME: r, CLAUDE_CONFIG_DIR: join(r, 'claude'), CODEX_HOME: join(r, 'codex') }, async () => {
+      const setup = (at: BrainEngine) => policySetup(at, { harness, gbrainBin: '/usr/local/bin/gbrain', probe: owner });
+      expect((await setup(engine)).protection).toBe('restart');
+      expect((await setup(engine)).protection).toBe('active');
+      await setEnforcement(engine, 'advisory', { probe: owner });
+      expect(inspectPolicyHook(harness).mark).toBe('not_enforced');
+      const broken = new Proxy(engine, { get(target, key) {
+        if (key === 'getConfig') return async (name: string) => { if (name === CORRECTION_MODE_CONFIG_KEY) throw new Error('connection lost'); return target.getConfig(name); };
+        const value = Reflect.get(target, key, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      } }) as unknown as BrainEngine;
+      expect(await setup(broken)).toMatchObject({ enforcement: 'enforced', protection: 'restart', next: ['gbrain', 'policy', 'setup', '--harness', harness] });
+      expect(inspectPolicyHook(harness).mark).toBe('enforced');
     });
   });
 

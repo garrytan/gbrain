@@ -96,8 +96,9 @@ export async function setEnforcement(engine: BrainEngine, mode: EnforcementMode,
   if (proof.digest !== digest || proof.method === 'narrowing_only') throw confirmRequiredError(argv, { reason: 'declined' }, '', OWNER_SESSION_ENFORCE_ROUTE);
   const brain = await readBrainRef(engine);
   await withOwnerProof(proof, () => engine.setConfig(POLICY_ENFORCEMENT_KEY, JSON.stringify({ mode, proof } satisfies StoredEnforcement)));
-  // Before anything else that can fail, and without asking the brain again: the hooks have to say what is saved now.
-  const hooks = await reconcilePolicyHooks(engine, { saved: { enforced: mode === 'enforced', proven: true, brain }, confirmed: was === 'enforced' });
+  // Before anything else that can fail. Turning it on goes into the hooks without asking the brain again; turning it off needs
+  // the brain to still say so, or a late or cut-off request could take away what the owner turned on again meanwhile.
+  const hooks = await reconcilePolicyHooks(engine, { ...(mode === 'enforced' ? { saved: { enforced: true, proven: true, brain } } : {}), confirmed: was === 'enforced' });
   const saved = await import('./saved-rules.ts');
   await (mode === 'enforced' ? saved.holdSavedRules(engine) : saved.dropSavedRuleCopies(engine));
   return { status: 'changed', mode, was, hooks };
