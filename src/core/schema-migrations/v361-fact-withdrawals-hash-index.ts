@@ -15,8 +15,8 @@ import { buildIndexesOnlineOrStop } from './helpers.ts';
 //
 // #13271: withdrawing a fact without an entity searched every chunk and page body of the source for the claim. The two
 // further indexes hold what decides whether a chunk or a page can carry one, so the search reads those alone.
-export const v360: Migration = {
-  version: 360,
+export const v361: Migration = {
+  version: 361,
   name: 'fact_withdrawals_hash_index',
   idempotent: true,
   transaction: false,
