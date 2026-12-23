@@ -207,7 +207,7 @@ work behind exits 0, so scripts should also check `results[].complete`.
 | `contextual-mode` | `contextual_retrieval_coverage` (pages with no recorded mode) | Stamps the contextual retrieval mode on markdown pages imported without one (for example by a large `--no-embed` sync, or by a connector source on an older gbrain), exactly as a fresh import of the page would: the page, source and brain settings decide, and the per-chunk synopsis tier lands at the free title tier. It rebuilds projections only: no page write, no new page version and no request ID. A page whose stored vectors already match the stamped convention keeps them and queues no re-embedding; a page whose embedding input changes has only those vectors cleared and is re-embedded once, unless you pass `--no-embed`. | `unsealed_projection`: pages whose chunks lag their text; `gbrain embed --stale` or `safe-chunks` seals them first, and the next run stamps them. `embed_skip`: pages marked to skip embedding keep their stored vectors and are not stamped. |
 | `file-drift` | `maintenance_write_drift` | Explicit-only, preview-bound. Resolves pages whose canonical file differs from the database copy (`source_changed` / `file_database_drift`) through canonical reconciliation, preferring the file or the database copy within reconcile's protections. `--all-drifted` refuses mixed drift classes unless `--class` keeps one; `--only`/`--skip` narrow by canonical file path glob. Opt-in `storage.keep_db` lets the owner host's resident consumer resolve drift under declared prefixes with the database copy. A page whose file is gone from the last commit: `--prefer database` recreates the file, `--prefer file` soft-deletes the page ([deleted canonical files](#deleted-canonical-files)). See [file drift](#file-drift). | Protected metadata, the tag union and protected takes or private fact rows, listed per page as `exceptions`; pages changed after the preview (`changed_since_preview`). |
 | `ghost-pages` | `ghost_pages` | Explicit-only, preview-bound, destructive consent. Soft-deletes live pages whose canonical file is missing on the owner host (ghost pages: every write refuses `canonical_file_missing` and no sync can import a file that is not there), through `delete_page` bound to the previewed owner, path and revision. `--apply --expect <hash> --yes`. See [ghost pages](#ghost-pages). | Declared db_only and never-filed derived pages (never listed); ghosts whose file no commit deleted (`ghost_never_committed`, `ghost_worktree_only`, `ghost_history_unknown`), that were written after their file (`database_ahead_of_file`, with move evidence) or whose file moved to a live page (`moved_to`) or may have moved (`move_unproven`), listed apart with their restore or fold routes; a page whose file came back before the apply (`file_restored`); pages changed after the preview (`changed_since_preview`). |
-| `moved-pages` | `ghost_pages` | Explicit-only, preview-bound, destructive consent. Folds a page left behind by a file that moved into the page the moved file imported as (GST-2584): when sync held the old page's deletion (`file_gone`), the new path imported as a fresh page. A page folds only on proof read from Git: its old path's last committed content is what one new path took at the move (or in that path's first commit), and the old page still holds it; or the deleting commit renamed the path (or one file with its name was added after the old file and no later than its deletion) and the moved page holds every line of the old page. Its links, relationship dates, timeline, raw data, files, user tags, aliases, facts and saved versions move to the moved page, its slug becomes an alias, its hold is cleared and it is soft-deleted (restorable for 72 h); no file is written. `--apply --expect <hash> --yes`. See [moved pages](#moved-pages). | Every other page whose file is gone, listed `held:<reason>`: `several_candidates`, `shared_survivor` (another old page with the same content claims the same moved page), `segmented_versions` (the page or a saved version is stored in segments, over 1 MiB), `access_differs` (the two pages differ in readers, folder rules or privacy label), `both_changed` (edited in the database after the move, and the moved page lacks that edit), `first_blob_differs`, `same_id_body_differs`, `evidence_conflicts`, `history_shallow`, `history_unknown`, `deletion_not_committed`, `survivor_differs` (the deleting commit gave the old content to a path with earlier history, an existing file or one deleted and added again, and its page lacks the old page's lines), `not_moved`. |
+| `moved-pages` | `ghost_pages` | Explicit-only, preview-bound, destructive consent. Folds a page left behind by a file that moved into the page the moved file imported as (GST-2584): when sync held the old page's deletion (`file_gone`), the new path imported as a fresh page. A page folds only on proof read from Git: its old path's last committed content is what one new path took at the move (or in that path's first commit), and the old page still holds it; or the deleting commit renamed the path (or one file with its name was added after the old file and no later than its deletion) and the moved page holds every line of the old page. Its links, relationship dates, timeline, raw data, files, user tags, aliases, facts and saved versions move to the moved page, its slug becomes an alias, its hold is cleared and it is soft-deleted; the automatic purge keeps it, so it can be restored. No file is written. `--apply --expect <hash> --yes`. See [moved pages](#moved-pages). | Every other page whose file is gone, listed `held:<reason>`: `several_candidates`, `shared_survivor` (another old page with the same content claims the same moved page), `segmented_versions` (the page or a saved version is stored in segments, over 1 MiB), `access_differs` (the two pages differ in readers, folder rules or privacy label), `both_changed` (edited in the database after the move, and the moved page lacks that edit), `first_blob_differs`, `same_id_body_differs`, `evidence_conflicts`, `history_shallow`, `history_unknown`, `deletion_not_committed`, `survivor_differs` (the deleting commit gave the old content to a path with earlier history, an existing file or one deleted and added again, and its page lacks the old page's lines), `not_moved`. |
 | `uncommitted-deletions` | `uncommitted_sync_deletions` | Explicit-only, preview-bound, consent. Restores soft-deleted pages a managed sync removed before #7130 although Git never held their recorded file (`.gitignore` excludes it, or no commit holds it and it is not on the disk), one `restore_page` with `detach` each, published database-only: the page comes back live, forgets its recorded file, and no file is written. `--apply --expect <hash> --yes`. See [uncommitted deletions](#uncommitted-deletions). | Pages another writer deleted (listed, restored only with `--include-ambiguous`); tombstones whose file Git once committed or that is on the disk again; paths Git could not answer for (`unknown`); purged pages (only a backup brings them back). |
 | `rows-behind` | `sync_rows_behind_checkpoint` | Explicit-only, preview-bound. Re-imports live pages of a managed source whose row holds an older version of its file than the sync checkpoint (`sources.last_commit`) says was imported, with no hold (#8071), from the file as committed at the checkpoint, through the managed file repair (no file is written). A file whose import is refused, or that is over the sync read bound, is held with that code instead. `--source <id>`, then `--apply --expect <hash>`. See [rows behind the checkpoint](#rows-behind). | Rows with no import record (`excluded:unproven`, joined with `--include-ambiguous`; one whose older version equals its committed file, so the database moved since, never joins: `excluded:database_moved`, nor one whose page and file both moved: `excluded:both_moved`), rows with an uncommitted working-tree edit (`excluded:worktree_differs`), rows whose import would keep page data the file does not carry (`excluded:import_overlay`); rows that moved after the preview (`changed_since_preview`). |
 | `receipt-compaction` | `persistence_capacity` (terminal bytes) | Explicit-only, preview-bound, destructive consent. Compacts terminal write receipts now instead of on the idle maintenance tick (#6696): the intent and error message are dropped, the outcome, error code and detail stay, and the unused reservation returns to the receipt-bytes counters. `--older-than <72h\|30d>` is floored at the configured retention unless `--force`; committed receipts only unless `--include-failures`. No admission, so it runs at a full cap. See [receipt compaction](#receipt-compaction). | `failures_kept`: failed, conflict and cancelled receipts left without `--include-failures`. Receipts of a run whose sync cursor is still open, and the newest sync receipt of each worktree, are never listed. |
@@ -1821,7 +1821,7 @@ commands a person uses to decide it:
 | `twin_slug_path_occupied` | A file sits at the twin's own slug path (`<twin-slug>.md`), which the twin's purge would compare or remove. Rename or remove it, sync, preview again. |
 | `twin_has_withdrawals` | Claims were forgotten on the twin. Forget the same claims on the legacy page first, or retire the twin by hand. |
 | `legacy_records_file_uri` | The legacy page records a file URI of its own; reconcile it first. |
-| `twin_evidence_conflicts` | The twin holds a link, relationship date, timeline entry or raw data row that the legacy page holds differently, so the merge would lose it. Make them agree, or retire the twin by hand, then preview again. |
+| `twin_evidence_conflicts` | The twin holds something the legacy page lacks or holds differently: a take, a fact saved only in the database, a link or relationship date, a timeline entry, a raw data row, or an identity, guest, label or open-loop record. The merge would hide it, so it refuses. Copy what you want to keep to the legacy page, or leave both pages; deleting the twin loses it. |
 
 The apply needs the user's consent: without `--yes` a terminal asks, and a
 non-interactive run exits 3 (`ask_user`) with the consent payload and changes
@@ -1831,19 +1831,19 @@ the same in one transaction):
 1. The legacy page records the file. It keeps its id, slug, links, timeline,
    versions and aliases.
 2. The twin merge `gbrain repair origin-twins` uses (#6948) moves the twin's
-   links in every role and their dated transitions (links between the two
-   pages stay on the twin), timeline rows, raw data, attachments, user-added
+   links in every role and their dated transitions (plain mentions between the two
+   pages stay on the twin; a link a person made between them stops the merge), timeline rows, raw data, attachments, user-added
    tags, slug aliases and facts other pages assert about it to the legacy page;
-   an exact duplicate of a legacy row is dropped, and a differing one makes the
-   pair a `twin_evidence_conflicts` decision. The twin's slug becomes an alias of the legacy page, so
+   an exact duplicate of a legacy row stays on the twin, and one that differs, or that
+   only the twin holds and the merge can't move, makes the pair a `twin_evidence_conflicts` decision. The twin's slug becomes an alias of the legacy page, so
    `[[notes/foo-bar]]` and `gbrain get notes/foo-bar` keep resolving.
 3. The twin's sync import record moves to the legacy page, so the next
    `gbrain sync --source <id>` finds the file and the page unchanged: no new
    page, no hold, no file write.
-4. The twin is soft-deleted as a shared origin: the file is not touched. Its
-   tombstone forgets the file, so the autopilot purge removes it from the
-   database 72 h later without refusing it as a page whose file another page
-   records.
+4. The twin is soft-deleted as a shared origin: the file is not touched. The
+   automatic purge keeps it, so `gbrain restore <twin> --force` works however late.
+   Only `gbrain pages purge-deleted` removes it. It asks first and counts the merged
+   pages; with `--yes` it keeps them unless you add `--include-merged`.
 
 A twin soft-deleted by hand while the legacy page records the file (receipt
 `write_through.skipped: shared_origin`) keeps its recorded file, and the
@@ -1922,12 +1922,16 @@ The preview lists each group with its pages, ids, revisions and verdict, using t
   body, the file is readable, no two explicit frontmatter `id`s differ, no page is restricted (no `readable_by`, folder
   rule, private visibility or restricted origin), the pages share one visibility and one trust tier, no other page has
   slug-keyed fact withdrawals or purges or a file other than this one at its own slug path (a raw-stem twin such as
-  `notes/example-` names this very file, #10648), and no other page holds a
-  manual link, relationship date, timeline entry or raw payload that differs from the canonical page's. The apply
+  `notes/example-` names this very file, #10648), and no other page holds
+  something the canonical page lacks or holds differently: a take, a fact saved only in the database, the same claim
+  from someone else, a link or date a person set, a timeline entry, raw data, or an identity, guest, label or open-loop
+  record (#13156). The apply
   merges each other page into the canonical one. Links in every role, link transitions, timeline rows, raw data,
   attachments, user-added tags, free-text aliases and facts other pages assert move to it; an exact duplicate, or a link
-  re-derived from the shared body, is dropped. The twin's slug becomes an alias. The twin forgets the file, is marked
-  `origin_twin` and is soft-deleted (the file is untouched), and the 72 h retention purge removes it database-only.
+  re-derived from the shared body, stays on the other page. The merge deletes no row. The twin's slug becomes an alias. The twin forgets the file, is marked
+  `origin_twin` and is soft-deleted (the file is untouched). The automatic purge keeps it, so it can be restored however
+  late. Only `gbrain pages purge-deleted` removes it. It asks first and counts the merged pages; with `--yes` it keeps them
+  unless you add `--include-merged`.
   Its receipt (`origin_twin_resolved`) lists every frontmatter key of the twin the canonical page lacks or holds
   differently, with the twin's value, plus the restore command. The canonical page's frontmatter comes from the file,
   so add any key you want to keep to the file.
@@ -1937,7 +1941,7 @@ The preview lists each group with its pages, ids, revisions and verdict, using t
 
 A page marked `origin_twin` never writes or removes a file again: `gbrain restore` brings back its own text as a
 database-only page, an edit publishes database-only, and an owner `--purge` is refused because its content is the
-canonical page's (the retention purge still removes it). A later file at its own slug path, imported by sync, clears the
+canonical page's (`gbrain pages purge-deleted --include-merged` still removes it). A later file at its own slug path, imported by sync, clears the
 marker.
 
 The apply refuses [`origin_twin_mass_merge_refused`](../guides/error-codes.md#origin_twin_mass_merge_refused) when its merges
@@ -1947,7 +1951,24 @@ would soft-delete more than half of the source's file-backed pages, unless `GBRA
 the same way, at most 200 files per run and 1,000 twin pages per source per 24 h, and never on a dry run, under a remote
 job, with an unfinished sync cursor, or above the mass valve. `gbrain sync --json` reports it as
 `origin_twins_resolved`. Opt out with `gbrain config set sync.origin_twins.auto_resolve false` (default on, like
-`sync.slug_conflicts.auto_remove`).
+`sync.slug_conflicts.auto_remove`). A file whose merge would hide something is held on its own (`origin_conflict`,
+`twin_evidence_conflicts`): the hold names what would be hidden and the page to keep, and the rest of the source syncs.
+
+**Find a merged page and bring it back.** A merged page stays in the database, hidden, with everything the merge did not move.
+`gbrain list --include-deleted --json --limit 100000` gives each deleted page a date in `deleted_at`; the sync that merged one
+printed `twin page(s) merged`, and `gbrain sync --json` lists the first 20 under `origin_twins_resolved.receipts`.
+`gbrain restore <page> --source-id <id> --force` brings the page back with its takes and facts; links that moved to the
+kept page stay there. Before #13156 the automatic purge removed a merged page 72 h after the merge, with whatever only it
+held; a page merged less than 72 h before the upgrade is kept from then on. Update every
+machine that shares the brain. An older gbrain's automatic purge keeps the pages this version merged, because each has a
+`sync-delete-tombstone` record and a changed `content_hash`; it counts them as deleted by a managed sync. But an older
+gbrain's own merges still delete rows, and its `gbrain pages purge-deleted --yes` removes merged pages too. `gbrain migrate` copies no deleted page, so it says how many merged
+pages stay behind in the old brain.
+
+**Remove a merged page for good.** The copy stays in the database, hidden, as it was at the merge.
+`gbrain delete <kept page> --purge` lists the copies in `merged_copies` with the command for each (`gbrain delete <page> --source-id <id> --purge`). It refuses for a copy while the
+kept page exists, because it would withdraw the kept page's text too. When the kept page is gone, the automatic purge also
+removes its copies.
 
 **The index.** Migration v257 builds the partial unique index `pages_live_origin_key` (one live page per recorded
 origin; `CREATE UNIQUE INDEX CONCURRENTLY` on Postgres) only when the brain has no twins. With twins the migration
@@ -1992,7 +2013,7 @@ does not move them and the page stays as it is), `access_differs` (the old and t
 them: `readable_by`, a folder rule or the privacy label; a fold would put the old page's database-only evidence under the
 moved page's access, so decide with the user), `both_changed` (the old page was edited in the database
 after the move and the moved page lacks that edit: decide with the user), `first_blob_differs` (a page with the same file name started from other content),
-`same_id_body_differs`, `evidence_conflicts` (a manual link or timeline entry that differs from the moved page's),
+`same_id_body_differs`, `evidence_conflicts` (the old page holds a take, database-only fact, manual link, timeline entry or other record the moved page lacks or holds differently),
 `history_shallow` (run `git fetch --unshallow` and preview again), `history_unknown`, `deletion_not_committed`,
 `survivor_differs` (the deleting commit gave the old file's content to a path with earlier history, and that path's
 page does not hold every line of the old page's body and timeline, or, for a path deleted earlier and added again, also

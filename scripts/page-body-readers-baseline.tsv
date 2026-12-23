@@ -839,3 +839,5 @@ src/shadow/seed-pieces.ts	PieceRunner.record	field	NONE	not the page body: the p
 src/core/repair/visibility.ts	readAtomLineageRows	sql	META	pure move from planLineage; length(compiled_truth) only, never returns body text
 src/mcp/scope-db-targets.ts	computeStep4PageSha256	field	INLINE	short-circuits segmented pages via isSegmentedPage(snap.page) before reading inline body fields for pre-budget expected_sha256
 src/mcp/scope-middleware.ts	derivePostResultSha256	field	NONE	not a stored Page row: reads the wire JSON compiled_truth field returned by get_page to verify post-dispatch expected_sha256
+src/core/persistence/twin-merge.ts	mergeTwin	sql	META	octet_length only, never returns body text; a segmented page counts as large and gets no version
+src/core/persistence/twin-merge.ts	twinTextStillUsed	sql	META	md5 comparison only, never returns body text; a segmented page has no inline text here, so only the merge record and alias keep it

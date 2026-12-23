@@ -41,6 +41,7 @@ import { screenSyncImport, type SyncImportScreenInput } from './sync-prepare.ts'
 import { committedContentOrMissing, filterOwnedRefusal, missingAttributesRefusal, nullBytesRefusal } from './sync-entry-fault.ts';
 import type { SyncProcessingOptions } from './sync-authority.ts';
 import { gitHoldItem, readSyncHoldPolicy, readSyncImportProvenance, type GitHoldCode, type GitHoldItem, type GitHoldRecord, type PreparationStallMeta, type SyncHoldPolicy } from './sync-holds.ts';
+import { mergeLosses, MERGE_LOSSES_KEPT } from './origin-twins.ts';
 import type { WriteRequest } from './model.ts';
 
 type Snapshot = Awaited<ReturnType<BrainEngine['readPageSnapshot']>>;
@@ -272,11 +273,12 @@ export function managedImageHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 
 export function originConflictHold(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld' | 'action' | 'originConflict'>): HeldEntry {
   const conflict = entry.originConflict!;
   const named = conflict.claimants.map(page => page.slug).join(', ');
-  const why = conflict.reason ? `sync cannot prove they are one document (${conflict.reason}), so a person decides which page keeps it`
+  const losses = mergeLosses(conflict.losses);
+  const why = losses ? `they hold the same text, but a merge would hide ${losses}, so nothing was merged; ${conflict.canonical} is the page to keep for this file` : conflict.reason ? `sync cannot prove they are one document (${conflict.reason}), so a person decides which page keeps it`
     : `they hold the same body and ${conflict.canonical} is the page its path names, so the sync-time heal keeps ${conflict.canonical} and soft-deletes the others (the file stays)`;
   const held = heldEntry(entry, conflict.canonical, null, { code: 'origin_conflict', ...(conflict.reason ? { reason: conflict.reason } : {}),
     message: `Pages ${named} all record ${entry.path} as their origin; ${why}. Only this file is held; the rest of the source synced.` }, null, null);
-  return { ...held, meta: { ...held.meta, origin_claimants: conflict.claimants.map(({ id, slug, revision }) => ({ id, slug, revision })), canonical_slug: conflict.canonical,
+  return { ...held, meta: { ...held.meta, origin_claimants: conflict.claimants.map(({ id, slug, revision }) => ({ id, slug, revision })), canonical_slug: conflict.canonical, ...(conflict.losses ? { merge_losses: conflict.losses.slice(0, MERGE_LOSSES_KEPT) } : {}),
     ...(entry.action === 'delete' ? { deleted: true as const } : {}) } };
 }
 

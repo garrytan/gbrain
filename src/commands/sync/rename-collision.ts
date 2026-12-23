@@ -16,6 +16,7 @@ import type { BrainEngine } from '../../core/engine.ts';
 import { moveSlugBindings } from '../../core/page-state/rename-alias.ts';
 import { withTrustKeep } from '../../core/persistence/context.ts';
 import { maintenanceTransaction } from '../../core/persistence/attribution.ts';
+import { keepMergedTwinWithSlug } from '../../core/persistence/twin-merge.ts';
 import { randomUUID } from 'node:crypto';
 import { lockedBeliefBatch } from '../../core/belief/writers.ts';
 import { markBeliefCommits } from '../../core/belief/append.ts';
@@ -62,6 +63,8 @@ export async function renamePageOntoSlug(engine: BrainEngine, input: { sourceId:
     try {
       return await recorded(await maintenanceTransaction(engine, async tx => {
         await tx.lockPageKeys([{ sourceId, slug: oldSlug }, { sourceId, slug: newSlug }]);
+        // #13156: a merged copy keeps its record and what names it only by slug, which this move takes over.
+        await keepMergedTwinWithSlug(tx, sourceId, tombstoneId, newSlug, purgedSlug(newSlug, tombstoneId));
         // origin-guard-ok: rekeys a tombstone only (deleted_at IS NOT NULL), which claims no origin
         // #10003: the re-key authors no text, so the tombstone keeps its stored trust tier.
         const rekeyed = await withTrustKeep(tx, ['pages'], () => tx.executeRaw<{ id: number }>(

@@ -64,12 +64,20 @@ export async function readOriginClaimants(engine: Pick<BrainEngine, 'executeRaw'
 
 export type OriginConflictReason = 'no_canonical_claimant' | 'content_differs' | 'file_unreadable' | 'explicit_id_conflict' | 'visibility_differs'
   | 'trust_tier_differs' | 'twin_has_withdrawals' | 'twin_slug_path_occupied'
-  /** A twin holds a link, relationship date, timeline entry or raw payload its survivor holds differently (persistence/twin-merge.ts). */
+  /** A twin holds something its survivor lacks or holds differently, which the merge would hide (persistence/twin-merge.ts). */
   | 'twin_evidence_conflicts';
+
+/** Losses a hold keeps; a sentence prints up to three and counts the rest. */
+export const MERGE_LOSSES_KEPT = 20;
+export function mergeLosses(losses: readonly string[] | undefined): string {
+  if (!losses?.length) return '';
+  return losses.slice(0, 3).join('; ') + (losses.length > 3 ? ` and ${losses.length - 3} more` : '');
+}
 
 export type OriginTwinVerdict =
   | { verdict: 'resolve'; canonical: string; survivor: OriginClaimant; twins: OriginClaimant[] }
-  | { verdict: 'hold'; canonical: string; reason: OriginConflictReason; claimants: OriginClaimant[] };
+  /** `losses`: for `twin_evidence_conflicts`, what each twin holds that the merge would hide (kinds and row ids, never their text). */
+  | { verdict: 'hold'; canonical: string; reason: OriginConflictReason; claimants: OriginClaimant[]; losses?: string[] };
 
 export interface OriginTwinInput {
   /** The origin, in the form sync records it. */
@@ -83,7 +91,7 @@ export interface OriginTwinInput {
 }
 
 /** What discovery records on an entry several live pages claim; the freeze holds it `origin_conflict`. No `reason`: the group resolves on its own. */
-export interface OriginConflict { canonical: string; claimants: OriginClaimant[]; reason?: OriginConflictReason }
+export interface OriginConflict { canonical: string; claimants: OriginClaimant[]; reason?: OriginConflictReason; losses?: string[] }
 
 /**
  * Whether a Markdown file exists at a page's own slug path in the source's checkout (origin form: under the slug root)

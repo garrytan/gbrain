@@ -35,6 +35,7 @@ import type { CompanyBrainPlan } from '../company-brain/types.ts';
 import { assertDistinctSyncOrigins, legacySyncOrigin, sameSyncOrigin, selectOriginClaimant, sharedOriginExit, syncOriginPath, type SyncOriginScope } from './sync-origin.ts';
 import { assertManagedSyncActive } from './sync-authority.ts';
 import { decideOriginTwins, readOriginClaimants, slugPathOccupied, type OriginConflict } from './origin-twins.ts';
+import { holdLossyMerge } from './twin-merge.ts';
 import { isReservedSkillBundlePath } from '../skill-reserved-paths.ts';
 import { holdBasisMoved, holdRescreenDue, readGitHoldRetryPaths, readGitSourceHolds, readSyncImportProvenances } from './sync-holds.ts';
 import { readBlobContents, readTreeBlobs, SYNC_READ_BOUND } from './sync-blobs.ts';
@@ -885,10 +886,10 @@ export function incomingId(discovery: SyncDiscovery, entry: SyncEntry): string |
  */
 async function originConflictOf(engine: BrainEngine, discovery: SyncDiscovery, entry: SyncEntry, live: Array<{ id: number }>): Promise<OriginConflict> {
   const claimants = await readOriginClaimants(engine, discovery.sourceId, live.map(page => Number(page.id)));
-  const verdict = decideOriginTwins({ sourcePath: entry.sourcePath, claimants, fileId: entry.action === 'import' ? readableId(discovery, entry) : undefined,
-    slugPathOccupied: slugPathOccupied(discovery) });
+  const verdict = await holdLossyMerge(engine, decideOriginTwins({ sourcePath: entry.sourcePath, claimants, fileId: entry.action === 'import' ? readableId(discovery, entry) : undefined,
+    slugPathOccupied: slugPathOccupied(discovery) }));
   return { canonical: verdict.canonical, claimants: verdict.verdict === 'resolve' ? [verdict.survivor, ...verdict.twins] : verdict.claimants,
-    ...(verdict.verdict === 'hold' ? { reason: verdict.reason } : {}) };
+    ...(verdict.verdict === 'hold' ? { reason: verdict.reason, ...(verdict.losses ? { losses: verdict.losses } : {}) } : {}) };
 }
 /** #6517: several tombstones record one imported origin (several live pages are an `origin_conflict` hold, #6948). */
 export function ambiguousOriginRefusal(sourceId: string, sourcePath: string, named: Array<{ slug: string }>, ambiguous: 'several_live' | 'several_tombstones'): OperationError {

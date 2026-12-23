@@ -14,8 +14,8 @@
  * the previewed pairs, one coordinated maintenance write per pair (`managed_maintenance_fold_moved_page`; an unmanaged
  * brain does the same in one maintenance transaction), re-checking the proof and both pages under their keys:
  * `mergeTwinInto` moves links in every role, relationship dates, timeline, raw data, files, user tags, aliases and facts
- * to the moved page, records the old slug as an alias and soft-deletes the old page (database-only, restorable for
- * ${MOVED_PAGES_PURGE_FUSE_HOURS} h); its saved versions move too, and its `file_gone` hold is cleared. No file is written.
+ * to the moved page, records the old slug as an alias and soft-deletes the old page (database-only, restorable); its
+ * saved versions move too, and its `file_gone` hold is cleared. No file is written.
  * A repo-less brain has no file that could move, so the preview lists nothing.
  */
 import type { BrainEngine } from '../engine.ts';
@@ -37,12 +37,11 @@ import { readDeletionProvenance } from '../persistence/sync-origin-evidence.ts';
 import { clearGitHold, movedPagesPreviewArgv } from '../persistence/sync-holds.ts';
 import { ghostPageNamed, ghostPageNow, scanGhostSource, sourceContext, type GhostOwner } from '../ghost-pages.ts';
 import { MASS_RECONCILE_MIN_PAGES, MASS_RECONCILE_RATIO, massReconcileAllowed } from '../sync-reconcile.ts';
-import { ghostScanRefusal, GHOST_PURGE_FUSE_HOURS, GHOST_REPAIR_LIMIT } from './ghost-pages.ts';
+import { ghostScanRefusal, GHOST_REPAIR_LIMIT } from './ghost-pages.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
 export const MOVED_PAGES_INTENT = 'managed_maintenance_fold_moved_page';
-export const MOVED_PAGES_PURGE_FUSE_HOURS = GHOST_PURGE_FUSE_HOURS;
 const DOCS = 'docs/guides/repair.md#moved-pages';
 
 /** One coordinated write: the old page folds into the page its file moved to. */
@@ -60,8 +59,8 @@ const sameOwner = (a: GhostOwner | undefined, b: GhostOwner) => !!a && a.host_id
 export const MOVED_PAGES_CONSENT_TEXT = {
   what: 'Fold each previewed page whose file moved into the page the moved file imported as',
   why: 'Each old page was left behind when its file moved while its deletion was held; Git shows the moved file started from exactly what the old page still holds, or the moved page holds every line of the old page, so folding it loses no edit.',
-  risk: `The old page's links in every role, relationship dates, timeline, raw data, files, user tags, aliases, facts and saved versions move to the moved page, its slug becomes an alias, its hold is cleared, and it is soft-deleted and purged ${MOVED_PAGES_PURGE_FUSE_HOURS} h later; gbrain restore brings back its text as a database-only page until then, and moved references stay on the moved page. No file is written.`,
-  user_message: `Fold the previewed pages whose file moved into their moved pages? Each old page is soft-deleted and purged after ${MOVED_PAGES_PURGE_FUSE_HOURS} h`,
+  risk: `The old page's links in every role, relationship dates, timeline, raw data, files, user tags, aliases, facts and saved versions move to the moved page, its slug becomes an alias, its hold is cleared, and it is soft-deleted. The automatic purge keeps it; gbrain restore brings back its text as a database-only page, and moved references stay on the moved page. No file is written.`,
+  user_message: `Fold the previewed pages whose file moved into their moved pages? Each old page is hidden and can be restored`,
 };
 
 function hashParts(scope: RepairScope, slugs: string[] | undefined, owner: GhostOwner, pairs: MovedPair[], held: HeldPage[]) {
@@ -140,7 +139,7 @@ export const movedPagesRepair: RepairHandler = {
         residuals: { held: held.length, ...Object.fromEntries([...new Set(held.map(page => page.reason))].map(reason => [reason, held.filter(page => page.reason === reason).length])) },
         listing: [...pairs.map(pair => ({ item: `${pair.source_id}:${pair.old.slug}`, class: 'moved_to', detail: pairLine(pair) })),
           ...held.map(page => ({ item: `${page.source_id}:${page.slug}`, class: `held:${page.reason}`, detail: page.detail }))],
-        details: { pairs, held, mass_fold: mass, truncated: scan.truncated, purge_fuse_hours: MOVED_PAGES_PURGE_FUSE_HOURS, docs: DOCS } };
+        details: { pairs, held, mass_fold: mass, truncated: scan.truncated, docs: DOCS } };
     }
     if (!opts.expect) {
       throw opError('invalid_params', 'gbrain repair moved-pages --apply folds only the set a preview printed.',
@@ -167,7 +166,7 @@ export const movedPagesRepair: RepairHandler = {
   render(details) {
     const held = (details.held as HeldPage[] | undefined) ?? [];
     return [...held.map(page => `  kept ${page.slug} (${page.reason}): ${page.detail}`),
-      `  each folded page: soft-deleted, purged after ${details.purge_fuse_hours} h; guide: ${details.docs}`];
+      `  each folded page: soft-deleted, restorable until someone purges it; guide: ${details.docs}`];
   },
 };
 
@@ -213,7 +212,7 @@ async function applyFold(tx: BrainEngine, pair: MovedPair, incarnation: string):
   return { status: 'moved_page_folded', source_id: pair.source_id, old_slug: pair.old.slug, old_path: pair.old.path, survivor_slug: pair.survivor.slug, survivor_path: pair.survivor.path,
     move_commit: pair.move_commit, old_blob: pair.old_blob, evidence: pair.evidence, links_moved: merged.links_moved.length, link_ids: merged.links_moved, facts_moved: merged.facts_moved.length,
     transitions_moved: merged.transitions_moved, tags_moved: merged.tags_moved, versions_moved: versions.length, deduplicated: merged.deduplicated, hold_cleared: holdCleared, restore_argv: restore,
-    restore_note: `${restore.join(' ')} brings back ${pair.old.slug}'s own text as a database-only page within ${MOVED_PAGES_PURGE_FUSE_HOURS} h; references and versions moved to ${pair.survivor.slug} stay there.` };
+    restore_note: `${restore.join(' ')} --force brings back ${pair.old.slug}'s own text as a database-only page; references and versions moved to ${pair.survivor.slug} stay there.` };
 }
 
 /** Folds one pair; a managed brain submits it under `requestId()`. Returns the receipt fields on success. */

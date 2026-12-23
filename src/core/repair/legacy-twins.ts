@@ -10,8 +10,8 @@
  * every pair with both ids, slugs and revisions, the recorded path and whether the two pages hold the same content,
  * bound to the canonical owner it ran under; a pair it does not merge on its own is listed as a decision with the
  * commands a person uses to decide (two-sided content, several legacy candidates for one twin, a twin whose file is
- * missing or differs from it, withdrawn claims on the twin, a file at the twin's slug path, a twin row the merge would
- * lose). `--apply --expect <hash>
+ * missing or differs from it, withdrawn claims on the twin, a file at the twin's slug path, anything on the twin the
+ * merge would hide). `--apply --expect <hash>
  * --yes` merges exactly the approved pairs, one coordinated write per pair (`managed_maintenance_merge_legacy_twin`
  * on the twin, holding the legacy page's key too; an unmanaged brain does the same in one maintenance transaction):
  *
@@ -24,12 +24,11 @@
  *   3. the twin's sync import record moves to the legacy page with its post-write revision, so the next sync sees
  *      the file and the page both unchanged (the classifier's `matched`) instead of an unproven drift;
  *   4. the twin is soft-deleted as a shared origin: the file is untouched. Its tombstone forgets the file
- *      (`source_path` and `source_uri` cleared, marked `origin_twin` so a restore writes no file), so the 72 h
- *      retention purge removes it database-only instead of
- *      refusing it forever as a page whose file another live page records; a pair whose twin slug path holds a
- *      file is a decision, so that purge has no file to compare or remove.
+ *      (`source_path` and `source_uri` cleared, marked `origin_twin` so a restore writes no file). The automatic purge
+ *      keeps it (#13156); a consented purge removes it database-only, and a pair whose twin slug path holds a file is a
+ *      decision, so that purge has no file to compare or remove.
  *
- * Kept on the twin (they go with it when it is purged, and come back if it is restored): its import-owned tags, chunks and
+ * Kept on the twin (they come back if it is restored): its import-owned tags, chunks and
  * embeddings, page versions, the facts and takes its own body projects and its derived per-page state. Both pages
  * hold the same content, so the legacy page already has the same projections.
  *
@@ -70,7 +69,6 @@ export const LEGACY_TWINS_INTENT = 'managed_maintenance_merge_legacy_twin';
 export const LEGACY_TWINS_LIMIT = 1000;
 /** Pages without a recorded origin the scan reads per source. */
 export const LEGACY_TWINS_SCAN_LIMIT = 250_000;
-export const LEGACY_TWINS_PURGE_FUSE_HOURS = 72;
 const BATCH = 10_000;
 const DOCS = 'docs/guides/repair.md#legacy-twins';
 
@@ -95,8 +93,8 @@ const writerStatusFix = (sourceId: string) => readFix('Shows the source\'s canon
 export const LEGACY_TWINS_CONSENT_TEXT = {
   what: 'Merge each previewed legacy twin pair onto its legacy page and soft-delete the twin',
   why: 'The preview listed each pair with both pages, their revisions and the file the twin records; both pages hold the same content, so the legacy page (its id, links, timeline and history) takes over the file and the twin stops duplicating it.',
-  risk: `The legacy page records the file; the twin's links, timeline rows and aliases move to it and the twin's slug becomes an alias of it. The twin is soft-deleted (the file stays) and purged by the autopilot purge phase ${LEGACY_TWINS_PURGE_FUSE_HOURS} h later. Restoring the twin brings back a page that records no file; its moved rows stay on the legacy page.`,
-  user_message: `Merge the previewed legacy twin pairs onto their legacy pages? Each twin is soft-deleted (its file stays) and purged after ${LEGACY_TWINS_PURGE_FUSE_HOURS} h`,
+  risk: `The legacy page records the file; the twin's links, timeline rows and aliases move to it and the twin's slug becomes an alias of it. The twin is soft-deleted (the file stays) and the automatic purge keeps it. Restoring the twin brings back a page that records no file; its moved rows stay on the legacy page.`,
+  user_message: `Merge the previewed legacy twin pairs onto their legacy pages? Each twin is hidden (its file stays) and can be restored`,
 };
 
 /** The sync valve (#2828) over a source's file-backed pages. */
@@ -154,7 +152,7 @@ function decisionCommands(sourceId: string, reason: TwinDecisionReason, twin: Tw
     case 'legacy_records_file_uri': return [...show, `The legacy page records a file URI of its own; decide which file it belongs to with gbrain sources reconcile ${sourceId} '${legacy[0]!.slug}' --brain host --preview.`];
     case 'twin_has_withdrawals': return [...show, `Claims were forgotten on ${twin.slug}: forget the same claims on '${legacy[0]!.slug}' (gbrain forget), or soft-delete the twin by hand, then run ${preview}.`];
     case 'twin_slug_unwritable': return show;
-    case 'twin_evidence_conflicts': return [...show, `The twin holds a link, relationship date, timeline entry or raw data row the legacy page holds differently, which the merge would lose: make them agree (or soft-delete the twin by hand), then run ${preview}.`];
+    case 'twin_evidence_conflicts': return [...show, `The twin holds something the legacy page lacks or holds differently (a take, fact, link, relationship date, timeline entry, raw data row or identity record), which the merge would hide. Copy what you want to keep to '${legacy[0]!.slug}', or leave both pages as they are; deleting the twin loses it.`];
   }
 }
 
@@ -264,7 +262,7 @@ export const legacyTwinsRepair: RepairHandler = {
         listing: [...scan.pairs.map(pair => ({ item: `${pair.source_id}:${pair.legacy.slug}`, class: 'merge', detail: pairLine(pair) })),
           ...scan.decisions.map(decision => ({ item: `${decision.source_id}:${decision.twin.slug}`, class: `decision:${decision.reason}`,
             detail: `twin ${decision.twin.slug} (id ${decision.twin.page_id}) records ${decision.path}; legacy ${decision.legacy.map(p => `${p.slug} (id ${p.page_id})`).join(', ')}` }))],
-        details: { decisions: scan.decisions, mass_merge: mass, truncated: scan.truncated, purge_fuse_hours: LEGACY_TWINS_PURGE_FUSE_HOURS, docs: DOCS } };
+        details: { decisions: scan.decisions, mass_merge: mass, truncated: scan.truncated, docs: DOCS } };
     }
     if (!opts.expect) {
       throw opError('invalid_params', 'gbrain repair legacy-twins --apply merges only the set a preview printed.',
@@ -291,7 +289,7 @@ export const legacyTwinsRepair: RepairHandler = {
     const decisions = (details.decisions as LegacyTwinDecision[] | undefined) ?? [];
     return [...decisions.flatMap(decision => [`  decision ${decision.reason}: twin ${decision.twin.slug} records ${decision.path}; legacy ${decision.legacy.map(p => p.slug).join(', ')}`,
       ...decision.commands.map(command => `    ${command}`)]),
-      `  each merged twin: soft-deleted (its file stays), purged after ${details.purge_fuse_hours} h; guide: ${details.docs}`];
+      `  each merged twin: soft-deleted (its file stays), restorable until someone purges it; guide: ${details.docs}`];
   },
 };
 

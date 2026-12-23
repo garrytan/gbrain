@@ -78,7 +78,7 @@ function noticeOf(sourceId: string, r: Omit<OriginHealReport, 'notice' | 'previe
   const failed = r.failed ? `; ${r.failed} failed (${preview} shows why)` : '';
   const person = left ? `; ${left} held file(s) need a person (${preview})` : '';
   return `[sync] resolved ${r.resolved} file(s) of source ${sourceId} recorded by duplicate pages: ${r.twins_merged} twin page(s) merged into the page each path names `
-    + `(links moved, slug kept as an alias, soft-deleted without touching the file; restorable for 72 h)${more}${failed}${person}. Opt out: gbrain config set ${ORIGIN_TWINS_AUTO_RESOLVE_KEY} false.`;
+    + `(links moved, slug kept as an alias, soft-deleted without touching the file; restorable)${more}${failed}${person}. Opt out: gbrain config set ${ORIGIN_TWINS_AUTO_RESOLVE_KEY} false.`;
 }
 
 /** The post-sync heal of one managed source; returns the result with the report. Never throws. */
