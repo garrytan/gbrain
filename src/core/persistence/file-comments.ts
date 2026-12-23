@@ -8,7 +8,7 @@ import { parseMarkdown, stripLeadingBlanksBeforeFence } from '../markdown.ts';
 import { opError } from '../ops/contract.ts';
 import { digest } from './digest.ts';
 import { FileBytes } from './large-file.ts';
-import { committedBlob, headBlob } from './pending-import.ts';
+import { headBlob } from './pending-import.ts';
 import { sourceDbOnlyVerdict } from './source-storage.ts';
 import { readBlobs } from './sync-git-stream.ts';
 
@@ -48,9 +48,13 @@ function comments(block: string | null, slug: string): string[] {
 /** Refuses a write over `before`, a file that holds its page, while its frontmatter has a comment HEAD's version of it doesn't. */
 export async function assertCommentsCommitted(at: { root: string; path: string; slug: string; sourceId: string }, before: Buffer | FileBytes): Promise<void> {
   const block = yamlBlock(Buffer.from(before instanceof FileBytes ? before.subarray(0, HEAD_BYTES) : before).toString('utf8'));
-  if (!block?.includes('#') || sourceDbOnlyVerdict(at.root, at.slug) === true || await headBlob(at.root, at.root) === null || await committedBlob(at.root, at.path) !== null) return;
-  const oid = await headBlob(at.root, at.path), held = oid ? (await readBlobs(at.root, [oid], BLOB_BYTES, BLOB_BYTES)).get(oid) : undefined;
-  const committed = held ? comments(yamlBlock(held.toString('utf8')), at.slug) : [];
+  if (!block?.includes('#') || sourceDbOnlyVerdict(at.root, at.slug) === true || await headBlob(at.root, at.root) === null) return;
+  const oid = await headBlob(at.root, at.path);
+  const held = oid ? (await readBlobs(at.root, [oid], BLOB_BYTES, BLOB_BYTES)).get(oid) : undefined;
+  // The text itself, never Git's own comparison: that runs clean filters, which can leave a comment out of the commit.
+  const heldBlock = held ? yamlBlock(held.toString('utf8')) : null;
+  if (heldBlock === block) return;
+  const committed = comments(heldBlock, at.slug);
   for (const comment of comments(block, at.slug)) {
     const found = committed.indexOf(comment);
     if (found >= 0) { committed.splice(found, 1); continue; }
