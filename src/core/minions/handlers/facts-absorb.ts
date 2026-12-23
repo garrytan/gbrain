@@ -319,11 +319,12 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
       if (visibility === 'world') {
         const { readDerivedCoverageRowSql } = await import('../../engine-sql/derived-coverage.ts');
         const { resolveDefaultVisibility } = await import('../../facts/visibility.ts');
-        const policy = (await readDerivedCoverageRowSql(engine, pageId, 'facts_backstop')
-          .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err))))?.write_policy ?? null;
-        // Nobody offered this text as world, so the page's last offer and the brain's default can each keep it private.
-        if (!(policy && offerCoversBody(policy, { ...body, revision: readRevision }))
-          && (policy?.visibility === 'private' || await resolveDefaultVisibility(engine) === 'private')) visibility = 'private';
+        const row = await readDerivedCoverageRowSql(engine, pageId, 'facts_backstop')
+          .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
+        const policy = row?.write_policy ?? null;
+        // It stays world only if the page's last offer was, and for text nobody offered only while that is still the default.
+        const offered = policy !== null && offerCoversBody(policy, { ...body, revision: readRevision });
+        if ((row && policy?.visibility !== 'world') || (!offered && await resolveDefaultVisibility(engine) === 'private')) visibility = 'private';
       }
     }
     const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind: source });
@@ -350,7 +351,10 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
         bodySha256Candidates: segmented ? null : computeExtractableWatermarkSha256Variants(page.compiled_truth),
         owner: `job:${job.id}`,
         leaseMs: DEFAULT_IN_FLIGHT_LEASE_MS,
-        ...(managedJob ? {} : { offer: { visibility, notabilityFilter, remoteWrite: job.data.remote_write === true, currentText } }),
+        ...(managedJob ? {} : { offer: {
+          visibility, notabilityFilter, remoteWrite: job.data.remote_write === true, currentText, originKind: source,
+          ...(typeof job.data.sessionId === 'string' ? { sessionKey: job.data.sessionId } : {}),
+        } }),
       }).catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
       if (claim) {
         if (claim.action === 'skip_lease_active') {

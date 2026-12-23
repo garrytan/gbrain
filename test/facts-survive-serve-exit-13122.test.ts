@@ -392,13 +392,20 @@ for (const backend of testBackends()) {
       expect((await reconcileDueFactsPages(engine)).skippedPolicy).toBe(1);
       await olderJob(page.slug, 'private');
       expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' });
+      // A tag edit moves the revision, not the text that was set aside.
+      await engine.executeRaw('UPDATE pages SET knowledge_revision = $2::uuid WHERE id = $1', [page.id, randomUUID()]);
+      await olderJob(page.slug, 'world');
+      await underDefault('world', async () => expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' }));
       expect([calls, await visibilities()]).toEqual([2, [{ visibility: 'private' }]]);
     });
 
+    // The row migration v358 leaves for a page extracted before it: covered, with no offer recorded.
+    const markedByUpgrade = (page: { id: number; revision: string }) => engine.executeRaw(
+      `INSERT INTO page_extraction_state (page_id, pipeline, pipeline_version, covered_revision, outcome) VALUES ($1, 'facts_backstop', 1, $2, 'covered_populated')`, [page.id, page.revision]);
+
     test('a page an upgrade marked as already extracted still gets the facts of an edit queued by an older gbrain', async () => {
       const page = await insertPage('meetings/seeded-example');
-      // The row migration v358 leaves for a page extracted before it: covered, with no offer recorded.
-      await engine.executeRaw(`INSERT INTO page_extraction_state (page_id, pipeline, pipeline_version, covered_revision, outcome) VALUES ($1, 'facts_backstop', 1, $2, 'covered_populated')`, [page.id, page.revision]);
+      await markedByUpgrade(page);
       await olderJob(page.slug, 'private');
       expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' });
       expect(calls).toBe(0);
@@ -406,6 +413,61 @@ for (const backend of testBackends()) {
       await olderJob(page.slug, 'private');
       expect((await runNextJob()).result).not.toHaveProperty('skipped');
       expect([calls, await harborFacts()]).toEqual([1, 1]);
+    });
+
+    test('an edit queued by an older gbrain is not paid for again when the process is killed during the call and reconciliation re-queues the page', async () => {
+      const page = await insertPage('meetings/older-killed-example');
+      await markedByUpgrade(page);
+      await saveUnoffered(page.id);
+      await olderJob(page.slug, 'private');
+      const queue = new MinionQueue(engine);
+      const job = (await queue.claim(randomUUID(), 60_000, 'default', ['facts-absorb']))!;
+      let answer: () => void = () => {};
+      const sent = new Promise<void>(resolve => __setChatTransportForTests(() => { calls++; resolve(); return new Promise(reply => { answer = () => reply(chatReply()); }); }));
+      const live = new AbortController().signal;
+      const abandoned = withEnv({ GBRAIN_HOME: home }, () => makeFactsAbsorbHandler(engine)(buildJobContext(engine, queue, job, job.lock_token!, live, live))).catch(() => undefined);
+      await sent;
+      const midCall = await coverage(page.id);
+      expect(midCall.dispatched_at).not.toBeNull();
+      const [{ row }] = await engine.executeRaw<{ row: string }>('SELECT to_jsonb(s)::text AS row FROM page_extraction_state s WHERE page_id = $1', [page.id]) as [{ row: string }];
+      expect(midCall.write_policy).toMatchObject({ origin_kind: 'sync:import', session_key: `sync:${page.slug}` });
+      answer();
+      await abandoned;
+      // What a kill at that moment leaves behind: the row as it was mid-call, its lease expired, and no facts.
+      await engine.executeRaw('DELETE FROM facts');
+      await engine.executeRaw('DELETE FROM ingest_log');
+      await engine.executeRaw('DELETE FROM minion_jobs');
+      await engine.executeRaw('DELETE FROM page_extraction_state');
+      await engine.executeRaw('INSERT INTO page_extraction_state SELECT * FROM jsonb_populate_record(NULL::page_extraction_state, $1::text::jsonb)', [row]);
+      await engine.executeRaw("UPDATE page_extraction_state SET in_flight_lease_expires_at = now() - interval '1 minute', first_pending_at = now() - interval '1 hour'");
+      answering();
+      expect((await reconcileDueFactsPages(engine)).enqueued).toBe(1);
+      expect(await runNextJob()).toMatchObject({ error: { message: expect.stringContaining('held') } });
+      expect([calls, (await coverage(page.id)).outcome]).toEqual([1, 'ambiguous_held']);
+    });
+
+    test('an older world job saved as private still lands on its next attempt when the first one fails', async () => {
+      const page = await insertPage('meetings/older-retried-example');
+      await underDefault('world', () => publish(page.slug));
+      expect((await runNextJob()).error).toBeNull();
+      await engine.executeRaw('DELETE FROM facts');
+      await saveUnoffered(page.id);
+      await olderJob(page.slug, 'world');
+      __setChatTransportForTests(async () => { calls++; throw new Error('provider unavailable'); });
+      expect((await runNextJob()).error).not.toBeNull();
+      answering();
+      await engine.executeRaw("UPDATE minion_jobs SET status = 'waiting' WHERE status <> 'completed'");
+      expect((await runNextJob()).result).not.toHaveProperty('skipped');
+      expect(await visibilities()).toEqual([{ visibility: 'private' }]);
+    });
+
+    test('a world job for a page an upgrade marked as extracted saves its next edit as private, because its last visibility is unknown', async () => {
+      const page = await insertPage('meetings/seeded-world-example');
+      await markedByUpgrade(page);
+      await saveUnoffered(page.id);
+      await olderJob(page.slug, 'world');
+      await underDefault('world', async () => expect((await runNextJob()).result).not.toHaveProperty('skipped'));
+      expect(await visibilities()).toEqual([{ visibility: 'private' }]);
     });
 
     for (const [narrowed, offeredAs, now] of [['the brain default became private', 'world', 'private'], ['the page was last offered as private', 'private', 'world']] as const) {
@@ -473,6 +535,9 @@ for (const backend of testBackends()) {
         answering();
         await engine.executeRaw("UPDATE minion_jobs SET status = 'waiting'");
         expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' });
+        await olderJob(page.slug, 'world');
+        await underDefault('world', async () => expect((await runNextJob()).result).toMatchObject({ skipped: 'superseded' }));
+        expect((await coverage(page.id)).outcome).toBe(parked);
         await due();
         expect((await reconcileDueFactsPages(engine)).enqueued).toBe(0);
         expect([calls, await visibilities()]).toEqual([1, []]);

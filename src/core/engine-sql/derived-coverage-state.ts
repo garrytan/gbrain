@@ -139,6 +139,9 @@ export interface FactsOffer {
   remoteWrite: boolean;
   /** Set for a job without a page revision (queued by hand or by an older gbrain): it asks for the page as it is now. */
   currentText?: boolean;
+  /** Recorded with an offer the claim itself makes, so a later re-queue of the page keeps the same policy hash and session. */
+  originKind?: string;
+  sessionKey?: string;
 }
 
 /** Whether a page's newest offer was made for this body. Tag and timeline edits keep the hash, so they keep the offer. */
@@ -718,6 +721,20 @@ export interface ClaimLeaseInput {
   offer?: FactsOffer;
 }
 
+/**
+ * Whether a job that names no revision may offer the page's current text itself. Text a skip set aside stays aside, and text
+ * the row already covers is not paid for again; a page migration v358 marked as covered has no offer, but its next edit still
+ * owes its facts. Only a page last offered as world stays world.
+ */
+function mayOfferCurrentText(row: DerivedCoverageRow, input: ClaimLeaseInput, offer: FactsOffer): boolean {
+  if (offer.visibility === 'world' && row.write_policy?.visibility !== 'world') return false;
+  return !offerWithdrawn(row) || (
+    isContentCoveredOutcome(row.outcome)
+    && row.covered_revision !== input.readRevision
+    && (input.extractableHash == null || row.covered_extractable_hash !== input.extractableHash)
+  );
+}
+
 export function transitionClaimLease(
   page: LockedPageSnapshot | null,
   existing: DerivedCoverageRow | null,
@@ -733,16 +750,12 @@ export function transitionClaimLease(
   }
   // #13122: an unmanaged extraction publishes only the body and policy of the page's newest offer. Checked under the row
   // lock, so a waiting job cannot save a note that has since become private with its own earlier, wider visibility. Once
-  // the offer was withdrawn, a job from before that has nothing to send. A job that asks for the page as it is now still gets
-  // text newer than the last offer, or a page an upgrade marked as covered would lose the facts of its next edit.
+  // the offer was withdrawn, a job from before that has nothing to send.
   const recorded = existing?.write_policy ?? null;
   const covered = recorded !== null && (!input.offer || offerCoversBody(recorded, { ...input, revision: input.readRevision }));
   if (input.offer && existing && !(covered
     ? offerMatches(recorded!, input.offer)
-    : input.offer.currentText
-      ? !(recorded?.visibility === 'private' && input.offer.visibility !== 'private')
-        && !(offerWithdrawn(existing) && [existing.covered_revision, existing.last_attempted_revision].includes(input.readRevision))
-      : recorded === null && !offerWithdrawn(existing))) {
+    : input.offer.currentText ? mayOfferCurrentText(existing, input, input.offer) : recorded === null && !offerWithdrawn(existing))) {
     return { write: null, result: { claimed: false, reason: 'revision_changed', row: existing } };
   }
 
@@ -751,10 +764,11 @@ export function transitionClaimLease(
   const leaseExpiresAt = new Date(clock.nowMs + leaseMs).toISOString();
   const extractableHash = input.extractableHash ?? null;
   // A page queued before offers were recorded, or by a job that names no text, gets its offer here, so later claims are held to it too.
-  const writePolicy = covered || !input.offer ? recorded : enrichWritePolicy(
+  // The claiming job's origin is part of its policy hash, so it is recorded either way: a re-queue must recognize this attempt.
+  const writePolicy = !input.offer ? recorded : covered ? { ...recorded!, origin_kind: input.offer.originKind ?? recorded!.origin_kind } : enrichWritePolicy(
     {
-      origin_kind: recorded?.origin_kind ?? 'unknown', visibility: input.offer.visibility, notability_filter: input.offer.notabilityFilter,
-      remote_write: input.offer.remoteWrite, ...(recorded?.session_key ? { session_key: recorded.session_key } : {}),
+      origin_kind: input.offer.originKind ?? recorded?.origin_kind ?? 'unknown', visibility: input.offer.visibility, notability_filter: input.offer.notabilityFilter,
+      remote_write: input.offer.remoteWrite, session_key: input.offer.sessionKey ?? recorded?.session_key ?? null,
     },
     extractableHash, input.bodyGeneration, input.readRevision,
   );
