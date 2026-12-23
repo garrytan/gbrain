@@ -19,7 +19,6 @@ interface PairHoldings extends DuplicatePagePair { holds: string }
 
 /** What the top-level page `b` holds that its copy `t` does not; rows both pages derive from the same body don't count. */
 const HOLDINGS_SQL = `SELECT b.source_id, b.slug AS bare, t.slug AS twin, concat_ws(', ',
-    CASE WHEN b.compiled_truth IS DISTINCT FROM t.compiled_truth OR b.timeline IS DISTINCT FROM t.timeline THEN 'different text' END,
     CASE WHEN EXISTS (SELECT 1 FROM links l WHERE (l.to_page_id = b.id AND l.from_page_id <> b.id)
         OR ((l.from_page_id = b.id OR l.origin_page_id = b.id) AND NOT (COALESCE(l.link_source, '') = ANY($2::text[]))))
       OR EXISTS (SELECT 1 FROM link_transitions r WHERE (r.to_page_id = b.id AND r.from_page_id <> b.id)

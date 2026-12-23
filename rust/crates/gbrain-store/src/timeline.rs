@@ -1079,7 +1079,11 @@ mod tests {
         let both = vec![json!("event"), json!("plain")];
         assert_eq!(summaries(json!({})), both);
         store.soft_delete_page("life/events/a", None).unwrap();
-        for options in [json!({}), json!({"eligibleOnly": true}), json!({"limit": 1})] {
+        for options in [
+            json!({}),
+            json!({"eligibleOnly": true}),
+            json!({"limit": 1}),
+        ] {
             assert_eq!(summaries(options), vec![json!("plain")]);
         }
         store.restore_page("life/events/a", None).unwrap();
