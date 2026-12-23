@@ -164,7 +164,7 @@ export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record
       throw error;
     }
     if (await writerPaidCallsOffNow(engine, async () => row)) return { skipped: 'paid_calls_off' } as const;
-  }
+  } else if (typeof data.page_id === 'number' && Number(snapshot.page.id) !== data.page_id) return { skipped: 'superseded' } as const;
   return { page: snapshot.page, bodyGeneration: snapshot.bodyGeneration ?? null };
 }
 
