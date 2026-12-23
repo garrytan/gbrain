@@ -844,7 +844,7 @@ for (const backend of testBackends()) {
         await deletePage.handler(ctx, { slug: REV_OLD, expected_revision: revOldSnap.revision });
         await settleManagedGitEffects(engine);
         const attr = await maintenanceAttribution(engine);
-        await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ('default', $1, $2, 'twin_merge') ON CONFLICT DO NOTHING", [REV_OLD, REV_CANON]), attr));
+        await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ('default', $1, $2, 'rename') ON CONFLICT DO NOTHING", [REV_OLD, REV_CANON]), attr));
         const revDelSnap = (await engine.readPageSnapshot(REV_OLD, { sourceId: 'default', includeDeleted: true }))!;
         await restorePage.handler(ctx, { slug: REV_OLD, expected_revision: revDelSnap.revision });
         await settleManagedGitEffects(engine);
@@ -1457,6 +1457,310 @@ for (const backend of testBackends()) {
         await expect(addLink.handler(asMember, { from: ALICE, to: BETA, link_type: 'works_at' })).rejects.toMatchObject(refused);
       });
     }, 180_000);
+
+    test('a link prepared for a page is not saved for another page that got the same names since', async () => {
+      await withManagedGitBrain(backend, async ({ engine, git, sync, file }) => {
+        const ctx = ctxFor(engine);
+        await firstPeriodThenRename(engine, git, sync);
+        const alice = (await engine.getPage(ALICE, { sourceId: 'default' }))!, first = (await engine.readPageSnapshot(ALPHA_CO, { sourceId: 'default' }))!;
+        const prepared = await prepareManualLinkMutation(engine, { request_id: randomUUID(), source_id: 'default', slug: ALICE, page_id: alice.id, operation: 'add_link',
+          intent: { slug: ALICE, to: ALPHA_CO, link_type: 'works_at', context: '' },
+          authority: { version: 1, remote: false, principal: { kind: 'local_cli', id: 'local' }, enforcedMember: null, scopes: [], operations: null, slugPrefixes: null, sourceId: 'default', sourceIncarnation: 'inc-1' },
+        } as unknown as WriteRequest, ctx.config);
+        await engine.transaction(tx => prepared.validate!(tx));
+        await deletePage.handler(ctx, { slug: ALPHA_CO, expected_revision: first.revision, purge: true });
+        await settleManagedGitEffects(engine);
+        await putManagedPage(engine, 'default', ZEBRA, note('Second Zebra', 'Another company.', ['type: company']));
+        await settleManagedGitEffects(engine);
+        const attribution = await maintenanceAttribution(engine);
+        expect(await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.updateSlug(ZEBRA, ALPHA_CO, { sourceId: 'default' }), attribution))).toBe(1);
+        const second = (await engine.getPage(ALPHA_CO, { sourceId: 'default' }))!;
+        expect(Number(second.id)).not.toBe(Number(first.page.id));
+        expect((await resolveLinkTargetWithAliases(engine, 'default', ALPHA_CO))?.aliases).toEqual([ZEBRA]);
+        await expect(engine.transaction(tx => prepared.validate!(tx))).rejects.toMatchObject({ code: 'revision_conflict' });
+        expect(file(ALICE)).toContain(FIRST);
+      });
+    }, 120_000);
+
+    test("a purged page's row is not taken for the link of a page whose later name was used again too", async () => {
+      await withManagedGitBrain(backend, async ({ engine, git, sync, file }) => {
+        const GAMMA = 'companies/gamma-example', ctx = ctxFor(engine);
+        const put = async (slug: string, content: string) => {
+          await putManagedPage(engine, 'default', slug, content);
+          await settleManagedGitEffects(engine);
+        };
+        const linked = async () => ({ edges: (await rawEdgesFrom(engine, 'default')).map(e => `${e.to_slug} ${e.context}`),
+          dates: (await rawTransitionsFrom(engine, 'default')).map(t => `${t.to_slug} ${t.kind} ${t.occurred_on}`) });
+        const GONE = `| ${ZEBRA} | works_at | manual | 2021-03-04 |  | second employer |`, KEPT = `| ${ALPHA_CO} | works_at | manual | 2019-01-01 |  | first employer |`;
+        await renameZebra(git, sync);
+        await put(ZEBRA, note('Second Zebra', 'Another company.', ['type: company']));
+        await put(ALICE, twoPeriods([GONE, KEPT]));
+        const live = (await engine.readPageSnapshot(ZEBRA, { sourceId: 'default' }))!;
+        await deletePage.handler(ctx, { slug: ZEBRA, expected_revision: live.revision, purge: true });
+        await settleManagedGitEffects(engine);
+        git('mv', `${ALPHA_CO}.md`, `${GAMMA}.md`);
+        git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'rename alpha to gamma');
+        expect((await sync()).renamed).toBe(1);
+        await put(ALPHA_CO, note('Second Alpha', 'A third company.', ['type: company']));
+        expect((await resolveLinksFenceTargets(engine, 'default', [ZEBRA])).get(ZEBRA)).toMatchObject({ slug: GAMMA });
+        expect(await linked()).toEqual({ edges: [`${GAMMA} first employer`], dates: [`${GAMMA} start 2019-01-01`] });
+
+        await removeLink.handler(ctx, { from: ALICE, to: GAMMA, link_type: 'works_at' });
+        await settleManagedGitEffects(engine);
+        expect(file(ALICE)).toContain(GONE);
+        expect(file(ALICE)).toContain(KEPT);
+        for (const text of ['storage.', 'storage and queues.']) {
+          await put(ALICE, file(ALICE).replace(/distributed systems.*\n/, `distributed systems and ${text}\n`));
+          expect(await linked()).toEqual({ edges: [`${ALPHA_CO} first employer`], dates: [`${ALPHA_CO} start 2019-01-01`] });
+        }
+        // A link to the renamed page under its first name stays beside a stored link to the page that has a later name now.
+        await put(ALICE, twoPeriods([]));
+        await addLink.handler(ctx, { from: ALICE, to: GAMMA, link_type: 'works_at', context: 'the first company' });
+        await settleManagedGitEffects(engine);
+        const DELTA = 'companies/delta-example';
+        for (const [from, to] of [[GAMMA, DELTA], [DELTA, 'companies/epsilon-example']]) {
+          git('mv', `${from}.md`, `${to}.md`);
+          git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', `rename to ${to}`);
+          expect((await sync()).renamed).toBe(1);
+        }
+        await put(DELTA, note('Second Delta', 'A fourth company.', ['type: company']));
+        await addLink.handler(ctx, { from: ALICE, to: DELTA, link_type: 'works_at' });
+        await settleManagedGitEffects(engine);
+        await put(ALICE, file(ALICE).replace('distributed systems.', 'distributed systems and storage.'));
+        expect((await linked()).edges).toEqual([`${DELTA} `, 'companies/epsilon-example the first company']);
+      });
+    }, 180_000);
+
+    test('add_link through the name of a merged page keeps the note only the database had', async () => {
+      await withManagedGitBrain(backend, async ({ engine, file }) => {
+        const ctx = ctxFor(engine), attribution = await maintenanceAttribution(engine);
+        const write = <T>(fn: (tx: BrainEngine) => Promise<T>) => engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => fn(tx), attribution));
+        const twin = (await engine.getPage(ZEBRA, { sourceId: 'default' }))!, survivor = (await engine.getPage(BETA, { sourceId: 'default' }))!;
+        const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'");
+        await write(tx => mergeTwinInto(tx, { sourceId: 'default', incarnation: source!.incarnation,
+          survivor: { page_id: Number(survivor.id), slug: BETA }, twin: { page_id: Number(twin.id), slug: ZEBRA } }));
+        const edges = async () => (await rawEdgesFrom(engine, 'default')).map(e => `${e.to_slug} ${e.link_type} ${e.origin_field} ${e.context}`).sort();
+        for (const type of ['works_at', 'advises']) await write(tx => tx.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, link_source, context)
+          SELECT f.id, t.id, $3, 'manual', $4 FROM pages f, pages t WHERE f.slug=$1 AND t.slug=$2`, [ALICE, BETA, type, `only record, ${type}`]));
+
+        expect(await addLink.handler(ctx, { from: ALICE, to: ZEBRA, link_type: 'works_at' })).toEqual({ status: 'ok' });
+        await settleManagedGitEffects(engine);
+        expect(file(ALICE)).toContain(`| ${BETA} | works_at | manual |  |  |  |`);
+        expect(await addLink.handler(ctx, { from: ALICE, to: ZEBRA, link_type: 'advises', context: 'another note' })).toEqual({ status: 'ok' });
+        await settleManagedGitEffects(engine);
+        expect(await edges()).toEqual([`${BETA} advises links_fence another note`, `${BETA} advises null only record, advises`, `${BETA} works_at links_fence `, `${BETA} works_at null only record, works_at`]);
+      });
+    }, 120_000);
+
+    test('a redirect that holds a note keeps it when its page comes back or a later page of the name is merged', async () => {
+      await withManagedGitBrain(backend, async ({ engine }) => {
+        const ctx = ctxFor(engine), attribution = await maintenanceAttribution(engine), NOTED = 'text of the page this name replaced';
+        const write = <T>(fn: (tx: BrainEngine) => Promise<T>) => engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => fn(tx), attribution));
+        const redirect = async () => engine.executeRaw("SELECT canonical_slug, notes FROM slug_aliases WHERE source_id='default' AND alias_slug=$1", [ZEBRA]);
+        const target = async () => (await resolveLinksFenceTargets(engine, 'default', [ZEBRA])).get(ZEBRA)?.slug;
+        const remove = async () => {
+          const live = (await engine.readPageSnapshot(ZEBRA, { sourceId: 'default' }))!;
+          await deletePage.handler(ctx, { slug: ZEBRA, expected_revision: live.revision });
+          await settleManagedGitEffects(engine);
+        };
+        await remove();
+        await write(tx => tx.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ('default', $1, $2, $3)", [ZEBRA, BETA, NOTED]));
+        expect(await target()).toBe(BETA);
+        const deleted = (await engine.readPageSnapshot(ZEBRA, { sourceId: 'default', includeDeleted: true }))!;
+        await restorePage.handler(ctx, { slug: ZEBRA, expected_revision: deleted.revision });
+        await settleManagedGitEffects(engine);
+        await remove();
+        expect(await redirect()).toEqual([{ canonical_slug: BETA, notes: NOTED }]);
+        expect(await target()).toBe(ZEBRA);
+
+        const again = (await engine.readPageSnapshot(ZEBRA, { sourceId: 'default', includeDeleted: true }))!;
+        await restorePage.handler(ctx, { slug: ZEBRA, expected_revision: again.revision });
+        await settleManagedGitEffects(engine);
+        const twin = (await engine.getPage(ZEBRA, { sourceId: 'default' }))!, survivor = (await engine.getPage(ACME, { sourceId: 'default' }))!;
+        const [source] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'");
+        await write(tx => mergeTwinInto(tx, { sourceId: 'default', incarnation: source!.incarnation,
+          survivor: { page_id: Number(survivor.id), slug: ACME }, twin: { page_id: Number(twin.id), slug: ZEBRA } }));
+        expect(await redirect()).toEqual([{ canonical_slug: ACME, notes: NOTED }]);
+        expect(await target()).toBe(ACME);
+      });
+    }, 120_000);
+
+    test("an enforced member's link is checked against every page the saved section names", async () => {
+      await withManagedGitBrain(backend, async ({ engine, git, sync, file, writeAndCommit }) => {
+        const member = 'alice-example', trusted = ctxFor(engine), asMember = { ...trusted, enforcedWriteMember: member };
+        const restrict = (slug: string) => file(slug).replace('---\n', '---\nreadable_by: [bob-example]\n');
+        const refused = { code: 'page_not_found', message: 'Page not found.' };
+        await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1)', [member]);
+        await firstPeriodThenRename(engine, git, sync);
+        await putManagedPage(engine, 'default', ALICE, file(ALICE).replace('distributed systems.', 'distributed systems and storage.'));
+        await settleManagedGitEffects(engine);
+        await putManagedPage(engine, 'default', ALICE, note('Alice Example', 'Alice works on distributed systems.', NOTE));
+        await settleManagedGitEffects(engine);
+        const alice = (await engine.getPage(ALICE, { sourceId: 'default' }))!;
+        const prepared = await prepareManualLinkMutation(engine, { request_id: randomUUID(), source_id: 'default', slug: ALICE, page_id: alice.id, operation: 'add_link',
+          intent: { slug: ALICE, to: BETA, link_type: 'works_at', context: '' },
+          authority: { version: 1, remote: false, principal: { kind: 'local_cli', id: 'local' }, enforcedMember: member, scopes: [], operations: null, slugPrefixes: null, sourceId: 'default', sourceIncarnation: 'inc-1' },
+        } as unknown as WriteRequest, trusted.config);
+        await engine.transaction(tx => prepared.validate!(tx));
+        writeAndCommit(ALPHA_CO, restrict(ALPHA_CO), 'restrict alpha');
+        await sync();
+        await expect(engine.transaction(tx => prepared.validate!(tx))).rejects.toMatchObject(refused);
+        await expect(addLink.handler(asMember, { from: ALICE, to: BETA, link_type: 'works_at' })).rejects.toMatchObject(refused);
+        expect(file(ALICE)).not.toContain('companies/');
+        expect(prepared.additionalPageKeys).toContainEqual({ sourceId: 'default', slug: ALPHA_CO });
+
+        writeAndCommit(ALPHA_CO, file(ALPHA_CO).replace('readable_by: [bob-example]\n', ''), 'open alpha again');
+        await sync();
+        expect(await addLink.handler(asMember, { from: ALICE, to: BETA, link_type: 'works_at' })).toEqual({ status: 'ok' });
+        await settleManagedGitEffects(engine);
+        expect(file(ALICE)).toContain(`| ${ALPHA_CO} | works_at | manual | 2019-01-01 | 2020-01-01 |`);
+      });
+    }, 120_000);
+
+    test('a saved section is written back only when everyone who reads the page may read every page it names', async () => {
+      await withManagedGitBrain(backend, async ({ engine, git, sync, file, writeAndCommit }) => {
+        const member = 'alice-example', trusted = ctxFor(engine), asMember = { ...trusted, enforcedWriteMember: member };
+        const label = async (slug: string, line: string) => { writeAndCommit(slug, file(slug).replace(/^(?:readable_by|visibility|pinned_question): .*\n(?:[ -].*\n)*/gm, '').replace('---\n', `---\n${line}`), `label ${slug}`); await sync(); };
+        const add = (ctx: OperationContext) => addLink.handler(ctx, { from: ALICE, to: BETA, link_type: 'works_at' });
+        const refused = { code: 'page_not_found', message: 'Page not found.' };
+        const token = await mintLegacyToken(engine, { name: 'member-alice', scopes: ['read', 'write'], takesHolders: ['world'] });
+        const remote = async () => prepareManualLinkMutation(engine, { request_id: randomUUID(), source_id: 'default', slug: ALICE, page_id: (await engine.getPage(ALICE, { sourceId: 'default' }))!.id, operation: 'add_link',
+          intent: { slug: ALICE, to: BETA, link_type: 'works_at', context: '' },
+          authority: { version: 1, remote: true, principal: { kind: 'legacy_token', id: token.id }, scopes: ['read', 'write'], operations: null, slugPrefixes: null, sourceId: 'default', sourceIncarnation: 'inc-1', excludePrivate: true },
+        } as unknown as WriteRequest, trusted.config);
+        const both = async () => {
+          await expect(remote()).rejects.toMatchObject(refused);
+          await expect(add(asMember)).rejects.toMatchObject(refused);
+          const error = await (add(trusted) as Promise<unknown>).then(() => null, (e: Error) => e);
+          expect(error).toMatchObject({ code: 'invalid_params' });
+          expect(JSON.stringify(error) + error!.message).not.toContain(ALPHA_CO);
+          expect(file(ALICE)).not.toContain('companies/');
+          expect(await dates(engine)).toEqual(['start 2019-01-01', 'end 2020-01-01']);
+        };
+        await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1)', [member]);
+        await engine.executeRaw('UPDATE access_tokens SET member_id=$1 WHERE id=$2::uuid', [member, token.id]);
+        await firstPeriodThenRename(engine, git, sync);
+        await putManagedPage(engine, 'default', ALICE, note('Alice Example', 'Alice works on distributed systems.', NOTE));
+        await settleManagedGitEffects(engine);
+        expect((await remote()).noop).toBeFalsy();
+
+        for (const line of ['readable_by: [alice-example]\n', 'visibility: private\n']) {
+          await label(ALPHA_CO, line);
+          await both();
+        }
+        await label(ALICE, 'visibility: private\n');
+        await label(ALPHA_CO, 'pinned_question: true\n');
+        await expect(add(trusted)).rejects.toMatchObject({ code: 'invalid_params' });
+        await label(ALPHA_CO, 'visibility: private\n');
+        expect(await add(trusted)).toEqual({ status: 'ok' });
+        await settleManagedGitEffects(engine);
+        expect(file(ALICE)).toContain(`| ${ALPHA_CO} | works_at | manual | 2019-01-01 | 2020-01-01 |`);
+
+        await putManagedPage(engine, 'default', ALICE, note('Alice Example', 'Alice works on storage.', NOTE));
+        await settleManagedGitEffects(engine);
+        await label(ALICE, 'readable_by: [alice-example]\n');
+        await label(ALPHA_CO, 'readable_by: [alice-example, bob-example]\n');
+        expect((await remote()).noop).toBeFalsy();
+        expect(await add(asMember)).toEqual({ status: 'ok' });
+        await settleManagedGitEffects(engine);
+        expect(file(ALICE)).toContain(`| ${ALPHA_CO} | works_at | manual | 2019-01-01 | 2020-01-01 |`);
+      });
+    }, 180_000);
+
+    for (const unclear of ['older labels', 'a summary', 'a member page'] as const) {
+      test(`a saved section is not written back while it is unclear who reads the pages: ${unclear}`, async () => {
+        await withManagedGitBrain(backend, async ({ engine, git, sync, file, writeAndCommit }) => {
+          const ORIGIN = 'notes/origin-example', MEMBER_PAGE = 'memory/members/bob-example', bob = 'readable_by: [bob-example]\n';
+          const label = async (slug: string, lines: string) => { writeAndCommit(slug, file(slug).replace(/^(?:visibility|access): .*\n/gm, '').replace('---\n', `---\n${lines}`), `label ${slug}`); await sync(); };
+          await engine.executeRaw("INSERT INTO access_members (id, labelled_only) VALUES ('bob-example', $1)", [unclear === 'a summary']);
+          await firstPeriodThenRename(engine, git, sync);
+          await putManagedPage(engine, 'default', ALICE, note('Alice Example', 'Alice works on distributed systems.', NOTE));
+          await settleManagedGitEffects(engine);
+          const page = (await engine.getPage(ALICE, { sourceId: 'default' }))!;
+          let unreadable = false;
+          const reading = new Proxy(engine, { get: (target, key) => {
+            const value = Reflect.get(target, key, target) as unknown;
+            if (typeof value !== 'function') return value;
+            if (key !== 'getConfig') return value.bind(target);
+            return async (name: string, opts?: never) => {
+              if (unreadable && name === 'visibility.honor_aliases') throw new Error('setting unavailable');
+              return target.getConfig(name, opts);
+            };
+          } });
+          const add = () => prepareManualLinkMutation(reading, { request_id: randomUUID(), source_id: 'default', slug: ALICE, page_id: page.id, operation: 'add_link',
+            intent: { slug: ALICE, to: BETA, link_type: 'works_at', context: '' },
+            authority: { version: 1, remote: false, principal: { kind: 'local_cli', id: 'local' }, enforcedMember: null, scopes: [], operations: null, slugPrefixes: null, sourceId: 'default', sourceIncarnation: 'inc-1' },
+          } as unknown as WriteRequest, ctxFor(engine).config);
+
+          if (unclear === 'older labels') {
+            await engine.setConfig('visibility.honor_aliases', 'false');
+            await label(ALICE, 'access: private\n');
+            expect((await add()).noop).toBeFalsy();
+            await label(ALPHA_CO, 'visibility: private\n');
+            unreadable = true;
+          } else if (unclear === 'a summary') {
+            mkdirSync(join(git('rev-parse', '--show-toplevel'), 'notes'), { recursive: true });
+            writeAndCommit(ORIGIN, note('Origin Example', 'Text.', ['readable_by: [bob-example]']), 'add origin');
+            await sync();
+            expect((await add()).noop).toBeFalsy();
+            await label(ALICE, `visibility: world\nderived_from: ${ORIGIN}\n`);
+          } else {
+            await label(ALICE, bob);
+            await label(ALPHA_CO, bob);
+            expect((await add()).noop).toBeFalsy();
+            mkdirSync(join(git('rev-parse', '--show-toplevel'), 'memory/members'), { recursive: true });
+            git('mv', `${ALPHA_CO}.md`, `${MEMBER_PAGE}.md`);
+            git('-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'move to a member page');
+            await sync();
+            expect((await rawEdgesFrom(engine, 'default')).map(e => e.to_slug)).toEqual([MEMBER_PAGE]);
+          }
+          await expect(add()).rejects.toMatchObject({ code: 'invalid_params' });
+        });
+      }, 120_000);
+    }
+
+    test('a saved section is checked and written from one read of its links', async () => {
+      await withManagedGitBrain(backend, async ({ engine, git, sync, writeAndCommit, file }) => {
+        const LATER = 'companies/later-example', member = 'alice-example';
+        await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1)', [member]);
+        await firstPeriodThenRename(engine, git, sync);
+        await putManagedPage(engine, 'default', ALICE, note('Alice Example', 'Alice works on distributed systems.', NOTE));
+        await settleManagedGitEffects(engine);
+        const attribution = await maintenanceAttribution(engine);
+        await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw(`INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, link_source, kind, occurred_on, producer, origin_page_id)
+          SELECT source_id, from_page_id, to_page_id, link_type, NULL, kind, '2018-01-01', producer, origin_page_id FROM link_transitions WHERE kind='start' LIMIT 1`), attribution));
+        const alice = (await engine.getPage(ALICE, { sourceId: 'default' }))!;
+        const prepareAround = async (readOf: string) => {
+          let reads = 0;
+          const move = async () => {
+            git('mv', `${ALPHA_CO}.md`, `${LATER}.md`);
+            writeAndCommit(LATER, file(LATER).replace('---\n', '---\nreadable_by: [bob-example]\n'), 'rename and restrict');
+            await sync();
+          };
+          const between = new Proxy(engine, { get: (target, key) => {
+            const value = Reflect.get(target, key, target) as unknown;
+            if (typeof value !== 'function') return value;
+            if (key !== 'executeRaw') return value.bind(target);
+            return async (sql: string, params?: unknown[]) => {
+              const saved = sql.includes('l.origin_page_id=$1 AND l.origin_field=$2 ORDER BY t.slug');
+              if (saved && ++reads === 2 && readOf === 'before the second') await move();
+              const rows = await target.executeRaw(sql, params);
+              if (saved && reads === 1 && readOf === 'after the first') await move();
+              return rows;
+            };
+          } });
+          const error = await prepareManualLinkMutation(between, { request_id: randomUUID(), source_id: 'default', slug: ALICE, page_id: alice.id, operation: 'add_link',
+            intent: { slug: ALICE, to: BETA, link_type: 'works_at', context: '' },
+            authority: { version: 1, remote: false, principal: { kind: 'local_cli', id: 'local' }, enforcedMember: member, scopes: [], operations: null, slugPrefixes: null, sourceId: 'default', sourceIncarnation: 'inc-1' },
+          } as unknown as WriteRequest, ctxFor(engine).config).then(() => null, (e: Error) => e);
+          expect(error).toBeInstanceOf(Error);
+          expect(JSON.stringify(error) + error!.message).not.toContain(LATER);
+          return { reads, error };
+        };
+        expect(await prepareAround('before the second')).toMatchObject({ reads: 1, error: { code: 'link_dates_unattributed' } });
+        expect(await prepareAround('after the first')).toMatchObject({ reads: 1, error: { code: 'page_not_found' } });
+      });
+    }, 120_000);
 
     test('merging a page that reused an old name sends its links to the page it was merged into, not to the first page of that name', async () => {
       const { engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? requirePostgresTestDatabase() : undefined);

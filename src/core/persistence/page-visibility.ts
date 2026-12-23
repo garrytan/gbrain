@@ -1,6 +1,6 @@
 import { OperationError, opError } from '../ops/contract.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
-import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess, type CallerAccess } from '../search/private-visibility.ts';
+import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, namesReadersSql, pageReadsToReadersOfSql, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess, withoutCallerAccess, type CallerAccess } from '../search/private-visibility.ts';
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
 import { hostFix } from '../ops/op-fix.ts';
 import { parseMarkdown } from '../markdown.ts';
@@ -9,7 +9,7 @@ import { appliedRules } from '../access/policy.ts';
 import { folderRulesAllow, ruleCovers } from '../access/folder-rules.ts';
 import type { AudiencePrincipal } from '../access/audience.ts';
 import { parseStoredActor, storedActorIdentity } from '../access/actor.ts';
-import { ACCESS_ID_RE, hasReaders, normalizePrincipal, normalizeReaders, readersAllow, NOBODY } from '../access/principals.ts';
+import { ACCESS_ID_RE, MEMBER_PAGE_PREFIX, hasReaders, normalizePrincipal, normalizeReaders, readersAllow, NOBODY } from '../access/principals.ts';
 import { catalogueError } from '../error-catalogue.ts';
 import { authorizedSlug, type SqlEngine, type WriteAuthority } from './model.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -517,6 +517,23 @@ export async function remoteWriteTargetHidden(
   const access: Partial<CallerAccess> = { ...baseAccess, strictScopedPrivacy: baseAccess.hidePrivate };
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   return withEngineScope(engine, () => withCallerAccess(access, () => remoteTargetHidden(engine, true, sourceId, slug)));
+}
+
+/**
+ * Whether everyone who may read page row `page` may also read page row `target` of the same source, as SQL for the names
+ * a write puts into `page` on its own. It says no when it can't tell: a member's own page has readers of its own (the
+ * owner reads an audience member's page, never another person's), and a labelled-only member can read a page derived from
+ * one that names it, but no page without labels.
+ */
+export async function readsToReadersOfPageSql(engine: BrainEngine, target: string, page: string): Promise<string> {
+  await readHonorAliases(viewedEngine(engine), { onError: 'fail_closed' });
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const labelled = await anyLabelledOnlyMember(engine);
+  const memberPage = (row: string) => `starts_with(${row}.slug, '${MEMBER_PAGE_PREFIX}')`;
+  const derived = `(${page}.type IN ('atom', 'question', 'concept', 'event') OR ${page}.frontmatter ? 'derived_from')`;
+  return withoutCallerAccess(() => withEngineScope(engine, async () => `(${target}.source_id = ${page}.source_id AND NOT ${memberPage(target)}
+    AND (NOT ${memberPage(page)} OR (${target}.page_readers IS NULL AND NOT ${namesReadersSql(target)} AND ${target}.folder_rule_ids IS NULL))
+    ${labelled ? `AND NOT ${derived}` : ''} AND ${pageReadsToReadersOfSql(target, page, labelled, false, false, true)})`));
 }
 
 /** The one refusal a remote writer gets for a target it may not see; other visibility refusals reuse it verbatim. */

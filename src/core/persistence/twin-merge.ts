@@ -26,7 +26,7 @@ import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { noteBelief } from '../belief/ledger.ts';
 import { recordRenameAlias } from '../page-state/rename-alias.ts';
-import { retireStaleSlugAlias } from '../engine-sql/links-fence-targets.ts';
+import { renewSlugAlias } from '../engine-sql/links-fence-targets.ts';
 import { dropRekeyDuplicates } from '../facts/ontology-rekey.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
 import { SYNC_IMPORT_PROVENANCE_OP } from './sync-holds.ts';
@@ -130,8 +130,7 @@ export async function mergeTwinInto(tx: BrainEngine, input: { sourceId: string; 
   await dropRekeyDuplicates(tx, sourceId, { where: 'f.entity_slug = $2 AND f.source_markdown_slug IS DISTINCT FROM $2', entity: '$3::text', sms: 'f.source_markdown_slug', params: [twin.slug, survivor.slug] });
   const factIds = (await tx.executeRaw<{ id: number }>(`UPDATE facts SET entity_slug=$3 WHERE source_id=$1 AND entity_slug=$2
     AND source_markdown_slug IS DISTINCT FROM $2 RETURNING id`, [sourceId, twin.slug, survivor.slug])).map(row => Number(row.id));
-  // A redirect the twin's slug had before the twin existed is older than the twin, which disables it: replace it, not repoint it.
-  await retireStaleSlugAlias(tx, sourceId, twin.slug);
+  await renewSlugAlias(tx, sourceId, twin.slug);
   await recordRenameAlias(tx, sourceId, twin.slug, survivor.slug);
   const after = [...await relationshipKeys(tx, 'links', [survivor.page_id]), ...await relationshipKeys(tx, 'link_transitions', [survivor.page_id])];
   await refreshRelationships(tx, [...before, ...after]);

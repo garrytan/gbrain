@@ -1015,15 +1015,15 @@ export function folderRestrictedSql(alias: string): string {
   return `(${alias}.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(${alias}.source_id, ${alias}.slug) OR (SELECT gbrain_access_state_unreadable()) OR NOT ${ACCESS_TABLES_READABLE_SQL})`;
 }
 
-/** GST-3815: page `p` reads to every reader of `t` (for copying text from `p` onto `t`). Fails closed on unknown state. */
-export function pageReadsToReadersOfSql(p: string, t: string, requireLabelledMatch = true, prospective = false, skipOwnerOnly = false): string {
+/** GST-3815: page `p` reads to every reader of `t` (for copying text from `p` onto `t`). Fails closed on unknown state. `privateWithinPrivate`: a private `p` passes for a `t` that states `visibility: private`, but a pinned question, which no grant opens, only for another one. */
+export function pageReadsToReadersOfSql(p: string, t: string, requireLabelledMatch = true, prospective = false, skipOwnerOnly = false, privateWithinPrivate = false): string {
   const unlabelled = (a: string) => `(${a}.page_readers IS NULL AND NOT ${namesReadersSql(a)} AND ${a}.folder_rule_ids IS NULL)`;
   const readersWithin = `(${p}.page_readers IS NOT NULL AND ${t}.page_readers IS NOT NULL AND ${t}.page_readers <@ ${p}.page_readers)`;
   const rulesWithin = requireLabelledMatch
     ? `(${p}.folder_rule_ids IS NOT NULL AND ${t}.folder_rule_ids IS NOT NULL AND ${p}.folder_rule_ids <@ ${t}.folder_rule_ids)`
     : `(${p}.folder_rule_ids IS NOT NULL AND ${t}.folder_rule_ids IS NOT NULL AND (${p}.folder_rule_ids <@ ${t}.folder_rule_ids OR NOT EXISTS (SELECT 1 FROM unnest(${p}.folder_rule_ids) AS pr_rid(id) WHERE NOT (pr_rid.id = ANY(${t}.folder_rule_ids)) AND NOT EXISTS (SELECT 1 FROM access_rules pr_rp JOIN access_rules pr_rt ON pr_rt.source_id = ${t}.source_id AND (${t}.source_id || ':' || pr_rt.rule_id) = ANY(${t}.folder_rule_ids) WHERE pr_rp.source_id = ${p}.source_id AND (${p}.source_id || ':' || pr_rp.rule_id) = pr_rid.id AND (NOT pr_rp.covers_derived OR pr_rt.covers_derived) AND pr_rt.readable_by <@ pr_rp.readable_by))))`;
   const labelled = requireLabelledMatch ? ` AND (${unlabelled(t)} OR (${t}.page_readers IS NOT NULL AND ${readersWithin}) OR (${t}.page_readers IS NULL AND NOT ${namesReadersSql(t)} AND ${rulesWithin}))` : '';
-  return `(${p}.id = ${t}.id OR (${privacyPartSql(p)} AND ${originAllowedSql(p)}
+  return `(${p}.id = ${t}.id OR ((${privacyPartSql(p)}${privateWithinPrivate ? ` OR (COALESCE(${t}.frontmatter->>'visibility', '') = 'private' AND (NOT (${p}.frontmatter ? 'pinned_question') OR ${t}.frontmatter ? 'pinned_question'))` : ''}) AND ${originAllowedSql(p)}
     AND ((${p}.page_readers IS NULL AND NOT ${namesReadersSql(p)}) OR ${readersWithin})
     AND (${p}.folder_rule_ids IS NULL OR ${rulesWithin})${labelled}
     AND NOT gbrain_access_pending_covers(${p}.source_id, ${p}.slug) AND NOT (SELECT gbrain_access_state_unreadable()) AND ${ACCESS_TABLES_READABLE_SQL}${skipOwnerOnly ? '' : `

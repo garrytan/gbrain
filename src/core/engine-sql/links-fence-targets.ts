@@ -41,7 +41,8 @@ async function hasSlugAliasesTable(tx: LinksTargetExecutor): Promise<boolean> {
 /**
  * Retire the `slug_aliases` row under `slug` in `sourceId`, archiving it into
  * `slug_rename_history` first so GBRA-218 folder-rule lineage stays intact
- * (matching `recordRenameAlias`).
+ * (matching `recordRenameAlias`). A row that holds a note of its own (page_to_alias keeps text of the page it replaced
+ * there) stays, dated before the page at the slug, which disables it as long as that page is stored.
  */
 export async function retireStaleSlugAlias(tx: LinksTargetExecutor, sourceId: string, slug: string): Promise<void> {
   const [tables] = await tx.executeRaw<{ aliases: boolean; history: boolean }>(
@@ -51,22 +52,66 @@ export async function retireStaleSlugAlias(tx: LinksTargetExecutor, sourceId: st
 }
 
 async function deleteSlugAlias(tx: LinksTargetExecutor, sourceId: string, slug: string, archive: boolean): Promise<void> {
-  const params = [sourceId, slug];
-  if (!archive) {
-    await tx.executeRaw(`DELETE FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2`, params);
-    return;
-  }
+  const params: [string, string] = [sourceId, slug];
+  if (archive) await archiveSlugAlias(tx, params);
   await tx.executeRaw(
-    `WITH retired AS (
-       DELETE FROM slug_aliases
-        WHERE source_id = $1 AND alias_slug = $2
-       RETURNING source_id, alias_slug, canonical_slug
-     )
-     INSERT INTO slug_rename_history (source_id, old_slug, new_slug)
-     SELECT source_id, alias_slug, canonical_slug FROM retired
-     ON CONFLICT DO NOTHING`,
+    `DELETE FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2 AND COALESCE(notes, '') IN ('', 'rename', 'frontmatter_slug_line')`,
     params,
   );
+  await tx.executeRaw(
+    `UPDATE slug_aliases a SET created_at = p.created_at - interval '1 second' FROM pages p
+      WHERE a.source_id = $1 AND a.alias_slug = $2 AND p.source_id = a.source_id AND p.slug = a.alias_slug AND a.created_at >= p.created_at`,
+    params,
+  );
+}
+
+const archiveSlugAlias = (tx: LinksTargetExecutor, params: [string, string]) => tx.executeRaw(
+  `INSERT INTO slug_rename_history (source_id, old_slug, new_slug)
+   SELECT source_id, alias_slug, canonical_slug FROM slug_aliases WHERE source_id = $1 AND alias_slug = $2
+   ON CONFLICT DO NOTHING`,
+  params,
+);
+
+/**
+ * Before a page is merged away: the redirect its slug had before the page existed is older than the page, which disables
+ * it. Dating it now lets `recordRenameAlias` point it at the page merged into, with its note kept. Archived first.
+ */
+export async function renewSlugAlias(tx: LinksTargetExecutor, sourceId: string, slug: string): Promise<void> {
+  const [tables] = await tx.executeRaw<{ aliases: boolean; history: boolean }>(
+    `SELECT to_regclass('slug_aliases') IS NOT NULL AS aliases, to_regclass('slug_rename_history') IS NOT NULL AS history`,
+  );
+  if (!tables?.aliases) return;
+  if (tables.history) await archiveSlugAlias(tx, [sourceId, slug]);
+  await tx.executeRaw('UPDATE slug_aliases SET created_at = now() WHERE source_id = $1 AND alias_slug = $2', [sourceId, slug]);
+}
+
+/** For each of `names`, the slugs of the pages it once led to, also where another page has the name now. */
+export async function loadFormerNames(tx: LinksTargetExecutor, sourceId: string, names: readonly string[]): Promise<Map<string, Set<string>>> {
+  const [tables] = await tx.executeRaw<{ aliases: boolean; history: boolean }>(
+    `SELECT to_regclass('slug_aliases') IS NOT NULL AS aliases, to_regclass('slug_rename_history') IS NOT NULL AS history`,
+  );
+  const params = [sourceId, [...new Set(names)]];
+  type Row = { name: string; slug: string };
+  const rows = [
+    ...(tables?.aliases ? await tx.executeRaw<Row>('SELECT alias_slug AS name, canonical_slug AS slug FROM slug_aliases WHERE source_id = $1 AND alias_slug = ANY($2::text[])', params) : []),
+    ...(tables?.history ? await tx.executeRaw<Row>('SELECT old_slug AS name, new_slug AS slug FROM slug_rename_history WHERE source_id = $1 AND old_slug = ANY($2::text[])', params) : []),
+  ];
+  const out = new Map<string, Set<string>>();
+  for (const { name, slug } of rows) out.set(name, (out.get(name) ?? new Set()).add(slug));
+  return out;
+}
+
+/** Those of `slugs` whose page had another name before: a rename or merge points to it. */
+export async function slugsWithFormerNames(tx: LinksTargetExecutor, sourceId: string, slugs: readonly string[]): Promise<Set<string>> {
+  if (!slugs.length) return new Set();
+  const [tables] = await tx.executeRaw<{ aliases: boolean; history: boolean }>(
+    `SELECT to_regclass('slug_aliases') IS NOT NULL AS aliases, to_regclass('slug_rename_history') IS NOT NULL AS history`,
+  );
+  const rows = [
+    ...(tables?.aliases ? await tx.executeRaw<{ slug: string }>('SELECT canonical_slug AS slug FROM slug_aliases WHERE source_id = $1 AND canonical_slug = ANY($2::text[])', [sourceId, slugs]) : []),
+    ...(tables?.history ? await tx.executeRaw<{ slug: string }>('SELECT new_slug AS slug FROM slug_rename_history WHERE source_id = $1 AND new_slug = ANY($2::text[])', [sourceId, slugs]) : []),
+  ];
+  return new Set(rows.map(row => row.slug));
 }
 
 /** `retireStaleSlugAlias` when a live page owns `slug`; returns that page's id, or null when none does. */

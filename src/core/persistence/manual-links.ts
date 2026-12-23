@@ -2,7 +2,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { opError } from '../ops/contract.ts';
-import { resolveLinksFenceTargets, resolveLinkTargetWithAliases } from '../engine-sql/links-fence-targets.ts';
+import { resolveLinksFenceTargets, resolveLinkTargetWithAliases, slugsWithFormerNames } from '../engine-sql/links-fence-targets.ts';
 import { wholeBodySnapshot } from './segmented-apply.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { preparePageMutation } from './page-prepare.ts';
@@ -10,13 +10,13 @@ import type { PreparedMutation } from './coordinator.ts';
 import type { WriteRequest } from './model.ts';
 import { LINKS_FENCE_ORIGIN_FIELD, LinksFenceRewriteRefusal, MANAGED_LINK_SOURCES, linksFenceSection, readPageLinksFence, removeLinksFenceRows,
   renderLinksFence, replaceOrInsertLinksFence, upsertLinksFenceRow, type LinksFenceRow } from '../links-fence.ts';
-import { linksFenceProjectionRows, oldNameLinks, projectLinksFence } from '../links-fence-projection.ts';
+import { formerRowNames, linksFenceProjectionRows, oldNameLinks, projectLinksFence } from '../links-fence-projection.ts';
 import { removeManualTransitions } from '../link-temporal-apply.ts';
 import { refreshRelationships, type RelationshipKey } from '../link-relationships.ts';
 import { executeRawJsonb } from '../sql-query.ts';
 import { enforcedMemberReadsEnds } from '../access/enforced-view.ts';
 import { isQuarantined } from '../quarantine.ts';
-import { authorizePageVisibility, pageNotVisibleError, remoteWriteTargetHidden } from './page-visibility.ts';
+import { authorizePageVisibility, pageNotVisibleError, readsToReadersOfPageSql, remoteWriteTargetHidden } from './page-visibility.ts';
 
 const optional = (value: unknown) => typeof value === 'string' && value ? value : undefined;
 
@@ -27,19 +27,25 @@ const RELATIONSHIP = `l.from_page_id=$1 AND l.to_page_id=t.id AND t.source_id=$2
 const DATABASE_ONLY = `l.origin_field IS DISTINCT FROM '${LINKS_FENCE_ORIGIN_FIELD}' AND l.link_source <> ALL($4::text[])`;
 const FENCED = `l.origin_field='${LINKS_FENCE_ORIGIN_FIELD}' AND l.origin_page_id=$1`;
 
-type FencedEdge = { to_page_id: number; to: string; type: string; source: string; context: string | null };
+type FencedEdge = { to_page_id: number; to: string; type: string; source: string; context: string | null; deleted: boolean; shared: boolean };
 type Statement = { to_page_id: number; type: string; source: string | null; kind: string; on: string };
+type StoredFence = { edges: FencedEdge[]; statements: Statement[] };
 const relationship = (row: { to_page_id: number; type: string }) => `${Number(row.to_page_id)}\u0000${row.type}`;
 
-/** The edges page `pageId`'s links fence projected that are still stored, and the page's manual dated statements. */
-async function storedFenceState(engine: BrainEngine, pageId: number): Promise<{ edges: FencedEdge[]; statements: Statement[] }> {
+/**
+ * The edges page `pageId`'s links fence projected that are still stored, and the page's manual dated statements.
+ * `sharedSql` judges an edge's target `t` against the page `f` in the same statement that reads its name.
+ */
+async function storedFenceState(engine: BrainEngine, pageId: number, sharedSql = 'TRUE'): Promise<StoredFence> {
   const [edges, statements] = await Promise.all([
     engine.executeRaw<FencedEdge>(
-      `SELECT l.to_page_id, t.slug AS to, l.link_type AS type, l.link_source AS source, l.context FROM links l JOIN pages t ON t.id=l.to_page_id
+      `SELECT l.to_page_id, t.slug AS to, l.link_type AS type, l.link_source AS source, l.context,
+          t.deleted_at IS NOT NULL AS deleted, COALESCE(${sharedSql}, FALSE) AS shared
+        FROM links l JOIN pages t ON t.id=l.to_page_id JOIN pages f ON f.id=l.from_page_id
         WHERE l.from_page_id=$1 AND l.origin_page_id=$1 AND l.origin_field=$2 ORDER BY t.slug, l.link_type, l.link_source`, [pageId, LINKS_FENCE_ORIGIN_FIELD]),
     engine.executeRaw<Statement>(
       `SELECT to_page_id, link_type AS type, link_source AS source, kind, occurred_on::text AS on FROM link_transitions
-        WHERE origin_page_id=$1 AND from_page_id=$1 AND producer='manual'`, [pageId]),
+        WHERE origin_page_id=$1 AND from_page_id=$1 AND producer='manual' ORDER BY to_page_id, link_type, link_source, kind, occurred_on`, [pageId]),
   ]);
   return { edges, statements };
 }
@@ -63,8 +69,7 @@ function linkDatesUnattributed(edge: FencedEdge, rows: number, operation: string
  * `link_dates_unattributed` instead of guessing. Statements of a source with no kept row belonged to a removed row and
  * are not rendered.
  */
-async function keptLinksFenceRows(engine: BrainEngine, pageId: number): Promise<LinksFenceRow[]> {
-  const { edges, statements } = await storedFenceState(engine, pageId);
+function keptLinksFenceRows({ edges, statements }: StoredFence): LinksFenceRow[] {
   return edges.map(edge => {
     const siblings = edges.filter(other => relationship(other) === relationship(edge)).length;
     const related = statements.filter(statement => relationship(statement) === relationship(edge));
@@ -111,7 +116,7 @@ async function editedLinkTarget(engine: BrainEngine, row: WriteRequest, link: { 
   const [targets, { edges, statements }] = await Promise.all([
     resolveLinksFenceTargets(engine, row.source_id, rows.map(r => r.to)), storedFenceState(engine, Number(row.page_id))]);
   const sameLink = oldNameLinks(rows, targets, edges.map(e => ({ to_page_id: e.to_page_id, link_type: e.type, link_source: e.source })),
-    statements.map(s => ({ to_page_id: s.to_page_id, link_type: s.type, link_source: s.source, kind: s.kind, occurred_on: s.on })));
+    statements.map(s => ({ to_page_id: s.to_page_id, link_type: s.type, link_source: s.source, kind: s.kind, occurred_on: s.on })), await formerRowNames(engine, row.source_id, rows, targets));
   return { target: canonicalTo, reported, aliases: targetAliases, sameLink };
 }
 
@@ -185,23 +190,35 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   const { state: priorState, rows: priorRows } = readPageLinksFence(snapshot.page);
   const absent = priorState === 'absent';
   const { target, reported, aliases, sameLink } = await editedLinkTarget(engine, row, { to, canonicalTo, targetAliases }, priorRows);
-  if (row.operation === 'add_link' && absent && row.authority.remote) {
-    const targets = await engine.executeRaw<{ slug: string; deleted: boolean }>(`SELECT DISTINCT t.slug, t.deleted_at IS NOT NULL AS deleted
-      FROM links l JOIN pages t ON t.id=l.to_page_id WHERE l.from_page_id=$1 AND l.origin_page_id=$1 AND l.origin_field=$2`, [pageId, LINKS_FENCE_ORIGIN_FIELD]);
-    for (const target of targets) {
-      if (target.deleted) throw pageNotVisibleError();
-      await authorizePageVisibility(engine, row.authority, target.slug);
+  // What a dropped links section left stored, which the section this write creates names again. The names go back only
+  // when every reader of the page may read them, the caller included; the rows and any error come from this one read. The
+  // trusted local caller may also put back a name the section had itself, so only a page renamed or merged since is refused.
+  const restricted = row.authority.remote || enforcedMember != null;
+  const keptFence = async (ex: BrainEngine): Promise<StoredFence> => {
+    if (row.operation !== 'add_link' || !absent) return { edges: [], statements: [] };
+    const stored = await storedFenceState(ex, pageId, await readsToReadersOfPageSql(ex, 't', 'f'));
+    const slugs = [...new Set(stored.edges.map(edge => edge.to))];
+    if (restricted && stored.edges.some(edge => edge.deleted || !edge.shared)) throw pageNotVisibleError();
+    if ((await slugsWithFormerNames(ex, row.source_id, stored.edges.filter(edge => !edge.shared).map(edge => edge.to))).size) {
+      const fix = `Add the page's ## Links section with edit_page, naming the links this page should show, then submit ${row.operation} again.`;
+      throw opError('invalid_params', `${row.slug} lost its ## Links section, and a page it linked to was renamed and has fewer readers than ${row.slug}, so gbrain does not write that link back by itself. Nothing was changed. ${fix}`, fix);
     }
-  }
-  const kept = row.operation === 'add_link' && absent ? await keptLinksFenceRows(engine, pageId) : [];
+    if (row.authority.remote) for (const slug of slugs) await authorizePageVisibility(ex, row.authority, slug);
+    if (slugs.length && enforcedMember != null && !await enforcedMemberReadsEnds(ex, enforcedMember, row.source_id, slugs)) throw pageNotVisibleError();
+    return stored;
+  };
+  const storedKept = await keptFence(engine);
+  const kept = keptLinksFenceRows(storedKept);
   if (row.operation === 'remove_link' && absent) await assertRemovalAttributable(engine, pageId, { to: target, linkType, linkSource });
   const current = kept.length ? replaceOrInsertLinksFence(snapshot.page[section] ?? '', renderLinksFence(kept)) : snapshot.page[section] ?? '';
-  let body: string;
+  let body: string, written = '';
   try {
-    body = row.operation === 'add_link'
-      ? upsertLinksFenceRow(current, { to: target, type: linkType ?? '', source: linkSource ?? 'manual', context: String(p.context ?? ''),
-        ...(validFrom ? { validFrom } : {}), ...(validUntil ? { validUntil } : {}) }, aliases, sameLink).body
-      : removeLinksFenceRows(snapshot.page[section] ?? '', { to: target, aliases, type: linkType, source: linkSource }, sameLink).body;
+    if (row.operation === 'add_link') {
+      const added = upsertLinksFenceRow(current, { to: target, type: linkType ?? '', source: linkSource ?? 'manual', context: String(p.context ?? ''),
+        ...(validFrom ? { validFrom } : {}), ...(validUntil ? { validUntil } : {}) }, aliases, sameLink);
+      ({ body } = added);
+      written = added.row.context;
+    } else body = removeLinksFenceRows(snapshot.page[section] ?? '', { to: target, aliases, type: linkType, source: linkSource }, sameLink).body;
   } catch (error) {
     if (!(error instanceof LinksFenceRewriteRefusal)) throw error;
     throw opError('invalid_params', error.message,
@@ -212,7 +229,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   const prepared = await preparePageMutation(engine, row, config, {
     expectedRevision: snapshot.revision, content: serializePageToMarkdown(page, snapshot.tags),
   }, undefined, { boundedChunkWrites: true });
-  const targetKeys = [...new Set([canonicalTo, to, ...targetAliases])].map(slug => ({ sourceId: row.source_id, slug }));
+  const targetKeys = [...new Set([canonicalTo, to, ...targetAliases, ...kept.map(link => link.to)])].map(slug => ({ sourceId: row.source_id, slug }));
   const additionalPageKeys = [...(prepared.additionalPageKeys ?? []), ...targetKeys];
   const validate = async (tx: BrainEngine) => {
     await prepared.validate?.(tx);
@@ -220,9 +237,13 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
     const liveTarget = await resolveLinkTargetWithAliases(tx, row.source_id, to);
     const liveCanonical = liveTarget?.slug ?? to;
     const liveAliases = liveTarget?.aliases ?? [];
-    if (liveCanonical !== canonicalTo || liveAliases.length !== targetAliases.length || liveAliases.some((a, i) => a !== targetAliases[i])) {
+    // The same names can lead to another page by now, when the first was purged.
+    if ((liveTarget && resolvedTarget && liveTarget.id !== resolvedTarget.id) || liveCanonical !== canonicalTo || liveAliases.length !== targetAliases.length || liveAliases.some((a, i) => a !== targetAliases[i])) {
       throw opError('revision_conflict', `Link target ${to} changed during preparation.`,
         `Submit ${row.operation} again with a new request_id.`);
+    }
+    if (JSON.stringify(await keptFence(tx)) !== JSON.stringify(storedKept)) {
+      throw opError('revision_conflict', `The links of ${row.slug} changed during preparation.`, `Submit ${row.operation} again with a new request_id.`);
     }
     if (row.operation === 'add_link' && resolvedTarget && !resolvedTarget.deleted && (!liveTarget || liveTarget.deleted)) {
       throw row.authority.remote
@@ -248,8 +269,9 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
   if (row.operation === 'add_link') {
     return { ...prepared, additionalPageKeys, validate, apply: async tx => {
       const outcome = await prepared.apply(tx);
-      await tx.executeRaw(`DELETE FROM links l USING pages t WHERE ${RELATIONSHIP} AND ${DATABASE_ONLY} AND l.origin_page_id IS NULL`,
-        [pageId, row.source_id, target, MANAGED_LINK_SOURCES, linkType ?? '', linkSource ?? 'manual']);
+      // A note the row does not state stays with its edge and out of the page, unless the request replaced it under the page's own name.
+      await tx.executeRaw(`DELETE FROM links l USING pages t WHERE ${RELATIONSHIP} AND ${DATABASE_ONLY} AND l.origin_page_id IS NULL
+        AND ($7::boolean OR COALESCE(l.context, '') IN ('', $8))`, [pageId, row.source_id, target, MANAGED_LINK_SOURCES, linkType ?? '', linkSource ?? 'manual', !!p.context && target === to, written]);
       if (fence) await projectLinksFence(tx, origin, fence, priorFence);
       return { ...outcome, status: 'ok' };
     } };

@@ -23,7 +23,7 @@ import { refreshRelationships, type RelationshipKey } from './link-relationships
 import { loadActivePackForLocalEngine } from './schema-pack/best-effort.ts';
 import { LINKS_FENCE_ORIGIN_FIELD, readPageLinksFence, type LinksFenceRow } from './links-fence.ts';
 import { identityIndexHasSource } from './schema-migrations/v302-link-transitions-source.ts';
-import { resolveLinksFenceTargets } from './engine-sql/links-fence-targets.ts';
+import { loadFormerNames, resolveLinksFenceTargets, type ResolvedFenceTarget } from './engine-sql/links-fence-targets.ts';
 
 type Tx = Pick<BrainEngine, 'executeRaw'>;
 type FenceEdge = { to_page_id: number; link_type: string; link_source: string };
@@ -49,18 +49,30 @@ type StoredStatement = { to_page_id: number | string; link_type: string; link_so
  * page. The redirect alone cannot say: another page may have used the name since and been purged, and its row must not
  * become this page's link (#13094). The body the stored edges came from can (`prior`): the row is in it, its edge is
  * stored, and no other row there states the same edge, or the row states a stored date that none of those others does.
+ * Another row may also have put the edge there when its name once led to this page (`former`) and is another page's now,
+ * unless the edge to that other page is stored too.
  */
-export function oldNameLinks(prior: readonly LinksFenceRow[], targets: ReadonlyMap<string, { id: number }>, edges: readonly StoredEdge[],
-  statements: readonly StoredStatement[]): (row: LinksFenceRow) => boolean {
+export function oldNameLinks(prior: readonly LinksFenceRow[], targets: ReadonlyMap<string, { id: number; slug?: string }>, edges: readonly StoredEdge[],
+  statements: readonly StoredStatement[], former: ReadonlyMap<string, ReadonlySet<string>> = new Map()): (row: LinksFenceRow) => boolean {
   const sameEdge = (a: LinksFenceRow, b: LinksFenceRow) => a.type === b.type && a.source === b.source;
+  const stored = (row: LinksFenceRow, id: number) => edges.some(e => Number(e.to_page_id) === id && e.link_type === row.type && e.link_source === row.source);
   return row => {
-    const id = targets.get(row.to)?.id, before = prior.find(r => r.to === row.to && sameEdge(r, row));
-    if (id === undefined || !before || !edges.some(e => Number(e.to_page_id) === id && e.link_type === row.type && e.link_source === row.source)) return false;
-    const others = prior.filter(r => r !== before && sameEdge(r, before) && targets.get(r.to)?.id === id);
+    const { id, slug } = targets.get(row.to) ?? {}, before = prior.find(r => r.to === row.to && sameEdge(r, row));
+    if (id === undefined || !before || !stored(row, id)) return false;
+    const others = prior.filter(r => {
+      if (r === before || !sameEdge(r, before)) return false;
+      const other = targets.get(r.to)?.id;
+      return other === id || (slug !== undefined && !!former.get(r.to)?.has(slug) && (other === undefined || !stored(r, other)));
+    });
     const own = (kind: string, on: string | undefined, stated: (r: LinksFenceRow) => string | undefined) => !!on && !others.some(r => stated(r) === on)
       && statements.some(s => Number(s.to_page_id) === id && s.link_type === row.type && s.link_source === row.source && s.kind === kind && s.occurred_on === on);
     return !others.length || own('start', before.validFrom, r => r.validFrom) || own('end', before.validUntil, r => r.validUntil);
   };
+}
+
+/** `loadFormerNames` for the rows of a fence, read only when one of them has an old name of the page it resolves to. */
+export async function formerRowNames(tx: Tx, sourceId: string, rows: readonly LinksFenceRow[], targets: ReadonlyMap<string, { slug: string }>): Promise<Map<string, Set<string>>> {
+  return [...targets].some(([name, target]) => target.slug !== name) ? loadFormerNames(tx, sourceId, rows.map(row => row.to)) : new Map();
 }
 
 /** Projects `rows`, the fence of the page's body now; `prior` is the fence of the body it replaces, when a write changed it. */
@@ -70,7 +82,7 @@ export async function projectLinksFence(tx: Tx, page: { id: number | string; sou
   const sourceId = page.source_id ?? 'default';
   const edgeKey = (row: FenceEdge) => `${Number(row.to_page_id)}\u0000${row.link_type}\u0000${row.link_source}`;
   const [targets, existing, existingTransitions] = await Promise.all([
-    rows.length ? resolveLinksFenceTargets(tx, sourceId, [...rows, ...prior].map(row => row.to)) : new Map<string, never>(),
+    rows.length ? resolveLinksFenceTargets(tx, sourceId, [...rows, ...prior].map(row => row.to)) : new Map<string, ResolvedFenceTarget>(),
     tx.executeRaw<{ id: number; to_page_id: number; link_type: string; link_source: string; context: string }>(
       'SELECT id, to_page_id, link_type, link_source, context FROM links WHERE origin_page_id=$1 AND from_page_id=$1 AND origin_field=$2',
       [pageId, LINKS_FENCE_ORIGIN_FIELD]),
@@ -79,7 +91,7 @@ export async function projectLinksFence(tx: Tx, page: { id: number | string; sou
         WHERE origin_page_id=$1 AND from_page_id=$1 AND producer='manual'`, [pageId]),
   ]);
   const have = new Map(existing.map(row => [edgeKey(row), row]));
-  const linked = oldNameLinks(prior, targets, existing, existingTransitions);
+  const linked = oldNameLinks(prior, targets, existing, existingTransitions, await formerRowNames(tx, sourceId, prior, targets));
   // Rows under the target's current and old names state one edge. Its dates are every row's; its context is the
   // current-name row's, else an old name's: the first that has one, or beside a current-name row only the stored one, so
   // neither the row order nor a deleted target changes it.
