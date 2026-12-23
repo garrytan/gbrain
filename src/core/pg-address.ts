@@ -59,7 +59,10 @@ export function atKeptAddress<T extends Record<string, unknown>>(url: string, op
   return place ? { ...opts, ...place } : opts;
 }
 
-/** The direct address `url` led to another database than its `main` address: read the variables again next time. */
+/**
+ * A first connection to the direct address `url` failed, or led to another database than its `main` address: read the
+ * variables again next time. The check against the main connection still refuses another database.
+ */
 export function dropBeside(main: string, url: string): void {
   kept.get(addressKey(main))?.beside.delete(addressKey(url));
 }

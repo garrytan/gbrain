@@ -578,9 +578,10 @@ function redactMismatchUrl(url: string): string {
  *
  * Back-compat: callers that ignore the return value are unaffected.
  * A borrower waits until the creator's pool is open, and fails with it: a pool that never opened led nowhere (#13736).
+ * `wanted` says whether the creator still wants the pool once it's open; if not, it is closed.
  * `directPlaces` is where the brain's direct addresses lead now; they stay there with the main one.
  */
-export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {}, directPlaces?: Map<string, Place>): Promise<boolean> {
+export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {}, directPlaces?: Map<string, Place>, wanted: () => boolean = () => true): Promise<boolean> {
   if (sql) {
     if (config.database_url && connectedUrl && config.database_url !== connectedUrl) {
       throw new GBrainError(
@@ -597,14 +598,14 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {},
     return false; // joined an existing singleton — caller is a borrower
   }
 
-  const work = openSingleton(config, hooks, directPlaces);
+  const work = openSingleton(config, hooks, directPlaces, wanted);
   opening = work;
   try { await work; } finally { if (opening === work) opening = null; }
   return true; // we created the singleton — caller is the owner
 }
 
 /** Creates the singleton. Runs up to `sql = created` without an await, so `connect` stays atomic. */
-async function openSingleton(config: EngineConfig, hooks: PoolHealthHooks, directPlaces?: Map<string, Place>): Promise<void> {
+async function openSingleton(config: EngineConfig, hooks: PoolHealthHooks, directPlaces: Map<string, Place> | undefined, wanted: () => boolean): Promise<void> {
   const url = config.database_url;
   if (!url) {
     throw new GBrainError(
@@ -661,7 +662,8 @@ async function openSingleton(config: EngineConfig, hooks: PoolHealthHooks, direc
     }
 
     await setSessionDefaults(created);
-    if (sql === created) keepAddress(url, created, directPlaces);
+    if (sql !== created || !wanted()) throw Object.assign(new Error('Database singleton disconnected during connect'), { code: 'CONNECTION_ENDED' });
+    keepAddress(url, created, directPlaces);
   } catch (e: unknown) {
     if (created && sql === created) {
       sql = null;

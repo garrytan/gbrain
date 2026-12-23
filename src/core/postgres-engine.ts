@@ -821,7 +821,9 @@ export class PostgresEngine implements BrainEngine {
       // decided atomically inside connect() (no await between its null-check and
       // pool assignment), so two concurrent module connects can't both claim
       // ownership. Store the token; only the owner tears the singleton down.
-      this._ownsModuleSingleton = await db.connect(config, { ...this.poolHealth('read'), onpoisoned: status => this.onPoisoned('read', status) }, url ? directPlaces(url) : undefined); adoptChunkFtsPoolSeed(this, db.getConnection());
+      const connectEpoch = disconnectEpochOf(this); const current = () => disconnectEpochOf(this) === connectEpoch;
+      const owned = await db.connect(config, { ...this.poolHealth('read'), onpoisoned: status => this.onPoisoned('read', status) }, url ? directPlaces(url) : undefined, current); if (!current()) { if (owned) await db.disconnect(); throw Object.assign(new Error('Database engine disconnected during connect'), { code: 'CONNECTION_ENDED' }); }
+      this._ownsModuleSingleton = owned; adoptChunkFtsPoolSeed(this, db.getConnection());
       this._connectionStyle = 'module';
 
       // v0.30.1: connection-manager wraps the module singleton.
@@ -3492,11 +3494,9 @@ export class PostgresEngine implements BrainEngine {
       // supervisor reset its health-failure counter / emit db_reconnected when
       // the DB is actually down. A throw propagates as the real cause (matches
       // the withRetry+reconnect contract and the instance path's posture).
-      await db.connect(this._savedConfig);
-      // If db.connect() RE-CREATED the singleton (another path nulled it), the
-      // ConnectionManager set at connect-time still points at the ended old
-      // pool. Refresh it. Idempotent no-op when the singleton was already alive.
-      this.connectionManager?.setReadPool(db.getConnection());
+      const epoch = disconnectEpochOf(this); await db.connect(this._savedConfig, {}, undefined, () => disconnectEpochOf(this) === epoch);
+      // A re-created singleton (another path nulled it) leaves the manager on the ended pool: refresh it, unless this engine was disconnected meanwhile.
+      if (disconnectEpochOf(this) === epoch) this.connectionManager?.setReadPool(db.getConnection());
       return;
     }
     this._reconnecting = true;

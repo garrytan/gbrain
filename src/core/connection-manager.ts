@@ -570,7 +570,7 @@ export class ConnectionManager {
       // Don't leak the failed pool's sockets/timers (#1641 fallback keeps
       // the process running afterward).
       if (pool) await endPoolBounded(pool);
-      if (this._directUrl && isDirectDatabaseMismatch(err)) dropBeside(this.opts.url, this._directUrl);
+      if (this._directUrl) dropBeside(this.opts.url, this._directUrl);
       logConnectionEvent({
         pool: 'ddl',
         op: 'error',

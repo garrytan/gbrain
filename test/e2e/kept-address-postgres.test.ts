@@ -168,6 +168,61 @@ describeDb('the first connection to an address decides where it leads', () => {
     }, 60_000);
   }
 
+  /** Runs `during` while opening the main connection to `a` waits for its `config` table. */
+  const whileOpening = async (start: () => Promise<unknown>[], during: () => Promise<void>) => {
+    const blocker = postgres(named(a), { max: 1 });
+    try {
+      await blocker.unsafe('CREATE TABLE IF NOT EXISTS config (key text PRIMARY KEY, value text)');
+      await blocker.unsafe('BEGIN; LOCK TABLE config IN ACCESS EXCLUSIVE MODE');
+      const opened = start().map(work => work.then(() => null, error => error as { code?: string }));
+      for (let i = 0; ; i++) {
+        const [row] = await admin`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = ${a} AND wait_event_type = 'Lock'`;
+        if (row?.n) break;
+        if (i > 200) throw new Error('nothing waits for the lock');
+        await Bun.sleep(25);
+      }
+      await during();
+      await blocker.unsafe('COMMIT');
+      return await Promise.all(opened);
+    } finally {
+      await blocker.end({ timeout: 1 });
+    }
+  };
+
+  test('an engine disconnected while it waits for the main connection keeps the brain it opened next', async () => {
+    const [owner, joining] = [new PostgresEngine(), new PostgresEngine()];
+    const url = named(a);
+    const [first, second] = await whileOpening(
+      () => [owner.connect({ database_url: url }), joining.connect({ database_url: url })],
+      async () => { await joining.disconnect(); await joining.connect({ database_url: named(b), poolSize: 1 }); },
+    );
+    expect(first).toBeNull();
+    expect(second?.code).toBe('CONNECTION_ENDED');
+    expect(await databaseOf(joining)).toBe(b);
+    const ddl = await joining.connectionManager!.openDedicatedDdlClient();
+    expect((await ddl.sql`SELECT current_database() AS name`)[0]?.name).toBe(b);
+    await ddl.close();
+    await joining.reconnect();
+    expect(await databaseOf(joining)).toBe(b);
+    await joining.disconnect();
+    expect(await databaseOf(owner)).toBe(a);
+    await owner.disconnect();
+  }, 60_000);
+
+  test('an engine disconnected while it opens the main connection closes it and keeps the brain it opened next', async () => {
+    const opening = new PostgresEngine();
+    const [error] = await whileOpening(
+      () => [opening.connect({ database_url: named(a) })],
+      async () => { await opening.disconnect(); await opening.connect({ database_url: named(b), poolSize: 1 }); },
+    );
+    expect(error?.code).toBe('CONNECTION_ENDED');
+    expect(() => db.getConnection()).toThrow();
+    const ddl = await opening.connectionManager!.openDedicatedDdlClient();
+    expect((await ddl.sql`SELECT current_database() AS name`)[0]?.name).toBe(b);
+    await ddl.close();
+    await opening.disconnect();
+  }, 60_000);
+
   test('a direct address that never connected decides nothing for a brain at that address', async () => {
     const direct = address();
     const main = new PostgresEngine();
@@ -208,6 +263,29 @@ describeDb('the first connection to an address decides where it leads', () => {
     } finally {
       await main.disconnect();
     }
+  }, 60_000);
+
+  test('a direct address that led to a closed port works for the next engine after the variable is corrected', async () => {
+    const url = new URL(address());
+    const PGPORT = url.port || '5432';
+    url.port = '';
+    const direct = url.toString();
+    const open = async (env: Record<string, string>, database = a) => {
+      const engine = new PostgresEngine();
+      await inDatabase(a, () => engine.connect({ database_url: main, poolSize: 1 }), { GBRAIN_DIRECT_DATABASE_URL: direct, ...env });
+      try {
+        return await inDatabase(database, async () => {
+          const pool = await engine.connectionManager!.ddl();
+          const [row] = await pool`SELECT current_database() AS name`;
+          return { name: row?.name, fallback: engine.connectionManager!.isKillSwitchActive() };
+        }, { GBRAIN_DIRECT_DATABASE_URL: direct, ...env });
+      } finally {
+        await engine.disconnect();
+      }
+    };
+    const main = named(a);
+    expect(await open({ PGPORT: '1' })).toEqual({ name: a, fallback: true });
+    expect(await open({ PGPORT }, b)).toEqual({ name: a, fallback: false });
   }, 60_000);
 
   test('PGHOST=::1 opens a second time', async () => {
