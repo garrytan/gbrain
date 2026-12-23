@@ -164,15 +164,16 @@ function packShards(files: Parameters<typeof planShards>[0], iterations: number)
 }
 
 /**
- * The READY check: every changed test file ten times, then the test files most
+ * The READY check, on a checkout of master with the change merged into it:
+ * every changed test file ten times, then the test files most
  * related to the change once each, best first, until they fill the budget.
  */
-export function planReady(root: string, input: { base?: string; head?: string }, weights = loadWeights(root), budgetMs = READY_RELATED_BUDGET_MS): Plan | { error: string; why?: string } {
-  const { base = '', head = '' } = input;
-  if (!validRef(base) || !validRef(head)) return { error: `stress_base/stress_head must be 40-hex SHAs or valid ref names (got ${JSON.stringify(base.slice(0, 80))}, ${JSON.stringify(head.slice(0, 80))}). Next: start the check through ready-check.yml` };
-  const changed = changedFiles(root, base, head);
+export function planReady(root: string, input: { base?: string; mergeHead?: string }, weights = loadWeights(root), budgetMs = READY_RELATED_BUDGET_MS): Plan | { error: string; why?: string } {
+  const { base = '', mergeHead = '' } = input;
+  if (!validRef(base)) return { error: `the master commit is not a 40-hex SHA or valid ref name (got ${JSON.stringify(base.slice(0, 80))}). Next: start the check through ready-check.yml` };
+  const changed = changedFiles(root, base, 'HEAD');
   if (changed.error) return { error: changed.error };
-  const ranked = rankAffected(root, changed.mergeBase, head);
+  const ranked = rankAffected(root, changed.mergeBase, 'HEAD');
   if ('error' in ranked) return ranked;
   const own = classify(root, withWrappers(root, changed.tests), weights, GATE_UNMEASURED_QUANTILE);
   const taken = new Set([...own.stress, ...own.notStressed].map(f => f.file));
@@ -188,7 +189,7 @@ export function planReady(root: string, input: { base?: string; head?: string },
   if ('error' in packed) return packed;
   return {
     ...emptyPlan('ready', files.length ? `${own.stress.length} changed test file(s) × ${DEFAULT_ITERATIONS} and the ${related.length} most related once (${(spent / 60_000).toFixed(0)} test minutes)` : 'no test file is related to this change'),
-    run: files.length > 0, base, head, notStressed: own.notStressed, ...packed,
+    run: files.length > 0, base, head: mergeHead, notStressed: own.notStressed, ...packed,
     files: files.map(({ file, profile, runs }) => ({ file, profile, iterations: runs, estimateMs: estimateOf(packed.shards, file) })),
     estimateMs: packed.shards.reduce((s, x) => s + x.estimateMs, 0),
   };
@@ -444,6 +445,7 @@ export function buildReport(r: ReportInput): { summary: string; errors: string[]
   const fileCount = plan.files.length;
   const iterationTotal = plan.files.reduce((s, f) => s + f.iterations, 0);
   lines.push(`${fileCount} file(s), ${iterationTotal} iteration(s) across ${plan.shards.length} shard(s); a fresh database per database iteration.`);
+  if (mode === 'ready') lines.push(`Ran \`${plan.head}\` merged into master \`${plan.base}\`. For the reproduce lines, check out the first and merge the second.`);
   if (r.timings) lines.push(`Shards: ${r.timings.shards}, runner-minutes ${r.timings.runnerMin.toFixed(1)}, p95 queue ${r.timings.p95QueueMin.toFixed(1)} min, p95 completion ${r.timings.p95CompletionMin.toFixed(1)} min.`);
   lines.push('');
   const byFile = new Map<string, StressFailure[]>();
@@ -518,7 +520,7 @@ async function main(argv: string[]): Promise<number> {
     const env = process.env;
     let plan: Plan;
     if (mode !== 'race-hunt') {
-      const result = mode === 'ready' ? planReady(ROOT, { base: env.STRESS_BASE, head: env.STRESS_HEAD }) : planGate(ROOT, { event: env.EVENT ?? '', baseSha: env.BASE_SHA, headSha: env.HEAD_SHA, stressFiles: env.STRESS_FILES, stressBase: env.STRESS_BASE, stressHead: env.STRESS_HEAD });
+      const result = mode === 'ready' ? planReady(ROOT, { base: env.STRESS_BASE, mergeHead: env.MERGE_HEAD }) : planGate(ROOT, { event: env.EVENT ?? '', baseSha: env.BASE_SHA, headSha: env.HEAD_SHA, stressFiles: env.STRESS_FILES, stressBase: env.STRESS_BASE, stressHead: env.STRESS_HEAD });
       if ('error' in result) {
         console.error(`::error::${mode === 'ready' ? 'READY check' : 'stress gate'}: the plan could not be computed: ${result.error}. Why: ${result.why ?? 'the gate stresses every test file the diff touches, so a guessed list could skip one'}. Docs: ${mode === 'ready' ? READY_DOCS : STRESS_DOCS}`);
         return 1;

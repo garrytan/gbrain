@@ -9,7 +9,8 @@ name: Stress
 #     "not a PR event". A dispatch with stress_files or
 #     stress_base/stress_head runs it 10 times as a diagnostic.
 #   - READY check (mode ready, from ready-check.yml): changed test files 10
-#     times and the most related 60 test minutes once, on `ref`.
+#     times and the most related 60 test minutes once, on `merge_head`
+#     merged into `ref`.
 #   - race-hunt (mode race-hunt, from test.yml): the nightly Test schedule and a race_hunt
 #     dispatch only, outside test-status. Every file in test/postgres-unit-arms.txt
 #     10 times against Postgres.
@@ -35,8 +36,12 @@ on:
       stress_head:
         type: string
         default: ''
-      # READY check only: the commit to run, and the date exemptions must predate.
+      # READY check only: the master commit, the commit merged into it, and the
+      # date exemptions must predate.
       ref:
+        type: string
+        default: ''
+      merge_head:
         type: string
         default: ''
       since:
@@ -74,6 +79,12 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
           filter: tree:0
+      - name: Merge the pull request into master
+        if: inputs.merge_head != ''
+        timeout-minutes: 5
+        env:
+          MERGE_HEAD: ${{ inputs.merge_head }}
+        run: bash scripts/stress/merge-head.sh "$MERGE_HEAD"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
@@ -143,8 +154,9 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           STRESS_FILES: ${{ inputs.stress_files }}
-          STRESS_BASE: ${{ inputs.stress_base }}
+          STRESS_BASE: ${{ inputs.stress_base || inputs.ref }}
           STRESS_HEAD: ${{ inputs.stress_head }}
+          MERGE_HEAD: ${{ inputs.merge_head }}
         run: bun scripts/stress/gate.ts plan --mode "$MODE"
       - name: Upload plan
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -194,6 +206,12 @@ jobs:
         timeout-minutes: 3
         with:
           ref: ${{ inputs.ref }}
+      - name: Merge the pull request into master
+        if: inputs.merge_head != ''
+        timeout-minutes: 5
+        env:
+          MERGE_HEAD: ${{ inputs.merge_head }}
+        run: bash scripts/stress/merge-head.sh "$MERGE_HEAD"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
@@ -225,7 +243,6 @@ jobs:
         env:
           GBRAIN_STRESS_ADMIN_URL: postgres://gbrain_test:gbrain_test@127.0.0.1:5432/gbrain_test
           STRESS_WORK: ${{ matrix.work }}
-          GBRAIN_STRESS_SHA: ${{ inputs.ref }}
           GBRAIN_TEST_RUST_ADDON_REQUIRED: ${{ contains(matrix.work, 'test/e2e/shadow-en-us-purge-readiness.test.ts') && '1' || '0' }}
         run: |
           rc=0
@@ -236,7 +253,7 @@ jobs:
         if: inputs.mode == 'ready'
         env:
           GBRAIN_STRESS_ADMIN_URL: postgres://gbrain_test:gbrain_test@127.0.0.1:5432/gbrain_test
-          BASE_SHA: ${{ inputs.stress_base }}
+          BASE_SHA: ${{ inputs.ref }}
         run: bun scripts/stress/ready.ts on-master --out "$RUNNER_TEMP/stress"
       - name: Upload manifest and receipts
         if: always()

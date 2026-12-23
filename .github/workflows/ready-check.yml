@@ -5,7 +5,7 @@ name: READY check
 #
 #   gh workflow run ready-check.yml -f pull_request=<number> -f head=<full commit>
 #
-# It runs GitHub's merge of the pull request with master: every changed test
+# It merges the pull request into master as it is now and runs every changed test
 # file 10 times, then the test files most related to the change once each, for
 # 60 minutes of test time. A file that fails runs once more on plain master, so
 # a change is not blamed for a broken master. Not a required check: a red run
@@ -46,7 +46,6 @@ jobs:
       pull-requests: read
     outputs:
       base: ${{ steps.target.outputs.base }}
-      merge: ${{ steps.target.outputs.merge }}
       since: ${{ steps.target.outputs.since }}
     steps:
       - id: checkout
@@ -63,7 +62,7 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
-      - name: Find the merge commit to run
+      - name: Check the pull request and pick the master commit
         id: target
         env:
           GH_TOKEN: ${{ github.token }}
@@ -80,7 +79,6 @@ jobs:
     uses: ./.github/workflows/stress.yml
     with:
       mode: ready
-      ref: ${{ needs.target.outputs.merge }}
-      stress_base: ${{ needs.target.outputs.base }}
-      stress_head: ${{ needs.target.outputs.merge }}
+      ref: ${{ needs.target.outputs.base }}
+      merge_head: ${{ inputs.head }}
       since: ${{ needs.target.outputs.since }}

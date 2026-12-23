@@ -3,7 +3,7 @@
  * The two steps of the READY check (.github/workflows/ready-check.yml) that
  * are neither planning nor reporting; those are gate.ts --mode ready.
  *
- *   bun scripts/stress/ready.ts target      PULL_REQUEST + HEAD → base, merge, since in GITHUB_OUTPUT
+ *   bun scripts/stress/ready.ts target      PULL_REQUEST + HEAD → base, since in GITHUB_OUTPUT
  *   bun scripts/stress/ready.ts on-master   BASE_SHA + --out <shard dir>: each failed file once more on plain master
  *
  * Docs: scripts/stress/README.md#ready-check.
@@ -19,33 +19,18 @@ const SHA = /^[0-9a-f]{40}$/;
 /** Subdirectory of a shard's output that holds the run on plain master. */
 export const ON_MASTER = 'on-master';
 
-interface Pull { state: string; draft?: boolean; created_at: string; mergeable: boolean | null; merge_commit_sha: string | null; head: { sha: string; repo: { full_name: string } | null }; base: { ref: string; repo: { full_name: string } } }
-export interface Target { base: string; merge: string; since: string; stale: boolean }
+interface Pull { state: string; created_at: string; head: { sha: string; repo: { full_name: string } | null }; base: { ref: string; repo: { full_name: string } } }
+export interface Target { base: string; since: string }
 
-/**
- * GitHub's own merge of a pull request with master, which is what the check
- * runs. A fork is refused: its code never runs on these machines. GitHub makes
- * the merge in the background after the first request, so this asks again until
- * the merge holds the current master, and takes an older one after a minute.
- */
-export async function readyTarget(client: GitHubClient, number: string, head: string, sleep = (ms: number) => Bun.sleep(ms) as Promise<unknown>): Promise<Target | { error: string }> {
+/** The master commit to merge a pull request into. A fork is refused: its code never runs on these machines. */
+export async function readyTarget(client: GitHubClient, number: string, head: string): Promise<Target | { error: string }> {
   if (!/^\d+$/.test(number) || !SHA.test(head)) return { error: 'pull_request must be a number and head a full 40-character commit' };
-  let last: Target | undefined;
-  for (let attempt = 0; attempt < 12; attempt++) {
-    if (attempt) await sleep(5_000);
-    const pull = await client.request<Pull>('GET', `repos/{repo}/pulls/${number}`);
-    if (pull.head.repo?.full_name !== pull.base.repo.full_name) return { error: `#${number} comes from a fork, and a fork's code never runs here` };
-    if (pull.state !== 'open') return { error: `#${number} is ${pull.state}` };
-    if (pull.head.sha !== head) return { error: `#${number} is at ${pull.head.sha} now, not ${head}. Next: start the check for the new commit` };
-    if (pull.mergeable === false) return { error: `#${number} does not merge cleanly into ${pull.base.ref}. Next: merge ${pull.base.ref} into the branch` };
-    if (!pull.merge_commit_sha) continue;
-    const parents = (await client.request<{ parents: Array<{ sha: string }> }>('GET', `repos/{repo}/commits/${pull.merge_commit_sha}`)).parents.map(p => p.sha);
-    if (parents.length !== 2 || parents[1] !== head) continue;
-    const tip = (await client.request<{ object: { sha: string } }>('GET', `repos/{repo}/git/ref/heads/${pull.base.ref}`)).object.sha;
-    last = { base: parents[0]!, merge: pull.merge_commit_sha, since: pull.created_at, stale: parents[0] !== tip };
-    if (!last.stale) return last;
-  }
-  return last ?? { error: `GitHub has no merge commit for #${number} at ${head} yet. Next: start the check again in a few minutes` };
+  const pull = await client.request<Pull>('GET', `repos/{repo}/pulls/${number}`);
+  if (pull.head.repo?.full_name !== pull.base.repo.full_name) return { error: `#${number} comes from a fork, and a fork's code never runs here` };
+  if (pull.state !== 'open') return { error: `#${number} is ${pull.state}` };
+  if (pull.head.sha !== head) return { error: `#${number} is at ${pull.head.sha} now, not ${head}. Next: start the check for the new commit` };
+  const tip = await client.request<{ object: { sha: string } }>('GET', `repos/{repo}/git/ref/heads/${pull.base.ref}`);
+  return { base: tip.object.sha, since: pull.created_at };
 }
 
 /** What a file did on plain master: the names of its failing tests, or why it did not run. */
@@ -105,8 +90,8 @@ async function main(argv: string[]): Promise<number> {
   if (argv[0] === 'target') {
     const target = await readyTarget(restClient(GITHUB_REPOSITORY), PULL_REQUEST, HEAD);
     if ('error' in target) { console.log(`::error::READY check: ${target.error}. Docs: ${READY_DOCS}`); return 1; }
-    console.log(`#${PULL_REQUEST} at ${HEAD}: running merge ${target.merge} with master ${target.base}${target.stale ? ' (not the newest master: GitHub had not redone the merge after a minute)' : ''}`);
-    if (GITHUB_OUTPUT) appendFileSync(GITHUB_OUTPUT, `base=${target.base}\nmerge=${target.merge}\nsince=${target.since}\n`);
+    console.log(`#${PULL_REQUEST} at ${HEAD}: merged into master ${target.base}`);
+    if (GITHUB_OUTPUT) appendFileSync(GITHUB_OUTPUT, `base=${target.base}\nsince=${target.since}\n`);
     return 0;
   }
   const at = argv.indexOf('--out');
