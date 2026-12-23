@@ -77,7 +77,7 @@ export async function askWithoutRefusedParams<T>(params: Record<string, unknown>
     const { code, suggestion } = error.detail ?? {};
     if (code !== 'invalid_params' && code !== 'param_not_on_surface') throw error;
     const named = String(suggestion ?? '');
-    const group = ADDED_PARAMS.find(names => names.some(name => params[name] !== undefined && new RegExp(`"${name}"|without ${name}\\b`).test(named)));
+    const group = ADDED_PARAMS.find(names => names.some(name => params[name] !== undefined && (named.includes(`"${name}"`) || named.includes(`without ${name}`))));
     if (!group) throw error;
     return askWithoutRefusedParams(Object.fromEntries(Object.entries(params).filter(([key]) => !(group as readonly string[]).includes(key))), ask);
   }
