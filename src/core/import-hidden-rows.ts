@@ -82,12 +82,19 @@ function keepStoredTableAsRead(incoming: string, stored: string, held?: Readonly
   return sent.text.replace(/\r\n/g, '\n') === renderFactsRegion(kept.text, true, held) ? incoming.slice(0, sent.start) + kept.text + incoming.slice(sent.end) : null;
 }
 
-/** The same words whether or not the table also holds rows this writer cannot read. */
-function typedTextRefusal(error: OperationError, slug: string): OperationError {
-  const where = error.message.slice(0, error.message.indexOf('. ') + 2);
-  error.message = `${where}Page ${slug} was not saved: its Facts table contains a line gbrain cannot read as a fact (text typed inside the table), and this write changes that table. `
-    + 'To save the rest of the page, send the table back exactly as you read it. To change the table, ask the user to move that line outside it first.';
-  return error;
+/**
+ * The refusal of a table that holds text beside its rows, in the words of what the writer can do; `gbrain repair fences` finds
+ * nothing in such a table. `sent`: the text is in the writer's own page (reads leave a person's line out, so the writer put it
+ * there); otherwise it is in the stored table. The same words whether or not the table also holds rows this writer cannot read.
+ */
+function tableTextRefusal(slug: string, sent: boolean): OperationError {
+  const docs = { docs: 'docs/guides/write-refusals.md#text_in_facts_table' };
+  return sent
+    ? opError('invalid_params', `Page ${slug} was not saved: the Facts table you sent contains a line that is not a fact. Move that line outside the table, below its end marker, and save the page again.`,
+      'Move the line outside the Facts table and save the page again with a new request_id.', docs)
+    : opError('invalid_params', `Page ${slug} was not saved: its Facts table contains a line gbrain cannot read as a fact (text typed inside the table), and this write changes that table. `
+      + 'To save the rest of the page, send the table back exactly as you read it. To change the table, ask the user to move that line outside it first.',
+      'Send the Facts table back exactly as you read it, with a new request_id. To change the table, ask the user to move the line outside it first.', docs);
 }
 
 /**
@@ -151,12 +158,12 @@ function mergeHiddenFactRowsIntoBody(
     const incomingLossy = (incomingFacts.rewriteWarnings?.length ?? 0) > 0;
     const existingLossy = (existingFacts.rewriteWarnings?.length ?? 0) > 0;
     if (!ownerRemoteWriter) {
-      if (incomingLossy) throw fenceOperationError({ ...location, reason: 'unparseable' }, slug, sourceId);
       if (existingLossy && !existingDeleted) {
-        const kept = keepStoredTableAsRead(incomingBody, existingBody, held);
-        if (kept === null) throw typedTextRefusal(targetFenceRefusal({ ...location, reason: 'target_fence_malformed' }, slug, sourceId), slug);
+        const kept = incomingLossy ? null : keepStoredTableAsRead(incomingBody, existingBody, held);
+        if (kept === null) throw tableTextRefusal(slug, false);
         return kept;
       }
+      if (incomingLossy) throw tableTextRefusal(slug, true);
     } else if (incomingLossy) {
       const incomingByRowNum = new Map(incomingFacts.facts.map((f) => [f.rowNum, f]));
       const needsRestore = existingFacts.facts.some((h) => {
