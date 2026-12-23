@@ -107,6 +107,8 @@ export async function resolveMcpStdioSourceScope(
   localFederatedSourceIds?: string[];
   explicitReadBinding?: import('../core/ops/contract.ts').ExplicitReadBinding;
   tier: import('../core/source-resolver.ts').SourceTier;
+  /** #13509: a setting names a source that is gone. The caller refuses what needs a source, as the CLI does. */
+  refusal?: import('../core/source-resolver.ts').SourceTargetError;
 }> {
   // Degraded mode (db-availability 4c): short-circuit WITHOUT touching the
   // engine. This site runs before EVERY dispatch and its catch below
@@ -141,7 +143,9 @@ export async function resolveMcpStdioSourceScope(
       ...(binding ? { explicitReadBinding: binding } : {}),
       tier: resolved.tier,
     };
-  } catch {
+  } catch (error) {
+    const { SourceTargetError } = await import('../core/source-resolver.ts');
+    if (error instanceof SourceTargetError && error.pinned) return { sourceId: 'default', tier: 'seed_default', refusal: error };
     // Resolution failure. Report the tier truthfully so --source-guard makes
     // the safe call. A MALFORMED GBRAIN_SOURCE can never be a real binding —
     // launder it through as tier 'env' and the guard would pass the write,
@@ -484,7 +488,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
         if (verified.remote) scopes = verified.grant.scopes;
       } catch {}
     }
-    return { transport: 'stdio', scopes, surface: session.surface, surface_source: session.source, access: session.readOnly ? 'read-only' : 'full', source_id: scope.sourceId, ...(session.enabledPacks.size > 0 ? { enabled_packs: [...session.enabledPacks] } : {}),
+    return { transport: 'stdio', scopes, surface: session.surface, surface_source: session.source, access: session.readOnly ? 'read-only' : 'full', source_id: scope.refusal ? null : scope.sourceId, ...(scope.refusal ? { source_problem: scope.refusal.message } : {}), ...(session.enabledPacks.size > 0 ? { enabled_packs: [...session.enabledPacks] } : {}),
       available_operations: available,
       administration: mcpAdministrationGuidance(),
       shared_skills: { protocol_version: 2, catalog: available.includes('list_skills') && available.includes('get_skill'),
@@ -562,7 +566,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     // NOT on raw GBRAIN_SOURCE presence — so dotfile / local_path /
     // brain_default pins never false-positive. No `--source` flag exists on
     // this transport, so warn instead of refusing the agent's write.
-    await defaultWriteAdvisory(
+    if (!sourceScope.refusal) await defaultWriteAdvisory(
       sourceScope.tier,
       OPERATION_MANIFEST.find(o => o.name === name)?.mutating === true,
     );
@@ -576,7 +580,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       takesHoldersAllowList: ['world'],
       ...(sessionId ? { sessionId } : {}), ...(hotMemoryOffIn(request.params) ? { hotMemoryOff: true } : {}), ...(hotMemoryOnIn(request.params) ? { hotMemoryOn: true } : {}), ...(includeMetaIn(request.params) !== undefined ? { includeMeta: includeMetaIn(request.params) } : {}), onBehalfOf: { requestMeta: request.params?._meta }, room: { requestMeta: request.params?._meta }, guest: { requestMeta: request.params?._meta },
       mcpCaller: { client: server?.getClientVersion()?.name, meta: request.params?._meta },
-      sourceId: sourceScope.sourceId,
+      sourceId: sourceScope.sourceId, ...(sourceScope.refusal ? { sourceRefusal: sourceScope.refusal } : {}),
       ...(sourceScope.localFederatedSourceIds
         ? { localFederatedSourceIds: sourceScope.localFederatedSourceIds }
         : {}),

@@ -68,3 +68,20 @@ export async function assertStdioSourceBindable(
         user_message: 'The MCP server is bound to a source that does not exist. Please set GBRAIN_SOURCE to one of the ids `gbrain sources list` prints, or unset it, and restart the server.' } });
   }
 }
+
+/**
+ * #13509: what still answers while the source a setting names is gone: who the caller is, what the brain holds, how it is
+ * doing, and what became of a save. An agent needs these to help its user choose a source. They read and save no notes.
+ */
+export const SOURCE_FREE_TOOLS: ReadonlySet<string> = new Set([
+  'whoami', 'capabilities', 'request_tools', 'sources_list', 'sources_status', 'sources_inspect', 'sources_resolve_path', 'sources_add', 'sources_remove',
+  'run_doctor', 'get_health', 'get_brain_health', 'get_status_snapshot', 'get_write_request',
+]);
+
+/** True when the call itself names the source it means. */
+export function namesSource(params: Record<string, unknown> | undefined): boolean {
+  const scope = params?.scope as { source?: unknown } | null | undefined;
+  const named = (value: unknown) => typeof value === 'string' && value.trim() !== '';
+  return named(params?.source_id) || Array.isArray(params?.source_ids) && params.source_ids.some(named)
+    || params?.all_sources === true || typeof scope === 'object' && named(scope?.source);
+}

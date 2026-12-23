@@ -1163,6 +1163,10 @@ async function runDefault(engine: BrainEngine, args: string[]): Promise<void> {
     console.error(`Source "${id}" not found.`);
     process.exit(4);
   }
+  if ((await engine.readSourceRow(id))?.archived) {
+    console.error(`Source "${id}" is archived, so it can't be the default. Restore it first: gbrain sources restore ${id}`);
+    process.exit(4);
+  }
   // Stored in the config table (not sources.config, because it's a brain-
   // level preference not a per-source setting).
   await engine.setConfig('sources.default', id);
