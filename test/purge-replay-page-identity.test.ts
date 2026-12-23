@@ -66,7 +66,7 @@ interface Case {
   /** False for a source without a belief ledger, whose pages have no lifetime. */
   ledger?: false;
   pages: string[]; facts: string[];
-  /** The restored brain holds something that may be the purged one or another. */
+  /** A purge the restored brain cannot prove: it holds something that may be the purged one or another, or nothing of it. */
   undecided?: true;
 }
 const CASES: Case[] = [
@@ -100,10 +100,10 @@ const CASES: Case[] = [
       await b.put('notes/original', RENEWED);
       await purgePage(b, 'notes/original');
     }, pages: ['notes/original'], facts: [`notes/original: ${CLAIM}`], undecided: true },
-  { name: 'a fact changed its visibility and was purged: it goes',
+  { name: 'a fact changed its visibility and was purged: it is hidden for the owner to decide',
     before: async b => { await b.put('companies/acme-example', withFacts([CLAIM, OTHER], 'private')); },
     after: async b => { await b.put('companies/acme-example', withFacts([CLAIM, OTHER])); await purgeFact(b, CLAIM, 'companies/acme-example'); },
-    pages: ['companies/acme-example'], facts: [`companies/acme-example: ${OTHER}`] },
+    pages: ['companies/acme-example'], facts: [`companies/acme-example: ${OTHER}`], undecided: true },
   { name: 'a fact was linked to its person and purged: it goes',
     before: b => conversationFact(b, null),
     after: async b => { await b.engine.executeRaw('UPDATE facts SET entity_slug = $1 WHERE source_id = $2', ['people/alice-example', b.sourceId]); await purgeFact(b, CLAIM, 'people/alice-example'); },
@@ -127,7 +127,7 @@ const CASES: Case[] = [
       await opOf('unpurge_page').handler(b.ctx, { slug: 'notes/original', source_id: b.sourceId });
       await b.put('notes/original', NOTES);
       await purgePage(b, 'notes/original');
-    }, pages: [], facts: [] },
+    }, pages: [], facts: [], undecided: true },
   { name: 'a withdrawn purge, then a new page of that name was purged: the older page stays',
     before: async b => { await b.put('notes/original', NOTES); },
     after: async b => {

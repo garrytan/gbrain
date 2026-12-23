@@ -31,9 +31,9 @@ export function standingLines(lines: readonly PurgeMirrorLine[]): PurgeMirrorLin
 /** Withdrawn purges, without those whose page came back with the same content and was purged again: a backup from before both holds the first page. */
 function withdrawnIn(lines: readonly PurgeMirrorLine[]): ReadonlySet<string> {
   const withdrawn = new Set(lines.filter(l => l.kind === 'withdrawn').map(l => l.request));
-  const pages = lines.filter((l): l is PurgeMirrorIntent => l.kind === 'intent' && l.scope === 'page'), standing = pages.filter(l => !withdrawn.has(l.request));
-  for (const old of pages) if (withdrawn.has(old.request) && standing.some(l => pages.indexOf(l) > pages.indexOf(old) && l.source_id === old.source_id && l.source_incarnation === old.source_incarnation
-    && l.slug === old.slug && l.content_hashes?.some(hash => old.content_hashes?.includes(hash)))) withdrawn.delete(old.request);
+  const pages = lines.filter((l): l is PurgeMirrorIntent => l.kind === 'intent' && l.scope === 'page');
+  for (const [at, old] of pages.entries()) if (withdrawn.has(old.request) && pages.slice(at + 1).some(later => !withdrawn.has(later.request) && later.source_id === old.source_id
+    && later.source_incarnation === old.source_incarnation && later.slug === old.slug && later.content_hashes?.some(hash => old.content_hashes?.includes(hash)))) withdrawn.delete(old.request);
   return withdrawn;
 }
 

@@ -678,7 +678,9 @@ retention purges and restore-time page-purge replays scrub derived facts the
 same way. It records the page's content hash and the hash of every saved
 version, so the same content or an older version of it is refused under any slug
 until `gbrain pages unpurge <slug>` (which also clears the purge request's
-`needs_rederive` marks on facts); `gbrain pages purges list` shows the
+`needs_rederive` marks on facts, and marks the purge as withdrawn in the
+[purge record](#purge-mirror), so a restore no longer applies it unless the
+same page was purged again since); `gbrain pages purges list` shows the
 tombstones, and `gbrain forget --purge --status --request-id <id>` also accepts
 a page-purge request id. An edited file imports normally. Its response carries
 the same store-by-store `receipt` as a fact purge, naming other pages whose
@@ -799,8 +801,9 @@ unless you restore again with such a record.
 **How far a record can speak.** `purge-events.last.json`, next to the record,
 counts its purges and says when the last one was written. With both whole, a
 restore says "complete as of" that time: a purge made later cannot be known from
-the backup. If the original PGLite brain is still at its place, the restore
-compares its database too, and applies purges the record lost. A record without
+the backup. If the original brain's database is still there, the restore
+compares it too, and applies purges the record lost: a PGLite brain at its
+place, a PostgreSQL one named in the `config.json` next to the record. A record without
 that file exits 19, because later purges could be missing. If you know that none
 was made, run the restore at a terminal and confirm it when asked; an agent or
 script cannot. The confirmation is stored in the restored brain and opens its
