@@ -1492,7 +1492,8 @@ version 8 it counts a main or direct session as the owner's from the sender
 id alone, without the trigger and chat checks, and before version 10 its turn
 lines do not say `owner_sender` and a verified owner sender's group turns get
 no owner-only suggestions, and before version 18 it does not record skill
-activations in `skill-activated.json`. This happens when only the state was refreshed
+activations in `skill-activated.json`, and before version 21 a slow or busy
+machine can restart its skill worker while that is still loading. This happens when only the state was refreshed
 (`--skills-index-only`, which the plugin runs on its own after a gbrain
 upgrade), or when the files are new but the gateway has not restarted since
 (doctor reads the version each logged turn ran). Rerun the `gbrain setup

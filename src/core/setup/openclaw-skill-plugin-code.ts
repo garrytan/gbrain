@@ -12,8 +12,8 @@ import { ROUTER_TIMEOUT_MS_MAX, ROUTER_TIMEOUT_MS_MIN } from '../skills/resolver
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
 import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 20; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=20 fixes bare-main agent lookup, omits fabricated agent_id on unprefixed keys, and caps lineage_keys at 9 with conflicting event.sessionKey first
-export const OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION = 19;
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 21; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=21 stops restarting a resolver worker that is still loading
+export const OPENCLAW_POLICY_SCOPE_PLUGIN_VERSION = 19, OPENCLAW_LINEAGE_PLUGIN_VERSION = 20;
 export const OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION = 17;
 export const OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION = 16;
 export const OPENCLAW_ROUTER_PLUGIN_VERSION = 15;
