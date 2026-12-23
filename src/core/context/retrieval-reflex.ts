@@ -200,7 +200,7 @@ export interface ResolvePointersOpts {
    * enabled); `false` reproduces pre-wave resolution exactly. Threaded from
    * the file-plane config `retrieval_reflex_lexical_arms` / env
    * `GBRAIN_RETRIEVAL_REFLEX_LEXICAL_ARMS` by callers that own a loaded
-   * config — the resolver itself never touches config (sync hot path).
+   * config — the resolver itself reads only surnamePushEnabled().
    */
   lexicalArms?: boolean;
   /**

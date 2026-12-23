@@ -41,10 +41,10 @@ serve-side extraction, `memory.auto_writeback`) — is documented in
 
 "Did Galewright follow up?" no longer pushes the page of the one Galewright
 the brain knows: a last name alone says too little about whom you mean or
-whether you need the page. This holds on every push channel, and the page takes no slot from a
-stronger match. The page is still pushed when something else names it: the
-full name anywhere in the window, or a registered alias. If you often use a
-last name for someone, add it to the page's `aliases`.
+whether you need the page. This holds on every push channel, and the page
+takes no slot from a stronger match. The page is still pushed when something
+else names it: the full name anywhere in the window, or a registered alias. If
+you often use a last name for someone, add it to the page's `aliases`.
 
 Looking someone up by last name works as before: `gbrain entity Galewright`
 finds the page.
