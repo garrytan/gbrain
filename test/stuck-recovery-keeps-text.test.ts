@@ -6,7 +6,8 @@
 // Value: protects=the text of a save that an outside edit stopped; fails_when=the repair ends the save without keeping its text or without saying where it is; why_new=the existing cases check the prior and disk versions only; retires=n/a.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
-import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations, type OperationContext } from '../src/core/operations.ts';
@@ -17,6 +18,7 @@ import { repairRunner } from '../src/core/repair/registry.ts';
 import { durableGitRepo } from './helpers/git-publication.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const op = (name: string) => operations.find(entry => entry.name === name)!;
 const page = (title: string, body: string) => `---\ntype: note\ntitle: ${title}\n---\n\n${body}\n`;
@@ -51,6 +53,35 @@ async function repair(engine: BrainEngine, keep: 'disk' | 'prior', beforeApply?:
   expect(result.outcomes).toEqual({ resolved: 1 });
   return { preview: (preview.details!.recoveries as Array<{ write_text_path?: string }>)[0]!,
     detail: result.outcome_items![0]!.detail as { request_state: string; next: string; backup_dir: string; write_text_path?: string } };
+}
+
+/** Runs the apply until it recorded its backups, and stops it before it touches a file or the request; returns its journal. */
+async function stopAfterBackup(engine: BrainEngine, keep: 'disk' | 'prior') {
+  const transaction = engine.transaction;
+  let started = false;
+  installFaultHook(async point => { if (point === 'stuck_recovery:backed_up') started = true; });
+  engine.transaction = (async (...args: Parameters<BrainEngine['transaction']>) => {
+    if (started) throw new Error('killed here');
+    return await (transaction as (...a: unknown[]) => Promise<unknown>).apply(engine, args);
+  }) as BrainEngine['transaction'];
+  try { await repair(engine, keep).then(() => null, () => null); } finally { engine.transaction = transaction; installFaultHook(undefined); }
+  const [journal] = await engine.executeRaw<{ completed_keys: Array<{ phase: string; backup_dir: string; preview_hash: string }> }>("SELECT completed_keys FROM op_checkpoints WHERE op='stuck-recovery-resolution'");
+  expect(journal!.completed_keys[0]!.phase).toBe('backed_up');
+  return journal!.completed_keys[0]!;
+}
+
+async function resume(engine: BrainEngine, keep: 'disk' | 'prior', previewHash: string) {
+  const result = await (await repairRunner(engine, { apply: true })).run('stuck-recovery', await resolveRepairScope(engine, 'default'), { sourceFlag: 'default', explicit: true, expect: previewHash, keep } as never);
+  expect(result.outcomes).toEqual({ resolved: 1 });
+  return result.outcome_items![0]!.detail as { request_state: string; next: string; backup_dir: string; write_text_path?: string };
+}
+
+/** Starts a page upload of `parts` and gets its save stuck. */
+async function stuckUpload(engine: BrainEngine, ctx: OperationContext, root: string, parts: string[], revision: string) {
+  const hash = (text: string) => createHash('sha256').update(text).digest('hex'), requestId = randomUUID(), content = parts.join('');
+  const begun = await op('begin_page_upload').handler(ctx, { slug: 'notes/a', mode: 'replace', total_bytes: Buffer.byteLength(content), sha256: hash(content), expected_revision: revision, request_id: requestId }) as { upload_id: string };
+  for (const [part, text] of parts.entries()) await op('upload_page_part').handler(ctx, { upload_id: begun.upload_id, part, text, part_sha256: hash(text) });
+  await stuckSave(engine, root, requestId, () => op('commit_page_upload').handler(ctx, { upload_id: begun.upload_id, wait_ms: 3000 }));
 }
 
 for (const backend of testBackends()) for (const strict of [true, false]) describe(`[${backend}] a stuck save's text, ${strict ? 'git-canonical' : 'mixed'} source`, () => {
@@ -179,29 +210,58 @@ for (const backend of testBackends()) for (const strict of [true, false]) descri
       await declarePersistenceProtocol(tx);
       await tx.executeRaw("UPDATE persistence_requests SET error_code='storage_error', error_message='Publication failed before database completion.' WHERE request_id=$1::uuid", [requestId]);
     });
-    // The run stops after it recorded its backups and before it touches a file or the request.
-    const transaction = engine.transaction;
-    let started = false;
-    installFaultHook(async point => { if (point === 'stuck_recovery:backed_up') started = true; });
-    engine.transaction = (async (...args: Parameters<BrainEngine['transaction']>) => {
-      if (started) throw new Error('killed here');
-      return await (transaction as (...a: unknown[]) => Promise<unknown>).apply(engine, args);
-    }) as BrainEngine['transaction'];
-    try { await repair(engine, keep).then(() => null, () => null); } finally { engine.transaction = transaction; installFaultHook(undefined); }
+    const run = await stopAfterBackup(engine, keep);
     expect(readFileSync(file, 'utf8')).toBe(EDIT);
-    const [journal] = await engine.executeRaw<{ completed_keys: Array<{ phase: string; backup_dir: string; preview_hash: string }> }>("SELECT completed_keys FROM op_checkpoints WHERE op='stuck-recovery-resolution'");
-    const run = journal!.completed_keys[0]!;
-    expect(run.phase).toBe('backed_up');
     const before = readdirSync(run.backup_dir).sort();
     rmSync(run.backup_dir, { recursive: true });
-    const result = await (await repairRunner(engine, { apply: true })).run('stuck-recovery', await resolveRepairScope(engine, 'default'), { sourceFlag: 'default', explicit: true, expect: run.preview_hash, keep } as never);
-    const detail = result.outcome_items![0]!.detail as { request_state: string; write_text_path?: string };
+    const detail = await resume(engine, keep, run.preview_hash);
     expect(detail.request_state).toBe(state);
     expect(readdirSync(run.backup_dir).sort()).toEqual(before);
     expect(readFileSync(join(run.backup_dir, '0.disk'), 'utf8')).toBe(EDIT);
     expect(readFileSync(join(run.backup_dir, '0.prior'), 'utf8')).toContain('First.');
     expect(readFileSync(detail.write_text_path!, 'utf8')).toContain('What the agent was saving.');
     expect(readFileSync(file, 'utf8')).toBe(keep === 'disk' ? EDIT : readFileSync(join(run.backup_dir, '0.prior'), 'utf8'));
+  }), 180_000);
+
+  test("a resumed run keeps an upload's readable parts again when their backup was deleted", () => brain(async ({ engine, ctx, root }) => {
+    const first = await savePage(ctx, 'notes/a', 'First.'), parts = [page('A', 'The first part. '.repeat(300)), 'The second part. '.repeat(300)];
+    await stuckUpload(engine, ctx, root, parts, first.revision);
+    await engine.executeRaw('DELETE FROM page_body_staging_parts WHERE part_no=0');
+    const run = await stopAfterBackup(engine, 'disk'), before = readdirSync(run.backup_dir).sort();
+    expect(before).toContain('write.partial.md');
+    rmSync(run.backup_dir, { recursive: true });
+    const detail = await resume(engine, 'disk', run.preview_hash);
+    expect(readdirSync(run.backup_dir).sort()).toEqual(before);
+    expect(readFileSync(join(run.backup_dir, 'write.partial.md'), 'utf8')).toContain(parts[1]!);
+    expect(detail.next).toContain('write.partial.md');
+  }), 180_000);
+
+  test("a merge typed into the kept text of an upload between two runs does not replace the upload's text", () => brain(async ({ engine, ctx, root }) => {
+    const first = await savePage(ctx, 'notes/a', 'First.'), parts = [page('A', 'The first part. '.repeat(300)), 'The second part. '.repeat(300)];
+    await stuckUpload(engine, ctx, root, parts, first.revision);
+    const run = await stopAfterBackup(engine, 'disk');
+    writeFileSync(join(run.backup_dir, 'write.md'), 'My merge of both.');
+    const detail = await resume(engine, 'disk', run.preview_hash);
+    expect(readFileSync(detail.write_text_path!, 'utf8')).toBe(parts.join(''));
+    const aside = readdirSync(run.backup_dir).filter(name => name.startsWith('write.md.changed-'));
+    expect(aside.map(name => readFileSync(join(run.backup_dir, name), 'utf8'))).toEqual(['My merge of both.']);
+  }), 180_000);
+
+  test('a run resumed after GBRAIN_HOME moved writes its backups under the new one', () => brain(async ({ engine, ctx, root }) => {
+    const first = await savePage(ctx, 'notes/a', 'First.');
+    const requestId = randomUUID(), content = page('A', 'What the agent was saving.');
+    await stuckSave(engine, root, requestId, () => op('put_page').handler(ctx, { slug: 'notes/a', content, request_id: requestId, expected_revision: first.revision, wait_ms: 3000 }));
+    const run = await stopAfterBackup(engine, 'disk'), home = mkdtempSync(join(tmpdir(), 'gbrain-moved-home-'));
+    try {
+      rmSync(run.backup_dir, { recursive: true });
+      cpSync(process.env.GBRAIN_HOME!, home, { recursive: true });
+      await withEnv({ GBRAIN_HOME: home }, async () => {
+        const detail = await resume(engine, 'disk', run.preview_hash);
+        expect(detail.backup_dir.startsWith(home)).toBe(true);
+        expect(readFileSync(join(detail.backup_dir, '0.disk'), 'utf8')).toBe(EDIT);
+        expect(readFileSync(detail.write_text_path!, 'utf8')).toContain('What the agent was saving.');
+      });
+    } finally { rmSync(home, { recursive: true, force: true }); }
   }), 180_000);
 
   test('a restored version is named as a request, not as kept text', () => brain(async ({ engine, ctx, root }) => {

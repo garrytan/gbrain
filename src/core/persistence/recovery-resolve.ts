@@ -249,6 +249,12 @@ async function privateBackupDir(engine: BrainEngine, ...segments: string[]): Pro
   return dir;
 }
 
+/** The journal of a run to resume; a backup directory deleted since, or left behind when GBRAIN_HOME moved, is created again. */
+async function withBackupDir(engine: BrainEngine, journal: Journal | null): Promise<Journal | null> {
+  if (!journal || existsSync(journal.backup_dir)) return journal;
+  return { ...journal, backup_dir: await privateBackupDir(engine, basename(dirname(journal.backup_dir)), basename(journal.backup_dir)) };
+}
+
 /** A backup file someone changed since it was written (a merge typed into it) keeps its bytes under a name of its own. */
 function setAside(path: string): void {
   if (!existsSync(path)) return;
@@ -322,6 +328,7 @@ async function keepWriteText(engine: BrainEngine, dir: string, row: WriteRequest
     let at = 0;
     const missing = (to: number) => { if (to > at) writeFileSync(fd, `\n[gbrain could not read bytes ${at} to ${to} of this upload]\n`); };
     for await (const part of remainingUploadParts(engine, ref)) { missing(part.at); writeFileSync(fd, part.body); at = part.at + part.body.byteLength; }
+    if (!at) return null;
     missing(ref.bytes);
     fsyncSync(fd);
     whole = hashFile(temporary) === ref.sha256;
@@ -785,10 +792,10 @@ Promise<ResolutionResult & { replayed: boolean }> {
   const { binding, lock } = await lockOwner(engine, item, hostId, opts.lockWaitMs);
   try {
     let row = await getWriteRequestById(engine, item.id);
+    journal = await withBackupDir(engine, journal);
     if (journal?.phase === 'backed_up' && sameIdentity(row, item)) {
       // A resumed run replaces or removes a version only while its backup is there: one deleted since is written again.
       const { backup_dir: dir, original } = journal;
-      mkdirPrivate(dir, backupRoot());
       const current = await readItem(engine, row!, binding);
       writeArtifacts(dir, current.item, current.sources, () => changedAgain(item, dir, command), (file, index) => diskHash(file.disk) !== original.disk_hashes[index]);
     }
@@ -809,9 +816,8 @@ Promise<ResolutionResult & { replayed: boolean }> {
           disk_hashes: item.files.map(file => diskHash(file.disk)) } };
       await writeJournal(engine, key, journal);
     }
-    // Also for a run another version started, whose journal names no kept text, and for a kept text deleted since.
-    if (row && (journal.write_text_path === undefined || (journal.write_text_path !== null && !existsSync(journal.write_text_path)))) {
-      mkdirPrivate(journal.backup_dir, backupRoot());
+    // Always before the request ends; after that only for a text the journal does not name or that was deleted since.
+    if (row && (journal.phase === 'backed_up' || !journal.write_text_path || !existsSync(journal.write_text_path))) {
       journal = { ...journal, write_text_path: await keepWriteText(engine, journal.backup_dir, row) };
       await writeJournal(engine, key, journal);
     }
@@ -900,6 +906,7 @@ Promise<ResolutionResult & { replayed: boolean }> {
     `Nothing was changed. The only choice is --keep withdrawn; run the preview again (${command}) and apply its hash with --keep withdrawn after the user agrees.`);
   const { binding, lock } = await lockOwner(engine, item, hostId, opts.lockWaitMs);
   try {
+    journal = await withBackupDir(engine, journal);
     const read = async () => (await engine.executeRaw<EffectRow>(`${EFFECT_SQL} WHERE e.id=$1`, [item.effect_id]))[0] ?? null;
     const same = (effect: EffectRow | null) => !!effect?.recovery && digest(effectIdentity(effect.id, effect.recovery)) === digest(journal?.identity ?? item.identity);
     let effect = await read();
@@ -935,10 +942,7 @@ Promise<ResolutionResult & { replayed: boolean }> {
         `Nothing was written; the edited bytes are backed up under ${started.backup_dir}. ${effectFix(item.source_id, item.request_id || null).user_message}`);
       await withFilesystemPublication([record.root], async () => {
         cleanupRecoveryStaging(record);
-        if (edited && diskHash(diskView(record.path).view) === edited) {
-          mkdirPrivate(started.backup_dir, backupRoot());
-          copyPrivateFile(join(started.backup_dir, '0.disk'), record.path, edited, () => changedAgain(item, started.backup_dir, command));
-        }
+        if (edited && diskHash(diskView(record.path).view) === edited) copyPrivateFile(join(started.backup_dir, '0.disk'), record.path, edited, () => changedAgain(item, started.backup_dir, command));
         publishPersistenceFile({ path: record.path, root: record.root, content: Buffer.from(after, 'base64') }, record.staging?.publication?.path, () => assertPreviewed(record));
         if (record.mode !== null && existsSync(record.path)) chmodSync(record.path, record.mode);
       });
@@ -958,7 +962,7 @@ Promise<ResolutionResult & { replayed: boolean }> {
     const result: ResolutionResult = { outcome: blocked ? 'still_blocked' : 'resolved', keep: opts.keep, request_state: finished?.state ?? 'committed',
       blocked_reason: blocked ? finished!.error_code : null, finished_by: ours ? 'this_run' : 'another_pass', backup_dir: journal.backup_dir,
       next: blocked ? `The effect recovery is still blocked (${finished!.error_code ?? 'recovering'}); rerun the same apply, or inspect it with gbrain sources writer status --source ${item.source_id} --json.`
-        : `The withdrawn bytes are back in ${item.files[0]!.relative} and the withdrawal mirror finished it; the edited bytes are backed up under ${journal.backup_dir} (0.disk, with a diff against 0.withdrawn). `
+        : `The withdrawn bytes are back in ${item.files[0]!.relative} and the withdrawal mirror finished it; the edited bytes are backed up under ${journal.backup_dir} (0.disk${existsSync(join(journal.backup_dir, '0.diff')) ? ', with a diff against 0.withdrawn' : ''}). `
           + `Writes queued on source ${item.source_id} resume on the resident writer's next pass. Commit the file before the next sync (an uncommitted change is held as worktree_dirty). `
           + 'If the edit held other changes, make them again from the backup, leaving the forgotten fact out.' };
     if (!blocked) await writeJournal(engine, key, { ...journal, phase: 'done', result });
