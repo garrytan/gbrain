@@ -16,6 +16,7 @@
 
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -66,12 +67,12 @@ function readGenerationWatermark(provider: CredentialProviderName, gbrainHome?: 
   }
 }
 
-function writeGenerationWatermark(provider: CredentialProviderName, generation: number, gbrainHome?: string): void {
+function writeGenerationWatermark(provider: CredentialProviderName, generation: number, assertHeld: () => void, gbrainHome?: string): void {
   ensureDir(gbrainHome);
   atomicWriteFileSync(
     generationWatermarkPath(provider, gbrainHome),
     JSON.stringify({ generation }) + '\n',
-    { mode: 0o600 },
+    { mode: 0o600, afterStagingFlush: assertHeld },
   );
 }
 
@@ -201,12 +202,10 @@ export function deleteCredential(provider: CredentialProviderName, gbrainHome?: 
   return withVaultLock(target, (assertHeld) => {
     const existing = loadCredential(provider, gbrainHome);
     const watermark = readGenerationWatermark(provider, gbrainHome);
+    // Written first: a login saved after this delete must get a higher generation.
+    if (existsSync(target)) writeGenerationWatermark(provider, Math.max(existing?.grantGeneration ?? 1, watermark), assertHeld, gbrainHome);
     assertHeld();
-    const deleted = unlinkCredentialFile(target);
-    if (deleted) {
-      writeGenerationWatermark(provider, Math.max(existing?.grantGeneration ?? 1, watermark), gbrainHome);
-    }
-    return deleted;
+    return unlinkCredentialFile(target);
   });
 }
 
@@ -231,12 +230,10 @@ export async function deleteCredentialAsync(
         }
       }
       const watermark = readGenerationWatermark(provider, opts?.gbrainHome);
+      // Written first: a login saved after this delete must get a higher generation.
+      if (existsSync(target)) writeGenerationWatermark(provider, Math.max(existing?.grantGeneration ?? 1, watermark), assertHeld, opts?.gbrainHome);
       assertHeld();
-      const deleted = unlinkCredentialFile(target);
-      if (deleted) {
-        writeGenerationWatermark(provider, Math.max(existing?.grantGeneration ?? 1, watermark), opts?.gbrainHome);
-      }
-      return deleted;
+      return unlinkCredentialFile(target);
     },
     opts?.waitMs,
   );

@@ -994,6 +994,7 @@ export class FileVaultBackend implements GrantVault {
   }
 
   async casUpdateTokens(id: string, expectedGeneration: number, patch: { secret: Partial<CredentialSecret>; meta: Partial<CredentialMetaFields> }): Promise<CredentialEntry> {
+    let seen: string | undefined;
     const save = () => withVaultLockAsync(this.path, (assertHeld) => {
       const shape = this.read();
       const current = shape.credentials[id];
@@ -1002,6 +1003,9 @@ export class FileVaultBackend implements GrantVault {
       if (gen !== expectedGeneration) {
         throw new CredentialError('vault_generation_changed', ` for ${id} (read ${expectedGeneration}, now ${String(gen)})`);
       }
+      const secret = JSON.stringify(current.secret);
+      if (seen !== undefined && seen !== secret) return current;
+      seen = secret;
       const updated: CredentialEntry = {
         ...current,
         secret: { ...current.secret, ...patch.secret },
@@ -1012,7 +1016,7 @@ export class FileVaultBackend implements GrantVault {
       this.write(shape, assertHeld);
       return updated;
     });
-    // Google may have replaced the refresh token already, so this save is tried once more; the generation still guards it.
+    // Google may have replaced the refresh token already, so this save is tried once more, unless a newer refresh was saved in the meantime.
     return save().catch((e: unknown) => { if (e instanceof VaultLockLost) return save(); throw e; });
   }
 }

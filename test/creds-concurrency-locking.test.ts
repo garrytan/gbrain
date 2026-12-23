@@ -454,6 +454,23 @@ describe('a writer that slept past its lock', () => {
     expect((await vault.get('exa:default'))?.secret.token).toBe('fixture-new-exa');
   }, 60_000);
 
+  test('keeps a newer refresh of the same account', async () => {
+    const vaultPath = join(dir, 'credentials.json');
+    const vault = new FileVaultBackend(vaultPath);
+    await vault.upsertGrant({ entry: makeVaultEntry('google', 'alice@example.com', 'fixture-google') });
+
+    const sleeper = await pausedWriter(`  let first = true;
+  await new FileVaultBackend(${JSON.stringify(vaultPath)}).casUpdateTokens('google:alice@example.com', 1, {
+    secret: { refresh_token: 'fixture-older-refresh' },
+    meta: { last_refresh_ok_at: { toJSON() { if (first) pause(); first = false; return '2026-12-19T00:00:00.000Z'; } } as unknown as string },
+  });`);
+    ageLock(vaultPath);
+    await vault.casUpdateTokens('google:alice@example.com', 1, { secret: { refresh_token: 'fixture-newer-refresh' }, meta: {} });
+
+    expect(await sleeper.resume()).toEqual({ code: 0, stderr: '' });
+    expect((await vault.get('google:alice@example.com'))?.secret.refresh_token).toBe('fixture-newer-refresh');
+  }, 60_000);
+
   test('does not replace a newer connector login', async () => {
     const target = credentialPath('slack', dir);
     const sleeper = await pausedWriter(`  saveCredential({ provider: 'slack', strategy: 'api-token', accessToken: 'fixture-late', savedAt: { toJSON() { pause(); return '2026-12-19T00:00:00.000Z'; } } as unknown as string }, ${JSON.stringify(dir)});`);
@@ -476,5 +493,22 @@ describe('a writer that slept past its lock', () => {
     const late = await sleeper.resume();
     expect(loadCredential('slack', dir)?.accessToken).toBe('fixture-new');
     expect(late).toEqual({ code: 1, stderr: 'vault_lock_busy' });
+  }, 60_000);
+
+  test('a login saved during a paused delete gets a new generation and stays', async () => {
+    const target = credentialPath('slack', dir);
+    const login = { provider: 'slack' as const, strategy: 'api-token' as const, accessToken: 'fixture-one', savedAt: '2026-12-19T00:00:00.000Z' };
+    await saveCredentialAsync(login, { gbrainHome: dir });
+    const sleeper = await pausedWriter(`  let reads = 0;
+  await deleteCredentialAsync('slack', { get gbrainHome() { if (++reads === 5) pause(); return ${JSON.stringify(dir)}; } });`);
+    ageLock(target);
+    await saveCredentialAsync({ ...login, accessToken: 'fixture-two' }, { gbrainHome: dir });
+
+    const late = await sleeper.resume();
+    expect(loadCredential('slack', dir)).toMatchObject({ accessToken: 'fixture-two', grantGeneration: 2 });
+    expect(late).toEqual({ code: 1, stderr: 'vault_lock_busy' });
+    expect(await deleteCredentialAsync('slack', { gbrainHome: dir })).toBe(true);
+    await saveCredentialAsync(login, { gbrainHome: dir });
+    expect(loadCredential('slack', dir)?.grantGeneration).toBe(3);
   }, 60_000);
 });
