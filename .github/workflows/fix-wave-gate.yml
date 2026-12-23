@@ -8,7 +8,8 @@ name: Fix-wave gate
 #   override can bypass it.
 # - A Rust PR must not undo master (docs/TESTING.md#rust-master-preservation).
 # - CHANGELOG.md must not move away or lose a large share of its lines unless the
-#   PR carries the `allow-large-doc-deletion` label.
+#   PR carries the `allow-large-doc-deletion` label. Adding it starts nothing;
+#   the job reads the labels when it runs, so re-run it after adding one.
 #
 # pull_request_target runs this file and the checked-out scripts from the
 # default branch, so a PR that edits either cannot change its own result. The PR's
@@ -19,21 +20,19 @@ name: Fix-wave gate
 on:
   pull_request_target:
     branches: [master]
-    types: [opened, edited, reopened, synchronize, labeled, unlabeled]
+    # Never `edited` or `labeled`: GitHub counts a required check only from its
+    # workflow's newest run, so a run that skips `contributor-gate` blocks the
+    # pull request (docs/ci-event-parity.md#description-edits).
+    types: [opened, reopened, synchronize]
 
 permissions: {}
 
-# A title or description edit, or a label other than allow-large-doc-deletion,
-# changes nothing this check reads, so it starts no job, cancels no running one
-# and reports under another name (docs/ci-event-parity.md#description-edits).
 concurrency:
-  group: fix-wave-gate-${{ github.event.pull_request.number }}${{ ((github.event.action == 'edited' && !github.event.changes.base.ref.from) || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'allow-large-doc-deletion')) && format('-edit-{0}', github.run_id) || '' }}
+  group: fix-wave-gate-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   contributor-gate:
-    name: ${{ ((github.event.action == 'edited' && !github.event.changes.base.ref.from) || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'allow-large-doc-deletion')) && 'contributor-gate (text or label edit, not run)' || 'contributor-gate' }}
-    if: ${{ !((github.event.action == 'edited' && !github.event.changes.base.ref.from) || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'allow-large-doc-deletion')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -113,8 +112,16 @@ jobs:
         if: ${{ !cancelled() && steps.history.outcome == 'success' }}
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # The labels as they are now: a re-run still carries the event's old ones.
+          if ! PR_LABELS=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.labels[].name]'); then
+            echo "::warning title=contributor-gate::The PR's labels could not be read, so allow-large-doc-deletion does not count in this run."
+            PR_LABELS='[]'
+          fi
+          export PR_LABELS
+          unset GH_TOKEN
           guard() { bun --no-env-file scripts/ci-doc-deletion-guard.ts --base "$1" --head "$2"; }
           # Judges what merging would change on master.
           if tree=$(git merge-tree --write-tree origin/master "$PR_HEAD"); then

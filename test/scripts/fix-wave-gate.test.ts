@@ -219,7 +219,7 @@ describe('fix-wave gate workflow', () => {
     // pull_request_target runs the default-branch copy of both files; a pull_request trigger would run the PR's copy.
     expect(Object.keys(wf.on)).toEqual(['pull_request_target']);
     expect(wf.on.pull_request_target.branches).toEqual(['master']);
-    expect([...wf.on.pull_request_target.types].sort()).toEqual(['edited', 'labeled', 'opened', 'reopened', 'synchronize', 'unlabeled']);
+    expect([...wf.on.pull_request_target.types].sort()).toEqual(['opened', 'reopened', 'synchronize']);
     const scripts: Record<string, string> = { 'contributor-gate': 'scripts/fix-wave-gate.ts\nscripts/ci-doc-deletion-guard.ts\n', 'welcome-comment': 'scripts/fix-wave-gate.ts' };
     for (const [name, job] of Object.entries(wf.jobs)) {
       const checkouts = job.steps.filter(s => s.uses?.startsWith('actions/checkout@'));

@@ -492,7 +492,7 @@ function formatSummaryMarkdown(result: EvaluationResult, range: DiffRange): stri
     if (!result.waived) {
       lines.push(
         '',
-        `Restore CHANGELOG.md or apply the ${bt}${WAIVER_LABEL}${bt} label if this change is intentional.`,
+        `Restore CHANGELOG.md, or if this change is intentional apply the ${bt}${WAIVER_LABEL}${bt} label and re-run this check.`,
       );
     }
   }
@@ -609,14 +609,14 @@ export function main(opts: MainOptions = {}): number {
 
   const offending = result.violations.map((v) => (v.newPath ? `${v.path} -> ${v.newPath}` : v.path)).join(', ');
   log(
-    `::error title=Doc deletion guard::${escapeWorkflowCommand(`Large CHANGELOG.md deletion or move blocked (${offending}). Add label "${WAIVER_LABEL}" if intentional, or restore CHANGELOG.md.`)}`,
+    `::error title=Doc deletion guard::${escapeWorkflowCommand(`Large CHANGELOG.md deletion or move blocked (${offending}). If intentional, add label "${WAIVER_LABEL}" and re-run this check. Otherwise restore CHANGELOG.md.`)}`,
   );
   log(`FAIL: doc-deletion-guard blocked ${result.violations.length} CHANGELOG.md violation(s) (range ${rangeLabel}):`);
   for (const v of result.violations) {
     log(`  - ${oneLine(`${v.path}: ${v.reason}`)}`);
   }
   log('Why:  accidental truncation, deletion, or relocation of CHANGELOG.md destroys release history.');
-  log(`Fix:  restore CHANGELOG.md (e.g. git show origin/master:CHANGELOG.md > CHANGELOG.md), OR if this change is intentional, apply the PR label "${WAIVER_LABEL}" (gh pr edit <PR> --add-label ${WAIVER_LABEL}).`);
+  log(`Fix:  restore CHANGELOG.md (e.g. git show origin/master:CHANGELOG.md > CHANGELOG.md), OR if this change is intentional, apply the PR label "${WAIVER_LABEL}" (gh pr edit <PR> --add-label ${WAIVER_LABEL}) and re-run this check (gh run rerun ${process.env.GITHUB_RUN_ID ?? '<run id>'} --failed).`);
   return 1;
 }
 

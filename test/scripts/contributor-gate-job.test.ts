@@ -80,8 +80,10 @@ describe('contributor-gate', () => {
     }));
     const values: Record<string, string> = {
       'github.token': 'read-only-token', 'github.head_ref': pr.branch ?? 'fix/example', 'github.event.pull_request.head.sha': head,
-      'github.event.pull_request.number': '7', 'toJSON(github.event.pull_request.labels.*.name)': '[]',
+      'github.event.pull_request.number': '7',
     };
+    mkdirSync(join(temp, 'bin'));
+    writeFileSync(join(temp, 'bin/gh'), '#!/bin/sh\necho "[]"\n', { mode: 0o755 });
     const outcome: Record<string, string> = {};
     let failed = false;
     let log = '';
@@ -114,7 +116,7 @@ describe('contributor-gate', () => {
         const result = spawnSync('bash', ['-e', '-c', step.run], {
           cwd: join(temp, 'checkout'), encoding: 'utf8',
           env: {
-            PATH: `${dirname(process.execPath)}:${process.env.PATH!}`, HOME: temp, GITHUB_EVENT_PATH: event, GITHUB_WORKSPACE: join(temp, 'checkout'), RUNNER_TEMP: temp,
+            GITHUB_REPOSITORY: 'garrytan/gbrain', PATH: `${join(temp, 'bin')}:${dirname(process.execPath)}:${process.env.PATH!}`, HOME: temp, GITHUB_EVENT_PATH: event, GITHUB_WORKSPACE: join(temp, 'checkout'), RUNNER_TEMP: temp,
             GITHUB_API_URL: 'http://127.0.0.1:1', ...Object.fromEntries(Object.entries(step.env ?? {}).map(([key, text]) => [key, value(text)])),
           },
         });
@@ -134,7 +136,7 @@ describe('contributor-gate', () => {
     expect(JSON.stringify([workflow.env, job.env])).toBe('[null,null]');
     expect(JSON.stringify(job)).not.toContain('secrets.');
     for (const step of job.steps.filter(s => s.uses?.startsWith('actions/checkout@'))) expect(step.with!['persist-credentials']).toBe(false);
-    expect(job.steps.filter(s => JSON.stringify(s).includes('github.token')).map(s => s.name)).toEqual(['Decide']);
+    expect(job.steps.filter(s => JSON.stringify(s).includes('github.token')).map(s => s.name)).toEqual(['Decide', 'Refuse a large CHANGELOG.md deletion or move']);
   });
 
   test('an ordinary pull request passes all three checks', () => {

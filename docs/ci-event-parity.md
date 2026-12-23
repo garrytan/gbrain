@@ -109,13 +109,13 @@ Pushes to master, the merge queue and schedules always run the full profile.
 ## Description edits
 
 A pull request's title or description edit starts no full run and restarts no
-check. `contributor-gate` listens to `edited` because a change of base branch
-arrives as that event, so it runs on it only when the base branch changed. For
-any other edit the job is skipped without a runner, in its own concurrency group
-so it cancels nothing, and under another name so a skipped job can't replace a
-failed check. It treats a label the same way unless it is
-`allow-large-doc-deletion`.
-`test/scripts/ci-text-edit-events.test.ts` evaluates the expressions.
+check. GitHub counts a required check only from its workflow's newest run: a run
+that skips the job blocks the pull request, even when an earlier run passed. So
+no workflow with a required check, `contributor-gate` included, starts on an
+edit or a label (`test/scripts/ci-text-edit-events.test.ts`). After a pull
+request moves to `master` from another base branch, push (or close and reopen
+it) to start them. `contributor-gate` reads the pull request's labels when it
+runs, so re-run it after adding `allow-large-doc-deletion`.
 
 ## macOS runners
 

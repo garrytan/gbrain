@@ -1,7 +1,6 @@
 /**
  * A title or description edit must not restart, cancel or hide a pull request check
- * (docs/ci-event-parity.md#description-edits). Evaluates each workflow's own name,
- * condition and concurrency expressions for the events GitHub sends.
+ * (docs/ci-event-parity.md#description-edits).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
@@ -12,7 +11,8 @@ import { runInNewContext } from 'node:vm';
 import { load as loadYaml } from 'js-yaml';
 
 const WORKFLOWS = join(import.meta.dir, '../../.github/workflows');
-type Event = { action: string; changes?: { title?: object; body?: object; base?: { ref: { from: string } } }; label?: { name: string } };
+
+type Event = { action: string; changes?: { title?: object; body?: object; base?: { ref: { from: string } } } };
 
 /** GitHub's expression semantics for the operators these workflows use: a missing property is an empty value. */
 function evaluate(text: string, event: Event, runId: number): string {
@@ -26,13 +26,10 @@ function evaluate(text: string, event: Event, runId: number): string {
   });
 }
 
-const CHECKS = [{ file: 'fix-wave-gate.yml', job: 'contributor-gate', check: 'contributor-gate' }];
 const TEXT_EDITS: Event[] = [
   { action: 'edited', changes: { body: { from: 'old' } } },
   { action: 'edited', changes: { title: { from: 'old' } } },
 ];
-const PUSH: Event = { action: 'synchronize' };
-const RETARGET: Event = { action: 'edited', changes: { base: { ref: { from: 'feature' } } } };
 
 describe('text edits leave the required checks alone', () => {
   // GitHub counts a required check only from the newest run of its workflow. A run that skips the job blocks the pull
@@ -53,54 +50,6 @@ describe('text edits leave the required checks alone', () => {
       for (const [name, trigger] of triggers) {
         for (const type of trigger?.types ?? []) expect(['opened', 'synchronize', 'reopened', 'ready_for_review'], `${file} ${name}`).toContain(type);
       }
-    }
-  });
-
-  for (const { file, job, check } of CHECKS.filter(({ check }) => check !== 'contributor-gate')) {
-    const workflow = loadYaml(readFileSync(join(WORKFLOWS, file), 'utf8')) as {
-      concurrency: { group: string };
-      jobs: Record<string, { name: string; if: string; 'runs-on': string }>;
-    };
-    const at = (event: Event, runId = 1) => ({
-      runs: evaluate(workflow.jobs[job]!.if, event, runId) !== 'false' && evaluate(workflow.jobs[job]!.if, event, runId) !== '',
-      name: evaluate(workflow.jobs[job]!.name, event, runId),
-      group: evaluate(workflow.concurrency.group, event, runId),
-    });
-
-    test(`${file}: a push and a new base branch run the check under its required name`, () => {
-      for (const event of [PUSH, RETARGET, { action: 'opened' }, { action: 'reopened' }]) {
-        expect(at(event), event.action).toEqual({ runs: true, name: check, group: at(PUSH).group });
-      }
-    });
-
-    test(`${file}: a title or description edit runs nothing, cancels nothing and never takes the required name`, () => {
-      for (const event of TEXT_EDITS) {
-        const edit = at(event, 41);
-        expect(edit.runs).toBe(false);
-        expect(edit.name).not.toBe(check);
-        expect(edit.group).not.toBe(at(PUSH).group);
-        expect(edit.group).not.toBe(at(event, 42).group);
-      }
-    });
-
-    test(`${file}: the skipped job's unevaluated name is not the required name either`, () => {
-      expect(workflow.jobs[job]!.name).not.toBe(check);
-    });
-  }
-
-  test('contributor-gate reruns for the CHANGELOG.md waiver label only', () => {
-    const workflow = loadYaml(readFileSync(join(WORKFLOWS, 'fix-wave-gate.yml'), 'utf8')) as { concurrency: { group: string }; jobs: Record<string, { name: string; if: string }> };
-    const job = workflow.jobs['contributor-gate']!;
-    const pushGroup = evaluate(workflow.concurrency.group, PUSH, 1);
-    for (const action of ['labeled', 'unlabeled']) {
-      const waiver = { action, label: { name: 'allow-large-doc-deletion' } };
-      expect(evaluate(job.if, waiver, 1)).toBe('true');
-      expect(evaluate(job.name, waiver, 1)).toBe('contributor-gate');
-      expect(evaluate(workflow.concurrency.group, waiver, 1)).toBe(pushGroup);
-      const other = { action, label: { name: 'full-ci' } };
-      expect(evaluate(job.if, other, 1)).toBe('false');
-      expect(evaluate(job.name, other, 1)).not.toBe('contributor-gate');
-      expect(evaluate(workflow.concurrency.group, other, 1)).not.toBe(pushGroup);
     }
   });
 });
@@ -194,7 +143,7 @@ describe('a check that ignores a text edit does not read the text', () => {
     expect(staleReaders('c.yml', reader('opened, edited', ignoresEdits))).toEqual(['c.yml:reads']);
 
     const files = readdirSync(WORKFLOWS).filter(name => /\.ya?ml$/.test(name));
-    expect(files.length).toBeGreaterThan(CHECKS.length);
+    expect(files.length).toBeGreaterThan(10);
     expect(files.flatMap(name => staleReaders(name, readFileSync(join(WORKFLOWS, name), 'utf8')))).toEqual([]);
   });
 });

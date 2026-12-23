@@ -24,7 +24,7 @@ test('contributor-gate runs master\'s copy of the workflow on every master PR, w
   expect(Object.keys(gate.on)).toEqual(['pull_request_target']);
   expect(gate.on.pull_request_target!.branches).toEqual(['master']);
   expect(gate.on.pull_request_target!.paths).toBeUndefined();
-  expect(gate.on.pull_request_target!.types).toEqual(expect.arrayContaining(['opened', 'synchronize', 'reopened', 'edited']));
+  expect(gate.on.pull_request_target!.types).toEqual(expect.arrayContaining(['opened', 'synchronize', 'reopened']));
   expect(job['runs-on']).toBe('ubuntu-latest');
   // Every step has its own limit and they fit in the job's, so a hanging step fails by name instead of cancelling the job.
   const limits = job.steps.slice(0, -1).map(step => step['timeout-minutes'] ?? Infinity);

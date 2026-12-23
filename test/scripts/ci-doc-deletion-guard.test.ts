@@ -623,18 +623,16 @@ describe('workflow contract (.github/workflows/fix-wave-gate.yml)', () => {
   const history = job.steps.find((s) => s.id === 'history')!;
   const guard = job.steps.find((s) => s.run?.includes('ci-doc-deletion-guard.ts'))!;
 
-  test('runs for every push and for its waiver label', () => {
+  test('runs for every push', () => {
     expect(wf.on.pull_request_target!.paths).toBeUndefined();
-    expect(wf.on.pull_request_target!.types).toEqual(
-      expect.arrayContaining(['edited', 'labeled', 'opened', 'reopened', 'synchronize', 'unlabeled']),
-    );
-    // test/scripts/ci-text-edit-events.test.ts evaluates the condition for each event.
-    expect(job.if).toContain(WAIVER_LABEL);
+    expect(wf.on.pull_request_target!.types).toEqual(expect.arrayContaining(['opened', 'reopened', 'synchronize']));
+    expect(job.if).toBeUndefined();
     // A failed earlier check must not hide this one; without the download it can't run, and the job already failed.
     expect(guard.if).toBe("${{ !cancelled() && steps.history.outcome == 'success' }}");
     expect(guard.env).toEqual({
       PR_HEAD: '${{ github.event.pull_request.head.sha }}',
-      PR_LABELS: '${{ toJSON(github.event.pull_request.labels.*.name) }}',
+      PR_NUMBER: '${{ github.event.pull_request.number }}',
+      GH_TOKEN: '${{ github.token }}',
     });
   });
 
@@ -651,7 +649,7 @@ describe('workflow contract (.github/workflows/fix-wave-gate.yml)', () => {
     const changelog = makeLines(300, 'entry');
     const { root } = initRepo({ 'CHANGELOG.md': changelog, 'keep.txt': 'one\n', 'scripts/ci-doc-deletion-guard.ts': guardScript });
     git(root, 'config', 'uploadpack.allowFilter', 'true');
-    const run = (files: Record<string, string>, labels: string[]) => {
+    const run = (files: Record<string, string>, labels: string[] | null) => {
       git(root, 'switch', '-q', '-C', 'part', 'master');
       for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text);
       git(root, 'add', '-A');
@@ -661,7 +659,10 @@ describe('workflow contract (.github/workflows/fix-wave-gate.yml)', () => {
       const temp = makeTempDir();
       // What actions/checkout leaves behind: one commit of master and only the named scripts.
       git(temp, 'clone', '-q', '--depth=1', '--filter=blob:none', '--sparse', '--branch', 'master', `file://${root}`, 'checkout');
-      const env = { PATH: process.env.PATH!, HOME: temp, PR_HEAD: head, PR_NUMBER: '7', PR_LABELS: JSON.stringify(labels), GITHUB_WORKSPACE: join(temp, 'checkout') };
+      mkdirSync(join(temp, 'bin'));
+      const answer = `[ "$GH_TOKEN $1 $2" = 'token api repos/garrytan/gbrain/pulls/7' ] || exit 9\njq -c "$4" <<< '${JSON.stringify({ labels: (labels ?? []).map((name) => ({ name })) })}'`;
+      writeFileSync(join(temp, 'bin/gh'), `#!/bin/bash\n${labels ? answer : 'exit 1'}\n`, { mode: 0o755 });
+      const env = { PATH: `${join(temp, 'bin')}:${process.env.PATH!}`, HOME: temp, PR_HEAD: head, PR_NUMBER: '7', GH_TOKEN: 'token', GITHUB_REPOSITORY: 'garrytan/gbrain', GITHUB_WORKSPACE: join(temp, 'checkout') };
       const result = spawnSync('bash', ['-c', `set -e\ngit sparse-checkout set --no-cone scripts/ci-doc-deletion-guard.ts\n(\n${history.run}\n)\n${guard.run}`], { cwd: env.GITHUB_WORKSPACE, env, encoding: 'utf8' });
       return { status: result.status, out: result.stdout + result.stderr };
     };
@@ -678,5 +679,11 @@ describe('workflow contract (.github/workflows/fix-wave-gate.yml)', () => {
     const waived = run(truncated, [WAIVER_LABEL]);
     expect(waived.status, waived.out).toBe(0);
     expect(waived.out).toContain('WAIVED');
+
+    // Labels that can't be read never waive a deletion, and never fail a pull request without one.
+    const unread = run(truncated, null);
+    expect(unread.status, unread.out).toBe(1);
+    expect(unread.out).toContain('labels could not be read');
+    expect(run({ 'keep.txt': 'three\n' }, null).status).toBe(0);
   });
 });
