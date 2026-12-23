@@ -138,6 +138,7 @@ export const stuckRecoveryRepair: RepairHandler = {
       lines.push(...headerLines(found));
       for (const file of found.files) lines.push(...fileLines(file));
       if (found.write_text_path) lines.push(`    what the write was saving: ${found.write_text_path}`);
+      else if (found.write_text_path === null) lines.push('    what the write was saving: could not be read back from its upload, so it is not in the backup');
     }
     for (const refused of (details.refused ?? []) as RefusedRecovery[]) {
       lines.push(`  refused ${refused.effect_id ? `effect ${refused.effect_id} of ` : ''}${refused.request_id} (${refused.source_id}:${refused.slug}, ${refused.state}${refused.blocked_reason ? `, ${refused.blocked_reason}` : ''}) ${refused.code}: ${refused.reason}`);
