@@ -212,19 +212,27 @@ describe('fix-wave gate decision', () => {
 
 describe('fix-wave gate workflow', () => {
   const text = readFileSync(join(ROOT, '.github', 'workflows', 'fix-wave-gate.yml'), 'utf8');
-  type Step = { uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, string> };
+  type Step = { name?: string; uses?: string; run?: string; with?: Record<string, unknown>; env?: Record<string, string> };
   const wf = loadYaml(text) as { on: Record<string, { branches: string[]; types: string[] }>; permissions: unknown; jobs: Record<string, { permissions: Record<string, string>; steps: Step[]; if?: string }> };
 
   test('a PR that edits the workflow or the gate script cannot change its own result', async () => {
     // pull_request_target runs the default-branch copy of both files; a pull_request trigger would run the PR's copy.
     expect(Object.keys(wf.on)).toEqual(['pull_request_target']);
     expect(wf.on.pull_request_target.branches).toEqual(['master']);
-    expect([...wf.on.pull_request_target.types].sort()).toEqual(['edited', 'opened', 'reopened', 'synchronize']);
-    for (const job of Object.values(wf.jobs)) {
-      const checkout = job.steps.find(s => s.uses?.startsWith('actions/checkout@'))!;
-      expect(checkout.with).toEqual({ 'persist-credentials': false, 'sparse-checkout': 'scripts/fix-wave-gate.ts', 'sparse-checkout-cone-mode': false });
+    expect([...wf.on.pull_request_target.types].sort()).toEqual(['edited', 'labeled', 'opened', 'reopened', 'synchronize', 'unlabeled']);
+    const scripts: Record<string, string> = { 'contributor-gate': 'scripts/fix-wave-gate.ts\nscripts/ci-doc-deletion-guard.ts\n', 'welcome-comment': 'scripts/fix-wave-gate.ts' };
+    for (const [name, job] of Object.entries(wf.jobs)) {
+      const checkouts = job.steps.filter(s => s.uses?.startsWith('actions/checkout@'));
+      expect(checkouts).toHaveLength(2);
+      for (const checkout of checkouts) expect(checkout.with).toEqual({ 'persist-credentials': false, 'sparse-checkout': scripts[name], 'sparse-checkout-cone-mode': false });
     }
-    expect(text).not.toMatch(/pull_request\.head|refs\/pull|head\.sha|head_ref|\bref:/);
+    // Only the steps that fetch or compare the PR's commits as Git data may name them (test/scripts/rust-master-preserved-workflow.test.ts).
+    const readsCommits = wf.jobs['contributor-gate'].steps.filter(s => /pull_request\.head|refs\/pull|head\.sha|head_ref/.test(JSON.stringify(s)));
+    expect(readsCommits.map(s => s.name)).toEqual(['Fetch master and the PR as Git data', 'Refuse a Rust PR that undoes master', 'Refuse a large CHANGELOG.md deletion or move']);
+    const decide = wf.jobs['contributor-gate'].steps.findIndex(s => s.run === 'bun scripts/fix-wave-gate.ts');
+    expect(decide).toBeGreaterThan(0);
+    expect(decide).toBeLessThan(wf.jobs['contributor-gate'].steps.indexOf(readsCommits[0]!));
+    expect(text).not.toMatch(/\bref:/);
     expect(text).not.toContain('maintainer-override');
     for (const job of Object.values(wf.jobs)) for (const s of job.steps) expect(s.run ?? '').not.toContain('${{');
     // The decision never reads the PR's files, so a fork PR that rewrites the gate still fails.

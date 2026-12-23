@@ -284,7 +284,7 @@ jobs:
           checkout_tree=""
           wf_blob_sha=""
           dedup_eligible=false
-          self_mod_paths='^(\.github/workflows/(rust-engine|test|e2e|rust-addon-required|rust-master-preserved-base)\.yml$|scripts/(ci-dispatch-dedup|ci-reuse|ci-manifest|ci-executed-counts)\.ts$|scripts/ci-rust-|scripts/(ci-full-suite-tree|ci-manifest-diff|pregate-remote-gate)\.sh$|scripts/lib/gh-issue\.ts$|\.gstack/pregate\.json$)'
+          self_mod_paths='^(\.github/workflows/(rust-engine|test|e2e|rust-addon-required|fix-wave-gate)\.yml$|scripts/(ci-dispatch-dedup|ci-reuse|ci-manifest|ci-executed-counts)\.ts$|scripts/ci-rust-|scripts/(ci-full-suite-tree|ci-manifest-diff|pregate-remote-gate)\.sh$|scripts/lib/gh-issue\.ts$|\.gstack/pregate\.json$)'
           # What the checks job reads: rust/ (including rust/Cargo.{toml,lock} and rust/**/Cargo.{toml,lock},
           # excluding unrelated directories such as rust-next/), this workflow, the two files outside rust/
           # that cargo tests read (gbrain-store/tests/keys_registry.rs and src/seed/format_tests.rs),

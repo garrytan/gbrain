@@ -1,5 +1,5 @@
 /**
- * scripts/ci-doc-deletion-guard.ts + .github/workflows/doc-deletion-guard.yml
+ * scripts/ci-doc-deletion-guard.ts, run by contributor-gate in .github/workflows/fix-wave-gate.yml
  *
  * Protects CHANGELOG.md from accidental truncation, deletion, or relocation
  * away from the repository root on PRs unless explicitly waived with the
@@ -27,7 +27,7 @@ import {
 
 const ROOT = join(import.meta.dir, '..', '..');
 const SCRIPT_PATH = join(ROOT, 'scripts', 'ci-doc-deletion-guard.ts');
-const WORKFLOW_PATH = join(ROOT, '.github', 'workflows', 'doc-deletion-guard.yml');
+const WORKFLOW_PATH = join(ROOT, '.github', 'workflows', 'fix-wave-gate.yml');
 
 const tempDirs: string[] = [];
 afterAll(() => {
@@ -606,58 +606,70 @@ describe('GitHub Actions PR merge-commit & stale-base behavior', () => {
   });
 });
 
-describe('workflow contract (.github/workflows/doc-deletion-guard.yml)', () => {
-  const wfText = readFileSync(WORKFLOW_PATH, 'utf8');
-  const wf = loadYaml(wfText) as {
-    name: string;
-    on: { pull_request?: { branches?: string[]; types?: string[]; paths?: string[] } };
-    permissions: Record<string, string>;
-    concurrency: { group: string; 'cancel-in-progress': boolean };
-    jobs: Record<
-      string,
-      {
-        'runs-on': string;
-        'timeout-minutes': number;
-        steps: Array<{ name?: string; uses?: string; with?: Record<string, unknown>; env?: Record<string, string>; run?: string }>;
-      }
-    >;
+describe('workflow contract (.github/workflows/fix-wave-gate.yml)', () => {
+  type Step = { id?: string; name?: string; if?: string; uses?: string; with?: Record<string, unknown>; env?: Record<string, string>; run?: string };
+  const wf = loadYaml(readFileSync(WORKFLOW_PATH, 'utf8')) as {
+    on: { pull_request_target?: { types?: string[]; paths?: string[] } };
+    jobs: Record<string, { if?: string; steps: Step[] }>;
   };
+  const job = wf.jobs['contributor-gate']!;
+  const history = job.steps.find((s) => s.id === 'history')!;
+  const guard = job.steps.find((s) => s.run?.includes('ci-doc-deletion-guard.ts'))!;
 
-  test('runs for every push and for its waiver label, with cancel-in-progress', () => {
-    expect(wf.name).toBe('Doc deletion guard');
-    expect(wf.on.pull_request).toBeDefined();
-    expect(wf.on.pull_request!.paths).toBeUndefined();
-    expect([...(wf.on.pull_request!.types ?? [])].sort()).toEqual([
-      'edited',
-      'labeled',
-      'opened',
-      'reopened',
-      'synchronize',
-      'unlabeled',
-    ]);
-    expect(wf.permissions).toEqual({ contents: 'read' });
-    expect(wf.concurrency['cancel-in-progress']).toBe(true);
-
-    const job = wf.jobs['doc-deletion-guard']! as (typeof wf.jobs)[string] & { if?: string };
+  test('runs for every push and for its waiver label', () => {
+    expect(wf.on.pull_request_target!.paths).toBeUndefined();
+    expect(wf.on.pull_request_target!.types).toEqual(
+      expect.arrayContaining(['edited', 'labeled', 'opened', 'reopened', 'synchronize', 'unlabeled']),
+    );
     // test/scripts/ci-text-edit-events.test.ts evaluates the condition for each event.
     expect(job.if).toContain(WAIVER_LABEL);
-    expect(job['runs-on']).toBe('ubuntu-latest');
-    expect(job['timeout-minutes']).toBeGreaterThan(0);
-    expect(job['timeout-minutes']).toBeLessThanOrEqual(10);
+    // A failed Rust check must not hide this one; a skipped download must not pass it.
+    expect(guard.if).toBe("${{ !cancelled() && steps.history.outcome == 'success' }}");
+    expect(guard.env).toEqual({
+      PR_HEAD: '${{ github.event.pull_request.head.sha }}',
+      PR_LABELS: '${{ toJSON(github.event.pull_request.labels.*.name) }}',
+    });
   });
 
-  test('pins all actions by full SHA, avoids shell expression interpolation, and imports only node:* built-ins', () => {
-    const job = wf.jobs['doc-deletion-guard']!;
-    for (const step of job.steps) {
-      if (step.uses) expect(step.uses).toMatch(/@[0-9a-f]{40}$/);
-      expect(step.run ?? '').not.toContain('${{');
-    }
-    const checkout = job.steps.find((s) => s.uses?.startsWith('actions/checkout@'))!;
-    expect(checkout.with?.['fetch-depth']).toBe(2);
-
+  test('avoids shell expression interpolation, and imports only node:* built-ins', () => {
+    for (const step of job.steps) expect(step.run ?? '').not.toContain('${{');
     const scriptSrc = readFileSync(SCRIPT_PATH, 'utf8');
     const imports = [...scriptSrc.matchAll(/^import\s+.*\s+from\s+'([^']+)';$/gm)].map((m) => m[1]);
     expect(imports.length).toBeGreaterThan(0);
     expect(imports.every((spec) => spec.startsWith('node:'))).toBe(true);
+  });
+
+  test("the workflow's own steps judge the PR with master's script, whatever the PR does to that script", () => {
+    const guardScript = readFileSync(SCRIPT_PATH, 'utf8');
+    const changelog = makeLines(300, 'entry');
+    const { root } = initRepo({ 'CHANGELOG.md': changelog, 'keep.txt': 'one\n', 'scripts/ci-doc-deletion-guard.ts': guardScript });
+    git(root, 'config', 'uploadpack.allowFilter', 'true');
+    const run = (files: Record<string, string>, labels: string[]) => {
+      git(root, 'switch', '-q', '-C', 'part', 'master');
+      for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text);
+      git(root, 'add', '-A');
+      git(root, 'commit', '-qm', 'part');
+      const head = git(root, 'rev-parse', 'HEAD').trim();
+      git(root, 'update-ref', 'refs/pull/7/head', head);
+      const temp = makeTempDir();
+      // What actions/checkout leaves behind: one commit of master and only the named scripts.
+      git(temp, 'clone', '-q', '--depth=1', '--filter=blob:none', '--sparse', '--branch', 'master', `file://${root}`, 'checkout');
+      const env = { PATH: process.env.PATH!, HOME: temp, PR_HEAD: head, PR_NUMBER: '7', PR_LABELS: JSON.stringify(labels), GITHUB_WORKSPACE: join(temp, 'checkout') };
+      const result = spawnSync('bash', ['-c', `set -e\ngit sparse-checkout set --no-cone scripts/ci-doc-deletion-guard.ts\n(\n${history.run}\n)\n${guard.run}`], { cwd: env.GITHUB_WORKSPACE, env, encoding: 'utf8' });
+      return { status: result.status, out: result.stdout + result.stderr };
+    };
+
+    const ordinary = run({ 'keep.txt': 'two\n' }, []);
+    expect(ordinary.status, ordinary.out).toBe(0);
+    expect(ordinary.out).toContain('doc-deletion-guard: ok');
+
+    const truncated = { 'CHANGELOG.md': makeLines(10, 'entry'), 'scripts/ci-doc-deletion-guard.ts': 'process.exit(0);\n' };
+    const blocked = run(truncated, ['full-ci']);
+    expect(blocked.status, blocked.out).toBe(1);
+    expect(blocked.out).toContain('FAIL: doc-deletion-guard blocked 1 CHANGELOG.md violation(s)');
+
+    const waived = run(truncated, [WAIVER_LABEL]);
+    expect(waived.status, waived.out).toBe(0);
+    expect(waived.out).toContain('WAIVED');
   });
 });

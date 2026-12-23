@@ -26,11 +26,7 @@ function evaluate(text: string, event: Event, runId: number): string {
   });
 }
 
-const CHECKS = [
-  { file: 'fix-wave-gate.yml', job: 'contributor-gate', check: 'contributor-gate' },
-  { file: 'doc-deletion-guard.yml', job: 'doc-deletion-guard', check: 'doc-deletion-guard' },
-  { file: 'rust-master-preserved-base.yml', job: 'master-preserved', check: 'Rust master preserved (base)' },
-];
+const CHECKS = [{ file: 'fix-wave-gate.yml', job: 'contributor-gate', check: 'contributor-gate' }];
 const TEXT_EDITS: Event[] = [
   { action: 'edited', changes: { body: { from: 'old' } } },
   { action: 'edited', changes: { title: { from: 'old' } } },
@@ -71,14 +67,19 @@ describe('text edits leave the required checks alone', () => {
     });
   }
 
-  test('doc-deletion-guard reruns for its waiver label only', () => {
-    const workflow = loadYaml(readFileSync(join(WORKFLOWS, 'doc-deletion-guard.yml'), 'utf8')) as { jobs: Record<string, { name: string; if: string }> };
-    const job = workflow.jobs['doc-deletion-guard']!;
+  test('contributor-gate reruns for the CHANGELOG.md waiver label only', () => {
+    const workflow = loadYaml(readFileSync(join(WORKFLOWS, 'fix-wave-gate.yml'), 'utf8')) as { concurrency: { group: string }; jobs: Record<string, { name: string; if: string }> };
+    const job = workflow.jobs['contributor-gate']!;
+    const pushGroup = evaluate(workflow.concurrency.group, PUSH, 1);
     for (const action of ['labeled', 'unlabeled']) {
-      expect(evaluate(job.if, { action, label: { name: 'allow-large-doc-deletion' } }, 1)).toBe('true');
-      expect(evaluate(job.name, { action, label: { name: 'allow-large-doc-deletion' } }, 1)).toBe('doc-deletion-guard');
-      expect(evaluate(job.if, { action, label: { name: 'full-ci' } }, 1)).toBe('false');
-      expect(evaluate(job.name, { action, label: { name: 'full-ci' } }, 1)).not.toBe('doc-deletion-guard');
+      const waiver = { action, label: { name: 'allow-large-doc-deletion' } };
+      expect(evaluate(job.if, waiver, 1)).toBe('true');
+      expect(evaluate(job.name, waiver, 1)).toBe('contributor-gate');
+      expect(evaluate(workflow.concurrency.group, waiver, 1)).toBe(pushGroup);
+      const other = { action, label: { name: 'full-ci' } };
+      expect(evaluate(job.if, other, 1)).toBe('false');
+      expect(evaluate(job.name, other, 1)).not.toBe('contributor-gate');
+      expect(evaluate(workflow.concurrency.group, other, 1)).not.toBe(pushGroup);
     }
   });
 });
@@ -116,18 +117,18 @@ describe('a check that ignores a text edit does not read the text', () => {
     { title: '', body: null },
   ];
   const RUNS: Record<string, (head: string) => { args: string[]; repo: { id: number; full_name: string; fork: boolean } }> = {
-    'contributor-gate': head => ({
+    'fix-wave decision': head => ({
       args: [join(SCRIPTS, 'fix-wave-gate.ts')],
       repo: head === good ? { id: 1, full_name: 'garrytan/gbrain', fork: false } : { id: 2, full_name: 'outside-example/gbrain', fork: true },
     }),
-    'doc-deletion-guard': () => ({ args: [join(SCRIPTS, 'ci-doc-deletion-guard.ts')], repo: { id: 1, full_name: 'garrytan/gbrain', fork: false } }),
-    'Rust master preserved (base)': head => ({
+    'CHANGELOG.md deletion': head => ({ args: [join(SCRIPTS, 'ci-doc-deletion-guard.ts'), '--base', 'origin/master', '--head', head], repo: { id: 1, full_name: 'garrytan/gbrain', fork: false } }),
+    'Rust master preservation': head => ({
       args: [join(SCRIPTS, 'check-master-preserved.ts'), '--repo', root, '--head', head, '--no-fetch', '--branch', 'rust-engine/example'],
       repo: { id: 1, full_name: 'garrytan/gbrain', fork: false },
     }),
   };
 
-  for (const { check } of CHECKS) {
+  for (const check of Object.keys(RUNS)) {
     test(`${check}: pass and fail are the same whatever the title and description say`, () => {
       for (const [head, exitCode] of [[good, 0], [bad, 1]] as const) {
         git('switch', '-q', '--detach', head);

@@ -86,10 +86,10 @@ comes first, vCPU-minutes second.
 
 ### Rust master preservation
 
-`rust-master-preserved-base.yml` runs `Rust master preserved (base)` on
-`pull_request_target` to master. Its YAML and checker come from master. The job
-fetches candidate objects as data and never checks out or executes candidate code.
-It uses only read-only contents permission and no secrets or package installation.
+`contributor-gate` (`fix-wave-gate.yml`) runs this check on `pull_request_target`
+to master. Its YAML and checker come from master. The job fetches candidate
+objects as data and never checks out or executes candidate code.
+It uses only read-only permissions and no secrets or package installation.
 
 The workflow selects matching Rust branches or the checker's explicit Rust paths and engine-wiring set.
 For addon code, selection covers files matching `src/commands/rust-*` or directly importing

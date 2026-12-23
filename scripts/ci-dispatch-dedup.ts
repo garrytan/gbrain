@@ -27,7 +27,7 @@
  *   - source_run_wall_clock_seconds_proxy is explicitly labeled as a proxy only.
  *
  * NEVER substitutes for mandatory exact-head GitHub ruleset checks
- * (rust-addon-required, Rust master preserved (base), pull_request cheap-tier
+ * (rust-addon-required, contributor-gate, pull_request cheap-tier
  * or stress-changed-tests) or PR exact-head full-suite/e2e-full-suite runs.
  * Fresh rerun on ANY doubt. Instant kill switch: GBRAIN_DISPATCH_DEDUP=0
  * (bypasses lease backend completely while preserving live head/base validation).
@@ -73,10 +73,8 @@ const FORBIDDEN_REF_PREFIXES = ['refs/heads', 'refs/tags', 'refs/remotes'] as co
 /** Workflows governed by mandatory exact-head GitHub rulesets or pull_request gates: NEVER deduped or suppressed. */
 export const EXACT_HEAD_PROTECTED_WORKFLOWS = [
   'rust-addon-required.yml',
-  'rust-master-preserved-base.yml',
   'full-ci.yml',
   'semgrep.yml',
-  'doc-deletion-guard.yml',
   'fix-wave-gate.yml',
   'harness-check.yml',
   'readme-quickstart.yml',
@@ -88,7 +86,7 @@ export const SELF_MOD_BLOCKLIST = [
   '.github/workflows/test.yml',
   '.github/workflows/e2e.yml',
   '.github/workflows/rust-addon-required.yml',
-  '.github/workflows/rust-master-preserved-base.yml',
+  '.github/workflows/fix-wave-gate.yml',
   '.gstack/pregate.json',
   'scripts/ci-dispatch-dedup.ts',
   'scripts/ci-reuse.ts',

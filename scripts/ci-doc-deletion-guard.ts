@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * scripts/ci-doc-deletion-guard.ts — CI guard behind .github/workflows/doc-deletion-guard.yml.
+ * scripts/ci-doc-deletion-guard.ts — the CHANGELOG.md step of .github/workflows/fix-wave-gate.yml.
  *
  * Fails a pull request that moves/renames CHANGELOG.md away from the repository
  * root or deletes a large share of CHANGELOG.md unless the PR carries the

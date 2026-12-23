@@ -315,6 +315,10 @@ if (import.meta.main) {
     }
     if (fetch) git(root, 'fetch', '--no-tags', 'origin', '+refs/heads/master:refs/remotes/origin/master');
     if (branch !== undefined && !isRustPullRequest(root, head, branch)) { console.log('master-preserved: PASS (not a Rust PR)'); process.exit(0); }
+    // Rename detection reads old file contents across all of master: one download, not one per commit.
+    if (spawnSync('git', ['config', '--get', 'remote.origin.partialclonefilter'], { cwd: root }).status === 0) {
+      git(root, 'fetch', '--no-tags', '--refetch', '--no-filter', 'origin', commitId(root, 'origin/master'), commitId(root, head));
+    }
     const result = inspectMasterPreserved(root, head, 'origin/master', bootstrap);
     for (const path of result.staleCopies) console.log(`STALE_COPY ${JSON.stringify(path)}`);
     for (const path of result.unlistedDeletions) console.log(`UNLISTED_DELETION ${JSON.stringify(path)}`);
