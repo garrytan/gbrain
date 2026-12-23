@@ -26,8 +26,8 @@ export const FIND_ANOMALIES_DESCRIPTION =
 
 export const FIND_EXPERTS_DESCRIPTION =
   "Answers 'who in my brain knows about <topic>'. Returns ranked person/company " +
-  "pages by expertise depth (sub-linear match score), relationship recency " +
-  "(exp decay with 6-month half-life), and salience. Use this for questions " +
+  "pages by expertise depth, relationship recency and salience. Rows with " +
+  "match: weak mean nobody clearly matches: say so, then offer them as possibilities. Use this for questions " +
   "like 'who should I talk to about X', 'who knows about Y', 'find me someone " +
   "who's worked on Z', or any expertise-routing intent. Filters at SQL to " +
   "person + company pages — does NOT return notes or articles. Pair with " +
