@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import { replaceableFile } from '../facts/file-body-guard.ts';
+import { firstTextWrite, replaceableFile } from '../facts/file-body-guard.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
@@ -17,24 +17,35 @@ import { withStoredFactsFence } from './fence-carry.ts';
 
 export interface PageFileSource { engine: BrainEngine; sourceId: string; dir: string; tag: string; log: (line: string) => void }
 
-/** Whether the frontmatter has a `# comment`. The parser drops those, so no comparison with a stored page shows them; the connectors quote every free text and write none. */
-function frontmatterComment(text: string): boolean {
-  const head = /^---\r?\n([^]*?)\r?\n---\s*(?:\r?\n|$)/.exec(text)?.[1] ?? '';
-  return head.split('\n').some(line => /(?:^|\s)#/.test(line.replace(/"(?:[^"\\]|\\.)*"/g, '""')));
+/**
+ * Whether the frontmatter is as a connector or gbrain writes it: it opens the file with a bare `---`, and it has no
+ * `# comment` and no `slug:` line. The parser takes other openings too and drops those lines, so no comparison with a
+ * stored page would show them. The connectors quote every free text.
+ */
+function plainFrontmatter(text: string): boolean {
+  const head = /^---\r?\n([^]*?)\r?\n---\s*(?:\r?\n|$)/.exec(text)?.[1];
+  return head !== undefined && !head.split('\n').some(line => /(?:^|\s)#|^\s*["']?slug["']?\s*:/.test(line.replace(/"(?:[^"\\]|\\.)*"/g, '""')));
 }
 
-async function onlyStoredText(source: PageFileSource, slug: string, file: string, bytes: Buffer): Promise<boolean> {
+const FOREIGN = 'it holds text that did not come from the sync';
+
+/** Null when the file holds nothing but what the sync or gbrain stored; otherwise why it stays. */
+async function reasonToKeep(source: PageFileSource, slug: string, file: string, bytes: Buffer): Promise<string | null> {
   const { engine, sourceId } = source;
   const text = bytes.toString('utf8');
-  if (frontmatterComment(text)) return false;
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
-  if (snapshot && isSegmentedPage(snapshot.page)) {
+  if (!snapshot) return 'the brain has no page left to compare it with';
+  if (!plainFrontmatter(text)) return FOREIGN;
+  try { parseMarkdown(text, `${slug}.md`); } catch { return FOREIGN; }
+  const before = await firstTextWrite(engine, sourceId, slug);
+  const kept = before === null ? FOREIGN : 'someone changed the text of the page with gbrain, and the file may hold their words';
+  if (isSegmentedPage(snapshot.page)) {
+    if (before !== null) return kept;
     const { segmentedFileMatches } = await import('../persistence/page-prepare.ts');
-    return segmentedFileMatches(engine, slug, bytes, snapshot, async () => `${slug}.md`);
+    return await segmentedFileMatches(engine, slug, bytes, snapshot, async () => `${slug}.md`) ? null : kept;
   }
-  try { parseMarkdown(text, `${slug}.md`); } catch { return false; }
-  const check = await replaceableFile(engine, sourceId, slug, file, withStoredFactsFence, { pageLeaves: true });
-  return check.ok && check.expectedFileBytes === text;
+  const check = await replaceableFile(engine, sourceId, slug, file, withStoredFactsFence, { before: before ?? undefined });
+  return check.ok && check.expectedFileBytes === text ? null : kept;
 }
 
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -59,21 +70,22 @@ async function planRemoval(source: PageFileSource, relPath: string, slugs: reado
     const { code } = error as NodeJS.ErrnoException;
     return code === 'ENOENT' || code === 'ENOTDIR' ? () => {} : stays(`it could not be read (${code})`);
   }
-  let ours = false;
-  for (const slug of slugs) ours ||= await onlyStoredText(source, slug, file, bytes);
-  if (!ours) return stays('it holds text that did not come from the sync');
+  const reasons: Array<string | null> = [];
+  for (const slug of slugs) reasons.push(await reasonToKeep(source, slug, file, bytes));
+  if (!reasons.includes(null)) return stays(reasons[0] ?? FOREIGN);
   const compared = digest(bytes);
   return () => {
     try {
       if (digest(readFileSync(file)) !== compared) return stays('it changed during the sync')();
       rmSync(file);
     } catch (error) {
-      stays(`it could not be deleted (${(error as NodeJS.ErrnoException).code})`)();
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== 'ENOENT') stays(`it could not be deleted (${code})`)();
     }
   };
 }
 
 /** An item came back, or is new, and a file of the user's is at its path: the sync leaves the file and says what to do. */
 export const fileWithoutPage = (slug: string, file: string, sourceId: string) => new OperationError('file_database_drift',
-  `${slug}: the brain has no such page, but its file ${file} is already there and holds text that did not come from the sync. The page was not created. Move or delete the file, then run gbrain sync --source ${sourceId}.`,
+  `${slug}: the brain has no such page, but its file ${file} is already there, and it may hold text of the user's own. The page was not created. Move or delete the file, then run gbrain sync --source ${sourceId}.`,
   'Ask the user what to do with the file; only they know whether they still need it.');

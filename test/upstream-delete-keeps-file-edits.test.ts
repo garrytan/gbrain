@@ -120,6 +120,11 @@ const CONTACT = 'a contact deleted in Google', ISSUE = 'an issue deleted on GitH
 const FACT = 'Alice will send the signed deck by Friday';
 const op = (name: string) => operations.find(o => o.name === name)!;
 const local = (b: Brain) => ({ engine: b.engine, config: { engine: b.engine.kind, embedding_disabled: true }, sourceId: b.source, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } }) as never;
+async function put(b: Brain): Promise<void> {
+  const [page] = await b.engine.executeRaw<{ revision: string }>('SELECT knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND slug=$2', [b.source, b.slug]);
+  await op('put_page').handler(local(b), { slug: b.slug, content: readFileSync(b.file, 'utf8'), expected_revision: page!.revision });
+}
+const CHANGED = 'someone changed the text of the page with gbrain, and the file may hold their words';
 const saveFact = (b: Brain) => writeSingleFact(b.engine, b.source, { fact: FACT, kind: 'commitment', entity: b.slug, visibility: 'private', provenance: 'chat (synthetic)', remote: false });
 
 async function printedBy<T>(run: () => Promise<T>): Promise<{ out: T; printed: string[] }> {
@@ -186,10 +191,34 @@ for (const backend of testBackends()) describe(`[${backend}] an item gone upstre
     });
     on('notes that were also saved into the page stay in the file', kind, async b => {
       appendFileSync(b.file, NOTE);
-      const [page] = await b.engine.executeRaw<{ revision: string }>('SELECT knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND slug=$2', [b.source, b.slug]);
-      await op('put_page').handler(local(b), { slug: b.slug, content: readFileSync(b.file, 'utf8'), expected_revision: page!.revision });
-      await stays(b);
+      await put(b);
+      await stays(b, CHANGED);
     });
+    for (const [later, write] of [
+      ['a tag that came and went', async b => { await op('add_tag').handler(local(b), { slug: b.slug, tag: 'x' }); await op('remove_tag').handler(local(b), { slug: b.slug, tag: 'x' }); }],
+      ['a saved fact', async b => { await saveFact(b); }],
+      ['a marker gbrain set', async b => { await b.engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"atoms_scan_hash":"x"}'::jsonb WHERE source_id=$1 AND slug=$2`, [b.source, b.slug]); }],
+    ] as Array<[string, (b: Brain) => Promise<void>]>) on(`notes that were also saved into the page stay after ${later}`, kind, async b => {
+      appendFileSync(b.file, NOTE);
+      await put(b);
+      await write(b);
+      await stays(b, CHANGED);
+      expect(readFileSync(b.file, 'utf8')).toContain('Asked for the budget before Friday.');
+    });
+    on('a page changed only in the brain does not hold back its unedited file', kind, async b => {
+      const original = readFileSync(b.file, 'utf8');
+      appendFileSync(b.file, NOTE);
+      await put(b);
+      writeFileSync(b.file, original);
+      await goes(b);
+    });
+    for (const [first, open] of [['a byte order mark', (t: string) => `\uFEFF${t}`], ['a blank line', (t: string) => `\n${t}`],
+      ['a space after the opening `---`', (t: string) => t.replace('---\n', '--- \n')], ['`---yaml`', (t: string) => t.replace('---\n', '---yaml\n')]] as const) {
+      on(`a comment in the frontmatter stays in a file that opens with ${first}`, kind, async b => {
+        writeFileSync(b.file, open(readFileSync(b.file, 'utf8').replace('\n', '\n# ask Bob before Friday\n')));
+        await stays(b);
+      });
+    }
     on('a comment in the frontmatter counts as a note', kind, async b => {
       writeFileSync(b.file, readFileSync(b.file, 'utf8').replace('\n', '\n# ask Bob before Friday\n'));
       await stays(b);
@@ -241,6 +270,17 @@ for (const backend of testBackends()) describe(`[${backend}] an item gone upstre
     await goes(b);
   }, long.repeat(1600));
   on('a long page stored in segments leaves its file when that has notes', ISSUE, async b => { appendFileSync(b.file, NOTE); await stays(b); }, long.repeat(1600));
+  on('a long page stored in segments leaves its file when the notes were also saved into the page', ISSUE, async b => {
+    writeFileSync(b.file, `${readFileSync(b.file, 'utf8').replace('\n', '\ntrust_tier: external_untrusted\n').trimEnd()}\n${NOTE}`);
+    await put(b);
+    await stays(b, CHANGED);
+  }, long.repeat(1600));
+  on('a long page whose file gbrain cannot parse still leaves the brain', ISSUE, async b => { writeFileSync(b.file, `---ruby\n${readFileSync(b.file, 'utf8')}`); await stays(b); }, long.repeat(1600));
+
+  on('a file whose page is already gone stays, and the sync does not claim it was edited', CONTACT, async b => {
+    await b.engine.deletePages([b.slug], { sourceId: b.source });
+    await stays(b, 'the brain has no page left to compare it with');
+  });
 
   on('a contact that comes back finds the kept file, does not touch it, and the sync says what to do', CONTACT, async b => {
     appendFileSync(b.file, NOTE);

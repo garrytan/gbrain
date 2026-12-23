@@ -505,6 +505,16 @@ first.
 An edit you made with `gbrain put` is in the brain only, not in this file, and
 leaves with the page.
 
+Two limits:
+
+- If the page's text was ever changed with gbrain, for example with `gbrain put`
+  or a timeline entry, the file stays unless it is still exactly what the sync
+  wrote before that. The reason is then `someone changed the text of the page
+  with gbrain, and the file may hold their words`.
+- Notes you brought into the brain with `gbrain import` look like the sync's own
+  text, so such a file is still deleted with its page. Copy those notes to a
+  page of your own.
+
 ### What runs on synced mail and calendar pages
 
 **Say to your agent:** *"Make sure my Gmail threads are checked for open loops

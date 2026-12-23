@@ -93,6 +93,22 @@ export async function mirrorFileBody(tx: BrainEngine, sourceId: string, slug: st
   return replaceStoredBody(tx, sourceId, slug, mirroredBody(fileBytes, slug), expected, hash);
 }
 
+/** Writes that leave a page's own text alone: labels and links, and facts, which outlive the page. */
+const NOT_TEXT = ['add_tag', 'remove_tag', 'add_link', 'remove_link', 'remember', 'forget', 'forget_fact', 'correct', 'confirm_memory', 'submit_job'];
+
+/**
+ * #13395: the id of the first request that may have put someone's own text into the page (`put_page`, a timeline entry, a
+ * restored version, ...), or null. From then on no state of the page tells their text from the text a connector rendered:
+ * a tag, a saved fact or a marker written afterwards carries it along under another writer.
+ */
+export async function firstTextWrite(engine: BrainEngine, sourceId: string, slug: string): Promise<string | null> {
+  const [write] = await engine.executeRaw<{ id: string }>(
+    `SELECT r.id FROM persistence_requests r JOIN pages p ON p.source_id = r.source_id AND p.slug = r.slug
+      WHERE r.source_id = $1 AND r.slug = $2 AND r.state = 'committed' AND r.operation <> ALL($3::text[])
+        AND (r.page_id = p.id OR r.page_id IS NULL AND r.created_at >= p.created_at) ORDER BY r.sequence LIMIT 1`, [sourceId, slug, NOT_TEXT]);
+  return write?.id ?? null;
+}
+
 /** Page states a checkout file is compared with: the live row, then its newest page_versions rows. */
 const HISTORY_ROWS = 20;
 
@@ -135,22 +151,21 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState): boolea
  * provider's render never had, so a file that lacks only it holds no edit the database lacks. Per state (#8645): the
  * live row stores the fence without the withdrawal overlay a page read adds, while versions store the overlaid view.
  *
- * `pageLeaves` (#13395): the page and its versions are about to be deleted for good, so text someone saved into the page
- * themselves is no reason to delete the file that holds it too; such a state does not count.
+ * `before` (#13395): the write `firstTextWrite` found. Only the versions older than it count, and the live page does not.
  */
 export async function replaceableFile(engine: BrainEngine, sourceId: string, slug: string, filePath: string,
-  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null, opts: { pageLeaves?: boolean } = {}): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
+  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null, opts: { before?: string } = {}): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
   if (!existsSync(filePath)) return { ok: true, expectedFileBytes: null };
   const bytes = readFileSync(filePath, 'utf-8');
-  const counts = (at: string) => opts.pageLeaves ? `AND NOT EXISTS (SELECT 1 FROM persistence_requests r WHERE r.id = ${at} AND r.operation IN ('put_page', 'edit_page', 'append_page', 'capture'))` : '';
   const states = await engine.executeRaw<StoredState>(
     `(SELECT p.compiled_truth, p.timeline, p.frontmatter, p.title, p.type,
              to_jsonb(ARRAY(SELECT t.tag FROM tags t WHERE t.page_id = p.id)) AS tags
-        FROM pages p WHERE p.source_id = $1 AND p.slug = $2 ${counts('p.revision_write_request_id')})
+        FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND $3::uuid IS NULL)
      UNION ALL
      (SELECT v.compiled_truth, v.timeline, v.frontmatter, v.title, v.type, v.tags FROM page_versions v JOIN pages p ON p.id = v.page_id
-       WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL ${counts('v.write_request_id')} ORDER BY v.id DESC LIMIT ${HISTORY_ROWS})`,
-    [sourceId, slug]);
+       WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL
+         AND ($3::uuid IS NULL OR v.archived_write_request_id = $3::uuid OR v.snapshot_at < (SELECT r.created_at FROM persistence_requests r WHERE r.id = $3::uuid)) ORDER BY v.id DESC LIMIT ${HISTORY_ROWS})`,
+    [sourceId, slug, opts.before ?? null]);
   return states.some(state => {
     if (fileHeldBy(bytes, slug, state)) return true;
     const candidate = alsoHeldAs?.(bytes, state) ?? null;
