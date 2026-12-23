@@ -23,6 +23,7 @@
 
 import type { BrainEngine } from '../engine.ts';
 import { connectorSourceKey } from './config-keys.ts';
+import { TOOL_RESULTS_MISSING } from '../libraries/session-mark.ts';
 import { HOLD_BACKOFF_MS, HOLD_DAILY_MS } from './item-holds.ts';
 import type { ConnectorProviderName, ConversationStub } from './types.ts';
 
@@ -38,9 +39,12 @@ export interface FailedEntry {
   /** Absent: due now. Set once the entry is quarantined. */
   nextRetryAt?: string;
   orgId?: string;
-  /** The typed code of the last ingest failure (a fetch failure records none). */
+  /** The typed code of the last ingest failure, or TOOL_RESULTS_MISSING; kept through a later failure that has none. */
   code?: string;
 }
+
+/** The conversation came without what its tools returned, so it can't be checked for text from a reference library. */
+export { TOOL_RESULTS_MISSING };
 
 export type FailedLedger = Record<string, FailedEntry>;
 
@@ -55,16 +59,23 @@ export function recordFailedAttempt(ledger: FailedLedger, stub: ConversationStub
   const attempts = (prior?.updatedAt === updatedAt ? prior.attempts : 0) + 1;
   const backoff = attempts >= QUARANTINE_ATTEMPTS ? HOLD_BACKOFF_MS[attempts - QUARANTINE_ATTEMPTS] ?? HOLD_DAILY_MS : 0;
   const orgId = stub.orgId ?? prior?.orgId;
+  const lastCode = code ?? prior?.code;
   const entry: FailedEntry = {
     attempts,
     updatedAt,
     lastAttemptAt: new Date(nowMs).toISOString(),
     ...(backoff ? { nextRetryAt: new Date(nowMs + backoff).toISOString() } : {}),
     ...(orgId ? { orgId } : {}),
-    ...(code ? { code } : {}),
+    ...(lastCode ? { code: lastCode } : {}),
   };
   ledger[stub.id] = entry;
   return entry;
+}
+
+/** How many conversations wait for their tool results and why, for the sync's hint, status and doctor; '' when none do. */
+export function toolResultsNote(entries: readonly FailedEntry[]): string {
+  const n = entries.filter((e) => e.code === TOOL_RESULTS_MISSING).length;
+  return n ? `${n} came without the results of their tool steps, so gbrain could not check them for text from a reference library and saved none of them` : '';
 }
 
 const isDue = (entry: FailedEntry, nowIso: string) => !entry.nextRetryAt || entry.nextRetryAt <= nowIso;
@@ -107,8 +118,9 @@ export function planConnectorFetch(input: {
 
   for (const stub of input.stubs) {
     if (input.full) { listed.push(stub); continue; }
-    if (stub.updatedAt && input.synced[stub.id] === stub.updatedAt) { skippedUnchanged++; continue; }
     const entry = input.failed[stub.id];
+    // A failure stands beside a saved copy when a later --full fetch of it failed: it still has to be tried again.
+    if (!entry && stub.updatedAt && input.synced[stub.id] === stub.updatedAt) { skippedUnchanged++; continue; }
     if (entry && entry.updatedAt === (stub.updatedAt ?? '') && isQuarantined(entry)) {
       if (isDue(entry, nowIso)) due.push({ stub, at: entry.nextRetryAt ?? '' });
       else waiting.push(stub.id);

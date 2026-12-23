@@ -121,7 +121,7 @@ export async function recordContestedTake(tx: BrainEngine, input: { sourceId: st
  * `forget_requires_owner` carrying its ref. The frozen `forget.expired`
  * meaning is untouched: nothing was expired. A retry reuses the same proposal.
  */
-export async function forgetRequiresOwner(engine: BrainEngine, input: { sourceId: string; factId: number; factTier: TrustTier; writerTier: TrustTier; principal: Principal; reason: string | null }): Promise<OperationError> {
+export async function forgetRequiresOwner(engine: BrainEngine, input: { sourceId: string; factId: number; factTier: TrustTier; writerTier: TrustTier; principal: Principal; reason: string | null; copy?: boolean }): Promise<OperationError> {
   // W1 #6783 §6.2: the refusal's own transaction records trust.contested on the fact, so a refused request still leaves a record.
   const trust = effectiveWriteTrust({ channel: input.writerTier, origin: { channel: 'mcp:forget' } });
   const { id } = await beliefTransaction(engine, { sourceId: input.sourceId, slugs: await beliefStreamSlugs(engine, 'facts', [input.factId]),
@@ -132,7 +132,7 @@ export async function forgetRequiresOwner(engine: BrainEngine, input: { sourceId
   const ref = trustProposalRef(id);
   // Frozen MEMORY_VERBS v1 pair: `error` stays scope_denied, `code` is the canonical forget_requires_owner.
   const error = verbError('scope_denied',
-    `forget_requires_owner: fact #${input.factId} is ${input.factTier}; an agent cannot forget it. Proposal ${ref} asks the owner.`,
+    `forget_requires_owner: ${input.copy ? `the same claim as fact #${input.factId} is also saved as ${input.factTier}` : `fact #${input.factId} is ${input.factTier}`}; an agent cannot forget it. Proposal ${ref} asks the owner.`,
     `Do not retry. Tell the user fact #${input.factId} needs their decision: they can forget it with gbrain trust confirm ${ref} on the brain host.`,
     JSON.stringify({ proposal_ref: ref, fact_id: String(input.factId) }));
   error.canonical = 'forget_requires_owner';

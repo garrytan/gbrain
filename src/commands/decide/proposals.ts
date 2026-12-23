@@ -25,6 +25,7 @@ import { cliRouting, pinRouting } from '../../core/fix-routing.ts';
 import { shellQuote } from '../../core/shell-quote.ts';
 import { acceptPendingCovers, currentCliWriteWait, pendingReceiptOf } from '../../core/persistence/write-wait.ts';
 import { confirmTierCrossingAccepts, reportTrustCliError } from '../trust.ts';
+import { redactedErrorMessage } from '../../core/audit/redact-connection-info.ts';
 
 /** A command the reader runs next, on the brain this one ran on: the same proposal id names another proposal on another brain. */
 const onSameBrain = (...argv: string[]) => pinRouting(['gbrain', ...argv], { brain: cliRouting()?.brain });
@@ -203,7 +204,7 @@ async function reviewActionCommand(engine: BrainEngine, action: 'accept' | 'reje
       if (receipt && action === 'accept') {
         results.push(pendingReviewAcceptResult(`r${id}`, receipt, (err as { fix?: { argv?: readonly string[] } }).fix));
       } else {
-        results.push({ id: `r${id}`, action, status: 'refused', reason: `write_failed: ${err instanceof Error ? err.message : String(err)}` });
+        results.push({ id: `r${id}`, action, status: 'refused', reason: `write_failed: ${redactedErrorMessage(err)}` });
       }
     }
   }
@@ -249,7 +250,7 @@ async function actionCommand(engine: BrainEngine, action: 'accept' | 'reject' | 
       if (receipt && action !== 'reject') {
         results.push(pendingProposalActionResult(id, action, receipt, (err as { fix?: { argv?: readonly string[] } }).fix));
       } else {
-        results.push({ id, action, status: 'refused', reason: `write_failed: ${err instanceof Error ? err.message : String(err)}` });
+        results.push({ id, action, status: 'refused', reason: `write_failed: ${redactedErrorMessage(err)}` });
       }
     }
   }
