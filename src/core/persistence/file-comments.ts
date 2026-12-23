@@ -3,7 +3,7 @@
  * with a render of the page, so a comment that isn't in the file's version at HEAD either would be gone for good. Such a
  * write is refused until the note is committed.
  */
-import { FrontmatterLanguageError, parseDataFrontmatter, scanDataFrontmatter, stripLeadingBlanksBeforeFence } from '../data-frontmatter.ts';
+import { FrontmatterLanguageError, parseDataFrontmatter, scanDataFrontmatter } from '../data-frontmatter.ts';
 import { parseMarkdown } from '../markdown.ts';
 import { opError } from '../ops/contract.ts';
 import { digest } from './digest.ts';
@@ -15,10 +15,13 @@ import { readBlobs } from './sync-git-stream.ts';
 /** Of a file read in pieces, how much is searched for the block. */
 const HEAD_BYTES = 1024 * 1024, BLOB_BYTES = 256 * 1024 * 1024;
 
+/** The blank lines `parseMarkdown` skips before the opening line (stripLeadingBlanksBeforeFence in markdown.ts, a public entry that doesn't export it). */
+const BLANKS_BEFORE_FENCE = /^[ \t\r]*\n(?:[^\S\n]*\n)*(?=[^\S\n]*---[^\S\n]*(?:\n|$))/;
+
 /** The YAML block `parseMarkdown` finds, null without one (or one in a language it doesn't read). */
 function yamlBlock(text: string): string | null {
   try {
-    const { fenced } = scanDataFrontmatter(stripLeadingBlanksBeforeFence(text));
+    const { fenced } = scanDataFrontmatter(text.replace(BLANKS_BEFORE_FENCE, ''));
     return fenced && fenced.language !== 'json' ? fenced.block : null;
   } catch (error) { if (error instanceof FrontmatterLanguageError) return null; throw error; }
 }
