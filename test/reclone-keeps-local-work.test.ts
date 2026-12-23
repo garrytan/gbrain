@@ -84,6 +84,7 @@ for (const flavor of ['pglite', ...(databaseUrl ? ['postgres'] : [])]) describe(
     ['an older stash behind one that was pushed', 'a Git stash', c => { stash(c, 'first\n'); stash(c, 'second\n'); git(c, 'push', '-q', 'origin', 'refs/stash:refs/heads/saved'); }],
     ['a commit on another branch', 'commits on branch draft', c => onBranch(c, 'draft')],
     ['a branch the remote has deleted since', 'commits on branch draft', (c, remote) => { onBranch(c, 'draft'); git(c, 'push', '-q', 'origin', 'draft'); git(remote, 'branch', '-qD', 'draft'); }],
+    ['a branch the checked-out branch follows', 'commits on branch draft', c => { onBranch(c, 'draft'); git(c, 'branch', '-q', '--set-upstream-to=draft', 'main'); }],
     ['a branch only fetched, which the remote has deleted since', 'commits of origin/draft', (c, remote) => {
       onBranch(c, 'draft'); git(c, 'push', '-q', 'origin', 'draft'); git(c, 'branch', '-qD', 'draft'); git(remote, 'branch', '-qD', 'draft'); }],
     ['a branch that was merged and taken back without a push', 'commits on branch draft', c => { onBranch(c, 'draft'); git(c, 'merge', '-q', '--no-ff', '-m', 'merge', 'draft'); git(c, 'revert', '-m', '1', '--no-edit', 'HEAD'); }],
@@ -171,14 +172,18 @@ for (const flavor of ['pglite', ...(databaseUrl ? ['postgres'] : [])]) describe(
     expect(version).toBe('2'); // it accepts 1 only
   }), T);
 
-  test('a note saved while the remote is asked about branches is seen', () => fixture(async ({ checkout, remote, reclone }) => {
+  for (const [what, name, change] of [
+    ['a note saved', 'late.md', (c: string) => save(c, 'late.md')],
+    ['an edit of a page', 'changed, so it was not removed', (c: string) => save(c, 'alpha.md', 'edited\n')],
+    ['a stash made', 'a Git stash', (c: string) => stash(c, 'stashed\n')],
+  ] as const) test(`${what} while the remote is asked about branches is seen`, () => fixture(async ({ checkout, remote, reclone }) => {
     git(checkout, 'branch', 'old');
     let asked = 0;
     const remoteTips = () => {
-      if (++asked === 3) save(join(dirname(checkout), beside(checkout).find(name => name.includes('.gbrain-old-'))!), 'late.md');
+      if (++asked === 3) change(join(dirname(checkout), beside(checkout).find(name => name.includes('.gbrain-old-'))!));
       return new Set(git(remote, 'for-each-ref', '--format=%(objectname)').split('\n'));
     };
-    await expect(reclone({ remoteTips })).rejects.toMatchObject({ code: 'recovery_required', suggestion: expect.stringContaining('late.md') });
+    await expect(reclone({ remoteTips })).rejects.toMatchObject({ code: 'recovery_required', suggestion: expect.stringContaining(name) });
     expect(asked).toBeGreaterThanOrEqual(3);
   }), T);
 

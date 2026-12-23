@@ -87,9 +87,9 @@ function assertNothingOnlyIn(record:TopologyCloneRecovery,path:string,remoteTips
     `Only ${path} has: ${only.slice(0,10).join(', ')}${only.length>10?` and ${only.length-10} more`:''}. Once that is moved elsewhere, the next recovery pass goes on.`);
 }
 function removeOwnedStage(record:TopologyCloneRecovery,remoteTips?:RemoteTips):void{
-  assertStagingOwned(record);
   // A finished clone may have been the checkout for a moment, so somebody may have saved into it.
   if(existsSync(record.stage)&&record.afterHash!==null)assertNothingOnlyIn(record,record.stage,remoteTips);
+  assertStagingOwned(record);
   if(existsSync(record.stage))rmSync(record.stage,{recursive:true,force:true});
 }
 async function guard(tx:BrainEngine,row:TopologyChange,record:TopologyCloneRecovery):Promise<string[]>{
@@ -224,12 +224,17 @@ export async function finishTopologyClone(engine:BrainEngine,id:string,hooks:Clo
     assertPhysicalRoot(record.target,{worktreeId:record.worktreeId});
     if(treeHash(record.target,record.hashScope??'tree')!==record.afterHash)throw retainedClone('The committed clone changed before recovery cleanup.',record,
       `The clone is committed, but ${record.target} changed before its cleanup ran.`);
-    const aside=treeHash(record.aside,record.hashScope??'tree');
-    if(aside!==null&&aside!==record.beforeHash)throw retainedClone('The retained old checkout changed; cleanup requires inspection.',record,
-      `The clone is committed, but the retained original at ${record.aside} changed, so it was not removed.`);
     if(existsSync(record.stage))throw retainedClone('Unexpected staging bytes remain after clone commitment.',record,
       `The clone is committed, but ${record.stage} still exists.`);
-    if(aside!==null){assertRetainedRoot(record,record.aside);if(!isInsideManagedClonesDir(record.aside)||isSymlinkLeaf(record.aside))throw retainedClone('Retained old checkout failed managed-clones containment check.',record,`Refusing to delete ${record.aside}: path is outside GBrain's managed clones directory or traverses a symlink.`);assertNothingOnlyIn(record,record.aside,hooks.remoteTips);rmSync(record.aside,{recursive:true,force:true});}
+    if(existsSync(record.aside)){
+      // The remote may answer slowly, so the bytes are compared after that, right before the deletion.
+      assertNothingOnlyIn(record,record.aside,hooks.remoteTips);
+      if(treeHash(record.aside,record.hashScope??'tree')!==record.beforeHash)throw retainedClone('The retained old checkout changed; cleanup requires inspection.',record,
+        `The clone is committed, but the retained original at ${record.aside} changed, so it was not removed.`);
+      assertRetainedRoot(record,record.aside);
+      if(!isInsideManagedClonesDir(record.aside)||isSymlinkLeaf(record.aside))throw retainedClone('Retained old checkout failed managed-clones containment check.',record,`Refusing to delete ${record.aside}: path is outside GBrain's managed clones directory or traverses a symlink.`);
+      rmSync(record.aside,{recursive:true,force:true});
+    }
     flushTopologyDirectory(dirname(record.target));
     await topologyTransaction(engine,async tx=>{await guard(tx,row,record);await releaseReservation(tx,row,record,'committed');});
     return readChange(engine,id);
