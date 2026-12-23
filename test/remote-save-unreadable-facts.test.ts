@@ -70,6 +70,22 @@ for (const backend of testBackends()) describe(`remote saves over an unreadable 
     expect(await over(doc(table(WORLD, DAMAGED, row(4, 'Likes tea', 'private'))), doc(table(WORLD, REPAIRED)))).toMatchObject({ saved: false });
   }, 60_000);
 
+  test('a row on the same line as a marker is not lost', async () => {
+    const lost = 'Private example note';
+    const beside = [`${BEGIN}\n${HEAD}\n${row(1, lost, 'private', 'very')}${END}`, `${BEGIN}${row(1, lost, 'private')}\n${HEAD}\n${WORLD}\n${END}`, `${BEGIN}\n${HEAD}\n${DAMAGED}\nA line of my own ${END}`];
+    for (const facts of beside) expect(await over(doc(facts), doc('', 'Intro, edited.'))).toMatchObject({ saved: false });
+    expect(await over(doc(beside[2]!, 'Intro, second.'), doc(table(REPAIRED)))).toMatchObject({ saved: false });
+    expect(await over(doc(beside[0]!, 'Intro, third.'), doc(table(row(1, lost, 'private')), 'Intro, repaired.'))).toMatchObject({ saved: true });
+    expect(await stored()).toContain(lost);
+  }, 60_000);
+
+  test('a repair that fills in the missing cells of a row is saved, and one that rejoins a split claim is not', async () => {
+    const short = '| 1 | Example claim | fact | 1.0 | private | medium |', split = '| 1 | Tea | coffee | fact | 1.0 | private | medium | 2026-01-01 |  | chat |  |';
+    expect(await over(doc(table(short)), doc(''))).toMatchObject({ saved: false });
+    expect(await over(doc(table(short), 'Intro, second.'), doc(table(row(1, 'Example claim', 'private')), 'Intro, repaired.'))).toMatchObject({ saved: true });
+    expect(await over(doc(table(split)), doc(table(row(1, 'Tea', 'private')), 'Intro, again.'))).toMatchObject({ saved: false });
+  }, 60_000);
+
   test('a table with no end marker hides the rest of the page, so a save without it is refused', async () => {
     expect(await over(doc(`${BEGIN}\n${HEAD}\n${WORLD}\n${PRIVATE}\n\nThe rest | of the page.`), doc(''))).toMatchObject({ saved: false });
   }, 60_000);

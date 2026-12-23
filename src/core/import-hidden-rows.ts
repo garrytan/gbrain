@@ -31,11 +31,11 @@ function keepsUnreadableFacts(stored: string, section: FenceSection, sent: strin
   const layout = new Set([table.header, ...table.separators].map(row => row?.line));
   const rows = new Map(table.rows.map(row => [row.line, row]));
   const sentLines = new Set(sent.split('\n').map(line => line.trim()));
-  return stored.split('\n').slice(table.begin.line, table.end.line - 1).every((line, i) => {
-    const number = table.begin.line + 1 + i;
+  return stored.slice(table.regionStart, table.regionEnd).split('\n').every((line, i) => {
+    const number = table.begin.line + i;
     const row = rows.get(number);
     if (!row) return layout.has(number) || !line.trim() || sentLines.has(line.trim());
-    const claim = row.shape === 'ok' && !row.beforeHeader ? row.byColumn.get('claim') : undefined;
+    const claim = row.shape !== 'extra_cells' && !row.beforeHeader ? row.byColumn.get('claim') : undefined;
     const at = claim ? claims.indexOf(stripStrikethrough(claim.text).text) : -1;
     if (at !== -1) claims.splice(at, 1);
     return at !== -1;
