@@ -17,7 +17,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { collectSyncableFiles, ImportAbortError, runImport } from '../src/commands/import.ts';
 import { removeMarkerCommand } from '../src/commands/import-source-refusal.ts';
-import { _setImportVolumeProbesForTests } from '../src/commands/import-unreadable.ts';
+import { _setVolumeRootProbeForTests, isMadeByMkfs } from '../src/core/pageless-folder.ts';
 import { runExport } from '../src/commands/export.ts';
 import { performSync, runSync } from '../src/commands/sync.ts';
 import { loadBackupStatus } from '../src/core/backup/status-file.ts';
@@ -308,9 +308,9 @@ for (const backend of testBackends()) {
         const nested = join(dir, 'archive/lost+found');
         await withMode(join(dir, 'lost+found'), 0o000, async () => {
           expect((await withMode(nested, 0o000, () => importDir(dir))).failures.map(failure => failure.path).sort()).toEqual(['archive/lost+found', 'lost+found']);
-          _setImportVolumeProbesForTests({ volumeRoot: path => path === dir });
+          _setVolumeRootProbeForTests(path => path === dir, isMadeByMkfs);
           expect((await withMode(nested, 0o000, () => importDir(dir))).failures.map(failure => failure.path).sort()).toEqual(['archive/lost+found', 'lost+found']);
-          _setImportVolumeProbesForTests({ volumeRoot: path => path === dir, systemOwned: () => true });
+          _setVolumeRootProbeForTests(path => path === dir);
           try {
             err = [];
             expect((await withMode(nested, 0o000, () => importDir(dir))).failures.map(failure => failure.path)).toEqual(['archive/lost+found']);
@@ -321,7 +321,7 @@ for (const backend of testBackends()) {
             await target.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES('disk','disk',$1,'{}')", [dir]);
             expect((await sync(true)).status).toBe('dry_run');
             expect(await sync(false)).toMatchObject({ status: 'synced', added: 2 });
-          } finally { _setImportVolumeProbesForTests(null); }
+          } finally { _setVolumeRootProbeForTests(null); }
         });
         expect((await target.getSource('disk'))?.last_sync_at ?? null).not.toBeNull();
       }, 60_000);

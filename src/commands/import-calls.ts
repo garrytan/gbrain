@@ -29,7 +29,7 @@ import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import type { RunImportResult } from './import.ts';
-import { isVolumeSystemFolder, systemFolderNote, unreadableError } from './import-unreadable.ts';
+import { isUnimportableSystemFolder, systemFolderNote, unreadableError } from './import-unreadable.ts';
 import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, type UncheckablePath } from './sync/uncheckable.ts';
 import { setCliExitVerdict, writeJsonDocument } from '../core/cli-force-exit.ts';
 import { loadConfig } from '../core/config.ts';
@@ -272,7 +272,7 @@ export async function runCallImport(engine: BrainEngine, dir: string, args: stri
   const folder = single ? dirname(dir) : dir;
   const results: CallFileResult[] = [];
   const files = single ? [dir] : listCallFiles(dir, entry => {
-    if (isVolumeSystemFolder(dir, entry)) console.error(systemFolderNote(entry.path));
+    if (isUnimportableSystemFolder(dir, entry)) console.error(systemFolderNote(entry.path));
     else results.push({ file: redactCallPath(entry.path || '.', patterns).file, slug: '', status: 'error', error: unreadableError(entry) });
   });
   const root = callRootId(folder);
