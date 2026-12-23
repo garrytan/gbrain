@@ -16,7 +16,7 @@ import { runFactsRelink } from '../src/core/facts/relink.ts';
 import { operations } from '../src/core/operations.ts';
 import { retireConnectorFacts } from '../src/core/persistence/connector-fact-retirement.ts';
 import { git } from './helpers/git-publication.ts';
-import { managedBrain } from './helpers/managed-brain.ts';
+import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { googleConfig } from './helpers/connector-fixture.ts';
 import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -107,6 +107,22 @@ for (const backend of testBackends()) describe(`[${backend}, canonical in Git] f
     expect((await runExtractFacts(b.engine, { sourceId: 'default' })).heldFactsMoved).toBeUndefined();
     expect(await b.engine.executeRaw('SELECT count(*)::int AS n FROM facts WHERE expired_at IS NULL')).toEqual([{ n: 2 }]);
     expect(await strictFactsOutsideGitEntry.run({ engine: b.engine, progress: { heartbeat() {} }, args: [] } as never)).toMatchObject([{ name: 'strict_facts_outside_git', status: 'ok' }]);
+  }), 240_000);
+
+  test('the holding page is still published when the page a fact moves to has no file', strict(async b => {
+    const thread = 'gmail/thread-example';
+    await b.call('remember', { fact: OLD, provenance: 'chat (synthetic)' });
+    await b.call('remember', { fact: CLAIM, entity: thread, provenance: 'chat (synthetic)' });
+    await settleManagedGitEffects(b.engine);
+    expect(b.file(HOLD)).toContain(CLAIM);
+    await b.engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await b.engine.putPage(thread, { title: 'Thread', type: 'email', compiled_truth: 'A made-up thread.', frontmatter: { thread_id: 'thread-example' } }, { sourceId: 'default' });
+    await b.engine.executeRaw("UPDATE pages SET source_path=NULL, database_only_reason='unbound_source' WHERE slug=$1", [thread]);
+    await b.engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    expect(await moveHeldFacts(b.engine, 'default')).toMatchObject({ moved: 1, unmovable: [], write_errors: 0 });
+    await settleManagedGitEffects(b.engine);
+    expect(parseFactsFenceFor(b.file(HOLD), { slug: HOLD }).facts.filter(f => f.active).map(f => f.claim)).toEqual([OLD]);
+    expect(await b.engine.executeRaw('SELECT entity_slug, row_num FROM facts WHERE fact=$1 AND expired_at IS NULL', [CLAIM])).toEqual([{ entity_slug: thread, row_num: null }]);
   }), 240_000);
 
   test('one held for a page that turns out private, or that a rule closes, leaves the page everyone reads', strict(async b => {

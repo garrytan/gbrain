@@ -336,7 +336,8 @@ export async function moveHeldFacts(engine: BrainEngine, sourceId: string, bound
           // A page a connector writes takes no rows: its held facts leave the holding page and stay in the database.
           const snapshot = await engine.readPageSnapshot(slug, { sourceId });
           if (!snapshot) continue;
-          const rows = await readFacts(engine, sourceId, attemptedIds.map(Number));
+          const rows = (await readFacts(engine, sourceId, attemptedIds.map(Number))).filter(f => f.value.row_num !== null);
+          if (!rows.length) continue;
           const request = await planFactFenceAdoption(engine, authority, slug, { content: '', expectedRevision: snapshot.revision,
             assignments: rows.map(f => ({ id: f.id, row_num: Number(f.value.row_num) })), move: { ...move, to_database: true } });
           if (request.kind === 'suppressed') { unmovable(slug, attemptedIds, 'prior_refusal'); continue; }

@@ -705,7 +705,7 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
   const check = async (db: BrainEngine, lock: boolean) => {
     if (!lock) enterClaimStep(clock, 'adoption_read_facts', undefined, 'db');
     const current = await readFacts(db, row.source_id, facts.map(f => f.id), lock, held ? 'target' : 'managed_adoption', row.slug);
-    if (held && toDatabase !== await isConnectorPage(db, row.source_id, row.slug)) throw opError('revision_conflict', 'The page these facts are about changed its writer.',
+    if (toDatabase !== await isConnectorPage(db, row.source_id, row.slug)) throw opError('revision_conflict', 'The page these facts are about changed its writer.',
       `Whether a connector writes ${row.slug} in ${row.source_id} changed before request ${row.request_id} published; nothing was written. The next maintenance run plans from the current page.`, { fix: receiptFix(row) });
     for (const assignment of facts) {
       const fact = current.find(f => f.id === assignment.id);

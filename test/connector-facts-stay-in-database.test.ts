@@ -27,6 +27,7 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { formatRememberResult } from '../src/cli/remember-format.ts';
 import { operations } from '../src/core/operations.ts';
 import { retireConnectorFacts } from '../src/core/persistence/connector-fact-retirement.ts';
+import { maintenancePreflight, submitFactFenceAdoption } from '../src/core/persistence/prepared-maintenance.ts';
 import { CONNECTOR_SOURCE_KINDS } from '../src/core/persistence/connector-kinds.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -338,6 +339,29 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     expect(await textOf(b)).toEqual(before);
     // It was not withdrawn, so the changed meeting can state it again.
     expect(await b.call('remember', { fact: CLAIM, provenance: 'chat (synthetic)', entity: SLUG })).toMatchObject({ status: 'inserted', database_only: true });
+  }), 180_000);
+
+  if (managed) test('retiring one that failed once works on the next run', brain(async b => {
+    const session = connectorFactsSession(SOURCE, 'meetings/planning');
+    await publishManagedEntityFacts(b.engine, SOURCE, SLUG, [{ ...inputFact(CLAIM), sessionId: session }]);
+    await b.engine.executeRaw(`CREATE FUNCTION fail_once() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN IF NEW.expired_at IS NOT NULL THEN RAISE EXCEPTION 'made-up failure'; END IF; RETURN NEW; END $f$`);
+    await b.engine.executeRaw('CREATE TRIGGER fail_once BEFORE UPDATE ON facts FOR EACH ROW EXECUTE FUNCTION fail_once()');
+    const retire = () => retireFactsFromPage(b.engine, { sourceId: SOURCE, slug: 'meetings/planning', reason: 'the meeting changed', managed: true });
+    await expect(retire()).rejects.toThrow();
+    expect(await b.stored(CLAIM)).toMatchObject([{ active: true }]);
+    await b.engine.executeRaw('DROP TRIGGER fail_once ON facts');
+    expect(await retire()).toMatchObject({ retired: 1, failed: 0 });
+    expect(await b.stored(CLAIM)).toMatchObject([{ active: false }]);
+  }), 180_000);
+
+  if (managed) test('a table row planned before the source got its connector is not written', brain(async b => {
+    await b.unguarded(() => b.engine.insertFact({ fact: CLAIM, kind: 'fact', entity_slug: SLUG, visibility: 'private', source: 'chat (synthetic)' }, { source_id: SOURCE }));
+    const before = await textOf(b), [{ id }] = await b.stored(CLAIM) as [Stored];
+    const snapshot = (await b.engine.readPageSnapshot(SLUG, { sourceId: SOURCE }))!;
+    const { body, rowNum } = upsertFactRow(snapshot.page.compiled_truth, { claim: CLAIM, kind: 'fact', confidence: 1, visibility: 'private', notability: 'medium', source: 'chat (synthetic)' });
+    const authority = (await maintenancePreflight(b.engine, SOURCE))!;
+    await expect(submitFactFenceAdoption(b.engine, authority, SLUG, { content: body, expectedRevision: snapshot.revision, assignments: [{ id, row_num: rowNum }], file: true })).rejects.toMatchObject({ code: 'revision_conflict' });
+    await onlyInDatabase(b, before, CLAIM);
   }), 180_000);
 
   if (!managed) test('every kind of connector page is one, and a page with only part of the marks is not', brain(async b => {
