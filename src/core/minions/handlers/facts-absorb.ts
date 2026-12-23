@@ -267,6 +267,24 @@ async function withShutdownGrace<T>(job: MinionJobContext, graceMs: number, run:
   }
 }
 
+/** The visibility a job without a revision may save the page's current text with; null when it was queued for another text. */
+async function currentTextVisibility(
+  engine: BrainEngine, queuedFor: unknown, visibility: 'world' | 'private', pageId: number,
+  body: { revision: string; extractableHash: string | null; bodyGeneration: number | null },
+): Promise<'world' | 'private' | null> {
+  const { offerCoversBody, offeredText, readDerivedCoverageRowSql } = await import('../../engine-sql/derived-coverage.ts');
+  if (typeof queuedFor === 'string' && queuedFor !== offeredText(body)) return null;
+  if (visibility === 'private') return visibility;
+  const { isMissingDerivedCoverageSchemaError } = await import('../../facts/durable-coverage.ts');
+  const { resolveDefaultVisibility } = await import('../../facts/visibility.ts');
+  const row = await readDerivedCoverageRowSql(engine, pageId, 'facts_backstop')
+    .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
+  const policy = row?.write_policy ?? null;
+  // It stays world only if the page's last offer was, and for text nobody offered only while that is still the default.
+  const offered = policy !== null && offerCoversBody(policy, body);
+  return (row && policy?.visibility !== 'world') || (!offered && await resolveDefaultVisibility(engine) === 'private') ? 'private' : visibility;
+}
+
 export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGraceMs?: number } = {}): MinionHandler {
   const handle: MinionHandler = async (job) => {
     const slug = typeof job.data.slug === 'string' ? job.data.slug : '';
@@ -313,19 +331,9 @@ export function makeFactsAbsorbHandler(engine: BrainEngine, opts: { shutdownGrac
     // #13122: a job without a revision (queued by hand, by an older gbrain, or while its page was deleted) asks for the page as it is now.
     const currentText = !managedJob && typeof job.data.revision !== 'string';
     if (currentText) {
-      const { offerCoversBody, offeredText } = await import('../../engine-sql/derived-coverage-state.ts');
-      const body = { extractableHash, bodyGeneration: initialBodyGeneration };
-      if (typeof job.data.offered_text === 'string' && job.data.offered_text !== offeredText(body)) return { skipped: 'superseded', slug, sourceId };
-      if (visibility === 'world') {
-        const { readDerivedCoverageRowSql } = await import('../../engine-sql/derived-coverage.ts');
-        const { resolveDefaultVisibility } = await import('../../facts/visibility.ts');
-        const row = await readDerivedCoverageRowSql(engine, pageId, 'facts_backstop')
-          .catch(err => (isMissingDerivedCoverageSchemaError(err) ? null : Promise.reject(err)));
-        const policy = row?.write_policy ?? null;
-        // It stays world only if the page's last offer was, and for text nobody offered only while that is still the default.
-        const offered = policy !== null && offerCoversBody(policy, { ...body, revision: readRevision });
-        if ((row && policy?.visibility !== 'world') || (!offered && await resolveDefaultVisibility(engine) === 'private')) visibility = 'private';
-      }
+      const allowed = await currentTextVisibility(engine, job.data.offered_text, visibility, pageId, { revision: readRevision, extractableHash, bodyGeneration: initialBodyGeneration });
+      if (!allowed) return { skipped: 'superseded', slug, sourceId };
+      visibility = allowed;
     }
     const policyHash = computeFactsPolicyHash({ notabilityFilter, visibility, originKind: source });
 

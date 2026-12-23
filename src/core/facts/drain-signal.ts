@@ -7,6 +7,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { queueWorkerAlive } from '../minions/no-worker.ts';
+import type { FactsDrainScheduler } from './drain-scheduler.ts';
 
 const LISTENERS = Symbol('gbrain.factsJobQueued');
 const DRAIN_OFF = Symbol('gbrain.factsDrainOff');
@@ -15,6 +16,15 @@ type SignalHost = BrainEngine & { [LISTENERS]?: Set<() => void>; [DRAIN_OFF]?: b
 /** Records whether this brain's resident owner runs no facts drain (GBRAIN_SWEEP=0, or an engine that has none). */
 export function setFactsDrainOff(engine: BrainEngine, off: boolean): void {
   (engine as SignalHost)[DRAIN_OFF] = off;
+}
+
+/** The facts drain of a resident `serve --http`. GBRAIN_SWEEP=0 starts none and records it, so a sync there extracts in-process. */
+export async function startHttpServeFactsDrain(engine: BrainEngine): Promise<FactsDrainScheduler | null> {
+  if (process.env.GBRAIN_SWEEP === '0') {
+    setFactsDrainOff(engine, true);
+    return null;
+  }
+  return (await import('./drain-scheduler.ts')).startFactsDrainScheduler(engine, { owner: 'serve_http', log: (line) => console.error(line) });
 }
 
 /**
