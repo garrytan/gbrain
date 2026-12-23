@@ -269,7 +269,7 @@ async function hostSources(withHeartbeats = true): Promise<{ sources: ProcessSou
  * #10536: how this build runs itself, so a restart step's `gbrain …` starts the installed build even when Bun's bin
  * directory is not on PATH: a compiled binary is its own executable, a package install is Bun running its entry file.
  */
-function selfInvocation(): string[] {
+export function selfInvocation(): string[] {
   const entry = process.argv[1];
   if (!entry) return ['gbrain'];
   return /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(entry) ? [process.execPath] : [process.execPath, ...process.execArgv, entry];

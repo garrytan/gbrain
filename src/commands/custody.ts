@@ -42,7 +42,12 @@ import { shellPath, visible } from '../core/custody/shown.ts';
 import { refuseTypedKeys } from '../core/custody/typed-key.ts';
 import { CREDENTIAL_TYPES, type CredentialType } from '../core/custody/types.ts';
 import { requireUnnamed } from '../core/custody/unnamed.ts';
+import { editCredential, type EditInput } from '../core/custody/edit.ts';
+import { BESIDE_EDITOR, openInEditor, runBesideEditor } from '../core/custody/edit-session.ts';
+import { pickEditor } from '../core/custody/editor.ts';
+import { swapIsReadable } from '../core/custody/memory-folder.ts';
 import { countSignIns, sealAll, sealAndUpload, type Upkeep } from '../core/custody/upkeep.ts';
+import { selfInvocation } from './upgrade-restart.ts';
 import { ownerWriteAgentMarker, promptLineStderr, readHidden, readStdinBounded } from '../core/interaction.ts';
 
 export interface CustodyDeps {
@@ -54,6 +59,8 @@ export interface CustodyDeps {
   person?: boolean;
   askHidden?: (prompt: string) => Promise<Buffer | null>;
   ask?: (prompt: string) => Promise<string | null>;
+  /** Replaces the editor in tests. */
+  open?: EditInput['open'];
   stdin?: () => Promise<Buffer>;
   stdout?: (text: string) => void;
   stderr?: (text: string) => void;
@@ -78,6 +85,8 @@ Store and use
   gbrain custody put <name> --type ssh_private_key|secret_file|rclone_config
     (--from-file <path> | --stdin) [--remote <name>] [--source <path>] [--filename <n>] [--mode <octal>] [--replace [--accept-loss]]
     --source is the file that programs read. gbrain never changes it, and stores its new bytes when it changes.
+  gbrain custody edit <name> [--type ssh_private_key|secret_file|rclone_config]   opens it in vim, nano or emacs, in memory only
+    --type makes a new one. When programs read a file of their own, only the description opens here.
   gbrain custody get <name> [<KEY>] --out <path> [--previous | --version <id>] [--exact-mode]
   gbrain custody remove (<name> [--version <id>] | --pending <bundle_id> | --old-set <name>) [--accept-loss] [--apply --expect <hash>]
   gbrain custody remove --leftover-notices  stop naming what a killed command left
@@ -113,6 +122,7 @@ export const CUSTODY_COMMANDS: Record<string, { options: Record<string, Kind>; p
   'recovery rotate': { options: { ...KEY, ...OUTPUT, 'recovery-out': 'value' }, positionals: [0, 0] },
   'machine-key new': { options: { ...KEY, ...OUTPUT, 'machine-key': 'value' }, positionals: [0, 0] },
   put: { options: { type: 'value', 'from-file': 'value', stdin: 'flag', remote: 'value', source: 'value', filename: 'value', mode: 'value', replace: 'flag', 'accept-loss': 'flag' }, positionals: [1, 1] },
+  edit: { options: { type: 'value' }, positionals: [1, 1] },
   get: { options: { ...KEY, ...OUTPUT, out: 'value', previous: 'flag', version: 'value', 'exact-mode': 'flag' }, positionals: [1, 1] },
   remove: { options: { ...PREVIEW, version: 'value', pending: 'value', 'old-set': 'value', 'leftover-notices': 'flag', 'accept-loss': 'flag' }, positionals: [0, 1] },
   reload: { options: {}, positionals: [0, 0] },
@@ -403,6 +413,24 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     return { result: { ok: true, entry, replaced: done.replaced, recovery_id: done.recovery_id, notices }, text: [`${done.replaced ? 'Replaced' : 'Stored'} ${id} (${entry.size} bytes), encrypted. Recovery key: ${done.recovery_id}.`, ...(file ? ['The source file was not changed. It is still readable as it is.'] : []), ...say(notices)] };
   },
 
+  async edit(run) {
+    const { parsed, deps } = run, id = requireId(parsed.positionals[0]!), type = parsed.value('type') as CredentialType | null;
+    if (type !== null && !CREDENTIAL_TYPES.includes(type)) throw invalid('--type has to be ssh_private_key, secret_file or rclone_config.', { detail: { field: 'type' } });
+    if (!run.person) throw custodyError('custody_edit_needs_terminal', 'Editing a credential needs a person at a terminal.');
+    const tell = (line: string): void => { (deps.stderr ?? (text => { process.stderr.write(text); }))(`${shown(line)}\n`); };
+    const editor = deps.open ? null : pickEditor();
+    if (!deps.open && !editor) throw custodyError('custody_edit_unsafe', 'None of the editors that keep no copies is installed.', { reason: 'no_editor', next: 'Install vim, nano or emacs. Or pipe the new value into gbrain custody put.' });
+    if (editor?.instead) tell(`gbrain can't tell where ${editor.instead} keeps copies, so this opens in ${editor.name}.`);
+    if (swapIsReadable()) await requireYes(run, 'This computer can write memory to an unencrypted disk (swap), and the open text could end up there. Open it anyway?');
+    const self = selfInvocation();
+    const done = await editCredential(custodyDirs(), {
+      id, type, tell, open: deps.open ?? ((name, text) => openInEditor(self, editor!.argv, name, text)), storage: await storageOf(run), heldElsewhere: heldElsewhere(run),
+      agrees: async question => ['y', 'yes'].includes((await (deps.ask ?? (prompt => promptLineStderr(prompt)))(`${shown(question)} (yes/no) `))?.trim().toLowerCase() ?? ''),
+    });
+    const notices = [...(done.changed ? await autoUpload(run) : []), ...done.notices];
+    return { result: { ok: true, ...done, notices }, text: [done.changed ? type ? `Stored ${id}, encrypted.` : `Stored ${id}, encrypted. The version before stays as the older one.` : 'Nothing changed.', ...say(notices)] };
+  },
+
   async get(run) {
     const { parsed } = run;
     const id = requireId(parsed.positionals[0]!);
@@ -682,6 +710,7 @@ async function leftNotices(said: readonly Notice[] = []): Promise<Notice[]> {
 }
 
 export async function runCustody(args: string[], deps: CustodyDeps = {}): Promise<number> {
+  if (args.length === 1 && args[0] === BESIDE_EDITOR) return runBesideEditor();
   let taken: Promise<string | null> = Promise.resolve(null);
   const out = deps.stdout ?? (text => { taken = new Promise(resume => process.stdout.write(text, error => resume(error ? (error as NodeJS.ErrnoException).code ?? 'unknown error' : null))); });
   const err = deps.stderr ?? (text => { process.stderr.write(text); });
@@ -716,7 +745,8 @@ export async function runCustody(args: string[], deps: CustodyDeps = {}): Promis
   } catch (caught) {
     if (caught instanceof StoppedError) {
       const left = await leftNotices();
-      err(`${shown([left.length > 0 ? 'Stopped. The file was not written.' : 'Stopped. The file was not written, and nothing readable of it is left.', ...say(left)].join('\n'))}\n`);
+      exit = 1;
+      err(`${shown([left.length > 0 ? caught.message : `Stopped. ${caught.outcome}, and nothing readable of it is left.`, ...say(left)].join('\n'))}\n`);
     }
     else {
       const failure = custodyFailure(caught);

@@ -2,7 +2,7 @@
  * Ordinary stops: Ctrl-C, a request to end, and a closed terminal. Outside a held part the command ends at once, as it
  * always did. In a held part it goes on until that part is complete or undone, so nothing is left half done. A second
  * stop ends it at once too, except while readable files are being written: those are always deleted first, until all of
- * them are in place and that is saved.
+ * them are in place and that is saved. While an editor is open, Ctrl-C belongs to the editor, and any other stop ends the edit.
  */
 import { showTyping } from '../interaction.ts';
 import { registerSignalOwner } from '../process-cleanup.ts';
@@ -13,8 +13,9 @@ const held = { change: 0, files: 0 };
 let asked: Stop | null = null;
 let finished = false;
 let unwatch: (() => void) | null = null;
+let endEdit: (() => void) | null = null;
 
-export class StoppedError extends Error { constructor() { super('Stopped before the file was in place.'); } }
+export class StoppedError extends Error { constructor(readonly outcome = 'The file was not written') { super(`Stopped. ${outcome}.`); } }
 
 /** Listens until the returned function is called, which gives the exit code of a stop that came meanwhile, or null. */
 export function watchStops(): () => number | null {
@@ -23,6 +24,7 @@ export function watchStops(): () => number | null {
   finished = false;
   const onStop = (signal: NodeJS.Signals): void => {
     if (!(signal in CODES) || finished) return;
+    if (endEdit) { if (signal !== 'SIGINT') { asked ??= signal as Stop; endEdit(); } return; }
     if (held.files > 0 || held.change > 0 && !asked) { asked ??= signal as Stop; return; }
     showTyping();
     unwatch?.();
@@ -39,6 +41,12 @@ export function watchStops(): () => number | null {
 export async function holdStops<T>(part: keyof typeof held, work: () => Promise<T>): Promise<T> {
   held[part]++;
   try { return await work(); } finally { held[part]--; }
+}
+
+/** Runs an editor. `end` is called for a stop, and has to close it. */
+export async function whileEditing<T>(end: () => void, work: () => Promise<T>): Promise<T> {
+  endEdit = end;
+  try { return await work(); } finally { endEdit = null; }
 }
 
 /** What the owner asked for is done and saved. From here on a stop changes nothing: the command only says what it did. */
