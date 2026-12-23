@@ -30,7 +30,7 @@ export interface PageIdentityInput {
   type: string; title: string; compiled_truth: string | null; timeline: string | null; frontmatter: Record<string, unknown> | null; tags: readonly string[];
 }
 
-export interface PageRowData extends PageIdentityInput { slug: string; page_id: number; deleted: boolean; segmented: boolean }
+export interface PageRowData extends PageIdentityInput { slug: string; page_id: number; deleted: boolean; segmented: boolean; write_origin_channel?: string | null }
 
 function normalizedFrontmatter(frontmatter: Record<string, unknown> | null): Record<string, unknown> {
   const plain = JSON.parse(JSON.stringify(frontmatter ?? {})) as Record<string, unknown>;
@@ -71,7 +71,8 @@ export function markdownItem(slug: string, content: string): ProposedItem {
 export async function readPageRows(engine: BrainEngine, sourceId: string, where: string, params: readonly unknown[]): Promise<PageRowData[]> {
   const rows = await engine.executeRaw<PageRowData & { tags: string[] | null }>(
     `SELECT p.id AS page_id, p.slug, p.type, p.title, p.compiled_truth, p.timeline, p.frontmatter, p.deleted_at IS NOT NULL AS deleted,
-            p.body_storage = 'segmented' AS segmented, COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id = p.id), '[]'::jsonb) AS tags
+            p.body_storage = 'segmented' AS segmented, p.write_origin->>'channel' AS write_origin_channel,
+            COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id = p.id), '[]'::jsonb) AS tags
        FROM pages p WHERE p.source_id = $1 AND (${where}) ORDER BY p.slug`, [sourceId, ...params]);
   return rows.map(row => ({ ...row, page_id: Number(row.page_id), tags: row.tags ?? [] }));
 }
@@ -84,7 +85,10 @@ export function pagePreimage(row: PageRowData): Preimage {
 }
 
 export function pageItemRow(row: PageRowData, owned: boolean): ItemRow {
-  return { key: row.slug, identityHash: pageIdentityHash(row), visibilityVariantHashes: pageIdentityHashesIgnoringVisibility(row), live: !row.deleted, owned, segmented: row.segmented, preimage: () => pagePreimage(row) };
+  const preserveVisibilityVariants = row.write_origin_channel === 'derive:atoms' || row.write_origin_channel === 'trust_relower';
+  return { key: row.slug, identityHash: pageIdentityHash(row),
+    ...(preserveVisibilityVariants ? { visibilityVariantHashes: pageIdentityHashesIgnoringVisibility(row) } : {}),
+    live: !row.deleted, owned, segmented: row.segmented, preimage: () => pagePreimage(row) };
 }
 
 export function preimageIdentity(preimage: Record<string, unknown>): string {

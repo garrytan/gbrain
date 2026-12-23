@@ -1531,17 +1531,36 @@ for (const engineKind of ENGINE_KINDS) {
       }
     }, 120_000);
 
-    test('visibility repair (withTrustKeep / importAtRevision) does not block retirement on empty or full rescan, while a real body edit still protects', async () => {
+    test('visibility repair (withTrustKeep / importAtRevision) does not block retirement on empty or full rescan, while owner visibility or body edits stay protected', async () => {
       const engine = getEngine();
       try {
         for (const mode of ['empty', 'full'] as const) {
           await setManaged(engine, false);
           const sourceId = await seedSource(engine, false, TWO_WITHDRAWN_BODY);
-          expect((await runExtract(engine, sourceId, stubModel('full', [WITHDRAWN_TOKEN, WITHDRAWN_TOKEN_2, RETAINED_TOKEN]))).status).toBe('ok');
+          const model4 = async (opts: { messages: Array<{ content: unknown }> }): Promise<ChatResult> => {
+            const last = opts.messages.at(-1);
+            const prompt = typeof last?.content === 'string' ? last.content : JSON.stringify(last?.content ?? '');
+            const list = [
+              ...(prompt.includes(WITHDRAWN_TOKEN) ? [
+                { title: 'Claim ' + WITHDRAWN_TOKEN, body: 'Launch review states ' + WITHDRAWN_TOKEN + '.', atom_type: 'insight', source_quote: WITHDRAWN_TOKEN },
+                { title: 'Owner Private ' + WITHDRAWN_TOKEN, body: 'Second note on ' + WITHDRAWN_TOKEN + '.', atom_type: 'insight', source_quote: WITHDRAWN_TOKEN },
+              ] : []),
+              ...(prompt.includes(WITHDRAWN_TOKEN_2) ? [
+                { title: 'Claim ' + WITHDRAWN_TOKEN_2, body: 'Launch review states ' + WITHDRAWN_TOKEN_2 + '.', atom_type: 'insight', source_quote: WITHDRAWN_TOKEN_2 },
+              ] : []),
+              ...(prompt.includes(RETAINED_TOKEN) ? [
+                { title: 'Claim ' + RETAINED_TOKEN, body: 'Launch review states ' + RETAINED_TOKEN + '.', atom_type: 'insight', source_quote: RETAINED_TOKEN },
+              ] : []),
+            ];
+            const text = JSON.stringify(list);
+            return { text, blocks: [{ type: 'text', text }], stopReason: 'end', usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: 'anthropic:claude-haiku-4-5', providerId: 'anthropic' };
+          };
+          expect((await runExtract(engine, sourceId, { prompts: [], chat: model4 })).status).toBe('ok');
           const atoms = await liveAtoms(engine, sourceId);
-          const repaired = atoms.find(a => a.frontmatter.source_quote === WITHDRAWN_TOKEN)!;
+          const repaired = atoms.find(a => a.slug.includes('claim-canarywithdrawnclaim'))!;
+          const ownerPrivate = atoms.find(a => a.slug.includes('owner-private-canarywithdrawnclaim'))!;
           const bodyEdited = atoms.find(a => a.frontmatter.source_quote === WITHDRAWN_TOKEN_2)!;
-          expect(repaired && bodyEdited).toBeTruthy();
+          expect(repaired && ownerPrivate && bodyEdited).toBeTruthy();
 
           // Stamp visibility via the real repair visibility path (importAtRevision -> withTrustKeep), changing content_hash
           // while keeping write_origin = derive:atoms.
@@ -1562,6 +1581,21 @@ for (const engineKind of ENGINE_KINDS) {
             'repair visibility',
           );
           expect(nextRev).not.toBeNull();
+
+          // Owner marks an extracted atom private directly (unmanaged importFromContent, no withTrustKeep): clears derive:atoms write_origin and stays protected.
+          const ownerSnap = await engine.readPageSnapshot(ownerPrivate.slug, { sourceId });
+          expect(ownerSnap).not.toBeNull();
+          await importFromContent(
+            engine,
+            ownerPrivate.slug,
+            serializeMarkdown(
+              { ...ownerSnap!.page.frontmatter, visibility: 'private' },
+              ownerSnap!.page.compiled_truth,
+              ownerSnap!.page.timeline ?? '',
+              { type: ownerSnap!.page.type, title: ownerSnap!.page.title, tags: ownerSnap!.tags },
+            ),
+            { sourceId, noEmbed: true },
+          );
 
           // Real body edit (keeps write_origin via withTrustKeep to isolate identity check from origin check).
           const editSnap = await engine.readPageSnapshot(bodyEdited.slug, { sourceId });
@@ -1589,11 +1623,12 @@ for (const engineKind of ENGINE_KINDS) {
 
           const rows = await engine.executeRaw<{ slug: string; deleted: boolean; body: string }>(
             'SELECT slug, deleted_at IS NOT NULL AS deleted, compiled_truth AS body FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])',
-            [sourceId, [repaired.slug, bodyEdited.slug]],
+            [sourceId, [repaired.slug, ownerPrivate.slug, bodyEdited.slug]],
           );
           const bySlug = new Map(rows.map(r => [r.slug, r]));
           expect(bySlug.get(repaired.slug)?.deleted, mode).toBe(true);
           expect(await remoteReadsToken(engine, sourceId, repaired.slug, WITHDRAWN_TOKEN), mode).toBe(false);
+          expect(bySlug.get(ownerPrivate.slug)?.deleted, mode).toBe(false);
           expect(bySlug.get(bodyEdited.slug)?.deleted, mode).toBe(false);
           expect(bySlug.get(bodyEdited.slug)?.body, mode).toBe(editedBody);
           expect(await countExtractAtomsBacklog(engine, sourceId), mode).toBe(0);
