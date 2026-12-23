@@ -30,7 +30,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
@@ -919,6 +919,25 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
   return backlog;
 }
 
+/** Whether the completion record is whole. A damaged one counts as finished elsewhere, but no file is deleted on its word. */
+function sidecarParses(full: string): boolean {
+  try { JSON.parse(readFileSync(full + INGESTED_SUFFIX, 'utf8')); return true; } catch { return false; }
+}
+
+/**
+ * Deletes `full` only if it is still the file `checked` was read from. A resumed session renames its new text onto the same
+ * name at any moment, so the file is moved aside first; a newer one that was moved goes back, unless an even newer one is there.
+ */
+export function removeCorpusFile(full: string, checked: Pick<CorpusFileStat, 'size' | 'ino'> & { mtimeMs: number }): void {
+  const aside = `${full}.tmp-${process.pid}`;
+  renameSync(full, aside);
+  const moved = statSync(aside);
+  if (moved.ino !== checked.ino || moved.size !== checked.size || moved.mtimeMs !== checked.mtimeMs) {
+    try { linkSync(aside, full); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST' && !existsSync(full)) { renameSync(aside, full); return; } }
+  }
+  rmSync(aside, { force: true });
+}
+
 /**
  * Retention GC for corpus turn files: a finished file (corpusFileCompletion
  * 'done' or 'legacy') goes at `retentionMs`; one with a part nobody has read
@@ -934,7 +953,8 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
       if (!name.endsWith('.txt')) continue;
       const p = join(dir, name);
       try {
-        if (now - statSync(p).mtimeMs > retentionMs && corpusFileFinished(corpusFileCompletion(p, name))) rmSync(p, { force: true });
+        const checked = statSync(p);
+        if (now - checked.mtimeMs > retentionMs && corpusFileFinished(corpusFileCompletion(p, name)) && sidecarParses(p)) removeCorpusFile(p, checked);
       } catch {
         /* per-file best effort */
       }
