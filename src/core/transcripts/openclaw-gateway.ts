@@ -41,6 +41,7 @@ import { extractExplicitVoiceIdentity } from '../voice-ref/identity.ts';
 import type { ArchiveChannel } from './archive-day.ts';
 import { extractOpenClawCronJobRaw } from './agent-noise-scrubber.ts';
 import { conversationHash8 } from './archive-day.ts';
+import { LibraryMarkTracker } from '../libraries/session-mark.ts';
 
 export type GatewayErrorKind = 'unreachable' | 'auth' | 'failed' | 'audit_unavailable' | 'oversized' | 'invalid_response';
 
@@ -321,8 +322,10 @@ async function readHistory(transport: GatewayTransport, budget: HistoryBudget, s
   }
   const seen = new Map<string, number>();
   const messages: TranscriptMessage[] = [];
+  const library = new LibraryMarkTracker();
   for (const page of pages.reverse()) {
     for (const raw of Array.isArray(page.messages) ? page.messages : []) {
+      library.observe(raw);
       const m = asRecord(raw);
       const id = asRecord(m.__openclaw).id;
       if (m.role !== 'user' && m.role !== 'assistant') {
@@ -344,7 +347,7 @@ async function readHistory(transport: GatewayTransport, budget: HistoryBudget, s
               ...(voice.conflictedVoiceRefs?.length ? { voiceRefConflictRefs: voice.conflictedVoiceRefs } : {}),
             }
           : {};
-      const nextMsg: TranscriptMessage = { role: m.role, timestamp, text, ...voiceFields };
+      const nextMsg: TranscriptMessage = library.keep({ role: m.role, timestamp, text, ...voiceFields });
       if (typeof id === 'string') {
         const existingIdx = seen.get(id);
         if (existingIdx !== undefined) {
