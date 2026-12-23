@@ -9487,7 +9487,7 @@ var init_link_validity = __esm(() => {
 });
 
 // src/core/engine-sql/old-slug-facts.ts
-var RENAME_RECORDS, SAVED_BEFORE_PAGE_TOOK_SLUG;
+var RENAME_RECORDS, SAVED_BEFORE_PAGE_TOOK_SLUG, ONLY_ONE_PAGE_HAD_SLUG;
 var init_old_slug_facts = __esm(() => {
   init_basename_dirs();
   init_private_visibility();
@@ -9507,6 +9507,10 @@ var init_old_slug_facts = __esm(() => {
      CASE WHEN held.left_at < 'infinity' THEN held.left_at END,
      (SELECT max(v.snapshot_at) FROM page_versions v WHERE v.page_id = p.id AND v.is_deleted AND v.snapshot_at >= other.left_by_other),
      p.updated_at))`;
+  ONLY_ONE_PAGE_HAD_SLUG = sqlFragment`NOT EXISTS (SELECT 1 FROM slug_rename_history r WHERE r.source_id = a.source_id AND r.old_slug = a.alias_slug AND r.new_slug <> a.canonical_slug)
+  AND NOT EXISTS (SELECT 1 FROM page_purges g WHERE g.source_id = a.source_id AND g.slug = a.alias_slug)
+  AND NOT EXISTS (SELECT 1 FROM pages o WHERE o.source_id = a.source_id AND o.slug = a.alias_slug AND (o.deleted_at IS NULL OR o.deleted_at > a.created_at))
+  AND NOT EXISTS (SELECT 1 FROM pages t JOIN page_versions v ON v.page_id = t.id WHERE t.source_id = a.source_id AND t.slug = a.canonical_slug AND v.is_deleted AND v.snapshot_at >= a.created_at)`;
 });
 
 // src/core/engine-capabilities.ts
