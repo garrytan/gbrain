@@ -15,6 +15,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, basename, dirname, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseDataFrontmatter } from '../data-frontmatter.ts';
+import { isConfigTruthy, isEnvDisabled } from '../config.ts';
 import { pruneDir } from '../sync.ts';
 import { utcDate } from './cycle-date.ts';
 import { realpathOrResolve, resolvedPrefixContained } from '../path-confine.ts';
@@ -625,7 +626,7 @@ async function conversationPagesSetting(engine: Pick<BrainEngine, 'getConfig'>):
 }
 
 export async function conversationPagesOptedIn(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
-  return (await conversationPagesSetting(engine)) === 'true';
+  return isConfigTruthy(await conversationPagesSetting(engine));
 }
 
 /**
@@ -641,7 +642,7 @@ export async function withConversationPages(
 ): Promise<DiscoveredTranscript[]> {
   if (opts.inputFile) return corpus;
   const setting = await conversationPagesSetting(engine);
-  if (setting === 'false' || (setting !== 'true' && !config.corpusDir)) return corpus;
+  if (isEnvDisabled(setting ?? '') || (!config.corpusDir && !isConfigTruthy(setting))) return corpus;
   const pages = await discoverConversationPages(engine, {
     sourceId: opts.sourceId ?? 'default', minChars: config.minChars, excludePatterns: config.excludePatterns,
     date: opts.date, from: opts.from, to: opts.to, sinceMs: opts.sinceMs, bypassGuard: opts.bypassDreamGuard,

@@ -7,13 +7,26 @@
  * OperationError whose fix is a real command; nothing is written.
  */
 import { opError } from '../ops/contract.ts';
+import { isConfigTruthy, isEnvDisabled } from '../config.ts';
 import { CYCLE_LINT_EXCLUDE_KEY, parseCycleLintExclude } from './lint-fix-setting.ts';
 import { PATTERNS_LAST_RUN_KEY } from './patterns-plan.ts';
 import { ATTRIBUTION_CHECKS_KEY, parseAttributionChecks } from './attribution-checks.ts';
 
-export const CYCLE_GUARDED_KEYS: readonly string[] = [CYCLE_LINT_EXCLUDE_KEY, PATTERNS_LAST_RUN_KEY, ATTRIBUTION_CHECKS_KEY];
+const SYNTHESIS_SWITCHES = ['dream.synthesize.enabled', 'dream.synthesize.conversation_pages'];
+export const CYCLE_GUARDED_KEYS: readonly string[] = [CYCLE_LINT_EXCLUDE_KEY, PATTERNS_LAST_RUN_KEY, ATTRIBUTION_CHECKS_KEY, ...SYNTHESIS_SWITCHES];
 
 export function assertCycleConfigValue(key: string, value: string): void {
+  if (SYNTHESIS_SWITCHES.includes(key)) {
+    if (isConfigTruthy(value) || isEnvDisabled(value)) return;
+    throw opError('invalid_params', `Invalid ${key}: expected true or false.`,
+      `Set ${key} to true or false, or unset it to use the default.`, {
+        why: 'Synthesis needs an explicit on or off value. Nothing was written.',
+        fix: { argv: ['gbrain', 'config', 'set', key, '<VALUE>'],
+          inputs: [{ name: 'VALUE', how: 'Use true, on, yes or 1 to enable, or false, off, no or 0 to disable.' }],
+          consent: [], actor: 'agent', requires_exclusive: false, why: 'Applies the intended synthesis setting.',
+          verify: { argv: ['gbrain', 'config', 'get', key] } },
+      });
+  }
   if (key === CYCLE_LINT_EXCLUDE_KEY) { parseCycleLintExclude(value); return; }
   if (key === ATTRIBUTION_CHECKS_KEY) {
     if (parseAttributionChecks(value) !== null) return;
