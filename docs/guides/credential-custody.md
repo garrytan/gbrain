@@ -72,7 +72,8 @@ yet, so `gbrain custody` makes no store there.** It works in WSL, on the disk of
 
 **Every folder on the way has to be one that no other user can change.** This holds for keys and for readable copies. So
 gbrain also refuses a path below a folder that belongs to another user or that others can write to, and names that folder.
-A new file directly in `/tmp` works. For a new folder there, make it yourself first: `mkdir -m 700 /tmp/mine`.
+It looks at every link on the way too. A new file directly in `/tmp` works. For a new folder there, make it yourself first:
+`mkdir -m 700 /tmp/mine`.
 
 Write the key to this computer's own disk first, as above. Then use one of these for the drive:
 
@@ -419,12 +420,17 @@ shasum -a 256 open-custody-backup.py
 ```
 
 The script that belongs to this guide has the SHA-256
-`cd40306201f993e48b8fb1162093f3aaea234b83a2346403e5b2156a9d58022e`. **Save the script and this page with
+`31fe35780f67e98304a5bfd606d5bda954c4b12e067d4400505423b5729604c5`. **Save the script and this page with
 your recovery key,** so you never depend on a download.
 
 **3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved
 when you made the backup. **Choose a folder on this computer's own disk, never on a network drive.** The script can't see who
 else can open it there.
+
+**Run it only in a folder that nobody else can change,** such as one in your home folder, as above. The same goes for each
+folder that yours is in. Otherwise another user of the computer can make the readable files land in a different folder of
+yours. The script looks at each folder and link on the way and stops when it finds one. When it can't tell, it says so and
+goes on. A new folder directly in `/tmp` or `/dev/shm` is fine.
 
 ```bash
 python3 -I open-custody-backup.py gbrain-credentials.age gbrain-recovery.key opened <the saved SHA-256>

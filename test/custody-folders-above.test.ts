@@ -1,13 +1,13 @@
 /** Nothing readable is written where another user could swap a folder above it. */
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { __setChangeStepForTest } from '../src/core/custody/change.ts';
-import { listSharesChange, requireOwnerOnly } from '../src/core/custody/owner-only.ts';
+import { listSharesChange, safeFolder } from '../src/core/custody/owner-only.ts';
 import { shellPath } from '../src/core/custody/shown.ts';
-import { cleanMachines, machine, owner, piped, tree, type Machine } from './helpers/custody-home.ts';
+import { cleanMachines, machine, memoryStorage, owner, piped, tree, type Machine } from './helpers/custody-home.ts';
 
 const VALUE = 'synthetic value of a deploy file 4417';
 const made: string[] = [];
@@ -21,9 +21,9 @@ const store = async (): Promise<{ m: Machine; key: string }> => {
   expect((await m.run(['put', 'deploy', '--type', 'secret_file', '--stdin'], piped(VALUE))).exit).toBe(0);
   return { m, key };
 };
-/** What `requireOwnerOnly` answers for a file at `path`. */
-function answer(path: string, use: Parameters<typeof requireOwnerOnly>[1] = 'out'): { reason: string | null; message: string; next: string } {
-  try { requireOwnerOnly(path, use); return { reason: null, message: '', next: '' }; }
+/** What gbrain says to a file at `path`. */
+function answer(path: string): { reason: string | null; message: string; next: string } {
+  try { safeFolder(dirname(path), 'out'); return { reason: null, message: '', next: '' }; }
   catch (error) { const { message, reason, suggestion } = error as Error & { reason: string; suggestion: string }; return { reason, message, next: suggestion }; }
 }
 
@@ -45,6 +45,40 @@ describe('another user swaps a folder while a command runs', () => {
     expect(readdirSync(inside)).toEqual(['.git']);
     expect([done.exit, done.json.code, done.json.reason, tree(m.root)]).toEqual([2, 'custody_destination_unsafe', 'new_folder_in_shared_place', before]);
     expect(done.out).toContain(`mkdir -m 700 ${shellPath(join(realpathSync(shared), 'new'))}`);
+  }, 60_000);
+
+  for (const [name, args] of commands) test(`${name} follows no link that was there before, in a folder that others can change`, async () => {
+    const { m, key } = name === 'init' ? { m: machine(), key: '' } : await store();
+    const mine = folder(join(m.root, 'mine'), 0o700), shared = folder(join(m.root, 'shared'), 0o777), deps = name === 'machine-key new' ? piped(key) : owner;
+    symlinkSync(mine, join(shared, 'link')); symlinkSync(join(shared, 'link'), join(m.root, 'own'));
+    const before = tree(m.root);
+    for (const way of [join(shared, 'link'), join(m.root, 'own')]) {
+      const done = await m.run(args(join(way, 'the.key')), deps);
+      expect([readdirSync(mine), done.exit, done.json.reason]).toEqual([[], 2, 'folder_open_to_others']);
+    }
+    expect(tree(m.root)).toBe(before);
+  }, 60_000);
+
+  test('a trial restore makes its folder only where nobody else can change one', async () => {
+    const { m, key } = await store(), { target } = memoryStorage(), shared = folder(join(m.root, 'shared'), 0o777), mine = folder(join(shared, 'mine'), 0o700), at = process.cwd();
+    expect((await m.run(['backup'], { target })).exit).toBe(0);
+    symlinkSync(mine, join(shared, 'link')); symlinkSync(join(shared, 'link'), join(m.root, 'own'));
+    const confirm = (temporary: string) => { m.env.TMPDIR = temporary; return m.run(['recovery', 'confirm', '--recovery-key-stdin'], { ...piped(key), target }); };
+    try {
+      process.chdir(mine);
+      for (const way of [mine, join(shared, 'link'), join(m.root, 'own'), '.']) { const done = await confirm(way); expect([way, done.exit, done.json.reason, done.json.fix ?? done.out]).toEqual([way, 2, 'folder_open_to_others', expect.stringContaining('TMPDIR')]); }
+      expect(readdirSync(mine)).toEqual([]);
+      chmodSync(shared, 0o755);
+      for (const way of [mine, join(m.root, 'own'), '.']) expect([way, (await confirm(way)).json.restore_proven]).toEqual([way, true]);
+    } finally { process.chdir(at); }
+  }, 60_000);
+
+  test('recovery rotate says where the new key is, by the real path', async () => {
+    const { m } = await store(), mine = folder(join(m.root, 'mine'), 0o700);
+    symlinkSync(mine, join(m.root, 'own'));
+    const said = await m.text(['recovery', 'rotate', '--recovery-out', join(m.root, 'own', 'new.key')], owner), path = join(realpathSync(mine), 'new.key');
+    expect([said.exit, said.out.includes(`written to ${path}`), existsSync(path)]).toEqual([0, true, true]);
+    expect((await m.run(['recovery', 'rotate', '--recovery-out', join(mine, 'next.key')], owner)).json.recovery_out).toBe(join(realpathSync(mine), 'next.key'));
   }, 60_000);
 
   test('restore --write-files writes no readable file through a folder that was swapped', async () => {
@@ -70,7 +104,7 @@ describe('which folders are refused', () => {
     const at = root(), open = folder(join(at, 'open'), 0o777), below = folder(join(open, 'mine'), 0o700);
     for (const path of [join(open, 'a'), join(below, 'a'), join(below, 'new', 'a')]) {
       const { reason, message, next } = answer(path);
-      expect([path, reason, message.includes(`${shellPath(open)},`), message.includes('Nothing was written'), next.includes(`chmod go-w ${shellPath(open)}`)]).toEqual([path, 'folder_open_to_others', true, true, true]);
+      expect([path, reason, message.includes(`${shellPath(open)}, so`), message.includes('Nothing was written'), next.includes(`chmod go-w ${shellPath(open)}`)]).toEqual([path, 'folder_open_to_others', true, true, true]);
     }
     chmodSync(open, 0o755);
     expect(answer(join(below, 'new', 'a')).reason).toBeNull();
@@ -113,13 +147,32 @@ describe('which folders are refused', () => {
   test('a link on the way is followed, and the place behind it is looked at too', () => {
     const at = root(), good = folder(join(at, 'good'), 0o755), open = folder(join(at, 'open'), 0o777), below = folder(join(open, 'mine'), 0o700);
     symlinkSync(good, join(at, 'to-good')); symlinkSync(below, join(at, 'to-open')); symlinkSync(join(at, 'nowhere'), join(at, 'to-nothing'));
-    expect(['to-good', 'to-open', 'to-nothing'].map(name => answer(join(at, name, 'a')).reason)).toEqual([null, 'folder_open_to_others', 'folder_unknown']);
+    expect(['to-good', 'to-open', 'to-nothing'].map(name => answer(join(at, name, 'a')).reason)).toEqual([null, 'folder_open_to_others', null]);
+    expect(safeFolder(join(at, 'to-good', 'x'), 'out')).toBe(join(good, 'x'));
+  });
+
+  test('every link of a chain is looked at, and so is the folder that each one is in', () => {
+    const at = root(), good = folder(join(at, 'good'), 0o755), open = folder(join(at, 'open'), 0o777);
+    symlinkSync(good, join(open, 'hop')); symlinkSync(join(open, 'hop'), join(at, 'first')); symlinkSync('../open/../good', join(good, 'around')); symlinkSync('round', join(at, 'round'));
+    expect(['first', 'good/around', 'round'].map(name => [answer(join(at, name, 'a')).reason, answer(join(at, name, 'a')).message.includes(shellPath(name === 'round' ? join(at, name) : open))])).toEqual([['folder_open_to_others', true], ['folder_open_to_others', true], ['folder_unknown', true]]);
+    chmodSync(open, 0o755);
+    expect(safeFolder(join(at, 'first'), 'out')).toBe(good);
+    expect(safeFolder(join(at, 'good', 'around', 'new'), 'out')).toBe(join(good, 'new'));
   });
 
   test.if(process.platform === 'linux' && process.getuid!() === process.getgid!())('a folder that the user\'s own group may change is accepted, one with an access list is not', () => {
     const at = folder(join(root(), 'home'), 0o775);
     expect(answer(join(at, 'new', 'a')).reason).toBeNull();
     if (spawnSync('setfacl', ['-m', 'u:12345:rwx', at]).status === 0) expect(answer(join(at, 'a')).reason).toBe('folder_open_to_others');
+  });
+
+  const other = process.getgroups!().find(group => group !== 0 && group !== process.getuid!());
+  test.if(process.platform === 'linux' && other !== undefined)('a folder that another group may change is refused', () => {
+    const at = folder(join(root(), 'team'), 0o755);
+    chownSync(at, -1, other!);
+    expect(answer(join(at, 'a')).reason).toBeNull();
+    chmodSync(at, 0o775);
+    expect(answer(join(at, 'a')).reason).toBe('folder_open_to_others');
   });
 
   test.if(process.platform === 'darwin')('a real access list on macOS', () => {
