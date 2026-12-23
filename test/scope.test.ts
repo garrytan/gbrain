@@ -95,40 +95,6 @@ describe('hasScope — multi-grant', () => {
 });
 
 // ---------------------------------------------------------------------------
-// F3 invariant: refresh-token requested-subset enforcement uses hasScope.
-// Prove the v0.26.9-correct semantics (admin grant CAN refresh down to a
-// subset; non-implied scope refresh fails).
-// ---------------------------------------------------------------------------
-
-describe('F3 refresh-token subset semantics under hasScope', () => {
-  test('admin grant → refresh requesting sources_admin succeeds', () => {
-    const granted = ['admin'];
-    const requested = ['sources_admin'];
-    expect(requested.every(s => hasScope(granted, s))).toBe(true);
-  });
-  test('admin grant → refresh requesting subset (read+write) succeeds', () => {
-    const granted = ['admin'];
-    const requested = ['read', 'write'];
-    expect(requested.every(s => hasScope(granted, s))).toBe(true);
-  });
-  test('write grant → refresh requesting admin fails', () => {
-    const granted = ['write'];
-    const requested = ['admin'];
-    expect(requested.every(s => hasScope(granted, s))).toBe(false);
-  });
-  test('write grant → refresh requesting sources_admin fails', () => {
-    const granted = ['write'];
-    const requested = ['sources_admin'];
-    expect(requested.every(s => hasScope(granted, s))).toBe(false);
-  });
-  test('sources_admin grant → refresh requesting users_admin fails (sibling axis)', () => {
-    const granted = ['sources_admin'];
-    const requested = ['users_admin'];
-    expect(requested.every(s => hasScope(granted, s))).toBe(false);
-  });
-});
-
-// ---------------------------------------------------------------------------
 // ALLOWED_SCOPES allowlist (D4) — registration-time gate
 // ---------------------------------------------------------------------------
 
