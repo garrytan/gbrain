@@ -18,6 +18,7 @@
 import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { withCoordinatedWrite } from '../persistence/context.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
+import { preservePhantomTombstoneMarkersForCanonicalSlugs } from '../engine-sql/phantom-residue.ts';
 import { afterCursor, type RepairHandler, type RepairItem } from './core.ts';
 
 const MISSING = (alias: string, column: string) => `NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=${alias}.source_id AND p.slug=${alias}.${column})`;
@@ -55,6 +56,7 @@ export const aliasesRepair: RepairHandler = {
       const managed = await readManagedMode(tx, { refusal: { subject: 'repair aliases' } });
       const sweep = async () => {
         await tx.lockPageKeys([{ sourceId: item.source_id, slug: item.slug }]);
+        await preservePhantomTombstoneMarkersForCanonicalSlugs(tx, item.source_id, [item.slug]);
         const [row] = await tx.executeRaw<{ n: number }>(`WITH target AS (SELECT $1::text AS source_id,$2::text AS slug WHERE NOT EXISTS
             (SELECT 1 FROM pages p WHERE p.source_id=$1 AND p.slug=$2)),
           pa AS (DELETE FROM page_aliases a USING target t WHERE a.source_id=t.source_id AND a.slug=t.slug RETURNING 1),
