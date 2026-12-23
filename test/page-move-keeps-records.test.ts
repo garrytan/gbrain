@@ -252,7 +252,7 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
     await p.move();
     await p.purge();
     const now = await rows('SELECT id, row_num, claim, superseded_by, resolved_at IS NOT NULL AS resolved FROM takes WHERE page_id = $1 ORDER BY row_num', [p.now]);
-    expect(now.map(r => ({ ...r, id: Number(r.id) }))).toEqual([
+    expect(now.map((r): Row => ({ ...r, id: Number(r.id) }))).toEqual([
       { id: theirs, row_num: 1, claim: 'Ships in June', superseded_by: null, resolved: false },
       { id: third, row_num: 2, claim: 'Hires a chief of staff', superseded_by: null, resolved: true },
       { id: first, row_num: 6, claim: 'Ships in April', superseded_by: 7, resolved: false },
@@ -293,6 +293,25 @@ for (const kind of testBackends()) describe(`a page's records move with it (${ki
     await run(sql, [p.now, 0.9]);
     await p.move();
     expect(await rows('SELECT row_num AS n, weight::float AS w FROM takes WHERE page_id = $1', [p.now])).toEqual([{ n: 1, w: expect.closeTo(0.9) }]);
+  }, 60_000);
+
+  test('a take the new text replaced stays with the old text, unless something refers to it or it has an outcome', async () => {
+    const p = await pair();
+    const text = (claims: string[]) => claims.map((claim, i) => `| ${i + 1} | ${claim} | bet | alice-example | 0.4 |  | file |`).join('\n');
+    const claims = { old: ['Ships in April', 'Hires in May', 'Moves in June', 'Raises in July'], now: ['Ships in August', 'Hires in August', 'Moves in August', 'Raises in August'] };
+    for (const [page, list] of [[p.old, claims.old], [p.now, claims.now]] as const) {
+      await run('UPDATE pages SET compiled_truth = $2 WHERE id = $1', [page, text(list)]);
+      for (const [i, claim] of list.entries()) await run("INSERT INTO takes (page_id, row_num, claim, kind, holder, weight) VALUES ($1, $2, $3, 'bet', 'alice-example', 0.4)", [page, i + 1, claim]);
+    }
+    await run('INSERT INTO synthesis_evidence (synthesis_page_id, take_page_id, take_row_num, citation_index) VALUES ($1, $2, 2, 1)', [p.peer, p.old]);
+    await run("INSERT INTO drift_decisions (take_id, page_id, row_num, recommended_weight, reasoning) SELECT id, page_id, row_num, 0.2, 'late' FROM takes WHERE page_id = $1 AND row_num = 3", [p.old]);
+    await run("UPDATE takes SET resolved_at = now(), resolved_quality = 'correct' WHERE page_id = $1 AND row_num = 4", [p.old]);
+    await p.move();
+    expect(await rows('SELECT row_num AS n, claim FROM takes WHERE page_id = $1', [p.old])).toEqual([{ n: 1, claim: 'Ships in April' }]);
+    await p.purge();
+    expect((await rows('SELECT claim FROM takes WHERE page_id = $1 ORDER BY row_num', [p.now])).map(r => r.claim)).toEqual([...claims.now, 'Hires in May', 'Moves in June', 'Raises in July']);
+    expect(await rows('SELECT take_row_num AS n FROM synthesis_evidence WHERE take_page_id = $1', [p.now])).toEqual([{ n: 5 }]);
+    expect(await rows('SELECT row_num AS n FROM drift_decisions WHERE page_id = $1', [p.now])).toEqual([{ n: 6 }]);
   }, 60_000);
 
   test('an answered relationship question still counts after the move, whichever page the evidence names', async () => {

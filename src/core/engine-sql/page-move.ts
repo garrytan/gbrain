@@ -32,7 +32,7 @@ export const PAGE_MOVE_TABLES: Readonly<Record<string, { rule: PageMoveRule; why
   link_edge_proposals: { rule: 'moves', why: 'Questions about relationships and the owner\'s answers.' },
   wanted_links: { rule: 'moves', why: 'Links to pages that do not exist yet.' },
   timeline_entries: { rule: 'moves', why: 'Dated entries of the page, and entries on other pages that this page is the event of.' },
-  takes: { rule: 'moves', why: 'Takes with their outcomes.' },
+  takes: { rule: 'moves', why: 'Takes with their outcomes; one that the surviving text replaced stays with the old text (moveTakes).' },
   synthesis_evidence: { rule: 'moves', why: 'Which takes a synthesis cites.' },
   drift_decisions: { rule: 'moves', why: 'Decisions about a take; page and row number follow the take.' },
   tags: { rule: 'moves', why: 'Tags someone added; tags from the file\'s frontmatter stay with the old text.' },
@@ -275,7 +275,8 @@ const TAKES_SQL = `SELECT r.id, r.page_id, r.row_num, r.claim, r.kind, r.holder,
  * Moves the page's takes. A take the surviving page also holds (same claim, kind and holder, and either nothing else
  * differs or one of the two only restates its page's text) stays one take, on the surviving page's row number and with
  * what hung on the other. Any other take whose row number is taken gets the next free number, and citations, decisions
- * and supersessions follow it.
+ * and supersessions follow it. One stays with the old text: a take that only restates that text, that nothing refers to,
+ * and whose row the surviving page's text gives to another take. In a file kept in place that edit replaces it too.
  */
 async function moveTakes(tx: Raw, from: number, to: number, present: ReadonlySet<string>): Promise<void> {
   const rows = (await tx.executeRaw<TakeRow>(TAKES_SQL, [from, to])).map(row => ({ ...row, id: Number(row.id), page_id: Number(row.page_id), row_num: Number(row.row_num),
@@ -292,20 +293,25 @@ async function moveTakes(tx: Raw, from: number, to: number, present: ReadonlySet
       if (twin) { pairs.set(row.id, twin); paired.add(twin.id); }
     }
   }
+  // synthesis_evidence names a take by page and row number, so its rows step aside while the takes move.
+  const cited = present.has('synthesis_evidence') ? await tx.executeRaw(`DELETE FROM synthesis_evidence e WHERE e.take_page_id = $1::bigint OR (e.take_page_id = $2::bigint AND e.take_row_num = ANY($3::int[]))
+    RETURNING e.synthesis_page_id, e.take_page_id, e.take_row_num, e.citation_index, e.created_at::text AS created_at`,
+  [from, to, [...pairs.values()].map(twin => twin.row_num)]) : [];
+  const decided = present.has('drift_decisions') ? await tx.executeRaw<{ id: string | number }>('SELECT DISTINCT take_id AS id FROM drift_decisions WHERE take_id = ANY($1::bigint[])', [old.map(row => row.id)]) : [];
+  const usedRows = new Set([...cited.filter(row => Number(row.take_page_id) === from).map(row => Number(row.take_row_num)), ...old.map(row => row.superseded_by)]);
+  const usedIds = new Set(decided.map(row => Number(row.id)));
+
   const taken = new Set(theirs.map(row => row.row_num));
+  const replaced = new Set(theirs.filter(row => row.restated).map(row => row.row_num));
+  const stays = (row: TakeRow) => row.restated && replaced.has(row.row_num) && !pairs.has(row.id) && !usedRows.has(row.row_num) && !usedIds.has(row.id);
   let next = Math.max(...rows.map(row => row.row_num)) + 1;
   const numbers = new Map<number, number>();
-  for (const row of old) {
+  for (const row of old.filter(row => !stays(row))) {
     const twin = pairs.get(row.id);
     const number = twin ? twin.row_num : taken.has(row.row_num) ? next++ : row.row_num;
     taken.add(number);
     numbers.set(row.row_num, number);
   }
-
-  // synthesis_evidence names a take by page and row number, so its rows step aside while the takes move.
-  const cited = present.has('synthesis_evidence') ? await tx.executeRaw(`DELETE FROM synthesis_evidence e WHERE e.take_page_id = $1::bigint OR (e.take_page_id = $2::bigint AND e.take_row_num = ANY($3::int[]))
-    RETURNING e.synthesis_page_id, e.take_page_id, e.take_row_num, e.citation_index, e.created_at::text AS created_at`,
-  [from, to, [...pairs.values()].map(twin => twin.row_num)]) : [];
 
   const folded = new Set<number>();
   for (const row of old) {
@@ -318,7 +324,7 @@ async function moveTakes(tx: Raw, from: number, to: number, present: ReadonlySet
     if (!keepOld) folded.add(row.id);
   }
 
-  const moving = old.filter(row => !folded.has(row.id)).map(row => ({ id: row.id, row_num: numbers.get(row.row_num)!,
+  const moving = old.filter(row => numbers.has(row.row_num) && !folded.has(row.id)).map(row => ({ id: row.id, row_num: numbers.get(row.row_num)!,
     superseded_by: row.superseded_by == null ? null : numbers.get(row.superseded_by) ?? row.superseded_by }));
   await tx.executeRaw(`UPDATE takes k SET page_id = $1::bigint, row_num = m.row_num, superseded_by = m.superseded_by
     FROM jsonb_to_recordset($2::text::jsonb) AS m(id bigint, row_num int, superseded_by int) WHERE k.id = m.id`, [to, JSON.stringify(moving)]);
