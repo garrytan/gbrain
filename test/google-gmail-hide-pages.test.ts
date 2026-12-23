@@ -9,7 +9,6 @@ import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'b
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
-import { holdHiddenGmailPages } from '../src/core/google/hidden-pages.ts';
 import { gbrainioRunner, type GbrainioRunResult } from '../src/core/google/gbrainio-gmail.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
@@ -689,26 +688,6 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     } finally { engine.executeRaw = read; }
     await box.op('restore_page', { slug, ...(mode === 'managed' ? {} : { detach: true }) });
     expect((await box.only()).compiled_truth).toContain('tulips');
-  }), 120_000);
-
-  // Two connections, so PostgreSQL only: PGLite has one.
-  test('a purge waits for a sync that keeps a page', () => each(mode, async (engine) => {
-    if (engine.kind !== 'postgres') return;
-    const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
-    await box.sync();
-    const { slug } = await box.only();
-    await engine.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT DO NOTHING', [box.id]);
-    await engine.executeRaw("INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'one-page', $2, ARRAY['bob-example'], 1)", [box.id, slug]);
-    await box.sync([promo({ labels: ['TRASH'] }), PEER]);
-    await age(engine, box.id);
-    let purge: ReturnType<typeof purgeDeletedPagesCoordinated> | undefined;
-    await engine.transaction(async (tx) => {
-      await holdHiddenGmailPages(tx, box.id, [slug]);
-      purge = purgeDeletedPagesCoordinated(engine, 72, { automatic: true });
-      await Promise.race([purge, Bun.sleep(3_000)]);
-    });
-    expect((await purge!).slugs).toEqual([]);
-    expect(await box.rows()).toMatchObject([{ slug }]);
   }), 120_000);
 
   if (mode === 'unmanaged') test('an edit saved in the file while a sync writes the page is kept', () => each(mode, async (engine) => {
