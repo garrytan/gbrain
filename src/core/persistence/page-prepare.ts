@@ -12,7 +12,7 @@ import type { GBrainConfig } from '../config.ts';
 import type { Page, PageVersion } from '../types.ts';
 import { importFromContent, verifyPageReadable, type ParsedPage } from '../import-file.ts';
 import { classifyImportHold, comparableFrontmatter, frontmatterHoldMessageWithoutKeys, parseMarkdown, resolveParsedSubtype, serializePageToMarkdown, resolveSourceLocalFilePath, type ParseOpts } from '../markdown.ts';
-import { fileCanonical, finalizeMatchedFileTarget, frontmatterDriftWrite, importedFileType, preserveMatchedFileFrontmatter, SPLICE_REFUSED_KEYS, storedReadings } from './frontmatter-splice.ts';
+import { fileCanonical, finalizeMatchedFileTarget, frontmatterDriftWrite, importedFileType, preserveMatchedFileFrontmatterResult, preservePrefixFileFrontmatterResult, preserveStreamedFileFrontmatter, sortJsonbKeys, SPLICE_REFUSED_KEYS, storedReadings } from './frontmatter-splice.ts';
 export { frontmatterDriftWrite } from './frontmatter-splice.ts';
 import { assertLargePageReplacement, emptyOverwriteRefusal } from './large-page-guard.ts';
 import { applyInference } from '../frontmatter-inference.ts';
@@ -247,6 +247,17 @@ export function keepStoredProvenance(frontmatter: Record<string, unknown>, store
     delete frontmatter[key];
     if (stored?.[key] !== undefined) frontmatter[key] = stored[key];
   }
+}
+const SERVER_STAMP_JSONB_ORDER = ['embed_skip', 'quarantine', 'trust_tier', 'ingested_at', 'source_kind', 'content_flag', 'ingested_via'] as const;
+function alignServerStampedKeyOrder(frontmatter: Record<string, unknown>, incoming: Record<string, unknown> | null): void {
+  const stamped: Array<[string, unknown]> = [];
+  for (const key of SERVER_STAMP_JSONB_ORDER) {
+    if (!Object.prototype.hasOwnProperty.call(frontmatter, key)) continue;
+    if (incoming && Object.prototype.hasOwnProperty.call(incoming, key)) continue;
+    stamped.push([key, sortJsonbKeys(frontmatter[key])]);
+    delete frontmatter[key];
+  }
+  for (const [key, value] of stamped) frontmatter[key] = value;
 }
 export { isNeverFiledDerivedPage };
 /**
@@ -590,17 +601,26 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     // holding content the database never had is an uncoordinated edit and still refuses below.
     const staleCache = !matches && before instanceof Buffer && publishesDatabaseOnly(root, row.slug, snapshot)
       && await replaceableFile(engine, row.source_id, row.slug, path).then(check => check.ok && check.expectedFileBytes === before.toString('utf8'));
-    // G2: a strict publication replayed after its door commit landed finds exactly its own bytes (rendered or frontmatter-preserved), committed, and completes against them.
-    const landedContent = !matches && !staleCache && content !== null
-      ? (beforeHash() === fileContentHash(content)
-        ? content
-        : beforeUtf8 !== null && typeof content === 'string' && !options.exactContent
-          && preserveMatchedFileFrontmatter(beforeUtf8, content, row.slug, { activePack: options.activePack }, snapshot.page) === beforeUtf8
-          ? beforeUtf8
-          : null)
-      : null;
-    if (landedContent !== null && await sourceCanonicalGit(engine, row.source_id) && await committedBlob(root, path) !== null) {
-      return { path, root, content: landedContent, expectedBeforeHash: beforeHash(), ...(landedContent !== content ? { unverifiedRawFrontmatter: true } : {}) };
+    // G2: a strict publication replayed after its door commit landed finds exactly its own bytes (rendered or frontmatter-preserved, inline or streamed), committed, and completes against them.
+    if (!matches && !staleCache && content !== null && await sourceCanonicalGit(engine, row.source_id) && await committedBlob(root, path) !== null) {
+      if (beforeHash() === fileContentHash(content)) {
+        return { path, root, content, expectedBeforeHash: beforeHash() };
+      }
+      if (!options.exactContent && typeof content === 'string') {
+        const res = beforeUtf8 !== null
+          ? preserveMatchedFileFrontmatterResult(beforeUtf8, content, row.slug, { activePack: options.activePack }, snapshot.page)
+          : preservePrefixFileFrontmatterResult(before, content, row.slug, { activePack: options.activePack }, snapshot.page);
+        if (res.kind === 'preserved' && (beforeUtf8 !== null ? res.content === beforeUtf8 : sha256(Buffer.from(res.content, 'utf8')) === beforeHash())) {
+          return { path, root, content: res.content, expectedBeforeHash: beforeHash(), ...(res.content !== content ? { unverifiedRawFrontmatter: true } : {}) };
+        }
+      } else if (!options.exactContent && isStreamedContent(content)) {
+        const streamed = await preserveStreamedFileFrontmatter(engine, before, content, row.slug, { activePack: options.activePack }, snapshot.page);
+        if (streamed.kind === 'preserved' && streamed.content.hash === beforeHash()) {
+          const unverified = streamed.unverifiedRawFrontmatter
+            && !await waitingOnWhile(options.clock, 'git', () => addsOnlyPageWrite(root, path, streamed.preservedHead, streamed.renderedHead, options.clock?.signal));
+          return { path, root, content: streamed.content, expectedBeforeHash: beforeHash(), ...(unverified ? { unverifiedRawFrontmatter: true } : {}) };
+        }
+      }
     }
     const expectedHeadPin = matches && before ? await assertMatchedFileHeadFence(engine, { row, binding, root, path, snapshot, diskBytes: before instanceof Buffer && !bodyUnread(snapshot.page) ? before : null, clock: options.clock }) : undefined;
     if (!matches && !staleCache) {
@@ -1264,6 +1284,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
       suppliedTrustMarker = page.frontmatter.trust_tier;
       if (labelGuard) heldLabels = holdPrivacyLabels(page.frontmatter, snapshot?.page.frontmatter, labelGuard);
       stampPageTrustMarker(row, page.frontmatter, trust, storedTier, snapshot?.page.frontmatter);
+      alignServerStampedKeyOrder(page.frontmatter, incoming);
       defaultSourceWriterReaders(isTeamRuleSlug(row.slug) ? null : defaultSourceWriter, page.frontmatter, snapshot?.page, defaultSourceOwner, ownerRewrite);
       admitPolicyFrontmatter(row.authority.remote, row.slug, page, snapshot?.page.type); admitRuleFrontmatter(row.authority.remote, row.slug, page, snapshot?.page.type);
       admitActionFrontmatter(row.authority.remote, row.slug, page, snapshot?.page.type);

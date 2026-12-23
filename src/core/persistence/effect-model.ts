@@ -118,7 +118,7 @@ export interface PersistenceEffect {
   source_id: string;
   source_incarnation: string;
   worktree_id: string | null;
-  data: { version?: 2 | 3; targets?: WithdrawalTarget[]; slug?: string; page_id?: number; relative_path?: string; expected_hash?: string | null; after_slug?: string; source_id?: string; source_scan?: boolean; visibility?: 'private' | 'world'; embedding_attempt_base?: number; embedding_retry_base?: number;
+  data: { version?: 2 | 3 | 4; targets?: WithdrawalTarget[]; slug?: string; page_id?: number; relative_path?: string; expected_hash?: string | null; after_slug?: string; source_id?: string; source_scan?: boolean; visibility?: 'private' | 'world'; embedding_attempt_base?: number; embedding_retry_base?: number;
     /** Wave B: the occurrences a segmented write added; its embedding effect embeds only their chunk rows. */
     occurrence_ids?: number[];
     /** #7122: an append's `links` effect mines only these appended truth bytes and never removes an edge. */
@@ -133,6 +133,8 @@ export interface PersistenceEffect {
     push_only?: boolean;
     /** #13043 / #8896: raw on-disk frontmatter bytes were preserved; do not exempt the Git commit from pre-push secret scanning. */
     unverified_raw_frontmatter?: boolean;
+    /** #13043 / #8896: target slugs in a withdrawal Git effect whose mirrored files preserved uncommitted raw frontmatter. */
+    unverified_slugs?: string[];
     /** #12022: page A's deleted canonical file committed ahead of walking rewritten derived target pages B. */
     deleted_target?: { relative_path: string; slug?: string; expected_hash?: string | null; head_pin?: GitHeadPin; push_only?: boolean };
     deleted_target_done?: boolean;

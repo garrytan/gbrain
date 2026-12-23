@@ -35,7 +35,8 @@ import { clearWaiting } from './worktree-lease.ts';
 import { persistenceFileHash, transientDatabaseFailure } from './coordinator.ts';
 import { sha256 } from './digest.ts';
 import { prepareFileTarget, unreadPageFile } from './page-prepare.ts';
-import { preserveStreamedFileFrontmatter, segmentedFileFrontmatterUnverified } from './frontmatter-splice.ts';
+import { isCanonicalJsonbFileHead, preserveStreamedFileFrontmatter, segmentedFileFrontmatterUnverified } from './frontmatter-splice.ts';
+import { addsOnlyPageWrite } from './pending-import.ts';
 import { isStreamedContent, readFileHeadPrefix, type StreamedFileContent } from './large-file.ts';
 import { atomicStagingPath } from '../atomic-write.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
@@ -252,6 +253,7 @@ async function mirrorPage(engine: BrainEngine, effect: PersistenceEffect, bindin
   const keep = effectClaimKeeper(engine, effect, effectRenewalIntervalMs);
   let file: Awaited<ReturnType<typeof prepareFileTarget>>;
   let content: string | StreamedFileContent;
+  let mirrorUnverified = false;
   const targetEntry = effect.data.targets?.find(t => t.slug === snapshot.page.slug);
   const mirrorStrippedRows = targetEntry?.revision === snapshot.revision ? effect.data.stripped_rows?.[snapshot.page.slug] : undefined;
   try {
@@ -269,7 +271,7 @@ async function mirrorPage(engine: BrainEngine, effect: PersistenceEffect, bindin
       const rawStream = await unreadPageFile(engine, snapshot, keep);
       if (!approved) {
         const headPrefix = readFileHeadPrefix(file.path);
-        const preserved = headPrefix
+        const preserved = headPrefix && !isCanonicalJsonbFileHead(headPrefix, snapshot.page.slug)
           ? await preserveStreamedFileFrontmatter(engine, headPrefix, rawStream, snapshot.page.slug, undefined, snapshot.page)
           : null;
         if (preserved?.kind === 'unspliceable' || preserved?.kind === 'over_push_scan_cap') {
@@ -278,11 +280,14 @@ async function mirrorPage(engine: BrainEngine, effect: PersistenceEffect, bindin
             { detail: 'file_database_drift' });
         }
         content = preserved?.kind === 'preserved' ? preserved.content : rawStream;
+        mirrorUnverified = preserved?.kind === 'preserved' && preserved.unverifiedRawFrontmatter
+          && !await addsOnlyPageWrite(file.root, file.path, preserved.preservedHead, preserved.renderedHead, opts.signal);
       } else {
         content = rawStream;
       }
     } else {
       content = file.content as string;
+      mirrorUnverified = !approved && file.unverifiedRawFrontmatter === true;
     }
     if (approved && fileContentHash(content) !== approved.expected_sha256) { await materializeAndAdvance(engine, effect, snapshot, opts.hostId, 'preview_changed'); return; }
   } catch (error) {
@@ -299,18 +304,19 @@ async function mirrorPage(engine: BrainEngine, effect: PersistenceEffect, bindin
   const target = { kind: 'withdrawal-mirror' as const, path: file.path, root: file.root, beforeHash: file.expectedBeforeHash ?? null,
     mode: statSync(file.path).mode & 0o7777, ownerEpoch: String(binding!.owner_epoch), pageId: snapshot.page.id,
     sourceIncarnation: snapshot.sourceIncarnation, slug: snapshot.page.slug, revision: snapshot.revision };
+  const reserveOpts = mirrorUnverified ? { unverifiedRawFrontmatter: true } : undefined;
   if (isStreamedContent(content)) {
     // Version 2: the file is staged by path and digest, never embedded; the reservation counts its one staged copy.
     const record: EffectRecovery = { ...target, version: 2, afterHash: content.hash, after: null,
       staging: { publication: { path: atomicStagingPath(file.path), hash: content.hash, bytes: content.bytes } } };
-    await reserveEffectRecovery(engine, effect, record, Buffer.byteLength(JSON.stringify(record)) + content.bytes + 4096, opts.hostId);
+    await reserveEffectRecovery(engine, effect, record, Buffer.byteLength(JSON.stringify(record)) + content.bytes + 4096, opts.hostId, undefined, reserveOpts);
     await recoverEffectPublication(engine, effect, opts.hostId, { boundary: opts.boundary, content, between: keep });
     return;
   }
   const after = Buffer.from(content);
   const record: EffectRecovery = { ...target, version: 1, afterHash: sha256(after), after: after.toString('base64'),
     staging: { publication: recoveryStagingFile(file.path, after) } };
-  await reserveEffectRecovery(engine, effect, record, Buffer.byteLength(JSON.stringify(record)) * 2 + 4096, opts.hostId);
+  await reserveEffectRecovery(engine, effect, record, Buffer.byteLength(JSON.stringify(record)) * 2 + 4096, opts.hostId, undefined, reserveOpts);
   await recoverEffectPublication(engine, effect, opts.hostId, opts);
 }
 
@@ -628,6 +634,7 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     : rendered ?? (preparedContent === null ? undefined : fileContentHash(preparedContent));
   // #8896 / #13043: keep expected for head_pin retry recovery while keeping raw preserved frontmatter unexempt from pre-push secret scanning.
   const unverified = !approvedSlug && (file.unverifiedRawFrontmatter === true
+    || (Array.isArray(effect.data.unverified_slugs) && effect.data.unverified_slugs.includes(snapshot.page.slug))
     || (isSegmentedPage(snapshot.page) && await segmentedFileFrontmatterUnverified(
       root,
       path,
@@ -989,7 +996,7 @@ async function settleDerivedFailures(engine: BrainEngine, derived: DerivedFailur
 /** Waits that say nothing about the target never count toward parking. */
 const CONTENTION_CODES = ['projection_pending', 'revision_conflict', 'writer_busy', 'writer_pool_capacity', 'git_index_locked'];
 // #6305: writer_lock_unavailable is this process failing to open the lock file, not the effect failing; it never parks the effect.
-const DEPENDENCY_CODES = ['publish_secret_rebuild_unbounded', 'recovery_required', 'owner_marker_missing', 'owner_unavailable', 'write_claim_lost', 'queue_capacity', 'write_quota_exhausted', 'write_capacity_backpressure', 'writer_lock_unavailable'];
+const DEPENDENCY_CODES = ['publish_secret_rebuild_unbounded', 'recovery_required', 'owner_marker_missing', 'owner_unavailable', 'write_claim_lost', 'queue_capacity', 'write_quota_exhausted', 'write_capacity_backpressure', 'writer_lock_unavailable', 'writer_not_quiesced'];
 
 /**
  * A scan sets its failing target aside and moves on; a single-target effect,

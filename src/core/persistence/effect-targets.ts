@@ -10,7 +10,7 @@ import { withdrawalCoversFactSql } from '../access/member-facts.ts';
 export function targetedWithdrawalEffect(effect: PersistenceEffect): boolean {
   if (effect.data.version === undefined || (effect.data.version === 3 && effect.kind === 'git' && typeof effect.data.relative_path === 'string' && effect.data.targets === undefined && !effect.data.source_scan)) return false;
   const targets = effect.data.targets;
-  if (effect.data.version !== 2 || !Array.isArray(targets) || targets.length > WITHDRAWAL_LIMITS.targets || Buffer.byteLength(JSON.stringify(targets)) > WITHDRAWAL_LIMITS.targetBytes ||
+  if ((effect.data.version !== 2 && effect.data.version !== 4) || !Array.isArray(targets) || targets.length > WITHDRAWAL_LIMITS.targets || Buffer.byteLength(JSON.stringify(targets)) > WITHDRAWAL_LIMITS.targetBytes ||
     targets.some((target, index) => !target || typeof target.slug !== 'string' || !target.slug || !Number.isSafeInteger(target.page_id) || target.page_id <= 0 ||
       typeof target.revision !== 'string' || !/^[0-9a-f-]{36}$/i.test(target.revision) || index > 0 && targets[index - 1].slug >= target.slug)) {
     throw new OperationError('withdrawal_provenance', 'The withdrawal target manifest is invalid. Durable intent remains pending.',

@@ -7,7 +7,8 @@
 import { describe, expect, test } from 'bun:test';
 import { parseMarkdown, serializePageToMarkdown } from '../src/core/markdown.ts';
 import type { Page } from '../src/core/types.ts';
-import { preserveMatchedFileFrontmatter, preserveMatchedFileFrontmatterResult } from '../src/core/persistence/frontmatter-splice.ts';
+import { isCanonicalJsonbFileHead, preserveMatchedFileFrontmatter, preserveMatchedFileFrontmatterResult, preserveStreamedFileFrontmatter } from '../src/core/persistence/frontmatter-splice.ts';
+import { StreamedFileContent } from '../src/core/persistence/large-file.ts';
 
 const render = (slug: string, overrides: Partial<Page>, tags: string[] = []) =>
   serializePageToMarkdown(
@@ -634,5 +635,69 @@ describe('preserveMatchedFileFrontmatter', () => {
     expect(preserveMatchedFileFrontmatterResult(broken, cleanTarget, 'notes/broken')).toEqual({ kind: 'invalid_before' });
     const unclosedArr = '---\nfoo: [unclosed\n---\n\nOld.\n';
     expect(preserveMatchedFileFrontmatterResult(unclosedArr, cleanTarget, 'notes/broken')).toEqual({ kind: 'invalid_before' });
+  });
+
+  test('preserveStreamedFileFrontmatter preserves stored filename title when streamed body appends an H1 to a title-less comment-only page', async () => {
+    const before = Buffer.from('---\n# keep reading log comment\n---\n\nInitial body without heading.\n', 'utf8');
+    const canonicalHead = render('notes/reading-log', {
+      type: 'note',
+      title: 'Reading Log',
+      compiled_truth: '',
+      frontmatter: {},
+    }).slice(0, -1);
+    const stream = await StreamedFileContent.measure(null as never, async function* () {
+      yield canonicalHead;
+      yield Buffer.from('Initial body without heading.\n\n```md\n# Not an H1 inside fence\n```\n', 'utf8');
+      yield Buffer.from('# Later heading\nAppended notes.\n', 'utf8');
+    });
+    const res = await preserveStreamedFileFrontmatter(null as never, before, stream, 'notes/reading-log');
+    expect(res.kind).toBe('preserved');
+    if (res.kind === 'preserved') {
+      const parts: Buffer[] = [];
+      for await (const chunk of res.content.pieces(null as never)) {
+        parts.push(typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : Buffer.from(chunk));
+      }
+      const out = Buffer.concat(parts).toString('utf8');
+      expect(out).toContain('# keep reading log comment\n');
+      expect(out).toContain('title: Reading Log\n');
+      expect(out).toContain('# Later heading\n');
+      expect(parseMarkdown(out, 'notes/reading-log').title).toBe('Reading Log');
+    }
+
+    // Fenced # line alone does not trigger unnecessary title insertion.
+    const fencedOnly = await StreamedFileContent.measure(null as never, async function* () {
+      yield canonicalHead;
+      yield Buffer.from('Initial body.\n\n```md\n# Inside fence only\n```\n', 'utf8');
+    });
+    const fencedRes = await preserveStreamedFileFrontmatter(null as never, before, fencedOnly, 'notes/reading-log');
+    expect(fencedRes.kind).toBe('preserved');
+    if (fencedRes.kind === 'preserved') {
+      expect(fencedRes.preservedHead).toBe('---\n# keep reading log comment\n---\n');
+    }
+  });
+
+  test('isCanonicalJsonbFileHead returns true only for exact LF JSONB-ordered canonical frontmatter', () => {
+    const canonical = Buffer.from(
+      '---\ntype: person\ntitle: Twin Example\ntrust_tier: agent_written\ningested_at: \'2026-12-23T00:00:00.000Z\'\nsource_kind: put_page\ningested_via: put_page\n---\n\n# Twin Example\n',
+      'utf8',
+    );
+    expect(isCanonicalJsonbFileHead(canonical, 'people/twin-example')).toBe(true);
+
+    // Comments, CRLF, leading-zero formatting, custom quoting, custom key order, omitted type/title, BOM, non-strict YAML all return false.
+    const nonCanonical = [
+      '---\n# keep comment\ntype: person\ntitle: Twin Example\n---\n\n# Twin Example\n',
+      '---\r\ntype: person\r\ntitle: Twin Example\r\n---\r\n\r\n# Twin Example\r\n',
+      '---\ntype: person\ntitle: Twin Example\nzip: 00742\n---\n\n# Twin Example\n',
+      '---\ntype: person\ntitle: "Twin Example"\n---\n\n# Twin Example\n',
+      '---\ntype: person\ntitle: Twin Example\nz_key: 1\na_key: 2\n---\n\n# Twin Example\n',
+      '---\ntitle: Twin Example\n---\n\n# Twin Example\n',
+      '---\ntype: person\n---\n\n# Twin Example\n',
+      '\uFEFF---\ntype: person\ntitle: Twin Example\n---\n\n# Twin Example\n',
+      '---\ntype: person\ntitle: A: B\n---\n\n# Twin Example\n',
+      '---\n---\n\n# Twin Example\n',
+    ];
+    for (const sample of nonCanonical) {
+      expect(isCanonicalJsonbFileHead(Buffer.from(sample, 'utf8'), 'people/twin-example')).toBe(false);
+    }
   });
 });

@@ -1,11 +1,16 @@
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
-import { dumpFrontmatterYaml, FRONTMATTER_CLOSE_RE, FRONTMATTER_SCHEMA, loadBoundedYaml } from '../data-frontmatter.ts';
+import { dumpFrontmatterYaml, FRONTMATTER_CLOSE_RE, FRONTMATTER_SCHEMA, loadBoundedYaml, stringifyDataFrontmatter } from '../data-frontmatter.ts';
 import {
   classifyImportHold,
+  coerceFrontmatterString,
   comparableFrontmatter,
+  embeddedTitleLineValue,
+  h1TitleLineValue,
   needsEmptyTimelineSentinel,
   parseMarkdown,
+  parseMarkdownHead,
+  slugStampedFrontmatter,
   splitBody,
   type ParsedMarkdown,
   type ParseOpts,
@@ -20,7 +25,7 @@ import { digest } from './digest.ts';
 import { opError } from '../ops/contract.ts';
 import { waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
 import type { GitHeadPin } from './effect-model.ts';
-import { isStreamedContent, readFileHeadPrefix, StreamedFileContent } from './large-file.ts';
+import { FileBytes, isStreamedContent, readFileHeadPrefix, StreamedFileContent } from './large-file.ts';
 import { addsOnlyPageWrite } from './pending-import.ts';
 import { POLICY_KEYS } from './reconcile-additive.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
@@ -641,7 +646,7 @@ export function preserveMatchedFileFrontmatterResult(
   const direct = attempt(edit);
   if (direct !== null) return direct;
 
-  if (!beforeKeys.has('title') && !Object.hasOwn(edit.set, 'title') && Object.hasOwn(targetYaml!, 'title')) {
+  if ((!beforeKeys.has('title') || !coerceFrontmatterString(beforeYaml?.title).trim()) && !Object.hasOwn(edit.set, 'title') && Object.hasOwn(targetYaml!, 'title')) {
     const withTitle = attempt({ set: { ...edit.set, title: targetYaml!.title }, remove: edit.remove });
     if (withTitle !== null) return withTitle;
   }
@@ -649,6 +654,42 @@ export function preserveMatchedFileFrontmatterResult(
 }
 
 /** Convenience wrapper returning the preserved string or null when not preserved. */
+/** Recursively sorts plain-object keys into PostgreSQL JSONB key order (UTF-8 byte length ascending, then code-unit/byte lex). */
+export function sortJsonbKeys<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(sortJsonbKeys) as unknown as T;
+  if (!value || typeof value !== 'object' || value instanceof Date || Object.getPrototypeOf(value) !== Object.prototype) return value;
+  const out: Record<string, unknown> = {};
+  const keys = Object.keys(value as Record<string, unknown>).sort((a, b) => {
+    const diff = Buffer.byteLength(a, 'utf8') - Buffer.byteLength(b, 'utf8');
+    return diff !== 0 ? diff : (a < b ? -1 : a > b ? 1 : 0);
+  });
+  for (const key of keys) out[key] = sortJsonbKeys((value as Record<string, unknown>)[key]);
+  return out as T;
+}
+
+/**
+ * True iff `headPrefix` starts with a canonical LF `serializeMarkdown` frontmatter block in PostgreSQL JSONB key order
+ * (no comments, no custom quoting or leading-zero formatting, no custom key order, no CRLF, no BOM/leading blanks,
+ * no omitted type/title, no non-strict YAML). When true, a streamed withdrawal mirror has no raw YAML formatting to
+ * preserve and can emit its canonical streamed export directly.
+ */
+export function isCanonicalJsonbFileHead(
+  headPrefix: { length: number; subarray(start?: number, end?: number): Uint8Array },
+  filePath: string,
+  parseOpts: ParseOpts = {},
+): boolean {
+  const rawHead = Buffer.from(headPrefix.subarray(0, Math.min(headPrefix.length, FRONTMATTER_HEAD_MAX_BYTES))).toString('utf8');
+  const env = parseFrontmatterEnvelope(rawHead);
+  if (!env || env.bom !== '' || env.leading !== '' || env.language !== '' || env.openLine !== '---\n' || env.closeLine !== '---\n' || env.eol !== '\n' || !env.body.startsWith('\n')) return false;
+  const parsed = parseMarkdown(env.head + '\n', filePath, parseOpts);
+  if (parsed.errors?.length || parsed.recovery) return false;
+  const orderedFm = sortJsonbKeys(slugStampedFrontmatter(filePath, parsed.frontmatter));
+  const fullFrontmatter: Record<string, unknown> = { type: parsed.type, title: parsed.title, ...orderedFm };
+  if (parsed.tags.length > 0) fullFrontmatter.tags = parsed.tags;
+  const canonicalHead = `${stringifyDataFrontmatter('', fullFrontmatter).trim()}\n`;
+  return env.head === canonicalHead;
+}
+
 export function preserveMatchedFileFrontmatter(
   before: string,
   content: string,
@@ -707,11 +748,12 @@ export async function preserveStreamedFileFrontmatter(
   if (!contentEnv || contentEnv.body.trim().length > 0) return { kind: 'unchanged' };
   if (beforeEnv.head === contentEnv.head && beforeEnv.eol === '\n') return { kind: 'unchanged' };
 
-  const h1Match = /^#[ \t]+[^\r\n]*/.exec(beforeEnv.body.trimStart());
-  const sampleBody = `\n${h1Match ? h1Match[0] : 'body'}\n`;
+  const needsBodyTitle = !headHasExplicitTitle(beforeEnv.head, parseOpts);
+  const beforeSampleBody = needsBodyTitle ? inferBodySampleFromString(beforeEnv.body) : '\nbody\n';
+  const afterSampleBody = needsBodyTitle ? await inferBodySampleFromStream(engine, content) : '\nbody\n';
   const spliced = preserveMatchedFileFrontmatterResult(
-    `${beforeEnv.head}${applyEol(sampleBody, beforeEnv.eol)}`,
-    `${contentEnv.head}${sampleBody}`,
+    `${beforeEnv.head}${applyEol(beforeSampleBody, beforeEnv.eol)}`,
+    `${contentEnv.head}${afterSampleBody}`,
     filePath,
     parseOpts,
     stored,
@@ -771,8 +813,103 @@ export async function preserveStreamedFileFrontmatter(
 const FRONTMATTER_SPLICE_REFUSED_SUGGESTION = 'Edit the frontmatter in the canonical file directly and sync, or keep this write body-only so the raw frontmatter stays untouched.';
 const FRONTMATTER_OVER_CAP_SUGGESTION = `Trim the page or convert its line endings directly so the preserved file stays at or under ${PUSH_SCAN_MAX_FILE_BYTES} bytes, then retry.`;
 
+const BODY_TITLE_LINE_MAX_CHARS = 8192;
+
+function headHasExplicitTitle(head: string, parseOpts?: ParseOpts): boolean {
+  try {
+    return coerceFrontmatterString(parseMarkdownHead(head, parseOpts).frontmatter.title).trim().length > 0;
+  } catch { // silent-read-ok: unparseable frontmatter head has no explicit title, so scan body conservatively
+    return false;
+  }
+}
+
+function createBodyTitleScanner() {
+  let openFence: string | null = null;
+  let embedState: 'init' | 'in' | 'done' = 'init';
+  let embeddedTitleLine: string | null = null;
+  let h1Line: string | null = null;
+  const feedLine = (raw: string): boolean => {
+    const clean = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    if (embedState === 'init') {
+      if (/^[ \t]*$/.test(clean)) {
+        // Leading whitespace before optional embedded frontmatter fence.
+      } else if (/^---[ \t]*$/.test(clean)) {
+        embedState = 'in';
+      } else {
+        embedState = 'done';
+      }
+    } else if (embedState === 'in') {
+      if (/^---[ \t]*$/.test(clean)) {
+        embedState = 'done';
+      } else if (embeddedTitleLine === null && embeddedTitleLineValue(clean) !== null) {
+        embeddedTitleLine = clean.slice(0, BODY_TITLE_LINE_MAX_CHARS);
+      }
+    }
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(clean);
+    if (openFence !== null) {
+      if (fenceMatch && fenceMatch[1]![0] === openFence[0] && fenceMatch[1]!.length >= openFence.length && /^[ \t]*$/.test(fenceMatch[2]!)) {
+        openFence = null;
+      }
+      return false;
+    }
+    if (fenceMatch && (fenceMatch[1]![0] !== '`' || !fenceMatch[2]!.includes('`')) && !/[\r\u2028\u2029]/.test(fenceMatch[2]!)) {
+      openFence = fenceMatch[1]!;
+      return false;
+    }
+    if (h1TitleLineValue(raw) !== null) {
+      h1Line = clean.slice(0, BODY_TITLE_LINE_MAX_CHARS);
+      return true;
+    }
+    return false;
+  };
+  const finish = (): string => {
+    if (h1Line !== null) return `\n${h1Line}\n`;
+    if (embedState === 'done' && embeddedTitleLine !== null) return `\n---\n${embeddedTitleLine}\n---\n`;
+    return '\nbody\n';
+  };
+  return { feedLine, finish };
+}
+
+function inferBodySampleFromString(body: string): string {
+  const scanner = createBodyTitleScanner();
+  for (const line of body.split('\n')) {
+    if (scanner.feedLine(line)) break;
+  }
+  return scanner.finish();
+}
+
+async function inferBodySampleFromStream(engine: BrainEngine, content: StreamedFileContent): Promise<string> {
+  const scanner = createBodyTitleScanner();
+  const decoder = new TextDecoder('utf-8');
+  let first = true;
+  let carry = '';
+  for await (const chunk of content.pieces(engine)) {
+    if (first) {
+      first = false;
+      continue;
+    }
+    const text = typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+    let start = 0;
+    for (;;) {
+      const nl = text.indexOf('\n', start);
+      if (nl === -1) {
+        carry += text.slice(start);
+        if (carry.length > BODY_TITLE_LINE_MAX_CHARS) carry = carry.slice(0, BODY_TITLE_LINE_MAX_CHARS);
+        break;
+      }
+      const line = carry + text.slice(start, nl);
+      carry = '';
+      if (scanner.feedLine(line)) return scanner.finish();
+      start = nl + 1;
+    }
+  }
+  const tail = carry + decoder.decode();
+  if (tail.length > 0) scanner.feedLine(tail);
+  return scanner.finish();
+}
+
 /** Finalize a matched canonical file target: splice raw YAML/EOL on strings and streams, or refuse on unspliceable/over-cap valid YAML. */
-function preservePrefixFileFrontmatterResult(
+export function preservePrefixFileFrontmatterResult(
   before: { length: number; subarray(start?: number, end?: number): Uint8Array },
   content: string,
   filePath: string,
@@ -784,11 +921,12 @@ function preservePrefixFileFrontmatterResult(
   if (!beforeEnv) return { kind: 'no_frontmatter' };
   const contentEnv = parseFrontmatterEnvelope(content);
   if (!contentEnv) return { kind: 'no_frontmatter' };
-  const h1Match = /^#[ \t]+[^\r\n]*/.exec(beforeEnv.body.trimStart());
-  const sampleBody = `\n${h1Match ? h1Match[0] : 'body'}\n`;
+  const needsBodyTitle = !headHasExplicitTitle(beforeEnv.head, parseOpts);
+  const beforeSampleBody = needsBodyTitle ? inferBodySampleFromString(beforeEnv.body) : '\nbody\n';
+  const afterSampleBody = needsBodyTitle ? inferBodySampleFromString(contentEnv.body) : '\nbody\n';
   const spliced = preserveMatchedFileFrontmatterResult(
-    `${beforeEnv.head}${applyEol(sampleBody, beforeEnv.eol)}`,
-    `${contentEnv.head}${sampleBody}`,
+    `${beforeEnv.head}${applyEol(beforeSampleBody, beforeEnv.eol)}`,
+    `${contentEnv.head}${afterSampleBody}`,
     filePath,
     parseOpts,
     stored,

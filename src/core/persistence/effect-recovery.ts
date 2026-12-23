@@ -13,7 +13,7 @@ import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import type { JournalLimits } from './model.ts';
 import { journalLimitKey, readJournalLimits } from './limits.ts';
-import { lockCounters } from './journal.ts';
+import { assertRawFrontmatterUnverifiedConsumers, lockCounters } from './journal.ts';
 import { digest, sha256 } from './digest.ts';
 import { getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
 import { withFilesystemPublication } from './filesystem-guard.ts';
@@ -23,7 +23,7 @@ import { tryAcquirePublicationCapacity } from './pool-capacity.ts';
 import { assertRecoveryStagingAbsent, cleanupRecoveryStaging, discardStreamingStage, publishStreamedStage, recoveryStagingFile, upgradeRecoveryStaging } from './staging.ts';
 import { existsAt, readFileHeadPrefix, stageStreamedContent, streamingStagePath, type StreamedFileContent } from './large-file.ts';
 import { unreadPageFile } from './page-prepare.ts';
-import { preserveStreamedFileFrontmatter } from './frontmatter-splice.ts';
+import { isCanonicalJsonbFileHead, preserveStreamedFileFrontmatter } from './frontmatter-splice.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { advanceEffectCursor } from './effect-journal.ts';
 import { faultPoint } from './fault-points.ts';
@@ -68,7 +68,7 @@ async function lockedEffect(tx: BrainEngine, effect: PersistenceEffect): Promise
 }
 
 export async function reserveEffectRecovery(engine: BrainEngine, effect: PersistenceEffect, record: EffectRecovery,
-  bytes: number, hostId: string, overrides?: Partial<JournalLimits>): Promise<void> {
+  bytes: number, hostId: string, overrides?: Partial<JournalLimits>, opts?: { unverifiedRawFrontmatter?: boolean }): Promise<void> {
   const limits = await readJournalLimits(engine, overrides);
   if (!effect.worktree_id) throw opError('owner_unavailable', 'Physical mirror recovery requires a worktree.',
     `This ${effect.kind} effect of source ${effect.source_id} has no canonical worktree, so there is no file to mirror and nothing was reserved; the withdrawal remains committed. Inspect the source's owner binding.`,
@@ -83,6 +83,23 @@ export async function reserveEffectRecovery(engine: BrainEngine, effect: Persist
     await guardEffectSource(tx, effect, hostId);
     const counters = await lockCounters(tx, ['brain', `worktree:${effect.worktree_id}`]);
     const current = await lockedEffect(tx, effect);
+    if (opts?.unverifiedRawFrontmatter) {
+      await assertRawFrontmatterUnverifiedConsumers(tx, effect.worktree_id!, effect.source_id);
+      const siblings = await tx.executeRaw<{ id: string; state: string; execution_token: string | null; data: PersistenceEffect['data'] }>(
+        `SELECT id::text AS id, state, execution_token::text AS execution_token, data FROM persistence_effects WHERE request_id=$1::uuid AND kind='git' FOR UPDATE`,
+        [effect.request_id],
+      );
+      for (const sib of siblings) {
+        if (sib.state === 'running' && sib.execution_token !== null) {
+          throw opError('writer_not_quiesced', 'A sibling Git effect is claimed by another worker while upgrading it for unverified raw frontmatter.',
+            'Wait for the active Git effect attempt to finish or stop older workers, then retry.', { detail: 'sibling_git_effect_running' });
+        }
+        const nextVersion = sib.data.targets !== undefined || sib.data.version === 2 || sib.data.version === 4 ? 4 : 3;
+        const unverifiedSlugs = [...new Set([...(Array.isArray(sib.data.unverified_slugs) ? sib.data.unverified_slugs : []), record.slug])];
+        const nextData = { ...sib.data, version: nextVersion, unverified_raw_frontmatter: true, unverified_slugs: unverifiedSlugs };
+        await tx.executeRaw('UPDATE persistence_effects SET data=$2::text::jsonb,updated_at=now() WHERE id=$1', [sib.id, JSON.stringify(nextData)]);
+      }
+    }
     if (current.recovery) {
       assertRecoveryVersion('persistence_effects', current.recovery, current.source_id);
       if (digest(current.recovery) !== digest(record)) throw opError('recovery_required', 'The prior mirror publication must be reconciled first.',
@@ -190,8 +207,8 @@ async function stageStreamedMirror(engine: BrainEngine, effect: PersistenceEffec
       const snapshot = await engine.readPageSnapshot(record.slug, { sourceId: effect.source_id, includeDeleted: true });
       if (!snapshot || snapshot.page.id !== record.pageId || snapshot.revision !== record.revision) return;
       const raw = await unreadPageFile(engine, snapshot, between);
-      const headPrefix = readFileHeadPrefix(record.path);
-      const preserved = headPrefix
+      const headPrefix = raw.hash !== stage.hash ? readFileHeadPrefix(record.path) : null;
+      const preserved = headPrefix && !isCanonicalJsonbFileHead(headPrefix, snapshot.page.slug)
         ? await preserveStreamedFileFrontmatter(engine, headPrefix, raw, snapshot.page.slug, undefined, snapshot.page)
         : null;
       file = preserved?.kind === 'preserved' && preserved.content.hash === stage.hash ? preserved.content : raw;

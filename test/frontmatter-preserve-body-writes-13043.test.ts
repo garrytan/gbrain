@@ -38,6 +38,9 @@ import { pageBodySegmentedError } from '../src/core/page-body/page-shape.ts';
 import { scanText } from '../src/core/secret-scan.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { _resetWriteThroughCacheForTest, writePageThrough } from '../src/core/write-through.ts';
+import { recordFactWithdrawal } from '../src/core/facts/withdrawal.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
+import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
@@ -1538,4 +1541,229 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
       rmSync(tmp, { recursive: true, force: true });
     }
   }, 180_000);
+
+  test('mixed-version #8896 withdrawal gate refuses pre-upgrade consumers and upgrades sibling Git effects to version 4 on purge_fact and withdrawal', () => managedBrain(async ({ engine, ctx, root }) => {
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    const purgePath = join(root, 'notes/purge-mv.md');
+    const cleanPath = join(root, 'notes/purge-clean.md');
+    const withdrawPath = join(root, 'notes/withdraw-mv.md');
+    expect(await call(ctx, 'remember', { entity: 'notes/purge-mv', fact: 'Secret purge code 4411', provenance: 'test', visibility: 'world' })).toMatchObject({ state: 'committed', status: 'inserted' });
+    expect(await call(ctx, 'remember', { entity: 'notes/purge-clean', fact: 'Clean purge code 5522', provenance: 'test', visibility: 'world' })).toMatchObject({ state: 'committed', status: 'inserted' });
+    expect(await call(ctx, 'remember', { entity: 'notes/withdraw-mv', fact: 'Withdrawn fact code 6633', provenance: 'test', visibility: 'world' })).toMatchObject({ state: 'committed', status: 'inserted' });
+    await settleManagedGitEffects(engine);
+
+    // Inject uncommitted YAML comments on purge-mv and withdraw-mv; keep purge-clean committed.
+    const purgeUncommitted = readFileSync(purgePath, 'utf8').replace('# keep: purge mv', '# keep: purge mv\n# uncommitted purge comment');
+    writeFileSync(purgePath, purgeUncommitted);
+    const withdrawUncommitted = readFileSync(withdrawPath, 'utf8').replace('# keep: withdraw mv', '# keep: withdraw mv\n# uncommitted withdraw comment');
+    writeFileSync(withdrawPath, withdrawUncommitted);
+    expect(readFileSync(cleanPath, 'utf8')).toContain('# keep: purge clean');
+
+    const binding = (await getWorktreeBinding(engine, 'default'))!;
+    const [wt] = await engine.executeRaw<{ owner_host_id: string }>('SELECT owner_host_id::text AS owner_host_id FROM persistence_worktrees WHERE id=$1::uuid', [binding.worktree_id]);
+    await engine.executeRaw(
+      `INSERT INTO persistence_consumers(host_id,pid,nonce,kind,mode,host_json_path,persistence_home,version,segment_reader,capabilities)
+       VALUES($1::uuid,434343,'old-withdrawal-consumer','serve','full','/tmp/host.json','/tmp/p','0.60.880.0',true,ARRAY['head_pin_1']::text[])`,
+      [wt!.owner_host_id],
+    );
+
+    // 1. purge_fact on uncommitted raw frontmatter: mirror must refuse under old consumer without writing disk or recording published_files.
+    const [purgeFact] = await engine.executeRaw<{ id: number }>(
+      `SELECT id FROM facts WHERE source_id='default' AND fact='Secret purge code 4411' AND expired_at IS NULL ORDER BY id LIMIT 1`,
+    );
+    const dry = await call(ctx, 'purge_fact', { id: Number(purgeFact!.id), dry_run: true }) as { confirm_token: string; expected_revision: string };
+    const purgeReqId = randomUUID();
+    expect(await call(ctx, 'purge_fact', { id: Number(purgeFact!.id), confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: purgeReqId })).toMatchObject({ state: 'committed' });
+    const [purgeRow] = await engine.executeRaw<{ id: string }>('SELECT id::text AS id FROM persistence_requests WHERE request_id=$1', [purgeReqId]);
+    expect(purgeRow).toBeDefined();
+    let mirrorBlocked: { state: string; attempts: number; error_code: string | null; published: unknown } | undefined;
+    for (let i = 0; i < 40; i++) {
+      await runPersistenceEffects(engine, ctx.config, { hostId: localHostId(), limit: 20 });
+      [mirrorBlocked] = await engine.executeRaw<{ state: string; attempts: number; error_code: string | null; published: unknown }>(
+        `SELECT state, attempts, error_code, data->'published_files' AS published FROM persistence_effects WHERE request_id=$1::uuid AND kind='withdrawal-mirror'`,
+        [purgeRow!.id],
+      );
+      if (mirrorBlocked?.state === 'queued' && mirrorBlocked.error_code === 'writer_not_quiesced') break;
+      await Bun.sleep(50);
+    }
+    expect(readFileSync(purgePath, 'utf8')).toBe(purgeUncommitted);
+    expect(mirrorBlocked).toMatchObject({ state: 'queued', error_code: 'writer_not_quiesced', published: null });
+    expect(mirrorBlocked?.published).toBeNull();
+
+    // 2. Upgrade consumer capability; mirror now upgrades sibling git effect to version 4 + unverified_slugs BEFORE publishing disk.
+    await engine.executeRaw(
+      `UPDATE persistence_consumers SET capabilities=ARRAY['head_pin_1','raw_frontmatter_unverified_1']::text[] WHERE host_id=$1::uuid AND nonce='old-withdrawal-consumer'`,
+      [wt!.owner_host_id],
+    );
+    await engine.transaction(async tx => {
+      await declarePersistenceProtocol(tx);
+      await tx.executeRaw(`UPDATE persistence_effects SET next_attempt_at=now()-interval '1 second' WHERE request_id=$1::uuid`, [purgeRow!.id]);
+    });
+    // Settle mirror + git: mirror upgrades sibling git effect to version 4 + unverified_slugs before publishing disk, then new worker commits unverified.
+    await settleManagedGitEffects(engine);
+    const [gitUpgraded] = await engine.executeRaw<{ version: string | null; unverified: string | null; slugs: string[] | null }>(
+      `SELECT data->>'version' AS version, data->>'unverified_raw_frontmatter' AS unverified, data->'unverified_slugs' AS slugs FROM persistence_effects WHERE request_id=$1::uuid AND kind='git'`,
+      [purgeRow!.id],
+    );
+    expect(gitUpgraded?.version).toBe('4');
+    expect(gitUpgraded?.unverified).toBe('true');
+    expect(gitUpgraded?.slugs).toEqual(['notes/purge-mv']);
+    const purgeAfter = readFileSync(purgePath, 'utf8');
+    expect(purgeAfter).not.toContain('Secret purge code 4411');
+    expect(purgeAfter).toContain('# keep: purge mv\n');
+    expect(purgeAfter).toContain('# uncommitted purge comment\n');
+    expect(purgeAfter).toContain('zip: 02134\n');
+    resetLedgerCacheForTests();
+    const isCommit = (r: LedgerRecord): r is Extract<LedgerRecord, { e: 'commit' }> => r.e === 'commit';
+    const purgeCommit = git(root, 'log', '-n', '1', '--format=%H', '--', 'notes/purge-mv.md').trim();
+    const purgeLedger = readLedger(join(root, '.git')).find((r): r is Extract<LedgerRecord, { e: 'commit' }> => isCommit(r) && r.sha === purgeCommit);
+    expect(purgeLedger).toBeDefined();
+    expect(purgeLedger?.verified).toBeUndefined();
+
+    // 3. Committed raw frontmatter purge_fact keeps sibling git effect at version 2 and commits verified:true.
+    const [cleanFact] = await engine.executeRaw<{ id: number }>(
+      `SELECT id FROM facts WHERE source_id='default' AND fact='Clean purge code 5522' AND expired_at IS NULL ORDER BY id LIMIT 1`,
+    );
+    const cleanDry = await call(ctx, 'purge_fact', { id: Number(cleanFact!.id), dry_run: true }) as { confirm_token: string; expected_revision: string };
+    const cleanReqId = randomUUID();
+    expect(await call(ctx, 'purge_fact', { id: Number(cleanFact!.id), confirm: cleanDry.confirm_token, expected_revision: cleanDry.expected_revision, request_id: cleanReqId })).toMatchObject({ state: 'committed' });
+    const [cleanRow] = await engine.executeRaw<{ id: string }>('SELECT id::text AS id FROM persistence_requests WHERE request_id=$1', [cleanReqId]);
+    await settleManagedGitEffects(engine);
+    const [cleanGit] = await engine.executeRaw<{ version: string | null }>(
+      `SELECT data->>'version' AS version FROM persistence_effects WHERE request_id=$1::uuid AND kind='git'`,
+      [cleanRow!.id],
+    );
+    expect(cleanGit?.version).toBe('2');
+    resetLedgerCacheForTests();
+    const cleanCommit = git(root, 'log', '-n', '1', '--format=%H', '--', 'notes/purge-clean.md').trim();
+    const cleanLedger = readLedger(join(root, '.git')).find((r): r is Extract<LedgerRecord, { e: 'commit' }> => isCommit(r) && r.sha === cleanCommit);
+    expect(cleanLedger?.verified).toBe(true);
+
+    // 4. recordFactWithdrawal (withdrawal.ts version 2 path) also upgrades its sibling git effect to version 4 on uncommitted raw frontmatter.
+    const [withdrawFact] = await engine.executeRaw<{ id: number }>(
+      `SELECT id FROM facts WHERE source_id='default' AND fact='Withdrawn fact code 6633' AND expired_at IS NULL ORDER BY id LIMIT 1`,
+    );
+    const withdrawReqId = randomUUID();
+    await engine.transaction(async tx => {
+      await declarePersistenceProtocol(tx);
+      await tx.executeRaw(
+        `INSERT INTO persistence_requests(id,request_id,operation,source_id,source_incarnation,slug,worktree_id,state,principal_kind,principal_id,digest,intent,authority,intent_bytes,terminal_reservation)
+         SELECT $1::uuid,$1::uuid,'forget',s.id,s.incarnation,'notes/withdraw-mv',$2::uuid,'committed','local_cli','test','withdraw-mv-digest','{}'::jsonb,'{"remote":false}'::jsonb,2,0
+         FROM sources s WHERE s.id='default'`,
+        [withdrawReqId, binding.worktree_id],
+      );
+      await withCoordinatedWrite(tx, ['default'], async () => {
+        await recordFactWithdrawal(tx, Number(withdrawFact!.id), 'default', false, { requestId: withdrawReqId });
+      }, { requestId: withdrawReqId, principal: { kind: 'local_cli', id: 'test' } });
+    });
+    await settleManagedGitEffects(engine);
+    const [withdrawGit] = await engine.executeRaw<{ version: string | null; slugs: string[] | null }>(
+      `SELECT data->>'version' AS version, data->'unverified_slugs' AS slugs FROM persistence_effects WHERE request_id=$1::uuid AND kind='git'`,
+      [withdrawReqId],
+    );
+    expect(withdrawGit?.version).toBe('4');
+    expect(withdrawGit?.slugs).toEqual(['notes/withdraw-mv']);
+    resetLedgerCacheForTests();
+    const withdrawCommit = git(root, 'log', '-n', '1', '--format=%H', '--', 'notes/withdraw-mv.md').trim();
+    const withdrawLedger = readLedger(join(root, '.git')).find((r): r is Extract<LedgerRecord, { e: 'commit' }> => isCommit(r) && r.sha === withdrawCommit);
+    expect(withdrawLedger).toBeDefined();
+    expect(withdrawLedger?.verified).toBeUndefined();
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      for (const [name, comment, title] of [
+        ['notes/purge-mv.md', '# keep: purge mv', 'Purge MV'],
+        ['notes/purge-clean.md', '# keep: purge clean', 'Purge Clean'],
+        ['notes/withdraw-mv.md', '# keep: withdraw mv', 'Withdraw MV'],
+      ]) {
+        writeFileSync(join(root, name), ['---', comment, `title: ${title}`, 'type: note', 'zip: 02134', '---', '', 'Seed body.', ''].join('\n'));
+      }
+      durableGitRepo(root, ['notes/purge-mv.md', 'notes/purge-clean.md', 'notes/withdraw-mv.md']);
+    },
+  }), 180_000);
+
+  test('strict canonical Git crash recovery replays preserved streamed segmented add_tag and append_page cleanly', () => managedBrain(async ({ engine, ctx, root }) => {
+    await engine.executeRaw(`UPDATE sources SET config = COALESCE(config, '{}'::jsonb) || '{"canonical":"git"}'::jsonb WHERE id='default'`);
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    const segPath = join(root, 'notes/seg-strict.md');
+    expect((await engine.getPage('notes/seg-strict', { sourceId: 'default' }))?.body_storage).toBe('segmented');
+
+    // 1. Segmented add_tag crashes after strict Git door commit and replays cleanly against the preserved streamed commit.
+    const tagReqId = randomUUID();
+    let tagCrashHead = '';
+    installFaultHook(async (point, detail) => {
+      if (point === 'publication:before_commit' && detail.requestId === tagReqId && !tagCrashHead) {
+        tagCrashHead = git(root, 'rev-parse', 'HEAD').trim();
+        throw Object.assign(new Error('simulated crash after strict segmented tag door commit'), { code: 'CONNECTION_CLOSED' });
+      }
+    });
+    try {
+      expect(await call(ctx, 'add_tag', { slug: 'notes/seg-strict', tag: 'urgent', request_id: tagReqId })).toMatchObject({ state: 'committed' });
+    } finally { installFaultHook(undefined); }
+    expect(tagCrashHead).not.toBe('');
+    expect(git(root, 'rev-parse', 'HEAD').trim()).toBe(tagCrashHead);
+    expect(await engine.getTags('notes/seg-strict', { sourceId: 'default' })).toContain('urgent');
+    const afterTag = readFileSync(segPath, 'utf8');
+    expect(afterTag).toContain('# keep strict segmented comment\r\n');
+    expect(afterTag).toContain('zip: 02134\r\n');
+    expect(afterTag).toContain('version: 1.10\r\n');
+    expect(afterTag).not.toMatch(/(?<!\r)\n/);
+
+    // 2. Segmented append_page crashes after strict Git door commit and replays cleanly against the preserved streamed commit.
+    const appendReqId = randomUUID();
+    let appendCrashHead = '';
+    installFaultHook(async (point, detail) => {
+      if (point === 'publication:before_commit' && detail.requestId === appendReqId && !appendCrashHead) {
+        appendCrashHead = git(root, 'rev-parse', 'HEAD').trim();
+        throw Object.assign(new Error('simulated crash after strict segmented append door commit'), { code: 'CONNECTION_CLOSED' });
+      }
+    });
+    try {
+      expect(await call(ctx, 'append_page', { slug: 'notes/seg-strict', text: 'Strict segmented appended line.', request_id: appendReqId })).toMatchObject({ receipt: { state: 'committed' } });
+    } finally { installFaultHook(undefined); }
+    expect(appendCrashHead).not.toBe('');
+    expect(git(root, 'rev-parse', 'HEAD').trim()).toBe(appendCrashHead);
+    const afterAppend = readFileSync(segPath, 'utf8');
+    expect(afterAppend).toContain('# keep strict segmented comment\r\n');
+    expect(afterAppend).toContain('zip: 02134\r\n');
+    expect(afterAppend).toContain('Strict segmented appended line.\r\n');
+    expect(afterAppend).not.toMatch(/(?<!\r)\n/);
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      const head = ['---', '# keep strict segmented comment', 'title: Seg Strict', 'type: note', 'zip: 02134', 'version: 1.10', '---', ''].join('\r\n');
+      const body = ('Strict segmented payload line crossing one megabyte cleanly.\r\n').repeat(19_000);
+      writeFileSync(join(root, 'notes/seg-strict.md'), head + body);
+      durableGitRepo(root, ['notes/seg-strict.md']);
+    },
+  }), 180_000);
+
+  test('streamed append_page on title-less comment-only segmented page preserves stored filename title when appending an H1', () => managedBrain(async ({ engine, ctx, root }) => {
+    expect((await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true })).status).toBe('first_sync');
+    const logPath = join(root, 'notes/reading-log.md');
+    const initialPage = await engine.getPage('notes/reading-log', { sourceId: 'default' });
+    expect(initialPage?.body_storage).toBe('segmented');
+    expect(initialPage?.title).toBe('Reading Log');
+
+    expect(await call(ctx, 'append_page', { slug: 'notes/reading-log', text: '\n# Later heading\nAppended reading notes.' })).toMatchObject({ receipt: { state: 'committed' } });
+    const after = readFileSync(logPath, 'utf8');
+    expect(after).toContain('# keep reading log comment\n');
+    expect(after).toContain('title: Reading Log\n');
+    expect(after).toContain('# Later heading\n');
+    expect(parseMarkdown(after, 'notes/reading-log').title).toBe('Reading Log');
+    // Subsequent targeted write sees zero drift.
+    expect(await call(ctx, 'add_tag', { slug: 'notes/reading-log', tag: 'books' })).toMatchObject({ state: 'committed' });
+    expect(readFileSync(logPath, 'utf8')).toContain('# keep reading log comment\n');
+  }, {
+    ...brainOpts(),
+    setup: ({ root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      const head = '---\n# keep reading log comment\n---\n\n';
+      const body = ('Reading log body line without any H1 heading crossing one megabyte.\n').repeat(18_000);
+      writeFileSync(join(root, 'notes/reading-log.md'), head + body);
+      durableGitRepo(root, ['notes/reading-log.md']);
+    },
+  }), 180_000);
 });

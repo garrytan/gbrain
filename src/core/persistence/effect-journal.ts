@@ -606,7 +606,7 @@ export async function findOldestUnresolvedGitEffectPin(
          e.data->>'relative_path' = $4
          OR (
            NOT (e.data ? 'deleted_target')
-           AND COALESCE(e.data->>'version', '') <> '2'
+           AND COALESCE(e.data->>'version', '') NOT IN ('2', '4')
            AND (r.slug = $5 OR ($6::int IS NOT NULL AND r.page_id = $6::int))
          )
          OR (
@@ -625,7 +625,7 @@ export async function findOldestUnresolvedGitEffectPin(
              AND NOT ${deletedTargetLiveSql}
            )
          )
-         OR (e.data->>'version' = '2' AND (
+         OR (e.data->>'version' IN ('2', '4') AND (
            NOT (e.data ? 'targets') OR jsonb_typeof(e.data->'targets') IS DISTINCT FROM 'array'
            OR e.data->'targets' @> jsonb_build_array(jsonb_build_object('slug', $5))
            OR ($6::int IS NOT NULL AND e.data->'targets' @> jsonb_build_array(jsonb_build_object('page_id', $6::int)))
@@ -636,7 +636,7 @@ export async function findOldestUnresolvedGitEffectPin(
   );
   if (!rows.length) return { status: 'none' };
   const data = rows[0]!.data;
-  if (data.version === 2) {
+  if (data.version === 2 || data.version === 4) {
     const dt = data.deleted_target;
     const dtKey = dt ? (dt.slug ?? dt.relative_path) : undefined;
     const dtRetrying = dtKey !== undefined && Array.isArray(data.retry_slugs) && data.retry_slugs.includes(dtKey);
