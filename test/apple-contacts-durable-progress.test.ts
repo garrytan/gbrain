@@ -761,7 +761,7 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     const { id, run } = await syncedSource(2);
     stub.upsert('c-odile', worker('odile'));
     await run();
-    stub.upsert('c-odile', { ...worker('odile'), organization: null });
+    stub.upsert('c-odile', { ...worker('odile'), organization: '' });
     await run();
     expect(await factsOf(id)).toEqual(FACTS.slice(1));
     stub.upsert('c-odile', worker('odile'));
@@ -936,7 +936,7 @@ for (const backend of testBackends()) describe(`apple-contacts durable progress 
     await run();
     await person(quin, contact.emails[0]!.value);
     if (changed) stub.upsert('c-shared', { ...contact, nickname: 'Shared' });
-    let onPage: string[] | null = null, reading = false;
+    let onPage = null as string[] | null, reading = false;
     // On the engine itself: a save can also run in the write loop an earlier test's engine started.
     const executeRaw = engine.executeRaw;
     engine.executeRaw = async function (this: BrainEngine, sql: string, params?: unknown[], ...rest: unknown[]) {
