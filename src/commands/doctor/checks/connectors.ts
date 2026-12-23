@@ -20,7 +20,7 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
 import type { Action } from '../../../core/agent-output.ts';
 import { doctorVerify } from '../check-fix.ts';
-import { fullSyncArgv, readFailedLedger } from '../../../core/connectors/failed-ledger.ts';
+import { fullSyncArgv, readFailedLedger, toolResultsNote } from '../../../core/connectors/failed-ledger.ts';
 import { getConnectorProvider } from '../../../core/connectors/registry.ts';
 import { connectorProviderNames } from '../../../core/connectors/registry.ts';
 import { loadCredential } from '../../../core/connectors/credentials.ts';
@@ -56,10 +56,12 @@ export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check>
 
     const failed = Object.values(await readFailedLedger(engine, provider, sourceId));
     if (failed.length > 0) {
+      const toolResults = toolResultsNote(failed);
       const needsFull = getConnectorProvider(provider)?.routesByOrg ? failed.filter((e) => !e.orgId).length : 0;
       problems.push(
         `${provider}: ${failed.length} unresolved conversation(s) — archive incomplete; sync retries them automatically ` +
           `(\`gbrain connectors status ${provider} --json\` lists them)` +
+          (toolResults ? `; ${toolResults}` : '') +
           (needsFull ? `; ${needsFull} need one full re-sync: ask the user, then run \`${fullSyncArgv(provider, sourceId).join(' ')}\`` : ''),
       );
       if (needsFull && !fix) {

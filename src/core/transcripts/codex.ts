@@ -34,6 +34,8 @@ import type {
   TranscriptMessage,
 } from './types.ts';
 import { TRANSCRIPT_JSONL_HARD_CAP, utcTimestamp } from './types.ts';
+import { LibraryMarkTracker } from '../libraries/session-mark.ts';
+import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
 /**
  * Head window kept when a rollout exceeds the parse budget. Only needs to
@@ -290,9 +292,13 @@ export const codexAdapter: TranscriptAdapter = {
   async *parse(path: string, opts: ParseSessionsOpts = {}): AsyncGenerator<ParsedSession, FileDiagnostics> {
     const budget = Math.max(1, Math.floor(opts.maxBytes ?? TRANSCRIPT_JSONL_HARD_CAP));
     const size = statSync(path).size;
+    const library = new LibraryMarkTracker();
     let raw: string;
     let bytesRead: number;
     let truncated = false;
+    let headLines = -1;
+    let skippedFrom = 0;
+    let skippedTo = 0;
     if (size <= budget) {
       raw = readFileSync(path, 'utf8');
       bytesRead = size;
@@ -321,7 +327,11 @@ export const codexAdapter: TranscriptAdapter = {
         const tn = readSync(fd, tbuf, 0, tail, size - tail);
         // The join is a line boundary neither side owns; both partials fail
         // JSON.parse and land in skippedLines, which is the honest accounting.
-        raw = hbuf.subarray(0, hn).toString('utf8') + '\n' + tbuf.subarray(0, tn).toString('utf8');
+        const headText = hbuf.subarray(0, hn).toString('utf8');
+        headLines = headText.split('\n').length;
+        skippedFrom = hbuf.subarray(0, hn).lastIndexOf(0x0a) + 1; // re-read the line the head window cut
+        skippedTo = size - tail;
+        raw = headText + '\n' + tbuf.subarray(0, tn).toString('utf8');
         bytesRead = hn + tn;
       } finally {
         closeSync(fd);
@@ -337,7 +347,8 @@ export const codexAdapter: TranscriptAdapter = {
     const messages: TranscriptMessage[] = [];
     let rawMeta: Record<string, unknown> | undefined;
 
-    for (const line of raw.split('\n')) {
+    for (const [i, line] of raw.split('\n').entries()) {
+      if (i === headLines) observeSkippedRange(path, skippedFrom, skippedTo, library);
       const t = line.trim();
       if (!t) continue;
       let entry: unknown;
@@ -347,6 +358,7 @@ export const codexAdapter: TranscriptAdapter = {
         skippedLines++;
         continue;
       }
+      library.observe(entry);
       const mapped = mapCodexLine(entry);
       if (mapped.kind === 'session') {
         // #4981: first header wins — a child rollout carries its inherited parent
@@ -380,7 +392,7 @@ export const codexAdapter: TranscriptAdapter = {
       }
       if (mapped.kind === 'user' && isRepeatedCodexUserTurn(messages.at(-1), mapped.message.text)) continue;
       if (mapped.kind === 'user' || mapped.kind === 'assistant') {
-        messages.push(mapped.message);
+        messages.push(library.keep(mapped.message));
         continue;
       }
       // tool_call / boundary / skip: the ARCHIVE records conversation text
