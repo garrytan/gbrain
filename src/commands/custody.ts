@@ -239,10 +239,10 @@ const olderVersions = (older: readonly Older[], source: string, written = false)
 ];
 const HOME_COPY = 'A copy of .gbrain alone opens nothing. A copy of your whole home folder also holds the machine key, so it can open the credentials.';
 
-/** The folders that hold pages. A file for programs may not be in one. */
-async function brainFolders({ deps }: Pick<Run, 'deps'>): Promise<{ known: string[]; notices: Notice[] }> {
+/** The folders that hold pages. A file for programs may not be in one, and `source` is one that is about to be recorded. */
+async function brainFolders({ deps }: Pick<Run, 'deps'>, source: string | null = null): Promise<{ known: string[]; notices: Notice[] }> {
   const { credentials } = storeStatus(custodyDirs()) === 'present' ? readState(custodyDirs()) : { credentials: [] };
-  if (!credentials.some(entry => entry.current.described_path !== null)) return { known: [], notices: [] };
+  if (source === null && !credentials.some(entry => entry.current.described_path !== null)) return { known: [], notices: [] };
   const known = await knownSources(deps.openEngine ?? null);
   return known ? { known, notices: [] } : { known: [], notices: [{ code: 'custody_sources_unknown', message: 'gbrain could not read the list of brain folders just now, so it did not check whether a native file is inside one.' }] };
 }
@@ -388,7 +388,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     readState(custodyDirs());
     const file = from === null ? null : readInputFile(resolve(from), type);
     const bytes = file ? file.bytes : await (run.deps.stdin ?? (() => readStdin(1_048_577)))();
-    const dirs = custodyDirs(), source = parsed.value('source'), folders = await brainFolders(run);
+    const dirs = custodyDirs(), source = parsed.value('source'), folders = await brainFolders(run, source);
     const done = await putCredential(dirs, {
       source, reserved: state => reservedPlaces(dirs, state, folders.known),
       id, type, bytes, file, remote: parsed.value('remote'), filename: parsed.value('filename') ?? (file ? file.path.split('/').at(-1)! : null),
@@ -399,7 +399,7 @@ const HANDLERS: Record<string, (run: Run) => Promise<Reply>> = {
     const state = readState(dirs);
     const record = state.credentials.find(entry => entry.id === id)?.current;
     const entry = record ? summaryOf(state, record, await storageOf(run)) : done.entry;
-    const notices = [...uploaded, ...(record ? await safetyNotices(state, record, await storageOf(run)) : done.notices), ...(imported ? [{ code: 'custody_file_in_source', message: 'That file is inside a folder that gbrain imports as pages, so its text may already be a page in the brain, in the folder\'s Git history and in earlier backups. Encrypting this copy does not change those. Move the file out of the folder, then look for the page with gbrain find.' }] : [])];
+    const notices = [...(source === null ? [] : folders.notices), ...uploaded, ...(record ? await safetyNotices(state, record, await storageOf(run)) : done.notices), ...(imported ? [{ code: 'custody_file_in_source', message: 'That file is inside a folder that gbrain imports as pages, so its text may already be a page in the brain, in the folder\'s Git history and in earlier backups. Encrypting this copy does not change those. Move the file out of the folder, then look for the page with gbrain find.' }] : [])];
     return { result: { ok: true, entry, replaced: done.replaced, recovery_id: done.recovery_id, notices }, text: [`${done.replaced ? 'Replaced' : 'Stored'} ${id} (${entry.size} bytes), encrypted. Recovery key: ${done.recovery_id}.`, ...(file ? ['The source file was not changed. It is still readable as it is.'] : []), ...say(notices)] };
   },
 

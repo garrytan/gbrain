@@ -244,6 +244,7 @@ for (const kind of backends) describe(kind, () => {
 
   test('without a place for that line the request is denied', async () => {
     policy(grant('mcp-stdio', [{ id: 'ready' }]));
+    await local('credentials_list');
     const aside = `${audit}-aside`;
     renameSync(audit, aside); writeFileSync(audit, '');
     try {

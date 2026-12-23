@@ -46,7 +46,7 @@ describe('the policy file', () => {
       [good.replace('sdk:demo', 'mcp-stdio'), 'action_not_allowed', 6], [good.replace('sdk:demo', 'mcp:oauth_client:x'), 'action_not_allowed', 6], [good.replace('metadata, reference', '"*"'), 'wildcard', 6], [good.replace('metadata, reference', ''), 'action_not_allowed', 6], [good.replace('reference', 'release'), 'action_not_allowed', 6],
       [`version: 1\ngrants:\n  - principal: sdk:demo\n    credentials: ['*']\n    actions: [metadata]\n`, 'wildcard', 4], [good.replace('id: one', 'id: "*"'), 'wildcard', 5], [good.replace('id: one', 'id: Canary'), 'bad_credential', 5], [good.replace('secret_file', 'canary'), 'bad_credential', 5],
       [good.replace('~/keys/one', '~canary/keys/one'), 'bad_credential', 5], [good.replace('~/keys/one', '~/keys/../one'), 'bad_credential', 5], [good.replace('~/keys/one', 'keys/one'), 'bad_credential', 5], [good.replace('{ path: ~/keys/one }', '{ path: ~/keys/one, remote: canary }'), 'unknown_field', 5], [good.replace(', source: { path: ~/keys/one }', ''), 'bad_credential', 5],
-      [`${good}    canary: 1\n`, 'unknown_field', 3], [`${good}    expires_at: 2027-01-31\n`, 'bad_expiry', 3], [`${good}    expires_at: 2027-13-31T00:00:00Z\n`, 'bad_expiry', 3], [`${good}    expires_at: 2027-01-31T00:00:00\n`, 'bad_expiry', 3],
+      [`${good}    canary: 1\n`, 'unknown_field', 3], [`${good}    expires_at: 2027-01-31\n`, 'bad_expiry', 3], [`${good}    expires_at: 2027-13-31T00:00:00Z\n`, 'bad_expiry', 3], [`${good}    expires_at: 2027-02-29T00:00:00Z\n`, 'bad_expiry', 3], [`${good}    expires_at: 2027-01-31T00:00:00\n`, 'bad_expiry', 3],
       [`${good}creds_dir: ~/canary\n`, 'other_credentials_folder', 1], [`${good}  - principal: [unclosed\n`, 'bad_yaml', null], [good.replace('version: 1', 'version: 1\nversion: 1'), 'bad_yaml', null], [`x: &a [1]\n${good}`, 'unknown_field', 1],
       [`${good}${GRANT('two', '~/keys/two', 'canary')}`, 'action_not_allowed', 10], [`${good}#${'x'.repeat(1024 * 1024)}`, 'too_large', null],
     ];
@@ -285,6 +285,22 @@ describe('what the owner sees and decides', () => {
     expect((await put(m, 'later', 'not there yet', ['--source', '~/keys/later'])).exit).toBe(0);
     expect((await m.run(['status', 'later'])).json.state).toBe('missing');
     expect(existsSync(join(m.home, 'keys', 'later'))).toBe(false);
+  });
+
+  test('the first credential with a file is checked against the folders of pages like every later one', async () => {
+    const { m } = await ready(), pages = join(m.home, 'pages'), file = join(pages, 'one');
+    mkdirSync(pages, { mode: 0o700 }); writeFileSync(file, VALUE, { mode: 0o600 });
+    writeFileSync(join(m.gbrain, 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(m.gbrain, 'brain') }), { mode: 0o600 });
+    const args = ['--type', 'secret_file', '--stdin', '--source', file];
+    const at = (paths: () => Array<{ local_path: string }>) => ({ ...piped(VALUE), openEngine: async () => ({ executeRaw: async () => paths(), disconnect: async () => {} }) as never });
+    for (const id of ['one', 'two']) {
+      const done = await m.run(['put', id, ...args], at(() => [{ local_path: pages }]));
+      expect([id, done.exit, done.json.reason]).toEqual([id, 2, 'reserved_path']);
+    }
+    expect(m.state().credentials).toEqual([]);
+    const unknown = await m.run(['put', 'one', ...args], at(() => { throw new Error('no answer'); }));
+    expect([unknown.exit, unknown.json.reason]).toEqual([0, undefined]);
+    expect(unknown.json.notices.map((notice: { code: string }) => notice.code)).toContain('custody_sources_unknown');
   });
 
   test('doctor prints a grant that works as it stands', async () => {
