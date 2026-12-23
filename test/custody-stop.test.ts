@@ -59,7 +59,7 @@ const found = (m: Machine): string[] => {
 
 /** Runs the line that gbrain prints for deleting `path`, exactly as it stands. It names nothing outside that path. */
 const followLine = async (m: Machine, path: string): Promise<void> => {
-  const said = await m.text(['status']), line = (said.out + said.err).split('\n').flatMap(row => row.match(/rm (?:-r )?-- .*?(?=\. The encrypted copies stay|\. To stop|$)/g) ?? []).find(item => item.includes(path));
+  const said = await m.text(['status']), line = (said.out + said.err).split('\n').flatMap(row => row.match(/\brm(?:dir)? (?:-r )?-- .*?(?=\. The encrypted copies stay|\. To stop|$)/g) ?? []).find(item => item.includes(path));
   if (!line) throw new Error(`No line deletes ${path}.`);
   expect(line.match(/\/[^\s']+/g)!.every(word => word.startsWith(path) || path.startsWith(`${word}/`))).toBe(true);
   expect(spawnSync('bash', ['-c', `cd / && ${line}`], { encoding: 'utf8' })).toMatchObject({ status: 0, stderr: '' });
@@ -903,6 +903,10 @@ describe('cleaning up never deletes a file that another program put there', () =
       const at = inoOf(other!), before = readFileSync(other!);
       for (const command of [['status'], ['auto-backup', 'off'], ['remove', '--leftover-notices']]) { const text = await m.text(command); expect([how, step, command, (text.out + text.err).includes(other!)]).toEqual([how, step, command, true]); }
       expect([inoOf(other!), readFileSync(other!).equals(before)]).toEqual([at, true]);
+      // The line that deletes never holds the other program's file. It works as soon as that file was moved away, as the text says.
+      const told = await m.text(['status']), line = (told.out + told.err).match(/To delete them: (.*?)\. The encrypted/)![1]!;
+      expect([how, step, line.includes(other!), here.length > 1 === line.includes(mine!)]).toEqual([how, step, false, true]);
+      renameSync(other!, join(m.root, 'moved-away'));
       await followLine(m, folder); await m.run(['auto-backup', 'off']); expect(m.state().readable_pending).toBeNull();
       cleanMachines();
     }

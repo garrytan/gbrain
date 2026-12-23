@@ -578,7 +578,7 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
       if (made?.drop()) try { writeState(dirs, next = { ...next, readable_pending: null }); } catch { /* silent-read-ok: the next command sees that the folder is gone, and ends the record */ }
       left = made && isThere(made.path) ? made.path : null;
       others = left ? made!.others() : [];
-      if (others.length > 0) try { writeState(dirs, next = { ...next, readable_pending: { ...next.readable_pending!, files: next.readable_pending!.files.map(file => others.includes(join(left!, 'files', file.id)) ? { ...file, other: true } : file) } }); } catch { /* silent-read-ok: this answer names them */ }
+      if (others.length > 0) try { writeState(dirs, next = { ...next, readable_pending: { ...next.readable_pending!, files: next.readable_pending!.files.map(file => others.some(other => `${join(left!, 'files', file.id)}/`.startsWith(`${other}/`)) ? { ...file, other: true } : file) } }); } catch { /* silent-read-ok: this answer names them */ }
     };
     let committed = false;
     const restoreAll = (): Promise<void> => withRestoreRecord(dirs, source, input.only, async () => {

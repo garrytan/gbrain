@@ -77,7 +77,7 @@ export function readableNotice(left: ReadableLeft): Notice {
   const message = left.away ? `This gbrain folder is a copy, or its disk cannot show that it is not. Another one may have written these readable files: ${names || shellPath(left.folder)}.${moved} If there is no other, look at them and delete them yourself. To stop naming them, run ${END}. That deletes nothing.`
     : left.files.length === 0 ? `A restore with --write-files stopped before it finished. No readable file of it is left, only its folder ${shellPath(left.folder)}. To delete that: ${folders}`
     : `A restore with --write-files stopped before it finished. These files can be read by any program that runs as you: ${names}. gbrain does not delete them, because it cannot show any more that they are the ones that it wrote.${left.others.length ? ` Another program changed or replaced this, so move it to another folder first: ${left.others.map(shellPath).join(' ')}.` : ''}${moved} Look at each one first, because another program can have changed or replaced it. To delete them: ${own.length ? `rm -- ${own.map(shellPath).join(' ')} && ` : ''}${folders}. The encrypted copies stay.`;
-  return { code: 'custody_restore_partial', message, detail: { folder: left.folder, files: left.files, others: left.others, fix: left.away ? END : null } };
+  return { code: 'custody_restore_partial', message, detail: { folder: left.folder, files: left.files, ...(left.others.length ? { others: left.others } : {}), fix: left.away ? END : null } };
 }
 
 /** The owner ends the notice about files that another copy of this home may have written. They stay where they are. */

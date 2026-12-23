@@ -153,10 +153,9 @@ export const awayFrom = (dirs: Pick<CustodyDirs, 'home'>, stamp: string): Away =
 export const nameAway = (dirs: Pick<CustodyDirs, 'home'>, name: string): Away => awayFrom(dirs, name.slice(-16));
 
 /** Finishes the folder moves of `init --start-over`. Each is skipped when it was already made. Call only under the lock. */
-/** Returns the files of the old store that were neither where they had been nor where they go. */
-export function finishSwitch(dirs: CustodyDirs): string[] {
+export function finishSwitch(dirs: CustodyDirs, detail: Record<string, unknown> = {}): void {
+  if (!existsSync(switchPath(dirs))) return;
   const gone: string[] = [];
-  if (!existsSync(switchPath(dirs))) return gone;
   let record: SwitchRecord;
   try { record = JSON.parse(readFileSync(switchPath(dirs), 'utf8')) as SwitchRecord; } catch { return unusable('malformed', 'The record of an unfinished start-over cannot be read.'); }
   const building = join(dirs.home, record.building);
@@ -177,7 +176,8 @@ export function finishSwitch(dirs: CustodyDirs): string[] {
   }
   unlinkSync(switchPath(dirs));
   flushDirectory(dirs.home);
-  return gone;
+  // Said once, by the command that finishes the switch, because nothing else knows these names.
+  if (gone.length > 0) throw custodyError('custody_storage_error', `The new store is ready, and the old one is in ${shellPath(previous)}. But this was not there any more when the old store was moved: ${gone.map(shellPath).join(' ')}. Another program moved or deleted it at the same time.`, { changed: 'partial', next: 'Look for those files, and put them with the old store. They open only with its keys. Then go on: the next command works as usual.', detail });
 }
 
 /** What an earlier store left behind. Any of it means the store is damaged, never that this home is new. */

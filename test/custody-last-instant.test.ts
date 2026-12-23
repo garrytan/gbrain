@@ -165,10 +165,13 @@ describe('backup --out', () => {
     expect([done.exit, done.json.code, done.json.changed, done.out.includes(file), readFileSync(file, 'utf8'), (await m.run(['status', '--require-protected'])).exit]).toEqual([1, 'custody_storage_error', 'partial', true, THEIRS, 1]);
   });
 
-  test('on a disk that can do neither, a write that fails says that the file is not whole, and after a kill every command names it', async () => {
+  test('on a disk that can do neither, a write that fails says so without a line that deletes what is there, and after a kill every command names it', async () => {
     const { m } = await stored(), out = join(m.root, 'usb', 'b.age'); __setUnnamedForTest(false, false);
     const done = await at(`sync ${out}`, () => { throw Object.assign(new Error('stub'), { code: 'EIO' }); }, () => m.run(['backup', '--out', out]));
-    expect([done.exit, done.json.changed, done.out.includes(`rm -- ${out}`)]).toEqual([1, 'partial', true]);
+    expect([done.exit, done.json.changed, done.out.includes(out), done.out.includes('completely'), done.out.includes('rm --')]).toEqual([1, 'partial', true, true, false]);
+    rmSync(out); let part: Buffer | null = null;
+    const short = await at(`sync ${out}`, () => { part = readFileSync(out).subarray(0, 20); writeFileSync(`${out}.theirs`, part, { mode: 0o600 }); renameSync(`${out}.theirs`, out); }, () => m.run(['backup', '--out', out]));
+    expect([short.exit, short.out.includes(out), short.out.includes('rm --'), readFileSync(out).equals(part!)]).toEqual([1, true, false, true]);
     rmSync(out); __setUnnamedForTest(true);
     expect(kill(m, `sync ${out}`, ['backup', '--out', out], '', {}, ['bare'])).toBe('SIGKILL');
     await says(m, out, 'whole before you rely on it');
@@ -530,6 +533,13 @@ describe('what a change has just put in place', () => {
     expect([done.exit, done.json.changed, done.out.includes(file), (await m.run(['status'])).json.credentials, existsSync(join(m.root, 'elsewhere'))]).toEqual([1, 'partial', true, 0, true]);
   });
 
+  test('it is named too when a later command finishes the switch', async () => {
+    const { m, key } = await stored(), file = join(m.creds, 'one.yaml.age');
+    expect((await at('switch_recorded', () => { throw Object.assign(new Error('stub'), { code: 'EIO' }); }, () => m.run(['init', '--start-over', '--use-existing', '--recovery-key-stdin'], piped(key)))).exit).toBe(1);
+    renameSync(file, join(m.root, 'elsewhere')); const done = await m.run(['auto-backup', 'off']);
+    expect([done.exit, done.json.changed, done.out.includes(file), done.out.includes('custody.old-'), (await m.run(['auto-backup', 'off'])).exit]).toEqual([1, 'partial', true, true, 0]);
+  });
+
   test('a copy that takes the place of a removed file is not called removed', async () => {
     const { m, key } = await stored(), file = join(m.creds, 'one.yaml.age'), bytes = readFileSync(file), args = ['remove', 'one', '--accept-loss'], { hash } = (await m.run(args, owner)).json;
     const done = await at(`moved ${file}`, () => writeFileSync(file, bytes, { mode: 0o600 }), () => m.run([...args, '--apply', '--expect', hash], owner));
@@ -555,6 +565,8 @@ describe('the line that deletes a file', () => {
     const { m, key, folder, apply } = await ready(), file = join(folder, 'files', 'one'), other = join(folder, 'files', 'two');
     const done = await at('exported', () => { theirs(file); }, () => m.run(apply, piped(key)));
     for (const text of [done.out, ...(await Promise.all([m.text(['status']), m.text(['list'])])).map(said => said.out + said.err)]) expect([text.includes(file), text.includes(other), / rm -- [^&]*files\/one/.test(text)]).toEqual([true, true, false]);
+    const b = await ready(), whole = join(b.folder, 'files'), again = await at('exported', () => { renameSync(whole, join(b.m.root, 'away')); mkdirSync(whole); writeFileSync(join(whole, 'one'), THEIRS); }, () => b.m.run(b.apply, piped(b.key)));
+    for (const text of [again.out, ...(await Promise.all([b.m.text(['status']), b.m.text(['list'])])).map(said => said.out + said.err)]) expect([text.includes(whole), / rm -- [^&]*files\/one/.test(text)]).toEqual([true, false]);
   });
 });
 
