@@ -613,7 +613,46 @@ function registerSuite(backend: TestBackend) {
         expect(page?.compiled_truth).toContain('Third message.');
       });
 
+      for (const existedBefore of [true, false]) {
+        test(`B3: concurrent edit written during a failing Git commit is preserved (existedBefore=${existedBefore})`, async () => {
+          const dir = join(home, `git-b3-${existedBefore ? 'exist' : 'new'}-${++seq}`);
+          initRepo(dir);
+          const fake: FakeSlack = {
+            teamId: 'TACME00001',
+            users: { UALICE0001: { name: 'Alice Example' } },
+            calls: [],
+            channels: [{
+              id: CH,
+              name: 'b3-chan',
+              messages: [{ ts: slackTs(at(1, 9)), user: 'UALICE0001', text: 'Initial message.' }],
+            }],
+          };
+          const config = { kind: 'slack', s_channels: CH, s_record: 'git', s_dir: dir, federated: false };
+          const id = await makeSource(config, dir);
+          const sync = (nowMs: number) => runSlackSync(
+            engine,
+            id,
+            parseSlackSourceConfig(config, ''),
+            { ...options },
+            { now: () => nowMs, api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', minDelayMs: 0, sleep: async () => {}, now: () => nowMs, fetchImpl: slackFetch(fake) }) },
+          );
+          if (existedBefore) {
+            await sync(NOW);
+            fake.channels[0]!.messages.push({ ts: slackTs(at(1, 10)), user: 'UALICE0001', text: 'Second message.' });
+          }
+          const relPath = slackPagePath(CH, dayOf(1));
+          const filePath = join(dir, relPath);
+          const hook = join(dir, '.git', 'hooks', 'pre-commit');
+          writeFileSync(hook, `#!/bin/sh\nprintf '\\nCONCURRENT EDITOR SAVE\\n' >> "${filePath}"\nexit 1\n`);
+          chmodSync(hook, 0o755);
 
+          const rFail = await sync(NOW + 3_600_000);
+          expect(rFail.status).toBe('partial');
+          expect(existsSync(filePath)).toBe(true);
+          expect(readFileSync(filePath, 'utf8')).toContain('CONCURRENT EDITOR SAVE');
+          expect(readPendingWriteThrough(dir).map(e => e.path)).not.toContain(relPath);
+        });
+      }
     });
   });
 }
