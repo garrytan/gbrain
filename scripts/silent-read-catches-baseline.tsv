@@ -1755,7 +1755,6 @@ src/core/secret-store/keyring.ts#currentId	catch_empty	1
 src/core/secret-store/keyring.ts#escrowExported	catch_empty	1
 src/core/secret-store/keyring.ts#keyringStatus	catch_empty	1
 src/core/secret-store/keyring.ts#readKeyFile	catch_empty	1
-src/core/secret-store/spool.ts#allowedLocally	catch_empty	1
 src/core/secret-store/spool.ts#readSpool	catch_empty	1
 src/core/secret-store/spool.ts#readSpool<anon@2>	catch_empty	1
 src/core/self-upgrade-recovery.ts#readLastUpgrade	catch_empty	1

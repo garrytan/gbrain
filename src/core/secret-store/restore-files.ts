@@ -45,7 +45,7 @@ async function pageFileRoot(engine: BrainEngine, sourceId: string, managed: bool
     const binding = await (await import('../persistence/ownership.ts')).getWorktreeBinding(engine, sourceId);
     if (binding) return binding.local_path ? join(binding.local_path, binding.relative_path) : null;
   }
-  const [source] = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [sourceId]);
+  const source = await engine.readSourceRow(sourceId);
   if (!source?.local_path) return undefined;
   return existsSync(source.local_path) ? source.local_path : null;
 }
@@ -80,6 +80,7 @@ export async function markedFiles(engine: BrainEngine, sourceId: string, slugs: 
 /** Rewrites the files a preview listed, once their pages hold the original. Never throws: what it cannot finish it lists. */
 export async function restoreFiles(engine: BrainEngine, sourceId: string, id: string, set: FileSet, marker: RegExp, value: string): Promise<FilesResult> {
   const out: FilesResult = { checkout: set.checkout, restored: [], left: [], commit: null };
+  // silent-read-ok: a file that cannot be read is not the previewed one, and is listed as changed
   const same = (file: MarkedFile) => { try { return sha256(readFileSync(file.path)) === file.sha256; } catch { return false; } };
   const next = (slug: string) => `Put the original in its place in the file (gbrain secrets reveal ${id} prints it), then ${set.managed
     ? `preview gbrain repair file-drift --source ${sourceId} --slug ${slug} --prefer file` : 'commit the file'}. Or settle the file's other changes and run gbrain secrets restore ${id} again.`;
@@ -109,7 +110,7 @@ async function commitsPages(engine: BrainEngine, sourceId: string): Promise<bool
   try {
     const binding = await (await import('../persistence/ownership.ts')).getWorktreeBinding(engine, sourceId);
     return !!binding?.local_path && (await (await import('../persistence/git-durability-policy.ts')).gitDurabilityPolicy(binding, binding.local_path)).durable;
-  } catch { return false; }
+  } catch { return false; } // silent-read-ok: the result then carries the commit command, which is safe to run either way
 }
 
 /** Publishes the page over its file through the canonical reconcile. Null when it did, else why not. */

@@ -97,6 +97,7 @@ export function localAllowedMatcher(): (value: string) => boolean {
   let macs: Array<{ key: Buffer; mac: string }> | null = null;
   const read = () => {
     let rows: Array<{ key_id: string; value_mac: string }> = [];
+    // silent-read-ok: without the mirror nothing counts as restored, so a push still hides the value
     try { rows = JSON.parse(readFileSync(allowedFile(), 'utf8')); } catch { return []; }
     const keys = new Map<string, Buffer | null>();
     return !Array.isArray(rows) ? [] : rows.flatMap(row => {
