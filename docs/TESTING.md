@@ -756,12 +756,8 @@ usage and flags are in its [README](../scripts/pglite-checkpoint-harness/README.
 
 `.github/workflows/macos-validation.yml` runs on GitHub-hosted `macos-26` (typecheck:
 `macos-26-intel`) nightly, on manual dispatch, and on pull requests that carry the
-`macos-validation` label. A dispatch runs both jobs only when its open pull
-request's (or PR-less `gbrain-train/*` shadow branch's) diff can change macOS
-behavior (`scripts/ci-macos-scope.sh`, the same
-filter as `test.yml`'s darwin cells) or when it sets the `macos` input
-(`gh workflow run macos-validation.yml --ref <branch> -f macos=true`), so a
-pure-TypeScript change leaves GitHub's five shared macOS runners to master. It
+`macos-validation` label; merge trains and pushes don't wait for it
+([why](ci-event-parity.md#macos-runners)). It
 uses no secrets; the validation job has a 90-minute cap and the typecheck job a
 30-minute one (`scripts/ci-typecheck.sh` bounds each `tsc` attempt to
 1500 seconds inside a 27-minute step timeout, since the runner has no
@@ -776,8 +772,7 @@ tag (#5286). It also runs the bash 3.2 parse guard under the
 runner's `/bin/bash`, then `bun run verify` (#5810), so a script or guard that
 only works under bash 4 or later fails there. Maintainers with triage or write access apply the label; an
 outside contributor whose change touches macOS-specific persistence, locking
-or release code asks for it in the pull request. Scheduled and dispatched runs
-use the default branch's workflow file, so the label is the way to get this
+or release code asks for it in the pull request. The label, or a dispatch on the branch, is the way to get this
 evidence for a change before it merges. `test.yml`'s security matrix,
 `release.yml`'s darwin build and `native-locks.yml`'s darwin cells pin
 `macos-26` / `macos-26-intel`, not `macos-latest`.
@@ -789,7 +784,7 @@ per-file pools, and up to 32 selected E2E workers (`MAX_E2E_WORKERS` in `scripts
 run once before setup; the resulting file lists are frozen and executed against
 separate Postgres services. An explicit empty selection launches no tests;
 selection errors, failed workers, cancellations, and unexpected skips fail the
-existing aggregate checks. Nightly full-corpus E2E uses four independent
+existing aggregate checks. Nightly full-corpus E2E uses six independent
 Postgres jobs with the same weighted partitioner and one fresh Bun process per
 file, sequential within each job. It does not use the selected-E2E exclusion
 list: default discovery includes every `test/e2e/*.test.ts` and
@@ -1164,7 +1159,7 @@ creates its own `COVERAGE_DIR` and refuses an existing one, so a rerun needs a
 new path and cannot inherit another run's output. A green lane writes
 `$COVERAGE_DIR/lane-manifest.json` (`{lane, sha, lcovCount, complete}`); a red
 run writes none, which merging treats as an incomplete lane. E2E lanes
-(`e2e-1` to `e2e-4`, or `e2e` unsharded) also write `executed-files.txt`, and
+(`e2e-1` to `e2e-6`, or `e2e` unsharded) also write `executed-files.txt`, and
 `run-e2e.sh` counts a file complete only with a fresh parent-owned JUnit report
 whose testcase counts match the console totals. Skip-only files emit no LCOV,
 so execution-file counts and LCOV counts are different measures. `run-e2e.sh`
@@ -1179,10 +1174,10 @@ them.
 `fullCorpus` is the nightly (or manual `full_corpus=true`) set in `e2e.yml`:
 `coverage-full-{unit,serial,slow,e2e}` plus `coverage-full-report`, every lane
 re-run with coverage inside that workflow including full E2E discovery across
-four isolated Postgres workers, kept as the `coverage-full-merged` trend
+six isolated Postgres workers, kept as the `coverage-full-merged` trend
 artifact. A manual full run has its own concurrency group; dispatch `e2e.yml`
 with `full_corpus=true` to measure a branch before the next schedule.
-Full-profile `e2e-status` validates the four same-commit receipts against the
+Full-profile `e2e-status` validates the six same-commit receipts against the
 exact expected partitions with `scripts/verify-nightly-e2e.ts`: missing
 artifacts, duplicates, wrong commits, omitted or repeated files, failures and
 cancellations cannot report complete execution, and the report refuses to

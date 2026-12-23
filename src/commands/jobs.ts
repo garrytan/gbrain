@@ -604,7 +604,7 @@ export async function registerBuiltinHandlers(
   // IngestionEvent payloads from the daemon's dispatcher (file-watcher,
   // inbox-folder, cron-scheduler sources) and from serve --http's
   // POST /ingest route (webhook source). Routes through importFromContent
-  // to land as a brain page under inbox/YYYY-MM-DD-<hash6> (or the
+  // to land as a brain page under inbox/YYYY-MM-DD-<hash16> (or the
   // caller-provided slug).
   // ============================================================
   const { makeIngestCaptureHandler } = await import('../core/minions/handlers/ingest-capture.ts');

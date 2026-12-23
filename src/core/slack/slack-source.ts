@@ -28,6 +28,7 @@ import { connectorIdentity } from '../persistence/connector-identity.ts';
 import { connectorAccountChanged } from '../persistence/connector-errors.ts';
 import { sameConnectorAccount, type ConnectorAccount } from '../persistence/connector-state.ts';
 import { ConnectorHoldSession, connectorHoldsResult } from '../connectors/connector-hold-session.ts';
+import { heldItems } from '../connectors/item-holds.ts';
 import { connectorAccountPinKey, connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from '../connectors/db-cursor.ts';
 import { resolveApiToken } from '../connectors/credentials.ts';
 import { connectorRender } from '../connectors/connector-text.ts';
@@ -56,6 +57,8 @@ export interface SlackChannelState {
   private: boolean;
   /** Days published in the lookback horizon: the page path and the fingerprint it was rendered from. */
   days: Record<string, { path: string; fp: string }>;
+  /** Days that failed before they were ever published and are not held yet; retried on later runs once outside lookback. */
+  retry_days?: string[];
 }
 
 export interface SlackState extends Record<string, unknown> {
@@ -256,12 +259,16 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
     }
   };
 
-  /** One day read again on its own (a held day, or a day of a channel that became private). */
+  const isValidIsoDay = (day: unknown): day is string =>
+    typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(`${day}T00:00:00Z`))
+    && new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) === day;
+
+  /** One day read again on its own (a held day, a day that failed before it had a page, or a private channel day). */
   const rebuildDay = async (info: SlackChannelInfo, day: string) => {
     const messages = (await api!.history(info.id, slackDayStartMs(day, cfg.timezone) / 1000, slackDayStartMs(nextSlackDay(day), cfg.timezone) / 1000, signal))
       .filter(m => !skippedMessage(m, cfg.skip));
     if (messages.length) await publishDay(info, day, messages, slackDayFingerprint({ channel: info, messages, privateOnly: cfg.privateOnly }));
-    else if (state.channels[info.id]!.days[day] || await pageExists(slugifyPath(slackPagePath(info.id, day)))) await deleteDay(info.id, day);
+    else if (state.channels[info.id]!.days[day]) await deleteDay(info.id, day);
   };
 
   const pageExists = async (slug: string) =>
@@ -282,24 +289,35 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       const day = slackDayKey(Number(m.ts) * 1000, cfg.timezone);
       byDay.set(day, [...byDay.get(day) ?? [], m]);
     }
+    const failedDays = new Set<string>();
     for (const [day, messages] of [...byDay].sort(([a], [b]) => a.localeCompare(b))) {
       const key = `${channelId}/${day}`;
       if (!holds.shouldAttempt(key) || slackDayStartMs(day, cfg.timezone) < from) continue;
       const fp = slackDayFingerprint({ channel: info, messages, privateOnly: cfg.privateOnly });
       if (!opts.full && ch.days[day]?.fp === fp) continue;
-      await handle(key, () => publishDay(info, day, messages, fp), slugifyPath(slackPagePath(channelId, day)));
+      if (!await handle(key, () => publishDay(info, day, messages, fp), slugifyPath(slackPagePath(channelId, day)))) failedDays.add(day);
     }
     for (const day of Object.keys(ch.days)) {
       const start = slackDayStartMs(day, cfg.timezone);
       if (byDay.has(day) || start < from || start >= to) continue;
       await handle(`${channelId}/${day}`, () => deleteDay(channelId, day), slugifyPath(ch.days[day]!.path));
     }
-    // Days held by an earlier run and now outside the window are read again on their own.
-    for (const key of holds.dueHeldKeys()) {
-      const day = key.startsWith(`${channelId}/`) ? key.slice(channelId.length + 1) : null;
-      if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day) || byDay.has(day)) continue;
-      await handle(key, () => rebuildDay(info, day), slugifyPath(slackPagePath(channelId, day)));
+    // Days held by an earlier run, or failed before having a page, and now outside the window are read again on their own.
+    const dueDays = new Set(holds.dueHeldKeys().flatMap(key => key.startsWith(`${channelId}/`) ? [key.slice(channelId.length + 1)] : []));
+    const savedRetries = Array.isArray(ch.retry_days) ? ch.retry_days : [];
+    for (const day of [...new Set([...dueDays, ...savedRetries])].sort()) {
+      const key = `${channelId}/${day}`;
+      if (!isValidIsoDay(day) || byDay.has(day) || !holds.shouldAttempt(key)) continue;
+      const slug = slugifyPath(slackPagePath(channelId, day));
+      if (!dueDays.has(day) && (ch.days[day] || await pageExists(slug))) continue;
+      if (!await handle(key, () => rebuildDay(info, day), slug)) failedDays.add(day);
     }
+    const nextRetry: string[] = [];
+    for (const day of [...failedDays].sort()) {
+      if (!ch.days[day] && !holds.isHeld(`${channelId}/${day}`) && !await pageExists(slugifyPath(slackPagePath(channelId, day)))) nextRetry.push(day);
+    }
+    if (nextRetry.length) ch.retry_days = nextRetry;
+    else delete ch.retry_days;
     const horizon = closeCoverageWindow(ch, cfg.lookbackDays);
     for (const day of Object.keys(ch.days)) if (slackDayStartMs(nextSlackDay(day), cfg.timezone) <= horizon) delete ch.days[day];
   };
@@ -310,7 +328,15 @@ async function runSlackSyncInner(engine: BrainEngine, sourceId: string, cfg: Sla
       await handle(channelId, () => syncChannel(channelId), null);
     }
     if (summary.failedFiles > 0) summary.status = 'partial';
-    state.item_holds = holds.finish();
+    const finishedHolds = holds.finish();
+    state.item_holds = finishedHolds;
+    const heldNow = new Set(heldItems(finishedHolds).map(r => r.key));
+    for (const [channelId, ch] of Object.entries(state.channels)) {
+      if (!ch.retry_days?.length) continue;
+      const remaining = ch.retry_days.filter(day => !heldNow.has(`${channelId}/${day}`));
+      if (remaining.length) ch.retry_days = remaining;
+      else delete ch.retry_days;
+    }
     await save(true);
     await holds.complete();
     if (!managed) {
