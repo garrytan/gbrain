@@ -37,7 +37,8 @@ describe('rust-next.yml path scoping and durability jobs', () => {
   test('runs locked Linux x86_64 and macOS 26 arm64 F_FULLFSYNC durability jobs', () => {
     const linux = workflow.jobs['linux-x86_64'];
     const macos = workflow.jobs['macos-26-arm64-fullfsync'];
-    expect(linux?.['runs-on']).toBe('ubuntu-latest');
+    // test/scripts/ci-runner-routing.test.ts evaluates the runner expression for each event.
+    expect(linux?.['runs-on']).toContain("'ubicloud-standard-4-ubuntu-2404' || 'ubuntu-latest'");
     expect(macos?.['runs-on']).toBe('macos-26');
 
     const macosSteps = (macos?.steps ?? []).map(s => s.run ?? '').join('\n');

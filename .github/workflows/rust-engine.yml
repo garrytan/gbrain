@@ -693,7 +693,7 @@ jobs:
     if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.outputs.run != 'false' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
     # Pinned to Ubuntu 24.04 (free GitHub-hosted) so the dynamically linked .node cdylib matches the
     # glibc 2.39 floor of ubicloud-standard-8-ubuntu-2404 while remaining forward-compatible with newer ubuntu-latest forks.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-4-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     outputs:
       key: ${{ steps.addonkey.outputs.value }}
@@ -1538,7 +1538,7 @@ jobs:
     name: Keyword search goldens match PostgreSQL 18.6
     needs: [scope, reuse-join]
     if: ${{ !cancelled() && needs.scope.result == 'success' && github.event_name != 'schedule' && needs.scope.outputs.rust == 'true' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - id: checkout
@@ -1578,7 +1578,7 @@ jobs:
     name: Builds and runs with no Rust installed
     needs: [scope, reuse-join]
     if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.outputs.run != 'false' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - id: checkout
@@ -1813,7 +1813,7 @@ jobs:
       && github.event_name == 'pull_request'
       && needs.reuse-join.result == 'success'
       && (needs.reuse-join.outputs.decision == 'reuse' || needs.reuse-join.outputs.decision == 'join' || needs.reuse-join.outputs.coordination_outcome == 'joined_then_rerun') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 8
     steps:
       - name: Record PR dedup receipt

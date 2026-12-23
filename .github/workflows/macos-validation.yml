@@ -52,7 +52,9 @@ jobs:
   # macos-validation.yml/macos-26 profile in .gstack/pregate.json, skippable.dispatch).
   changes:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    # Event parity: every event runs the same job; the condition only picks the machine.
+    # Undo without a commit: gh variable set LINUX_JOBS_ON_GITHUB --body true (docs/TESTING.md#ci-runner-capacity).
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'garrytan/gbrain') && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 8
     permissions:
       contents: read
