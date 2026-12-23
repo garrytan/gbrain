@@ -288,6 +288,18 @@ describe('gbrain sources set-path', () => {
     expect(await engine.getConfig('sync.repo_path')).toBe(moved);
   });
 
+  test('a set-path that fails on the fallback folder changes neither path, so running it again finishes it (#12976)', async () => {
+    const [old, moved] = [makeDir(), makeDir()];
+    await engine.setConfig('sync.repo_path', old);
+    await runSources(engine, ['set-path', 'default', old]);
+    await engine.executeRaw(`CREATE FUNCTION test_no_fallback() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'stopped here'; END $$`);
+    await engine.executeRaw("CREATE TRIGGER test_no_fallback BEFORE UPDATE ON config FOR EACH ROW WHEN (NEW.key='sync.repo_path') EXECUTE FUNCTION test_no_fallback()");
+    try { await expect(runSources(engine, ['set-path', 'default', moved])).rejects.toThrow('stopped here'); } finally { await engine.executeRaw('DROP FUNCTION test_no_fallback() CASCADE'); }
+    expect([await readLocalPath('default'), await engine.getConfig('sync.repo_path')]).toEqual([old, old]);
+    await runSources(engine, ['set-path', 'default', moved]);
+    expect([await readLocalPath('default'), await engine.getConfig('sync.repo_path')]).toEqual([moved, moved]);
+  });
+
   test('Windows folders overlap when one holds the other or only their case differs (#12976)', () => {
     for (const [a, b] of [['C:\\brain\\other', 'C:\\brain\\other\\nested'], ['C:\\brain', 'C:\\brain\\other'], ['C:\\', 'C:\\brain'], ['C:\\Brain\\other', 'c:\\brain\\other'], ['\\\\host\\share', '\\\\host\\share\\notes']]) {
       expect([a, b, treesOverlap(a, b, '\\'), treesOverlap(b, a, '\\')]).toEqual([a, b, true, true]);

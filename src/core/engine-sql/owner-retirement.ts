@@ -76,15 +76,15 @@ export async function settleOpenEffects(tx: RawSql, worktrees: string[], code: s
 
 const GIT_OFF_KEY = 'persistence.git_off_sources';
 
-/** Remembers which sources the lost owner kept from committing and pushing to Git: its bindings go, and a copied checkout's hook would turn that on again. */
-export async function keepGitOff(tx: RawSql, worktrees: string[]): Promise<void> {
-  await tx.executeRaw(`INSERT INTO config(key,value) SELECT $2,COALESCE(jsonb_agg(s),'[]')::text FROM (SELECT jsonb_array_elements_text(value::jsonb) AS s FROM config WHERE key=$2
-      EXCEPT SELECT b.source_id||' '||b.source_incarnation FROM persistence_source_bindings b WHERE b.worktree_id=ANY($1::uuid[])
+/** Remembers which sources any owner kept from committing and pushing to Git: a retirement releases every binding, this machine's own too, and a checkout's hook would turn that on again. */
+export async function keepGitOff(tx: RawSql): Promise<void> {
+  await tx.executeRaw(`INSERT INTO config(key,value) SELECT $1,COALESCE(jsonb_agg(s),'[]')::text FROM (SELECT jsonb_array_elements_text(value::jsonb) AS s FROM config WHERE key=$1
+      EXCEPT SELECT source_id||' '||source_incarnation FROM persistence_source_bindings
       UNION SELECT b.source_id||' '||b.source_incarnation FROM persistence_source_bindings b JOIN persistence_worktrees w ON w.id=b.worktree_id JOIN persistence_host_bindings h ON h.worktree_id=w.id AND h.host_id=w.owner_host_id
-        WHERE w.id=ANY($1::uuid[]) AND h.git_durability='disabled') kept ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, [worktrees, GIT_OFF_KEY]);
+        WHERE h.git_durability='disabled') kept ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, [GIT_OFF_KEY]);
 }
 
-/** Turns Git commits and pushes off for the checkout a source is claimed into when a lost owner had them off, also when this machine already owned that checkout. The claim then holds the setting, so a later --enable stays. */
+/** Turns Git commits and pushes off for the checkout a source is claimed into when they were off before a retirement, also when this machine already owned that checkout. The claim then holds the setting, so a later --enable stays. */
 export async function carryGitOff(tx: RawSql, worktree: string, sourceId: string, incarnation: string): Promise<void> {
   await tx.executeRaw(`WITH kept AS (UPDATE config SET value=(value::jsonb-$3::text)::text WHERE key=$2 AND value::jsonb ? $3::text RETURNING 1)
     UPDATE persistence_host_bindings SET git_durability='disabled' WHERE worktree_id=$1::uuid AND EXISTS (SELECT 1 FROM kept)`, [worktree, GIT_OFF_KEY, `${sourceId} ${incarnation}`]);

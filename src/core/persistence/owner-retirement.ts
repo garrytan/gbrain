@@ -164,7 +164,7 @@ export async function retireLostOwners(tx: BrainEngine, plan: RetirementPlan, se
     await releaseRecovery(tx, row, recoveryFiles(row.recovery).map((file, i) => ({ path: file.path, before_hash: file.beforeHash, after_hash: file.afterHash, ...(row.state === 'committed' ? {} : earlierFile(file, `${row.id}-${i}`)) })));
   }
   ended.push(...await settleOpenEffects(tx, plan.worktrees, OWNER_RETIRED, self));
-  await keepGitOff(tx, plan.worktrees);
+  await keepGitOff(tx);
   await retireOwners(tx, plan.worktrees, plan.owners.map(owner => owner.host_id), self);
   await trueUpRequests(tx, ended);
   return report;

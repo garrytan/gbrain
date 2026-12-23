@@ -484,6 +484,24 @@ describe('#12976 the fence', () => {
     });
   }, 120_000);
 
+  for (const managed of [false, true]) test(`Git commits this machine had turned off for its own checkout stay off when it retires another owner (${managed ? 'activated' : 'not activated'})`, async () => {
+    const [theirs, mine, busy] = [temp('theirs'), temp('mine'), temp('busy')];
+    for (const dir of [theirs, mine, busy]) execFileSync('git', ['-C', dir, 'init', '-q', '-b', 'main']);
+    await engine.executeRaw("INSERT INTO sources(id,name,local_path) VALUES('theirs','theirs',$1),('mine','mine',$2),('busy','busy',$3)", [theirs, mine, busy]);
+    await on(oldHome, () => claimWorktree(engine, 'theirs', theirs));
+    const settings = () => engine.executeRaw('SELECT b.source_id AS source, h.git_durability AS git FROM persistence_host_bindings h JOIN persistence_source_bindings b USING (worktree_id) ORDER BY 1');
+    await on(newHome, async () => {
+      await registerLocalWriter(engine, 'cli');
+      await claimWorktree(engine, 'mine', mine); await claimWorktree(engine, 'busy', busy);
+      await engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='disabled' WHERE local_path=$1", [realpathSync(mine)]);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=$1', [managed]);
+      await retire();
+      expect(await settings()).toEqual([]);
+      for (const [id, dir] of [['theirs', theirs], ['mine', mine], ['busy', busy]] as const) await claimWorktree(engine, id, dir);
+      expect(await settings()).toEqual([{ source: 'busy', git: null }, { source: 'mine', git: 'disabled' }, { source: 'theirs', git: null }]);
+    });
+  }, 120_000);
+
   test('text the owner purged is not kept by a retirement, and a later purge still removes kept text', async () => {
     const root = temp('purged');
     await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
