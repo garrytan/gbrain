@@ -94,9 +94,13 @@ the key, `wave_version`, `graded_at`, the verdict, `confidence` as a `real` and 
 | `brain.deleteTakeGrade(key)` | deletes the row at the key; a key with no row deletes nothing | the managed phase's rollback |
 | `brain.listLatestTakeGrades({ verdict, minConfidence, applied, limit })` | the newest row of each take on a live page, then the filters (`minConfidence` compares as a `real`), newest first (`graded_at`, then take id), at most `limit` rows, with the page's `source_id` and slug and the take's row, claim, holder and `since_date` | `gbrain takes grades` |
 
-Two rows of one take with the same `graded_at` are a tie that Postgres breaks arbitrarily; the store keeps the first
-in key order. `insertTakeGrade` also takes an optional `waveVersion` (default `v0.36.1.0`). Pinned by the unit test in
-`takes/grades.rs` and `test/engine-parity/caller-typed-reads.test.ts`.
+Two rows of one take with the same `graded_at` are a tie; the store keeps the first in key order (`prompt_version`, then
+`judge_model_id`, then `evidence_signature`, in byte order). The TypeScript engines break the tie the same way in both
+latest-grade reads, `gbrain takes grades` and the forecast journal behind `gbrain takes journal` (`ORDER BY ...
+graded_at DESC, prompt_version COLLATE "C", judge_model_id COLLATE "C", evidence_signature COLLATE "C"`), whatever the
+database collation. `insertTakeGrade` also takes an optional `waveVersion` (default `v0.36.1.0`). Pinned by the unit
+test in `takes/grades.rs` and `test/engine-parity/caller-typed-reads.test.ts`; the PGLite and Postgres tie order is
+pinned by `test/engine-parity/latest-grade-ties.test.ts`.
 
 `readLiveTakePage({ pageId, rowNum, claim })` is grade_takes' managed resolve: `{ slug, source_id }` of the page when it
 is not soft-deleted and its take at that row still holds the claim, else null (`takes/reads.rs`).
