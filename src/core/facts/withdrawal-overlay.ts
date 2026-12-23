@@ -187,7 +187,7 @@ export function dropFactsFenceRows(fence: string, rowNums: ReadonlySet<number>):
 
 /**
  * Strike the rows in `strikeRows` inside a facts fence that parses without warnings, keeping every other line, such as a
- * person's note, byte for byte.
+ * person's note, byte for byte. So does a row that is struck already, whose padding would otherwise set a page apart from its file.
  */
 export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<number, ParsedFact>): string {
   const inner = blockText.slice(FACTS_FENCE_BEGIN.length, blockText.length - FACTS_FENCE_END.length);
@@ -254,14 +254,14 @@ export function strikeFactsFenceRows(blockText: string, strikeRows: ReadonlyMap<
     const struck = strikeRows.get(rowNum);
     if (!struck) { kept.push(line); continue; }
     const cr = line.endsWith('\r') ? '\r' : '';
-    const escaped = cells.map(c => escapeFenceCell(c));
+    const before = cells.map(c => escapeFenceCell(c)), escaped = [...before];
     if (claimCol >= 0 && claimCol < escaped.length) escaped[claimCol] = `~~${escapeFenceCell(struck.claim)}~~`;
     if (validUntilCol >= 0 && validUntilCol < escaped.length) escaped[validUntilCol] = escapeFenceCell(struck.validUntil ?? '');
     if (contextCol >= 0 && struck.context !== undefined) {
       while (escaped.length <= contextCol) escaped.push('');
       escaped[contextCol] = escapeFenceCell(struck.context);
     }
-    kept.push(`| ${escaped.join(' | ')} |${cr}`);
+    kept.push(escaped.length === before.length && escaped.every((cell, at) => cell === before[at]) ? line : `| ${escaped.join(' | ')} |${cr}`);
   }
   return FACTS_FENCE_BEGIN + kept.join('\n') + FACTS_FENCE_END;
 }
