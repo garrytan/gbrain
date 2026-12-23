@@ -160,7 +160,7 @@ test.each([
   ['edited', () => source.putPage('notes/copied', note({ visibility: 'private' }))],
   ['purged', () => source.executeRaw("DELETE FROM pages WHERE slug = 'notes/copied'"), '--force'],
   ['added', () => source.putPage('notes/added', note())],
-] as const)('a page %s during the copy, after it was read, stops the switch, and the next run gets it right', async (_what, change, ...extra) => {
+] as Array<[string, () => Promise<unknown>, string?]>)('a page %s during the copy, after it was read, stops the switch, and the next run gets it right', async (_what, change, extra) => {
   for (const slug of ['notes/copied', 'notes/in-trash']) { await source.putPage(slug, note()); await about(slug); }
   await source.softDeletePage('notes/in-trash'); // copied after the live pages
   await source.executeRaw("UPDATE pages SET updated_at = '2026-01-01' WHERE slug = 'notes/copied'");
@@ -171,10 +171,19 @@ test.each([
   } as typeof originalGetRawData;
   expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
   const before = await readAsEveryone(source), now = await pagesOf(source);
-  expect(await migrate(...extra)).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await migrate(...(extra ? [extra] : []))).toEqual({ exit: 0, engine: 'pglite' });
   expect(await onTarget(readAsEveryone)).toEqual(before);
   expect(await onTarget(pagesOf)).toEqual(now);
 }, 240_000);
+
+test('a page that was in the trash and is purged between two runs leaves the target too', async () => {
+  for (const slug of ['notes/gone', 'notes/kept', 'notes/later-gone']) await source.putPage(slug, note());
+  for (const slug of ['notes/gone', 'notes/later-gone']) await source.softDeletePage(slug);
+  await interruptedAt('notes/later-gone');
+  await source.executeRaw("DELETE FROM pages WHERE slug = 'notes/gone'");
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await onTarget((target) => target.executeRaw('SELECT slug FROM pages ORDER BY slug'))).toEqual([{ slug: 'notes/kept' }, { slug: 'notes/later-gone' }]);
+}, 180_000);
 
 test('a page deleted on both brains is purged on the target with what was made from it', async () => {
   for (const slug of ['notes/summary', 'notes/gone']) await source.putPage(slug, note());

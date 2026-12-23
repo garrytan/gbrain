@@ -1084,7 +1084,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       console.log('Previous migration was to a different target. Starting fresh.');
       manifest = null;
     }
-    const conflict = manifest && !opts.force ? await resumeConflict(sourceEngine, targetEngine, manifest) : null;
+    const conflict = manifest && !opts.force ? await resumeConflict(sourceEngine, targetEngine, manifest, makeManifestKey) : null;
     if (conflict === 'other') {
       console.log('Nothing shows that the database at the target is the one the earlier migration was copying into. Starting fresh.');
       manifest = null;

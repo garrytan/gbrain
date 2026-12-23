@@ -92,13 +92,19 @@ async function holdAccess(stx: BrainEngine): Promise<void> {
  * Takes land last, right before the switch, so a run that failed left none. Rows about takes were added since, or landed
  * in a run that stopped at the switch itself; the copy never replaces them.
  */
-export async function resumeConflict(source: BrainEngine, target: BrainEngine, manifest: { run?: string; purge_count?: string }): Promise<'other' | { why: string } | null> {
+export async function resumeConflict(source: BrainEngine, target: BrainEngine, manifest: Partial<CopiedPages>, key: CopiedPages['key']): Promise<'other' | { why: string } | null> {
   if (manifest.run === undefined || await targetCopyRun(target) !== manifest.run) return 'other';
   if (await purgeCount(source) !== manifest.purge_count) return { why: PURGED_MEANWHILE };
-  const gone = await pagesOnlyOnTarget(source, target);
-  if (gone.length > 0) return { why: onlyOnTarget(gone) };
   const table = await occupiedTakeTable(target);
-  return table ? { why: `Target brain's ${table} table already has rows about takes. They were added since the earlier migration failed, or it stopped at the very end.` } : null;
+  if (table) return { why: `Target brain's ${table} table already has rows about takes. They were added since the earlier migration failed, or it stopped at the very end.` };
+  const gone: PageName[] = [];
+  for (const page of await pagesOnlyOnTarget(source, target)) {
+    const now = await pageDigest(target, page);
+    // The earlier run put it in the trash there and nobody touched it since, so the purge on the source holds for it too.
+    if (now?.endsWith(DELETED) && now === manifest.page_digests?.[key(page.source_id, page.slug)]) await target.executeRaw('DELETE FROM pages WHERE source_id = $1 AND slug = $2', [page.source_id, page.slug]);
+    else gone.push(page);
+  }
+  return gone.length > 0 ? { why: onlyOnTarget(gone) } : null;
 }
 
 /** What the switch compares the source with: see `MigrateManifest`. */
@@ -107,20 +113,22 @@ interface CopiedPages {
   purge_count?: string;
   completed_slugs: readonly string[];
   source_states?: Readonly<Record<string, string>>;
+  page_digests?: Readonly<Record<string, string>>;
   key: (sourceId: string, slug: string) => string;
 }
 
-const pageNames = (engine: BrainEngine) => engine.executeRaw<{ source_id: string; slug: string }>('SELECT source_id, slug FROM pages ORDER BY source_id, slug');
+interface PageName { source_id: string; slug: string }
+const pageNames = (engine: BrainEngine) => engine.executeRaw<PageName>('SELECT source_id, slug FROM pages ORDER BY source_id, slug');
 
 /**
  * The target's pages, live or deleted, that the source doesn't have at all any more: purged or renamed there since they
  * were copied, gone with their source, or added on the target. An older copier stored some slugs in their normalized spelling.
  */
-async function pagesOnlyOnTarget(source: BrainEngine, target: BrainEngine): Promise<string[]> {
+async function pagesOnlyOnTarget(source: BrainEngine, target: BrainEngine): Promise<PageName[]> {
   const here = new Set((await pageNames(source)).flatMap(p => [p.slug, normalizeSlug(p.slug)].map(slug => JSON.stringify([p.source_id, slug]))));
-  return (await pageNames(target)).filter(p => !here.has(JSON.stringify([p.source_id, p.slug]))).map(p => `${p.source_id}/${p.slug}`);
+  return (await pageNames(target)).filter(p => !here.has(JSON.stringify([p.source_id, p.slug])));
 }
-const onlyOnTarget = (pages: readonly string[]) => `The new database has ${pages.length} page(s) that this brain doesn't have, such as ${pages[0]}. They were removed or renamed here since they were copied, or added there.`;
+const onlyOnTarget = (pages: readonly PageName[]) => `The new database has ${pages.length} page(s) that this brain doesn't have, such as ${pages[0]!.source_id}/${pages[0]!.slug}. They were removed or renamed here since they were copied, or added there.`;
 
 /** Pages that were added, edited, deleted or restored on the source after they were read for the copy. The next run copies them again. */
 async function changedDuringCopy(source: BrainEngine, move: CopiedPages): Promise<string[]> {
@@ -189,7 +197,8 @@ export async function pageDigest(engine: BrainEngine, page: { source_id: string;
   return row && pageState(row);
 }
 /** The digest, and whether the page is deleted. A live page's is just its digest. */
-const pageState = (row: PageDigest) => row.deleted ? `${row.digest} deleted` : row.digest;
+const pageState = (row: PageDigest) => row.deleted ? row.digest + DELETED : row.digest;
+const DELETED = ' deleted';
 
 /**
  * Before a page is copied again: throws when the target's copy is neither what the earlier run left (`left`) nor what the
@@ -352,7 +361,7 @@ async function copyTakesThenSwitch(source: BrainEngine, target: BrainEngine, mov
         await holdAccess(stx);
         if (await purgeCount(stx) !== move.purge_count) throw new RowRefused('every take', new Error(`${PURGED_MEANWHILE} Run the migration again with --force`));
         const gone = await pagesOnlyOnTarget(stx, tx);
-        if (gone.length > 0) throw new RowRefused('every take', new Error(`${onlyOnTarget(gone)} Run the migration again with --force`));
+        if (gone.length > 0) throw new RowRefused('every take', new Error(`${onlyOnTarget(gone)} Run the migration again`));
         const changed = await changedDuringCopy(stx, move);
         if (changed.length > 0) throw new RowRefused('every take', new Error(`${changed.length} page(s) changed on this brain while the move ran, such as ${changed[0]}. Run the migration again, and it copies them again`));
         await assertReadRulesCanMove(stx, 'The move stopped before the switch, so this brain stays in use.');
