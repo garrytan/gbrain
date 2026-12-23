@@ -13,7 +13,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -96,6 +96,49 @@ describe('lint in a checkout gbrain never writes', () => {
       }
     }, 60_000);
   }
+
+  test('gbrain lint --fix on the command line: reports and says why; an ordinary checkout is repaired', async () => {
+    for (const engine of engines) {
+      const [database] = engine.kind === 'postgres' ? await engine.executeRaw<{ name: string }>('SELECT current_database() AS name') : [];
+      const home = mkdtempSync(join(dir, 'home-'));
+      const url = database && new URL(process.env.DATABASE_URL!);
+      if (url) url.pathname = `/${database!.name}`;
+      mkdirSync(join(home, '.gbrain'));
+      writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify(url ? { engine: 'postgres', database_url: url.toString() } : { engine: 'pglite', database_path: join(dir, 'db') }));
+      const targets = [...await Promise.all(KINDS.map(([, config]) => checkout(engine, config))), await checkout(engine, {})];
+      if (!url) await engine.disconnect();
+      try {
+        for (const [i, c] of targets.entries()) {
+          for (const target of [c.file, c.root]) {
+            const r = Bun.spawnSync([process.execPath, '--no-env-file', join(import.meta.dir, '../src/cli.ts'), 'lint', target, '--fix'], { cwd: home, env: { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home, GBRAIN_DISABLE_UPDATE_CHECK: '1' } });
+            const out = r.stdout.toString();
+            expect(r.exitCode, `${out}${r.stderr}`).toBe(0);
+            if (i < KINDS.length) {
+              expect(out).toContain(`Nothing was fixed: gbrain only pulls into this checkout (${KINDS[i]![0]})`);
+              expect(c.read()).toBe(PAGE);
+            } else expect(c.read()).not.toContain('Of course');
+          }
+        }
+      } finally { if (!url) await engine.connect({ database_path: join(dir, 'db') }); }
+    }
+  }, 180_000);
+
+  test('while another gbrain holds the brain: a clone in gbrain\'s own folder is left alone, elsewhere lint says it could not check', async () => {
+    const home = mkdtempSync(join(dir, 'held-'));
+    const lint = (target: string) => {
+      const r = Bun.spawnSync([process.execPath, '--no-env-file', join(import.meta.dir, '../src/cli.ts'), 'lint', target, '--fix'], { cwd: home, env: { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home, GBRAIN_DISABLE_UPDATE_CHECK: '1' } });
+      return { out: r.stdout.toString(), err: r.stderr.toString() };
+    };
+    mkdirSync(join(home, '.gbrain', 'clones', 'team'), { recursive: true });
+    mkdirSync(join(home, 'notes'));
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(dir, 'db') }));
+    const [clone, own] = [join(home, '.gbrain', 'clones', 'team', 'widget.md'), join(home, 'notes', 'widget.md')];
+    for (const file of [clone, own]) writeFileSync(file, PAGE);
+    expect(lint(clone).out).toContain('Nothing was fixed: gbrain only pulls into this checkout (url_clone)');
+    expect(readFileSync(clone, 'utf8')).toBe(PAGE);
+    expect(lint(own).err).toContain('lint could not check whether gbrain only pulls into this checkout');
+    expect(readFileSync(own, 'utf8')).not.toContain('Of course');
+  }, 120_000);
 
   test('an ordinary checkout is still repaired by the phase and the job', async () => {
     for (const engine of engines) {
