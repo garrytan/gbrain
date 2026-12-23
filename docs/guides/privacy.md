@@ -1,8 +1,8 @@
 # Privacy: one mark, and you decide
 
 GBrain has one privacy mark: **private**. Only the owner can get a private page through GBrain. Anyone the owner has
-added to the brain can read the rest. You or your agent set the mark and remove it. GBrain never sets it and never
-guesses.
+added to the brain can read the rest. You or your agent set the mark and remove it. GBrain never
+guesses, but some [imports arrive marked](#what-arrives-marked), such as iMessage and private Slack channels.
 
 If you're the only one using your brain, nobody else is reading along, and you can ignore the mark until you add
 someone.
@@ -18,7 +18,7 @@ someone.
   writes and in the MCP server's instructions:
 
 <!-- BEGIN GENERATED private-mark (copied from src/core/private-mark.ts by bun run regen:all) -->
-GBrain has one privacy mark: private. Only the owner can get a private page through GBrain. Anyone the owner has added to this brain can read the rest. GBrain never decides what is private. You do, from what the user has told you.
+GBrain has one privacy mark: private. Only the owner can get a private page through GBrain. Anyone the owner has added to this brain can read the rest. Some imports arrive marked, like iMessage and private Slack channels. Everything else you decide, from what the user told you. GBrain never guesses.
 
 - Mark a page private only when the user would not want anyone else to read it, such as net worth, passwords, or the details of a serious medical, legal or family matter. Leave everything else open. Work, plans, people and opinions are ordinary notes, and so is everyday life: a cold, a sprained ankle, a school evening.
 - To mark: `visibility: private` in the page's frontmatter, or `visibility: "private"` on `remember`. `visibility: world` removes the mark; do that only when the user asks.
@@ -56,10 +56,28 @@ gbrain setup claude-code --stdio-member <your-id>   # or: gbrain setup codex --s
 Don't tie an agent that other people talk to, such as one in a group chat. It would read your private pages for
 whoever asks. The `gbrain` command on your own computer always reads everything.
 
+## What arrives marked
+
+GBrain marks these when they come in. It goes by where something comes from or what kind of record it is, not by reading
+the text:
+
+- **iMessage:** every page.
+- **Apple Contacts:** every contact.
+- **Slack:** pages from private channels.
+- **Google Calendar:** events that are marked private there.
+- **Gmail:** mail with people you put on your [private-senders list](google-connect.md).
+- **Meeting notes:** meetings you didn't attend, or all of them if the account shows no email address.
+- **Facts:** the ones you import from another assistant's memory, allergies, and promises found in your mail.
+- **GBrain's own records:** the log of what your agents did, and person pages made from private chats.
+
+You or your agent can remove the mark here too, with `visibility: world`. Know two things first. A later sync can set it
+again. And iMessage pages stay closed to everyone but the owner even without the mark. If you want to share something
+from one of these, have your agent write it on a page of its own.
+
 ## What we don't do
 
-- **We don't decide what is private.** GBrain won't mark a page because of its words, its type or the pages it was
-  written from.
+- **We don't guess what is private.** GBrain won't mark a page because of its words. Apart from
+  [what arrives marked](#what-arrives-marked), you and your agent decide.
 - **We don't follow what was made from a page.** Pages, facts and timeline lines made from a page before you marked it,
   or copied from it to another page, stay readable. Your agent can mark or delete them.
 - **We don't stop your agent from talking.** Once your agent has read a private page, what it says and writes is up to
