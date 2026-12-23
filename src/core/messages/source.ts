@@ -24,7 +24,7 @@ const configOf = (row: SourceRow): Record<string, unknown> => (typeof row.config
  * another connector fills and rebuilds, is never taken: the next free name is used.
  */
 export async function ensureMessageSource(engine: BrainEngine, app: MessageApp): Promise<MessageSource> {
-  const mine = async () => (await engine.executeRaw<SourceRow>("SELECT id, incarnation::text AS incarnation, archived, config FROM sources WHERE config->>'messages_app'=$1 ORDER BY created_at, id LIMIT 1", [app]))[0];
+  const mine = async () => (await engine.executeRaw<SourceRow>("SELECT id, incarnation::text AS incarnation, archived, config FROM sources WHERE config->>'messages_app'=$1 AND config->>'kind' IS NULL ORDER BY created_at, id LIMIT 1", [app]))[0];
   const known = await mine();
   if (known?.archived) {
     throw new Error(`The source "${known.id}" with your ${NAMES[app]} messages is archived, so new ones wait. Restore it: gbrain sources restore ${known.id}`);
@@ -47,16 +47,25 @@ export async function ensureMessageSource(engine: BrainEngine, app: MessageApp):
   }
 }
 
-/** The config key that names the source an app's new pages go into. Unset: a source of its own (`ensureMessageSource`). */
+/**
+ * The config key that names the source an app's new pages go into. Unset: a source of its own (`ensureMessageSource`).
+ * The first use writes the source's incarnation behind the ID (`archive@<incarnation>`): if it is removed and another one
+ * takes the ID, messages wait until the owner sets the key again.
+ */
 export const messageSourceKey = (app: MessageApp): string => `messages.${app}.source`;
 
 export async function targetSource(engine: BrainEngine, app: MessageApp): Promise<MessageSource> {
   const key = messageSourceKey(app);
-  const chosen = (await engine.getConfig(key))?.trim();
-  if (!chosen) return ensureMessageSource(engine, app);
+  const setting = await engine.getConfig(key);
+  if (!setting?.trim()) return ensureMessageSource(engine, app);
+  const [chosen, bound] = setting.trim().split('@') as [string, string | undefined];
   const [source] = await engine.executeRaw<SourceRow>('SELECT id, incarnation::text AS incarnation, archived, config FROM sources WHERE id=$1', [chosen]);
   if (!source || source.archived) throw new Error(`${key} names "${chosen}", which is not a source in use, so new ${NAMES[app]} messages wait.`);
+  if (bound !== undefined && bound !== source.incarnation) {
+    throw new Error(`The source "${chosen}" was removed and another one has its name now, so new ${NAMES[app]} messages wait. To save them there: gbrain config set ${key} ${chosen}`);
+  }
   if (isConnectorSourceKind(configOf(source).kind)) throw new Error(`${key} names "${chosen}", which another connector fills and may rebuild, so new ${NAMES[app]} messages wait. Name another source.`);
+  if (bound === undefined) await engine.executeRaw('UPDATE config SET value=$1 WHERE key=$2 AND value=$3', [`${chosen}@${source.incarnation}`, key, setting]);
   return { id: source.id, incarnation: source.incarnation };
 }
 

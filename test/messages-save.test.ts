@@ -168,6 +168,14 @@ describe.each(brains)('saving into %s', (_, withBrain) => {
       queue.receive([msg(text), msg('after')]);
       expect((await saveWaiting(queue, brainPageWriter(ctx, await ensureMessageSource(engine, 'whatsapp')), { timezone: 'UTC' })).saved).toBe(1);
       expect((await pages(engine))[0]!.text).toContain(`${text}\n**Alice`);
+      // Also at the end of a write, where the page itself is trimmed.
+      const table = 'A B C:\n1234 5678     ';
+      for (const last of [table, '   ', 'two lines\n\n', 'after']) {
+        queue.receive([msg(last)]);
+        expect((await saveWaiting(queue, brainPageWriter(ctx, await ensureMessageSource(engine, 'whatsapp')), { timezone: 'UTC' })).saved).toBe(1);
+      }
+      const page = (await pages(engine))[0]!.text;
+      for (const last of [table, '):    ', 'two lines\n\n']) expect(page).toContain(`${last}\u200b\n**Alice`);
     });
   }, 120_000);
 
@@ -177,12 +185,16 @@ describe.each(brains)('saving into %s', (_, withBrain) => {
       await addSource(engine, 'signal-messages', 'Reports');
       await addSource(engine, 'mac', 'iMessage', { kind: 'imessage', federated: false });
       expect((await ensureMessageSource(engine, 'signal')).id).toBe('signal-messages-2');
+      await addSource(engine, 'marked', 'Marked', { kind: 'imessage', messages_app: 'whatsapp', federated: false });
+      expect((await ensureMessageSource(engine, 'whatsapp')).id).toBe('whatsapp');
 
       await engine.setConfig(messageSourceKey('imessage'), 'mac');
       await expect(targetSource(engine, 'imessage')).rejects.toThrow('another connector');
       await engine.setConfig(messageSourceKey('imessage'), 'signal');
       const chosen = await targetSource(engine, 'imessage');
       expect(chosen.id).toBe('signal');
+
+      expect(await targetSource(engine, 'imessage')).toEqual(chosen);
 
       await removeSource(engine, 'signal');
       await addSource(engine, 'signal', 'Other notes');
@@ -191,6 +203,9 @@ describe.each(brains)('saving into %s', (_, withBrain) => {
       expect(await saveWaiting(queue, brainPageWriter(ctx, chosen), { timezone: 'UTC' })).toEqual({ saved: 0, failed: 1, unsaved: 1 });
       expect(queue.saveProblem()!.code).toBe('source_changed');
       expect(await engine.executeRaw("SELECT slug FROM pages WHERE source_id='signal'")).toEqual([]);
+      // Also after a restart: only the owner's own word puts them into the other source.
+      await expect(targetSource(engine, 'imessage')).rejects.toThrow('was removed and another one has its name now');
+      await engine.setConfig(messageSourceKey('imessage'), 'signal');
       const now = Date.now() + RETRY_MS[0]!;
       expect(await saveWaiting(queue, brainPageWriter(ctx, await targetSource(engine, 'imessage')), { timezone: 'UTC', now: () => now })).toEqual({ saved: 1, failed: 0, unsaved: 0 });
     });

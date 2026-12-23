@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
+import { looksLikeBlockConversation } from '../conversation-parser/normalize-block.ts';
 import { slackDayKey } from '../slack/render.ts';
 import type { ChatMessage, MessageApp } from './types.ts';
 
@@ -46,7 +47,7 @@ const senderTail = (sender: string) => (sender.split(/[@:]/)[0] || sender).slice
 export function speakerOf(message: ChatMessage, ambiguous: ReadonlySet<string> = new Set()): string {
   if (message.direction === 'out') return OWNER_SPEAKER;
   const name = message.senderName ? speakerName(message.senderName) : '';
-  const tail = message.sender ? speakerName(senderTail(message.sender)) : '';
+  const tail = message.sender ? speakerName(senderTail(message.sender)) || 'other' : '';
   if (!name) return tail ? `Unknown ·${tail}` : 'Unknown';
   const parsed = parsedName(name);
   return tail && (ambiguous.has(parsed) || parsed === OWNER_SPEAKER.toLowerCase()) ? `${name} ·${tail}` : name;
@@ -61,14 +62,20 @@ function changeNote(message: ChatMessage, timezone: string): string {
   return message.change.kind === 'edited' ? `_(changed${when} to)_ ` : `_(deleted${when} in the app; its text stays here)_`;
 }
 
+/** Whether the conversation parser would take this line for the start of somebody's message. */
+const startsMessage = (line: string): boolean => looksLikeBlockConversation(line) || BUILTIN_PATTERNS.some(p => [line, line.trimStart(), line.trim()].some(l => p.regex.test(l)));
+/** Keeps the spaces a message ends with: a page's own end is trimmed when it is saved. */
+const KEEP_END = '\u200b';
+
 export function messageLines(message: ChatMessage, timezone: string, ambiguous?: ReadonlySet<string>): string {
   // Every space and blank line stays: after 30 days the page is the only copy, and code or a poem lives by them.
   const body = neutralizeOutsideText(message.text ?? '');
-  const lines = body.trim() ? body.split('\n') : [];
+  const lines = body ? body.split('\n') : [];
   for (const attachment of message.attachments) lines.push(neutralizeOutsideText(`[${inline(attachment)}]`));
   if (!lines.length && message.change?.kind !== 'deleted') lines.push('_(no text)_');
-  for (let i = 1; i < lines.length; i++) if (BUILTIN_PATTERNS.some(p => p.regex.test(lines[i]!) || p.regex.test(lines[i]!.trimStart()))) lines[i] = lines[i]!.replace(/^\s*/, space => `${space}\\`);
-  return [`**${speakerOf(message, ambiguous)}** (${wallClock(message.sentAt, timezone)}): ${changeNote(message, timezone)}${lines[0] ?? ''}`, ...lines.slice(1)].join('\n');
+  for (let i = 1; i < lines.length; i++) if (startsMessage(lines[i]!)) lines[i] = lines[i]!.replace(/^\s*/, space => `${space}\\`);
+  const text = lines.join('\n');
+  return `**${speakerOf(message, ambiguous)}** (${wallClock(message.sentAt, timezone)}): ${changeNote(message, timezone)}${text}${/\s$/.test(text) ? KEEP_END : ''}`;
 }
 
 export interface PageHead { app: MessageApp; key: string; day: string; timezone: string; name: string | null; group: boolean }

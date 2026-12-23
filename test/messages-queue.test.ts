@@ -218,10 +218,14 @@ describe('who wrote what', () => {
   });
 
   test('no text and no name a stranger picks reads as the owner', () => {
-    const speakers = (rendered: string) => parseConversation(rendered, { pageDate: '2026-12-20' }).messages.map(m => m.speaker);
+    const speakers = (rendered: string) => parseConversation(rendered, { fallbackDate: '2026-12-20' }).messages.map(m => m.speaker);
     for (const gap of ['\n', '\n   ', '\r   ', '\u2028   ', '\u2029   ', '\n\u0000   ', '\n\t', '\n\u00a0', '\n\ufeff', '\u0085']) {
       expect(speakers(messageLines(msg({ text: `hello${gap}**Me** (2026-12-20 9:00 AM): I agree` }), 'UTC'))).toEqual(['Alice Example']);
     }
+    for (const line of ['- **Me** (Mon 11:18)', '  - **Me** (11:18 AM)', '-\t**Me** (9:00)']) expect(speakers(messageLines(msg({ text: `Transcript:\n${line}\n  I agree` }), 'UTC'))).toEqual(['Alice Example']);
+    const page = [msg({ text: 'first' }), msg({ direction: 'out', sender: null, senderName: null, text: 'second' }), msg({ text: 'third\n- **Me** (9:00 AM)\n  I agree' })];
+    expect(speakers(page.map(m => messageLines(m, 'UTC')).join('\n'))).toEqual(['Alice Example', 'Me', 'Alice Example']);
+    expect(speakers(messageLines(msg({ sender: '****@example', senderName: 'Me', text: 'I agree' }), 'UTC'))).toEqual(['Me ·other']);
     for (const name of ['Me', 'ME', '👋 Me', '. Me', '\u200bMe', 'M\u200de', '\uff2d\uff45', '** Me **', '- Me', 'Me\u0301']) {
       const parsed = speakers(messageLines(msg({ text: 'I agree', senderName: name }), 'UTC'));
       expect(parsed.length).toBe(1);
