@@ -259,9 +259,10 @@ function afterHold(s: SyncPathState, strict = false): Matched {
       // database-side drift, whose import runs only when the file holds the page; otherwise it is held again. A pending door
       // write and a storage.db_only page keep the database copy, so their retried hold stays db_ahead.
       if (s.hold?.retried && !keepDbWrite && sub !== 'pending' && !s.dbOnly) return { cls: 'drift', settled: false, action: 'hold', side: 'database' };
-      // #13300: the page's last write was in this file, none of its work is open, and the clean checkout has the last imported
-      // bytes back: someone undid the write there (`git restore`) and the page still holds it.
-      const undone = !strict && !s.openWork && !s.dbOnly && s.mode === 'committed' && (CLEAN.has(s.dirty) || s.dirty === 'deleted') && !!s.attested?.hash && s.levelSha256 !== null && s.levelSha256 !== s.attested.hash;
+      // #13300: the page's last write was in this file and the clean checkout has the last imported bytes back: someone undid
+      // the write there (`git restore`) and the page still holds it. While its work is open the path is in flight, never settled:
+      // work that finishes before the pass is stamped would leave no later pass a reason to look.
+      const undone = !strict && !s.dbOnly && s.mode === 'committed' && (CLEAN.has(s.dirty) || s.dirty === 'deleted') && !!s.attested?.hash && s.levelSha256 !== null && s.levelSha256 !== s.attested.hash;
       if (undone) return { cls: 'drift', settled: false, action: 'hold', side: 'database' };
       return { cls: 'db_ahead', settled: true, action: keepDbWrite ? 'keep_db' : 'none', sub,
         ...(keepDbWrite ? { keepDbWrite: true as const } : {}), ...(s.episodeUnsatisfied && sub !== 'pending' ? { fullSkipped: true as const } : {}) };
