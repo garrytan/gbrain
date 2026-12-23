@@ -56,6 +56,7 @@ import { OperationError } from './ops/contract.ts';
 import { isWriteThroughDisabled } from './write-through.ts';
 import { isSourceDbOnlySlug } from './persistence/source-storage.ts';
 import { neutralizeOutsideText } from './outside-content.ts';
+import { CONNECTOR_AUTHOR_PREFIX } from './persistence/content-author-schema.ts';
 import { softDeleteSourcePages } from './persistence/source-delete-tombstones.ts';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -995,7 +996,7 @@ async function importPage(
     activePack,
   };
   const result = content === undefined ? await importFile(deps.engine, filePath, rel, opts)
-    : await importFromContent(deps.engine, slugifyPath(rel), content, { ...opts, sourcePath: rel, preserveGateMarkers: true, holdNoncanonicalPrivate: true });
+    : await importFromContent(deps.engine, slugifyPath(rel), content, { ...opts, content_author: `${CONNECTOR_AUTHOR_PREFIX}github`, sourcePath: rel, preserveGateMarkers: true, holdNoncanonicalPrivate: true });
   if (result.status === 'error' || result.error) {
     throw new Error(result.error ?? `Import failed for ${rel}`);
   }

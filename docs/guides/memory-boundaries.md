@@ -662,7 +662,9 @@ erased.
 **A page you added something to isn't erased.** A take, a timeline entry, a saved
 fact, a tag, a link or your own text on the page keeps it stored and hidden,
 together with the text that was deleted at the source, until you decide. If
-GBrain can't tell who wrote a take, an entry or a fact, it counts as yours.
+GBrain can't tell who wrote a take, an entry, a fact or the text, it counts as
+yours. Text you or your agent saved counts even if the source changed the page
+afterwards.
 
 - **See them:** `gbrain pages purge-deleted --dry-run` lists each kept page with
   its source, when it was deleted and how many things you added. `gbrain doctor`
@@ -676,7 +678,13 @@ GBrain can't tell who wrote a take, an entry or a fact, it counts as yours.
   `--detach`.
 
 Both commands carry the page's revision (`--expected-revision`), so they refuse
-instead of touching a page whose item came back in the meantime.
+instead of touching a page whose item came back in the meantime. An agent asks
+you about each page before it runs the erase command (`purge_ask_user` in the
+`--json` list).
+
+Upgrade every machine that uses the same database: an older GBrain still erases
+these pages after 72 hours. `gbrain migrate` doesn't copy hidden pages and says
+how many kept ones stay behind; restore the ones you want first.
 
 A page you delete yourself is erased after 72 hours, whatever it holds. Google
 mail, calendar and contacts and Apple Contacts don't keep pages this way yet.

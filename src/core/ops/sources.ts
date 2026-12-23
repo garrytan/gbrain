@@ -402,8 +402,8 @@ const sources_resolve_path: Operation = {
   scope: 'read',
   handler: async (ctx, p) => {
     assertSourceInCallerScope(ctx, p.id as string);
-    const { resolveSourcePaths } = await import('../persistence/resolve-paths.ts');
-    return resolveSourcePaths(ctx.engine, p.id as string, (p.paths as unknown[] ?? []).map(String), await readPolicyOpts(ctx, { sourceId: p.id as string }));
+    const [{ resolveSourcePaths }, { sourceDeletedClosed }] = await Promise.all([import('../persistence/resolve-paths.ts'), import('./get-page-projection.ts')]);
+    return resolveSourcePaths(ctx.engine, p.id as string, (p.paths as unknown[] ?? []).map(String), await readPolicyOpts(ctx, { sourceId: p.id as string }), sourceDeletedClosed(ctx.remote));
   },
   cliHints: { name: 'sources_resolve_path', hidden: true },
 };

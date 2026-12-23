@@ -18,7 +18,7 @@ import { filterSameSourceDerivedFactRows, listDerivedFactTargetSlugs, listDerive
 import { identityDowngradePurgeHold } from '../engine-sql/identity-downgrade-purge-hold.ts';
 import { atomRetirementPurgeHold } from './atom-retirement-hold.ts';
 import { derivedRetirementPurgeHold } from './derived-retirement-hold.ts';
-import { sourceDeletePurgeHold } from './source-delete-hold.ts';
+import { recordSourceDeleteReceipts, sourceDeletePurgeHold } from './source-delete-hold.ts';
 import { faultPoint } from './fault-points.ts';
 import { clearDerivedOriginParks, DERIVED_ORIGIN_PARKED_CODE, derivedOriginPurgeHold, pruneOwedPurges, readDerivedOriginParks, readOwedPurges, recordOwedPurge, releaseStaleHolds, type DerivedOriginPark } from './derived-origin-hold.ts';
 import type { CarryForecast } from '../repair/origin-carry.ts';
@@ -657,6 +657,7 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
 /** Cycle purge phase wrapper: turns a >50% bulk-purge abort into a warn result so sibling retention steps still run. */
 export async function purgeDeletedPagesForCycle(engine: BrainEngine, olderThanHours: number): Promise<DeletedPagePurge> {
   try {
+    await recordSourceDeleteReceipts(engine);
     return await purgeDeletedPagesCoordinated(engine, olderThanHours, { automatic: true });
   } catch (e) {
     if (e instanceof OperationError && e.code === 'bulk_purge_aborted') {

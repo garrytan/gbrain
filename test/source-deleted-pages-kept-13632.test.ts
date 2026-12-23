@@ -5,11 +5,14 @@
  * owner added, and only the owner erases it. PGLite always; Postgres too when DATABASE_URL is allowed.
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { deleteConnectorPage, type ConnectorPublishCtx } from '../src/core/connectors/api-source.ts';
 import { checkKeptDeletedPages } from '../src/commands/doctor/checks/purge-parks.ts';
+import { connectorFactsSession, retireFactsFromPage } from '../src/core/facts/retire.ts';
+import { compactWriteReceipts } from '../src/core/persistence/journal.ts';
 import { runPages } from '../src/commands/pages.ts';
 import { parseGitHubSourceConfig, runGitHubSync } from '../src/core/github-source.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
@@ -18,9 +21,10 @@ import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { purgeDeletedPagesForCycle } from '../src/core/persistence/purge-deleted.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
-import { countKeptPages, listKeptPages, SOURCE_DELETE_TOMBSTONE_OP } from '../src/core/persistence/source-delete-hold.ts';
-import { contact, createConnectorFixture, githubConfig, githubFetch, googleConfig, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
+import { countKeptPages, listKeptPages, sourceDeletedSql, SOURCE_DELETE_TOMBSTONE_OP } from '../src/core/persistence/source-delete-hold.ts';
+import { contact, createConnectorFixture, githubConfig, githubFetch, googleConfig, issueFixture, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
 import { archivedPages, conversation, staticReader, type Turn } from './helpers/transcript-archive.ts';
+import { withTrustKeep } from '../src/core/persistence/context.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { makeContext } from '../src/cli/main.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled } from '../src/core/transcripts/archive.ts';
@@ -63,14 +67,20 @@ async function filler(engine: BrainEngine, sourceId: string, wasManaged: boolean
   for (let i = 0; i < 6; i++) await importFromContent(engine, `notes/filler-${i}`, `---\ntitle: Filler ${i}\n---\nfiller ${i}\n`, { sourceId, noEmbed: true });
   await managed(engine, wasManaged);
 }
-/** Moves a tombstone and its record 73 hours back, as if that much time had passed. */
+/** Moves a tombstone and its record 73 hours back, as if that much time had passed; the page keeps its recorded writer. */
 async function age(engine: BrainEngine, sourceId: string, wasManaged: boolean, page = slug): Promise<void> {
   await managed(engine, false);
-  await engine.executeRaw(`UPDATE pages SET deleted_at=deleted_at-interval '73 hours' WHERE source_id=$1 AND slug=$2 AND deleted_at IS NOT NULL`, [sourceId, page]);
+  await engine.transaction(tx => withTrustKeep(tx, ['pages'], () => tx.executeRaw(`UPDATE pages SET deleted_at=deleted_at-interval '73 hours' WHERE source_id=$1 AND slug=$2 AND deleted_at IS NOT NULL`, [sourceId, page])));
   await engine.executeRaw(`UPDATE op_checkpoints o SET completed_keys=jsonb_set(o.completed_keys,'{0,deleted_at}',to_jsonb(p.deleted_at)), updated_at=now()-interval '30 days'
     FROM pages p WHERE o.op=$1 AND o.fingerprint=p.id::text AND p.source_id=$2 AND p.slug=$3`, [SOURCE_DELETE_TOMBSTONE_OP, sourceId, page]);
   await managed(engine, wasManaged);
 }
+/** The item as the source has it after someone changed it there. */
+const changedItem = { ...issueFixture, body: 'A synthetic body changed at the source.', updated_at: '2026-01-03T00:00:00Z' };
+const changedFetch = async (url: string) => {
+  const path = new URL(url).pathname;
+  return path.endsWith('/issues') ? json([changedItem]) : path.endsWith('/issues/1') ? json(changedItem) : githubFetch()(url);
+};
 async function github(engine: BrainEngine, isManaged: boolean) {
   const f = await source(engine, githubConfig);
   await managed(engine, isManaged);
@@ -78,7 +88,8 @@ async function github(engine: BrainEngine, isManaged: boolean) {
   const sync = (extra: Record<string, unknown> = {}, deleted = false) => runGitHubSync(engine, f.id, cfg, { ...options, ...extra } as never, githubFetch({ deleted }));
   await sync();
   await filler(engine, f.id, isManaged);
-  return { ...f, sync, deleteItem: () => sync({ githubItem: { repo: 'acme-example/app', number: 1, kind: 'issue', deleted: true } }) };
+  const change = () => runGitHubSync(engine, f.id, cfg, { ...options, full: true } as never, changedFetch as never);
+  return { ...f, sync, change, deleteItem: () => sync({ githubItem: { repo: 'acme-example/app', number: 1, kind: 'issue', deleted: true } }) };
 }
 const each = async (run: (engine: BrainEngine, isManaged: boolean) => Promise<void>) => withEnv(env, async () => {
   for (const engine of engines) for (const isManaged of [true, false]) {
@@ -262,6 +273,195 @@ test('a caller outside the machine cannot mark a deletion as the source\'s', () 
   }
 }), 120_000);
 
+describe('the owner\'s additions count however they were saved', () => {
+  const OWN = '---\ntitle: Example issue\n---\nMy own note about this item.\n';
+  const edit = async (engine: BrainEngine, id: string) => { await op(engine, id, 'put_page', { slug, content: OWN, expected_revision: await revision(engine, id) }); };
+  const keptAfterPurge = async (engine: BrainEngine, id: string, isManaged: boolean) => {
+    await age(engine, id, isManaged);
+    await purgeDeletedPagesForCycle(engine, 72);
+    return (await listKeptPages(engine, 72)).filter(page => page.source_id === id).map(page => page.added);
+  };
+  const NONE = { takes: 0, timeline_entries: 0, facts: 0, tags: 0, links: 0, edited_text: false, total: 1 };
+
+  test('text saved with capture', () => each(async (engine, isManaged) => {
+    const captured = await github(engine, isManaged);
+    await op(engine, captured.id, 'capture', { slug, content: OWN, expected_revision: await revision(engine, captured.id) });
+    await captured.deleteItem();
+    expect(await keptAfterPurge(engine, captured.id, isManaged)).toEqual([{ ...NONE, edited_text: true }]);
+  }), 240_000);
+
+  test('text brought back with revert_version', () => each(async (engine, isManaged) => {
+    const reverted = await github(engine, isManaged);
+    await edit(engine, reverted.id);
+    await op(engine, reverted.id, 'put_page', { slug, content: OWN.replace('My own', 'A later'), expected_revision: await revision(engine, reverted.id) });
+    const versions = await engine.getVersions(slug, { sourceId: reverted.id });
+    await op(engine, reverted.id, 'revert_version', { slug, version_id: versions.find(version => version.compiled_truth.includes('My own'))!.id, expected_revision: await revision(engine, reverted.id) });
+    await reverted.deleteItem();
+    expect(await keptAfterPurge(engine, reverted.id, isManaged)).toEqual([{ ...NONE, edited_text: true }]);
+  }), 240_000);
+
+  for (const way of ['restore', 'import'] as const) test(`an edit survives a second deletion, after ${way === 'restore' ? 'a restore' : 'the item came back'}`, () => each(async (engine, isManaged) => {
+    const f = await github(engine, isManaged);
+    await edit(engine, f.id);
+    await f.deleteItem();
+    expect(await keptAfterPurge(engine, f.id, isManaged)).toEqual([{ ...NONE, edited_text: true }]);
+    if (way === 'restore') await op(engine, f.id, 'restore_page', { slug, detach: true, expected_revision: await revision(engine, f.id) });
+    else await f.sync({ full: true });
+    expect((await stored(engine, f.id)).live).toBe(1);
+    await f.deleteItem();
+    expect({ way, kept: await keptAfterPurge(engine, f.id, isManaged) }).toEqual({ way, kept: [{ ...NONE, edited_text: true }] });
+    expect((await engine.executeRaw(`SELECT 1 FROM pages p LEFT JOIN page_versions v ON v.page_id=p.id WHERE p.source_id=$1 AND p.slug=$2
+      AND (p.compiled_truth LIKE '%My own note%' OR v.compiled_truth LIKE '%My own note%') LIMIT 1`, [f.id, slug])).length).toBe(1);
+  }), 360_000);
+
+  test('a saved fact whose provenance names a transcript or connector', () => each(async (engine, isManaged) => {
+    for (const provenance of ['transcript: planning meeting', 'connector: example']) {
+      const f = await github(engine, isManaged);
+      await op(engine, f.id, 'remember', { fact: 'Alice Example owns this item', entity: slug, provenance });
+      await f.deleteItem();
+      expect({ provenance, facts: (await keptAfterPurge(engine, f.id, isManaged)).map(added => added.facts) }).toEqual({ provenance, facts: [1] });
+    }
+  }), 240_000);
+
+  test('a link with its own provenance', () => each(async (engine, isManaged) => {
+    const f = await github(engine, isManaged);
+    await op(engine, f.id, 'add_link', { from: 'notes/filler-1', to: slug, link_type: 'related_to', link_source: 'citation-graph' });
+    await f.deleteItem();
+    expect(await keptAfterPurge(engine, f.id, isManaged)).toEqual([{ ...NONE, links: 1 }]);
+  }), 360_000);
+
+  test('what the owner added still counts after the source changed the item', () => each(async (engine, isManaged) => {
+    const f = await github(engine, isManaged);
+    await addTake(engine, f.id); await addEntry(engine, f.id);
+    await op(engine, f.id, 'remember', { fact: 'Alice Example owns this item', entity: slug, provenance: 'chat' });
+    await f.change();
+    expect((await engine.getPage(slug, { sourceId: f.id }))!.compiled_truth).toContain('changed at the source');
+    await f.deleteItem();
+    const [added] = await keptAfterPurge(engine, f.id, isManaged);
+    expect(added).toEqual({ ...NONE, takes: 1, timeline_entries: 1, facts: 1, total: 3 });
+  }), 240_000);
+
+  test('a page the source changed, with nothing of the owner\'s, is erased', () => each(async (engine, isManaged) => {
+    const f = await github(engine, isManaged);
+    await f.change();
+    await f.deleteItem();
+    expect(await keptAfterPurge(engine, f.id, isManaged)).toEqual([]);
+    expect(await stored(engine, f.id)).toEqual(GONE);
+  }), 240_000);
+
+  test('a page whose extracted facts the connector struck is erased, unless the owner edited it before', () => withEnv(env, async () => {
+    for (const engine of engines) for (const edited of [false, true]) {
+      const f = await github(engine, true);
+      if (edited) await edit(engine, f.id);
+      await op(engine, f.id, 'remember', { fact: 'A synthetic extracted claim', entity: slug, provenance: 'chat' });
+      await managed(engine, false);
+      await engine.executeRaw(`UPDATE facts SET source='sync:import', context=$2, source_session=$3 WHERE source_id=$1`, [f.id, slug, connectorFactsSession(f.id, slug)]);
+      await managed(engine, true);
+      expect(await retireFactsFromPage(engine, { sourceId: f.id, slug, reason: 'item gone', managed: true })).toEqual({ retired: 1, pages: [slug], failed: 0 });
+      const [row] = await engine.executeRaw<{ channel: string; tier: string }>(`SELECT write_origin->>'channel' AS channel, trust_tier AS tier FROM pages WHERE source_id=$1 AND slug=$2`, [f.id, slug]);
+      expect(row).toEqual({ channel: 'derive:connector_facts', tier: 'external_untrusted' });
+      await f.deleteItem();
+      expect(await keptAfterPurge(engine, f.id, true)).toEqual(edited ? [{ ...NONE, edited_text: true }] : []);
+      expect((await stored(engine, f.id)).hidden).toBe(edited ? 1 : 0);
+    }
+  }), 240_000);
+});
+
+test('a connected agent can neither add to a hidden page nor release it', () => each(async (engine, isManaged) => {
+  const f = await github(engine, isManaged);
+  await op(engine, f.id, 'add_link', { from: 'notes/filler-1', to: slug, link_type: 'related_to' });
+  await op(engine, f.id, 'put_raw_data', { slug, source: 'example', data: { owner: true } });
+  await registerLocalWriter(engine, 'stdio');
+  await f.deleteItem();
+  const missing = 'gh/acme-example/app/2';
+  for (const [name, params] of [['put_raw_data', (to: string) => ({ slug: to, source: 'example', data: { agent: true } })], ['add_link', (to: string) => ({ from: 'notes/filler-2', to, link_type: 'related_to' })],
+    ['remove_link', (to: string) => ({ from: to === slug ? 'notes/filler-1' : 'notes/filler-3', to, link_type: 'related_to' })]] as const) {
+    const answer = (to: string) => op(engine, f.id, name, params(to), true).then(value => JSON.stringify(value), error => String(error.code));
+    expect({ name, answer: await answer(slug) }).toEqual({ name, answer: (await answer(missing)).replaceAll('app/2', 'app/1') });
+  }
+  const [row] = await engine.executeRaw<{ links: number; raw: string }>(`SELECT (SELECT count(*)::int FROM links l WHERE p.id IN (l.from_page_id,l.to_page_id)) AS links,
+    (SELECT data::text FROM raw_data r WHERE r.page_id=p.id LIMIT 1) AS raw FROM pages p WHERE p.source_id=$1 AND p.slug=$2`, [f.id, slug]);
+  expect({ links: row!.links, raw: JSON.parse(row!.raw) }).toEqual({ links: 1, raw: { owner: true } });
+}), 240_000);
+
+test('a file path does not name a hidden page to a connected agent', () => each(async (engine, isManaged) => {
+  const f = await github(engine, isManaged);
+  await addTake(engine, f.id);
+  await f.deleteItem();
+  const git = (...args: string[]) => execFileSync('git', ['-C', f.dir, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args], { stdio: 'pipe' });
+  git('init', '-q'); git('commit', '-q', '--allow-empty', '-m', 'synthetic');
+  await managed(engine, false);
+  await engine.executeRaw('UPDATE pages SET source_path=$3 WHERE source_id=$1 AND slug=$2', [f.id, slug, `${slug}.md`]);
+  const resolve = (remote: boolean) => op(engine, f.id, 'sources_resolve_path', { id: f.id, paths: [`${slug}.md`] }, remote).then(value => value.paths[0].page);
+  expect(await resolve(true)).toBeNull();
+  expect((await resolve(false)).slug).toBe(slug);
+}), 240_000);
+
+describe('a page a connector deleted before the upgrade', () => {
+  const before = async (engine: BrainEngine, add: (id: string) => Promise<void>) => {
+    const f = await github(engine, true);
+    await add(f.id);
+    await f.deleteItem();
+    await engine.executeRaw('DELETE FROM op_checkpoints WHERE op=$1', [SOURCE_DELETE_TOMBSTONE_OP]);
+    return f;
+  };
+  const compact = async (engine: BrainEngine, id: string) => {
+    await managed(engine, false);
+    await engine.executeRaw(`UPDATE persistence_effects SET state='committed' WHERE request_id IN (SELECT id FROM persistence_requests WHERE source_id=$1)`, [id]);
+    await managed(engine, true);
+    while (await compactWriteReceipts(engine, 0) > 0);
+    expect((await engine.executeRaw(`SELECT 1 FROM persistence_requests WHERE source_id=$1 AND intent->>'kind'='connector_v2_delete'`, [id])).length).toBe(0);
+  };
+  test('stays kept and hidden from agents after its receipt is compacted', () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const f = await before(engine, id => addTake(engine, id));
+      await compact(engine, f.id);
+      await expect(op(engine, f.id, 'get_page', { slug, include_deleted: true }, true)).rejects.toThrow();
+      await purgeDeletedPagesForCycle(engine, 0);
+      expect((await listKeptPages(engine, 0)).filter(page => page.source_id === f.id).map(page => [page.deleted_by, page.added.takes])).toEqual([['github', 1]]);
+    }
+  }), 240_000);
+
+  test('stays kept when only its text was edited', () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const f = await before(engine, async id => { await op(engine, id, 'put_page', { slug, content: '---\ntitle: Example issue\n---\nMy own note.\n', expected_revision: await revision(engine, id) }); });
+      await purgeDeletedPagesForCycle(engine, 0);
+      expect((await listKeptPages(engine, 0)).filter(page => page.source_id === f.id).map(page => [page.deleted_by, page.added.edited_text])).toEqual([['github', true]]);
+    }
+  }), 240_000);
+
+  test('a receipt that deleted nothing does not make the owner\'s own deletion the source\'s', () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const f = await before(engine, id => addTake(engine, id));
+      await managed(engine, false);
+      await engine.executeRaw(`UPDATE persistence_requests SET outcome=jsonb_set(outcome,'{noop}','true') WHERE source_id=$1 AND intent->>'kind'='connector_v2_delete'`, [f.id]);
+      await managed(engine, true);
+      expect((await listKeptPages(engine, 0)).filter(page => page.source_id === f.id)).toEqual([]);
+    }
+  }), 120_000);
+});
+
+test('a database role that cannot read the records treats every deleted page as deleted at its source', () => withEnv(env, async () => {
+  for (const engine of engines.filter(e => e.kind === 'postgres')) {
+    const f = await github(engine, true);
+    await op(engine, f.id, 'delete_page', { slug, expected_revision: await revision(engine, f.id) });
+    const hidden = (db: BrainEngine) => db.executeRaw<{ hidden: boolean }>(`SELECT ${sourceDeletedSql('p')} AS hidden FROM pages p WHERE p.source_id=$1 AND p.slug=$2`, [f.id, slug]).then(rows => rows[0]?.hidden);
+    expect(await hidden(engine)).toBe(false);
+    const role = `kept_reader_${process.pid}`;
+    await engine.executeRaw(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
+    try {
+      await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${role}`);
+      await engine.executeRaw(`GRANT SELECT ON pages, op_checkpoints, persistence_requests TO ${role}`);
+      await engine.executeRaw('ALTER TABLE op_checkpoints ENABLE ROW LEVEL SECURITY');
+      await engine.executeRaw(`CREATE POLICY ${role} ON pages FOR SELECT TO ${role} USING (true)`);
+      expect(await engine.transaction(async tx => { await tx.executeRaw(`SET LOCAL ROLE ${role}`); return hidden(tx); })).toBe(true);
+    } finally {
+      await engine.executeRaw(`DROP OWNED BY ${role}`);
+      await engine.executeRaw(`DROP ROLE ${role}`);
+    }
+  }
+}), 120_000);
+
 describe('a transcript part that is gone after a re-import', () => {
   const stalePart = async (engine: BrainEngine, sourceId: string, page: string) => {
     await managed(engine, false);
@@ -319,16 +519,36 @@ describe('a transcript part that is gone after a re-import', () => {
 describe('what counts as the owner\'s', () => {
   const page = 'slack/c-example/2026-01-05';
   /** One page of a connector on a brain without managed persistence, deleted through the shared connector delete. */
-  async function connector(engine: BrainEngine, tag: string, add: (sourceId: string) => Promise<void>): Promise<string[]> {
+  async function connector(engine: BrainEngine, tag: string, add: (sourceId: string) => Promise<void>, deleteWith: (sourceId: string) => BrainEngine = () => engine): Promise<string[]> {
     const f = await source(engine, githubConfig);
     await managed(engine, false);
-    await importFromContent(engine, page, '---\ntitle: Example day\n---\nSynthetic day text.\n', { sourceId: f.id, noEmbed: true });
+    await importFromContent(engine, page, '---\ntitle: Example day\n---\nSynthetic day text.\n', { sourceId: f.id, noEmbed: true, content_author: `connector:${tag}` });
     await add(f.id);
-    await deleteConnectorPage({ engine, sourceId: f.id, managed: null, summary: { deleted: 0, factsRetired: 0 } as never, label: tag, tag, record: 'database', dir: null } as ConnectorPublishCtx,
+    await deleteConnectorPage({ engine: deleteWith(f.id), sourceId: f.id, managed: null, summary: { deleted: 0, factsRetired: 0 } as never, label: tag, tag, record: 'database', dir: null } as ConnectorPublishCtx,
       `${page}.md`, 'unused', 'the synthetic item is gone');
     expect((await stored(engine, f.id, page)).hidden).toBe(1);
     return (await listKeptPages(engine, 0)).filter(kept => kept.source_id === f.id).map(kept => JSON.stringify(kept.added));
   }
+  test('an edit that lands while the deletion retires the page\'s facts keeps the page', () => withEnv(env, async () => {
+    for (const engine of engines) try {
+      const kept = await connector(engine, 'slack', async () => undefined, sourceId => {
+        let edited = false;
+        return new Proxy(engine, { get(target, key) {
+          const value = Reflect.get(target, key, target);
+          if (key !== 'executeRaw') return typeof value === 'function' ? value.bind(target) : value;
+          return async (sql: string, params?: unknown[]) => {
+            if (!edited && /FROM facts\b/.test(sql)) {
+              edited = true;
+              await op(engine, sourceId, 'put_page', { slug: page, content: '---\ntitle: Example day\n---\nMy own late note.\n', expected_revision: await revision(engine, sourceId, page) });
+            }
+            return target.executeRaw(sql, params);
+          };
+        } });
+      });
+      expect(kept).toEqual(added({ edited_text: true }));
+    } finally { await managed(engine, true); }
+  }), 120_000);
+
   const added = (part: Record<string, unknown>) => [JSON.stringify({ takes: 0, timeline_entries: 0, facts: 0, tags: 0, links: 0, edited_text: false, total: 1, ...part })];
   const fact = (values: string, columns = '') => (engine: BrainEngine) => (sourceId: string) => engine.executeRaw(
     `INSERT INTO facts (source_id, entity_slug, fact, kind, source, source_markdown_slug, row_num${columns}) VALUES ($1, $2, 'Synthetic fact', 'fact', ${values})`, [sourceId, page]).then(() => undefined);
@@ -347,6 +567,16 @@ describe('what counts as the owner\'s', () => {
       expect(await connector(engine, 'slack', fact(`'sync:import', $2, 1`)(engine))).toEqual([]);
       expect(await connector(engine, 'slack', fact(`'cli:extract-conversation-facts', $2, 1`)(engine))).toEqual([]);
       expect(await connector(engine, 'slack', async () => undefined)).toEqual([]);
+      const later = (id: string) => importFromContent(engine, page, '---\ntitle: Example day\n---\nSynthetic day text.\n\nA later message.\n', { sourceId: id, noEmbed: true, content_author: 'connector:slack' });
+      expect(await connector(engine, 'slack', async id => { await later(id); })).toEqual([]);
+      // Text from before writers were recorded: the connector's own is recognized by the page's content author, any other may be an edit.
+      const forget = (id: string) => engine.executeRaw(`UPDATE pages SET write_origin=NULL WHERE source_id=$1 AND slug=$2`, [id, page])
+        .then(() => engine.executeRaw(`UPDATE page_versions SET write_origin=NULL WHERE page_id=(SELECT id FROM pages WHERE source_id=$1 AND slug=$2)`, [id, page]));
+      expect(await connector(engine, 'slack', async id => { await later(id); await forget(id); })).toEqual([]);
+      expect(await connector(engine, 'slack', async id => {
+        await op(engine, id, 'put_page', { slug: page, content: '---\ntitle: Example day\n---\nMy own old note.\n', expected_revision: await revision(engine, id, page) });
+        await forget(id);
+      })).toEqual(added({ edited_text: true }));
       // A row that says nothing about its writer counts as the owner's.
       expect(await connector(engine, 'slack', async id => { await addTake(engine, id, page); await engine.executeRaw(`UPDATE takes SET write_origin=NULL WHERE page_id=(SELECT id FROM pages WHERE source_id=$1 AND slug=$2)`, [id, page]); })).toEqual(added({ takes: 1 }));
       expect(await connector(engine, 'slack', async id => { await addTake(engine, id, page); await engine.executeRaw(`UPDATE takes SET write_origin='{"channel":"connector:connector_v2_import"}' WHERE page_id=(SELECT id FROM pages WHERE source_id=$1 AND slug=$2)`, [id, page]); })).toEqual([]);

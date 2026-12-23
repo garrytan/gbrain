@@ -20,6 +20,7 @@ import { writeFileSync, readFileSync, existsSync, unlinkSync, statSync, mkdirSyn
 import { createHash } from 'crypto';
 import { resolve, dirname } from 'path';
 import { createProgress, type ProgressReporter } from '../core/progress.ts';
+import { countKeptPages } from '../core/persistence/source-delete-hold.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { registerCleanup } from '../core/process-cleanup.ts';
@@ -1167,6 +1168,11 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
 
     ({ migrated, failures, vanished } = await copyMigrationPages(sourceEngine, targetEngine, pagesToMigrate, manifest!, rowCounts, progress));
     progress.finish();
+
+    const kept = await countKeptPages(sourceEngine, 0);
+    if (kept > 0) {
+      console.log(`${kept} hidden page(s) deleted at their source hold something you added and were not migrated. They stay in the old database; there, gbrain pages purge-deleted --dry-run --older-than 0h lists them with the command to restore each one.`);
+    }
 
     if (vanished.length > 0) {
       console.log(`${vanished.length} page(s) were deleted on the source during the copy and were not migrated.`);

@@ -42,6 +42,7 @@ import { BACKOFF_ELAPSED, transientDatabaseFailure } from './transient-retry.ts'
 import { publicationDeadlinePassed } from './publication-deadline.ts';
 import { segmentWriteScope } from '../page-body/ingest.ts';
 import { sameAttestedActor } from '../access/member-facts.ts';
+import { recordSourceDeleteReceipts } from './source-delete-hold.ts';
 import {
   isTerminal, principalKey, requestPrincipal, recoveryFiles,
   type JournalLimits, type Principal, type RecoveryRecord, type RequestState,
@@ -1403,6 +1404,7 @@ export async function compactReceipt(engine: BrainEngine, row: Pick<WriteRequest
     if (await newestSyncReceipt(tx, current)) return { skipped: 'newest_sync_receipt' };
     const [effects] = await tx.executeRaw<{ bytes: string }>(`SELECT COALESCE(SUM(${EFFECT_BYTES_SQL}),0)::text AS bytes
       FROM persistence_effects WHERE request_id=$1::uuid`, [row.id]);
+    if ((current.intent as { kind?: unknown } | null)?.kind === 'connector_v2_delete') await recordSourceDeleteReceipts(tx, row.id);
     const retained = Math.min(Number(current.terminal_reservation), retainedReceiptBytes(current, { stage: 'compacted', effects: Number(effects.bytes) }));
     const freed = Number(current.terminal_reservation) - retained;
     await tx.executeRaw('UPDATE persistence_requests SET intent=NULL,compacted=true,error_message=NULL,terminal_reservation=$2 WHERE id=$1::uuid', [row.id, retained]);

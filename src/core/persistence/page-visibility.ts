@@ -1,6 +1,6 @@
 import { OperationError, opError } from '../ops/contract.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
-import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess, type CallerAccess } from '../search/private-visibility.ts';
+import { callerAccessAllowedSql, callerIdentities, callerIsOwner, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess, type CallerAccess } from '../search/private-visibility.ts';
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
 import { hostFix } from '../ops/op-fix.ts';
 import { parseMarkdown } from '../markdown.ts';
@@ -252,12 +252,13 @@ export async function remoteReadPolicySql(engine: BrainEngine, pageAlias: string
 /**
  * Whether an existing page is hidden from the current remote caller (never for a trusted local caller). GBRA-431: the
  * full read policy, so a `visibility: private` page answers like a missing one as well as a page whose readers omit
- * the caller; `memberAccessOnly` keeps the member-access part alone for a caller that refuses privacy itself.
+ * the caller; `memberAccessOnly` keeps the member-access part alone for a caller that refuses privacy itself. #13632: a
+ * page hidden because its item is gone at the source is hidden from every remote caller but the owner.
  */
 export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | undefined, sourceId: string, slug: string, memberAccessOnly = false): Promise<boolean> {
   if (remote === false) return false;
   const policy = memberAccessOnly ? callerAccessAllowedSql('pages') : await remoteReadPolicySql(engine, 'pages');
-  const rows = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND NOT ${policy} LIMIT 1`, [sourceId, slug]);
+  const rows = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND (NOT ${policy}${callerIsOwner() ? '' : ` OR ${sourceDeletedSql('pages')}`}) LIMIT 1`, [sourceId, slug]);
   return rows.length > 0;
 }
 

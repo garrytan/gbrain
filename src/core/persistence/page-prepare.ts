@@ -923,7 +923,7 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
       if (!noop) {
         await tx.createVersion(row.slug, source);
         // #13632: an importer's own deletion is recorded, so the retention purge keeps what the owner added to the page.
-        if (typeof p.source_deleted === 'string') await softDeleteSourcePagesInTransaction(tx, row.source_id, [row.slug], { deletedBy: p.source_deleted, ownerText: false });
+        if (typeof p.source_deleted === 'string') await softDeleteSourcePagesInTransaction(tx, row.source_id, [row.slug], { deletedBy: p.source_deleted, importerText: true });
         else await withTrustKeep(tx, ['pages'], () => tx.softDeletePage(row.slug, source));
       }
       else await releaseHiddenMoment(tx, Number(snapshot.page.id));

@@ -553,7 +553,7 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
       // #5235: on a managed brain the stale part goes through the coordinator like the parts
       // themselves, bound to its revision; the direct delete is refused there.
       if (coordinator) await deleteStaleTranscriptPart(coordinator, engine, opts.sourceId, row.slug);
-      else await softDeleteSourcePages(engine, opts.sourceId, [row.slug], { deletedBy: 'transcripts', ownerText: false });
+      else await softDeleteSourcePages(engine, opts.sourceId, [row.slug], { deletedBy: 'transcripts', importerText: true });
       result.partsDeleted++;
     }
   }

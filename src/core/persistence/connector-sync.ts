@@ -198,8 +198,6 @@ interface ConnectorIntent extends Record<string, unknown> {
   noSchemaPack: boolean;
   /** #9552: a Slack or meetings import queues no automatic fact extraction (`--no-extract`, or past the run's limit). Not part of the request identity. */
   noExtract?: true;
-  /** #13632: a delete whose caller already read whether the page's text is the owner's. Not part of the request identity. */
-  ownerText?: boolean;
   checkpointKey: string;
   checkpointBefore: unknown[];
   /** #9681: the run that admitted a page write; its own later cursor saves do not conflict with it. Not part of the request identity. */
@@ -779,10 +777,9 @@ export class ManagedConnectorSync {
     if (done.pending) return { slug, chunks: 0, status: 'imported', created: done.created, pending: true, writeId: done.row.id };
     return { slug, chunks: Number(done.row.outcome?.chunks ?? 0), status: done.row.outcome?.noop ? 'skipped' : 'imported', created: done.row.outcome?.status === 'created' };
   }
-  /** `ownerText`: whether the page's text is the owner's, from a caller that wrote to the page just before (read from the page otherwise). */
-  async delete(slug: string, sourcePath: string | null, ownerText?: boolean): Promise<boolean> {
+  async delete(slug: string, sourcePath: string | null): Promise<boolean> {
     slug = slugifyPath(`${slug}.md`);
-    const done = await this.submit('connector_v2_delete', slug, sourcePath, ownerText === undefined ? {} : { ownerText });
+    const done = await this.submit('connector_v2_delete', slug, sourcePath, {});
     if (!done.row) return false;
     return done.pending || done.row.outcome?.noop !== true;
   }
@@ -1165,7 +1162,7 @@ export class ManagedConnectorSync {
       filePath: file?.path ?? null, fileBeforeHash: file?.expectedBeforeHash ?? null, ...extra,
       ...(kind === 'connector_v2_import' && factsConnector(this.connector) && (!this.extractFacts || this.factsOffered >= CONNECTOR_FACTS_PAGE_LIMIT) ? { noExtract: true as const } : {}) };
     // #9681: the run stamp on a saved cursor entry is not part of the request identity, so a cursor save replays across runs.
-    const callerIntent = { ...intent, syncAuthority: undefined, newestContentAt: undefined, noExtract: undefined, checkpointRun: undefined, ownerText: undefined,
+    const callerIntent = { ...intent, syncAuthority: undefined, newestContentAt: undefined, noExtract: undefined, checkpointRun: undefined,
       ...(kind === 'connector_v2_checkpoint' ? { receipts: undefined, checkpointAfter: intent.checkpointAfter?.map(entry => ({ ...entry as object, run: undefined })) } : {}) };
     const principal = this.authority.writer.principal;
     const baseRequestId = stableId({ principal, sourceId: this.sourceId, incarnation: this.source.incarnation, callerIntent });
@@ -1386,7 +1383,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     noop: !snapshot || snapshot.page.deleted_at != null, apply: async tx => {
       if (snapshot && snapshot.page.deleted_at == null) {
         await tx.createVersion(row.slug, { sourceId: row.source_id });
-        await softDeleteSourcePagesInTransaction(tx, row.source_id, [row.slug], { deletedBy: p.connector, ...(typeof p.ownerText === 'boolean' ? { ownerText: p.ownerText } : {}) });
+        await softDeleteSourcePagesInTransaction(tx, row.source_id, [row.slug], { deletedBy: p.connector });
       }
       return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, noop: !snapshot || snapshot.page.deleted_at != null };
     } };

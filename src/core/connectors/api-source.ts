@@ -33,7 +33,7 @@ import { slugifyPath } from '../sync.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
-import { ownerTextSlugs, softDeleteSourcePages } from '../persistence/source-delete-tombstones.ts';
+import { softDeleteSourcePages } from '../persistence/source-delete-tombstones.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
 import { isSeparatorRow, parseRowCells } from '../fence-shared.ts';
@@ -574,12 +574,10 @@ export async function flushStagedConnectorGit(
 export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: string, commitMessage: string, retireReason: string): Promise<void> {
   const { engine, sourceId, managed, summary } = ctx;
   const slug = slugifyPath(relPath);
-  // Read first: striking a fact on the page is a page edit of its own.
-  const ownerText = (await ownerTextSlugs(engine, sourceId, [slug])).length > 0;
   const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: retireReason, managed: !!managed });
   summary.factsRetired += retired.retired;
   if (managed) {
-    if (await managed.delete(slug, relPath, ownerText)) summary.deleted++;
+    if (await managed.delete(slug, relPath)) summary.deleted++;
     return;
   }
   if (ctx.record === 'git' && ctx.dir) {
@@ -592,7 +590,7 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
       commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], commitMessage, { lockWaitMs: 30_000 });
     }
   }
-  summary.deleted += (await softDeleteSourcePages(engine, sourceId, [slug], { deletedBy: ctx.tag, ownerText })).length;
+  summary.deleted += (await softDeleteSourcePages(engine, sourceId, [slug], { deletedBy: ctx.tag })).length;
 }
 
 /**

@@ -24,6 +24,9 @@ export interface RetireFactsResult { retired: number; pages: string[]; failed: n
 /** The backstop session id a connector page's facts are extracted under. */
 export const connectorFactsSession = (sourceId: string, slug: string) => `connector:${sourceId}:${slug}`;
 
+/** The write channel of a page whose extracted facts a connector struck. */
+const CONNECTOR_FACT_STRIKE_CHANNEL = 'derive:connector_facts';
+
 interface FactRow { id: number; row_num: number | null; source_markdown_slug: string | null; entity_slug: string | null }
 
 export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; ctx?: OperationContext }): Promise<RetireFactsResult> {
@@ -48,8 +51,8 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
     if (row.row_num === null || !row.source_markdown_slug) { result.failed++; continue; }
     byPage.set(row.source_markdown_slug, [...byPage.get(row.source_markdown_slug) ?? [], Number(row.row_num)]);
   }
-  const [{ strikeFenceRow, retiredFact }, { serializePageToMarkdown }, { submitPageMutation }] = await Promise.all([
-    import('./forget.ts'), import('../markdown.ts'), import('../persistence/page-mutations.ts')]);
+  const [{ strikeFenceRow, retiredFact }, { serializePageToMarkdown }, { submitPageMutation }, { declareDerivation, deriveTrust }] = await Promise.all([
+    import('./forget.ts'), import('../markdown.ts'), import('../persistence/page-mutations.ts'), import('../trust/taint.ts')]);
   const today = new Date().toISOString().slice(0, 10);
   const ctx = input.ctx ?? { engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: input.sourceId,
     logger: { info: () => {}, warn: () => {}, error: () => {} } } as unknown as OperationContext;
@@ -66,7 +69,9 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
     }
     result.failed += rowNums.length - struck;
     if (!struck) continue;
-    await submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: input.sourceId,
+    // #13632: the connector strikes these rows, not the owner, so the page must not record an edit of theirs. It keeps its own tier.
+    const { trust } = await deriveTrust(engine, [{ table: 'pages', id: snapshot.page.id }], { channel: CONNECTOR_FACT_STRIKE_CHANNEL, projection: true });
+    await submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: input.sourceId, derivation: declareDerivation(trust, []),
       content: serializePageToMarkdown({ ...snapshot.page, compiled_truth: body }, snapshot.tags), expected_revision: snapshot.revision } });
     result.retired += struck;
     result.pages.push(slug);

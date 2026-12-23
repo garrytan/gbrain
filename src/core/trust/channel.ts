@@ -245,6 +245,14 @@ export function writeTrustOfGate(input: { tier: TrustTier; origin?: { channel?: 
     ...(input.requestId ? { request_id: input.requestId } : {}) } };
 }
 
+/**
+ * #13632: a connector import that passes no gate input keeps the tier an undeclared write gets (`unknown`) and names the
+ * connector as the writer, so its text is not mistaken for an edit by someone unrecorded.
+ */
+export function connectorAuthorTrust(author: string | null | undefined): WriteTrust | undefined {
+  return author?.startsWith('connector:') ? { tier: 'unknown', origin: { channel: author } } : undefined;
+}
+
 /** The write-gate input for an owner-source page import: `ownerImportTrust` as the gate sees it (ENG-18). */
 export async function ownerGateInput(engine: Pick<BrainEngine, 'executeRaw'>, row: Pick<WriteRequest, 'id' | 'source_id' | 'authority' | 'intent' | 'operation'>,
   frontmatter: Record<string, unknown> | null | undefined, sourceUri?: string | null) {
