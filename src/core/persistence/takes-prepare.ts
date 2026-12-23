@@ -230,7 +230,8 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
       const citing=parsed.takes.find(t=>t.rowNum!==number && Number(t.source?.match(/superseded by #(\d+)/)?.[1])===number);
       if (citing) throw takesRefusal('invalid_params',`Row #${number} replaces row #${citing.rowNum}.`,row,
         `Row #${citing.rowNum} on ${row.slug} cites row #${number} as "superseded by #${number}"; remove row #${citing.rowNum} first, or keep both.`);
-      if (stored && takeRowIdentity(stored)!==fenceTakeIdentity(target)) throw takesRefusal('invalid_params',`Row #${number}'s database copy disagrees with the page's takes fence; run gbrain takes rebuild ${row.slug} --source-id ${row.source_id} first.`,row,
+      // The owner's decision names the stored take by its id, also when the row they decided on states another kind or holder.
+      if (stored && (acceptedRemoval===null ? takeRowIdentity(stored)!==fenceTakeIdentity(target) : stored.claim!==target.claim)) throw takesRefusal('invalid_params',`Row #${number}'s database copy disagrees with the page's takes fence; run gbrain takes rebuild ${row.slug} --source-id ${row.source_id} first.`,row,
         `Rebuild the page's takes index from its fence first with gbrain takes rebuild ${row.slug} --source-id ${row.source_id}, check the row, then remove it again. If the rebuild says the row is not stored, take it out of the page's takes section with an edit of the page; the stored take stays.`);
       // W1 #6783 §12 (a): a lower-tier writer never removes a more trusted take; a `forget` proposal asks the owner.
       if (stored && acceptedRemoval===null && supersessionGuarded(trust.tier,stored.trust_tier)) throw await takeRemovalRequiresOwner(engine,row,
@@ -333,7 +334,7 @@ async function prepare(engine: BrainEngine, row: WriteRequest, config: GBrainCon
       const stored=new Map((await tx.executeRaw<{row_num:number;claim:string;kind:string;holder:string}>('SELECT row_num,claim,kind,holder FROM takes WHERE page_id=$1 AND row_num=ANY($2::integer[]) FOR UPDATE',
         [snapshot.page.id,[...rows.map(t=>t.rowNum),...(removedRow!==undefined?[removedRow]:[])]])).map(t=>[Number(t.row_num),takeRowIdentity(t)]));
       const other=(t:ParsedTake)=>stored.has(t.rowNum) && stored.get(t.rowNum)!==fenceTakeIdentity(t);
-      const named=[...changed.filter(t=>[Number(p.row_num),allocated].includes(t.rowNum)),...parsed.takes.filter(t=>t.rowNum===removedRow)].find(other);
+      const named=[...changed.filter(t=>[Number(p.row_num),allocated].includes(t.rowNum)),...parsed.takes.filter(t=>acceptedRemoval===null && t.rowNum===removedRow)].find(other);
       if (named) throw takesRefusal('invalid_params',`Row #${named.rowNum} of the takes section is not the take stored under number ${named.rowNum}.`,row,
         `The page's takes section and the takes index hold different takes at number ${named.rowNum}, so this write would change the wrong one. Run gbrain takes rebuild ${row.slug} --source-id ${row.source_id}: it stores an edited row, or names a free number to give the row when the stored take is another one.`);
       const batch:TakeBatchInput[]=rows.filter(t=>!other(t)).map(t=>edit.toBatchInput(snapshot.page.id,t,
