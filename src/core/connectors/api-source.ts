@@ -22,7 +22,7 @@ import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
-import { connectorFileNotUtf8, fileNotUtf8, fileStillHolds } from '../file-encoding.ts';
+import { connectorFileNotUtf8, fileNotUtf8, fileStillHolds, fileUndo } from '../file-encoding.ts';
 import { isFileNotUtf8Refusal } from './item-holds.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
@@ -561,7 +561,11 @@ export async function flushStagedConnectorGit(
           mkdirSync(join(w.filePath, '..'), { recursive: true, mode: 0o700 });
           atomicWriteFileSync(w.filePath, w.markdown, { mode: 0o600, verify: () => unchanged(w) });
         }
-        for (const r of removals) { stillRemovable(r); rmSync(r.filePath, { force: true }); }
+        // A removal the run cannot commit is put back: the next run would no longer see the file, and Git would keep its page.
+        const removed = fileUndo();
+        try {
+          for (const r of removals) { stillRemovable(r); removed.changing(r.filePath, null); rmSync(r.filePath, { force: true }); }
+        } catch (error) { removed.undo(); throw error; }
       },
     });
   }

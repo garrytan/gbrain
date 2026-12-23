@@ -47,13 +47,12 @@ async function connectorFacts(engine: BrainEngine, input: { sourceId: string; sl
     ORDER BY id`, [input.sourceId, connectorFactsSession(input.sourceId, input.slug), input.slug, pattern]);
 }
 
-/** Withdraws each row through the coordinator without writing the page's file; a claim another fact still makes stays active. */
-async function withdrawManaged(ctx: OperationContext, rows: FactRow[], input: { sourceId: string; reason: string }, standsElsewhere: (row: FactRow) => Promise<boolean>): Promise<number> {
+/** Withdraws each row through the coordinator without writing the page's file; a claim somebody else still states stays active. */
+async function withdrawManaged(ctx: OperationContext, rows: FactRow[], input: { sourceId: string; slug: string; reason: string }): Promise<number> {
   const { submitForgetMutation } = await import('../persistence/memory-mutations.ts');
   let withdrawn = 0;
   for (const row of rows) {
-    if (await standsElsewhere(row)) continue;
-    await submitForgetMutation(ctx, 'forget_fact', { id: Number(row.id), source_id: input.sourceId, reason: input.reason, semantic_review: false, keep_unreadable_file: true })
+    await submitForgetMutation(ctx, 'forget_fact', { id: Number(row.id), source_id: input.sourceId, reason: input.reason, semantic_review: false, gone_item: input.slug })
       .then(() => { withdrawn++; }, error => { if (!(error instanceof OperationError)) throw error; console.warn(`[facts.retire] fact ${row.id} stays active: ${error.message}`); });
   }
   return withdrawn;
@@ -62,21 +61,22 @@ async function withdrawManaged(ctx: OperationContext, rows: FactRow[], input: { 
 /**
  * `gone`: the item was deleted or became private, so its facts must not come back. A row gbrain cannot strike because its file
  * is not UTF-8 is then withdrawn, which holds without the file, instead of being left active. A withdrawal ends every fact with
- * the same claim, so while another source of the claim still stands (`withdrawsOtherFacts`) only this item's row is expired.
+ * the same claim, so while somebody else states it (`withdrawsOtherFacts`) only this item's row is expired.
  */
 export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId: string; slug: string; reason: string; managed: boolean; gone?: boolean; ctx?: OperationContext }): Promise<RetireFactsResult> {
   const rows = await connectorFacts(engine, input);
   const result: RetireFactsResult = { retired: 0, pages: [], failed: 0 };
   if (!rows.length) return result;
-  const { withdrawsOtherFacts } = await import('./withdrawal.ts');
-  const claimStandsElsewhere = (row: FactRow) => withdrawsOtherFacts(engine, Number(row.id), input.sourceId, rows.map(r => Number(r.id)));
   if (!input.managed) {
-    const { forgetFactInFence } = await import('./forget.ts');
+    const [{ forgetFactInFence }, { ClaimStatedElsewhere }] = await Promise.all([import('./forget.ts'), import('./withdrawal.ts')]);
     for (const row of rows) {
       let out = await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, retired: input.reason });
       if (input.gone && out.path === 'file_not_utf8') {
-        if (await claimStandsElsewhere(row)) out = { ...out, ok: (await engine.expireFactsByIds(input.sourceId, [Number(row.id)])).length > 0 };
-        else out = await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, reason: input.reason });
+        const held = out;
+        out = await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, reason: input.reason, goneItem: input.slug }).catch(async (error: unknown) => {
+          if (!(error instanceof ClaimStatedElsewhere)) throw error;
+          return { ...held, ok: (await engine.expireFactsByIds(input.sourceId, [Number(row.id)])).length > 0 };
+        });
       }
       if (out.ok) result.retired++;
       else if (out.path !== 'already_expired') result.failed++;
@@ -114,7 +114,7 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
     } catch (error) {
       if (!(error instanceof OperationError) || error.reason !== FILE_NOT_UTF8) throw error;
       console.warn(`[facts.retire] ${fileNotUtf8Token(slug, input.sourceId, input.gone ? 'the facts taken from it are withdrawn in the database only' : 'the facts taken from it stay active')}`);
-      const withdrawn = input.gone ? await withdrawManaged(ctx, pageRows, input, claimStandsElsewhere) : 0;
+      const withdrawn = input.gone ? await withdrawManaged(ctx, pageRows, input) : 0;
       result.retired += withdrawn; result.failed += struck - withdrawn;
       if (withdrawn) result.pages.push(slug);
       continue;

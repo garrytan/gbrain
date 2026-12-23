@@ -5,7 +5,7 @@
  * destroy the only copy of them. Such a file is never rewritten: the owner saves it as UTF-8 and syncs the source.
  */
 import { isUtf8 } from 'node:buffer';
-import { closeSync, existsSync, openSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OperationError, opError } from './ops/contract.ts';
 
@@ -60,16 +60,33 @@ export function fileStillHolds(path: string, text: string | null): boolean {
   return existsSync(path) ? text !== null && readFileSync(path).equals(Buffer.from(text, 'utf-8')) : text === null;
 }
 
+/**
+ * For a writer that changes several files one after the other: `changing` notes a file right before it is replaced with `after`
+ * or removed (null), and `undo` puts the noted files back when a later one is refused. A file somebody saved since stays.
+ */
+export function fileUndo(): { changing(path: string, after: string | null): void; undo(): void } {
+  const noted: Array<{ path: string; before: { bytes: Buffer; mode: number } | null; after: string | null }> = [];
+  return {
+    changing(path, after) { noted.push({ path, before: existsSync(path) ? { bytes: readFileSync(path), mode: statSync(path).mode } : null, after }); },
+    undo() {
+      for (const { path, before, after } of noted.splice(0).reverse()) {
+        if (!fileStillHolds(path, after)) continue;
+        if (before) writeFileSync(path, before.bytes, { mode: before.mode }); else rmSync(path, { force: true });
+      }
+    },
+  };
+}
+
 /** The diagnostic of a page whose file was left alone; `disposition` says where the change went instead. */
 export function fileNotUtf8Token(slug: string, sourceId: string, disposition: string): string {
   return `${slug} (${FILE_NOT_UTF8}: its file is not UTF-8 text, so it was not rewritten and ${disposition}. `
     + `Save the file as UTF-8, then run gbrain sync --source ${sourceId})`;
 }
 
-/** The archive days whose files gbrain can replace or remove; a day with one that is not UTF-8 is marked an error and waits. */
-export function rewritableDays<W extends { outcome: object; parts: ReadonlyArray<{ slug: string }>; staleSlugs: readonly string[] }>(root: string, sourceId: string, days: W[]): W[] {
+/** The archive days whose files, or whose one page `slug`, gbrain can replace or remove; a day with one that is not UTF-8 is marked an error and waits. */
+export function rewritableDays<W extends { outcome: object; parts: ReadonlyArray<{ slug: string }>; staleSlugs: readonly string[] }>(root: string, sourceId: string, days: W[], only?: string): W[] {
   return days.filter(day => {
-    const unreadable = [...day.parts.map(p => p.slug), ...day.staleSlugs].find(slug => fileNotUtf8(join(root, `${slug}.md`)));
+    const unreadable = (only ? [only] : [...day.parts.map(p => p.slug), ...day.staleSlugs]).find(slug => fileNotUtf8(join(root, `${slug}.md`)));
     if (unreadable) Object.assign(day.outcome, { status: 'error', code: FILE_NOT_UTF8, message: fileNotUtf8Token(unreadable, sourceId, 'this day waits') });
     return !unreadable;
   });

@@ -1,6 +1,7 @@
-import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -436,6 +437,59 @@ each('a deleted item takes its fact from a page whose file is not UTF-8, and an 
   }
 });
 
+each('two items that are deleted or turn private do not keep their shared claim active, a statement saved meanwhile stays', async engine => {
+  const run = async (managed: boolean, ends: 'deleted' | 'private', visibility: 'world' | 'private', claims = ['The terrace opens in May', 'the terrace opens in May!']) => {
+    const f = await fixture(engine, false, { menu: note('Menu'), one: note('One'), two: note('Two') });
+    const { ids } = await writeFactsToFence(engine, target(f, 'menu'), claims.map(claim => ({ ...FACT(claim), visibility })));
+    expect(ids).toHaveLength(claims.length);
+    const original = cp1252(f.bytes('menu').toString('utf8')); writeFileSync(f.path('menu'), original); commit(f.root); await f.sync();
+    const items = ids.map((id, at) => ({ slug: ['one', 'two'][at]!, id }));
+    for (const { slug, id } of items) await engine.executeRaw('UPDATE facts SET source_session=$2 WHERE id=$1', [id, connectorFactsSession(f.id, slug)]);
+    if (managed) await enableManaged(f);
+    const active = async () => (await engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY id', [f.id])).map(row => Number(row.id));
+    // Prepares a state the brain is in, past the coordinator of a managed one.
+    const seed = async <T>(sql: string, params: unknown[]): Promise<T[]> => {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      const rows = await engine.executeRaw<T & Record<string, unknown>>(sql, params);
+      if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      return rows;
+    };
+    const page = (slug: string) => seed(ends === 'deleted' ? 'UPDATE pages SET deleted_at=now() WHERE source_id=$1 AND slug=$2'
+        : `UPDATE pages SET frontmatter=frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id=$1 AND slug=$2`, [f.id, slug]);
+    const end = async (slug: string, over: BrainEngine = engine) => {
+      if (ends === 'private') await page(slug);
+      await retireFactsFromPage(over, { sourceId: f.id, slug, reason: 'gone upstream', managed, gone: true });
+      if (ends === 'deleted') await page(slug);
+      expect(f.bytes('menu').equals(original)).toBe(true);
+    };
+    return { f, items, active, seed, page, end };
+  };
+  for (const managed of [false, true]) {
+    for (const ends of ['deleted', 'private'] as const) {
+      const { f, items, active, end } = await run(managed, ends, 'world');
+      await end('one');
+      expect({ managed, ends, two: (await active()).includes(items[1]!.id) }).toEqual({ managed, ends, two: true });
+      await runExtractFacts(engine, { sourceId: f.id, slugs: ['menu'] });   // the unreadable file still states both rows
+      await end('two');
+      expect({ managed, ends, active: await active() }).toEqual({ managed, ends, active: [] });
+    }
+    // A private claim of an item that is private itself is a statement like any other.
+    const own = await run(managed, 'private', 'private');
+    await own.page('two'); await own.end('one');
+    expect({ managed, two: (await own.active()).includes(own.items[1]!.id) }).toEqual({ managed, two: true });
+    // Somebody states the claim after the item's rows were read and before the withdrawal starts.
+    const late = await run(managed, 'deleted', 'world', ['The terrace opens in May']);
+    let stated = 0, transactions = 0;
+    await late.end('one', savedDuring(engine, (sql, method) => managed ? /config->>'role' AS role FROM sources/.test(sql ?? '') : method === 'transaction' && ++transactions === 2, async () => {
+      const [row] = await late.seed<{ id: number }>(`INSERT INTO facts(source_id,entity_slug,fact,kind,visibility,source) SELECT source_id,entity_slug,fact,kind,visibility,'stated' FROM facts WHERE id=$1 RETURNING id`, [late.items[0]!.id]);
+      stated = Number(row!.id);
+    }));
+    expect(stated).toBeGreaterThan(0);
+    expect({ managed, stated: (await late.active()).includes(stated) }).toEqual({ managed, stated: true });
+    expect(await engine.executeRaw('SELECT 1 FROM fact_withdrawals WHERE source_id=$1', [late.f.id])).toHaveLength(0);
+  }
+});
+
 each('managed: a connector item that is deleted or turns private is not held for a file that is not UTF-8', async engine => {
   const f = await fixture(engine, false, { item: note('Item'), turns: cp1252(note('Turns')), saved: note('Saved'), gone: cp1252(note('Gone')), late: note('Late'), diner: note('Diner') });
   const fact = await factOnResavedNote(f, 'diner', 'The cellar opens at ten');
@@ -507,13 +561,17 @@ each('unmanaged: a withdrawal of a fact below the timeline of a page whose file 
 });
 
 /** `engine`, running `save` once, at the first call `when` accepts: a query (its `sql`) or another method, in a transaction too. */
-function savedDuring(engine: BrainEngine, when: (sql: string | undefined, method: string) => boolean, save: () => void): BrainEngine {
+function savedDuring(engine: BrainEngine, when: (sql: string | undefined, method: string) => boolean, save: () => void | Promise<void>): BrainEngine {
   let saved = false;
   const watch = (target: BrainEngine): BrainEngine => new Proxy(target, { get(real, key) {
     const value = Reflect.get(real, key, real);
     if (typeof value !== 'function') return value;
     return (...args: unknown[]) => {
-      if (!saved && when(key === 'executeRaw' ? String(args[0]) : undefined, String(key))) { saved = true; save(); }
+      if (!saved && when(key === 'executeRaw' ? String(args[0]) : undefined, String(key))) {
+        saved = true;
+        const saving = save();
+        if (saving) return saving.then(() => (watch(real) as unknown as Record<string, (...args: unknown[]) => unknown>)[String(key)]!(...args));
+      }
       if (key === 'transaction') return value.call(real, (tx: BrainEngine) => (args[0] as (tx: BrainEngine) => unknown)(watch(tx)), ...args.slice(1));
       return value.apply(real, args);
     };
@@ -629,22 +687,28 @@ each('unmanaged: a page saved while a connector writes the pages before it in on
   for (const slug of ['first', 'second']) expect(f.bytes(slug).toString('utf8')).toContain('Rewritten.');
 });
 
-each('unmanaged: a save that stops a staged commit leaves the removal of a page that turned private to the next run', async engine => {
-  const f = await fixture(engine, false, { first: note('First'), second: note('Second'), secret: note('Secret') });
-  const run = async (late?: Buffer) => {
+each('unmanaged: a save that stops a staged commit leaves the removal of the pages that turned private to the next run', async engine => {
+  const f = await fixture(engine, false, { first: note('First'), second: note('Second'), secret: note('Secret'), shy: note('Shy') });
+  const run = async (late?: Buffer, lateRemoval?: Buffer) => {
     const batch = createStagedConnectorGitBatch();
     const ctx: ConnectorPublishCtx = { engine, sourceId: f.id, managed: null, label: 'Example', tag: 'example', record: 'git', dir: f.root, stagedGit: batch,
       summary: { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 } };
-    for (const slug of ['first', 'second', 'secret']) await publishConnectorPage(ctx, { relPath: `${slug}.md`, commitMessage: 'update', privateMessage: 'remove', retireReason: 'changed upstream',
-      markdown: slug === 'secret' ? note('Secret') : note('Upstream', 'Rewritten.') });
+    for (const slug of ['first', 'second', 'secret', 'shy']) await publishConnectorPage(ctx, { relPath: `${slug}.md`, commitMessage: 'update', privateMessage: 'remove', retireReason: 'changed upstream',
+      markdown: slug === 'secret' ? note('Secret') : slug === 'shy' ? note('Shy') : note('Upstream', 'Rewritten.') });
     if (late) { const text = batch.writes[0]!.markdown; Object.defineProperty(batch.writes[0]!, 'markdown', { get: () => { writeFileSync(f.path('second'), late); return text; } }); }
-    await flushStagedConnectorGit(ctx, 'example: update');
+    const real = fs.rmSync, removing = lateRemoval && spyOn(fs, 'rmSync').mockImplementation((path, options) => { real(path, options); if (path === f.path('secret')) writeFileSync(f.path('shy'), lateRemoval); });
+    try { await flushStagedConnectorGit(ctx, 'example: update'); } finally { removing?.mockRestore(); }
   };
-  const committed = f.bytes('second');
+  const committed = f.bytes('second'), shy = f.bytes('shy');
   git(f.root, 'commit', '-q', '--amend', '-m', `example(${f.id}): update`);   // the connector committed these pages
-  await engine.executeRaw(`UPDATE pages SET frontmatter=frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id=$1 AND slug='secret'`, [f.id]);   // the owner's own label
+  await engine.executeRaw(`UPDATE pages SET frontmatter=frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id=$1 AND slug IN ('secret','shy')`, [f.id]);   // the owner's own label
   await expect(run(cp1252(note('Second', `${PROSE} Closed on Sunday.`)))).rejects.toMatchObject({ code: 'revision_conflict' });
   writeFileSync(f.path('second'), committed);
+  // The second page to remove is saved while the first one is removed.
+  const late = cp1252(note('Shy', `${PROSE} Closed on Sunday.`));
+  await expect(run(undefined, late)).rejects.toMatchObject({ code: 'revision_conflict' });
+  expect(f.bytes('shy').equals(late)).toBe(true);
+  writeFileSync(f.path('shy'), shy);
   await run();
   expect(git(f.root, 'ls-tree', '--name-only', 'HEAD').split('\n').sort()).toEqual(['first.md', 'second.md']);
   expect(git(f.root, 'status', '--porcelain')).toBe('');

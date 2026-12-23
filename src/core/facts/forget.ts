@@ -226,6 +226,8 @@ export async function forgetFactInFence(
      * re-extraction of the current source may assert the claim again.
      */
     retired?: string;
+    /** Withdraws a fact of this connector item, deleted or private now; ClaimStatedElsewhere while somebody else states the claim. */
+    goneItem?: string;
   } = {},
 ): Promise<ForgetFactResult> {
   const reason = opts.reason ?? 'forgotten';
@@ -290,7 +292,7 @@ export async function forgetFactInFence(
     const publicationId = randomUUID();
     const beliefReport = { appended: 0 };
     const commitMeta: { found?: boolean; expiredIds?: number[] } = {};
-    await maintenanceTransaction(engine, tx => recordFactWithdrawal(tx, factId, row.source_id, opts.worldOnly === true, { publicationId, beliefReport, commitMeta }));
+    await maintenanceTransaction(engine, tx => recordFactWithdrawal(tx, factId, row.source_id, opts.worldOnly === true, { publicationId, beliefReport, commitMeta, goneItem: opts.goneItem }));
     if (beliefReport.appended) await markBeliefCommits(engine, [publicationId]).catch(() => undefined);
     if (!commitMeta.found) return { ok: false, path: 'not_found', reason };
     if (!(commitMeta.expiredIds ?? []).includes(Number(factId))) return { ok: false, path: 'already_expired', reason };

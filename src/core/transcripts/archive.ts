@@ -45,7 +45,7 @@ import { BULK_CONFIG_EXCLUDED_PREFIX } from '../config-snapshot.ts';
 import type { Action } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { importFromContent } from '../import-file.ts';
-import { rewritableDays } from '../file-encoding.ts';
+import { fileUndo, rewritableDays } from '../file-encoding.ts';
 import { embedStalePages } from '../embed-stale.ts';
 import { embedBatchWithBackoff } from '../embed-retry.ts';
 import { currentEmbeddingSignature } from '../embedding.ts';
@@ -1272,23 +1272,23 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
     if (recheck) await recheck();
     const root = target.root!;
     const paths: string[] = [];
-    // Each day is checked right before its files change: writing the days before it takes time an editor can save in.
-    const ready: DayWrite[] = [];
-    for (const w of writes) {
-      if (!rewritableDays(root, sourceId, [w]).length) continue;
-      ready.push(w);
-      for (const part of w.parts) {
-        const file = join(root, part.slug + '.md');
+    // Every file is checked right before it changes: writing the ones before it takes time an editor can save in.
+    writes = writes.filter(w => {
+      if (!rewritableDays(root, sourceId, [w]).length) return false;
+      const undo = fileUndo(), changed: string[] = [];
+      const written = [...w.parts, ...w.staleSlugs.map(slug => ({ slug, content: null }))].every(({ slug, content }) => {
+        const file = join(root, slug + '.md');
+        if (content === null && !existsSync(file)) return true;
+        if (!rewritableDays(root, sourceId, [w], slug).length) return false;
+        undo.changing(file, content);
         mkdirSync(dirname(file), { recursive: true });
-        writeFileSync(file, part.content);
-        paths.push(relative(root, file).split(sep).join('/'));
-      }
-      for (const stale of w.staleSlugs) {
-        const file = join(root, stale + '.md');
-        if (existsSync(file)) { rmSync(file); paths.push(relative(root, file).split(sep).join('/')); }
-      }
-    }
-    writes = ready;
+        if (content === null) rmSync(file); else writeFileSync(file, content);
+        changed.push(relative(root, file).split(sep).join('/'));
+        return true;
+      });
+      if (written) paths.push(...changed); else undo.undo();
+      return written;
+    });
     if (!writes.length) return;
     try {
       await (opts.commitPaths ?? defaultCommit)(root, paths, 'gbrain: archive ' + writes.filter(w => w.ledger).length + ' conversation day(s)');

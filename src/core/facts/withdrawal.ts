@@ -5,7 +5,8 @@ import { fenceOperationError } from '../fence-repair/refusal.ts';
 import { withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
 import { ambiguousFenceClaims, discoverWithdrawalTargets, withdrawalDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
-import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
+import { derivationPrivateSql, remoteProvenanceFloorSql } from '../search/private-visibility.ts';
+import { connectorFactsSession } from './retire.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
 import { coverageActive, noteBelief, readLedgerSource, withBeliefBatch } from '../belief/ledger.ts';
 import { createPageVersion } from '../page-state/versions.ts';
@@ -97,21 +98,42 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
   return { visibility, fact, fact_hash, subject, expired: expired === true, existing, affected, slugs };
 }
 
-/** Whether withdrawing fact `id` would expire another active fact with it, among the rows `expireFactsByWithdrawal` reaches; `besides` names facts that end with it anyway. */
-export async function withdrawsOtherFacts(engine: BrainEngine, id: number, sourceId: string, besides: readonly number[] = []): Promise<boolean> {
+/** The same claim is still stated by somebody else, so a connector item that is gone doesn't end it (#11623). */
+export class ClaimStatedElsewhere extends OperationError {
+  constructor(id: number) {
+    super('invalid_params', `Fact ${id} was not withdrawn: somebody else states the same.`, 'Nothing to do: the other statement still holds.');
+  }
+}
+
+/**
+ * Whether withdrawing fact `id` would expire another active fact with it, among the rows `expireFactsByWithdrawal` reaches.
+ * `goneItem`, the slug of a connector item that was deleted or turned private: its own facts don't count, and neither do those
+ * of another item whose page is deleted, or private while the claim is public. They have nothing left to stand on either.
+ */
+export async function withdrawsOtherFacts(engine: BrainEngine, id: number, sourceId: string, goneItem?: string): Promise<boolean> {
   const rows = await engine.executeRaw(
     `SELECT 1
        FROM (SELECT visibility, gbrain_fact_fingerprint(fact) AS fact_hash, ${factWithdrawalSubjectSql('facts')} AS subject FROM facts WHERE id = $1 AND source_id = $2) t
-       JOIN facts o ON o.source_id = $2 AND o.visibility = t.visibility AND gbrain_fact_fingerprint(o.fact) = t.fact_hash AND o.id <> $1 AND o.id <> ALL($3::bigint[])
+       JOIN facts o ON o.source_id = $2 AND o.visibility = t.visibility AND gbrain_fact_fingerprint(o.fact) = t.fact_hash AND o.id <> $1
         AND (t.subject = '*' OR o.entity_slug = t.subject OR (${unbackedEntitySql('o')} AND NOT ${ownedMemorySubjectSql('t.subject')}) OR (${onOwnedMemoryPageSql('o')} AND o.source_markdown_slug = t.subject))
         AND o.expired_at IS NULL AND (o.valid_until IS NULL OR o.valid_until > now()) AND NOT ${outcomeMarkerSql('o')}
-      LIMIT 1`, [id, sourceId, [...besides]]);
+        AND ($3::text IS NULL OR NOT (COALESCE(o.source_session = $4::text || $3 OR split_part(o.context, ' ', 1) = $3, false)
+          OR (COALESCE(left(o.source_session, length($4)) = $4, false) AND NOT EXISTS (SELECT 1 FROM pages item WHERE item.source_id = $2
+            AND item.slug = substr(o.source_session, length($4) + 1) AND item.deleted_at IS NULL AND (o.visibility <> 'world' OR NOT ${derivationPrivateSql('item')})))))
+      LIMIT 1`, [id, sourceId, goneItem ?? null, connectorFactsSession(sourceId, '')]);
   return rows.length > 0;
+}
+
+/** The withdrawal of a gone item's fact is refused while somebody else states the claim; under the source lock no statement is missed. */
+export async function refuseClaimStatedElsewhere(engine: BrainEngine, id: number, sourceId: string, goneItem: string | undefined): Promise<void> {
+  if (goneItem !== undefined && await withdrawsOtherFacts(engine, id, sourceId, goneItem)) throw new ClaimStatedElsewhere(id);
 }
 
 export async function recordFactWithdrawal(
   engine: BrainEngine, id: number, sourceId: string, worldOnly = false,
   opts: { requestId?: string; publicationId?: string; semanticReview?: boolean; excludePrivate?: boolean; beliefReport?: { appended: number }; commitMeta?: { found?: boolean; subject?: string; visibility?: string; expiredIds?: number[] }; memberPage?: string;
+    /** The connector item whose fact this is, deleted or private now: throws ClaimStatedElsewhere while somebody else states the claim. */
+    goneItem?: string;
     /**
      * GBRA-190 G4: the withdrawal is the database half of a coordinated publication (forget-prepare.ts) whose page
      * files the coordinator already published and committed, under page keys and a belief batch the publication holds.
@@ -131,6 +153,7 @@ export async function recordFactWithdrawal(
       if (opts.commitMeta) { opts.commitMeta.found = false; opts.commitMeta.expiredIds = []; }
       return { withdrawn: false, pages: [] };
     }
+    await refuseClaimStatedElsewhere(tx, id, sourceId, opts.goneItem);
     const { affected, slugs } = plan;
     if (opts.publication) {
       if (JSON.stringify(slugs) !== JSON.stringify([...opts.publication.expectedSlugs].sort())) {

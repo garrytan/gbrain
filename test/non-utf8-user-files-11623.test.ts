@@ -192,14 +192,19 @@ test('a refused folder-rule commit puts the file back, unless the owner saved it
   }
 });
 
-test('gbrain dedupe writes no file when one of them was saved while the edit was prepared', async () => {
-  const root = folder({}), late = latin1(`${LINE}\n`);
-  git(root, 'init', '-q'); writeFileSync(join(root, 'a.md'), 'one\n'); writeFileSync(join(root, 'b.md'), 'two\n');
-  git(root, 'add', '-A'); git(root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'seed');
-  const merge = commitBrainFiles(root, [], 'merge', async () => { writeFileSync(join(root, 'b.md'), late); return [{ path: 'a.md', text: 'merged\n', was: 'one\n' }, { path: 'b.md', text: 'gone\n', was: 'two\n' }]; });
-  await expect(merge).rejects.toMatchObject({ code: 'revision_conflict' });
-  expect(bytes(root, 'b.md').equals(late)).toBe(true);
-  expect(bytes(root, 'a.md').toString()).toBe('one\n');
+test('gbrain dedupe changes no file when one of them is saved while the edit is prepared, written or refused', async () => {
+  for (const saved of ['prepared', 'written', 'refused'] as const) {
+    const root = folder({ 'late.bin': `${LINE}\n` }), late = bytes(root, 'late.bin'), save = () => writeFileSync(join(root, 'b.md'), late);
+    git(root, 'init', '-q'); git(root, 'config', 'user.name', 'Example'); git(root, 'config', 'user.email', 'example@example.invalid');
+    writeFileSync(join(root, 'a.md'), 'one\n'); writeFileSync(join(root, 'b.md'), 'two\n'); git(root, 'add', '-A'); git(root, 'commit', '-qm', 'seed');
+    if (saved === 'written') saveBefore('openSync', at => at === join(root, 'a.md'), save);
+    if (saved === 'refused') writeFileSync(join(root, '.git/hooks/pre-commit'), '#!/bin/sh\ncp late.bin b.md\nexit 1\n', { mode: 0o755 });
+    const merge = commitBrainFiles(root, [], 'merge', async () => { if (saved === 'prepared') save(); return [{ path: 'a.md', text: 'merged\n', was: 'one\n' }, { path: 'b.md', text: 'gone\n', was: 'two\n' }]; });
+    const code = await merge.then(() => 'committed', error => error.code as string);
+    expect({ saved, conflict: code === 'revision_conflict', kept: bytes(root, 'b.md').equals(late), a: bytes(root, 'a.md').toString() }).toEqual({ saved, conflict: saved !== 'refused', kept: true, a: 'one\n' });
+    expect(git(root, 'show', 'HEAD:b.md')).toBe('two');
+    while (spies.length) spies.pop()!.mockRestore();
+  }
 });
 
 test('the conversation archive keeps a day page that is not UTF-8, names it, writes the other days, and catches up once it is', async () => {
@@ -233,4 +238,28 @@ test('the conversation archive keeps a day page that is not UTF-8, names it, wri
   expect(JSON.stringify(await archive(more))).not.toContain('file_not_utf8');
   expect(readFileSync(first!, 'utf8')).toContain('plant the peas');
   expect(readFileSync(index, 'utf8')).not.toBe(indexed);
+}, 120_000);
+
+test('the conversation archive keeps a later page of a long day saved while the first one is written', async () => {
+  const root = folder({}); git(root, 'init', '-q');
+  await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES('long-days','long-days',$1,'{}')", [root]);
+  await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC'); await engine.setConfig('pages.max_bytes', '8192'); await setArchiveEnabled(engine, true);
+  await engine.setConfig('transcripts.archive.source', 'long-days');
+  try {
+    const turns = Array.from({ length: 24 }, (_, i) => ['user', `2026-10-08T08:${String(i).padStart(2, '0')}:00.000Z`, `row ${i} `.repeat(100)] as ['user', string, string]);
+    const archive = () => withEnv({ GBRAIN_HOME: join(dir, 'home') }, () => runTranscriptArchive(engine, { mode: 'backfill', from: '2026-10-08', to: '2026-10-08', now: new Date('2026-10-12T00:00:00Z'),
+      readers: [staticReader('codex', [conversation('codex', 'codex-long-example', turns)])], commitPaths: async () => {}, syncSource: async () => {} }));
+    expect((await archive()).errors).toEqual([]);
+    const pages = (readdirSync(root, { recursive: true }) as string[]).filter(p => p.includes('codex') && p.endsWith('.md')).sort((a, b) => a.length - b.length || a.localeCompare(b)).map(p => join(root, p));
+    expect(pages.length).toBeGreaterThan(1);
+    const before = pages.map(path => readFileSync(path)), late = Buffer.concat([before[1]!, latin1(`\n${LINE}\n`)]);
+    turns.unshift(['user', '2026-10-08T07:00:00.000Z', 'plan the garden']);
+    saveBefore('writeFileSync', at => at === pages[0], () => fs.appendFileSync(pages[1]!, latin1(`\n${LINE}\n`)));
+    expect(JSON.stringify(await archive())).toContain('file_not_utf8');
+    expect(readFileSync(pages[1]!).equals(late)).toBe(true);
+    expect(readFileSync(pages[0]!).equals(before[0]!)).toBe(true);
+    writeFileSync(pages[1]!, before[1]!);
+    expect(JSON.stringify(await archive())).not.toContain('file_not_utf8');
+    expect(readFileSync(pages[0]!).includes('plan the garden')).toBe(true);
+  } finally { await engine.unsetConfig('pages.max_bytes'); }
 }, 120_000);
