@@ -57,6 +57,21 @@ export function hashFile(path: string): string | null {
   try { return hashDescriptor(fd).hash; } finally { closeSync(fd); }
 }
 
+/** Whether the file at `path` begins with every byte of the file at `start`, compared in pieces. */
+export function startsWithFile(path: string, start: string): boolean {
+  const whole = openSync(path, 'r');
+  try {
+    const head = openSync(start, 'r');
+    try {
+      const a = Buffer.allocUnsafe(PIECE_BYTES), b = Buffer.allocUnsafe(PIECE_BYTES);
+      for (let at = 0, n: number; (n = readSync(head, b, 0, PIECE_BYTES, at)) > 0; at += n) {
+        if (readSync(whole, a, 0, n, at) !== n || !a.subarray(0, n).equals(b.subarray(0, n))) return false;
+      }
+      return true;
+    } finally { closeSync(head); }
+  } finally { closeSync(whole); }
+}
+
 /**
  * A canonical file's bytes read on demand through one descriptor: `subarray` reads that range (callers ask at most
  * a segment or the frontmatter head), so it stands in for the Buffer a streamed comparison takes views of

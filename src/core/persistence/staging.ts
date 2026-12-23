@@ -7,7 +7,8 @@ import { opError, OperationError } from '../ops/contract.ts';
 import { sha256 } from './digest.ts';
 import type { BrainEngine } from '../engine.ts';
 import { readJournalLimits } from './limits.ts';
-import { beforeStageCopyPath, hashDescriptor, streamingStagePath, validateBeforeStagePath } from './large-file.ts';
+import { beforeStageCopyPath, hashDescriptor, hashFile, startsWithFile, streamingStagePath, validateBeforeStagePath } from './large-file.ts';
+import { replaceCheckedFile, swapFiles, type CheckedFile } from './replace-file.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { assertRecoveryVersion } from './recovery-version.ts';
 
@@ -17,7 +18,7 @@ export interface RecoveryStagingFile { path: string; hash: string; bytes: number
  * which recovery renames back instead of decoding an embedded before-image; kept until recovery decides.
  */
 export interface RecoveryStaging { publication?: RecoveryStagingFile; restoration?: RecoveryStagingFile; before?: RecoveryStagingFile }
-interface StagedRecovery { path: string; root: string; staging?: RecoveryStaging }
+interface StagedRecovery { path: string; root: string; staging?: RecoveryStaging; beforeHash?: string | null; afterHash?: string | null }
 interface StoredFileRecovery extends StagedRecovery { before?: string | null; after?: string | null }
 type StoredRecovery = StoredFileRecovery | { files: StoredFileRecovery[] };
 
@@ -96,33 +97,50 @@ function removeUnread(path: string): void {
  * renamed, so publication never started) is always removed, and `priorIntact` (the canonical file still holds the
  * recorded prior bytes, `beforeHash`) removes the before stage itself unread, so a copy a crash cut short at the stage's
  * name (a binary that copied in place) cannot block the worktree. `keepBefore`: a live request's recovery keeps the
- * prior file's copy until it has decided whether to rename it back (`restoreBeforeStage`).
+ * prior file's copy until it has decided whether to rename it back (`restoreBeforeStage`). `live`: the publication is not
+ * decided yet, so a save a crash left under a staging name goes back to its path (`settleReplacedFile`).
  */
-export function cleanupRecoveryStaging(record: StagedRecovery, opts: { keepBefore?: boolean; priorIntact?: boolean } = {}): void {
+export function cleanupRecoveryStaging(record: StagedRecovery, opts: { keepBefore?: boolean; priorIntact?: boolean; live?: boolean } = {}): void {
   const before = record.staging?.before;
   discardStreamingStage(record);
   for (const stage of stages(record)) {
     if (stage === before) {
       removeUnread(beforeStageCopyPath(stage.path));
       if (opts.keepBefore) continue;
-      if (opts.priorIntact) { removeUnread(stage.path); continue; }
+      if (opts.priorIntact) { if (opts.live) settleReplacedFile(record, stage, true); removeUnread(stage.path); continue; }
     }
+    settleReplacedFile(record, stage, opts.live === true);
     withVerifiedStage(stage, () => unlinkSync(stage.path));
     flushParent(stage.path);
   }
 }
 
 /**
+ * After a crash right behind the swap (replace-file.ts) a staging name holds the file that came out instead of the
+ * stage's own bytes. The version the record replaced is removed. While the publication is `live`, any other whole file is
+ * a save made in that instant: it goes back to its path, and the caller then finds an edited file. The start of the file at the path is a stage cut
+ * short while it was written; like every other leaf it stays, and `withVerifiedStage` refuses it.
+ */
+function settleReplacedFile(record: StagedRecovery, stage: RecoveryStagingFile, live: boolean): void {
+  const replaced = stage === record.staging?.publication ? record.beforeHash : record.afterHash;
+  const leaf = statIfPresent(stage.path);
+  if (!leaf || leaf.isDirectory() || !replaced || replaced === stage.hash) return;
+  const held = hashFile(stage.path);
+  if (held === replaced) unlinkSync(stage.path);
+  else if (live && held !== null && held !== stage.hash && hashFile(record.path) === stage.hash && !startsWithFile(record.path, stage.path)) swapFiles(stage.path, record.path);
+}
+
+/**
  * Recovery's restoration of a file record whose prior is staged (`staging.before`, a prior over the single-string
  * ceiling): the verified copy of the prior file is renamed over the canonical
- * path with its recorded mode. A missing copy refuses (`unexpected_staging_bytes`): the bytes cannot be guessed.
+ * path with its recorded mode, if that still holds the version `checked` names. A missing copy refuses (`unexpected_staging_bytes`): the bytes cannot be guessed.
  */
-export function restoreBeforeStage(record: StagedRecovery & { mode: number | null }, boundary?: (phase: 'file_replaced' | 'directory_flushed') => void): void {
+export function restoreBeforeStage(record: StagedRecovery & { mode: number | null }, checked: CheckedFile, boundary?: (phase: 'file_replaced' | 'directory_flushed') => void): void {
   const stage = record.staging?.before;
   if (!stage || !stages(record).includes(stage)) throw blocked();
   const restored = withVerifiedStage(stage, fd => {
     if (record.mode !== null) fchmodSync(fd, record.mode);
-    renameSync(stage.path, record.path);
+    replaceCheckedFile(stage.path, stage.hash, record.path, checked);
   });
   if (!restored) throw blocked();
   boundary?.('file_replaced');
@@ -142,12 +160,13 @@ export function discardStreamingStage(record: StagedRecovery): void {
 /**
  * A version 2 mirror record's forward publication (effect-recovery.ts): its verified publication stage, streamed from
  * the page's segments, is renamed over the canonical path. A missing stage refuses (`unexpected_staging_bytes`).
- * `beforeRename` runs once the stage is verified, right before the rename, and stops it by throwing.
+ * `beforeRename` runs once the stage is verified, right before the rename, and stops it by throwing; `replace` puts the
+ * stage at the path.
  */
-export function publishStreamedStage(record: StagedRecovery, beforeRename?: () => void): void {
+export function publishStreamedStage(record: StagedRecovery, beforeRename?: () => void, replace: (stage: string, path: string) => void = renameSync): void {
   const stage = record.staging?.publication;
   if (!stage || !stages(record).includes(stage)) throw blocked();
-  if (!withVerifiedStage(stage, () => { beforeRename?.(); renameSync(stage.path, record.path); })) throw blocked();
+  if (!withVerifiedStage(stage, () => { beforeRename?.(); replace(stage.path, record.path); })) throw blocked();
   flushDirectory(dirname(record.path));
 }
 

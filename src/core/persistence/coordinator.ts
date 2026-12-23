@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, statSync } from 'node:fs';
 import { dirname, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -42,6 +42,7 @@ import type { AppendedRange, GitCommitNote, GitHeadPin } from './effect-model.ts
 import { authorizePageVisibility } from './page-visibility.ts';
 import { withNoRepoWriteThroughWarning } from '../write-through.ts';
 import { assertUnboundPublication, classifyUnboundPage, unboundWriteWarning } from './unbound-source.ts';
+import { removeCheckedFile, replaceCheckedFile, type CheckedFile } from './replace-file.ts';
 import { assertRecoveryStagingAbsent, cleanupRecoveryStaging, recoveryStagingFile, restoreBeforeStage, upgradeRecoveryStaging, type RecoveryStagingFile } from './staging.ts';
 import { assertManagedFilesystemWrite } from './filesystem-guard.ts';
 import { beforeStagePath, fileContentBytes, fileContentHash, hashDescriptor, hashFile, isStreamedContent, LARGE_FILE_MIN_BYTES, stageBeforeCopy, stageStreamedContent, type StreamedFileContent } from './large-file.ts';
@@ -196,22 +197,24 @@ function prepareParent(file: Pick<PageMutationFile, 'path' | 'root' | 'publishMo
     `A directory on the file's path was replaced (for example by a symlink) while gbrain created it, so the file was not written. ${confinementCheck}`,
     { fix: ownerStatusFix() });
 }
-function publishFile(file: PageMutationFile, stagingPath?: string, afterStagingFlush?: () => void, mode?: number | null): void {
+/** `checked`: the version the caller compared, which is the only one this replaces or removes (replace-file.ts). */
+function publishFile(file: PageMutationFile, checked: CheckedFile & { aside?: string }, stagingPath?: string, afterStagingFlush?: () => void, mode?: number | null): void {
   prepareParent(file);
   const openMode = mode ?? file.publishMode;
   // #13398: a file that already holds these bytes is not replaced, so its inode, times and links stay its owner's.
   if (openMode === undefined && file.content !== null && !isStreamedContent(file.content) && fileHash(file.path) === fileContentHash(file.content)) return;
-  if (file.content === null) {
-    try { unlinkSync(file.path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-  } else if (isStreamedContent(file.content)) publishStagedContent(file.path, file.content, stagingPath, afterStagingFlush);
-  else atomicWriteFileSync(file.path, file.content, { durable: true, stagingPath, ...(openMode === undefined ? {} : { mode: openMode }), afterStagingFlush });
+  const content = file.content;
+  if (content === null) removeCheckedFile(file.path, checked.aside, checked);
+  else if (isStreamedContent(content)) publishStagedContent(file.path, content, checked, stagingPath, afterStagingFlush);
+  else atomicWriteFileSync(file.path, content, { durable: true, stagingPath, ...(openMode === undefined ? {} : { mode: openMode }), afterStagingFlush,
+    replace: stage => replaceCheckedFile(stage, fileContentHash(content), file.path, checked) });
   flushDirectory(dirname(file.path));
 }
 /**
  * The rename half of a streamed content's publication: `stageLargeFiles` wrote and verified its staging file before
  * the publication transaction; here it must still be that regular file of the measured length.
  */
-function publishStagedContent(path: string, content: StreamedFileContent, stagingPath: string | undefined, afterStagingFlush?: () => void): void {
+function publishStagedContent(path: string, content: StreamedFileContent, checked: CheckedFile, stagingPath: string | undefined, afterStagingFlush?: () => void): void {
   assertManagedFilesystemWrite(path);
   if (!stagingPath) throw opError('storage_error', 'A streamed canonical file has no reserved staging file.',
     'The publication recorded no staging file for its streamed content, so nothing was written. Inspect the owner and report it to the user; do not resubmit it unchanged.', { fix: ownerStatusFix() });
@@ -220,7 +223,7 @@ function publishStagedContent(path: string, content: StreamedFileContent, stagin
   if (!staged.isFile() || staged.nlink !== 1 || staged.size !== content.bytes) throw opError('unexpected_staging_bytes', 'The staged canonical file changed before publication.',
     'A recovery staging file changed outside gbrain. Inspect the pending recovery in writer status and tell the user; never delete or edit staging files by hand.', { fix: ownerStatusFix() });
   afterStagingFlush?.();
-  renameSync(stagingPath, path);
+  replaceCheckedFile(stagingPath, content.hash, path, checked);
 }
 /**
  * A before stage and streamed content (large-file.ts): once the recovery record naming the stages is durable and
@@ -768,13 +771,14 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
           for (let index = 0; index < files.length; index++) {
             hooks.fileBoundary?.('before_file', row, index);
             const record = records[index];
-            if ((skill ? bundleFileHash(record) : fileHash(record.path)) !== record.beforeHash) throw localEditRefusal('The canonical file changed before publication.', row, skill, 'just before publication');
+            const changed = () => localEditRefusal('The canonical file changed before publication.', row, skill, 'just before publication');
+            if ((skill ? bundleFileHash(record) : fileHash(record.path)) !== record.beforeHash) throw changed();
             if (skill) publishStagedBundleFile(record, phase => hooks.fileBoundary?.(phase, row, index));
-            else publishFile(files[index], record.staging?.publication?.path, () => {
+            else publishFile(files[index], { hash: record.beforeHash, changed, aside: record.staging?.restoration?.path }, record.staging?.publication?.path, () => {
               hooks.stagingFlushed?.(row);
               hooks.fileBoundary?.('staging_flushed', row, index);
               // Again right before the rename: writing and flushing the stage leaves time for someone to save the file.
-              if (fileHash(record.path) !== record.beforeHash) throw localEditRefusal('The canonical file changed before publication.', row, skill, 'just before publication');
+              if (fileHash(record.path) !== record.beforeHash) throw changed();
             });
             hooks.fileBoundary?.('after_file', row, index);
           }
@@ -932,7 +936,7 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
         }
         // A terminal outcome's prior-file copy is dropped unread when its canonical file still holds the prior bytes.
         await withFilesystemPublication([...new Set(records.map(record => record.root))], async () => {
-          for (const record of records) cleanupRecoveryStaging(record, { keepBefore: !isTerminal(current),
+          for (const record of records) cleanupRecoveryStaging(record, { keepBefore: !isTerminal(current), live: !isTerminal(current),
             priorIntact: isTerminal(current) && !!record.staging?.before && fileHash(record.path) === record.beforeHash });
         });
         // A live request's restoration runs inside this guard too, so a refusal there is recorded as its blocked reason.
@@ -940,15 +944,16 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
           const record = records[index];
           hooks.fileBoundary?.('before_restore', current, index);
           const actual = isBundleRecovery(current.recovery) ? bundleFileHash(record) : fileHash(record.path);
-          if (actual !== record.beforeHash && actual !== record.afterHash) throw unexpectedRecoveryBytes('Canonical recovery bytes changed during restoration.', current, 'changed while recovery was restoring it and');
+          const changed = () => unexpectedRecoveryBytes('Canonical recovery bytes changed during restoration.', current, 'changed while recovery was restoring it and');
+          if (actual !== record.beforeHash && actual !== record.afterHash) throw changed();
           // G2: a strict publication whose commit landed keeps the committed file; Git holds it.
           if (!isBundleRecovery(current.recovery) && await doorCommitLanded(record)) {
             landed = await landedCommit(record.door!.root, record.door!.head, record.path);
             if (record.staging?.before) await withFilesystemPublication([record.root], async () => cleanupRecoveryStaging(record, { priorIntact: true }));
           } else if (record.staging?.before) {
             await withFilesystemPublication([record.root], async () => {
-              if (actual === record.afterHash && actual !== record.beforeHash) restoreBeforeStage(record, phase => hooks.fileBoundary?.(`restoration_${phase}`, current, index));
-              else cleanupRecoveryStaging(record, { priorIntact: actual === record.beforeHash });
+              if (actual === record.afterHash && actual !== record.beforeHash) restoreBeforeStage(record, { hash: actual, changed }, phase => hooks.fileBoundary?.(`restoration_${phase}`, current, index));
+              else cleanupRecoveryStaging(record, { priorIntact: actual === record.beforeHash, live: true });
             });
           } else if (actual === record.afterHash && actual !== record.beforeHash) {
             await withFilesystemPublication([record.root], async () => {
@@ -960,7 +965,7 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
                 stageBundleFile(file, restored);
                 if (file.content !== null) hooks.fileBoundary?.('restoration_staging_flushed', current, index);
                 publishStagedBundleFile(restored, phase => hooks.fileBoundary?.(`restoration_${phase}`, current, index));
-              } else publishFile(file, record.staging?.restoration?.path,
+              } else publishFile(file, { hash: actual, changed, aside: record.staging?.publication?.path }, record.staging?.restoration?.path,
                 () => hooks.fileBoundary?.('restoration_staging_flushed', current, index), record.mode);
             });
           }

@@ -57,6 +57,8 @@ export interface AtomicWriteOpts {
    * still parses (backlinks uses parseMarkdown here).
    */
   verify?: (onDisk: string) => void;
+  /** Puts the staged file in place instead of the plain rename (persistence/replace-file.ts compares what it replaces). */
+  replace?: (stagingPath: string) => void;
   /**
    * Exact permission bits for the written file. The stage is opened with this
    * mode and then fchmod-ed on its descriptor past the umask before any byte is
@@ -166,7 +168,7 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
     if (opts?.verify) {
       opts.verify(readFileSync(tmpPath, 'utf-8'));
     }
-    renameSync(tmpPath, filePath);
+    if (opts?.replace) opts.replace(tmpPath); else renameSync(tmpPath, filePath);
     // Durability of the RENAME itself: fsync the parent directory so a power
     // loss can't silently drop the new directory entry (the target is never
     // corrupt either way — this closes the write-vanished window). Journaled

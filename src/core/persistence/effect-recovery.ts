@@ -20,6 +20,7 @@ import { withFilesystemPublication } from './filesystem-guard.ts';
 import { persistenceFileHash, publishPersistenceFile } from './coordinator.ts';
 import type { EffectRecovery, PersistenceEffect } from './effect-model.ts';
 import { tryAcquirePublicationCapacity } from './pool-capacity.ts';
+import { replaceCheckedFile } from './replace-file.ts';
 import { assertRecoveryStagingAbsent, cleanupRecoveryStaging, discardStreamingStage, publishStreamedStage, recoveryStagingFile, upgradeRecoveryStaging } from './staging.ts';
 import { existsAt, stageStreamedContent, streamingStagePath, type StreamedFileContent } from './large-file.ts';
 import { unreadPageFile } from './page-prepare.ts';
@@ -255,14 +256,15 @@ export async function recoverEffectPublication(engine: BrainEngine, effect: Pers
       : sha256(Buffer.from(record.after ?? '', 'base64')) !== record.afterHash)) throw opError('recovery_required', 'Mirror recovery no longer belongs to this canonical binding.',
       `The recorded mirror recovery for page ${record.slug} no longer matches source ${current.source_id}'s current canonical binding (owner epoch, root or file path changed), so recovery left the file untouched and the effect stays blocked. Inspect the owner and tell the user; repairing the binding is their decision.`,
       { fix: effectStatusFix(current) });
-    const actual = persistenceFileHash(record.path);
-    const forward = actual === record.beforeHash && actual !== record.afterHash;
+    const forward = persistenceFileHash(record.path) === record.beforeHash && record.beforeHash !== record.afterHash;
     // A streamed record's verified publication stage holds the bytes a forward publication renames into place.
-    const cleanup = () => withFilesystemPublication([record.root], async () => cleanupRecoveryStaging(record));
+    const cleanup = () => withFilesystemPublication([record.root], async () => cleanupRecoveryStaging(record, { live: true }));
     if (!streamed || !forward) await cleanup();
     const unexpected = () => opError('unexpected_file_bytes', 'Physical mirror recovery found unexpected bytes; the root remains blocked.',
       `The file of page ${record.slug} in source ${current.source_id} holds bytes that match neither its pre-withdrawal nor its mirrored version, so recovery did not overwrite it and the root stays blocked. Inspect the owner and ask the user which version to keep; do not delete the file to unblock it.`,
       { fix: effectStatusFix(current) });
+    // Read after the cleanup, which puts back a save a crash left under the staging name.
+    const actual = persistenceFileHash(record.path);
     if (actual !== record.beforeHash && actual !== record.afterHash) throw unexpected();
     await tx.lockPageKeys([{ sourceId: current.source_id, slug: record.slug }]);
     const snapshot = await tx.readPageSnapshot(record.slug, { sourceId: current.source_id, includeDeleted: true });
@@ -280,8 +282,9 @@ export async function recoverEffectPublication(engine: BrainEngine, effect: Pers
       await withFilesystemPublication([record.root], async () => {
         // Again right before the rename: someone may have saved the file since it was compared.
         const assertUnedited = () => { if (persistenceFileHash(record.path) !== record.beforeHash) throw unexpected(); };
-        if (streamed) publishStreamedStage(record, assertUnedited);
-        else publishPersistenceFile({ path: record.path, root: record.root, content: Buffer.from(record.after!, 'base64') }, record.staging?.publication?.path, assertUnedited);
+        const checked = { hash: record.beforeHash, changed: unexpected };
+        if (streamed) publishStreamedStage(record, assertUnedited, (stage, path) => replaceCheckedFile(stage, record.afterHash, path, checked));
+        else publishPersistenceFile({ path: record.path, root: record.root, content: Buffer.from(record.after!, 'base64') }, checked, record.staging?.publication?.path, assertUnedited);
         if (record.mode !== null && existsSync(record.path)) chmodSync(record.path, record.mode);
       });
       await hooks.boundary?.('after_mirror_file');
