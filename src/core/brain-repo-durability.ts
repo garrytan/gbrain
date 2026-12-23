@@ -42,6 +42,8 @@ import { findResolverFile, RESOLVER_FILENAMES } from './resolver-filenames.ts';
 import { redactSecretsInText } from './minions/handlers/shell-redact.ts';
 import { ensureGbrainHome, resolveGbrainHome } from './gbrain-home.ts';
 import { binaryOnPath } from './execution-env.ts';
+import { crontabLines, readUserCrontab } from './user-crontab.ts';
+import { openUserFile, type UserFile } from './user-file.ts';
 import { loadFilingRules, type FilingRulesDoc } from './filing-audit.ts';
 import { classifyGitCheckout } from './git-checkout.ts';
 import { OperationError, opError } from './ops/contract.ts';
@@ -508,13 +510,17 @@ function patchResolverFile(repoPath: string, dryRun: boolean, managed?: { source
   const block = renderManagedBlock(repoPath, managed);
   const name = relative(repoPath, target) || target;
 
-  let current = '';
-  if (existsSync(target)) current = readFileSync(target, 'utf-8');
+  let file: UserFile;
+  try { file = openUserFile(target); } catch (e) { return { status: 'needs_attention', detail: (e as Error).message }; }
+  const current = file.text;
 
   let next: string;
   const b = current.indexOf(AGENTS_BEGIN);
   const e = current.indexOf(AGENTS_END);
-  if (b !== -1 && e !== -1 && e > b) {
+  if ((b !== -1 || e !== -1) && (e < b || b === -1 || b !== current.lastIndexOf(AGENTS_BEGIN) || e !== current.lastIndexOf(AGENTS_END))) {
+    return { status: 'needs_attention', detail: `${name}: the gbrain durability markers are damaged (one is missing, repeated or out of order), so the file was left unchanged. Restore one "${AGENTS_BEGIN}" and one "${AGENTS_END}" around gbrain's rules, or delete the whole block, then run this again.` };
+  }
+  if (b !== -1) {
     const before = current.slice(0, b);
     const after = current.slice(e + AGENTS_END.length);
     next = before + block + after;
@@ -526,7 +532,7 @@ function patchResolverFile(repoPath: string, dryRun: boolean, managed?: { source
   }
 
   if (dryRun) return { status: 'fixed', detail: `${name}: would write durability rules (dry-run)` };
-  writeFileSync(target, next);
+  try { file.write(next); } catch (err) { return { status: 'needs_attention', detail: (err as Error).message }; }
   return { status: 'fixed', detail: `${name}: durability rules written` };
 }
 
@@ -1087,12 +1093,12 @@ export function installDurabilityCron(
   const marker = `# ${cronLabel(sourceId)}`;
   const cronLine = `*/${minutes} * * * * ${shq(wrapper).replace(/%/g, '\\%')} ${marker}`;
   if (dryRun) return { status: 'fixed', detail: `would install crontab (every ${minutes}m) (dry-run)` };
-  // env: runtimeEnv on both calls — Bun otherwise resolves `crontab` against
+  // env: runtimeEnv on the write (readUserCrontab passes it too) — Bun otherwise resolves `crontab` against
   // the STARTUP env snapshot, making runtime PATH changes (and PATH-shimmed
   // test fakes) invisible (the workspace-push.ts / status.ts precedent).
-  let existingCron = '';
-  try { existingCron = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv }); } catch { /* none */ }
-  const kept = existingCron.split('\n').filter(l => l && !hasCronMarker(l, marker));
+  let existingCron: string;
+  try { existingCron = readUserCrontab(); } catch (e) { return { status: 'needs_attention', detail: `crontab install refused: ${(e as Error).message}` }; }
+  const kept = crontabLines(existingCron).filter(l => !hasCronMarker(l, marker));
   const next = [...kept, cronLine, ''].join('\n');
   try {
     execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv });
@@ -1200,13 +1206,15 @@ export function removeDurabilityCron(sourceId: string, dryRun = false, expectedR
   } else {
     const marker = `# ${cronLabel(sourceId)}`;
     let cur = '';
-    try { cur = execFileSync('crontab', ['-l'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], env: runtimeEnv }); } catch { // silent-read-ok: crontab -l exits non-zero when no user crontab exists
+    try { cur = readUserCrontab(); } catch (err) {
+      // Without a wrapper no job was installed, so only a table that may hold gbrain's line is worth stopping for.
+      if (existsSync(wrapper) || (err as { code?: string }).code === 'crontab_not_utf8') { if (!dryRun) defangWrapper(); throw err; }
     }
     const matchesCronLine = (l: string) => hasCronMarker(l, marker) && (expectedRepoPath === undefined || l.includes(shq(wrapper).replace(/%/g, '\\%')) || l.includes(wrapper));
-    const lines = cur.split('\n');
-    if (lines.some(l => l && matchesCronLine(l))) {
+    const lines = crontabLines(cur);
+    if (lines.some(matchesCronLine)) {
       if (!dryRun) {
-        const kept = lines.filter(l => l && !matchesCronLine(l));
+        const kept = lines.filter(l => !matchesCronLine(l));
         const next = kept.length > 0 ? kept.join('\n') + '\n' : '';
         try { execFileSync('crontab', ['-'], { input: next, stdio: ['pipe', 'ignore', 'ignore'], env: runtimeEnv }); } catch (err) { defangWrapper(); throw err; }
       }

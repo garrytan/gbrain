@@ -21,12 +21,13 @@
  */
 
 import { assertLegacySkillFilesystemWrite } from './writer-guard.ts';
-import { existsSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync } from 'fs';
 import { join } from 'path';
 
 import { copyArtifacts, walkSourceDir } from './copy.ts';
 import { findGbrainRoot, loadBundleManifest } from './bundle.ts';
 import { findResolverFile } from '../resolver-filenames.ts';
+import { openUserFile } from '../user-file.ts';
 
 const MANAGED_BEGIN = '<!-- gbrain:skillpack:begin -->';
 const MANAGED_END = '<!-- gbrain:skillpack:end -->';
@@ -233,7 +234,8 @@ export function runMigrateFence(opts: MigrateFenceOptions): MigrateFenceResult {
     };
   }
 
-  const content = readFileSync(resolverFile, 'utf-8');
+  const file = openUserFile(resolverFile);
+  const content = file.text;
   const parsed = parseFence(content);
   if (parsed === null) {
     return {
@@ -295,7 +297,7 @@ export function runMigrateFence(opts: MigrateFenceOptions): MigrateFenceResult {
   if (!dryRun) {
     const rewritten = stripFence(content, parsed);
     assertLegacySkillFilesystemWrite(resolverFile);
-    writeFileSync(resolverFile, rewritten);
+    file.write(rewritten);
   }
 
   return {

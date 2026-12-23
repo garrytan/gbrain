@@ -34,6 +34,7 @@ import { opError } from '../core/ops/contract.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
 import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
 import { getCliOptions } from '../core/cli-options.ts';
+import { crontabLines, crontabText } from '../core/user-crontab.ts';
 
 export const SCHEDULE_INTERVAL_HOURS = 6;
 /** What the job runs: one unattended upkeep run, recorded with runner `schedule`. */
@@ -229,9 +230,7 @@ const describe = (r: { status: number | null; stdout: string; stderr: string }) 
 
 async function readCrontab(run: CommandRunner): Promise<{ lines: string[] } | { error: string }> {
   const r = await run(['crontab', '-l'], { timeoutMs: 15_000 });
-  if (r.status === 0) return { lines: r.stdout ? r.stdout.replace(/\n$/, '').split('\n') : [] };
-  if (r.status === 1 && /no crontab|no such file/i.test(`${r.stderr}${r.stdout}`)) return { lines: [] };
-  return { error: `crontab -l failed (${describe(r)}), so the crontab was left unchanged` };
+  try { return { lines: crontabLines(crontabText(r)) }; } catch (e) { return { error: (e as Error).message }; }
 }
 
 async function writeCrontab(env: ScheduleEnv, lines: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {

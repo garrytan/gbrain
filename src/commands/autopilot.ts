@@ -26,6 +26,8 @@ import { readAutopilotStatusHeartbeat } from '../core/autopilot-heartbeat.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { join, dirname, isAbsolute, resolve as resolvePath } from 'path';
 import { execSync } from '../core/spawn.ts';
+import { crontabLines, readUserCrontab } from '../core/user-crontab.ts';
+import { openUserFile } from '../core/user-file.ts';
 import { defaultRelaunchDeps, relaunchAfterSwap, type RelaunchDeps } from './autopilot/relaunch.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfigFileOnly, saveConfig, gbrainPath as gbrainHomePath } from '../core/config.ts';
@@ -1266,7 +1268,8 @@ echo \$! > ${shellQuote(pidPath)}
   if (shouldInject({ detected, injectBootstrap: opts.injectBootstrap, noInject: opts.noInject })) {
     for (const candidate of bootstrapCandidates) {
       try {
-        const existing = readFileSync(candidate, 'utf-8');
+        const file = openUserFile(candidate);
+        const existing = file.text;
         const marker = BOOTSTRAP_MARKER;
         if (existing.includes(`${marker}\nbash ${scriptPath}`)) {
           console.log(`  [skip] ${candidate} already has the gbrain marker`);
@@ -1275,9 +1278,8 @@ echo \$! > ${shellQuote(pidPath)}
         // Backup before edit
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
         const bakPath = `${candidate}.bak.${stamp}`;
-        writeFileSync(bakPath, existing);
         const snippet = `\n${marker}\nbash ${scriptPath}\n`;
-        writeFileSync(candidate, existing.trimEnd() + snippet);
+        file.write(existing.trimEnd() + snippet, bakPath);
         console.log(`  [injected] ${candidate} (.bak at ${bakPath})`);
       } catch (e) {
         console.error(`  [warn] failed to inject ${candidate}: ${e instanceof Error ? e.message : e}`);
@@ -1293,7 +1295,7 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
   // line is unchanged.
   const cronLine = `*/5 * * * * ${shellQuote(wrapperPath)} >> ${shellQuote(job.logPath)} 2>&1${job.cronMarker ? ` ${job.cronMarker}` : ''}`;
   try {
-    let existing = execSync('crontab -l 2>/dev/null || true', { encoding: 'utf-8' });
+    let existing = readUserCrontab();
     // A line of this brain is stale when it predates the brain's marker (a
     // pre-#5195 shared line) or runs a wrapper that is not this brain's
     // current one (the brain moved): either is replaced, never duplicated.
@@ -1318,8 +1320,8 @@ function installCrontab(wrapperPath: string, home: string, job: AutopilotJob) {
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- homeDir is configDir() of the local operator's own brain
     const tmpFile = join(job.homeDir, 'crontab.tmp');
     mkdirSync(job.homeDir, { recursive: true });
-    writeFileSync(tmpFile, existing.trimEnd() + '\n' + cronLine + '\n');
-    execSync(`crontab '${tmpFile.replace(/'/g, "'\\''")}'`, { stdio: 'pipe' });
+    writeFileSync(tmpFile, [...crontabLines(existing), cronLine, ''].join('\n'));
+    execSync(`crontab '${tmpFile.replace(/'/g, "'\\''")}'`, { stdio: 'pipe', env: process.env });
     try { unlinkSync(tmpFile); } catch { /* best-effort */ }
     console.log('Installed crontab entry for gbrain autopilot (every 5 minutes)');
     console.log('  Uninstall: gbrain autopilot --uninstall');
@@ -1427,23 +1429,27 @@ export function uninstallDaemon() {
     removed += stripBootstrapLines(path);
   }
 
+  let crontabUnchecked = false;
   // Linux crontab (don't gate on platform — the user may have run `--install
   // --target linux-cron` on a different machine that now has the crontab).
   try {
-    const existing = execSync('crontab -l 2>/dev/null || true', { encoding: 'utf-8' });
+    const existing = readUserCrontab();
     const lines = existing.split('\n');
     const filtered = lines.filter(l => !cronLineBelongsToBrain(l, job));
     if (filtered.length !== lines.length) {
       const tmpFile = join(job.homeDir, 'crontab.tmp');
       mkdirSync(job.homeDir, { recursive: true });
       writeFileSync(tmpFile, filtered.join('\n'));
-      execSync(`crontab '${tmpFile.replace(/'/g, "'\\''")}' 2>/dev/null || true`, { stdio: 'pipe' });
+      execSync(`crontab '${tmpFile.replace(/'/g, "'\\''")}'`, { stdio: 'pipe', env: process.env });
       try { unlinkSync(tmpFile); } catch { /* best-effort */ }
       console.log('Removed crontab entry for gbrain autopilot');
       removed++;
     }
   } catch (e) {
+    crontabUnchecked = true;
     console.error(`  [warn] crontab: ${e instanceof Error ? e.message : e}`);
+    console.error('  If crontab -l shows a gbrain autopilot line, remove it with crontab -e.');
+    setCliExitVerdict(1);
   }
 
   // Wrapper script — shared by all targets
@@ -1453,7 +1459,7 @@ export function uninstallDaemon() {
     } catch { /* best-effort */ }
   }
 
-  if (removed === 0) {
+  if (removed === 0 && !crontabUnchecked) {
     console.log('No autopilot install found for this brain. Nothing to uninstall.');
   }
 

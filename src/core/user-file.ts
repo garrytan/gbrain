@@ -1,0 +1,33 @@
+/**
+ * The one way to change part of a file the user also edits (a resolver, AGENTS.md, a bootstrap script): read it exactly or
+ * refuse, then replace it in one step, and only when it still holds what was read.
+ */
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { atomicWriteTextFile } from './bootstrap/atomic-write.ts';
+import { lossyRewriteRefusal } from './lossy-rewrite.ts';
+
+export interface UserFile {
+  /** The file's text, '' when there is no file. */
+  text: string;
+  /** Writes `next`, with the bytes that were read copied to `backupPath` first. */
+  write(next: string, backupPath?: string): void;
+}
+
+/** Throws `file_not_utf8` for a file gbrain cannot read exactly; `write` throws `file_changed` when someone saved it meanwhile. */
+export function openUserFile(path: string): UserFile {
+  const refusal = lossyRewriteRefusal(path, '\uFFFD');
+  if (refusal) throw refusal;
+  const read = () => (existsSync(path) ? readFileSync(path) : null);
+  const before = read();
+  return {
+    text: before?.toString('utf8') ?? '',
+    write(next, backupPath) {
+      const now = read();
+      if (before === null ? now !== null : !now?.equals(before)) {
+        throw Object.assign(new Error(`${path} changed while gbrain was editing it, so it was left unchanged. Run this again.`), { code: 'file_changed' });
+      }
+      if (backupPath && before) writeFileSync(backupPath, before);
+      atomicWriteTextFile(path, next);
+    },
+  };
+}

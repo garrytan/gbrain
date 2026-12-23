@@ -5,7 +5,7 @@
  * (`resolveAutopilotJob`) and by the wrapper path each definition runs. Split
  * out of src/commands/autopilot.ts, which installs, uninstalls and reports.
  */
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync, unlinkSync } from 'fs';
 import { dirname, join, resolve as resolvePath } from 'path';
 import { execSync } from '../../core/spawn.ts';
 import {
@@ -15,6 +15,7 @@ import {
   type AutopilotJob,
 } from '../../core/autopilot-paths.ts';
 import { errorFor } from '../../core/errors.ts';
+import { openUserFile } from '../../core/user-file.ts';
 import type { InstallTarget } from '../autopilot.ts';
 
 export function plistPath(label: string): string {
@@ -128,7 +129,8 @@ export function stripBootstrapLines(scriptPath: string): number {
     const { bootstrapCandidates } = detectOpenClaw();
     for (const candidate of bootstrapCandidates) {
       try {
-        const content = readFileSync(candidate, 'utf-8');
+        const file = openUserFile(candidate);
+        const content = file.text;
         if (!content.includes(`${BOOTSTRAP_MARKER}\nbash ${scriptPath}`)) continue;
         const lines = content.split('\n');
         const cleaned: string[] = [];
@@ -142,8 +144,7 @@ export function stripBootstrapLines(scriptPath: string): number {
         }
         // Backup before edit
         const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        writeFileSync(`${candidate}.bak.${stamp}`, content);
-        writeFileSync(candidate, cleaned.join('\n'));
+        file.write(cleaned.join('\n'), `${candidate}.bak.${stamp}`);
         console.log(`Removed bootstrap marker from: ${candidate}`);
         removed++;
       } catch (e) {

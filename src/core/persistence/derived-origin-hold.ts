@@ -19,12 +19,12 @@ export const DERIVED_ORIGIN_PARKED_CODE = 'derived_origin_parked';
  */
 export interface DerivedOriginPark { source_id: string; slug: string; page_id: number; blocking_slug: string | null; code: string | null; reason: string; parked_at: string; held_request_id?: string; held_deleted_us?: string }
 
-/** The command that finishes an owner purge a park held: `gbrain delete` makes a new request_id, and an explicit purge writes the purge tombstones. */
-export const finishPurgeArgv = (sourceId: string, slug: string): string[] => ['gbrain', 'delete', slug, '--purge', '--source-id', sourceId];
+/** The command that finishes an owner purge a park held: `gbrain delete` makes a new request_id, and an explicit purge writes the purge tombstones. A delete without the page's revision is refused. */
+export const finishPurgeArgv = (sourceId: string, slug: string, revision: string): string[] => ['gbrain', 'delete', slug, '--purge', '--source-id', sourceId, '--expected-revision', revision];
 
 /** The receipt clause of a held owner purge, after its condition ("Once ..., "): the command that finishes it, as a new request. */
 export function finishPurgeNote(sourceId: string, slug: string, requestId: string): string {
-  return `finish this purge with ${finishPurgeArgv(sourceId, slug).join(' ')} as a new request (not a replay of request_id ${requestId}): it writes the purge tombstones, which the automatic purge that otherwise removes the page does not.`;
+  return `finish this purge with ${finishPurgeArgv(sourceId, slug, '<revision>').join(' ')} (gbrain get ${slug} --source-id ${sourceId} --include-deleted --json prints the revision) as a new request (not a replay of request_id ${requestId}): it writes the purge tombstones, which the automatic purge that otherwise removes the page does not.`;
 }
 
 /** SQL predicate for a purge scan over `pages` aliased `alias`: the page is not a parked origin. */
@@ -106,9 +106,10 @@ export async function pruneDerivedOriginParks(engine: SqlEngine): Promise<void> 
   await engine.executeRaw(`DELETE FROM op_checkpoints o WHERE o.op=$1 AND NOT ${TOMBSTONE}`, [DERIVED_ORIGIN_PARK_OP]);
 }
 
-/** Read-only: every park whose page is still a tombstone, oldest first. */
-export async function readDerivedOriginParks(engine: SqlEngine): Promise<DerivedOriginPark[]> {
-  const rows = await engine.executeRaw<{ park: DerivedOriginPark | string }>(
-    `SELECT o.completed_keys->0 AS park FROM op_checkpoints o WHERE o.op=$1 AND ${TOMBSTONE} ORDER BY o.updated_at, o.fingerprint`, [DERIVED_ORIGIN_PARK_OP]);
-  return rows.map(row => typeof row.park === 'string' ? JSON.parse(row.park) as DerivedOriginPark : row.park);
+/** Read-only: every park whose page is still a tombstone, oldest first, with the page's current revision. */
+export async function readDerivedOriginParks(engine: SqlEngine): Promise<Array<DerivedOriginPark & { revision: string }>> {
+  const rows = await engine.executeRaw<{ park: DerivedOriginPark | string; revision: string }>(
+    `SELECT o.completed_keys->0 AS park, p.knowledge_revision::text AS revision FROM op_checkpoints o JOIN pages p ON p.id::text = o.fingerprint AND p.deleted_at IS NOT NULL
+      WHERE o.op=$1 ORDER BY o.updated_at, o.fingerprint`, [DERIVED_ORIGIN_PARK_OP]);
+  return rows.map(row => ({ ...(typeof row.park === 'string' ? JSON.parse(row.park) as DerivedOriginPark : row.park), revision: row.revision }));
 }
