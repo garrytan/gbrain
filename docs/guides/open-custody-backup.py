@@ -15,11 +15,12 @@ whose name starts with .checking- was moved for that look. The end of its name i
 Any program that runs as you can read these files. The script can't see or stop such a program.
 
 It stops before it writes when another user of the computer can change a folder or link on the way to <new folder>. A new
-folder directly in /tmp is fine.
+folder directly in /tmp is fine. It also stops on a disk where others could read the files whatever their permissions say,
+such as a network disk.
 
 Exit 0: everything in the backup was opened. Exit 1: nothing was written, or the output says what is missing.
 """
-import base64, ctypes, fcntl, grp, hashlib, hmac, json, os, platform, pwd, re, resource, signal, stat, struct, subprocess, sys
+import base64, ctypes, errno, fcntl, grp, hashlib, hmac, json, os, platform, pwd, re, resource, signal, stat, struct, subprocess, sys
 
 ARCHIVE = b"GBRAIN-BACKUP-1\n"
 AGE = b"age-encryption.org/v1\n"
@@ -34,6 +35,8 @@ ORIGINS = ("local", "own_receipt", "bundle_hash", "fingerprint", "owner_checked"
 REFERENCES = ("vault_ref", "harness_grant")
 FILES = ("ssh_private_key", "secret_file", "rclone_config")
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+TRANSLATED = {"cifs", "smb3", "smbfs", "afpfs", "webdav", "drvfs", "9p", "virtiofs", "fakeowner", "osxfs", "vboxsf", "prl_fs"}
+"""Disks where Windows, a server or the host of a container decides who can read. The permissions shown there mean nothing."""
 WHOLE = set()
 """The files that were written to their end."""
 
@@ -248,11 +251,51 @@ def is_mine(name, place, made, files, at=None):
     return stat.S_ISREG(there.st_mode) and there.st_nlink == 1 and os.path.samestat(mine, there) and (now == files[name] or name not in WHOLE and files[name].startswith(now))
 
 
-def is_network(fd):
-    """Whether another computer can have this Linux disk mounted too. A disk that a program serves can be anything, so it counts."""
+def volume_of(fd):
+    """The flags and the kind of the Mac disk that an open file is on."""
+    system, volume = ctypes.CDLL(None), ctypes.create_string_buffer(4096)
+    if getattr(system, "fstatfs" if platform.machine() == "arm64" else "fstatfs$INODE64")(fd, volume):
+        raise LookupError
+    return int.from_bytes(volume.raw[64:68], "little"), volume.raw[72:88].split(b"\0")[0].decode()
+
+
+def mount_of(fd):
+    """Where the Linux disk that an open file is on is mounted, its kind, where it comes from, and its options."""
     with open(f"/proc/self/fdinfo/{fd}") as info, open("/proc/self/mountinfo") as mounts:
         mount = re.search(r"mnt_id:\s*(\d+)", info.read())[1]
-        kind, source = next(line for line in mounts if line.split()[0] == mount).split(" - ")[1].split()[:2]
+        here, disk = next(line for line in mounts if line.split()[0] == mount).split(" - ")
+    kind, source, options = (disk.split() + [""])[:3]
+    return here.split()[4], kind, source, options.split(",")
+
+
+def is_open_to_others(place):
+    """Whether others can read a new folder although its permissions say that only its owner can. The disk that the system itself runs from is trusted like the system. Any error means that it can't be told."""
+    if sys.platform == "darwin":
+        flags, kind = volume_of(place)
+        listed = subprocess.run(["/bin/ls", "-lde", path_of(place)], capture_output=True, text=True, check=True).stdout
+        return bool(flags & 0x200000) or not flags & 0x1000 or kind in TRANSLATED or re.search(r"^ \d+: ", listed, re.M) is not None
+    at, kind, _, options = mount_of(place)
+    if at != "/" and (is_network(place) or kind in TRANSLATED or kind.startswith("fuse") and "allow_other" in options and "default_permissions" not in options):
+        return True
+    for name in ("system.nfs4_acl", "system.nfs4_acl_xdr"):
+        try:
+            entries = os.getxattr(place, name)
+        except OSError as error:
+            if error.errno in (errno.ENODATA, errno.EOPNOTSUPP):
+                continue
+            raise
+        at = 4
+        for _ in range(int.from_bytes(entries[:4], "big")):
+            allows, _, rights, length = struct.unpack_from(">4I", entries, at)
+            if allows == 0 and rights & 1 and entries[at + 16 : at + 16 + length] != b"OWNER@":
+                return True
+            at += 16 + (length + 3) // 4 * 4
+    return False
+
+
+def is_network(fd):
+    """Whether another computer can have this Linux disk mounted too. A disk that a program serves can be anything, so it counts."""
+    _, kind, source, _ = mount_of(fd)
     network = {"nfs", "nfs4", "cifs", "smb3", "ceph", "afs", "lustre", "gpfs", "beegfs", "glusterfs", "gfs2", "ocfs2"}
     return kind in network or kind.startswith("fuse") and kind not in {"fuseblk", "fuse.fuse-overlayfs"} or re.search(r":(?!\\)", source) is not None
 
@@ -266,9 +309,9 @@ def nobody_writes(fd):
             fcntl.fcntl(fd, fcntl.F_SETSIG, signal.SIGURG)
             fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
             return True
-        system, volume, found = ctypes.CDLL(None), ctypes.create_string_buffer(4096), (ctypes.c_int * 1024)()
+        system, found = ctypes.CDLL(None), (ctypes.c_int * 1024)()
         # On a network disk another computer can have it open, which nobody here can see.
-        if getattr(system, "fstatfs" if platform.machine() == "arm64" else "fstatfs$INODE64")(fd, volume) or not int.from_bytes(volume.raw[64:68], "little") & 0x1000:
+        if not volume_of(fd)[0] & 0x1000:
             return False
         size = system.proc_listpidspath(1, 0, fcntl.fcntl(fd, 50, bytes(1024)), 2, found, ctypes.sizeof(found))
         return 0 <= size < ctypes.sizeof(found) and set(found[: size // 4]) <= {0, os.getpid()}
@@ -343,6 +386,11 @@ def write(folder, files):
     place = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
         need(private(place), "that disk doesn't keep a folder to your account. Name a new folder on this computer's own disk.")
+        try:
+            others = is_open_to_others(place)
+        except Exception:
+            others = print("The script can't tell whether others can read files on that disk. If it is this computer's own disk, that doesn't matter. Otherwise delete the new folder afterwards, and run this again with one directly in /tmp.")
+        need(not others, "others can read files on that disk, whatever its permissions say. It is a network disk or an outside drive, another system shares it, or an access list lets others in. Name a new folder directly in /tmp, or another one on this computer's own disk.")
         for name, content in files.items():
             made[name] = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=place)
             with open(made[name], "wb", closefd=False) as out:

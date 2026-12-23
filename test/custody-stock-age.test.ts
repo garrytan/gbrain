@@ -9,7 +9,7 @@ import { cleanMachines, hasSshKeygen, machine, piped, sshKey, tree, type Machine
 
 afterEach(cleanMachines);
 const AGE = process.env.GBRAIN_TEST_AGE_BIN;
-const REQUIRED = process.env.GBRAIN_TEST_AGE_REQUIRE === '1';
+const REQUIRED = process.env.GBRAIN_TEST_REQUIRE_AGE === '1';
 
 test.skipIf(!REQUIRED)('this lane has the pinned age program', () => {
   expect(spawnSync(AGE ?? '', ['--version'], { encoding: 'utf8' }).stdout?.trim()).toBe('v1.4.0');

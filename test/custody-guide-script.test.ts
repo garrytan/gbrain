@@ -12,7 +12,7 @@ import { bundleOf, cleanMachines, findLeaks, hasSshKeygen, machine, piped, sshKe
 afterEach(cleanMachines);
 const SCRIPT = join(import.meta.dir, '..', 'docs', 'guides', 'open-custody-backup.py');
 const AGE = process.env.GBRAIN_TEST_AGE_BIN;
-const REQUIRED = process.env.GBRAIN_TEST_AGE_REQUIRE === '1';
+const REQUIRED = process.env.GBRAIN_TEST_REQUIRE_AGE === '1';
 const sha = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 
 interface Ran { ok: boolean; out: string; files: Record<string, Buffer>; made: boolean }
@@ -361,10 +361,41 @@ describe.skipIf(!AGE && !REQUIRED)('the script in the guide and gbrain give the 
     const file = saveAs(m, (await bundleOf(key, ['a', 'b'].map((id, index) => ({ id, value: Buffer.from(`value ${index}`), version: `cu_${String(index).padStart(16, '0')}` })))).bytes), saved = saveAs(m, Buffer.from(key)), env = { PATH: `${dirname(AGE!)}${delimiter}${process.env.PATH}`, HOME: m.home };
     for (const [disk, stays] of [['ext4 /dev/sda', false], ['nfs4 server:/x', true], ['fuse.sshfs me@host:/x', true], ['fuse.cloud cloud', true], ['fuseblk /dev/sdb1', false]] as const) {
       const folder = join(m.root, disk.replace(/\W/g, '')), work = `${folder}.unfinished`;
-      const hooked = `import builtins,io,os,re,runpy,signal,sys\nreal=open\ndef other(path,*a,**k):\n  if path!='/proc/self/mountinfo': return real(path,*a,**k)\n  with real(path) as f: return io.StringIO(re.sub(r'(?m) - \\S+ \\S+',' - ${disk}',f.read()))\nbuiltins.open=other\ndef hook(event,args):\n  if event=='open' and args[0]=='b' and args[2] & os.O_CREAT: raise OSError(28,'No space left on device')\nsys.addaudithook(hook)\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')`;
+      const hooked = `import builtins,io,os,re,runpy,signal,sys\nreal=open\ndef other(path,*a,**k):\n  if path!='/proc/self/mountinfo': return real(path,*a,**k)\n  with real(path) as f: return io.StringIO(re.sub(r'(?m)^(\\S+ \\S+ \\S+ \\S+) \\S+(.*) - \\S+ \\S+',r'\\1 /\\2 - ${disk}',f.read()))\nbuiltins.open=other\ndef hook(event,args):\n  if event=='open' and args[0]=='b' and args[2] & os.O_CREAT: raise OSError(28,'No space left on device')\nsys.addaudithook(hook)\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')`;
       const done = spawnSync('python3', ['-I', '-c', hooked, SCRIPT, file, saved, folder], { env, encoding: 'utf8' });
       expect([disk, done.status, existsSync(work) ? readdirSync(work) : [], done.stderr.includes(`${work} is still there and can hold readable secrets`)]).toEqual([disk, 1, stays ? ['a'] : [], stays]);
     }
+  }, 60_000);
+
+  test.skipIf(process.platform !== 'linux')('on a disk where others can read whatever the permissions say, the script writes nothing', async () => {
+    const m = machine(); const { key } = await m.init();
+    const file = saveAs(m, (await bundleOf(key, [{ id: 'a', value: Buffer.from('value of a'), version: 'cu_0000000000000001' }])).bytes), saved = saveAs(m, Buffer.from(key)), env = { PATH: `${dirname(AGE!)}${delimiter}${process.env.PATH}`, HOME: m.home };
+    // One entry of an NFS version 4 list: allowed or denied, no flags, may read, and who.
+    const list = (...entries: Array<[number, string]>): string => Buffer.concat([Buffer.from([0, 0, 0, entries.length]), ...entries.map(([kind, who]) => Buffer.concat([Buffer.from([0, 0, 0, kind, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, who.length]), Buffer.from(who.padEnd(Math.ceil(who.length / 4) * 4, '\0'))]))]).toString('hex');
+    const cases: Array<[string, string, string | null, 'refuses' | 'writes' | 'warns']> = [
+      ['/mnt/share', 'cifs //server/share rw,uid=1000,dir_mode=0700', null, 'refuses'], ['/mnt/share', 'smb3 //server/share rw,dir_mode=0700', null, 'refuses'], ['/mnt/share', 'nfs4 server:/x rw', null, 'refuses'],
+      ['/mnt/share', 'fuse.sshfs me@host:/x rw,user_id=0', null, 'refuses'], ['/mnt/c', '9p C:\\134 rw', null, 'refuses'], ['/host', 'virtiofs share rw', null, 'refuses'], ['/usb', 'fuseblk /dev/sdb1 rw,allow_other', null, 'refuses'],
+      ['/data', 'zfs pool rw', list([0, 'OWNER@'], [0, 'EVERYONE@']), 'refuses'], ['/data', 'zfs pool rw', list([0, 'OWNER@'], [1, 'EVERYONE@']), 'writes'],
+      ['/usb', 'fuseblk /dev/sdb1 rw,allow_other,default_permissions', null, 'writes'], ['/data', 'ext4 /dev/sdb1 rw', null, 'writes'], ['/', '9p root rw', null, 'writes'], ['/', 'overlay overlay rw', null, 'writes'], ['', '', null, 'warns'],
+    ];
+    for (const [index, [at, disk, entries, answer]] of cases.entries()) {
+      const folder = join(m.root, `disk-${index}`);
+      const hooked = `import builtins,errno,io,os,re,runpy,sys\nreal=open\ndef other(path,*a,**k):\n  if path!='/proc/self/mountinfo': return real(path,*a,**k)\n  if not ${JSON.stringify(at)}: raise OSError(13,'Permission denied')\n  with real(path) as f: return io.StringIO(re.sub(r'(?m)^(\\S+ \\S+ \\S+ \\S+) \\S+(.*) - .*',lambda m: m[1]+' '+${JSON.stringify(at)}+m[2]+' - '+${JSON.stringify(disk)},f.read()))\nbuiltins.open=other\ndef listed(place,name):\n  if name=='system.nfs4_acl_xdr' and ${JSON.stringify(entries ?? '')}: return bytes.fromhex(${JSON.stringify(entries ?? '')})\n  raise OSError(errno.ENODATA,'none')\nos.getxattr=listed\nsys.argv=sys.argv[1:]\nrunpy.run_path(sys.argv[0],run_name='__main__')`;
+      const done = spawnSync('python3', ['-I', '-c', hooked, SCRIPT, file, saved, folder], { env, encoding: 'utf8' });
+      expect([disk, done.status, existsSync(`${folder}.unfinished`), existsSync(folder) ? readFileSync(join(folder, 'a'), 'utf8') : null, done.stderr.includes('others can read files on that disk'), done.stdout.includes("can't tell whether others can read files on that disk")])
+        .toEqual([disk, answer === 'refuses' ? 1 : 0, false, answer === 'refuses' ? null : 'value of a', answer === 'refuses', answer === 'warns']);
+    }
+  }, 60_000);
+
+  test.skipIf(process.platform !== 'darwin')('in a folder whose access list opens everything in it, the script writes nothing', async () => {
+    const { m, key, bundle, hash } = await filled();
+    const shared = join(m.root, 'shared'); mkdirSync(shared, { mode: 0o700 });
+    expect(spawnSync('/bin/chmod', ['+a', 'everyone allow read,search,list,file_inherit,directory_inherit', shared]).status).toBe(0);
+    const [file, saved, folder] = [bundle, saveAs(m, Buffer.from(key)), join(shared, 'opened')], run = (): { status: number | null; stderr: string } => spawnSync('python3', ['-I', SCRIPT, file, saved, folder, hash], { env: { PATH: `${dirname(AGE!)}${delimiter}${process.env.PATH}`, HOME: m.home }, encoding: 'utf8' });
+    const refused = run();
+    expect([refused.status, readdirSync(shared), refused.stderr.includes('others can read files on that disk')]).toEqual([1, [], true]);
+    expect(spawnSync('/bin/chmod', ['-N', shared]).status).toBe(0);
+    expect([run().status, readdirSync(shared)]).toEqual([0, ['opened']]);
   }, 60_000);
 
   test('stops before it writes when the key, the hash, the folder or a program is not right', async () => {
