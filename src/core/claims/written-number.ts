@@ -54,6 +54,7 @@ const EAST_PART = `${PLAIN}\\s?${EAST_UNITS}`;
 const grouped = (space: string) => `\\d{1,3}(?:(?:[\\u00a0\\u202f\\u2009'’]\\d{3})+|(?: \\d{3})${space})(?!\\d)(?:[.,]\\d+)?`;
 const DOTTED = '\\d{1,3}(?:(?:\\.\\d{3}){2,}(?:,\\d+)?|(?:\\.\\d{3})+,\\d+)(?![.,]?\\d)';
 const SUFFIX = [...ENGLISH_PERCENT.slice(1), ...OTHER_PERCENT, ...ENGLISH_SCALE.keys(), ...OTHER_SCALE.keys()].sort((a, b) => b.length - a.length).join('|');
+// nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- space is a literal at both calls below
 const pattern = (space: string) => new RegExp(`([$€£%]|百分之)?\\s?(?<![\\p{sc=Latin}\\p{sc=Cyrillic}\\p{sc=Greek}\\p{N}_])`
   + `(?:(${EAST_PART}(?:\\s?${EAST_PART})*(?:\\d{1,4}(?![\\d.,]))?)|(${grouped(space)}|${DOTTED}|${PLAIN})\\s?(%|(?:${SUFFIX})(?![\\p{L}\\p{N}_]))?)`, 'giu');
 const NUMBER = pattern('{2,}');
