@@ -848,9 +848,11 @@ for (const kind of testBackends()) {
       expect(unsupErr.code).toBe('invalid_params');
 
       // Quarantined page refused (real content-sanity quarantine marker)
+      await engine.setConfig('content_sanity.junk_disposition', 'quarantine');
       await run(b.agent, 'put_page', { slug: 'notes/quar-page', content: notePage('Quar', `${POISON}\n\nCloudflare Ray ID: 1234567890abcdef`) });
       const quarErr = await expectOpError(previewOwnerAction(engine, { action: 'acknowledge', ref: `p:${b.sourceId}/notes/quar-page` }));
       expect(quarErr.code).toBe('invalid_params');
+      await engine.unsetConfig('content_sanity.junk_disposition');
 
       // 5. factAckRevisionSql SHA-256 + chr(31) boundary safety (v2 specialist-batched#2)
       const revRows = await engine.executeRaw<{ rev: string }>(

@@ -5464,7 +5464,7 @@
           "models_used?: ModelUsageRow[] | undefined",
           "models_used_scope?: \"full_run\" | \"since_resume\" | undefined",
           "no_pricing?: NoPricingGuidance | undefined",
-          "opt_memory?: { prior_records: number; written: number; blocked: number; } | undefined",
+          "opt_memory?: { prior_records: number; written: number; } | undefined",
           "optimizer_calls?: number | undefined",
           "optimizer_mode?: OptimizerMode | undefined",
           "optimizer_model: string",
