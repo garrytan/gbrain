@@ -528,10 +528,13 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, redact
   const roles = new Map<string, TranscriptMessage['role']>();
   for (const m of session.messages) { const label = speakerLabel(m); roles.set(label, roles.get(label) === 'assistant' ? 'assistant' : m.role); }
   const roleOf = (label: string) => roles.get(label) ?? (label === 'User' ? 'user' : 'assistant');
+  // A turn without a speaker's name shows its role, which no redaction rule applies to.
+  const named = new Set(session.messages.map(m => m.speaker));
+  const speakerOf = (label: string) => (!named.has(label) && label === (roleOf(label) === 'user' ? 'User' : 'Assistant') ? {} : { speaker: label });
   const stop: TranscriptMessage = { role: 'assistant', timestamp: '', text: '' };
   const removed = filteredMessages(session);
   const lead: TranscriptMessage[] = [
-    ...turns.map((turn): TranscriptMessage => ({ role: roleOf(turn.label), speaker: turn.label, timestamp: turn.timestamp, text: turn.text })), stop,
+    ...turns.map((turn): TranscriptMessage => ({ role: roleOf(turn.label), ...speakerOf(turn.label), timestamp: turn.timestamp, text: turn.text })), stop,
     ...removed.flatMap(m => [m, stop]),
   ];
   const joined: ParsedSession = { meta: session.meta, messages: [...lead, ...session.messages] };
@@ -554,8 +557,7 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, redact
   for (const entry of merged.entries) {
     if ('turn' in entry) {
       const { label, timestamp, text } = entry.turn;
-      const role = roleOf(label);
-      messages.push({ role, timestamp, text, ...(label === (role === 'user' ? 'User' : 'Assistant') ? {} : { speaker: label }) });
+      messages.push({ role: roleOf(label), timestamp, text, ...speakerOf(label) });
       origin.push(-1);
     } else {
       messages.push(entry.text === undefined ? now[entry.now]! : { ...now[entry.now]!, text: entry.text });
