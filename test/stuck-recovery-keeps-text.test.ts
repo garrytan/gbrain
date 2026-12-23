@@ -171,6 +171,39 @@ for (const backend of testBackends()) for (const strict of [true, false]) descri
     expect(readFileSync(detail.write_text_path!, 'utf8')).toContain('What the agent was saving.');
   }), 180_000);
 
+  for (const [keep, state] of [['prior', 'failed'], ['disk', 'conflict']] as const) test(`--keep ${keep} resumed after its backup directory was deleted writes every version again before it touches one`, () => brain(async ({ engine, ctx, root }) => {
+    const first = await savePage(ctx, 'notes/a', 'First.');
+    const requestId = randomUUID(), content = page('A', 'What the agent was saving.'), file = join(root, 'notes/a.md');
+    await stuckSave(engine, root, requestId, () => op('put_page').handler(ctx, { slug: 'notes/a', content, request_id: requestId, expected_revision: first.revision, wait_ms: 3000 }));
+    if (state === 'failed') await engine.transaction(async tx => {
+      await declarePersistenceProtocol(tx);
+      await tx.executeRaw("UPDATE persistence_requests SET error_code='storage_error', error_message='Publication failed before database completion.' WHERE request_id=$1::uuid", [requestId]);
+    });
+    // The run stops after it recorded its backups and before it touches a file or the request.
+    const transaction = engine.transaction;
+    let started = false;
+    installFaultHook(async point => { if (point === 'stuck_recovery:backed_up') started = true; });
+    engine.transaction = (async (...args: Parameters<BrainEngine['transaction']>) => {
+      if (started) throw new Error('killed here');
+      return await (transaction as (...a: unknown[]) => Promise<unknown>).apply(engine, args);
+    }) as BrainEngine['transaction'];
+    try { await repair(engine, keep).then(() => null, () => null); } finally { engine.transaction = transaction; installFaultHook(undefined); }
+    expect(readFileSync(file, 'utf8')).toBe(EDIT);
+    const [journal] = await engine.executeRaw<{ completed_keys: Array<{ phase: string; backup_dir: string; preview_hash: string }> }>("SELECT completed_keys FROM op_checkpoints WHERE op='stuck-recovery-resolution'");
+    const run = journal!.completed_keys[0]!;
+    expect(run.phase).toBe('backed_up');
+    const before = readdirSync(run.backup_dir).sort();
+    rmSync(run.backup_dir, { recursive: true });
+    const result = await (await repairRunner(engine, { apply: true })).run('stuck-recovery', await resolveRepairScope(engine, 'default'), { sourceFlag: 'default', explicit: true, expect: run.preview_hash, keep } as never);
+    const detail = result.outcome_items![0]!.detail as { request_state: string; write_text_path?: string };
+    expect(detail.request_state).toBe(state);
+    expect(readdirSync(run.backup_dir).sort()).toEqual(before);
+    expect(readFileSync(join(run.backup_dir, '0.disk'), 'utf8')).toBe(EDIT);
+    expect(readFileSync(join(run.backup_dir, '0.prior'), 'utf8')).toContain('First.');
+    expect(readFileSync(detail.write_text_path!, 'utf8')).toContain('What the agent was saving.');
+    expect(readFileSync(file, 'utf8')).toBe(keep === 'disk' ? EDIT : readFileSync(join(run.backup_dir, '0.prior'), 'utf8'));
+  }), 180_000);
+
   test('a restored version is named as a request, not as kept text', () => brain(async ({ engine, ctx, root }) => {
     const first = await savePage(ctx, 'notes/a', 'First.');
     const now = await op('put_page').handler(ctx, { slug: 'notes/a', content: page('A', 'Second.'), expected_revision: first.revision, request_id: randomUUID(), wait_ms: 30_000 }) as { revision: string };

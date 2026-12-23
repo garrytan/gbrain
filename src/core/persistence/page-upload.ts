@@ -280,9 +280,9 @@ export const stagedUploadWork = { wholeTexts: 0, streamed: 0, largestPart: 0 };
 
 /** The staged parts of a body reference in order, one part at a time; null at a gap. */
 export async function* stagedUploadParts(engine: SqlEngine, ref: StagingBodyRef): AsyncIterable<Uint8Array | null> {
-  let at = 0;
+  let at = 0, next = 0;
   if (ref.bytes > 0) for await (const part of remainingUploadParts(engine, ref)) {
-    if (part.at !== at) break;
+    if (part.part !== next++ || part.at !== at) break;
     stagedUploadWork.largestPart = Math.max(stagedUploadWork.largestPart, part.body.byteLength);
     at += part.body.byteLength;
     yield part.body;
@@ -292,13 +292,14 @@ export async function* stagedUploadParts(engine: SqlEngine, ref: StagingBodyRef)
 }
 
 /** Every staged part of a body reference that is still there, with its place in the text; a missing part is passed over. */
-export async function* remainingUploadParts(engine: SqlEngine, ref: StagingBodyRef): AsyncIterable<{ at: number; body: Uint8Array }> {
+export async function* remainingUploadParts(engine: SqlEngine, ref: StagingBodyRef): AsyncIterable<{ part: number; at: number; body: Uint8Array }> {
   for (let next = 0; ;) {
     const [stored] = await engine.executeRaw<{ part_no: unknown; byte_start: unknown; body: Uint8Array }>(
       'SELECT part_no, byte_start, body FROM page_body_staging_parts WHERE staging_id = $1::uuid AND part_no >= $2 ORDER BY part_no LIMIT 1', [ref.staging_id, next]);
     if (!stored) return;
-    next = Number(stored.part_no) + 1;
-    yield { at: Number(stored.byte_start), body: stored.body };
+    const part = Number(stored.part_no);
+    next = part + 1;
+    yield { part, at: Number(stored.byte_start), body: stored.body };
   }
 }
 
