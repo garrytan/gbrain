@@ -127,6 +127,9 @@ function legacySplitBullets(content: string): TimelineTuple[] {
     for (let i = start + 1; i < rest.length - 1; i++) if (LEGACY_DASHES.includes(rest[i]!)) { at = i; break; }
     if (at < 0 && start > 0 && start < rest.length - 1 && LEGACY_DASHES.includes(rest[start]!)) at = start;
     if (at >= 0) out.push({ date: m[1]!, source: rest.slice(0, at).trim(), summary: rest.slice(at + 1).trim() });
+    // #13877: before the byte limit a longer source was stored when it compressed well enough.
+    const long = findDelimiterOutsideLinks(rest) < 0 ? findDelimiterOutsideLinks(rest, Infinity) : -1;
+    if (long >= 0) out.push({ date: m[1]!, source: rest.slice(0, long).trim(), summary: rest.slice(long + 1).trim() });
   }
   return out;
 }
@@ -134,7 +137,7 @@ function legacySplitBullets(content: string): TimelineTuple[] {
 /**
  * The tuples older readings of this text filed and the current one may no longer produce: the inline-citation pass of
  * either parser before one citation could name several dated sources (#6226, supersededInlineCitationEntries) and the
- * file walk's bullet split before #3280 (#7949, legacySplitBullets). Callers compare only rows the text does not keep.
+ * file walk's bullet splits before #3280 (#7949) and before the source limit (#13877), both in legacySplitBullets. Callers compare only rows the text does not keep.
  */
 export function supersededTimelineReadings(content: string): TimelineTuple[] {
   return [

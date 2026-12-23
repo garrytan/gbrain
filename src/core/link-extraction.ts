@@ -23,7 +23,7 @@ import { isValidSourceId } from './source-id.ts';
 import { resolveQualifiedSlug } from './qualified-link-target.ts';
 import { attachResolverBatch, bodyLookup, createLinkTargetMetadataLoader, frontmatterTargets, getResolverBatch,
   hintedSlugCandidates, preloadBodyTargets, preloadFrontmatterTargets, rethrowInterruptedLinkRead } from './link-target-metadata.ts';
-import { isDatedTimelineLine, parseInlineCitationTimelineEntries, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from './timeline-citations.ts';
+import { isDatedTimelineLine, parseInlineCitationTimelineEntries, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN, TIMELINE_SOURCE_MAX_BYTES } from './timeline-citations.ts';
 import { isMaterializedMarkerLine } from './timeline-marker.ts';
 import { slugifyPath, slugifySegment } from './sync.ts';
 import { exactSlugCandidates, RESOLVER_EXACT_SUPERSEDES, resolveExactSupersedesTarget, type ExactSupersedesFn } from './exact-slug-candidates.ts';
@@ -2185,9 +2185,10 @@ export interface TimelineCandidate {
  * (`[Deals — Q1 Review](...)`) are content, not delimiters — splitting on
  * them shatters one entry into two fragments whose halves re-insert on
  * every sync (the (page_id, date, summary, source) uniqueness sees each
- * fragment shape as a new row). Returns -1 when the line has no delimiter.
+ * fragment shape as a new row). Returns -1 when the line has no delimiter,
+ * or more text before it than a source can hold (`maxBytes`, #13877).
  */
-export function findTimelineSourceDelimiter(text: string): number {
+export function findTimelineSourceDelimiter(text: string, maxBytes = TIMELINE_SOURCE_MAX_BYTES): number {
   let depth = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
@@ -2199,7 +2200,7 @@ export function findTimelineSourceDelimiter(text: string): number {
       i > 0 && /\s/.test(text[i - 1]) &&
       i + 1 < text.length && /\s/.test(text[i + 1])
     ) {
-      return i;
+      return Buffer.byteLength(text.slice(0, i).trim(), 'utf-8') > maxBytes ? -1 : i;
     }
   }
   return -1;
