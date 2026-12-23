@@ -170,7 +170,7 @@ export async function consentedPurgeDeletedPages(engine: BrainEngine, olderThanH
   const approved = guard ? await guardPurgeSet(guard.ctx, guard.params, preview) : { needs_approval: [] as string[], only: undefined, claim: undefined };
   let result: DeletedPagePurge;
   try {
-    result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast), approved.only) });
+    result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast, preview.google_held), approved.only) });
   } catch (e) {
     if (approved.claim && e instanceof OperationError && e.code === 'bulk_purge_aborted') {
       await (await import('../policy/approvals.ts')).releaseClaim(engine, approved.claim.approval_id, approved.claim.claimed_at);
@@ -293,9 +293,9 @@ export function withApproved(only: PurgeFilter, approved?: PurgeFilter): PurgeFi
   return approved ? p => only(p) && approved(p) : only;
 }
 
-/** GST-2689: the run purges no origin its preview left out as held, even when the blocker clears in between. */
-export function notHeld(forecast: CarryForecast): PurgeFilter {
-  const held = new Set(forecast.hold.map(origin => `${origin.source_id}/${origin.slug}`));
+/** GST-2689: the run purges no origin its preview left out as held, even when the blocker clears in between; nor a hidden Google page it named as staying. */
+export function notHeld(forecast: CarryForecast, googleHeld: PurgeSelection['google_held'] = []): PurgeFilter {
+  const held = new Set([...forecast.hold, ...googleHeld].map(origin => `${origin.source_id}/${origin.slug}`));
   return page => !held.has(`${page.source_id}/${page.slug}`);
 }
 

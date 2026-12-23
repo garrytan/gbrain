@@ -99,7 +99,7 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
 
   let result: Awaited<ReturnType<typeof purgeDeletedPagesCoordinated>>;
   try {
-    result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { retryParked, release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast), approved.only), ...(allowBulkPurge ? { allowBulkPurge: true } : {}) });
+    result = await purgeDeletedPagesCoordinated(engine, olderThanHours, { retryParked, release: forecast.release.map(origin => origin.id), only: withApproved(notHeld(forecast, selection.google_held), approved.only), ...(allowBulkPurge ? { allowBulkPurge: true } : {}) });
   } catch (e) {
     if (approved.claim && e instanceof OperationError && e.code === 'bulk_purge_aborted') {
       await (await import('../core/policy/approvals.ts')).releaseClaim(engine, approved.claim.approval_id, approved.claim.claimed_at);

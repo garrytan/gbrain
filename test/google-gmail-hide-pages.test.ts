@@ -21,11 +21,11 @@ import { runLoopsCatchup } from '../src/core/google/loop-catchup.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import type { GoogleSourceState } from '../src/core/google/types.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { consentedPurgeDeletedPages, purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { keepingDeletions } from '../src/core/persistence/sync-delete-tombstones.ts';
 import { recordOwedPurge } from '../src/core/persistence/derived-origin-hold.ts';
 import { runCycle } from '../src/core/cycle.ts';
-import { recordHiddenGooglePages } from '../src/core/google/hidden-pages.ts';
+import { recordHiddenGooglePages, releaseHiddenGmailPages } from '../src/core/google/hidden-pages.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { runConversationRelink } from '../src/core/facts/conversation-relink.ts';
 import { PROMOTE_NOTE } from '../src/core/facts/conversation-relink-carry.ts';
@@ -440,6 +440,29 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect(await box.live()).toEqual([]);
     await keepingDeletions(true, () => box.sync(trashed));
     expect(await later()).toEqual([slug]);
+  }), 120_000);
+
+  for (const way of ['command', 'op']) test(`a purge a person agreed to spares a hidden page that a sync gives up meanwhile (${way})`, () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
+    await box.sync();
+    const { slug } = await box.only();
+    await box.op('put_page', { slug: 'notes/old', content: '---\ntitle: Old\ntype: note\n---\nAn old note.' });
+    await box.op('delete_page', { slug: 'notes/old' });
+    await box.sync([promo(), PEER]);
+    await age(engine, box.id);
+    const read = engine.executeRaw;
+    let given = false;
+    engine.executeRaw = async function (this: BrainEngine, sql: string, params?: unknown[]) {
+      const rows = await read.call(this, sql, params);
+      if (!given && sql.startsWith('SELECT source_id, slug FROM pages') && sql.includes('make_interval')) { given = true; await releaseHiddenGmailPages({ executeRaw: read.bind(this) } as never, box.id, [slug]); }
+      return rows;
+    } as typeof read;
+    const log = spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await withEnv({ ...env, GBRAIN_ALLOW_BULK_PURGE: '1' }, () => way === 'command' ? runPages(engine, ['purge-deleted', '--older-than', '0h', '--yes']) : consentedPurgeDeletedPages(engine, 0, true));
+    } finally { engine.executeRaw = read; log.mockRestore(); }
+    expect(given).toBe(true);
+    expect((await engine.executeRaw('SELECT slug FROM pages WHERE source_id = $1 AND slug = ANY($2) ORDER BY slug', [box.id, [slug, 'notes/old']]))).toEqual([{ slug }]);
   }), 120_000);
 
   test('a purge the owner ordered for a hidden page, held at first, is finished by the next purge', () => each(mode, async (engine) => {
