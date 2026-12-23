@@ -78,6 +78,19 @@ describe('showing a saved key', () => {
     expect(AUDIT_LOG_OPERATIONS.has('saved_key')).toBe(true);
   });
 
+  test('replacing, switching and looking at a key keep the website, username, title and kind saved with it', async () => {
+    const details = { url: 'https://openai.example.com/login?a=1&b=ü', username: 'alice+1@example.com', title: 'Tïtle "one"', saved_as: 'login' };
+    const vault = new FileVaultBackend(join(home, '.gbrain', 'credentials.json'));
+    for (const id of ['login-openai:default', 'voyage:default']) {
+      await vault.put({ id, provider: id.split(':')[0]!, kind: 'api_key', client_ref: 'byo', secret: { token: KEY }, meta: { connected_at: '2026-01-01T00:00:00.000Z', grant_generation: 1, ...details } } as never);
+      expect((await save(id, REPLACED, (await vault.get(id))!.meta.grant_generation)).status).toBe(200);
+      expect((await post(`${id}/show`)).body.secret).toBe(REPLACED);
+      expect((await vault.get(id))!.meta).toMatchObject(details);
+    }
+    expect((await post('voyage:default/use', { enabled: false, expected_generation: (await vault.get('voyage:default'))!.meta.grant_generation })).status).toBe(200);
+    expect((await vault.get('voyage:default'))!.meta).toMatchObject(details);
+  });
+
   test('gives nothing without the web sign-in, also to an MCP login, and without the page token', async () => {
     await save('router:default', KEY);
     const token = await csrf();
