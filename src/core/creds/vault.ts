@@ -1008,7 +1008,7 @@ export class FileVaultBackend implements GrantVault {
    */
   async setGitHubSourceUse(sourceId: string, yes: GitHubSourceYes | null, expectedGeneration?: number | null): Promise<CredentialEntry | null> {
     const id = 'github:default';
-    return withVaultLockAsync(this.path, () => {
+    return withVaultLockAsync(this.path, (assertHeld) => {
       const shape = this.read();
       const current = shape.credentials[id];
       if (!current) return null;
@@ -1026,7 +1026,7 @@ export class FileVaultBackend implements GrantVault {
       }
       shape.grant_generations = { ...(shape.grant_generations ?? {}), [id]: next };
       shape.credentials[id] = { ...current, meta };
-      this.write(shape);
+      this.write(shape, assertHeld);
       return shape.credentials[id]!;
     });
   }
