@@ -16,7 +16,7 @@ import { readManagedMode } from '../../core/persistence/managed-mode.ts';
 import { fileMatchesSnapshot } from '../../core/persistence/page-prepare.ts';
 import { diskMetafileHeads, metafilePagePredicate } from '../../core/sync-metafile-pages.ts';
 import { readSyncAnchor } from '../../core/sync-anchor.ts';
-import { readMetafilePagesMode, resolveSlugForPath } from '../../core/sync.ts';
+import { readMetafilePagesMode, resolveSlugForPath, unsyncableReason } from '../../core/sync.ts';
 import { resolveBoundSourceRoot } from '../import-reserved-paths.ts';
 import { exportListedPages, repairFileCommand, saveFileCommand } from '../import-skipped-names.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
@@ -52,7 +52,7 @@ export async function nameSkippedPageEdits(engine: BrainEngine, opts: SyncOpts, 
       const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND slug ~ $2 ORDER BY slug LIMIT $3', [sourceId, SKIPPED_SLUG_SQL, CHECKED_FILES + 1]);
       paths = [...(Array.isArray(listed) ? listed : []), ...rows.map(row => `${scope && row.slug.startsWith(scope) ? row.slug.slice(scope.length) : row.slug}.md`)];
     }
-    const candidates = [...new Set(paths)].filter(path => isNamedSkip(path) && !metafilePage(path));
+    const candidates = [...new Set(paths)].filter(path => isNamedSkip(path) && !(unsyncableReason(path) === 'metafile' && metafilePage(path)));
     const files: SkippedPageEdits['files'] = [];
     for (const path of candidates.slice(0, CHECKED_FILES)) {
       const text = readPageFile(join(root, ...path.split('/')));

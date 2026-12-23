@@ -24,6 +24,8 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
+/** Named in every printed command, so it acts on this source and brain also under another GBRAIN_SOURCE or GBRAIN_BRAIN_ID. */
+const HERE = '--source default --brain host';
 const note = (title: string, body = `Synthetic page ${title}.`) => `---\ntype: note\ntitle: ${title}\n---\n\n${body}\n`;
 const SKIPPED = ['atoms/_merged/a', 'build/x', 'dist/x', 'index', 'log', 'node_modules/x', 'notes/deep/vendor/y', 'schema', 'vendor/x', 'venv/x'];
 const PAGES = [...SKIPPED, 'notes/index', 'notes/plain'].sort();
@@ -103,8 +105,8 @@ for (const backend of testBackends()) {
       expect(await slugs(target)).toEqual(['notes/plain']);
       const text = err.join('\n');
       expect(text).toContain('Not imported because of their names: 8 page file(s)');
-      expect(text).toContain(`gbrain put vendor/x --file ${dir}/vendor/x.md`);
-      expect(text).toContain(`gbrain put readme --file ${dir}/README.md`);
+      expect(text).toContain(`gbrain put vendor/x --file ${dir}/vendor/x.md ${HERE}`);
+      expect(text).toContain(`gbrain put readme --file ${dir}/README.md ${HERE}`);
       expect(text).toContain('(one of 6 in node_modules/)');
       expect(text).not.toContain('.hidden');
       await importDir(dir, '--json');
@@ -116,7 +118,7 @@ for (const backend of testBackends()) {
       rmSync(join(dir, EXPORT_SKIPPED_NAMES_FILE));
       await importDir(dir);
       expect(await slugs(target)).toEqual(['notes/plain']);
-      for (const slug of ['log', 'vendor/x']) expect(err.join('\n')).toContain(`gbrain put ${slug} --file ${dir}/${slug}.md`);
+      for (const slug of ['log', 'vendor/x']) expect(err.join('\n')).toContain(`gbrain put ${slug} --file ${dir}/${slug}.md ${HERE}`);
     });
 
     test('a listed page that is missing, linked elsewhere or behind a damaged list fails the run instead of vanishing', async () => {
@@ -139,20 +141,20 @@ for (const backend of testBackends()) {
 
     test('a classic sync names an edited page file it skips, and its command saves the edit', async () => {
       const root = tempDir();
-      for (const slug of ['log', 'vendor/x', 'vendor/unchanged', 'notes/plain']) { write(root, `${slug}.md`, note(slug)); if (slug !== 'notes/plain') await importFromContent(target, slug, note(slug), { noEmbed: true }); }
+      for (const slug of ['log', 'vendor/x', 'vendor/index', 'vendor/unchanged', 'notes/plain']) { write(root, `${slug}.md`, note(slug)); if (slug !== 'notes/plain') await importFromContent(target, slug, note(slug), { noEmbed: true }); }
       commit(root);
       const sync = (full = false) => isolated(() => performSync(target, { repoPath: root, noPull: true, noEmbed: true, noExtract: true, full }));
       expect((await sync()).skipped_page_edits).toBeUndefined();
-      for (const slug of ['log', 'vendor/x', 'notes/plain', 'vendor/own-code']) write(root, `${slug}.md`, note(slug, 'Edited by hand.'));
+      for (const slug of ['log', 'vendor/x', 'vendor/index', 'notes/plain', 'vendor/own-code']) write(root, `${slug}.md`, note(slug, 'Edited by hand.'));
       commit(root);
       const run = await sync();
-      expect(run.skipped_page_edits).toEqual({ count: 2, files: ['log', 'vendor/x'].map(slug => ({ slug, path: `${slug}.md`, command: `gbrain put ${slug} --file ${root}/${slug}.md` })) });
+      expect(run.skipped_page_edits).toEqual({ count: 3, files: ['log', 'vendor/index', 'vendor/x'].map(slug => ({ slug, path: `${slug}.md`, command: `gbrain put ${slug} --file ${root}/${slug}.md ${HERE}` })) });
       expect((await target.getPage('notes/plain'))?.compiled_truth).toBe('Edited by hand.');
       expect((await target.getPage('vendor/x'))?.compiled_truth).toBe('Synthetic page vendor/x.');
-      expect(err.join('\n')).toContain(`gbrain put vendor/x --file ${root}/vendor/x.md`);
-      expect((await sync(true)).skipped_page_edits?.count).toBe(2);
+      expect(err.join('\n')).toContain(`gbrain put vendor/x --file ${root}/vendor/x.md ${HERE}`);
+      expect((await sync(true)).skipped_page_edits?.count).toBe(3);
       await importFromContent(target, 'vendor/x', readFileSync(join(root, 'vendor/x.md'), 'utf8'), { noEmbed: true });
-      expect((await sync(true)).skipped_page_edits?.files.map(file => file.slug)).toEqual(['log']);
+      expect((await sync(true)).skipped_page_edits?.files.map(file => file.slug)).toEqual(['log', 'vendor/index']);
     }, 60_000);
   });
 
@@ -175,7 +177,7 @@ for (const backend of testBackends()) {
       commit(root);
       const run = await sync();
       expect(run.skipped_page_edits?.files.map(file => file.slug)).toEqual(['vendor/x']);
-      expect(run.skipped_page_edits?.files[0]?.command).toBe('gbrain repair file-drift --source default --slug vendor/x --prefer file');
+      expect(run.skipped_page_edits?.files[0]?.command).toBe('gbrain repair file-drift --source default --slug vendor/x --prefer file --brain host');
       const repair = async (expectHash?: string) => withVerifiedLocalRegistration(engine, await registerLocalWriter(engine, 'cli'), async () =>
         (await repairRunner(engine, { apply: expectHash !== undefined, logger: ctx.logger })).run('file-drift', await resolveRepairScope(engine, 'default'),
           { explicit: true, sourceFlag: 'default', slugs: ['vendor/x'], prefer: 'file', ...(expectHash ? { expect: expectHash } : {}) } as never)) as Promise<{ preview_hash?: string }>;
@@ -190,7 +192,7 @@ for (const backend of testBackends()) {
       write(root, 'vendor/new.md', note('vendor/new'));
       commit(root);
       const file = join(root, 'vendor/new.md');
-      expect((await sync(true)).skipped_page_edits?.files).toEqual([{ slug: 'vendor/new', path: 'vendor/new.md', not_in_brain: true, command: `gbrain import ${file}` }]);
+      expect((await sync(true)).skipped_page_edits?.files).toEqual([{ slug: 'vendor/new', path: 'vendor/new.md', not_in_brain: true, command: `gbrain import ${file} ${HERE}` }]);
       expect(await runImport(engine, [file, '--no-embed'])).toMatchObject({ imported: 1, errors: 0 });
       expect(await slugs(engine)).toEqual([...PAGES, 'vendor/new'].sort());
       expect((await sync(true)).skipped_page_edits).toBeUndefined();

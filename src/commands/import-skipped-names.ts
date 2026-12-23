@@ -6,7 +6,6 @@
 import { lstatSync, opendirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tryLoadConfig } from '../cli/safe-config.ts';
-import { HOST_BRAIN_ID } from '../core/brain-registry.ts';
 import { brainRoutingArgs } from '../core/brain-resolver.ts';
 import { EXPORT_MARKER } from '../core/export-stage.ts';
 import { EXPORT_SKIPPED_NAMES_FILE, isNamedSkip, parseSkippedNames } from '../core/export-skipped-names.ts';
@@ -22,22 +21,21 @@ const NAMED_PER_FOLDER = 3;
 /** Entries read below one skipped folder, so a large `node_modules` costs the import little. */
 const FOLDER_ENTRIES = 5_000;
 
-const brainArgs = (): string[] => { const args = brainRoutingArgs(); return args[1] === HOST_BRAIN_ID ? [] : args; };
-
 /**
  * The command that saves a page file import and sync skip. `boundRoot` is a managed source's own folder: a file in it already
- * has its page's place, so a put is refused there (`canonical_path_occupied`) and the file is imported by itself.
+ * has its page's place, so a put is refused there (`canonical_path_occupied`) and the file is imported by itself. It names the
+ * source and brain also when they are the defaults: GBRAIN_SOURCE or GBRAIN_BRAIN_ID could otherwise send the file elsewhere.
  */
 export function saveFileCommand(root: string, path: string, sourceId: string | undefined, boundRoot: string | null, slug = resolveSlugForPath(path)): string {
   const file = join(root, ...path.split('/'));
   const own = boundRoot !== null && relativeInside(boundRoot, file) !== null;
   return ['gbrain', ...(own ? ['import', file, ...(tryLoadConfig()?.embedding_disabled ? ['--no-embed'] : [])] : ['put', slug, '--file', file]),
-    ...(sourceId && sourceId !== 'default' ? ['--source', sourceId] : []), ...brainArgs()].map(shellQuote).join(' ');
+    '--source', sourceId ?? 'default', ...brainRoutingArgs()].map(shellQuote).join(' ');
 }
 
 /** The same for an edited file of a managed brain, which refuses a put over a file that differs from its page: this previews it and prints the command that applies it. */
 export function repairFileCommand(sourceId: string, slug: string): string {
-  return ['gbrain', 'repair', 'file-drift', '--source', sourceId, '--slug', slug, '--prefer', 'file', ...brainArgs()].map(shellQuote).join(' ');
+  return ['gbrain', 'repair', 'file-drift', '--source', sourceId, '--slug', slug, '--prefer', 'file', ...brainRoutingArgs()].map(shellQuote).join(' ');
 }
 
 /** The page files gbrain's own complete export at `dir` lists; null for any other folder. A list that cannot be read is an error text. */
