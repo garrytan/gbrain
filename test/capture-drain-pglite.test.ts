@@ -149,6 +149,67 @@ describe('captures for one page', () => {
     });
   }, 120_000);
 
+  /** Two captures left from before, and the user's edit at `moment`: right after the first one's page is written, or right after the page is looked at for the second one. */
+  async function editsInBetween(brain: PGLiteEngine, put: (body: string) => Promise<unknown>, moment: RegExp, which: string): Promise<void> {
+    const jobsOf = new MinionQueue(brain);
+    const jobs = [await accept('notes/plan', `first left from before: ${which}`, jobsOf), await accept('notes/plan', `second left from before: ${which}`, jobsOf)];
+    await brain.executeRaw("UPDATE minion_jobs SET created_at = created_at - interval '1 hour'");
+    const looks = moment.test('knowledge_revision::text AS revision, CASE');
+    const executeRaw = brain.executeRaw;
+    let seen = 0;
+    brain.executeRaw = (async function (this: PGLiteEngine, ...args: Parameters<PGLiteEngine['executeRaw']>) {
+      const now = moment.test(args[0]) && ++seen === (looks ? 2 : 1);
+      if (now && !looks) await put('what I wrote in between');
+      const rows = await executeRaw.apply(this, args);
+      if (now && looks) await put('what I wrote in between');
+      return rows;
+    }) as typeof brain.executeRaw;
+    drain = createCaptureDrain(brain, l => lines.push(l))!;
+    try {
+      drain.kick();
+      await until(async () => (await Promise.all(jobs.map(j => jobsOf.getJob(j.id)))).every(j => ['completed', 'dead'].includes(j!.status)));
+    } finally { brain.executeRaw = executeRaw; await drain.stop(); }
+    expect(seen).toBeGreaterThan(0);
+    for (const j of jobs) expect((await jobsOf.getJob(j.id))!.status).toBe('completed');
+    expect((await brain.getPage('notes/plan', { sourceId: 'default' }))?.compiled_truth).toContain('what I wrote in between');
+    const [saved] = await brain.executeRaw<{ slug: string; compiled_truth: string }>("SELECT slug, compiled_truth FROM pages WHERE slug LIKE 'notes/plan-capture-%'");
+    expect(saved!.slug).toEndWith(`-${jobs[1]!.id}`);
+    expect(saved!.compiled_truth).toContain('second left from before');
+  }
+  const RECORDED = /^\s*INSERT INTO ingest_applied_captures[\s\S]*DO UPDATE/;
+  const RECORDED_MANAGED = /^\s*INSERT INTO ingest_applied_captures/;
+  const LOOKED = /knowledge_revision::text AS revision, CASE/;
+  test.each([['before the first one is marked as done', RECORDED], ['after the page was looked at', LOOKED]] as const)(
+    'left from before do not replace an edit made %s', (which, moment) => editsInBetween(engine, body => write('notes/plan', body), moment, which), 60_000);
+  test.each([['before the first one is marked as done', RECORDED_MANAGED], ['after the page was looked at', LOOKED]] as const)(
+    'the same on a managed brain: an edit made %s', (which, moment) => managedBrain(async ({ engine: brain, ctx }) => {
+      const put = async (body: string) => submitPageMutation(ctx, { operation: 'put_page', params: { slug: 'notes/plan', content: `# Plan\n\n${body}`,
+        expected_revision: (await brain.readPageSnapshot('notes/plan', { sourceId: 'default' }))!.revision } });
+      await editsInBetween(brain as PGLiteEngine, put, moment, which);
+    }), 120_000);
+
+  test('left from before do not bring back a page the user deleted since', async () => {
+    await write('notes/plan', 'an old plan');
+    const left = await accept('notes/plan', 'left from before the page was deleted');
+    await engine.softDeletePage('notes/plan', { sourceId: 'default' });
+    await start().idle();
+    expect(await finished()).toBe(true);
+    expect(await text('notes/plan')).toBeUndefined();
+    expect((await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE deleted_at IS NULL")).map(r => r.slug)).toEqual([`notes/plan-capture-${new Date().toISOString().slice(0, 10)}-${left.id}`]);
+  }, 60_000);
+
+  test('left from before do not replace an edit or bring back a page deleted in the same millisecond', async () => {
+    for (const at of ['updated_at', 'deleted_at']) {
+      await accept(`notes/${at}`, `left from before: ${at}`);
+      await write(`notes/${at}`, 'what I wrote since');
+      await engine.executeRaw(`UPDATE pages SET ${at} = j.created_at FROM minion_jobs j WHERE pages.slug = $1 AND j.data->>'slug' = $1`, [`notes/${at}`]);
+    }
+    await start().idle();
+    const live = await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE deleted_at IS NULL ORDER BY slug");
+    expect(live.map(r => r.slug.replace(/-capture-.*/, '-capture'))).toEqual(['notes/deleted_at-capture', 'notes/updated_at', 'notes/updated_at-capture']);
+    expect(await text('notes/updated_at')).toBe('what I wrote since');
+  }, 60_000);
+
   test('left from before still replace an earlier capture of the same page', async () => {
     await accept('notes/plan', 'earlier capture');
     await accept('notes/plan', 'later capture');
@@ -156,6 +217,15 @@ describe('captures for one page', () => {
     expect(await text('notes/plan')).toBe('later capture');
     expect(await engine.executeRaw("SELECT slug FROM pages WHERE slug LIKE 'notes/plan-%'")).toEqual([]);
   }, 60_000);
+  test('the same on a managed brain: a later capture replaces the earlier one', () => managedBrain(async ({ engine: brain }) => {
+    for (const body of ['earlier managed capture', 'later managed capture']) await accept('notes/plan', body, new MinionQueue(brain));
+    drain = createCaptureDrain(brain, l => lines.push(l))!;
+    drain.kick();
+    await drain.idle();
+    await drain.stop();
+    expect((await brain.getPage('notes/plan', { sourceId: 'default' }))?.compiled_truth).toContain('later managed capture');
+    expect(await brain.executeRaw("SELECT slug FROM pages WHERE slug LIKE 'notes/plan-%'")).toEqual([]);
+  }), 120_000);
 });
 
 test('a pass that failed runs again by itself', async () => {

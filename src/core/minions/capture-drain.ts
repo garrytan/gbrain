@@ -8,7 +8,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isEngineDegraded } from '../degraded-marker.ts';
-import { captureAcceptedAt, captureRetryDelayMs, earlierCaptureDueMs, freeSlug, pageChangedSinceCapture, saveCaptureAs } from '../engine-sql/capture-queue.ts';
+import { captureAcceptedAt, captureRetryDelayMs, earlierCaptureDueMs, freeSlug, pageSinceCapture, saveCaptureAs } from '../engine-sql/capture-queue.ts';
 import type { BrainEngine } from '../engine.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { JobDeferredError } from './errors.ts';
@@ -43,12 +43,13 @@ export function createCaptureDrain(engine: BrainEngine, log: (line: string) => v
   const handler = makeIngestCaptureHandler(engine, {
     async choosePage(job, slug, sourceId) {
       const accepted = await captureAcceptedAt(engine, job.id);
-      const changed = accepted !== null && accepted < startedAt && await pageChangedSinceCapture(engine, job.id, sourceId, slug);
-      const day = new Date(accepted ?? 0).toISOString().slice(0, 10);
+      if (accepted === null || accepted > startedAt) return { slug };
+      const { changed, revision } = await pageSinceCapture(engine, job.id, sourceId, slug);
+      const day = new Date(accepted).toISOString().slice(0, 10);
       const own = changed ? await freeSlug(engine, sourceId, `${slug}-capture-${day}-${job.id}`) : slug;
       if (own !== (job.data.saved_as ?? slug)) await saveCaptureAs(engine, job.id, own);
       if (changed) log(`[ingest] ${slug} was changed after a capture for it was accepted on ${day}; that capture goes to ${own} instead.`);
-      return own;
+      return { slug: own, revision: changed ? null : revision };
     },
   });
   const passIn = (ms: number) => {
