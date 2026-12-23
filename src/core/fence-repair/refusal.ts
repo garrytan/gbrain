@@ -212,7 +212,7 @@ export function fenceFixText(location: ReceiptFenceLocation): string {
   return location.fence && location.section ? renderFenceFix(location as FenceMessageLocation) : `Fix ${fenceWhere(location)} on this page.`;
 }
 
-const MESSAGE = /^Fence ([a-z_]{1,60}): in the (facts|takes) fence \((body|timeline)\)(?:, rows? (\d{1,9}(?:, \d{1,9}){0,49}))?(?:, columns? ([#a-z_]{1,40}(?:, [#a-z_]{1,40}){0,20}))?(?:, at line (\d{1,9}))?\. /;
+const MESSAGE = /^Fence ([a-z_]{1,60}): in the (facts|takes) fence \((body|timeline)\)(?:, rows? (\d[\de.+]{0,24}(?:, \d[\de.+]{0,24}){0,49}))?(?:, columns? ([#a-z_]{1,40}(?:, [#a-z_]{1,40}){0,20}))?(?:, at line (\d{1,9}))?\. /;
 
 /** The location a `fenceMessage` names, or null for any other message. */
 export function parseFenceMessage(message: string | null | undefined): FenceMessageLocation | null {
@@ -222,6 +222,18 @@ export function parseFenceMessage(message: string | null | undefined): FenceMess
     rows: match[4] ? match[4].split(', ').map(Number).slice(0, FENCE_ROWS_MAX) : [], columns: match[5] ? match[5].split(', ') : [],
     line: match[6] ? Number(match[6]) : null };
 }
+
+/** A page whose stored fence refused its new facts, and where: fence, section, row numbers and line only, never a cell. */
+export interface RefusedFence { slug: string; where: string }
+
+/** The refused write's page, when a stored fence refused it: located, or named alone when the receipt lost the location. */
+export function refusedFence(slug: string, row: { error_code?: string | null; error_message?: string | null; error_detail?: unknown }): RefusedFence[] {
+  const location = fenceReceiptLocation(row) ?? parseFenceMessage(row.error_message);
+  return location || FENCE_ONLY_CODES.has(row.error_code ?? '') ? [{ slug, where: fenceWhere(location ?? undefined) }] : [];
+}
+
+/** The codes only a fence refusal is stored under, so the code alone names its cause. */
+const FENCE_ONLY_CODES = new Set(['invalid_fence', 'target_fence_malformed', 'take_row_collision']);
 
 /** The exact messages older gbrain versions stored for the same fence refusals; they named no section. */
 const LEGACY_MESSAGES: ReadonlyArray<readonly [code: string, pattern: RegExp, reason: FenceReason, fence?: FenceKind]> = [
