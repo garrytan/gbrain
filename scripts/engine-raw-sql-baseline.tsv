@@ -413,7 +413,7 @@ src/core/cycle/extract-atoms-page-state.ts	execute_raw	15	GST-4020: latest-scan 
 src/core/cycle/extract-atoms-stamp.ts	execute_raw	1
 src/core/cycle/extract-atoms.ts	execute_raw	6
 src/core/cycle/extract-facts.ts	execute_raw	11	#12022: filterPurgedExtractedFacts, filterRederiveHiddenInserts, and locked writeFenceReconcile re-check against fact_purges and needs_rederive until extract-facts moves behind typed engine methods
-src/core/cycle/extract-takes.ts	execute_raw	10	#13212: the stored takes of one page a rebuild compares with its takes section, read under the page lock before any is removed
+src/core/cycle/extract-takes.ts	execute_raw	11	#13212: the stored takes of one page a rebuild compares with its takes section, read under the page lock before any is removed
 src/core/cycle/grade-takes.ts	execute_raw	7	#13283: the take that was judged, compared with the take that has its number under the page lock or at the revision the grade publishes against
 src/core/cycle/inline-drain.ts	execute_raw	3
 src/core/cycle/pattern-claim-sources.ts	execute_raw	1

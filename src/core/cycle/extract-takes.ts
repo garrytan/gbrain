@@ -196,9 +196,12 @@ function takesFenceRead(page: { body_storage?: BodyStorage | null; compiled_trut
 /**
  * #5575 I2/B3: takes rows restate their page's fence (no model), so each row
  * takes its page's tier capped at operator_curated (a projection) and passes
- * the write gate at that tier (an owner page never runs it).
+ * the write gate at that tier (an owner page never runs it). `heldOnly` (one page's rows): returns null and writes
+ * nothing when the gate lets one of them in.
  */
-async function upsertProjectedTakes(db: BrainEngine, rows: TakeBatchInput[], result: ExtractTakesResult): Promise<number> {
+async function upsertProjectedTakes(db: BrainEngine, rows: TakeBatchInput[], result: ExtractTakesResult): Promise<number>;
+async function upsertProjectedTakes(db: BrainEngine, rows: TakeBatchInput[], result: ExtractTakesResult, heldOnly: boolean): Promise<number | null>;
+async function upsertProjectedTakes(db: BrainEngine, rows: TakeBatchInput[], result: ExtractTakesResult, heldOnly = false): Promise<number | null> {
   if (!rows.length) return 0;
   const pages = new Map((await db.executeRaw<{ id: number; source_id: string; slug: string; trust_tier: string | null }>(
     'SELECT id,source_id,slug,trust_tier FROM pages WHERE id=ANY($1::int[])', [[...new Set(rows.map(r => r.page_id))]]))
@@ -213,6 +216,7 @@ async function upsertProjectedTakes(db: BrainEngine, rows: TakeBatchInput[], res
     const write = async (tx: BrainEngine) => {
       const decisions = group.map(r => decideTakeWrite({ claim: r.claim, source: r.source }, { sourceId: pages.get(r.page_id)?.source_id ?? 'default',
         slug: pages.get(r.page_id)?.slug ?? null, pageId: r.page_id, payload: { ...r }, input: derivedGateInput(trust), cfg }));
+      if (heldOnly && decisions.some(d => d.action === 'insert')) return null;
       for (const [i, d] of decisions.entries()) if (d.action !== 'insert') await applyGateDecision(tx, d, { table: 'takes', sourceId: pages.get(group[i].page_id)?.source_id ?? 'default' }, async () => null, tally);
       // W1 #6783 §12 (a): a row that would replace or deactivate a more trusted (or contested) take is not written.
       const held = await guardTakeRows(tx, group.filter((_, i) => decisions[i].action === 'insert').map(r => ({ page_id: r.page_id, row_num: r.row_num, claim: r.claim,
@@ -237,7 +241,9 @@ async function upsertProjectedTakes(db: BrainEngine, rows: TakeBatchInput[], res
       }
       return count;
     };
-    upserted += await withWriteTrust(db, trust, () => write(db));
+    const count = await withWriteTrust(db, trust, () => write(db));
+    if (count === null) return null;
+    upserted += count;
   }
   if (tally.flagged || tally.held || tally.rejected) result.writeGate = tally;
   return upserted;
@@ -253,6 +259,20 @@ async function writePageTakes(tx: BrainEngine, page: { id: number; slug: string;
 
 /** Holds the page row until the transaction ends, so no other write changes the page or numbers a take of it in between. */
 const lockPage = (tx: BrainEngine, pageId: number) => tx.executeRaw('SELECT 1 FROM pages WHERE id = $1 FOR UPDATE', [pageId]);
+
+/**
+ * Locks the page. While another write holds it, a page whose every takes row the write gate keeps out has nothing to store:
+ * its holds are recorded without the lock, its stored takes stay untouched until the next run, and this returns false.
+ */
+async function lockPageOrHold(tx: BrainEngine, page: { id: number; slug: string }, takes: readonly ParsedTake[], result: ExtractTakesResult): Promise<boolean> {
+  if (takes.length && !(await tx.executeRaw('SELECT 1 FROM pages WHERE id = $1 FOR UPDATE SKIP LOCKED', [page.id])).length
+    && await upsertProjectedTakes(tx, takeRows(page.id, takes, new Set()), result, true) !== null) {
+    result.warnings.push(`${page.slug}: TAKES_PAGE_BUSY: another write is changing the page, and the write gate kept its takes rows out; rerun to remove takes that left its section`);
+    return false;
+  }
+  await lockPage(tx, page.id);
+  return true;
+}
 
 const inPageTransaction = <T>(engine: BrainEngine, dryRun: boolean, run: (tx: BrainEngine) => Promise<T>): Promise<T> => dryRun ? run(engine) : maintenanceTransaction(engine, run);
 
@@ -307,7 +327,7 @@ export async function extractTakesFromFs(
       continue;
     }
     const count = await inPageTransaction(engine, dryRun, async tx => {
-      if (!dryRun) await lockPage(tx, page.id);
+      if (!dryRun && !await lockPageOrHold(tx, { id: page.id, slug }, found.parsed.takes, result)) return null;
       // Read again under the lock (#13283): the file-first takes writers hold it while they write the file and store the take.
       const file = dryRun ? found : await read();
       if (!file) return null;
@@ -369,7 +389,7 @@ export async function extractTakesFromDb(
     }
     // Read again under the lock, so a take another write adds to the section meanwhile does not read as removed.
     const reconcile = async (tx: BrainEngine): Promise<number> => {
-      if (!dryRun) await lockPage(tx, page.id);
+      if (!dryRun && !await lockPageOrHold(tx, page, (await readPageTakes(tx, page)).parsed.takes, result)) return 0;
       const current = dryRun ? page : await tx.getPage(slug, { sourceId: source_id });
       return current && current.id === page.id && !isQuarantined(current.frontmatter as Record<string, unknown> | null) ? reconcilePageTakes(tx, current, await readPageTakes(tx, current), slug, rebuild, dryRun, result) : 0;
     };
