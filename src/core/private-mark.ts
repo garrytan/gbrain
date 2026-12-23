@@ -1,13 +1,13 @@
 /**
  * The one text about GBrain's one privacy mark.
  *
- * GBrain never decides what is private: the user or their agent sets and removes `visibility: private`, and this text
- * tells them how to judge. Every place that says it takes it from here: the instruction block a harness install writes
- * (setup/brain-first.ts), the MCP instructions (mcp/instructions.ts), the notice on a private read (private-mark-notice.ts), and, through
+ * GBrain never guesses what is private: apart from some imports that arrive marked (docs/guides/privacy.md), the user or
+ * their agent sets and removes `visibility: private`, and this text tells them how to judge. Every place that says it
+ * takes it from here: the instruction block a harness install writes (setup/brain-first.ts), the MCP instructions (mcp/instructions.ts), the notice on a private read (private-mark-notice.ts), and, through
  * scripts/build-private-mark.ts, AGENTS.md, INSTALL_FOR_AGENTS.md, the bootstrap template and
  * skills/conventions/page-privacy.md. What it means and why: docs/guides/privacy.md.
  */
-const WHAT = 'GBrain has one privacy mark: private. Only the owner can get a private page through GBrain. Anyone the owner has added to this brain can read the rest. GBrain never decides what is private. You do, from what the user has told you.';
+const WHAT = 'GBrain has one privacy mark: private. Only the owner can get a private page through GBrain. Anyone the owner has added to this brain can read the rest. Some imports arrive marked, like iMessage and private Slack channels. Everything else you decide, from what the user told you. GBrain never guesses.';
 const WHEN = 'Mark a page private only when the user would not want anyone else to read it, such as net worth, passwords, or the details of a serious medical, legal or family matter. Leave everything else open.';
 /** What to do with something new written from something private: the notice on a read says it too. */
 export const PRIVATE_REPEATS = 'If you write something new that repeats private details, mark that private too. If it leaves them out, leave it open.';
