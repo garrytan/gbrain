@@ -79,6 +79,8 @@ for (const kind of testBackends()) {
       await claimWorktree(engine, id, root);
       await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
       await performSync(engine, { sourceId: id, noPull: true, noEmbed: true, noExtract: true, drain: true, drainHolder: { kind: 'cli', id: null } });
+      // The seeding pass leaves a write consumer running; its own polls read persistence_brain and are not routing reads.
+      await disposePersistenceConsumer(engine);
       return id;
     }
 
