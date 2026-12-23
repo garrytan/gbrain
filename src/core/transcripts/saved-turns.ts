@@ -80,7 +80,7 @@ export async function readSavedTurns(engine: BrainEngine, sourceId: string, base
   const lastWords = ({ turns }: SavedPart): string[] => {
     const [last, before] = [turns.at(-1), turns.at(-2)];
     if (!undated || !last) return [];
-    const follows = (i: number) => (before && i ? speakerLabel(now[i - 1]!) === before.label && endOf(before, wordsOf(i - 1)) > 0 : !before && !i);
+    const follows = (i: number) => (before && i ? speakerLabel(now[i - 1]!) === before.label && endOf(before, wordsOf(i - 1)) === before.text.trimEnd().length : !before && !i);
     const words = now.flatMap((m, i) => (speakerLabel(m) === last.label && follows(i) ? wordsOf(i) : []));
     return [...words, last.text.slice(0, endOf(last, words))];
   };

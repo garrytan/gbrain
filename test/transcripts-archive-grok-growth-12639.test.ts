@@ -241,15 +241,15 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect((await page('2026-11-12')).match(/^\*\*/gm)).toHaveLength(4);
   }, 120_000);
 
-  for (const note of ['', '\\n\\nMy own note.']) test(`a shorter answer to another question does not cut the last answer of an earlier release${note && ', with a note under it'}`, async () => {
+  for (const note of ['', '\\n\\nMy own note.']) for (const [asked, other] of [['first question', 'a different question'], ['Deploy?\nProject one only', 'Deploy?']] as const) test(`a shorter answer to "${other}" does not cut the last answer of an earlier release${note && ', with a note under it'}`, async () => {
     const first = 'Yes.\nDo not deploy until Friday.';
     const [start, end] = ['2026-11-10T10:00:00.000Z', '2026-11-10T10:05:00.000Z'];
-    writeFileSync(log, SYSTEM + user('first question') + assistant(first));
+    writeFileSync(log, SYSTEM + user(asked) + assistant(first));
     summary(start, end);
     await run('2026-11-10T12:00:00Z');
-    await asEarlierRelease([['user', start, 'first question'], ['assistant', end, first]]);
+    await asEarlierRelease([['user', start, asked], ['assistant', end, first]]);
     if (note) await engine.executeRaw(`UPDATE pages SET compiled_truth = compiled_truth || E'${note}', source_kind = NULL, ingested_via = NULL WHERE slug LIKE 'conversations/grok/2026-11-10/%'`);
-    writeFileSync(log, SYSTEM + user('first question') + assistant('I will check.') + user('a different question') + assistant('Yes.'));
+    writeFileSync(log, SYSTEM + user(asked) + assistant('I will check.') + user(other) + assistant('Yes.'));
     summary(start, '2026-11-10T13:00:00.000Z');
     for (const hour of ['14', '15']) {
       await run(`2026-11-10T${hour}:00:00Z`);
