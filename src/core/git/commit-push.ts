@@ -682,7 +682,7 @@ function readPendingFile(file: string, into: Map<string, string>): void {
     let path: unknown;
     try { path = JSON.parse(line.slice(tab + 1)); } catch { continue; }
     const since = line.slice(0, tab);
-    if (since === 'drop' && Array.isArray(path) && typeof path[0] === 'string' && path[0]) into.delete(path[0]); else if (typeof path === 'string' && path && (!into.has(path) || since < into.get(path)!)) into.set(path, since);
+    if (typeof path === 'string' && path && (!into.has(path) || since < into.get(path)!)) into.set(path, since);
   }
 }
 
@@ -691,8 +691,8 @@ export function readPendingWriteThrough(repo: string): PendingWriteThrough[] {
   try {
     const file = absGitPath(checkoutRoot(repo), PENDING_NAME);
     const entries = new Map<string, string>();
-    readPendingFile(`${file}.settle`, entries);
     readPendingFile(file, entries);
+    readPendingFile(`${file}.settle`, entries);
     return [...entries].map(([path, since]) => ({ path, since })).sort((a, b) => a.since.localeCompare(b.since));
   } catch {
     return [];
@@ -712,8 +712,8 @@ export function pendingWriteThroughStillDirty(repo: string): PendingWriteThrough
  * root and `paths` are relative to it (`scopePaths`). The derived write-through also records each file right after writing
  * it (#8073), so a crash before its commit leaves the file for the next locked commit to sweep.
  */
-export function notePending(root: string, paths: string[], kind?: 'drop'): void {
-  try { appendFileSync(absGitPath(root, PENDING_NAME), paths.map(p => `${kind ? `drop\t${JSON.stringify([p])}` : `${new Date().toISOString()}\t${JSON.stringify(p)}`}\n`).join('')); } catch { /* best-effort */ }
+export function notePending(root: string, paths: string[]): void {
+  try { appendFileSync(absGitPath(root, PENDING_NAME), paths.map(p => `${new Date().toISOString()}\t${JSON.stringify(p)}\n`).join('')); } catch { /* best-effort */ }
 }
 
 /** Which of `paths` differ from HEAD in the index or the working tree. */
@@ -734,7 +734,7 @@ function dirtyPaths(root: string, paths: string[]): Set<string> {
 }
 
 /** Drop ledger entries whose file no longer differs from HEAD (the caller holds the commit lock). New lines appended meanwhile go to a fresh ledger file. */
-export function settlePending(root: string, drop?: readonly string[]): void {
+export function settlePending(root: string): void {
   try {
     const file = absGitPath(root, PENDING_NAME);
     const settle = `${file}.settle`;
@@ -744,7 +744,7 @@ export function settlePending(root: string, drop?: readonly string[]): void {
     readPendingFile(settle, entries);
     readPendingFile(moved, entries);
     const dirty = (() => { try { return dirtyPaths(root, [...entries.keys()]); } catch { return null; } })();
-    const keep = [...entries].filter(([path]) => (!drop?.includes(path)) && (!dirty || dirty.has(path))).map(([path, since]) => `${since}\t${JSON.stringify(path)}\n`);
+    const keep = [...entries].filter(([path]) => !dirty || dirty.has(path)).map(([path, since]) => `${since}\t${JSON.stringify(path)}\n`);
     if (keep.length) { writeFileSync(`${settle}.tmp`, keep.join('')); renameSync(`${settle}.tmp`, settle); }
     else rmSync(settle, { force: true });
     rmSync(moved, { force: true });
@@ -763,21 +763,21 @@ export function settlePending(root: string, drop?: readonly string[]): void {
  * commit, or null when the paths had no change. A named path git left out fails
  * `commit_paths_skipped` after the rest is committed (GST-2116).
  */
-export function commitPathsLocked(repo: string, rel: string[], message: string, opts: { lockWaitMs: number; beforeCommit?: () => void; untrack?: boolean; noQueue?: boolean }): string | null {
+export function commitPathsLocked(repo: string, rel: string[], message: string, opts: { lockWaitMs: number; beforeCommit?: () => void; noQueue?: boolean }): string | null {
   const root = checkoutRoot(repo);
   assertManagedFilesystemWrite(root);
-  const paths = scopePaths(root, rel, root); if (opts.untrack) notePending(root, paths, 'drop');
   assertNoOperationInProgress(root);
+  const paths = scopePaths(root, rel, root);
   const own = relative(realpathSync(root), realpathSync(repo)).split('\\').join('/');
   const roots = [relativeEscapesRoot(own) ? '' : own];
   let lock: CommitLock;
   try { lock = acquireCommitLock(root, opts.lockWaitMs); } catch (e) {
-    if (!opts.untrack && !opts.noQueue && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
+    if (!opts.noQueue && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
     throw e;
   }
-  try { opts.beforeCommit?.(); if (opts.untrack) settlePending(root, paths);
-    const pending = opts.untrack ? [] : withoutUnmergedPaths(root, [...dirtyPaths(root, readPendingWriteThrough(root).map(e => e.path).filter(p => !paths.includes(p) && insideSourceRoots(p, roots)))]);
-    const scope: CommitScope = { roots, lockPath: lock.lockPath, markHeld: false, ...(opts.untrack ? { untrack: 'any' as const } : {}) };
+  try { opts.beforeCommit?.();
+    const pending = withoutUnmergedPaths(root, [...dirtyPaths(root, readPendingWriteThrough(root).map(e => e.path).filter(p => !paths.includes(p) && insideSourceRoots(p, roots)))]);
+    const scope = { roots, lockPath: lock.lockPath, markHeld: false };
     let commit: ReturnType<typeof commitPaths>;
     try {
       commit = commitPaths(root, [...paths, ...pending], pending.length ? `${message} (+${pending.length} pending write-through file(s))` : message, scope);
@@ -788,14 +788,14 @@ export function commitPathsLocked(repo: string, rel: string[], message: string, 
     // GST-2118: a file git left out stays in the ledger, so doctor dirty_age reports it and --pending retries it loudly.
     const ownSkipped = commit.skipped.filter(s => paths.includes(s.path));
     if (ownSkipped.length) notePending(root, ownSkipped.map(s => s.path));
-    settlePending(root, opts.untrack ? paths : undefined);
+    settlePending(root);
     if (ownSkipped.length) {
       const branch = git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim();
       throw skippedPathsError(root, ownSkipped, { outcome: commit.sha ? 'committed_local' : 'nothing_to_commit', sha: commit.sha, committed: commit.sha, branch, remote: '', paths, integrated: 0, checkout: 'unchanged' });
     }
     return commit.sha;
   } catch (e) {
-    if (!opts.untrack && !opts.noQueue && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
+    if (!opts.noQueue && PENDING_NOTED.has((e as { code?: string }).code ?? '')) notePending(root, paths);
     throw e;
   } finally {
     lock.release();
@@ -1463,7 +1463,7 @@ export function commitAndPush(opts: CommitPushOptions): CommitPushResult {
       assertNoOperationInProgress(root);
       if (rel.length) ({ sha: committed, skipped } = commitPaths(root, rel, opts.message!.trim(), { roots: opts.allowOutsideSourceRoot ? [''] : roots, lockPath: lock.lockPath, markHeld: true, bases: scopeBases(root, opts, rel),
         ...(opts.assertAllowedPaths ? { assertAllowedPaths: opts.assertAllowedPaths } : {}), ...(opts.untrack ? { untrack: managed ? { dbOnly: managed, pages: opts.untrackPages } : 'any' as const } : {}) }));
-      settlePending(root, opts.untrack ? rel : undefined);
+      settlePending(root);
     } finally {
       lock.release();
     }

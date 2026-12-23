@@ -431,61 +431,19 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const existing = await engine.getPage(slug, { sourceId });
     markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
     const isPrivate = /^visibility: private$/m.test(markdown.split('\n---\n')[0] ?? '');
-    const doImport = async () => {
-      const { importFromContent } = await import('../import-file.ts');
-      const res = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
-        content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
-        ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}) });
-      if (res.status === 'error' || res.error) throw new Error(res.error ?? `Import failed for ${relPath}`);
-      return res;
-    };
-    let result: Awaited<ReturnType<typeof doImport>> | null = null;
-    let factsAlreadyRetired = false;
     if (ctx.record === 'git') {
       const root = await gitCheckoutOf(ctx.dir);
       if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
       const filePath = join(ctx.dir, relPath);
       if (!isWriteTargetContained(filePath, ctx.dir)) throw new OperationError('invalid_params', `${relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
-      const disk = readWorkingFile(filePath);
-      let preserveWorkingFile = false;
-      if (disk && (!existing || existing.content_hash)) {
-        try {
-          await assertReplaceableWorkingFile(ctx, root, relPath, disk, markdown, existing?.content_hash, !!existing);
-        } catch (error) {
-          if (isPrivate && existing && error instanceof OperationError && error.code === 'revision_conflict') preserveWorkingFile = true;
-          else throw error;
-        }
-      }
       const { commitPathsLocked } = await import('../git/commit-push.ts');
       if (isPrivate) {
-        if (existing) {
-          result = await doImport();
-          if (result.status === 'imported') {
-            const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: false });
-            summary.factsRetired += retired.retired;
-            factsAlreadyRetired = true;
-          }
-        }
-        if (existsSync(filePath)) {
-          const repoRel = checkoutPath(root, ctx.dir, relPath);
-          if (!preserveWorkingFile && readWorkingFile(filePath)?.sha !== (disk?.sha ?? null)) preserveWorkingFile = true;
-          if (preserveWorkingFile) {
-            const { git } = await import('../git/git-run.ts');
-            if (git(root, ['ls-files', '--error-unmatch', '--', repoRel]).code === 0) {
-              try {
-                commitPathsLocked(ctx.dir, [repoRel], page.privateMessage, { lockWaitMs: 30_000, untrack: true });
-                process.stderr.write(`[${ctx.tag}] ${sourceId}: removed ${relPath} from Git HEAD because the page is now private, and kept your local edits on disk as an untracked file (do not re-add it to Git)\n`);
-              } catch (error) {
-                process.stderr.write(`[${ctx.tag}] ${sourceId}: marked ${slug} private and retired its facts, but could not remove ${relPath} from Git HEAD (${error instanceof Error ? error.message : String(error)}); your local file was kept on disk and ${relPath} is still tracked in HEAD\n`);
-                throw error;
-              }
-            }
-          } else {
-            rmSync(filePath);
-            commitPathsLocked(ctx.dir, [repoRel], page.privateMessage, { lockWaitMs: 30_000 });
-          }
-        }
+        if (existsSync(filePath)) { rmSync(filePath); commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.privateMessage, { lockWaitMs: 30_000 }); }
       } else {
+        const disk = readWorkingFile(filePath);
+        if (disk && (!existing || existing.content_hash)) {
+          await assertReplaceableWorkingFile(ctx, root, relPath, disk, markdown, existing?.content_hash, !!existing);
+        }
         mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 });
         atomicWriteFileSync(filePath, markdown, { mode: 0o600 });
         try {
@@ -499,19 +457,14 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
         }
       }
     }
-    if (!result) result = await doImport();
+    const { importFromContent } = await import('../import-file.ts');
+    const result = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
+      content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
+      ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}) });
+    if (result.status === 'error' || result.error) throw new Error(result.error ?? `Import failed for ${relPath}`);
     status = result.status === 'imported' ? 'imported' : 'skipped';
     created = !existing;
     summary.chunksCreated += result.chunks;
-    if (status !== 'imported') return 'unchanged';
-    summary.pagesAffected.push(slug);
-    if (created) { summary.added++; return 'added'; }
-    summary.modified++;
-    if (!factsAlreadyRetired) {
-      const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: false });
-      summary.factsRetired += retired.retired;
-    }
-    return 'modified';
   }
   if (status !== 'imported') return 'unchanged';
   summary.pagesAffected.push(slug);
@@ -520,23 +473,6 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed });
   summary.factsRetired += retired.retired;
   return 'modified';
-}
-
-/** Return ISO day strings (YYYY-MM-DD) whose markdown files under `dirRelPrefix` are still tracked in Git. */
-export async function trackedConnectorDays(ctx: ConnectorPublishCtx, dirRelPrefix: string): Promise<string[]> {
-  if (ctx.managed || ctx.record !== 'git' || !ctx.dir) return [];
-  const root = await gitCheckoutOf(ctx.dir);
-  if (!root) return [];
-  const { git } = await import('../git/git-run.ts');
-  const prefix = checkoutPath(root, ctx.dir, dirRelPrefix);
-  const res = git(root, ['ls-files', '-z', '--', prefix]);
-  if (res.code !== 0 || !res.stdout) return [];
-  const days: string[] = [];
-  for (const line of res.stdout.split('\0')) {
-    const m = /\/(\d{4}-\d{2}-\d{2})\.md$/.exec(line);
-    if (m) days.push(m[1]!);
-  }
-  return days;
 }
 
 /**
