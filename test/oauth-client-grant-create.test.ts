@@ -79,6 +79,13 @@ for (const kind of process.env.DATABASE_URL ? ['pglite', 'postgres'] as const : 
       }
     }, 120_000);
 
+    test('a switch that is not true or false is refused before anything is stored', async () => {
+      for (const field of ['sourcesNone', 'readShared']) for (const dryRun of [true, false]) {
+        await expect(make('switch-text', { [field]: 'true' } as unknown as GrantPatch, dryRun)).rejects.toMatchObject({ code: 'invalid_grant' });
+      }
+      expect(await engine.executeRaw("SELECT client_id FROM oauth_clients WHERE client_name = 'switch-text'")).toEqual([]);
+    }, 60_000);
+
     test('private pages and private facts', async () => {
       const both = await created('private-both', { privatePages: 'granted_sources', privateFacts: 'granted_sources' });
       expect(both.auth).toMatchObject({ privatePages: { sources: ['default'] }, privateFacts: { sources: ['default'] } });

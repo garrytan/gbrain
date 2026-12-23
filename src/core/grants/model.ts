@@ -172,6 +172,8 @@ export function validateClientGrant(grant: ClientGrant, ctx: GrantValidationCont
   assertAllowedScopes(grant.scopes);
   const reasons: string[] = [];
   if (grant.revoked) reasons.push('client_revoked');
+  if (grant.sourcesNone !== undefined && typeof grant.sourcesNone !== 'boolean') reasons.push('sources_none_invalid');
+  if (grant.readShared !== undefined && typeof grant.readShared !== 'boolean') reasons.push('read_shared_invalid');
   if (grant.sourcesNone === true) {
     if (grant.sourceId !== null || grant.federatedRead.length > 0) reasons.push('sources_none_inconsistent');
     if (grant.readShared === true) reasons.push('read_shared_needs_source');
