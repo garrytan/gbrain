@@ -39,6 +39,7 @@ import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
 import { CHANGE_CUE } from './slots.ts';
 import { isNullLikeEntity } from './write-single.ts';
 import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import { withoutLibraryText } from '../libraries/envelope-markers.ts';
 
 /**
  * v0.31 (D15): kill-switch for fact extraction.
@@ -660,10 +661,11 @@ export async function extractFactsFromTurnWithOutcome(
   input: ExtractInput,
 ): Promise<ExtractFactsOutcome> {
   if (input.isDreamGenerated) return { ok: true, facts: [] };
-  if (!input.turnText) return { ok: true, facts: [] };
+  const ownText = withoutLibraryText(input.turnText);
+  if (!ownText.trim()) return { ok: true, facts: [] };
 
   const scrubberCache: ScrubberCache = { value: null };
-  const preScrub = await scrubTurnBeforeCap(input.turnText, input.engine, scrubberCache);
+  const preScrub = await scrubTurnBeforeCap(ownText, input.engine, scrubberCache);
   if (!preScrub.ok) return { ok: false, reason: 'provider_error', error: preScrub.error };
   if (preScrub.skip) return { ok: true, facts: [] };
   const turnSource = preScrub.text;

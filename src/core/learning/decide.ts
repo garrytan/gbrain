@@ -73,11 +73,13 @@ async function mark(engine: BrainEngine, ctx: OperationContext, ids: string[], s
 }
 
 export async function keepItems(engine: BrainEngine, ctx: OperationContext, sourceIds: string[] | null, which: 'all' | number[]): Promise<Decision[]> {
-  const items = which === 'all'
-    ? (await liveItems(engine, ctx, await callerFilters(engine, ctx), {
-      sourceIds, since: new Date(Date.now() - LEARNED_WINDOW_DAYS * 86_400_000), unseenOnly: false, limit: LEARNED_MAX_LIMIT,
-    })).filter(i => i.family === 'change' && i.state === 'pending')
-    : [...(await readable(engine, ctx, sourceIds, which)).values()];
+  // `learned` shows the copies of one fact as one item, so keeping it settles the pending items of all of them.
+  const copies = new Map<string, string[]>();
+  const pending = await liveItems(engine, ctx, await callerFilters(engine, ctx), {
+    sourceIds, since: which === 'all' ? new Date(Date.now() - LEARNED_WINDOW_DAYS * 86_400_000) : new Date(0), unseenOnly: false, limit: LEARNED_MAX_LIMIT,
+    collapsedItemIds: copies, pendingFacts: true,
+  });
+  const items = which === 'all' ? pending.filter(i => i.family === 'change' && i.state === 'pending') : [...(await readable(engine, ctx, sourceIds, which)).values()];
   const out: Decision[] = which === 'all' ? [] : await missing(engine, ctx, sourceIds, which.map(String).filter(id => !items.some(i => i.id === id)));
   const keep: LearnedItem[] = [];
   for (const item of items) {
@@ -86,7 +88,8 @@ export async function keepItems(engine: BrainEngine, ctx: OperationContext, sour
     } else if (item.state === 'pending') keep.push(item);
     else out.push({ id: item.id, kind: item.kind, status: item.state === 'kept' ? 'already' : 'refused', reason: item.state });
   }
-  const kept = await mark(engine, ctx, keep.map(i => i.id), 'kept', ['pending']);
+  const groups = [...copies.values()];
+  const kept = await mark(engine, ctx, [...new Set(keep.flatMap(item => [item.id, ...(groups.find(ids => ids.includes(item.id)) ?? [])]))], 'kept', ['pending']);
   for (const item of keep) out.push({ id: item.id, kind: item.kind, status: ctx.dryRun ? 'dry_run' : kept.has(item.id) ? 'kept' : 'already' });
   return which === 'all' ? out : inRequestOrder(out, which);
 }
@@ -133,7 +136,7 @@ async function undoOne(engine: BrainEngine, ctx: OperationContext, item: Learned
   let result: unknown;
   if (item.kind === 'fact_added') {
     result = await asCaller(ctx.remote === false ? { ...ctx, sourceId: item.source_id } : ctx, async () => (await import('../verbs.ts')).verbOperations, 'forget',
-      { id: evidence(item, 'fact_id'), reason: note });
+      { id: evidence(item, 'fact_id'), reason: note, only_copy: true });
   } else if (item.kind === 'promise_found') {
     result = await asCaller(ctx, async () => (await import('../ops/loops.ts')).loopsOperations, 'loops_close',
       { id: Number(evidence(item, 'loop_id')), status: 'dropped', note, ...(ctx.remote === false ? { source_id: item.source_id } : {}) });
