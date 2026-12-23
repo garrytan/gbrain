@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { CredentialError } from './errors.ts';
+import { parseVaultFile } from './vault.ts';
 import { lockKey, newVaultKey, openHere, openWithKey, parseSealedVault, SAVED_KEYS_ID, sealVault, vaultKeyId, type OpenVault, type SealedVaultFile } from './vault-seal.ts';
 
 export type VaultSeal = Pick<OpenVault, 'key' | 'machine_key' | 'locked_key'>;
@@ -89,6 +90,10 @@ export async function encryptVaultFile(vaultPath: string, when: EncryptWhen): Pr
   const raw = existsSync(vaultPath) ? readFileSync(vaultPath, 'utf-8') : '';
   const file = parseSealedVault(raw);
   if (!file && (when === 'repair' || when === 'first' && await storedKey(vaultPath))) return 'left_unencrypted';
+  if (!file && raw.trim() !== '' && !isVault(raw)) {
+    if (when === 'first') return 'left_unencrypted';
+    throw new CredentialError('creds_internal', ' (this file isn\'t a credential vault, so it was left as it is)');
+  }
   if (!file && !await recoveryConfirmed(vaultPath)) throw new CredentialError('vault_recovery_unconfirmed');
   if (raw.trim() === '') return 'nothing_saved';
   if (file) {
@@ -100,6 +105,17 @@ export async function encryptVaultFile(vaultPath: string, when: EncryptWhen): Pr
   }
   replaceFile(vaultPath, sealVault(raw, await ensureStoredKey(vaultPath, newVaultKey())), raw);
   return 'encrypted';
+}
+
+/** Another file can have this name: a client of a remote brain keeps its sign-in in one. Only a vault is encrypted. */
+function isVault(raw: string): boolean {
+  try { parseVaultFile(raw); return true; } catch { return false; } // silent-read-ok: the caller leaves the file alone
+}
+
+/** Whether saved keys are still unencrypted although everything for it is set up and the owner never went back. */
+export async function waitsForEncryption(vaultPath: string): Promise<boolean> {
+  const raw = existsSync(vaultPath) ? readFileSync(vaultPath, 'utf-8') : '';
+  return raw.trim() !== '' && !parseSealedVault(raw) && isVault(raw) && await recoveryConfirmed(vaultPath) && !await storedKey(vaultPath);
 }
 
 /** Writes the file back exactly as it was before encryption. The key stays in the store, because older backups need it. */

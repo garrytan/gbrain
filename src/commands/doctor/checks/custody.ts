@@ -23,6 +23,8 @@ async function runCustodyCheck(ctx: DoctorContext): Promise<Check[]> {
     const { destination, note } = await configuredDestination();
     if (note) counts.custody_backup_location_unknown = 1;
     for (const { code } of await examineStore(dirs, destination)) counts[code] = (counts[code] ?? 0) + 1;
+    const [{ waitsForEncryption }, { credentialsPath }] = await Promise.all([import('../../../core/creds/vault-custody.ts'), import('../../../core/creds/vault.ts')]);
+    if (await waitsForEncryption(credentialsPath())) counts.custody_saved_keys_unencrypted = 1;
     const found = Object.entries(counts);
     if (found.length === 0) checks.push({ name: 'custody', status: 'ok', message: 'Every encrypted credential opens here and is in a verified backup that the saved recovery key opens.', details: { docs } });
     else checks.push({ name: 'custody', status: 'warn', message: `Encrypted credentials need attention: ${found.map(([code, count]) => `${count} ${code}`).join(', ')}. Run gbrain custody doctor on this machine for the names and fixes.`, details: { counts, docs }, fix });

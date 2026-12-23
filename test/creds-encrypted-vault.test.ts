@@ -146,6 +146,24 @@ describe('moving to the encrypted file and back', () => {
   });
 });
 
+test('a file of another program with that name is left alone, and doctor names saved keys that are not encrypted yet', async () => {
+  const m = withOldFile();
+  const theirs = JSON.stringify({ client_id: 'fake-remote-client', client_secret: 'fake-remote-secret' });
+  writeFileSync(file(m), theirs);
+  await confirmed(m);
+  expect(raw(m)).toBe(theirs);
+  expect((await creds(m, 'encrypt')).exit).toBe(1);
+  expect(raw(m)).toBe(theirs);
+
+  writeFileSync(file(m), OLD);
+  const codes = async () => (await m.run(['doctor'])).json.findings.map((item: { code: string }) => item.code);
+  expect(await codes()).toContain('custody_saved_keys_unencrypted');
+  await creds(m, 'encrypt');
+  expect(await codes()).not.toContain('custody_saved_keys_unencrypted');
+  await creds(m, 'decrypt');
+  expect(await codes()).not.toContain('custody_saved_keys_unencrypted');
+});
+
 describe('the keys that open it', () => {
   test('a new machine key, a lost one and a new recovery key all leave the saved keys usable', async () => {
     const m = withOldFile();
