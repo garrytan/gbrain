@@ -466,17 +466,21 @@ each('a statement somebody wrote into the row of a gone item\'s fact stays, also
 });
 
 each('unmanaged: a statement that takes the row while the gone item\'s fact is withdrawn stays', async engine => {
-  // The same claim or another one: only saved in the file, synced, or read into the fact itself when the withdrawal starts.
-  for (const claim of ['The kitchen opens at noon', 'The pantry opens at five']) for (const reached of ['file', 'page', 'fact']) {
+  // The same claim or another one: saved in the file while the page is read, only saved in the file, synced,
+  // or read into the fact itself when the withdrawal starts.
+  for (const claim of ['The kitchen opens at noon', 'The pantry opens at five']) for (const reached of ['late', 'file', 'page', 'fact']) {
     const f = await fixture(engine, false, { menu: note('Menu') });
     const { ids } = await writeFactsToFence(engine, target(f, 'menu'), [FACT('The kitchen opens at noon')]);
     await engine.executeRaw('UPDATE facts SET source_session=$2 WHERE id=$1', [ids[0], connectorFactsSession(f.id, 'item')]);
     const text = f.bytes('menu').toString('utf8'), edited = text.replace('synthetic test |', 'manual |').replace('The kitchen opens at noon', claim);
     writeFileSync(f.path('menu'), cp1252(text)); commit(f.root); await f.sync();
     let transactions = 0;
-    const late = savedDuring(engine, (_sql, method) => method === 'transaction' && ++transactions === 2, async () => {
+    const late = savedDuring(engine, (_sql, method) => {
+      if (method === 'transaction') transactions++;
+      return transactions >= 2 && (reached !== 'late' || method === 'readLiveStoredBody');
+    }, async () => {
       writeFileSync(f.path('menu'), cp1252(edited)); commit(f.root);
-      if (reached !== 'file') await f.sync();
+      if (reached === 'page' || reached === 'fact') await f.sync();
       if (reached === 'fact') await runExtractFacts(engine, { sourceId: f.id, slugs: ['menu'] });
     });
     const as = { claim, reached };

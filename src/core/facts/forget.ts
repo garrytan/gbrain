@@ -180,12 +180,14 @@ const readFactRow = (db: BrainEngine, factId: number, lock = false) => db.execut
   [factId],
 );
 
-/** Fact `factId`, its row locked, and the text of the file that holds its fence row; `text` is null when there is none. */
-export async function lockFactAndFile(tx: BrainEngine, factId: number): Promise<{ row: FactDbRow; text: string | null } | null> {
+/** Fact `factId` with its row locked. `fileText` reads the file that holds its fence row when it is called; null when there is none. */
+export async function lockFact(tx: BrainEngine, factId: number): Promise<{ row: FactDbRow; fileText: () => Promise<string | null> } | null> {
   const [row] = await readFactRow(tx, factId, true);
   if (!row) return null;
-  const file = await fenceFile(tx, row);
-  return { row, text: file && existsSync(file.filePath) ? readFileSync(file.filePath, 'utf8') : null };
+  return { row, fileText: async () => {
+    const file = await fenceFile(tx, row);
+    return file && existsSync(file.filePath) ? readFileSync(file.filePath, 'utf8') : null;
+  } };
 }
 
 /** `expiryHeld` for a caller that expires the fact itself, or that must know before it starts; the page is named too. */

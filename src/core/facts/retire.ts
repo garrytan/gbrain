@@ -59,11 +59,11 @@ const goneItem = (slug: string, { fact, source }: FactRow): GoneItem => ({ slug,
  * transaction, with the page locked. Letters the page or file cannot show are left out of the comparison.
  */
 export async function stillStatesItem(tx: BrainEngine, id: number, sourceId: string, item: GoneItem): Promise<'yes' | 'row_taken' | 'fact_taken'> {
-  const [{ rowHoldsFact }, { parseAllFactsFencesFor }, { materializedPage }, { readStoredBody }, { lockFactAndFile }] = await Promise.all([
+  const [{ rowHoldsFact }, { parseAllFactsFencesFor }, { materializedPage }, { readStoredBody }, { lockFact }] = await Promise.all([
     import('./fence-in-place.ts'), import('../facts-fence.ts'), import('../persistence/segmented-apply.ts'), import('./file-body-guard.ts'), import('./forget.ts')]);
-  const locked = await lockFactAndFile(tx, id);
+  const locked = await lockFact(tx, id);
   if (!locked || locked.row.fact !== item.fact || locked.row.source !== item.source) return 'fact_taken';
-  const { row: fact, text } = locked;
+  const fact = locked.row;
   if (fact.source_markdown_slug === null || fact.row_num === null) return 'yes';
   const slug = fact.source_markdown_slug, readable = (words: string) => words.replace(/[^\x00-\x7f]+/g, '\ufffd');
   const holds = (body: string) => {
@@ -75,6 +75,8 @@ export async function stillStatesItem(tx: BrainEngine, id: number, sourceId: str
   await readStoredBody(tx, sourceId, slug, true);
   const page = await materializedPage(tx, await tx.getPage(slug, { sourceId }));
   if (page && !bodyUnread(page) && !holds(`${page.compiled_truth}\n\n${page.timeline ?? ''}`)) return 'row_taken';
+  // The file is read last: a save made while the page was locked and read counts.
+  const text = await locked.fileText();
   return text === null || holds(text) ? 'yes' : 'row_taken';
 }
 
