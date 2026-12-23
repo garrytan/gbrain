@@ -245,7 +245,7 @@ async function resolveSeedScoped(
   for (const sid of sources) {
     let r = await resolveEntitySlugWithSource(engine, sid, phrase, resolveOpts);
     const weakGuess = !r || r.source === 'fallback_slugify' || r.source === 'fuzzy_match' || r.source === 'prefix_expansion';
-    const exactBasename = r?.source === 'exact_page' && !phrase.trim().includes('/');
+    const exactBasename = r?.exact_basename === true;
     const typedTitle = (weakGuess || exactBasename) ? await exactTypedTitle(sid) : null;
     // A unique exact title in the chain's entry types is stronger evidence
     // than a fuzzy/prefix guess or an invented fallback slug. A basename hit

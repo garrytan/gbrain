@@ -697,6 +697,8 @@ export type ResolutionSource = 'exact_page' | 'alias_exact' | 'prefix_expansion'
 export interface ResolveResult {
   slug: string;
   source: ResolutionSource;
+  /** True when exact_page came from the page's basename rather than its full slug. */
+  exact_basename?: boolean;
 }
 
 export async function resolveEntitySlugWithSource(
@@ -722,7 +724,7 @@ export async function resolveEntitySlugWithSource(
   }
 
   const basenames = await findExactBasenameCandidates(engine, source_id, trimmed, ctx);
-  if (basenames.length === 1) return { slug: basenames[0].slug, source: 'exact_page' };
+  if (basenames.length === 1) return { slug: basenames[0].slug, source: 'exact_page', exact_basename: true };
 
   const orgVariant = await tryOrgDirVariant(engine, source_id, trimmed, ctx);
   if (orgVariant) return { slug: orgVariant, source: 'fuzzy_match' };

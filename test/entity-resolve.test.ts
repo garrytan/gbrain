@@ -198,7 +198,7 @@ describe('source-scoped full basename resolution', () => {
       for (const raw of [basename, basename.replaceAll('-', ' ')]) {
         expect(await resolveEntitySlug(engine, 'default', raw)).toBe(slug);
         expect(await resolveEntitySlugWithSource(engine, 'default', raw)).toEqual({
-          slug, source: 'exact_page',
+          slug, source: 'exact_page', exact_basename: true,
         });
       }
     }
@@ -320,6 +320,7 @@ describe('resolveEntitySlugWithSource — exact basename branch', () => {
     expect(result).not.toBeNull();
     expect(result!.slug).toBe('people/alice-example');
     expect(result!.source).toBe<ResolutionSource>('exact_page');
+    expect(result!.exact_basename).toBe(true);
   });
 
 });
