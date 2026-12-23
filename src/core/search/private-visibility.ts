@@ -347,7 +347,7 @@ export function privatePagesFilterFragmentFast(pageAlias: string): string {
  * state, so caller-aware fragments still fail closed on restricted pages.
  */
 export interface CallerAccess {
-  identity: readonly string[]; hiddenSources?: readonly string[];
+  identity: readonly string[]; hiddenSources?: readonly string[]; /** The sources this caller's credential reads (access/member-sources.ts readSourcesOf); undefined for a caller without one. */ readSources?: readonly string[];
   /**
    * GBRA-231 (shared agents): the normalized audience a request asserted (member:<id>, group:<g>, guest), or null.
    * Reported in _meta.access and whoami, carried by queued writes and agent jobs. With one entry, `identity` is that
@@ -438,7 +438,7 @@ export function withCallerAccess<T>(access: Partial<CallerAccess>, fn: () => T):
     privateReadableSources: sources.length && sources.every(isValidSourceId) ? Object.freeze([...new Set(sources)]) : Object.freeze([]),
     privateFactSources: factSources.length && factSources.every(isValidSourceId) ? Object.freeze([...new Set(factSources)]) : Object.freeze([]),
     ...(access.hiddenSources ?? (fresh ? undefined : base.hiddenSources) ? { hiddenSources: Object.freeze([...new Set(access.hiddenSources ?? base.hiddenSources ?? [])].filter(isValidSourceId)) } : {}),
-    hidePrivate: access.hidePrivate ?? (fresh ? true : base.hidePrivate),
+    ...(access.readSources ?? base.readSources ? { readSources: Object.freeze([...(access.readSources ?? base.readSources)!]) } : {}), hidePrivate: access.hidePrivate ?? (fresh ? true : base.hidePrivate),
     owner: access.owner ?? (fresh ? false : base.owner),
     ...lineageReads(access.owner ?? (fresh ? false : base.owner), audienceIdentities.length <= 1,
       access.lineage ?? (fresh ? false : base.lineage), access.ownerReadsRestricted ?? (fresh ? false : base.ownerReadsRestricted),
@@ -1117,13 +1117,13 @@ export function privateLinkOriginFilterForCaller(linkAlias: string): string {
   ))`;
 }
 
+/** The owner reads an entry whose meeting is gone and isn't held to a source list. */
+const meetingReader = () => { const access = currentCallerAccess(); return access.owner ? { missing: true } : { sources: access.readSources }; };
 /** privateTimelineEventFilterFragment for a remote read. */
 export function privateTimelineEventFilterForCaller(timelineAlias: string): string {
   return `((${timelineAlias}.event_page_id IS NULL OR EXISTS (
-    SELECT 1 FROM pages event_private
-    WHERE event_private.id = ${timelineAlias}.event_page_id
-      AND ${privatePagesFilterForCaller('event_private')}
-  )) AND ${meetingEntryReadableSql(timelineAlias, privatePagesFilterForCaller)}${ownerOnlyTimelineAllowedSql(timelineAlias)})`;
+    SELECT 1 FROM pages event_private WHERE event_private.id = ${timelineAlias}.event_page_id AND ${privatePagesFilterForCaller('event_private')}
+  )) AND ${meetingEntryReadableSql(timelineAlias, privatePagesFilterForCaller, meetingReader())}${ownerOnlyTimelineAllowedSql(timelineAlias)})`;
 }
 
 /**

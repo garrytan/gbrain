@@ -24,6 +24,7 @@ import { OperationError } from '../ops/contract.ts';
 import { protectedRegions } from '../fence-scan.ts';
 import { FENCE_ROWS_MAX, fenceOperationError, scanCanonicalFences } from '../fence-repair/refusal.ts';
 import type { FenceSection } from '../fence-repair/types.ts';
+import { MEETING_SOURCE_PREFIX } from '../search/meeting-timeline-access.ts';
 import { contestHeldRows, factsAboveWriter, guardFenceRows, guardFenceTakes, heldRows, withheldTimelineRows } from '../trust/fence-guard.ts';
 import { propagateFactLowering } from '../trust/propagation.ts';
 import { loadWriteGateConfig } from '../trust/gate-outcomes.ts';
@@ -481,12 +482,14 @@ export async function unrecordedCanonicalTimeline(engine: BrainEngine, pageId: n
 }
 
 /**
- * A row `get_timeline` filters although its page is readable, or may filter once its meeting changes, stays as it is, out of
- * the page's text. Only a diary entry or one copied from a meeting is deleted or changed, when a person's bullet in the prior body was exactly this row (`listed`): another entry can share its
- * normalized key. A respaced bullet replaces it only when no other stored row has that key.
+ * A row `get_timeline` filters although its page is readable stays as it is, out of the page's text. Only a diary entry is
+ * deleted or changed, when a person's bullet in the prior body was exactly this row (`listed`): another entry can share its
+ * normalized key. A respaced bullet replaces it only when no other stored row has that key. An entry copied from a meeting
+ * follows that meeting's settings, which the page's text would not: it is never written there, and is deleted as any other.
  */
 async function withholdTimelineRows<T extends StoredTimelineRow & { action: TimelineRowAction; listed: boolean }>(engine: BrainEngine, rows: T[],
   exactIncoming: ReadonlyMap<string, string>): Promise<T[]> {
+  rows = rows.map(row => row.action === 'materialize' && row.source.startsWith(MEETING_SOURCE_PREFIX) ? { ...row, action: 'keep' as const } : row);
   const asked = rows.filter(row => row.action !== 'keep' && (row.action !== 'refresh_detail' || exactIncoming.get(exactTimelineKey(row)) !== row.detail)).map(row => Number(row.id));
   const withheld = new Map((await withheldTimelineRows(engine, asked)).map(row => [Number(row.id), row.own]));
   return rows.map(row => withheld.has(Number(row.id)) && (row.action === 'materialize' || !row.listed || withheld.get(Number(row.id))) ? { ...row, action: 'keep' as const } : row);

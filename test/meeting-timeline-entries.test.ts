@@ -9,6 +9,7 @@
  *    DATABASE_URL is set.
  */
 import { describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
@@ -22,6 +23,11 @@ import { bindCredential } from '../src/core/access/members.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { extractTimelineFromMeetings } from '../src/core/extract-timeline-from-meetings.ts';
+import { runPhaseDrift } from '../src/core/cycle/drift.ts';
+import { extractTimelineFromDB } from '../src/commands/extract-timeline-db.ts';
+import { renderMaterializedBullet } from '../src/core/persistence/canonical-projections.ts';
+import { pruneTimelineOrphans } from '../src/core/timeline-extract.ts';
+import { recordRenameAlias } from '../src/core/page-state/rename-alias.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { readsUnscopedOnPurpose } from './helpers/reads-unscoped.ts';
 import { beliefBrain, beliefEngineCase, type BeliefBrain } from './helpers/belief-ledger.ts';
@@ -31,6 +37,9 @@ const ALICE = 'people/alice-example', PLAN = 'meetings/plan-example', OPEN = 'me
 const page = (title: string, type: string, body: string, extra = '') => `---\ntitle: ${title}\ntype: ${type}\n${extra}---\n# ${title}\n\n${body}\n`;
 const meeting = (title: string, extra = '') => page(title, 'meeting', 'Talked with Alice Example.', `date: ${DAY}\n${extra}`);
 const ENTRY = 'Discussed in Quincefruit planning', OPEN_ENTRY = 'Discussed in Loquat review';
+const COPIED = { date: DAY, source: `extract-timeline-from-meetings:${PLAN}`, summary: ENTRY };
+/** The copied entry's line in a page, as a person writes it and as GBrain did. */
+const LINES = { plain: `- **${DAY}** | ${COPIED.source} — ${ENTRY}\n`, marked: `${renderMaterializedBullet(COPIED, ALICE)}\n` };
 /** The reads that carry a page's timeline rows; each must show the open meeting's entry. */
 const READS = ['get_page', 'get_timeline', 'entity_timeline', 'entity', 'chronicle_day', 'chronicle_since', 'volunteer_chronicle'];
 
@@ -38,7 +47,7 @@ async function readers(b: BeliefBrain, granted: string[] = []) {
   const tokens: Record<string, string> = {};
   for (const id of [OWNER, BOB]) await b.engine.executeRaw('INSERT INTO access_members (id) VALUES ($1)', [id]);
   for (const [name, member] of [['owner', OWNER], ['bob', BOB], ['unbound', undefined]] as const) {
-    const minted = await mintLegacyToken(b.engine, { name, scopes: ['read', 'write', 'admin'], takesHolders: ['world'], sourceGrant: [b.sourceId, ...granted] });
+    const minted = await mintLegacyToken(b.engine, { name, scopes: ['read', 'write', 'admin'], takesHolders: ['world'], sourceGrant: [...new Set([b.sourceId, ...granted])] });
     tokens[name] = minted.token;
     if (member) await bindCredential(b.engine, { kind: 'token', id: minted.id }, { member });
     else await readsUnscopedOnPurpose(b.engine, minted.id);
@@ -70,7 +79,7 @@ async function readers(b: BeliefBrain, granted: string[] = []) {
     return seen;
   };
   const opens = async (who: string, slug: string) => !(await call(who, 'get_page', { slug, source_id: b.sourceId })).isError;
-  return { call, shows, opens };
+  return { call, shows, opens, tokens };
 }
 
 /** A change made outside the shared write path (an older release, another process), on managed brains too. */
@@ -161,28 +170,52 @@ for (const engineCase of testBackends().map(beliefEngineCase)) for (const manage
       expect(await r.shows('owner', ENTRY)).toEqual(READS);
     }), 240_000);
 
-    test("a copied entry that an earlier release wrote into the page's text can still be deleted there", () => brain(async b => {
-      await seeded(b);
-      const line = `- **${DAY}** | extract-timeline-from-meetings:${PLAN} — ${ENTRY}\n`;
-      const body = page('Alice Example', 'person', 'Works at Acme Example.');
-      await b.put(ALICE, `${body}\n## Timeline\n\n${line}- **${DAY}** | manual — Medlar pact signed\n`);
-      expect(await copied(b)).toHaveLength(1);
-      await b.put(ALICE, `${body}\n## Timeline\n\n- **${DAY}** | manual — Medlar pact signed\n`);
-      expect(await copied(b)).toEqual([]);
-    }), 240_000);
+    for (const [form, line] of Object.entries(LINES)) {
+      test(`a copied entry that an earlier release wrote into the page's text can still be deleted there (${form})`, () => brain(async b => {
+        await seeded(b);
+        const body = page('Alice Example', 'person', 'Works at Acme Example.');
+        await b.put(ALICE, `${body}\n## Timeline\n\n${line}- **${DAY}** | manual — Medlar pact signed\n`);
+        expect(await copied(b)).toHaveLength(1);
+        const now = await b.engine.readPageSnapshot(ALICE, { sourceId: b.sourceId });
+        await b.op('put_page', { slug: ALICE, content: `${body}\n## Timeline\n\n- **${DAY}** | manual — Medlar pact signed\n`, expected_revision: now!.revision });
+        expect(await copied(b)).toEqual([]);
+      }), 240_000);
+
+      test(`a save that keeps the page's timeline keeps a copied entry for good (${form})`, () => brain(async b => {
+        await seeded(b);
+        await b.put(ALICE, `${page('Alice Example', 'person', 'Works at Acme Example.')}\n## Timeline\n\n${line}- **${DAY}** | manual — Medlar pact signed\n`);
+        const [row] = await copied(b);
+        await b.put(ALICE, page('Alice Example', 'person', 'Works at Beta Example.'));
+        await b.put(PLAN, meeting('Quincefruit planning', 'visibility: private\n'));
+        await extractTimelineFromDB(b.engine, { dryRun: false, jsonMode: true });
+        expect((await pruneTimelineOrphans(b.engine, { dryRun: false, coordinated: managed })).removed).toBe(0);
+        expect(await copied(b)).toEqual([row!]);
+        const r = await readers(b);
+        expect(await r.shows('owner', ENTRY)).toEqual(READS);
+      }), 240_000);
+    }
 
     test('an entry follows its meeting under a new slug, and stays with the owner once the meeting is gone', () => brain(async b => {
       await seeded(b);
       const r = await readers(b);
-      await raw(b, `UPDATE pages SET slug = 'meetings/moved-example' WHERE slug = $1`, [PLAN]);
-      await raw(b, `INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ($1, $2, 'meetings/moved-example')`, [b.sourceId, PLAN]);
+      const rename = async (from: string, to: string) => {
+        await b.engine.transaction(async tx => {
+          await tx.executeRaw('SET LOCAL session_replication_role = replica');
+          await tx.executeRaw('UPDATE pages SET slug = $2 WHERE slug = $1', [from, to]);
+          await recordRenameAlias(tx, b.sourceId, from, to);
+        });
+      };
+      await rename(PLAN, 'meetings/moved-example');
       expect(await r.shows('bob', ENTRY)).toEqual(READS);
       await raw(b, `UPDATE pages SET frontmatter = '{"visibility":"private"}'::jsonb WHERE slug = 'meetings/moved-example'`);
       expect(await r.shows('bob', ENTRY)).toEqual([]);
       expect(await r.shows('owner', ENTRY)).toEqual(READS);
-      await raw(b, `DELETE FROM pages WHERE slug = 'meetings/moved-example'`);
+      await rename(OPEN, PLAN);
+      expect(await r.opens('bob', PLAN)).toBe(true);
       expect(await r.shows('bob', ENTRY)).toEqual([]);
-      expect(await r.shows('bob', OPEN_ENTRY)).toEqual(READS);
+      await raw(b, `DELETE FROM pages WHERE slug IN ($1, 'meetings/moved-example')`, [PLAN]);
+      expect(await r.shows('bob', ENTRY)).toEqual([]);
+      expect(await r.shows('owner', ENTRY)).toEqual(READS);
       expect(await local(b)).toContain(ENTRY);
     }), 240_000);
 
@@ -200,6 +233,37 @@ for (const engineCase of testBackends().map(beliefEngineCase)) for (const manage
       expect(await r.shows('bob', ENTRY)).toEqual(READS);
       await other('{"visibility":"private"}');
       expect(await r.shows('bob', ENTRY)).toEqual([]);
+    }), 240_000);
+
+    test("an entry copied from another source's meeting is read by those who read that source", () => brain(async b => {
+      await seeded(b);
+      await raw(b, `INSERT INTO sources (id, name, config) VALUES ('other-example', 'other-example', '{}'::jsonb)`);
+      await raw(b, `UPDATE pages SET source_id = 'other-example' WHERE slug = $1`, [PLAN]);
+      const r = await readers(b);
+      const granted = await mintLegacyToken(b.engine, { name: 'granted', scopes: ['read'], takesHolders: ['world'], sourceGrant: [b.sourceId, 'other-example'] });
+      await bindCredential(b.engine, { kind: 'token', id: granted.id }, { member: BOB });
+      r.tokens.granted = granted.token;
+      expect(await r.shows('bob', ENTRY)).toEqual([]);
+      expect(await r.shows('bob', OPEN_ENTRY)).toEqual(READS);
+      for (const who of ['granted', 'owner']) expect({ who, entry: await r.shows(who, ENTRY) }).toEqual({ who, entry: READS });
+    }), 240_000);
+
+    test('a page written from a copied entry follows the meeting it was copied from', () => brain(async b => {
+      await seeded(b);
+      const [held] = await b.engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [ALICE]);
+      await raw(b, `INSERT INTO takes (page_id, row_num, claim, kind, holder, weight) VALUES ($1, 1, 'Alice stays', 'take', 'world', 0.6)`, [held!.id]);
+      const r = await readers(b, ['default']);
+      const report = async (cycleDate: string) => {
+        const done = await runPhaseDrift(b.engine, { dryRun: false, forceEnabled: true, cycleDate, auditPath: join(b.root, '..', `budget-${randomUUID()}.jsonl`),
+          judge: async ({ evidence }) => ({ drifted: true, confidence: 0.9, reasoning: /Quincefruit planning/.exec(evidence)?.[0] ?? 'none' }) });
+        expect(done.status).toBe('complete');
+        const read = (who: string) => r.call(who, 'get_page', { slug: `reports/drift-${cycleDate}`, include_content: true, source_id: 'default' });
+        expect((await read('owner')).text).toContain('Quincefruit planning');
+        return !(await read('bob')).isError;
+      };
+      expect(await report('2026-11-20')).toBe(true);
+      await b.put(PLAN, meeting('Quincefruit planning', 'visibility: private\n'));
+      expect(await report('2026-11-21')).toBe(false);
     }), 240_000);
 
     test('a read without a caller applies the same rule', () => brain(async b => {
