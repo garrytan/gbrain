@@ -29,7 +29,7 @@ import { runPhaseLearningDerive } from '../src/core/learning/derive.ts';
 import type { LearnedView } from '../src/core/learning/read.ts';
 import type { IdentityDecision } from '../src/core/engine-sql/identity-decisions.ts';
 import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
-import { closeOpenLoop, upsertOpenLoop } from '../src/core/loops/loops-store.ts';
+import { closeOpenLoop, setLoopOwnerOnly, upsertOpenLoop } from '../src/core/loops/loops-store.ts';
 import { loopsOperations } from '../src/core/ops/loops.ts';
 import { buildEntityCard } from '../src/core/verbs/entity-card.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -348,6 +348,22 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
     const result = await dispatchToolCall(engine, 'open_loops', { group_by: 'none', counterparty: slug }, { remote: true, transport: 'http', auth, sourceId: SRC, takesHoldersAllowList: ['world'] });
     expect(JSON.parse((result.content[0] as { text: string }).text)).toMatchObject({ count: 1, truncated: false, loops: [{ summary: 'at 0' }] });
     await engine.executeRaw(`DELETE FROM open_loops WHERE dedup_key LIKE 'at-%'`);
+  }, 60_000);
+
+  test('a loop the owner hid stays hidden when a reader asks for its person', async () => {
+    const slug = 'people/shown-example';
+    await engine.putPage(slug, { type: 'person', title: 'Shown Example', compiled_truth: 'A synthetic page.', frontmatter: {} }, { sourceId: SRC });
+    const rows = await engine.executeRaw<{ id: number; summary: string }>(`INSERT INTO open_loops (source_id, dedup_key, loop_type, counterparty_slug, counterparty_source_id, counterparty_email, summary, detector, status, last_activity_at)
+      SELECT $1, 'hid-' || i, 'commitment_owed_by_me', $2, $1, 'shown@example.invalid', 'hid ' || i, 'llm_extract', 'open', now() FROM generate_series(0, 1) i RETURNING id, summary`, [SRC, slug]);
+    expect(await setLoopOwnerOnly(engine, rows.find(r => r.summary === 'hid 0')!.id, true)).toBe(true);
+    const auth = { token: 't', clientId: 'reader', scopes: ['read'], sourceId: SRC, allowedSources: [SRC] } as unknown as AuthInfo;
+    for (const counterparty of [slug, 'shown@example.invalid']) for (const [remote, count] of [[true, 1], [false, 2]] as const) {
+      const result = await dispatchToolCall(engine, 'open_loops', { group_by: 'none', counterparty }, remote ? { remote, transport: 'http', auth, sourceId: SRC, takesHoldersAllowList: ['world'] } : { remote, sourceId: SRC });
+      const found = JSON.parse((result.content[0] as { text: string }).text) as { count: number; loops: Array<{ summary: string }> };
+      expect(found.count).toBe(count);
+      expect(found.loops.some(l => l.summary === 'hid 0')).toBe(!remote);
+    }
+    await engine.executeRaw(`DELETE FROM open_loops WHERE dedup_key LIKE 'hid-%'`);
   }, 60_000);
 
   test('an address the parser cannot take apart is kept and names nobody', async () => {
