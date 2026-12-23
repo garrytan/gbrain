@@ -52,6 +52,8 @@ export interface ResidentOwner {
   databasePath: string;
   socketPath: string | null;
   holder: LockHolderInfo;
+  /** Runs a whole CLI command inside the owner (source-sync-run.ts). Only a PGLite serve does: a second process can work on a Rust brain through its owner socket. */
+  hostsRuns: boolean;
   /** Reads the holder again (the owner-startup wait in local-client.ts re-checks it is still the same serve). */
   inspect: () => LockHolderInfo | Promise<LockHolderInfo>;
 }
@@ -69,7 +71,7 @@ export async function persistenceResidentOwner(config: LocalBrainConfig | null |
     case 'pglite': {
       const inspect = () => inspectLockHolder(databasePath);
       const holder = inspect();
-      return holder.held ? { engine, databasePath, socketPath, holder, inspect } : null;
+      return holder.held ? { engine, databasePath, socketPath, holder, hostsRuns: true, inspect } : null;
     }
     case 'rust': return rustPersistenceOwner(databasePath, socketPath);
     default: { const unreachable: never = engine; return unreachable; }
@@ -83,7 +85,7 @@ async function rustPersistenceOwner(databasePath: string, socketPath: string | n
   const holder = await inspect();
   if (!holder.held || holder.serve !== true || !rustOwnerServesPersistence(holder.capabilities)) return null;
   if (!socketPath || !(await socketHasLiveListener(socketPath))) return null;
-  return { engine: 'rust', databasePath, socketPath, holder, inspect };
+  return { engine: 'rust', databasePath, socketPath, holder, hostsRuns: false, inspect };
 }
 
 /**

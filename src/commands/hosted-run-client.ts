@@ -40,7 +40,7 @@ export const hostedStart = (args: string[], brain: string | null, brainId: strin
 
 /** Whether the owner runs `operation`; an older owner, or any failure to reach it, leaves the command to its own path. */
 export async function ownerHosts(owner: ResidentOwner, operation: PersistenceAdminExtension): Promise<boolean> {
-  if (!owner.socketPath) return false;
+  if (!owner.hostsRuns || !owner.socketPath) return false;
   // silent-read-ok: the command's own path then says who holds the brain.
   try { return ownerAdministers(await residentOwnerCapabilities(owner.socketPath, owner.inspect, owner.holder), operation); } catch { return false; }
 }
