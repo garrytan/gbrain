@@ -127,8 +127,8 @@ const AI_MULTIMODAL_TIMEOUT_MS = resolveAiTimeoutMs('GBRAIN_AI_MULTIMODAL_TIMEOU
  * shorter caller deadline always takes precedence over the default backstop.
  */
 function withDefaultTimeout(caller: AbortSignal | undefined, timeoutMs: number): AbortSignal {
-  const timeout = AbortSignal.timeout(timeoutMs), stops = withCallerStop(caller);
-  return stops.length ? AbortSignal.any([...stops, timeout]) : timeout;
+  const timeout = AbortSignal.timeout(timeoutMs), stop = withCallerStop(caller);
+  return stop ? AbortSignal.any([stop, timeout]) : timeout;
 }
 
 export { DEFAULT_EMBEDDING_MODEL, DEFAULT_EMBEDDING_DIMENSIONS } from './defaults.ts';
@@ -4283,6 +4283,7 @@ const DEFAULT_RERANK_TIMEOUT_MS = 5000;
 
 export async function rerank(input: RerankInput): Promise<RerankResult[]> {
   refuseUnscoped();
+  input = { ...input, signal: withCallerStop(input.signal) };
   if (!input.query) {
     throw new RerankError('rerank: query is required', 'unknown');
   }
@@ -4401,10 +4402,8 @@ export async function rerank(input: RerankInput): Promise<RerankResult[]> {
   const timeoutMs = input.timeoutMs ?? DEFAULT_RERANK_TIMEOUT_MS;
   let timedOut = false;
   const t = setTimeout(() => { timedOut = true; ctrl.abort(new Error('rerank timed out')); }, timeoutMs);
-  if (input.signal) {
-    if (input.signal.aborted) ctrl.abort(input.signal.reason);
-    else input.signal.addEventListener('abort', () => ctrl.abort(input.signal!.reason), { once: true });
-  }
+  if (input.signal?.aborted) ctrl.abort(input.signal.reason);
+  else input.signal?.addEventListener('abort', () => ctrl.abort(input.signal!.reason), { once: true });
 
   let _rerankRecorded = false;
   const _rerankRecord = (failed: boolean): void => {

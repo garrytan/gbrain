@@ -8,7 +8,7 @@
 
 import { statSync, readFileSync, rmSync } from 'fs';
 import { basename, extname, join } from 'path';
-import { invokeAI } from './ai/invocation-guard.ts';
+import { invokeAI, withCallerStop } from './ai/invocation-guard.ts';
 import { mergedProviderEnv } from './ai/provider-env.ts';
 import { redactProviderKeys } from './ai/key-redact.ts';
 import { savedKeyNote } from './ai/saved-provider-keys.ts';
@@ -142,6 +142,7 @@ async function transcribeFile(
       method: 'POST',
       headers: { 'Authorization': `Bearer ${apiKey}` },
       body: formData,
+      signal: withCallerStop(undefined),
     }), () => null);
 
   if (!response.ok) {

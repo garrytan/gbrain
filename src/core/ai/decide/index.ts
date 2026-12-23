@@ -19,7 +19,7 @@ import { usageCostUsd } from '../../budget/reservation-cost.ts';
 import {
   applyOpenAICompatConfig, applyResolveAuth, authToHeaders, chat, decideTransport, getCurrentBudgetTracker, requireConfig,
 } from '../gateway.ts';
-import { invokeAI, isAIInvocationPolicyError, responseInvocationUsage } from '../invocation-guard.ts';
+import { invokeAI, isAIInvocationPolicyError, responseInvocationUsage, withCallerStop } from '../invocation-guard.ts';
 import { recordOnTracker } from '../budget-record.ts';
 import { getRecipe } from '../recipes/index.ts';
 import { typesafeApiKey } from '../recipes/typesafe.ts';
@@ -93,6 +93,7 @@ function emptyResult(provider: string, lane: DecideLane, refused: Record<string,
 }
 
 export async function runDecide(req: DecideRequest, ctx: DecideContext): Promise<DecideResult> {
+  req = { ...req, signal: withCallerStop(req.signal) };
   const now = ctx.now ?? testClock ?? Date.now;
   const started = now();
   const cfg = ctx.config ?? await loadDecideConfig(ctx.engine);

@@ -8,7 +8,9 @@ import { AsyncResource } from 'node:async_hooks';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { configureGateway, embedQuery, resetGateway } from '../src/core/ai/gateway.ts';
+import { readDecideConfig } from '../src/core/ai/decide/config.ts';
+import { runDecide } from '../src/core/ai/decide/index.ts';
+import { chat, configureGateway, embedQuery, rerank, resetGateway } from '../src/core/ai/gateway.ts';
 import { _uninstallHostedProcessForTests, callerSettings, HostedCommand, HostedCommandExit, withHostedCommand, type HostedCaller } from '../src/core/hosted-command.ts';
 import { isInteractive, ownerWriteAgentMarker } from '../src/core/interaction.ts';
 import { terminalAuthorityProblem } from '../src/core/policy/authority.ts';
@@ -84,28 +86,39 @@ test('process.exit ends the command, never this process', async () => {
   expect(command.exitCode).toBe(4);
 });
 
-test('a stop closes the open provider request and starts no other', async () => {
-  let requests = 0, closed = 0;
-  const provider = Bun.serve({ port: 0, async fetch(request) {
-    requests++;
-    request.signal.addEventListener('abort', () => { closed++; });
-    await new Promise(done => setTimeout(done, 1_500));
-    return new Response('{"error":{"message":"busy"}}', { status: 503 });
-  } });
-  try {
-    configureGateway({ embedding_model: 'ollama:nomic-embed-text', embedding_dimensions: 768, base_urls: { ollama: `http://127.0.0.1:${provider.port}/v1` }, env: {} } as Parameters<typeof configureGateway>[0]);
-    const { command, stop } = hosted();
-    await withHostedCommand(command, async () => {
-      const first = embedQuery('example').catch((error: unknown) => error);
-      for (const end = Date.now() + 5_000; requests === 0 && Date.now() < end;) await Bun.sleep(10);
-      stop.abort(new Error('SIGINT'));
-      expect(await first).toBeInstanceOf(Error);
-      await expect(embedQuery('another example')).rejects.toMatchObject({ message: expect.stringContaining('stopped') });
-    });
-    await Bun.sleep(2_000);
-    expect({ requests, closed }).toEqual({ requests: 1, closed: 1 });
-  } finally { provider.stop(true); resetGateway(); }
-}, 30_000);
+const decideConfig = readDecideConfig({ 'decide.provider': 'typesafe:jev-1.13.0', 'decide.egress.typesafe.query': 'allow' });
+for (const [name, ask] of [
+  ['embedding', () => embedQuery('example')],
+  ['chat', () => chat({ model: 'ollama:example', messages: [{ role: 'user', content: 'example' }] })],
+  ['rerank', () => rerank({ model: 'voyage:rerank-2.5-lite', query: 'example', documents: ['one', 'two'] })],
+  ['System One rerank', () => rerank({ model: 'typesafe:jev-1.13.0', query: 'example', documents: ['one', 'two'] })],
+  ['decision', () => runDecide({ slot: 'evidence', callSite: 'search', deadlineMs: 20_000, state: { query: { text: 'example', class: 'query' } }, questions: [{ id: 'example', kind: 'noul', instructions: 'Is it an example?' }] }, { engine, config: decideConfig })],
+] as Array<[string, () => Promise<unknown>]>) {
+  test(`a stop closes the open ${name} request and starts no other`, async () => {
+    let requests = 0, closed = 0;
+    const provider = Bun.serve({ port: 0, async fetch(request) {
+      requests++;
+      request.signal.addEventListener('abort', () => { closed++; });
+      await new Promise(done => setTimeout(done, 1_500));
+      return new Response('{"error":{"message":"busy"}}', { status: 503 });
+    } });
+    try {
+      const url = `http://127.0.0.1:${provider.port}/v1`;
+      configureGateway({ embedding_model: 'ollama:nomic-embed-text', embedding_dimensions: 768, base_urls: { ollama: url, voyage: url, typesafe: url }, env: { VOYAGE_API_KEY: 'example', TYPESAFE_API_KEY: 'example' } } as Parameters<typeof configureGateway>[0]);
+      const { command, stop } = hosted();
+      await withHostedCommand(command, async () => {
+        const first = ask().catch((error: unknown) => error);
+        for (const end = Date.now() + 5_000; requests === 0 && Date.now() < end;) await Bun.sleep(10);
+        expect(requests).toBe(1);
+        stop.abort(new Error('SIGINT'));
+        expect(await first).toBeInstanceOf(Error);
+        expect(await ask().catch((error: unknown) => error)).toBeInstanceOf(Error);
+      });
+      await Bun.sleep(2_000);
+      expect({ requests, closed }).toEqual({ requests: 1, closed: 1 });
+    } finally { provider.stop(true); resetGateway(); }
+  }, 30_000);
+}
 
 test('adopting an old archive for a caller that is gone marks no day', async () => {
   const old = join(home, 'old');

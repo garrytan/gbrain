@@ -105,10 +105,10 @@ const store = new AsyncLocalStorage<HostedCommand>();
 
 export function hostedCommand(): HostedCommand | undefined { return store.getStore(); }
 
-/** The signals that end `caller`'s work: its own and, in a hosted command, the calling CLI's stop. */
-export function withCallerStop(signal: AbortSignal | undefined): AbortSignal[] {
+/** What ends a provider request: the caller's own `signal` and, in a hosted command, the calling CLI's stop. Every request with a controller of its own listens to this. */
+export function withCallerStop(signal: AbortSignal | undefined): AbortSignal | undefined {
   const stop = store.getStore()?.signal;
-  return [...(signal ? [signal] : []), ...(stop ? [stop] : [])];
+  return signal && stop ? AbortSignal.any([signal, stop]) : signal ?? stop;
 }
 
 /** For a loop that never waits: lets this process answer others and ends the hosted command if its caller is gone. Nothing outside one. */

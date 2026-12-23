@@ -94,6 +94,7 @@ const COMMANDS: Array<(twin: 'a' | 'b') => string[]> = [
   () => gone('--json'),
   () => gone('--json', '--apply', '--expect', '{hash}', '--yes'),
   () => ['get', 'bulk/page-1', '--source', 'notes'],
+  twin => ['repair', '--source=notes', 'file-drift', '--slug', `drift-${twin}`, '--prefer', 'file', '--json'],
 ];
 async function runAll(twin: 'a' | 'b'): Promise<Array<{ command: string; code: number; out: string; err: string }>> {
   const results = [];
@@ -133,7 +134,7 @@ afterAll(async () => { await stopServe(); rmSync(home, { recursive: true, force:
 test('the direct runs are the behavior to match', () => {
   const status = JSON.parse(direct[0]!.out);
   expect(status.sources[0].git_holds).toMatchObject({ count: 1, items: [{ path: 'held.md', code: 'invalid_frontmatter', reason: 'needs_interpretation' }] });
-  expect(direct.slice(12).map(run => run.code)).toEqual([0, 0, 0, 0, 3, 3, 0, 0, 12, 0, 0, 2, 0, 1, 0]);
+  expect(direct.slice(12).map(run => run.code)).toEqual([0, 0, 0, 0, 3, 3, 0, 0, 12, 0, 0, 2, 0, 1, 0, 0]);
   expect(JSON.parse(direct[18]!.out).results[0]).toMatchObject({ applied: 1, complete: true });
   expect(direct[9]!.out).toContain('Pacific/Honolulu');
   expect(direct[21]!.out).toContain('openai:example-chat');
