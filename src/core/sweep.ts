@@ -789,6 +789,7 @@ async function runCorpusIngestPass(
     const picked = await windows.selectCorpusCandidates(base, txtFiles, entrySet, batchLimit - candidates.length, overBudget,
       (full) => windows.corpusFileParked(full, failures));
     skip('already_ingested', picked.alreadyIngested);
+    skip('corpus_mark_not_ours', picked.foreignMarks);
     const label = (name: string) => location === 'spool' ? join(CORPUS_SPOOL_SUBDIR, name) : name;
     for (const name of picked.candidates) candidates.push({ base, name, location, label: label(name) });
     for (const name of picked.deferred) deferred.push({ base, name, location, label: label(name) });
@@ -1105,6 +1106,8 @@ async function corpusWriterPreflight(engine: BrainEngine, log: (msg: string) => 
  * sweep and a harvest can never double-spend on one segment.
  */
 export async function acquireCorpusClaim(claimPath: string): Promise<boolean> {
+  const { corpusMarksAreOwn } = await import('./context/corpus-marks.ts');
+  if (!corpusMarksAreOwn(claimPath.slice(0, -CORPUS_CLAIM_SUFFIX.length))) return false; // #13401: one of them is the user's file
   const body = JSON.stringify({ claimed_at: new Date().toISOString(), pid: process.pid }) + '\n';
   const tryCreate = () =>
     writeFile(claimPath, body, { flag: 'wx', mode: 0o600 }).then(() => true, () => false);

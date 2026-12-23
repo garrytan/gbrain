@@ -42,7 +42,7 @@ import { readVerbUsage } from '../../../core/verbs/usage-log.ts';
 import { readClientOpUsage } from '../../../core/mcp-usage.ts';
 import { OPENCLAW_COMPACT_EVENT, readHeartbeatTail } from '../../../core/context/hook-heartbeat.ts';
 import { CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_UNINGESTED_RETENTION_FACTOR, CORPUS_UNRESOLVED_STAMP, CORPUS_WINDOW_FAILURE_CAP, corpusBacklog, corpusFileAwaitsExtraction, corpusFileSessionId, corpusFileStamp, corpusFailureStopped, corpusFileStarted, corpusRefusedPages, corpusRetentionDays, corpusSpoolDir, isCorpusSourceStamp, listCorpusFailures, parseWbFileName, readCorpusFailure, type CorpusFailureRecord } from '../../../core/context/corpus-segments.ts';
-import { listCorpusSourceHolds, readSessionSource, type SessionSourceRecord } from '../../../core/context/corpus-source.ts';
+import { isOwnCorpusFolder, listCorpusSourceHolds, readSessionSource, type SessionSourceRecord } from '../../../core/context/corpus-source.ts';
 import { readHarnessReceiptState } from '../../../core/bootstrap/format.ts';
 import { mutedFirstRunDecisionsNotice } from '../../../core/onboard/mcp-onboarding.ts';
 import {
@@ -276,11 +276,12 @@ async function corpusBacklogProblem(engine: BrainEngine, fileCfg: ReturnType<typ
   const oldest = [top.oldestPendingMtimeMs, spool.oldestPendingMtimeMs].filter((m): m is number => m !== null);
   const backlog = { pending: top.pending + spool.pending, pastRetention: top.pastRetention + spool.pastRetention, held: top.held + spool.held, oldestPendingMtimeMs: oldest.length ? Math.min(...oldest) : null };
   const oldestDays = backlog.oldestPendingMtimeMs === null ? null : Math.floor((now - backlog.oldestPendingMtimeMs) / DAY_MS);
-  details.corpus_backlog = { pending: backlog.pending, oldest_pending_days: oldestDays, past_retention: backlog.pastRetention, held: backlog.held, source_missing: knownSourceIds ? sourceMissing : null, ...(sourceMissingHeld ? { source_missing_held: sourceMissingHeld } : {}), retention_days: days };
+  const chosen = !isOwnCorpusFolder(dir, resolveGbrainHome()); // #13401: nothing is deleted there
+  details.corpus_backlog = { pending: backlog.pending, oldest_pending_days: oldestDays, past_retention: backlog.pastRetention, held: backlog.held, ...(chosen && backlog.pastRetention ? { kept_past_retention: backlog.pastRetention } : {}), source_missing: knownSourceIds ? sourceMissing : null, ...(sourceMissingHeld ? { source_missing_held: sourceMissingHeld } : {}), retention_days: days };
   const gone = sourceMissing ? `${sourceMissing} captured session file(s) older than the ${days}-day corpus retention name a source that is no longer in this brain (corpus_source_missing): a sweep skips them and nothing re-maps them; they are retained on disk in ${dir} until you delete them` : '';
   if (backlog.pastRetention === 0) return gone || null;
   return `${backlog.pastRetention} of ${backlog.pending} captured session file(s) are older than the ${days}-day corpus retention and were never extracted `
-    + `(oldest ${oldestDays}d); they stay in ${dir} until they are read. ${await extractionTurnedOff(engine) ? 'Fact extraction is off, so nothing reads them; delete the ones you do not need' : 'Extract them now: gbrain sweep --once --budget-ms 600000'}`
+    + `(oldest ${oldestDays}d); ${chosen ? 'gbrain deletes nothing in a folder you chose' : `they stay in ${dir} until they are read`}. ${await extractionTurnedOff(engine) ? 'Fact extraction is off, so nothing reads them; delete the ones you do not need' : 'Extract them now: gbrain sweep --once --budget-ms 600000'}`
     + (gone ? `. Separately, ${gone}` : '');
 }
 
@@ -297,6 +298,7 @@ const MAX_KEPT_NAMED = 5;
 async function keptTranscriptProblem(engine: BrainEngine, fileCfg: ReturnType<typeof tryLoadConfig>, details: Record<string, unknown>, sourceIds: () => Promise<ReadonlySet<string>>): Promise<string | null> {
   if (await extractionTurnedOff(engine)) return null;
   const dir = await sessionCorpusDir(engine, fileCfg);
+  if (!isOwnCorpusFolder(dir, resolveGbrainHome())) return null; // #13401: nothing is deleted there, so nothing is kept past a limit
   const days = corpusRetentionDays(fileCfg) * CORPUS_UNINGESTED_RETENTION_FACTOR;
   const now = Date.now();
   let known: ReadonlySet<string> | null = null;

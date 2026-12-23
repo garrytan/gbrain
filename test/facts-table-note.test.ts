@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { CapabilityReport } from '../src/core/capability.ts';
 import { configDir, configPath } from '../src/core/config.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -158,9 +158,9 @@ async function sweep({ engine, root }: Brain, log: (line: string) => void = () =
 const STORED_REFUSALS = ['revision_conflict', 'invalid_fence', 'target_fence_malformed', 'page_body_segmented', 'invalid_params', 'page_identity_changed', 'page_not_found',
   'request_too_large', 'payload_too_large', 'source_changed', 'embedding_configuration', 'example_unknown'];
 
-/** A captured session of three parts, last written 100 days ago; cleanup runs after every sweep and must leave it until it is read. */
+/** A captured session of three parts, last written 100 days ago; cleanup runs after every sweep and must leave it until it is read. It lies in gbrain's own folder: only there is anything ever deleted by age (#13401). */
 function oldSession(brain: Brain, name = 'session-example.txt') {
-  const full = join(brain.root, '..', 'transcripts', name);
+  const full = join(configDir(), 'transcripts', 'corpus', name);
   mkdirSync(dirname(full), { recursive: true });
   writeFileSync(full, toCorpusText(['first', 'second', 'third'].flatMap(part => [{ role: 'user' as const, text: `The ${part} part. ${'Alice and Bob moved to Paris. '.repeat(240)}` }, { role: 'assistant' as const, text: 'Noted.' }])));
   const written = Date.now() / 1000 - 100 * 86_400;
