@@ -12,6 +12,7 @@ import { enforceClientSlugFence, enforceSubagentSlugFence, federatedSearchScope,
 import { hasScope } from '../scope.ts';
 import { isNullLikeEntity } from '../facts/write-single.ts';
 import { isFactWithdrawn, planFactWithdrawal, refuseClaimStatedElsewhere } from '../facts/withdrawal.ts';
+import type { GoneItem } from '../facts/retire.ts';
 import { inferFactSubject, isEntityInferenceEnabled, type InferredVia } from '../facts/subject-infer.ts';
 import { isHoldingSlug, parseFactsFence, UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
@@ -634,7 +635,7 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
     .catch((error: unknown) => { throw ownerReach && error instanceof OperationError && error.code === 'page_not_found' ? hostWithdraws() : error; });
   if (ownerReach && !await storedOwnerSpeaksForItself(ctx.engine, authority)) throw hostWithdraws();
   if (p.only_copy === true) await refuseUndoReachingOtherFacts(ctx.engine, sourceId, id);
-  if (!remote && typeof p.gone_item === 'string') await refuseClaimStatedElsewhere(ctx.engine, id, sourceId, p.gone_item);
+  if (!remote) await refuseClaimStatedElsewhere(ctx.engine, id, sourceId, p.gone_item as GoneItem | undefined);
   const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   const sandbox = ctx.viaSubagent === true && !(ctx.allowedSlugPrefixes?.length);
   // The pages a withdrawal strikes publish through the source's canonical worktree, as remember's do. A source whose

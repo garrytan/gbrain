@@ -8,7 +8,7 @@ import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { derivationPrivateSql, remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from './gone-page-facts.ts';
-import { connectorFactsSession, rowStillHoldsFact } from './retire.ts';
+import { connectorFactsSession, stillStatesItem, type GoneItem } from './retire.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
 import { coverageActive, noteBelief, readLedgerSource, withBeliefBatch } from '../belief/ledger.ts';
 import { createPageVersion } from '../page-state/versions.ts';
@@ -136,15 +136,15 @@ export async function withdrawsOtherFacts(engine: BrainEngine, id: number, sourc
 }
 
 /** The withdrawal of a gone item's fact is refused while somebody else states the claim or has written into its row; under the source and page locks no statement is missed. */
-export async function refuseClaimStatedElsewhere(engine: BrainEngine, id: number, sourceId: string, goneItem: string | undefined): Promise<void> {
-  if (goneItem !== undefined && (await withdrawsOtherFacts(engine, id, sourceId, goneItem) || !await rowStillHoldsFact(engine, id, sourceId))) throw new ClaimStatedElsewhere(id);
+export async function refuseClaimStatedElsewhere(engine: BrainEngine, id: number, sourceId: string, goneItem: GoneItem | undefined): Promise<void> {
+  if (goneItem !== undefined && (await withdrawsOtherFacts(engine, id, sourceId, goneItem.slug) || await stillStatesItem(engine, id, sourceId, goneItem) !== 'yes')) throw new ClaimStatedElsewhere(id);
 }
 
 export async function recordFactWithdrawal(
   engine: BrainEngine, id: number, sourceId: string, worldOnly = false,
   opts: { requestId?: string; publicationId?: string; semanticReview?: boolean; excludePrivate?: boolean; beliefReport?: { appended: number }; commitMeta?: { found?: boolean; subject?: string; visibility?: string; expiredIds?: number[] }; memberPage?: string;
     /** The connector item whose fact this is, deleted or private now: throws ClaimStatedElsewhere while somebody else states the claim. */
-    goneItem?: string;
+    goneItem?: GoneItem;
     /**
      * GBRA-190 G4: the withdrawal is the database half of a coordinated publication (forget-prepare.ts) whose page
      * files the coordinator already published and committed, under page keys and a belief batch the publication holds.

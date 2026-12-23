@@ -466,8 +466,8 @@ each('a statement somebody wrote into the row of a gone item\'s fact stays, also
 });
 
 each('unmanaged: a statement that takes the row while the gone item\'s fact is withdrawn stays', async engine => {
-  // The same claim or another one, synced or only saved in the file when the withdrawal starts.
-  for (const claim of ['The kitchen opens at noon', 'The pantry opens at five']) for (const synced of [true, false]) {
+  // The same claim or another one: only saved in the file, synced, or read into the fact itself when the withdrawal starts.
+  for (const claim of ['The kitchen opens at noon', 'The pantry opens at five']) for (const reached of ['file', 'page', 'fact']) {
     const f = await fixture(engine, false, { menu: note('Menu') });
     const { ids } = await writeFactsToFence(engine, target(f, 'menu'), [FACT('The kitchen opens at noon')]);
     await engine.executeRaw('UPDATE facts SET source_session=$2 WHERE id=$1', [ids[0], connectorFactsSession(f.id, 'item')]);
@@ -476,10 +476,11 @@ each('unmanaged: a statement that takes the row while the gone item\'s fact is w
     let transactions = 0;
     const late = savedDuring(engine, (_sql, method) => method === 'transaction' && ++transactions === 2, async () => {
       writeFileSync(f.path('menu'), cp1252(edited)); commit(f.root);
-      if (synced) await f.sync();
+      if (reached !== 'file') await f.sync();
+      if (reached === 'fact') await runExtractFacts(engine, { sourceId: f.id, slugs: ['menu'] });
     });
-    const as = { claim, synced };
-    expect({ ...as, ...await retireFactsFromPage(late, { sourceId: f.id, slug: 'item', reason: 'deleted upstream', managed: false, gone: true }) }).toMatchObject({ ...as, retired: 1, failed: 0 });
+    const as = { claim, reached };
+    expect({ ...as, ...await retireFactsFromPage(late, { sourceId: f.id, slug: 'item', reason: 'deleted upstream', managed: false, gone: true }) }).toMatchObject({ ...as, failed: 0, ...(reached === 'fact' ? {} : { retired: 1 }) });
     expect(f.bytes('menu').equals(cp1252(edited))).toBe(true);
     writeFileSync(f.path('menu'), edited); commit(f.root); await f.sync(); await writePageThrough(engine, 'menu', { sourceId: f.id });
     await runExtractFacts(engine, { sourceId: f.id, slugs: ['menu'] });
@@ -756,6 +757,24 @@ each('unmanaged: a page saved as Latin-1 while the connector\'s commit fails is 
     expect(failed).toBeInstanceOf(Error);
     expect({ isNew, kept: existsSync(f.path('menu')) && f.bytes('menu').equals(readFileSync(saved)) }).toEqual({ isNew, kept: true });
   }
+});
+
+each('unmanaged: a page saved while the connector puts it back after a failed commit is kept', async engine => {
+  const f = await fixture(engine, false, { menu: note('Menu') }), before = f.bytes('menu'), saved = cp1252(note('Menu'));
+  writeFileSync(join(f.root, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const ctx: ConnectorPublishCtx = { engine, sourceId: f.id, managed: null, label: 'Example', tag: 'example', record: 'git', dir: f.root,
+    summary: { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 } };
+  const real = fs.fsyncSync, staged: number[] = [];
+  // The staged file as long as the old page is the one the connector puts back.
+  const spy = spyOn(fs, 'fsyncSync').mockImplementation(fd => {
+    real(fd);
+    if (fs.fstatSync(fd).isFile() && fs.fstatSync(fd).size === before.length && staged.push(fd) === 1) writeFileSync(f.path('menu'), saved);
+  });
+  const failed = await publishConnectorPage(ctx, { relPath: 'menu.md', markdown: note('Menu', 'Rewritten upstream.'), commitMessage: 'update', privateMessage: 'remove', retireReason: 'changed upstream' })
+    .catch(error => error).finally(() => spy.mockRestore());
+  expect({ staged: staged.length, message: String(failed?.message).includes('changed before sync') }).toEqual({ staged: 1, message: false });
+  expect(failed).toBeInstanceOf(Error);
+  expect(f.bytes('menu').equals(saved)).toBe(true);
 });
 
 each('unmanaged: a page saved while a connector writes the pages before it in one commit is kept, and the next run finishes', async engine => {

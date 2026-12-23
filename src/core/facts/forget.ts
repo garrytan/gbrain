@@ -26,6 +26,7 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { rewriteLiveSegmentedFences } from '../page-body/segment-rewrite.ts';
 import type { BodyRegion } from '../page-body/types.ts';
 import { recordFactWithdrawal } from './withdrawal.ts';
+import type { GoneItem } from './retire.ts';
 import { isWithdrawnFactSql } from './withdrawal-join-sql.ts';
 import { withdrawalCoversFactSql } from '../access/member-facts.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
@@ -173,16 +174,18 @@ async function expiryHeld(engine: BrainEngine, row: FactDbRow): Promise<string |
   return warning;
 }
 
-const readFactRow = (db: BrainEngine, factId: number) => db.executeRaw<FactDbRow>(
+const readFactRow = (db: BrainEngine, factId: number, lock = false) => db.executeRaw<FactDbRow>(
   `SELECT id, source_id, entity_slug, row_num, source_markdown_slug, expired_at, valid_until::text AS valid_until, visibility, fact, source
-     FROM facts WHERE id = $1`,
+     FROM facts WHERE id = $1${lock ? ' FOR UPDATE' : ''}`,
   [factId],
 );
 
-/** The path of the file that holds fact `factId`'s row; null as in `fenceFile`. */
-export async function factFenceFile(engine: BrainEngine, factId: number): Promise<string | null> {
-  const [row] = await readFactRow(engine, factId);
-  return row ? (await fenceFile(engine, row))?.filePath ?? null : null;
+/** Fact `factId`, its row locked, and the text of the file that holds its fence row; `text` is null when there is none. */
+export async function lockFactAndFile(tx: BrainEngine, factId: number): Promise<{ row: FactDbRow; text: string | null } | null> {
+  const [row] = await readFactRow(tx, factId, true);
+  if (!row) return null;
+  const file = await fenceFile(tx, row);
+  return { row, text: file && existsSync(file.filePath) ? readFileSync(file.filePath, 'utf8') : null };
 }
 
 /** `expiryHeld` for a caller that expires the fact itself, or that must know before it starts; the page is named too. */
@@ -238,7 +241,7 @@ export async function forgetFactInFence(
      */
     retired?: string;
     /** Withdraws a fact of this connector item, deleted or private now; ClaimStatedElsewhere while somebody else states the claim. */
-    goneItem?: string;
+    goneItem?: GoneItem;
   } = {},
 ): Promise<ForgetFactResult> {
   const reason = opts.reason ?? 'forgotten';

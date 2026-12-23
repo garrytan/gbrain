@@ -479,7 +479,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
           commitPathsLocked(ctx.dir, [checkoutPath(root, ctx.dir, relPath)], page.commitMessage, { lockWaitMs: 30_000, noQueue: true });
         } catch (error) {
           if (fileStillHolds(filePath, markdown)) {
-            if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600 });
+            if (disk) atomicWriteFileSync(filePath, disk.text, { mode: 0o600, verify: () => { if (!fileStillHolds(filePath, markdown)) throw error; } });
             else try { rmSync(filePath); } catch { /* already gone */ }
           }
           throw error;

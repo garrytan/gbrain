@@ -15,7 +15,6 @@
  *    coordinator with its rows struck (one page write per page, revision
  *    checked), so the door commits the strike before the database changes.
  */
-import { existsSync, readFileSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { bodyUnread, isSegmentedPage } from '../page-body/page-shape.ts';
@@ -48,17 +47,25 @@ async function connectorFacts(engine: BrainEngine, input: { sourceId: string; sl
     ORDER BY id`, [input.sourceId, connectorFactsSession(input.sourceId, input.slug), input.slug, pattern]);
 }
 
+/** A connector item that was deleted or turned private, and the fact taken from it as it read when its withdrawal was chosen. */
+export interface GoneItem { slug: string; fact: string; source: string | null }
+
+const goneItem = (slug: string, { fact, source }: FactRow): GoneItem => ({ slug, fact, source });
+
 /**
- * Whether the page and its file still have fact `id` in its row, or a table that cannot be read. When somebody put another
- * statement there, or took the row out, no next read brings the fact back, and a withdrawal would end what they wrote. Asked in
- * the withdrawal's transaction, with the page locked. Letters the page or file cannot show are left out of the comparison.
+ * Whether fact `id`, its page and its file still say what was taken from `item`, or have a table that cannot be read. When
+ * somebody put another statement into its row, or took the row out, no next read brings the fact back, and a withdrawal would
+ * end what they wrote; once the page was read again, the fact itself holds their statement. Asked in the withdrawal's
+ * transaction, with the page locked. Letters the page or file cannot show are left out of the comparison.
  */
-export async function rowStillHoldsFact(tx: BrainEngine, id: number, sourceId: string): Promise<boolean> {
-  const [{ rowHoldsFact }, { parseAllFactsFencesFor }, { materializedPage }, { readStoredBody }, { factFenceFile }] = await Promise.all([
+export async function stillStatesItem(tx: BrainEngine, id: number, sourceId: string, item: GoneItem): Promise<'yes' | 'row_taken' | 'fact_taken'> {
+  const [{ rowHoldsFact }, { parseAllFactsFencesFor }, { materializedPage }, { readStoredBody }, { lockFactAndFile }] = await Promise.all([
     import('./fence-in-place.ts'), import('../facts-fence.ts'), import('../persistence/segmented-apply.ts'), import('./file-body-guard.ts'), import('./forget.ts')]);
-  const [fact] = await tx.executeRaw<FactRow>('SELECT id,row_num,source_markdown_slug,entity_slug,fact,source FROM facts WHERE id=$1 AND source_id=$2', [id, sourceId]);
-  if (!fact || fact.source_markdown_slug === null || fact.row_num === null) return true;
-  const slug = fact.source_markdown_slug, readable = (text: string) => text.replace(/[^\x00-\x7f]+/g, '\ufffd');
+  const locked = await lockFactAndFile(tx, id);
+  if (!locked || locked.row.fact !== item.fact || locked.row.source !== item.source) return 'fact_taken';
+  const { row: fact, text } = locked;
+  if (fact.source_markdown_slug === null || fact.row_num === null) return 'yes';
+  const slug = fact.source_markdown_slug, readable = (words: string) => words.replace(/[^\x00-\x7f]+/g, '\ufffd');
   const holds = (body: string) => {
     const parsed = parseAllFactsFencesFor(body, { slug }), row = parsed.facts.find(held => held.rowNum === Number(fact.row_num));
     if (parsed.warnings.length > 0) return true;
@@ -67,11 +74,8 @@ export async function rowStillHoldsFact(tx: BrainEngine, id: number, sourceId: s
   };
   await readStoredBody(tx, sourceId, slug, true);
   const page = await materializedPage(tx, await tx.getPage(slug, { sourceId }));
-  if (page && !bodyUnread(page) && !holds(`${page.compiled_truth}
-
-${page.timeline ?? ''}`)) return false;
-  const file = await factFenceFile(tx, id);
-  return file === null || !existsSync(file) || holds(readFileSync(file, 'utf8'));
+  if (page && !bodyUnread(page) && !holds(`${page.compiled_truth}\n\n${page.timeline ?? ''}`)) return 'row_taken';
+  return text === null || holds(text) ? 'yes' : 'row_taken';
 }
 
 /** Withdraws each row through the coordinator without writing the page's file; a claim somebody else still states stays active. */
@@ -79,7 +83,7 @@ async function withdrawManaged(ctx: OperationContext, rows: FactRow[], input: { 
   const { submitForgetMutation } = await import('../persistence/memory-mutations.ts');
   let withdrawn = 0;
   for (const row of rows) {
-    await submitForgetMutation(ctx, 'forget_fact', { id: Number(row.id), source_id: input.sourceId, reason: input.reason, semantic_review: false, gone_item: input.slug })
+    await submitForgetMutation(ctx, 'forget_fact', { id: Number(row.id), source_id: input.sourceId, reason: input.reason, semantic_review: false, gone_item: goneItem(input.slug, row) })
       .then(() => { withdrawn++; }, error => { if (!(error instanceof OperationError)) throw error; console.warn(`[facts.retire] fact ${row.id} stays active: ${error.message}`); });
   }
   return withdrawn;
@@ -100,9 +104,13 @@ export async function retireFactsFromPage(engine: BrainEngine, input: { sourceId
       let out = await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, retired: input.reason });
       if (input.gone && out.path === 'file_not_utf8') {
         const held = out;
-        out = await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, reason: input.reason, goneItem: input.slug }).catch(async (error: unknown) => {
+        const item = goneItem(input.slug, row);
+        out = await forgetFactInFence(engine, Number(row.id), { sourceId: input.sourceId, reason: input.reason, goneItem: item }).catch(async (error: unknown) => {
           if (!(error instanceof ClaimStatedElsewhere)) throw error;
-          return { ...held, ok: (await engine.expireFactsByIds(input.sourceId, [Number(row.id)])).length > 0 };
+          return engine.transaction(async tx => {
+            if (await stillStatesItem(tx, Number(row.id), input.sourceId, item) === 'fact_taken') return { ...held, path: 'already_expired' as const };
+            return { ...held, ok: (await tx.expireFactsByIds(input.sourceId, [Number(row.id)])).length > 0 };
+          });
         });
       }
       if (out.ok) result.retired++;

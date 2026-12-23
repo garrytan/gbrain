@@ -23,6 +23,7 @@ import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { planFactWithdrawal, recordFactWithdrawal, refuseClaimStatedElsewhere, withdrawsOtherFacts } from '../facts/withdrawal.ts';
+import type { GoneItem } from '../facts/retire.ts';
 import { rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { projectionEligibleSql, WITHDRAWALS_READABLE_SQL, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
@@ -249,7 +250,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
   const withdrawal: PageWithdrawal = { visibility: plan.visibility, fact_hash: plan.fact_hash, withdrawn_at: withdrawnAt };
   const struck = new Set(plan.affected.map(page => page.slug));
   // #11623: a deleted or private source item's fact is withdrawn even when its page's file cannot be struck (facts/retire.ts); every other forget is refused.
-  const goneItem = !remote && typeof p.gone_item === 'string' ? p.gone_item : undefined;
+  const goneItem = remote ? undefined : p.gone_item as GoneItem | undefined;
   const unlessUnreadable = <T>(file: Promise<T>): Promise<T | undefined> => file.catch((error: unknown) => {
     if (goneItem !== undefined && error instanceof OperationError && error.reason === FILE_NOT_UTF8) return undefined;
     throw error;
