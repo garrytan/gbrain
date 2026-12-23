@@ -25,6 +25,7 @@ import { resetPgliteState, truncateCascade } from './helpers/reset-pglite.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
+const CHAT_HASH = ['0a1b2c3d', '4e5f6a7b'].join('');
 /** One page per kind: its name, the name it gets when its title changes, its frontmatter, and a different item of the same kind. */
 const ITEMS: Record<string, { slug: string; renamed: string; fm: string; other: [string, string] }> = {
   google_contact: { slug: 'people/alice-example', renamed: 'people/alice-smith-example', fm: 'google_contact_id: people/c1', other: ['people/c1', 'people/c2'] },
@@ -36,7 +37,7 @@ const ITEMS: Record<string, { slug: string; renamed: string; fm: string; other: 
   meeting: { slug: 'meetings/2026-12-18-planning-0a1b2c3d', renamed: 'meetings/2026-12-18-roadmap-0a1b2c3d', fm: 'connector: meetings\nprovider: fireflies\nmeeting_id: m1', other: ['m1', 'm2'] },
   github: { slug: 'github/acme-example/widget/issues/7', renamed: 'gh/acme-example-widget-7', fm: 'kind: issue\nrepo: acme-example/widget\nnumber: 7', other: ['number: 7', 'number: 8'] },
   published_work: { slug: 'works/talk', renamed: 'works/the-talk', fm: 'work_key: youtube:abc', other: ['youtube:abc', 'youtube:def'] },
-  chat_day: { slug: 'conversations/codex/2026-12-18/codex-0a1b2c3d', renamed: 'conversations/codex/2026-12-18/widget-0a1b2c3d', fm: 'transcript_archive:\n  conversation_key_hash: 0a1b2c3d4e5f6a7b\n  day: 2026-12-18\ntranscript_import:\n  session_id: s1\n  harness: codex', other: ['day: 2026-12-18', 'day: 2026-12-19'] },
+  chat_day: { slug: 'conversations/codex/2026-12-18/codex-0a1b2c3d', renamed: 'conversations/codex/2026-12-18/widget-0a1b2c3d', fm: `transcript_archive:\n  conversation_key_hash: ${CHAT_HASH}\n  day: 2026-12-18\ntranscript_import:\n  session_id: s1\n  harness: codex`, other: ['day: 2026-12-18', 'day: 2026-12-19'] },
   chat: { slug: 'conversations/sessions/codex-0a1b2c3d', renamed: 'conversations/sessions/widget-0a1b2c3d', fm: 'transcript_import:\n  session_id: s1\n  harness: codex', other: ['session_id: s1', 'session_id: s2'] },
 };
 const page = (fm: string, title: string, body: string) => `---\ntype: note\ntitle: ${title}\n${fm}\n---\n\n${body}\n`;
