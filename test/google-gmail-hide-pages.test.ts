@@ -240,6 +240,19 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     await box.expectAdditions(slug);
   }), 120_000);
 
+  for (const added of [true, false]) test(`a page keeps its address when an older message joins its thread (${added ? 'with' : 'without'} additions)`, () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [m2({ to: OWNER }), PEER]);
+    await box.sync();
+    const { slug } = await box.only();
+    if (added) await box.addToPage(slug);
+    await box.sync([m1({ to: OWNER }), m2({ to: OWNER }), PEER]);
+    const page = await box.only();
+    expect(page.slug).toBe(slug);
+    expect(page.compiled_truth).toContain('Marigolds');
+    expect(page.compiled_truth).toContain('Foxgloves');
+    if (added) await box.expectAdditions(slug);
+  }), 120_000);
+
   test('a hidden page is hidden from every reader, local and remote', () => each(mode, async (engine) => {
     const ask = { body: 'Can you confirm the marigolds?', labels: ['INBOX', 'STARRED'] };
     const box = await mailbox(engine, mode, [m1(ask)], { tiers: true });

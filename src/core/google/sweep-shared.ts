@@ -32,7 +32,7 @@ import { databaseTime, erasablePages, frontmatterOf, keepingOrigins, pagesKeptFo
 import { settleGmailHistory } from './gmail-history.ts';
 import { markRendered, ownTextOf, withOwnText } from './own-text.ts';
 import { parseMarkdown, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
-import { materializeTimeline } from '../persistence/canonical-projections.ts';
+import { assertTimelineRowsShown, materializeTimeline } from '../persistence/canonical-projections.ts';
 import type { Page } from '../types.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { GmailThreadData, GoogleSourceConfig, GoogleSourceState } from './types.ts';
@@ -275,11 +275,11 @@ function withStoredAdditions(fileBytes: string, state: StoredBody & { tags?: unk
 }
 
 /** The dated entries stored on the page, in the text or only as rows, put into a render that has none of them (the managed connector does the same). */
-async function carryTimeline(deps: GoogleSyncDeps, slug: string, relPath: string, existing: Page, snapshot: PageSnapshot | null, markdown: string): Promise<string> {
+async function carryTimeline(deps: GoogleSyncDeps, slug: string, relPath: string, existing: Page, snapshot: PageSnapshot | null, markdown: string): Promise<{ markdown: string; rows: number[] }> {
   const parsed = parseMarkdown(markdown, relPath);
   const carried = await materializeTimeline(deps.engine, parsed, slug, snapshot, 'preserving');
-  return carried.materialized
-    ? serializePageToMarkdown({ ...existing, ...parsed, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : existing.type }, parsed.tags) : markdown;
+  return { rows: carried.rows, markdown: carried.materialized
+    ? serializePageToMarkdown({ ...existing, ...parsed, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : existing.type }, parsed.tags) : markdown };
 }
 
 /** The stored page at `slug`, a soft-deleted one too, with its body whole: one stored in segments is read back as strings. */
@@ -341,7 +341,8 @@ export async function importRendered(
   // A hidden page still holds what a person added; writing it again brings that back.
   const { page: existing, snapshot } = await storedPage(deps, slug);
   markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing, markdown, 'Google connector fence carry');
-  if (existing) markdown = await carryTimeline(deps, slug, relPath, existing, snapshot, markdown);
+  let datedRows: number[] = [];
+  if (existing) ({ markdown, rows: datedRows } = await carryTimeline(deps, slug, relPath, existing, snapshot, markdown));
   const parsed = parseMarkdown(markdown, relPath);
   const { text: own } = await ownTextOf(deps.engine, existing, parsed);
   if (own) markdown = serializePageToMarkdown({ ...existing!, ...parsed, compiled_truth: withOwnText(parsed.compiled_truth, own) }, parsed.tags);
@@ -377,6 +378,7 @@ export async function importRendered(
     const result = await maintenanceTransaction(deps.engine, async (tx) => {
       const [now] = await tx.executeRaw<{ revision: string }>('SELECT knowledge_revision::text AS revision FROM pages WHERE source_id = $1 AND slug = $2 FOR UPDATE', [deps.sourceId, slug]);
       if ((now?.revision ?? null) !== (snapshot?.revision ?? null)) throw new Error(`${slug} changed while a sync was writing it. Nothing was replaced; the next sync writes it.`);
+      await assertTimelineRowsShown(tx, datedRows);
       const done = databaseOnly
         ? await importFromContent(tx, slug, markdown, { ...opts, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true })
         : await importFile(tx, tmpPath, relPath, opts);
