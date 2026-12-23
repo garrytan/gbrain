@@ -7,7 +7,7 @@ important: data-loss
 
 ### Fixed
 - `gbrain import <folder>` run a second time keeps what agents and commands wrote on the pages since the last import. Before, every page that differed from its file was replaced, even when the file had not changed, so timeline entries, facts, takes, links and text edits were removed and the run said "imported". Reported by @DaCal90 (#13720).
-- When only the file changed, its new text is imported and the timeline entries, facts, takes and links added in the brain stay.
+- When only the file changed, its new text is imported and the timeline entries, facts, takes and links added in the brain stay. Frontmatter is compared key by key, so a key taken out of the file goes from the page and a key added in the brain stays.
 - When the file and the page changed in the same part, that file is refused by name (`file_drift`), the page stays as it is and the rest of the folder imports. The message says how to keep the page or, with `--fresh`, the file. A first import does the same with a page whose text was written in the brain.
 - A page deleted in the brain is no longer brought back by its file, also with `--fresh`. If the file changed, it is refused by name until you restore the page (`gbrain restore <slug> --force`) or take the file out of the folder.
 - When a second folder has a file with the same path as a page the brain added to, the message says to rename one of them or to import that folder into its own source (`--source`).

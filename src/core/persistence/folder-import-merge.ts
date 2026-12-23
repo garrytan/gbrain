@@ -27,8 +27,8 @@ const PARTS = ['text', 'identity', 'frontmatter', 'facts', 'takes', 'links', 'ti
 type Part = typeof PARTS[number];
 const NAMES: Record<Part, string> = { identity: 'title or type', frontmatter: 'frontmatter', text: 'text', facts: 'facts table', takes: 'takes table', links: 'links table', timeline: 'timeline' };
 type Parts = Record<Part, string>;
-/** What the last import of a page read (`input` hashes the file's bytes) and left on the page; null where the brain's own part stayed. */
-export interface ImportBase { input: string | null; file: Parts; page: Record<Part, string | null>; entries: string | null }
+/** What the last import of a page read (`input` hashes the file's bytes) and left on the page; null where the brain's own part stayed. `fields` pairs each frontmatter key of the file with its value. */
+export interface ImportBase { input: string | null; file: Parts; page: Record<Part, string | null>; fields: Record<string, string>; entries: string | null }
 export interface FolderImport { base: ImportBase | null; files_win?: true }
 
 const ENTRIES_MAX = 200;
@@ -60,7 +60,7 @@ function holdsNoText(page: PageText, slug: string): boolean {
 
 function baseOf(input: string | null, page: PageText): ImportBase {
   const parts = partsOf(page), keys = entryKeys(without(page.timeline ?? '', KINDS));
-  return { input, file: parts, page: parts, entries: keys.length > ENTRIES_MAX ? null : keys.join(' ') };
+  return { input, file: parts, page: parts, fields: Object.fromEntries(Object.entries(comparableFrontmatter(page.frontmatter)).map(([key, value]) => [short(key), short(value ?? null)])), entries: keys.length > ENTRIES_MAX ? null : keys.join(' ') };
 }
 
 /**
@@ -76,9 +76,22 @@ function olderBase(input: string | null, page: PageText, slug: string, content: 
   return base;
 }
 
-/** No key both sides have holds two different values. */
-const agree = (a: Record<string, unknown>, b: Record<string, unknown>) =>
-  Object.keys(a).every(key => HASH_EPHEMERAL_FRONTMATTER_KEYS.includes(key) || !Object.hasOwn(b, key) || digest(a[key] ?? null) === digest(b[key] ?? null));
+/**
+ * The frontmatter of a file and its page key by key: a key only one side changed or removed since `had`, the file's keys at the last
+ * import, comes from that side. "conflict" when both changed the same key, unless the files win. The page keeps its `labels`, the privacy labels the file does not state.
+ */
+function mergeFields(file: Record<string, unknown>, stored: PageText['frontmatter'], had: Record<string, string>, labels: readonly string[], filesWin: boolean): Record<string, unknown> | 'conflict' {
+  const merged = comparableFrontmatter(stored);
+  for (const key of new Set([...Object.keys(merged), ...Object.keys(file)])) {
+    if (labels.includes(key) || HASH_EPHEMERAL_FRONTMATTER_KEYS.includes(key)) continue;
+    const [inFile, inPage] = [file, merged].map(side => Object.hasOwn(side, key) ? short(side[key] ?? null) : undefined);
+    const before = had[short(key)];
+    if (inFile === inPage || inFile === before) continue;
+    if (inPage !== before && !filesWin) return 'conflict';
+    if (inFile === undefined) delete merged[key]; else merged[key] = file[key];
+  }
+  return merged;
+}
 
 /** Whether the brain changed any part of the page since the import `base` records. */
 export function editedSince(base: ImportBase, page: PageText): boolean {
@@ -169,7 +182,7 @@ export function mergeFolderImport(file: ParsedPage, snapshot: PageSnapshot | nul
       if (base && (base.input === input || base.file[part] === read.file[part])) return 'page';
       const table = part !== 'identity' && part !== 'frontmatter' && part !== 'text';
       if (!base && table && (brain[part] === NONE[part] || read.file[part] === NONE[part])) return brain[part] === NONE[part] ? 'file' : 'page';
-      if (part === 'timeline' || part === 'frontmatter' && agree(file.frontmatter, page.frontmatter)) return 'both';
+      if (part === 'timeline' || part === 'frontmatter') return 'both';
       if (folder.files_win || stub && (part === 'text' || part === 'identity' && page.type === file.type && words(page.title) === words(page.slug.split('/').pop()!))) return 'file';
       throw refusal(NAMES[part]);
     };
@@ -196,9 +209,10 @@ export function mergeFolderImport(file: ParsedPage, snapshot: PageSnapshot | nul
       carryStoredDbOnlyLabels(file.frontmatter, page.frontmatter);
       kept.add('frontmatter');
     }
-    // Equal frontmatter keeps the page's own key order, so it is no change; keys of both sides are kept when none of them differs.
-    const frontmatter = side.frontmatter === 'both' ? { ...comparableFrontmatter(page.frontmatter), ...file.frontmatter }
-      : side.frontmatter === 'page' || read.file.frontmatter === brain.frontmatter && !kept.has('frontmatter') ? comparableFrontmatter(page.frontmatter) : file.frontmatter;
+    const fields = side.frontmatter === 'both' ? mergeFields(file.frontmatter, page.frontmatter, base?.fields ?? {}, labels, !!folder.files_win) : null;
+    if (fields === 'conflict') throw refusal(NAMES.frontmatter);
+    // Equal frontmatter keeps the page's own key order, so it is no change.
+    const frontmatter = fields ?? (side.frontmatter === 'page' || read.file.frontmatter === brain.frontmatter && !kept.has('frontmatter') ? comparableFrontmatter(page.frontmatter) : file.frontmatter);
     // Gate and trust markers describe the text, so they come with it: the page's own when its text stays, and beside the file's text when anything an agent wrote does.
     const tables = PARTS.slice(PARTS.indexOf('facts')).some(part => kept.has(part));
     for (const key of HASH_EPHEMERAL_FRONTMATTER_KEYS) {

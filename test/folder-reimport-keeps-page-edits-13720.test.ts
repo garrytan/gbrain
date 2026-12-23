@@ -141,6 +141,30 @@ for (const backend of testBackends()) describe(`a folder imported again (${backe
     expect(await f.text('companies/acme-example')).toContain('makes anvils');
   });
 
+  inFolder('a frontmatter key taken out on one side goes, and keys the other side added stay', async f => {
+    const frontmatter = async () => (await f.page()).page.frontmatter;
+    const file = (keys: string) => f.save(FILE, note('Alice runs sales.', HEAD.replace('born: 1990-04-02\n', keys)));
+    file('status: active\nteam: north\nregion: east\n');
+    expect((await f.importFolder()).counts).toEqual(counts(1, 1));
+    await f.edit('team: north\n', 'priority: high\n');
+    file('team: north\nregion: west\nfloor: 3\n');
+    expect((await f.importFolder()).counts).toEqual(counts(1, 1));
+    expect(await frontmatter()).toMatchObject({ priority: 'high', region: 'west', floor: 3 });
+    expect(await frontmatter()).not.toContainAnyKeys(['status', 'team']);
+    expect(f.canonical()).not.toContain('status:');
+    expect((await f.importFolder()).counts).toEqual(counts(0, 2));
+
+    await f.edit('region: west', 'region: south');
+    file('team: north\nfloor: 3\n');
+    const { counts: seen, refused } = await f.importFolder();
+    expect(seen).toEqual(counts(0, 2, 1));
+    expect(refused[0]).toContain('its frontmatter was changed in the brain');
+    expect(await frontmatter()).toMatchObject({ region: 'south' });
+    expect((await f.importFolder(f.dir, '--fresh')).counts).toEqual(counts(1, 1));
+    expect(await frontmatter()).not.toContainKey('region');
+    expect(await frontmatter()).toMatchObject({ priority: 'high', floor: 3 });
+  });
+
   inFolder('timeline entries of both sides are kept, and one taken out of the file goes', async f => {
     f.save(FILE, note('Alice runs sales.\n\n## Timeline\n\n- **2026-01-05** | notes — Joined\n- **2026-02-05** | notes — Moved desks'));
     expect((await f.importFolder()).counts).toEqual(counts(1, 1));
