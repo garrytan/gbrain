@@ -5,7 +5,7 @@
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { commitPolicyFile } from '../src/core/access/policy-git.ts';
@@ -128,6 +128,23 @@ describe('a refusing pre-push hook stops the push, says why, and keeps the commi
     writeFileSync(`${c.log}.open`, '');
     expect(await push(false)).toMatchObject({ ok: true });
     expect([tip(c.remote), (await recorded())?.ok]).toEqual([git(c.root, 'rev-parse', 'HEAD').trim(), true]);
+    expect(await push(true)).toMatchObject({ ok: true });
+    rmSync(`${c.log}.open`); writeFileSync(join(c.root, 'last.md'), 'last\n');
+    expect(await push(true)).toMatchObject({ code: 'git_hook_refused' });
+    git(c.root, 'push', '-q', '--no-verify', 'origin', 'main');
+    expect([await push(true), (await recorded())?.ok]).toMatchObject([{ ok: true }, true]);
+  }, 60_000);
+
+  test('that prints nothing is reported without the push address and the token in it', async () => {
+    const c = ahead(), sha = git(c.root, 'rev-parse', 'HEAD').trim();
+    git(c.root, 'remote', 'set-url', 'origin', 'http://writer:made-up-token@127.0.0.1:9/brain.git');
+    writeFileSync(join(c.root, '.git/hooks/pre-push'), '#!/bin/sh\nexit 1\n');
+    const push = { remote: 'origin', branch: 'main', sha, ref: 'refs/heads/main', tip: 'b'.repeat(40) };
+    for (const ask of [() => obeyPrePush(c.root, push), () => obeyPrePushSync(c.root, push)]) {
+      const error = await refusal(ask);
+      expect([error.code, error.message]).toEqual(['git_hook_refused', expect.stringContaining('It printed nothing.')]);
+      expect(JSON.stringify([error, error.message, error.fix]) + readFileSync(join(c.root, '.git/gbrain-hook-refused.json'), 'utf8')).not.toContain('made-up-token');
+    }
   }, 60_000);
 
   test('that goes to two addresses is asked about each, by every path, and neither gets the commit', async () => {
@@ -212,7 +229,11 @@ describe('a refusing pre-push hook stops the push, says why, and keeps the commi
     let asked = 0;
     const ask = () => obeyCommitHook(c.root, 'pre-commit', [], () => { asked++; return {}; });
     for (const scopes of [[], ["brain's/", 'notes/']]) { writeFileSync(path, renderHookScript(scopes)); chmodSync(path, 0o755); await ask(); }
+    const earlier = join(import.meta.dir, 'fixtures/frontmatter-hooks');
+    for (const name of readdirSync(earlier)) { writeFileSync(path, readFileSync(join(earlier, name))); await ask(); }
     expect([asked, runs(c.log)]).toEqual([0, []]);
+    writeFileSync(path, readFileSync(join(earlier, '2026-06.sh'), 'utf8').replace('set -e\n', "echo 'My own check.' >&2; exit 1\n"));
+    expect(await refusal(ask)).toMatchObject({ code: 'git_hook_refused', message: expect.stringContaining('My own check.') });
     writeFileSync(path, `${renderHookScript([]).replace('set -e\n', "echo 'Say who told you.' >&2; exit 1\n")}`);
     expect(await refusal(ask)).toMatchObject({ code: 'git_hook_refused', message: expect.stringContaining('Say who told you.') });
   }, 60_000);
@@ -272,8 +293,8 @@ for (const backend of testBackends()) describe(`[${backend}] a refusing pre-comm
       const save = () => put(ctx, slug, 'Second.', revision);
       if (canonical) {
         const error = await refusal(save);
-        expect([error.code, error.message]).toEqual(['git_hook_refused', expect.stringMatching(/I tidied up[\s\S]*git cat-file -p [0-9a-f]{40}/)]);
-        expect(git(root, 'cat-file', '-p', /cat-file -p (\w+)/.exec(error.message)![1]!)).toContain('Added by the hook.');
+        expect([error.code, error.message]).toEqual(['git_hook_refused', expect.stringMatching(/I tidied up[\s\S]*git cat-file -p refs\/gbrain\/hook-kept\/[0-9a-f]{40}/)]);
+        expect(git(root, 'cat-file', '-p', /cat-file -p (\S+)\./.exec(error.message)![1]!)).toContain('Added by the hook.');
       } else { expect(await save()).toMatchObject({ state: 'committed' }); await drain(); }
       expect(readFileSync(file, 'utf8')).toContain(canonical ? 'First.' : 'Second.');
       expect(readFileSync(file, 'utf8')).not.toContain('Added by the hook.');
@@ -286,6 +307,10 @@ for (const backend of testBackends()) describe(`[${backend}] a refusing pre-comm
       const last = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision;
       expect(await put(ctx, slug, 'Fourth.', last)).toMatchObject({ state: 'committed' });
       await drain(); rmSync(fixer);
+      // Whoever wrote the replaced text, the hook or the user in an editor, git never collects it.
+      git(root, 'reflog', 'expire', '--expire=now', '--all'); git(root, 'gc', '-q', '--prune=now');
+      const kept = git(root, 'for-each-ref', '--format=%(refname)', 'refs/gbrain/hook-kept').trim().split('\n').map(ref => git(root, 'cat-file', '-p', ref));
+      for (const text of ['Second.', 'Third.', 'Fourth.']) expect(kept).toContainEqual(expect.stringMatching(new RegExp(`${text}[\\s\\S]*Added by the hook\\.`)));
     }
   }, { databaseUrl, setup }), 180_000);
 

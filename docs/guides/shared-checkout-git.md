@@ -187,13 +187,14 @@ with `git commit`, so every commit hook runs there.
 - **Time:** a `pre-commit` hook gets 60 seconds and a `pre-push` hook 5 minutes.
   One that takes longer counts as a refusal.
 - **On a page write only the hook's verdict counts.** What it stages is not committed. If
-  it rewrites the page's file, gbrain puts the file back and names the hook's version
-  (`git cat-file -p <id>` prints it): in the refusal, or in gbrain's log when the hook
-  agreed.
+  the page's file changes while the hook runs, by the hook or by you in an editor, gbrain
+  puts back the text it is saving and keeps the other version under a Git ref. The refusal
+  names it, or gbrain's log when the hook agreed: `git for-each-ref refs/gbrain/hook-kept`
+  lists them all, and `git cat-file -p <ref>` prints one.
 - **Several push addresses:** the hook is asked about each, and one refusal stops the push.
 
 Only gbrain's own frontmatter check is left out there, and only while the file is
-exactly what `gbrain frontmatter install-hook` wrote: once you add a check to it, it
+exactly what `gbrain frontmatter install-hook` wrote, in this or an earlier version: once you add a check to it, it
 is yours and runs. A checkout gbrain cloned from a URL can have hooks turned off
 (`git config core.hooksPath` prints `/dev/null`); set `core.hooksPath` in it to use
 yours. If `core.hooksPath` names a folder inside the repository, whoever can push

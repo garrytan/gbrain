@@ -1,4 +1,5 @@
 /** The pre-commit script `gbrain frontmatter install-hook` writes: rendering it, and telling it from a hook the user changed. */
+import { createHash } from 'node:crypto';
 
 export const HOOK_BANNER = '# gbrain frontmatter pre-commit hook (v0.22.4+)';
 /** One line per guarded subdirectory (root-relative, trailing slash). No lines = whole repo. */
@@ -90,5 +91,18 @@ export function parseScopes(hook: string): string[] {
     .map((l) => l.slice(SCOPE_MARKER.length));
 }
 
-/** Whether `hook` is, byte for byte, the script this version generates: a check the user added to it makes it the user's. */
-export const isGeneratedFrontmatterHook = (hook: string): boolean => hook.includes(HOOK_BANNER) && hook === renderHookScript(parseScopes(hook));
+/** SHA-256 of the scripts earlier versions wrote, without their scope lines and pathspec. */
+const EARLIER_HOOKS = new Set([
+  '2479d1da66b43d94407190dac075e2679276d6c345bb6ed3f14117a03c90cf7d',
+  'a90d0311ddf8a53fc70687dbc9a92aaf9c7fcfdf8cdf9561e064a88756e47498',
+  '519f7523972591a9a815ab3f40aa6800d1bb99e94012169da1f444e22b36bfd1',
+]);
+
+/** Whether `hook` is, byte for byte, a script gbrain wrote, now or in an earlier version: a check the user added to it makes it the user's. */
+export function isGeneratedFrontmatterHook(hook: string): boolean {
+  if (!hook.includes(HOOK_BANNER)) return false;
+  const scopes = parseScopes(hook);
+  if (hook === renderHookScript(scopes)) return true;
+  const plain = hook.split('\n').filter(line => !line.startsWith(SCOPE_MARKER)).join('\n');
+  return EARLIER_HOOKS.has(createHash('sha256').update(scopes.length ? plain.replace(` -- ${scopes.map(shellQuote).join(' ')}`, () => '') : plain).digest('hex'));
+}

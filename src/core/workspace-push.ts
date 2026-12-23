@@ -916,7 +916,7 @@ export const PUSH_UNATTENDED_ENV = 'GBRAIN_PUSH_UNATTENDED';
 const hookFailure = (root: string, e: OperationError) => ({ code: e.code, reason: e.message,
   suggestion: `${e.suggestion ?? ''} In this workspace that is: gbrain sources push --path ${shellQuote(root)}`.trim(), ...(e.detail !== undefined ? { detail: String(e.detail) } : {}) });
 
-const unattendedRefusal = (root: string, asked: string) => process.env[PUSH_UNATTENDED_ENV] === '1' && asked ? refusedBefore(root, asked) : null;
+const unattended = () => process.env[PUSH_UNATTENDED_ENV] === '1';
 
 /**
  * Step 7 of {@link workspacePush}: the push carries every local commit origin lacks, including ones a script made with
@@ -944,9 +944,7 @@ function pushScannedHead(root: string, branch: string, log: (line: string) => vo
       ...(refusal.detail !== undefined ? { detail: String(refusal.detail) } : {}) };
   }
   try {
-    const held = unattendedRefusal(root, target);
-    if (held) throw held;
-    obeyPrePushSync(root, { remote: 'origin', branch, sha: target, ref: `refs/heads/${branch}`, tip: base });
+    obeyPrePushSync(root, { remote: 'origin', branch, sha: target, ref: `refs/heads/${branch}`, tip: base }, target, unattended());
   } catch (e) {
     return { status: 'push_failed', ...(e instanceof OperationError ? hookFailure(root, e) : { reason: (e as Error).message }) };
   }
@@ -964,7 +962,7 @@ function pushScannedHead(root: string, branch: string, log: (line: string) => vo
 function commitStaged(root: string, message: string): { committed: boolean; failed?: Pick<WorkspacePushResult, 'reason' | 'code' | 'suggestion' | 'detail'> } {
   if (tryGit(root, ['diff', '--cached', '--quiet']) !== null) return { committed: false };
   const tree = tryGit(root, ['write-tree']) ?? '';
-  let refusal = unattendedRefusal(root, tree);
+  let refusal = unattended() && tree ? refusedBefore(root, tree) : null;
   if (!refusal) {
     try {
       commitRecorded(root, message);

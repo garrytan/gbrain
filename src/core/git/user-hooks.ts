@@ -110,16 +110,19 @@ async function run(hook: Hook, dir: string, input: HookInput, signal?: AbortSign
   const out = join(dir, 'said');
   const { error } = await execFileBounded('sh', argv(hook, out, input), { ...options(hook, input), signal, killTree: true });
   signal?.throwIfAborted();
-  return error ? error.killed ? timedOut(hook) : said(out) || error.message : null;
+  return error ? error.killed ? timedOut(hook) : said(out) : null;
 }
 
 function runSync(hook: Hook, dir: string, input: HookInput): string | null {
   const out = join(dir, 'said');
   try { execFileSync('sh', argv(hook, out, input), { ...options(hook, input), stdio: 'ignore' }); return null; }
-  catch (error) { return (error as { code?: string }).code === 'ETIMEDOUT' ? timedOut(hook) : said(out) || (error as Error).message; }
+  catch (error) { return (error as { code?: string }).code === 'ETIMEDOUT' ? timedOut(hook) : said(out); }
 }
 
-/** `files` as they are before a hook runs; `putBack` restores the ones it changed and keeps its version as a git object. */
+/** Refs that keep page text gbrain replaced while a hook ran: the hook may have written it, or the user in an editor. */
+const KEPT_REFS = 'refs/gbrain/hook-kept/';
+
+/** `files` as they are before a hook runs; `putBack` restores the ones changed since, once a ref keeps the other version. */
 function kept(root: string, files: string[], dir: string): { putBack: () => string } {
   const copies = files.flatMap((path, i) => {
     try {
@@ -130,16 +133,18 @@ function kept(root: string, files: string[], dir: string): { putBack: () => stri
   });
   return { putBack: () => copies.flatMap(({ path, copy, mode }) => {
     const rel = relative(root, path);
-    let theirs: string | null = null;
-    try {
-      if (readFileSync(path).equals(readFileSync(copy))) return [];
-      theirs = execFileSync('git', ['-C', root, 'hash-object', '-w', '--no-filters', '--', path], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000, env: gitChildEnv({ ...GIT_ENV }) }).toString().trim();
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return [` It also changed ${rel}, which gbrain left as the hook wrote it.`];
-    }
+    const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000, env: gitChildEnv({ ...GIT_ENV }) }).toString().trim();
+    const left = [` While it ran, ${rel} changed; gbrain left the file as it is now.`];
+    let now: Buffer | null = null, other = '';
+    try { now = readFileSync(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return left; }
+    if (now?.equals(readFileSync(copy))) return [];
+    if (now) try {
+      const blob = git('hash-object', '-w', '--no-filters', '--', path);
+      git('update-ref', other = `${KEPT_REFS}${blob}`, blob);
+    } catch { return left; } // silent-read-ok: a version that can't be kept is not replaced
     const staged = atomicStagingPath(path);
     copyFileSync(copy, staged); chmodSync(staged, mode); renameSync(staged, path);
-    return [` It also changed ${rel}; gbrain put the text it was saving back${theirs ? `, and git cat-file -p ${theirs} shows the hook's version` : ''}.`];
+    return [` While it ran, ${rel} changed; gbrain put the text it was saving back${other ? ` and kept the other version: git cat-file -p ${other}` : ''}.`];
   }).join('') };
 }
 
@@ -189,11 +194,15 @@ export async function obeyPrePush(root: string, push: Push, signal?: AbortSignal
       const words = await run(hook, dir, input, signal);
       if (words !== null) throw noted(hook, push.sha, hookRefusal(root, hook.name, hook.path, words));
     }
+    agreed(hook, push.sha);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-/** {@link obeyPrePush} for the synchronous shared-checkout commands. `asked` is the local commit the push started from, when `push.sha` is a merge built on it. */
-export function obeyPrePushSync(root: string, push: Push, asked = push.sha): void {
+/**
+ * {@link obeyPrePush} for the synchronous shared-checkout commands. `asked` is the local commit the push started from, when
+ * `push.sha` is a merge built on it. With `unattended` a commit the hook already refused stops here without asking it again.
+ */
+export function obeyPrePushSync(root: string, push: Push, asked = push.sha, unattended = false): void {
   const hook = pick(root, listSync(root, 'pre-push'), 'pre-push');
   if (!hook) return;
   const git = (args: string[]) => {
@@ -201,12 +210,15 @@ export function obeyPrePushSync(root: string, push: Push, asked = push.sha): voi
   };
   const [all, fetched] = urlsOf(root, push.remote), from = git(fetched!).trim() || push.remote, listed = lines(git(all!)), urls = listed.length ? listed : [push.remote];
   const tips = urls.map(url => url === from ? push.tip : git(tipAt(root, url, push.ref)).split('\t')[0]!.trim());
+  const inputs = questions(push, urls, tips), held = unattended && inputs.length ? refusedBefore(root, asked) : null;
+  if (held) throw held;
   const dir = scratch();
   try {
-    for (const input of questions(push, urls, tips)) {
+    for (const input of inputs) {
       const words = runSync(hook, dir, input);
       if (words !== null) throw noted(hook, asked, hookRefusal(root, hook.name, hook.path, words));
     }
+    agreed(hook, asked);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -223,6 +235,11 @@ export function commitHookRefusal(root: string, commit: { code: number | null; s
 function noted(hook: Hook, asked: string | undefined, refusal: OperationError): OperationError {
   if (asked) try { writeFileSync(hook.note, `${JSON.stringify({ hook: hook.name, asked, message: refusal.message, suggestion: refusal.suggestion, detail: refusal.detail })}\n`, { mode: 0o600 }); } catch { /* the hook is asked once more */ }
   return refusal;
+}
+
+/** The hook now lets `asked` through, so its earlier refusal says nothing any more. */
+function agreed(hook: Hook, asked: string): void {
+  try { if ((JSON.parse(readFileSync(hook.note, 'utf8')) as { asked?: string }).asked === asked) rmSync(hook.note); } catch { /* no note, or one the next refusal replaces */ }
 }
 
 /** The refusal of `asked` (a commit to push, or a staged tree) by a hook that is still there. Work nobody asked for stops at it instead of asking the hook again. */
