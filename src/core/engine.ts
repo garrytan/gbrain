@@ -3383,7 +3383,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   executeRawDirect<T = Record<string, unknown>>(
     sql: string,
     params?: unknown[],
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; jitOff?: boolean },
   ): Promise<T[]>;
 
   /**

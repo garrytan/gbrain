@@ -3666,7 +3666,7 @@ export class PostgresEngine implements BrainEngine {
   async executeRawDirect<T = Record<string, unknown>>(
     sql: string,
     params?: unknown[],
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; jitOff?: boolean },
   ): Promise<T[]> {
     // #4145 R2-2: observe the signal BEFORE (potentially slow) direct-pool
     // acquisition — a caller whose timeout already fired must not queue for
@@ -3684,6 +3684,7 @@ export class PostgresEngine implements BrainEngine {
     // try/finally, not .finally — see executeRaw (sync throw on pre-aborted signal).
     this.checkoutGauge.acquire('direct');
     try {
+      if (opts?.jitOff && await needsJitOff(conn, inTransaction, opts.signal)) return await runJitOffStatement<T>(conn, inTransaction, sql, params, opts, (c, q, p, o) => this.runUnsafe(c, q, p, o), () => this.checkoutGauge.checkedOut(), cancelSettleMs());
       return await retryReadOnlyAutocommit(conn, c => this.runUnsafe<T>(c, sql, params, opts));
     } finally {
       this.checkoutGauge.release('direct'); maybeInvalidateChunkFtsForRawSql(this, sql);
