@@ -858,30 +858,32 @@ export async function resolveVerifySourceId(engine: BrainEngine, ws: string): Pr
  * on re-render), and names the re-register steps; every consumer (hooks
  * GBRAIN_SOURCE env, verify, status hints, attach, repo persistence) reads
  * manifest.source_id, so the derived id propagates. Returns a sourceId ONLY
- * when it derived one.
+ * when it derived one. `unresolved` means the id may be another workspace's, so
+ * the caller must not write test pages to it.
  */
 async function resolveSourceIdCollision(
   engine: BrainEngine,
   ws: string,
-): Promise<{ sourceId: string | null; check: VerifyCheck | null }> {
+): Promise<{ sourceId: string | null; unresolved: boolean; check: VerifyCheck | null }> {
   const state = readManifest(ws);
-  if (state.state !== 'initialized') return { sourceId: null, check: null };
+  if (state.state !== 'initialized') return { sourceId: null, unresolved: false, check: null };
   const current = state.manifest.source_id;
   const brainDir = join(ws, 'brain');
-  try {
-    const rows = await engine.executeRaw<{ local_path: string | null }>(
-      `SELECT local_path FROM sources WHERE id = $1`,
-      [current],
-    );
+  const otherCheckoutOf = async (id: string): Promise<string | null> => {
+    const rows = await engine.executeRaw<{ local_path: string | null }>(`SELECT local_path FROM sources WHERE id = $1`, [id]);
     const registered = rows[0]?.local_path ?? null;
-    if (rows.length === 0 || registered === null) return { sourceId: null, check: null };
-    if (realpathOrResolve(registered) === realpathOrResolve(brainDir)) {
-      return { sourceId: null, check: null }; // same checkout — no collision
-    }
+    return registered === null || realpathOrResolve(registered) === realpathOrResolve(brainDir) ? null : registered;
+  };
+  try {
+    const registered = await otherCheckoutOf(current);
+    if (registered === null) return { sourceId: null, unresolved: false, check: null }; // no collision
     const derived = deriveWorkspaceSourceId(ws);
+    const derivedTaken = await otherCheckoutOf(derived);
+    if (derivedTaken !== null) throw new Error(`'${current}' belongs to ${registered}, and '${derived}' belongs to ${derivedTaken}`);
     writeManifest(ws, { ...state.manifest, source_id: derived });
     return {
       sourceId: derived,
+      unresolved: false,
       check: {
         id: 'source_id',
         ok: true,
@@ -895,7 +897,15 @@ async function resolveSourceIdCollision(
   } catch (e) {
     return {
       sourceId: null,
-      check: { id: 'source_id', ok: true, warn: true, detail: `source-id collision probe failed: ${(e as Error).message}` },
+      unresolved: true,
+      check: {
+        id: 'source_id',
+        ok: false,
+        detail:
+          `cannot tell whether source '${current}' is this workspace's own, or cannot give it another id: ${(e as Error).message}. ` +
+          `No test page was written. Check \`gbrain sources list\`, set "source_id" in ${join(ws, 'agent.json')} to an id no other folder uses, ` +
+          `and re-run \`gbrain bootstrap verify\`.`,
+      },
     };
   }
 }
@@ -1312,6 +1322,7 @@ export async function verifyWorkspace(
   const engineHealthy = checks.find((c) => c.id === 'doctor_green')?.ok === true;
 
   let sourceRegistered = true;
+  let sourceUnresolved = false;
   if (engineHealthy) {
     // Transient-engine work while we hold the engine (before/independent of
     // host registration): the CX-P1.1 visibility posture and the source-id
@@ -1320,6 +1331,7 @@ export async function verifyWorkspace(
     const collision = await resolveSourceIdCollision(engine, ws);
     if (collision.sourceId !== null) sourceId = collision.sourceId;
     if (collision.check !== null) checks.push(collision.check);
+    sourceUnresolved = collision.unresolved;
     // #4328 — registration probe. Probe writes against an UNREGISTERED source
     // die on their sources FK with a raw constraint error that names nothing a
     // user can act on. Detect the gap up front so the roundtrip/hooks-smoke
@@ -1348,7 +1360,10 @@ export async function verifyWorkspace(
   // diagnosis before the roundtrip's put surfaces the raw dimension error —
   // and so a keyless-passing roundtrip can never certify a brain whose keyed
   // writes all fail.
-  if (engineHealthy && !sourceRegistered) {
+  if (sourceUnresolved) {
+    checks.push(await checkEmbeddingPlane(engine, caps));
+    checks.push({ id: 'roundtrip', ok: false, detail: `skipped — source '${sourceId}' may belong to another workspace (see source_id)` });
+  } else if (engineHealthy && !sourceRegistered) {
     checks.push(await checkEmbeddingPlane(engine, caps));
     // #4328 — a put against the unregistered source would only surface the
     // raw FK constraint text. Name the actual gap + the one-command fix.
@@ -1372,6 +1387,8 @@ export async function verifyWorkspace(
 
   if (opts.skipHooksSmoke) {
     checks.push({ id: 'hooks_smoke', ok: true, detail: 'skipped by caller' });
+  } else if (sourceUnresolved) {
+    checks.push({ id: 'hooks_smoke', ok: true, detail: `skipped — source '${sourceId}' may belong to another workspace (see source_id)` });
   } else if (!sourceRegistered) {
     // #4328 — the smoke binds GBRAIN_SOURCE to the workspace source; against
     // an unregistered id it can only rediscover the roundtrip's finding.
