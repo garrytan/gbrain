@@ -23,6 +23,7 @@ import {
   type BrainstormProfile,
 } from '../core/brainstorm/orchestrator.ts';
 import { loadConfig } from '../core/config.ts';
+import { loadResumeCheckpoint } from '../core/brainstorm/checkpoint.ts';
 import { StructuredAgentError } from '../core/errors.ts';
 import { parseMarkdown, serializeMarkdown } from '../core/markdown.ts';
 import { importFromContent } from '../core/import-file.ts';
@@ -273,6 +274,10 @@ async function runBrainstormCli(
       }
     }
     return;
+  }
+  if (!parsed.question && parsed.resume) {
+    const checkpoint = loadResumeCheckpoint(parsed.resume);
+    if (checkpoint?.profile_label === profile.label) parsed.question = checkpoint.question;
   }
   if (!parsed.question || parsed.question.trim().length === 0) {
     console.error(`gbrain ${profile.label}: question required`);

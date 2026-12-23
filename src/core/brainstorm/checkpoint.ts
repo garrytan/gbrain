@@ -63,6 +63,8 @@ export interface BrainstormCheckpoint {
   completed_crosses: CheckpointCross[];
   failed_crosses: FailedCross[];
   judge_done: boolean;
+  /** Replay the original domain-bank draw through the live, scoped page readers. */
+  far_sample?: { prefixes: string[]; corpus_seed: number };
   /**
    * Slug the caller saved this run's idea page under. Carried across
    * `--resume` so a re-scored run overwrites that page instead of forking a
@@ -125,6 +127,13 @@ export function loadCheckpoint(runId: string): BrainstormCheckpoint | null {
     process.stderr.write(`[brainstorm] checkpoint read failed for ${runId}: ${String(err)}\n`);
     return null;
   }
+}
+
+/** A CLI-supplied id must be a run id before using it as a filename. */
+export function loadResumeCheckpoint(runId: string | undefined): BrainstormCheckpoint | null {
+  if (!runId || !/^[0-9a-f]{16}$/.test(runId)) return null;
+  const checkpoint = loadCheckpoint(runId);
+  return checkpoint?.run_id === runId ? checkpoint : null;
 }
 
 /** Atomic write via .tmp + rename. Best-effort — disk-full doesn't throw. */
