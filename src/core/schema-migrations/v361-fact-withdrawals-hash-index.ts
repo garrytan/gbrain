@@ -21,5 +21,5 @@ export const v361: Migration = {
   idempotent: true,
   transaction: false,
   sql: '',
-  handler: engine => buildIndexesOnlineOrStop(engine, 360, [FACT_WITHDRAWALS_HASH_INDEX, ...WITHDRAWAL_DISCOVERY_INDEXES]),
+  handler: engine => buildIndexesOnlineOrStop(engine, 361, [FACT_WITHDRAWALS_HASH_INDEX, ...WITHDRAWAL_DISCOVERY_INDEXES]),
 };
