@@ -72,6 +72,9 @@ func admin(_ fields: [String: String], timeout: TimeInterval = SendSetup.offWait
     exit(status == 200 ? 0 : 1)
 }
 
+let programPath = Bundle.main.executablePath ?? CommandLine.arguments[0]
+let workerPath = Worker.program(of: programPath)
+
 struct DBState: Encodable {
     let db: String
 }
@@ -79,6 +82,7 @@ struct DBState: Encodable {
 let usage = """
 usage: \(name) serve | init --port <n> [--enable <source>] [--db <path>] | validate-config | check [--db <path>]
        | token add --name <name> --verifier <sha256> [--scope <scope>]... | token remove --name <name>
+       | attachments-setup --token <name> | attachments-setup --off [--token <name>] | self-test
        | send-setup [--off] | contacts-setup [--off] | send-key add --name <name> --public-key-file <path or -> | send-key remove --name <name>
        | send-limits set <limit>=<n>... | send-audit show --redacted [--since <n>d] | register | --version
        | contacts-write on | off | status | key add --name <name> --public-key-file <path or -> | key remove --name <name>
@@ -108,18 +112,64 @@ case "token":
     switch arguments.dropFirst().first {
     case "add":
         guard let verifier = value("--verifier") else { fail("token add needs --verifier <sha256 of the token>", code: 64) }
-        config.tokens.removeAll { $0.name == tokenName }
-        config.tokens.append(TokenEntry(name: tokenName, verifier: verifier.lowercased(), scopes: values("--scope")))
+        let lostAttachments = config.replaceToken(TokenEntry(name: tokenName, verifier: verifier.lowercased(), scopes: values("--scope")))
         save(config)
         print("token \(tokenName) saved")
+        if lostAttachments { print("This is a different token, so attachment reading is off for it. To allow it: \(name) attachments-setup --token \(tokenName)") }
     case "remove":
         guard config.tokens.contains(where: { $0.name == tokenName }) else { fail("no token named \(tokenName)", code: 1) }
         config.tokens.removeAll { $0.name == tokenName }
+        config.stopAttachments(token: tokenName)
         save(config)
         print("token \(tokenName) removed")
     default:
         fail(usage, code: 64)
     }
+
+case "attachments-setup":
+    let tokenName = value("--token")
+    if arguments.contains("--off") {
+        var config = lockedConfig()
+        config.stopAttachments(token: tokenName)
+        save(config)
+        let left = config.attachments?.tokens ?? []
+        print(left.isEmpty ? "Attachment reading is off from the next request on. Reading messages is unchanged."
+            : "Attachment reading is off for \(tokenName ?? "") from the next request on. Still on for: \(left.joined(separator: ", "))")
+        exit(0)
+    }
+    guard let tokenName else { fail("attachments-setup needs --token <the name of a token that reads messages>, or --off", code: 64) }
+    let before = Config.stamp(path: configPath)
+    do {
+        var preview = loadConfig().0
+        try preview.allowAttachments(token: tokenName)
+    } catch {
+        fail("\(error). Nothing was changed.", code: 1)
+    }
+    print("Testing the attachment reader on a made-up picture and a made-up PDF. The first run can take a minute while macOS prepares its text model.")
+    if let problem = SelfTest.run(executable: workerPath) { fail("\(problem). Attachment reading was not turned on.", code: 1) }
+    var config = lockedConfig()
+    guard before != nil, Config.stamp(path: configPath) == before else { fail("The helper's config changed while the test ran, so nothing was changed. Run the command again if you still want it.", code: 1) }
+    do {
+        try config.allowAttachments(token: tokenName)
+    } catch {
+        fail("\(error). Nothing was changed.", code: 1)
+    }
+    save(config)
+    print("The token \(tokenName) can now read the text of an attachment it asks for by id, from the next request on. Nothing is imported. It needs only the Full Disk Access \(HelperIdentity.appName) already uses. To stop: \(name) attachments-setup --off")
+
+case "extract-worker":
+    exit(Worker.main(arguments: Array(arguments.dropFirst()), executable: programPath))
+
+case "check-worker-sandbox":
+    guard arguments.count == 3, let file = UUID(uuidString: arguments[1]), let port = UInt16(arguments[2]) else { fail(usage, code: 64) }
+    let leaks = Worker.confinementLeaks(executable: programPath, file: file, port: port)
+    print(leaks.isEmpty ? "confined" : leaks.joined(separator: ", "))
+    exit(leaks.isEmpty ? 0 : 1)
+
+case "self-test":
+    let problem = SelfTest.run(executable: workerPath)
+    print(problem ?? "self-test ok")
+    exit(problem == nil ? 0 : 1)
 
 case "send-setup":
     let setup = SendSetup(configPath: configPath,
@@ -333,6 +383,7 @@ case "serve":
         Log.line("not serving: \(error)")
         exit(78)
     }
+    AttachmentFile.neverDownloadFromICloud()
     let grants = LiveGrants(path: configPath)
     let send = SendService(store: KeychainSendStateStore(helperPath: Bundle.main.executablePath ?? CommandLine.arguments[0]),
                            switchedOn: { Config.sendSwitchedOn(path: configPath) }, audit: SendAudit(directory: SendAudit.defaultDirectory),
@@ -344,7 +395,7 @@ case "serve":
     let sources: [SourceModule] = [IMessageSource(dbPath: config.dbPath), contacts]
     let writer = ContactsWriter(store: SystemContactsStore(), directory: (configPath as NSString).deletingLastPathComponent, policy: grants.contactsWrite)
     let loopback = RouterSettings(listener: .loopback, liveGrants: grants.current, liveEnabled: grants.enabledSources, sources: sources, version: version,
-                                  send: send, writer: writer)
+                                  send: send, writer: writer, attachments: AttachmentReader(dbPath: config.dbPath, extractor: Extractor(executable: workerPath)))
     let server = Server(host: IPv4.parse("127.0.0.1")!, port: config.port, router: Router(settings: loopback))
     do {
         try server.start()

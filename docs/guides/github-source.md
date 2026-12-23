@@ -84,6 +84,30 @@ Three layers, fastest to cheapest:
    that vanished. Backed by the same mass-delete guard as git sources.
    It is the audit that catches anything the webhook or sweeps missed.
 
+### When an item is deleted on GitHub
+
+Its page leaves the brain; facts saved about it stay. The page's file goes with
+the page, unless it holds text of your own. On a brain without managed writes,
+such a file stays on disk and the sync names it:
+
+`[github] the page of gh/acme-example/app/12.md left the brain. Its file … stays: it holds text that did not come from the sync.`
+
+Delete the file yourself once you no longer need it. If the item comes back,
+the sync leaves the file alone, and `gbrain sync --full` asks you to move or
+delete it first. A normal sync skips an item that hasn't changed since, without
+saying so.
+
+Two limits:
+
+- If the page's text was ever changed with gbrain, for example with `gbrain put`
+  or a timeline entry, the file stays unless it is still exactly what the sync
+  wrote before that. The reason is then `someone changed the text of the page
+  with gbrain, and the file may hold their words`.
+- Notes that a command read from the file into the brain look like the sync's
+  own text, so such a file is still deleted with its page. `gbrain import` does
+  that, and so does `gbrain reindex --markdown --repo`. Copy those notes to a
+  page of your own.
+
 Every page carries `synced_at` and the API `updated_at` in frontmatter, so
 staleness is measurable and the next sweep skips fresh pages.
 
