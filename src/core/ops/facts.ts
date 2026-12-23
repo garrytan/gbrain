@@ -587,6 +587,7 @@ const recall: Operation = {
     const view = redactRetrievalOutput([{ facts: rows.map(r => ({ fact: r.fact, context: r.context, source: r.source })), results: searchResults }], {}).results[0];
     searchResults = view.results;
     const quoted = await quoteRecall(ctx, rows, view.facts, searchResults, delivery, chunkDateHeader); rows = quoted.facts; searchResults = quoted.results;
+    if (quoted.withheld) delete savedWindow?.fields.resume_after;
 
     let packedFacts = rows;
     let packedResults = searchResults;

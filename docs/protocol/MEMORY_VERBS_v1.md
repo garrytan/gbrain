@@ -130,7 +130,8 @@ Retrieve saved facts and (with `query`) budget-packed page snippets.
   (additive, full surface, #13356) measures the window on when each fact was
   saved, returns the oldest page first and echoes `since_by` and `read_at`; a
   full page adds `resume_after: { since, after_fact_id }`, which the caller
-  passes back for the next page. `since` composes with
+  passes back for the next page. It is refused with `max_chars`, `budget_tokens`,
+  `question` or `supersessions`. `since` composes with
   `entity` and `session_id` in the same query, before the per-arm limit. An
   unparseable value is rejected with `invalid_params`.
 - `limit` is a PER-ARM cap (facts and search results each).

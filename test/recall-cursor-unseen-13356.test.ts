@@ -133,6 +133,26 @@ for (const backend of testBackends()) describe(`recall never passes a fact it di
     });
   }, 60_000);
 
+  test('a supersession log that was cut keeps its own position while the plain run moves on', async () => {
+    await withCursor(async () => {
+      const now = await save(ALICE, 'Alice works at Acme Example', 1);
+      for (let i = 0; i < 4; i++) await engine.expireFact(await save(ALICE, `Alice worked at place ${i}`, 2 + i), { supersededBy: now });
+      expect((await recall('--since-last-run', '--supersessions', '--limit', '3', '--json')).texts).toHaveLength(3);
+      expect((await recall('--since-last-run', '--json')).texts).toEqual(['Alice works at Acme Example']);
+      expect((await recall('--since-last-run', '--supersessions', '--limit', '10', '--json')).texts).toHaveLength(4);
+    });
+  }, 60_000);
+
+  test('without --limit, 60 replaced facts are printed at once and not again', async () => {
+    await withCursor(async () => {
+      const now = await save(ALICE, 'Alice works at Acme Example', 1);
+      for (let i = 0; i < 60; i++) await engine.expireFact(await save(ALICE, `Alice worked at place ${i}`, 2 + i), { supersededBy: now });
+      const runs: number[] = [];
+      for (let i = 0; i < 2; i++) runs.push((await recall('--since-last-run', '--supersessions', '--json')).texts.length);
+      expect(runs).toEqual([60, 0]);
+    });
+  }, 60_000);
+
   test('--rollup counts every fact of the window, not the printed page', async () => {
     await withCursor(async () => {
       await saveMany(ALICE, 80, 0);

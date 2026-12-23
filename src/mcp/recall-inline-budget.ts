@@ -131,7 +131,9 @@ function hasExplicitSizingParam(params: Record<string, unknown> | undefined): bo
   return isExplicitParam(params.limit)
     || isExplicitParam(params.budget_tokens)
     || isExplicitParam(params.max_chars)
-    || isExplicitParam(params.return_unit);
+    || isExplicitParam(params.return_unit)
+    // Its resume_after counts every fact of the page as read, so none may be cut.
+    || params.since_by === 'saved';
 }
 
 /**

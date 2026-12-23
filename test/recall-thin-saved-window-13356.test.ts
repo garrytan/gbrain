@@ -32,7 +32,7 @@ import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 const DAY = 86_400_000;
 const ALICE = 'people/alice-example';
 const BOB = 'people/bob-example';
-const auth = { token: 'fixture', clientId: 'client-example', principal: { kind: 'oauth_client', id: 'client-example' },
+const client = { token: 'fixture', clientId: 'client-example', principal: { kind: 'oauth_client', id: 'client-example' },
   scopes: ['read'], surfaceSetBy: 'operator' } as AuthInfo;
 
 for (const backend of testBackends()) describe(`thin-client recall (${backend})`, () => {
@@ -43,6 +43,9 @@ for (const backend of testBackends()) describe(`thin-client recall (${backend})`
   /** Parameters this host does not know: dropped with the server's own warning, as an older gbrain answers. */
   let unknown: string[];
   let sent: Array<Record<string, unknown>>;
+  let auth: AuthInfo;
+  /** Runs after the host answered, before the client reads the answer. */
+  let answered: (() => void) | null;
   const stdout = process.stdout.write.bind(process.stdout), stderr = process.stderr.write.bind(process.stderr);
 
   beforeAll(async () => {
@@ -71,6 +74,7 @@ for (const backend of testBackends()) describe(`thin-client recall (${backend})`
       for (const name of dropped) delete args[name];
       const result = await dispatchToolCall(engine, body.params!.name!, args, { remote: true, transport: 'http', surface, surfaceCeiling: 'full',
         allowedOps: allowedOpNames(operations, surface), auth, sourceId: 'default', config: { engine: backend } });
+      answered?.();
       for (const name of dropped) result.content.push({ type: 'text', text: `warning: unknown parameter "${name}" ignored` });
       return Response.json({ jsonrpc: '2.0', id: body.id, result });
     } });
@@ -81,12 +85,10 @@ for (const backend of testBackends()) describe(`thin-client recall (${backend})`
     else await engine?.disconnect();
   });
   beforeEach(async () => {
-    surface = 'full'; unknown = []; sent = [];
+    surface = 'full'; unknown = []; sent = []; auth = client; answered = null;
     home = mkdtempSync(join(tmpdir(), 'gbrain-recall-thin-saved-'));
     mkdirSync(join(home, '.gbrain'));
-    const base = `http://127.0.0.1:${server.port}`;
-    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres',
-      remote_mcp: { issuer_url: base, mcp_url: `${base}/mcp`, oauth_client_id: 'fixture', oauth_client_secret: 'fixture' } }));
+    connect('fixture');
     if (backend === 'postgres') { await engine.executeRaw('DELETE FROM facts'); await engine.executeRaw('DELETE FROM pages'); }
     else await resetPgliteState(engine as PGLiteEngine);
   });
@@ -96,6 +98,21 @@ for (const backend of testBackends()) describe(`thin-client recall (${backend})`
     rmSync(home, { recursive: true, force: true });
   });
 
+  function connect(clientId: string, replacedAt?: Date): void {
+    const base = `http://127.0.0.1:${server.port}`;
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'postgres',
+      remote_mcp: { issuer_url: base, mcp_url: `${base}/mcp`, oauth_client_id: clientId, oauth_client_secret: 'fixture' } }));
+    if (replacedAt) writeFileSync(join(home, '.gbrain', 'harness-connection.json'), JSON.stringify({ replaced_at: replacedAt.toISOString() }));
+  }
+  const host = async (args: Record<string, unknown>) => JSON.parse((await dispatchToolCall(engine, 'recall', args,
+    { remote: true, transport: 'http', surface: 'full', auth, sourceId: 'default', config: { engine: backend } })).content[0]!.text) as Record<string, unknown> & { facts: Array<{ fact: string }> };
+  /** The host cannot look up where a fact came from, so it withholds the facts it found. */
+  async function withheld<T>(body: () => Promise<T>, times = Infinity): Promise<T> {
+    const real = engine.listFactQuotedPageMatches.bind(engine);
+    let left = times;
+    engine.listFactQuotedPageMatches = (...args) => (left-- > 0 ? Promise.reject(new Error('lookup failed')) : real(...args));
+    try { return await body(); } finally { engine.listFactQuotedPageMatches = real; }
+  }
   async function recall(...args: string[]): Promise<{ texts: string[]; reply: Record<string, unknown>; err: string }> {
     let out = '', err = '';
     await withEnv({ GBRAIN_HOME: home, GBRAIN_SOURCE: undefined }, async () => {
@@ -111,9 +128,9 @@ for (const backend of testBackends()) describe(`thin-client recall (${backend})`
     const reply = JSON.parse(out) as Record<string, unknown> & { facts: Array<{ fact: string }> };
     return { texts: reply.facts.map(f => unquoteFactText(f.fact)), reply, err };
   }
-  async function save(entity: string, fact: string, daysAgo: number | null = null, visibility: 'world' | 'private' = 'world'): Promise<number> {
+  async function save(entity: string, fact: string, daysAgo: number | null = null, visibility: 'world' | 'private' = 'world', source_id = 'default'): Promise<number> {
     const { id } = await engine.insertFact({ fact, kind: 'fact', source: 'unit', entity_slug: entity, visibility,
-      ...(daysAgo === null ? {} : { valid_from: new Date(Date.now() - daysAgo * DAY) }) }, { source_id: 'default' });
+      ...(daysAgo === null ? {} : { valid_from: new Date(Date.now() - daysAgo * DAY) }) }, { source_id });
     return id;
   }
 
@@ -187,6 +204,82 @@ for (const backend of testBackends()) describe(`thin-client recall (${backend})`
     expect((await recall('--since-last-run')).texts).toEqual([]);
   }, 60_000);
 
+  test('without --limit, an older host with 60 new facts shows them once', async () => {
+    unknown = ['since_by', 'after_fact_id'];
+    await recall('--since-last-run');
+    for (let i = 0; i < 60; i++) await save(ALICE, `alice note ${i}`);
+    const runs: number[] = [];
+    for (let i = 0; i < 2; i++) runs.push((await recall('--since-last-run')).texts.length);
+    expect(runs).toEqual([60, 0]);
+  }, 60_000);
+
+  test('a supersession log narrowed by --grep keeps its position when the host cut the page', async () => {
+    await recall('--since-last-run');
+    const now = await save(ALICE, 'Alice works at Acme Example');
+    for (let i = 0; i < 4; i++) await engine.expireFact(await save(ALICE, `Alice worked at place ${i}`), { supersededBy: now });
+    await engine.executeRaw(`UPDATE facts SET expired_at = now() + id * interval '1 millisecond' WHERE expired_at IS NOT NULL`);
+    const grep = ['--since-last-run', '--supersessions', '--grep', 'place 0'];
+    expect((await recall(...grep, '--limit', '3')).texts).toEqual([]);
+    expect((await recall(...grep, '--limit', '10')).texts).toEqual(['Alice worked at place 0']);
+  }, 60_000);
+
+  test('facts the host withheld are asked for again', async () => {
+    await recall('--since-last-run');
+    for (let i = 0; i < 3; i++) await save(ALICE, `alice note ${i}`);
+    const reply = await withheld(() => host({ since: new Date(Date.now() - DAY).toISOString(), since_by: 'saved', limit: 2 }));
+    expect(reply).toMatchObject({ facts: [], since_by: 'saved', facts_degraded: { reason: 'saved_facts_withheld' } });
+    expect(reply).not.toHaveProperty('resume_after');
+    const run = await withheld(() => recall('--since-last-run', '--rollup', '--limit', '2'));
+    expect(run.texts).toEqual([]);
+    expect(run.reply.top_entities_counted).toBe(0);
+    // A bare name asks by entity and then by text; whichever answer was withheld, the position stays.
+    await save(BOB, 'people/alice-example met Bob');
+    for (const name of [ALICE, 'alice']) expect((await withheld(() => recall(name, '--since-last-run'), 1)).texts).toEqual([]);
+    expect((await recall('--since-last-run')).texts).toHaveLength(4);
+    expect((await recall(ALICE, '--since-last-run')).texts).toHaveLength(3);
+    expect((await recall('alice', '--since-last-run')).texts).toHaveLength(4);
+  }, 60_000);
+
+  test('a name two sources use for different people shows neither, and keeps its position', async () => {
+    await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('team', 'team') ON CONFLICT DO NOTHING`);
+    auth = { ...client, sourceId: 'default', allowedSources: ['default', 'team'], hasSourceGrant: true } as AuthInfo;
+    await recall('--since-last-run');
+    await save(ALICE, 'people/alice-example prefers mornings');
+    await save(ALICE, 'people/alice-example works at Widget Labs', null, 'world', 'team');
+    const run = await recall(ALICE, '--since-last-run');
+    expect(run.texts).toEqual([]);
+    expect(run.reply.ambiguous_entity).toBeDefined();
+    expect((await recall('--since-last-run')).texts).toHaveLength(2);
+    expect((await recall(ALICE, '--source', 'default', '--since-last-run')).texts).toEqual(['people/alice-example prefers mornings']);
+  }, 60_000);
+
+  test('a run that began before the connection was replaced leaves the new connection\'s position alone', async () => {
+    await recall('--since-last-run');
+    for (let i = 0; i < 5; i++) await save(ALICE, `alice note ${i}`);
+    await Bun.sleep(5);
+    answered = () => { answered = null; connect('fixture-2', new Date()); };
+    expect((await recall('--since-last-run', '--limit', '3')).err).toContain('connection changed');
+    expect((await recall('--since-last-run')).texts).toHaveLength(5);
+  }, 60_000);
+
+  test('a client whose clock is behind the host still pages through, once', async () => {
+    await recall('--since-last-run');
+    for (let i = 0; i < 5; i++) await save(ALICE, `alice note ${i}`);
+    await engine.executeRaw(`UPDATE facts SET created_at = now() + interval '5 minutes' + id * interval '1 millisecond'`);
+    const pages: number[] = [];
+    for (let i = 0; i < 3; i++) pages.push((await recall('--since-last-run', '--limit', '2')).texts.length);
+    expect(pages).toEqual([2, 2, 1]);
+    // The short page has no resume point, so it may be printed again until this clock catches up; the full pages are not.
+    expect((await recall('--since-last-run')).texts).toHaveLength(1);
+  }, 60_000);
+
+  test('a save-time page reaches an agent whole, also when it is long', async () => {
+    for (let i = 0; i < 40; i++) await save(ALICE, `alice note ${i} ${'details '.repeat(90)}`);
+    const reply = await host({ since: new Date(Date.now() - DAY).toISOString(), since_by: 'saved' });
+    expect(reply.facts).toHaveLength(40);
+    expect(reply.facts.every(f => f.fact.length > 700)).toBe(true);
+  }, 60_000);
+
   test('a parameter the CLI added is dropped when the host refuses it; one the user typed is not', async () => {
     for (const code of ['invalid_params', 'param_not_on_surface']) {
       const asked: Array<Record<string, unknown>> = [];
@@ -203,34 +296,35 @@ for (const backend of testBackends()) describe(`thin-client recall (${backend})`
     }
   });
 
-  test('a page a remote caller cannot read never changes what the save-time window returns for a name', async () => {
+  test('a page a remote caller cannot read never changes what recall returns for a name', async () => {
     const page = (slug: string, title: string, type: string) => engine.transaction(tx => withCoordinatedWrite(tx, ['default'],
       () => tx.putPage(slug, { type, title, compiled_truth: `# ${title}`, frontmatter: { visibility: 'private' } }, { sourceId: 'default' }), TEST_WRITE_ATTRIBUTION));
     await save('handbook-md', 'handbook.md is printed yearly');
     await save('field-guide-md', 'field-guide.md is printed monthly');
+    await save('harbor-north', 'Harbor North opened a second office');
+    const since = new Date(Date.now() - DAY).toISOString();
     const read = async () => {
-      const found: unknown[] = [];
-      for (const entity of ['handbook.md', 'field-guide.md']) {
-        const { content } = await dispatchToolCall(engine, 'recall', { entity, since: new Date(Date.now() - DAY).toISOString(), since_by: 'saved' },
-          { remote: true, transport: 'http', surface: 'full', auth, sourceId: 'default', config: { engine: backend } });
-        const reply = JSON.parse(content[0]!.text) as { facts: Array<{ fact: string }> };
-        found.push(reply.facts.map(f => unquoteFactText(f.fact)));
+      const found: Record<string, unknown[]> = {};
+      for (const entity of ['handbook.md', 'field-guide.md', 'companies/harbor']) {
+        found[entity] = [];
+        for (const window of [{ since, since_by: 'saved' }, { since, include_undated: true }, {}]) found[entity].push((await host({ entity, ...window })).facts.map(f => unquoteFactText(f.fact)));
       }
       return found;
     };
     const before = await read();
-    expect(before).toEqual([['handbook.md is printed yearly'], ['field-guide.md is printed monthly']]);
+    const each = (...texts: string[]) => [texts, texts, texts];
+    expect(before).toEqual({ 'handbook.md': each('handbook.md is printed yearly'), 'field-guide.md': each('field-guide.md is printed monthly'),
+      'companies/harbor': each() });
     await page('handbook', 'Handbook', 'note');
     await page('projects/field-guide', 'Field Guide', 'project');
+    await page('companies/harbor', 'Harbor North', 'company');
     expect(await read()).toEqual(before);
   }, 60_000);
 
   test('the host refuses a save-time window it cannot apply', async () => {
-    const host = async (args: Record<string, unknown>) => JSON.parse((await dispatchToolCall(engine, 'recall', args,
-      { remote: true, transport: 'http', surface: 'full', auth, sourceId: 'default', config: { engine: backend } })).content[0]!.text) as Record<string, unknown>;
     const since = new Date(Date.now() - DAY).toISOString();
     for (const args of [{ since_by: 'saved' }, { since, after_fact_id: 3 }, { since, since_by: 'saved', after_fact_id: -1 },
-      { since, since_by: 'saved', supersessions: true }, { since, since_by: 'saved', question: 'who moved?' }, { since, since_by: 'filed' }]) {
+      { since, since_by: 'saved', max_chars: 900 }, { since, since_by: 'saved', budget_tokens: 200 }, { since, since_by: 'saved', supersessions: true }, { since, since_by: 'saved', question: 'who moved?' }, { since, since_by: 'filed' }]) {
       expect({ args, code: (await host(args)).code }).toEqual({ args, code: 'invalid_params' });
     }
     expect((await host({ since, since_by: 'event' })).facts).toEqual([]);

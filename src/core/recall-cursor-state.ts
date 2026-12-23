@@ -105,7 +105,8 @@ function cursorPath(sourceId: string, variant: CursorVariant, connKey?: string |
  * Read the cursor for a (source, variant). Returns null on:
  *  - missing file (first run)
  *  - corrupt JSON / unexpected shape
- *  - timestamp parses but lands in the future (clock-skew sanity check)
+ *  - timestamp parses but lands in the future (clock-skew sanity check). A paged position is a stored fact's save time
+ *    on the brain host's clock, so it may be ahead of this one
  * Each null-return path emits a stderr warn (except missing-file, which is
  * the normal first-run case).
  */
@@ -149,8 +150,7 @@ export function readCursor(sourceId: string, variant: CursorVariant = 'briefing'
     process.stderr.write(`[recall] cursor timestamp unparseable at ${path}; falling back to default window\n`);
     return null;
   }
-  const now = Date.now();
-  if (ms > now + 60_000) {
+  if (ms > Date.now() + 60_000 && !pagedPoint(rec, ms)) {
     process.stderr.write(`[recall] cursor timestamp is in the future at ${path}; falling back to default window\n`);
     return null;
   }
@@ -175,10 +175,15 @@ export function readRecallCursor(sourceId: string, variant: CursorVariant = 'bri
   } catch {
     return { since, resumeAfter: null };
   }
+  return { since, resumeAfter: pagedPoint(rec, since.getTime()) };
+}
+
+/** The record's keyset when it is well formed and names the millisecond of its last_run_iso, else null. */
+function pagedPoint(rec: Partial<CursorRecord>, lastRunMs: number): RecallResumePoint | null {
   const { after_created_at: createdAt, after_id: id } = rec;
   const trusted = typeof createdAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(createdAt)
-    && Date.parse(createdAt) === since.getTime() && Number.isSafeInteger(id) && id! >= 0;
-  return { since, resumeAfter: trusted ? { createdAt, id: id! } : null };
+    && Date.parse(createdAt) === lastRunMs && Number.isSafeInteger(id) && id! >= 0;
+  return trusted ? { createdAt, id: id! } : null;
 }
 
 /**
@@ -211,13 +216,13 @@ export function writeCursor(
   sourceId: string,
   t: Date,
   variant: CursorVariant = 'briefing',
-  opts?: { pinned?: boolean },
+  opts?: CursorWriteOpts,
 ): void {
   writeRecord(sourceId, variant, {
     schema_version: 1,
     last_run_iso: t.toISOString(),
     ...(opts?.pinned ? { pinned: true as const } : {}),
-  });
+  }, opts?.startedAt ?? t);
 }
 
 /**
@@ -229,7 +234,7 @@ export function writePagedCursor(
   sourceId: string,
   variant: CursorVariant,
   resumeAfter: RecallResumePoint,
-  opts?: { pinned?: boolean },
+  opts?: CursorWriteOpts,
 ): void {
   writeRecord(sourceId, variant, {
     schema_version: 1,
@@ -237,15 +242,20 @@ export function writePagedCursor(
     after_created_at: resumeAfter.createdAt,
     after_id: resumeAfter.id,
     ...(opts?.pinned ? { pinned: true as const } : {}),
-  });
+  }, opts?.startedAt ?? null);
 }
 
-function writeRecord(sourceId: string, variant: CursorVariant, rec: CursorRecord): void {
+interface CursorWriteOpts {
+  pinned?: boolean;
+  /** When the writing run started, on this machine's clock: a run from before the connection was replaced writes nothing. */
+  startedAt?: Date;
+}
+
+function writeRecord(sourceId: string, variant: CursorVariant, rec: CursorRecord, startedAt: Date | null): void {
   const connKey = activeRemoteConnectionKey();
-  if (connKey && rec.after_created_at === undefined) {
+  if (connKey && startedAt) {
     const replacedAtMs = activeConnectionReplacedAtMs();
-    const recMs = Date.parse(rec.last_run_iso);
-    if (replacedAtMs !== null && Number.isFinite(recMs) && recMs < replacedAtMs) {
+    if (replacedAtMs !== null && startedAt.getTime() < replacedAtMs) {
       process.stderr.write('[recall] active remote connection changed mid-run; skipping stale cursor write\n');
       return;
     }

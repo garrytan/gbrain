@@ -3,7 +3,7 @@
 <!-- behavior-change: recall_since_last_run_unseen_13356 -->
 
 ### Fixed
-- `gbrain recall --since-last-run --supersessions`, the briefing skill's first command, prints replaced facts only but marked every new fact as shown, so the briefing's next command found nothing new. The replaced-facts log now keeps a position of its own.
+- `gbrain recall --since-last-run --supersessions`, the briefing skill's first command, prints replaced facts only but marked every new fact as shown, so the briefing's next command found nothing new. The replaced-facts log now keeps a position of its own, and shows up to 100 entries unless you pass `--limit`.
 - `gbrain recall <entity> --since-last-run`, and the same with `--grep` or `--session`, no longer marks everyone else's new facts as shown.
 - On a thin client, `--since-last-run` and `--watch` now show a fact saved since the last run about an earlier day, and page through more facts than `--limit` instead of skipping the rest. The brain host needs this version too; with an older host the client says what it cannot show.
 - `--rollup` counts every fact in the window instead of only the printed ones, or says how many facts it counted.

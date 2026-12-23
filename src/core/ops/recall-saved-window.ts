@@ -26,6 +26,9 @@ export function savedWindowStart(p: Record<string, unknown>, since: Date | null,
   if (!since || question !== null || p.supersessions === true) {
     throw refuse('since_by "saved" needs since, and does not combine with question or supersessions.', 'Pass since, or drop since_by.');
   }
+  if (p.max_chars !== undefined || p.budget_tokens !== undefined) {
+    throw refuse('since_by "saved" does not combine with max_chars or budget_tokens: they would cut facts that the next page then skips.', 'Pass a smaller limit instead.');
+  }
   if (after !== undefined && after !== null && (!Number.isSafeInteger(after) || (after as number) < 0)) {
     throw refuse('after_fact_id must be a fact id.', 'Pass resume_after.after_fact_id of the previous page unchanged.');
   }

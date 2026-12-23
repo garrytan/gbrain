@@ -41,7 +41,7 @@ import { resolveEntitySlug } from '../core/entities/resolve.ts';
 import { isThinClient } from '../core/config.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
 import { RemoteMcpError } from '../core/remote-mcp-error.ts';
-import { activeRemoteConnectionKey, writeCursor, writePagedCursor, type RecallCursor, type RecallResumePoint } from '../core/recall-cursor-state.ts';
+import { activeRemoteConnectionKey, type RecallCursor } from '../core/recall-cursor-state.ts';
 import { resolveSourceId, resolveSourceIdEngineFree, SourceTargetError } from '../core/source-resolver.ts';
 import { usageError } from '../cli/cli-error.ts';
 import { helpFlagRequested } from '../cli/subcommands.ts';
@@ -57,7 +57,10 @@ import {
   resolveRecallSourceScope,
   type RecallLocalHelpers,
 } from './recall-local-federated.ts';
-import { askWithoutRefusedParams, readViewCursor, recallViewKey, restOfCursorWindow, wholeLocalWindow, type NextRecallPage } from './recall-window.ts';
+import {
+  advanceCursor, askWithoutRefusedParams, defaultCursorStart, keepCursor, LEGACY_HOST_WINDOW, readViewCursor, recallViewKey, remotePageEnd,
+  restOfCursorWindow, savedParams, wallClockCursor, wholeLocalWindow, type NextRecallPage, type RecallPageEnd, type RemoteRecallReply,
+} from './recall-window.ts';
 import type { EntityCandidate } from '../core/facts/question-recall.ts';
 import { resumeAfterPage } from '../core/facts/saved-page.ts';
 
@@ -94,6 +97,8 @@ export interface ParsedFlags {
   json: boolean;
   source: string;
   limit: number;
+  /** A --limit was typed: `limit` is not the default. */
+  limitTyped?: boolean;
   // MEMORY_VERBS v1 [c4]: recall's verb params, routed through the recall OP
   // (this hand-rolled CLI otherwise ignores unknown flags silently).
   query: string | null;
@@ -114,7 +119,6 @@ const WATCH_MAX = 3600;
 const WATCH_DEFAULT = 60;
 const WATCH_THIN_CLIENT_WARN_THRESHOLD = 30;
 const WATCH_MAX_CONSECUTIVE_FAILURES = 5;
-const DEFAULT_FALLBACK_HOURS = 24;
 
 export function parseFlags(args: string[]): ParsedFlags {
   const out: ParsedFlags = {
@@ -218,7 +222,7 @@ export function parseFlags(args: string[]): ParsedFlags {
           fix: { argv, consent: [], actor: 'agent', why: 'The same recall with a valid --limit.', requires_exclusive: false },
         });
       }
-      out.limit = Number(raw); continue;
+      out.limit = Number(raw); out.limitTyped = true; continue;
     }
     if (a === '--query') { out.query = args[++i] ?? null; continue; }
     if (a === '--question') { out.question = args[++i] ?? null; continue; }
@@ -817,6 +821,8 @@ async function runRecallOnce(
   // #6945: a cursor read pages (oldest first, by keyset). --supersessions, and a host from before `since_by`, keep the
   // newest-N window.
   const pageable = cursor !== null && !thinClient && !enforced && !flags.supersessions;
+  // A window that cannot page shows as much as recall can, so the default --limit never holds a position in place.
+  if (cursor && flags.supersessions && !flags.limitTyped) flags = { ...flags, limit: MAX_SEARCH_LIMIT };
 
   let rows: FactRow[];
   let page: RecallPageEnd = { resumeAfter: null };
@@ -843,7 +849,8 @@ async function runRecallOnce(
     if (readSince) params.since = readSince.toISOString();
     if (readSince && (flags.today || flags.sinceLastRun)) params.include_undated = true;
     if (cursor && !flags.supersessions) Object.assign(params, savedParams(cursor));
-    if (flags.grep) params.grep = flags.grep;
+    // The host applies grep to a supersession page after cutting it; the filter below does, and sees that the page was full.
+    if (flags.grep && !flags.supersessions) params.grep = flags.grep;
     if (flags.pending) params.include_pending = true;
     // #5535: send source_id whenever the selector was explicit — including
     // an explicit 'default'. Omitting it let the remote server apply ITS
@@ -851,7 +858,15 @@ async function runRecallOnce(
     // explicit `--source default` silently queried a different source.
     if (sourceId !== 'default' || flags.sourceExplicit) params.source_id = sourceId;
 
-    let unpacked = await fetchRecall<RemoteRecallReply>(params);
+    const askWindow = async (p: Record<string, unknown>): Promise<RemoteRecallReply> => {
+      const reply = await fetchRecall<RemoteRecallReply>(p);
+      const cutByOlderHost = p.since_by && reply.since_by !== 'saved' && reply.facts.length >= flags.limit;
+      if (!cutByOlderHost || flags.limitTyped || flags.limit >= MAX_SEARCH_LIMIT) return reply;
+      flags = { ...flags, limit: MAX_SEARCH_LIMIT };
+      return fetchRecall<RemoteRecallReply>({ ...p, limit: MAX_SEARCH_LIMIT });
+    };
+    let asked = params;
+    let unpacked = await askWindow(asked);
     rows = unpacked.facts.map(remoteFactToRow);
     if (todayFilter) rows = todayFilter(rows);
     pendingCount = unpacked.pending_consolidation_count;
@@ -860,27 +875,26 @@ async function runRecallOnce(
     // fetchRowsLocal). A bare positional that matched no facts by entity is
     // retried as a fact-text grep so a literal word from fact text still
     // recalls over the wire.
-    if (entityTextFallbackApplies(flags, rows.length)) {
+    if (!unpacked.ambiguous_entity && !remotePageEnd(unpacked).withheld && entityTextFallbackApplies(flags, rows.length)) {
       const fbParams: Record<string, unknown> = { ...params, grep: flags.entity!.toLowerCase() };
       delete fbParams.entity;
-      const fb = await fetchRecall<RemoteRecallReply>(fbParams);
+      const fb = await askWindow(fbParams);
       const fbRows = todayFilter ? todayFilter(fb.facts.map(remoteFactToRow)) : fb.facts.map(remoteFactToRow);
-      if (fbRows.length > 0) {
-        noteEntityTextFallback(flags.entity!, fbRows.length);
+      if (fbRows.length > 0 || remotePageEnd(fb).withheld) {
+        if (fbRows.length > 0) noteEntityTextFallback(flags.entity!, fbRows.length);
         rows = fbRows;
         unpacked = fb;
-        params.grep = fbParams.grep;
-        delete params.entity;
+        asked = fbParams;
         pendingCount = fb.pending_consolidation_count ?? pendingCount;
       }
     }
     if (todayFilter) rows = rows.slice(0, flags.limit);
     ambiguous.candidates = unpacked.ambiguous_entity?.candidates ?? null;
     page = remotePageEnd(unpacked);
-    if (params.since_by && unpacked.since_by !== 'saved') process.stderr.write(LEGACY_HOST_WINDOW);
+    if (asked.since_by && unpacked.since_by !== 'saved') process.stderr.write(LEGACY_HOST_WINDOW);
     if (page.resumeAfter) nextPage = async after => {
-      const more = await fetchRecall<RemoteRecallReply>({ ...params, ...savedParams({ since: new Date(after.createdAt), resumeAfter: after }), limit: MAX_SEARCH_LIMIT });
-      return { rows: more.facts.map(remoteFactToRow), resumeAfter: remotePageEnd(more).resumeAfter };
+      const more = await fetchRecall<RemoteRecallReply>({ ...asked, ...savedParams({ since: new Date(after.createdAt), resumeAfter: after }), limit: MAX_SEARCH_LIMIT });
+      return { rows: more.facts.map(remoteFactToRow), ...remotePageEnd(more) };
     };
   } else {
     const localHelpers: RecallLocalHelpers = {
@@ -926,11 +940,12 @@ async function runRecallOnce(
   const windowFull = page.resumeAfter !== null || rows.length >= clampSearchLimit(flags.limit, 50);
   if (flags.grep && flags.supersessions) {
     const g = flags.grep;
-    rows = rows.filter(r => r.fact.toLowerCase().includes(g));
+    const { unquoteFactText } = await import('../core/search/transcript-quote.ts');
+    rows = rows.filter(r => unquoteFactText(r.fact).toLowerCase().includes(g));
   }
 
   // --rollup counts the window; `counted` stays null when only the printed facts could be.
-  let counted: FactRow[] | null = windowFull ? null : rows;
+  let counted: FactRow[] | null = windowFull || page.withheld ? null : rows;
   if (flags.rollup && windowFull) {
     const rest = nextPage && page.resumeAfter ? await restOfCursorWindow(page.resumeAfter, nextPage) : null;
     counted = rest ? [...rows, ...rest] : wholeWindow ? await wholeWindow() : null;
@@ -968,49 +983,12 @@ async function runRecallOnce(
     }
   }
 
-  if (ambiguousEntity) return cursor ?? wallClockCursor(tStart);
+  const write = { pinned: pinnedCursorWrite, startedAt: tStart };
+  if (ambiguousEntity) return cursor ? keepCursor(cursorKey, cursorVariant, cursor, write) : wallClockCursor(tStart);
   await markRecallMiss(flags, rows.length);
   if (windowFull && flags.limit > MAX_SEARCH_LIMIT) process.stderr.write(`[recall] recall shows at most ${MAX_SEARCH_LIMIT} facts a run; --limit ${flags.limit} was cut to that.\n`);
-  return cursor ? advanceCursor(cursorKey, cursorVariant, cursor, { ...page, shown: rows.length, full: windowFull }, flags.limit, tStart, pinnedCursorWrite) : wallClockCursor(tStart);
+  return cursor ? advanceCursor(cursorKey, cursorVariant, cursor, { ...page, shown: rows.length, full: windowFull }, flags.limit, write) : wallClockCursor(tStart);
 }
-
-interface RemoteRecallReply {
-  facts: Array<Record<string, unknown>>;
-  total: number;
-  pending_consolidation_count?: number;
-  since_by?: string;
-  read_at?: string;
-  resume_after?: { since: string; after_fact_id: number };
-  ambiguous_entity?: { candidates: EntityCandidate[] };
-  facts_degraded?: { reason?: string };
-}
-
-/** Where a cursor read ended: the row the next page starts after (a full page), or why the position may not move to now. */
-interface RecallPageEnd {
-  resumeAfter: RecallResumePoint | null;
-  /** The host's clock when it read; a client clock ahead of it must not pass what the host saves meanwhile. */
-  readAt?: Date;
-  /** The host found facts and withheld them (their source lookup failed). */
-  withheld?: boolean;
-}
-
-function remotePageEnd(reply: RemoteRecallReply): RecallPageEnd {
-  const at = reply.resume_after;
-  const readAt = reply.read_at ? new Date(reply.read_at) : undefined;
-  return {
-    resumeAfter: at ? { createdAt: at.since, id: at.after_fact_id } : null,
-    ...(readAt && Number.isFinite(readAt.getTime()) ? { readAt } : {}),
-    ...(reply.facts_degraded?.reason === 'saved_facts_withheld' ? { withheld: true } : {}),
-  };
-}
-
-/** The host's save-time window from a cursor: the local keyset read's start. */
-function savedParams(cursor: RecallCursor): Record<string, unknown> {
-  return { since_by: 'saved', since: cursor.resumeAfter?.createdAt ?? cursor.since.toISOString(), ...(cursor.resumeAfter ? { after_fact_id: cursor.resumeAfter.id } : {}) };
-}
-
-const LEGACY_HOST_WINDOW = '[recall] this brain host reads --since-last-run by the day a fact is about, so a fact saved since the last run about an earlier day is not shown. '
-  + 'To see those too, upgrade the brain host (gbrain upgrade, on the host).\n';
 
 /**
  * #7177: a recall that looked something up (an entity or text, --grep,
@@ -1027,52 +1005,6 @@ function recallMissed(flags: ParsedFlags, matched: number): boolean {
 
 async function markRecallMiss(flags: ParsedFlags, matched: number): Promise<void> {
   if (recallMissed(flags, matched)) (await import('../cli/no-results.ts')).markNoResults('recall');
-}
-
-function wallClockCursor(since: Date): RecallCursor {
-  return { since, resumeAfter: null };
-}
-
-function defaultCursorStart(): Date {
-  return new Date(Date.now() - DEFAULT_FALLBACK_HOURS * 60 * 60 * 1000);
-}
-
-/**
- * Move the --since-last-run cursor past what this run showed, and no further. A full page resumes strictly after the
- * newest fact it delivered. A full newest-N window (--supersessions, an older host) has unseen rows behind it: the
- * cursor stays where a larger --limit can still show them, and moves, with a warning, only at the cap, where none can.
- * A run with room to spare is caught up and records tStart.
- */
-function advanceCursor(
-  key: string,
-  variant: 'briefing' | 'watch',
-  cursor: RecallCursor,
-  end: RecallPageEnd & { shown: number; full: boolean },
-  limit: number,
-  tStart: Date,
-  pinned = false,
-): RecallCursor {
-  const writeOpts = pinned ? { pinned: true } : undefined;
-  if (end.withheld) {
-    process.stderr.write('[recall] the brain host found new facts but could not check where they came from, so it withheld them; the next run asks for them again.\n');
-    return cursor;
-  }
-  if (end.resumeAfter) {
-    writePagedCursor(key, variant, end.resumeAfter, writeOpts);
-    process.stderr.write(`[recall] ${end.shown} facts filled the --limit window; the next run continues after them.\n`);
-    return { since: new Date(Date.parse(end.resumeAfter.createdAt)), resumeAfter: end.resumeAfter };
-  }
-  if (end.full && limit < MAX_SEARCH_LIMIT) {
-    process.stderr.write(`[recall] ${end.shown} facts filled the --limit window and older ones since the last run may not be shown, so the next run starts from the same point. `
-      + `Re-run with a larger --limit (at most ${MAX_SEARCH_LIMIT}).\n`);
-    return cursor;
-  }
-  if (end.full) {
-    process.stderr.write(`[recall] ${end.shown} facts filled the largest window recall can show; older facts since the last run (${cursor.since.toISOString()}) may not be shown, and the next run starts after this one.\n`);
-  }
-  const caughtUp = end.readAt && end.readAt < tStart ? end.readAt : tStart;
-  writeCursor(key, caughtUp, variant, writeOpts);
-  return wallClockCursor(caughtUp);
 }
 
 /** #4828: every entity_slug this entity's facts may be saved under (siblings, title subject, bare basename). */
