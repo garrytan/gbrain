@@ -206,14 +206,17 @@ import { constants as osConstants, homedir, tmpdir, userInfo } from 'os';
 import { dirname, isAbsolute, join, resolve } from 'path';
 import {
   CWD_DOTENV_FILES,
+  bunMergedCwdDotenv,
   cwdDotenvAssignsKey,
+  loadCwdDotenv,
   parseCwdDotenv,
   quarantineCwdDotenv,
   type DotenvAssignment,
 } from './env-trust.ts';
 import { loadGbrainEnvFile } from './gbrain-env-file.ts';
-import { configDir } from './config.ts';
+import { configDir, effectiveEnvDatabaseUrl } from './config.ts';
 import { bunSpawn } from './spawn.ts';
+import { missingBunStartFlags } from './bun-start-flags.ts';
 import { noteJsonDocumentDelegated } from './json-document-delegation.ts';
 
 /**
@@ -320,7 +323,7 @@ function selfArgv(originalCwd: string): string[] | null {
   const userArgs = process.argv.slice(2);
   if (!isScriptRuntime()) return userArgs;
   if (!entry || entry.startsWith('-')) return null;
-  return [...resolveRuntimePaths(process.execArgv, originalCwd), entry, ...userArgs];
+  return [...resolveRuntimePaths(process.execArgv, originalCwd), ...missingBunStartFlags(process.execArgv), entry, ...userArgs];
 }
 
 /** Bun runtime flags whose value is a filesystem path (or, for the preload family, a path OR a package specifier). */
@@ -420,8 +423,16 @@ function cwdIsOwnCheckout(startupCwd: string): boolean {
   }
 }
 
+/** A `--config` naming a file replaces the cwd's bunfig.toml; an empty one (Bun's Windows launcher) does not. */
+function configFlagGiven(execArgv: readonly string[]): boolean {
+  const last = execArgv.findLastIndex((a) => a === '-c' || a === '--config' || a.startsWith('--config='));
+  if (last === -1) return false;
+  const flag = execArgv[last]!;
+  return flag.includes('=') ? flag !== '--config=' : last + 1 < execArgv.length;
+}
+
 function warnScriptModeBunfig(startupCwd: string): void {
-  if (!isScriptRuntime()) return;
+  if (!isScriptRuntime() || configFlagGiven(process.execArgv)) return;
   if (!bunfigDeclaresTopLevelPreload(startupCwd)) return;
   if (cwdIsOwnCheckout(startupCwd)) return;
   console.error(SCRIPT_MODE_BUNFIG_WARNING);
@@ -557,6 +568,9 @@ export const GUARDRAILS_ASSIGNED_BY_CWD_DOTENV =
   "project's .env, or run gbrain from a directory that does not assign it. Your own setting " +
   'belongs in your shell environment or in ~/.gbrain/.env (never in a project .env).';
 
+/** `bun --env-file=<file> src/cli.ts`: the person named the file to load, and Bun read that one instead of the cwd's. */
+const envFileAsked = (execArgv: readonly string[]): boolean => execArgv.some((a) => a === '--env-file' || a.startsWith('--env-file='));
+
 export async function runCliPreflight(): Promise<void> {
   const startupCwd = process.cwd();
   const hop = verifiedHop(startupCwd);
@@ -577,12 +591,24 @@ export async function runCliPreflight(): Promise<void> {
   const cwd = process.cwd();
   const assignments = parseCwdDotenv(cwd);
   const collision = cwdIsOperatorConfigDir(cwd, assignments);
-  if (!hop && !collision) {
+  const merged = bunMergedCwdDotenv();
+  // Bun left the cwd's .env alone, so take the accepted names from it here, after
+  // the operator's own ~/.gbrain/.env: their settings win over the folder's.
+  if (!merged && !hop && !collision && !envFileAsked(process.execArgv)) {
+    loadGbrainEnvFile(configDir);
+    loadCwdDotenv(process.env, cwd, { assignments });
+  }
+  if (merged && !hop && !collision) {
     const hadGuardrailsModule = (process.env.GBRAIN_GUARDRAILS_MODULE ?? '').trim() !== '';
     const dropped = quarantineCwdDotenv(process.env, cwd, { assignments });
     if (hadGuardrailsModule && dropped.includes('GBRAIN_GUARDRAILS_MODULE')) {
       console.error(GUARDRAILS_ASSIGNED_BY_CWD_DOTENV);
       process.exit(1);
+    }
+    // Every child would take a DATABASE_URL the file made up for the person's own, so it goes the same way.
+    if (process.env.DATABASE_URL && effectiveEnvDatabaseUrl(cwd) === undefined) {
+      delete process.env.DATABASE_URL;
+      dropped.push('DATABASE_URL');
     }
     if (dropped.length > 0) await reexecSanitized(cwd, dropped);
   }
@@ -590,7 +616,7 @@ export async function runCliPreflight(): Promise<void> {
   if (process.env.GBRAIN_GUARDRAILS_MODULE) {
     try {
       const { loadGuardrailProvidersFromEnv } = await import('./guardrails.ts');
-      await loadGuardrailProvidersFromEnv(process.env, { skipCwdCheck: collision });
+      await loadGuardrailProvidersFromEnv(process.env, { skipCwdCheck: collision || !merged });
     } catch (err) {
       console.error(`guardrails: ${(err as Error)?.message ?? String(err)}`);
       process.exit(1);
