@@ -489,6 +489,17 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
     expect(await promise('Ari Example', email)).toMatchObject({ page: first });
     await recordDifferent([SRC, first]);
     for (const given of [email, '']) expect(await promise('Ari Example', given)).toMatchObject({ page: null, fact: null, edges: [] });
+    const desk = await contactPage(contact('desk', 'Front Desk', 'desk@globex.example.invalid'));
+    for (const page of [desk, null]) {
+      for (const [name, given] of [['Front Desk', 'desk@globex.example.invalid'], ['Front Desk', ''], ['Desk Front', '']] as const) {
+        expect(await promise(name, given)).toMatchObject({ page, fact: page });
+      }
+      await recordDifferent([SRC, desk]);
+    }
+    await importFromContent(engine, 'people/shared-line', '---\ntype: person\ntitle: Shared Line\naliases: [line@globex.example.invalid]\n---\n\nA synthetic page.\n', { noEmbed: true, sourceId: 'default' });
+    expect(await promise('', 'line@globex.example.invalid')).toMatchObject({ page: 'people/shared-line' });
+    await recordDifferent(['default', 'people/shared-line']);
+    expect(await promise('', 'line@globex.example.invalid')).toMatchObject({ page: null });
   }, 60_000);
 
   test('two people the owner told apart stay two after their pages are renamed or merged into another page', async () => {
@@ -514,6 +525,32 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
     await named('people/noor-e', `email: ${written}\ndistinct_from: people/noor-d`);
     await named('people/noor-d', 'merged_into: people/noor-f');
     await nobody(written);
+
+    // The mark stands on the merged page itself.
+    const marked = 'marked@noor.example.invalid';
+    await named('people/noor-i', `email: ${marked}`);
+    await named('people/noor-h', `email: ${marked}`);
+    await named('people/noor-g', `email: ${marked}\nmerged_into: people/noor-i\ndistinct_from: people/noor-h`);
+    await nobody(marked);
+
+    // Renamed pages without a profile, so nothing but the old path is left.
+    const moved = 'moved@noor.example.invalid';
+    await named('people/noor-k', `email: ${moved}`);
+    await named('people/noor-j', `email: ${moved}`);
+    expect(await promise('Noor Example', moved)).toMatchObject({ page: 'people/noor-j' });
+    await recordDifferent([SRC, 'people/noor-j-before'], [SRC, 'people/noor-k']);
+    await engine.executeRaw(`INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ($1, 'people/noor-j-before', 'people/noor-j')`, [SRC]);
+    await nobody(moved);
+
+    // The person page one contact is linked to was told apart from the other contact, then merged.
+    const linked = 'linked@noor.example.invalid';
+    await person('people/noor-of-desk', 'Noor Example', { email: linked });
+    const contacts = await twice('noor-linked', 'Noor Example', linked);
+    await recordDifferent(['default', 'people/noor-of-desk'], [SRC, contacts[1]]);
+    expect(await linkGoogleContacts(engine, SRC, { apply: true })).toMatchObject({ linked: 1 });
+    await person('people/noor-main', 'Noor Example', { email: linked });
+    await person('people/noor-of-desk', 'Noor Example', { email: linked, merged_into: 'people/noor-main' });
+    await nobody(linked);
   }, 60_000);
 
   test('two people of one name stay two when all they share is a team address, or no address at all', async () => {
@@ -544,6 +581,14 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
       expect(await linkGoogleContacts(engine, SRC, { apply: true })).toMatchObject({ linked: 2 });
       expect(await promise(two, email)).toMatchObject({ page: null, email, fact: null, edges: [] });
     }
+    // Two contacts of one name, linked to the page of someone else.
+    await person('people/gil-of-pair', 'Gil Example Sr', { email: 'gil.pair@example.invalid' });
+    await twice('gil', 'Gil Example Jr', 'gil.pair@example.invalid');
+    expect(await linkGoogleContacts(engine, SRC, { apply: true })).toMatchObject({ linked: 2 });
+    expect(await promise('Gil Example Sr', 'gil.pair@example.invalid')).toMatchObject({ page: null, fact: null, edges: [] });
+    await page('people/kit-example', 'type: person\ntitle: Kit Example\nemail: kit@example.invalid');
+    await page('companies/kit-example', 'type: company\ntitle: Kit Example\nemail: kit@example.invalid');
+    expect(await promise('Kit Example', 'kit@example.invalid')).toMatchObject({ page: null, fact: null, edges: [] });
     const email = 'lou.pair@example.invalid';
     const members = (await twice('lou', 'Lou Example Sr', email, 'Lou Example Jr')).map(slug => ({ source_id: SRC, slug }));
     for (const [decided_by, page] of [['dedupe:auto:C1', null], ['owner', members[0]!.slug]] as const) {
@@ -559,6 +604,11 @@ for (const backend of testBackends()) describe(`[${backend}] the person a promis
       await linkEntityIdentity(engine, { entityId: 'tove-13293', slug, sourceId: SRC, canonical: slug.endsWith('-2') });
     }
     for (const given of [email, '']) expect(await promise('Tove Example', given)).toMatchObject({ page: 'people/tove-example-2', fact: 'people/tove-example-2' });
+    for (const slug of ['people/renee-example', 'people/renee-example-2']) {
+      await page(slug, 'type: person\ntitle: Renée Example');
+      await linkEntityIdentity(engine, { entityId: 'renee-13293', slug, sourceId: SRC, canonical: slug.endsWith('-2') });
+    }
+    for (const name of ['Renée Example', 'Renee Example']) expect(await promise(name, '')).toMatchObject({ page: 'people/renee-example-2', fact: 'people/renee-example-2' });
   }, 60_000);
 
   test('a reader may open pages in its own sources and in those explicit reads admit, and nowhere else', () => {
