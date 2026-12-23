@@ -16,7 +16,7 @@
 import { randomUUID } from 'node:crypto';
 import { confirmedSyncDelta, confirmRenameIdentities, explicitIdVeto } from '../sync-rename-identity.ts';
 import { buildDetachedWorkingTreeManifest } from '../sync-delta.ts';
-import { undoesRename } from '../sync-git.ts';
+import { touchedSince } from '../sync-git.ts';
 import type { DowngradedRename, SyncManifest } from '../sync.ts';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -264,7 +264,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const recheckOf = (entry: ShadowPath) => ({ ...(entry.state.hold?.moved ? { basisMoved: true as const } : {}), ...(entry.state.hold?.retryOnly ? { retryOnly: true as const } : {}) });
   const entries: PassEntry[] = [], collisions: SyncSlugCollision[] = [], skipped: ShadowPath[] = [], identity: Array<{ entry: ShadowPath; origin: ShadowPath | null; slug: string; ids: { page: string; file: string } }> = [];
   const heldAt = new Map(level.heldRenames.map(row => [row.path, row.rename]));
-  const claims = new Map<string, ShadowPath[]>(), revived: Array<[PassEntry, ShadowPath]> = [];
+  const claims = new Map<string, ShadowPath[]>(), revived: Array<[PassEntry, ShadowPath]> = [], own: Array<[PassEntry, ShadowPath]> = [];
   for (const entry of imports) {
     if (step.due()) await step.pause();
     const paths = entryPaths(level, entry.path);
@@ -273,6 +273,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
       const built: PassEntry = { ...base, slug: entry.slug!, pageId: entry.pageId, revision: entry.revision };
       if (entry.result.cls === 'drift' && entry.result.side === 'unknown' && entry.pageId !== null) historyOwed.set(built, entry);
       if (!entry.state.page.live || (heldAt.get(entry.path)?.pageId ?? entry.pageId) !== entry.pageId) revived.push([built, entry]);
+      else if (entry.pageId !== null) own.push([built, entry]);
       entries.push(built); continue;
     }
     const slug = slugOf.get(entry.path);
@@ -338,8 +339,6 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
   const moveOwed = async (entry: ShadowPath, from?: string): Promise<{ renameHeld: SyncRename; drift: 'unknown' } | null> => {
     const held = await matchHeldRename(entry), matched = held ? null : await matchLiveRename(entry, await pausedDeletes());
     if (from !== undefined && matched && matched.gone.path !== from) return null;
-    // The file is back at the name its page had when sync deleted it: that page returns, as after a revert.
-    if (matched && entry.state.page?.syncDeleted && level.baselineCommit && await undoesRename(level.gitRoot, level.baselineCommit, entry.path, matched.gone.path)) return null;
     if (matched) { deleteEntries.delete(matched.gone.path); renamed.add(matched.gone.path); }
     const owed = held?.renameFrom ?? held?.renameHeld ?? matched?.rename;
     return owed ? { renameHeld: owed, drift: 'unknown' } : null;
@@ -348,12 +347,14 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     if (step.due()) await step.pause();
     Object.assign(built, await moveOwed(entry));
   }
+  const taken = new Set<ShadowPath>();
   for (const entry of handDeleted) {
     if (step.due()) await step.pause();
+    if (entry.pageId === null) continue;
     if (!deleteEntries.size) await pausedDeletes();
     const from = (await gitRenames())?.get(entry.path)?.from;
     const owed = from === undefined ? null : await moveOwed(entry, from);
-    if (owed) entries.push({ ...entryPaths(level, entry.path), ...committedOnly, action: 'import', working: working(entry), level: entry.state.level, slug: entry.slug!, pageId: entry.pageId, revision: entry.revision, ...owed });
+    if (owed) { taken.add(entry); entries.push({ ...entryPaths(level, entry.path), ...committedOnly, action: 'import', working: working(entry), level: entry.state.level, slug: entry.slug!, pageId: entry.pageId, revision: entry.revision, ...owed }); }
   }
   for (const [slug, claimants] of claims) {
     if (step.due()) await step.pause();
@@ -398,6 +399,26 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
       continue;
     }
     entries.push({ ...base, pageId: null, revision: null });
+  }
+  // One commit removed a file and another renamed a note to its name before this sync: Git then compares a changed file and a
+  // deleted one, not a rename. Bytes that left with a page and are new at a name another page has are that page's note.
+  const replaced = async (entry: ShadowPath): Promise<SyncRename | null> => {
+    const waiting = await pausedDeletes();
+    const gone = (leavingAt.get(entry.state.level ?? '') ?? []).find(gone => gone.pageId !== null && (deleteEntries.has(gone.path) || waiting.has(gone.path)) && !renamed.has(gone.path));
+    if (!gone || entry.state.record?.blobOids.includes(entry.state.level!) && !working(entry) && !(level.baselineCommit && await touchedSince(level.gitRoot, level.baselineCommit, level.head, entry.path))) return null;
+    deleteEntries.delete(gone.path); renamed.add(gone.path);
+    return { sourcePath: entryPaths(level, gone.path).sourcePath, slug: gone.slug!, pageId: gone.pageId!, revision: gone.revision! };
+  };
+  for (const [built, entry] of own) {
+    if (step.due()) await step.pause();
+    const from = await replaced(entry);
+    if (from) Object.assign(built, { renameHeld: from, drift: 'unknown' as const });
+  }
+  for (const entry of handDeleted) {
+    if (step.due()) await step.pause();
+    const from = taken.has(entry) ? null : await replaced(entry), paths = entryPaths(level, entry.path), slug = entry.slug ?? resolveSlugForPath(paths.sourcePath);
+    if (from && slug) entries.push({ ...paths, ...committedOnly, action: 'import', working: working(entry), level: entry.state.level, slug, pageId: entry.pageId, revision: entry.revision,
+      ...(entry.pageId === null ? { renameFrom: from } : { renameHeld: from, drift: 'unknown' as const }) });
   }
   const batch = [...deleteEntries.values(), ...entries.sort((a, b) => a.path.localeCompare(b.path))];
   // The drain freezes the batch's first entry (and reads its blob window) right after: it starts on a turn of its own too.
@@ -669,7 +690,7 @@ async function triageRound(level: ShadowLevel, input: { S: Map<string, string>; 
     if (r.settled) {
       settledPaths.push(entryPaths(level, entry.path).path);
       waiting ||= r.withheld === true;
-      if ((r.cls === 'deleted_same' || r.state === 'tombstone_edited') && !remote && entry.pageId !== null && entry.slug && !S.has(settledKey(entry.path, entry.state.level))) deletedByHand.push(entry);
+      if ((r.cls === 'deleted_same' || r.state === 'tombstone_edited' || r.state === 'purged_differs') && !remote && (entry.pageId === null || entry.slug) && !S.has(settledKey(entry.path, entry.state.level))) deletedByHand.push(entry);
       continue;
     }
     if (r.inFlight) { inFlight.push(entry); continue; }

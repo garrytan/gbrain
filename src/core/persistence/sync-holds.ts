@@ -843,9 +843,9 @@ export const FILE_DRIFT_APPLY_STEP = 'The preview writes nothing and names what 
   + '(kept_newer_file, kept_newer_delete), and a page named with --slug lists the commit it would discard. The apply it prints replaces the other copy and needs the user\'s consent: '
   + 'show them what the preview names, run the apply without --yes to get its consent message (exit 3), and add --yes only after they agree.';
 
-/** #13388: why a file renamed onto another page's name is held, and the way out that keeps both pages. */
-export const renamedOntoTaken = (rename: SyncRename, slug: string) => `it was renamed from page ${rename.slug}, but another page already has the name ${slug}, so sync kept both pages as they were. `
-  + `Rename the file to a name no page has and commit; the next sync moves page ${rename.slug} there with everything saved on it.`;
+/** #13388: why a file renamed onto another page's name is held, the way out that keeps both pages, and the one for the other page's own file. */
+export const renamedOntoTaken = (rename: SyncRename, slug: string) => `it was renamed from page ${rename.slug}, but another page, live or deleted, already has the name ${slug}, so sync kept both pages as they were. `
+  + `Rename the file to a name no page has and commit; the next sync moves page ${rename.slug} there with everything saved on it. If the file belongs to page ${slug} instead, delete page ${rename.slug} with everything saved on it (gbrain delete), then sync.`;
 
 /**
  * The exact next step for one hold: the repair preview for frontmatter, the

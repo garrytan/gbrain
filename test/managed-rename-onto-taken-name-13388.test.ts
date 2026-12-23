@@ -252,33 +252,45 @@ for (const kind of testBackends()) describe(`managed rename onto a taken name ($
     expect([await page(old), await page(other)]).toMatchObject([{ live: false, ...ROWS }, { live: true }]);
     return { old, other };
   };
-  test('a note whose page an older sync deleted: the file moved back brings the page back with its records', async () => {
-    const { old, other } = await damaged();
-    git('mv', 'people/new.md', 'people/old.md');
-    commit();
-    expect((await sync({ dryRun: true })).would_hold_count ?? 0).toBe(0);
-    await sync();
-    expect(await page(other)).toMatchObject({ live: false });
-    await everyStep(async step => {
-      expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/old', live: true, ...ROWS } });
-      expect({ step, held: await holds() }).toEqual({ step, held: [] });
-    });
-  }, 180_000);
+  for (const [what, text] of [
+    ['', undefined], [', with an edit', person('Alice Example', `${LONG}\nAn added line.`)], [', rewritten into another note', person('Bob Example', 'Bob is someone else.', 'bob-example')],
+  ] as const) test(`a note whose page an older sync deleted, its file moved back${what}: held, neither page loses anything, and both ways out work`, async () => {
+    for (const way of ['rename', 'delete'] as const) {
+      if (way === 'delete') { source = `mr-${randomUUID().slice(0, 12)}`; root = join(home, source); mkdirSync(join(root, 'people'), { recursive: true }); git('init', '-q'); }
+      const { old, other } = await damaged();
+      if (text) { write('people/new.md', text); commit(); await sync(); }
+      await engine.executeRaw(`INSERT INTO raw_data(page_id,source,data) VALUES($1,'crm','{"b":2}')`, [other]);
+      git('mv', 'people/new.md', 'people/old.md');
+      commit();
+      await everyStep(async step => {
+        expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/old', live: false, body: LONG, ...ROWS } });
+        expect({ step, other: await page(other) }).toMatchObject({ step, other: { slug: 'people/new', live: true, raw: 1 } });
+        expect({ step, held: (await holds()).map(hold => [hold.path, hold.code]) }).toEqual({ step, held: [['people/old.md', 'file_drift']] });
+      });
+      expect((await holds())[0]!.message).toContain('If the file belongs to page people/old instead, delete page people/new');
+      if (way === 'rename') { git('mv', 'people/old.md', 'people/alice.md'); commit(); }
+      else await removeStored();
+      await sync();
+      expect(await page(way === 'rename' ? other : old)).toMatchObject(way === 'rename' ? { slug: 'people/alice', live: true, raw: 1 } : { slug: 'people/old', live: true, ...ROWS });
+      expect(await holds()).toEqual([]);
+    }
+  }, 240_000);
 
-  test('a note whose page an older sync deleted, edited and moved back: held, and deleting the other page brings its page back', async () => {
-    const { old } = await damaged();
-    git('mv', 'people/new.md', 'people/old.md');
-    write('people/old.md', person('Alice Example', `${LONG}\nAn added line.`));
+  for (const [what, gone, same] of [['live', null, false], ['deleted with gbrain delete', 'deleted', false], ['deleted with gbrain delete', 'deleted', true], ['deleted and purged', 'purged', false], ['deleted and purged', 'purged', true]] as const) test(`a file removed in one commit and a note renamed to its name in the next, before one sync (its page ${what}${same ? ', with the same text' : ''}): the note keeps its page`, async () => {
+    write('people/twin.md', person('Alice Example'));
+    write('people/new.md', same ? person('Alice Example') : person('Another Example', 'Another page.'));
+    const { old } = await arrange({ stored: null });
+    if (gone) await removeStored();
+    if (gone === 'purged') await scoped(() => purgeDeletedPagesForCycle(engine, 0));
+    git('rm', '-q', 'people/new.md');
     commit();
-    await sync();
-    await sync({ full: true });
-    expect(await page(old)).toMatchObject({ slug: 'people/old', live: false, ...ROWS });
-    expect((await holds()).map(hold => [hold.path, hold.code])).toEqual([['people/old.md', 'file_drift']]);
-    await removeStored();
-    await everyStep(async step => {
-      expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/old', live: true, body: `${LONG}\nAn added line.`, ...ROWS } });
-      expect({ step, held: await holds() }).toEqual({ step, held: [] });
-    });
+    rename();
+    await everyStep(async step => expect({ step, old: await page(old) }).toMatchObject({ step, old: { live: true, ...ROWS } }));
+    if (gone !== 'purged') expect((await holds()).map(hold => [hold.path, hold.meta.rename_from?.slug])).toEqual([['people/new.md', 'people/old']]);
+    git('mv', 'people/new.md', 'people/alice.md');
+    commit();
+    await everyStep(async step => expect({ step, old: await page(old) }).toMatchObject({ step, old: { slug: 'people/alice', live: true, ...ROWS } }));
+    expect(await holds()).toEqual([]);
   }, 180_000);
 
   for (const deleted of [false, true]) test(`sync.holds=fail with a ${deleted ? 'deleted' : 'live'} stored page: sync stops and says why, and the note's page stays`, async () => {
