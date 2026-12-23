@@ -938,7 +938,7 @@ src/core/persistence/sync-authority.ts	execute_raw	1
 src/core/persistence/sync-blocked.ts	execute_raw	2
 src/core/persistence/sync-concurrent-write.ts	execute_raw	2
 src/core/persistence/sync-cursor-key.ts	execute_raw	7
-src/core/persistence/source-delete-hold.ts	execute_raw	3	#13632: the kept-page list and count and the receipt-to-record write share one owner-additions predicate with the purge scan, beside the sync-tombstone hold they mirror; they move with sync-delete-tombstones.ts when that area is converted
+src/core/persistence/source-delete-hold.ts	execute_raw	4	#13632: the kept-page list and count and the receipt-to-record write share one owner-additions predicate with the purge scan, beside the sync-tombstone hold they mirror; they move with sync-delete-tombstones.ts when that area is converted; +1 markUnclearText shares the owner-text SQL of this file
 src/core/persistence/source-delete-tombstones.ts	execute_raw	1	#13632: the tombstone record is written in the soft delete's own transaction, as sync-delete-tombstones.ts does for a file deletion
 src/core/persistence/sync-delete-tombstones.ts	execute_raw	2
 src/core/persistence/sync-discovery.ts	execute_raw	6
