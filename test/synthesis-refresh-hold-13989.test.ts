@@ -199,7 +199,7 @@ for (const backend of testBackends()) describe(`#13989 (${backend}): a paid synt
     expect({ paid: paid.calls, pages: await pages(f), unstamped: await unstamped(f) }).toEqual({ paid: 3 * calls, pages: 6, unstamped: [] });
   }), 90_000);
 
-  test('a run that stops right after a held answer is saved leaves its pages to the next run, although the transcript grew', () => fixture(async f => {
+  for (const pruned of [false, true]) test(`a run that stops right after a held answer is saved leaves its pages to the next run, although the transcript grew${pruned ? ' and old jobs were pruned' : ''}`, () => fixture(async f => {
     await configure('agentic', 'false');
     const { dir, opts } = await corpus(f, ['2026-09-21-first.txt']);
     _setRepairRefreshWaitForTests(300);
@@ -214,8 +214,12 @@ for (const backend of testBackends()) describe(`#13989 (${backend}): a paid synt
     };
     try { await runPhaseSynthesize(engine, { ...opts, signal: stop.signal }).catch(() => {}); } finally { MinionQueue.prototype.completeJob = complete; }
     expect({ jobs: (await jobs(f)).map(job => job.status), unstamped: (await unstamped(f)).length }).toEqual({ jobs: ['completed'], unstamped: 2 });
+    const prune = () => new MinionQueue(engine).prune({ olderThan: new Date(Date.now() + 60_000) });
+    if (pruned) await prune();
     await runPhaseSynthesize(engine, opts);
     expect({ paid: paid.calls, pages: await pages(f), unstamped: await unstamped(f) }).toEqual({ paid: 6, pages: 4, unstamped: [] });
+    await prune();
+    expect(await jobs(f)).toEqual([]);
   }), 90_000);
 
   test('a refresh that begins between the last check and the save, with the barrier on, does not lose the page', () => fixture(async f => {

@@ -13,6 +13,8 @@ export const HELD_SYNTHESIS_QUEUE = 'dream-held';
 export const HELD_MARK = 'refresh_held: a checkout refresh refused the pages of a synthesis that was already paid for; they are saved after it, without another model call';
 /** The history entry of a once-held child whose finished pages are recorded for postprocessing. */
 const HANDED_ON_MARK = 'refresh_held: its saved pages were handed to postprocessing';
+/** `jobs prune` keeps a completed held child until its pages are handed on: only its row says which ones they are. */
+export const NOT_AWAITING_HANDOFF = `NOT (status = 'completed' AND COALESCE(stacktrace, '[]'::jsonb) @> '["${HELD_MARK}"]'::jsonb AND NOT stacktrace @> '["${HANDED_ON_MARK}"]'::jsonb)`;
 
 /**
  * Hold a claimed child, no attempt counted, when a model was already paid for it. False when nothing was paid (or the

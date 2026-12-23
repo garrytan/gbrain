@@ -25,7 +25,7 @@ import { keepRemovedBackfillSpend } from '../embed-backfill-spend.ts';
 import { withSubmitterLabel } from './job-insight.ts';
 import { adoptSpendAuthorization, legacyDefaultClaimSetSql, legacyDefaultClaimParams, type SpendAuthorization } from './spend-authorization.ts';
 import { validateAttachment } from './attachments.ts';
-import { giveBackHeldSynthesis, HELD_SYNTHESIS_QUEUE } from '../engine-sql/held-synthesis.ts';
+import { giveBackHeldSynthesis, HELD_SYNTHESIS_QUEUE, NOT_AWAITING_HANDOFF } from '../engine-sql/held-synthesis.ts';
 import {
   DEFAULT_PRIVATE_QUEUE_LEASE_MS,
   DREAM_INLINE_PRIVATE_QUEUE_PREFIX,
@@ -947,17 +947,16 @@ export class MinionQueue {
     // Silent-ignoring a safety flag on a delete path is data loss.
     if (opts?.dryRun) {
       const rows = await this.engine.executeRaw<{ count: string }>(
-        `SELECT count(*)::text as count FROM minion_jobs WHERE status = ANY($1) AND updated_at < $2`, [statuses, olderThan.toISOString()]);
+        `SELECT count(*)::text as count FROM minion_jobs WHERE status = ANY($1) AND updated_at < $2 AND ${NOT_AWAITING_HANDOFF}`, [statuses, olderThan.toISOString()]);
       return parseInt(rows[0]?.count ?? '0', 10);
     }
 
-    // A completed dream synthesis child is the record that its transcript was
-    // synthesized. Archive the key before the row goes, or the next cycle
-    // pays to synthesize the transcript again.
+    // A completed dream synthesis child is the record that its transcript was synthesized: archive its key before the row
+    // goes, or the next cycle pays again. One whose pages still wait for postprocessing (#13989) stays until the next run.
     return this.engine.transaction(async tx => {
       const [row] = await tx.executeRaw<{ count: number; backfills: Record<string, unknown>[] | null }>(`WITH pruned AS (
          DELETE FROM minion_jobs
-         WHERE status = ANY($1) AND updated_at < $2
+         WHERE status = ANY($1) AND updated_at < $2 AND ${NOT_AWAITING_HANDOFF}
          RETURNING name, status, data, idempotency_key, finished_at, ${REMOVED_BACKFILL_SPEND}
        ), archived AS (
          INSERT INTO dream_synthesis_completions (source_id, idempotency_key, completed_at)
