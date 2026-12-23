@@ -96,11 +96,12 @@ describeDb('the first connection to an address decides where it leads', () => {
         const owner = new PostgresEngine().connect({ database_url: wrong.toString() }).then(() => null, error => error as Error);
         const borrower = new PostgresEngine();
         const joining = borrower.connect({ database_url: wrong.toString() }).then(() => null, error => error as Error);
+        expect(await joining).toBeNull();
         expect(await owner).toBeInstanceOf(Error);
-        expect(await joining).toBeInstanceOf(Error);
+        expect(borrower.connectionManager).toBeNull();
         return borrower;
       }, { GBRAIN_DIRECT_DATABASE_URL: wrong.toString() });
-      await inDatabase(b, () => joined.reconnect(), { PGPASSWORD: right.password });
+      await inDatabase(b, async () => { await expect(joined.reconnect()).rejects.toMatchObject({ reason: 'database_url_mismatch' }); }, { PGPASSWORD: right.password });
       await expect(joined.executeRaw('SELECT 1')).rejects.toThrow();
       await joined.disconnect();
       const retry = await openAt(right.toString(), b);
@@ -111,7 +112,7 @@ describeDb('the first connection to an address decides where it leads', () => {
     }
   }, 60_000);
 
-  test('an engine that joins a main connection works only once that is open, and fails with it', async () => {
+  test('an engine that joins a main connection fails with it, and never moves to another database', async () => {
     const url = address();
     const holder = postgres(named(a), { max: 1 });
     await holder`CREATE TABLE config (key text PRIMARY KEY, value text)`;
@@ -120,20 +121,22 @@ describeDb('the first connection to an address decides where it leads', () => {
       await lock`BEGIN`;
       await lock`LOCK TABLE config IN ACCESS EXCLUSIVE MODE`;
       const borrower = new PostgresEngine();
-      let joined = false;
-      const { opening, joining } = await inDatabase(a, async () => ({
-        opening: new PostgresEngine().connect({ database_url: url }).then(() => null, error => error as Error),
-        joining: borrower.connect({ database_url: url }).then(() => { joined = true; return null; }, error => error as Error),
-      }));
+      const opening = await inDatabase(a, async () => {
+        const work = new PostgresEngine().connect({ database_url: url }).then(() => null, error => error as Error);
+        await borrower.connect({ database_url: url });
+        return { work };
+      });
+      expect(await databaseOf(borrower)).toBe(a);
       const elsewhere = await openAt(url, b, 1);
       expect(await databaseOf(elsewhere)).toBe(b);
-      expect(joined).toBe(false);
       await lock`COMMIT`;
-      for (const failed of [opening, joining]) expect((await failed)?.message).toContain('Database connection address mismatch');
-      await inDatabase(b, () => borrower.reconnect());
-      await expect(borrower.executeRaw('SELECT 1')).rejects.toThrow();
+      expect((await opening.work)?.message).toContain('Database connection address mismatch');
       expect(borrower.connectionManager).toBeNull();
-      await elsewhere.disconnect();
+      await inDatabase(b, async () => { await expect(borrower.reconnect()).rejects.toMatchObject({ reason: 'database_url_mismatch' }); });
+      const main = await openAt(url, b);
+      expect(await databaseOf(main)).toBe(b);
+      await expect(borrower.executeRaw('SELECT 1')).rejects.toMatchObject({ reason: 'database_url_mismatch' });
+      for (const engine of [borrower, main, elsewhere]) await engine.disconnect();
     } finally {
       lock.release();
       await holder.end();
@@ -189,15 +192,62 @@ describeDb('the first connection to an address decides where it leads', () => {
     }
   };
 
-  test('an engine disconnected while it waits for the main connection keeps the brain it opened next', async () => {
+  test('an engine that joined a main connection that failed can reconnect while its address leads to the same place', async () => {
+    const borrower = new PostgresEngine();
+    await inDatabase(a, async () => {
+      const url = address();
+      const wrong = new URL(url);
+      const PGPASSWORD = decodeURIComponent(wrong.password);
+      wrong.password = '';
+      const opening = withEnv({ PGPASSWORD: 'wrong' }, async () => {
+        const work = new PostgresEngine().connect({ database_url: wrong.toString() }).then(() => null, error => error as Error);
+        await borrower.connect({ database_url: wrong.toString() });
+        return work;
+      });
+      expect(await opening).toBeInstanceOf(Error);
+      await expect(borrower.executeRaw('SELECT 1')).rejects.toThrow();
+      await withEnv({ PGPASSWORD }, () => borrower.reconnect());
+      expect(await databaseOf(borrower)).toBe(a);
+      expect(borrower.connectionManager).not.toBeNull();
+    });
+    await borrower.disconnect();
+    expect(() => db.getConnection()).toThrow();
+  }, 60_000);
+
+  test('an engine disconnected before the main connection it joined failed decides nothing', async () => {
+    const url = address({ user: 'postgres', password: 'wrong' });
+    const role = `gbrain_test_${id}_left`;
+    const written = Object.assign(new URL(url), { username: role, password: '' }).toString();
+    await admin.unsafe(`CREATE ROLE ${role} LOGIN PASSWORD 'right'`);
+    try {
+      const borrower = new PostgresEngine();
+      await inDatabase(a, async () => {
+        const work = new PostgresEngine().connect({ database_url: written }).then(() => null, error => error as Error);
+        await borrower.connect({ database_url: written });
+        await borrower.disconnect();
+        expect(await work).toBeInstanceOf(Error);
+      }, { PGPASSWORD: 'wrong' });
+      await inDatabase(b, async () => {
+        await expect(borrower.reconnect()).rejects.toMatchObject({ reason: 'database_url_mismatch' });
+        const next = new PostgresEngine();
+        await next.connect({ database_url: written, poolSize: 1 });
+        expect(await databaseOf(next)).toBe(b);
+        await next.disconnect();
+      }, { PGPASSWORD: 'right' });
+    } finally {
+      await db.disconnect();
+      await admin.unsafe(`DROP ROLE ${role}`);
+    }
+  }, 60_000);
+
+  test('an engine disconnected right after it joined the main connection keeps the brain it opened next', async () => {
     const [owner, joining] = [new PostgresEngine(), new PostgresEngine()];
     const url = named(a);
     const [first, second] = await whileOpening(
       () => [owner.connect({ database_url: url }), joining.connect({ database_url: url })],
       async () => { await joining.disconnect(); await joining.connect({ database_url: named(b), poolSize: 1 }); },
     );
-    expect(first).toBeNull();
-    expect(second?.code).toBe('CONNECTION_ENDED');
+    expect([first, second]).toEqual([null, null]);
     expect(await databaseOf(joining)).toBe(b);
     const ddl = await joining.connectionManager!.openDedicatedDdlClient();
     expect((await ddl!.sql`SELECT current_database() AS name`)[0]?.name).toBe(b);

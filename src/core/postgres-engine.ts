@@ -114,7 +114,7 @@ import { readRelationalFanout, readChainHop, readAliases, readBacklinkCounts, re
 import postgres from '#postgres'
 import { reservedTransactions, type ReservedTransactions } from './postgres-engine/reserved-transactions.ts';
 import { assertWorkerReachesDatabaseOf } from './postgres-engine/worker-database.ts';
-import { keepAddress } from './pg-address.ts'; import { assertSameAddress, rememberAddress, rememberedAddress } from './postgres-engine/remembered-address.ts';
+import { keepAddress } from './pg-address.ts'; import { assertSameAddress, assertStillLeadsThere, rememberAddress, rememberedAddress } from './postgres-engine/remembered-address.ts';
 import { holdSearchConnection } from './search/connection-budget.ts';
 import { traceSqlOptions } from './sql-trace.ts';
 import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
@@ -480,7 +480,7 @@ export class PostgresEngine implements BrainEngine {
    * disconnect() on an instance-pool engine would fall through to
    * db.disconnect() and clobber the unrelated module-level connection.
    */
-  private _connectionStyle: 'instance' | 'module' | null = null;
+  private _connectionStyle: 'instance' | 'module' | null = null; private _joinedUnopened = false;
   /**
    * v0.30.1 (Fix 1 + X1 + T5): instance-owned ConnectionManager.
    * - INSTANCE-owned: each PostgresEngine constructs its own.
@@ -761,7 +761,7 @@ export class PostgresEngine implements BrainEngine {
   // Lifecycle
   async connect(config: EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager; workerOf?: BrainEngine }): Promise<void> {
     this.vectorIterativeScan = undefined; this.keywordStatementTimeout = undefined;
-    invalidateVectorBoundedFallback(this); bumpConnectionEpoch(this); const url = config.database_url; // an earlier connect or reconnect still under way installs nothing
+    invalidateVectorBoundedFallback(this); bumpConnectionEpoch(this); this._joinedUnopened = false; const url = config.database_url; // an earlier connect or reconnect still under way installs nothing
     if (config.poolSize) {
       // Instance-level connection for worker isolation. resolvePoolSize lets
       // GBRAIN_POOL_SIZE cap below the caller's requested size when set — the
@@ -821,10 +821,10 @@ export class PostgresEngine implements BrainEngine {
       // pool assignment), so two concurrent module connects can't both claim
       // ownership. Store the token; only the owner tears the singleton down.
       const connectEpoch = connectionEpochOf(this); let opened: ReturnType<typeof postgres> | undefined; const current = () => connectionEpochOf(this) === connectEpoch;
-      const owned = await db.connect(config, { ...this.poolHealth('read'), onpoisoned: status => this.onPoisoned('read', status) }, url ? directPlaces(url) : undefined, pool => { opened = pool; return current(); }); if (!current()) { if (owned) await db.disconnect(opened); throw supersededConnect(); }
-      this._ownsModuleSingleton = owned; adoptChunkFtsPoolSeed(this, db.getConnection());
-      this._connectionStyle = 'module';
-
+      const owned = await db.connect(config, { ...this.poolHealth('read'), onpoisoned: status => this.onPoisoned('read', status) }, url ? directPlaces(url) : undefined, pool => { opened = pool; return current(); }); if (!current() || db.getConnection() !== opened) { if (owned) await db.disconnect(opened); throw supersededConnect(); }
+      // Until the creator's pool is open, a borrower isn't known to have reached anything (#13736): `reconnect` then opens it only where its address still leads.
+      const opening = owned ? null : db.singletonOpening(); this._joinedUnopened = !!opening; opening?.then(() => { if (current()) this._joinedUnopened = false; }, () => { if (current()) { this.connectionManager?.retire(); this.connectionManager = null; } });
+      this._ownsModuleSingleton = owned; adoptChunkFtsPoolSeed(this, db.getConnection()); this._connectionStyle = 'module';
       // v0.30.1: connection-manager wraps the module singleton.
       if (url) {
         this.connectionManager = new ConnectionManager({
@@ -841,8 +841,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async disconnect(): Promise<void> {
-    this.vectorIterativeScan = undefined;
-    this.keywordStatementTimeout = undefined;
+    this.vectorIterativeScan = undefined; this.keywordStatementTimeout = undefined;
     if (this._disconnectPromise) return this._disconnectPromise;
     bumpConnectionEpoch(this); const work = this.disconnectInternal();
     this._disconnectPromise = work;
@@ -3485,6 +3484,7 @@ export class PostgresEngine implements BrainEngine {
    */
   async reconnect(ctx?: { error?: unknown }): Promise<void> {
     if (!this._savedConfig || this._reconnecting || this._disconnectPromise) return;
+    if (this._joinedUnopened) { assertStillLeadsThere(this._savedConfig); return this.connect(this._savedConfig); }
     if (this._connectionStyle !== 'instance') {
       // Module-singleton: never tear down the shared pool. db.connect() is
       // idempotent (no-op when the singleton is alive — the common #1745 path).
