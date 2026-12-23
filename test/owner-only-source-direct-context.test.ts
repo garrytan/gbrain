@@ -9,7 +9,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -20,6 +20,8 @@ import { buildReflexAdditionWithMeta, disposeReflex } from '../src/core/context/
 import { openClawCoreLane } from '../src/core/context/openclaw-core.ts';
 import { runWatch } from '../src/commands/watch.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
+import { v320 } from '../src/core/schema-migrations/v320-owner-only-lineage.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { applyOwnerAction, previewOwnerAction } from '../src/core/trust/owner-actions.ts';
@@ -62,6 +64,7 @@ for (const backend of testBackends()) describe(`an owner-only source and direct 
     await withEnv(env(), async () => {
       await importFromContent(engine, 'people/alice-example', ALICE, { sourceId: 'default', noEmbed: true });
       await importFromContent(engine, 'rules/house', RULES, { sourceId: 'default', noEmbed: true });
+      await importFromContent(engine, 'rules/second', RULES.replaceAll('House rules', 'Second rules').replace('HOUSERULE', 'SECONDRULE'), { sourceId: 'default', noEmbed: true });
     });
   }, 120_000);
   afterAll(async () => { await disposeReflex(); await close(); rmSync(home, { recursive: true, force: true }); });
@@ -131,7 +134,7 @@ for (const backend of testBackends()) describe(`an owner-only source and direct 
   // On PGLite these lanes ask the serve's socket, which #11683 covers.
   if (backend !== 'postgres') return;
 
-  const pointers = async () => (await withEnv(env(), () => buildReflexAdditionWithMeta({ workspaceDir: home, currentUserText: ASK, priorContextText: '' }))).text ?? '';
+  const pointers = async (ask = ASK) => (await withEnv(env(), () => buildReflexAdditionWithMeta({ workspaceDir: home, currentUserText: ask, priorContextText: '' }))).text ?? '';
   const core = async (sessionId: string) => (await withEnv(env(), () => openClawCoreLane(home, 15_000).additions({ sessionId, messages: [{ content: 'Hello' }] }))).join('\n');
 
   test('OpenClaw keeps the pointer to an ordinary page', async () => {
@@ -152,6 +155,53 @@ for (const backend of testBackends()) describe(`an owner-only source and direct 
     try { expect(await pointers()).toBe(''); } finally { await engine.executeRaw("UPDATE config SET value = $1 WHERE key = 'version'", [value]); }
     onlyOrdinary(await pointers(), 'people/alice-example');
   }, 120_000);
+
+  test('OpenClaw drops an always-loaded page it already showed once that page counts as made from the private chat', async () => {
+    await connectOwnerOnlySource();
+    onlyOrdinary(await core('oc-before-input'), 'SECONDRULE');
+    const [page, chat] = [await engine.getPage('rules/second', { sourceId: 'default' }), await engine.getPage('people/alice-example', { sourceId: 'phone' })];
+    await recordDerivationInputs(engine, { table: 'pages', id: page!.id, sourceId: 'default' }, [{ table: 'pages', id: chat!.id }]);
+    const after = await core('oc-after-input');
+    onlyOrdinary(after, 'HOUSERULE');
+    expect(after).not.toContain('SECONDRULE');
+  }, 120_000);
+
+  /** Runs `fn` with OpenClaw's settings pointing at another brain, in the same process. */
+  async function onAnotherBrain(fn: (other: BrainEngine) => Promise<void>) {
+    const pg = await isolatedPersistencePostgres(requirePostgresTestDatabase());
+    const file = join(home, '.gbrain', 'config.json'), before = readFileSync(file, 'utf8');
+    try {
+      writeFileSync(file, JSON.stringify({ engine: 'postgres', database_url: pg.databaseUrl }));
+      await fn(pg.engine as BrainEngine);
+    } finally { writeFileSync(file, before); await disposeReflex(); await pg.close(); }
+  }
+
+  test('OpenClaw answers from the brain its settings name now', async () => {
+    await connectOwnerOnlySource();
+    onlyOrdinary(await pointers(), 'people/alice-example');
+    onlyOrdinary(await core('oc-first-brain'), 'HOUSERULE');
+    await onAnotherBrain(async () => {
+      expect(await pointers()).toBe('');
+      expect(await core('oc-other-brain')).toBe('');
+    });
+    onlyOrdinary(await pointers(), 'people/alice-example');
+  }, 120_000);
+
+  test('OpenClaw shows no page made from the private chat on a brain that is not migrated yet', () => onAnotherBrain(async other => {
+    await other.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('phone', 'phone', '{"owner_only": true}'::jsonb)`);
+    await withEnv(env(), () => importFromContent(other, 'people/alice-example', PHONE_ALICE, { sourceId: 'phone', noEmbed: true }));
+    let input = (await other.getPage('people/alice-example', { sourceId: 'phone' }))!.id;
+    for (let step = 1; step <= 9; step++) { // one step more than the v320 function follows
+      const slug = `note/step-${step}`;
+      await withEnv(env(), () => importFromContent(other, slug, `---\ntitle: ${step === 9 ? 'Nora Example' : `Step ${step}`}\ntype: person\n---\n# Step\n\nPHONECANARY: step ${step}.\n`, { sourceId: 'default', noEmbed: true }));
+      const page = await other.getPage(slug, { sourceId: 'default' });
+      await recordDerivationInputs(other, { table: 'pages', id: page!.id, sourceId: 'default' }, [{ table: 'pages', id: input }]);
+      input = page!.id;
+    }
+    for (const part of v320.sql!.split('$fn$;').filter(sql => sql.trim())) await other.executeRaw(`${part}$fn$;`);
+    await other.executeRaw("UPDATE config SET value = '320' WHERE key = 'version'");
+    expect(await pointers('What do we know about Nora Example?')).toBe('');
+  }), 120_000);
 
   test('both stay after the owner-only source is removed', async () => {
     await connectOwnerOnlySource();

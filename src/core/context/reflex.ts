@@ -37,6 +37,7 @@ import { join } from 'node:path';
 import { mkdirSync, appendFileSync } from 'node:fs';
 import { gbrainPath, loadConfig, isEnvDisabled, type GBrainConfig } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
+import { OWNER_ONLY_READ_MODE_SINCE } from '../access/owner-only.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import {
   extractCandidates,
@@ -397,22 +398,33 @@ export async function getDirectPostgresEngine(cfg: GBrainConfig | null): Promise
 // connection-multiplication a per-session open would cause (Codex finding).
 let _pgEngine: BrainEngine | null = null;
 let _pgPending: Promise<BrainEngine | null> | null = null;
+/** The database the connection, the pending one and the cooldown belong to, and a count that a newer connection or a dispose raises. */
+let _pgUrl: string | undefined;
+let _pgGeneration = 0;
 let _pgFailedUntil = 0; // cooldown so a transient connect failure doesn't storm
 
 /**
  * The connection with its schema version recorded: connectEngine records it for every other command, and without it a
- * brain that has held an owner-only source shows no page at all. A read of it that failed is tried again on the next turn.
+ * brain that has held an owner-only source shows no page at all. This connection never migrates the brain, and before
+ * OWNER_ONLY_READ_MODE_SINCE the brain's own functions miss some pages made from owner-only ones, so an older version
+ * counts as unknown. An unknown version is read again on the next turn.
  */
 async function getPostgresEngine(cfg: GBrainConfig | null): Promise<BrainEngine | null> {
   const engine = await connectPostgresEngine(cfg);
-  if (engine && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  if (engine && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine, OWNER_ONLY_READ_MODE_SINCE);
   return engine;
 }
 
 async function connectPostgresEngine(cfg: GBrainConfig | null): Promise<BrainEngine | null> {
+  if (_pgUrl !== cfg?.database_url) {
+    const other = disposeReflex();
+    _pgUrl = cfg?.database_url;
+    await other;
+  }
   if (_pgEngine) return _pgEngine;
   if (Date.now() < _pgFailedUntil) return null;
   if (_pgPending) return _pgPending;
+  const generation = _pgGeneration;
   _pgPending = (async () => {
     try {
       const { createEngine } = await loadContextModule('src/core/engine-factory.ts', () => import('../engine-factory.ts'));
@@ -423,13 +435,14 @@ async function connectPostgresEngine(cfg: GBrainConfig | null): Promise<BrainEng
       };
       const engine = await createEngine(engineConfig);
       await engine.connect(engineConfig);
+      if (generation !== _pgGeneration) { await engine.disconnect(); return null; }
       _pgEngine = engine;
       return engine;
     } catch {
-      _pgFailedUntil = Date.now() + 60_000; // 60s cooldown
+      if (generation === _pgGeneration) _pgFailedUntil = Date.now() + 60_000; // 60s cooldown
       return null;
     } finally {
-      _pgPending = null;
+      if (generation === _pgGeneration) _pgPending = null;
     }
   })();
   return _pgPending;
@@ -454,6 +467,7 @@ export async function disposeReflex(): Promise<void> {
   _pgEngine = null;
   _pgPending = null;
   _pgFailedUntil = 0;
+  _pgGeneration++;
   if (e) {
     try { await e.disconnect(); } catch { /* noop */ }
   }
