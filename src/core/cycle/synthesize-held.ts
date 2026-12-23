@@ -3,19 +3,21 @@
  * (engine-sql/held-synthesis.ts), and the run that held them, or the source's next one, sends their saves again once the
  * refresh is over, with no second model call.
  */
-import { basename } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import { giveBackHeldSynthesis, listHeldSynthesis, releaseHeldSynthesis, unfinishedJobIds } from '../engine-sql/held-synthesis.ts';
+import { completedChildren, giveBackHeldSynthesis, HELD_MARK, HELD_SYNTHESIS_QUEUE, listHeldSynthesis, releaseHeldSynthesis, unfinishedJobIds, type HeldChild } from '../engine-sql/held-synthesis.ts';
 import { DEFAULT_PRIVATE_QUEUE_LEASE_MS } from '../minions/queue-families.ts';
+import type { MinionJob } from '../minions/types.ts';
 import type { OperationError } from '../ops/contract.ts';
 import type { MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { checkoutRefreshWait, type RefreshWait } from '../persistence/refresh-hold.ts';
 import type { PhaseResult } from '../cycle.ts';
 import { CYCLE_DEADLINE_RESERVE_MS } from './base-phase.ts';
 import { runSubagentsInline } from './inline-drain.ts';
+import { carryFinishedChildren } from './synthesize-postprocess.ts';
 
 export interface HeldSynthesis {
   engine: BrainEngine;
+  authority: MaintenanceAuthority;
   /** The run's private queue and its lease owner. */
   target: Parameters<typeof releaseHeldSynthesis>[2];
   /** What the source's children's idempotency keys start with. */
@@ -28,21 +30,38 @@ export interface HeldSynthesis {
 export function heldSynthesis(engine: BrainEngine, maintenance: MaintenanceAuthority, drain: HeldSynthesis['drain'],
   run: { queueName: string; ownerToken: string; privateQueueOwnerJobId?: number | null; signal?: AbortSignal; deadlineAtMs?: number | null; renew: () => Promise<void> }): HeldSynthesis {
   const { sourceId, sourceIncarnation } = maintenance.writer;
-  return { engine, drain, prefix: `dream:synth-v2:${encodeURIComponent(`${sourceId}/${sourceIncarnation}`)}:filename:`,
+  return { engine, authority: maintenance, drain, prefix: `dream:synth-v2:${encodeURIComponent(`${sourceId}/${sourceIncarnation}`)}:filename:`,
     target: { queueName: run.queueName, ownerJobId: run.privateQueueOwnerJobId ?? null, ownerToken: run.ownerToken, leaseMs: DEFAULT_PRIVATE_QUEUE_LEASE_MS },
     wait: checkoutRefreshWait(engine, sourceId, 'synthesis', { signal: run.signal, onWait: run.renew,
       deadlineAtMs: run.deadlineAtMs != null ? run.deadlineAtMs - CYCLE_DEADLINE_RESERVE_MS : null }) };
 }
+
+const ownHeld = async (held: HeldSynthesis): Promise<HeldChild[]> => (await listHeldSynthesis(held.engine)).filter(child => child.key.startsWith(held.prefix));
 
 /**
  * Finish the children earlier runs left held; `files` limits it to an explicit run's own transcripts. Returns the refusal
  * when a refresh still holds the checkout, null once nothing is left waiting for one.
  */
 export async function resumeHeldSynthesis(held: HeldSynthesis, files: readonly string[] | null): Promise<OperationError | null> {
-  const names = files && new Set(files.map(file => encodeURIComponent(basename(file))));
-  const due = (await listHeldSynthesis(held.engine, held.prefix)).filter(job => !names || names.has(job.key.slice(held.prefix.length).split(':')[0]!));
-  if (!due.length) return null;
-  return drainPastRefresh(held, 1, due.map(job => job.id));
+  const ids = (await ownHeld(held)).filter(child => !files || (child.raw_source !== null && files.includes(child.raw_source))).map(child => child.id);
+  if (!ids.length) return null;
+  const refusal = await drainPastRefresh(held, 1, ids);
+  await carryFinishedChildren(held.engine, held.authority, await completedChildren(held.engine, ids));
+  return refusal;
+}
+
+/**
+ * Take a held child this run's submission coalesced with into its private queue: one still held (an explicit run submits a
+ * copy of its transcript under another path), or one a run that died was finishing (`abandoned`: its queue is dead).
+ */
+export async function adoptHeldChild(held: HeldSynthesis, child: MinionJob, abandoned: boolean): Promise<boolean> {
+  if (!['waiting', 'paused'].includes(child.status) || !child.stacktrace.includes(HELD_MARK)) return false;
+  if (child.queue !== HELD_SYNTHESIS_QUEUE) {
+    if (!abandoned) return false;
+    await giveBackHeldSynthesis(held.engine, child.queue);
+  }
+  await releaseHeldSynthesis(held.engine, [child.id], held.target);
+  return true;
 }
 
 /** How often one run drains past a refresh; new refreshes that keep starting leave the rest to the next run. */
@@ -53,7 +72,7 @@ const MAX_DRAINS = 5;
  * again. `start` are children an earlier run left held. Returns the refusal that is still in the way, or null.
  */
 export async function drainPastRefresh(held: HeldSynthesis, concurrency: number, start: number[] = []): Promise<OperationError | null> {
-  const listed = async () => (await listHeldSynthesis(held.engine, held.prefix)).map(job => job.id);
+  const listed = async () => (await ownHeld(held)).map(child => child.id);
   const others = new Set((await listed()).filter(id => !start.includes(id)));
   let refusal = start.length ? await held.wait() : null;
   let ids = start;
@@ -81,7 +100,7 @@ const heldText = (held: number) => `${held} synthesis answer(s) already paid for
 
 /** A run that stopped before its first paid call: the cooldown stays unstamped and the next run does the work. */
 export async function refreshPutOff(refusal: OperationError, run: HeldSynthesis, details: Record<string, unknown>): Promise<PhaseResult> {
-  const held = (await listHeldSynthesis(run.engine, run.prefix)).length;
+  const held = (await ownHeld(run)).length;
   return { phase: 'synthesize', status: 'warn', duration_ms: 0,
     summary: `synthesis put off: ${refusal.message}${held ? ` ${heldText(held)}.` : ''}`,
     details: { transcripts_processed: 0, pages_written: 0, ...details, ...refreshDetails(refusal, held) } };
@@ -90,7 +109,7 @@ export async function refreshPutOff(refusal: OperationError, run: HeldSynthesis,
 /** A run whose children a refresh stopped midway. */
 export async function withRefreshHold(refusal: OperationError | null, run: HeldSynthesis | null, result: PhaseResult): Promise<PhaseResult> {
   if (!refusal || !run) return result;
-  const held = (await listHeldSynthesis(run.engine, run.prefix)).length;
+  const held = (await ownHeld(run)).length;
   return { ...result, status: result.status === 'fail' ? 'fail' : 'warn',
     summary: `${result.summary}; ${refusal.message}${held ? ` ${heldText(held)}` : ''}`,
     details: { ...result.details, ...refreshDetails(refusal, held) } };

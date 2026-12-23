@@ -563,19 +563,26 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   });
 
   // GST-3815: evidence whose readers narrowed during the model call is never published; the next run retries the page.
-  const still = await readableEvidence(engine, sourceId, slug, retrieved.pages, retrieved.factIds);
-  if (retrieved.pages.some((s) => !still.pages.has(s)) || retrieved.factIds.some((id) => !still.facts.has(id))) {
+  const narrowed = async (): Promise<boolean> => {
+    const still = await readableEvidence(engine, sourceId, slug, retrieved.pages, retrieved.factIds);
+    if (retrieved.pages.every((s) => still.pages.has(s)) && retrieved.factIds.every((id) => still.facts.has(id))) return false;
     ctx.result.pages_skipped_evidence_narrowed = (ctx.result.pages_skipped_evidence_narrowed ?? 0) + 1;
-    return;
-  }
-  if (ctx.signal?.aborted) return;
+    return true;
+  };
 
   if (ctx.maintenance) {
-    await saveAfterRefresh(ctx.refresh!, () => publishMaintenancePage(engine, ctx.maintenance!, slug, content, { expectedRevision: snapshot.revision }));
+    // Asked again before the save after a refresh, which may have imported a change to the evidence.
+    const saved = await saveAfterRefresh(ctx.refresh!, async () => {
+      if (await narrowed() || ctx.signal?.aborted) return false;
+      await publishMaintenancePage(engine, ctx.maintenance!, slug, content, { expectedRevision: snapshot.revision });
+      return true;
+    });
+    if (!saved) return;
     ctx.result.pages_enriched++;
     ctx.done.add(completedKey(sourceId, slug));
     return;
   }
+  if (await narrowed() || ctx.signal?.aborted) return;
   const putPageOp = operations.find((o) => o.name === 'put_page');
   if (!putPageOp) throw new Error('put_page operation missing (gbrain build issue)');
   const opCtx: OperationContext = {

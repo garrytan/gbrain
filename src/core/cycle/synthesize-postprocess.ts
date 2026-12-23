@@ -24,6 +24,7 @@ import { CANONICAL_FILE_MISSING } from '../persistence/publication-failure.ts';
 import type { PhaseResult } from '../cycle.ts';
 import type { DiscoveredTranscript } from './transcript-discovery.ts';
 import { transcriptDerivation } from './dream-taint.ts';
+import type { HeldChild } from '../engine-sql/held-synthesis.ts';
 import { declareDerivation, readDerivationDeclaration } from '../trust/taint.ts';
 import { addGroundingCounts, addVerifyStats, type ChildVerification } from './synthesize-child-verify.ts';
 import { storedPageTier } from '../trust/page-write.ts';
@@ -31,7 +32,7 @@ import { emptyQuoteVerifyStats, groundSource, isDreamOwnedPage, resolveVerifyPri
 import { attributionChecksEnabled } from './attribution-checks.ts';
 import { resolveGroundingDecide, type GroundingDecide } from './grounding-decide.ts';
 import { resolveCycleDate } from './cycle-date.ts';
-import { DEFERRED_READ_LABEL, isPostprocessReadTimeout, pendingOutputsFor, readPostprocessDeferrals, recordPostprocessPass,
+import { carryForPostprocess, DEFERRED_READ_LABEL, isPostprocessReadTimeout, pendingOutputsFor, readPostprocessDeferrals, recordPostprocessPass,
   type DeferredRead, type PendingOutput, type PostprocessDeferral } from './synthesize-postprocess-deferral.ts';
 
 interface OutputRef { slug: string; source_id: string; raw_source?: string; seat?: string; first_write_at?: Date; }
@@ -334,14 +335,26 @@ export async function loadCommittedOutputsOrDefer(engine: BrainEngine, authority
   } catch (error) {
     if (!isPostprocessReadTimeout(error, ctx.signal)) throw error;
     const byPath = new Map(ctx.transcripts.map(t => [t.filePath, t]));
-    const pending = calls.flatMap(c => {
-      const transcript = byPath.get(ctx.jobRawSource.get(Number(c.job_id)) ?? '');
-      return transcript ? [{ request_id: c.requestId, slug: c.slug, input_slug: c.input_slug, revision: c.revision, job_key: c.job_key,
-        raw_source: transcript.filePath, transcript_hash: transcript.contentHash, ...(transcript.seat ? { seat: transcript.seat } : {}),
-        ...(c.started_at ? { first_write_at: c.started_at } : {}) }] : [];
-    });
+    const pending = pendingCalls(calls, jobId => byPath.get(ctx.jobRawSource.get(jobId) ?? ''));
     return { outputs: [], deferred: { read: 'committed_outputs', elapsed_ms: Date.now() - started, pending } };
   }
+}
+
+const pendingCalls = (calls: RetainedCall[], transcriptOf: (jobId: number) => { filePath: string; contentHash: string; seat?: string } | undefined): PendingOutput[] => calls.flatMap(c => {
+  const transcript = transcriptOf(Number(c.job_id));
+  return transcript ? [{ request_id: c.requestId, slug: c.slug, input_slug: c.input_slug, revision: c.revision, job_key: c.job_key,
+    raw_source: transcript.filePath, transcript_hash: transcript.contentHash, ...(transcript.seat ? { seat: transcript.seat } : {}),
+    ...(c.started_at ? { first_write_at: c.started_at } : {}) }] : [];
+});
+
+/**
+ * #13989: the pages of children a later run finished are postprocessed against the transcript they were synthesized from,
+ * whether or not that run discovers it again (it may have grown). A page its child already verified and stamped needs none.
+ */
+export async function carryFinishedChildren(engine: BrainEngine, authority: MaintenanceAuthority, children: HeldChild[]): Promise<void> {
+  const byId = new Map(children.flatMap(c => c.raw_source && c.transcript_hash ? [[c.id, { filePath: c.raw_source, contentHash: c.transcript_hash, ...(c.seat ? { seat: c.seat } : {}) }] as const] : []));
+  const calls = (await retainedPutPageCalls(engine, [...byId.keys()])).filter(c => !c.verification);
+  await carryForPostprocess(engine, authority.writer.sourceId, authority.writer.sourceIncarnation, pendingCalls(calls, id => byId.get(id)));
 }
 
 /** A transcript as postprocessing reads it: the discovered one, or a carried output's file read again (#6757). */

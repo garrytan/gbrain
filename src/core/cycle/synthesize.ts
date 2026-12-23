@@ -81,7 +81,7 @@ import { stampDreamProvenance, summaryProvenanceLines } from './dream-provenance
 import { activateSynthesisGenerations } from './synthesize-generations.ts';
 import { summaryDerivation, withTranscriptTaint } from './dream-taint.ts';
 import { DREAM_SUMMARY_KIND, publishSinglePage } from '../generations/adapters/single-page.ts';
-import { childrenWithoutOutcome, drainPastRefresh, heldSynthesis, refreshPutOff, resumeHeldSynthesis, withRefreshHold } from './synthesize-held.ts';
+import { adoptHeldChild, childrenWithoutOutcome, drainPastRefresh, heldSynthesis, refreshPutOff, resumeHeldSynthesis, withRefreshHold } from './synthesize-held.ts';
 import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewTranscripts, partitionCompletedSynthesis, resynthesisHold, resynthesisHoldSuffix } from './synthesize-completion.ts';
 
 // Re-exports: the drain was peeled to inline-drain.ts (dream-wave C7), the
@@ -1016,7 +1016,8 @@ async function runPhaseSynthesizeInner(
           && child.queue !== childQueueName
           ? dreamInlineQueueAgeMs(child.queue)
           : null;
-        if (foreignQueueAge !== null && foreignQueueAge > DREAM_INLINE_LIVE_GRACE_MS) {
+        const stranded = foreignQueueAge !== null && foreignQueueAge > DREAM_INLINE_LIVE_GRACE_MS;
+        if (!(held && child.coalesced === true && await adoptHeldChild(held, child, stranded)) && stranded) {
           const cancelled = await queue.cancelJob(child.id);
           if (cancelled) {
             child = await queue.add(
@@ -1065,7 +1066,7 @@ async function runPhaseSynthesizeInner(
       effectiveConcurrency = 1;
     }
     const drainStartedAt = Date.now();
-    const refreshHold = held ? await drainPastRefresh(held, effectiveConcurrency) : (await drainChildren(effectiveConcurrency)).refreshHeld;
+    const refreshHold = held ? await drainPastRefresh(held, effectiveConcurrency) : await drainChildren(effectiveConcurrency).then(() => null);
     // Captured HERE: everything after this line (waiters, collection,
     // provenance, reverse-writes, backfill) is post-drain phase work and must
     // not inflate the #4194 drain observability number.

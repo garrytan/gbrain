@@ -25,7 +25,7 @@ import { keepRemovedBackfillSpend } from '../embed-backfill-spend.ts';
 import { withSubmitterLabel } from './job-insight.ts';
 import { adoptSpendAuthorization, legacyDefaultClaimSetSql, legacyDefaultClaimParams, type SpendAuthorization } from './spend-authorization.ts';
 import { validateAttachment } from './attachments.ts';
-import { giveBackHeldSynthesis } from '../engine-sql/held-synthesis.ts';
+import { giveBackHeldSynthesis, HELD_SYNTHESIS_QUEUE } from '../engine-sql/held-synthesis.ts';
 import {
   DEFAULT_PRIVATE_QUEUE_LEASE_MS,
   DREAM_INLINE_PRIVATE_QUEUE_PREFIX,
@@ -888,11 +888,11 @@ export class MinionQueue {
       // backlog-drain semantics are unchanged.
       const stale = await this.engine.executeRaw<{ id: number }>(
         `SELECT id FROM minion_jobs
-          WHERE name = $1 AND status = 'waiting'
+          WHERE name = $1 AND status = 'waiting' AND queue <> $4
             AND updated_at < now() - ($2 * interval '1 hour')
           ORDER BY updated_at ASC
           LIMIT $3`,
-        [name, hours, budget]
+        [name, hours, budget, HELD_SYNTHESIS_QUEUE]
       );
       if (stale.length === 0) continue;
       const reason =

@@ -3,7 +3,7 @@
  * they pay a model, because the refresh refuses every save.
  *   - a refresh that ends within the wait: the work is paid once and saved
  *   - a refresh that needs a person: nothing is paid, however often the work runs, and it is done after the refresh
- *   - an enrichment caught by a refresh during its call is saved once the refresh ends
+ *   - an enrichment caught by a refresh during its call is saved once the refresh ends, unless the refresh took its evidence away
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -17,6 +17,7 @@ import { runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
 import { runPhaseSynthesizeConcepts } from '../src/core/cycle/synthesize-concepts.ts';
 import { _setRepairRefreshWaitForTests } from '../src/core/persistence/admission-retry.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
@@ -133,5 +134,23 @@ for (const backend of testBackends()) describe(`#13967 (${backend}): paid work w
       setTimeout(() => void refreshEnds(engine, b.sourceId), 600);
     });
     expect({ paid, saved: await work.enrich!.saved(b) }).toEqual({ paid: 1, saved: true });
+  }), 60_000);
+
+  test('enrich: evidence the refresh took away is not written into the page by the save after it', () => brain(async b => {
+    await work.enrich!.seed(b);
+    let paid = 0;
+    await work.enrich!.run(b, async () => {
+      paid++;
+      await refreshStarts(engine, b.sourceId);
+      setTimeout(() => void (async () => {
+        await engine.transaction(async tx => {
+          await declarePersistenceProtocol(tx);
+          await tx.executeRaw("SELECT set_config('gbrain.write_sources', $1, true)", [JSON.stringify([b.sourceId])]);
+          await tx.executeRaw("UPDATE pages SET deleted_at=now() WHERE source_id=$1 AND slug='meetings/m1'", [b.sourceId]);
+        });
+        await refreshEnds(engine, b.sourceId);
+      })(), 600);
+    });
+    expect({ paid, saved: await work.enrich!.saved(b), evidence: await b.body('meetings/m1') }).toEqual({ paid: 1, saved: false, evidence: undefined });
   }), 60_000);
 });

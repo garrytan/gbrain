@@ -9,7 +9,7 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { releaseHeldSynthesis } from '../src/core/engine-sql/held-synthesis.ts';
@@ -19,6 +19,7 @@ import { MinionQueue } from '../src/core/minions/queue.ts';
 import { _setRepairRefreshWaitForTests } from '../src/core/persistence/admission-retry.ts';
 import { __setMaintenanceWriteWaitForTests } from '../src/core/persistence/maintenance-wait.ts';
 import { expireDeferredWrites } from '../src/core/persistence/refresh-barrier.ts';
+import { resetWriteSwitches } from '../src/core/persistence/switches.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../src/core/ai/gateway.ts';
 import { managedSynthesisFixture, type SynthesisFixture } from './helpers/managed-synthesis-fixture.ts';
@@ -52,6 +53,8 @@ for (const backend of testBackends()) describe(`#13989 (${backend}): a paid synt
     await engine.setConfig('persistence.refresh_barrier', 'false');
     await engine.executeRaw("DELETE FROM config WHERE key='persistence.refresh_barrier_max_wait_ms'");
     await engine.setConfig('agent.use_gateway_loop', 'false');
+    await engine.setConfig('dream.synthesize.mode', 'oneshot');
+    resetWriteSwitches();
   });
   afterAll(async () => { restoreWriteWait(); await disposePersistenceConsumer(engine); await closeEngine(); resetGateway(); });
 
@@ -93,18 +96,26 @@ for (const backend of testBackends()) describe(`#13989 (${backend}): a paid synt
     return { dir, opts: { brainDir: f.root, sourceId: f.sourceId, dryRun: false } };
   };
 
+  const configure = async (mode: 'oneshot' | 'agentic', barrier: string) => {
+    await engine.setConfig('dream.synthesize.mode', mode);
+    await engine.setConfig('agent.use_gateway_loop', String(mode === 'agentic'));
+    await engine.setConfig('persistence.refresh_barrier', barrier);
+    await engine.setConfig('persistence.refresh_barrier_max_wait_ms', '1');
+    resetWriteSwitches();
+  };
+  /** The owner's housekeeping: a write kept behind the refresh is refused for good after its limit, 1 ms here. */
+  const expireWaitingWrites = async (f: SynthesisFixture) => {
+    const [owner] = await engine.executeRaw<{ host: string }>('SELECT w.owner_host_id::text AS host FROM persistence_worktrees w JOIN persistence_source_bindings b ON b.worktree_id=w.id WHERE b.source_id=$1', [f.sourceId]);
+    await expireDeferredWrites(engine, owner!.host);
+  };
+  const unstamped = async (f: SynthesisFixture) => (await engine.executeRaw<{ slug: string }>(
+    "SELECT slug FROM pages WHERE source_id=$1 AND slug LIKE 'wiki/personal/reflections/%' AND frontmatter->>'dream_generated' IS DISTINCT FROM 'true'", [f.sourceId])).map(row => row.slug);
+
   for (const mode of ['oneshot', 'agentic'] as const) for (const barrier of ['false', 'true']) {
     // An agentic child pays one call per saved page and one to finish.
     const calls = mode === 'oneshot' ? 1 : 3;
-    const configure = async () => {
-      await engine.setConfig('dream.synthesize.mode', mode);
-      await engine.setConfig('agent.use_gateway_loop', String(mode === 'agentic'));
-      await engine.setConfig('persistence.refresh_barrier', barrier);
-      await engine.setConfig('persistence.refresh_barrier_max_wait_ms', '1');
-    };
-
     test(`${mode}, barrier ${barrier}: a refresh during the call ends while the run waits: the same run saves the pages`, () => fixture(async f => {
-      await configure();
+      await configure(mode, barrier);
       const paid = provider(async call => {
         if (call !== 1) return;
         await refreshStarts(engine, f.sourceId);
@@ -116,7 +127,7 @@ for (const backend of testBackends()) describe(`#13989 (${backend}): a paid synt
     }), 60_000);
 
     for (const state of ['syncing', 'recovery_required'] as const) test(`${mode}, barrier ${barrier}: a refresh left ${state} during the call never costs a second one`, () => fixture(async f => {
-      await configure();
+      await configure(mode, barrier);
       _setRepairRefreshWaitForTests(600);
       const paid = provider(async call => { if (call === 1) await refreshStarts(engine, f.sourceId, state); });
       for (let run = 0; run < 3; run++) {
@@ -126,9 +137,7 @@ for (const backend of testBackends()) describe(`#13989 (${backend}): a paid synt
         expect(result.details).toMatchObject({ reason: 'worktree_refreshing', refresh_hold: { held_children: 1 } });
         expect(Date.now() - started).toBeLessThan(15_000);
         await new MinionQueue(engine).reconcileOrphanedPrivateQueues({ reason: 'startup recovery' });
-        // The owner's housekeeping: a write kept behind the refresh is refused for good after its limit, 1 ms here.
-        const [owner] = await engine.executeRaw<{ host: string }>('SELECT w.owner_host_id::text AS host FROM persistence_worktrees w JOIN persistence_source_bindings b ON b.worktree_id=w.id WHERE b.source_id=$1', [f.sourceId]);
-        await expireDeferredWrites(engine, owner!.host);
+        await expireWaitingWrites(f);
         expect(paid.calls).toBe(1);
       }
       const [held] = await jobs(f);
@@ -154,6 +163,7 @@ for (const backend of testBackends()) describe(`#13989 (${backend}): a paid synt
 
   for (const barrier of ['false', 'true']) test(`barrier ${barrier}: a refresh at the last publish puts it off; the next run publishes without a model call`, () => fixture(async f => {
     await engine.setConfig('persistence.refresh_barrier', barrier);
+    resetWriteSwitches();
     const paid = provider(async () => {});
     let started = false;
     const during = await runPhaseSynthesize(engine, { ...f.opts, yieldDuringPhase: async () => {
@@ -170,7 +180,9 @@ for (const backend of testBackends()) describe(`#13989 (${backend}): a paid synt
     expect(await engine.readPageSnapshot(String(after.details.summary_slug), { sourceId: f.sourceId })).toBeTruthy();
   }), 60_000);
 
-  test('a second transcript is not paid for while the refresh lasts, and a transcript that grew keeps its paid pages', () => fixture(async f => {
+  for (const mode of ['oneshot', 'agentic'] as const) test(`${mode}: a second transcript is not paid for while the refresh lasts, and a transcript that grew keeps its paid pages`, () => fixture(async f => {
+    await configure(mode, 'false');
+    const calls = mode === 'oneshot' ? 1 : 3;
     const { dir, opts } = await corpus(f, ['2026-09-21-first.txt', '2026-09-22-second.txt']);
     _setRepairRefreshWaitForTests(400);
     const paid = provider(async call => { if (call === 1) await refreshStarts(engine, f.sourceId); });
@@ -183,9 +195,78 @@ for (const backend of testBackends()) describe(`#13989 (${backend}): a paid synt
     await refreshEnds(engine, f.sourceId);
     await runPhaseSynthesize(engine, opts);
     expect((await jobs(f)).find(job => job.id === held.id)).toMatchObject({ status: 'completed' });
-    // The held answer's two pages, the other transcript's two and the grown version's two: one call each.
-    expect({ paid: paid.calls, pages: await pages(f) }).toEqual({ paid: 3, pages: 6 });
+    // The held answer's two pages, the other transcript's two and the grown version's two; all of them stamped.
+    expect({ paid: paid.calls, pages: await pages(f), unstamped: await unstamped(f) }).toEqual({ paid: 3 * calls, pages: 6, unstamped: [] });
   }), 90_000);
+
+  test('a refresh that begins between the last check and the save, with the barrier on, does not lose the page', () => fixture(async f => {
+    await configure('agentic', 'true');
+    _setRepairRefreshWaitForTests(400);
+    let armed = false;
+    const paid = provider(async call => { armed = call === 1; });
+    const read = engine.executeRaw;
+    engine.executeRaw = async function (this: BrainEngine, sql: string, ...rest: never[]) {
+      const rows = await read.call(this, sql, ...rest);
+      if (armed && sql.includes('JOIN persistence_worktree_refreshes f ON f.worktree_id=b.worktree_id')) { armed = false; await refreshStarts(engine, f.sourceId); }
+      return rows;
+    } as typeof engine.executeRaw;
+    try { expect((await runPhaseSynthesize(engine, f.opts)).status).toBe('warn'); } finally { engine.executeRaw = read; }
+    await expireWaitingWrites(f);
+    await refreshEnds(engine, f.sourceId);
+    expect((await runPhaseSynthesize(engine, f.opts)).status).toBe('ok');
+    expect({ paid: paid.calls, jobs: (await jobs(f)).map(job => job.status), pages: await pages(f) }).toEqual({ paid: 3, jobs: ['completed'], pages: 2 });
+  }), 60_000);
+
+  test('a held agentic child is finished by the loop that wrote it when the setting changed meanwhile', () => fixture(async f => {
+    await configure('agentic', 'false');
+    _setRepairRefreshWaitForTests(400);
+    const paid = provider(async call => { if (call === 2) await refreshStarts(engine, f.sourceId); });
+    expect((await runPhaseSynthesize(engine, f.opts)).status).toBe('warn');
+    expect(await pages(f)).toBe(1);
+    await engine.setConfig('agent.use_gateway_loop', 'false');
+    await refreshEnds(engine, f.sourceId);
+    expect((await runPhaseSynthesize(engine, f.opts)).status).toBe('ok');
+    expect({ paid: paid.calls, jobs: (await jobs(f)).map(job => job.status), pages: await pages(f) }).toEqual({ paid: 3, jobs: ['completed'], pages: 2 });
+  }), 60_000);
+
+  test('a held child stranded in the queue of a run that died is taken over, not cancelled', () => fixture(async f => {
+    _setRepairRefreshWaitForTests(300);
+    const paid = provider(async call => { if (call === 1) await refreshStarts(engine, f.sourceId); });
+    await runPhaseSynthesize(engine, f.opts);
+    await refreshEnds(engine, f.sourceId);
+    const [job] = await jobs(f);
+    await releaseHeldSynthesis(engine, [job!.id], { queueName: `dream-inline-${Date.now() - 2 * 60 * 60_000}-0123abcd`, ownerJobId: null, ownerToken: 'gone', leaseMs: 60_000 });
+    expect((await runPhaseSynthesize(engine, f.opts)).status).toBe('ok');
+    expect({ paid: paid.calls, jobs: await jobs(f), pages: await pages(f) }).toMatchObject({ paid: 1, jobs: [{ id: job!.id, status: 'completed' }], pages: 2 });
+  }), 60_000);
+
+  test('a held child resumed by hand is not cancelled for waiting too long', () => fixture(async f => {
+    _setRepairRefreshWaitForTests(300);
+    const paid = provider(async call => { if (call === 1) await refreshStarts(engine, f.sourceId); });
+    await runPhaseSynthesize(engine, f.opts);
+    const [job] = await jobs(f);
+    const queue = new MinionQueue(engine);
+    await queue.resumeJob(job!.id);
+    await engine.executeRaw("UPDATE minion_jobs SET updated_at=now()-interval '72 hours' WHERE id=$1", [job!.id]);
+    await queue.handleWaitingTTL();
+    expect(await jobs(f)).toMatchObject([{ status: 'waiting' }]);
+    await refreshEnds(engine, f.sourceId);
+    expect((await runPhaseSynthesize(engine, f.opts)).status).toBe('ok');
+    expect({ paid: paid.calls, jobs: await jobs(f), pages: await pages(f) }).toMatchObject({ paid: 1, jobs: [{ id: job!.id, status: 'completed' }], pages: 2 });
+  }), 60_000);
+
+  for (const same of [true, false]) test(`an explicit run of a file with the same name and ${same ? 'the same' : 'other'} text ${same ? 'finishes the held answer' : 'leaves the held answer alone'}`, () => fixture(async f => {
+    _setRepairRefreshWaitForTests(300);
+    const paid = provider(async call => { if (call === 1) await refreshStarts(engine, f.sourceId); });
+    await runPhaseSynthesize(engine, f.opts);
+    await refreshEnds(engine, f.sourceId);
+    const other = join(f.root, '..', 'other');
+    mkdirSync(other);
+    const copy = join(other, basename(f.opts.inputFile));
+    writeFileSync(copy, readFileSync(f.opts.inputFile, 'utf8') + (same ? '' : 'User: This is another conversation.\n'));
+    await runPhaseSynthesize(engine, { ...f.opts, inputFile: copy });
+    expect({ paid: paid.calls, jobs: (await jobs(f)).map(job => job.status) }).toEqual(same ? { paid: 1, jobs: ['completed'] } : { paid: 2, jobs: ['paused', 'completed'] });
+  }), 60_000);
 
   for (const how of ['is stopped', 'has no time left', 'dies'] as const) test(`a run that ${how} while it finishes a held answer gives it back`, () => fixture(async f => {
     _setRepairRefreshWaitForTests(300);

@@ -40,13 +40,29 @@ export async function giveBackHeldSynthesis(exec: AdmissionRead, queueName: stri
   return rows.map(row => Number(row.id));
 }
 
-/** The held children whose key starts with `keyPrefix`, oldest first. */
-export async function listHeldSynthesis(exec: AdmissionRead, keyPrefix: string): Promise<Array<{ id: number; key: string }>> {
+export interface HeldChild { id: number; key: string; raw_source: string | null; transcript_hash: string | null; seat: string | null; status: string }
+
+/** The children this and other sources have held, oldest first (few rows; the caller picks its own by key). */
+export async function listHeldSynthesis(exec: AdmissionRead): Promise<HeldChild[]> {
   requireLegacyPart5Sql(exec, 'delayActiveJob');
-  const rows = await exec.executeRaw<{ id: number; key: string }>(`SELECT id, idempotency_key AS key FROM minion_jobs
-     WHERE queue = $1 AND status IN ('paused', 'waiting') AND name = 'subagent' AND left(idempotency_key, length($2)) = $2
-     ORDER BY id`, [HELD_SYNTHESIS_QUEUE, keyPrefix]);
-  return rows.map(row => ({ id: Number(row.id), key: row.key }));
+  return childRows(await exec.executeRaw<HeldChild>(`SELECT id, idempotency_key AS key, data->'dream_output'->>'raw_source' AS raw_source,
+       data->'dream_output'->>'transcript_hash' AS transcript_hash, data->'dream_output'->>'seat' AS seat, status FROM minion_jobs
+     WHERE queue = $1 AND status IN ('paused', 'waiting') AND name = 'subagent' ORDER BY id`, [HELD_SYNTHESIS_QUEUE]));
+}
+
+/** Which of these children have completed. */
+export async function completedChildren(exec: AdmissionRead, ids: number[]): Promise<HeldChild[]> {
+  requireLegacyPart5Sql(exec, 'delayActiveJob');
+  return childRows(await exec.executeRaw<HeldChild>(`SELECT id, idempotency_key AS key, data->'dream_output'->>'raw_source' AS raw_source,
+       data->'dream_output'->>'transcript_hash' AS transcript_hash, data->'dream_output'->>'seat' AS seat, status FROM minion_jobs
+     WHERE id = ANY($1::bigint[]) AND status = 'completed' ORDER BY id`, [ids]));
+}
+
+const childRows = (rows: HeldChild[]): HeldChild[] => rows.map(row => ({ ...row, id: Number(row.id) }));
+
+/** Whether the gateway loop wrote this job's turns: only it can replay them, whatever `agent.use_gateway_loop` says by now. */
+export async function hasGatewayTurns(exec: AdmissionRead, jobId: number): Promise<boolean> {
+  return (await exec.executeRaw(`SELECT 1 FROM subagent_messages WHERE job_id = $1 AND content_blocks @> '[{"type":"tool-call"}]'::jsonb LIMIT 1`, [jobId])).length > 0;
 }
 
 /** Take held children into a running phase's private queue, under its lease. */
