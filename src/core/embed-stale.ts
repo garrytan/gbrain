@@ -316,7 +316,11 @@ async function embedSegmentedStaleRows(engine: BrainEngine, stale: readonly Stal
   result.embedded += installed ?? 0;
   if (installed) result.pagesProcessed += 1;
   if (done?.budgetError) opts.onBudgetExhausted?.(done.budgetError);
-  if (done?.failure !== undefined) throw done.failure;
+  if (done?.failure !== undefined) {
+    // The caller counts every listed row as failed; the installed ones are not.
+    result.failures = (result.failures ?? 0) - done.installed;
+    throw done.failure;
+  }
   return true;
 }
 

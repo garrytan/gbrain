@@ -285,6 +285,11 @@ for (const kind of testBackends()) describe(`#12110 stored pages (${kind})`, () 
     expect(partly / await spent()).toBeCloseTo(100 / 250, 1);
     await expectStored();
     once(billed);
+
+    await engine.executeRaw('UPDATE content_chunks SET embedding=NULL, embedded_at=NULL, embedding_input_hash=NULL');
+    requests = []; billed = [];
+    const drained = await embedStaleForSource(engine, 'default', { embeddingSignature: SIGNATURE });
+    expect(drained).toMatchObject({ embedded: 100, failures: 150, remaining: 150, complete: false });
   }, 60_000);
 
   test('a bad chunk later in the page is isolated without sending the first hundred again', async () => {
