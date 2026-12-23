@@ -1279,7 +1279,7 @@ async function computeFilteredDelta(
   // modifies still import, and committing the deletions (or
   // GBRAIN_ALLOW_MASS_RECONCILE=1) re-enables them.
   // #13107: files that came in since the deletions were first withheld do not make them look few.
-  const baseline = importWorkingTree ? await readDeleteBaseline(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, 'working-tree', `${opts.strategy ?? 'markdown'}:${syncScopeRelPath}`, !!opts.exclude?.length) : null;
+  const baseline = importWorkingTree ? await readDeleteBaseline(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, 'working-tree', `${opts.strategy ?? 'markdown'}:${syncScopeRelPath}`) : null;
   let withheld: boolean | null = false;
   if (baseline && filtered.deleted.length > 0 && !massReconcileAllowed()) {
     // #7130: the ratio is of the source's file-backed pages (the pages a missing file can delete). A failed read of the

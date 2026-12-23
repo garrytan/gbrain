@@ -111,7 +111,7 @@ export async function performFullSync(
   // sync and the jobs handler.
   const FULL_SYNC_LARGE_MARKER = Number.MAX_SAFE_INTEGER;
   const fullConcurrency = autoConcurrency(engine, FULL_SYNC_LARGE_MARKER, opts.concurrency);
-  const baseline = opts.sourceId ? await readDeleteBaseline(engine, opts.sourceId, 'full', `${opts.strategy ?? 'markdown'}:${gitRelativePath(gitContextRoot, syncScopeRoot)}`, !!opts.exclude?.length) : null;
+  const baseline = opts.sourceId ? await readDeleteBaseline(engine, opts.sourceId, 'full', `${opts.strategy ?? 'markdown'}:${gitRelativePath(gitContextRoot, syncScopeRoot)}`) : null;
   await baseline?.keep();
   slog(`Running full import of ${syncScopeRoot}${fullConcurrency > 1 ? ` (${fullConcurrency} workers)` : ''}...`);
   const { runImport, ImportAbortError } = await import('../import.ts');
@@ -647,16 +647,17 @@ async function reconcileFullSyncDeletes(
     // #13107: the limits also count the missing pages out of the pages there were before this sync's new files (or before those of
     // the sync that first withheld), so new files never make missing ones look few. There a file that only moved is not missing.
     const old = new Set(rows.filter(row => Number(row.id) <= baseline.newestPage && !baseline.wereDeleted.has(Number(row.id)) && inScope(row.source_path!.replace(/\\/g, '/'))).map(row => row.slug));
-    const all = rawPlan.reconcilableCount, before = pagesBeforeArrivals(all, Math.min(old.size, baseline.pages));
+    const all = rawPlan.reconcilableCount, were = Math.min(old.size, baseline.pages);
     const missing = async (slugs: string[]) => {
       const gone = slugs.filter(slug => old.has(slug));
-      return { deletes: gone.length - (before < all ? await countMovedPages(engine, sid, gone, baseline) : 0), pages: before };
+      return { deletes: gone.length - (were < all ? await countMovedPages(engine, sid, gone, baseline) : 0), pages: were };
     };
-    const overHalf = (gone: { deletes: number; pages: number }) => gone.pages > MASS_RECONCILE_MIN_PAGES && gone.deletes > gone.pages * MASS_RECONCILE_RATIO;
+    // A working-tree sync also protects a small source, from ten missing files on; what it withheld stays withheld here.
+    const overHalf = (gone: { deletes: number; pages: number }, small = false) => (gone.pages > MASS_RECONCILE_MIN_PAGES || (small && gone.deletes >= 10)) && gone.deletes > gone.pages * MASS_RECONCILE_RATIO;
     const plan = {
       staleSlugs,
-      reconcilableCount: before,
-      massDelete: overHalf({ deletes: staleSlugs.length, pages: all }) || overHalf(await missing(staleSlugs)),
+      reconcilableCount: baseline.withheld ? were : pagesBeforeArrivals(all, were),
+      massDelete: overHalf({ deletes: staleSlugs.length, pages: all }) || overHalf(await missing(staleSlugs), baseline.withheld),
     };
     let withheld = false;
     if (plan.staleSlugs.length > 0 && plan.massDelete && !massReconcileAllowed()) {

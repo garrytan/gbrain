@@ -221,6 +221,7 @@ for (const backend of testBackends()) describe(`[${backend}] renames with edits 
   }), 240_000);
 
   test.each([['--full', { full: true }], ['--working-tree', { workingTree: true }]] as const)('without managed writes, new files do not make missing ones look few to sync %s', (_, flags) => withoutManagedWrites(async ({ engine, root }) => {
+    await engine.setConfig('sync.exclude', 'drafts/**');
     for (let i = 0; i < 20; i++) { rmSync(file(root, `Note${i}.md`)); unrelated(root, i); }
     if ('full' in flags) commit(root);
     for (let run = 0; run < 3; run++) {
@@ -231,6 +232,7 @@ for (const backend of testBackends()) describe(`[${backend}] renames with edits 
     if ('full' in flags) commit(root);
     await sync(engine, root, flags);
     expect((await pages(engine)).length).toBe(48);
+    expect(await engine.executeRaw(`SELECT 1 FROM op_checkpoints WHERE op = 'sync-deletes-withheld'`)).toHaveLength(0);
   }), 240_000);
 
   test('without managed writes, a first sync that was stopped does not weaken the limit later', () => withoutManagedWrites(async ({ engine, root }) => {
@@ -285,6 +287,18 @@ for (const backend of testBackends()) describe(`[${backend}] renames with edits 
     expect(await engine.executeRaw(`SELECT 1 FROM op_checkpoints WHERE op = 'sync-deletes-withheld'`)).toHaveLength(0);
   }), 240_000);
 
+  test.each(['and nothing else in common', 'also as its heading', 'and most of its text, but another id'])('without managed writes, an unrelated new file with the title of a missing one %s does not release the rest', how => withoutManagedWrites(async ({ engine, root }) => {
+    const heading = how.includes('heading') ? '# Note 0\n\n' : '', copied = how.includes('another id');
+    const text = (id: string, line: string) => `---\n${copied ? `id: ${id}\n` : ''}title: Note 0\ntype: note\n---\n${heading}${line}\n`;
+    const line = `Only this note says this about acme-example. ${'Some text. '.repeat(30)}`;
+    writeFileSync(file(root, 'Note0.md'), text('note-a', line)); commit(root); await sync(engine, root);
+    for (let i = 0; i < 16; i++) rmSync(file(root, `Note${i}.md`));
+    commit(root); await sync(engine, root, { full: true });
+    writeFileSync(file(root, 'other-0.md'), text('note-b', copied ? `${line}\n\n${EDIT}` : 'Something else entirely about fund-a.')); unrelated(root, 1);
+    commit(root); await sync(engine, root, { full: true });
+    expect((await pages(engine)).length).toBe(32);
+  }), 240_000);
+
   test('without managed writes, files that come back do not make missing ones look few', () => withoutManagedWrites(async ({ engine, root }) => {
     for (let i = 0; i < 20; i++) rmSync(file(root, `Note${i}.md`));
     commit(root); await sync(engine, root);
@@ -306,10 +320,10 @@ for (const backend of testBackends()) describe(`[${backend}] renames with edits 
     expect((await pages(engine)).length).toBe(114);
   }), 240_000);
 
-  test('without managed writes, sync --working-tree keeps the pages of a small source on every try', () => withoutManagedWrites(async ({ engine, root }) => {
+  test('without managed writes, what sync --working-tree withheld on a small source stays withheld on every try', () => withoutManagedWrites(async ({ engine, root }) => {
     for (let i = 0; i < 12; i++) { rmSync(file(root, `Note${i}.md`)); unrelated(root, i); }
-    for (let run = 0; run < 3; run++) {
-      await sync(engine, root, { workingTree: true });
+    for (const flags of [{ workingTree: true }, { workingTree: true }, { full: true }, { full: true }]) {
+      await sync(engine, root, flags);
       expect((await pages(engine)).length).toBe(32);
     }
   }, false, 20), 240_000);
@@ -319,7 +333,7 @@ for (const backend of testBackends()) describe(`[${backend}] renames with edits 
     for (let i = 0; i < 16; i++) { rmSync(file(root, `Note${i}.md`)); unrelated(root, i); }
     commit(root);
     expect(await sync(engine, root)).toMatchObject({ deleted: 0, deletes_withheld: { count: 16 } });
-    expect(await dryRunConvergence(engine, { sourceId: 'default', full: false, redactPaths: false, noEmbed: true, noExtract: true, noSchemaPack: true })).toMatchObject({ deletes_withheld: { count: 16, ratio: 0.533 } });
+    expect(await dryRunConvergence(engine, { sourceId: 'default', full: false, redactPaths: false, noEmbed: true, noExtract: true, noSchemaPack: true })).toMatchObject({ deletes: { count: 16, reconcilable: 30, ratio: 0.533, verdict: 'withheld' }, deletes_withheld: { count: 16, ratio: 0.533 } });
     writeFileSync(file(root, 'other--0.md'), text); commit(root);
     expect(await sync(engine, root)).toMatchObject({ deleted: 0, deletes_withheld: { count: 16 } });
     expect(await ids(engine)).toEqual(expect.arrayContaining(before));
