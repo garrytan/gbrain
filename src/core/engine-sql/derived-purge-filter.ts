@@ -17,11 +17,13 @@
  * - Explicit hides distinguish proven content/link matches
  *   (`explicit page purge: content match`) from precautionary/uncertain hides
  *   (`explicit page purge: uncertain`). Neither is auto-restorable by repair,
- *   while concept pages keep the #9653 72h expiry hold unless a content/link
- *   match is proven.
+ *   and every `type = 'concept'` page hidden by an input purge keeps the exact
+ *   base #9653 72h expiry hold.
  */
 import type { BrainEngine } from '../engine.ts';
 import { extractCitedSlugs } from '../cycle/dream-taint.ts';
+import { outcomeMarkerSql } from '../facts/audit-sources.ts';
+import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 
 /** Pure single-note restatement pages that expire on normal retention schedules. */
@@ -39,10 +41,9 @@ export const RETENTION_CASCADE_PAGE_SQL = (alias: string): string =>
 /**
  * #9653 + #13501: pages hidden solely by an input purge (`needs_rederive.marked_at = pages.deleted_at`)
  * that automatic 72h retention expiry keeps rather than hard-deleting permanently:
- * - Synthesized concepts (`synthesize_concepts%`) are held regardless of mark reason (#9653).
- * - Other `type = 'concept'` pages keep the #9653 hold for every input-purge reason
- *   (retention, legacy `page purge`, `restore replay`, `purge:<token>`, and precautionary
- *   `explicit page purge: uncertain`) except a proven `explicit page purge: content match`.
+ * - Every `type = 'concept'` page keeps the exact base #9653 hold for every input-purge
+ *   reason (retention, legacy `page purge`, `restore replay`, `purge:<token>`, and explicit
+ *   `explicit page purge:*`).
  * - Non-concept, non-restatement pages are held ONLY on `retention purge%` and legacy ambiguous
  *   `page purge%` marks so wrongly-hidden pages survive past 72h until repaired while explicit
  *   fact/page purges and restore replays on ordinary notes expire normally after 72h.
@@ -122,7 +123,42 @@ const UNICODE_WORD_RE = /[\p{L}\p{M}\p{N}]+(?:['-][\p{L}\p{M}\p{N}]+)*/gu;
 // True non-Latin scripts only (accented Latin letters like é, ü, ñ stay in Script=Latin).
 const NON_LATIN_LETTER_RE = /(?!\p{Script=Latin})\p{L}/u;
 const NON_LATIN_SPAN_RE = /(?:(?!\p{Script=Latin})[\p{L}\p{M}]+[\s\p{P}\p{S}]*)+/gu;
+const SHORT_STOPWORDS = new Set([
+  'a', 'am', 'an', 'and', 'any', 'are', 'as', 'at', 'be', 'but', 'by', 'can', 'did', 'do',
+  'for', 'get', 'got', 'had', 'has', 'he', 'her', 'him', 'his', 'how', 'i', 'if', 'in', 'is',
+  'it', 'its', 'let', 'may', 'me', 'my', 'no', 'nor', 'not', 'now', 'of', 'off', 'on', 'one',
+  'or', 'our', 'out', 'own', 'per', 'put', 'ran', 'say', 'see', 'she', 'so', 'the', 'to', 'too',
+  'two', 'up', 'us', 'use', 'was', 'way', 'we', 'who', 'why', 'yes', 'yet', 'you',
+]);
+const ABBREV_DOT_RE = /(?:\b(?:dr|mr|mrs|ms|prof|sr|jr|st|vs|etc|no|fig|inc|ltd|corp|co|e\.g|i\.e|[a-z])|\.\w)$/i;
 const SENTENCE_SPLIT_RE = /[.!?\u3002\uFF01\uFF1F\u0964\u061B;\n]+/;
+const SUBCLAUSE_SPLIT_RE = /(?:[,:()—–]|\s+-\s+)+/;
+
+function splitSentences(text: string): string[] {
+  const out: string[] = [];
+  let buf = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '\n' || ch === ';' || ch === '!' || ch === '?' || ch === '\u3002' || ch === '\uFF01' || ch === '\uFF1F' || ch === '\u0964' || ch === '\u061B') {
+      if (buf.trim()) out.push(buf.trim());
+      buf = '';
+      continue;
+    }
+    if (ch === '.') {
+      const next = text[i + 1] ?? '';
+      const isDecimalOrInternal = /\w/.test(next);
+      const isAbbrev = ABBREV_DOT_RE.test(buf.trimEnd());
+      if (!isDecimalOrInternal && !isAbbrev) {
+        if (buf.trim()) out.push(buf.trim());
+        buf = '';
+        continue;
+      }
+    }
+    buf += ch;
+  }
+  if (buf.trim()) out.push(buf.trim());
+  return out;
+}
 const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
 const URL_RE = /https?:\/\/[^\s<>"')\]}]+/gi;
 const HASHTAG_RE = /(?:^|\s)(#[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N}_-]{2,})/gu;
@@ -184,18 +220,29 @@ function isContentWord(word: string): boolean {
   return [...word].length >= 4 && !STOPWORDS.has(word) && !/^\d+$/.test(word);
 }
 
-function extractWordShingles(text: string): Set<string> {
-  const shingles = new Set<string>();
+function isAnyContentWord(word: string): boolean {
+  return !STOPWORDS.has(word) && !SHORT_STOPWORDS.has(word) && /\p{L}/u.test(word);
+}
+
+function extractWordShingles(text: string): { strong: Set<string>; weak: Set<string>; all: Set<string> } {
+  const strong = new Set<string>();
+  const weak = new Set<string>();
+  const all = new Set<string>();
   const words = tokenizeWords(text);
   for (let i = 0; i + 5 <= words.length; i++) {
     const slice = words.slice(i, i + 5);
-    let contentCount = 0;
+    const key = slice.join(' ');
+    all.add(key);
+    let strongCount = 0;
+    let anyCount = 0;
     for (const w of slice) {
-      if (isContentWord(w)) contentCount++;
+      if (isContentWord(w)) strongCount++;
+      if (isAnyContentWord(w)) anyCount++;
     }
-    if (contentCount >= 2) shingles.add(slice.join(' '));
+    if (strongCount >= 2) strong.add(key);
+    else if (anyCount >= 1) weak.add(key);
   }
-  return shingles;
+  return { strong, weak, all };
 }
 
 /**
@@ -344,6 +391,7 @@ interface PurgedSignature {
   weakClausesLower: Set<string>;
   weakWordsLower: Set<string>;
   wordShingles: Set<string>;
+  weakWordShingles: Set<string>;
   charShingles: Set<string>;
 }
 
@@ -458,7 +506,7 @@ function ingestSegmentIntoSignature(
   for (const q of extractQuotedSpans(trimmed)) sig.quotesLower.add(q);
   for (const tok of extractDistinctiveTokens(trimmed, opts.contextHint)) sig.distinctiveTokens.add(tok);
 
-  for (const sent of trimmed.split(SENTENCE_SPLIT_RE)) {
+  for (const sent of splitSentences(trimmed)) {
     const sTrim = sent.trim();
     if (!sTrim) continue;
     const norm = canonicalizeForMatch(sTrim);
@@ -475,7 +523,9 @@ function ingestSegmentIntoSignature(
     let sentAdded = 0;
     for (const tok of extractDistinctiveTokens(sTrim, opts.contextHint)) { sig.distinctiveTokens.add(tok); sentAdded++; }
     for (const q of extractQuotedSpans(sTrim)) { sig.quotesLower.add(q); sentAdded++; }
-    for (const s of extractWordShingles(sTrim)) { sig.wordShingles.add(s); sentAdded++; }
+    const sh = extractWordShingles(sTrim);
+    for (const s of sh.strong) { sig.wordShingles.add(s); sentAdded++; }
+    for (const s of sh.weak) { sig.weakWordShingles.add(s); sentAdded++; }
     const nl = extractNonLatinSignatures(sTrim);
     for (const cs of nl.shingles) { sig.charShingles.add(cs); sentAdded++; }
     for (const sp of nl.shortSpans) {
@@ -483,6 +533,27 @@ function ingestSegmentIntoSignature(
       else sig.weakNonLatinSpans.add(sp);
       sentAdded++;
     }
+
+    // Index comma/colon/paren/dash sub-clauses independently even when another token or shingle
+    // was already added elsewhere in the sentence (e.g. "Sam has HIV, see #results").
+    const subParts = sTrim.split(SUBCLAUSE_SPLIT_RE).map(p => p.trim()).filter(Boolean);
+    if (subParts.length > 1) {
+      for (const sub of subParts) {
+        const subNorm = canonicalizeForMatch(sub);
+        if (!subNorm || isDateOrTimeOnly(subNorm)) continue;
+        const subWords = tokenizeWords(sub);
+        if (subWords.length >= 5) continue; // 5+ word sub-clauses are already covered by strong+weak 5-word shingles
+        const subCompactLen = [...subNorm.replace(/\s+/g, '')].length;
+        if (subWords.length >= 3 && subCompactLen >= 6 && subWords.some(isAnyContentWord)) {
+          sig.weakClausesLower.add(subNorm);
+          sentAdded++;
+        } else if (subWords.length === 2 && subCompactLen >= 6 && subWords.every(isAnyContentWord)) {
+          sig.weakClausesLower.add(subNorm);
+          sentAdded++;
+        }
+      }
+    }
+
     if (nl.hasSingleChar && sentAdded === 0) {
       // Untestable 1-codepoint non-Latin sentence/cell/heading (e.g. "癌") -> fail closed!
       sig.unreadable = true;
@@ -496,7 +567,10 @@ function ingestSegmentIntoSignature(
         // Headings and short 2-word cells match as weak; substantive 3+ word clauses match as strong.
         if (opts.isHeading || words.length < 3) sig.weakClausesLower.add(norm);
         else sig.clausesLower.add(norm);
-      } else if (words.length === 1 && !STOPWORDS.has(words[0]!) && [...words[0]!].length >= 4 && !/^\d+$/.test(words[0]!)) {
+      } else if (words.length === 1 && (STOPWORDS.has(words[0]!) || SHORT_STOPWORDS.has(words[0]!))) {
+        // Pure stopword remnant (e.g. "See [[other]]." after stripping the bare wikilink target) is not a secret.
+        continue;
+      } else if (words.length === 1 && !STOPWORDS.has(words[0]!) && !SHORT_STOPWORDS.has(words[0]!) && [...words[0]!].length >= 4 && !/^\d+$/.test(words[0]!)) {
         // Single-word data cell, frontmatter value, or non-generic heading (e.g. "Leukemia", "Melanoma"):
         // match on word boundary as weak. Standalone 1-word prose (e.g. "Canceled") ALSO fails closed as uncertain.
         sig.weakWordsLower.add(words[0]!);
@@ -526,11 +600,13 @@ function ingestBodyTextIntoSignature(sig: PurgedSignature, body: string): void {
   const lines = nfc.split(/\r?\n/);
   let inGbrainFence: string | null = null;
   let inTableBlock = false;
+  let tableHeaders: string[] = [];
   let lastHeading: string | undefined;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!.trim();
     if (!line || HR_RE.test(line)) {
       inTableBlock = false;
+      tableHeaders = [];
       continue;
     }
 
@@ -538,11 +614,13 @@ function ingestBodyTextIntoSignature(sig: PurgedSignature, body: string): void {
     if (beginMatch) {
       inGbrainFence = beginMatch[1]!.toLowerCase();
       inTableBlock = false;
+      tableHeaders = [];
       continue;
     }
     if (GBRAIN_FENCE_END_RE.test(line)) {
       inGbrainFence = null;
       inTableBlock = false;
+      tableHeaders = [];
       continue;
     }
 
@@ -555,6 +633,7 @@ function ingestBodyTextIntoSignature(sig: PurgedSignature, body: string): void {
     const headingMatch = line.match(/^#{1,6}\s+(.+)$/);
     if (headingMatch) {
       inTableBlock = false;
+      tableHeaders = [];
       lastHeading = headingMatch[1]!.trim();
       ingestSegmentIntoSignature(sig, lastHeading, { isHeading: true });
       continue;
@@ -568,6 +647,7 @@ function ingestBodyTextIntoSignature(sig: PurgedSignature, body: string): void {
       inTableBlock = true;
       const rawCells = line.replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
       if (nextIsSep) {
+        tableHeaders = rawCells;
         // Skip first row ONLY inside gbrain:facts / gbrain:takes fences OR when every cell is a generic column name;
         // key/value tables with real data in row 1 (e.g. "| Door code | 4829 |") MUST be ingested!
         if (inGbrainFence === 'facts' || inGbrainFence === 'takes' || isGenericHeaderRow(rawCells)) {
@@ -591,14 +671,17 @@ function ingestBodyTextIntoSignature(sig: PurgedSignature, body: string): void {
         continue;
       }
       const rowContext = rawCells.join(' ');
-      for (const cell of rawCells) {
+      for (let colIdx = 0; colIdx < rawCells.length; colIdx++) {
+        const cell = rawCells[colIdx]!;
         if (!cell || TABLE_SEP_RE.test(cell)) continue;
-        ingestSegmentIntoSignature(sig, cell, { isTableCell: true, contextHint: rowContext });
+        const cellContext = [lastHeading, tableHeaders[colIdx], rowContext].filter(Boolean).join(' ');
+        ingestSegmentIntoSignature(sig, cell, { isTableCell: true, contextHint: cellContext });
       }
       continue;
     }
 
     inTableBlock = false;
+    tableHeaders = [];
     ingestSegmentIntoSignature(sig, line, { contextHint: lastHeading });
   }
 }
@@ -636,13 +719,14 @@ function matchesSignature(sig: PurgedSignature, textRaw: string): 'strong' | 'we
   for (const title of sig.strongTitlesLower) {
     if (hasBoundaryMatch(canon, title)) return 'strong';
   }
-  if (sig.wordShingles.size > 0) {
-    const candidateShingles = extractWordShingles(nfc);
+  let matchedWeak = false;
+  if (sig.wordShingles.size > 0 || sig.weakWordShingles.size > 0) {
+    const candidateShingles = extractWordShingles(nfc).all;
     for (const shingle of candidateShingles) {
       if (sig.wordShingles.has(shingle)) return 'strong';
+      if (sig.weakWordShingles.has(shingle)) matchedWeak = true;
     }
   }
-  let matchedWeak = false;
   if (sig.strongNonLatinNames.size > 0 || sig.weakNonLatinSpans.size > 0 || sig.charShingles.size > 0) {
     const stripped = stripWikilinksAndMarkdown(nfc);
     const nonLatinCompacts: string[] = [];
@@ -670,7 +754,7 @@ function matchesSignature(sig: PurgedSignature, textRaw: string): 'strong' | 'we
     if (hasBoundaryMatch(canon, title)) return 'weak';
   }
   for (const clause of sig.weakClausesLower) {
-    if (canon.includes(clause)) return 'weak';
+    if (hasBoundaryMatch(canon, clause)) return 'weak';
   }
   for (const word of sig.weakWordsLower) {
     if (hasBoundaryMatch(canon, word)) return 'weak';
@@ -732,6 +816,7 @@ export function createExplicitDerivedPageFilter(
     weakClausesLower: new Set<string>(),
     weakWordsLower: new Set<string>(),
     wordShingles: new Set<string>(),
+    weakWordShingles: new Set<string>(),
     charShingles: new Set<string>(),
   };
   const uncertainPageIds = new Set<number>();
@@ -835,11 +920,16 @@ export function createExplicitDerivedPageFilter(
       for (const a of slugAliases) if (a.alias_slug) sig.slugsLower.add(a.alias_slug.toLowerCase());
       for (const r of renames) if (r.old_slug) sig.slugsLower.add(r.old_slug.toLowerCase());
     }
-    // Include ALL owned facts and takes from purged/cascaded pages independently of any journal sample cap.
+    // Include ALL owned facts (filed OR DB-only extracted via extractedFromPageSql, matching PAGE_FACTS)
+    // and takes from purged/cascaded pages independently of any journal sample cap.
     const [extraFacts, extraTakes] = await Promise.all([
       engine.executeRaw<{ fact: string }>(
-        `SELECT DISTINCT f.fact FROM facts f JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug
-          WHERE p.id = ANY($1::int[]) LIMIT 5001`,
+        `SELECT DISTINCT f.fact FROM facts f
+           JOIN pages p ON p.source_id = f.source_id
+            AND (f.source_markdown_slug = p.slug OR ${extractedFromPageSql('f', 'p.slug')})
+          WHERE p.id = ANY($1::int[])
+            AND NOT ${outcomeMarkerSql('f')}
+          LIMIT 5001`,
         [fresh],
       ),
       engine.executeRaw<{ id: number | string; claim: string }>(
@@ -966,14 +1056,14 @@ export function createExplicitDerivedPageFilter(
     );
     const linkedToPurged = new Set(purgedLinkRows.map(r => Number(r.candidate_id)));
 
-    // Any link between a candidate page and any of its OTHER live input pages (proves grounded citation via links table).
+    // Outgoing link FROM a candidate page TO another live input page (proves grounded citation by candidate;
+    // incoming backlinks from another input to the candidate never count as citation evidence).
     const allOtherLiveIds = [...new Set([...otherLiveInputsByCandidate.values()].flat().map(x => x.id))];
     const linkedToOtherLive = new Map<number, Set<number>>();
     if (allOtherLiveIds.length) {
       const liveLinkRows = await engine.executeRaw<{ from_page_id: number | string; to_page_id: number | string }>(
         `SELECT from_page_id, to_page_id FROM links
-          WHERE (from_page_id = ANY($1::int[]) AND to_page_id = ANY($2::int[]))
-             OR (to_page_id = ANY($1::int[]) AND from_page_id = ANY($2::int[]))`,
+          WHERE from_page_id = ANY($1::int[]) AND to_page_id = ANY($2::int[])`,
         [[...candidatePageIds], allOtherLiveIds],
       );
       for (const r of liveLinkRows) {
@@ -982,11 +1072,6 @@ export function createExplicitDerivedPageFilter(
           const s = linkedToOtherLive.get(f) ?? new Set<number>();
           s.add(t);
           linkedToOtherLive.set(f, s);
-        }
-        if (pageById.has(t)) {
-          const s = linkedToOtherLive.get(t) ?? new Set<number>();
-          s.add(f);
-          linkedToOtherLive.set(t, s);
         }
       }
     }

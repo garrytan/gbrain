@@ -1886,3 +1886,213 @@ describe('#13501 Pass 6 regression tests for all Pass 5 blocking findings (pglit
     }, 300_000);
   }
 });
+
+describe('#13501 Pass 7 regression tests for all Pass 6 blocking findings (pglite + postgres)', () => {
+  for (const backend of testBackends()) {
+    const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+    test(`[${backend}] p6/red-team#1 & p6/outside-voice#2, #3, #4: explicit --purge catches short-word stretches, sub-clauses beside tokens, unfiled DB-only extracted facts past 32 needles, table column-header PINs, and rejects backlinks as citations`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/p7-other', 'Unrelated gardening tips about roses and tulips.', { title: 'Other Live Note' });
+        await put(ctx, 'notes/p7-root', [
+          'Dr. Smith packed his bags, e.g. lanterns for the cabin.',
+          'After the meeting on Tuesday he said he has HIV and is not on any meds yet.',
+          'Sam has HIV, see #results.',
+          '',
+          '| Door PIN | Building |',
+          '| --- | --- |',
+          '| 2007 | South |',
+        ].join('\n'), { title: 'Clinical Visit Log' });
+
+        await put(ctx, 'notes/p7-short-stretch', 'He has HIV and is not on any meds yet. See [[notes/p7-other]].', { title: 'Stretch Copy' });
+        await put(ctx, 'notes/p7-subclause', 'Sam has HIV. See [[notes/p7-other]].', { title: 'Subclause Copy' });
+        await put(ctx, 'notes/p7-unfiled-fact', 'Unfiled cobalt diagnosis verified for ward seven. See [[notes/p7-other]].', { title: 'Unfiled Fact Copy' });
+        await put(ctx, 'notes/p7-col-pin', 'Use 2007 before entering. See [[notes/p7-other]].', { title: 'Column PIN Copy' });
+        await put(ctx, 'notes/p7-backlink-only', 'Fresh morning weather looks sunny and calm.', { title: 'Uncited Backlinked Note' });
+        await put(ctx, 'notes/p7-clean-spared', 'Roses bloom in late spring per [[notes/p7-other]].', { title: 'Clean Spared Note' });
+
+        await settleManagedGitEffects(engine);
+
+        const idOf = async (slug: string) => {
+          const [row] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE source_id='default' AND slug=$1`, [slug]);
+          return Number(row!.id);
+        };
+        const rootId = await idOf('notes/p7-root');
+        const otherId = await idOf('notes/p7-other');
+        const stretchId = await idOf('notes/p7-short-stretch');
+        const subclauseId = await idOf('notes/p7-subclause');
+        const unfiledFactId = await idOf('notes/p7-unfiled-fact');
+        const colPinId = await idOf('notes/p7-col-pin');
+        const backlinkOnlyId = await idOf('notes/p7-backlink-only');
+        const cleanSparedId = await idOf('notes/p7-clean-spared');
+
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          for (const cid of [stretchId, subclauseId, unfiledFactId, colPinId, backlinkOnlyId, cleanSparedId]) {
+            await engine.executeRaw(
+              `INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id)
+               VALUES ('pages', $1::text, 'pages', $2::text, 'default'), ('pages', $1::text, 'pages', $3::text, 'default')
+               ON CONFLICT DO NOTHING`,
+              [String(cid), String(rootId), String(otherId)],
+            );
+          }
+          // Incoming backlink ONLY (otherId -> backlinkOnlyId) must NEVER count as backlinkOnlyId citing otherId!
+          await engine.executeRaw(
+            `INSERT INTO links(from_page_id, to_page_id, link_type, context)
+             VALUES ($1::int, $2::int, 'mention', 'backlink test') ON CONFLICT DO NOTHING`,
+            [otherId, backlinkOnlyId],
+          );
+          // Seed 35 filed facts + 1 unfiled DB-only extracted fact (#36, past the 32-needle journal sample!)
+          for (let i = 1; i <= 35; i++) {
+            await engine.executeRaw(
+              `INSERT INTO facts(source_id, entity_slug, fact, source, source_markdown_slug, confidence, visibility)
+               VALUES ('default', 'notes/p7-root', $1, 'mcp:put_page', 'notes/p7-root', 0.9, 'world')`,
+              [`Routine filed placeholder number ${String(i).padStart(2, '0')} for ledger padding.`],
+            );
+          }
+          await engine.executeRaw(
+            `INSERT INTO facts(source_id, entity_slug, fact, source, source_markdown_slug, context, confidence, visibility)
+             VALUES ('default', 'people/unfiled-subject', 'Unfiled cobalt diagnosis verified for ward seven.', 'mcp:put_page', NULL, 'notes/p7-root — extracted', 0.9, 'world')`,
+          );
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        const snap = await engine.readPageSnapshot('notes/p7-root', { sourceId: 'default' });
+        const purged = await submitPageMutation(ctx, {
+          operation: 'delete_page',
+          params: { slug: 'notes/p7-root', expected_revision: snap!.revision, purge: true, request_id: randomUUID() },
+        });
+        expect(purged.status).toBe('purged');
+
+        const hiddenOf = async (slug: string) => {
+          const [row] = await engine.executeRaw<{ deleted_at: string | null }>(
+            `SELECT deleted_at::text AS deleted_at FROM pages WHERE source_id='default' AND slug=$1`,
+            [slug],
+          );
+          return row?.deleted_at !== null;
+        };
+
+        // ALL 5 leaking / uncited pages MUST be hidden!
+        expect(await hiddenOf('notes/p7-short-stretch')).toBe(true);
+        expect(await hiddenOf('notes/p7-subclause')).toBe(true);
+        expect(await hiddenOf('notes/p7-unfiled-fact')).toBe(true);
+        expect(await hiddenOf('notes/p7-col-pin')).toBe(true);
+        expect(await hiddenOf('notes/p7-backlink-only')).toBe(true);
+        // Clean multi-input page citing other live input MUST remain spared (abbreviations "Dr." / "e.g." don't break it)!
+        expect(await hiddenOf('notes/p7-clean-spared')).toBe(false);
+      }, { databaseUrl });
+    }, 300_000);
+
+    test(`[${backend}] p6/outside-voice#1 & #5: repair holds missing timeline_entries copy after source removal and handles shared multi-layer DAG without exponential path blowup`, async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/p7-ret-b', 'Local retention note B.', { title: 'Local B' });
+        await put(ctx, 'notes/p7-tl-copy', 'Derived from a timeline entry whose source was removed.', { title: 'Timeline Copy' });
+        await put(ctx, 'notes/p7-dag-victim', 'Victim with a shared multi-layer DAG of live inputs.', { title: 'DAG Victim', type: 'person' });
+
+        // Build 12 layers x 4 live nodes = 48 live nodes (4^12 = 16.7M paths if un-deduplicated!)
+        const layers: number[][] = [];
+        for (let l = 0; l < 12; l++) {
+          const layerIds: number[] = [];
+          for (let k = 0; k < 4; k++) {
+            await put(ctx, `notes/p7-dag-${l}-${k}`, `Layer ${l} node ${k}.`, { title: `DAG ${l}-${k}` });
+          }
+          layers.push(layerIds);
+        }
+        await settleManagedGitEffects(engine);
+
+        const idOf = async (slug: string) => {
+          const [row] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE source_id='default' AND slug=$1`, [slug]);
+          return Number(row!.id);
+        };
+        const retBId = await idOf('notes/p7-ret-b');
+        const tlCopyId = await idOf('notes/p7-tl-copy');
+        const dagVictimId = await idOf('notes/p7-dag-victim');
+        for (let l = 0; l < 12; l++) {
+          for (let k = 0; k < 4; k++) layers[l]!.push(await idOf(`notes/p7-dag-${l}-${k}`));
+        }
+
+        // Trigger a local retention purge on notes/p7-ret-b
+        const snapB = await engine.readPageSnapshot('notes/p7-ret-b', { sourceId: 'default' });
+        await submitPageMutation(ctx, {
+          operation: 'delete_page',
+          params: { slug: 'notes/p7-ret-b', expected_revision: snapB!.revision, request_id: randomUUID() },
+        });
+        await ageTombstone(engine, 'notes/p7-ret-b');
+        expect(await runAutomaticPurge(engine)).toEqual(['notes/p7-ret-b']);
+        const [retReq] = await engine.executeRaw<{ id: string }>(
+          `SELECT id::text AS id FROM persistence_requests
+            WHERE source_id='default' AND slug='notes/p7-ret-b' AND operation='delete_page' AND intent->>'retention'='true'
+            ORDER BY created_at DESC LIMIT 1`,
+        );
+
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          // tlCopyId depends on BOTH purged retBId AND a missing timeline_entries row (999991) from a removed source!
+          await engine.executeRaw(
+            `INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id)
+             VALUES ('pages', $1::text, 'pages', $2::text, 'default'),
+                    ('pages', $1::text, 'timeline_entries', '999991', 'default')
+             ON CONFLICT DO NOTHING`,
+            [String(tlCopyId), String(retBId)],
+          );
+          await engine.executeRaw(
+            `UPDATE pages SET deleted_at = (SELECT COALESCE(completed_at, created_at) FROM persistence_requests WHERE id=$2::uuid) WHERE id=$1::int`,
+            [tlCopyId, retReq!.id],
+          );
+          await engine.executeRaw(
+            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, request_id, reason, marked_at)
+             SELECT 'pages', $1::text, 'default', id, 'page purge', COALESCE(completed_at, created_at)
+               FROM persistence_requests WHERE id=$2::uuid
+             ON CONFLICT (derived_table, derived_id) DO UPDATE SET request_id=EXCLUDED.request_id, reason=EXCLUDED.reason, marked_at=EXCLUDED.marked_at`,
+            [String(tlCopyId), retReq!.id],
+          );
+
+          // Wire 12-layer shared DAG into dagVictimId (4 edges per node -> 16.7M distinct paths, only 48 distinct nodes!)
+          for (const nid of layers[0]!) {
+            await engine.executeRaw(
+              `INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id)
+               VALUES ('pages', $1::text, 'pages', $2::text, 'default') ON CONFLICT DO NOTHING`,
+              [String(dagVictimId), String(nid)],
+            );
+          }
+          for (let l = 0; l < 11; l++) {
+            for (const srcId of layers[l]!) {
+              for (const dstId of layers[l + 1]!) {
+                await engine.executeRaw(
+                  `INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id)
+                   VALUES ('pages', $1::text, 'pages', $2::text, 'default') ON CONFLICT DO NOTHING`,
+                  [String(srcId), String(dstId)],
+                );
+              }
+            }
+          }
+          await engine.executeRaw(
+            `UPDATE pages SET deleted_at = (SELECT COALESCE(completed_at, created_at) FROM persistence_requests WHERE id=$2::uuid) WHERE id=$1::int`,
+            [dagVictimId, retReq!.id],
+          );
+          await engine.executeRaw(
+            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, request_id, reason, marked_at)
+             SELECT 'pages', $1::text, 'default', id, 'retention purge', COALESCE(completed_at, created_at)
+               FROM persistence_requests WHERE id=$2::uuid
+             ON CONFLICT (derived_table, derived_id) DO UPDATE SET request_id=EXCLUDED.request_id, reason=EXCLUDED.reason, marked_at=EXCLUDED.marked_at`,
+            [String(dagVictimId), retReq!.id],
+          );
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        const t0 = Date.now();
+        const scope = await resolveRepairScope(engine, 'default');
+        const preview = await runRepair(ctx, hiddenDerivedPagesRepair, scope, { apply: false, explicit: true });
+        const elapsedMs = Date.now() - t0;
+
+        // Missing timeline_entries copy MUST be held; ONLY dagVictimId is restorable, and DAG scan stays fast!
+        expect(preview.residuals?.restorable).toBe(1);
+        expect(preview.residuals?.explicit_purge_held).toBe(1);
+        expect(elapsedMs).toBeLessThan(5_000);
+      }, { databaseUrl });
+    }, 300_000);
+  }
+});

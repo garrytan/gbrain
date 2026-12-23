@@ -239,32 +239,27 @@ export async function scanHiddenDerivedPages(
       has_marked_deleted_ancestor: boolean;
       has_cross_source_hidden_ancestor: boolean;
     }>(
-      `WITH RECURSIVE anc(root_id, root_source_id, input_table, input_id, depth, visited) AS (
-          SELECT p.id::text AS root_id, p.source_id AS root_source_id, d.input_table, d.input_id, 1,
-                 ARRAY[p.id::text, d.input_table || ':' || d.input_id]
+      `WITH RECURSIVE anc(root_id, root_source_id, input_table, input_id) AS (
+          SELECT p.id::text AS root_id, p.source_id AS root_source_id, d.input_table, d.input_id
             FROM pages p
             JOIN derivation_inputs d
               ON d.derived_table = 'pages' AND d.derived_id = p.id::text
            WHERE p.id = ANY($1::int[])
              AND NOT (d.input_table = 'pages' AND d.input_id = p.id::text)
-          UNION ALL
-          SELECT a.root_id, a.root_source_id, d.input_table, d.input_id, a.depth + 1,
-                 a.visited || (d.input_table || ':' || d.input_id)
+          UNION
+          SELECT a.root_id, a.root_source_id, d.input_table, d.input_id
             FROM anc a
             JOIN derivation_inputs d
               ON d.derived_table = a.input_table AND d.derived_id = a.input_id
-           WHERE a.depth < 20
-             AND NOT ((d.input_table || ':' || d.input_id) = ANY(a.visited))
-             AND NOT (d.input_table = 'pages' AND d.input_id = a.root_id)
-        ),
-        dedup AS (
-          SELECT DISTINCT root_id, root_source_id, input_table, input_id FROM anc
+           WHERE NOT (d.input_table = 'pages' AND d.input_id = a.root_id)
         )
         SELECT d.root_id,
                count(*) FILTER (WHERE
                  (d.input_table = 'pages' AND (ip.id IS NULL OR ip.deleted_at IS NOT NULL))
                  OR (d.input_table = 'facts' AND inf.id IS NULL)
                  OR (d.input_table = 'takes' AND intk.id IS NULL)
+                 OR (d.input_table = 'timeline_entries' AND inte.id IS NULL)
+                 OR d.input_table NOT IN ('pages', 'facts', 'takes', 'timeline_entries')
                )::int AS missing_or_deleted_count,
                bool_or(
                  d.input_table = 'pages'
@@ -280,7 +275,7 @@ export async function scanHiddenDerivedPages(
                    OR EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'pages' AND nr.derived_id = d.input_id)
                  )
                ) AS has_cross_source_hidden_ancestor
-          FROM dedup d
+          FROM anc d
           LEFT JOIN pages ip
             ON d.input_table = 'pages'
            AND ip.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
@@ -290,6 +285,9 @@ export async function scanHiddenDerivedPages(
           LEFT JOIN takes intk
             ON d.input_table = 'takes'
            AND intk.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+          LEFT JOIN timeline_entries inte
+            ON d.input_table = 'timeline_entries'
+           AND inte.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
          GROUP BY d.root_id`,
       [candidateIds],
     ),
