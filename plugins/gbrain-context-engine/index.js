@@ -16697,13 +16697,13 @@ var init_hardened_git = __esm(() => {
   LOG_SHAPES = [REASON_LOG_OPTIONS, HISTORY_LOG_OPTIONS, [...HISTORY_LOG_OPTIONS, "--stdin"]];
   ALLOWED_OPTIONS = new Map([
     ["rev-parse", new Set(["--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--verify", "--quiet", "--show-object-format"])],
-    ["ls-files", new Set(["-s", "--stage", "--eol", "-z", "--cached", "--others", "--exclude-standard"])],
+    ["ls-files", new Set(["-s", "--stage", "-v", "--eol", "-z", "--cached", "--others", "--exclude-standard"])],
     ["ls-tree", new Set(["-r", "-l", "-z", "--full-tree"])],
     ["cat-file", new Set(["--batch", "--batch-check"])],
     ["hash-object", new Set(["--no-filters", "--stdin-paths"])],
     ["check-attr", new Set(["-z", "--stdin"])],
     ["check-ignore", new Set(["-z", "--stdin"])],
-    ["diff-index", new Set(["--cached", "--quiet"])],
+    ["diff-index", new Set(["--cached", "--quiet", "-z", "-M"])],
     ["diff-tree", new Set(["-r", "-z", "--no-renames"])],
     ["rev-list", new Set(["-1", "--stdin"])],
     ["config", new Set(["--no-includes", "--bool", "--get"])],

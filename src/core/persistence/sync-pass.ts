@@ -37,7 +37,7 @@ import { FILE_DRIFT_VERSION, fileDriftSide, holdBasisMoved, holdRescreenDue, rea
 import { UNSETTLEABLE_DELETION_HOLD_CODES, type DeletionCandidate } from './sync-hold-delete.ts';
 import { movedDriftHolds, sameParser } from './sync-prescreen.ts';
 import { sameSyncOrigin, selectOriginClaimant, syncOriginPath, type SyncOriginScope } from './sync-origin.ts';
-import { hashWorkingLevel, probeDirtiness, readBlobs, readIndexDelta, readIndexLevel, readTreeLevel, workingChanged, workingStatKey, type GitIndexEntry, type GitTreeEntry, type WorkingStatCache } from './sync-git-stream.ts';
+import { hashWorkingLevel, probeDirtiness, readBlobs, readIndexDelta, readIndexLevel, readStagedRenames, readTreeLevel, workingChanged, workingStatKey, type GitIndexEntry, type GitTreeEntry, type WorkingStatCache } from './sync-git-stream.ts';
 import { readOriginEvidence } from './sync-origin-evidence.ts';
 import { levelReuseVerify, readTreeLevelReusing, reportLevelReuseCheck, type TreeReuse } from './sync-tree-reuse.ts';
 import { classifySyncPath, syncPassKind, type SyncClassified, type SyncIdleBlocker, type SyncPathState } from './sync-classify.ts';
@@ -275,6 +275,20 @@ function levelReader(mode: 'committed' | 'working', tree: Map<string, GitTreeEnt
       // A path in neither T nor the index (untracked) or only staged has no `deleted` verdict: no bytes and no file is absent.
       : probe.rawOid ?? (probe.rawSha256 === null && !readPresent(root, path, scope) ? null : `unreadable:${path}`);
   };
+}
+
+/**
+ * Working mode, a path with no level: whether Git still has its file with nothing to import yet, so its page stays as it is.
+ * That is a path the index keeps off disk (skip-worktree) that is only staged or is no regular file, and the old path of an
+ * uncommitted move to such a path (`absent`: no file there). Git's own pairing names the move, one old path per new one. While
+ * it pairs such a file with no page of the source (`paged`), the file may be any removed one's: a copy that is staged too can
+ * take the pair of the note that moved. Every page whose file left the index then waits for the commit.
+ */
+async function hiddenKept(gitRoot: string, head: string, index: Map<string, GitIndexEntry>, tree: Map<string, GitTreeEntry>, absent: (path: string) => boolean, paged: (path: string) => boolean): Promise<(path: string) => boolean> {
+  const staged = new Set<string>(), movedFrom = new Set<string>();
+  for (const [path, entry] of index) if (entry.hidden && !tree.has(path) && absent(path)) staged.add(path);
+  if (staged.size) for (const [to, from] of await readStagedRenames(gitRoot, head)) if (paged(from) && staged.delete(to)) movedFrom.add(from);
+  return path => index.get(path)?.hidden === true || (!index.has(path) && (staged.size > 0 || movedFrom.has(path)));
 }
 
 export interface ShadowLevel {
@@ -659,7 +673,7 @@ export async function workingIdleChange(context: Pick<ManagedSyncContext, 'root'
   const scope = relative(realpathSync.native(context.gitRoot), realpathSync.native(context.root)).split(sep).join('/');
   const [untracked, index] = await Promise.all([readUntracked(context.gitRoot, scope), readIndexLevel(context.gitRoot)]);
   const inScope = (path: string) => !scope || path.startsWith(`${scope}/`);
-  const checked = workingChanged(cache, [...untracked, ...[...index.keys()].filter(inScope)]);
+  const checked = workingChanged(cache, [...untracked, ...[...index.keys()].filter(inScope)], index);
   return { changed: checked.cache === null || checked.changed.length > 0, cache: checked.cache };
 }
 
@@ -825,11 +839,12 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
 
   // Working mode rehashes every path (the full round's unconditional rehash); committed mode probes candidates only.
   t = timer();
-  const hashed = mode === 'working' ? await hashWorkingLevel(root, gitRoot, [...domain], tree) : null;
+  const hashed = mode === 'working' ? await hashWorkingLevel(root, gitRoot, [...domain], tree, { index }) : null;
   const probes = hashed?.probes ?? new Map();
   timings.Dp = t();
 
   const levelOf = levelReader(mode, tree, root, scope);
+  const keptHidden = mode === 'working' ? await hiddenKept(gitRoot, head, index, tree, path => inLevel(path) && levelOf(path, probes.get(path)) === null, path => byOrigin.has(path) && !pages.deleted(byOrigin.get(path)!)) : null;
   // `A` only matters where the file or the database moved (no row settles on `fileSame ∧ dbSame` with a proof): read it
   // for those pages alone, so a converged source reads none. The same walk finds whether any path needs the baseline tree.
   t = timer();
@@ -875,7 +890,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     // #5459 (`keptWorkingTreePages`): a page whose import provenance is the pinned Git blob follows Git, so a lingering
     // untracked copy of its file does not keep it.
     const fromGit = working === false || (working === undefined && record && !!pages.blobOid[at]);
-    const presentNow = mode === 'working' ? level !== null : level === null ? !fromGit && readPresent(root, path, scope) : true;
+    const presentNow = mode === 'working' ? level !== null || keptHidden!(path) : level === null ? !fromGit && readPresent(root, path, scope) : true;
     const recordBlobOids = row ? pages.oids(at, level) : [];
     const proof = row ? pages.attested.get(at) : undefined;
     const attested = proof && (proof.arm1 || proof.hash) ? { hash: proof.hash ?? null, arm1: proof.arm1 === true } : null;
