@@ -55,14 +55,14 @@ export async function carryPurgesBeforeFullSync(engine: BrainEngine, input: { so
   if (delta?.status === 'unavailable') serr(`[sync] the changes since ${from!.slice(0, 8)} can't be read (${delta.reason}), so this full sync can't tell which files were renamed.`);
   const moves: FileMove[] = owedMoves(holds);
   if (from && delta?.status === 'ok') {
-    const confirm = (base: string, target: string | null, manifest: Parameters<typeof confirmRenameIdentities>[4], movedFrom?: string[]) =>
+    const confirm = (base: string, target: string | null, manifest: Parameters<typeof confirmRenameIdentities>[4], movedFrom?: ReadonlyMap<string, string>) =>
       confirmRenameIdentities(engine, gitRoot, base, target, manifest, { sourceId, sourcePathOf: pathOf, holdUnreadable: true, movedFrom });
     const committed = await confirm(from, to, delta.manifest);
     const tree = await buildLosslessWorkingTreeManifest(gitRoot).catch((error: unknown) => {
       serr(`[sync] the uncommitted changes can't be read (${error instanceof Error ? error.message.split('\n')[1] || error.message : String(error)}), so this full sync can't tell which files were moved without a commit.`);
       return null;
     });
-    const merged = tree ? mergeSyncManifests(committed, await confirm('HEAD', null, tree.manifest, committed.renamed.map(move => move.from))) : committed;
+    const merged = tree ? mergeSyncManifests(committed, await confirm('HEAD', null, tree.manifest, new Map(committed.renamed.map(move => [move.to, move.from])))) : committed;
     moves.unshift(...merged.renamed.map(move => ({ from: pathOf(move.from), to: pathOf(move.to) })));
   }
   if (!moves.length) return;

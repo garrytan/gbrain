@@ -376,6 +376,26 @@ for (const backend of testBackends()) describe(`a rename carries purges and unfi
     expect(await storedText(engine, RENAMED)).not.toContain(CLAIM);
   }), 240_000);
 
+  for (const mode of [{ workingTree: true }, { full: true }]) test(`a page another file moved away from still counts when two notes share a title (${JSON.stringify(mode)})`, () => classic(async ({ engine, root, sync }) => {
+    const note = (month: string) => `---\ntype: note\ntitle: Monthly check-in\n---\n\n${Array.from({ length: 30 }, (_, i) => `- [ ] Line ${i} of the shared checklist`).join('\n')}\n\nNotes of ${month}: ${month} went well for the example team.\n`;
+    mkdirSync(join(root, 'meetings'));
+    for (const month of ['january', 'february']) writeFileSync(join(root, `meetings/${month}.md`), note(month));
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'two notes');
+    await sync();
+    await unfiled(engine, 'January had a launch', 'meetings/january');
+    await engine.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', 'meetings/january', gbrain_fact_fingerprint($1))`, [CLAIM]);
+    git(root, 'mv', 'meetings/february.md', 'meetings/archived.md');
+    git(root, 'commit', '-qm', 'one note archived');
+    git(root, 'mv', 'meetings/january.md', 'meetings/march.md');
+    writeFileSync(join(root, 'meetings/march.md'), note('march'));
+    git(root, 'add', '-A');
+    await sync(mode);
+    expect(await storedText(engine, 'meetings/march')).toContain('march went well');
+    expect(await guarded(engine)).toEqual(['meetings/january', PAGE]);
+    expect(await contexts(engine)).toEqual({ 'January had a launch': 'meetings/january' });
+  }), 240_000);
+
   for (const mode of MODES) test(`a database that drops the copy of a purge record stops the sync (${JSON.stringify(mode)})`, () => classic(async ({ engine, root, move, sync, stays }) => {
     move(PAGE, RENAMED);
     git(root, 'commit', '-qam', 'rename');

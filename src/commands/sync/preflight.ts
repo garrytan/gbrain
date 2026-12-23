@@ -1062,7 +1062,7 @@ async function resolveWorkingTreeScope(
   const [pin, lastCommit] = commits;
   const committed = importWorkingTree && pin && lastCommit && pin !== lastCommit && needsRenameConfirmation(workingTreeManifest) ? await computeLosslessSyncDelta(gitContextRoot, lastCommit, pin) : null;
   if (importWorkingTree) workingTreeManifest = await confirmRenameIdentities(engine, gitContextRoot, 'HEAD', null, workingTreeManifest,
-    { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable, movedFrom: committed?.status === 'ok' ? committed.manifest.renamed.map(rename => rename.from) : [] });
+    { sourceId: opts.sourceId ?? DEFAULT_SOURCE_ID, sourcePathOf: scopeRel, holdUnreadable, movedFrom: new Map(committed?.status === 'ok' ? committed.manifest.renamed.map(rename => [rename.to, rename.from]) : []) });
   const includedPaths = company ? new Set(company.plan.manifest.filter(entry => entry.disposition === 'included').map(entry => entry.path)) : null;
   const storedPaths = company ? new Set((await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND source_path IS NOT NULL', [opts.sourceId!])).map(page => page.source_path)) : null;
   const isSelectedForRun = (path: string, options?: Parameters<typeof isSyncable>[1]): boolean => company
