@@ -719,7 +719,7 @@ async function realpathOrResolveAsync(p) {
 var init_path_confine = () => {};
 
 // src/core/gbrain-home-guard.ts
-import { existsSync as existsSync3, readFileSync as readFileSync3 } from "node:fs";
+import { existsSync as existsSync3, lstatSync as lstatSync2, readFileSync as readFileSync3 } from "node:fs";
 import { homedir } from "node:os";
 import { basename as basename2, dirname as dirname2, isAbsolute as isAbsolute2, join as join4, resolve } from "node:path";
 function looksLikeGbrainConfigDir(homePath) {
@@ -779,7 +779,7 @@ function assertValidGbrainHomeForWrite(env) {
     throw new GBrainError(diag.message, "Invalid GBRAIN_HOME configuration", diag.suggestion, undefined, diag.reason);
   }
 }
-function readConfigFileStrict(resolveConfigPath) {
+function readConfigFileStrict(resolveConfigPath, opts = {}) {
   let cfgPath;
   try {
     cfgPath = resolveConfigPath();
@@ -797,10 +797,15 @@ function readConfigFileStrict(resolveConfigPath) {
       const diag = diagnoseInvalidGbrainHome();
       if (diag)
         throw new GBrainError(diag.message, "Invalid GBRAIN_HOME configuration", diag.suggestion, undefined, diag.reason);
+      if (lstatSync2(cfgPath, { throwIfNoEntry: false })) {
+        throw new GBrainError(`Configuration file ${cfgPath} is a link to a file that is not there.`, "Unreadable gbrain config.json", `Reconnect the drive or restore the file ${cfgPath} points to before continuing.`, undefined, "config_unreadable");
+      }
       return null;
     }
     throw new GBrainError(`Configuration file ${cfgPath} could not be read (${err instanceof Error ? err.message : String(err)}).`, "Unreadable gbrain config.json", `Check permissions or repair ${cfgPath} before continuing.`, undefined, "config_unreadable");
   }
+  if (opts.emptyIsAbsent && !raw.trim())
+    return null;
   let parsed;
   try {
     parsed = JSON.parse(raw);
@@ -7002,12 +7007,13 @@ __export(exports_config, {
   isEnvDisabled: () => isEnvDisabled,
   isThinClient: () => isThinClient,
   loadConfig: () => loadConfig,
+  loadConfigFileForSave: () => loadConfigFileForSave,
   loadConfigFileOnly: () => loadConfigFileOnly,
   loadConfigWithEngine: () => loadConfigWithEngine,
   saveConfig: () => saveConfig,
   toEngineConfig: () => toEngineConfig
 });
-import { readFileSync as readFileSync4, writeFileSync, mkdirSync, chmodSync, existsSync as existsSync4, renameSync } from "fs";
+import { readFileSync as readFileSync4, writeFileSync, mkdirSync, chmodSync, existsSync as existsSync4, realpathSync as realpathSync2, renameSync, rmSync } from "fs";
 import { isAbsolute as isAbsolute3, join as join6 } from "path";
 import { homedir as homedir3 } from "os";
 function getConfigDir() {
@@ -7045,6 +7051,10 @@ function loadConfigFileOnly() {
   } catch {
     return null;
   }
+}
+function loadConfigFileForSave() {
+  const parsed = readConfigFileStrict(getConfigPath, { emptyIsAbsent: true });
+  return parsed && migrateLegacyEmbeddingConfig(parsed);
 }
 function effectiveEnvDatabaseUrl(dir = process.cwd()) {
   if (process.env.GBRAIN_DATABASE_URL)
@@ -7421,11 +7431,18 @@ function isConfigTruthy(raw) {
 }
 function saveConfig(config) {
   assertValidGbrainHomeForWrite();
+  readConfigFileStrict(getConfigPath, { emptyIsAbsent: true });
   mkdirSync(getConfigDir(), { recursive: true });
-  const tmp = `${getConfigPath()}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(config, null, 2) + `
+  const target = existsSync4(getConfigPath()) ? realpathSync2(getConfigPath()) : getConfigPath();
+  const tmp = `${target}.tmp-${process.pid}`;
+  try {
+    writeFileSync(tmp, JSON.stringify(config, null, 2) + `
 `, { mode: 384 });
-  renameSync(tmp, getConfigPath());
+    renameSync(tmp, target);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
   try {
     chmodSync(getConfigPath(), 384);
   } catch {}
@@ -9264,7 +9281,7 @@ var init_sync_failure_ledger = __esm(() => {
 });
 
 // src/core/sync.ts
-import { existsSync as existsSync5, statSync, realpathSync as realpathSync2 } from "fs";
+import { existsSync as existsSync5, statSync, realpathSync as realpathSync3 } from "fs";
 import { join as pathJoin, resolve as pathResolve } from "path";
 function pruneDir(name, parentDir) {
   if (!name)
@@ -15461,7 +15478,7 @@ function windowsPipeName(path) {
 
 // src/core/context/ipc-path.ts
 import { createHash as createHash4 } from "node:crypto";
-import { accessSync, chmodSync as chmodSync2, constants, lstatSync as lstatSync2, mkdirSync as mkdirSync2, realpathSync as realpathSync3 } from "node:fs";
+import { accessSync, chmodSync as chmodSync2, constants, lstatSync as lstatSync3, mkdirSync as mkdirSync2, realpathSync as realpathSync4 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { basename as basename3, dirname as dirname3, join as join10, resolve as resolve2, win32 } from "node:path";
 function pipe(path) {
@@ -15481,7 +15498,7 @@ function canonicalPath(path) {
   const suffix = [basename3(path)];
   for (;; ) {
     try {
-      return join10(realpathSync3(parent), ...suffix);
+      return join10(realpathSync4(parent), ...suffix);
     } catch (error) {
       if (error.code !== "ENOENT" || dirname3(parent) === parent)
         throw error;
@@ -15538,7 +15555,7 @@ function prepareLocalIpcPath(legacyPath, createParent = false, probe = false) {
     }
     return path;
   }
-  const root = lstatSync2(systemRoot());
+  const root = lstatSync3(systemRoot());
   if (!root.isDirectory() || root.isSymbolicLink() || root.uid !== 0 || (root.mode & 18) !== 0 && (root.mode & 512) === 0)
     throw new Error("Unsafe system directory for local IPC.");
   const parent = dirname3(path);
@@ -15551,7 +15568,7 @@ function prepareLocalIpcPath(legacyPath, createParent = false, probe = false) {
     }
   }
   try {
-    const directory = lstatSync2(parent);
+    const directory = lstatSync3(parent);
     if (!directory.isDirectory() || directory.isSymbolicLink() || directory.uid !== uid() || (directory.mode & 511) !== 448)
       throw new Error("Unsafe private directory for local IPC.");
   } catch (error) {
@@ -15560,7 +15577,7 @@ function prepareLocalIpcPath(legacyPath, createParent = false, probe = false) {
     throw error;
   }
   try {
-    const socket = lstatSync2(path);
+    const socket = lstatSync3(path);
     if (!socket.isSocket() || socket.isSymbolicLink() || socket.uid !== uid() || !createParent && !probe && (socket.mode & 511) !== 384)
       throw new Error("Unsafe local IPC socket.");
   } catch (error) {
@@ -15587,7 +15604,7 @@ function isWindowsIpcPipe(path) {
 }
 function unixSocketProbeState(path) {
   try {
-    if (!lstatSync2(path).isSocket())
+    if (!lstatSync3(path).isSocket())
       return "other";
   } catch (error) {
     return missing(error) ? "missing" : "unknown";
@@ -16720,7 +16737,7 @@ var init_hardened_git = __esm(() => {
 
 // src/core/persistence/root-registry.ts
 import { createHash as createHash6, randomUUID } from "node:crypto";
-import { chmodSync as chmodSync4, closeSync, constants as constants2, existsSync as existsSync11, fstatSync, fsyncSync, lstatSync as lstatSync3, mkdirSync as mkdirSync4, openSync, readdirSync, readFileSync as readFileSync10, readSync, realpathSync as realpathSync4, renameSync as renameSync2, statSync as statSync3, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { chmodSync as chmodSync4, closeSync, constants as constants2, existsSync as existsSync11, fstatSync, fsyncSync, lstatSync as lstatSync4, mkdirSync as mkdirSync4, openSync, readdirSync, readFileSync as readFileSync10, readSync, realpathSync as realpathSync5, renameSync as renameSync2, statSync as statSync3, unlinkSync as unlinkSync2, writeFileSync as writeFileSync3 } from "node:fs";
 import { basename as basename4, dirname as dirname6, isAbsolute as isAbsolute6, join as join12, posix as posix2, relative as relative3, resolve as resolve4, sep as sep4 } from "node:path";
 function registryDirectory() {
   return join12(configDir(), "persistence", "managed-roots");
@@ -16765,7 +16782,7 @@ function checkoutGitMetadata(root) {
 }
 function hasSymlinkedDotGit(dir) {
   try {
-    return lstatSync3(join12(dir, ".git")).isSymbolicLink();
+    return lstatSync4(join12(dir, ".git")).isSymbolicLink();
   } catch {
     return false;
   }
@@ -16773,7 +16790,7 @@ function hasSymlinkedDotGit(dir) {
 function isLinkedGitWorktree(top) {
   try {
     const dotGit = join12(top, ".git");
-    if (!lstatSync3(dotGit).isFile())
+    if (!lstatSync4(dotGit).isFile())
       return false;
     const match = /^gitdir:\s*(.+)\s*$/m.exec(readFileSync10(dotGit, "utf8"));
     if (!match)
@@ -16795,7 +16812,7 @@ function isGitDirectory(metadata) {
 }
 function markerExists(path) {
   try {
-    lstatSync3(path);
+    lstatSync4(path);
     return true;
   } catch (error) {
     if (error.code === "ENOENT")
@@ -16830,7 +16847,7 @@ function* coveringRootMarkers(path) {
   }
 }
 function readVerifiedRecord(file, privateMode) {
-  if (!lstatSync3(file).isFile() || constants2.O_NOFOLLOW === undefined)
+  if (!lstatSync4(file).isFile() || constants2.O_NOFOLLOW === undefined)
     throw new Error("Not a verifiable regular file");
   const fd = openSync(file, constants2.O_RDONLY | constants2.O_NOFOLLOW | constants2.O_NONBLOCK);
   try {
@@ -16855,7 +16872,7 @@ function readVerifiedRecord(file, privateMode) {
   }
 }
 function canonicalFilesystemPath(path) {
-  return resolveFilesystemPath(path, realpathSync4);
+  return resolveFilesystemPath(path, realpathSync5);
 }
 function resolveFilesystemPath(path, realpath) {
   let current = resolve4(path);
@@ -17334,7 +17351,7 @@ __export(exports_source_resolver, {
   resolveSourceWithTier: () => resolveSourceWithTier,
   sourceGuardBlocksWrite: () => sourceGuardBlocksWrite
 });
-import { existsSync as existsSync12, readFileSync as readFileSync11, lstatSync as lstatSync4 } from "fs";
+import { existsSync as existsSync12, readFileSync as readFileSync11, lstatSync as lstatSync5 } from "fs";
 import { join as join13, dirname as dirname7, isAbsolute as isAbsolute8, resolve as resolve6 } from "path";
 function ambientSourceEnv(opts) {
   return Object.hasOwn(opts, "env") ? opts.env : process.env.GBRAIN_SOURCE;
@@ -17345,7 +17362,7 @@ function readDotfileWalk(startDir) {
     const candidate = join13(dir, DOTFILE);
     let st = null;
     try {
-      st = lstatSync4(candidate);
+      st = lstatSync5(candidate);
     } catch {
       st = null;
     }
@@ -24468,7 +24485,7 @@ var init_write_promise_ops = __esm(() => {
 });
 
 // src/libraries/transcript-side-reads.ts
-import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync16, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync6 } from "node:fs";
+import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync16, readSync as readSync2, realpathSync as realpathSync6, statSync as statSync6 } from "node:fs";
 function observeSkippedRange(path, from, to, tracker) {
   if (to <= from || tracker.marked)
     return;
@@ -25330,7 +25347,7 @@ __export(exports_corpus_segments, {
   writebackOffSidecarJson: () => writebackOffSidecarJson
 });
 import { createHash as createHash16 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync17, readSync as readSync3, renameSync as renameSync5, rmSync as rmSync4, statSync as statSync7, writeFileSync as writeFileSync7 } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync17, readSync as readSync3, renameSync as renameSync5, rmSync as rmSync5, statSync as statSync7, writeFileSync as writeFileSync7 } from "node:fs";
 import { basename as basename6, join as join20 } from "node:path";
 function safeIdComponent(id) {
   const s = String(id).replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 120);
@@ -25849,7 +25866,7 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
         if (age > ageLimit && (finished || !corpusFileStarted(p)))
-          rmSync4(p, { force: true });
+          rmSync5(p, { force: true });
       } catch {}
     }
   } catch {}
@@ -25871,29 +25888,29 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
         const perSession = [SEAT_SIDECAR_SUFFIX, SPEAKER_SIDECAR_SUFFIX, SESSION_SOURCE_SUFFIX].find((suffix) => name.endsWith(suffix));
         if (perSession) {
           if (!liveSessions.has(name.slice(0, -perSession.length)) && statSync7(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS) {
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           }
           continue;
         }
         if (name.endsWith(SESSION_SOURCE_LOCK_SUFFIX)) {
           if (statSync7(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS)
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           continue;
         }
         const offAt = name.endsWith(".json") ? name.lastIndexOf(CAPTURE_OFF_INFIX) : -1;
         if (offAt > 0) {
           if (!existsSync16(join20(dir, name.slice(0, offAt))) && statSync7(p).mtimeMs < Date.now() - SEAT_ORPHAN_GRACE_MS)
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           continue;
         }
         if (name.endsWith(".ledger.json")) {
           if (statSync7(p).mtimeMs < cutoff)
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           continue;
         }
         if (/\.tmp-\d+$/.test(name)) {
           if (statSync7(p).mtimeMs < cutoff)
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           continue;
         }
         for (const suffix of sidecarSuffixes) {
@@ -25901,7 +25918,7 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
             continue;
           const base = p.slice(0, -suffix.length);
           if (!existsSync16(base))
-            rmSync4(p, { force: true });
+            rmSync5(p, { force: true });
           break;
         }
       } catch {}
@@ -25933,7 +25950,7 @@ __export(exports_corpus_source, {
   readSessionSource: () => readSessionSource,
   resolveCorpusFileSource: () => resolveCorpusFileSource
 });
-import { mkdirSync as mkdirSync11, readFileSync as readFileSync18, readdirSync as readdirSync5, renameSync as renameSync6, rmSync as rmSync5, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
+import { mkdirSync as mkdirSync11, readFileSync as readFileSync18, readdirSync as readdirSync5, renameSync as renameSync6, rmSync as rmSync6, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
 import { join as join21 } from "node:path";
 function recordPath(spoolDir, sessionId) {
   return join21(spoolDir, sessionSourceFileName(sessionId));
@@ -25983,7 +26000,7 @@ function updateSessionSource(spoolDir, sessionId, next) {
         return readSessionSource(spoolDir, sessionId);
       try {
         if (Date.now() - statSync8(lock).mtimeMs > LOCK_STALE_MS2)
-          rmSync5(lock, { force: true });
+          rmSync6(lock, { force: true });
         else
           sleepSync(LOCK_RETRY_MS);
       } catch {}
@@ -26004,7 +26021,7 @@ function updateSessionSource(spoolDir, sessionId, next) {
   } catch {
     return readSessionSource(spoolDir, sessionId);
   } finally {
-    rmSync5(lock, { force: true });
+    rmSync6(lock, { force: true });
   }
 }
 function freshRecord(sessionId, cwd, harness) {
@@ -26195,7 +26212,7 @@ var init_corpus_source = __esm(() => {
 
 // src/core/context/seat.ts
 import { createHash as createHash17 } from "node:crypto";
-import { readFileSync as readFileSync19, realpathSync as realpathSync6, renameSync as renameSync7, writeFileSync as writeFileSync9 } from "node:fs";
+import { readFileSync as readFileSync19, realpathSync as realpathSync7, renameSync as renameSync7, writeFileSync as writeFileSync9 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
 import { basename as basename7, dirname as dirname10, join as join22, resolve as resolve9 } from "node:path";
 function seatReasonHint(reason) {
@@ -26231,7 +26248,7 @@ function harnessHome(opts) {
 function homeSeat(dir) {
   let real;
   try {
-    real = realpathSync6(dir);
+    real = realpathSync7(dir);
   } catch {
     real = resolve9(dir);
   }
@@ -26294,7 +26311,7 @@ var init_seat = __esm(() => {
 
 // src/core/context/hook-heartbeat.ts
 import { createHash as createHash18 } from "node:crypto";
-import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync4, constants as constants3, mkdirSync as mkdirSync12, openSync as openSync4, readFileSync as readFileSync20, readSync as readSync4, renameSync as renameSync8, rmSync as rmSync6, statSync as statSync9, writeFileSync as writeFileSync10 } from "node:fs";
+import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync4, constants as constants3, mkdirSync as mkdirSync12, openSync as openSync4, readFileSync as readFileSync20, readSync as readSync4, renameSync as renameSync8, rmSync as rmSync7, statSync as statSync9, writeFileSync as writeFileSync10 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { delimiter, join as join23 } from "node:path";
 function relayRefusalHeartbeat(hit) {
@@ -27257,14 +27274,14 @@ __export(exports_capture_consent, {
   recordCaptureIfOff: () => recordCaptureIfOff
 });
 import { createHash as createHash20 } from "node:crypto";
-import { readFileSync as readFileSync22, realpathSync as realpathSync7, renameSync as renameSync10, rmSync as rmSync7, writeFileSync as writeFileSync12 } from "node:fs";
+import { readFileSync as readFileSync22, realpathSync as realpathSync8, renameSync as renameSync10, rmSync as rmSync8, writeFileSync as writeFileSync12 } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename as basename9 } from "node:path";
 function brainIdentity() {
   const dir = configDir();
   let resolved = dir;
   try {
-    resolved = realpathSync7(dir);
+    resolved = realpathSync8(dir);
   } catch {}
   return createHash20("sha256").update(resolved).digest("hex").slice(0, 24);
 }
@@ -27310,7 +27327,7 @@ function recordCaptureIfOff(cfg, file, text, source) {
   try {
     renameSync10(tmp, path);
   } catch (e) {
-    rmSync7(tmp, { force: true });
+    rmSync8(tmp, { force: true });
     throw e;
   }
   return true;
@@ -27365,12 +27382,12 @@ async function acquireCorpusClaim() {
 var deferInlineExtraction = true, CORPUS_CLAIM_SUFFIX = ".in-progress", CORPUS_INGESTED_SUFFIX = ".ingested";
 
 // src/openclaw-context-engine.ts
-import { lstatSync as lstatSync7 } from "node:fs";
+import { lstatSync as lstatSync8 } from "node:fs";
 import { homedir as homedir7 } from "node:os";
 import { isAbsolute as isAbsolute10, join as join26 } from "node:path";
 
 // src/core/context-engine.ts
-import { readFileSync as readFileSync23, existsSync as existsSync19, lstatSync as lstatSync6, statSync as statSync10 } from "fs";
+import { readFileSync as readFileSync23, existsSync as existsSync19, lstatSync as lstatSync7, statSync as statSync10 } from "fs";
 import { join as join25 } from "path";
 
 // src/libraries/openclaw-library-gate.ts
@@ -27378,7 +27395,7 @@ init_config();
 init_reflex();
 init_resolve_ipc();
 import { createHash as createHash8 } from "node:crypto";
-import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync6, readdirSync as readdirSync2, readFileSync as readFileSync12, rmSync, statSync as statSync4, utimesSync, writeFileSync as writeFileSync4 } from "node:fs";
+import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync6, readdirSync as readdirSync2, readFileSync as readFileSync12, rmSync as rmSync2, statSync as statSync4, utimesSync, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join15 } from "node:path";
 
 // src/core/engine-sql/libraries.ts
@@ -27946,7 +27963,7 @@ function createLibraryPromptGate(deps = {}) {
       const folder = sessionDir(sessionId);
       for (const name of readdirSync2(folder))
         if (name.startsWith(`${slug}.lost.`))
-          rmSync(join15(folder, name), { force: true });
+          rmSync2(join15(folder, name), { force: true });
     } catch (err) {
       console.warn(`[gbrain-context] could not save which reference libraries this session used: ${err.message}`);
     }
@@ -28087,7 +28104,7 @@ function pruneRecords(dir, olderThan) {
   for (const name of readdirSync2(dir)) {
     const file = join15(dir, name);
     if ((statSync4(file, { throwIfNoEntry: false })?.mtimeMs ?? Number.POSITIVE_INFINITY) < olderThan)
-      rmSync(file, { force: true, recursive: true });
+      rmSync2(file, { force: true, recursive: true });
   }
 }
 
@@ -28095,7 +28112,7 @@ function pruneRecords(dir, olderThan) {
 init_reflex();
 
 // src/core/backup/status-file.ts
-import { existsSync as existsSync13, mkdirSync as mkdirSync7, readFileSync as readFileSync13, renameSync as renameSync3, rmSync as rmSync2, writeFileSync as writeFileSync5 } from "node:fs";
+import { existsSync as existsSync13, mkdirSync as mkdirSync7, readFileSync as readFileSync13, renameSync as renameSync3, rmSync as rmSync3, writeFileSync as writeFileSync5 } from "node:fs";
 init_config();
 
 // src/core/skillpack/nag-state.ts
@@ -28710,7 +28727,7 @@ function resetMemoForNewSegment(memo, hash) {
 init_config();
 init_gbrain_home();
 import { randomBytes as randomBytes3 } from "node:crypto";
-import { chmodSync as chmodSync6, lstatSync as lstatSync5, mkdirSync as mkdirSync9, readdirSync as readdirSync3, readFileSync as readFileSync15, renameSync as renameSync4, rmSync as rmSync3, statSync as statSync5, unlinkSync as unlinkSync3, utimesSync as utimesSync2, writeFileSync as writeFileSync6 } from "node:fs";
+import { chmodSync as chmodSync6, lstatSync as lstatSync6, mkdirSync as mkdirSync9, readdirSync as readdirSync3, readFileSync as readFileSync15, renameSync as renameSync4, rmSync as rmSync4, statSync as statSync5, unlinkSync as unlinkSync3, utimesSync as utimesSync2, writeFileSync as writeFileSync6 } from "node:fs";
 import { join as join17 } from "node:path";
 init_envelope_markers();
 init_session_mark();
@@ -29138,7 +29155,7 @@ function resolveContextFoldingConfig(opts, cfg) {
 }
 function isRegularFileSafe(filePath) {
   try {
-    const st = lstatSync5(filePath);
+    const st = lstatSync6(filePath);
     return st.isFile() && !st.isSymbolicLink();
   } catch {
     return false;
@@ -29146,7 +29163,7 @@ function isRegularFileSafe(filePath) {
 }
 function isOwnedSessionDir(dir) {
   try {
-    const st = lstatSync5(dir);
+    const st = lstatSync6(dir);
     return st.isDirectory() && !st.isSymbolicLink() && isRegularFileSafe(join17(dir, SESSION_MARKER_FILE));
   } catch {
     return false;
@@ -29155,7 +29172,7 @@ function isOwnedSessionDir(dir) {
 function ensureStoreRootSafe(dir) {
   let existed = false;
   try {
-    const st = lstatSync5(dir);
+    const st = lstatSync6(dir);
     if (st.isSymbolicLink() || !st.isDirectory()) {
       throw new Error("fold store root must be a non-symlink directory");
     }
@@ -29188,7 +29205,7 @@ function atomicWriteOwnerFile(filePath, content) {
 }
 function claimOwnedSessionDir(sessionDir) {
   try {
-    const st = lstatSync5(sessionDir);
+    const st = lstatSync6(sessionDir);
     if (st.isSymbolicLink() || !st.isDirectory() || !isRegularFileSafe(join17(sessionDir, SESSION_MARKER_FILE))) {
       throw new Error("refusing to adopt unmarked or symlink session directory");
     }
@@ -29231,9 +29248,9 @@ function withSessionLock(sessionDir, fn) {
       if (err?.code !== "EEXIST")
         return null;
       try {
-        const st = lstatSync5(lockDir);
+        const st = lstatSync6(lockDir);
         if (!st.isSymbolicLink() && Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-          rmSync3(lockDir, { recursive: true, force: true });
+          rmSync4(lockDir, { recursive: true, force: true });
           continue;
         }
       } catch {
@@ -29248,7 +29265,7 @@ function withSessionLock(sessionDir, fn) {
     return fn();
   } finally {
     try {
-      rmSync3(lockDir, { recursive: true, force: true });
+      rmSync4(lockDir, { recursive: true, force: true });
     } catch {}
   }
 }
@@ -29356,7 +29373,7 @@ class ContextFoldStore {
   readIndexDiskState(dirKey) {
     const dir = this.sessionPath(dirKey);
     try {
-      const dirSt = lstatSync5(dir);
+      const dirSt = lstatSync6(dir);
       if (dirSt.isSymbolicLink() || !dirSt.isDirectory())
         return { kind: "invalid" };
     } catch (err) {
@@ -29368,7 +29385,7 @@ class ContextFoldStore {
       return { kind: "invalid" };
     const indexPath = join17(dir, "index.json");
     try {
-      const st = lstatSync5(indexPath, { bigint: true });
+      const st = lstatSync6(indexPath, { bigint: true });
       if (!st.isFile() || st.isSymbolicLink())
         return { kind: "invalid" };
       return { kind: "present", sig: `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}` };
@@ -29543,7 +29560,7 @@ class ContextFoldStore {
         return "removed";
       if (this.readLivePendingInDir(full) !== null)
         return "protected";
-      rmSync3(full, { recursive: true, force: true });
+      rmSync4(full, { recursive: true, force: true });
       return "removed";
     });
     if (result === "removed") {
@@ -34027,7 +34044,7 @@ function createGBrainContextEngine(ctx) {
         lastCoreIdentityBySession,
         buildLiveContextBlock: () => {
           const base = formatContextBlock(generateLiveContext(workspaceDir));
-          const effSrc = ctx.sourceId ?? resolveDotfileSourceIdFromFs(workspaceDir, { lstatSync: lstatSync6, readFileSync: readFileSync23 }) ?? undefined;
+          const effSrc = ctx.sourceId ?? resolveDotfileSourceIdFromFs(workspaceDir, { lstatSync: lstatSync7, readFileSync: readFileSync23 }) ?? undefined;
           const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync: existsSync19, readFileSync: readFileSync23 }, { sourceId: effSrc });
           return c ? `${base}
 
@@ -34167,7 +34184,7 @@ function hasDisabledSentinel(workspaceDir) {
     return false;
   }
   try {
-    lstatSync7(join26(workspaceDir, CONTEXT_DISABLED_SENTINEL));
+    lstatSync8(join26(workspaceDir, CONTEXT_DISABLED_SENTINEL));
     return true;
   } catch (err) {
     const code = err?.code;

@@ -5,7 +5,9 @@
  * the Postgres directions are in test/e2e/migrate-engine-takes-13003.test.ts.
  */
 import { describe, expect, test } from 'bun:test';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
+import { configPath } from '../src/core/config.ts';
 import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { seedTakes, SYNTH_PAGE, takeRows, TAKE_PAGE } from './helpers/migrate-takes-fixture.ts';
 import { activeEngine, beforeTargetStatement, failTargetStatement, migrate, noTargetYet, nonOwnerSees, onTarget, output, pageId, refuse23514, source, useTwoBrains } from './helpers/migrate-two-brains.ts';
@@ -49,6 +51,19 @@ describe('gbrain migrate keeps takes (#13003)', () => {
     await migrate();
     expect(activeEngine()).toBe('pglite');
     await onTarget(async target => { expect(await takeRows(target)).toEqual(before); });
+  }, 120_000);
+
+  for (const [what, edit, kept] of [
+    ['a setting another command saves', (file: string, saved: object) => writeFileSync(file, JSON.stringify({ ...saved, schema_pack: 'saved-meanwhile' })), 'saved-meanwhile'],
+    ['every setting when the file disappears', (file: string) => rmSync(file), 'saved-before'],
+  ] as const) test(`${what} while the takes copy is kept at the switch`, async () => {
+    await seedTakes(source);
+    const file = configPath(), saved = { ...JSON.parse(readFileSync(file, 'utf8')), schema_pack: 'saved-before' };
+    writeFileSync(file, JSON.stringify(saved));
+    const restore = beforeTargetStatement(sql => sql.startsWith('LOCK TABLE takes'), () => edit(file, saved));
+    try { await migrate(); } finally { restore(); }
+    expect(activeEngine()).toBe('pglite');
+    expect(JSON.parse(readFileSync(file, 'utf8')).schema_pack).toBe(kept);
   }, 120_000);
 
   test('a take that cannot be copied keeps the old brain active and is named', async () => {

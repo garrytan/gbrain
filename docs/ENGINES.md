@@ -80,9 +80,10 @@ On Windows, a PGLite brain with history returns `graduation_unsupported_platform
 
 1. **Auto-repair (default):** `PGLiteEngine.connect()` backs up `pg_wal/` and `pg_control` to `<dataDir>.wal-repair-backup-<ts>/` (last 3 retained), resets the WAL in place, and retries once. Afterwards run `gbrain reindex --vectors` and `gbrain doctor`. Kill switch: `GBRAIN_PGLITE_WAL_REPAIR=off`; cooldown: `GBRAIN_PGLITE_WAL_REPAIR_COOLDOWN_SECONDS` (default 3600).
 2. **Manual repair:** `gbrain pglite-repair --dry-run` (read-only), then `gbrain pglite-repair --yes` (refuses if another gbrain process holds the brain).
-3. **Restore a backup** if you have an archive from `gbrain backup create`: `gbrain backup restore <archive> --into <new folder>`.
-4. **Start over (catalog corruption / 58P01 without a backup):** `gbrain reinit-pglite` moves the brain to `brain.pglite.bak`, never deletes it, and creates an empty one. It imports nothing: it lists the note folders it could still find, says what may come back when you add them (pages you purged, files your old rules kept out), prints the next commands and a way back, and exits 1. A brain that can still be read is left alone; use `gbrain migrate embeddings` to change its model or width.
-5. **Switch to Postgres:** `gbrain init --supabase` or self-hosted Postgres (below). `gbrain doctor` (`pglite_data_dir`) flags recurring repairs so you know when to switch.
+3. **Blocked after a full or read-only disk:** a disk that refuses writes is reported as `disk_unwritable` and nothing is repaired. A brain an earlier release blocked that way may be healthy: free the space, then `gbrain pglite-repair --recheck` opens a temporary copy and lifts the block if the copy opens ([details](guides/troubleshooting.md#disk-unwritable)).
+4. **Restore a backup** if you have an archive from `gbrain backup create`: `gbrain backup restore <archive> --into <new folder>`.
+5. **Start over (catalog corruption / 58P01 without a backup):** `gbrain reinit-pglite` moves the brain to `brain.pglite.bak`, never deletes it, and creates an empty one. It imports nothing: it lists the note folders it could still find, says what may come back when you add them (pages you purged, files your old rules kept out), prints the next commands and a way back, and exits 1. A brain that can still be read is left alone; use `gbrain migrate embeddings` to change its model or width.
+6. **Switch to Postgres:** `gbrain init --supabase` or self-hosted Postgres (below). `gbrain doctor` (`pglite_data_dir`) flags recurring repairs so you know when to switch.
 
 <a id="pglite-live-serve"></a>
 ### PGLite while `gbrain serve` runs (`pglite_busy` reason `live_serve`)

@@ -149,7 +149,10 @@ export async function syncSkillResolverSetup(opts: { harness: ResolverHarness; g
   }
   if (skills + pluginSkills < 1) return { ...out, error: incomplete(scanned, 'the scan found no model-invocable skill', dryRun ? 'Nothing would be written.' : dirs.length ? `The empty catalog at ${where} was removed; nothing else was written.` : 'Nothing was written.') };
 
-  const keys = setResolverHarness(cfg, harness, true, dryRun);
+  // Indexing takes a while: save over what the file holds now, not what it held before.
+  const current = readResolverConfig(home);
+  if (current.state === 'unreadable') return { ...out, error: { code: 'skill_resolver_config_unreadable', scanned: [], message: `${current.path} cannot be read (${current.why}), so setup did not touch it and the skill resolver was not turned on. The skills are indexed; fix the file, then run setup again.` } };
+  const keys = setResolverHarness(current, harness, true, dryRun);
   out.steps.push({ step: 'config', action: keys.changed ? 'write' : 'keep', detail: `skills.resolver.enabled = true, skills.resolver.harnesses includes ${harness} in ${cfg.path}` });
   const hook = syncSkillResolverHook({ harness, gbrainBin: opts.gbrainBin, gbrainHome: opts.gbrainHome, paths: opts.paths, dryRun });
   if (hook.action === 'refuse') return { ...out, error: incomplete(dirs, hook.detail, 'The catalog and the config keys were written; re-run after fixing that.') };

@@ -411,14 +411,14 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
     opts.signal?.throwIfAborted();
     const nativeLock = await tryAcquireNativeLock(kernelPath);
     if (nativeLock) {
-      let accepted = false;
+      let accepted = false, created = false;
       try {
         let migrated = false;
         try { migrated = JSON.parse(readFileSync(markerPath, 'utf8')).protocol === protocol; } catch { /* first upgrade */ }
         runPgliteCreateGuard(canonical);
         mkdirSync(canonical, { recursive: true });
         let reaped = false;
-        try { mkdirSync(lockDir); }
+        try { mkdirSync(lockDir); created = true; }
         catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
           const metadata = readMetadata(lockDir);
@@ -433,7 +433,7 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
           }
         }
         opts.signal?.throwIfAborted();
-        writeFileSync(markerPath, JSON.stringify({ protocol }), { mode: 0o600 });
+        if (!migrated) writeFileSync(markerPath, JSON.stringify({ protocol }), { mode: 0o600 });
         const now = Date.now(), ownerToken = randomUUID(), lockPath = join(lockDir, LOCK_FILE);
         try { rmSync(join(lockDir, CLOSING_FILE), { force: true }); } catch { // silent-read-ok: clear any stale closing hint from a prior holder
         }
@@ -450,7 +450,13 @@ export async function acquireLock(dataDir: string | undefined, opts: { timeoutMs
         if (!(error instanceof PgliteBusyError) || error instanceof LiveServeLockError || performance.now() >= deadline) throw error;
         if (error instanceof LegacyOwnerUnverifiedError && performance.now() - (unverifiedSince ??= performance.now()) >= LEGACY_UNVERIFIED_GRACE_MS) throw error;
         refusal = error;
-      } finally { if (!accepted) await nativeLock.release(); }
+      } finally {
+        if (!accepted) {
+          // A lock folder without an owner file reads as another process's lock on the next open (#12138: the disk took the folder, not the file).
+          if (created) try { rmSync(lockDir, { recursive: true, force: true }); } catch { /* the disk refuses this too */ }
+          await nativeLock.release();
+        }
+      }
     } else {
       const error = busy(lockDir);
       if (error instanceof LiveServeLockError) {

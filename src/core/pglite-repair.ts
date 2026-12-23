@@ -39,7 +39,8 @@ import {
 } from 'node:fs';
 import { readFile, rename } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { resetWal, writeFileAtomicSynced, WalResetUnsupportedError, PG_CONTROL_FILE_SIZE, isWalSegmentName } from './pglite-resetwal.ts';
+import { resetWal, walWasReset, writeFileAtomicSynced, WalResetUnsupportedError, PG_CONTROL_FILE_SIZE, isWalSegmentName } from './pglite-resetwal.ts';
+import { probeDataDirWrite, writeRefusedCode, type WriteRefusedCode } from './pglite-disk.ts';
 import { msSinceLastReap, isProcessAlive } from './pglite-lock.ts';
 
 // A recent reap on this data dir — by ANY process — means a holder that may
@@ -93,8 +94,9 @@ export class WalRepairError extends Error {
     message: string,
     readonly receipt: WalRepairReceipt,
     readonly restore: RestoreResult,
+    cause?: unknown,
   ) {
-    super(message);
+    super(message, { cause });
     this.name = 'WalRepairError';
   }
 }
@@ -106,6 +108,8 @@ export type WalRepairAttempt<T> =
       reason: 'disabled' | 'validation-failed' | 'possibly-live-writer' | 'recently-failed';
       detail: string;
     }
+  /** The disk refused the write; the data dir is as it was and nothing was recorded. */
+  | { status: 'disk-unwritable'; code: WriteRefusedCode }
   | { status: 'failed'; receipt: WalRepairReceipt | null; restored: boolean; repairError: string };
 
 export interface PgliteDirDiagnosis {
@@ -185,7 +189,10 @@ function resolveExistingRepairFailedMarkerPath(dataDir: string): string | null {
 /** The marker, or null when absent. An unreadable marker still counts (fail closed). */
 export function readRepairFailedMarker(dataDir: string): RepairFailedMarker | null {
   const path = resolveExistingRepairFailedMarkerPath(dataDir);
-  if (!path) return null;
+  return path ? readMarkerFile(path) : null;
+}
+
+function readMarkerFile(path: string): RepairFailedMarker {
   try {
     const raw = JSON.parse(readFileSync(path, 'utf-8')) as Partial<RepairFailedMarker>;
     return {
@@ -217,6 +224,57 @@ export function recordFailedAutoRepair(dataDir: string, repair: string, backupPa
   const marker: RepairFailedMarker = { ts: Date.now(), repair, ...(backupPath ? { backup_path: backupPath } : {}), detail: original.slice(0, 500) };
   writeRepairFailedMarker(dataDir, marker);
   return marker;
+}
+
+/** Backups beside the data dir, and inside it (a release given the path with a trailing slash). Throws when either cannot be listed. */
+function allRepairBackups(dir: string): string[] {
+  return [[dirname(dir), `${basename(dir)}${BACKUP_DIR_MARKER}`], [dir, BACKUP_DIR_MARKER]]
+    .flatMap(([parent, prefix]) => readdirSync(parent!).filter(name => name.startsWith(prefix!)).map(name => join(parent!, name)));
+}
+
+/** True unless the backup is there and has no pg_wal: one that is gone or cannot be looked into may hold it. */
+function mayHoldWal(backup: string): boolean {
+  try {
+    lstatSync(backup);
+    return !!lstatSync(join(backup, 'pg_wal'), { throwIfNoEntry: false });
+  } catch { return true; }
+}
+
+/** The sidecar, or a throw when it exists and cannot be read: its attempts are evidence here, not a cooldown hint. */
+function sidecarEvidence(dataDir: string): RepairSidecar {
+  if (lstatSync(sidecarPath(dataDir), { throwIfNoEntry: false })) JSON.parse(readFileSync(sidecarPath(dataDir), 'utf-8'));
+  return readRepairSidecar(dataDir);
+}
+
+/**
+ * Why `gbrain pglite-repair --recheck` cannot vouch for this brain, or null when it can. A copy that opens proves
+ * nothing while the original pg_wal may be elsewhere: the newest changes would be missing without a trace. So the
+ * recheck needs proof that the data dir still has its own log, and anything unknown refuses:
+ *  - every block file says the automatic repair put the log back, or that none ran (cooldown);
+ *  - every backup, and every recorded one whose incident no clean open has closed since, is there without a pg_wal.
+ *    Only the backup of the repair that put its log back may be gone;
+ *  - pg_control does not point at the empty log a reset writes, which also catches a repair nothing recorded.
+ */
+export function recheckRefusal(dataDir: string, marker: RepairFailedMarker): string | null {
+  const keep = 'Checking the brain as it is now could hide missing changes, so nothing was checked or changed.';
+  try {
+    const dir = realpathSync(resolve(dataDir));
+    const markers = [marker, ...repairFailedMarkerCandidatePaths(dataDir).filter(path => lstatSync(path, { throwIfNoEntry: false })).map(readMarkerFile)];
+    const sidecars = [dir, `${dir}/`].map(sidecarEvidence);
+    const attempts = sidecars.flatMap(({ attempts, episodeStartedAt }) => attempts.map(a =>
+      ({ ...a, closed: a.outcome === 'repaired' || episodeStartedAt === null || a.ts < episodeStartedAt })));
+    const unknown = markers.find(({ repair }) => repair !== 'failed-restored' && !(repair === 'skipped-cooldown' && attempts.length));
+    if (unknown) return `The record of the failed repair does not show that the brain's own write-ahead log was put back (${unknown.repair}). ${keep}`;
+    const closed = new Set(attempts.filter(a => a.closed).map(a => a.backupPath));
+    const recorded = [...markers.map(m => m.backup_path), ...sidecars.map(s => s.episodeBackupPath), ...attempts.filter(a => !a.closed).map(a => a.backupPath)]
+      .filter((path): path is string => !!path);
+    const putBack = new Set(markers.filter(m => m.repair === 'failed-restored').map(m => m.backup_path));
+    const holding = [...recorded.filter(path => existsSync(path) || !putBack.has(path)), ...allRepairBackups(dir).filter(path => !closed.has(path))].find(mayHoldWal);
+    if (!holding) return walWasReset(dir) ? `The brain's write-ahead log looks like the empty one a repair leaves behind, so the original may be elsewhere. ${keep}` : null;
+    return `A repair moved the brain's own write-ahead log and may not have put it back; see ${holding}${existsSync(holding) ? '' : ', which is not there now. If you moved it, put it back and run this again'}. ${keep}`;
+  } catch (error) {
+    return `The records of the automatic repair could not be read (${error instanceof Error ? error.message : String(error)}). ${keep}`;
+  }
 }
 
 export function clearRepairFailedMarker(dataDir: string): void {
@@ -643,7 +701,7 @@ export async function repairPgliteWal(
     } catch (err) {
       if (!backupStarted) { pruneEmptyBackup(); throw err; } // dir genuinely untouched
       const restore = await restoreWalBackup(receipt);
-      throw new WalRepairError(String((err as Error)?.message ?? err), receipt, restore);
+      throw new WalRepairError(String((err as Error)?.message ?? err), receipt, restore, err);
     }
   }
 
@@ -657,7 +715,7 @@ export async function repairPgliteWal(
     // is THREADED OUT via WalRepairError so callers can report `restored`
     // honestly (review finding: discarding it let 'failed-restored' lie).
     const restore = await restoreWalBackup(receipt);
-    throw new WalRepairError(String((err as Error)?.message ?? err), receipt, restore);
+    throw new WalRepairError(String((err as Error)?.message ?? err), receipt, restore, err);
   }
   return receipt;
 }
@@ -707,8 +765,12 @@ export async function restoreWalBackup(receipt: WalRepairReceipt): Promise<Resto
 
     if (existsSync(backupControl)) {
       const control = await readFile(backupControl);
-      await writeFileAtomicSynced(join(dataDir, 'global'), 'pg_control', Buffer.from(control));
-      steps.push('pg_control restored');
+      // A reset that stopped before pg_control left it unchanged; a full disk could not take the rewrite.
+      if (control.equals(await readFile(join(dataDir, 'global', 'pg_control')).catch(() => Buffer.alloc(0)))) steps.push('pg_control unchanged');
+      else {
+        await writeFileAtomicSynced(join(dataDir, 'global'), 'pg_control', Buffer.from(control));
+        steps.push('pg_control restored');
+      }
     }
 
     if (existsSync(backupWal)) {
@@ -736,7 +798,16 @@ export async function restoreWalBackup(receipt: WalRepairReceipt): Promise<Resto
 }
 
 /**
- * The engine seam. NEVER throws. Gates (in order): kill-switch → live-writer
+ * After a restore put pg_wal back, what the abandoned attempt left in its own backup dir is only our reset WAL and an
+ * identical pg_control: 16 MB the full disk needs back. A reused backup, or one still holding pg_wal, is kept.
+ */
+function discardRestoredBackup(receipt: WalRepairReceipt): void {
+  if (receipt.reusedEpisodeBackup || existsSync(join(receipt.backupPath, 'pg_wal'))) return;
+  try { rmSync(receipt.backupPath, { recursive: true, force: true }); } catch { /* best-effort */ }
+}
+
+/**
+ * The engine seam. NEVER throws. Gates (in order): disk takes writes → kill-switch → live-writer
  * (reaped lock) → layout validation → cooldown. Then: repair (reusing the open
  * episode's backup when present) → retry create() ONCE → on failure, restore
  * and record. Prints a repair-start stderr line the instant surgery begins so
@@ -748,6 +819,8 @@ export async function attemptWalRepairAndRetry<T>(
   opts?: { reaped?: boolean },
 ): Promise<WalRepairAttempt<T>> {
   try {
+    const unwritable = probeDataDirWrite(dataDir);
+    if (unwritable) return { status: 'disk-unwritable', code: unwritable };
     if (!walRepairEnabled()) {
       return { status: 'skipped', reason: 'disabled', detail: 'GBRAIN_PGLITE_WAL_REPAIR=off' };
     }
@@ -807,6 +880,12 @@ export async function attemptWalRepairAndRetry<T>(
         reuseBackupPath: episodeFresh ? sidecar.episodeBackupPath ?? undefined : undefined,
       });
     } catch (err) {
+      const restored = !(err instanceof WalRepairError) || err.restore.restored;
+      const refused = restored ? writeRefusedCode(err instanceof WalRepairError ? err.cause : err) ?? probeDataDirWrite(dataDir) : null;
+      if (refused) {
+        if (err instanceof WalRepairError) discardRestoredBackup(err.receipt);
+        return { status: 'disk-unwritable', code: refused };
+      }
       if (err instanceof WalRepairError) {
         // Reset failed AFTER the backup was taken; report the best-effort
         // restore's REAL outcome (hardcoding restored:true here made the
@@ -837,6 +916,11 @@ export async function attemptWalRepairAndRetry<T>(
       return { status: 'repaired', db, receipt };
     } catch (retryErr) {
       const restore = await restoreWalBackup(receipt);
+      const refused = restore.restored ? probeDataDirWrite(dataDir) : null;
+      if (refused) {
+        discardRestoredBackup(receipt);
+        return { status: 'disk-unwritable', code: refused };
+      }
       recordRepairAttempt(dataDir, 'failed', receipt.backupPath);
       return {
         status: 'failed',

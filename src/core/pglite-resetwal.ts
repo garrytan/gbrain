@@ -30,7 +30,7 @@
  * startup still fails and the next repair attempt re-runs this (idempotent).
  * A torn pair can never claim success.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, open, readdir, readFile, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -171,12 +171,17 @@ export async function writeFileAtomicSynced(dir: string, name: string, data: Buf
   await unlinkIfExists(tmpPath);
   const file = await open(tmpPath, 'wx');
   try {
-    await file.writeFile(data);
-    await file.sync();
-  } finally {
-    await file.close();
+    try {
+      await file.writeFile(data);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(tmpPath, join(dir, name));
+  } catch (error) {
+    await unlink(tmpPath).catch(() => {});
+    throw error;
   }
-  await rename(tmpPath, join(dir, name));
   try {
     const dirHandle = await open(dir, 'r');
     try {
@@ -187,6 +192,18 @@ export async function writeFileAtomicSynced(dir: string, name: string, data: Buf
   } catch {
     // Best-effort: some platforms/filesystems reject fsync on a directory fd.
   }
+}
+
+/**
+ * Does pg_control still point at the log resetWal writes: a checkpoint that is the first record of its segment? The
+ * first checkpoint of a normal open moves it on. Throws when pg_control cannot be read as this port knows it.
+ */
+export function walWasReset(rootDir: string): boolean {
+  const control = readFileSync(join(rootDir, 'global', 'pg_control'));
+  if (control.length !== PG_CONTROL_FILE_SIZE || control.readUInt32LE(OFF.pgControlVersion) !== PG_CONTROL_VERSION) {
+    throw new WalResetUnsupportedError('Unsupported pg_control');
+  }
+  return readUInt64LE(control, OFF.checkPoint) % BigInt(control.readUInt32LE(OFF.xlogSegSize)) === BigInt(SIZE_OF_XLOG_LONG_PHD);
 }
 
 /**
@@ -348,7 +365,13 @@ export async function resetWal(rootDir: string): Promise<WalResetResult> {
   const resetSegment = xlogFileName(tli, newSegNo, walSegSize);
   // Segment FIRST, control LAST (upstream order — see header comment).
   await writeFileAtomicSynced(walDir, resetSegment, wal);
-  await writeFileAtomicSynced(join(rootDir, 'global'), 'pg_control', control);
+  try {
+    await writeFileAtomicSynced(join(rootDir, 'global'), 'pg_control', control);
+  } catch (error) {
+    // Nothing points at the new segment yet; left behind, the restore would take it for a live writer's.
+    await unlink(join(walDir, resetSegment)).catch(() => {});
+    throw error;
+  }
 
   return { resetSegment, timelineId: tli, walSegSize };
 }

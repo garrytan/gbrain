@@ -191,6 +191,7 @@ import { assertPgliteGraduationOpenable } from './persistence/graduation-custody
 import { assertSafePgliteDir, assertValidPgliteDatabasePath, resolveLockedPgliteOpenDir, samePgliteDatastorePath } from './pglite-path-guard.ts';
 // Engine-live path (#3596): static import, never a lazy `import()` in the
 // connect() catch. No cycle: pglite-repair.ts imports nothing from this file.
+import { asDiskUnwritable, diskUnwritableError, probeDataDirWrite } from './pglite-disk.ts';
 import { attemptWalRepairAndRetry, closeRepairEpisodeIfOpen, readRepairFailedMarker, recordFailedAutoRepair, type WalRepairReceipt } from './pglite-repair.ts';
 import { getFtsLanguage } from './fts-language.ts';
 import { splitEmbeddingSignature, currentSpaceChunkPredicate, lockEmbeddingSources } from './embedding-invalidation.ts';
@@ -811,7 +812,7 @@ export function buildWalRepairNotice(receipt: WalRepairReceipt): string {
  * in-memory brains run initdb whose status lands on a later tick, past any
  * snapshot). db.close() stays unwrapped (see the comment at the close site).
  */
-async function preservingProcessExitCode<T>(fn: () => Promise<T>): Promise<T> {
+export async function preservingProcessExitCode<T>(fn: () => Promise<T>): Promise<T> {
   const pre = process.exitCode;
   try {
     return await fn();
@@ -1065,7 +1066,7 @@ export class PGLiteEngine implements BrainEngine {
     // Engine graduation: a tombstone, a stray datastore or a live run stops the open before the lock.
     if (dataDir) { assertPgliteGraduationOpenable(dataDir, 'pre_lock'); assertSafePgliteDir(dataDir, { command: 'pglite' }); }
     // Acquire file lock to prevent concurrent PGLite access (crashes with Aborted())
-    this._lock = this._adoptedLock ?? await acquireLock(dataDir, withPgliteClosingWaitCap({}, getPgliteClosingWaitCapMs(this)));
+    this._lock = this._adoptedLock ?? await acquireLock(dataDir, withPgliteClosingWaitCap({}, getPgliteClosingWaitCapMs(this))).catch(error => { throw asDiskUnwritable(error, dataDir); });
     if (!this._lock.acquired) throw new Error('Could not acquire PGLite lock. Another gbrain process is using the database.');
     registerPgliteClosingMarker(this, () => markPgliteClosing(this._lock));
     let canonicalDir = dataDir; let isLeafSymlink = false; let lockedFailed: ReturnType<typeof readRepairFailedMarker> = null;
@@ -1128,6 +1129,7 @@ export class PGLiteEngine implements BrainEngine {
       const verdict = classifyPgliteInitError(original);
       let ctx: PgliteInitRepairContext = { repair: 'not-attempted' };
       let retryError: string | undefined;
+      let diskRefusal = canonicalDir && verdict !== 'wasm-abort' ? probeDataDirWrite(canonicalDir) : null; // the abort path probes inside the repair seam
       if (!dataDir && !this._db) {
         let retried: PGLiteDB | null = null;
         try {
@@ -1163,7 +1165,8 @@ export class PGLiteEngine implements BrainEngine {
             console.warn(buildWalRepairNotice(attempt.receipt));
             return; // success: lock stays held, normal connect contract
           }
-          if (attempt.status === 'skipped') {
+          if (attempt.status === 'disk-unwritable') diskRefusal = attempt.code;
+          else if (attempt.status === 'skipped') {
             const reasonToCtx = {
               'disabled': 'disabled',
               'validation-failed': 'skipped-validation',
@@ -1195,7 +1198,7 @@ export class PGLiteEngine implements BrainEngine {
         this._lock = null;
       }
       if (canonicalDir && repairFailed) throw (await import('./pglite-repair-consent.ts')).repairFailedRefusal(canonicalDir, repairFailed, original, wrapped.message); // engine-dynamic-import-ok: refusal path only
-      throw wrapped;
+      throw canonicalDir && diskRefusal ? diskUnwritableError(canonicalDir, diskRefusal, original) : wrapped;
     }
   }
   async disconnect(): Promise<void> {

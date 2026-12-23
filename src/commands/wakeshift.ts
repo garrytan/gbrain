@@ -14,7 +14,7 @@
  */
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type { BrainEngine } from '../core/engine.ts';
-import { loadConfig, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../core/config.ts';
+import { loadConfig, loadConfigFileForSave, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../core/config.ts';
 import { managedFilesystemDatastorePath } from '../core/persistence/filesystem-guard.ts';
 import { SPOOL_MAX_FILES, ingestCronSpool, recordCronRun, spoolCronRun } from '../core/wakeshift/spool.ts';
 import { opError } from '../core/ops/contract.ts';
@@ -96,7 +96,7 @@ async function watchCounts(engine: BrainEngine): Promise<Record<string, number>>
 }
 
 function writeFilePlane(update: (w: WakeshiftFileConfig) => WakeshiftFileConfig): void {
-  const cfg = (loadConfigFileOnly() ?? { engine: 'pglite' }) as GBrainConfig & { wakeshift?: WakeshiftFileConfig };
+  const cfg = (loadConfigFileForSave() ?? { engine: 'pglite' }) as GBrainConfig & { wakeshift?: WakeshiftFileConfig };
   cfg.wakeshift = update({ ...(cfg.wakeshift ?? {}) });
   saveConfig(cfg);
 }

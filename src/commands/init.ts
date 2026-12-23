@@ -6,7 +6,7 @@ import { homedir } from 'os';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-import { saveConfig, loadConfig, loadConfigFileOnly, toEngineConfig, gbrainPath, configPath, isThinClient, effectiveEnvDatabaseUrl, type GBrainConfig } from '../core/config.ts';
+import { saveConfig, loadConfig, loadConfigFileForSave, loadConfigFileOnly, toEngineConfig, gbrainPath, configPath, isThinClient, effectiveEnvDatabaseUrl, type GBrainConfig } from '../core/config.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import { discoverOAuth, mintClientCredentialsToken, smokeTestMcp } from '../core/remote-mcp-probe.ts';
 import { runInitEmbedCheck } from '../core/init-embed-check.ts';
@@ -96,7 +96,7 @@ async function runInitBranches(args: string[]) {
   }
 
   // Re-run & host-only guard (A8 + GST-6066): refuse non---mcp-only init on thin clients (incl. --migrate-only & active/prepared launcher-root --force).
-  const existing = loadConfigFileOnly();
+  const existing = loadConfigFileForSave();
   const { readActiveLauncherReceipt, refuseThinClientInit } = await import('./thin-client-routing.ts');
   const receipt = await readActiveLauncherReceipt(gbrainPath('harness-connection.json'));
   if (receipt.active || (isThinClient(existing) && (isMigrateOnly || !isForce))) {
@@ -177,7 +177,7 @@ async function runInitBranches(args: string[]) {
   // the non-interactive branch below.
   let preservedPostgresUrl: string | null = null;
   if (isForce && !isPGLite && !isSupabase && !manualUrl) {
-    const fileCfg = loadConfigFileOnly();
+    const fileCfg = loadConfigFileForSave();
     if (fileCfg?.engine === 'postgres' && fileCfg.database_url) {
       preservedPostgresUrl = fileCfg.database_url;
       console.error('[init] Existing postgres engine preserved (pass --pglite to switch engines).');
@@ -1230,7 +1230,7 @@ export async function initPGLite(opts: {
 
     await writeNewInstallRerankerDefault(engine, resolvedModel);
 
-    const existingFile = loadConfigFileOnly() ?? ({} as GBrainConfig);
+    const existingFile = loadConfigFileForSave() ?? ({} as GBrainConfig);
     const config: GBrainConfig = {
       ...existingFile,
       engine: 'pglite',
@@ -1547,7 +1547,7 @@ export async function initPostgresCore(opts: {
     // v0.37.10.0 T7 (D9) + v0.37.11.0 Lane B.4 (Postgres mirror): atomic
     // embedding-config persistence on top of the existing file-plane config.
     // Same precedence + same merge contract as the PGLite path above.
-    const existingFile = loadConfigFileOnly() ?? ({} as GBrainConfig);
+    const existingFile = loadConfigFileForSave() ?? ({} as GBrainConfig);
     const config: GBrainConfig = {
       ...existingFile,
       engine: 'postgres',
