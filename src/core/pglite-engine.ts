@@ -1116,7 +1116,7 @@ export class PGLiteEngine implements BrainEngine {
       // attempt (red-team: episodes otherwise stayed open forever — doctor
       // kept reporting corruption-likely and a weeks-stale episode backup
       // could be reused over much newer data). Cheap no-op without a sidecar.
-      if (canonicalDir && !keepRepairEpisode) closeRepairEpisodeIfOpen(canonicalDir);
+      if (canonicalDir && !keepRepairEpisode) closeRepairEpisodeIfOpen(canonicalDir, config.pglite_wal_repair !== false);
     } catch (err) {
       // v0.13.1: any PGLite.create() failure becomes actionable. v0.41.8.0
       // (#1340): the previous error hint hardcoded the macOS 26.3 link, but
@@ -1147,10 +1147,10 @@ export class PGLiteEngine implements BrainEngine {
       // shutdown — repairable in place. The seam NEVER throws (its failure
       // modes fold into `ctx`), so every non-repaired path still funnels
       // through the single lock-release-then-throw site below.
-      if (verdict === 'wasm-abort' && config.pglite_wal_repair !== false) {
+      if (verdict === 'wasm-abort') {
         if (!dataDir) {
           ctx = { repair: 'in-memory' };
-        } else {
+        } else if (config.pglite_wal_repair !== false) {
           const attempt = await attemptWalRepairAndRetry(
             canonicalDir ?? dataDir,
             () => preservingProcessExitCode(() => PGlite.create({ dataDir: canonicalDir ?? dataDir, ...embedded })),

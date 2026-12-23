@@ -22,7 +22,7 @@ import { isEngineDegraded, reopenUnasked } from '../core/degraded-marker.ts';
 import { opError } from '../core/ops/contract.ts';
 import { configPath, gbrainPath, loadConfig, type GBrainConfig } from '../core/config.ts';
 import { installPgliteCreateGuard } from '../core/pglite-create-guard.ts';
-import { inspectLockHolder, peekLock, pgliteLockDirFor } from '../core/pglite-lock.ts';
+import { inspectLockHolder, peekLock } from '../core/pglite-lock.ts';
 import { inspectPgliteDatabasePath } from '../core/pglite-path-guard.ts';
 import { HANDS_OFF_BRAIN_FILES, readRepairFailedMarker, type RepairFailedMarker } from '../core/pglite-repair.ts';
 import { engineGraduatedFor, graduationHandoffRequested, graduationStatusReason, hostPgliteDataDir } from '../core/persistence/graduation-serve-guard.ts';
@@ -476,14 +476,12 @@ export function watchForRelease(
 
   const tick = async (): Promise<void> => {
     if (state.reason !== 'lock_held') return;
-    noteHeldBrain();
     const probed = probeStatus();
-    if (probed) { Object.assign(state, probed); return; }
+    if (probed) { Object.assign(state, probed); noteHeldBrain(); return; }
     if (!brain || hostPgliteDataDir() !== brain.path || folderAt(brain.path) !== brain.folder || graduationHandoffRequested() || await sharedServerWaits() || done()) return;
     const { path, folder } = brain;
-    const lockDir = pgliteLockDirFor(path);
     const removeGuard = installPgliteCreateGuard(locked => {
-      if (join(locked, '.gbrain-lock') === lockDir && folderAt(path) !== folder) throw opError('serve_status_only', `The brain at ${path} was moved or replaced.`, 'Call gbrain_status.');
+      if (folderAt(locked) !== folder) throw opError('serve_status_only', `The brain at ${path} was moved or replaced.`, 'Call gbrain_status.');
     });
     try {
       await opening(() => reopenUnasked(engine));

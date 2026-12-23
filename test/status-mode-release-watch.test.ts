@@ -6,9 +6,9 @@
  * test/serve-status-self-recovery.serial.test.ts.
  */
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DEGRADED_REOPEN, DEGRADED_STATE } from '../src/core/degraded-marker.ts';
 import { runPgliteCreateGuard } from '../src/core/pglite-create-guard.ts';
 import { initialStatusState, statusPayload, watchForRelease } from '../src/mcp/status-mode.ts';
@@ -128,6 +128,36 @@ describe('watchForRelease', () => {
       expect(h.state.reason).toBe('lock_held');
       expect(h.logs).toEqual([]);
       expect(() => runPgliteCreateGuard(realpathSync(h.brain))).not.toThrow();
+    });
+  });
+
+  test('a folder link switched to another brain while the open waits for the lock is refused under that lock', async () => {
+    await waiting(async h => {
+      const home = dirname(h.brain);
+      for (const d of ['a', 'b']) {
+        mkdirSync(join(home, d, 'brain', '.gbrain-lock'), { recursive: true });
+        writeFileSync(join(home, d, 'brain', 'PG_VERSION'), '17\n');
+      }
+      const link = join(home, 'current');
+      symlinkSync(join(home, 'a'), link, 'junction');
+      const engine = { [DEGRADED_STATE]: () => true, [DEGRADED_REOPEN]: async () => {
+        expect(() => runPgliteCreateGuard(realpathSync(join(link, 'brain')))).not.toThrow();
+        unlinkSync(link);
+        symlinkSync(join(home, 'b'), link, 'junction');
+        refused = '';
+        try { runPgliteCreateGuard(realpathSync(join(link, 'brain'))); } catch (e) { refused = (e as { code: string }).code; throw e; }
+      } };
+      let refused: string | null = null;
+      h.setConfig(join(link, 'brain'));
+      writeFileSync(join(home, 'a', 'brain', '.gbrain-lock', 'lock'), JSON.stringify({ pid: process.ppid, subcommand: 'serve', argv: ['gbrain', 'serve'] }));
+      const state = initialStatusState('lock_held');
+      const watch = watchForRelease(engine, state, { isShuttingDown: () => false, intervalMs: TICK });
+      rmSync(join(home, 'a', 'brain', '.gbrain-lock'), { recursive: true });
+      rmSync(join(home, 'b', 'brain', '.gbrain-lock'), { recursive: true });
+      await settle();
+      watch.stop();
+      expect(refused as string | null).toBe('serve_status_only');
+      expect(state.reason).toBe('lock_held');
     });
   });
 
