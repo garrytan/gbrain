@@ -243,9 +243,23 @@ for (const backend of testBackends()) describe(`[${backend}] an item gone upstre
       ['a list item with a colon under `tags`', 'tags:\n  - todo: ask Bob before Friday'],
       ['a mapping under `tags`', 'tags:\n  todo: ask Bob before Friday'],
       ['text in `captured_at`', 'captured_at: "at the cafe, ask Bob before Friday"'],
+      ['text without spaces in `captured_at`', 'captured_at: "金曜日までにボブに聞く"'],
+      ['a word in `atoms_scan_hash`', 'atoms_scan_hash: Bob'],
+      ['a number in `ingested_at`', 'ingested_at: 5550100'],
+      ['a date alone under `tags`', 'tags: 2026-12-25'],
     ] as const) on(`${what} counts as a note`, kind, async b => {
       writeFileSync(b.file, readFileSync(b.file, 'utf8').replace('\n', `\n${lines}\n`));
       await stays(b);
+    });
+    for (const key of ['captured_at', 'ingested_at']) on(`text in \`${key}\` that was also saved into the page stays`, kind, async b => {
+      writeFileSync(b.file, readFileSync(b.file, 'utf8').replace('\n', `\n${key}: "at the cafe, ask Bob before Friday"\n`));
+      await put(b);
+      await stays(b, CHANGED);
+    });
+    on('a marker gbrain set does not hold the file back, whatever the order of its fields', kind, async b => {
+      writeFileSync(b.file, readFileSync(b.file, 'utf8').replace('\n', '\nembed_skip:\n  reason: oversized\n  bytes: 12\n'));
+      await b.engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"embed_skip":{"bytes":12,"reason":"oversized"}}'::jsonb WHERE source_id=$1 AND slug=$2`, [b.source, b.slug]);
+      await goes(b);
     });
     on('a stamp of gbrain that is out of date in the file does not hold it back', kind, async b => {
       writeFileSync(b.file, readFileSync(b.file, 'utf8').replace('\n', '\ncaptured_at: "2026-01-01T00:00:00Z"\natoms_scan_hash: "abc"\n'));

@@ -12,11 +12,23 @@ import { firstTextWrite, replaceableFile } from '../facts/file-body-guard.ts';
 import { parseMarkdown, parseMarkdownHead, serializeMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
+import { stableJson } from '../persistence/digest.ts';
 import { OperationError } from '../ops/contract.ts';
-import { HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
+import { isTrustTier } from '../trust/tier.ts';
+import { ATOMS_SCAN_HASH_KEY, HASH_EPHEMERAL_FRONTMATTER_KEYS } from '../utils.ts';
 import { withStoredFactsFence } from './fence-carry.ts';
 
 export interface PageFileSource { engine: BrainEngine; sourceId: string; dir: string; tag: string; log: (line: string) => void }
+
+const DATE = /^\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d[\d:.]*\s?(?:Z|[+-]\d\d:?\d\d)?)?$/;
+
+/** Whether a field gbrain stamps holds nothing, or reads as the stamp gbrain puts there. The markers it writes as objects do not. */
+function readsAsStamp(key: string, value: unknown): boolean {
+  if (value === undefined || value === null || value === '') return true;
+  if (key === 'captured_at' || key === 'ingested_at') return value instanceof Date || typeof value === 'string' && DATE.test(value);
+  if (key === ATOMS_SCAN_HASH_KEY) return typeof value === 'string' && /^[0-9a-f]+$/.test(value);
+  return key === 'trust_tier' && isTrustTier(value);
+}
 
 /**
  * Whether the frontmatter is as a connector or gbrain writes it: it opens the file with a bare `---`, it has no
@@ -24,18 +36,19 @@ export interface PageFileSource { engine: BrainEngine; sourceId: string; dir: st
  * no comparison with a stored page would show them. A `#` inside a quoted value is no comment, and neither is one in a
  * block that is exactly what gbrain's own serializer makes of its values.
  *
- * The comparison also drops a `tags` item that is no plain value, and it skips the fields gbrain stamps (`captured_at`,
- * ...). Those may differ from the stored page only by another stamp, which has no spaces, never by words.
+ * The comparison also drops `tags` that are no plain values, and it skips the fields gbrain stamps (`captured_at`, ...).
+ * Such a field must read as a stamp or be the one in `stored`, the page's frontmatter; null when the page's text may be
+ * someone's own, because then the same words there prove nothing.
  */
-function plainFrontmatter(text: string, slug: string, stored: Record<string, unknown>): boolean {
+function plainFrontmatter(text: string, slug: string, stored: Record<string, unknown> | null): boolean {
   const head = /^---\r?\n([^]*?)\r?\n---\s*(?:\r?\n|$)/.exec(text)?.[1];
   if (head === undefined) return false;
   const { type, title, tags, ...rest } = parseMarkdownHead(text).frontmatter;
   if (rest.slug !== undefined && rest.slug !== slug) return false;
   const isObject = (value: unknown) => typeof value === 'object' && value !== null && !(value instanceof Date);
-  if (Array.isArray(tags) ? tags.some(isObject) : isObject(tags)) return false;
-  if (HASH_EPHEMERAL_FRONTMATTER_KEYS.some(key => (isObject(rest[key]) || typeof rest[key] === 'string' && /\s/.test(rest[key]))
-    && JSON.stringify(rest[key]) !== JSON.stringify(stored[key]))) return false;
+  if (Array.isArray(tags) ? tags.some(isObject) : tags !== undefined && tags !== null && typeof tags !== 'string') return false;
+  if (!HASH_EPHEMERAL_FRONTMATTER_KEYS.every(key => readsAsStamp(key, rest[key])
+    || stored?.[key] !== undefined && stableJson(rest[key]) === stableJson(stored[key]))) return false;
   const value = /((?:^|:|-|\[|,)\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')(?=\s*(?:$|[\],:]|\s#))/g;
   if (!head.split(/\r?\n/).some(line => /(?:^|\s)#/.test(line.replace(value, '$1""')))) return true;
   return serializeMarkdown(rest, '', '', { type: String(type), title: String(title), tags: Array.isArray(tags) ? tags.map(String) : [] }).startsWith(`---\n${head}\n---\n`);
@@ -49,12 +62,12 @@ async function reasonToKeep(source: PageFileSource, slug: string, file: string, 
   const text = bytes.toString('utf8');
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
   if (!snapshot) return 'the brain has no page left to compare it with';
-  try {
-    parseMarkdown(text, `${slug}.md`);
-    if (!plainFrontmatter(text, slug, snapshot.page.frontmatter ?? {})) return FOREIGN;
-  } catch { return FOREIGN; }
   const before = await firstTextWrite(engine, sourceId, slug);
   const kept = before === null ? FOREIGN : 'someone changed the text of the page with gbrain, and the file may hold their words';
+  try {
+    parseMarkdown(text, `${slug}.md`);
+    if (!plainFrontmatter(text, slug, before === null ? snapshot.page.frontmatter ?? {} : null)) return kept;
+  } catch { return kept; }
   if (isSegmentedPage(snapshot.page)) {
     if (before !== null) return kept;
     const { segmentedFileMatches } = await import('../persistence/page-prepare.ts');
