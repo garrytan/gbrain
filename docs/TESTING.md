@@ -43,21 +43,22 @@ and prints it. In CI, each red job's step summary lists the failing tests with a
 ## CI runner capacity
 
 High-concurrency validation suites use ephemeral Ubicloud runners pinned to
-Ubuntu 24.04, while low-concurrency workflows and planning/helper jobs run on
-GitHub-hosted `ubuntu-latest`. The Ubicloud Managed Runners GitHub App must
-have access to this repository and active billing in its connected project;
-runner labels alone do not grant access. No Ubicloud API token is passed to
-workflow jobs.
+Ubuntu 24.04. Jobs with secrets or write access, releases and forks use
+GitHub-hosted `ubuntu-latest`; the repository variable
+`LINUX_JOBS_ON_GITHUB=true` returns the other small jobs there. The Ubicloud
+Managed Runners GitHub App needs access to this repository and active billing;
+runner labels alone do not grant access. No job gets an
+Ubicloud API token.
 
 | Workload | Runner | Capacity |
 | --- | --- | --- |
-| PgBouncer/RLS deployment matrix, unit shards, slow and eval jobs, BrainBench, admin browser, shared-skills compatibility, read latency, native Linux cells, OpenClaw startup, JSONB parity, PR serial pool, E2E backend matrix, Tier 2 and coverage reports | `ubicloud-standard-4-ubuntu-2404` | 4 vCPU, 16 GB RAM |
-| Coverage serial pool, `verify`, E2E graduation, PGLite crash robot, scale tier, trusted Rust `addon` Linux + `shadow-follow`/`-pg` | `ubicloud-standard-8-ubuntu-2404` | 8 vCPU, 32 GB RAM |
+| PgBouncer/RLS deployment matrix, unit shards, slow and eval jobs, BrainBench, admin browser, shared-skills compatibility, read latency, native Linux cells, OpenClaw startup, JSONB parity, PR serial pool, E2E backend matrix, Tier 2 and coverage reports; upgrade cells, TLA+, convergence, `rust-next`, `linux-addon` | `ubicloud-standard-4-ubuntu-2404` | 4 vCPU, 16 GB RAM |
+| Coverage serial pool, `verify`, E2E graduation, PGLite crash robot, scale tier, trusted Rust `checks`, `addon` Linux + `shadow-follow`/`-pg` | `ubicloud-standard-8-ubuntu-2404` | 8 vCPU, 32 GB RAM |
 | E2E Tier 1 (its CLI `init` spawns exceed their timeouts on 4 vCPUs), production soak cells (the 601k-page Postgres search speed gate needs 16 vCPUs to stay under 3 s p95), label-gated and nightly heavy-tests jobs | `ubicloud-standard-16-ubuntu-2404` | 16 vCPU, 64 GB RAM |
 | Label-gated heavy test suite | `ubicloud-standard-30-ubuntu-2404` | 30 vCPU, 120 GB RAM |
 | Native ARM64 glibc and musl tests | `ubicloud-standard-4-arm-ubuntu-2404` | 4 vCPU |
-| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks and security regressions | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
-| Low-concurrency workflows (Semgrep, actionlint, TLA+, short Rust engine jobs + fork fallbacks, upgrade matrix, convergence nightly, watchers, harness check, skill benches, full-ci dispatch, planners) | `ubuntu-latest` | GitHub-hosted |
+| Selected E2E (one Bun process each), persistence soak, reconciliation crashes, planning, status aggregation, dependency audit, gitleaks, security regressions; own-branch Semgrep, Scale plan; actionlint, README, short Rust jobs | `ubicloud-standard-2-ubuntu-2404` | 2 vCPU, 8 GB RAM |
+| Jobs with secrets or write access, watchers, soak plan, forks | `ubuntu-latest` | GitHub-hosted |
 
 macOS and Windows matrices stay on GitHub-hosted runners. Release building and
 publishing also stay unchanged. The pinned upstream OSV reusable workflow does
@@ -86,10 +87,10 @@ comes first, vCPU-minutes second.
 
 ### Rust master preservation
 
-`rust-master-preserved-base.yml` runs `Rust master preserved (base)` on
-`pull_request_target` to master. Its YAML and checker come from master. The job
-fetches candidate objects as data and never checks out or executes candidate code.
-It uses only read-only contents permission and no secrets or package installation.
+`contributor-gate` (`fix-wave-gate.yml`) runs this check on `pull_request_target`
+to master. Its YAML and checker come from master. The job fetches candidate
+objects as data and never checks out or executes candidate code.
+It uses only read-only permissions and no secrets or package installation.
 
 The workflow selects matching Rust branches or the checker's explicit Rust paths and engine-wiring set.
 For addon code, selection covers files matching `src/commands/rust-*` or directly importing
@@ -355,12 +356,12 @@ runs with `DATABASE_URL` and names the file, a `test/e2e/` wrapper that
 imports it (`registerPostgresTests`), a `tests/heavy/` script that names it,
 or a row in `scripts/e2e-backend-matrix.txt`. Unit-lane files with no other
 Postgres owner are listed in `test/postgres-unit-arms.txt`, read by
-`persistence-validation.yml`'s `unit-postgres-arms` job (one Bun process per
-file), the [race hunt](#race-hunt) and the lane guard.
-`bun run check:postgres-lanes` (in `verify`) fails on every arm with no lane
-and on a bad list row. An arm deliberately left out is an `ALLOWLIST` row in
-`scripts/check-postgres-lane-coverage.ts` naming its reason and TODO; a row
-for a file that is laned, has no arm or is gone fails.
+`persistence-validation.yml`'s `unit-postgres-arms` job, the
+[race hunt](#race-hunt) and the lane guard. That job repeats a file's PGLite
+side only if a test could compare engines (`scripts/postgres-side-files.ts`).
+`bun run check:postgres-lanes` (in `verify`) fails on an arm with no lane or a
+bad row; its `ALLOWLIST` names each arm left out on purpose, with a reason
+and TODO.
 ### Stress gate
 
 `stress-changed-tests` (in `test-status`) runs each touched test file 10x on fresh databases; local twin `bun run test:stress`. Details: [scripts/stress/README.md](../scripts/stress/README.md).
@@ -762,8 +763,8 @@ filter as `test.yml`'s darwin cells) or when it sets the `macos` input
 (`gh workflow run macos-validation.yml --ref <branch> -f macos=true`), so a
 pure-TypeScript change leaves GitHub's five shared macOS runners to master. It
 uses no secrets; the validation job has a 90-minute cap and the typecheck job a
-15-minute one (`scripts/ci-typecheck.sh` bounds each `tsc` attempt to
-750 seconds inside a 13-minute step timeout, since the runner has no
+30-minute one (`scripts/ci-typecheck.sh` bounds each `tsc` attempt to
+1500 seconds inside a 27-minute step timeout, since the runner has no
 `timeout` binary, and retries once cold on a warm abort or exit-124 timeout). It checks
 the device-identity re-stamp (#5604) on real APFS (the step first asserts an
 APFS volume with a non-zero birth time and inode; the device-number change
