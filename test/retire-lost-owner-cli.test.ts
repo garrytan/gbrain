@@ -192,7 +192,7 @@ describe('#12976 --retire-lost-owner', () => {
     // Neither the preview nor a run nobody confirms brings the database to the new version.
     expect((await cli(b, [...applyArgs(preview.apply_command), '--json'], `${preview.retirement.owners[0].host_id.slice(0, 8)}\n`)).code).toBe(3);
     expect((await atTerminal(b, preview.apply_command, 'no')).code).toBe(3);
-    expect(await db(b, async engine => [await engine.executeRaw(column), await engine.getConfig('version')])).toEqual([[], '359']);
+    expect(await db(b, async engine => [await engine.executeRaw(column), await engine.getConfig('version')])).toEqual([[], '360']);
     await retire(b, preview);
     expect(await db(b, engine => engine.executeRaw('SELECT cardinality(retired_hosts)::int AS n FROM persistence_brain'))).toEqual([{ n: 2 }]); // the old machine, and the mark that keeps an older gbrain out
   }, 180_000);

@@ -102,12 +102,12 @@ export async function databaseState(engine: BrainEngine): Promise<Record<string,
   return state;
 }
 
-/** Undoes migration 360 (the retired-owner fence), as a brain from the release before has it. */
+/** Undoes migration 361 (the retired-owner fence), as a brain from the release before has it. */
 export async function beforeFence(engine: BrainEngine) {
   await engine.executeRaw('DROP FUNCTION gbrain_guard_retired_owner() CASCADE');
   await engine.executeRaw('DROP FUNCTION IF EXISTS gbrain_refuse_older_writer() CASCADE');
   await engine.executeRaw('ALTER TABLE persistence_brain DROP COLUMN retired_hosts');
-  await engine.setConfig('version', '359');
+  await engine.setConfig('version', '360');
 }
 
 /** Every way to run the printed command without the person's word: each is refused, and `state` stays exactly as it was. */

@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 360;
+export const PGLITE_FRESH_SCHEMA_VERSION = 361;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -5605,7 +5605,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '360');
+INSERT INTO public.config (key, value) VALUES ('version', '361');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -7896,6 +7896,12 @@ CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.i
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.ingest_log FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.learning_items FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.libraries FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.library_grants FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
+
+CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.library_session_taint FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 
 CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR DELETE OR UPDATE ON public.link_edge_proposals FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer();
 

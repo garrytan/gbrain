@@ -1,6 +1,6 @@
 /**
  * #12976 and a shared Postgres brain: `--retire-lost-owner` is for PGLite, so on Postgres it is refused before anything
- * changes and nobody is ever retired there. On both engines: the v360 fence refuses a retired host's claim, submission and
+ * changes and nobody is ever retired there. On both engines: the v361 fence refuses a retired host's claim, submission and
  * the end it puts to a write, receipt cleanup keeps a retired owner's write (an older build's too), and a graduation copy
  * leaves the list of retired hosts behind.
  */

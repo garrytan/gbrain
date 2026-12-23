@@ -68,8 +68,8 @@ const OLDER_WRITER = `
     END $$;
 `;
 
-export const v360: Migration = {
-  version: 360,
+export const v361: Migration = {
+  version: 361,
   name: 'retired_owner_fence',
   idempotent: true,
   sql: FENCE,

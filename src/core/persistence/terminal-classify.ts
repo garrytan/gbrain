@@ -459,7 +459,7 @@ export const GUARD_REFUSAL_SQL = (r: string) => `(${r}.state='failed' AND (${r}.
 export const DRIFT_REFUSAL_SQL = (r: string) => `(${r}.state='conflict' AND ${r}.error_code='source_changed')`;
 /** #12976: an open write of a retired owner (owner-retirement.ts), which keeps its content until its intent commits later or an operator drops it. */
 export const RETIRED_REFUSAL_SQL = (r: string) => `(${r}.state='failed' AND ${r}.error_code='owner_retired')`;
-/** Lets a compaction or purge statement drop such a write's text; the v360 trigger refuses one without it (an older build's). */
+/** Lets a compaction or purge statement drop such a write's text; the v361 trigger refuses one without it (an older build's). */
 export const DROP_RETIRED_TEXT = "set_config('gbrain.retired_text','drop',true)='drop'";
 /**
  * GBRA-108: a caller's refused write that `gbrain repair failed-writes` could still replay: no later request wrote, removed or

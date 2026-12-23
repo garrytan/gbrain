@@ -1,6 +1,6 @@
 /**
  * #12976: `gbrain sources writer deactivate --retire-lost-owner`, for a PGLite brain whose owner is a machine that never returns.
- * In the deactivation's transaction the old host's id goes on `persistence_brain.retired_hosts` (the v360 triggers and
+ * In the deactivation's transaction the old host's id goes on `persistence_brain.retired_hosts` (the v361 triggers and
  * `assertHostNotRetired` then refuse it), its open writes end `failed` / `owner_retired` with intent and author kept, and
  * its follow-up work ends settled. `gbrain repair failed-writes` lists those writes and resubmits the safe ones, never one
  * the old host had started publishing (`half_finished`). A shared Postgres brain is refused before anything is written.
@@ -103,7 +103,7 @@ export function retirementRequest(params: Record<string, unknown>): { retireLost
 
 /**
  * The person's word that the old computer has stopped writing: its id, typed at a terminal. A pipe, an agent's shell and
- * `--yes` never confirm, and a delegated call has no terminal. Only then is an older brain migrated, for the v360 fence.
+ * `--yes` never confirm, and a delegated call has no terminal. Only then is an older brain migrated, for the v361 fence.
  */
 export async function confirmOwnerStopped(engine: BrainEngine, request: RetirementRequest, command: string[]): Promise<void> {
   const plan = await planOwnerRetirement(engine, request);
