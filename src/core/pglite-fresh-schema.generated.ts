@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 360;
+export const PGLITE_FRESH_SCHEMA_VERSION = 361;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -914,6 +914,23 @@ AS \$function\$
     RETURN NEW;
   END \$function\$;
 
+CREATE OR REPLACE FUNCTION public.gbrain_keep_purged_item_keys()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+  DECLARE keys TEXT[]; messages INTEGER;
+  BEGIN
+    IF NEW.item_keys IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.item_keys IS DISTINCT FROM OLD.item_keys) THEN RETURN NEW; END IF;
+    SELECT gbrain_page_item_keys(p.frontmatter), CASE WHEN jsonb_typeof(p.frontmatter->'message_ids') = 'array' THEN jsonb_array_length(p.frontmatter->'message_ids')
+      ELSE substring(coalesce(p.frontmatter->'transcript_archive'->>'messages', p.frontmatter->>'messages') from '^[0-9]{1,9}\$')::int END INTO keys, messages FROM pages p
+      WHERE p.source_id = NEW.source_id AND p.slug = NEW.slug AND (TG_OP = 'INSERT' OR p.content_hash = NEW.content_hash);
+    NEW.item_keys := coalesce(keys, NEW.item_keys, gbrain_slug_item_keys(NEW.slug));
+    NEW.item_messages := coalesce(NEW.item_messages, messages);
+    RETURN NEW;
+  END
+  \$function\$;
+
 CREATE OR REPLACE FUNCTION public.gbrain_lease_shared_skill_delivery()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -1293,6 +1310,44 @@ BEGIN
 END
 \$function\$;
 
+CREATE OR REPLACE FUNCTION public.gbrain_page_is_purged(src text, page_slug text, hashes text[], fm jsonb)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ STABLE
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+  DECLARE keys TEXT[];
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM page_purges WHERE source_id = src) THEN RETURN false; END IF;
+    IF EXISTS (SELECT 1 FROM page_purges WHERE source_id = src AND content_hash = ANY(hashes)) THEN RETURN true; END IF;
+    keys := gbrain_page_item_keys(fm);
+    IF keys = '{}' OR NOT EXISTS (SELECT 1 FROM page_purges WHERE source_id = src AND item_keys && (keys || gbrain_slug_item_keys(page_slug))) THEN RETURN false; END IF;
+    -- One page of an item was purged and this one was not: it stays, and can still be written.
+    RETURN NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = src AND p.slug = page_slug AND p.deleted_at IS NULL AND gbrain_page_item_keys(p.frontmatter) && keys);
+  END
+  \$function\$;
+
+CREATE OR REPLACE FUNCTION public.gbrain_page_item_keys(fm jsonb)
+ RETURNS text[]
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+  SELECT coalesce(array_agg(encode(sha256(convert_to(item, 'UTF8')), 'hex')), '{}') FROM (VALUES
+    (CASE WHEN fm->>'google_contact_id' <> '' THEN concat_ws(':', 'google_contact', fm->>'google_contact_id') END),
+    (CASE WHEN fm->>'apple_contact_id' <> '' THEN concat_ws(':', 'apple_contact', fm->>'apple_contact_id') END),
+    (CASE WHEN fm->>'thread_id' <> '' AND fm ? 'message_ids' THEN concat_ws(':', 'gmail_thread', fm->>'thread_id') END),
+    (CASE WHEN fm->>'event_id' <> '' AND fm ? 'start' THEN concat_ws(':', 'calendar_event', fm->>'event_id') END),
+    (CASE WHEN fm->>'slack_channel_id' <> '' AND fm->>'connector' IN ('slack') THEN concat_ws(':', 'slack_day', fm->>'slack_channel_id', fm->>'slack_team_id', left(fm->>'date', 10)) END),
+    (CASE WHEN fm->>'imessage_chat' <> '' AND fm->>'connector' IN ('imessage') THEN concat_ws(':', 'imessage_day', fm->>'imessage_chat', left(fm->>'date', 10)) END),
+    (CASE WHEN fm->>'meeting_id' <> '' AND fm->>'connector' IN ('meetings') THEN concat_ws(':', 'meeting', fm->>'meeting_id', fm->>'provider') END),
+    (CASE WHEN fm->>'repo' <> '' AND fm->>'kind' IN ('issue', 'pr', 'repo') THEN concat_ws(':', 'github', fm->>'repo', fm->>'number') END),
+    (CASE WHEN fm->>'work_key' <> '' THEN concat_ws(':', 'published_work', fm->>'work_key') END),
+    (CASE WHEN fm->'transcript_archive'->>'conversation_key_hash' <> '' THEN concat_ws(':', 'chat_day', fm->'transcript_archive'->>'conversation_key_hash', fm->'transcript_archive'->>'day', fm->'transcript_archive'->>'harness') END),
+    (CASE WHEN fm->'transcript_import'->>'session_id' <> '' AND NOT fm ? 'transcript_archive' THEN concat_ws(':', 'chat', fm->'transcript_import'->>'session_id', fm->'transcript_import'->>'harness') END)
+  ) AS items(item) WHERE item IS NOT NULL
+  \$function\$;
+
 CREATE OR REPLACE FUNCTION public.gbrain_preserve_fact_withdrawal()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -1437,8 +1492,7 @@ CREATE OR REPLACE FUNCTION public.gbrain_refuse_purged_page()
 AS \$function\$
   BEGIN
     -- No column list on the trigger: a column-scoped trigger would pin pages.source_id and content_hash.
-    IF NEW.content_hash IS NOT NULL
-      AND (TG_OP = 'INSERT' OR NEW.content_hash IS DISTINCT FROM OLD.content_hash OR NEW.source_id IS DISTINCT FROM OLD.source_id) THEN
+    IF TG_OP = 'INSERT' OR NEW.content_hash IS DISTINCT FROM OLD.content_hash OR NEW.source_id IS DISTINCT FROM OLD.source_id THEN
       IF pg_catalog.row_security_active('page_purges') THEN
         IF EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['r']) AS needed(cmd) WHERE NOT EXISTS (
             SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = 'page_purges'::regclass::oid AND p.polpermissive AND p.polcmd::text IN ('*', needed.cmd)
@@ -1449,9 +1503,9 @@ AS \$function\$
             HINT='Give this database role a policy on page_purges allowing SELECT on the rows of the sources it writes (docs/ENGINES.md#purge-and-withdrawal-guards), or connect as the table owner.';
         END IF;
       END IF;
-      IF EXISTS (SELECT 1 FROM page_purges WHERE source_id = NEW.source_id AND content_hash = NEW.content_hash) THEN
+      IF gbrain_page_is_purged(NEW.source_id, CASE WHEN TG_OP = 'UPDATE' THEN OLD.slug ELSE NEW.slug END, ARRAY[NEW.content_hash], NEW.frontmatter) THEN
         RAISE EXCEPTION USING ERRCODE = 'P0001',
-          MESSAGE = 'purged_content: this page content was purged from this source and cannot be saved again',
+          MESSAGE = 'purged_content: this page was purged from this source and cannot be saved again',
           DETAIL = json_build_object('table', 'pages', 'hash8', left(NEW.content_hash, 8))::text;
       END IF;
     END IF;
@@ -1669,6 +1723,16 @@ AS \$function\$
       RAISE EXCEPTION 'writer_upgrade_required: this mutation requires persistence protocol 2' USING ERRCODE='42501';
     END IF;
   END \$function\$;
+
+CREATE OR REPLACE FUNCTION public.gbrain_slug_item_keys(slug text)
+ RETURNS text[]
+ LANGUAGE sql
+ STABLE
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+  SELECT ARRAY['slug:' || slug] || CASE WHEN slug ~ '-[0-9a-f]{8,10}\$' AND slug NOT LIKE '%/____-__-__/%'
+    THEN ARRAY['suffix:' || split_part(slug, '/', 1) || ':' || substring(slug from '-([0-9a-f]{8,10})\$')] ELSE '{}' END
+  \$function\$;
 
 CREATE OR REPLACE FUNCTION public.gbrain_snapshot_version_trust()
  RETURNS trigger
@@ -4091,7 +4155,11 @@ CREATE TABLE public."page_purges" (
   content_hash text NOT NULL,
   slug text NOT NULL,
   request_id uuid,
-  purged_at timestamp with time zone DEFAULT now() NOT NULL
+  purged_at timestamp with time zone DEFAULT now() NOT NULL,
+  item_keys text[],
+  item_messages integer,
+  unsaved_messages integer DEFAULT 0 NOT NULL,
+  unsaved_at timestamp with time zone
 );
 
 ALTER TABLE public."page_purges" ENABLE ROW LEVEL SECURITY;
@@ -5568,7 +5636,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '360');
+INSERT INTO public.config (key, value) VALUES ('version', '361');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -7134,6 +7202,8 @@ CREATE INDEX page_extraction_state_truncated_idx ON public.page_extraction_state
 
 CREATE INDEX page_mention_state_source_idx ON public.page_mention_state USING btree (source_id, mention_version);
 
+CREATE INDEX page_purges_item_keys_idx ON public.page_purges USING gin (item_keys);
+
 CREATE INDEX page_segment_derivation_purges_source ON public.page_segment_derivation_purges USING btree (source_id, created_at);
 
 CREATE INDEX page_segment_derivations_unsettled ON public.page_segment_derivations USING btree (pipeline, page_id) WHERE (state = ANY (ARRAY['partial'::text, 'failed'::text]));
@@ -7734,6 +7804,8 @@ CREATE TRIGGER managed_writer_guard BEFORE INSERT OR DELETE OR UPDATE ON public.
 CREATE TRIGGER page_body_manifest_derivation_scope_delete AFTER DELETE ON public.page_body_manifest FOR EACH ROW WHEN (((old.gen_to IS NULL) AND (old.staging_id IS NULL))) EXECUTE FUNCTION gbrain_mark_derivation_scope_entry();
 
 CREATE TRIGGER page_body_manifest_derivation_scope_retire AFTER UPDATE OF gen_to ON public.page_body_manifest FOR EACH ROW WHEN (((old.gen_to IS NULL) AND (new.gen_to IS NOT NULL) AND (old.staging_id IS NULL))) EXECUTE FUNCTION gbrain_mark_derivation_scope_entry();
+
+CREATE TRIGGER page_purges_keep_item_keys BEFORE INSERT OR UPDATE ON public.page_purges FOR EACH ROW EXECUTE FUNCTION gbrain_keep_purged_item_keys();
 
 CREATE CONSTRAINT TRIGGER trust_generation_insert AFTER INSERT ON public.page_purges DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (true) EXECUTE FUNCTION gbrain_bump_trust_generation();
 

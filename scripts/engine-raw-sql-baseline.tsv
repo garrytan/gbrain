@@ -342,7 +342,7 @@ src/core/belief/ledger.ts	execute_raw	1
 src/core/belief/lifetimes.ts	execute_raw	6
 src/core/belief/page-at-time.ts	execute_raw	8
 src/core/belief/preimages.ts	execute_raw	2
-src/core/belief/purge-mirror.ts	execute_raw	19
+src/core/belief/purge-mirror.ts	execute_raw	21	+2 DDL: a restored database from before migration v361 gets the migration's own page_purges statements before purges are replayed into it
 src/core/belief/purge.ts	execute_raw	19
 src/core/belief/retier.ts	execute_raw	3
 src/core/belief/state.ts	execute_raw	4
@@ -509,7 +509,7 @@ src/core/facts/ontology-rekey.ts	execute_raw	4
 src/core/facts/owner-relink.ts	execute_raw	9	GST-3216 PR 2b: owner fact relink and approved owner-entity moves read/lock/update derived conversation fact rows and supersession graphs across facts/sources; converts behind typed facts engine methods with conversation-relink.ts
 src/core/facts/proposal-review.ts	execute_raw	3
 src/core/facts/proposal-supersede.ts	execute_raw	4
-src/core/facts/purge-overlay.ts	execute_raw	1
+src/core/facts/purge-overlay.ts	execute_raw	2	+1: whether an incoming page is saved unchanged from a purged one, one indexed read of page_purges, until purge moves behind typed engine methods
 src/core/facts/purge-reasons.ts	execute_raw	5
 src/core/facts/purge-verify.ts	execute_raw	4	+2 #13031: filesLeftHolding reads which files a purge's mirror left alone and matches their lines against the purged claim's fingerprint; converts with the other two
 src/core/facts/purge.ts	execute_raw	39	GBRA-574 F #9674 (opened before this ratchet): +1 the purge plan reads whether a fact sits on an unbacked name tag
@@ -887,7 +887,7 @@ src/core/persistence/page-append.ts	execute_raw	3
 src/core/persistence/page-batch.ts	execute_raw	2
 src/core/persistence/page-mutations.ts	execute_raw	4
 src/core/persistence/page-prepare.ts	execute_raw	11
-src/core/persistence/page-purge.ts	execute_raw	31	+1 #12022: clear request-scoped needs_rederive marks for facts in unpurgePage alongside fact_purges
+src/core/persistence/page-purge.ts	execute_raw	32	+1: read back the item keys and message count of the purge for its mirror line; +1 #12022: clear request-scoped needs_rederive marks for facts in unpurgePage alongside fact_purges
 src/core/persistence/page-upload.ts	execute_raw	16
 src/core/persistence/page-visibility.ts	execute_raw	10
 src/core/persistence/parked-groups.ts	execute_raw	1
@@ -907,6 +907,7 @@ src/core/persistence/purge-name-stores.ts	execute_raw	1
 src/core/persistence/purge-parks.ts	execute_raw	6
 src/core/persistence/purge-slug-stores.ts	execute_raw	7	GST-2988 PR 3 and GST-3074: on an archive restore older than the secret store, checks that secret_store_occurrence exists before the purge cascade, as it does for the slug stores; checks that write_gate_hold_rechecks exists before the hold sweep notes kept holds (a brain before v337 still purges; raised from 6); reads a page's secret occurrences by page id before the page row is deleted (an occurrence under a slug from before a rename)
 src/core/persistence/purged-intent.ts	execute_raw	2
+src/core/persistence/purged-messages.ts	execute_raw	2	counts the messages a purge kept out (one update, one read for sync and doctor) in page_purges until purge moves behind typed engine methods
 src/core/persistence/put-page-screen.ts	execute_raw	1
 src/core/persistence/rebuildable-cache.ts	execute_raw	2
 src/core/persistence/receipt-true-up.ts	execute_raw	3
@@ -1224,10 +1225,11 @@ src/core/timeline-extract.ts	execute_raw	11
 src/core/timeline-write-through.ts	execute_raw	1
 src/core/token-mint.ts	execute_raw	3
 src/core/token-mint.ts	sql_template	1
-src/core/transcripts/archive.ts	execute_raw	15
+src/core/transcripts/archive-deleted.ts	execute_raw	7	which recorded day pages are live, deleted or moved, which days were purged under any name, which days the pages about to be purged were, which accepted saves were published or still can be, and a source's checkout path; pageExists moved here from archive.ts; the transcripts area is still raw SQL and converts with it
+src/core/transcripts/archive.ts	execute_raw	14
 src/core/transcripts/discover.ts	execute_raw	2
 src/core/transcripts/fence-acceptance.ts	execute_raw	5	#9427: the outside-fences scan moved here from doctor/checks/outside-content-fences.ts (its row moves with it) under a UTC session time zone so its fingerprint is stable, the brain id the plan_hash binds, and the apply row lock (insert-if-missing, SELECT FOR UPDATE) that keeps two applies from dropping each other; the transcripts area is still raw SQL and converts with it
-src/core/transcripts/ingest.ts	execute_raw	3
+src/core/transcripts/ingest.ts	execute_raw	5	#12725: finds stored pages that lose their owner marker, so their segment reuse records are dropped, and reads the purge tombstones a relabelled session was saved under; the transcripts area is still raw SQL and converts with it
 src/core/transcripts/recover.ts	execute_raw	1
 src/core/transcripts/secret-audit.ts	execute_raw	1
 src/core/trust/acknowledgments.ts	execute_raw	6	#11935 non-promoting revision-bound owner acknowledgments on write_gate_receipts (v356, including FOR UPDATE binding recheck); no new BrainEngine method added, converts with trust domain

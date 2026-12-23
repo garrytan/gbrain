@@ -20,6 +20,8 @@
  *   - user text with a non-empty structured origin.kind other than 'human'
  *     is excluded; absent/unstructured origins stay compatible. Non-text
  *     placeholders and assistant text are retained, not classified by origin.
+ *   - a message an agent-team teammate sent carries no origin; its envelope
+ *     tells it from the owner's words, and it is kept as an agent's (#12768).
  *   - type 'summary' entries and system/compact-boundary entries are skipped.
  *   - malformed lines are counted (skippedLines), never fatal.
  *
@@ -223,6 +225,8 @@ export interface ParsedTranscript {
    * consumers can select structurally without matching rendered text.
    */
   genuineUserTurnIndexes: number[];
+  /** Codex only: a program other than Codex's own apps opened the thread through the app-server (#12725). */
+  openedByOtherClient?: boolean;
   /**
    * Context blocks a gbrain hook previously INJECTED this session, oldest →
    * newest. Claude Code records a UserPromptSubmit hook's additionalContext
@@ -470,7 +474,8 @@ export function parseTranscript(
     const parsedTurn = entryToTurn(entry);
     if (parsedTurn) {
       if (parsedTurn.genuineUser) genuineUserTurnIndexes.push(turns.length);
-      turns.push(library.keep(parsedTurn.turn));
+      // To the hooks a teammate's words are an agent's, like the assistant's: never a prompt, never the owner's.
+      turns.push(parsedTurn.fromAgent ? { role: 'assistant', text: parsedTurn.turn.text } : library.keep(parsedTurn.turn));
       if (collectWriteResultMeta) {
         const e = entry as Record<string, unknown>;
         turnLineNumbers.push(lineIdx + 1);
@@ -625,6 +630,25 @@ function isSkippedTurnEntry(e: Record<string, unknown>): boolean {
   return e.isSidechain === true || e.isMeta === true || e.isCompactSummary === true;
 }
 
+/**
+ * #12768: an agent-team teammate's message. Claude Code records it with no `origin`, with the lead-in of a message from
+ * another session or without one. Without it, the tag must name its sender or be closed: a prompt may open by naming the tag.
+ */
+const TEAM_MESSAGE_RE = /^\s*(?:Another Claude session sent a message(?: while you were working)?:\s*<(?:teammate|agent)-message[\s>]|<(teammate|agent)-message(?:\s+[\w-]+=|>[\s\S]*<\/\1-message>))/;
+
+/** Whether a text is a message Claude Code relayed from another session or a teammate. */
+export function isRelayedMessageText(text: string): boolean {
+  return TEAM_MESSAGE_RE.test(text) || RELAYED_SESSION_MESSAGE_RE.test(text);
+}
+
+/** Whether a user line holds a teammate's message, in any of its text blocks. One the host marks human was typed, whatever it quotes. */
+function isTeamMessage(e: Record<string, unknown>): boolean {
+  if ((e.origin as { kind?: unknown } | null | undefined)?.kind === 'human') return false;
+  const content = (e.message as { content?: unknown } | null | undefined)?.content;
+  return typeof content === 'string' ? TEAM_MESSAGE_RE.test(content)
+    : Array.isArray(content) && content.some(b => b?.type === 'text' && typeof b.text === 'string' && TEAM_MESSAGE_RE.test(b.text));
+}
+
 /** Claude Code's lead-in on a message another Claude session sent (#9768): an agent wrote it, not the owner. */
 const RELAYED_SESSION_MESSAGE_RE = /^\s*Another Claude session sent a message(?: while you were working)?:\s*<cross-session-message[\s>]/;
 
@@ -643,8 +667,8 @@ function hasNonHumanOrigin(e: Record<string, unknown>): boolean {
   return typeof kind === 'string' && kind.length > 0 && kind !== 'human';
 }
 
-/** One transcript line → a turn plus its structural human-prompt origin. */
-function entryToTurn(entry: unknown): { turn: WindowTurn; genuineUser: boolean } | null {
+/** One transcript line → a turn plus its structural human-prompt origin, and whether a teammate sent it. */
+function entryToTurn(entry: unknown): { turn: WindowTurn; genuineUser: boolean; fromAgent: boolean } | null {
   if (typeof entry !== 'object' || entry === null) return null;
   const e = entry as Record<string, unknown>;
   if (isSkippedTurnEntry(e)) return null;
@@ -696,7 +720,8 @@ function entryToTurn(entry: unknown): { turn: WindowTurn; genuineUser: boolean }
   }
   text = text.trim();
   if (!text) return null;
-  return { turn: { role, text }, genuineUser: role === 'user' && hasGenuineText };
+  const fromAgent = role === 'user' && isTeamMessage(e);
+  return { turn: { role, text }, genuineUser: role === 'user' && hasGenuineText && !fromAgent, fromAgent };
 }
 
 /**
@@ -844,6 +869,8 @@ export interface TimedTurn {
   text: string;
   /** ISO 8601 from the line's `timestamp` field; '' when the line lacks one. */
   timestamp: string;
+  /** #12768: a user-role message an agent-team teammate sent. */
+  fromAgent?: true;
 }
 
 export interface ParsedClaudeSession {
@@ -875,6 +902,8 @@ export interface ParsedClaudeSession {
    * program or another agent, so its user turns stay speaker-unknown.
    */
   interactive: boolean;
+  /** #12768: a teammate's own session: other agents sent it messages and no person typed one. */
+  drivenByAgent: boolean;
 }
 
 /**
@@ -900,6 +929,7 @@ export function parseClaudeSessionFile(
   let skippedLines = 0;
   let turnShapedLines = 0;
   let excludedUserLines = 0;
+  let typedTurns = 0;
   const userEntrypoints = new Set<unknown>();
   for (const line of raw.split('\n')) {
     const t = line.trim();
@@ -925,8 +955,9 @@ export function parseClaudeSessionFile(
     if (e.type === 'user' && (isSkippedTurnEntry(e) || hasNonHumanOrigin(e))) excludedUserLines++;
     if (!turn) continue;
     if (turn.turn.role === 'user') userEntrypoints.add(e.entrypoint);
+    if (turn.genuineUser || (turn.turn.role === 'user' && !turn.fromAgent && turn.turn.text.includes('<command-name>'))) typedTurns++; // a slash command is typed too
     const timestamp = typeof e.timestamp === 'string' ? e.timestamp : '';
-    turns.push(library.keep({ role: turn.turn.role, text: turn.turn.text, timestamp }));
+    turns.push(library.keep({ role: turn.turn.role, text: turn.turn.text, timestamp, ...(turn.fromAgent ? { fromAgent: true as const } : {}) }));
   }
   return {
     sessionId,
@@ -938,6 +969,7 @@ export function parseClaudeSessionFile(
     turnShapedLines,
     excludedUserLines,
     interactive: userEntrypoints.size === 1 && userEntrypoints.has('cli'),
+    drivenByAgent: typedTurns === 0 && turns.some(t => t.fromAgent),
   };
 }
 

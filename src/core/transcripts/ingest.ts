@@ -43,9 +43,11 @@ import { IMPORTER_INGESTED_VIA, importerWroteLiveTextSql } from './importer-prov
 import type { BrainEngine } from '../engine.ts';
 import { randomUUID } from 'node:crypto';
 import { importFromContent } from '../import-file.ts';
-import type { OperationContext } from '../ops/contract.ts';
+import { opError, type OperationContext } from '../ops/contract.ts';
+import { parseMarkdown } from '../markdown.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { initializeLocalPersistence, pendingAwareResponse, requestPrincipalForContext, submitPageMutation } from '../persistence/page-mutations.ts';
+import { noteUnsavedMessages, UNPURGE_HINT } from '../persistence/purged-messages.ts';
 import { waitForWrite } from '../persistence/service.ts';
 import { isTerminal, type WriteRequest } from '../persistence/model.ts';
 import { clientRequestUuid } from '../persistence/preconditions.ts';
@@ -72,12 +74,13 @@ import {
   type RenderedPart,
   type RenderSessionResult,
   type TranscriptLayout,
+  withSavedSpeakers,
 } from './render.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { effectiveBytesBlock } from '../import-screen.ts';
 import { RECONCILE_SAFETY_KEYS } from '../persistence/reconcile-safety.ts';
-import { ATOMS_SCAN_HASH_KEY } from '../utils.ts';
+import { ATOMS_SCAN_HASH_KEY, contentHash } from '../utils.ts';
 
 export interface IngestActivePack {
   page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string> }>;
@@ -379,8 +382,10 @@ export async function runTranscriptsIngest(
             ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, titleOverCap: false, unmarked: false }
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
           if (ownerStamp === undefined) ownerStamp = opts.dryRun ? { member: null } : await sourceSpeakerOwnerStamp(engine, opts.sourceId ?? 'default');
-          const rendered = renderSessionParts(redacted, { sourcePath: path, layout: stored.layout, partTargetBytes: stored.partTargetBytes, existing: stored.titleOverCap, provider: opts.provider,
-            ...(stored.unmarked || !ownerStamp ? {} : { owner: ownerStamp }) });
+          const renderOpts = { sourcePath: path, layout: stored.layout, partTargetBytes: stored.partTargetBytes, existing: stored.titleOverCap, provider: opts.provider,
+            ...(stored.unmarked || !ownerStamp ? {} : { owner: ownerStamp }) };
+          const rendered = renderSessionParts(redacted, renderOpts);
+          if (!opts.dryRun) await refusePurgedSession(engine, opts.sourceId ?? 'default', redacted, renderOpts);
           if (stored.existingSlug) adoptExistingBaseSlug(rendered, stored.existingSlug);
           outcome.baseSlug = rendered.baseSlug;
           outcome.parts = rendered.parts.length;
@@ -416,6 +421,11 @@ export async function runTranscriptsIngest(
             outcome.error = failure.message;
             outcome.code = failure.code;
             result.sessionsErrored++;
+            if (!opts.dryRun && (failure.code === 'purged_content' || failure.message.startsWith('purged_content:'))) {
+              outcome.code = 'purged_content';
+              outcome.error = `${failure.message.replace(/\.$/, '')}: you purged this chat. ${UNPURGE_HINT}`;
+              await noteRefusedSession(engine, opts.sourceId ?? 'default', session, opts.provider);
+            }
           }
           result.cleanScan = false;
         }
@@ -439,6 +449,43 @@ export async function runTranscriptsIngest(
 }
 
 /**
+ * Before pages are written without an owner marker their stored copies carry: a page stored in segments reuses the facts
+ * of windows whose text is unchanged, and the owner label is not in that text. Dropping the reuse records makes the next
+ * extraction take the facts off the owner. A page a coordinator writes is extracted whole and keeps no such records.
+ */
+async function releaseOwnerFacts(engine: BrainEngine, sourceId: string, parts: ReadonlyArray<{ slug: string; frontmatter: Record<string, unknown> }>): Promise<void> {
+  const unmarked = parts.filter(p => !p.frontmatter[SPEAKER_OWNER_KEY]).map(p => p.slug);
+  if (!unmarked.length) return;
+  const rows = await engine.executeRaw<{ id: number }>(
+    `SELECT id FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL AND (frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL`, [sourceId, unmarked]);
+  for (const { id } of rows) await engine.retireSegmentDerivations(id, [], { kind: 'conversation_facts' });
+}
+
+/** The purge record the first of these pages would meet, when the owner purged its exact content from this source. */
+export async function purgedPart(engine: BrainEngine, sourceId: string, parts: readonly RenderedPart[]): Promise<{ slug: string } | undefined> {
+  const hashes = parts.map(p => contentHash(parseMarkdown(p.content, p.slug)));
+  return (await engine.executeRaw<{ slug: string }>('SELECT slug FROM page_purges WHERE source_id = $1 AND content_hash = ANY($2::text[]) LIMIT 1', [sourceId, hashes]))[0];
+}
+
+/**
+ * #5575: a purge blocks a page by its content, and other speaker labels are other content. A session whose labels changed
+ * with #12768 or #12725 is refused when the page it was saved as was purged, as an unchanged one is.
+ */
+async function refusePurgedSession(engine: BrainEngine, sourceId: string, redacted: RedactedSession, renderOpts: Parameters<typeof renderSessionParts>[1]): Promise<void> {
+  const session = withSavedSpeakers(redacted.session);
+  if (!session) return;
+  const purged = await purgedPart(engine, sourceId, renderSessionParts({ ...redacted, session }, renderOpts).parts);
+  if (purged) throw opError('purged_content', `purged_content: ${purged.slug} was purged from this source and cannot be saved again.`,
+    `Leave it out, or run gbrain pages unpurge ${purged.slug} to allow it again.`);
+}
+
+/** Counts the messages sent after the owner purged this chat; the refusal itself is the session's error. */
+async function noteRefusedSession(engine: BrainEngine, sourceId: string, session: ParsedSession, provider?: string): Promise<void> {
+  await noteUnsavedMessages(engine, [sourceId], { frontmatter: { transcript_import: { session_id: session.meta.sessionId, harness: provider ?? session.meta.harness } } },
+    { total: session.messages.length, times: session.messages.map(m => m.timestamp) });
+}
+
+/**
  * Writes one rendered session: every part (through the coordinator or the
  * direct importer), then the session's raw metadata and its stale
  * higher-numbered parts. A part the coordinator accepted but has not
@@ -451,6 +498,7 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
   rendered: RenderSessionResult; outcome: IngestSessionOutcome; result: TranscriptsIngestResult;
 }): Promise<boolean> {
   const { coordinator, items, path, session, redacted, rendered, outcome, result } = run;
+  if (!coordinator) await releaseOwnerFacts(engine, opts.sourceId ?? 'default', rendered.parts);
   const sourceKind = `transcript:${outcome.harness}`;
   // The RESOLVED base slug: identity dedup can resolve part 1 to an
   // EXISTING page under a different slug (same session id, changed
@@ -723,13 +771,16 @@ export async function transcriptPageCeiling(engine: BrainEngine): Promise<number
  * split session (deleting its parts): when part 1's own fields are not
  * trusted, a part 2 at part 1's slug plus `-p2` counts whoever wrote it. A `part_bytes` is accepted only between PART_TARGET_BYTES
  * (or the ceiling, when that is lower) and the current ceiling.
+ *
+ * `unmarked` is a session saved before `speaker_owner` existed, which stays without it. In a session with another agent's
+ * messages the first part may hold no owner turn; its `owner_turns: 0` tells the two apart, so the later parts keep theirs (#12768).
  */
 async function storedTranscriptLayout(engine: BrainEngine, sourceId: string, meta: ParsedSession['meta'], pageCeiling: number, provider?: string):
   Promise<{ layout: TranscriptLayout; partTargetBytes: number; existingSlug: string | null; titleOverCap: boolean; unmarked: boolean }> {
   const [first, second] = [transcriptPartId(meta, 1, provider), transcriptPartId(meta, 2, provider)];
   const rows = await engine.executeRaw<{ slug: string; title: string; fid: string; ti: unknown; trusted: boolean; marked: boolean }>(
     `SELECT p.slug, p.title, p.frontmatter->>'id' AS fid, p.frontmatter->'transcript_import' AS ti,
-            (p.frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL AS marked,
+            ((p.frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL OR p.frontmatter->'transcript_import'->>'owner_turns' = '0') AS marked,
             ${importerWroteLiveTextSql('p', '$4', { legacy: true })} AS trusted
        FROM pages p
       WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.frontmatter->>'id' IN ($2, $3) ORDER BY p.id`,

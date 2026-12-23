@@ -60,7 +60,7 @@ import { contextSourceId, firstSessionPackOutcome, requestSessionStartPack, sess
 import { recordFirstSessionOutcome } from '../core/context/session-start-sections.ts';
 import type { WindowTurn } from '../core/context/entity-salience.ts';
 import {
-  confineTranscriptPath,
+  confineTranscriptPath, isRelayedMessageText,
   parseTranscript,
   toCorpusText,
 } from '../core/transcripts/claude-code-jsonl.ts';
@@ -1182,8 +1182,8 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
     // failure is pending. Both are cache/file readers, budgeted by the race.
     turnRule = io.turnRule !== undefined ? io.turnRule : brainFirstTurnRule(io.harness ?? 'claude-code', io.cwd ?? hookSessionCwd());
     const j = await readStdinJson(io, 300);
-    // #8028, #9163: a task notification or agent-team message arrives as a prompt but is no human turn: no context, no rule.
-    if (typeof j?.prompt === 'string' && /^\s*<(task-notification|teammate-message)[\s>]/.test(j.prompt)) { turnRule = null; return { outcome: 'ok', reason: 'harness_prompt' }; }
+    // #8028, #9163, #12768: a task notification or another agent's message arrives as a prompt but is no human turn: no context, no rule.
+    if (typeof j?.prompt === 'string' && (/^\s*<task-notification[\s>]/.test(j.prompt) || isRelayedMessageText(j.prompt))) { turnRule = null; return { outcome: 'ok', reason: 'harness_prompt' }; }
     // The turn-rule lane's connection may reach another brain, so it never reads this machine's context or banners.
     if (process.env.GBRAIN_HOOK_LANE === TURN_RULE_LANE) return { outcome: 'ok', reason: 'rule_only' };
     banner = io.disablePushBanner ? null : (pendingPushFailureBanner() ?? pendingBackupBanner());
@@ -1722,8 +1722,8 @@ async function clearDriftStatus(harness: string): Promise<void> {
 }
 
 /** #8064: whether this session may be banked; an agent speaker is recorded first, and a failed record banks nothing (#8080 notes ride `reasons`). */
-function hookSpeaker(io: HookIo, dir: string, sessionId: string) {
-  return hookSpeakerDecision(dir, sessionId, { env: io.env ?? process.env, ...(io.processAncestry ? { ancestry: io.processAncestry } : {}) }, io.harness ?? 'claude-code');
+function hookSpeaker(io: HookIo, dir: string, sessionId: string, openedByOtherClient?: boolean) {
+  return hookSpeakerDecision(dir, sessionId, { env: io.env ?? process.env, ...(io.processAncestry ? { ancestry: io.processAncestry } : {}), openedByOtherClient }, io.harness ?? 'claude-code');
 }
 
 function captureSeat(io: HookIo, dir: string, sessionId: string, transcriptPath: string | undefined): string[] {
@@ -1841,9 +1841,9 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
         // corpus is still written; the heartbeat says the human side is gone.
         // Whole-file reads only: a bounded tail of a long agentic run can
         // legitimately hold assistant turns alone.
-        if (parsed.genuineUserTurnIndexes.length === 0 && bytesN >= conf.size) degrade('no_user_turns');
+        if (parsed.genuineUserTurnIndexes.length === 0 && !parsed.turns.some(t => isRelayedMessageText(t.text)) && bytesN >= conf.size) degrade('no_user_turns');
         const { root, dir, stamp, source } = await sessionCorpus(io, cfg, sessionId, ws ?? hookSessionCwd());
-        const speaker = hookSpeaker(io, dir, sessionId);
+        const speaker = hookSpeaker(io, dir, sessionId, parsed.openedByOtherClient);
         if (speaker.bank !== true) {
           segmentMode = speaker.reason;
           if (speaker.bank === 'failed') degrade(speaker.reason);

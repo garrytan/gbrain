@@ -15,6 +15,7 @@ gbrain transcripts archive run --quiet-minutes 0       # release today's open-da
 gbrain transcripts archive run --max-bytes 2gb         # raise the Hermes SQLite store cap for one run (up to 16gb)
 gbrain transcripts archive run --include-guardian      # also archive Codex guardian_review rollouts
 gbrain transcripts archive backfill --from 2026-09-01  # older history, newest days first
+gbrain transcripts archive allow <slug>                # save a day again whose page you deleted
 gbrain transcripts archive status                      # readers as of the last run, timezone, archived and held days
 gbrain doctor --only transcript_archive_freshness      # is it keeping up?
 ```
@@ -111,13 +112,43 @@ Every command takes `--json` and `--source <id>` (the archive source, `conversat
 
 - `conversations/<harness>/<YYYY-MM-DD>/<label>-<hash8>`: the messages of one conversation that fall on that local
   day, in the same speaker format as `gbrain transcripts ingest`. A long day splits into `-p2`, `-p3` parts.
-- `conversations/days/<YYYY-MM-DD>`: an index of every conversation archived for that day.
+- `conversations/days/<YYYY-MM-DD>`: an index of every conversation archived for that day. Its `checksum` line is how the
+  archive tells that nobody changed the file.
 
 Frontmatter carries `transcript_archive` (harness, day, timezone, message count, first and last timestamp, whether
 the day is complete) beside the usual `transcript_import` block. Archived transcript pages do not populate `wanted_links`, and Codex `guardian_review` approval rollouts are skipped by default across `archive run`, `archive backfill`, and setup history import unless you pass `--include-guardian` on `archive run` / `archive backfill` or set `transcripts.codex.include_guardian true`.
 
 Running the archive again on the same input changes nothing. A day still in progress is rewritten in place as it
 grows, and closes once its last message is older than `transcripts.archive.quiet_minutes` (default 180; set to `0` or pass `--quiet-minutes 0` to release open-day holds immediately, or pass `--embed` on `run` to release open-day holds and embed touched pages right away while keeping backfill approval unchanged).
+
+## Deleting a saved chat
+
+Delete the page of a day, for good or for the restore window, and the archive never saves that day of that chat again
+by itself: not on a later run, not on a backfill, not when you go on with the chat that same day, and not once the
+deleted page is purged. Of a long day split into parts, deleting one part is enough. A later day of the
+chat is saved as usual.
+
+```bash
+gbrain delete <slug> --source-id conversations --force            # gbrain restore brings it back for 72 hours
+gbrain delete <slug> --source-id conversations --force --purge    # for good
+gbrain transcripts archive allow <slug>                           # let the archive save that day again
+```
+
+`run` reports such a day with the status `deleted`. A restored page goes on growing. gbrain remembers only which chat
+and day it was, never what the page said. Facts taken from the page go with it. The chat's own file and a session you
+imported with `gbrain transcripts ingest` stay. A chat that its own tool shortened, a page you moved and still have, and a part gbrain
+itself no longer needs do not count as deleted. When the chat of a moved page goes on, that day is saved again under its usual name; to get rid
+of the day for good, delete both pages. In a Git checkout, removing the file counts once the removal is committed,
+also on another computer; a missing or half-cloned folder deletes nothing. A page of something else that now has the name
+of a chat day is not the day: the archive leaves it as it is, and reports the day as `kept` when it would have saved it.
+The same goes for `conversations/days/<YYYY-MM-DD>`: a page of your own there, or an index file you changed and did not commit,
+stays as it is, and `run` says so. Commit your changes to a chat page: when the chat grows, its file is written again.
+
+Messages you add to a deleted day later are not saved. `run` says how many there were, and for a purged day
+[`gbrain doctor`](memory-boundaries.md#new-messages-in-a-purged-conversation) does too.
+
+Removing the whole archive source counts as deleting every day in it: when the archive runs again it saves new days only.
+To get an earlier one back, run `gbrain transcripts archive allow <slug>` for that day while the chat's own file still exists.
 
 ## Days and timezone
 
@@ -151,6 +182,17 @@ the next run, and the next run skips the days already finished. A run reads each
 days, then reads again only the conversations on the days it writes, and writes them in batches, so a folder of
 thousands of sessions stays bounded in memory. Backfilled pages are searchable by keyword at once, and their
 embedding is held until you approve its cost (`gbrain embed --held --dry-run` shows it, `gbrain embed --held` runs it).
+
+## Whose words a page holds
+
+An archive page names the brain owner as a speaker only when the session file shows a person typed it. A message a
+Claude Code agent-team teammate sent is saved under the speaker "Another agent". A Codex thread another program opened
+(its `originator` is not one of Codex's own apps, for example Claude Code's Codex plugin) keeps its user turns without
+naming you as the speaker.
+
+A day archived before gbrain knew these rules keeps its old speakers, so it can still name you as the speaker of another
+agent's words. It gets the right ones when gbrain writes that day again for another reason: the session adds a message
+to it, or redaction rules you changed since match its text.
 
 ## Setup history import
 

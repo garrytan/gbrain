@@ -128,7 +128,7 @@ export function connectorStatusLines(sourceId: string, status: ConnectorSourceSt
     lines.push(`    ${status.purged_items.length} item(s) recently skipped as purged content (the purge tombstone working; they do not stop the sync): `
       + status.purged_items.slice(0, HELD_STATUS_LIMIT).map(item => `${item.slug} (${day(item.at)})`).join(', ')
       + `${status.purged_items.length > HELD_STATUS_LIMIT ? `, +${status.purged_items.length - HELD_STATUS_LIMIT} more` : ''}`);
-    lines.push('    to let one back in, the owner clears its tombstone on the brain host: gbrain pages unpurge <slug>');
+    lines.push('    to let one back in, the owner clears its tombstone on the brain host: gbrain pages purges list shows it, gbrain pages unpurge <slug> clears it');
   }
   if (status.upgrade_recovery === 'resumed') {
     lines.push(`    resumed from pre-upgrade checkpoint of ${status.resumed_from}; content selection since then is unverified; to re-walk: gbrain sync --source ${sourceId} --reset-checkpoint`);

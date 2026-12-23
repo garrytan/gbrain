@@ -6,6 +6,9 @@ export interface PagePurgeReplay {
   slug?: string;
   /** The restore journal predates request IDs for some page purges; SQL stores those as null. */
   request?: string | null;
+  /** The item outside gbrain the purged page showed (page_purges.item_keys and item_messages); absent on a line from before they were recorded. */
+  item_keys?: readonly string[];
+  item_messages?: number;
 }
 
 export interface ImpactLogInsert {

@@ -38,7 +38,7 @@ import { isPathContained } from '../path-confine.ts';
 import type { ConfineTranscriptResult, ParsedTranscript, ToolCallRecord } from './claude-code-jsonl.ts';
 import { capToolCallInput, TRANSCRIPT_HARD_CAP_BYTES, TRANSCRIPT_MAX_BYTES_DEFAULT } from './claude-code-jsonl.ts';
 import type { WindowTurn } from '../context/entity-salience.ts';
-import { isRepeatedCodexUserTurn, mapCodexLine } from './codex.ts';
+import { isOtherCodexClient, isRepeatedCodexUserTurn, mapCodexLine } from './codex.ts';
 import { LibraryMarkTracker, withholdInput } from '../libraries/session-mark.ts';
 import { observeSkippedRange } from '../../libraries/transcript-side-reads.ts';
 
@@ -175,6 +175,7 @@ export function parseCodexHookTranscript(
   let parsedLines = 0;
   let skippedLines = 0;
   let headerLines = 0;
+  let openedByOtherClient = false;
 
   for (const [i, line] of raw.split('\n').entries()) {
     if (i === headLines && opts.checkSkippedForLibraries === true) observeSkippedRange(path, skippedFrom, skippedTo, library);
@@ -185,6 +186,10 @@ export function parseCodexHookTranscript(
       entry = JSON.parse(t);
     } catch {
       skippedLines++; // includes head/tail torn join lines
+      // A header longer than the head window: the client's name is written before the instructions that make it long.
+      if (parsedLines === 0 && skippedLines === 1 && t.includes('"session_meta"')) {
+        openedByOtherClient = /"source"\s*:\s*"vscode"/.test(t) && isOtherCodexClient(/"originator"\s*:\s*"([^"\\]*)"/.exec(t)?.[1]);
+      }
       continue;
     }
     parsedLines++;
@@ -193,6 +198,8 @@ export function parseCodexHookTranscript(
     switch (mapped.kind) {
       case 'session':
         headerLines++;
+        // #12725: `exec` runs keep the launcher rule; only the app-server hides its client behind `vscode`.
+        if (!sessionId && headerLines === 1) openedByOtherClient ||= mapped.source === 'vscode' && isOtherCodexClient(mapped.originator);
         // #4981: first header wins (a forked rollout inherits its parent's header
         // later in the file); identity is payload.id, the id in the rollout filename.
         if (!sessionId && mapped.sessionId) sessionId = mapped.sessionId;
@@ -241,6 +248,7 @@ export function parseCodexHookTranscript(
     toolCallTurnIndexes,
     sessionId,
     cwd,
+    ...(openedByOtherClient ? { openedByOtherClient } : {}),
     ...(library.marked ? { libraryMarked: true as const } : {}),
     recognizedOnly: parsedLines > 0 && skippedLines === 0 && headerLines === parsedLines,
   };

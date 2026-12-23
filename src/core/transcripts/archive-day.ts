@@ -19,7 +19,7 @@ import { createHash } from 'node:crypto';
 import { slugifySegment } from '../sync.ts';
 import type { TranscriptFormat, TranscriptMessage } from './types.ts';
 import { transcriptFullId, transcriptSlugId } from './types.ts';
-import { renderPartContent, renderSessionParts, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
+import { renderPartContent, renderSessionParts, withSavedSpeakers, type ImportRedactionPattern, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { TRANSCRIPT_LANE_SCAN_OPTS, redactFindings, type EchoDictionary } from '../secret-scan.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
@@ -154,6 +154,8 @@ export interface ArchiveDayInput {
   owner?: SpeakerOwnerStamp;
   /** Hash-stability flag: omit cron_job frontmatter stamp when checking pre-upgrade ledger hashes. */
   omitCronJobStamp?: boolean;
+  /** Label other agents' words as a day saved before #12768 and #12725 has them, to tell such a day from a changed one. */
+  savedSpeakers?: boolean;
   /** Optional user redaction patterns applied alongside built-in secret rules to cron_job metadata. */
   redactionPatterns?: readonly ImportRedactionPattern[];
 }
@@ -163,8 +165,10 @@ export interface ArchiveDayRender { baseSlug: string; parts: RenderedPart[]; mes
 export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
   const { harness, conversationKey, day, slice, redacted } = input;
   const flags = redacted.imperativeFlags;
+  const labelled = { meta: { ...redacted.session.meta, startedAt: slice.messages.find(m => m.timestamp)?.timestamp }, messages: slice.messages };
+  const session = (input.savedSpeakers ? withSavedSpeakers(labelled) : null) ?? labelled;
   const sub: RedactedSession = {
-    session: { meta: { ...redacted.session.meta, startedAt: slice.messages.find(m => m.timestamp)?.timestamp }, messages: slice.messages },
+    session,
     redactionCount: 0,
     imperativesFlagged: flags ? slice.indexes.filter(i => flags[i]).length : 0,
     ...(flags ? { imperativeFlags: slice.indexes.map(i => flags[i] === true) } : {}),
@@ -186,7 +190,7 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
     first_ts: timestamps[0] ?? null,
     last_ts: timestamps[timestamps.length - 1] ?? null,
     messages: slice.messages.length,
-    redactions: redactionCounts(slice.messages, !input.omitCronJobStamp ? safeCronJob : undefined),
+    redactions: redactionCounts(session.messages, !input.omitCronJobStamp ? safeCronJob : undefined),
     complete: input.complete,
     ...(input.embeddingHold ? { embedding_hold: input.embeddingHold } : {}),
   };
@@ -224,5 +228,15 @@ export function renderDayIndex(day: string, timezone: string, entries: readonly 
   };
   const lines = sorted.map(e => '- [[' + e.slug + ']] (' + e.harness + ', ' + e.messages + ' message' + (e.messages === 1 ? '' : 's') + ')');
   const body = ['# Conversations on ' + day, '', ...lines].join('\n');
+  const checksum = indexChecksum(renderPartContent(frontmatter, body));
+  Object.assign(frontmatter.transcript_archive_index as object, { checksum });
   return { slug: 'conversations/days/' + day, content: renderPartContent(frontmatter, body), frontmatterId: String(frontmatter.id), part: 1, frontmatter, body };
+}
+
+const indexChecksum = (content: string) => createHash('sha256').update(content).digest('hex').slice(0, 16);
+
+/** Is this file a day index exactly as `renderDayIndex` wrote it? Its checksum covers everything but the checksum's own line. */
+export function isUneditedDayIndex(content: string): boolean {
+  const line = /^ +checksum: ['"]?([0-9a-f]{16})['"]?\n/m.exec(content);
+  return !!line && indexChecksum(content.replace(line[0], () => '')) === line[1];
 }

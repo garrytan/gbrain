@@ -322,6 +322,8 @@ export interface RenderedPart {
   /** The keys this collector renders (and so owns on re-ingest), and the body. */
   frontmatter: Record<string, unknown>;
   body: string;
+  /** The messages on the page, by their place in the session. */
+  messages?: number[];
 }
 
 export function renderPartContent(frontmatter: Record<string, unknown>, body: string): string {
@@ -348,9 +350,17 @@ function speakerLabel(m: TranscriptMessage): string {
   return cleaned || (m.role === 'user' ? 'User' : 'Assistant');
 }
 
+/** The session labelled as releases before #12768 and #12725 saved it, or null when they saved it the same. */
+export function withSavedSpeakers(session: ParsedSession): ParsedSession | null {
+  const { savedOwnerBasis } = session.meta;
+  if (!savedOwnerBasis && !session.messages.some(m => m.fromAgent)) return null;
+  return { ...session, meta: { ...session.meta, ...(savedOwnerBasis ? { ownerBasis: savedOwnerBasis } : {}) },
+    messages: session.messages.map(m => (m.fromAgent ? { ...m, speaker: undefined, fromAgent: undefined } : m)) };
+}
+
 /** GST-3216: the speaker_owner marker for one page's messages, when the adapter showed the user-role turns are the owner's. */
 function speakerOwnerOf(messages: readonly TranscriptMessage[], basis: NonNullable<TranscriptSessionMeta['ownerBasis']>, member: string | null): SpeakerOwnerMarker | null {
-  return speakerOwnerFromTurns(messages.map((m) => ({ label: speakerLabel(m), owner: m.role === 'user' })), basis, member);
+  return speakerOwnerFromTurns(messages.map((m) => ({ label: speakerLabel(m), owner: m.role === 'user' && !m.fromAgent })), basis, member);
 }
 
 const utf8Bytes = (cp: number): number => (cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4);
@@ -491,6 +501,8 @@ export function renderSessionParts(
     const imperatives = single || !redacted.imperativeFlags
       ? imperativesFlagged
       : new Set(group.filter((b) => redacted.imperativeFlags![b.message]).map((b) => b.message)).size;
+    const spoken = [...new Set(group.map((b) => b.message))].map((i) => messages[i]!);
+    const owner = opts.owner && meta.ownerBasis ? speakerOwnerOf(spoken, meta.ownerBasis, opts.owner.member) : null;
     const fm: Record<string, unknown> = {
       type: 'conversation',
       title: partTitle(part),
@@ -504,13 +516,13 @@ export function renderSessionParts(
         part,
         ...(single ? { of: 1 } : { part_bytes: partTargetBytes }),
         ...(imperatives > 0 ? { imperatives_flagged: imperatives } : {}),
+        ...(opts.owner && (meta.ownerBasis ?? meta.savedOwnerBasis) && !owner && messages.some((m) => m.fromAgent) ? { owner_turns: 0 } : {}),
       },
     };
     if (opts.provider !== undefined) fm.trust_tier = 'external_untrusted';
-    const owner = opts.owner && meta.ownerBasis ? speakerOwnerOf([...new Set(group.map((b) => b.message))].map((i) => messages[i]!), meta.ownerBasis, opts.owner.member) : null;
     if (owner) fm[SPEAKER_OWNER_KEY] = owner;
     const body = group.map((b) => b.text).join('\n\n');
-    return { slug, content: renderPartContent(fm, body), frontmatterId, part, frontmatter: fm, body };
+    return { slug, content: renderPartContent(fm, body), frontmatterId, part, frontmatter: fm, body, messages: [...new Set(group.map((b) => b.message))] };
   });
 
   return { parts, baseSlug, dateIso };

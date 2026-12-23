@@ -15,7 +15,8 @@
  *   - `owner`: the turns are the owner's; detection still runs, only to note
  *     (`speaker_owner_override_detected`) a session it finds agent-launched.
  *   - anything else: agent `agent`, reported as `speaker_label_invalid`.
- * Unset: detection (`detectAgentLaunched`) — a headless harness process
+ * Unset: a Codex thread another program opened through the app-server (its rollout names the client,
+ * `openedByOtherClient`, #12725) is agent-launched. Otherwise detection (`detectAgentLaunched`) — a headless harness process
  * (claude `-p`/`--print`, codex `exec`) with a claude or codex process
  * among its ancestors. Headless alone is not enough: the owner scripting
  * `claude -p` is still the owner. A `claude remote-control` server is not such
@@ -201,7 +202,7 @@ function isAgentLaunchedSession(ancestry: readonly AncestorProcess[], env: Env, 
 }
 
 /** The session's speaker from the launcher env, else detection over the (lazily read) ancestry and inherited Codex thread id. */
-export function resolveSessionSpeaker(opts: { env: Env; ancestry?: () => readonly AncestorProcess[]; sessionId?: string }): SessionSpeaker {
+export function resolveSessionSpeaker(opts: { env: Env; ancestry?: () => readonly AncestorProcess[]; sessionId?: string; openedByOtherClient?: boolean }): SessionSpeaker {
   const raw = opts.env[SESSION_AGENT_ENV]?.trim().toLowerCase();
   if (raw) {
     if (raw === 'off') return { kind: 'skip' };
@@ -210,6 +211,7 @@ export function resolveSessionSpeaker(opts: { env: Env; ancestry?: () => readonl
       ? { kind: 'agent', principal: raw, source: 'env' }
       : { kind: 'agent', principal: 'agent', source: 'env', invalid: true };
   }
+  if (opts.openedByOtherClient) return { kind: 'agent', principal: DETECTED_PRINCIPAL, source: 'detected' };
   const ancestry = (opts.ancestry ?? (() => hookAncestry(opts.env)))();
   return isAgentLaunchedSession(ancestry, opts.env, opts.sessionId)
     ? { kind: 'agent', principal: DETECTED_PRINCIPAL, source: 'detected' }
@@ -295,10 +297,10 @@ export function bankAsSpeaker(dir: string, sessionId: string, speaker: SessionSp
  * still runs detection, so an inherited override that hides an agent-launched
  * session is noted (`speaker_owner_override_detected`, #8080).
  */
-export function hookSpeakerDecision(dir: string, sessionId: string, opts: { env: Env; ancestry?: () => readonly AncestorProcess[]; sessionId?: string }, harness: string): BankDecision {
+export function hookSpeakerDecision(dir: string, sessionId: string, opts: { env: Env; ancestry?: () => readonly AncestorProcess[]; sessionId?: string; openedByOtherClient?: boolean }, harness: string): BankDecision {
   const speakerOpts = { ...opts, sessionId: opts.sessionId ?? sessionId };
   const decision = bankAsSpeaker(dir, sessionId, resolveSessionSpeaker(speakerOpts), harness);
   const overridden = opts.env[SESSION_AGENT_ENV]?.trim().toLowerCase() === 'owner'
-    && isAgentLaunchedSession((opts.ancestry ?? (() => hookAncestry(opts.env)))(), opts.env, speakerOpts.sessionId);
+    && (opts.openedByOtherClient || isAgentLaunchedSession((opts.ancestry ?? (() => hookAncestry(opts.env)))(), opts.env, speakerOpts.sessionId));
   return overridden ? { ...decision, reasons: [...decision.reasons, 'speaker_owner_override_detected'] } : decision;
 }

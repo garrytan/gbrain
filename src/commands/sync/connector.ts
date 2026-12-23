@@ -6,6 +6,7 @@ import type { BrainEngine } from '../../core/engine.ts';
 import { serr } from '../../core/console-prefix.ts';
 import { assertResetCheckpointSource } from '../../core/persistence/connector-reset.ts';
 import { isConnectorSourceKind, type ConnectorKind } from '../../core/persistence/connector-kinds.ts';
+import { readUnsavedMessages, unsavedMessagesText, UNPURGE_HINT } from '../../core/persistence/purged-messages.ts';
 import { assertNever } from '../../core/types.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 
@@ -31,7 +32,13 @@ export async function runConnectorSync(engine: BrainEngine, opts: SyncOpts, mana
   const options = signal ? { ...opts, signal } : opts;
   const fallbackDir = source.local_path ?? (managed ? '' : (await import('../../core/sources-ops.ts')).defaultCloneDir(`${sourceId}-${config.kind}`));
   serr(`[gbrain phase] sync.${config.kind}_materialize`);
-  return withConnectorPartialReason(await runConnectorKind(engine, sourceId, config, fallbackDir, options), signal);
+  const before = await readUnsavedMessages(engine, [sourceId]);
+  const result = withConnectorPartialReason(await runConnectorKind(engine, sourceId, config, fallbackDir, options), signal);
+  const after = await readUnsavedMessages(engine, [sourceId]);
+  const unsaved = unsavedMessagesText(after, before);
+  if (!unsaved) return result;
+  serr(`[sync] ${sourceId}: ${unsaved}. ${UNPURGE_HINT}`);
+  return { ...result, purged_messages_not_saved: { messages: Math.max(0, after.messages - before.messages), uncounted_conversations: Math.max(0, after.uncounted - before.uncounted) } };
 }
 
 async function runConnectorKind(engine: BrainEngine, sourceId: string, config: Record<string, unknown> & { kind: ConnectorKind }, fallbackDir: string, options: SyncOpts): Promise<SyncResult> {

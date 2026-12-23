@@ -7,6 +7,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { runGitHubSync, type GitHubSourceConfig } from '../src/core/github-source.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import { PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
 
 let engine: PGLiteEngine;
@@ -242,6 +243,33 @@ async function pageSlugs(engine: PGLiteEngine): Promise<string[]> {
 }
 
 describe('github-source materialize', () => {
+  test('a purged issue stays away when it changes upstream, and no file is written for it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ghsrc-purged-'));
+    const fx = makeFixture();
+    const sync = (full: boolean) => runGitHubSync(engine, 'ghsrc', makeCfg(dir), { sourceId: 'ghsrc', full }, buildFetch(fx));
+    const op = (name: string, params: Record<string, unknown>) => withEnv({ GBRAIN_HOME: dir }, () => operationsByName[name]!.handler({ engine, config: { engine: 'pglite', embedding_disabled: true } as never,
+      logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'ghsrc' }, { slug: 'gh/acme/app/1', source_id: 'ghsrc', ...params }));
+    try {
+      await insertSource(engine, dir);
+      await withEnv({ GH_TOKEN: 'test-token' }, async () => {
+        await sync(true);
+        await op('delete_page', { purge: true, expected_revision: (await engine.readPageSnapshot('gh/acme/app/1', { sourceId: 'ghsrc' }))!.revision });
+        rmSync(join(dir, 'gh', REPO, '1.md'), { force: true });
+        Object.assign(fx.items.get(1)!, { updated_at: '2026-08-04T00:00:00Z', body: 'Broken in another way.' });
+        for (const full of [false, true]) {
+          const result = await sync(full);
+          expect(result.failedFiles ?? 0).toBe(0);
+          expect(result.status).toBe('synced');
+          expect(await pageSlugs(engine)).toEqual(['gh/acme/app/2', 'gh/acme/app/3', 'gh/acme/app/index']);
+          expect(existsSync(join(dir, 'gh', REPO, '1.md'))).toBe(false);
+        }
+        await op('unpurge_page', {});
+        await sync(true);
+        expect(await pageSlugs(engine)).toContain('gh/acme/app/1');
+      });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 60_000);
+
   test('bootstrap imports all items, sweep is a no-op, delta picks up changes', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ghsrc-sync-'));
     const fx = makeFixture();

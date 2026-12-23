@@ -263,7 +263,7 @@ export function segmentedRememberRefusal(slug: string, sourceId: string, inferre
     SEGMENTED_WRITE_SUGGESTION, { fix: segmentedRememberFix(carry) });
 }
 
-const PURGED_SUGGESTION = 'Do not retry the same content. If it is still true, write it in new words; only the owner can clear a purge tombstone on the brain host.';
+const PURGED_SUGGESTION = 'Do not retry the same content. If it is still true, write it in new words; only the owner can clear a purge tombstone on the brain host. A different contact or item with the name of one purged with an earlier gbrain version is refused too: the owner finds that page with gbrain pages purges list and lets it in with gbrain pages unpurge <slug>.';
 
 /** `remember` refusals decided at preparation (withdrawal, `replaces` under the target row lock) keep their code and next step. */
 const MEMORY_REFUSAL = /^(fact_withdrawn|target_superseded|target_withdrawn|target_expired|replaces_entity_mismatch|replaces_cross_page|replaces_duplicate): /;

@@ -14,7 +14,7 @@ import type {
   TranscriptAdapter,
 } from './types.ts';
 import { carryWithheld } from '../libraries/session-mark.ts';
-import { TRANSCRIPT_JSONL_HARD_CAP, utcTimestamp } from './types.ts';
+import { OTHER_AGENT_SPEAKER, TRANSCRIPT_JSONL_HARD_CAP, utcTimestamp } from './types.ts';
 import { parseClaudeSessionFile, SPEC_TARGET } from './claude-code-jsonl.ts';
 import { basename } from 'node:path';
 import { closeSync, openSync, readSync } from 'node:fs';
@@ -217,12 +217,13 @@ export const claudeCodeAdapter: TranscriptAdapter = {
           cwd: r.cwd,
           startedAt: utcTimestamp(r.startedAt) || undefined,
           raw: { sessionId, cwd: r.cwd ?? null, source_path: path },
-          ...(r.interactive ? { ownerBasis: 'session_user' as const } : {}),
+          ...(r.interactive ? { [r.drivenByAgent ? 'savedOwnerBasis' : 'ownerBasis']: 'session_user' as const } : {}),
         },
         messages: r.turns.map((t) => carryWithheld(t, {
           role: t.role,
           timestamp: utcTimestamp(t.timestamp),
           text: t.text,
+          ...(t.fromAgent ? { speaker: OTHER_AGENT_SPEAKER, fromAgent: true as const } : {}),
         })),
       };
     }

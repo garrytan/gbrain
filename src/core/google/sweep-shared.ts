@@ -24,7 +24,7 @@ import { withPrivateVisibility } from './google-render.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { keepDeletedPages } from '../persistence/sync-delete-tombstones.ts';
-import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
+import { connectorPagePurged, intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import type { ParseOpts } from '../markdown.ts';
 import type { GmailThreadData, GoogleSourceConfig, GoogleSourceState } from './types.ts';
 import type { IngestTier } from './ingest-tiers.ts';
@@ -260,7 +260,7 @@ export async function importRendered(
     const privateLegacy = withPrivateVisibility(legacy);
     const legacyVariants = privateLegacy === legacy ? [legacy] : [legacy, privateLegacy];
     for (const candidate of legacyVariants) {
-      if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: candidate } }, { facts: false, pages: true, activePack })) {
+      if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: candidate } }, { facts: false, pages: true, items: false, activePack })) {
         deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug} --source ${deps.sourceId}`);
         return null;
       }
@@ -286,8 +286,8 @@ export async function importRendered(
   if (existing) assertInlineBody(existing, 'Google connector materialization');
   markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing, markdown, 'Google connector fence carry');
   // #8644: content the owner purged is skipped before any file is touched, as the managed connector skips it (#6831).
-  if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true, activePack })) {
-    deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug} --source ${deps.sourceId}`);
+  if (await connectorPagePurged(deps.engine, deps.sourceId, slug, markdown, activePack)) {
+    deps.log(`[google] skipped an item: you purged it, or an item of the same name with an earlier gbrain version; the rest of the sync continues. To let it back in: gbrain pages purges list --source ${deps.sourceId}, then gbrain pages unpurge <slug> --source ${deps.sourceId}`);
     return null;
   }
   const databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');

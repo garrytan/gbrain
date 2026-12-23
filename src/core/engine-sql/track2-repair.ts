@@ -72,8 +72,11 @@ export const RESTORE_ONTOLOGY_FACT_SQL = `UPDATE facts f SET row_num=NULL, sourc
 const ids = (rows: Array<{ id: number | string }>) => rows.map(({ id }) => ({ id: Number(id) }));
 
 export async function replayPagePurges(sql: SqlExecutor, row: PagePurgeReplay): Promise<void> {
-  await sql.executeRaw(`INSERT INTO page_purges(source_id,content_hash,slug,request_id) SELECT $1,h,$3,$4::uuid FROM unnest($2::text[]) AS h
-      ON CONFLICT (source_id,content_hash) DO UPDATE SET slug=EXCLUDED.slug,request_id=EXCLUDED.request_id`, [row.source_id, row.content_hashes, row.slug, row.request]);
+  // A line from before the item was recorded says nothing about it: then a record already here does, else the restored page unless it shows no item, and last its name.
+  await sql.executeRaw(`INSERT INTO page_purges(source_id,content_hash,slug,request_id,item_keys,item_messages) SELECT $1,h,$3,$4::uuid,
+        coalesce($5::text[], nullif((SELECT gbrain_page_item_keys(p.frontmatter) FROM pages p WHERE p.source_id=$1 AND p.slug=$3), '{}'), gbrain_slug_item_keys($3)),$6::int FROM unnest($2::text[]) AS h
+      ON CONFLICT (source_id,content_hash) DO UPDATE SET slug=EXCLUDED.slug,request_id=EXCLUDED.request_id,item_keys=CASE WHEN $5::text[] IS NULL THEN coalesce(page_purges.item_keys,EXCLUDED.item_keys) ELSE EXCLUDED.item_keys END,item_messages=coalesce(EXCLUDED.item_messages,page_purges.item_messages)`,
+  [row.source_id, row.content_hashes, row.slug, row.request, row.item_keys ?? null, row.item_messages ?? null]);
 }
 
 export async function restoreArchivedSource(sql: SqlExecutor, sourceId: string, federated: boolean): Promise<boolean> {

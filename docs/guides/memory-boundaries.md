@@ -642,8 +642,31 @@ version, so the same content or an older version of it is refused under any slug
 until `gbrain pages unpurge <slug>` (which also clears the purge request's
 `needs_rederive` marks on facts); `gbrain pages purges list` shows the
 tombstones, and `gbrain forget --purge --status --request-id <id>` also accepts
-a page-purge request id. An edited file imports normally. Its response carries
-the same store-by-store `receipt` as a fact purge, naming other pages whose
+a page-purge request id. A file you edit yourself imports normally.
+
+A page that shows something from outside gbrain (a contact, a mail thread, a
+calendar event, a meeting, a Slack or iMessage day, a GitHub item, a published
+work, a chat) stays away with its item. The purge keeps a hash of the item's own
+id, so the item is refused when it changes, gets another name or is shown in a
+newer page format, and one new message does not bring a purged thread back. For a
+purge from before gbrain kept that hash, only the page's name and the id hash at
+its end are known: a contact purged back then can return once its name changes,
+and a different contact with the same name is refused until you unpurge that page.
+
+<a id="new-messages-in-a-purged-conversation"></a>
+A message that arrives later in a purged mail thread, chat, or Slack or iMessage
+day is not saved either, because the conversation stays away as a whole. gbrain
+says so: the sync and `gbrain transcripts archive run` print how many new
+messages they left out, `gbrain sync --json` returns the number in
+`purged_messages_not_saved`, and `gbrain doctor` warns in `purged_new_messages`
+for 30 days after the newest one. All of them give a number only, never a name
+or a word of the message. To let a conversation back in with its new messages,
+find it with `gbrain pages purges list` and run `gbrain pages unpurge <slug>`; for a
+chat in the conversation archive run `gbrain transcripts archive allow <slug>`.
+For a purge from before gbrain counted messages, the first change is reported
+without a number.
+
+The purge's response carries the same store-by-store `receipt` as a fact purge, naming other pages whose
 prose still states one of the purged page's facts. A write refused because it
 carries purged content, or accepted as a no-op after its purged rows were
 dropped, keeps no copy of that content in its stored write request.

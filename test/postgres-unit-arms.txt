@@ -1071,6 +1071,7 @@ test/purge-sync-tombstone-hold-7130.test.ts
 test/purge-unmanaged-redacts-managed-journal.test.ts
 test/purged-change-reason-8635.test.ts
 test/purged-change-reasons-repair-gst2886.test.ts
+test/purged-items.test.ts
 test/qm-attest-write-boundary.test.ts
 test/qm-memory-propose.test.ts
 test/qm-memory-tools.test.ts
@@ -1336,8 +1337,11 @@ test/timeline-placement-drift.test.ts
 test/timeline-save-matches-get-timeline.test.ts
 test/transcript-redaction-key-names.test.ts
 test/transcripts-accept-fences-9427.test.ts
+test/transcripts-archive-deleted-days.test.ts
+test/transcripts-archive-older-days.test.ts
 test/transcripts-chatgpt-voice-canvas-12715.test.ts
 test/transcripts-export-tool-results.test.ts
+test/transcripts-other-agents-words-12768-12725.test.ts
 test/trust-backfill-relower-and-inherit-cap.test.ts
 test/trust-channel-writes.test.ts
 test/trust-claim-chronicle-9284.test.ts

@@ -387,6 +387,7 @@ export const timelineHistoryEntry: DoctorEntry = {
     'extractor_facts_expired',
     'unwithdrawn_facts',
     'purged_page_facts',
+    'purged_new_messages',
     'conversation_label_facts',
     'conversation_outcomes_stale',
     'captured_facts_active',

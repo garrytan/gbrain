@@ -13,7 +13,11 @@
  *   re-project a purged claim.
  * - `page_purges`: `gbrain delete <slug> --purge` records the purged page's
  *   content hash. A page write whose content hash matches, under any slug,
- *   raises `purged_content`; `gbrain pages unpurge` clears it.
+ *   raises `purged_content`; `gbrain pages unpurge` clears it. `item_keys` holds
+ *   the hashed ids of the outside item the page showed (a contact, a mail
+ *   thread, a chat day), so the item stays away when it is edited, renamed or
+ *   rendered another way. `unsaved_messages` counts the new messages kept out
+ *   that way (persistence/purged-messages.ts).
  * - `derivation_inputs`: complete row -> input edges written by every deriver
  *   (`recordDerivationInputs`). Purge walks them transitively to hide derived
  *   rows and mark them `needs_rederive` before cascades delete the evidence.
@@ -25,6 +29,7 @@
  */
 
 import { requireLedgerPoliciesSql } from '../derived-state-maintainers.ts';
+import { PAGE_ITEM_KEYS_FUNCTION_SQL, PAGE_MESSAGES_SQL, SLUG_ITEM_KEYS_FUNCTION_SQL } from './page-items.ts';
 import { unbackedEntitySql } from './withdrawal-schema.ts';
 
 const RLS = (table: string) => `DO $rls$ BEGIN
@@ -62,6 +67,10 @@ CREATE TABLE IF NOT EXISTS page_purges (
   slug         TEXT NOT NULL,
   request_id   UUID,
   purged_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  item_keys    TEXT[],
+  item_messages    INTEGER,
+  unsaved_messages INTEGER NOT NULL DEFAULT 0,
+  unsaved_at       TIMESTAMPTZ,
   PRIMARY KEY (source_id, content_hash)
 );
 ${RLS('page_purges')}
@@ -195,16 +204,62 @@ export const REFUSE_PURGED_TAKE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrai
     RETURN NEW;
   END
   $fn$`;
+
+/** Was this page, or the outside item it shows, purged from the source? */
+export const PAGE_IS_PURGED_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_page_is_purged(src TEXT, page_slug TEXT, hashes TEXT[], fm JSONB) RETURNS BOOLEAN
+  LANGUAGE plpgsql STABLE SET search_path = pg_catalog, public, pg_temp AS $fn$
+  DECLARE keys TEXT[];
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM page_purges WHERE source_id = src) THEN RETURN false; END IF;
+    IF EXISTS (SELECT 1 FROM page_purges WHERE source_id = src AND content_hash = ANY(hashes)) THEN RETURN true; END IF;
+    keys := gbrain_page_item_keys(fm);
+    IF keys = '{}' OR NOT EXISTS (SELECT 1 FROM page_purges WHERE source_id = src AND item_keys && (keys || gbrain_slug_item_keys(page_slug))) THEN RETURN false; END IF;
+    -- One page of an item was purged and this one was not: it stays, and can still be written.
+    RETURN NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = src AND p.slug = page_slug AND p.deleted_at IS NULL AND gbrain_page_item_keys(p.frontmatter) && keys);
+  END
+  $fn$`;
+
+/**
+ * Keeps the ids of the item with each page purge, whoever writes the record, while the page is still there to read.
+ * Whoever says which item it was (a replay) is believed. A record written earlier takes the ids only from a page with
+ * the purged content, by then another item can have the name, and otherwise keeps to the name.
+ */
+export const PAGE_PURGE_ITEM_KEYS_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_keep_purged_item_keys() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
+  DECLARE keys TEXT[]; messages INTEGER;
+  BEGIN
+    IF NEW.item_keys IS NOT NULL AND (TG_OP = 'INSERT' OR NEW.item_keys IS DISTINCT FROM OLD.item_keys) THEN RETURN NEW; END IF;
+    SELECT gbrain_page_item_keys(p.frontmatter), ${PAGE_MESSAGES_SQL} INTO keys, messages FROM pages p
+      WHERE p.source_id = NEW.source_id AND p.slug = NEW.slug AND (TG_OP = 'INSERT' OR p.content_hash = NEW.content_hash);
+    NEW.item_keys := coalesce(keys, NEW.item_keys, gbrain_slug_item_keys(NEW.slug));
+    NEW.item_messages := coalesce(NEW.item_messages, messages);
+    RETURN NEW;
+  END
+  $fn$`;
+
+/** What the pages guard reads, one statement each: the memory_purge migration and whoever re-creates the guard install it first. */
+export const PAGE_PURGE_ITEMS_STATEMENTS: readonly string[] = [
+  'ALTER TABLE page_purges ADD COLUMN IF NOT EXISTS item_keys TEXT[], ADD COLUMN IF NOT EXISTS item_messages INTEGER, ADD COLUMN IF NOT EXISTS unsaved_messages INTEGER NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS unsaved_at TIMESTAMPTZ',
+  'CREATE INDEX IF NOT EXISTS page_purges_item_keys_idx ON page_purges USING gin (item_keys)',
+  PAGE_ITEM_KEYS_FUNCTION_SQL,
+  SLUG_ITEM_KEYS_FUNCTION_SQL,
+  PAGE_IS_PURGED_FUNCTION_SQL,
+  PAGE_PURGE_ITEM_KEYS_FUNCTION_SQL,
+  'DROP TRIGGER IF EXISTS page_purges_keep_item_keys ON page_purges',
+  `CREATE TRIGGER page_purges_keep_item_keys BEFORE INSERT OR UPDATE ON page_purges
+  FOR EACH ROW EXECUTE FUNCTION gbrain_keep_purged_item_keys()`,
+  'UPDATE page_purges SET item_keys = NULL WHERE item_keys IS NULL',
+];
+
 export const REFUSE_PURGED_PAGE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gbrain_refuse_purged_page() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
   BEGIN
     -- No column list on the trigger: a column-scoped trigger would pin pages.source_id and content_hash.
-    IF NEW.content_hash IS NOT NULL
-      AND (TG_OP = 'INSERT' OR NEW.content_hash IS DISTINCT FROM OLD.content_hash OR NEW.source_id IS DISTINCT FROM OLD.source_id) THEN
+    IF TG_OP = 'INSERT' OR NEW.content_hash IS DISTINCT FROM OLD.content_hash OR NEW.source_id IS DISTINCT FROM OLD.source_id THEN
       ${requireLedgerPoliciesSql('page_purges', ['SELECT'], '      ')}
-      IF EXISTS (SELECT 1 FROM page_purges WHERE source_id = NEW.source_id AND content_hash = NEW.content_hash) THEN
+      IF gbrain_page_is_purged(NEW.source_id, CASE WHEN TG_OP = 'UPDATE' THEN OLD.slug ELSE NEW.slug END, ARRAY[NEW.content_hash], NEW.frontmatter) THEN
         RAISE EXCEPTION USING ERRCODE = 'P0001',
-          MESSAGE = 'purged_content: this page content was purged from this source and cannot be saved again',
+          MESSAGE = 'purged_content: this page was purged from this source and cannot be saved again',
           DETAIL = json_build_object('table', 'pages', 'hash8', left(NEW.content_hash, 8))::text;
       END IF;
     END IF;
@@ -221,6 +276,7 @@ ${REFUSE_PURGED_TAKE_FUNCTION_SQL};
 DROP TRIGGER IF EXISTS takes_refuse_purged ON takes;
 CREATE TRIGGER takes_refuse_purged BEFORE INSERT OR UPDATE OF claim, page_id ON takes
   FOR EACH ROW EXECUTE FUNCTION gbrain_refuse_purged_take();
+${PAGE_PURGE_ITEMS_STATEMENTS.join(';\n')};
 ${REFUSE_PURGED_PAGE_FUNCTION_SQL};
 DROP TRIGGER IF EXISTS pages_refuse_purged ON pages;
 CREATE TRIGGER pages_refuse_purged BEFORE INSERT OR UPDATE ON pages

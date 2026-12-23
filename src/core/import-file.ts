@@ -515,6 +515,7 @@ export async function importFromContent(
       frontmatter: parsed.frontmatter,
       tags: parsed.tags,
     });
+    await (await import('./facts/purge-overlay.ts')).refusePurgedIncoming(engine, sourceId ?? 'default', { ...parsed, compiled_truth: beforeOverlay.compiled_truth.trim(), timeline: beforeOverlay.timeline.trim() }, hash);
 
     const parsedPage: ParsedPage = {
       type: parsed.type,

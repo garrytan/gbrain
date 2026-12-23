@@ -656,6 +656,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   Object.assign(removed, { content_chunks: cascade?.chunks ?? 0, page_versions: cascade?.versions ?? 0, takes: cascade?.takes ?? 0, timeline_entries: cascade?.timeline ?? 0, pages: 1 });
   const versions = await tx.executeRaw<{ source_path: string | null }>('SELECT DISTINCT source_path FROM page_versions WHERE page_id=$1 AND source_path IS NOT NULL LIMIT 64', [page.id]);
   const paths = [...new Set([page.source_path, ...versions.map(v => v.source_path)].filter((p): p is string => !!p))].slice(0, 64);
+  await (await import('../transcripts/archive-deleted.ts')).markPurgedDays(tx, [page.id]);
   const { shas, removed: deleted } = await deletePurgedPage(tx, { sourceId, slug, pageId: page.id, claims: segmentClaims, origin: prepared.keepOrigin ? null : { source_path: page.source_path } });
   Object.assign(removed, deleted);
   const ledger: LedgerPurgeReport | null = ledgerPresent ? await lookup('ledger_redaction', async () => ({
@@ -690,8 +691,9 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
       mirrorFactSeen.add(k);
       allMirrorFacts.push(derivedFullHashes.has(f.fact_hash) ? f : { ...f, partial: true });
     }
+    const [item] = await tx.executeRaw<{ item_keys: string[] | null; item_messages: number | null }>('SELECT item_keys, item_messages FROM page_purges WHERE source_id=$1 AND content_hash=ANY($2::text[]) ORDER BY $3 = ANY(item_keys) LIMIT 1', [sourceId, [...hashes], `slug:${slug}`]);
     appendPurgeIntent({ request: row.id, request_id: row.request_id, source_id: sourceId, source_incarnation: row.source_incarnation,
-      scope: 'page', slug, purge_epoch: epoch, content_hashes: [...hashes], facts: allMirrorFacts, takes: mirrorTakes, lifetimes });
+      ...(item?.item_keys ? { item_keys: item.item_keys } : {}), ...(typeof item?.item_messages === 'number' ? { item_messages: item.item_messages } : {}), scope: 'page', slug, purge_epoch: epoch, content_hashes: [...hashes], facts: allMirrorFacts, takes: mirrorTakes, lifetimes });
   }
   const key = `${sourceId}:${row.request_id}`;
   purgeContext.delete(key);
@@ -741,11 +743,11 @@ export async function finishPagePurge(ctx: Pick<OperationContext, 'engine' | 'co
   return { ...result, ...extra };
 }
 
-export const PAGE_PURGE_TOMBSTONES_SQL = 'SELECT content_hash,slug FROM page_purges WHERE source_id=$1 ORDER BY purged_at DESC LIMIT $2';
-/** Prefetch for import screens: every page tombstone of a source, content hash -> slug (bounded). */
+export const PAGE_PURGE_TOMBSTONES_SQL = 'SELECT content_hash,slug,item_keys FROM page_purges WHERE source_id=$1 ORDER BY purged_at DESC LIMIT $2';
+/** Prefetch for import screens: every page tombstone of a source, content hash and item keys (`page-items.ts`) -> slug (bounded). */
 export async function readPagePurgeTombstones(engine: BrainEngine, sourceId: string, limit = 10_000): Promise<Map<string, string>> {
-  const rows = await engine.executeRaw<{ content_hash: string; slug: string }>(PAGE_PURGE_TOMBSTONES_SQL, [sourceId, limit]);
-  return new Map(rows.map(r => [r.content_hash, r.slug]));
+  const rows = await engine.executeRaw<{ content_hash: string; slug: string; item_keys: string[] | null }>(PAGE_PURGE_TOMBSTONES_SQL, [sourceId, limit]);
+  return new Map(rows.flatMap(r => [r.content_hash, ...(r.item_keys ?? [])].map(key => [key, r.slug] as const)));
 }
 
 export async function listPagePurges(ctx: OperationContext, p: Record<string, unknown>): Promise<Record<string, unknown>> {

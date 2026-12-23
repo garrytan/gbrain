@@ -453,6 +453,7 @@ describe('#7619 split rules', () => {
       'src/core/context/session-speaker.ts': 'reads another process\'s argv (claude --print=), not a gbrain flag',
       'src/eval/longmemeval/via-operation.ts': 'git child argv',
       'src/core/backup/repository.ts': 'git child argv',
+      'src/core/transcripts/archive-deleted.ts': 'git child argv',
       'src/core/git/commit-guard.ts': 'git child argv',
       'src/commands/doctor/checks/foreign-writers.ts': 'git child argv',
       'src/commands/doctor/checks/secret-store.ts': 'git child argv (log --grep= for held-back publish commits)',

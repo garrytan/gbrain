@@ -37,10 +37,15 @@ export type TranscriptFormat =
   | 'chatgpt'
   | 'claude-export';
 
+/** The speaker label of a message another agent sent into a session. */
+export const OTHER_AGENT_SPEAKER = 'Another agent';
+
 export interface TranscriptMessage {
   role: 'user' | 'assistant';
   /** Display name when the source carries one (consumer exports); omitted → role label. */
   speaker?: string;
+  /** Another agent wrote this user-role message (#12768); `speaker` says so, and it never counts as the owner's. */
+  fromAgent?: true;
   /** ISO 8601 UTC, from the SOURCE. Adapters never invent timestamps. */
   timestamp: string;
   text: string;
@@ -113,6 +118,8 @@ export interface TranscriptSessionMeta {
    * top-level session, the owner's own account export), with the signal it rests on. Unset means speaker-unknown.
    */
   ownerBasis?: SpeakerOwnerBasis;
+  /** The `ownerBasis` a page saved before #12768 and #12725 has, where it has none now. */
+  savedOwnerBasis?: SpeakerOwnerBasis;
 }
 
 export interface ParsedSession {

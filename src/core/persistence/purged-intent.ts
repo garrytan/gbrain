@@ -7,7 +7,7 @@
  *
  * Checks the claims a memory or take write names (`fact`, `claim`) and the
  * facts-fence rows of page content against fact_purges, and page content's
- * content hash against page_purges. Whether the source holds any tombstone
+ * content hash and outside item (`gbrain_page_is_purged`) against page_purges. Whether the source holds any tombstone
  * rides completeWrite's terminal statement (PURGE_PRESENCE_COLUMNS), so a
  * source with none needs no parsing and no extra statement.
  */
@@ -17,7 +17,9 @@ import { inferTypeAndSubtypeFromPack, parseMarkdown, resolveParsedSubtype, type 
 import { sanitizeText } from '../batch-rows.ts';
 import { parseFactsFenceFor } from '../facts-fence.ts';
 import { contentHash } from '../utils.ts';
+import { pageMessages } from '../facts/page-items.ts';
 import type { WriteRequest } from './model.ts';
+import { noteUnsavedMessages } from './purged-messages.ts';
 
 /** Only content-bearing writes (content, fact or claim) can carry purged text; every other completion skips the probe. */
 export function intentCarriesContent(intent: unknown): boolean {
@@ -30,7 +32,7 @@ export const PURGE_PRESENCE_COLUMNS = `EXISTS (SELECT 1 FROM fact_purges WHERE s
     EXISTS (SELECT 1 FROM page_purges WHERE source_id=done.source_id) AS purge_has_pages`;
 
 export async function intentCarriesPurgedContent(tx: BrainEngine, row: Pick<WriteRequest, 'source_id' | 'slug' | 'intent'>,
-  has: { facts: boolean; pages: boolean; activePack?: ParseOpts['activePack'] }): Promise<boolean> {
+  has: { facts: boolean; pages: boolean; /** false: only this exact content, not the item it shows. */ items?: false; activePack?: ParseOpts['activePack'] }): Promise<boolean> {
   const intent = row.intent as Record<string, unknown> | null;
   if (!intent || !intentCarriesContent(intent)) return false;
   if (!has.facts && !has.pages) return false;
@@ -72,8 +74,26 @@ export async function intentCarriesPurgedContent(tx: BrainEngine, row: Pick<Writ
         hashes.add(contentHash({ ...sanitized, frontmatter: { ...parsed.frontmatter, subtype: slugInferred.subtype } }));
       }
     }
-    const hit = await tx.executeRaw('SELECT 1 FROM page_purges WHERE source_id=$1 AND content_hash = ANY($2::text[]) LIMIT 1', [row.source_id, [...hashes]]);
-    if (hit.length) return true;
+    const [hit] = await tx.executeRaw<{ purged: boolean }>('SELECT gbrain_page_is_purged($1, $2, $3::text[], $4::text::jsonb) AS purged',
+      [row.source_id, row.slug, [...hashes], JSON.stringify(has.items === false ? {} : parsed.frontmatter)]);
+    if (hit?.purged) return true;
   }
   return false;
+}
+
+/** Is this connector page one the owner purged? Counts the messages that keeps out (`unsavedMessagesText` reports them). */
+export async function connectorPagePurged(engine: BrainEngine, sourceId: string, slug: string, content: string, activePack?: ParseOpts['activePack']): Promise<boolean> {
+  const purged = (only: { items?: false }) => intentCarriesPurgedContent(engine, { source_id: sourceId, slug, intent: { content } }, { facts: false, pages: true, activePack, ...only });
+  if (!await purged({})) return false;
+  const { frontmatter } = parseMarkdown(content, `${slug}.md`);
+  if (pageMessages(frontmatter) === null) return true;
+  await noteUnsavedMessages(engine, [sourceId], { slug, frontmatter }, { same: await purged({ items: false }) });
+  return true;
+}
+
+/** `connectorPagePurged`, said for each page and asked before any file is written or committed for it. */
+export async function skipPurgedConnectorPage(engine: BrainEngine, page: { tag: string; sourceId: string; slug: string; markdown: string }): Promise<boolean> {
+  if (!await connectorPagePurged(engine, page.sourceId, page.slug, page.markdown)) return false;
+  process.stderr.write(`[${page.tag}] ${page.sourceId}: skipped an item: you purged it, or an item of the same name with an earlier gbrain version; the rest of the sync continues. To let it back in: gbrain pages purges list --source ${page.sourceId}, then gbrain pages unpurge <slug> --source ${page.sourceId}\n`);
+  return true;
 }
