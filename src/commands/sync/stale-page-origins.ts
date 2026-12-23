@@ -13,7 +13,7 @@ import { shellQuote } from '../../core/shell-quote.ts';
 export interface StalePageOrigins { committed: string[]; neverCommitted: string[] }
 
 /**
- * `committed`: the commit last synced held the page's file, or the page's text is a version of that file in Git, so its
+ * `committed`: the commit last synced, or HEAD, held the page's file, or the page's text is a version of that file in Git, so its
  * absence is a deletion. `neverCommitted`: the whole history is here and no commit held the file. A page that Git can't
  * settle is in neither list: it is kept, no file is written for it, and it is named on stderr. That includes a page whose
  * text isn't any version of the file of that name: that file can be another one, and the page the only copy of its text.
@@ -25,7 +25,7 @@ export async function stalePageOrigins(engine: BrainEngine, input: {
 }): Promise<StalePageOrigins | null> {
   const { sid, gitContextRoot: root, stale } = input;
   const lastSynced = input.previousCommit && hasCommit(root, input.previousCommit) ? input.previousCommit : undefined;
-  const synced = filesAt(root, lastSynced);
+  const synced = new Set([...filesAt(root, lastSynced), ...filesAt(root, 'HEAD')]);
   const origins: StalePageOrigins = { committed: stale.filter(page => synced.has(page.gitPath)).map(page => page.slug), neverCommitted: [] };
   const open = stale.filter(page => !synced.has(page.gitPath));
   const read = async () => {
