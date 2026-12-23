@@ -33,7 +33,7 @@
 import { committedSymlinks, danglingLink, keepCommittedLinks } from './sync-entry-fault.ts';
 import { VERSION } from '../../version.ts';
 import type { BrainEngine } from '../engine.ts';
-import { resolveSlugForPath } from '../sync.ts';
+import { isCodeFilePath, resolveSlugForPath } from '../sync.ts';
 import { massReconcileAllowed, planReconcileDeletes, readSyncDeleteCaps, syncDeleteTrip } from '../sync-reconcile.ts';
 import { filterYielding, loopYield } from './sync-yield.ts';
 import { admitKeepDbReconcile, driftSkippedSlugs, freezeKeepDbReconcile, releaseMatchedDriftSkips } from '../repair/keep-db-policy.ts';
@@ -60,7 +60,7 @@ import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { syncOriginPath } from './sync-origin.ts';
 import { decideOriginTwins, readOriginClaimants, slugPathOccupied, type OriginConflict } from './origin-twins.ts';
 import { originConflictHold } from './sync-screen.ts';
-import { incomingId, readSyncFile, syncGitAsync, type SyncDiscovery, type SyncEntry, type SyncRename } from './sync-discovery.ts';
+import { adoptLegacyPage, incomingId, readSyncFile, syncGitAsync, type LegacyIdentity, type SyncDiscovery, type SyncEntry, type SyncRename } from './sync-discovery.ts';
 import { confirmedSyncDelta, confirmRenameIdentities, explicitIdVeto, frontmatterIdentity } from '../sync-rename-identity.ts';
 import { buildDetachedWorkingTreeManifest } from '../sync-delta.ts';
 import type { DowngradedRename, SyncManifest } from '../sync.ts';
@@ -144,6 +144,8 @@ export interface PassApplyInput {
   onSwept?: () => Promise<void>;
   /** GBRA-133: `sync.apply_held_deletions` is on for the source (read once per pass, sync-held-deletions.ts). */
   heldDeletions?: boolean;
+  /** Shared batched identity lookup (matches batchEntries so legacy folded-slug adoption never diverges). */
+  readIdentities?: (slugs: string[]) => Promise<LegacyIdentity[]>;
 }
 
 /** The source-relative path (`SyncEntry.path`, the hold key) and the recorded origin of a level path. */
@@ -292,6 +294,7 @@ function buildTombstoneArbitration(
   level: ShadowLevel,
   input: Pick<PassApplyInput, 'remote' | 'grantPrefixes' | 'settled'>,
   candidatePaths: ReadonlySet<string>,
+  resolvedSlugs: ReadonlyMap<string, string>,
 ): {
   twinsAt: Map<string | null | undefined, number>;
   directImportSlugs: Set<string>;
@@ -327,7 +330,7 @@ function buildTombstoneArbitration(
       if (entry.slug) directImportSlugs.add(entry.slug);
       continue;
     }
-    const slug = resolveSlugForPath(passEntryPaths(level, entry.path).sourcePath);
+    const slug = resolvedSlugs.get(entry.path) ?? resolveSlugForPath(passEntryPaths(level, entry.path).sourcePath);
     if (!slug) { losingClaimPaths.add(entry.path); continue; }
     const list = slugClaimants.get(slug);
     if (list) list.push(entry); else slugClaimants.set(slug, [entry]);
@@ -343,10 +346,76 @@ function buildTombstoneArbitration(
   return { twinsAt, directImportSlugs, slugClaimants, slugWinners, losingClaimPaths, pathByPath };
 }
 
+async function resolveClaimlessIdentities(
+  engine: BrainEngine,
+  level: ShadowLevel,
+  input: Pick<PassApplyInput, 'readIdentities'>,
+  discovery: SyncDiscovery,
+  named: (entry: ShadowPath) => SyncEntry,
+  claimlessCandidates: readonly TombstoneCandidate[],
+  leavingByPath: ReadonlyMap<string, ShadowPath>,
+): Promise<{ verifiedClaimless: TombstoneCandidate[]; liveHolderOrigin: Map<string, string | null>; resolvedSlugs: Map<string, string> }> {
+  const verifiedClaimless: TombstoneCandidate[] = [];
+  const liveHolderOrigin = new Map<string, string | null>();
+  const resolvedSlugs = new Map<string, string>();
+  const candidateByPath = new Map(claimlessCandidates.map(c => [c.entry.path, c]));
+  const step = loopYield();
+  const entriesToResolve: Array<{ entry: ShadowPath; rawSlug: string; sourcePath: string }> = [];
+  for (const entry of level.paths) {
+    if (step.due()) await step.pause();
+    if (entry.state.page || entry.state.level === null) continue;
+    const { sourcePath } = passEntryPaths(level, entry.path);
+    const rawSlug = resolveSlugForPath(sourcePath);
+    if (!rawSlug) continue;
+    entriesToResolve.push({ entry, rawSlug, sourcePath });
+  }
+  if (!entriesToResolve.length) return { verifiedClaimless, liveHolderOrigin, resolvedSlugs };
+  const rawSlugs = [...new Set(entriesToResolve.map(item => item.rawSlug))];
+  let identities: LegacyIdentity[];
+  if (input.readIdentities) {
+    identities = await input.readIdentities(rawSlugs);
+  } else {
+    identities = [];
+    for (const slug of rawSlugs) {
+      if (step.due()) await step.pause();
+      const snap = await engine.readPageSnapshot(slug, { sourceId: level.sourceId, includeDeleted: true });
+      if (snap) {
+        const rawId = (snap.page.frontmatter as Record<string, unknown> | null)?.id;
+        identities.push({
+          id: snap.page.id,
+          slug: snap.page.slug,
+          source_path: snap.page.source_path ?? null,
+          deleted_at: snap.page.deleted_at ?? null,
+          fm_id: typeof rawId === 'string' ? rawId : typeof rawId === 'number' || typeof rawId === 'boolean' ? String(rawId) : null,
+        });
+      }
+    }
+  }
+  const bySlug = new Map(identities.map(page => [page.slug, page]));
+  for (const { entry, rawSlug, sourcePath } of entriesToResolve) {
+    if (step.due()) await step.pause();
+    const adoptedSlug = !isCodeFilePath(sourcePath)
+      ? await adoptLegacyPage(engine, discovery, identities, bySlug.get(rawSlug), rawSlug, named(entry))
+      : rawSlug;
+    resolvedSlugs.set(entry.path, adoptedSlug);
+    const snap = bySlug.get(adoptedSlug);
+    if (!snap) continue;
+    if (snap.deleted_at == null) {
+      const holderPath = snap.source_path ? gitPathOfOrigin(level, snap.source_path) : null;
+      liveHolderOrigin.set(entry.path, holderPath && leavingByPath.has(holderPath) ? holderPath : null);
+      continue;
+    }
+    const candidate = candidateByPath.get(entry.path);
+    if (candidate) verifiedClaimless.push({ ...candidate, slug: adoptedSlug, tombstoneId: Number(snap.id) });
+    else liveHolderOrigin.set(entry.path, null);
+  }
+  return { verifiedClaimless, liveHolderOrigin, resolvedSlugs };
+}
+
 async function resolveTombstoneRenameTargets(
   engine: BrainEngine,
   level: ShadowLevel,
-  input: Pick<PassApplyInput, 'remote' | 'grantPrefixes' | 'admission' | 'settled'>,
+  input: Pick<PassApplyInput, 'remote' | 'grantPrefixes' | 'admission' | 'settled' | 'readIdentities'>,
   deferredOrigins: ReadonlySet<string>,
   unmatchedPromoted: ReadonlySet<string>,
 ): Promise<{ confirmedOrigins: Set<string>; confirmedDests: Set<string>; promotedPaths: Set<string>; losingClaimPaths: Set<string>; claimlessTombstonePaths: Set<string>; liveHolderOrigin: Map<string, string | null>; pausedRenames: number }> {
@@ -354,33 +423,20 @@ async function resolveTombstoneRenameTargets(
   const confirmedDests = new Set<string>();
   const promotedPaths = new Set<string>();
   const emptySet = new Set<string>();
-  const liveHolderOrigin = new Map<string, string | null>();
   let pausedRenames = 0;
   const { directCandidates, claimlessCandidates, leavingByPath, inFlightLeaving } = collectTombstoneRenameInputs(level, input, deferredOrigins, unmatchedPromoted);
-  if (!leavingByPath.size && !level.heldRenames.length) return { confirmedOrigins, confirmedDests, promotedPaths, losingClaimPaths: emptySet, claimlessTombstonePaths: emptySet, liveHolderOrigin, pausedRenames };
-  const verifiedClaimless: TombstoneCandidate[] = [];
-  const checkedClaimless = new Set<string>();
-  const recordLiveHolder = (entryPath: string, sourcePath: string | null | undefined) => {
-    const holderPath = sourcePath ? gitPathOfOrigin(level, sourcePath) : null;
-    liveHolderOrigin.set(entryPath, holderPath && leavingByPath.has(holderPath) ? holderPath : null);
-  };
-  for (const candidate of claimlessCandidates) {
-    checkedClaimless.add(candidate.entry.path);
-    const snap = await engine.readPageSnapshot(candidate.slug, { sourceId: level.sourceId, includeDeleted: true });
-    if (!snap) continue;
-    if (snap.page.deleted_at != null) verifiedClaimless.push({ ...candidate, tombstoneId: snap.page.id });
-    else recordLiveHolder(candidate.entry.path, snap.page.source_path);
-  }
+  if (!leavingByPath.size && !level.heldRenames.length) return { confirmedOrigins, confirmedDests, promotedPaths, losingClaimPaths: emptySet, claimlessTombstonePaths: emptySet, liveHolderOrigin: new Map(), pausedRenames };
+  const discovery = { root: level.root, gitRoot: level.gitRoot, target: level.head, sourceId: level.sourceId } as SyncDiscovery;
+  const named = (entry: ShadowPath): SyncEntry => ({ ...passEntryPaths(level, entry.path), action: 'import', working: level.mode === 'working' && entry.state.level !== entry.state.tree });
+  const { verifiedClaimless, liveHolderOrigin, resolvedSlugs } = await resolveClaimlessIdentities(engine, level, input, discovery, named, claimlessCandidates, leavingByPath);
   const claimlessTombstonePaths = new Set(verifiedClaimless.map(c => c.entry.path));
   const candidates = [...directCandidates, ...verifiedClaimless];
   const candidatePaths = new Set(candidates.map(c => c.entry.path));
-  const { twinsAt, directImportSlugs, slugClaimants, slugWinners, losingClaimPaths, pathByPath } = buildTombstoneArbitration(level, input, candidatePaths);
+  const { twinsAt, directImportSlugs, slugClaimants, slugWinners, losingClaimPaths, pathByPath } = buildTombstoneArbitration(level, input, candidatePaths, resolvedSlugs);
   const leavingAt = new Map<string, ShadowPath[]>();
   for (const gone of leavingByPath.values()) for (const oid of new Set(gone.state.record?.blobOids ?? [])) {
     const at = leavingAt.get(oid); if (at) at.push(gone); else leavingAt.set(oid, [gone]);
   }
-  const discovery = { root: level.root, gitRoot: level.gitRoot, target: level.head, sourceId: level.sourceId } as SyncDiscovery;
-  const named = (entry: ShadowPath): SyncEntry => ({ ...passEntryPaths(level, entry.path), action: 'import', working: level.mode === 'working' && entry.state.level !== entry.state.tree });
   const hasLiveHeldRename = async (entry: ShadowPath): Promise<boolean> => {
     if (!level.heldRenames.length) return false;
     const heldAt = (path: string | undefined) => path === undefined ? undefined : level.heldRenames.find(row => row.path === path)?.rename;
@@ -447,23 +503,6 @@ async function resolveTombstoneRenameTargets(
     if (direct) claimDirectSlug(candidate.slug);
     promotedPaths.add(entry.path);
   };
-  const checkExtraClaimlessLiveHolder = async (entry: ShadowPath) => {
-    if (entry.state.page || checkedClaimless.has(entry.path)) return;
-    checkedClaimless.add(entry.path);
-    const slug = resolveSlugForPath(passEntryPaths(level, entry.path).sourcePath);
-    if (!slug) return;
-    const snap = await engine.readPageSnapshot(slug, { sourceId: level.sourceId, includeDeleted: true });
-    if (snap) {
-      if (snap.page.deleted_at == null) recordLiveHolder(entry.path, snap.page.source_path);
-      else liveHolderOrigin.set(entry.path, null);
-    }
-  };
-  for (const entry of level.paths) {
-    if (!entry.state.page && !entry.result.settled && entry.result.action === 'import'
-      && entry.state.level != null && leavingAt.has(entry.state.level) && !losingClaimPaths.has(entry.path)) {
-      await checkExtraClaimlessLiveHolder(entry);
-    }
-  }
   const gitMap = leavingByPath.size ? (await readPassGitRenames(engine, level)).map : null;
   const gitReservedDest = new Map<string, string>();
   if (gitMap) {
@@ -475,7 +514,6 @@ async function resolveTombstoneRenameTargets(
         if (candidatePaths.has(destPath)) gitReservedDest.set(pair.from, destPath);
         continue;
       }
-      await checkExtraClaimlessLiveHolder(destEntry);
       if (liveHolderOrigin.has(destPath) && liveHolderOrigin.get(destPath) !== pair.from) continue;
       const canReceive = candidatePaths.has(destPath) || (
         !destEntry.result.settled && !destEntry.result.inFlight && !destEntry.ambiguousOrigin

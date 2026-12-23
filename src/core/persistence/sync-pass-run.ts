@@ -307,6 +307,13 @@ async function resolveDeferredReservedTwins(
   }
 }
 
+function readLegacyIdentities(engine: BrainEngine, sourceId: string, slugs: string[], rawOpts?: { signal?: AbortSignal }): Promise<LegacyIdentity[]> {
+  return engine.executeRaw<LegacyIdentity>(
+    "SELECT id, slug, source_path, deleted_at, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND (source_path IS NULL OR slug=ANY($2::text[]))",
+    [sourceId, slugs], rawOpts,
+  );
+}
+
 async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: ShadowPath[], imports: ShadowPath[], signal?: AbortSignal, assertActive?: () => void, promotedTombstones: ReadonlySet<string> = new Set()):
   Promise<{ entries: PassEntry[]; collisions: SyncSlugCollision[]; skipped: ShadowPath[]; unmatchedPromoted: ShadowPath[]; downgrades: DowngradedRename[];
     identity: Array<PassIdentityHoldItem & { origin: ShadowPath | null }>; historyOwed: Map<PassEntry, ShadowPath> }> {
@@ -340,8 +347,7 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     // A batch-wide read runs on this thread under PGLite (at 8k new files, about as long as the loops' budget): it starts a stretch of its own.
     await step.pause();
     assertActive?.();
-    const identities = await engine.executeRaw<LegacyIdentity>("SELECT id, slug, source_path, deleted_at, frontmatter->>'id' AS fm_id FROM pages WHERE source_id=$1 AND (source_path IS NULL OR slug=ANY($2::text[]))",
-      [level.sourceId, [...new Set(adopting.map(entry => slugOf.get(entry.path)!))]], rawOpts);
+    const identities = await readLegacyIdentities(engine, level.sourceId, [...new Set(adopting.map(entry => slugOf.get(entry.path)!))], rawOpts);
     const bySlug = new Map(identities.map(page => [page.slug, page]));
     for (const entry of adopting) {
       if (step.due()) { await step.pause(); assertActive?.(); }
@@ -1298,7 +1304,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
         await writeLegacyMarkers(engine, level);
         value.obligations.legacy_markers_at = new Date().toISOString();
       }
-      const roundInput = { passId, observedAt: startedAt, remote, admission, fullRound: kind === 'full', obligations: value.obligations, context, processingOptions, grantPrefixes: remote ? authority.writer.slugPrefixes : null, onSwept, heldDeletions, settled: S };
+      const roundInput = { passId, observedAt: startedAt, remote, admission, fullRound: kind === 'full', obligations: value.obligations, context, processingOptions, grantPrefixes: remote ? authority.writer.slugPrefixes : null, onSwept, heldDeletions, settled: S, readIdentities: (slugs: string[]) => readLegacyIdentities(engine, sourceId, slugs, input.signal ? { signal: input.signal } : undefined) };
       await applyPassRound(engine, level, roundInput, applied);
       assertActive();
       if (!remote) value.obligations.deletes_withheld = applied.withheld?.set_hash ?? null;

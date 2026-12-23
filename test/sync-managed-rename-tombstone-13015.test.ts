@@ -2660,6 +2660,110 @@ for (const backend of testBackends()) {
       }
     }, { setup: setupRepo, ...open() }), 240_000);
 
+    test('r5 Pass 10 (outside-voice#1 / red-team#1): edited Git move into a legacy unfolded-slug holder (source_path NULL) obeys max_deletes=0 and does not reserve origin away from tombstone twin', () => managedBrain(async ({ engine, ctx, root }) => {
+      const storageCtx = withLocalStorage(ctx, root);
+      mkdirSync(join(root, 'notes'), { recursive: true });
+
+      const bodyWt = note('P10 WT Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nWorking-tree move targeting a legacy unfolded slug.');
+      const bodyCm = note('P10 CM Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nCommitted move targeting a legacy unfolded slug.');
+      const bodyTw = note('P10 Twin Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nExact bytes copied into a claimless tombstone alongside a legacy unfolded holder.');
+      writeFileSync(join(root, 'notes/p10-wt-src.md'), bodyWt);
+      writeFileSync(join(root, 'notes/p10-cm-src.md'), bodyCm);
+      writeFileSync(join(root, 'notes/p10-twin-src.md'), bodyTw);
+      writeFileSync(join(root, 'notes/p10-tomb.mdx'), note('Old P10 Tomb', 'Sync-deleted .mdx tombstone.'));
+      await commitAll(root, 'seed r5 pass 10 fixtures');
+      expect(await performManagedSync(engine, SYNC_OPTS)).toMatchObject({ status: 'first_sync', filesImported: 4 });
+
+      const wtSrc = (await pageRow(engine, 'notes/p10-wt-src'))!;
+      const cmSrc = (await pageRow(engine, 'notes/p10-cm-src'))!;
+      const twSrc = (await pageRow(engine, 'notes/p10-twin-src'))!;
+      await uploadAttachment(storageCtx, root, 'notes/p10-wt-src', 'p10-wt.txt', 'p10-wt att');
+      await uploadAttachment(storageCtx, root, 'notes/p10-cm-src', 'p10-cm.txt', 'p10-cm att');
+      await uploadAttachment(storageCtx, root, 'notes/p10-twin-src', 'p10-tw.txt', 'p10-tw att');
+
+      await gitAsync(root, 'rm', '-q', 'notes/p10-tomb.mdx');
+      await commitAll(root, 'sync-delete p10-tomb.mdx');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      // Seed three pre-fold legacy pages (source_path IS NULL, space in slug, distinct content) without database_only_reason.
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      try {
+        for (const [slug, title] of [
+          ['notes/p10 wt dest', 'Legacy WT Dest'],
+          ['notes/p10 old dest', 'Legacy CM Dest'],
+          ['notes/p10 twin dest', 'Legacy Twin Dest'],
+        ]) {
+          await engine.executeRaw(
+            `INSERT INTO pages(source_id, slug, type, title, compiled_truth, timeline, frontmatter, content_hash)
+             VALUES($1, $2, 'note', $3, $4, '', '{}'::jsonb, $5)`,
+            [SOURCE, slug, title, `Different legacy body for ${slug}`, `hash-${slug}`],
+          );
+        }
+      } finally {
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      }
+
+      // Case 10A (outside-voice#1): working-tree edited git mv into legacy unfolded-slug holder at max_deletes=0.
+      await gitAsync(root, 'mv', 'notes/p10-wt-src.md', 'notes/p10 wt dest.md');
+      writeFileSync(join(root, 'notes/p10 wt dest.md'), note('P10 WT Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nWorking-tree move targeting a legacy unfolded slug.\nEdited in WT.'));
+      await gitAsync(root, 'add', 'notes/p10 wt dest.md');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const res10A = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+        expect(res10A.deleted).toBe(0);
+        expect(res10A.deletes_withheld?.count).toBe(1);
+        expect((await pageRow(engine, 'notes/p10-wt-src'))?.id).toBe(wtSrc.id);
+        expect((await pageRow(engine, 'notes/p10-wt-src'))?.deleted_at).toBeNull();
+        const f10A = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['p10-wt.txt']);
+        expect(f10A.map(r => r.page_slug)).toEqual(['notes/p10-wt-src']);
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+      await gitAsync(root, 'reset', '--hard', 'HEAD');
+
+      // Case 10B (red-team#1): committed-mode edited git mv into legacy unfolded-slug holder at max_deletes=0.
+      await gitAsync(root, 'mv', 'notes/p10-cm-src.md', 'notes/p10 old dest.md');
+      writeFileSync(join(root, 'notes/p10 old dest.md'), note('P10 CM Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nCommitted move targeting a legacy unfolded slug.\nEdited and committed.'));
+      await commitAll(root, 'commit edited rename onto legacy unfolded slug');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const res10B = await performManagedSync(engine, SYNC_OPTS);
+        expect(res10B.deleted).toBe(0);
+        expect(res10B.deletes_withheld?.count).toBe(1);
+        expect((await pageRow(engine, 'notes/p10-cm-src'))?.id).toBe(cmSrc.id);
+        expect((await pageRow(engine, 'notes/p10-cm-src'))?.deleted_at).toBeNull();
+        const f10B = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['p10-cm.txt']);
+        expect(f10B.map(r => r.page_slug)).toEqual(['notes/p10-cm-src']);
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+      await gitAsync(root, 'rm', '-f', '-q', 'notes/p10 old dest.md');
+      writeFileSync(join(root, 'notes/p10-cm-src.md'), bodyCm);
+      await commitAll(root, 'restore p10-cm-src after 10B');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      // Case 10C: legacy unfolded-slug holder must NOT reserve origin away from unique claimless tombstone twin at max_deletes=0.
+      writeFileSync(join(root, 'notes/p10-tomb.md'), bodyTw);
+      await commitAll(root, 'commit claimless p10-tomb.md with exact bytes of p10-twin-src');
+      await gitAsync(root, 'mv', 'notes/p10-twin-src.md', 'notes/p10 twin dest.md');
+      writeFileSync(join(root, 'notes/p10 twin dest.md'), note('P10 Twin Src', 'Line 1.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nExact bytes copied into a claimless tombstone alongside a legacy unfolded holder.\nEdited in WT.'));
+      await gitAsync(root, 'add', 'notes/p10 twin dest.md');
+      await engine.setConfig('sync.max_deletes', '0');
+      try {
+        const res10C = await performManagedSync(engine, { ...SYNC_OPTS, workingTree: true });
+        expect(res10C.deleted).toBe(0);
+        expect(res10C.renamed).toBe(1);
+        expect(res10C.deletes_withheld).toBeUndefined();
+        expect((await pageRow(engine, 'notes/p10-tomb'))?.id).toBe(twSrc.id);
+        expect((await pageRow(engine, 'notes/p10-tomb'))?.source_path).toBe('notes/p10-tomb.md');
+        expect(await pageRow(engine, 'notes/p10-twin-src')).toBeNull();
+        const f10C = await engine.executeRaw<{ page_slug: string | null }>('SELECT page_slug FROM files WHERE filename=$1', ['p10-tw.txt']);
+        expect(f10C.map(r => r.page_slug)).toEqual(['notes/p10-tomb']);
+      } finally {
+        await engine.unsetConfig('sync.max_deletes');
+      }
+    }, { setup: setupRepo, ...open() }), 240_000);
+
     test('controls: ordinary tombstone revival without rename and live-to-live slug collision stay unchanged', () => managedBrain(async ({ engine, root }) => {
       mkdirSync(join(root, 'notes'), { recursive: true });
       writeFileSync(join(root, 'notes/revive-me.md'), note('Revive Me', 'Restored without any rename.'));
