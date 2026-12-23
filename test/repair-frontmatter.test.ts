@@ -1,6 +1,6 @@
 /**
  * #5988 Lane 3: `gbrain repair frontmatter`. One previewed, hash-bound repair
- * per file: safe quoting by default, interpretations only with
+ * per file: a change to a line a person wrote only with
  * --include-ambiguous, --only/--skip bound into the hash, needs_review never
  * written, and managed publication through `managed_file_repair` (exact
  * bytes, import, hold clear and Git effect in one coordinated write).
@@ -26,7 +26,7 @@ import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { confinedRepairTarget, submitManagedFileRepair } from '../src/core/persistence/file-repair.ts';
 import { resolveRepairScope, type RepairResult } from '../src/core/repair/core.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
-import type { FrontmatterPreviewDetails } from '../src/core/repair/frontmatter.ts';
+import { frontmatterRepair, type FrontmatterPreviewDetails } from '../src/core/repair/frontmatter.ts';
 import { runRepairCommand } from '../src/commands/repair.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -43,7 +43,7 @@ const env = { GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home, OPENAI_API_KEY:
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const commit = (root: string, message = 'content') => { git(root, 'add', '-A'); git(root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', message); return git(root, 'rev-parse', 'HEAD'); };
 const note = (title: string, body = 'A synthetic observation.') => `---\ntitle: ${title}\n---\n${body}\n`;
-/** Imports today only after quoting: the safe class. */
+/** Imports today only after quoting. */
 const QUOTABLE = '---\ntitle: Payments roundup\nauthor: alice-example (citing acme-example) (original: https://example.invalid/a)\n---\nA synthetic roundup.\n';
 /** Unquoted continuation lines: held as needs_interpretation, folded only under --include-ambiguous. */
 const folded = (n: number) => `---\ntitle: alice-example post ${n}\nsecond line of post ${n}\n---\nA synthetic post.\n`;
@@ -122,21 +122,22 @@ async function refusal(run: () => Promise<unknown>): Promise<OperationError> {
   throw new Error('expected a refusal');
 }
 
-test('safe preview quotes only, hashes its set, and the apply writes exactly the previewed bytes', () => each(async engine => {
-  const s = await managed(engine, { 'notes/roundup.md': QUOTABLE, 'notes/ok.md': note('Ok') });
+test('a quoting preview shows the line, hashes its set, and the apply writes exactly the previewed bytes', () => each(async engine => {
+  const s = await managed(engine, { 'notes/roundup.md': QUOTABLE, 'notes/ok.md': note('An ordinary note') });
   await s.sync();
   const before = await engine.getPage('notes/roundup', { sourceId: s.id });
   expect(before?.frontmatter.author).toBe('alice-example (citing acme-example) (original: https://example.invalid/a)');
-  const preview = await s.run();
+  expect(details(await s.run()).counts).toMatchObject({ safe: 0, interpretive_pending: 1 });
+  const preview = await s.run({ includeAmbiguous: true });
   expect(preview).toMatchObject({ mode: 'dry_run', affected: 1 });
-  expect(details(preview).counts).toMatchObject({ safe: 1, interpretive: 0, needs_review: 0 });
-  expect(details(preview).samples.safe!.diff).toContain('+author: "alice-example (citing acme-example) (original: https://example.invalid/a)"');
+  expect(details(preview).counts).toMatchObject({ safe: 0, interpretive: 1, needs_review: 0 });
+  expect(details(preview).samples.interpretive!.diff).toContain('+author: "alice-example (citing acme-example) (original: https://example.invalid/a)"');
   const hash = preview.apply_command.split('--expect ')[1]!.split(' ')[0]!;
-  expect(preview.apply_command).toBe(`gbrain repair frontmatter --source ${s.id} --apply --expect ${hash} --yes`);
-  expect((await s.run()).apply_command).toBe(preview.apply_command);
+  expect(preview.apply_command).toBe(`gbrain repair frontmatter --source ${s.id} --include-ambiguous --apply --expect ${hash} --yes`);
+  expect((await s.run({ includeAmbiguous: true })).apply_command).toBe(preview.apply_command);
   expect(s.read('notes/roundup.md')).toBe(QUOTABLE);
-  expect((await refusal(() => s.run({ apply: true, expect: 'f'.repeat(64) }))).code).toBe('preview_changed');
-  const applied = await s.run({ apply: true, expect: hash });
+  expect((await refusal(() => s.run({ apply: true, expect: 'f'.repeat(64), includeAmbiguous: true }))).code).toBe('preview_changed');
+  const applied = await s.run({ apply: true, expect: hash, includeAmbiguous: true });
   expect(applied).toMatchObject({ applied: 1, outcomes: { repaired: 1 } });
   const expected = QUOTABLE.replace('author: alice-example (citing acme-example) (original: https://example.invalid/a)',
     'author: "alice-example (citing acme-example) (original: https://example.invalid/a)"');
@@ -152,8 +153,10 @@ test('safe preview quotes only, hashes its set, and the apply writes exactly the
 }), 180_000);
 
 test('interpretations wait for --include-ambiguous (two-pass next_action), which changes the hash; --only approves one file and leaves the other held', () => each(async engine => {
-  const s = await managed(engine, { 'notes/a.md': folded(1), 'notes/b.md': folded(2), 'notes/roundup.md': QUOTABLE });
-  expect((await s.sync()).held_count).toBe(2);
+  const s = await managed(engine, { 'notes/a.md': folded(1), 'notes/b.md': folded(2), 'notes/fixed.md': folded(3) });
+  expect((await s.sync()).held_count).toBe(3);
+  // The author fixed this one: the repair only imports it, so no written line changes.
+  s.write('notes/fixed.md', note('Fixed by its author')); commit(s.root);
   const safe = await s.run();
   expect(details(safe).counts).toMatchObject({ safe: 1, interpretive: 0, interpretive_pending: 2 });
   const safeHash = safe.apply_command.split('--expect ')[1]!.split(' ')[0]!;
@@ -180,6 +183,34 @@ test('interpretations wait for --include-ambiguous (two-pass next_action), which
   expect(s.read('notes/b.md')).toBe(folded(2));
   expect((await s.holds()).map(hold => hold.path)).toEqual(['notes/b.md']);
   expect(await engine.getPage('notes/b', { sourceId: s.id })).toBeNull();
+}), 180_000);
+
+test('whatever its shape, a repair that would change a written line is shown, never called safe, and leaves the file and its page alone until the user agrees', () => each(async engine => {
+  const dup = 'status: one\nstatus: two';
+  const shapes: Array<[name: string, block: string, line: string]> = [
+    ['spacing', 'visibility:private', 'visibility:private'], ['no-colon', 'visibility private', 'visibility private'], ['readers', 'readable_by:[alice-example]', 'readable_by:[alice-example]'],
+    ['remark', 'visibility: private (me: only)', 'visibility: private (me: only)'], ['nested-quotes', 'visibility: "private "me" only"', 'visibility: "private "me" only"'],
+    ['typo', `visibility: privat\n${dup}`, 'status: one'], ['empty', `visibility:\n${dup}`, 'status: one'], ['comment', `# visibility: private\n${dup}`, 'status: one'],
+    ['gone', dup, 'status: one'], ['readers-gone', `visibility: world\n${dup}`, 'status: one'],
+  ];
+  const file = (block: string, body: string) => `---\ntitle: Plan\n${block}\n---\n${body}\n`;
+  const s = await managed(engine, Object.fromEntries(shapes.map(([name]) => [`notes/${name}.md`, file('visibility: private', 'First text.')])));
+  await s.sync();
+  for (const [name, block] of shapes) s.write(`notes/${name}.md`, file(block, 'Second text.'));
+  commit(s.root, 'edit');
+  expect((await s.sync()).held_count).toBe(shapes.length);
+  const preview = await s.run();
+  expect(preview.affected).toBe(0);
+  expect(details(preview).counts).toMatchObject({ safe: 0, interpretive: 0, interpretive_pending: shapes.length });
+  const text = frontmatterRepair.render!(preview.details!, { diff: false }).join('\n');
+  for (const [name, block, line] of shapes) {
+    const shown = details(preview).diffs.find(diff => diff.path === `notes/${name}.md`)!;
+    expect(shown).toMatchObject({ class: 'interpretive', selected: false });
+    expect(shown.diff.split('\n')).toContain(`-${line}`);
+    expect(text).toContain(shown.diff.split('\n').map(row => `    ${row}`).join('\n'));
+    expect(s.read(`notes/${name}.md`)).toBe(file(block, 'Second text.'));
+    expect(await engine.getPage(`notes/${name}`, { sourceId: s.id })).toMatchObject({ compiled_truth: 'First text.', frontmatter: { visibility: 'private' } });
+  }
 }), 180_000);
 
 test('a file edited after the preview is changed_since_preview and keeps its new bytes; needs_review files are listed with the manual fix and never written', () => each(async engine => {
@@ -259,7 +290,7 @@ test('a repaired file whose import would keep a database-only tag is needs_revie
 test('apply refuses while an unfinished managed sync cursor still names a selected file, and names the sync to finish', () => each(async engine => {
   const s = await managed(engine, { 'notes/roundup.md': QUOTABLE });
   await s.sync();
-  const preview = await s.run();
+  const preview = await s.run({ includeAmbiguous: true });
   const hash = preview.apply_command.split('--expect ')[1]!.split(' ')[0]!;
   const runId = randomUUID();
   await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-sync',$1,$2::text::jsonb)`,
@@ -267,7 +298,7 @@ test('apply refuses while an unfinished managed sync cursor still names a select
   await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-sync-manifest',$1,$2::text::jsonb)`,
     [runId, JSON.stringify([{ path: 'notes/roundup.md', sourcePath: 'notes/roundup.md', action: 'import', working: false }])]);
   try {
-    const error = await refusal(() => s.run({ apply: true, expect: hash }));
+    const error = await refusal(() => s.run({ apply: true, expect: hash, includeAmbiguous: true }));
     expect(error.code).toBe('sync_in_progress');
     expect(error.suggestion).toContain(`gbrain sync --source ${s.id} --no-pull`);
     expect(s.read('notes/roundup.md')).toBe(QUOTABLE);
@@ -385,7 +416,7 @@ test('legacy brain: the apply backs the file up, writes it, imports it, clears i
       observed_at: new Date().toISOString(), run_id: 'legacy-fixture', mode: 'legacy', meta: { reason: 'needs_interpretation', key: 'title', line: 2, recovery_version: 1 } });
     const s = fixture(engine, id, root, (path, content) => writeFileSync(join(root, path), content));
     const preview = await s.run({ includeAmbiguous: true });
-    expect(details(preview).counts).toMatchObject({ safe: 1, interpretive: 1 });
+    expect(details(preview).counts).toMatchObject({ safe: 0, interpretive: 2 });
     const hash = preview.apply_command.split('--expect ')[1]!.split(' ')[0]!;
     const applied = await s.run({ apply: true, expect: hash, includeAmbiguous: true });
     expect(applied.outcome_items!.find(o => o.detail?.path === 'notes/post.md')!.detail).toMatchObject({ written: true, hold_cleared: true });
@@ -403,20 +434,20 @@ test('legacy brain: the apply backs the file up, writes it, imports it, clears i
 test('the CLI apply asks for destructive consent: without --yes a non-interactive run exits 3 and writes nothing', () => each(async engine => {
   const s = await managed(engine, { 'notes/roundup.md': QUOTABLE });
   await s.sync();
-  const hash = (await s.run()).apply_command.split('--expect ')[1]!.split(' ')[0]!;
+  const hash = (await s.run({ includeAmbiguous: true })).apply_command.split('--expect ')[1]!.split(' ')[0]!;
   _resetCliExitVerdictForTests();
   let printed = '';
   const original = console.log, write = process.stdout.write;
   console.log = (...parts: unknown[]) => { printed += parts.map(String).join(' '); };
   process.stdout.write = ((chunk: string | Uint8Array) => { printed += String(chunk); return true; }) as typeof process.stdout.write;
-  try { await withEnv({ GBRAIN_INTERACTIVE: '0', CI: '1' }, () => runRepairCommand(engine, ['frontmatter', '--source', s.id, '--apply', '--expect', hash, '--json'])); }
+  try { await withEnv({ GBRAIN_INTERACTIVE: '0', CI: '1' }, () => runRepairCommand(engine, ['frontmatter', '--source', s.id, '--include-ambiguous', '--apply', '--expect', hash, '--json'])); }
   finally { console.log = original; process.stdout.write = write; }
   expect(currentExitCode()).toBe(3);
   expect(JSON.parse(printed)).toMatchObject({ code: 'confirmation_required', effects: ['destructive'] });
   expect(s.read('notes/roundup.md')).toBe(QUOTABLE);
   _resetCliExitVerdictForTests();
   console.log = () => {};
-  try { await runRepairCommand(engine, ['frontmatter', '--source', s.id, '--apply', '--expect', hash, '--yes', '--json']); } finally { console.log = original; }
+  try { await runRepairCommand(engine, ['frontmatter', '--source', s.id, '--include-ambiguous', '--apply', '--expect', hash, '--yes', '--json']); } finally { console.log = original; }
   expect(currentExitCode()).toBe(0);
   expect(s.read('notes/roundup.md')).toContain('author: "alice-example');
 }), 180_000);

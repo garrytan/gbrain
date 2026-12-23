@@ -393,7 +393,7 @@ export function autoFixFrontmatter(
     const expectedSlug = slugifyPath(opts.filePath);
     // Use the (possibly partially-fixed) working content to detect whether
     // the slug field is present and mismatched.
-    const re = /^slug:\s*(.+?)\s*$/m;
+    const re = /^slug:[ \t]*(\S.*?)\s*$/m;
     const m = working.match(re);
     // #3772: keep a normalization-equivalent slug (its slugified spelling IS
     // the path-derived slug) — export stamps these to preserve legacy page
@@ -512,6 +512,18 @@ export function repairRecoverableFrontmatter(
   }
 
   return { content: working, fixes };
+}
+
+/** Single-hunk unified diff of the changed line range. */
+export function lineDiff(path: string, before: string, after: string): string {
+  const a = before.split('\n'), b = after.split('\n');
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  const removed = a.slice(head, a.length - tail), added = b.slice(head, b.length - tail);
+  return [`--- a/${path}`, `+++ b/${path}`, `@@ -${head + 1},${removed.length} +${head + 1},${added.length} @@`,
+    ...removed.map(line => `-${line}`), ...added.map(line => `+${line}`)].join('\n');
 }
 
 // ---------------------------------------------------------------------------

@@ -3,7 +3,7 @@ import { assertManagedFilesystemWrite, managedFilesystemRootFor } from '../core/
  * gbrain frontmatter — Frontmatter validation, audit, and auto-repair.
  *
  * Subcommands:
- *   gbrain frontmatter validate <path>... [--json] [--importable] [--fix [--include-ambiguous]] [--dry-run]
+ *   gbrain frontmatter validate <path>... [--json] [--importable] [--fix [--include-ambiguous] [--yes]] [--dry-run]
  *   gbrain frontmatter validate --stdin|- [--path <source-relative path>] [--importable] [--json]
  *   gbrain frontmatter validate --staged [<path>...] [--importable] [--json]
  *     Validate one file, a directory, piped content, or staged git blobs.
@@ -34,6 +34,7 @@ import { OperationError, opError } from '../core/ops/contract.ts';
 import { shellQuote } from '../core/shell-quote.ts';
 import {
   autoFixFrontmatter,
+  lineDiff,
   repairRecoverableFrontmatter,
   createFrontmatterBackup,
   frontmatterScannableUnder,
@@ -104,7 +105,7 @@ function printHelp() {
   console.log(`gbrain frontmatter — frontmatter validation, audit, auto-repair, and generation
 
 Usage:
-  gbrain frontmatter validate <path>... [--json] [--importable] [--fix [--include-ambiguous]] [--dry-run]
+  gbrain frontmatter validate <path>... [--json] [--importable] [--fix [--include-ambiguous] [--yes]] [--dry-run]
   gbrain frontmatter validate --stdin [--path <source-relative path>] [--importable] [--json]
   gbrain frontmatter validate --staged [<path>...] [--importable] [--json]
   gbrain frontmatter generate <path> [--fix] [--dry-run] [--json] [--include-catch-all]
@@ -132,16 +133,18 @@ validate
                  is what the pre-commit hook runs.
   --fix          Auto-repair: NULL_BYTES, MISSING_CLOSE, NESTED_QUOTES,
                  SLUG_MISMATCH, and YAML gbrain reads by quoting (only the
-                 recovered lines change; line endings and BOM kept). Writes a
-                 backup under ~/.gbrain/backups/frontmatter/... first, then
+                 recovered lines change; line endings and BOM kept). Shows
+                 every line it would change and leaves the file alone;
+                 with --yes (you agree) it writes a backup under ~/.gbrain/backups/frontmatter/... first, then
                  re-validates: exit 1 when errors remain. In a git repo,
                  restage the fixed files afterwards (git add). On a managed
                  brain use gbrain repair frontmatter --source <id> instead.
+  --yes          With --fix: write the changes shown.
   --include-ambiguous
-                 With --fix: also apply interpretations (fold unquoted
+                 With --fix: also propose interpretations (fold unquoted
                  continuation lines into the value, keep the later of a
                  duplicated key, quote an unclosed [ or {, quote a #-leading
-                 title). Preview them with --dry-run first.
+                 title).
   --dry-run      Preview --fix without writing.
   --json         Emit a JSON envelope on stdout.
 
@@ -191,6 +194,8 @@ interface ValidateFlags {
   dryRun: boolean;
   importable: boolean;
   includeAmbiguous: boolean;
+  /** --fix writes only with the user's agreement (--yes); without it the changed lines are shown and the file stays as it is. */
+  yes: boolean;
   stdin: boolean;
   staged: boolean;
   /** --stdin only: the source-relative path the content would live at (enables the slug check). */
@@ -215,6 +220,8 @@ interface FileValidation {
   /** The strict check fails only on YAML gbrain reads by quoting. */
   importable_but_not_canonical?: boolean;
   fixesApplied?: AuditFix[];
+  /** --fix: the lines it changes, or would change with the user's agreement. */
+  diff?: string;
   backupPath?: string;
   /** --fix: what still fails once the fixes are applied (re-validated). */
   remaining_errors?: ValidationIssue[];
@@ -344,7 +351,7 @@ function usage(message: string): void {
 }
 
 async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
-  const flags: ValidateFlags = { json: false, fix: false, dryRun: false, importable: false, includeAmbiguous: false, stdin: false, staged: false };
+  const flags: ValidateFlags = { json: false, fix: false, dryRun: false, importable: false, includeAmbiguous: false, yes: false, stdin: false, staged: false };
   const targets: string[] = [];
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
@@ -354,6 +361,7 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
     else if (a === '--dry-run') flags.dryRun = true;
     else if (a === '--importable') flags.importable = true;
     else if (a === '--include-ambiguous') flags.includeAmbiguous = true;
+    else if (a === '--yes') flags.yes = true;
     else if (a === '--stdin' || a === '-') flags.stdin = true;
     else if (a === '--staged') flags.staged = true;
     else if (a === '--path') flags.path = rest[++i];
@@ -472,13 +480,14 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
           const auto = autoFixFrontmatter(content, { filePath: slugPath });
           const repaired = repairRecoverableFrontmatter(auto.content, { includeAmbiguous: flags.includeAmbiguous });
           result.fixesApplied = [...auto.fixes, ...repaired.fixes];
-          if (result.fixesApplied.length > 0 && !flags.dryRun) {
+          if (result.fixesApplied.length > 0) result.diff = lineDiff(rel, content, repaired.content);
+          if (result.fixesApplied.length > 0 && !flags.dryRun && flags.yes) {
             assertManagedFilesystemWrite(file);
             result.backupPath = createFrontmatterBackup(file, { sourcePath: resolved, runId: backupRunId });
             writeFileSync(file, repaired.content, 'utf8');
             if (inGit) fixedInGit.push(relative(brainRoot, file));
           }
-          const after = result.fixesApplied.length > 0 ? checkContent(repaired.content, slugPath, flags.importable) : check;
+          const after = result.fixesApplied.length > 0 && (flags.dryRun || flags.yes) ? checkContent(repaired.content, slugPath, flags.importable) : check;
           result.remaining_errors = after.errors;
           if (flags.importable) result.remaining_hold = after.hold;
           result.failed = after.failed;
@@ -492,6 +501,7 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
   const filesWithErrors = results.filter(r => r.errors.length > 0).length;
   const filesFixed = results.filter(r => (r.fixesApplied?.length ?? 0) > 0).length;
   const failed = results.filter(r => r.failed);
+  const needsAgreement = flags.fix && !flags.dryRun && !flags.yes && filesFixed > 0;
 
   if (flags.json) {
     console.log(JSON.stringify({
@@ -505,8 +515,9 @@ async function runValidate(rest: string[], io: FrontmatterIo): Promise<void> {
       files_with_errors: filesWithErrors,
       total_errors: totalErrors,
       files_failed: failed.length,
-      files_fixed: flags.fix ? filesFixed : undefined,
+      files_fixed: flags.fix ? (needsAgreement ? 0 : filesFixed) : undefined,
       dry_run: flags.dryRun || undefined,
+      files_needing_agreement: needsAgreement ? filesFixed : undefined,
       restage: fixedInGit.length > 0 ? fixedInGit : undefined,
       results,
     }, null, 2));
@@ -567,8 +578,9 @@ function printValidateReport(results: FileValidation[], ctx: {
       }
     }
     if (r.fixesApplied && r.fixesApplied.length > 0) {
-      const verb = flags.dryRun ? 'would fix' : 'fixed';
+      const verb = flags.dryRun || !flags.yes ? 'would fix' : 'fixed';
       for (const f of r.fixesApplied) console.log(`  ${verb}: ${f.description}`);
+      if (r.diff) console.log(r.diff.split('\n').map(line => `    ${line}`).join('\n'));
     }
     if (r.remaining_errors && r.failed) {
       for (const e of r.remaining_errors) console.log(`  still failing: [${e.code}]${e.line !== undefined ? `:${e.line}` : ''} ${e.message}`);
@@ -585,7 +597,10 @@ function printValidateReport(results: FileValidation[], ctx: {
         : `  the staged version of ${r.path} is broken; fix the file (gbrain frontmatter validate ${r.path} --fix), then git add ${r.path}`);
     }
   }
-  if (flags.fix && !flags.dryRun && ctx.filesFixed > 0) {
+  if (flags.fix && !flags.dryRun && !flags.yes && ctx.filesFixed > 0) {
+    console.log(`\nNothing was written: ${ctx.filesFixed} file(s) would change lines you wrote. If you agree with the changes shown, run the same command with --yes.`);
+  }
+  if (flags.fix && !flags.dryRun && flags.yes && ctx.filesFixed > 0) {
     console.log(`\nWrote centralized backups for ${ctx.filesFixed} file(s) under ~/.gbrain/backups/frontmatter/.`);
   }
   if (ctx.fixedInGit.length > 0) {
@@ -723,7 +738,7 @@ function printAuditHumanReport(report: AuditReport): void {
     }
   }
   if (report.total > 0) {
-    console.log(`\nFix with: gbrain frontmatter validate <source-path> --fix (on a managed brain: gbrain repair frontmatter --source <id>)`);
+    console.log(`\nPreview fixes with: gbrain frontmatter validate <source-path> --fix (on a managed brain: gbrain repair frontmatter --source <id>)`);
   }
 }
 

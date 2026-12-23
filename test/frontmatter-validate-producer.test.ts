@@ -166,10 +166,10 @@ describe('validate --staged', () => {
 describe('validate --fix', () => {
   const home = () => join(tmp, 'home');
 
-  test('the old invocation still fixes MISSING_CLOSE and exits 0 once clean', async () => {
+  test('an agreed --fix fixes MISSING_CLOSE and exits 0 once clean', async () => {
     const f = join(tmp, 'note.md');
     writeFileSync(f, '---\ntitle: fine\ntype: note\n# Heading\n\nbody\n');
-    const r = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix']));
+    const r = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix', '--yes']));
     expect(r.verdict).toBe(0);
     expect(readFileSync(f, 'utf8')).toContain('---\n\n# Heading');
   });
@@ -178,7 +178,7 @@ describe('validate --fix', () => {
     const f = join(tmp, 'note.md');
     const original = '\uFEFF---\r\ntitle: a: b\r\ntype: note\r\ntags: [x]\r\n---\r\n\r\nbody\r\n';
     writeFileSync(f, original);
-    const r = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix']));
+    const r = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix', '--yes']));
     expect(r.verdict).toBe(0);
     expect(r.out).toContain('fixed: Quoted the value of "title" at line 2');
     expect(readFileSync(f, 'utf8')).toBe(original.replace('title: a: b', 'title: "a: b"'));
@@ -188,14 +188,14 @@ describe('validate --fix', () => {
   test('an error the fix cannot repair exits 1 and leaves the file unchanged', async () => {
     const f = join(tmp, 'note.md');
     writeFileSync(f, FOLDED);
-    const r = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix']));
+    const r = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix', '--yes']));
     expect(r.verdict).toBe(1);
     expect(r.out).toContain('still failing: [YAML_PARSE]');
     expect(r.out).toContain('--fix --include-ambiguous --dry-run');
     expect(readFileSync(f, 'utf8')).toBe(FOLDED);
   });
 
-  test('interpretations apply only with --include-ambiguous (dry-run first, then write)', async () => {
+  test('interpretations apply only with --include-ambiguous (dry-run first, then write with --yes)', async () => {
     const f = join(tmp, 'note.md');
     writeFileSync(f, FOLDED);
     const preview = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix', '--include-ambiguous', '--dry-run']));
@@ -203,7 +203,7 @@ describe('validate --fix', () => {
     expect(preview.out).toContain('would fix: Folded the unquoted lines after "title" (line 2)');
     expect(readFileSync(f, 'utf8')).toBe(FOLDED);
 
-    const applied = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix', '--include-ambiguous']));
+    const applied = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix', '--include-ambiguous', '--yes']));
     expect(applied.verdict).toBe(0);
     expect(readFileSync(f, 'utf8')).toBe('---\ntitle: "first line of a post\\nsecond line of the post"\ntype: note\n---\n\nbody\n');
   });
@@ -212,11 +212,37 @@ describe('validate --fix', () => {
     const f = join(tmp, 'note.md');
     const page = '---\ntitle: #1 thing\ntype: note\n---\n\nbody\n';
     writeFileSync(f, page);
-    await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix']));
+    await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix', '--yes']));
     expect(readFileSync(f, 'utf8')).toBe(page);
-    const r = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix', '--include-ambiguous']));
+    const r = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix', '--include-ambiguous', '--yes']));
     expect(r.verdict).toBe(0);
     expect(readFileSync(f, 'utf8')).toBe('---\ntitle: "#1 thing"\ntype: note\n---\n\nbody\n');
+  });
+
+  test('without --yes every line it would change is shown and the file, whatever its shape, stays as it is', async () => {
+    const f = join(tmp, 'note.md');
+    const dup = 'status: one\nstatus: two';
+    for (const block of ['visibility:private', 'visibility private', 'readable_by:[alice-example]', 'visibility: private (me: only)', 'visibility: "private "me" only"',
+      `visibility: privat\n${dup}`, `visibility:\n${dup}`, `# visibility: private\n${dup}`, dup, 'author: a: b']) {
+      const page = `---\ntitle: Plan\n${block}\n---\n\nbody\n`;
+      writeFileSync(f, page);
+      const r = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix', '--include-ambiguous']));
+      expect(readFileSync(f, 'utf8')).toBe(page);
+      expect(r.verdict).toBe(1);
+      expect(r.out).toContain(`    -${block.split('\n')[block.endsWith(dup) ? block.split('\n').length - 2 : 0]}\n`);
+      expect(r.out).toContain('run the same command with --yes');
+      const json = JSON.parse((await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix', '--include-ambiguous', '--json']))).out);
+      expect(json).toMatchObject({ ok: false, files_fixed: 0, files_needing_agreement: 1 });
+      expect(readFileSync(f, 'utf8')).toBe(page);
+    }
+    expect(existsSync(join(home(), '.gbrain', 'backups'))).toBe(false);
+  });
+
+  test('an empty slug: line does not take the line after it', async () => {
+    const f = join(tmp, 'note.md');
+    writeFileSync(f, '---\ntitle: a: b\nslug:\nstatus: draft\n---\n\nbody\n');
+    await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix', '--yes']));
+    expect(readFileSync(f, 'utf8')).toBe('---\ntitle: "a: b"\nslug:\nstatus: draft\n---\n\nbody\n');
   });
 
   test('a fix inside a git repo prints the restage step', async () => {
@@ -225,7 +251,7 @@ describe('validate --fix', () => {
     execFileSync('git', ['init', '-q', dir]);
     const f = join(dir, 'note.md');
     writeFileSync(f, RECOVERABLE);
-    const r = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix']));
+    const r = await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix', '--yes']));
     expect(r.verdict).toBe(0);
     expect(r.out).toContain('restage them: git add -- note.md');
   });
@@ -238,7 +264,7 @@ describe('validate --fix', () => {
     writeFileSync(f, RECOVERABLE);
     let thrown: unknown;
     try {
-      await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix']));
+      await withEnv({ GBRAIN_HOME: home() }, () => runFm(['validate', f, '--fix', '--yes']));
     } catch (error) {
       thrown = error;
     }
