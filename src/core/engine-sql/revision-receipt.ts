@@ -563,7 +563,7 @@ export async function readConversationLedgersSql(engine: BrainEngine, sourceId: 
   const rows = await engine.executeRaw<{ key: string; value: string; archive: boolean }>(
     `SELECT key, value, starts_with(key, $2) AS archive FROM config
      WHERE (starts_with(key, 'connectors.') AND right(key, length($1)) = $1 AND value <> '')
-        OR (starts_with(key, $2) AND (value LIKE '%"held"%' OR value NOT LIKE '{%}'))`,
+        OR (starts_with(key, $2) AND (value LIKE '%"held"%' OR value LIKE '%"unsaved"%' OR value NOT LIKE '{"%}'))`,
     [failed, archive],
   );
   return {
@@ -589,6 +589,29 @@ export async function readConversationPagesSql(
   );
 }
 
+/**
+ * Writes whose text a page does not show although gbrain accepted it: one that is not published yet, and an import by a
+ * connector, a chat-history sync or the conversation archive that ended without being saved after its run had moved on, until a
+ * later import of the page is. Any other write that ended that way was answered to its caller.
+ */
+async function readUnsavedWritesSql(engine: BrainEngine, sourceId: string, sourceIncarnation: string): Promise<Array<{ slug: string; page_id: string | null; ended: boolean }>> {
+  return engine.executeRaw(
+    `SELECT DISTINCT r.slug, r.page_id::text AS page_id, r.state IN ('failed','conflict','cancelled') AS ended
+     FROM persistence_requests r
+     WHERE r.source_id = $1 AND r.source_incarnation = $2::uuid AND r.state <> 'committed'
+       AND (r.state NOT IN ('failed','conflict','cancelled')
+         OR (r.client_request_id LIKE 'transcript-%' AND NOT EXISTS (
+           SELECT 1 FROM persistence_requests n
+           WHERE n.source_id = r.source_id AND n.source_incarnation = r.source_incarnation AND n.slug = r.slug AND n.sequence > r.sequence
+             AND n.state = 'committed' AND n.client_request_id LIKE 'transcript-%'))
+         OR (r.operation = 'submit_job' AND r.intent->>'kind' = 'connector_v2_import' AND NOT EXISTS (
+           SELECT 1 FROM persistence_requests n
+           WHERE n.source_id = r.source_id AND n.source_incarnation = r.source_incarnation AND n.slug = r.slug AND n.sequence > r.sequence
+             AND n.state = 'committed' AND n.operation = 'submit_job' AND (n.intent IS NULL OR n.intent->>'kind' = 'connector_v2_import'))))`,
+    [sourceId, sourceIncarnation],
+  );
+}
+
 export async function readSourceHoldsSql(
   engine: BrainEngine,
   sourceId: string,
@@ -603,7 +626,7 @@ export async function readSourceHoldsSql(
             CASE WHEN h.page_id IS NULL THEN ARRAY(${trustedSql(holdReachCte('h'))} SELECT s FROM reach WHERE s <> '') END AS reached_slugs
      FROM write_gate_holds h
      WHERE h.source_id = ${sourceId} AND h.status = 'held'`);
-  const [syncHolds, gateHoldRows, unpublished] = await Promise.all([
+  const [syncHolds, gateHoldRows, unsavedWrites] = await Promise.all([
     engine.executeRaw<{ record: Record<string, unknown>; page_id: string | null }>(
       `SELECT completed_keys->0 AS record,
               COALESCE(completed_keys->0->>'page_id', completed_keys->0->'meta'->>'page_id') AS page_id
@@ -621,12 +644,7 @@ export async function readSourceHoldsSql(
       reached_ids: string[] | null;
       reached_slugs: string[] | null;
     }>(gateHolds.text, gateHolds.params),
-    engine.executeRaw<{ slug: string; page_id: string | null }>(
-      `SELECT DISTINCT slug, page_id::text AS page_id
-       FROM persistence_requests
-       WHERE source_id = $1 AND source_incarnation = $2::uuid AND state IN ('queued','running','recovering')`,
-      [sourceId, sourceIncarnation],
-    ),
+    readUnsavedWritesSql(engine, sourceId, sourceIncarnation),
   ]);
 
   for (const row of syncHolds) {
@@ -697,19 +715,18 @@ export async function readSourceHoldsSql(
     });
   }
 
-  // A write gbrain accepted and has not published: the page still shows the text from before it.
-  for (const { slug, page_id } of unpublished) {
+  for (const { slug, page_id, ended } of unsavedWrites) {
     const id = canonicalPageId(page_id);
     out.push({
       path: slug ? `${normalizeSlug(slug)}.md` : UNBOUND_HOLD_PATH,
       other_paths: [],
       slug: slug ? normalizeSlug(slug) : null,
       page_ids: id ? [id] : [],
-      match_name: 'always',
+      match_name: slug ? 'always' : 'never',
       reached_slugs: [],
       unidentified: page_id !== null && id === null,
       kind: 'held',
-      reason_code: 'write_not_published',
+      reason_code: ended ? 'import_not_saved' : 'write_not_published',
       recoverable: true,
     });
   }

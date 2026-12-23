@@ -57,7 +57,7 @@ async function readConversationHolds(engine: BrainEngine, sourceId: string): Pro
     const day = record(value);
     const [harness, hash, date] = key.split('.');
     if (!day || !harness || !hash || !date) return [hold('archive_state_unreadable', null)];
-    const held = day.held as { code?: unknown } | null | undefined;
+    const held = (day.held ?? day.unsaved) as { code?: unknown } | null | undefined;
     if (!held) continue;
     missing.push({
       code: typeof held.code === 'string' && held.code ? held.code : 'conversation_not_saved',
@@ -76,7 +76,7 @@ async function readConversationHolds(engine: BrainEngine, sourceId: string): Pro
     const own = [...(by.session.get(m.session ?? '') ?? []), ...(by.hash.get(m.hash ?? '') ?? []), ...(by.stem.get(m.stem ?? '') ?? [])];
     const reached = m.slug ? reach.get(m.slug) : undefined;
     const slugs = [...own.map((p) => p.slug), ...(reached?.slugs ?? [])];
-    return { ...hold(m.code, m.slug ?? slugs[0] ?? null, { slugs, page_ids: [...own.map((p) => p.page_id), ...(reached?.page_ids ?? [])] }), unidentified: false };
+    return { ...hold(m.code, m.slug ?? slugs[0] ?? null, { slugs, page_ids: [...own.map((p) => p.page_id), ...(reached?.page_ids ?? [])] }), unidentified: false, ...(m.slug || own.length ? {} : { match_name: 'never' }) };
   });
 }
 

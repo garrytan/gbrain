@@ -7,15 +7,17 @@ import { saveCredential } from '../src/core/connectors/credentials.ts';
 import { runConnectorSync } from '../src/core/connectors/sync.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { parseGitHubSourceConfig, runGitHubSync } from '../src/core/github-source.ts';
+import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { admitPageMutation, submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { drainProjections } from '../src/core/page-state/projections.ts';
 import { buildRevisionReceipt } from '../src/core/receipts/sql-adapter.ts';
 import { ARCHIVE_TIMEZONE_KEY, runTranscriptArchive, setArchiveEnabled, type ArchiveRunOpts } from '../src/core/transcripts/archive.ts';
-import { createConnectorFixture, githubConfig, issueFixture, json, options, settleConnectorWrites } from './helpers/connector-fixture.ts';
+import { createConnectorFixture, githubConfig, issueFixture, json, options, settleConnectorWrites, withPausedOwnerBudget } from './helpers/connector-fixture.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { conversation, staticReader } from './helpers/transcript-archive.ts';
+import { testWaitMs } from './helpers/wait-for.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const { engines, env, source, boundSource, setup, teardown } = createConnectorFixture();
@@ -109,8 +111,16 @@ for (const backend of testBackends()) for (const bound of [false, true]) {
 }
 
 const brainOn = (backend: string) => ({ databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined });
+/** Waits for everything a write starts, since a receipt is right to say `incomplete` until its links and facts are done too. */
 const settle = async (engine: BrainEngine) => {
-  await settleManagedGitEffects(engine);
+  const deadline = performance.now() + testWaitMs(60_000);
+  for (;;) {
+    await settleManagedGitEffects(engine);
+    const open = await engine.executeRaw<{ kind: string; state: string }>("SELECT kind, state FROM persistence_effects WHERE source_id = 'default' AND state <> 'committed'");
+    if (open.length === 0) break;
+    if (performance.now() > deadline) throw new Error(`effects still open after the wait: ${JSON.stringify(open)}`);
+    await Bun.sleep(50);
+  }
   await drainProjections(engine, {});
 };
 /** Changes the write journal as the writer does, which a statement of its own may not. */
@@ -118,6 +128,28 @@ const journal = (engine: BrainEngine, sql: string, params: unknown[]) => engine.
   await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol', '2', true)");
   await tx.executeRaw(sql, params);
 });
+/** Runs `during` while the writer is stopped before every write it takes on, then fails those writes. */
+const failAfterAnswer = async (engine: BrainEngine, during: () => Promise<void>) => {
+  let release!: () => void;
+  const stopped = new Promise<void>((resolve) => { release = resolve; });
+  installFaultHook(async (point) => {
+    if (point !== 'consumer:preparing') return;
+    await stopped;
+    throw new Error('synthetic failure after the answer');
+  });
+  try {
+    await during();
+    release();
+    const deadline = performance.now() + testWaitMs(60_000);
+    while ((await engine.executeRaw(`SELECT 1 FROM persistence_requests WHERE state IN ('queued','running','recovering') LIMIT 1`)).length) {
+      if (performance.now() > deadline) throw new Error('writes still open after the wait');
+      await Bun.sleep(50);
+    }
+  } finally {
+    release();
+    installFaultHook(undefined);
+  }
+};
 const slugsOf = async (engine: BrainEngine, like: string) => (await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE slug LIKE $1 ORDER BY slug', [like])).map((row) => row.slug);
 const T0 = 1_786_000_000;
 
@@ -126,8 +158,8 @@ for (const backend of testBackends()) for (const provider of ['chatgpt', 'claude
     managedBrain(async ({ engine, ctx }) => {
       saveCredential({ provider, strategy: 'browser-session', cookie: 'sessionKey=fixture', savedAt: new Date(0).toISOString() });
       const ids = ['c-1', 'c-2', 'c-never'];
-      let failing = false;
-      const at = (id: string) => T0 + (failing && id === 'c-1' ? 500 : 60);
+      const newer = new Set<string>(), failing = new Set(['c-never']);
+      const at = (id: string) => T0 + (newer.has(id) ? 500 : 60);
       const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
       const text = (id: string) => [`question ${id}`, `answer ${id}${at(id) === T0 + 60 ? '' : ' and a later one'}`];
       const chatgpt = (id: string) => ({
@@ -145,14 +177,14 @@ for (const backend of testBackends()) for (const provider of ['chatgpt', 'claude
         const { pathname, searchParams } = new URL(url);
         const first = Number(searchParams.get('offset') ?? 0) === 0;
         const id = /\/(?:conversation|chat_conversations)\/([^/]+)$/.exec(pathname)?.[1];
-        if (id) return id === 'c-never' || (failing && id === 'c-1') ? json({ detail: 'gone' }, 404) : json(provider === 'chatgpt' ? chatgpt(id) : claude(id));
+        if (id) return failing.has(id) ? json({ detail: 'gone' }, 404) : json(provider === 'chatgpt' ? chatgpt(id) : claude(id));
         if (pathname.endsWith('/conversations')) return json({ items: first ? ids.map((n) => ({ id: n, title: `Title ${n}`, create_time: T0, update_time: at(n) })) : [], total: ids.length, offset: 0, limit: 28 });
         if (pathname.endsWith('/chat_conversations')) return json(first ? ids.map((n) => ({ uuid: n, name: `Title ${n}`, created_at: iso(T0), updated_at: iso(at(n)) })) : []);
         return json([{ uuid: 'org-example', name: 'Example', capabilities: ['chat'] }]);
       };
-      const run = async (full = false) => {
-        const result = await runConnectorSync(engine, { provider, sourceId: 'default', full, context: ctx, deps: { fetchImpl: fetchImpl as never, sleep: async () => {}, now: () => (T0 + 1000) * 1000 } });
-        await settle(engine);
+      const run = async (writeWaitMs?: number) => {
+        const result = await runConnectorSync(engine, { provider, sourceId: 'default', context: { ...ctx, writeWaitMs }, deps: { fetchImpl: fetchImpl as never, sleep: async () => {}, now: () => (T0 + 1000) * 1000 } });
+        if (writeWaitMs === undefined) await settle(engine);
         return result;
       };
       await run();
@@ -161,17 +193,35 @@ for (const backend of testBackends()) for (const provider of ['chatgpt', 'claude
       const passes = (path: string) => ({ verdict: 'pass', paths: [[path, 'indexed', null]], holds: [] });
       // A conversation that was never saved has no page, so it says nothing about the pages of the others.
       expect(await receipt(engine, 'default', [one!])).toEqual(passes(one!) as never);
-      failing = true;
+      newer.add('c-1');
+      failing.add('c-1');
       for (let failures = 1; failures <= 4; failures++) {
         expect((await run()).unresolved).toBe(2);
         for (const path of [one!, `${one}.md`]) expect(await receipt(engine, 'default', [path])).toEqual(held(path) as never);
       }
       expect(await receipt(engine, 'default', [two!])).toEqual(passes(two!) as never);
+      // Nor does it hold a page that happens to have the name the receipt gives such a hold.
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: 'unbound-hold', content: '---\ntype: note\ntitle: Unbound\n---\n\nSaved text.\n', request_id: randomUUID() }, waitMs: 30_000 });
+      await settle(engine);
+      expect(await receipt(engine, 'default', ['unbound-hold'])).toEqual(passes('unbound-hold') as never);
       expect((await receipt(engine, 'default')).holds.sort()).toEqual([[`${one}.md`, 'conversation_not_saved'], ['unbound-hold', 'conversation_not_saved']]);
       await engine.setConfig(`connectors.${provider}.source.default.failed`, '{"c-1":');
       expect(await receipt(engine, 'default', [two!])).toMatchObject({ verdict: 'incomplete', holds: [['unbound-hold', 'connector_state_unreadable']] });
       await engine.setConfig(`connectors.${provider}.source.default.failed`, '{}');
+      failing.delete('c-1');
+      await run();
       expect(await receipt(engine, 'default', [one!])).toEqual(passes(one!) as never);
+      // The sync is told that the write is accepted, so it records no failure when the write ends without being saved.
+      newer.add('c-2');
+      await failAfterAnswer(engine, async () => {
+        expect((await run(200)).pending).toEqual(['c-2']);
+        expect(await receipt(engine, 'default', [two!])).toMatchObject({ verdict: 'incomplete', holds: [[two, 'write_not_published']] });
+      });
+      expect(Object.keys(JSON.parse((await engine.getConfig(`connectors.${provider}.source.default.failed`))!))).toEqual(['c-never']);
+      expect(await receipt(engine, 'default', [two!])).toEqual({ verdict: 'incomplete', paths: [[two, 'held', 'import_not_saved']], holds: [[two, 'import_not_saved']] } as never);
+      expect(await receipt(engine, 'default', [one!])).toEqual(passes(one!) as never);
+      expect((await run()).pending).toEqual([]);
+      expect(await receipt(engine, 'default', [two!])).toEqual(passes(two!) as never);
     }, brainOn(backend)), 180_000);
 }
 
@@ -180,15 +230,15 @@ for (const backend of testBackends()) {
     managedBrain(async ({ engine, ctx }) => {
       await engine.setConfig(ARCHIVE_TIMEZONE_KEY, 'UTC');
       await setArchiveEnabled(engine, true);
-      let later = false;
+      let later = 0;
       const talk = (key: string) => conversation('codex', key, [
         ['user', '2026-10-01T10:00:00.000Z', `question ${key}`],
         ['assistant', '2026-10-01T10:01:00.000Z', `answer ${key}`],
-        ...(later && key === 'rollout-one' ? [['user', '2026-10-01T11:00:00.000Z', 'a later question'] as ['user', string, string]] : []),
+        ...(key === 'rollout-one' ? Array.from({ length: later }, (_, i) => ['user', `2026-10-01T1${i + 1}:00:00.000Z`, `later question ${i}`] as ['user', string, string]) : []),
       ]);
-      const run = async (redact?: ArchiveRunOpts['redact']) => {
-        const result = await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-10-01', to: '2026-10-02', sourceId: 'default', readers: [staticReader('codex', () => ['rollout-one', 'rollout-two'].map(talk))], context: ctx, now: new Date('2026-10-10T00:00:00Z'), ...(redact ? { redact } : {}) });
-        await settle(engine);
+      const run = async (redact?: ArchiveRunOpts['redact'], writeWaitMs?: number) => {
+        const result = await runTranscriptArchive(engine, { mode: 'backfill', from: '2026-10-01', to: '2026-10-02', sourceId: 'default', readers: [staticReader('codex', () => ['rollout-one', 'rollout-two'].map(talk))], context: { ...ctx, writeWaitMs }, now: new Date('2026-10-10T00:00:00Z'), ...(redact ? { redact } : {}) });
+        if (writeWaitMs === undefined) await settle(engine);
         return result;
       };
       expect((await run()).errors).toEqual([]);
@@ -196,14 +246,36 @@ for (const backend of testBackends()) {
       const [one, two] = ['rollout-one', 'rollout-two'].map((key) => pages.find((page) => page.body.includes(`question ${key}`))!.slug);
       const passes = (path: string) => ({ verdict: 'pass', paths: [[path, 'indexed', null]], holds: [] });
       expect(await receipt(engine, 'default', [one!])).toEqual(passes(one!) as never);
-      later = true;
+      later = 1;
       expect((await run(() => { throw new Error('synthetic'); })).held).toBe(1);
       expect(await receipt(engine, 'default', [one!])).toEqual({ verdict: 'incomplete', paths: [[one!, 'held', 'archive_redaction_failed']], holds: [[one!, 'archive_redaction_failed']] } as never);
       expect(await receipt(engine, 'default', [two!])).toEqual(passes(two!) as never);
       expect((await run()).written).toBe(1);
       expect(await receipt(engine, 'default', [one!])).toEqual(passes(one!) as never);
-      await engine.setConfig('transcripts.archive.ledger.default.codex.0123456789abcdef.2026-10-01', '{"held":');
-      expect(await receipt(engine, 'default', [two!])).toMatchObject({ verdict: 'incomplete', holds: [['unbound-hold', 'archive_state_unreadable']] });
+      // The run is told that the write is accepted, so its ledger never hears that it ended without being saved.
+      later = 2;
+      await failAfterAnswer(engine, async () => {
+        expect(await run(undefined, 200)).toMatchObject({ accepted: 1, errors: [] });
+        expect(await receipt(engine, 'default', [one!])).toMatchObject({ verdict: 'incomplete', holds: [[one, 'write_not_published']] });
+      });
+      expect(await receipt(engine, 'default', [one!])).toEqual({ verdict: 'incomplete', paths: [[one, 'held', 'import_not_saved']], holds: [[one, 'import_not_saved']] } as never);
+      expect(await receipt(engine, 'default', [two!])).toEqual(passes(two!) as never);
+      expect((await run()).written).toBe(1);
+      expect(await receipt(engine, 'default', [one!])).toEqual(passes(one!) as never);
+      // A write that fails before the run ends is recorded in the ledger, with or without a write request.
+      later = 3;
+      installFaultHook((point) => { if (point === 'consumer:preparing') throw new Error('synthetic'); });
+      const failed = await run().finally(() => installFaultHook(undefined));
+      expect(failed.days.filter((day) => day.status === 'error')).toHaveLength(1);
+      await journal(engine, "DELETE FROM persistence_requests WHERE source_id = $1 AND state = 'failed'", ['default']);
+      const { code } = failed.days.find((day) => day.status === 'error')!;
+      expect(await receipt(engine, 'default', [one!])).toEqual({ verdict: 'incomplete', paths: [[one, 'held', code]], holds: [[one, code]] } as never);
+      expect((await run()).written).toBe(1);
+      expect(await receipt(engine, 'default', [one!])).toEqual(passes(one!) as never);
+      for (const unreadable of ['{"held":', '{bad}', '[]']) {
+        await engine.setConfig('transcripts.archive.ledger.default.codex.0123456789abcdef.2026-10-01', unreadable);
+        expect(await receipt(engine, 'default', [two!])).toMatchObject({ verdict: 'incomplete', holds: [['unbound-hold', 'archive_state_unreadable']] });
+      }
     }, brainOn(backend)), 180_000);
 
   test(`[${backend}] a page with a write that was accepted and is not published yet never passes`, () =>
@@ -225,13 +297,13 @@ for (const backend of testBackends()) {
       await disposePersistenceConsumer(engine);
       // The second row names the page by its id under the slug it had before.
       for (const [slug, page] of [['notes/alice-example', null], ['notes/old-name', id]] as const) {
-        await journal(engine,
-          `INSERT INTO persistence_requests (id, principal_kind, principal_id, request_id, operation, source_id, source_incarnation, page_id, slug, digest, authority, state, intent_bytes, terminal_reservation)
-           VALUES ($1::uuid, 'local_cli', 'owner', $1::uuid, 'put_page', 'default', $2::uuid, $3, $4, 'digest', '{"version":1}'::jsonb, 'queued', 10, 0)`,
-          [row, incarnation, page, slug],
-        );
-        for (const state of ['queued', 'running', 'recovering']) {
-          await journal(engine, 'UPDATE persistence_requests SET state = $2 WHERE id = $1::uuid', [row, state]);
+        for (const state of ['deferred', 'queued', 'running', 'recovering']) {
+          await journal(engine, 'DELETE FROM persistence_requests WHERE id = $1::uuid', [row]);
+          await journal(engine,
+            `INSERT INTO persistence_requests (id, principal_kind, principal_id, request_id, operation, source_id, source_incarnation, page_id, slug, digest, authority, state, intent_bytes, terminal_reservation)
+             VALUES ($1::uuid, 'local_cli', 'owner', $1::uuid, 'put_page', 'default', $2::uuid, $3, $4, 'digest', '{"version":1}'::jsonb, $5, 10, 0)`,
+            [row, incarnation, page, slug, state],
+          );
           for (const path of ['notes/alice-example', 'notes/alice-example.md']) {
             expect(await receipt(engine, 'default', [path])).toEqual({ verdict: 'incomplete', paths: [[path, 'held', 'write_not_published']], holds: [[path, 'write_not_published']] } as never);
           }
@@ -241,4 +313,39 @@ for (const backend of testBackends()) {
         expect(await receipt(engine, 'default', ['notes/alice-example'])).toEqual(passes('notes/alice-example') as never);
       }
     }, brainOn(backend)), 180_000);
+}
+
+for (const backend of testBackends()) {
+  test(`[${backend}] a page whose connector write failed after its sync had moved on never passes until it is saved`, () =>
+    withEnv(env, async () => {
+      const engine = engines.find((e) => e.kind === backend)!;
+      const config = { ...githubConfig, federated: false };
+      const f = await boundSource(engine, config);
+      let changed = false;
+      const item = (number: number) => ({ ...issueFixture, number, title: `Issue ${number}`, ...(changed && number === 1 ? { body: 'Changed upstream.', updated_at: '2026-02-02T00:00:00Z' } : {}) });
+      const fetchImpl = async (url: string) => {
+        const { pathname } = new URL(url);
+        if (pathname.endsWith('/issues')) return json([item(1), item(2)]);
+        if (pathname.endsWith('/pulls') || pathname.endsWith('/comments')) return json([]);
+        const number = Number(/\/issues\/(\d+)$/.exec(pathname)?.[1]);
+        if (number) return json(item(number));
+        return json({ full_name: 'acme-example/app', private: true, default_branch: 'main' });
+      };
+      const run = () => runGitHubSync(engine, f.id, parseGitHubSourceConfig(config, f.dir), options, fetchImpl as never);
+      const passes = (n: number) => ({ verdict: 'pass', paths: [[issue(n), 'indexed', null]], holds: [] });
+      await run();
+      await settleConnectorWrites(engine, f.id);
+      await drainProjections(engine, {});
+      expect(await receipt(engine, f.id, [issue(1)])).toEqual(passes(1) as never);
+      changed = true;
+      await failAfterAnswer(engine, async () => {
+        await withPausedOwnerBudget(run).catch(() => undefined);
+        expect(await receipt(engine, f.id, [issue(1)])).toMatchObject({ verdict: 'incomplete', holds: [[issue(1), 'write_not_published']] });
+      });
+      expect(await receipt(engine, f.id, [issue(1)])).toEqual({ verdict: 'incomplete', paths: [[issue(1), 'held', 'import_not_saved']], holds: [[issue(1), 'import_not_saved']] } as never);
+      expect(await receipt(engine, f.id, [issue(2)])).toEqual(passes(2) as never);
+      await run();
+      await drainProjections(engine, {});
+      expect(await receipt(engine, f.id, [issue(1)])).toEqual(passes(1) as never);
+    }), 180_000);
 }
