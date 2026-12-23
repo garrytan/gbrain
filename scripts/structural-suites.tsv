@@ -396,7 +396,7 @@ test/scripts/classify-tests.test.ts	classify-tests detectors	23	bun-file,doctor-
 test/scripts/classify-tests.test.ts	structural-suites manifest	1	readFileSync
 test/scripts/convergence-split.test.ts	managed-sync convergence cells (GST-4289)	3	readFileSync
 test/scripts/coverage-diff-gate.test.ts	exemptions	3	readFileSync
-test/scripts/data-safety-native-workflow.test.ts	data-safety native CI coverage	23	readFileSync
+test/scripts/data-safety-native-workflow.test.ts	data-safety native CI coverage	24	readFileSync
 test/scripts/e2e-backend-matrix.test.ts	scripts/e2e-backend-matrix.txt	3	readFileSync
 test/scripts/e2e-live-key-only.test.ts	shared live-key E2E exclusion list	4	readFileSync
 test/scripts/e2e-matrix.test.ts	frozen E2E matrix	9	readFileSync
@@ -416,7 +416,7 @@ test/scripts/gh-issue-agent-filed.test.ts	agent-filed label	2	readFileSync
 test/scripts/harness-check-workflow.test.ts	harness-check workflow public base-image cache safety invariants	4	readFileSync
 test/scripts/heavy-door-workflow.test.ts	heavy door supply chain and coverage gates	8	readFileSync
 test/scripts/macos-runner-events.test.ts	scripts/ci-macos-scope.sh	6	readFileSync
-test/scripts/macos-runner-events.test.ts	the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (GST-4399)	6	readFileSync
+test/scripts/macos-runner-events.test.ts	the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (GST-4399)	7	readFileSync
 test/scripts/macos-validation-dispatch-scope.test.ts	macos-validation.yml: the dispatch gate step	4	exec-scan
 test/scripts/macos-validation-dispatch-scope.test.ts	macos-validation.yml: which events start the macOS jobs	4	exec-scan,readFileSync
 test/scripts/native-lock-prebuilds.test.ts	native lock distribution integrity	2	readFileSync
