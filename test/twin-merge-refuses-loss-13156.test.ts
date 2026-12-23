@@ -114,28 +114,41 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
     expect(twin).toEqual({ deleted_at: null, source_path: t.origin });
   });
 
-  for (const restored of [false, true]) test(`a file imported over the hidden copy${restored ? ' after its restore' : ''} and undone: the copy is a merged page again, so the automatic purge keeps its versions`, async () => {
+  for (const [restored, older] of [[false, false], [true, false], [false, true], [true, true]] as const) test(`a file imported over the hidden copy${restored ? ' after its restore' : ''}${older ? ' that an older version merged, then renamed,' : ''} and undone: the copy is a merged page again, so the automatic purge keeps its versions`, async () => {
     const t = await trio();
     await run("INSERT INTO page_versions (page_id,compiled_truth) VALUES ($1,'An older text only the copy had.')", [t.twin.page_id]);
     await merge(t);
     const ctx = { engine, sourceId, remote: true, transport: 'http', dryRun: false, config: { engine: engine.kind, embedding_disabled: true }, takesHoldersAllowList: ['world'], logger: { info() {}, warn() {}, error() {} } } as never;
-    const call = (operation: string, more: Record<string, unknown>) => operationsByName[operation]!.handler(ctx, { slug: t.twin.slug, source_id: sourceId, request_id: randomUUID(), ...more });
+    let slug = t.twin.slug;
+    const call = (operation: string, more: Record<string, unknown>, by = ctx) => operationsByName[operation]!.handler(by, { slug, source_id: sourceId, request_id: randomUUID(), ...more });
+    if (older) {
+      await run("DELETE FROM op_checkpoints WHERE op='sync-delete-tombstone' AND fingerprint=$1", [String(t.twin.page_id)]);
+      await run("UPDATE pages SET content_hash=regexp_replace(content_hash, '^merged:[0-9]+:', '') WHERE id=$1", [t.twin.page_id]);
+    }
     if (restored) await call('restore_page', { force: true });
     const file = join(mkdtempSync(join(tmpdir(), 'gbrain-twin-import-')), 'copy.md');
     writeFileSync(file, `---\ntype: note\ntitle: ${t.twin.slug}\n---\n\nText from a file.\n`);
     expect((await importFile(engine, file, `${t.twin.slug}.md`, { sourceId, noEmbed: true })).status).toBe('imported');
+    if (older) {
+      expect(await renamePageOntoSlug(engine, { sourceId, oldSlug: slug, newSlug: `${slug}-renamed`, to: `${slug}-renamed.md` })).toBe('renamed');
+      slug = `${slug}-renamed`;
+    }
     // Restored for more than a week: the checkpoint cleanup leaves the record.
     await run("UPDATE op_checkpoints SET updated_at=now()-interval '30 days' WHERE op='sync-delete-tombstone' AND fingerprint=$1", [String(t.twin.page_id)]);
     await run('DELETE FROM slug_aliases WHERE source_id=$1 AND alias_slug=$2', [sourceId, t.twin.slug]);
     await purgeStaleCheckpoints(engine);
     const [hidden] = await engine.executeRaw<{ id: number }>('SELECT id FROM page_versions WHERE page_id=$1 AND is_deleted ORDER BY id DESC LIMIT 1', [t.twin.page_id]);
-    await call('revert_version', { version_id: Number(hidden!.id), expected_revision: (await engine.readPageSnapshot(t.twin.slug, { sourceId, includeDeleted: true }))!.revision });
+    await call('revert_version', { version_id: Number(hidden!.id), expected_revision: (await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }))!.revision });
     expect((await readMergedTwinIds(engine, [t.twin.page_id])).has(t.twin.page_id)).toBe(true);
     await purgeDeletedPagesCoordinated(engine, 0, { automatic: true, allowBulkPurge: true });
     expect((await engine.executeRaw<{ body: string }>('SELECT compiled_truth AS body FROM page_versions WHERE page_id=$1', [t.twin.page_id])).map(v => v.body)).toContain('An older text only the copy had.');
+    // Its text is the kept page's text, so an owner's purge of the copy waits for the kept page's.
+    const purge = await call('delete_page', { purge: true, expected_revision: (await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }))!.revision }, { ...(ctx as object), remote: false, transport: 'cli' } as never)
+      .then(() => 'purged', error => (error as Error).message);
+    expect(purge).toContain('purge the page it was merged into first');
     // Once nothing but a person's own delete hides it, it expires as usual.
     await call('restore_page', { force: true });
-    await write(tx => tx.softDeletePage(t.twin.slug, { sourceId }));
+    await write(tx => tx.softDeletePage(slug, { sourceId }));
     expect((await readMergedTwinIds(engine, [t.twin.page_id])).size).toBe(0);
   });
 
