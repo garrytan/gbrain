@@ -9,7 +9,7 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { SyncOpts } from '../src/commands/sync.ts';
@@ -17,8 +17,10 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { prepareRemoteJob, withSubmissionAuthority } from '../src/core/minions/submission-authority.ts';
 import { hashWorkingLevel, parseWorkingStatCache, readIndexLevel, readTreeLevel, workingChanged } from '../src/core/persistence/sync-git-stream.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
-import { managedBrain } from './helpers/managed-brain.ts';
+import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args],
@@ -26,6 +28,8 @@ const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root
 const commit = (root: string, message: string) => { git(root, 'add', '-A', '--sparse'); git(root, 'commit', '-qm', message); };
 const write = (root: string, path: string, body: string) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), `---\ntype: concept\ntitle: ${path}\n---\n\n${body}\n`); };
 const OPTS = { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true } as SyncOpts;
+const WORKING_TREE = { ...OPTS, workingTree: true } as SyncOpts;
+const LONG = Array.from({ length: 12 }, (_, i) => `Line ${i} of a longer note.`).join('\n');
 const setup = ({ root }: { root: string }) => {
   git(root, 'init', '-q', '-b', 'main');
   for (const path of ['notes/a.md', 'notes/b.md', 'far/c.md', 'far/d.md']) write(root, path, `The body of ${path}.`);
@@ -116,6 +120,91 @@ for (const backend of testBackends()) describe(`[${backend}] a working-tree sync
     await performManagedSync(engine, OPTS);
     expect(await live(engine)).toEqual(['far/d', 'far/moved', 'notes/a', 'notes/b']);
     expect(await idOf(engine, 'far/moved')).toBe(id!);
+  }, { databaseUrl, setup }), 240_000);
+
+  test('a renamed file that is on disk moves its page although the index marks it skip-worktree', () => managedBrain(async ({ engine, root }) => {
+    await performManagedSync(engine, OPTS);
+    const id = await idOf(engine, 'notes/a');
+    git(root, 'mv', 'notes/a.md', 'notes/moved.md');
+    git(root, 'update-index', '--skip-worktree', 'notes/moved.md');
+    expect(existsSync(join(root, 'notes/moved.md'))).toBe(true);
+    for (const step of ['uncommitted', 'committed']) {
+      if (step === 'committed') git(root, 'commit', '-qm', 'rename');
+      await performManagedSync(engine, WORKING_TREE);
+      expect({ step, live: await live(engine), id: await idOf(engine, 'notes/moved') }).toEqual({ step, live: ['far/c', 'far/d', 'notes/b', 'notes/moved'], id: id! });
+    }
+  }, { databaseUrl, setup }), 240_000);
+
+  for (const synced of [true, false]) test(`a staged edit ${synced ? 'a sync already imported' : 'no sync has seen'}, then a rename off the disk: the page is never deleted`, () => managedBrain(async ({ engine, root }) => {
+    write(root, 'notes/a.md', LONG);
+    commit(root, 'long note');
+    await performManagedSync(engine, OPTS);
+    const id = await idOf(engine, 'notes/a');
+    write(root, 'notes/a.md', synced ? 'Rewritten from the first line to the last.' : `${LONG}\nOne more line.`);
+    git(root, 'add', 'notes/a.md');
+    if (synced) await performManagedSync(engine, WORKING_TREE);
+    git(root, 'mv', 'notes/a.md', 'notes/moved.md');
+    git(root, 'update-index', '--skip-worktree', 'notes/moved.md');
+    rmSync(join(root, 'notes/moved.md'));
+    await performManagedSync(engine, WORKING_TREE);
+    expect(await live(engine)).toEqual(ALL);
+    git(root, 'commit', '-qm', 'rename');
+    await performManagedSync(engine, WORKING_TREE);
+    // A commit with an edit no sync has seen is held (the disk has no copy to compare it with); the page waits under its old path.
+    const slug = synced ? 'notes/moved' : 'notes/a';
+    expect(await live(engine)).toEqual(['far/c', 'far/d', 'notes/b', slug].sort());
+    expect(await idOf(engine, slug)).toBe(id!);
+    expect(((await readGitSourceHolds(engine, { sourceIds: ['default'] }))[0]?.holds ?? []).map(hold => [hold.path, hold.code])).toEqual(synced ? [] : [['notes/moved.md', 'worktree_dirty']]);
+  }, { databaseUrl, setup }), 240_000);
+
+  test('of two files with the same bytes, one moved off the disk and one removed, only the removed one loses its page', () => managedBrain(async ({ engine, root }) => {
+    write(root, 'far/twin.md', 'Twins.');
+    copyFileSync(join(root, 'far/twin.md'), join(root, 'far/other.md'));
+    commit(root, 'twins');
+    await performManagedSync(engine, OPTS);
+    const id = await idOf(engine, 'far/twin');
+    hideFar(root);
+    git(root, 'mv', '--sparse', 'far/twin.md', 'far/kept/twin.md');
+    git(root, 'rm', '-q', '--sparse', 'far/other.md');
+    await performManagedSync(engine, WORKING_TREE);
+    expect(await live(engine)).toEqual(['far/c', 'far/d', 'far/twin', 'notes/a', 'notes/b']);
+    git(root, 'commit', '-qm', 'move and remove');
+    await performManagedSync(engine, WORKING_TREE);
+    expect(await live(engine)).toEqual(['far/c', 'far/d', 'far/kept/twin', 'notes/a', 'notes/b']);
+    expect(await idOf(engine, 'far/kept/twin')).toBe(id!);
+  }, { databaseUrl, setup }), 240_000);
+
+  test('a hidden symlink or submodule is never read as a note, and a page whose file became one keeps its text', () => managedBrain(async ({ engine, root }) => {
+    await performManagedSync(engine, OPTS);
+    hideFar(root);
+    const target = execFileSync('git', ['-C', root, 'hash-object', '-w', '--stdin'], { input: '../notes/a.md', encoding: 'utf8' }).trim();
+    git(root, 'update-index', '--add', '--cacheinfo', `120000,${target},far/link.md`, '--cacheinfo', `160000,${git(root, 'rev-parse', 'HEAD')},far/module.md`, '--cacheinfo', `120000,${target},far/c.md`);
+    git(root, 'update-index', '--skip-worktree', 'far/link.md', 'far/module.md', 'far/c.md');
+    git(root, 'commit', '-qm', 'links');
+    for (const full of [false, true]) {
+      expect((await performManagedSync(engine, { ...WORKING_TREE, full })).status).not.toBe('blocked_by_failures');
+      expect(await live(engine)).toEqual(ALL);
+      expect(await body(engine, 'far/c')).toContain('The body of far/c.md.');
+    }
+  }, { databaseUrl, setup }), 240_000);
+
+  test('a page deleted in GBrain is asked about again whenever its hidden file changes', () => managedBrain(async ({ engine, ctx, root }) => {
+    await performManagedSync(engine, OPTS);
+    hideFar(root);
+    await engine.setConfig('sync.write_through', 'false');
+    const page = await engine.readPageSnapshot('far/c', { sourceId: 'default' });
+    await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: 'far/c', expected_revision: page!.revision, request_id: randomUUID() } });
+    await settleManagedGitEffects(engine);
+    const upstream = async (oid: string) => {
+      git(root, 'update-index', '--cacheinfo', `100644,${oid},far/c.md`);
+      git(root, 'update-index', '--skip-worktree', 'far/c.md');
+      git(root, 'commit', '-qm', 'upstream');
+      await performManagedSync(engine, WORKING_TREE);
+      expect(await live(engine)).toEqual(['far/d', 'notes/a', 'notes/b']);
+      return ((await readGitSourceHolds(engine, { sourceIds: ['default'] }))[0]?.holds ?? []).map(hold => [hold.path, hold.meta.blob_oid]);
+    };
+    const blob = (text: string) => execFileSync('git', ['-C', root, 'hash-object', '-w', '--stdin'], { input: `---\ntitle: far/c.md\n---\n\n${text}\n`, encoding: 'utf8' }).trim();
+    for (const oid of [blob('Second.'), blob('Third.')]) expect(await upstream(oid)).toEqual([['far/c.md', oid]]);
   }, { databaseUrl, setup }), 240_000);
 
   test('a hidden file whose commit was undone but which is still staged keeps its page', () => managedBrain(async ({ engine, root }) => {

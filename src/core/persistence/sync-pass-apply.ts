@@ -143,10 +143,13 @@ export function passEntryPaths(level: Pick<ShadowLevel, 'scope' | 'slugMode'>, g
 
 const settleAs = (entry: ShadowPath, patch: Partial<SyncClassified>) => { entry.result = { ...entry.result, inFlight: false, ...patch }; };
 
+/** Whether the path's level is bytes on disk; working mode reads a file the index keeps off disk from its commit. */
+const levelOnDisk = (level: ShadowLevel, entry: ShadowPath) => level.mode === 'working' && (entry.state.levelSha256 !== null || entry.state.level !== entry.state.tree);
+
 /** The hold meta that pins a hold to the path's level `L` in its own domain (sync-pass.ts `holdAtLevel`). */
 function levelMeta(level: ShadowLevel, entry: ShadowPath): Partial<GitHoldMeta> {
   if (entry.state.level === null) return { deleted: true };
-  if (level.mode === 'working') return { working: true, ...(entry.state.levelSha256 ? { working_hash: entry.state.levelSha256 } : {}) };
+  if (levelOnDisk(level, entry)) return { working: true, ...(entry.state.levelSha256 ? { working_hash: entry.state.levelSha256 } : {}) };
   return { blob_oid: entry.state.level };
 }
 
@@ -440,7 +443,7 @@ async function writeHolds(engine: BrainEngine, level: ShadowLevel, input: Pick<P
 async function passOriginConflict(engine: BrainEngine, level: ShadowLevel, entry: ShadowPath, path: string, sourcePath: string): Promise<OriginConflict> {
   const claimants = await readOriginClaimants(engine, level.sourceId, entry.ambiguousOrigin!.ids);
   const oid = entry.state.level;
-  const bytes = oid === null ? null : level.mode === 'working' ? readSyncFile(level.root, path)
+  const bytes = oid === null ? null : levelOnDisk(level, entry) ? readSyncFile(level.root, path)
     : (await readBlobs(level.gitRoot, [oid], LEVEL_BLOB_MAX_BYTES).catch(() => new Map<string, Buffer>())).get(oid) ?? null;
   let fileId: string | null | undefined;
   try { fileId = bytes === null ? undefined : frontmatterIdentity(bytes.toString('utf8')).id; } catch { fileId = undefined; }

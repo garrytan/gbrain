@@ -680,7 +680,7 @@ export function workingChanged(cache: WorkingStatCache | null, paths: Iterable<s
  * `mtime` and `ctime` are older than 2 s before that attempt began, by the earlier of
  * the process's and the filesystem's clocks (`racyFloor`; a racy entry is
  * left out, so the next pass rehashes it), and only for a probe with a level
- * (raw bytes read, or nothing at the path). A path of `tree` that the index marks
+ * (raw bytes read, or nothing at the path). A regular file of `tree` that the index marks
  * skip-worktree and no file backs is `clean`: Git still has it, unchanged, so its
  * level is the committed blob. `afterHash` runs between
  * the hash and the re-stat (tests inject an edit there).
@@ -702,7 +702,7 @@ export async function hashWorkingLevel(root: string, gitRoot: string, paths: str
     for (const path of pending) {
       const key = before.get(path)!;
       let probe = probed.get(path)!;
-      if (key === HIDDEN && probe.dp === 'deleted' && tree.has(path)) probe = { ...probe, dp: 'clean' };
+      if (key === HIDDEN && probe.dp === 'deleted' && REGULAR_MODES.has(tree.get(path)?.mode ?? '')) probe = { ...probe, dp: 'clean' };
       probes.set(path, probe);
       if (statOf(path) !== key) { moved.push(path); continue; }
       if (key === null) continue;

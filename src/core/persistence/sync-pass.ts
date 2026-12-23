@@ -31,6 +31,7 @@ import { sha256 } from './digest.ts';
 import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { colonFileRefusal, COLON_REFUSAL_MESSAGES, readSyncFile, resolveManagedSyncContext, syncExcludePatterns, syncGitAsync, type ManagedSyncContext, type SyncFileRefusal } from './sync-discovery.ts';
 import { isWindowsColonTarget } from './native-file-target.ts';
+import { buildDetachedWorkingTreeManifest } from '../sync-delta.ts';
 import { confirmedSyncDelta } from '../sync-rename-identity.ts';
 import { FILE_DRIFT_VERSION, fileDriftSide, holdBasisMoved, holdRescreenDue, readGitHoldRetryPaths, readGitSourceHolds, SYNC_IMPORT_PROVENANCE_OP, syncImportParser, syncImportParsers,
   type GitHoldRecord, type SyncImportParser, type SyncImportProvenance } from './sync-holds.ts';
@@ -278,13 +279,17 @@ function levelReader(mode: 'committed' | 'working', tree: Map<string, GitTreeEnt
 }
 
 /**
- * Working mode: whether a path is a file no commit holds yet that the index keeps off disk (skip-worktree), or the old path
- * of its uncommitted rename. Git still has the bytes but there is no level to import, so the page stays as it is until the commit.
+ * Working mode, a path with no level: whether Git still has its file with nothing to import yet, so its page stays as it is.
+ * That is a path the index keeps off disk (skip-worktree) that is only staged or is no regular file, and the old path of an
+ * uncommitted move to such a path (`absent`: no file there). Git's own pairing names the move, one old path per new one;
+ * for a file edited too much to be paired, `imported` (the blobs its page was imported from) does.
  */
-function hiddenUncommitted(index: Map<string, GitIndexEntry>, tree: Map<string, GitTreeEntry>, eligible: (path: string) => boolean): (path: string) => boolean {
-  const staged = new Set<string>();
-  for (const [path, entry] of index) if (entry.hidden && !tree.has(path) && eligible(path)) staged.add(entry.oid);
-  return path => staged.size > 0 && (index.get(path)?.hidden === true || (!index.has(path) && staged.has(tree.get(path)?.oid ?? '')));
+function hiddenKept(gitRoot: string, index: Map<string, GitIndexEntry>, tree: Map<string, GitTreeEntry>, absent: (path: string) => boolean): (path: string, imported: string[]) => boolean {
+  const staged = new Map<string, string>(), movedFrom = new Set<string>();
+  for (const [path, entry] of index) if (entry.hidden && !tree.has(path) && absent(path)) staged.set(path, entry.oid);
+  if (staged.size) for (const pair of buildDetachedWorkingTreeManifest(gitRoot).renamed) if (staged.delete(pair.to)) movedFrom.add(pair.from);
+  const unpaired = new Set(staged.values());
+  return (path, imported) => index.get(path)?.hidden === true || (!index.has(path) && (movedFrom.has(path) || imported.some(oid => unpaired.has(oid))));
 }
 
 export interface ShadowLevel {
@@ -839,7 +844,8 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   const probes = hashed?.probes ?? new Map();
   timings.Dp = t();
 
-  const levelOf = levelReader(mode, tree, root, scope), uncommittedHidden = hiddenUncommitted(index, tree, eligible);
+  const levelOf = levelReader(mode, tree, root, scope);
+  const keptHidden = mode === 'working' ? hiddenKept(gitRoot, index, tree, path => inLevel(path) && levelOf(path, probes.get(path)) === null) : null;
   // `A` only matters where the file or the database moved (no row settles on `fileSame ∧ dbSame` with a proof): read it
   // for those pages alone, so a converged source reads none. The same walk finds whether any path needs the baseline tree.
   t = timer();
@@ -885,7 +891,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
     // #5459 (`keptWorkingTreePages`): a page whose import provenance is the pinned Git blob follows Git, so a lingering
     // untracked copy of its file does not keep it.
     const fromGit = working === false || (working === undefined && record && !!pages.blobOid[at]);
-    const presentNow = mode === 'working' ? level !== null || uncommittedHidden(path) : level === null ? !fromGit && readPresent(root, path, scope) : true;
+    const presentNow = mode === 'working' ? level !== null || keptHidden!(path, row ? pages.oids(at) : []) : level === null ? !fromGit && readPresent(root, path, scope) : true;
     const recordBlobOids = row ? pages.oids(at, level) : [];
     const proof = row ? pages.attested.get(at) : undefined;
     const attested = proof && (proof.arm1 || proof.hash) ? { hash: proof.hash ?? null, arm1: proof.arm1 === true } : null;
