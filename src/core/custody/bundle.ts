@@ -63,6 +63,8 @@ export interface BuiltBundle {
   omitted: BundleBody['omitted']; excluded: BundleBody['excluded']; unverified: string[];
   /** Credentials whose newest bytes are in this backup and not stored here. */
   live: string[]; unusable: Unusable[];
+  /** What this backup holds of a native file that isn't stored here yet. Only ever in memory. */
+  newest: ReadonlyMap<string, Buffer>;
 }
 
 /**
@@ -90,7 +92,7 @@ export async function buildBundle(session: Session, signIns: number, reserved: R
   // Someone may count on a file that no record names, and it is not in this backup.
   for (const stray of strayFiles(dirs, state)) if (stray.reason === 'unknown_copy') omitted.push({ id: isText(CREDENTIAL_ID, stray.id) ? stray.id : 'unnamed-file', version_id: null, reason: stray.reason });
   for (const { only } of await stagedLeft(dirs)) for (const _ of only) omitted.push({ id: 'unnamed-file', version_id: null, reason: 'unknown_copy' });
-  const { newer, unusable } = await changedFiles(session, reserved(state)), live: string[] = [];
+  const { newer, unusable } = await changedFiles(session, reserved(state)), live: string[] = [], newest = new Map<string, Buffer>();
   for (const { id } of unusable) omitted.push({ id, version_id: null, reason: 'native_file_unusable' });
   const usage = usageOf(state);
   for (const found of newer) {
@@ -98,7 +100,7 @@ export async function buildBundle(session: Session, signIns: number, reserved: R
     if (!withLive || !room) { omitted.push({ id, version_id: null, reason: 'newest_does_not_fit' }); continue; }
     const document = liveText(found);
     entries.push({ id, version_id: document.meta!.version_id, role: 'live', from: localOrigin(now()), type: current.type, path: document.descriptor.path, value_b64: found.bytes.toString('base64'), ...aroundValue(document.text) });
-    usage.bytes += found.bytes.length; usage.versions++; live.push(id);
+    usage.bytes += found.bytes.length; usage.versions++; live.push(id); newest.set(id, found.bytes);
   }
   entries.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : ROLE_ORDER[a.role] - ROLE_ORDER[b.role]);
   const body: BundleBody = {
@@ -110,7 +112,7 @@ export async function buildBundle(session: Session, signIns: number, reserved: R
     if (live.length > 0) return buildBundle(session, signIns, reserved, false);
     throw custodyError('custody_store_full', 'The finished backup is larger than restore accepts, so it was not written or uploaded. The last good backup still counts.', { detail: { limit: 'bundle_bytes', size: bytes.length, maximum: bundleLimit } });
   }
-  return { body, bytes, sha256: sealedDigest(bytes), versions, omitted, excluded, unverified: [...new Set(state.unverified.map(record => record.id))], live, unusable };
+  return { body, bytes, sha256: sealedDigest(bytes), versions, omitted, excluded, unverified: [...new Set(state.unverified.map(record => record.id))], live, unusable, newest };
 }
 
 /** Kept bundles that could not be opened here. A home without a store has only the folder. */
@@ -218,11 +220,15 @@ export const notProtected = (dirs: CustodyDirs, state: CustodyState, storage: st
   return rows.filter((row, index) => rows.findIndex(other => other.id === row.id) === index);
 };
 
+/** Thrown when the owner has turned automatic backup off since it was asked for. Nothing more was sent. */
+export class AutoBackupOff extends Error {}
+
 /**
  * One complete backup. The lock is held for the snapshot and for the record, never during a transfer. When something was
- * added or changed meanwhile it starts again, up to three times, and then says what is not covered.
+ * added or changed meanwhile it starts again, up to three times, and then says what is not covered. Native files are
+ * compared again too, because a program can renew one during a transfer.
  */
-export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: DestinationRules; /** The storage that the settings name now. */ storage: string | null } | { target: StoreTarget }, signIns: number, reserved: Reserved): Promise<BackupResult> {
+export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: DestinationRules; /** The storage that the settings name now. */ storage: string | null } | { target: StoreTarget; /** Nobody asked for this upload, so it needs the switch to be on when each transfer starts. */ automatic?: boolean }, signIns: number, reserved: Reserved): Promise<BackupResult> {
   for (let attempt = 1; ; attempt++) {
     const { built, snapshot } = await withStore(dirs, async session => {
       const bundle = await buildBundle(session, signIns, reserved);
@@ -241,6 +247,7 @@ export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: D
       ({ destination } = to.target);
       object = objectName(built.body);
       const failed = (step: string, message: string): never => { throw custodyError('custody_backup_unverified', message, { changed: 'unknown', detail: { step, destination, object, bundle_id: built.body.bundle_id } }); };
+      if (to.automatic && !readState(dirs).auto_backup) throw new AutoBackupOff();
       try { await to.target.storage.upload(object, built.bytes, 'application/octet-stream'); } catch { failed('upload', 'The upload failed, so it is not known whether the backup was stored.'); }
       let back: Buffer | null = null;
       try { back = await download(to.target, object); } catch { failed('download', 'The backup was uploaded but could not be read back.'); }
@@ -248,14 +255,16 @@ export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: D
       try { discoverable = (await listStorage(to.target, dirname(object))).bundles.some(item => item.object === object); } catch { discoverable = false; } // silent-read-ok: a backup that the storage doesn't list never counts as protection, and the receipt says so
       if (to.target.remote && discoverable) state = 'uploaded';
     }
-    let recorded: { state: CustodyState; complete: boolean };
+    let recorded: { state: CustodyState; complete: boolean; renewed: string[] };
     try {
       recorded = await withStore(dirs, async session => {
         if (session.state.recovery.recovery_id !== built.body.recovery_id) throw custodyError('custody_recovery_mismatch', 'The recovery key was changed while the backup was running, so the backup was not recorded.', { changed: 'partial', detail: { given_recovery_id: built.body.recovery_id, expected_recovery_id: session.state.recovery.recovery_id } });
         const receipt: Receipt = { destination, state, recovery_id: built.body.recovery_id, bundle_id: built.body.bundle_id, bundle_sha256: built.sha256, object, at: now(), versions: built.versions };
         const next = { ...session.state, receipts: pruneReceipts([...session.state.receipts, receipt]) };
         writeState(dirs, next);
-        return { state: next, complete: inventory(next) === snapshot };
+        const files = await changedFiles(session, reserved(session.state)), wasNamed = new Set(built.omitted.filter(item => item.version_id === null).map(item => item.id));
+        const renewed = [...files.newer.filter(({ entry, bytes }) => !built.newest.get(entry.id)?.equals(bytes)).map(({ entry }) => entry.id), ...files.unusable.map(item => item.id)].filter(id => !wasNamed.has(id));
+        return { state: next, complete: inventory(next) === snapshot, renewed };
       });
     } catch (error) {
       if (isCustodyError(error, 'custody_lock_busy')) {
@@ -263,12 +272,14 @@ export async function backupStore(dirs: CustodyDirs, to: { out: string; rules: D
       }
       throw error;
     }
-    if (!recorded.complete && attempt < 3 && !('out' in to)) continue;
-    const omitted = [...built.omitted, ...(recorded.complete ? [] : changedIds(snapshot, inventory(recorded.state)).map(id => ({ id, version_id: null, reason: 'changed_during_backup' })))];
-    const open = notProtected(dirs, recorded.state, 'target' in to ? countedPlace(to.target) : to.storage, new Set([...built.live, ...built.unusable.map(item => item.id), ...built.omitted.filter(item => item.reason === 'newest_does_not_fit').map(item => item.id)]));
+    // An automatic one leaves a renewed file to the next pass, so a token never causes more uploads than one.
+    const isComplete = recorded.complete && recorded.renewed.length === 0;
+    if (!('out' in to) && attempt < 3 && (!recorded.complete || recorded.renewed.length > 0 && !to.automatic)) continue;
+    const omitted = [...built.omitted, ...[...new Set([...(recorded.complete ? [] : changedIds(snapshot, inventory(recorded.state))), ...recorded.renewed])].map(id => ({ id, version_id: null, reason: 'changed_during_backup' }))];
+    const open = notProtected(dirs, recorded.state, 'target' in to ? countedPlace(to.target) : to.storage, new Set([...built.live, ...recorded.renewed, ...built.unusable.map(item => item.id), ...built.omitted.filter(item => item.reason === 'newest_does_not_fit').map(item => item.id)]));
     return {
       bundle_id: built.body.bundle_id, bundle_sha256: built.sha256, recovery_id: built.body.recovery_id, entries: built.body.entries.length, destination, state, object,
-      verified: true, partial: built.body.partial || !recorded.complete, omitted, excluded: built.excluded, blocked: built.live, unusable: built.unusable, pending_bundles: keptBundles(dirs).map(item => item.bundle_id), old_stores: oldStores(dirs),
+      verified: true, partial: built.body.partial || !isComplete, omitted, excluded: built.excluded, blocked: built.live, unusable: built.unusable, pending_bundles: keptBundles(dirs).map(item => item.bundle_id), old_stores: oldStores(dirs),
       all_protected: open.length === 0, not_protected: discoverable || !('target' in to) || !to.target.remote ? open : open.map(row => row.reason === 'custody_backup_location_unknown' ? { id: row.id, reason: 'custody_backup_not_discoverable' } : row), discoverable, note: 'target' in to ? to.target.note ?? null : null,
     };
   }

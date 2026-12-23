@@ -40,13 +40,12 @@ async function settled(look: () => NativeFile): Promise<NativeFile | null> {
   return null;
 }
 
-/** The native file of one credential when it holds other bytes than the version in use. Null when it is the same, isn't there, or isn't for backups. */
-async function newerThan(session: Session, entry: IndexEntry, reserved: ReservedPlaces | null): Promise<Newer | Unusable | null> {
+/** The native file of one credential when it holds other bytes than the version in use. Null when it is the same, isn't there, or isn't for backups. `damaged` when nothing can be compared with it. */
+async function newerThan(session: Session, entry: IndexEntry, reserved: ReservedPlaces | null): Promise<Newer | Unusable | 'damaged' | null> {
   const { id, current } = entry, { dirs, state, machine } = session;
   if (!FILE_TYPES.has(current.type) || current.described_path === null || keptOut(state, id, current.described_path)) return null;
   let stored: CredentialDocument;
-  // One that is damaged is named as that everywhere.
-  try { stored = (await openVersion(session, machine.identity, current, currentPath(dirs, id))).document; } catch (error) { if (isCustodyError(error, 'custody_entry_damaged')) return null; throw error; }
+  try { stored = (await openVersion(session, machine.identity, current, currentPath(dirs, id))).document; } catch (error) { if (isCustodyError(error, 'custody_entry_damaged')) return 'damaged'; throw error; }
   const { path, remote } = stored.descriptor;
   if (path === null) return null;
   if (!reserved) return lstatSync(nativePath(path), { throwIfNoEntry: false }) ? { id, reason: 'settings_unreadable', at: configPath() } : null;
@@ -59,12 +58,12 @@ async function newerThan(session: Session, entry: IndexEntry, reserved: Reserved
 }
 const isNewer = (found: Newer | Unusable): found is Newer => 'entry' in found;
 
-export interface Changed { newer: Newer[]; unusable: Unusable[] }
+export interface Changed { newer: Newer[]; unusable: Unusable[]; /** Their encrypted copies are damaged, so gbrain can't tell whether the files changed. */ damaged: string[] }
 /** Every credential in use whose native file isn't what is stored. */
 export async function changedFiles(session: Session, reserved: ReservedPlaces | null): Promise<Changed> {
-  const found: Array<Newer | Unusable> = [];
-  for (const entry of session.state.credentials) { const one = await newerThan(session, entry, reserved); if (one) found.push(one); }
-  return { newer: found.filter(isNewer), unusable: found.filter((one): one is Unusable => !isNewer(one)) };
+  const found: Array<Newer | Unusable> = [], damaged: string[] = [];
+  for (const entry of session.state.credentials) { const one = await newerThan(session, entry, reserved); if (one === 'damaged') damaged.push(entry.id); else if (one) found.push(one); }
+  return { newer: found.filter(isNewer), unusable: found.filter((one): one is Unusable => !isNewer(one)), damaged };
 }
 /** For a look at the store: `changed` are those that can be stored again, and `behind` also those that gbrain can't compare. */
 export interface Behind { changed: string[]; unusable: Unusable[]; behind: ReadonlySet<string> }
@@ -92,7 +91,7 @@ export function behindNotices(state: CustodyState, { changed, unusable }: Behind
 export const liveText = ({ entry, stored, bytes }: Newer): CredentialDocument =>
   newVersionText({ text: stored.text, bytes, mode: null, filename: stored.meta!.filename, existing: entry }, new Date().toISOString());
 
-export interface SealReport { sealed: string[]; /** Their newest bytes aren't stored here. */ blocked: Array<{ id: string; reason: 'older_version_unprotected' | 'store_full' }>; unusable: Unusable[] }
+export interface SealReport { sealed: string[]; /** Their newest bytes aren't stored here. */ blocked: Array<{ id: string; reason: 'older_version_unprotected' | 'store_full' }>; unusable: Unusable[]; /** Nothing was compared for these. */ damaged: string[] }
 
 /** Whether the versions that would go are all in a proven backup, as far as the records say. */
 export const mayGo = (state: CustodyState, entry: IndexEntry, storage: string | null): boolean => entry.previous.every(old => whyUnprotected(state, old, storage) === null);
@@ -100,13 +99,13 @@ export const mayGo = (state: CustodyState, entry: IndexEntry, storage: string | 
 /** Stores every native file that changed. Downloads happen before the lock is taken, and everything is looked at again under it. */
 export async function sealChanged(dirs: CustodyDirs, how: { reserved: Reserved; storage: string | null; heldElsewhere: HeldElsewhere }): Promise<SealReport> {
   const before = await openStore(dirs), first = await changedFiles(before, how.reserved(before.state));
-  if (first.newer.length === 0) return { sealed: [], blocked: [], unusable: first.unusable };
+  if (first.newer.length === 0) return { sealed: [], blocked: [], unusable: first.unusable, damaged: first.damaged };
   const covers = new Map<string, Cover | null>();
   for (const { entry } of first.newer) if (entry.previous.length > 0 && mayGo(before.state, entry, how.storage)) covers.set(entry.id, await how.heldElsewhere(before.state, entry.previous));
   return withStore(dirs, async session => {
-    const report: SealReport = { sealed: [], blocked: [], unusable: [] };
+    const report: SealReport = { sealed: [], blocked: [], unusable: [], damaged: [] };
     const now = await changedFiles(session, how.reserved(session.state));
-    report.unusable = now.unusable;
+    report.unusable = now.unusable; report.damaged = now.damaged;
     for (const { entry, stored, bytes, path, stat } of now.newer) {
       const { id, current } = entry, cover = covers.get(id) ?? null;
       if (!mayGo(session.state, entry, how.storage) || entry.previous.some(old => !isCovered(cover, old.sealed_sha256))) { report.blocked.push({ id, reason: 'older_version_unprotected' }); continue; }
