@@ -722,6 +722,7 @@ src/core/persistence/file-claims.ts	fs_import	1	W5: repo-less persistence for ho
 src/core/persistence/file-repair.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/filesystem-guard.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
 src/core/persistence/filesystem-guard.ts	module_collection	2	W6: per-engine state, or mark as a constant table
+src/core/persistence/folder-import-merge.ts	fs_import	1	W5: repo-less persistence for hosts (#13720: whether the other folder's file a page came from still exists)
 src/core/persistence/forget-prepare.ts	fs_import	1	W7: filesystem boundary moves to the local app (forget checks that a page's recorded file exists before striking it; #7616 in the memory train #8481)
 src/core/persistence/git-conversion.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/git-conversion.ts	load_config	1	W6: settings plane out of the core

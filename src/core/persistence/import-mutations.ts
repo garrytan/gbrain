@@ -29,6 +29,10 @@ import type { PageSnapshot } from '../page-state/types.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
 import { writeThroughConfigured } from './switches.ts';
 import { recordPlainDirectoryAgreement } from './plain-directory-drift.ts';
+import { materializedSnapshot } from './segmented-apply.ts';
+import { realpathOrResolve } from '../path-confine.ts';
+import { editedSince, folderImportRefusal, otherOriginFile, readImportBases } from './folder-import-merge.ts';
+import { isCodeFilePath } from '../sync.ts';
 
 /** One file of a managed import batch: its path and the source-relative path its slug is derived from. */
 export interface ManagedImportFile { filePath: string; sourcePath: string }
@@ -90,7 +94,7 @@ export async function managedImportWriteThroughRefusal(engine: BrainEngine, sour
 }
 
 export async function importManagedFile(engine: BrainEngine, filePath: string, sourcePath: string,
-  opts: { sourceId?: string; noEmbed?: boolean; activePack?: ImportPack; signal?: AbortSignal; slugRoot?: string; plainDirectorySync?: boolean } = {}): Promise<ImportResult> {
+  opts: { sourceId?: string; noEmbed?: boolean; activePack?: ImportPack; signal?: AbortSignal; slugRoot?: string; plainDirectorySync?: boolean; folder?: 'keep_edits' | 'files_win' } = {}): Promise<ImportResult> {
   const [settled] = await importManagedFiles(engine, [{ filePath, sourcePath }], opts);
   if (settled!.status === 'rejected') throw settled!.reason;
   return settled!.value;
@@ -105,7 +109,7 @@ export async function importManagedFile(engine: BrainEngine, filePath: string, s
  * there; that file and the rest import after it, as they would one by one.
  */
 export async function importManagedFiles(engine: BrainEngine, files: readonly ManagedImportFile[],
-  opts: { sourceId?: string; noEmbed?: boolean; activePack?: ImportPack; signal?: AbortSignal; slugRoot?: string; plainDirectorySync?: boolean } = {}): Promise<PromiseSettledResult<ImportResult>[]> {
+  opts: { sourceId?: string; noEmbed?: boolean; activePack?: ImportPack; signal?: AbortSignal; slugRoot?: string; plainDirectorySync?: boolean; folder?: 'keep_edits' | 'files_win' } = {}): Promise<PromiseSettledResult<ImportResult>[]> {
   const caller = currentSubmissionAuthority();
   if (caller && caller.kind !== 'application' || currentVerifiedLocalWriter()?.remote) {
     throw trustedCliRequired('Managed filesystem import requires the trusted local CLI.');
@@ -160,7 +164,7 @@ export async function importManagedFiles(engine: BrainEngine, files: readonly Ma
 
 async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
   planned: Array<{ i: number; slug: string; content?: string; frontmatter_recovery?: ImportResult['frontmatter_recovery']; bodyRef?: ManagedImportBodyRef; sourcePath: string; path: string; inputPath: string; inputHash: string; target: string }>,
-  opts: { noEmbed?: boolean; activePack?: ImportPack; plainDirectorySync?: boolean },
+  opts: { noEmbed?: boolean; activePack?: ImportPack; plainDirectorySync?: boolean; folder?: 'keep_edits' | 'files_win' },
   fail: (i: number, reason: unknown) => void, done: (i: number, value: ImportResult) => void): Promise<void> {
   const { engine } = ctx;
   const sourceId = binding.source_id;
@@ -170,7 +174,7 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
     principal = await requestPrincipalForContext(ctx);
   } catch (error) { for (const entry of planned) fail(entry.i, error); return; }
   const members = planned.map(entry => ({ ...entry, key: digest({ principal, incarnation: binding.source_incarnation, inputPath: entry.inputPath, sourcePath: entry.sourcePath,
-    path: entry.path, inputHash: entry.inputHash, noEmbed: !!opts.noEmbed, activePack: opts.activePack ?? null, ...(opts.plainDirectorySync ? { plainDirectorySync: true } : {}) }),
+    path: entry.path, inputHash: entry.inputHash, noEmbed: !!opts.noEmbed, activePack: opts.activePack ?? null, ...(opts.plainDirectorySync ? { plainDirectorySync: true } : {}), ...(opts.folder ? { folder: opts.folder } : {}) }),
     params: undefined as PendingImport | undefined, stored: undefined as StoredImport | undefined }));
   const readPending = async (keys: string[]) => new Map((await engine.executeRaw<{ fingerprint: string; completed_keys: [StoredImport] }>(
     'SELECT fingerprint,completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=ANY($2::text[])', [IMPORT_OP, keys])).map(row => [row.fingerprint, row.completed_keys[0]]));
@@ -194,6 +198,9 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
     // GBRA-75 wave 10: the screen reads its new members' pages in one batch; a lone member or a failed batch keeps each member's own read.
     const unscreened = members.filter(member => !pending.has(member.key)).map(member => ({ slug: member.slug, sourceId }));
     const screened = unscreened.length > 1 ? await readImportSnapshots(engine, unscreened).catch(() => null) : null;
+    const live = opts.folder && screened ? [...screened.values()].filter((entry): entry is PageSnapshot => !!entry) : [];
+    const root = join(binding.local_path!, binding.relative_path);
+    const bases = await readImportBases(engine, sourceId, root, live);
     await withScreeningPaths(async () => { for (const member of members) {
       try {
         const stored = pending.get(member.key);
@@ -206,8 +213,27 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
           inputPath: member.inputPath, inputHash: member.inputHash, targetHash, ...(opts.plainDirectorySync ? { plainDirectorySync: true as const } : {}),
           ownerEpoch: String(binding.owner_epoch), ...(snapshot ? { expected_revision: snapshot.revision } : {}),
           noEmbed: !!opts.noEmbed, ...(opts.activePack ? { activePack: opts.activePack } : {}) };
+        let recorded = true;
+        // A file inside the source root is the page's own file and holds what the brain wrote.
+        if (opts.folder && snapshot && realpathOrResolve(member.target) !== realpathOrResolve(member.inputPath) && !isImageFilePath(member.sourcePath) && !isCodeFilePath(member.sourcePath)) {
+          const base = (screened ? bases : await readImportBases(engine, sourceId, root, [snapshot])).get(pageSnapshotKey(sourceId, member.slug)) ?? null;
+          if (snapshot.page.deleted_at) {
+            // Deleting a page is a change made in the brain: an unchanged file leaves it so, and for any other only a person can answer, by restoring the page.
+            if (base?.input === member.inputHash) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
+            throw folderImportRefusal(member.slug, sourceId, member.inputPath, { deleted: true });
+          }
+          const edited = !base || editedSince(base, (await materializedSnapshot(engine, snapshot))!.page);
+          if (base && edited) {
+            if (base.input === member.inputHash && targetHash) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
+            const other = opts.folder === 'keep_edits' && base.input !== member.inputHash ? otherOriginFile(snapshot, member.inputPath) : null;
+            if (other) throw folderImportRefusal(member.slug, sourceId, member.inputPath, { other });
+          }
+          // A file that agrees with a page it has no record for is admitted once, so its next edit is told from the page's.
+          recorded = base?.input === member.inputHash || base?.input === null && !edited;
+          intent.folder = { base, ...(opts.folder === 'files_win' ? { files_win: true as const } : {}) };
+        }
         // #5470: an import whose publication would change nothing takes no admission.
-        if (await unchangedManagedImport(screening, binding, intent, snapshot)) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
+        if (await unchangedManagedImport(screening, binding, intent, snapshot) && recorded) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
         member.params = { ...intent, ...(members.length > 1 ? { import_batch: batch } : {}), request_id: randomUUID(), source_id: sourceId };
         fresh.push(member);
       } catch (error) { refuse(member, error); }
@@ -320,8 +346,8 @@ async function unchangedManagedImport(ctx: OperationContext, binding: WorktreeBi
     if (intent.plainDirectorySync) await recordPlainDirectoryAgreement(ctx.engine, binding.source_id, binding.source_incarnation, snapshot);
     return true;
   } catch (error) {
-    // #8079: a plain-directory file that would replace a database-only edit is refused here, before any admission.
-    if (intent.plainDirectorySync && error instanceof OperationError && error.code === 'file_drift') throw error;
+    // #8079, #13720: a file that would replace an edit made in the brain is refused here, before any admission.
+    if ((intent.plainDirectorySync || intent.folder) && error instanceof OperationError && error.code === 'file_drift') throw error;
     return false;
   }
 }

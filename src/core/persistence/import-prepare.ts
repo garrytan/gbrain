@@ -44,6 +44,9 @@ import { isQuarantined } from '../quarantine.ts';
 import { assertPlainDirectoryFileInStep, recordPlainDirectoryAgreement } from './plain-directory-drift.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
 import { READERS_FIX_EFFECT } from './readers-request.ts';
+import { folderImportRefusal, mergeFolderImport, type FolderImport } from './folder-import-merge.ts';
+import { storedPageTier } from '../trust/page-write.ts';
+import { minTrust } from '../trust/tier.ts';
 
 export type ImportPack = { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string>; aliases?: ReadonlyArray<string> }> };
 /** A Markdown file over the single-string ceiling, journaled by reference: the preparer streams and verifies it (Wave B). */
@@ -55,6 +58,8 @@ export interface ManagedImportIntent extends Record<string, unknown> {
   ownerEpoch: string; expected_revision?: string; noEmbed: boolean; activePack?: ImportPack;
   /** #8079: a plain-directory sync's import, which never replaces a page a database-only write made (plain-directory-drift.ts). */
   plainDirectorySync?: true;
+  /** #13720: a folder import from outside the source root, which keeps what the brain added or changed (folder-import-merge.ts). */
+  folder?: FolderImport;
 }
 
 const reimportFix = (inputPath: string, sourceId: string): Action => ({
@@ -270,8 +275,10 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   const code = isCodeFilePath(p.sourcePath);
   const image = isImageFilePath(p.sourcePath);
   const dbOnly = !code && !image && isSourceDbOnlySlug(root, row.slug, 'not_db_only');
+  let merge: ReturnType<typeof mergeFolderImport> | undefined;
   const imageBytes = image ? Buffer.from(content, 'base64') : undefined;
-  const externalOriginUri = realpathOrResolve(p.inputPath) !== realpathOrResolve(path)
+  const ownFile = realpathOrResolve(p.inputPath) === realpathOrResolve(path);
+  const externalOriginUri = !ownFile
     && (!snapshot?.page.source_uri || snapshot.page.source_uri.startsWith('file:'))
     ? pathToFileURL(realpathOrResolve(p.inputPath)).href
     : undefined;
@@ -279,7 +286,9 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     ? await importImageFile(engine, p.inputPath, p.sourcePath, tagImportOriginUri({ ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare }, externalOriginUri))
     : code
     ? await importCodeFile(engine, p.sourcePath, content, tagImportOriginUri({ ...source, noEmbed: true, prepare }, externalOriginUri))
-    : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, prepare, fences: 'coordinated', boundedChunkWrites: true, writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
+    : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, prepare, fences: 'coordinated', boundedChunkWrites: true,
+      prepareFrontmatter: page => { merge = mergeFolderImport(page, snapshot, p.inputHash, p.folder, parseMarkdown(content, row.slug), dbOnly, part => folderImportRefusal(row.slug, row.source_id, p.inputPath, { part })); },
+      writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
       coordinated: true, existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
       ...(externalOriginUri ? { source_uri: externalOriginUri } : {}),
       segmentedOwner: { kind: 'import', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: snapshot?.revision ?? null } });
@@ -301,8 +310,10 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   } as Page, tags));
   const project = code || image ? undefined : await prepareCanonicalProjections(engine, ready.parsedPage!, row.slug, row.source_id, snapshot, 'file');
   const dbOnlyNoop = dbOnly && ready.noop;
+  const trust = await ownerImportTrust(engine, row, ready.parsedPage?.frontmatter, p.sourcePath);
   const mutation: PreparedMutation = { observedRevision: ready.observedRevision, noop: dbOnlyNoop || (ready.noop && p.targetHash === sha256(rendered)),
-    trust: await ownerImportTrust(engine, row, ready.parsedPage?.frontmatter, p.sourcePath), deferEmbedding: image || p.noEmbed, validate: async tx => { await checkPaths(tx); await ready.validate(tx); },
+    // What an agent wrote stays on the page, so the page stays at the agent's tier.
+    trust: merge?.kept ? { ...trust, tier: minTrust(trust.tier, await storedPageTier(engine, row.source_id, row.slug) ?? trust.tier) } : trust, deferEmbedding: image || p.noEmbed, validate: async tx => { await checkPaths(tx); await ready.validate(tx); },
     ...(ready.afterCommit ? { afterCommit: ready.afterCommit } : {}),
     ...(dbOnlyNoop ? { databaseOnlyReason: 'db_only' as const } : { file: { root, path, content: dbOnly ? content : rendered, expectedBeforeHash: p.targetHash } }),
     apply: async tx => {
@@ -326,7 +337,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
         mutation.postimage = final;
       } else if (!ready.noop && !image && !applied?.projectionPending) await sealPageTextProjection(tx, row.slug, row.source_id);
       // #6188: the canonical file is written from the normalized page; the outcome reports what Tier 1 rewrote.
-      return { ...result, parsedPage: undefined, imported_file: true, source_id: row.source_id,
+      return { ...result, parsedPage: undefined, imported_file: true, source_id: row.source_id, ...(ownFile ? { own_file: true } : merge && mutation.postimage ? { import_base: merge.record((await materializedSnapshot(tx, mutation.postimage))!.page) } : {}),
         ...(ready.noop ? {} : segmentedOutcome(applied?.segmented, isQuarantined(ready.parsedPage?.frontmatter ?? {}))), fences_normalized: result.fences_normalized?.length
         ? pageFencesNormalized({ sourceId: row.source_id, slug: row.slug, fixes: result.fences_normalized, writer: row.principal_kind, path: p.sourcePath, remote: false }) : undefined };
     } };
@@ -393,7 +404,7 @@ async function prepareStreamedManagedImport(engine: BrainEngine, row: WriteReque
     apply: async tx => {
       const applied = await prepared.apply(tx);
       mutation.postimage = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
-      return { ...result, imported_file: true, source_id: row.source_id, ...segmentedOutcome(applied?.segmented, isQuarantined(prepared.frontmatter)) };
+      return { ...result, imported_file: true, own_file: true, source_id: row.source_id, ...segmentedOutcome(applied?.segmented, isQuarantined(prepared.frontmatter)) };
     } };
   return mutation;
 }

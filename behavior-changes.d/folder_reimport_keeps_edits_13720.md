@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+Importing a notes folder again (gbrain import <folder>) no longer replaces pages that were changed in the brain. A file that did not change leaves its page alone. A file that changed brings its new text, and timeline entries, facts, takes and links added in the brain stay. When a file and its page both changed in the same part, that one file is refused (file_drift), the run exits 1, and the rest of the folder is imported: ask the user which version wins, then copy the page's text into the file, or import the folder again with --fresh to let the refused files win. A page deleted in the brain is not brought back by its file: if the file changed, it is refused until the page is restored (gbrain restore <slug> --force) or the file is taken out of the folder. Pages an earlier import overwrote are not restored: gbrain history <slug> lists earlier versions, and gbrain revert <slug> <version> --force brings one back.
