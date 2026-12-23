@@ -5,7 +5,7 @@ import { keyLinkName, savedKeyId, savedKeyName, sharesSignInName } from '../lib/
 
 interface SavedKey {
   credential_id: string; provider: string; account: string; kind: string; store: string; label: string | null;
-  connected_at: string | null; grant_generation: number; status: string;
+  connected_at: string | null; grant_generation: number; status: string; scopes: string[]; mutating: boolean; offline_capable: boolean;
 }
 interface Provider { provider: string; display_name: string; saved_key: string; saved_key_note: string | null; saved_key_used: boolean }
 interface KeyList { connections: SavedKey[]; providers: Provider[]; can_show_keys: boolean; csrf_token: string }
@@ -71,16 +71,16 @@ export function KeysPage() {
       <tbody>{keys.map(key => {
         const provider = providerOf(key);
         const name = savedKeyName(key.credential_id, provider?.display_name);
-        const switchable = provider?.saved_key_used === true;
         const on = provider?.saved_key === 'on';
+        const switchable = provider?.saved_key_used === true && (on || provider.saved_key === 'off'); // expired or unreadable here says nothing about the switch
         return <tr key={key.credential_id}>
           <td><strong>{name}</strong>{key.label && <div style={{ color: 'var(--text-secondary)' }}>{key.label}</div>}<div style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--text-muted)' }}>{key.credential_id}</div></td>
           <td>{day(key.connected_at)}{key.status === 'expired' && <div><span className="badge badge-error">Expired</span></div>}</td>
           <td data-label="GBrain uses it">{switchable
-            ? <><button type="button" role="switch" aria-checked={on} aria-label={`GBrain uses ${name}`} className="btn btn-secondary" disabled={busy !== ''}
+            ? <button type="button" role="switch" aria-checked={on} aria-label={`GBrain uses ${name}`} className="btn btn-secondary" disabled={busy !== ''}
               onClick={() => void act(key.credential_id, () => api.useSavedKey(key.credential_id, !on, key.grant_generation, list!.csrf_token), on ? `GBrain stopped using ${name}. The key is still saved.` : `GBrain may use ${name}.`)}>{on ? 'On' : 'Off'}</button>
-              {provider?.saved_key_note && <div className="grant-help" style={{ margin: '4px 0 0', maxWidth: 320 }}>{provider.saved_key_note}</div>}</>
-            : <span style={{ color: 'var(--text-secondary)' }}>Only kept for you</span>}</td>
+            : <span style={{ color: 'var(--text-secondary)' }}>{provider?.saved_key_used ? 'Not in use' : 'Only kept for you'}</span>}
+            {provider?.saved_key_used && provider.saved_key_note && <div className="grant-help" style={{ margin: '4px 0 0', maxWidth: 320 }}>{provider.saved_key_note}</div>}</td>
           {sharesSignInName(key.credential_id) ? <td colSpan={2} style={{ color: 'var(--text-secondary)' }}>This name belongs to a sign-in of its own, so this key can only be changed with <code>gbrain creds</code> on the computer that runs GBrain.</td> : <><td><ShownKey key={`${key.credential_id}:${key.grant_generation}`} id={key.credential_id} name={name} allowed={list!.can_show_keys} csrf={list!.csrf_token} /></td>
           <td style={{ whiteSpace: 'nowrap' }}>
             <button type="button" className="btn btn-secondary" disabled={busy !== ''} aria-label={`Replace ${name}`} onClick={() => { setNotice(''); setReplacing(key); }}>Replace</button>{' '}
@@ -162,7 +162,7 @@ function SaveKey({ suggested, replacing, existing, csrf, onClose, onSaved }: { s
     if (!replacing && existing.some(key => key.credential_id === id)) { setError('A key with this name is already saved. Close this and choose Replace beside it, or use another name.'); return; }
     setSaving(true); setError('');
     try {
-      const result = await api.saveKey(id, { secret, save_mode: 'save_unverified', expected_generation: replacing ? replacing.grant_generation : null, ...(replacing ? { kind: replacing.kind } : {}), ...(label.trim() ? { label: label.trim() } : {}) }, csrf) as { notice: string | null };
+      const result = await api.saveKey(id, { secret, save_mode: 'save_unverified', expected_generation: replacing ? replacing.grant_generation : null, ...(replacing ? { kind: replacing.kind, ...(replacing.scopes.length ? { scopes: replacing.scopes } : {}), mutating: replacing.mutating, offline_capable: replacing.offline_capable } : {}), ...(label.trim() ? { label: label.trim() } : {}) }, csrf) as { notice: string | null };
       setSecret('');
       onSaved(`Saved as ${id}.${result.notice ? ` ${result.notice}` : ''}`);
     } catch (cause) {

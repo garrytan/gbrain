@@ -108,3 +108,44 @@ test('a refused change stays on the page after the list is loaded again', async 
   await expect(row.getByRole('button', { name: 'Remove stale', exact: true })).toBeEnabled();
   await expect(page.getByRole('alert')).toContainText('The key was changed somewhere else.');
 });
+
+test('a key GBrain cannot use right now has no switch, because the page cannot tell which way it stands', async ({ page, brain }) => {
+  let state = 'unavailable';
+  await page.route('**/admin/api/v1/connections?store=vault', async route => {
+    const body = await (await route.fetch()).json();
+    const providers = body.providers.map((row: { provider: string }) => row.provider === 'voyage' ? { ...row, saved_key: state, saved_key_note: `made-up reason: ${state}` } : row);
+    await route.fulfill({ json: { ...body, providers } });
+  });
+  await page.goto(await brain.loginLink());
+  await page.goto(`${brain.url}/admin/#keys`);
+  await save(page, 'Voyage', null, SECOND);
+  const row = page.getByRole('row', { name: /Voyage/ });
+  for (state of ['unavailable', 'expired']) {
+    await page.reload();
+    await expect(row).toContainText(`made-up reason: ${state}`);
+    await expect(row).toContainText('Not in use');
+    await expect(row.getByRole('switch')).toHaveCount(0);
+  }
+});
+
+test('replacing a key keeps what was saved about it', async ({ page, brain }) => {
+  await page.goto(await brain.loginLink());
+  await page.goto(`${brain.url}/admin/#keys`);
+  await save(page, 'Something else', 'router', FIRST);
+  const details = { kind: 'bearer', scopes: ['read', 'write'], mutating: true, offline_capable: true, label: 'The box in the hall' };
+  const change = (id: string) => page.evaluate(async ([target, extra, secret]) => {
+    const list = await (await fetch('/admin/api/v1/connections?store=vault')).json();
+    const saved = list.connections.find((row: { credential_id: string }) => row.credential_id === target);
+    const body = JSON.stringify({ secret, save_mode: 'save_unverified', expected_generation: saved.grant_generation, ...(extra as object) });
+    return (await fetch(`/admin/api/v1/connections/${encodeURIComponent(target as string)}/secret`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GBrain-CSRF': list.csrf_token }, body })).status;
+  }, [id, details, FIRST] as const);
+  expect(await change('router:default')).toBe(200);
+  await page.reload();
+  await page.getByRole('button', { name: 'Replace router', exact: true }).click();
+  const replace = page.getByRole('dialog', { name: 'Replace router:default', exact: true });
+  await replace.getByLabel('Key or password', { exact: true }).fill(SECOND);
+  await replace.getByRole('button', { name: 'Replace key', exact: true }).click();
+  await expect(replace).toBeHidden();
+  const list = await page.evaluate(async () => (await fetch('/admin/api/v1/connections?store=vault')).json());
+  expect(list.connections.find((row: { credential_id: string }) => row.credential_id === 'router:default')).toMatchObject(details);
+});
