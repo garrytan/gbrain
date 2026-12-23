@@ -8,6 +8,7 @@ import { tryLoadConfig } from '../cli/safe-config.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { currentCliWriteWait } from '../core/persistence/write-wait.ts';
 import { maybeDelegateLocalOperation } from '../core/persistence/local-client.ts';
+import { captureOpNotice, withCommandNotices } from '../cli/op-notices.ts';
 import { reportPersistenceCliError } from './persistence-delegate.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
 import { localCallErrorEnvelope } from '../mcp/dispatch.ts';
@@ -87,11 +88,12 @@ export async function runCall(
   try {
     const cli = getCliOptions();
     const delegated = await maybeDelegateLocalOperation(tool, wireParams, tryLoadConfig(), {
-      brain: cli.brain, source: explicitSource, timeoutMs: cli.timeoutMs ?? undefined,
+      brain: cli.brain, source: explicitSource, timeoutMs: cli.timeoutMs ?? undefined, refuseEnvMismatch: true,
     });
     if (wireParams.request_id !== undefined) params.request_id = wireParams.request_id;
     if (delegated.handled) {
       await out(JSON.stringify(delegated.result, bigintToStringReplacer, 2) + '\n');
+      writeCallNotices(tool, delegated.result, delegated.meta);
       return;
     }
   } catch (error) {
@@ -108,6 +110,7 @@ export async function runCall(
   // reads to every federated source, as in cli.ts's makeContext.
   const result = await handleToolCall(connected, tool, params, {
     ...await currentSource(connected, manifestOp, { explicit: explicitSource, params }), writeWaitMs: currentCliWriteWait().waitMs,
+    emitNotice: captureOpNotice,
   });
   // `gbrain call` bypasses cli.ts's op-output normalizer entirely, so this
   // exit needs its own bigint-safe replacer — any op returning an int8 column
@@ -115,10 +118,17 @@ export async function runCall(
   // Awaited delivery (#3423): a >64KiB payload piped to a slow reader loses
   // its tail to the exit grace under queued stdout writes.
   await out(JSON.stringify(result, bigintToStringReplacer, 2) + '\n');
+  writeCallNotices(tool, result);
   } catch (error) {
     if (writePathFailure(error) && await reportPersistenceCliError(error, true, out)) return usageVerdict(error);
     await failCall(tool, error, out);
   }
+}
+
+/** #12387: `gbrain call` prints the tool's own result on stdout, so the call's notices go to stderr, with or without a live serve. */
+function writeCallNotices(tool: string, result: unknown, meta?: Record<string, unknown>): void {
+  const { stderr } = withCommandNotices(tool, result, false, meta);
+  if (stderr) process.stderr.write(stderr);
 }
 
 /**
