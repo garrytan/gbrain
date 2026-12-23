@@ -26,6 +26,11 @@ const note = (title: string, body: string) => `---\ntitle: ${title}\ntype: note\
 const temps: string[] = [];
 const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'gbrain-13036-')); temps.push(dir); return dir; };
 const caseInsensitive = (() => { const dir = temp(); writeFileSync(join(dir, 'a.MD'), ''); return existsSync(join(dir, 'a.md')); })();
+/** `git mv` of `path.MD` to `path.md`. A Linux disk where names ignore case leaves the old spelling on disk; macOS and Windows change it, so this does too. */
+const lowercase = (root: string, path: string) => {
+  git(root, 'mv', `${path}.MD`, `${path}.md`);
+  if (caseInsensitive) { renameSync(join(root, `${path}.md`), join(root, `${path}.tmp`)); renameSync(join(root, `${path}.tmp`), join(root, `${path}.md`)); }
+};
 afterAll(() => { for (const dir of temps) rmSync(dir, { recursive: true, force: true }); });
 
 for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
@@ -241,7 +246,7 @@ for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
         const s = await planned({ 'notes/plan.md': id(text) });
         git(s.root, 'mv', 'notes/plan.md', 'notes/other.MD'); write(s.root, 'notes/other.MD', id(`${text} First edit.`)); commit(s.root);
         await s.sync(); await s.same();
-        git(s.root, 'mv', 'notes/other.MD', 'notes/other.md'); write(s.root, 'notes/other.md', id(`${text} Second edit.`)); commit(s.root);
+        lowercase(s.root, 'notes/other'); write(s.root, 'notes/other.md', id(`${text} Second edit.`)); commit(s.root);
         await s.sync();
         expect(await s.page('notes/other')).toMatchObject({ id: s.before.id, deleted: false, takes: 1, body: expect.stringContaining('Second edit.') });
       });
@@ -261,7 +266,7 @@ for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
         await s.sync();
         write(s.root, 'notes/plan.md', note('Plan', 'A new note.')); commit(s.root);
         await s.sync();
-        git(s.root, 'mv', 'notes/other.MD', 'notes/other.md'); commit(s.root);
+        lowercase(s.root, 'notes/other'); commit(s.root);
         await s.sync();
         expect(await s.page('notes/plan')).toMatchObject({ id: s.before.id, deleted: false, takes: 1, body: expect.stringContaining('A new note.') });
         expect(await s.page('notes/other')).toMatchObject({ deleted: false, takes: 0 });
@@ -301,7 +306,8 @@ for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
       const doc = (which: string, words: string) => note(`Doc ${which}`, words).replace('type: note', `type: note\nid: doc-${which}`);
       const other = 'Words of an unrelated document that share nothing with the first one, 1 2 3 4 5 6 7 8 9 10 11 12.';
 
-      it('an unrelated plan.MD beside plan.md does not take its page, whether it is renamed or deleted', async () => {
+      // Where names ignore case, plan.MD and plan.md are one file.
+      (caseInsensitive ? test.skip : it)('an unrelated plan.MD beside plan.md does not take its page, whether it is renamed or deleted', async () => {
         for (const after of ['rename', 'delete']) {
           const s = await planned({ 'notes/plan.md': doc('A', text), 'notes/plan.MD': doc('B', other) });
           git(s.root, 'rm', '-q', 'notes/plan.md'); commit(s.root);
@@ -337,7 +343,7 @@ for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
         expect(await reused.page('notes/unlike')).toMatchObject({ deleted: false, takes: 0 });
       });
 
-      it('deleting an unrelated local.MD leaves the page of a local.md that was never committed', async () => {
+      (caseInsensitive ? test.skip : it)('deleting an unrelated local.MD leaves the page of a local.md that was never committed', async () => {
         const s = await planned({ 'notes/local.MD': note('Unlike', other) });
         write(s.root, 'notes/local.md', note('Local', 'Never committed.'));
         await s.sync({ workingTree: true });
@@ -361,7 +367,7 @@ for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
         expect(git(s.root, 'rev-list', '--parents', '-1', 'HEAD').split(' ')).toHaveLength(3);
         await s.sync(); await s.same();
         await s.sync({ full: true }); await s.same();
-        git(s.root, 'mv', 'notes/other.MD', 'notes/other.md'); commit(s.root);
+        lowercase(s.root, 'notes/other'); commit(s.root);
         await s.sync();
         expect(await s.page('notes/other')).toMatchObject({ id: s.before.id, deleted: false, takes: 1 });
       });
@@ -439,7 +445,7 @@ for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
         await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
         await engine.softDeletePage('notes/plan', { sourceId: s.id });
         if (mode === 'managed') await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-        git(s.root, 'mv', 'notes/other.MD', 'notes/other.md'); commit(s.root);
+        lowercase(s.root, 'notes/other'); commit(s.root);
         await s.sync();
         const other = await s.page('notes/other');
         expect(other).toMatchObject({ deleted: false, source_path: 'notes/other.md' });
@@ -519,7 +525,7 @@ for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
       } finally { await engine.unsetConfig('sync.max_deletes'); }
     });
 
-    if (mode === 'managed') it('sync.apply_held_deletions counts a held page whose note is now .MD, so another held deletion stays under the limit', async () => {
+    if (mode === 'managed') (caseInsensitive ? test.skip : it)('sync.apply_held_deletions counts a held page whose note is now .MD, so another held deletion stays under the limit', async () => {
       const s = await source('classic', { 'notes/one.md': note('One', text), 'notes/two.md': note('Two', 'Second.'), 'notes/gone.md': note('Gone', 'Gone.'), 'notes/other.md': note('Other', 'Other.') });
       await s.sync();
       // Pages imported before the source was managed: their deletions are held, not applied.

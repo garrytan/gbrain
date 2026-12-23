@@ -35,29 +35,30 @@ export function readUppercaseMarkdown(root: string): UppercaseMarkdown {
   const tracked = new Set(files), names = new Set(files.map(name));
   const onDisk = new Map<string, string[] | null>();
   let renames: UppercaseRenames | undefined;
-  const renamed = (path: string) => (renames ??= uppercaseRenames(root, null)).leadsTo(path, at => tracked.has(at) || existsSync(join(root, at)));
+  const renamed = (path: string) => (renames ??= uppercaseRenames(root, null)).leadsTo(path, at => tracked.has(at) || spelledOnDisk(join(root, at), onDisk));
   return { files, holds: path => /\.mdx?$/.test(path) && (names.has(name(path)) || besideOnDisk(join(root, path), onDisk) || renamed(path)) };
 }
 
 /**
  * `manifest` with every deletion of such a file, and every rename of one to a synced name, also given the path its page
  * still records (`plan.md` for `plan.MD` or `other.MD`), so the page goes or moves with its file. That takes an unbroken line
- * of renames in Git, a page that records the path, and no file there. `blobs` says where in `base` each such note is read.
+ * of renames in Git, a page that records the path, and no file there. `blobs` says where in `base` each such note is read,
+ * `pageIds` which frontmatter id its page has.
  */
-export async function followUppercaseMarkdown(engine: Pick<BrainEngine, 'resolveSlugsByPaths'>, root: string, base: string, target: string | null, manifest: SyncManifest,
-  opts: { sourceId: string; sourcePathOf?: (path: string) => string }): Promise<{ manifest: SyncManifest; blobs: Map<string, string> }> {
-  const blobs = new Map<string, string>(), pathOf = opts.sourcePathOf ?? ((path: string) => path);
+export async function followUppercaseMarkdown(engine: Pick<BrainEngine, 'resolveSlugsByPaths' | 'getPage'>, root: string, base: string, target: string | null, manifest: SyncManifest,
+  opts: { sourceId: string; sourcePathOf?: (path: string) => string }): Promise<{ manifest: SyncManifest; blobs: Map<string, string>; pageIds: Map<string, string> }> {
+  const blobs = new Map<string, string>(), pageIds = new Map<string, string>(), pathOf = opts.sourcePathOf ?? ((path: string) => path);
   const deleted = manifest.deleted.filter(hasUppercaseMarkdownExtension);
   const moved = manifest.renamed.filter(rename => hasUppercaseMarkdownExtension(rename.from) && isMarkdownFilePath(rename.to));
-  if (deleted.length + moved.length === 0) return { manifest, blobs };
+  if (deleted.length + moved.length === 0) return { manifest, blobs, pageIds };
   const renames = uppercaseRenames(root, base);
   const origins = new Map([...moved.map(rename => rename.from), ...deleted].flatMap(file => {
     const origin = renames.origin(file);
     return origin === null ? [] : [[file, origin] as const];
   }));
-  const asked = [...new Set([...origins.values()].map(pathOf))], recorded = new Set<string>();
+  const asked = [...new Set([...origins.values()].map(pathOf))], recorded = new Map<string, string>();
   for (let i = 0; i < asked.length; i += DELETE_BATCH_SIZE) {
-    for (const path of (await engine.resolveSlugsByPaths(asked.slice(i, i + DELETE_BATCH_SIZE), { sourceId: opts.sourceId })).keys()) recorded.add(path);
+    for (const [path, slug] of await engine.resolveSlugsByPaths(asked.slice(i, i + DELETE_BATCH_SIZE), { sourceId: opts.sourceId })) recorded.set(path, slug);
   }
   const free = (path: string) => recorded.has(pathOf(path)) && !existsSync(join(root, path))
     && (target === null || run(root, ['ls-tree', '--name-only', target, '--', path]) === '');
@@ -69,7 +70,11 @@ export async function followUppercaseMarkdown(engine: Pick<BrainEngine, 'resolve
   };
   const renamed = manifest.renamed.map(rename => moved.includes(rename) ? { ...rename, from: noteOf(rename.from) ?? rename.from } : rename);
   const gone = deleted.flatMap(file => noteOf(file) ?? []);
-  return { manifest: { ...manifest, renamed, deleted: [...manifest.deleted, ...gone] }, blobs };
+  for (const path of blobs.keys()) {
+    const id = (await engine.getPage(recorded.get(pathOf(path))!, { sourceId: opts.sourceId, includeDeleted: true }))?.frontmatter?.id;
+    if (typeof id === 'string' || typeof id === 'number') pageIds.set(path, String(id).trim());
+  }
+  return { manifest: { ...manifest, renamed, deleted: [...manifest.deleted, ...gone] }, blobs, pageIds };
 }
 
 /** One rename onto a file with such an extension. `commit` is null for a rename that is not committed. */
@@ -183,14 +188,21 @@ const name = (path: string) => slugifyPath(path) || path.replace(/\.mdx?$/i, '')
 
 /** Whether the note once at the absolute path `file` is on disk under such an extension. A folder that cannot be read counts as yes. */
 function besideOnDisk(file: string, seen = new Map<string, string[] | null>()): boolean {
-  const dir = dirname(file);
-  let beside = seen.get(dir);
-  if (beside === undefined) {
-    try { beside = readdirSync(dir).filter(hasUppercaseMarkdownExtension); } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      beside = code === 'ENOENT' || code === 'ENOTDIR' ? [] : null;
-    }
-    seen.set(dir, beside);
-  }
+  const beside = uppercaseIn(dirname(file), seen);
   return beside === null || beside.some(other => name(other) === name(basename(file)));
+}
+
+/** Whether such a file is on disk under exactly that name: where names ignore case, `other.MD` still answers once it is `other.md`. A folder that cannot be read counts as yes. */
+const spelledOnDisk = (file: string, seen: Map<string, string[] | null>) => uppercaseIn(dirname(file), seen)?.includes(basename(file)) ?? true;
+
+function uppercaseIn(dir: string, seen: Map<string, string[] | null>): string[] | null {
+  let found = seen.get(dir);
+  if (found === undefined) {
+    try { found = readdirSync(dir).filter(hasUppercaseMarkdownExtension); } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      found = code === 'ENOENT' || code === 'ENOTDIR' ? [] : null;
+    }
+    seen.set(dir, found);
+  }
+  return found;
 }
