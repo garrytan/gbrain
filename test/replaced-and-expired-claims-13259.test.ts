@@ -491,3 +491,60 @@ for (const backend of testBackends()) test(`${backend}: on a page stored in segm
     expect(await engine.executeRaw("SELECT DISTINCT source_ref,summary FROM ingest_log WHERE source_type='facts:left_out'")).toHaveLength(1);
   } finally { __setChatTransportForTests(null); await brain.close(); }
 }, 240_000);
+
+/** The maintenance sweep keeps a part whose facts were refused, and saves them later (#13438). A purge can land at any of those steps. */
+for (const backend of testBackends()) describe(`${backend}: a part the sweep reads`, () => {
+  const said = [OLD, TRIP];
+  /** Reads the note as the sweep does; the model finds what `note` was told. */
+  const sweep = async ({ engine }: NoteFactsBrain) => {
+    const page = (await engine.getPage(JUNE, { sourceId: 'default' }))!;
+    return await runFactsBackstop({ slug: JUNE, type: page.type, compiled_truth: page.compiled_truth, frontmatter: page.frontmatter },
+      { engine, sourceId: 'default', sessionId: `note:${JUNE}`, source: 'sync:import', mode: 'inline', remote: false, visibility: 'private', reAdmitFileRefusals: true }) as unknown as NoteRead;
+  };
+  /** The note's facts are refused for a reason of Alice's own page, which then goes away. */
+  const refusedOnce = async (b: NoteFactsBrain, code: 'page_body_segmented' | 'page_identity_changed' = 'page_body_segmented') => {
+    const file = join((await b.engine.executeRaw<{ local_path: string }>("SELECT local_path FROM sources WHERE id='default'"))[0]!.local_path, `${ALICE}.md`);
+    const before = readFileSync(file, 'utf8');
+    appendFileSync(file, '\nA line by hand.\n');
+    await expect(b.note(JUNE, `${said.join('. ')}.`, said)).rejects.toThrow();
+    writeFileSync(file, before);
+    await b.engine.transaction(async tx => {
+      await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+      expect(await tx.executeRaw("UPDATE persistence_requests SET error_code=$2,error_message='An example refusal.',error_detail=NULL,page_id=CASE WHEN $2='page_identity_changed' THEN NULL ELSE page_id END WHERE operation='extract_facts' AND slug=$1 AND error_code='source_changed' RETURNING id", [ALICE, code])).toHaveLength(1);
+    });
+  };
+  const part = (name: string, run: (b: NoteFactsBrain) => Promise<void>) => test(name, () => noteFactsBrain('managed', backend, run), 120_000);
+
+  part('a purge that lands while kept facts are saved leaves out that claim only', async b => {
+    await refusedOnce(b);
+    const read = await b.purgedWhileSaving(OLD, () => sweep(b));
+    expect(await b.recalled()).toEqual([TRIP]);
+    expect(read).toMatchObject({ inserted: 1, withdrawn_skipped: 1 });
+    expect(read.skipped_claims).toEqual([purged()]);
+  });
+
+  part('a sweep that stops after a purge refused the group loses nothing', async b => {
+    const { readPageSnapshot } = b.engine;
+    let stopped = false;
+    b.engine.readPageSnapshot = async function (this: typeof b.engine, slug, opts) {
+      if (!stopped && slug === ALICE && opts?.includeDeleted === undefined && (await b.engine.executeRaw("SELECT 1 FROM persistence_requests WHERE error_code='purged_content'")).length) {
+        stopped = true;
+        throw new Error('synthetic stop');
+      }
+      return readPageSnapshot.call(this, slug, opts);
+    } as typeof readPageSnapshot;
+    await expect(b.purgedWhileSaving(OLD, () => b.note(JUNE, `${said.join('. ')}.`, said))).rejects.toThrow('synthetic stop');
+    for (let i = 0; i < 2; i++) expect(await sweep(b)).toMatchObject({ inserted: 1, withdrawn_skipped: 1 });
+    expect(await b.recalled()).toEqual([TRIP]);
+    expect(await holding(b, JUNE)).toEqual([]);
+  });
+
+  part('a part read again because its page is another page now names a purged claim once', async b => {
+    await b.tombstone(OLD, null, 'retention purge');
+    await refusedOnce(b, 'page_identity_changed');
+    const read = await sweep(b);
+    expect(await b.recalled()).toEqual([TRIP]);
+    expect(read).toMatchObject({ inserted: 1, withdrawn_skipped: 1 });
+    expect(read.skipped_claims).toEqual([purged()]);
+  });
+});
