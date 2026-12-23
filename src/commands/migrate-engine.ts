@@ -29,6 +29,8 @@ import { registerCleanup } from '../core/process-cleanup.ts';
 import { autopilotPausedMarkerPath, autopilotLockPath, markerHolderAlive, MIGRATE_PAUSE_MARKER_PREFIX } from '../core/autopilot-paths.ts';
 export { MIGRATE_PAUSE_MARKER_PREFIX };
 import { listLiveLocks } from '../core/db-lock.ts';
+import { withTrustBackfill, withTrustPromotion } from '../core/persistence/context.ts';
+import { isTrustTier } from '../core/trust/tier.ts';
 import { drainProjections, queuePageProjection } from '../core/page-state/projections.ts';
 import { carryChunkMetadata } from '../core/embed-stale.ts';
 import { normalizeAliasList } from '../core/search/alias-normalize.ts';
@@ -36,19 +38,19 @@ import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive, makeManifestKey } from './migrate-needs-rederive.ts';
 import { announceLeftBehind, assertReadRulesCanMove, copyDeletedAt, copySlugHistory, deletedPageRefs } from './migrate-access.ts';
-import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, COPY_RUN_KEY, copyTakesAndSwitch, emptyRefilledTables, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
+import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, copyTakesAndSwitch, emptyRefilledTables, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
+import { addedLinkedRows, copyMigrationConfig, dropRemovedAliases, linkedRows, MIGRATE_CONFIG_ENGINE_LOCAL_KEYS, type CopiedRecord } from './migrate-resume.ts';
 import {
   copyMigrationFiles,
   countMigrationFiles,
   formatFilesSummaryDetail,
   nullifyUndefinedColumns,
-  readMigrationConfigRows,
   reportFileRowFailures,
   tableColumns,
   verifyFilesParity,
   type MigrateSimpleTableResult,
 } from './migrate-files.ts';
-export { copyMigrationEventTimeline, copyMigrationNeedsRederive, copyMigrationFiles, type MigrateSimpleTableResult };
+export { copyMigrationConfig, copyMigrationEventTimeline, copyMigrationNeedsRederive, copyMigrationFiles, MIGRATE_CONFIG_ENGINE_LOCAL_KEYS, type MigrateSimpleTableResult };
 
 interface MigrateOpts {
   targetEngine: 'postgres' | 'pglite';
@@ -96,7 +98,7 @@ function getManifestPath(): string {
   return gbrainPath('migrate-manifest.json');
 }
 
-export interface MigrateManifest {
+export interface MigrateManifest extends CopiedRecord {
   completed_slugs: string[];
   target_engine: string;
   target_id?: string;
@@ -310,8 +312,10 @@ export async function copyMigrationFacts(
   const targetColSet = new Set(await tableColumns(target, 'facts'));
   const cols = sourceCols.filter(c => targetColSet.has(c));
 
+  const json = new Set((await target.executeRaw<{ name: string }>(`SELECT column_name AS name FROM information_schema.columns
+     WHERE table_schema = current_schema() AND table_name = 'facts' AND data_type = 'jsonb'`)).map(column => column.name));
   const selectList = cols
-    .map(c => (c === 'embedding' ? 'embedding::text AS embedding' : `"${c}"`))
+    .map(c => (c === 'embedding' || json.has(c) ? `"${c}"::text AS "${c}"` : `"${c}"`))
     .join(', ');
   const rows = await source.executeRaw<Record<string, unknown>>(
     `SELECT ${selectList} FROM facts ORDER BY id`);
@@ -327,37 +331,39 @@ export async function copyMigrationFacts(
 
   const embIdx = cols.indexOf('embedding');
   const insertSql = `INSERT INTO facts (${cols.map(c => `"${c}"`).join(', ')})
-    VALUES (${cols.map((c, i) => (c === 'embedding' ? `$${i + 1}::text::${embType}` : `$${i + 1}`)).join(', ')})`;
+    VALUES (${cols.map((c, i) => (c === 'embedding' ? `$${i + 1}::text::${embType}` : json.has(c) ? `$${i + 1}::text::jsonb` : `$${i + 1}`)).join(', ')})`;
 
   const result: MigrateFactsResult = { copied: 0, failed: [], embeddings_dropped: 0, table_missing: false };
   const chainPairs: Array<{ id: unknown; superseded_by: unknown }> = [];
-  const insertFactRow = (vals: unknown[]) => target.executeRaw(insertSql, vals);
-  for (const raw of rows) {
-    const row = nullifyUndefinedColumns(raw);
-    if (row.superseded_by != null) chainPairs.push({ id: row.id, superseded_by: row.superseded_by });
-    // Pass 1 inserts with superseded_by NULL (see the two-pass note above).
-    const values = cols.map(c => (c === 'superseded_by' ? null : row[c]));
+  // Pass 1 inserts with superseded_by NULL (see the two-pass note above). A level of trust the new schema doesn't know becomes its lowest.
+  const valuesOf = (row: Record<string, unknown>) => cols.map(c => (c === 'superseded_by' ? null : c === 'trust_tier' && !isTrustTier(row[c]) ? 'external_untrusted' : row[c]));
+  /** The database would otherwise mark each fact as of unknown origin, whatever this brain says about it. */
+  const insertFacts = (rows: readonly unknown[][]) => target.transaction(tx => withTrustBackfill(tx, () => withTrustPromotion(tx, 'user_confirmed', async () => {
+    for (const values of rows) await tx.executeRaw(insertSql, values);
+  })));
+  for (let i = 0; i < rows.length; i += 200) {
+    const batch = rows.slice(i, i + 200).map(nullifyUndefinedColumns);
+    for (const row of batch) if (row.superseded_by != null) chainPairs.push({ id: row.id, superseded_by: row.superseded_by });
     try {
-      await insertFactRow(values);
-      result.copied++;
-    } catch (e) {
-      if (embIdx !== -1 && values[embIdx] != null) {
-        try {
-          const withoutEmbedding = [...values];
-          withoutEmbedding[embIdx] = null;
-          await insertFactRow(withoutEmbedding);
+      await insertFacts(batch.map(valuesOf));
+      result.copied += batch.length;
+      for (const _ of batch) onRow?.();
+      continue;
+    } catch { /* one row was refused, so none of the batch landed: insert them one by one, and record which it is */ }
+    for (const row of batch) {
+      const values = valuesOf(row);
+      try {
+        await insertFacts([values]);
+        result.copied++;
+      } catch (e) {
+        const withoutEmbedding = values.map((value, at) => (at === embIdx ? null : value));
+        if (embIdx !== -1 && values[embIdx] != null && await insertFacts([withoutEmbedding]).then(() => true, () => false)) {
           result.copied++;
           result.embeddings_dropped++;
-          onRow?.();
-          continue;
-        } catch { /* fall through to the failure record below */ }
+        } else result.failed.push({ id: String(row.id), reason: e instanceof Error ? e.message : String(e) });
       }
-      result.failed.push({
-        id: String(row.id),
-        reason: e instanceof Error ? e.message : String(e),
-      });
+      onRow?.();
     }
-    onRow?.();
   }
 
   const failedIds = new Set(result.failed.map(f => f.id));
@@ -372,42 +378,6 @@ export async function copyMigrationFacts(
     `SELECT setval(pg_get_serial_sequence('facts', 'id'), (SELECT COALESCE(MAX(id), 0) + 1 FROM facts), false)`);
 
   return result;
-}
-
-export const MIGRATE_CONFIG_ENGINE_LOCAL_KEYS: ReadonlySet<string> = new Set([
-  'engine',
-  'version',
-  'schema.replay_fingerprint',
-  'embedding_columns',
-  'search_embedding_column',
-  COPY_RUN_KEY,
-]);
-
-/**
- * Copy every DB-plane config row except the engine-local denylist above.
- * Subsumes the old 3-key allowlist (embedding_model / embedding_dimensions /
- * chunk_strategy — schema metadata recording what the schema was sized
- * with); those still copy, now alongside everything else. The reserved agent-policy
- * rows (an owner approval checks its own digest) copy unchanged too.
- */
-export async function copyMigrationConfig(
-  source: BrainEngine,
-  target: BrainEngine,
-): Promise<{ copied: number; skipped: string[] }> {
-  const rows = await readMigrationConfigRows(source);
-  const skipped: string[] = [];
-  let copied = 0;
-  await withReservedConfigWrite(async () => {
-    for (const row of rows) {
-      if (MIGRATE_CONFIG_ENGINE_LOCAL_KEYS.has(row.key)) {
-        skipped.push(row.key);
-        continue;
-      }
-      await target.setConfig(row.key, row.value);
-      copied++;
-    }
-  });
-  return { copied, skipped };
 }
 
 export async function copyPageLinksToTarget(
@@ -749,6 +719,8 @@ async function copyDeletedPages(source: BrainEngine, target: BrainEngine, manife
   forgetCopied(manifest, refs);
   progress.start('migrate.copy_deleted_pages', refs.length);
   const result = await copyMigrationPages(source, target, refs, manifest, rowCounts, progress, true);
+  manifest.slug_aliases = await dropRemovedAliases(source, target, manifest.slug_aliases);
+  saveManifest(manifest);
   await copySlugHistory(source, target);
   progress.finish();
   return { ...result, refs };
@@ -1062,7 +1034,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   try { targetEngine = await createEngine(targetConfig); await targetEngine.connect(targetConfig); }
   catch (error) { resumeAutopilot(); throw error; }
   let manifest: MigrateManifest | null = null;
-  let nonEmptyMessage: string | null = null;
+  let nonEmptyMessage: string | null = null, copiedSettings: string[] | undefined;
   try {
     if (opts.targetEngine === 'postgres' && !opts.targetUrl) await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(targetEngine, { source: getDbUrlSource() });
     await assertMigrationSeesEveryRow(targetEngine, { side: 'target', ...migration });
@@ -1080,7 +1052,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       console.log('Previous migration was to a different target. Starting fresh.');
       manifest = null;
     }
-    const conflict = manifest && !opts.force ? await resumeConflict(sourceEngine, targetEngine, manifest, makeManifestKey) : null;
+    const conflict = manifest && !opts.force ? await resumeConflict(sourceEngine, targetEngine, manifest, makeManifestKey) ?? await addedLinkedRows(sourceEngine, targetEngine, manifest.linked_rows, makeManifestKey) : null;
     if (conflict === 'other') {
       console.log('Nothing shows that the database at the target is the one the earlier migration was copying into. Starting fresh.');
       manifest = null;
@@ -1090,6 +1062,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     const targetStats = await targetEngine.getStats();
     if (opts.force) {
       console.log('--force: wiping target brain...');
+      copiedSettings = manifest?.config_keys;
       clearManifest(); // A wipe that fails must not leave a manifest calling the wiped pages copied.
       await targetEngine.transaction(async tx => {
         await tx.executeRaw('DELETE FROM pages');
@@ -1124,7 +1097,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   // back-compat resume.
   const completedSet = new Set(manifest?.completed_slugs || []);
   if (!manifest) {
-    manifest = newManifest(opts.targetEngine, targetId, await purgeCount(sourceEngine));
+    manifest = { ...newManifest(opts.targetEngine, targetId, await purgeCount(sourceEngine)), config_keys: copiedSettings };
   }
   // Persist immediately, before any page copy runs. Otherwise a run where
   // EVERY page fails after its putPage lands (but before completed_slugs
@@ -1233,6 +1206,8 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       progress.tick(1);
     }
     rowCounts.timeline_entries += await copyMigrationEventTimeline(sourceEngine, targetEngine, failedKeys);
+    manifest.linked_rows = await linkedRows(targetEngine, makeManifestKey);
+    saveManifest(manifest);
     progress.finish();
 
     // Copy facts (#4350): hot memory has no markdown mirror for
@@ -1273,7 +1248,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // as part of copy-all. The file-plane config (`~/.gbrain/config.json`)
     // is untouched by this — the newConfig flip below preserves it.
     console.log('Copying config rows...');
-    configResult = await copyMigrationConfig(sourceEngine, targetEngine);
+    configResult = await copyMigrationConfig(sourceEngine, targetEngine, manifest.config_keys, keys => { manifest!.config_keys = keys; saveManifest(manifest!); });
 
     // Update local config. v0.37 fix wave: preserve existing file-plane
     // embedding/expansion/chat config across the engine migration; only

@@ -136,3 +136,17 @@ export async function afterNewConcept(engine: BrainEngine): Promise<string[]> {
   await engine.putPage('concepts/after', page({}, 'concept'));
   return (await readAsEveryone(engine)).anyone!;
 }
+
+/** A fact at every level of trust, each with where it came from, and one that another replaced. */
+export async function seedTrustedFacts(source: BrainEngine): Promise<void> {
+  for (const tier of ['user_confirmed', 'operator_curated', 'tool_observed', 'agent_written', 'unknown', 'external_untrusted']) {
+    await source.transaction(async (tx) => {
+      await tx.executeRaw("SELECT set_config('gbrain.write_trust_backfill', 'on', true), set_config('gbrain.write_trust_promotion', 'user_confirmed', true)");
+      await tx.executeRaw(`INSERT INTO facts (source_id, fact, kind, source, trust_tier, write_origin, source_window) VALUES ('default', $1, 'fact', 'test', $1, $2::text::jsonb, '{"from": [1, 2]}')`,
+        [tier, JSON.stringify({ op: 'remember', by: { tier } })]);
+      await tx.executeRaw("UPDATE facts SET superseded_by = (SELECT max(id) FROM facts), expired_at = '2026-01-01' WHERE fact = 'operator_curated' AND $1 = 'tool_observed'", [tier]);
+    });
+  }
+}
+export const trustOfFacts = (engine: BrainEngine) =>
+  engine.executeRaw('SELECT fact, trust_tier, write_origin, source_window, superseded_by::int AS by, expired_at IS NOT NULL AS expired FROM facts ORDER BY id');

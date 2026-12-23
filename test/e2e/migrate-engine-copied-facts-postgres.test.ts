@@ -9,7 +9,7 @@ import { _resetCliExitVerdictForTests, currentExitCode } from '../../src/core/cl
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
-import { afterNewConcept, LEFT_BEHIND, readAsEveryone, seedRelatedRows, seedTakesAndFiles, seedWholeBrainMark, storedRows, takesAndFiles } from '../helpers/migrate-copied-facts.ts';
+import { afterNewConcept, LEFT_BEHIND, readAsEveryone, seedRelatedRows, seedTakesAndFiles, seedTrustedFacts, seedWholeBrainMark, storedRows, takesAndFiles, trustOfFacts } from '../helpers/migrate-copied-facts.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { hasDatabase } from './helpers.ts';
@@ -99,5 +99,42 @@ const DB_URL = process.env.DATABASE_URL ?? '';
       expect(await move(source, down)).toEqual({ exit: 1, engine });
       expect(log.mock.calls.flat().join('\n')).toContain('such as default/notes/copied. They were removed or renamed here');
     } finally { log.mockRestore(); }
+  }, 300_000);
+
+  test.each([['PGLite to Postgres', false], ['Postgres to PGLite', true]])('%s: every fact keeps its level of trust and where it came from', async (_direction, down) => {
+    const source = await start(down);
+    await seedTrustedFacts(source);
+    const before = await trustOfFacts(source);
+    expect(await move(source, down)).toEqual({ exit: 0, engine: down ? 'pglite' : 'postgres' });
+    if (down) await local!.connect({ database_path: join(root, 'target', 'brain.pglite') });
+    expect(await trustOfFacts(down ? local! : brain!.engine)).toEqual(before);
+  }, 300_000);
+
+  test.each([['PGLite to Postgres', false], ['Postgres to PGLite', true]])('%s: a retry stops for a link added only on the target, and removes settings and old names this brain no longer has', async (_direction, down) => {
+    const source = await start(down), engine = down ? 'postgres' : 'pglite', read = source.getRawData.bind(source), log = spyOn(console, 'error');
+    for (const slug of ['notes/copied', 'notes/fails']) await source.putPage(slug, { type: 'note', title: 'Note', compiled_truth: 'body', timeline: '', frontmatter: {} });
+    await source.addLink('notes/copied', 'notes/fails', 'copied later', 'mentions', 'manual');
+    await source.setConfig('facts.default_visibility', 'world');
+    await source.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ('default', 'notes/old', 'notes/copied')");
+    source.getRawData = async (...call: Parameters<typeof read>) => { if (call[0] === 'notes/fails') throw new Error('simulated interruption'); return read(...call); };
+    const onTarget = async <T>(use: (target: BrainEngine) => Promise<T>): Promise<T> => {
+      if (!down) return use(brain!.engine);
+      await local!.connect({ database_path: join(root, 'target', 'brain.pglite') });
+      try { return await use(local!); } finally { await local!.disconnect(); }
+    };
+    const own = "INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source) SELECT id, id, 'mentions', 'only there', 'manual' FROM pages WHERE slug = 'notes/copied'";
+    try {
+      expect(await move(source, down)).toEqual({ exit: 1, engine });
+      source.getRawData = read;
+      await onTarget((target) => target.executeRaw(own));
+      expect(await move(source, down)).toEqual({ exit: 1, engine });
+      expect(log.mock.calls.flat().join('\n')).toContain('The new database has 1 link(s) or event entries');
+      await onTarget((target) => target.executeRaw("DELETE FROM links WHERE context = 'only there'"));
+      await source.unsetConfig('facts.default_visibility');
+      await source.executeRaw('DELETE FROM slug_aliases');
+      expect(await move(source, down)).toEqual({ exit: 0, engine: down ? 'pglite' : 'postgres' });
+    } finally { log.mockRestore(); }
+    expect(await onTarget((target) => target.executeRaw("SELECT (SELECT count(*)::int FROM config WHERE key = 'facts.default_visibility') AS settings, (SELECT count(*)::int FROM slug_aliases) AS names, (SELECT string_agg(context, ',') FROM links) AS links")))
+      .toEqual([{ settings: 0, names: 0, links: 'copied later' }]);
   }, 300_000);
 });

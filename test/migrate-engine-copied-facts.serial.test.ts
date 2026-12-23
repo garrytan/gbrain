@@ -13,7 +13,7 @@ import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-f
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { deleteSourceRow } from '../src/core/source-delete.ts';
-import { afterNewConcept, LEFT_BEHIND, readAsEveryone, seedRelatedRows, seedTakesAndFiles, seedWholeBrainMark, storedRows, takesAndFiles } from './helpers/migrate-copied-facts.ts';
+import { afterNewConcept, LEFT_BEHIND, readAsEveryone, seedRelatedRows, seedTakesAndFiles, seedTrustedFacts, seedWholeBrainMark, storedRows, takesAndFiles, trustOfFacts } from './helpers/migrate-copied-facts.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const originalGetRawData = PGLiteEngine.prototype.getRawData;
@@ -300,4 +300,127 @@ test('a brain with folder rules is refused before anything is copied', async () 
   await expect(migrate()).rejects.toThrow('This brain has folder rules');
   expect(await engineNow()).toBe('postgres');
   expect(await onTarget((target) => target.executeRaw('SELECT slug FROM pages'))).toEqual([]);
+}, 180_000);
+
+test('every fact keeps its level of trust and where it came from', async () => {
+  await seedTrustedFacts(source);
+  const before = await trustOfFacts(source);
+  expect(before.map((fact) => fact.trust_tier)).toEqual(before.map((fact) => fact.fact));
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await onTarget(trustOfFacts)).toEqual(before);
+}, 180_000);
+
+test('a level of trust the new database does not know becomes the lowest one', async () => {
+  await about('notes/kept');
+  await source.executeRaw(`DO $$ DECLARE name text; BEGIN
+    FOR name IN SELECT conname FROM pg_constraint WHERE conrelid = 'facts'::regclass AND pg_get_constraintdef(oid) LIKE '%trust_tier%' LOOP EXECUTE format('ALTER TABLE facts DROP CONSTRAINT %I', name); END LOOP;
+    ALTER TABLE facts DISABLE TRIGGER USER;
+    UPDATE facts SET trust_tier = 'from_a_newer_version';
+  END $$`);
+  await interruptedAtSwitch();
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect((await onTarget(trustOfFacts)).map((fact) => fact.trust_tier)).toEqual(['external_untrusted']);
+}, 180_000);
+
+test('a brain with only facts goes on after an interrupted run', async () => {
+  await about('notes/kept');
+  await about('notes/other');
+  await interruptedAtSwitch();
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect((await onTarget(storedRows)).facts).toEqual((await storedRows(source)).facts);
+}, 180_000);
+
+const settingsOf = (engine: PGLiteEngine) => engine.executeRaw("SELECT key, value FROM config WHERE key NOT IN ('engine', 'write_gate.scan_baseline', 'trust.backfill_completed_at', 'migrate.copy_run') ORDER BY key");
+test.each([['the next run', []], ['--force', ['--force']]] as Array<[string, string[]]>)('settings and old page names removed since an interrupted run are gone from the target after %s', async (_how, extra) => {
+  for (const slug of ['notes/kept', 'notes/stops-here']) await source.putPage(slug, note());
+  await source.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ('default', 'notes/old', 'notes/kept'), ('default', 'notes/older', 'notes/kept')");
+  for (const [key, value] of [['search.remote_private_pages', 'visible'], ['facts.default_visibility', 'world'], ['mcp.publish_skills', 'true']] as const) await source.setConfig(key, value);
+  await interruptedAt('notes/stops-here');
+  await onTarget((target) => target.setConfig('test.only_there', 'kept'));
+  for (const key of ['search.remote_private_pages', 'facts.default_visibility']) await source.unsetConfig(key);
+  await source.executeRaw("DELETE FROM slug_aliases WHERE alias_slug = 'notes/old'");
+  expect(await migrate(...extra)).toEqual({ exit: 0, engine: 'pglite' });
+  await onTarget(async (target) => {
+    const settings = await settingsOf(target);
+    expect(settings).toContainEqual({ key: 'test.only_there', value: 'kept' });
+    expect(settings.filter((row) => row.key !== 'test.only_there')).toEqual(await settingsOf(source));
+    expect(await target.executeRaw('SELECT alias_slug FROM slug_aliases')).toEqual([{ alias_slug: 'notes/older' }]);
+  });
+}, 240_000);
+
+const linksAndEntries = (engine: PGLiteEngine) => engine.executeRaw(`SELECT 'link ' || l.link_source || ' ' || l.context AS row FROM links l UNION ALL SELECT 'entry ' || summary FROM timeline_entries ORDER BY 1`);
+const eventEntry = (summary: string, day = 2) => `INSERT INTO timeline_entries (page_id, event_page_id, date, source, summary, detail)
+  SELECT k.id, e.id, '2026-01-0${day}', 'life-chronicle:event:notes/event', '${summary}', '' FROM pages k, pages e WHERE k.slug = 'notes/kept' AND e.slug = 'notes/event'`;
+async function seedLinks(): Promise<void> {
+  for (const slug of ['notes/event', 'notes/kept', 'notes/stops-here']) await source.putPage(slug, note());
+  for (const origin of ['manual', 'citation-graph', 'markdown']) await source.addLink('notes/kept', 'notes/event', `copied ${origin}`, 'mentions', origin);
+  await source.addLink('notes/kept', 'notes/stops-here', 'to the page that fails', 'mentions', 'manual');
+  await source.executeRaw(eventEntry('copied entry'));
+  await about('notes/kept');
+}
+
+test.each([
+  ['a link', (target: PGLiteEngine) => target.addLink('notes/event', 'notes/kept', 'only there', 'mentions', 'manual'), 'such as on notes/event'],
+  ['a link a tool made', (target: PGLiteEngine) => target.addLink('notes/kept', 'notes/event', 'only there', 'cites', 'citation-graph'), 'such as on notes/kept'],
+  ['an entry that belongs to an event page', (target: PGLiteEngine) => target.executeRaw(eventEntry('only there', 3)), 'such as on notes/kept'],
+] as Array<[string, (target: PGLiteEngine) => Promise<unknown>, string]>)('%s added only on the target stops the retry and stays there', async (_what, add, named) => {
+  await seedLinks();
+  await interruptedAt('notes/stops-here');
+  await onTarget(add);
+  const held = await onTarget(linksAndEntries);
+  expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
+  expect(output.join('\n')).toContain('The new database has 1 link(s) or event entries that this brain doesn\'t have, ' + named);
+  expect(await onTarget(linksAndEntries)).toEqual(held);
+  expect(await migrate('--force')).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await onTarget(linksAndEntries)).toEqual(await linksAndEntries(source));
+}, 240_000);
+
+test('a fact confirmed only on the target stops the retry and stays confirmed', async () => {
+  await seedLinks();
+  await interruptedAt('notes/stops-here');
+  await onTarget((target) => target.transaction(async (tx) => {
+    await tx.executeRaw("SELECT set_config('gbrain.write_trust_promotion', 'user_confirmed', true)");
+    await tx.executeRaw("UPDATE facts SET trust_tier = 'user_confirmed'");
+  }));
+  await expect(migrate()).rejects.toThrow('facts table has 1 row');
+  expect((await onTarget(trustOfFacts)).map((fact) => fact.trust_tier)).toEqual(['user_confirmed']);
+}, 180_000);
+
+/** A first run that gets everything across and then stops, because a page changed on the source at the very end. */
+async function interruptedAtSwitch(): Promise<void> {
+  const run = source.executeRaw;
+  source.executeRaw = async function (this: PGLiteEngine, ...call: Parameters<typeof run>) {
+    if (/FROM loop_suppressions/.test(call[0])) { source.executeRaw = run; await source.putPage('notes/late', note()); }
+    return run.apply(this, call);
+  } as typeof run;
+  expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
+  expect(source.executeRaw).toBe(run);
+}
+
+test('links and entries added and removed on this brain since do not stop the retry', async () => {
+  await seedLinks();
+  await source.putPage('notes/late', { ...note(), compiled_truth: 'see [[notes/kept]] and [the event](notes/event)' });
+  await interruptedAtSwitch();
+  await source.executeRaw("DELETE FROM links WHERE context = 'copied manual'");
+  await source.executeRaw("DELETE FROM timeline_entries WHERE summary = 'copied entry'");
+  await source.addLink('notes/event', 'notes/kept', 'added later', 'mentions', 'manual');
+  await source.executeRaw(eventEntry('added later'));
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await onTarget(linksAndEntries)).toEqual(await linksAndEntries(source));
+}, 240_000);
+
+test('a run whose target is gone copies everything again', async () => {
+  await seedLinks();
+  await interruptedAt('notes/stops-here');
+  rmSync(join(root, 'target'), { recursive: true, force: true });
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await onTarget(storedRows)).toEqual(await storedRows(source));
+}, 180_000);
+
+test('a page edited since an interrupted run arrives as it is now', async () => {
+  await seedLinks();
+  await interruptedAt('notes/stops-here');
+  await source.putPage('notes/kept', { ...note(), compiled_truth: 'the second version' });
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await onTarget(async (target) => (await target.getPage('notes/kept'))?.compiled_truth)).toBe('the second version');
 }, 180_000);

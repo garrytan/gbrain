@@ -6,6 +6,7 @@ import { classifyItemFailure } from '../core/item-failure.ts';
 import type { ProgressReporter } from '../core/progress.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withTrustBackfill, withTrustPromotion } from '../core/persistence/context.ts';
+import { trustRankSql } from '../core/trust/tier.ts';
 import { migrationReadPolicy, pageReadGuardSql, tableColumns, tableHasRows } from './migrate-files.ts';
 import { assertReadRulesCanMove, copyOwnerOnlyRows, refuse } from './migrate-access.ts';
 import { copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
@@ -164,7 +165,7 @@ const REFILLED: ReadonlyArray<{ table: string; same: readonly string[] }> = [
 
 /**
  * Empties those tables, so the copy can fill them again. Throws, and deletes nothing, when one has a row this brain
- * doesn't, because that may be the only copy, or a fact that was made private or withdrawn there only. Nobody else writes to them between that check and the delete, and the copy
+ * doesn't, because that may be the only copy, or a fact that was made private, withdrawn or trusted more there only. Nobody else writes to them between that check and the delete, and the copy
  * itself deletes nothing: a row added later stays, and if its id is one the copy needs, the refused row stops the switch.
  * Returns the state of the source's facts, so the switch can tell whether they changed since: the next run copies them all again.
  */
@@ -177,10 +178,12 @@ export async function emptyRefilledTables(source: BrainEngine, target: BrainEngi
       const has = new Set(await tableColumns(source, table));
       const row = `md5(jsonb_build_array(${same.filter(c => has.has(c)).join(', ')})::text)`;
       const hidden = table === 'facts' && has.has('visibility') ? `(visibility = 'private')::int + 2 * (expired_at IS NOT NULL)::int` : '0';
-      const rows = async (engine: BrainEngine) => engine.executeRaw<{ row: string; hidden: number }>(`SELECT ${row} AS row, ${hidden} AS hidden FROM ${table}`);
-      const here = new Map((has.size > 0 ? await rows(source) : []).map(r => [r.row, Number(r.hidden)]));
-      const own = (await rows(tx)).filter(r => !here.has(r.row) || (Number(r.hidden) & ~here.get(r.row)!) !== 0).length;
-      if (own > 0) throw new Error(`The new database's ${table} table has ${own} row${own === 1 ? '' : 's'} that this brain doesn't have, or that ${own === 1 ? 'was' : 'were'} made private or withdrawn there. Copying the table again would lose that. `
+      const trust = table === 'facts' && has.has('trust_tier') ? `GREATEST(${trustRankSql('trust_tier')}, 1)` : '1';
+      const rows = async (engine: BrainEngine) => (await engine.executeRaw<{ row: string; hidden: number; trust: number }>(`SELECT ${row} AS row, ${hidden} AS hidden, ${trust} AS trust FROM ${table}`))
+        .map(r => ({ row: r.row, hidden: Number(r.hidden), trust: Number(r.trust) }));
+      const here = new Map((has.size > 0 ? await rows(source) : []).map(r => [r.row, r]));
+      const own = (await rows(tx)).filter(r => { const from = here.get(r.row); return !from || (r.hidden & ~from.hidden) !== 0 || r.trust > from.trust; }).length;
+      if (own > 0) throw new Error(`The new database's ${table} table has ${own} row${own === 1 ? '' : 's'} that this brain doesn't have, or that ${own === 1 ? 'was' : 'were'} made private, withdrawn or confirmed there. Copying the table again would lose that. `
         + 'Nothing there was replaced, and this brain stays in use. Save what you need from the new database, then run the migration with --force, which starts over and discards what is there.');
     }
     for (const { table } of REFILLED) await tx.executeRaw(`DELETE FROM ${table}`);
