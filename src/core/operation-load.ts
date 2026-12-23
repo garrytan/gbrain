@@ -39,6 +39,7 @@ function withSavedRulesGuard(op: Operation, handler: Operation['handler']): Oper
   if (op.mutating !== true) return handler;
   return async (ctx, params) => {
     if (ctx.dryRun || params.dry_run === true) return handler(ctx, params);
+    op.refuse?.(ctx, params);
     const saved = await import('./policy/saved-rules.ts');
     const enforced = await saved.guardSavedRules(ctx.engine, op.name, params, isRemoteCaller() || ctx.remote !== false);
     const result = await handler(ctx, params);
