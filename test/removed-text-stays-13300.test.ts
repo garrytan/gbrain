@@ -381,6 +381,14 @@ for (const backend of testBackends()) {
         await refused(s, 'garden');
       }), 120_000);
 
+      test('that a Git filter leaves out of the commit is not held by Git', () => env(async () => {
+        const s = await source({ garden: note(['house']) });
+        writeFileSync(join(s.root, '.gitattributes'), 'garden.md filter=localnotes\n'); s.git('config', 'filter.localnotes.clean', "grep -v '^# LOCAL:'");
+        writeFileSync(s.file('garden'), note(['house']).replace('title: Garden', '# LOCAL: Call the contractor\ntitle: Garden'));
+        expect(s.git('hash-object', '--', 'garden.md')).toBe(s.git('rev-parse', 'HEAD:garden.md'));
+        await refused(s, 'garden');
+      }), 120_000);
+
       test('counts each time it stands there, and a # inside a value is none', () => env(async () => {
         const twice = note(['house']).replace('title: Garden', 'title: Garden  # todo'), text = "title: 'Garden #1'\ncodes: [c, c#]\nplan: |\n  # Fence\n\n  # Gate";
         const s = await source({ twice, value: note(['house']).replace('title: Garden', text) });
