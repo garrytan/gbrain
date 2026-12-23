@@ -34,7 +34,7 @@ import { activeUnlinkedCopy, prepareMemoryMutation } from './memory-prepare.ts';
 import { requestChannelTrust } from '../trust/channel.ts';
 import type { FactCandidate, SingleFactIntent } from '../facts/single-prepare.ts';
 import { storedClaim } from '../facts/typed-claim.ts';
-import { ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies } from './forget-prepare.ts';
+import { ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies, refuseUndoReachingOtherFacts } from './forget-prepare.ts';
 import { callerIsOwner, currentCallerAccess, privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { READ_POLICY_KEY, resolveReadEligibility } from '../eligibility/policy.ts';
@@ -628,6 +628,7 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
   const authority = await submissionAuthority(ctx, operation, sourceId, source.incarnation, slug)
     .catch((error: unknown) => { throw ownerReach && error instanceof OperationError && error.code === 'page_not_found' ? hostWithdraws() : error; });
   if (ownerReach && !await storedOwnerSpeaksForItself(ctx.engine, authority)) throw hostWithdraws();
+  if (p.only_copy === true) await refuseUndoReachingOtherFacts(ctx.engine, sourceId, id);
   const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   const sandbox = ctx.viaSubagent === true && !(ctx.allowedSlugPrefixes?.length);
   // The pages a withdrawal strikes publish through the source's canonical worktree, as remember's do. A source whose
