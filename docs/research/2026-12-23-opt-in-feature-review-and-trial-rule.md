@@ -2,7 +2,7 @@
 
 > **Status:** Measured belief + negative / null findings · **Date:** 2026-12-23
 
-- **We learned:** Seventeen opt-in GBrain features were kept off after reviewing existing benchmarks, decision records, and code paths. Only four showed concrete harm in tests; the remaining thirteen either produced no clear gain over default retrieval or were never properly measured — so most were not proven bad, only unproven. The shared mistake was enabling opt-in features with no way to tell whether they helped; going forward, every live trial requires an owner, an end date, and server-recorded measurement before it starts, and none of these 17 toggles should be ported into `rust-next/` unless a feature later earns default-on promotion.
+- **We learned:** Seventeen opt-in GBrain features were kept off after reviewing existing benchmarks, decision records, and code paths. Only four showed concrete harm in tests; the remaining thirteen either produced no clear gain over default retrieval or were never properly measured — so most were not proven bad, only unproven. The shared mistake was enabling opt-in features with no way to tell whether they helped; going forward, every live trial requires an owner, an end date, and server-recorded measurement before it starts, and none of these 17 toggles comes off the `rust-next/` "do not port" list without new evidence clearing its bar and explicit owner approval.
 
 ## Question
 
@@ -153,18 +153,18 @@ These six opt-in features have **no public evaluation benchmark or decision reco
 
 ## Limitations
 
-- Turning off the 13 features in groups 2 and 3 does **not** prove they are bad ideas; it proves only that they lacked verified benefit over current defaults. Several (such as `search.entity_anchoring` or `skills.resolver.enabled` with a repaired no-skill gate) have clear motivating signals and remain eligible if they later pass the evidence bar listed above.
+- Turning off the 13 features in groups 2 and 3 does **not** prove they are bad ideas; it proves only that they lacked verified benefit over current defaults. Some have clear motivating signals (such as `search.entity_anchoring` in group 2, or `skills.resolver.enabled` in group 1 if its no-skill gate is repaired) and remain eligible for another try if they later pass the evidence bar listed above.
 - This note documents the review and trial rule only; it makes no code changes and does not alter defaults for existing GBrain installations.
 
 ## Resulting product decision
 
 - Keep all 17 features off by default in GBrain v1; do not alter existing user defaults in this documentation change.
-- **Keep all 17 toggles out of the native Rust rewrite (`rust-next/`)** unless a feature later clears its reversal bar and graduates to default-on behavior (tracked in [`docs/architecture/rust-roadmap.md`](../architecture/rust-roadmap.md)).
+- **Keep all 17 toggles out of the native Rust rewrite (`rust-next/`)**: a feature comes off the "do not port" list only with new evidence clearing its reversal bar **and explicit owner approval** (tracked in [`docs/architecture/rust-roadmap.md`](../architecture/rust-roadmap.md)).
 - Apply the live-trial rule (owner + end date + server-recorded measure before activation; auto-off on missing result at the end date) to every future opt-in trial.
 
 ## Evidence that would reverse that decision
 
-Each feature above states the exact paired held-out evaluation and server instrumentation required to justify retrying it or porting it into `rust-next/`.
+Each feature above states the exact paired held-out evaluation and server instrumentation required to justify retrying it. Coming off the `rust-next/` "do not port" list requires both that new evidence **and explicit owner approval**.
 
 ## Reproducer
 
