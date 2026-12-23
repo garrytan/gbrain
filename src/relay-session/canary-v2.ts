@@ -909,7 +909,7 @@ function runCanarySanitizerCheck(
   );
   const bareUrlNeedles = buildEnvSecretNeedles({ OPENAI_BASE_URL: 'https://api.openai.com/v1' });
 
-  const streamer = new RelayV2StreamSanitizer({ env: canaryEnv });
+  const streamer = new RelayV2StreamSanitizer({ env: canaryEnv, extraNeedles: [splitJwt] });
   const p1 = streamer.push(splitJwt.slice(0, 60), nowMs);
   const idle = streamer.checkIdle(nowMs + 2500);
   const p2 = streamer.push(splitJwt.slice(60), nowMs + 2600);

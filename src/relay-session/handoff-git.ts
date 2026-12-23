@@ -307,7 +307,7 @@ export function isBinaryBuffer(buf: Buffer): boolean {
 
 export function scanHandoffTextNoRewrite(text: string, sanitizeOpts: RelayV2SanitizeOpts): boolean {
   if (!text) return true;
-  const res = relayV2Sanitize(text, { ...sanitizeOpts, detectOnly: true });
+  const res = relayV2Sanitize(text, { ...sanitizeOpts, detectOnly: true, blockLikelyKeys: true });
   return res.ok;
 }
 
