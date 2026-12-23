@@ -61,6 +61,11 @@ beforeAll(async () => {
     { valid_from: new Date(), fact: 'alice keeps battery at 100% before travel', kind: 'fact', entity_slug: ENTITY, source: 'test', source_session: SESSION },
     { source_id: 'default' },
   );
+  // Unescaped, '100%' would match this row too.
+  await engine.insertFact(
+    { valid_from: new Date(), fact: 'alice ran 100 meters', kind: 'fact', entity_slug: ENTITY, source: 'test', source_session: SESSION },
+    { source_id: 'default' },
+  );
   for (let i = 0; i < FILLER_COUNT; i++) {
     await engine.insertFact(
       { valid_from: new Date(), fact: `alice filler fact number ${i}`, kind: 'fact', entity_slug: ENTITY, source: 'test', source_session: SESSION },
@@ -101,9 +106,7 @@ describe('recall grep filters in SQL before the limit', () => {
   });
 
   test('LIKE wildcards in the needle are literal, not patterns', async () => {
-    // Unescaped, '100%' becomes the pattern %100%% and would also match
-    // every 'filler fact number 100'-style row containing '100'. Escaped,
-    // it matches only the literal-percent row.
+    // Unescaped, '100%' becomes the pattern %100%% and also matches 'alice ran 100 meters'.
     const payload = await recall({ entity: ENTITY, grep: '100%', limit: LIMIT });
     expect(payload.facts.length).toBe(1);
     expect(payload.facts[0].fact).toBe('alice keeps battery at 100% before travel');

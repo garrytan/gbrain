@@ -36,6 +36,8 @@ src/cli/page-render.ts	asOfExitCode	field	NONE	not the page body: tests whether 
 src/cli/page-render.ts	formatGetPage	call:serializeMarkdown	SEGW	
 src/cli/page-render.ts	formatGetPage	field	STREAM	
 src/commands/brainstorm.ts	runBrainstormCli	call:serializeMarkdown	SEGW	
+src/commands/brainstorm.ts	withLabels	call:serializeMarkdown	NONE	not a stored page body: the markdown of an idea page this save just composed
+src/commands/brainstorm.ts	withLabels	field	NONE	not a stored page body: the markdown of an idea page this save just composed
 src/commands/core.ts	runCore	field	INLINE	
 src/commands/core.ts	setMarking	call:serializePageToMarkdown	INLINE	
 src/commands/core.ts	suggestCandidates	field	INLINE	
@@ -86,6 +88,7 @@ src/commands/reindex.ts	runReindex	call:serializeMarkdown	SEGW
 src/commands/reindex.ts	runReindex	field	STREAM	
 src/commands/sources.ts	runAudit	field	SEGW	
 src/commands/sync/finalize.ts	backstopAffectedPageFacts	field	STREAM	
+src/commands/sync/full-renames.ts	followUnchangedText	field	INLINE	compares a page whose file is gone with new files (#13399); a segmented page has no string body and is left to the delete reconcile
 src/commands/sync/holds.ts	markUndoneRenames	field	INLINE	undone held rename check (#12406): a segmented page is skipped, so its rename stays pending
 src/commands/sync/holds.ts	pageFacts	field	NONE	the text parsed from a file on disk, not a stored page body
 src/core/ai/decide/review-lane.ts	pagePairAnchor	field	LEAD	bounded prefix row
