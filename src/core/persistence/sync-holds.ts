@@ -1274,6 +1274,8 @@ export interface SyncImportProvenance {
   parser?: SyncImportParser;
   /** #6712 PR 4b: the open `--full` episode this import was written under (design §6); a live pass's `matched` requires it while the episode is open. */
   full_episode?: string;
+  /** #13300: this import took the tags the note lost off the page (removed-tags.ts). Only on a checkout nothing on this host commits; absent on older records. */
+  tags_checked?: true;
 }
 
 /**

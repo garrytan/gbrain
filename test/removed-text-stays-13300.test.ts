@@ -13,10 +13,12 @@ import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rename
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { resolveRepairScope } from '../src/core/repair/core.ts';
+import { repairRunner } from '../src/core/repair/registry.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -138,13 +140,16 @@ for (const backend of testBackends()) {
       }), 120_000);
 
       /** The state an older version left: the import of the file kept the tag the file lost. */
-      async function lock(s: Source, slug: string) {
+      async function lock(s: Source, slug: string, tag = 'draft') {
         await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-        await engine.addTag(slug, 'draft', { sourceId: s.id });
+        await engine.addTag(slug, tag, { sourceId: s.id });
         await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
         await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys, '{0,revision}', to_jsonb(p.knowledge_revision::text)) FROM pages p
           WHERE op='sync-import-provenance' AND p.source_id=$1 AND p.slug=$2 AND completed_keys->0->>'source_id'=$1 AND (completed_keys->0->>'page_id')::bigint=p.id`, [s.id, slug]);
-        expect(await s.tags(slug)).toEqual(['draft', 'house']);
+        // Older versions left no `tags_checked`, and everything derived from the page is current.
+        await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=completed_keys #- '{0,tags_checked}' WHERE op='sync-import-provenance' AND completed_keys->0->>'source_id'=$1`, [s.id]);
+        await engine.executeRaw(`UPDATE pages SET text_projection_revision=knowledge_revision, contextual_retrieval_mode=COALESCE(contextual_retrieval_mode,'none') WHERE source_id=$1`, [s.id]);
+        expect(await s.tags(slug)).toContain(tag);
       }
 
       test('a page an older version locked: sync --full takes the tag out and does not touch the note', () => env(async () => {
@@ -157,6 +162,28 @@ for (const backend of testBackends()) {
         expect(s.git('status', '--porcelain')).toBe('');
         expect(await s.entry('garden')).toBe('written');
         expect(s.read('garden')).not.toContain('draft');
+      }), 120_000);
+
+      test('a page an older version locked loses the tag when its note is edited again', () => env(async () => {
+        const s = await source({ garden: note(['draft', 'house']) });
+        await s.change('garden', note(['house']));
+        await lock(s, 'garden');
+        await s.change('garden', note(['house'], 'The user wrote more.'));
+        expect(await s.tags('garden')).toEqual(['house']);
+        expect(await s.entry('garden')).toBe('written');
+        expect(s.read('garden')).not.toContain('draft');
+      }), 120_000);
+
+      test('control: sync --full reads a tagged page again once, then finds it in place', () => env(async () => {
+        const s = await source({ garden: note(['draft', 'house']), topic: note(['house']) });
+        await lock(s, 'garden');
+        await lock(s, 'topic', 'enriched');
+        const imported = async () => { const run = await s.sync(true); return 'filesImported' in run ? run.filesImported : run.status; };
+        const first = await imported();
+        await engine.executeRaw(`UPDATE pages SET text_projection_revision=knowledge_revision WHERE source_id=$1`, [s.id]);
+        expect({ first, again: await imported() }).toEqual({ first: 2, again: 0 });
+        expect(await s.tags('garden')).toEqual(['draft', 'house']);
+        expect(await s.tags('topic')).toEqual(['enriched', 'house']);
       }), 120_000);
 
       test('a page an older version locked takes a write before any sync', () => env(async () => {
@@ -206,6 +233,12 @@ for (const backend of testBackends()) {
         await settle(s);
         expect(await s.held()).toEqual(['line.md file_drift', 'restored.md file_drift']);
         expect(await s.body('restored')).toContain('The agent says');
+        const takeFile = async (expectHash?: string) => withVerifiedLocalRegistration(engine, await registerLocalWriter(engine, 'cli'), async () =>
+          (await repairRunner(engine, { apply: expectHash !== undefined, logger: { info() {}, warn() {}, error() {} } })).run('file-drift', await resolveRepairScope(engine, s.id),
+            { explicit: true, sourceFlag: s.id, prefer: 'file', slugs: ['restored'], ...(expectHash ? { expect: expectHash } : {}) }));
+        expect((await takeFile((await takeFile()).preview_hash!)).outcomes).toEqual({ repaired: 1 });
+        expect(await s.body('restored')).not.toContain('The agent says');
+        expect(await s.body('line')).toContain('The agent says');
         expect(s.read('restored')).toBe(note(['house']));
       }), 120_000);
 

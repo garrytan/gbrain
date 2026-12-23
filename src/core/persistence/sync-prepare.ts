@@ -1006,7 +1006,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   keepStoredStamps(parsed, base?.page);
   // #13300: nothing on this host commits a foreign checkout, so its file is never given a kept tag back: a tag the file lost leaves the page.
   const foreign = await sliceMemo(unbounded, `foreign\0${row.source_id}`, () => foreignCheckout(engine, row.source_id, binding));
-  const lostTags = foreign && base ? await tagsFileLost(engine, { sourceId: row.source_id, incarnation: row.source_incarnation, root, path: p.path, commit: p.target, base, fileTags: ready.parsedPage.tags, rawHash: sha256(p.content) }) : [];
+  const { lost: lostTags, checked: tagsChecked } = foreign && base ? await tagsFileLost(engine, { sourceId: row.source_id, incarnation: row.source_incarnation, root, path: p.path, commit: p.target, base, fileTags: ready.parsedPage.tags }) : { lost: [], checked: foreign };
   const noop = ready.noop && !lostTags.length;
   const tags = [...new Set([...(base?.tags ?? []), ...ready.parsedPage.tags])].filter(tag => !lostTags.includes(tag)).sort();
   const renderedPage = { ...(base ? withoutBody(base.page) : { id: 0, source_id: row.source_id, created_at: new Date(), updated_at: new Date() }), ...ready.parsedPage } as Page;
@@ -1028,7 +1028,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, base, p.companyApproval ? 'immutable' : 'file');
   const importProvenance: SyncImportProvenanceBase = { source_id: row.source_id, incarnation: row.source_incarnation, origin: p.sourcePath!, raw_sha256: sha256(p.content!),
     ...(p.blobOid ? { blob_oid: p.blobOid } : {}), working: p.working === true, gbrain_version: VERSION, ...(recovery?.length ? { recovery } : {}), parser: syncImportParser(pack?.identity ?? null),
-    ...(p.fullEpisode ? { full_episode: p.fullEpisode } : {}) };
+    ...(p.fullEpisode ? { full_episode: p.fullEpisode } : {}), ...(tagsChecked ? { tags_checked: true as const } : {}) };
   // afterCommit follows the import that published: a rename publishes its re-preparation at the new slug.
   let published = ready;
   const preparedImport: SyncPreparedMutation = { observedRevision: snapshot?.revision ?? null, trust: await ownerImportTrust(engine, row, ready.parsedPage.frontmatter, p.sourcePath), importProvenance,

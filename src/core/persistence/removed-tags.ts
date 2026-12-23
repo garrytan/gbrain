@@ -5,7 +5,8 @@
  *
  * A stored tag is taken out only on proof that the note had it: the page's own last write rendered it into the file, or a
  * version of the file that sync imported lists it. A tag the note never had (enrichment, an import from another path)
- * stays on the page.
+ * stays on the page. `checked` goes into the import record (`tags_checked`): a `--full` reads a tagged page again until it
+ * is there, and later imports need no earlier versions of the file.
  */
 import { isAbsolute } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -21,26 +22,28 @@ import { gbrainWroteHeldBytes } from './unimported-file.ts';
 const HISTORY_DEPTH = 20, HISTORY_MS = 3_000, BLOB_BYTES = 4 * 1024 * 1024;
 
 export async function tagsFileLost(engine: BrainEngine, input: {
-  sourceId: string; incarnation: string; root: string; path: string; commit: string; base: PageSnapshot; fileTags: readonly string[]; rawHash: string;
-}): Promise<string[]> {
+  sourceId: string; incarnation: string; root: string; path: string; commit: string; base: PageSnapshot; fileTags: readonly string[];
+}): Promise<{ lost: string[]; checked: boolean }> {
   const { base, root } = input, page = base.page;
   const missing = base.tags.filter(tag => !input.fileTags.includes(tag));
-  if (!missing.length) return [];
-  if (!bodyUnread(page) && !isSegmentedPage(page) && await gbrainWroteHeldBytes(engine, { source_id: input.sourceId, slug: page.slug, page_id: String(page.id),
-    raw_file_hash: sha256(serializePageToMarkdown(page, base.tags)) }, { revisionOnly: base.revision })) return missing;
+  if (!missing.length) return { lost: [], checked: true };
+  if (!bodyUnread(page) && !isSegmentedPage(page) && await gbrainWroteHeldBytes(engine, { source_id: input.sourceId, slug: page.slug, page_id: Number(page.id),
+    raw_file_hash: sha256(serializePageToMarkdown(page, base.tags)) }, { revisionOnly: base.revision })) return { lost: missing, checked: true };
   const record = await readSyncImportProvenance(engine, input.sourceId, input.incarnation, Number(page.id));
-  if (!record) return [];
+  if (!record) return { lost: [], checked: false };
   const had = new Set<string>();
   const read = async (oids: ReadonlyArray<string | null | undefined>) => {
     const blobs = await readBlobs(root, [...new Set(oids.filter(oid => typeof oid === 'string'))], BLOB_BYTES).catch(() => new Map<string, Buffer>());
     for (const blob of blobs.values()) for (const tag of parseMarkdown(blob.toString('utf8'), `${page.slug}.md`).tags) had.add(tag);
   };
   await read([record.blob_oid, record.disk_blob_oid]);
-  // A page an older version imported from these very bytes, keeping the tags: only the file's earlier versions can tell.
-  if (record.revision === base.revision && record.disk_sha256 === input.rawHash && missing.some(tag => !had.has(tag))) {
-    await read(await earlierVersions(root, input.path, input.commit).catch(() => []));
+  let checked = record.tags_checked === true || missing.every(tag => had.has(tag));
+  // An import by an older version kept the tags the file had lost: only the file's earlier versions can tell.
+  if (!checked && record.revision === base.revision) {
+    const versions = await earlierVersions(root, input.path, input.commit).catch(() => null);
+    if (versions) { await read(versions); checked = true; }
   }
-  return missing.filter(tag => had.has(tag));
+  return { lost: missing.filter(tag => had.has(tag)), checked };
 }
 
 async function earlierVersions(root: string, path: string, commit: string): Promise<string[]> {
