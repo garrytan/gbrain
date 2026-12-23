@@ -5,9 +5,10 @@ saves every message as it arrives. It keeps working after a lost connection, a r
 
 ### Added
 - **WhatsApp as a source.** Direct chats and the groups you write in become pages in a source of their own. Messages that arrive while the brain can't be reached wait on disk, without a limit. A group's messages wait there until you first write in it; `messages.whatsapp.groups all` saves every group at once. ([guide](docs/guides/message-apps.md))
-- **`gbrain messages send whatsapp`** sends one text, exactly as written, and never twice for one `--id`. **`gbrain messages show whatsapp`** says whether it was sent, delivered and read. gbrain sends nothing by itself, and no remote client can send.
+- **`gbrain messages send whatsapp`** sends one text, exactly as written, and never twice for one `--id`. **`gbrain messages show whatsapp`** says whether it was sent, delivered and read. gbrain sends nothing by itself, and no remote client can send. If WhatsApp knows the number under another one, nothing is sent and the result names it.
+- **`gbrain messages group whatsapp`** creates one group with exactly the people you name and writes nothing in it, never twice for one `--id`.
 - **`/admin/api/v1/message-connections`** shows whether each app works and why not, links it and turns it off.
-- **`scripts/move-whatsapp.ts`** takes over a login, messages and the record of sent ones from another Baileys program without linking again.
+- **`scripts/move-whatsapp.ts`** takes over a login, messages, and the record of sent ones and created groups from another Baileys program without linking again.
 
 ### Fixed
 - An iMessage day no longer disappears from search because somebody wrote "verify you are human" or "access denied" in it. GBrain's check for scraped error pages now skips chat pages.
