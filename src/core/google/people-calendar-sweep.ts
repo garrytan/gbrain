@@ -335,7 +335,9 @@ async function contactOwner(deps: GoogleSyncDeps, relPath: string): Promise<stri
   const filePath = join(deps.cfg.dir, relPath);
   if (deps.managed || !existsSync(filePath)) return stored;
   const text = readFileSync(filePath, 'utf-8');
-  const onDisk = contactOf(text, 'google_contact_id');
+  let onDisk: string;
+  // A file that can't be parsed is still the stored page's: its text is compared before it is replaced or deleted.
+  try { onDisk = contactOf(text, 'google_contact_id'); } catch { onDisk = stored ?? 'hand-authored'; }
   const named = stored === 'hand-authored' ? onDisk : itemIdIn(text, 'google_contact_id');
   if (stored !== null && named !== null && named !== stored) {
     throw opError('contact_page_owned', `The stored contact page and the checkout file at ${relPath} disagree about which contact they belong to.`,
