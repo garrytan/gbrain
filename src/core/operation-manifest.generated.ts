@@ -10047,6 +10047,14 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           }
         }
       },
+      "since": {
+        "type": "string",
+        "description": "For a question about a period: only pages dated from YYYY-MM-DD, or 30d/2w/1y before each refresh. Empty clears it; pass it with id or the same question to change a pin."
+      },
+      "until": {
+        "type": "string",
+        "description": "Only pages dated up to."
+      },
       "id": {
         "type": "string",
         "description": "Existing pin id: re-pin or (owner, on the host) activate it."

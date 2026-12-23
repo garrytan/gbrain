@@ -2020,6 +2020,8 @@
     "questions_pin.publish",
     "questions_pin.question",
     "questions_pin.scope",
+    "questions_pin.since",
+    "questions_pin.until",
     "questions_pin.wait_ms",
     "questions_refresh.full",
     "questions_refresh.id",
