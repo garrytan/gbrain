@@ -373,6 +373,18 @@ for (const backend of testBackends()) {
         expect(await s.held()).toEqual(['restored.md file_drift']);
       }), 120_000);
 
+      test('sync also names it when the user undid it together with an edit of their own that sync had already seen', () => env(async () => {
+        const s = await source({ restored: note(['house']) });
+        expect(await s.append('restored')).toBe('written');
+        for (let i = 0; i < 4; i++) { await s.sync(); await Bun.sleep(200); }
+        appendFileSync(s.file('restored'), 'A line of my own.\n');
+        for (let i = 0; i < 4; i++) { await s.sync(); await Bun.sleep(200); }
+        expect({ status: (await s.sync()).status, held: await s.held() }).toEqual({ status: 'up_to_date', held: [] });
+        s.git('restore', 'restored.md');
+        await settle(s);
+        expect(await s.held()).toEqual(['restored.md file_drift']);
+      }), 120_000);
+
       test('control: an edit still in the file, committed or not, is not held', () => env(async () => {
         const s = await source({ waiting: note(['house']), committed: note(['house']) });
         for (const slug of ['waiting', 'committed']) expect(await s.append(slug)).toBe('written');

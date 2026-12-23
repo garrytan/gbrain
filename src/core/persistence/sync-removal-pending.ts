@@ -5,8 +5,8 @@
  * path again and the restore would never be held for the file-drift consent step. The stamp records each such path with
  * its disk stat (`PassConverged.removal_pending`), and the idle check re-stats them: a changed stat runs the pass.
  *
- * #13300: so does a file that holds the page's own last write, which nobody has committed yet: undoing it (`git restore`)
- * moves neither HEAD nor a request, and the page would keep the undone text. Only the first REMOVAL_PENDING_CAP of these are
+ * #13300: so does an uncommitted file whose page still holds its own last write, edited by hand since or not: undoing it
+ * (`git restore`) moves neither HEAD nor a request, and the page would keep the undone text. Only the first REMOVAL_PENDING_CAP of these are
  * recorded: where nobody commits, hundreds can stay for good, so the rest wait for the next full round.
  */
 
@@ -17,7 +17,7 @@ export type RemovalPending = Array<{ path: string; stat: string }> | null;
 
 interface PendingEntry {
   path: string;
-  state: { removedFile?: true; dirty: string | null; published?: boolean };
+  state: { removedFile?: true; dirty: string | null; attested?: { hash: string | null } | null };
   result: { cls: string; settled?: boolean };
 }
 
@@ -43,7 +43,7 @@ function removalPending(mode: 'committed' | 'working', entries: Iterable<Pending
   const pending: Array<{ path: string; stat: string }> = [], written: Array<{ path: string; stat: string }> = [];
   const statOf = (path: string) => { const now = stat(path), seen = observed?.get(path); return seen !== undefined && seen !== now ? 'raced' : now; };
   for (const entry of entries) {
-    if (entry.result.cls === 'dirty' && entry.result.settled === true && entry.state.published === true) {
+    if (entry.result.cls === 'dirty' && entry.result.settled === true && entry.state.attested?.hash) {
       if (written.length < REMOVAL_PENDING_CAP) written.push({ path: entry.path, stat: statOf(entry.path) });
       continue;
     }
