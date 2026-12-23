@@ -5,13 +5,13 @@
  */
 import { join } from 'node:path';
 import type { BrainEngine } from '../../core/engine.ts';
-import { isRestrictedFrontmatter, mergeStrictestAccessLabels } from '../../core/import-identity.ts';
+import { denyOnlyAccessLabels, isRestrictedFrontmatter, mergeStrictestAccessLabels } from '../../core/import-identity.ts';
 import { readSourceFileSync } from '../../core/minions/source-filesystem.ts';
 import { isPathContained, relativeEscapesRoot } from '../../core/path-confine.ts';
 import { classicDbOnlyVerdict, hasClassicDbOnlyConfig, type ClassicDbOnlyScope } from '../../core/persistence/source-storage.ts';
 import { gitAsync, gitRelativePath, resolveSlugsForRemovedPaths } from '../../core/sync-git.ts';
 import { catFileHeads, confirmRenameIdentities, frontmatterIdentity } from '../../core/sync-rename-identity.ts';
-import { resolveSlugForPath, type DowngradedRename } from '../../core/sync.ts';
+import { isMarkdownFilePath, resolveSlugForPath, type DowngradedRename } from '../../core/sync.ts';
 import { chainVacatedOrigins, isOriginAbsentOnDisk, resolveRenameOrigin } from './db-only.ts';
 import type { HeldOriginInfo, LegacyHolds } from './holds.ts';
 
@@ -55,10 +55,15 @@ export function parseRawDiffEntries(raw: string): ParsedDiffEntries {
 
 export interface PreparedChainText {
   readonly text: string;
+  readonly bodyNorm: string;
   readonly bag: Map<string, number>;
   readonly total: number;
   readonly fmId: string | null;
+  readonly fmTitle: string | null;
 }
+
+const FM_BLOCK_RE = /^(?:\uFEFF)?---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/;
+const HEADING_LINE_RE = /^#{1,6}[ \t]+/;
 
 /** Exact UTF-8 byte truncation matching catFileHeads (64 KiB bytes, not UTF-16 code units). */
 export function truncateUtf8Bytes(raw: string, maxBytes: number = CHAIN_HEAD_BYTES): string {
@@ -66,11 +71,22 @@ export function truncateUtf8Bytes(raw: string, maxBytes: number = CHAIN_HEAD_BYT
   return buf.byteLength > maxBytes ? buf.subarray(0, maxBytes).toString('utf8') : raw;
 }
 
-export function prepareChainText(text: string): PreparedChainText {
+/**
+ * Strips YAML frontmatter boilerplate and ATX template heading lines before
+ * tokenizing so unrelated short or templated notes never collide on schema/heading words.
+ */
+export function prepareChainText(text: string, override?: { title?: string | null; fmId?: string | null }): PreparedChainText {
+  const ident = frontmatterIdentity(text);
+  const fmId = override?.fmId !== undefined ? override.fmId : ident.id;
+  const fmTitle = override?.title !== undefined ? override.title : ident.title;
+  const noFm = text.replace(/^\uFEFF/, '').replace(FM_BLOCK_RE, '');
+  const lines = noFm.split(/\r?\n/);
+  const nonHeading = lines.filter(l => !HEADING_LINE_RE.test(l.trim())).join('\n').trim();
+  const substantive = nonHeading ? [fmTitle ?? '', nonHeading].filter(Boolean).join('\n') : (fmTitle || noFm);
+  const words = (substantive.toLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? []).filter(w => /[\p{L}\p{N}]/u.test(w));
   const bag = new Map<string, number>();
-  const words = text.toLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? [];
   for (const w of words) bag.set(w, (bag.get(w) ?? 0) + 1);
-  return { text, bag, total: words.length, fmId: frontmatterIdentity(text).id };
+  return { text, bodyNorm: words.join(' '), bag, total: words.length, fmId, fmTitle };
 }
 
 function bagOverlap(a: PreparedChainText, b: PreparedChainText): number {
@@ -84,18 +100,22 @@ function bagOverlap(a: PreparedChainText, b: PreparedChainText): number {
 }
 
 export function bagSimilarityScore(a: PreparedChainText, b: PreparedChainText): number {
-  if (a.text === b.text) return 100;
+  if (a.text === b.text || (a.bodyNorm.length > 0 && a.bodyNorm === b.bodyNorm)) return 100;
   if (a.total === 0 || b.total === 0) return 0;
   // Exact rounding bound: Math.round(200 * min / (min + max)) >= 50 iff 301 * min >= 99 * max.
   if (Math.min(a.total, b.total) * 301 < Math.max(a.total, b.total) * 99) return 0;
-  return Math.round((200 * bagOverlap(a, b)) / (a.total + b.total));
+  const overlap = bagOverlap(a, b);
+  if (overlap < 3) return 0;
+  return Math.round((200 * overlap) / (a.total + b.total));
 }
 
 /** Fraction of origin tokens present in candidate (0..100); matches expanded moves without matching unrelated notes. */
 export function originContainmentScore(origin: PreparedChainText, candidate: PreparedChainText): number {
-  if (origin.text.trim() && origin.text.trim() === candidate.text.trim()) return 100;
+  if ((origin.bodyNorm.length > 0 && origin.bodyNorm === candidate.bodyNorm) || (origin.text.trim() && origin.text.trim() === candidate.text.trim())) return 100;
   if (origin.total < 3 || candidate.total === 0) return 0;
-  return Math.round((100 * bagOverlap(origin, candidate)) / origin.total);
+  const overlap = bagOverlap(origin, candidate);
+  if (overlap < 3) return 0;
+  return Math.round((100 * overlap) / origin.total);
 }
 
 export async function ensurePreparedTexts(
@@ -525,7 +545,7 @@ export async function collectGitDiffBatches(
   if (includeWorkingTree) {
     try {
       const rawUntracked = await gitAsync(gitRoot, ['ls-files', '--others', '--exclude-standard', '-z'], { silenceStderr: true, raw: true });
-      untrackedPaths = rawUntracked ? rawUntracked.split('\0').filter(Boolean) : [];
+      untrackedPaths = rawUntracked ? rawUntracked.split('\0').filter(p => Boolean(p) && isMarkdownFilePath(p)) : [];
     } catch { // silent-read-ok: unreadable working tree yields empty untracked list
     }
     try {
@@ -641,7 +661,7 @@ export async function computeDbOnlyInheritedLabels(
     modifiedTargetPaths?: ReadonlySet<string>;
     downgraded: ReadonlyArray<{ readonly from: string; readonly to: string }>;
     disappearedOrigins: ReadonlyArray<{ readonly path: string; readonly gitPath: string; readonly baseCommit: string | null }>;
-    modifiedOrigins: ReadonlyArray<{ readonly path: string; readonly gitPath: string; readonly baseCommit: string }>;
+    modifiedOrigins: ReadonlyArray<{ readonly path: string; readonly gitPath: string; readonly baseCommit: string | null }>;
     runningOrigins?: ReadonlyMap<string, HeldOriginInfo>;
     holds?: LegacyHolds | null;
   },
@@ -708,7 +728,7 @@ export async function computeDbOnlyInheritedLabels(
   const modTargets = input.modifiedTargetPaths ?? new Set<string>();
   const modSelfSim = new Map<string, number>();
   const modBaseByTarget = new Map<string, string>();
-  for (const m of input.modifiedOrigins) modBaseByTarget.set(m.path, m.baseCommit);
+  for (const m of input.modifiedOrigins) if (m.baseCommit) modBaseByTarget.set(m.path, m.baseCommit);
 
   const byBase = new Map<string, typeof restrictedSources>();
   const noBase: typeof restrictedSources = [];
@@ -725,7 +745,8 @@ export async function computeDbOnlyInheritedLabels(
       const n = newPrep.get(toGitPath(dest));
       if (!n) continue;
       const idMatch = !!(o.fmId && o.fmId === n.fmId);
-      const sim = idMatch ? 100 : Math.max(bagSimilarityScore(o, n), originContainmentScore(o, n) >= 60 ? 60 : 0);
+      const exactBody = o.bodyNorm.length > 0 && o.bodyNorm === n.bodyNorm;
+      const sim = idMatch || exactBody ? 100 : Math.max(bagSimilarityScore(o, n), originContainmentScore(o, n) >= 60 ? 60 : 0);
       if (sim < 50) continue;
       if (!idMatch && modTargets.has(dest)) {
         if (!modSelfSim.has(dest)) {
@@ -741,7 +762,9 @@ export async function computeDbOnlyInheritedLabels(
         }
         if (sim <= (modSelfSim.get(dest) ?? 0)) continue;
       }
-      applyTo(dest, rec.fm);
+      // Positive readable_by grants apply only on explicit ID or exact body copy; heuristic similarity is deny-only private.
+      const labels = idMatch || exactBody ? rec.fm : denyOnlyAccessLabels(rec.fm);
+      if (labels) applyTo(dest, labels);
     }
   };
   for (const [baseCommit, list] of byBase) {
@@ -749,6 +772,10 @@ export async function computeDbOnlyInheritedLabels(
     await ensurePreparedTexts(oldPrep, input.scope.gitContextRoot, baseCommit, list.map(x => x.gitPath));
     for (const s of list) await checkSource(s, oldPrep.get(s.gitPath) ?? null);
   }
-  for (const s of noBase) await checkSource(s, null);
+  if (noBase.length > 0) {
+    const diskPrep = new Map<string, PreparedChainText | null>();
+    await ensurePreparedTexts(diskPrep, input.scope.gitContextRoot, null, noBase.map(x => x.gitPath));
+    for (const s of noBase) await checkSource(s, diskPrep.get(s.gitPath) ?? null);
+  }
   return inherited;
 }

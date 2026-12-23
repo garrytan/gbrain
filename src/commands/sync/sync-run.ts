@@ -27,7 +27,7 @@ import { ItemRun } from '../../core/item-failure.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import type { createProgress } from '../../core/progress.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
-import type { ClassicDbOnlyScope } from './db-only.ts';
+import type { ClassicDbOnlyScope, SkippedOriginUnknownPair } from './db-only.ts';
 import type { LegacyHolds } from './holds.ts';
 import { resolveSyncCheckpointSeconds, resolveSyncMaxCheckpointFailures, resolveSyncYieldEvery } from './checkpoint.ts';
 
@@ -93,6 +93,8 @@ export interface SyncPlan {
   readonly storageInvalidKeptCount: number;
   /** #13034: storage_invalid renames that could not be durably held (e.g. sync.holds=fail) and must block anchor advance. */
   readonly storageInvalidFailures?: ReadonlyArray<{ path: string; error: string; storageInvalid?: boolean; noAutoSkip?: boolean }>;
+  /** #13034: ambiguous origin_unknown pairs under sync.holds=fail that must persist durable holds if --skip-failed advances. */
+  readonly skippedOriginUnknown?: ReadonlyArray<SkippedOriginUnknownPair>;
   /** #13056: canonical-DB chunker-upgrade re-chunk results carried into incremental finalization when incremental work also ran. */
   readonly upgradeRechunk?: import('./rechunk.ts').ChunkerUpgradeRechunkSummary;
 }

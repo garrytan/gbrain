@@ -69,6 +69,21 @@ import { guardAgainstOtherHostBookmark, reportRefusedPullFailure } from './other
 
 export type PreflightOutcome = { readonly done: SyncResult } | { readonly plan: SyncPlan };
 
+function collectSkippedOriginUnknown(
+  holds: LegacyHolds | null,
+  storageInvalidRenames: ReadonlyArray<{ from: string; to: string; oldSlug?: string; reason?: string; key?: string; renameFromOverride?: import('../../core/persistence/sync-discovery.ts').SyncRename; renameOrigins?: ReadonlyArray<import('../../core/persistence/sync-discovery.ts').SyncRename> }>,
+) {
+  const skippedOriginUnknown = (!holds?.active ? storageInvalidRenames : [])
+    .filter(r => r.reason === 'origin_unknown' && r.key !== 'live_destination' && r.oldSlug)
+    .map(r => ({
+      from: r.from, to: r.to, oldSlug: r.oldSlug!,
+      ...(r.key ? { key: r.key } : {}),
+      ...(r.renameFromOverride ? { renameFromOverride: r.renameFromOverride } : {}),
+      ...(r.renameOrigins ? { renameOrigins: r.renameOrigins } : {}),
+    }));
+  return skippedOriginUnknown.length > 0 ? { skippedOriginUnknown } : {};
+}
+
 export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOpts, holds: LegacyHolds | null): Promise<PreflightOutcome> {
   const repo = await resolveSyncRepo(engine, opts);
   if ('done' in repo) return repo;
@@ -363,6 +378,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
       pullFailed, ckpt, completedPaths, checkpointEvery, manifest, filtered, malformedSkipped, totalChanges,
       uncommittedDrift, inScope, scopeRel, excluded, syncScopeRelPath, isSelectedForRun, syncOpts, modePath, holds, gitlinks: bytePaths.gitlinks, metafilePages,
       dbOnlyScope, storageInvalidKeptCount, ...(storageInvalidFailures.length > 0 ? { storageInvalidFailures } : {}),
+      ...collectSkippedOriginUnknown(holds, storageInvalidRenames),
       ...(importWorkingTree && workingTreeUncheckable.length > 0 ? { workingTreeUncheckable } : {}),
       ...(upgradeRechunk ? { upgradeRechunk } : {}),
     },

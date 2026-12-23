@@ -20,7 +20,7 @@ import { currentCompanyBrainSync } from '../../core/company-brain/profile.ts';
 import { RECOVERY_VERSION } from '../../core/frontmatter-recovery.ts';
 import { importSizeLimit, contentRefusalFromReceipt, isContentRefusal, type ContentRefusal } from '../../core/import-screen.ts';
 import { slugConflictHoldMessage, type ImportResult } from '../../core/import-file.ts';
-import { isRestrictedFrontmatter, mergeStrictestAccessLabels } from '../../core/import-identity.ts';
+import { denyOnlyAccessLabels, isRestrictedFrontmatter, mergeStrictestAccessLabels } from '../../core/import-identity.ts';
 import { FrontmatterLanguageError } from '../../core/data-frontmatter.ts';
 import { classifyImportHold, parseMarkdown, sourceGitScope } from '../../core/markdown.ts';
 import { noncanonicalPrivateHold } from '../../core/persistence/visibility-request.ts';
@@ -38,6 +38,7 @@ import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
 import { CLASSIC_FILE_HOLD_CODES, classifyClassicFile, classifyPreservedSourcePath, isUnchangedSinceHead, type ClassicFileHold } from '../../core/classic-file-holds.ts';
 import { listSkipWorktreePaths } from '../../core/sync-reconcile.ts';
 import { chainVacatedOrigins, classicDbOnlyVerdict, destinationSlugOf, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, isWithinDbOnlyMove, orderChainedRenames, type ClassicDbOnlyScope } from './db-only.ts';
+import { bagSimilarityScore, originContainmentScore, prepareChainText, truncateUtf8Bytes } from './db-only-chain.ts';
 import { renamePageOntoSlug } from './rename-collision.ts';
 import { normalizeSlug } from '../../core/utils.ts';
 import { probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
@@ -391,14 +392,33 @@ export async function wouldHoldFields(engine: BrainEngine, holds: LegacyHolds | 
  */
 export async function markUndoneRenames(engine: BrainEngine, holds: LegacyHolds, root: string): Promise<void> {
   for (const [path, record] of holds.existing) {
-    const origin = record.meta.rename_from;
-    if (!origin || isCodeFilePath(path) || ![origin.sourcePath, path].every(at => isUnchangedSinceHead(root, at))) continue;
-    const page = await engine.getPage(origin.slug, { sourceId: holds.sourceId });
-    if (page?.id !== origin.pageId || page.body_storage === 'segmented') continue;
-    const [before, now] = [origin.sourcePath, path].map(at => pageFacts(root, at));
-    const own = { id: page.frontmatter?.id ?? null, title: page.title, text: `${page.compiled_truth}\n${page.timeline ?? ''}` };
-    if (before && now && before.id === own.id && before.title === own.title && before.text === own.text
-      && (now.id === null || now.id !== own.id) && now.title !== own.title && now.text !== own.text) holds.undone.add(path);
+    const origins = allHoldOrigins(record);
+    if (origins.length === 0 || isCodeFilePath(path) || !isUnchangedSinceHead(root, path)) continue;
+    const now = pageFacts(root, path);
+    if (!now) continue;
+    const isUnknown = record.meta.reason === 'origin_unknown';
+    const nowPrep = isUnknown ? prepareChainText(truncateUtf8Bytes(`${now.title}\n${now.text}`), { title: now.title, fmId: typeof now.id === 'string' ? now.id : null }) : null;
+    let allRestored = true;
+    for (const origin of origins) {
+      if (!isUnchangedSinceHead(root, origin.sourcePath)) { allRestored = false; break; }
+      const page = await engine.getPage(origin.slug, { sourceId: holds.sourceId });
+      if (page?.id !== origin.pageId || page.body_storage === 'segmented') { allRestored = false; break; }
+      const before = pageFacts(root, origin.sourcePath);
+      const own = { id: page.frontmatter?.id ?? null, title: page.title, text: `${page.compiled_truth}\n${page.timeline ?? ''}` };
+      if (!before || before.id !== own.id || before.title !== own.title || before.text !== own.text
+        || (now.id !== null && now.id === own.id) || now.title === own.title || now.text === own.text) {
+        allRestored = false;
+        break;
+      }
+      if (nowPrep) {
+        const ownPrep = prepareChainText(truncateUtf8Bytes(`${own.title}\n${own.text}`), { title: own.title, fmId: typeof own.id === 'string' ? own.id : null });
+        if (bagSimilarityScore(ownPrep, nowPrep) >= 50 || originContainmentScore(ownPrep, nowPrep) >= 60) {
+          allRestored = false;
+          break;
+        }
+      }
+    }
+    if (allRestored) holds.undone.add(path);
   }
 }
 
@@ -538,9 +558,9 @@ export async function isHeldRenameCurrent(engine: BrainEngine, sourceId: string,
 export async function holdStorageInvalidRename(
   engine: BrainEngine,
   holds: LegacyHolds | null,
-  input: { root: string; from: string; to: string; oldSlug?: string; reason?: 'storage_invalid' | 'origin_unknown' | 'ignored'; key?: string; renameFromOverride?: SyncRename; renameOrigins?: ReadonlyArray<SyncRename> },
+  input: { root: string; from: string; to: string; oldSlug?: string; reason?: 'storage_invalid' | 'origin_unknown' | 'ignored'; key?: string; renameFromOverride?: SyncRename; renameOrigins?: ReadonlyArray<SyncRename>; force?: boolean },
 ): Promise<boolean> {
-  if (!holds?.active) return false;
+  if (!holds || (!holds.active && !input.force)) return false;
   const fromRec = holds.existing.get(input.from);
   const chainedFrom = input.renameFromOverride ?? owedRename(holds, input.from);
   const existingTo = owedRename(holds, input.to);
@@ -669,29 +689,82 @@ const pendingRename = (holds: LegacyHolds, from: string, to: string): SyncRename
  * `live_destination` collision only after the colliding destination is removed,
  * and otherwise keeps the destination held (or fails under `sync.holds=fail`).
  */
+export async function inheritDeletedHoldLabels(
+  engine: BrainEngine,
+  holds: LegacyHolds | null,
+  scope: ClassicDbOnlyScope | undefined,
+  path: string,
+  filePath: string,
+): Promise<void> {
+  if (!holds || !scope) return;
+  const record = holds.existing.get(path);
+  const origins = allHoldOrigins(record);
+  if (!record || origins.length === 0) return;
+  const fileUnchanged = record.upstream_version !== null && existsSync(filePath) && currentVersion(filePath) === record.upstream_version;
+  const merged = await collectDeletedHoldOriginLabels(engine, holds.sourceId, origins, filePath, fileUnchanged);
+  if (merged) attachInheritedLabels(scope, path, merged);
+}
+
 async function collectDeletedHoldOriginLabels(
   engine: BrainEngine,
   sourceId: string,
   origins: ReadonlyArray<SyncRename>,
+  filePath: string,
   fileUnchanged: boolean,
 ): Promise<Record<string, unknown> | undefined> {
   const merged: Record<string, unknown> = {};
   let any = false;
   let missingRow = false;
+  const restricted: Array<{ fm: Record<string, unknown>; text: string; title: string | null; fmId: string | null }> = [];
   for (const o of origins) {
     const page = await engine.getPage(o.slug, { sourceId, includeDeleted: true });
     if (!page) { missingRow = true; continue; }
     const fm = page.frontmatter as Record<string, unknown> | undefined;
-    if (fm && isRestrictedFrontmatter(fm) && mergeStrictestAccessLabels(merged, fm)) any = true;
+    if (fm && isRestrictedFrontmatter(fm)) {
+      restricted.push({
+        fm,
+        text: truncateUtf8Bytes([page.title ?? '', page.compiled_truth ?? '', page.timeline ?? ''].filter(Boolean).join('\n')),
+        title: page.title ?? null,
+        fmId: typeof fm.id === 'string' && fm.id.trim() ? fm.id.trim() : null,
+      });
+    }
   }
-  if (!any && missingRow && fileUnchanged) {
+  // Opus #8: if any origin row was purged so policy cannot be read, fail closed private regardless of file edit.
+  if (missingRow) {
     merged.visibility = 'private';
     any = true;
+  }
+  if (restricted.length > 0) {
+    if (fileUnchanged) {
+      for (const r of restricted) {
+        if (mergeStrictestAccessLabels(merged, r.fm)) any = true;
+      }
+    } else {
+      // Astra #5: on an edited replacement, never copy positive readable_by; fail closed private only if unreadable or content still overlaps.
+      let curPrep: ReturnType<typeof prepareChainText> | null = null;
+      try {
+        curPrep = prepareChainText(truncateUtf8Bytes(readSourceFileSync(filePath, 'utf-8')));
+      } catch { // silent-read-ok: unreadable replacement fails closed private below
+      }
+      for (const r of restricted) {
+        const deny = denyOnlyAccessLabels(r.fm);
+        if (!deny) continue;
+        if (!curPrep) {
+          if (mergeStrictestAccessLabels(merged, deny)) any = true;
+          continue;
+        }
+        const oPrep = prepareChainText(r.text, { title: r.title, fmId: r.fmId });
+        const overlaps = !!(oPrep.fmId && oPrep.fmId === curPrep.fmId)
+          || bagSimilarityScore(oPrep, curPrep) >= 50
+          || originContainmentScore(oPrep, curPrep) >= 60;
+        if (overlaps && mergeStrictestAccessLabels(merged, deny)) any = true;
+      }
+    }
   }
   return any ? merged : undefined;
 }
 
-function attachInheritedLabels(scope: ClassicDbOnlyScope | undefined, path: string, labels: Record<string, unknown>): void {
+export function attachInheritedLabels(scope: ClassicDbOnlyScope | undefined, path: string, labels: Record<string, unknown>): void {
   if (!scope) return;
   const map = scope.inheritedLabelsByPath ? new Map(scope.inheritedLabelsByPath) : new Map<string, Record<string, unknown>>();
   const cur = { ...(map.get(path) ?? {}) };
@@ -753,10 +826,10 @@ export async function reconcileOriginUnknownHolds(
         else if (!holds.heldPaths.includes(path)) holds.heldPaths.push(path);
         continue;
       }
-      const merged = await collectDeletedHoldOriginLabels(engine, holds.sourceId, origins, fileUnchanged);
+      const merged = await collectDeletedHoldOriginLabels(engine, holds.sourceId, origins, filePath, fileUnchanged);
       if (merged) attachInheritedLabels(opts?.dbOnlyScope, path, merged);
+      // Astra #4: leave the durable hold in place until imports.ts commits the labelled write.
       holds.undone.add(path);
-      await clearLegacyHold(engine, holds, path);
       removeFrom(holds.rescreen, path);
       if (!filtered.added.includes(path) && !filtered.modified.includes(path) && !filtered.renamed.some(r => r.to === path)) {
         filtered.modified.push(path);
@@ -916,7 +989,7 @@ export async function moveHeldRenames(
           } else holds.heldPaths.push(record.path);
           continue;
         }
-        const merged = await collectDeletedHoldOriginLabels(engine, holds.sourceId, origins, fileUnchanged);
+        const merged = await collectDeletedHoldOriginLabels(engine, holds.sourceId, origins, filePath, fileUnchanged);
         if (merged) attachInheritedLabels(dbOnlyScope, record.path, merged);
         continue;
       }
@@ -932,7 +1005,10 @@ export async function moveHeldRenames(
       }
     }
     const current = await currentPage(engine, holds.sourceId, { id: origin.pageId });
-    if (!current) continue;
+    if (!current) {
+      await inheritDeletedHoldLabels(engine, holds, dbOnlyScope, record.path, filePath);
+      continue;
+    }
     const screen = screenLegacyFile(filePath, record.path);
     if (screen.refusal) continue;
     const hasDbOnly = !!(dbOnlyScope && hasClassicDbOnlyConfig(dbOnlyScope));
@@ -945,6 +1021,12 @@ export async function moveHeldRenames(
           await protectFailed(record, origin, screen.upstreamVersion, 'storage_invalid');
         } else if (destinationSlugOf(root, record.path) === normalizeSlug(origin.slug) || vacated) {
           await protectFailed(record, origin, screen.upstreamVersion, 'changed');
+        } else {
+          // Opus #5 / Astra #6 / Opus #6: moving a held db_only destination out of db_only inherits strictest access labels.
+          const origPage = await engine.getPage(origin.slug, { sourceId: holds.sourceId });
+          const origFm = origPage?.frontmatter as Record<string, unknown> | undefined;
+          if (!origPage) attachInheritedLabels(dbOnlyScope, record.path, { visibility: 'private' });
+          else if (origFm && isRestrictedFrontmatter(origFm)) attachInheritedLabels(dbOnlyScope, record.path, origFm);
         }
         continue;
       }

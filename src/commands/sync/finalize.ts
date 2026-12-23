@@ -32,7 +32,8 @@ import { shouldLogIngest } from '../import.ts';
 import { indexMarkdownTree, withPreservedLinkTargets, UnreadableMarkdownTreeError, type MarkdownTree, type MarkdownWalkFilter } from '../extract-tree.ts';
 import { isPrunedUnreadableDir, isSubtreeExcludedDir } from './uncheckable.ts';
 import type { SyncResult } from '../sync.ts';
-import { settleLegacyHolds } from './holds.ts';
+import { replayCheckpointKey } from './db-only.ts';
+import { holdStorageInvalidRename, settleLegacyHolds } from './holds.ts';
 import { gitlinkFields } from './unsupported-paths.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import { embedRechunkedPages, shouldDeferRechunkEmbedForCost } from './rechunk.ts';
@@ -459,7 +460,7 @@ export function buildExtractTreeFilter(
 
 async function applyBookmarkGate(
   run: SyncRun,
-  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'anchorPath' | 'lastCommit' | 'pin' | 'ckpt' | 'filtered' | 'holds' | 'metafilePages' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts' | 'storageInvalidKeptCount' | 'storageInvalidFailures'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'syncImportRoot' | 'anchorPath' | 'lastCommit' | 'pin' | 'ckpt' | 'filtered' | 'holds' | 'metafilePages' | 'inScope' | 'scopeRel' | 'excluded' | 'syncScopeRelPath' | 'syncOpts' | 'storageInvalidKeptCount' | 'storageInvalidFailures' | 'skippedOriginUnknown'>,
   headVerificationSucceeded: boolean,
   extractSlugs: string[],
 ): Promise<{ done: SyncResult } | { gate: Awaited<ReturnType<typeof applySyncFailureGate>>; prefetchedTree?: MarkdownTree }> {
@@ -504,7 +505,12 @@ async function applyBookmarkGate(
     await writeSyncAnchor(engine, opts.sourceId, 'repo_path', anchorPath);
     await writeChunkerVersion(engine, opts.sourceId, chunkerStamp());
     if (!company) await recordMetafilePagesApplied(engine, opts.sourceId ?? DEFAULT_SOURCE_ID, metafilePages);
-    if (!company) { await clearOpCheckpoint(engine, ckpt.paths); await clearOpCheckpoint(engine, ckpt.target); }
+    if (!company) { await clearOpCheckpoint(engine, ckpt.paths); await clearOpCheckpoint(engine, ckpt.target); await clearOpCheckpoint(engine, replayCheckpointKey(opts.sourceId ?? DEFAULT_SOURCE_ID, lastCommit)); }
+    if (!company && opts.skipFailed === true && plan.skippedOriginUnknown?.length && plan.holds) {
+      for (const pair of plan.skippedOriginUnknown) {
+        await holdStorageInvalidRename(engine, plan.holds, { root: plan.syncImportRoot, ...pair, reason: 'origin_unknown', force: true });
+      }
+    }
   };
 
   // issue #1939 adversarial finding #1: a file that failed to parse (open ledger

@@ -58,7 +58,7 @@ import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, 
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
 import { classicDbOnlyVerdict, emitClassicDbOnlyNotices, hasClassicDbOnlyConfig, isExcludedInScope, partitionClassicDbOnlyItems, refreshFullSyncReplayCheckpoint, replayFullSyncDbOnlyRenames, type ClassicDbOnlyScope } from './db-only.ts';
-import { heldRenameOrigins, holdClassicFile, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
+import { heldRenameOrigins, holdClassicFile, holdRefusedImport, holdStorageInvalidRename, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
 import { classifyItemFailure } from '../../core/item-failure.ts';
 import { fileHistory, scanClassicReasons, withReasonNotices } from './reasons.ts';
@@ -66,6 +66,38 @@ import { OperationError } from '../../core/ops/contract.ts';
 
 /** GBRA-287: one DB-only page a full sync kept but could not re-export: its source path, the failure and what to do. */
 export interface ReexportFailure { slug: string; path: string; code: string; message: string; fix: string }
+
+async function settleFullReplayAfterAdvance(
+  engine: BrainEngine,
+  input: {
+    sourceId: string;
+    holdRoot: string;
+    company: unknown;
+    skipFailed: boolean;
+    holds: LegacyHolds | null;
+    replayDbOnly: Awaited<ReturnType<typeof replayFullSyncDbOnlyRenames>>;
+    failedPaths: ReadonlySet<string>;
+  },
+): Promise<void> {
+  const { replayDbOnly } = input;
+  if (replayDbOnly.replayCkptKey && replayDbOnly.replayCkptKey.fingerprint !== replayDbOnly.headReplayCkptKey?.fingerprint) {
+    await clearOpCheckpoint(engine, replayDbOnly.replayCkptKey);
+  }
+  if (replayDbOnly.headReplayCkptKey) {
+    await clearOpCheckpoint(engine, replayDbOnly.headReplayCkptKey);
+    if (replayDbOnly.workingTreePairs?.length) {
+      await refreshFullSyncReplayCheckpoint(engine, {
+        sourceId: input.sourceId, holdRoot: input.holdRoot,
+        replayCkptKey: replayDbOnly.headReplayCkptKey, movedPairs: replayDbOnly.workingTreePairs, failedPaths: input.failedPaths,
+      });
+    }
+  }
+  if (!input.company && input.skipFailed && replayDbOnly.skippedOriginUnknown?.length && input.holds) {
+    for (const pair of replayDbOnly.skippedOriginUnknown) {
+      await holdStorageInvalidRename(engine, input.holds, { root: input.holdRoot, ...pair, reason: 'origin_unknown', force: true });
+    }
+  }
+}
 
 export async function performFullSync(
   engine: BrainEngine,
@@ -241,7 +273,7 @@ export async function performFullSync(
     // Persist sync state so the next sync is incremental. Routed through
     // writeSyncAnchor so --source pins the right sources row.
     await writeSyncAnchor(engine, opts.sourceId, 'last_commit', headCommit, newestCommitMs(gitContextRoot), gitContextRoot);
-    if (replayDbOnly.replayCkptKey) await clearOpCheckpoint(engine, replayDbOnly.replayCkptKey);
+    await settleFullReplayAfterAdvance(engine, { sourceId: fullSourceId, holdRoot, company, skipFailed: opts.skipFailed === true, holds, replayDbOnly, failedPaths: fullFailureSet });
     await engine.setConfig('sync.last_run', new Date().toISOString());
     await writeSyncAnchor(engine, opts.sourceId, 'repo_path', anchorPath);
     await writeChunkerVersion(engine, opts.sourceId, chunkerStamp());

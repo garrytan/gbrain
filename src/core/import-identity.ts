@@ -19,7 +19,7 @@ import {
 import { slugifyPath } from './sync.ts';
 import { normalizeSlug } from './utils.ts';
 import { hasReaders, NOBODY, normalizeReaders } from './access/principals.ts';
-import { LABEL_KEYS, READERS_KEY } from './persistence/label-edit.ts';
+import { LABEL_KEYS, READERS_KEY, storedLabelsToKeep } from './persistence/label-edit.ts';
 import { PRIVACY_ALIASES } from './search/private-visibility.ts';
 
 export interface ImportIdentityInput {
@@ -108,9 +108,49 @@ function isPrivacyPrivateFrontmatter(fm: Record<string, unknown>): boolean {
   return Object.keys(PRIVACY_ALIASES).some(k => isEnforcedPrivateValue(k, fm[k]));
 }
 
+const INHERITED_ACCESS_KEY = '_gbrain_inherited_access';
+
+/**
+ * #13034: carries stored db_only privacy labels AND any previously inherited
+ * db_only privacy labels on pages moved outside db_only (until the disk file
+ * explicitly states its own access label), then applies any run-inherited labels.
+ */
+export function applyDbOnlyImportLabels(
+  incoming: Record<string, unknown>,
+  existing: Pick<Page, 'frontmatter' | 'deleted_at'> | null | undefined,
+  preserveDbOnlyFences: boolean,
+  inheritedLabels: Record<string, unknown> | undefined,
+): void {
+  const liveExistingFm = existing && !existing.deleted_at ? (existing.frontmatter as Record<string, unknown> | undefined) : undefined;
+  const hadInherited = liveExistingFm?.[INHERITED_ACCESS_KEY] === true;
+  if (liveExistingFm && (preserveDbOnlyFences || hadInherited)) {
+    const kept = storedLabelsToKeep(liveExistingFm, incoming);
+    for (const key of kept) incoming[key] = liveExistingFm[key];
+    if (hadInherited && kept.length > 0) incoming[INHERITED_ACCESS_KEY] = true;
+  }
+  if (inheritedLabels && mergeStrictestAccessLabels(incoming, inheritedLabels) && !preserveDbOnlyFences) {
+    incoming[INHERITED_ACCESS_KEY] = true;
+  }
+}
+
 export function isRestrictedFrontmatter(fm: Record<string, unknown> | null | undefined): boolean {
   if (!fm) return false;
   return hasReaders(fm) || isPrivacyPrivateFrontmatter(fm);
+}
+
+/**
+ * #13034: converts any restricted frontmatter into deny-only protection
+ * (`visibility: 'private'` plus enforced private aliases, never positive
+ * `readable_by` grants) for heuristic matches and edited hold destinations.
+ */
+export function denyOnlyAccessLabels(fm: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
+  if (!fm || !isRestrictedFrontmatter(fm)) return null;
+  const out: Record<string, unknown> = { visibility: 'private' };
+  for (const key of LABEL_KEYS) {
+    const val = fm[key];
+    if (val !== undefined && val !== null && val !== '' && isEnforcedPrivateValue(key, val)) out[key] = val;
+  }
+  return out;
 }
 
 /**
