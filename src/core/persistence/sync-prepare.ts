@@ -36,6 +36,8 @@ import { prepareCanonicalProjections } from './canonical-projections.ts';
 import { sliceMemo } from './slice-memo.ts';
 import { foreignCheckout } from './git-durability-policy.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
+import { keptImportFile, lacksTag, secretOnlyInRawText, withCheckoutLineEndings } from './kept-import-file.ts';
+import { recordImportedFile } from './plain-directory-drift.ts';
 import { digest, sha256 } from './digest.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
 import { getWorktreeBinding } from './ownership.ts';
@@ -795,6 +797,18 @@ async function validateCompanyApproval(tx: BrainEngine, row: WriteRequest, p: Sy
 }
 
 /** #8729: a screen (`screening`) publishes nothing, so the segmented staging its import opened is aborted (unbounded: past the screen's deadline too) as soon as the import hands it over, never left live beside the admitted write's. */
+function assertRenameSourceSnapshot(
+  snapshot: { page: { id: number; deleted_at?: unknown }; revision: string } | null | undefined,
+  moved: NonNullable<SyncIntent['renameFrom']>,
+  row: WriteRequest,
+  p: SyncIntent,
+): void {
+  if (snapshot?.page.id !== moved.pageId || snapshot.revision !== moved.revision || snapshot.page.deleted_at != null) {
+    throw syncPublicationRefusal('revision_conflict', 'The renamed page changed after sync admission.', row, p,
+      `Page ${moved.slug}, which this file was renamed from, changed or was deleted after the sync was admitted.`);
+  }
+}
+
 async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _config: GBrainConfig, clock: ClaimPhaseClock | undefined,
   screening: { unsaved: true } | undefined, at: { root?: string; trend?: FenceTrendPrefix }): Promise<SyncPreparedMutation> {
   const engine = boundedReads(unbounded, clock, { engineReads: true });
@@ -836,12 +850,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   const { origin, originContext, originScope } = await resolveSyncOrigin(engine, row, p, root, originPageId, clock);
   const moved = p.kind === 'managed_sync_import' ? p.renameFrom : undefined;
   const assertRenameSource = async (tx: BrainEngine) => {
-    if (!moved || moved.slug === row.slug) return;
-    const previous = await tx.readPageSnapshot(moved.slug, { sourceId: row.source_id, includeDeleted: true });
-    if (previous?.page.id !== moved.pageId || previous.revision !== moved.revision || previous.page.deleted_at != null) {
-      throw syncPublicationRefusal('revision_conflict', 'The renamed page changed after sync admission.', row, p,
-        `Page ${moved.slug}, which this file was renamed from, changed or was deleted after the sync was admitted.`);
-    }
+    if (moved && moved.slug !== row.slug) assertRenameSourceSnapshot(await tx.readPageSnapshot(moved.slug, { sourceId: row.source_id, includeDeleted: true }), moved, row, p);
   };
   // #5984: validation's reads are pipelined; each check runs in the order it always did, so the first failing one is reported.
   const validate = async (tx: BrainEngine) => {
@@ -918,10 +927,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     const pack = p.processingOptions?.noSchemaPack ? undefined : await loadActivePackForEngine(engine, { remote: row.authority.remote, sourceId: row.source_id }).catch(() => null);
     const renamed = moved && moved.slug !== row.slug ? moved : undefined;
     const base = renamed ? await engine.readPageSnapshot(renamed.slug, { ...source, includeDeleted: true }) : snapshot;
-    if (renamed && (base?.page.id !== renamed.pageId || base.revision !== renamed.revision || base.page.deleted_at != null)) {
-      throw syncPublicationRefusal('revision_conflict', 'The renamed page changed after sync admission.', row, p,
-        `Page ${renamed.slug}, which this file was renamed from, changed or was deleted after the sync was admitted.`);
-    }
+    if (renamed) assertRenameSourceSnapshot(base, renamed, row, p);
     return prepareManagedSyncStreamed(engine, row, { ...p, body_ref: p.body_ref, sourcePath: p.sourcePath, path: p.path }, { root, snapshot, base, ...(renamed ? { renamed } : {}), history,
       ...(pack?.manifest ? { activePack: pack.manifest } : {}), validate, releaseHold, clock, screening: !!screening,
       importProvenance: { source_id: row.source_id, incarnation: row.source_incarnation, origin: p.sourcePath, raw_sha256: p.body_ref.sha256,
@@ -950,10 +956,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   const renamed = moved && moved.slug !== row.slug ? moved : undefined;
   if (renamed) enterClaimStep(clock, 'rename_source', undefined, 'db');
   const base = renamed ? await materializedSnapshot(engine, await engine.readPageSnapshot(renamed.slug, { ...source, includeDeleted: true })) : snapshot;
-  if (renamed && (base?.page.id !== renamed.pageId || base.revision !== renamed.revision || base.page.deleted_at != null)) {
-    throw syncPublicationRefusal('revision_conflict', 'The renamed page changed after sync admission.', row, p,
-      `Page ${renamed.slug}, which this file was renamed from, changed or was deleted after the sync was admitted.`);
-  }
+  if (renamed) assertRenameSourceSnapshot(base, renamed, row, p);
   // The screen hashes the frozen bytes and, for a newer working tree, reads the file (raw hash).
   enterClaimStep(clock, 'import_screen', undefined, 'fs');
   const { screen, parsedInput, newerWorkingTree } = await settledSyncScreen(engine, { content: p.content, rawHash: p.rawHash, lineEndingOnly: p.lineEndingOnly === true,
@@ -1020,7 +1023,10 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   // #5409: a read-only mirror keeps its canonical metadata in the database only; its checkout stays the remote's bytes. GST-3743: so does every import of a checkout nothing on this host commits (foreignCheckout).
   enterClaimStep(clock, 'mirror_check', undefined, 'db');
   const databaseOnlyReason = overlay && dbOnly ? 'db_only' as const : overlay && await sourceMirrorReadOnly(engine, row.source_id) ? 'mirror_read_only' as const : await sliceMemo(unbounded, `foreign\0${row.source_id}`, () => foreignCheckout(engine, row.source_id, binding)) ? 'foreign_checkout' as const : undefined;
-  const canonicalFile = overlay && !databaseOnlyReason && writeThroughConfigured(await engine.getConfig('sync.write_through')) ? serializePageToMarkdown(renderedPage, tags) : null;
+  // #13398: the note keeps its bytes; only what the page alone holds is added. An uncommitted file with a secret only its raw text shows stays for its owner to commit.
+  const kept = overlay && !databaseOnlyReason && writeThroughConfigured(await engine.getConfig('sync.write_through')) ? keptImportFile(Buffer.from(p.content), { sourcePath: p.sourcePath, slug: row.slug, page: ready.parsedPage, beforeOverlay: ready.beforeOverlay, tags, snapshot: base, activePack, infers: false }) : null;
+  const canonicalFile = typeof kept !== 'string' || (p.working && secretOnlyInRawText(kept, serializePageToMarkdown(renderedPage, tags))) ? null
+    : p.lineEndingOnly ? withCheckoutLineEndings(kept, p.content, p.rawHash, { sourcePath: p.sourcePath, slug: row.slug }) : kept;
   const writeback = canonicalWritebackNeeded(row, p, p.content, canonicalFile);
   // A rename projects against the moved page (same id), so its pinned timeline rows carry over.
   enterClaimStep(clock, 'canonical_projections', undefined, 'db');
@@ -1085,6 +1091,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
         () => releaseHold(tx),
         async () => { if (final) await recordSyncImportProvenance(tx, { ...importProvenance, page_id: Number(final.page.id), revision: final.revision,
           ...syncDiskProvenance(writeback ? Buffer.from(canonicalFile) : syncDiskBytes(root, p.path!, Buffer.from(p.content!), p.rawHash), p.target) }); },
+        async () => { if (final && p.working && kept !== null && !writeback && lacksTag(Buffer.from(p.content!), tags)) await recordImportedFile(tx, row.source_id, row.source_incarnation, final.page.id, sha256(p.content!)); },
       ]);
       preparedImport.postimage = final;
       const writeState = applied.noop ? {} : await syncWriteState(tx, row, live?.page, installed?.segmented, applied.parsedPage?.frontmatter);

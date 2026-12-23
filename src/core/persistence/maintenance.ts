@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, realpathSync, renameSync } from 'node:fs';
+import { constants, cpSync, existsSync, lstatSync, realpathSync, renameSync } from 'node:fs';
 import { flushDirectory } from '../fs-durable.ts';
 import { dirname, join } from 'node:path';
 import { acquireLock, releaseLock, type LockHandle } from '../pglite-lock.ts';
@@ -152,19 +152,32 @@ async function assertNoPageHistory(engine: SqlEngine, migration: EngineMigration
     { why, reason: 'page_history', docs: ENGINE_MIGRATION_DOCS, fix: engineMigrationFix(migration, why) });
 }
 
+/** What legacy reinit does to an unmanaged datastore while `run` holds its stable sibling kernel lock, so no client writes in between. */
+export interface HeldUnmanagedPglite { copyTo(copyDir: string): void; moveTo(backupDir: string): void }
+
+export async function withUnmanagedPglite<T>(dataDir: string, run: (held: HeldUnmanagedPglite) => Promise<T>): Promise<T> {
+  assertManagedFilesystemWrite(dataDir);
+  const lock = await acquireLock(dataDir, { timeoutMs: 0 });
+  try {
+    return await run({
+      copyTo: copyDir => cpSync(dataDir, copyDir, { recursive: true, mode: constants.COPYFILE_FICLONE, filter: path => !path.endsWith('.gbrain-lock') }),
+      moveTo: backupDir => {
+        assertManagedFilesystemWrite(dataDir);
+        if (existsSync(backupDir)) throw new Error('PGLite backup already exists; inspect before retrying.');
+        renameSync(dataDir, backupDir);
+        // Metadata moved with the old datastore. Remove only this ticket's marker;
+        // release still targets the original stable sibling native lock.
+        lock.lockDir = join(backupDir, '.gbrain-lock');
+      },
+    });
+  } finally { await releaseLock(lock); }
+}
+
 /** Legacy reinit may rename only after acquiring the stable sibling kernel lock. */
 export async function backupUnmanagedPglite(dataDir: string, backupDir: string): Promise<void> {
   assertManagedFilesystemWrite(dataDir);
   if (!existsSync(dataDir) || existsSync(backupDir)) throw new Error('PGLite backup paths changed; inspect before retrying.');
-  const lock = await acquireLock(dataDir, { timeoutMs: 0 });
-  try {
-    assertManagedFilesystemWrite(dataDir);
-    if (existsSync(backupDir)) throw new Error('PGLite backup already exists; inspect before retrying.');
-    renameSync(dataDir, backupDir);
-    // Metadata moved with the old datastore. Remove only this ticket's marker;
-    // release still targets the original stable sibling native lock.
-    lock.lockDir = join(backupDir, '.gbrain-lock');
-  } finally { await releaseLock(lock); }
+  await withUnmanagedPglite(dataDir, async held => held.moveTo(backupDir));
 }
 
 /**
