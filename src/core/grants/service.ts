@@ -132,6 +132,13 @@ export async function insertClientGrant(sql: SqlQuery, grant: ClientGrant, metad
     ) INSERT INTO oauth_grant_audit (client_id, actor, action, revision, before_grant, after_grant)
       SELECT client_id, ${actor}, 'register', ${grant.revision}, NULL, ${auditDocument(grant, null)}::text::jsonb FROM created
   `;
+  if (grant.takesHolders != null || grant.sourcesNone === true) {
+    await sql`UPDATE oauth_clients SET source_grant = ${grant.sourcesNone === true ? 'none' : null},
+      takes_holders = CASE WHEN ${grant.takesHolders == null} THEN NULL ELSE ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(grant.takesHolders ?? [])}::text::jsonb)) END
+      WHERE client_id = ${grant.clientId}`;
+  }
+  if (grant.privatePages === 'granted_sources') await sql`UPDATE oauth_clients SET private_pages = ${grant.privatePages} WHERE client_id = ${grant.clientId}`;
+  if (grant.privateFacts === 'granted_sources') await sql`UPDATE oauth_clients SET private_facts = ${grant.privateFacts} WHERE client_id = ${grant.clientId}`;
   await stampReadShared(sql, grant.clientId, grant.readShared === true, grant.revision, false);
 }
 
