@@ -7,7 +7,8 @@
  * A raise never propagates: promoting a derivative needs its own
  * recomputation under the owner-promotion policy. Recorded tiers stay as they
  * were (page_versions snapshots, trust proposals); the lowered row's
- * `write_origin.input_lowered` names the tier it had.
+ * `write_origin.input_lowered` names the tier it had (`from`) and the highest
+ * one over all its lowerings (`highest`).
  *
  * The walk has purge's bound (derivedRowsFrom: 1,000 rows, eight hops). On a
  * managed brain the lowering writes only rows of sources the enclosing
@@ -28,6 +29,7 @@ export interface LoweredRow { table: Tiered; id: number; from: TrustTier; to: Tr
 const numericId = (column: string) => `(CASE WHEN ${column} ~ '^[0-9]+$' THEN ${column}::bigint END)`;
 const sourceOf = (table: Tiered) => table === 'facts' || table === 'pages' ? 'x.source_id' : '(SELECT p.source_id FROM pages p WHERE p.id = x.page_id)';
 const WRITABLE = (source: string) => `(NOT $3::boolean OR COALESCE(NULLIF(current_setting('gbrain.write_sources', true), ''), '[]')::jsonb ? ${source})`;
+const LOWERED_HIGHEST = `COALESCE(x.write_origin->'input_lowered'->>'highest', x.write_origin->'input_lowered'->>'from')`;
 const INPUT_TIER = 'COALESCE(f.trust_tier, k.trust_tier, p.trust_tier, t.trust_tier)';
 
 /** Each derived row of `table` among `ids` whose current inputs are less trusted than it: the tier it lowers to. */
@@ -70,7 +72,8 @@ export async function propagateTierLowering(tx: BrainEngine, inputs: readonly De
       deferred.push(...candidates.filter(c => !c.writable).map(c => ({ table, id: String(c.id), source_id: c.source_id })));
       if (!writable.length) continue;
       await tx.executeRaw(`UPDATE ${table} x SET trust_tier = c.to_tier,
-          write_origin = COALESCE(x.write_origin, '{}'::jsonb) || jsonb_build_object('input_lowered', jsonb_build_object('from', c.from_tier, 'at', now()::text))
+          write_origin = COALESCE(x.write_origin, '{}'::jsonb) || jsonb_build_object('input_lowered', jsonb_build_object('from', c.from_tier, 'at', now()::text,
+            'highest', CASE WHEN ${trustRankSql(LOWERED_HIGHEST)} > ${trustRankSql('c.from_tier')} THEN ${LOWERED_HIGHEST} ELSE c.from_tier END))
         FROM jsonb_to_recordset($1::text::jsonb) AS c(id bigint, from_tier text, to_tier text) WHERE x.id = c.id`,
       [JSON.stringify(writable.map(c => ({ id: Number(c.id), from_tier: c.from_tier, to_tier: c.to_tier })))]);
       lowered.push(...writable.map(c => ({ table, id: Number(c.id), from: storedTrustTier(c.from_tier), to: storedTrustTier(c.to_tier) })));

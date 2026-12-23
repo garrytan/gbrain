@@ -151,11 +151,11 @@ export function storedAuthorizationReads(engine: AuthorityEngine, rows: readonly
  * principal, delegation, scopes, holders and autoLinkTrusted, for the same
  * source incarnation, re-authorized against the live grant (a revoked or
  * narrowed grant refuses here and again at publication). Admission recomputes
- * the database-only reason; published-take bookkeeping is not carried.
+ * the database-only reason; published-take and kept-fact bookkeeping is not carried.
  */
 async function replayedAuthority(engine: AuthorityEngine, stored: WriteAuthority, operation: string, sourceId: string, sourceIncarnation: string, slug: string): Promise<WriteAuthority> {
   if (stored.sourceId !== sourceId || stored.sourceIncarnation !== sourceIncarnation) deny('The source was removed and re-added since the original write.');
-  const { databaseOnlyReason: _reason, takeHoldersUsed: _used, ...kept } = stored;
+  const { databaseOnlyReason: _reason, takeHoldersUsed: _used, factsKept: _kept, ...kept } = stored;
   const a: WriteAuthority = structuredClone(kept);
   if (!prefixAllowed(a.slugPrefixes, slug)) deny('The target is outside this writer grant.');
   await authorizeWrite(engine, a, operation, slug);

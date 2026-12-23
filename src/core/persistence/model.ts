@@ -63,6 +63,8 @@ export interface WriteAuthority {
   takesHolders?: string[] | null;
   /** Actual holders touched by a published take mutation; retained after intent compaction. */
   takeHoldersUsed?: string[];
+  /** Ids of the added facts a page save put back (kept-facts.ts); no receipt of any version serves the authority. */
+  factsKept?: number[];
 }
 /** GST-2492: the slug a write is authorized as: a held remember's entity in place of the holding page, else the page itself. */
 export function authorizedSlug(authority: Pick<WriteAuthority, 'heldFor'>, slug: string): string {

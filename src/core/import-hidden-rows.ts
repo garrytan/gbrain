@@ -1,3 +1,4 @@
+import type { SettledPageFacts } from './facts/page-save-facts.ts';
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
 import { parseAllFactsFencesFor, parseFactsFenceFor, hasRepeatedFactsFenceMarker, renderFactsTable, restoreHiddenFactRows, settleRepeatedHiddenRows, factsGapWarning, replaceOrInsertFactsFence } from './facts-fence.ts';
@@ -33,22 +34,24 @@ function mergeHiddenFactRowsIntoBody(
   rowCounter?: { max: number },
   legacyPage = false,
   extraReferenced?: ReadonlySet<number>,
+  settled?: SettledPageFacts | null,
 ): string {
   if (!existingBody) return incomingBody;
   const incomingFacts = parseFactsFenceFor(incomingBody, { slug });
   const existingFacts = parseAllFactsFencesFor(existingBody, { slug });
+  if (settled?.gone.size) existingFacts.facts = existingFacts.facts.filter(f => !settled.gone.has(f.rowNum));
   const location = { fence: 'facts' as const, section, rows: [], columns: [], line: null };
   if (repeated) {
     if (existingFacts.warnings.length) throw targetFenceRefusal({ ...location, reason: 'repeated_marker' }, slug, sourceId);
     if (incomingFacts.warnings.length || hasRepeatedFactsFenceMarker(incomingBody)) {
       throw fenceOperationError({ ...location, reason: incomingFacts.warnings.length ? 'unparseable' : 'repeated_marker' }, slug, sourceId);
     }
-    const settled = settleRepeatedHiddenRows(incomingFacts.facts, existingFacts.facts, { held, minNextRowNum: rowCounter?.max, edits: true, extraReferenced });
-    if ('refused' in settled || (settled.moved > 0 && !isInt4RowRef(settled.max))) {
+    const distinct = settleRepeatedHiddenRows(incomingFacts.facts, existingFacts.facts, { held, minNextRowNum: rowCounter?.max, edits: true, extraReferenced });
+    if ('refused' in distinct || (distinct.moved > 0 && !isInt4RowRef(distinct.max))) {
       throw targetFenceRefusal({ ...location, reason: 'row_collision' }, slug, sourceId);
     }
-    existingFacts.facts = settled.facts;
-    if (rowCounter) rowCounter.max = settled.max;
+    existingFacts.facts = distinct.facts;
+    if (rowCounter) rowCounter.max = distinct.max;
   } else if (legacyPage) {
     if (existingFacts.warnings.length) throw targetFenceRefusal({ ...location, reason: 'unparseable' }, slug, sourceId);
     if (incomingFacts.warnings.length && existingFacts.facts.some(f => f.visibility !== 'world' || held?.has(f.rowNum))) {
@@ -60,7 +63,7 @@ function mergeHiddenFactRowsIntoBody(
       }
     }
   }
-  const merge = restoreHiddenFactRows(incomingFacts, existingFacts, held, rowCounter?.max ?? 0);
+  const merge = restoreHiddenFactRows(incomingFacts, existingFacts, held, rowCounter?.max ?? 0, settled?.apart);
   if (merge && merge.renumbered.some(r => !isInt4RowRef(r.to))) {
     throw targetFenceRefusal({ ...location, reason: 'row_collision' }, slug, sourceId);
   }
@@ -93,10 +96,11 @@ function mergeHiddenFactRowsIntoBody(
 /**
  * The remote write-back merge of both page columns against the stored page (mergeHiddenFactRowsIntoBody), in place. With
  * `restoreHeld` (GST-2891: the writer's fact reads were world-only) the world rows held from it are restored too.
+ * `settled` names the rows not to restore and those to keep apart from the writer's (facts/page-save-facts.ts).
  * Returns the private rows kept as stored (left out or reworded) and the reworded rows renumbered beside them (GST-3064).
  */
 export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, parsed: { compiled_truth: string; timeline: string }, existing: Page,
-  restoreHeld?: boolean): Promise<{ count: number; renumbered: number }> {
+  restoreHeld?: boolean, settled?: SettledPageFacts | null): Promise<{ count: number; renumbered: number }> {
   const kept = { count: 0, renumbered: 0 };
   const stored = fenceBody(existing);
   const held = restoreHeld ? (await loadFenceChunkOverlay(engine, { sourceId: existing.source_id, slug, ...stored }, { hideHeld: true }))?.held : undefined;
@@ -120,7 +124,7 @@ export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, par
   for (let i = 0; i < columns.length; i++) {
     const column = columns[i]!;
     parsed[column] = mergeHiddenFactRowsIntoBody(slug, existing.source_id, column === 'timeline' ? 'timeline' : 'body',
-      parsed[column], stored[column], repeatedCols[i]!, held, kept, rowCounter, legacy, pageReferenced);
+      parsed[column], stored[column], repeatedCols[i]!, held, kept, rowCounter, legacy, pageReferenced, settled);
   }
   if (legacy) {
     const seenRowNums = new Set<number>();

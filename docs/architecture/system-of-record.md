@@ -287,7 +287,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/page-state/rename-alias.ts` (5): the fact slug rewrite runs inside its caller's `updateSlug` transaction, and `movePageIdReferences` (#5431: page_versions, timeline_entries and links moved to the row that materialized under a fallback rename) runs inside `carryRenameIdentity`'s `maintenanceTransaction`; every caller is attributed.
 - `src/core/page-state/versions.ts` (2): `createVersion` itself and its segmented-page twin (pruned-history marks delegate to `engine-sql/version-prune.ts`); the caller's scope supplies the actor.
 - `src/core/people/moves.ts` (2): an owner-approved people promote or undo moves fact rows between entity keys in its `maintenanceTransaction`, or through the managed `managed_maintenance_people_move` request on a managed brain.
-- `src/core/persistence/canonical-projections.ts` (8): fence projection inside the request's publication.
+- `src/core/persistence/canonical-projections.ts` (10): fence projection inside the request's publication.
 - `src/core/persistence/change-reason.ts` (1): stamps a page write's `reason` on the snapshot its publication archived, inside that request's publication apply.
 - `src/core/persistence/connector-fact-retirement.ts` (1): the `retire_connector_facts` preparer expires a connector's own facts rows inside the page's coordinated publication.
 - `src/core/persistence/connector-google-receipts.ts` (2): request preparer.

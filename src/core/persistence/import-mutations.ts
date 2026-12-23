@@ -10,6 +10,7 @@ import { currentVerifiedLocalWriter, hostIdFor } from './identity.ts';
 import { getWorktreeBinding } from './ownership.ts';
 import { SCREENING_SHARED_READS, batchSharedReads, emitFenceNotice, initializeLocalPersistence, pendingAwareResponse, preparePageAdmission, requestPrincipalForContext, withBatchAdmission,
   withLiveSearchable } from './page-mutations.ts';
+import { withKeptFacts } from './kept-facts.ts';
 import { admitBatch } from './page-batch.ts';
 import { writeOutcomeUnknown } from './admission-retry.ts';
 import { assertPersistenceAccepting, waitForWrites } from './service.ts';
@@ -291,7 +292,7 @@ async function submitManagedImports(ctx: OperationContext, batch: string, params
   await Promise.all(rows.map(async (entry, position) => {
     try {
       // #7106: a new segmented page over 4 MiB replies at commit with `searchable: 'pending'`, read live here.
-      const response = await withLiveSearchable(ctx, pendingAwareResponse(ctx, done[position]!));
+      const response = await withKeptFacts(ctx, done[position]!, await withLiveSearchable(ctx, pendingAwareResponse(ctx, done[position]!)));
       if (entry.admitted) emitFenceNotice(ctx, response, done[position]!.slug);
       settled[entry.index] = { status: 'fulfilled', value: { ...response, ...(entry.typeWarning ? { type_warning: entry.typeWarning } : {}),
         ...(entry.slugAdvisory ? { slug_advisory: entry.slugAdvisory } : {}) } };

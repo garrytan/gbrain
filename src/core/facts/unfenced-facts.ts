@@ -406,17 +406,19 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
  * The live facts rows of `slug` that a facts fence of the page held (fence-evidence.ts), each rendered as its fence row
  * (`fenceRowOf`), in row order. A rewrite that drops the `## Facts` section keeps exactly these rows live (held
  * `fence_absent`) until the user decides. A withdrawn row (expired: forgotten, struck, retired by an empty fence) is not
- * among them, nor is a row no fence ever held or a conversation-extractor row (its replay owns it).
+ * among them, nor is a row no fence ever held or a conversation-extractor row (its replay owns it). `evidence` adds
+ * what the generations and stored versions may not have recorded: the stored body's rows (pageFenceRowKeys) and the ids of
+ * facts someone added.
  */
-export async function heldFenceFactRows(engine: BrainEngine, sourceId: string, slug: string): Promise<ParsedFact[]> {
+export async function heldFenceFactRows(engine: BrainEngine, sourceId: string, slug: string, evidence?: { prior: ReadonlySet<string>; added: ReadonlySet<number> }): Promise<ParsedFact[]> {
   const rows = await engine.executeRaw<FenceRowInput & { id: number; row_num: number; fact: string; entity_slug: string | null }>(`SELECT id, row_num, fact, kind, visibility, notability, context,
       valid_from, valid_until, source, confidence, claim_metric, claim_value, claim_unit, claim_period, attributed_to, entity_slug FROM facts
      WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL AND expired_at IS NULL
-       AND COALESCE(source,'') NOT LIKE 'cli:extract-conversation-facts%' ORDER BY row_num, id`, [sourceId, slug]);
+       AND (COALESCE(source,'') NOT LIKE 'cli:extract-conversation-facts%' OR id=ANY($3::bigint[])) ORDER BY row_num, id`, [sourceId, slug, [...evidence?.added ?? []]]);
   if (!rows.length) return [];
-  const { held } = await factsFenceHeld(engine, { sourceId, slug, rows });
+  const { held } = await factsFenceHeld(engine, { sourceId, slug, rows, prior: evidence?.prior });
   const seen = new Set<number>();
-  return rows.filter(r => held.has(Number(r.id)) && !seen.has(Number(r.row_num)) && seen.add(Number(r.row_num)))
+  return rows.filter(r => (held.has(Number(r.id)) || evidence?.added.has(Number(r.id))) && !seen.has(Number(r.row_num)) && seen.add(Number(r.row_num)))
     .map(r => heldEntityCell(slug, r.entity_slug, fenceRowOf(r, Number(r.row_num), r.fact)));
 }
 

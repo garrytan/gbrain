@@ -27,10 +27,12 @@ import type { FenceSection } from '../fence-repair/types.ts';
 import { contestHeldRows, factsAboveWriter, guardFenceRows, guardFenceTakes, heldRows } from '../trust/fence-guard.ts';
 import { propagateFactLowering } from '../trust/propagation.ts';
 import { loadWriteGateConfig } from '../trust/gate-outcomes.ts';
-import { fenceOwnerKey, readFenceBlocks, TAKE_FENCE_KIND } from '../generations/fence.ts';
-import { projectFactFenceGeneration } from '../generations/adapters/fact-rows.ts';
-import { openedFactRowSql } from './context.ts';
-import { fenceRowKeys, moveKeptRows, pageFenceRowKeys } from '../generations/fence-evidence.ts';
+import { clearFenceHold, FACT_FENCE_KIND, fenceOwnerKey, readFenceBlocks, TAKE_FENCE_KIND } from '../generations/fence.ts';
+import { projectFactFenceGeneration, type FactPreimage } from '../generations/adapters/fact-rows.ts';
+import { goneAutomaticFacts } from '../facts/filed-facts.ts';
+import { PAGE_EXTRACTION_SOURCE_LIST } from '../facts/gone-page-facts.ts';
+import { currentWriteTrust, openedFactRowSql } from './context.ts';
+import { factsFenceHeld, fenceRowKeys, moveKeptRows, pageFenceRowKeys } from '../generations/fence-evidence.ts';
 import { projectTakeFenceGeneration } from '../generations/adapters/take-rows.ts';
 import { linksFenceProjectionRows, projectLinksFence } from '../links-fence-projection.ts';
 
@@ -825,13 +827,36 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
         const held = await step('held', contestHeld);
         return { timelineRowsRemoved: removedSummary(removedDates), ...(held.length ? { contested: held } : {}) };
       }
+      // A body without a facts fence retires nothing by itself, but an automatic fact goes with the text it came from.
+      const retireGone = prior && fenceReads.facts.state === 'absent' ? async (rows: readonly FactPreimage[]) => {
+        if (!rows.some(row => PAGE_EXTRACTION_SOURCE_LIST.some(source => source === row.source))) return new Set<number>();
+        const gone = await goneAutomaticFacts(tx, { sourceId, slug, before: prior.page, after: page, writer: (await currentWriteTrust(tx))?.tier ?? 'unknown' });
+        if (!gone.length) return new Set<number>();
+        await tx.executeRaw('UPDATE facts SET expired_at=COALESCE(expired_at,now()),row_num=NULL WHERE source_id=$1 AND id=ANY($2::bigint[])', [sourceId, gone.map(row => row.id)]);
+        if (!(await tx.executeRaw('SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num IS NOT NULL AND expired_at IS NULL LIMIT 1', [sourceId, slug])).length) {
+          await clearFenceHold(tx, { kind: FACT_FENCE_KIND, sourceId, ownerKey: fenceOwnerKey(slug) });
+        }
+        return new Set(gone.map(row => row.id));
+      } : undefined;
       // GBRA-161 PR 2: the fact and take generations decide first. A held one (its fence absent from this body) retires and
       // overwrites nothing, so its rows stay as they are; every row a published one retires is recorded with its before-state.
       const factGeneration = await step('fact_generation', () => projectFactFenceGeneration(tx, { sourceId, slug, read: fenceReads.facts, incoming, rows: factRows,
-        writer: 'projection', prior: priorFenceKeys }));
+        writer: 'projection', prior: priorFenceKeys, keepUnseen: writer === 'file', retireGone }));
       const factsHeld = factGeneration.state === 'held';
       // #8819: a row the fence never held stays active; a fence row claiming its number takes it, and the row moves past the page's rows.
       const kept = factsHeld ? [] : factGeneration.kept;
+      // Without a row number the unfenced-facts pass writes the fact back into its entity's page (facts/unfenced-facts.ts).
+      // One filed here for another entity, or for none, gets a number no fence held, so no reconcile retires it.
+      if (!factsHeld && factGeneration.unseen.length) await step('fact_unseen', async () => {
+        const unseen = await tx.executeRaw<{ id: number; fact: string; visibility: string; elsewhere: boolean; top: number }>(`SELECT id, fact, visibility, entity_slug IS DISTINCT FROM $3 AS elsewhere,
+          (SELECT max(row_num) FROM facts WHERE source_id=$1 AND source_markdown_slug=$3) AS top FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[]) ORDER BY id`, [sourceId, factGeneration.unseen, slug]);
+        let last = Math.max(0, Number(unseen[0]?.top ?? 0), ...factRows.map(f => f.row_num));
+        for (const row of unseen) {
+          const at = () => ({ id: Number(row.id), row_num: last, fact: row.fact, visibility: row.visibility });
+          if (row.elsewhere) do last++; while ((await factsFenceHeld(tx, { sourceId, slug, rows: [at()] })).held.size);
+          await tx.executeRaw('UPDATE facts SET row_num=$3::int WHERE source_id=$1 AND id=$2::bigint', [sourceId, row.id, row.elsewhere ? last : null]);
+        }
+      });
       if (kept.length) await step('fact_kept', () => moveKeptRows(tx, sourceId, slug, kept, factRows.map(f => f.row_num)));
       const takesHeld = (await step('take_generation', () => projectTakeFenceGeneration(tx, { sourceId, slug, pageId: id, read: fenceReads.takes,
         takes: projectedTakes, gone: takeRowsGone.filter(n => !heldRowNums.has(n)), writer: 'projection' }))).state === 'held';
