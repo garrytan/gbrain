@@ -1380,6 +1380,7 @@ test/write-gate-hold-recheck.test.ts
 test/write-refusal-refresh-fence-8621.test.ts
 test/write-roundtrips-gbra156.test.ts
 test/write-through-leak-guard-alias-7203.test.ts
+test/write-wait-and-retry-11606.test.ts
 test/writer-admin-state-embed-lease.test.ts
 test/writer-status-movement-not-read-gbra130.test.ts
 test/writer-status-owner-backends.test.ts

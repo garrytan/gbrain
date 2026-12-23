@@ -62,6 +62,13 @@ export function parseWireWriteWaitMs(value: unknown): number | undefined {
   return value;
 }
 
+/** A write's `wait_ms` as the time its reply deadline still leaves, counted from this call; undefined when the call names none. */
+export function wireWaitLeft(value: unknown): (() => number) | undefined {
+  const arrived = performance.now();
+  const waitMs = parseWireWriteWaitMs(value);
+  return waitMs === undefined ? undefined : () => Math.max(0, waitMs - (performance.now() - arrived));
+}
+
 /** CLI write wait: `--wait <s>` > GBRAIN_WRITE_WAIT_MS > persistence.write_wait_ms (file plane) > 30 s. */
 export function resolveCliWriteWaitMs(opts: {
   flagMs?: number | null; env?: NodeJS.ProcessEnv; config?: GBrainConfig | null;

@@ -720,6 +720,7 @@ const capture: Operation = {
     local_file: { type: 'string', description: 'Local CLI only.', required: false, fullSurfaceOnly: true },
     slug: { type: 'string', required: false, description: 'Default inbox/<date>-<hash>.' },
     type: { type: 'string', required: false, description: 'Page type (default note).' },
+    wait_ms: { ...WRITE_WAIT_PARAM, fullSurfaceOnly: true },
   },
   scope: 'write',
   mutating: true,
