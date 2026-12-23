@@ -113,7 +113,7 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
       await order(at, 'notes/origin');
       const [copy] = await at.copies(PAGE);
       expect(copy).toMatchObject({ closed: true, limited: true });
-      expect(JSON.stringify(copy)).not.toContain('7731');
+      expect(JSON.stringify(copy)).not.toContain('QX7731');
       await at.cli('kept', 'restore', String(copy!.id));
       expect(await at.member('get_page', { slug: PAGE })).not.toContain('The plan.');
     });
@@ -164,7 +164,7 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     expect((await engine.executeRaw('SELECT 1 FROM pages WHERE slug = $1', [PAGE])).length).toBe(0);
     const copies = await at.copies();
     expect(copies).toMatchObject([{ slug: dependent, closed: true, limited: true }]);
-    expect(JSON.stringify(copies)).not.toContain('7731');
+    expect(JSON.stringify(copies)).not.toContain('QX7731');
   });
 
   it('a refused purge of an older revision leaves the copy of the page as it was deleted', async at => {
@@ -264,7 +264,7 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     await made(at, { table: 'facts', id: Number(fact!.id) }, { table: 'pages', id: await at.id(PAGE) });
     await at.remove(PAGE);
     await at.night();
-    expect(JSON.stringify(await at.copies(PAGE))).toContain('7731');
+    expect(JSON.stringify(await at.copies(PAGE))).toContain('QX7731');
     if (renamed) {
       await at.raw(() => at.engine.updateSlug(PERSON, renamed, { sourceId: 'default' }));
       const file = (slug: string) => join(at.root, `${slug}.md`);
@@ -273,7 +273,7 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     await order(at, renamed ?? PERSON);
     const copies = await at.copies();
     expect(copies).toMatchObject([{ slug: PAGE }]);
-    expect(JSON.stringify(copies)).not.toContain('7731');
+    expect(JSON.stringify(copies)).not.toContain('QX7731');
   });
 
   it('a source deleted for good takes its sentences out of the copies of other sources', async at => {

@@ -298,6 +298,7 @@ or a physical projection that leaves attribution untouched):
 - `src/core/persistence/fast-import-head.ts` (1): `fast_import_head` request preparer (GST-5715); imports a single committed Git HEAD blob into the database inside its coordinated publication, attributed to the fast-import request.
 - `src/core/persistence/file-repair.ts` (3): `managed_file_repair` request preparer (#5988); a GST-1601 adoption tags the page_versions rows its import wrote with `change_reason = 'adopted_local_edit'` inside the same coordinated publication, attributed to the adoption request.
 - `src/core/persistence/forget-prepare.ts` (1): `forget` / `forget_fact` request preparer; the struck page files publish first, then the withdrawal's rows in the same publication.
+- `src/core/persistence/kept-pages.ts` (1): `putKeptPageBack` puts a kept copy's rows back for `gbrain pages kept restore` and sets the page's `content_hash`; inside the `managed_maintenance_restore_kept_page` request's coordinated publication on managed brains, and `maintenanceTransaction` on unmanaged ones.
 - `src/core/persistence/links-maintenance.ts` (1): coordinated maintenance.
 - `src/core/persistence/loop-fact-retirement.ts` (1): request preparer.
 - `src/core/persistence/memory-prepare.ts` (2): `remember` request preparer; the fence row and its facts row go through `prepareFenceFactAppend`.

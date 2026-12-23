@@ -20,7 +20,7 @@ import { managedBrain, settleManagedGitEffects } from './managed-brain.ts';
 import { requirePostgresTestDatabase, type TestBackend } from './test-backends.ts';
 import { withEnv } from './with-env.ts';
 
-export const PAGE = 'notes/plan', OTHER = 'notes/other', PERSON = 'people/alice-example', CLAIM = 'Vault combination is 7731';
+export const PAGE = 'notes/plan', OTHER = 'notes/other', PERSON = 'people/alice-example', CLAIM = 'Vault combination is QX7731';
 export const note = (body: string, ...labels: string[]) => ['---', 'title: Plan', 'type: note', ...labels, 'tags: [alpha]', '---', body].join('\n');
 export const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { stdio: 'pipe' });
 export const gitSetup = ({ root }: { root: string }) => { git(root, 'init', '-q', '-b', 'main'); git(root, 'commit', '-q', '--allow-empty', '-m', 'start'); };

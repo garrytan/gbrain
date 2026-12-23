@@ -58,11 +58,11 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     const fact = await at.raw(() => engine.insertFact({ fact: CLAIM, kind: 'fact', source: 'test', entity_slug: PERSON } as never, { source_id: 'default' }));
     const dry = await at.call('purge_fact', { id: fact.id, dry_run: true });
     await at.call('purge_fact', { id: fact.id, confirm: dry.confirm_token, expected_revision: dry.expected_revision });
-    expect(JSON.stringify(await at.copies())).not.toContain('7731');
+    expect(JSON.stringify(await at.copies())).not.toContain('QX7731');
     const [second] = await at.copies('notes/second');
     await at.cli('kept', 'restore', String(second!.id));
     const back = await body(engine, 'notes/second');
-    expect(back).not.toContain('7731');
+    expect(back).not.toContain('QX7731');
     expect(back).toContain('Row 5999 on widget-co and fund-a.');
   });
 
@@ -210,7 +210,7 @@ for (const backend of testBackends()) test(`the page-by-page engine copy carries
 }, 240_000);
 
 for (const what of ['fact', 'page'] as const) test(`an old backup restored after a ${what} purge holds none of it in a copy`, () => withFileBeliefBrain('kept-restore', async fb => {
-  const COPIED = 'companies/acme-example', LIVE = 'companies/widget-co', claim = 'Door code is 4417';
+  const COPIED = 'companies/acme-example', LIVE = 'companies/widget-co', claim = 'Door code is QX4417';
   await fb.open(async b => {
     await b.put(COPIED, beliefPage({ prose: `Acme. ${claim}.`, facts: [claim, 'Acme sells widgets'] }));
     await b.op('delete_page', { slug: COPIED, expected_revision: (await b.engine.readPageSnapshot(COPIED, { sourceId: b.sourceId }))!.revision });
@@ -238,7 +238,7 @@ for (const what of ['fact', 'page'] as const) test(`an old backup restored after
     expect(copies).toHaveLength(what === 'fact' ? 1 : 0);
     for (const copy of copies) {
       const rows = JSON.stringify(await readKeptRows(brain.engine, copy.id));
-      expect(rows).not.toContain('4417');
+      expect(rows).not.toContain('QX4417');
       expect(rows).toContain('Acme sells widgets');
     }
   } finally { await close(); }

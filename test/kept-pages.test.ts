@@ -106,7 +106,7 @@ for (const backend of testBackends()) for (const managed of [true, false]) {
     const dry = await at.call('purge_fact', { id: fact.id, dry_run: true });
     await at.call('purge_fact', { id: fact.id, confirm: dry.confirm_token, expected_revision: dry.expected_revision });
     const [copy] = await at.copies(PAGE);
-    expect(JSON.stringify(copy)).not.toContain('7731');
+    expect(JSON.stringify(copy)).not.toContain('QX7731');
     expect(copy!.rows.pages![0]!.compiled_truth).toContain('The plan.');
     await at.cli('kept', 'restore', String(copy!.id));
     expect((await at.engine.readPageSnapshot(PAGE, { sourceId: 'default' }))!.page.compiled_truth).toContain('[purged]');
