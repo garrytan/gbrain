@@ -2956,6 +2956,7 @@
         "peekLock",
         "pgliteLockDirFor",
         "processStartTime",
+        "publishHeldOwner",
         "readBootId",
         "readMetadata",
         "readPidNs",

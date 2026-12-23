@@ -12126,6 +12126,7 @@
           "argv?: string[] | undefined",
           "boot_id?: string | null | undefined",
           "command?: string | undefined",
+          "kernel_lock?: string | null | undefined",
           "owner_token?: string | undefined",
           "pid?: number | undefined",
           "pid_ns?: string | null | undefined",
@@ -12271,6 +12272,13 @@
         "name": "processStartTime",
         "signature": [
           "(pid: number) => string | null"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "publishHeldOwner",
+        "signature": [
+          "(dataDir: string, lock: LockHandle) => void"
         ]
       },
       {

@@ -143,6 +143,10 @@ function kernelLockId(kernelPath: string): string | null {
     return null;
   }
 }
+/** ENOTDIR: a moved brain leaves a marker file where its data dir was. */
+function isAbsent(error: unknown): boolean {
+  return ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
+}
 /**
  * Milliseconds since the owner last wrote its record, or null without a record. Both times come from the file system that
  * holds the brain, so two computers whose clocks differ still agree.
@@ -150,7 +154,7 @@ function kernelLockId(kernelPath: string): string | null {
 function msSinceOwnerReport(lockDir: string): number | null {
   let reported: number, now = Date.now();
   try { reported = statSync(join(lockDir, LOCK_FILE)).mtimeMs; }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+  catch (error) { if (isAbsent(error)) return null; throw error; }
   const probe = join(lockDir, `clock-${randomUUID()}`);
   try { writeFileSync(probe, '', { mode: 0o600 }); now = statSync(probe).mtimeMs; }
   catch { // silent-read-ok: a folder this user cannot write still gives an age by this computer's clock
@@ -159,7 +163,7 @@ function msSinceOwnerReport(lockDir: string): number | null {
 }
 function ownerRecordDenied(lockDir: string): boolean {
   try { accessSync(join(lockDir, LOCK_FILE), constants.R_OK); return false; }
-  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT'; }
+  catch (error) { return !isAbsent(error); }
 }
 /** The recorded owner ran on this system since its last start. Outside Linux there is no boot id, so only the platform is compared. */
 function ownerRanHere(metadata: LockMetadata): boolean {
@@ -172,7 +176,7 @@ function ownerRanHere(metadata: LockMetadata): boolean {
  * the lock does not reach across virtual machines or computers. The record inside the data dir is all both sides see.
  */
 function uncheckedOwner(dataDir: string, lockDir: string, metadata: LockMetadata | null, kernelPath: string): PgliteBusyError | null {
-  if (metadata ? metadata.protocol !== protocol : !ownerRecordDenied(lockDir)) return null;
+  if (metadata ? metadata.protocol !== protocol || metadata.refreshed_at === undefined : !ownerRecordDenied(lockDir)) return null;
   if (metadata && ownerRanHere(metadata)) {
     if (metadata.kernel_lock && metadata.kernel_lock === kernelLockId(kernelPath)) return null;
     if (metadata.pid_ns === readPidNs() && (metadata.pid_ns != null || process.platform !== 'linux') && !isProcessAlive(metadata.pid!)) return null;
