@@ -145,7 +145,9 @@ Rules for the wrapper and everything that calls it:
    and autopilot; doctor `host_identity_mismatch` names a process that differs.
 2. **Run the installed binary.** Never `bun run src/cli.ts` from a checkout with
    the caller's inherited environment: it skips the wrapper's settings and can
-   run another build than the serve.
+   run another build than the serve. If a job has to name Bun and the file, add
+   the [start flags](../../SECURITY.md#environment-variables-and-cwd-env-files)
+   right after `bun`.
 3. **Keep stderr and the exit code.** Never send gbrain's stderr to
    `/dev/null`. Append it to a log and branch on the exit code
    ([exit codes](exit-codes.md)): `10` means the write was accepted and is
@@ -282,12 +284,14 @@ per-transcript synthesis subagents. The dials:
   A page whose reply is a complete empty array (`[]`, even with an
   explanation after it) gets a "no gradeable claims" tombstone and is not
   sent again while its content is unchanged; a reply that is truncated,
-  prose only, or empty and then followed by takes is retried next cycle.
+  prose only, or empty and then followed by takes is retried next cycle,
+  and after 3 counted cycles the page is held like a refused one (below).
   There is no per-page force flag: the tombstone is keyed by a hash of the
   page body, so any edit to the body re-extracts the page on the next cycle,
   and that is the only way to send one tombstoned page again.
-  A page the model refuses the same way in 3 cycles (a prompt too long for
-  the model, a content block) gets a separate failure tombstone and is
+  A page that fails the same way in 3 cycles (a prompt too long for
+  the model, a content block, or a truncated or unparseable reply) gets a
+  separate failure tombstone and is
   skipped while its body and the prompt version are unchanged; pages that
   failed before are retried after the fresh ones, so they never block the
   rest. `gbrain takes propose --failed` lists held pages and
