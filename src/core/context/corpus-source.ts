@@ -35,11 +35,11 @@
  * argument and lazy-imports the resolver.
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, type Dirent } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, type Dirent } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { pruneDir } from '../sync.ts';
-import { breakStaleLock, corpusLockText, isOwnMark } from './corpus-marks.ts';
+import { breakStaleLock, corpusLockText, isOwnMark, replaceFile } from './corpus-marks.ts';
 import {
   CORPUS_UNRESOLVED_STAMP,
   SESSION_SOURCE_LOCK_SUFFIX,
@@ -135,9 +135,7 @@ function updateSessionSource(
     const proposed = next(cur);
     if (!proposed) return cur;
     if (!cur && !isOwnMark(path)) return null; // the user's own file has this name
-    const tmp = `${path}.tmp-${process.pid}`;
-    writeFileSync(tmp, JSON.stringify(proposed) + '\n', { mode: 0o600 });
-    renameSync(tmp, path);
+    replaceFile(path, JSON.stringify(proposed) + '\n');
     return proposed;
   } catch {
     return readSessionSource(spoolDir, sessionId);

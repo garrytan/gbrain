@@ -5,7 +5,7 @@
  * SERIAL: mutates GBRAIN_HOME and the database URLs.
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { runHook } from '../src/commands/hook.ts';
@@ -197,6 +197,19 @@ describe('ending a session in a folder the user chose', () => {
     expect(JSON.parse(readFileSync(at('plain.ledger.json'), 'utf8'))).toHaveLength(1); // control: a free name is used
   });
 
+  test('nothing is written through a link of theirs that has the name of an unfinished write', async () => {
+    const diary = aged(join(tmp, 'documents', 'diary.md'), 1, 'my diary\n');
+    const names = ['sess-new.src-_unresolved.txt', 'sess-new.source.json', 'sess-new.seat.json', 'sess-new.speaker.json', 'sess-new.ledger.json'];
+    mkdirSync(join(chosen, 'sourced'), { recursive: true });
+    const links = names.map(name => join(chosen, 'sourced', `${name}.tmp-${process.pid}`));
+    for (const link of links) symlinkSync(diary, link);
+    await endSession('sess-new', 'a new question', { GBRAIN_SESSION_AGENT: 'worker' });
+    await compactSession('sess-new');
+    expect(readFileSync(diary, 'utf8')).toBe('my diary\n');
+    expect(missing(names.map(name => join(chosen, 'sourced', name)))).toEqual([]);
+    expect(links.map(link => lstatSync(link).isSymbolicLink())).toEqual(links.map(() => true));
+  });
+
   test('text they saved in another encoding is compared by its bytes', async () => {
     await endSession('sess-latin');
     const file = join(chosen, 'sourced', 'sess-latin.src-_unresolved.txt');
@@ -318,13 +331,13 @@ test('a sweep replaces no file that only has the name of its marks', async () =>
     for (const name of ['novel.txt.ingested', 'novel.txt.progress']) theirs.push(aged(join(chosen, name), 3, 'my notes\n'));
     for (const path of theirs.slice(-2)) aged(path, 3, '{"chapter":7}\n');
     for (const name of ['ordinary.txt', 'poem.txt', 'free.txt', 'novel.txt']) aged(join(chosen, name), 2, text);
-    const numbers = [['book.txt.progress', '147\n'], ['play.txt.in-progress', '147\n'], ['song.txt.progress.lock', '{}\n'], ['trip.txt.receipt.json', '{"merchant":"coffee shop","total":5.5}\n']] as const;
+    const numbers = [['book.txt.progress', '147\n'], ['play.txt.in-progress', '147\n'], ['song.txt.progress.lock', '{}\n'], ['trip.txt.receipt.json', '{"merchant":"coffee shop","total":5.5}\n'], ['draft.txt.failures.json', '{"version":1,"last_code":"workshop","notes":"only draft"}\n']] as const;
     for (const [name, content] of numbers) { aged(join(chosen, name), 3, content); aged(join(chosen, name.slice(0, name.indexOf('.txt') + 4)), 9, text); }
     const report = await runMaintenanceSweep(engine, { sourceId: 'default', capabilities: { embeddings: { available: false }, extraction: { available: false }, search: 'keyword-only', mode: 'keyless' } });
     expect(readFileSync(personal, 'utf8')).toBe('my diary\n');
     expect(theirs.map(path => readFileSync(path, 'utf8'))).toEqual(theirs.map((_, i) => i < 5 ? 'my notes\n' : '{"chapter":7}\n'));
     expect(numbers.map(([name]) => [name, readFileSync(join(chosen, name), 'utf8')])).toEqual(numbers.map(([name, content]) => [name, content]));
-    expect(report.skipped).toContainEqual({ reason: 'corpus_mark_not_ours', count: 8 });
+    expect(report.skipped).toContainEqual({ reason: 'corpus_mark_not_ours', count: 9 });
     aged(join(chosen, 'ordinary.txt.in-progress'), 1, 'my notes\n');
     expect(await acquireCorpusClaim(join(chosen, 'ordinary.txt.in-progress'))).toBe(false);
     expect(readFileSync(join(chosen, 'ordinary.txt.in-progress'), 'utf8')).toBe('my notes\n');
@@ -368,6 +381,36 @@ test('with fact extraction turned off a sweep deletes no transcript it began to 
     }
   }
 }, 240_000);
+
+test('a retry replaces no failure record of theirs, and writes through no link', async () => {
+  const { runSweep } = await import('../src/commands/sweep.ts');
+  const { recordCorpusFailure } = await import('../src/core/context/corpus-windows.ts');
+  const engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.initSchema();
+  const log = spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    await engine.setConfig('dream.synthesize.session_corpus_dir', chosen);
+    const files = ['linked', 'plain'].map(name => aged(join(chosen, `${name}.txt`), 1));
+    for (const file of files) await recordCorpusFailure(file, null, 'turn', null, null, Date.now(), new Error('model refused'));
+    const [link, plain] = files.map(file => `${file}.failures.json`) as [string, string];
+    const elsewhere = join(tmp, 'documents', 'elsewhere.json');
+    renameSync(link, elsewhere);
+    symlinkSync(elsewhere, link);
+    const diary = aged(join(tmp, 'documents', 'diary.md'), 1, 'my diary\n');
+    symlinkSync(diary, `${plain}.tmp-${process.pid}`);
+    const notes = `${aged(join(chosen, 'notes.txt'), 1)}.failures.json`;
+    writeFileSync(notes, JSON.stringify({ held: 'my notes', attempts: { version: 1, key: 'turn', source_incarnation: null, count: 1, first_at: 1, last_at: 1, last_code: 'x', fingerprint: null, rearmed: false } }));
+    const kept = [link, diary, notes];
+    const before = [...kept, plain].map(path => readFileSync(path, 'utf8'));
+    await runSweep(engine, ['--retry-failed', '--apply', '--json']);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect([...kept, plain].map((path, i) => readFileSync(path, 'utf8') === before[i])).toEqual([true, true, true, false]); // control: gbrain's own record is reset
+  } finally {
+    log.mockRestore();
+    await engine.disconnect();
+  }
+}, 120_000);
 
 test('doctor says that nothing in a chosen folder is deleted, and when old sessions in its own are', async () => {
   const engine = new PGLiteEngine();

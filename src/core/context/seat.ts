@@ -21,10 +21,10 @@
  */
 
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { isOwnMark } from './corpus-marks.ts';
+import { isOwnMark, replaceFile } from './corpus-marks.ts';
 import { seatFileName } from './corpus-segments.ts';
 
 const SEAT_LABEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -171,9 +171,7 @@ export function writeSeatSidecar(
   };
   const file = join(dir, seatFileName(sessionId));
   if (!isOwnMark(file)) throw new Error('the user has a file with this name'); // #13401
-  const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(record) + '\n', { mode: 0o600 });
-  renameSync(tmp, file);
+  replaceFile(file, JSON.stringify(record) + '\n');
   return reasons;
 }
 

@@ -30,9 +30,9 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { isOwnMark } from './corpus-marks.ts';
+import { isOwnMark, replaceFile } from './corpus-marks.ts';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
 import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
@@ -289,9 +289,7 @@ export function appendSegmentLedger(dir: string, sessionId: string, hash: string
   const existing = entries.findIndex((e) => e.hash === hash);
   if (existing !== -1) return existing + 1;
   entries.push({ hash, ts: new Date().toISOString() });
-  const tmp = `${p}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(entries) + '\n', { mode: 0o600 });
-  renameSync(tmp, p);
+  replaceFile(p, JSON.stringify(entries) + '\n');
   return entries.length;
 }
 
@@ -309,9 +307,7 @@ export function writeSegment(
   const hash = segmentHash(text);
   const file = join(dir, segmentFileName(sessionId, hash, stamp));
   if (existsSync(file)) return { file, hash, existed: true };
-  const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync(tmp, text, { mode: 0o600 });
-  renameSync(tmp, file);
+  replaceFile(file, text);
   return { file, hash, existed: false };
 }
 
@@ -566,9 +562,7 @@ export async function bankWritebackTurn(
       return { status: 'wb_scan_unavailable' };
     }
     if (!redacted.trim()) return { status: 'wb_empty' };
-    const tmp = `${file}.tmp-${process.pid}`;
-    writeFileSync(tmp, redacted + '\n', { mode: 0o600 });
-    renameSync(tmp, file);
+    replaceFile(file, redacted + '\n');
     return { status: 'wb_banked', flushCorpusFile: name };
   } catch (e) {
     const name = e instanceof Error ? e.name || 'Error' : 'Error';
@@ -822,19 +816,29 @@ export function corpusFailureJson({ count, rearmed, upgrade_retried = false, ...
   return JSON.stringify({ ...record, count: CORPUS_WINDOW_FAILURE_CAP, held: true, rearmed: true, upgrade_retried: true, attempts: { count, rearmed, upgrade_retried } }) + '\n';
 }
 
-/** The failure record, or null when absent or unparseable. One an older build wrote has no `attempts`. Never throws. */
+/** The failure record, or null when absent or unparseable. Never throws. */
 export function readCorpusFailure(full: string): CorpusFailureRecord | null {
   try {
-    const { attempts, held: _held, ...stored } = JSON.parse(readFileSync(full + CORPUS_FAILURE_SUFFIX, 'utf8')) as CorpusFailureRecord & { attempts?: Partial<CorpusFailureRecord>; held?: boolean };
-    const r: CorpusFailureRecord = { ...stored, ...attempts };
-    if (r.version !== 1 || typeof r.key !== 'string' || !Number.isSafeInteger(r.count) || r.count < 0
+    return parseCorpusFailure(readFileSync(full + CORPUS_FAILURE_SUFFIX, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** The record in `text`, or null when gbrain didn't write it. One an older build wrote has no `attempts`. */
+export function parseCorpusFailure(text: string): CorpusFailureRecord | null {
+  try {
+    const { attempts, held, ...r } = JSON.parse(text) as CorpusFailureRecord & { attempts?: Pick<CorpusFailureRecord, 'count' | 'rearmed' | 'upgrade_retried'>; held?: boolean };
+    if (!(held === undefined || typeof held === 'boolean')
+      || !(attempts === undefined || (Number.isSafeInteger(attempts?.count) && attempts.count >= 0 && typeof attempts.rearmed === 'boolean' && typeof attempts.upgrade_retried === 'boolean'))
+      || r.version !== 1 || typeof r.key !== 'string' || !Number.isSafeInteger(r.count) || r.count < 0
       || !Number.isFinite(r.last_at) || !Number.isFinite(r.first_at) || typeof r.last_code !== 'string'
       || !(r.source_incarnation === null || typeof r.source_incarnation === 'string')
       || !(r.fingerprint === null || typeof r.fingerprint === 'string') || typeof r.rearmed !== 'boolean'
       || !(r.build === undefined || typeof r.build === 'string')
       || !(r.upgrade_retried === undefined || typeof r.upgrade_retried === 'boolean')
       || !(r.pages === undefined || (Array.isArray(r.pages) && r.pages.every((p) => typeof p?.slug === 'string' && typeof p.where === 'string')))) return null;
-    return r;
+    return { ...r, ...attempts };
   } catch {
     return null;
   }
@@ -872,7 +876,7 @@ export function corpusRefusedPages(records: readonly CorpusFailureRecord[]): str
   return pages.slice(0, 5).join('; ') + (pages.length > 5 ? `; and ${pages.length - 5} more` : '');
 }
 
-/** Every corpus `.txt` in `dir` with a failure record. Missing dir = empty; never throws. */
+/** Every corpus `.txt` in `dir` with a failure record of gbrain's own (#13401). Missing dir = empty; never throws. */
 export function listCorpusFailures(dir: string): Array<{ name: string; full: string; record: CorpusFailureRecord }> {
   let names: string[];
   try {
@@ -883,7 +887,7 @@ export function listCorpusFailures(dir: string): Array<{ name: string; full: str
   const present = new Set(names);
   const out: Array<{ name: string; full: string; record: CorpusFailureRecord }> = [];
   for (const name of names.filter((n) => n.endsWith('.txt') && present.has(n + CORPUS_FAILURE_SUFFIX)).sort()) {
-    const record = readCorpusFailure(join(dir, name));
+    const record = isOwnMark(join(dir, name + CORPUS_FAILURE_SUFFIX)) ? readCorpusFailure(join(dir, name)) : null;
     if (record) out.push({ name, full: join(dir, name), record });
   }
   return out;

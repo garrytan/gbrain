@@ -28,7 +28,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MAX_TURN_TEXT_CHARS } from '../facts/extract.ts';
 import type { runFactsPipeline } from '../facts/backstop.ts';
@@ -41,7 +41,7 @@ import {
   CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED, CORPUS_FAILURE_SUFFIX, corpusFailureJson, corpusFailureStopped, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_WINDOW_FAILURE_CAP,
   corpusFileCompletion, corpusFileFinished, parseCorpusProgress, parseWbFileName, readCorpusFailure, type CorpusFailureRecord,
 } from './corpus-segments.ts';
-import { breakStaleLock, corpusLockText, corpusMarksAreOwn } from './corpus-marks.ts';
+import { breakStaleLock, corpusLockText, corpusMarksAreOwn, replaceFile } from './corpus-marks.ts';
 
 export { parseCorpusTurns, type CorpusTurn };
 
@@ -351,10 +351,7 @@ async function updateProgress(
     const proposed = next(cur);
     if (!proposed) return null;
     const written: CorpusProgress = { ...proposed, generation: (cur?.generation ?? 0) + 1 };
-    const path = full + CORPUS_PROGRESS_SUFFIX;
-    const tmp = `${path}.tmp-${process.pid}`;
-    await writeFile(tmp, JSON.stringify(written) + '\n', { mode: 0o600 });
-    await rename(tmp, path);
+    replaceFile(full + CORPUS_PROGRESS_SUFFIX, JSON.stringify(written) + '\n');
     return written;
   } finally {
     await rm(lockPath, { force: true }).catch(() => {});
@@ -661,10 +658,7 @@ export async function recordCorpusFailure(
 }
 
 async function writeCorpusFailure(full: string, record: CorpusFailureRecord): Promise<void> {
-  const path = full + CORPUS_FAILURE_SUFFIX;
-  const tmp = `${path}.tmp-${process.pid}`;
-  await writeFile(tmp, corpusFailureJson(record), { mode: 0o600 });
-  await rename(tmp, path);
+  replaceFile(full + CORPUS_FAILURE_SUFFIX, corpusFailureJson(record));
 }
 
 /** The person's retry: the window may be tried again at once. The record stays, so its file is kept until the retry commits (#13438). */
