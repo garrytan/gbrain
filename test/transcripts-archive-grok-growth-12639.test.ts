@@ -240,6 +240,23 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     expect((await page('2026-11-12')).match(/^\*\*/gm)).toHaveLength(4);
   }, 120_000);
 
+  for (const [what, note] of [['a long note', 'My own note.' + '\\npoint'.repeat(300)], ['a note that quotes a redaction', 'My own note. <REDACTED:example>']] as const) test(`${what} on a page an earlier release archived leaves each turn on its day`, async () => {
+    writeFileSync(log, SYSTEM + user('first question') + assistant('first answer') + user('second question') + assistant('second answer'));
+    const [start, end] = ['2026-11-10T10:00:00.000Z', '2026-11-10T10:05:00.000Z'];
+    summary(start, end);
+    await run('2026-11-10T12:00:00Z');
+    await asEarlierRelease([['user', start, 'first question'], ['assistant', start, 'first answer'], ['user', start, 'second question'], ['assistant', end, 'second answer']]);
+    await engine.executeRaw(`UPDATE pages SET compiled_truth = compiled_truth || E'\\n\\n${note}', source_kind = NULL, ingested_via = NULL WHERE slug LIKE 'conversations/grok/2026-11-10/%'`);
+    appendFileSync(log, user('later question') + assistant('later answer'));
+    summary(start, '2026-11-12T13:00:00.000Z');
+    for (const hour of ['14', '15']) {
+      await run(`2026-11-12T${hour}:00:00Z`);
+      expect((await page('2026-11-10')).match(/^\*\*/gm)).toHaveLength(4);
+      expect([...(await page('2026-11-12')).matchAll(/M\): (.*)$/gm)].map(one => one[1]!)).toEqual(['later question', 'later answer']);
+      expect((await archive()).split('My own note.')).toHaveLength(2);
+    }
+  }, 120_000);
+
   test('a note under a redacted turn of an earlier release leaves each turn on its day', async () => {
     const secret = 'use Authorization: Bearer ' + 'abc123DEF456'.repeat(3);
     writeFileSync(log, SYSTEM + user('first question') + assistant(secret) + user('second question') + assistant('second answer'));
@@ -281,7 +298,7 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     }
   }, 120_000);
 
-  for (const release of ['before ids went by place', 'since']) test(`replies archived in full before library text counted keep their day when the session goes on, archived ${release}`, async () => {
+  for (const release of ['before ids went by place', 'since']) for (const note of [false, true]) test(`replies archived in full before library text counted keep their day when the session goes on, archived ${release}${note ? ', with a note' : ''}`, async () => {
     const excerpt = fenceLibraryExcerpt({ librarySlug: 'sf-call-1906', citationId: 'cit:v1:sf-call-1906:0123456789abcdef:newspaper-ocr:sn00000001%3A1906-04-19%3Ap1#raw_bytes=0-120;slice=0123456789abcdef', text: 'Synthetic report of tents in the park.' });
     const read = line({ type: 'assistant', content: '', tool_calls: [{ id: 'c1', name: 'mcp__gbrain__query', arguments: '{}' }] }) + line({ type: 'tool_result', tool_call_id: 'c1', content: excerpt });
     writeFileSync(log, SYSTEM + user('question one') + read + assistant('answer one') + user('question two') + assistant('answer two'));
@@ -299,13 +316,15 @@ for (const backend of testBackends()) describe(`[${backend}] conversation archiv
     }
     const [stored] = await engine.executeRaw<{ slug: string; body: string }>("SELECT slug, compiled_truth AS body FROM pages WHERE slug LIKE 'conversations/grok/2026-11-10/%'");
     const full = stored!.body.replace(LIBRARY_REPLY_WITHHELD, 'answer one').replace(LIBRARY_REPLY_WITHHELD, 'answer two');
-    await engine.executeRaw('UPDATE pages SET compiled_truth = $1 WHERE slug = $2', [full, stored!.slug]);
+    await engine.executeRaw(`UPDATE pages SET compiled_truth = $1${note ? ', source_kind = NULL, ingested_via = NULL' : ''} WHERE slug = $2`, [note ? full + '\n\nMy own note.' : full, stored!.slug]);
+    await run('2026-11-10T13:00:00Z');
     appendFileSync(log, user('question three') + assistant('answer three'));
     summary(start, '2026-11-12T13:00:00.000Z');
     for (const hour of ['14', '15']) {
       await run(`2026-11-12T${hour}:00:00Z`);
       expect([...(await page('2026-11-10')).matchAll(/M\): (.*)$/gm)].map(m => m[1]!)).toEqual(['question one', 'answer one', 'question two', 'answer two']);
       expect([...(await page('2026-11-12')).matchAll(/M\): (.*)$/gm)].map(m => m[1]!)).toEqual(['question three', LIBRARY_REPLY_WITHHELD]);
+      if (note) expect((await archive()).split('My own note.')).toHaveLength(2);
     }
   }, 120_000);
 

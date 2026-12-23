@@ -17,12 +17,15 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { LIBRARY_REPLY_WITHHELD, withheldText } from '../libraries/session-mark.ts';
-import { archiveMessageId } from './archive-message-id.ts';
+import { archiveMessageId, namedLines } from './archive-message-id.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { IMPERATIVE_RES, OVERLAP_MESSAGES, scanOnlyTurns, setScanOnlyTurns, speakerLabel, type RedactedSession } from './render.ts';
 import { namedByContext, stripped } from './known-secrets.ts';
 import { pageTurns, readOwnText, readSavedParts, withoutAddedText, type SavedTurn } from './saved-page.ts';
 import { fileHasTimes, filteredMessages, type ParsedSession, type TranscriptMessage } from './types.ts';
+
+/** What a reply said that is left out because it followed library text. */
+export const leftOutWords = (m: TranscriptMessage): readonly string[] => (m.text === LIBRARY_REPLY_WITHHELD ? withheldText(m) : []);
 
 export interface SavedTurns {
   turns: SavedTurn[];
@@ -55,41 +58,57 @@ export const parseSavedTurns = (pages: ReadonlyArray<readonly string[]>): SavedT
 
 /**
  * The saved turns of the session or day whose part pages are `baseSlug`, `baseSlug-p2`, ... and carry the ids
- * `${idPrefix}1`, ..., without what someone added under them; null when none is live. `now`: the messages the file has.
+ * `${idPrefix}1`, ..., without what someone added under them; null when none is live. `now`: the messages the file has,
+ * as the page would show them. `raw`: the same before redaction, which alone know what a left-out reply said.
  * `ids`: what the ledger of a release that knew no `position` names for a Grok day. They prove where a turn's words end,
- * so there `now` (as the file has them, before redaction) only serves for the turns the page shows redacted.
+ * so there `now` is not asked.
  */
-export async function readSavedTurns(engine: BrainEngine, sourceId: string, baseSlug: string, idPrefix: string, now: readonly TranscriptMessage[], ids?: readonly string[]): Promise<SavedTurns | null> {
+export async function readSavedTurns(engine: BrainEngine, sourceId: string, baseSlug: string, idPrefix: string, now: readonly TranscriptMessage[], raw: readonly TranscriptMessage[], ids?: readonly string[]): Promise<SavedTurns | null> {
   const parts = await readSavedParts(engine, sourceId, baseSlug, idPrefix);
   const [first] = parts;
   if (!first) return null;
-  const named = ids && namedWords(new Set(ids), [first.firstTime, first.lastTime].filter(time => time !== undefined), now);
-  const said = (named ? [] : now).map((m): SavedTurn => ({ label: speakerLabel(m), timestamp: m.timestamp ? `${new Date(m.timestamp).toISOString().slice(0, 16)}:00.000Z` : '', text: pageText(m.text) }));
+  const turnOf = (m: TranscriptMessage, text: string): SavedTurn => ({ label: speakerLabel(m), timestamp: m.timestamp ? `${new Date(m.timestamp).toISOString().slice(0, 16)}:00.000Z` : '', text: pageText(text) });
+  const leftOut = raw.flatMap(m => leftOutWords(m).map(text => turnOf(m, text)));
   const own = await readOwnText(engine, sourceId, baseSlug);
-  const pages = parts.map(part => { const turns = withoutAddedText(part, said, own); return named && part.edited ? turns.map(named) : turns; });
+  const cut = ids
+    ? namedEnd(new Set(ids), [first.firstTime, first.lastTime].filter(time => time !== undefined), raw, parts.flatMap(part => part.turns))
+    : (turn: SavedTurn) => filledEnd(turn, leftOut.filter(one => one.label === turn.label && (!one.timestamp || one.timestamp === turn.timestamp)).map(one => one.text));
+  const pages = parts.map(part => {
+    const turns = withoutAddedText(part, ids ? [] : [...now.map(m => turnOf(m, m.text)), ...leftOut], own);
+    return part.edited ? turns.map(turn => ({ ...turn, text: turn.text.slice(0, cut(turn)) })) : turns;
+  });
   return {
     turns: joinParts(pages), ownerKnown: parts.every(part => part.ownerKnown), parts: parts[parts.length - 1]!.part,
     ...(first.lastTime ? { lastTime: first.lastTime } : {}), ...(first.readableBy ? { readableBy: first.readableBy } : {}),
   };
 }
 
-/** Lines under a turn that can be someone's note: more are taken for the turn's own. */
-const MAX_NOTE_LINES = 200;
+const MARK = '<REDACTED:';
+const lastLine = (text: string) => text.slice(text.lastIndexOf('\n') + 1);
 
-/** A turn without the lines under the last one that `ids` (role, session time and text, hashed) names as its own. */
-function namedWords(ids: ReadonlySet<string>, times: readonly string[], now: readonly TranscriptMessage[]): (turn: SavedTurn) => SavedTurn {
-  const isNamed = (role: string, text: string) => times.some(timestamp => ids.has(archiveMessageId({ role, timestamp, text })));
-  // The page shows a secret redacted, the ids name it in the clear: there the file's message has to be the turn.
-  const secret = now.flatMap(m => [m.text, ...withheldText(m)].filter(text => isNamed(m.role, text)).map(text => ({ label: speakerLabel(m), text })));
+/** Where the turn's own words end when they are one of `texts` with its secrets redacted; what follows was added. The turn's length when none is. */
+function filledEnd(turn: SavedTurn, texts: readonly string[]): number {
+  const { text } = turn;
+  if (texts.length && text.includes(MARK)) for (let end = text.length; end > 0; end = text.lastIndexOf('\n', end - 1)) {
+    const own = text.slice(0, end).trimEnd();
+    if (!own.includes(MARK)) break;
+    const last = lastLine(own);
+    if (texts.some(one => (last.includes(MARK) || last === lastLine(one)) && shownUntil([{ ...turn, text: own }], 0, one))) return own.length;
+  }
+  return text.length;
+}
+
+/** The same by what `ids` (role, session time and exact words, hashed) names. The page shows a secret redacted, so there the file's message has to be the turn. */
+function namedEnd(ids: ReadonlySet<string>, times: readonly string[], raw: readonly TranscriptMessage[], page: readonly SavedTurn[]): (turn: SavedTurn) => number {
+  const secret = raw.flatMap(m => [m.text, ...leftOutWords(m)].filter(text => times.some(timestamp => ids.has(archiveMessageId({ role: m.role, timestamp, text })))).map(text => ({ label: speakerLabel(m), text: pageText(text) })));
   return turn => {
     const { text } = turn;
-    for (let end = text.length, lines = 0; end > 0 && lines <= MAX_NOTE_LINES; end = text.lastIndexOf('\n', end - 1), lines++) {
-      const own = text.slice(0, end).trimEnd();
-      if (text.includes('<REDACTED:', own.length)) break;
-      if (isNamed('user', own) || isNamed('assistant', own)
-        || (own.includes('<REDACTED:') && secret.some(one => one.label === turn.label && shownUntil([{ ...turn, text: own }], 0, one.text)))) return { ...turn, text: own };
-    }
-    return turn;
+    const filled = filledEnd(turn, secret.filter(one => one.label === turn.label).map(one => one.text));
+    if (filled < text.length) return filled;
+    const end = Math.max(0, ...['user', 'assistant'].flatMap(role => times.map(timestamp => namedLines({ role, timestamp, text }, ids))));
+    // A secret further down that no message explains can be the turn's too, unless nothing else on the page is what the ledger names.
+    const unsure = text.includes(MARK, end) && page.some(one => one !== turn && one.label === turn.label && one.text === text.slice(0, end));
+    return end && !unsure ? end : text.length;
   };
 }
 
@@ -524,7 +543,7 @@ export function keepSavedTurns(saved: SavedTurns, session: ParsedSession, redact
   };
   const mine = pick(redacted);
   const times = timesOf(mine);
-  const hidden = (only ?? session.messages.map((_, i) => i)).map(i => { const m = session.messages[i]!; return m.text === LIBRARY_REPLY_WITHHELD ? withheldText(m) : []; });
+  const hidden = (only ?? session.messages.map((_, i) => i)).map(i => leftOutWords(session.messages[i]!));
   const said = (messages: readonly TranscriptMessage[]) => messages.flatMap((m, i) => (hidden[i]?.length ? hidden[i].map(text => ({ ...m, text })) : [m]));
   const turns = joinContinued(saved.turns, said(mine));
   const onPage = known && (only ?? session.messages.map((_, i) => i)).map(i => known(session.messages[i]!));

@@ -1,9 +1,8 @@
 import type { BrainEngine } from '../engine.ts';
 import type { ArchiveLedgerEntry, ArchiveScanEntry } from './archive.ts';
-import { withheldText } from '../libraries/session-mark.ts';
 import { archiveMessageId, daySignature } from './archive-message-id.ts';
 import { speakerLabel } from './render.ts';
-import { readSavedTurns, shownUntil } from './saved-turns.ts';
+import { leftOutWords, readSavedTurns, shownUntil } from './saved-turns.ts';
 import { transcriptFullId, type ParsedSession } from './types.ts';
 
 /**
@@ -17,7 +16,7 @@ export async function pinLedgerDays(engine: BrainEngine, ledger: Map<string, Arc
   if (messages[0]?.position === undefined) return;
   const prefix = meta.harness + '.' + transcriptFullId(meta.sessionId) + '.';
   const ids = messages.map(archiveMessageId);
-  const known = messages.map((m, i) => [ids[i]!, ...withheldText(m).map(text => archiveMessageId({ ...m, text }))]);
+  const known = messages.map((m, i) => [ids[i]!, ...leftOutWords(m).map(text => archiveMessageId({ ...m, text }))]);
   const pinned = new Map<string, string>();
   const pin = (row: ArchiveLedgerEntry) => row.times?.forEach((time, i) => pinned.set(row.ids![i]!, time));
   const rows = [...ledger].filter(([key]) => key.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1));
@@ -80,7 +79,7 @@ async function legacyDayTimes(engine: BrainEngine, sourceId: string, row: { slug
   // A session created after that day.
   if (!page || !stamps.length || (createdAt && createdAt > dayEnd)) return null;
   // A reply left out now because it followed library text was archived in full by a release without that rule.
-  const texts = messages.map(m => [m.text, ...withheldText(m)]);
+  const texts = messages.map(m => [m.text, ...leftOutWords(m)]);
   const free = [...messages.keys()].filter(i => !taken(i));
   const named = new Set(row.ids);
   const idsAt = (i: number, timestamp: string) => texts[i]!.map(text => archiveMessageId({ role: messages[i]!.role, timestamp, text }));
@@ -88,7 +87,7 @@ async function legacyDayTimes(engine: BrainEngine, sourceId: string, row: { slug
   // The session was active after that day, so its last message is newer unless nothing else is.
   const newLast = (times: Map<number, string>) => latest > dayEnd && times.has(messages.length - 1);
   const starts = [...free.keys()].filter(n => stampsOf(free[n]!).length);
-  const turns = starts.length ? (await readSavedTurns(engine, sourceId, row.slug, String(page.frontmatter.id).slice(0, -1), messages, row.ids))?.turns ?? [] : [];
+  const turns = starts.length ? (await readSavedTurns(engine, sourceId, row.slug, String(page.frontmatter.id).slice(0, -1), [], messages, row.ids))?.turns ?? [] : [];
   const runFrom = (start: number, at: number) => {
     const run = new Map<number, string>();
     const fromTop = !start && !at;

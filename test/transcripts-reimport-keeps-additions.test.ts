@@ -6,11 +6,12 @@
  */
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeContext } from '../src/cli/main.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { fenceLibraryExcerpt } from '../src/core/libraries/envelope.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { materializedPage } from '../src/core/persistence/segmented-apply.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -83,8 +84,8 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
 
   const local = <T>(run: () => Promise<T>) => withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, run);
   const context = (source: string) => makeContext(engine, { source, dry_run: false });
-  const ingest = (turns: readonly Said[], startedAt?: string) => local(async () => {
-    write(turns, startedAt);
+  const ingest = (turns: readonly Said[], startedAt?: string) => { write(turns, startedAt); return ingestFile(); };
+  const ingestFile = () => local(async () => {
     const { pages, sessionsErrored } = await runTranscriptsIngest(engine, { paths: [file], sourceId: 'default', userPatternsPath: '/nonexistent-patterns.txt', ...(managed ? { context: await context('default') } : {}) });
     expect(sessionsErrored).toBe(0);
     return pages;
@@ -255,6 +256,22 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     const { text, timeline } = await page('default');
     for (const words of [...MORE.map(turn => turn[2]), NOTE]) expect(text.split(words)).toHaveLength(2);
     expect(timeline).toContain(SUMMARY);
+  }, 180_000);
+
+  for (const [what, reply] of [['', 'Radishes.'], [', one with a secret too', 'DB_PASSWORD=hunter2horse9staple is the one.']] as const) test(`a note under a reply an older version saved in full stays a note when the reply is left out now${what}`, async () => {
+    const turns: Said[] = [...FIRST.slice(0, 3), [3, 'assistant', reply]];
+    await ingest(turns);
+    const shown = what ? [...turns.slice(0, 3), [3, 'assistant', (await page('default')).text.match(/DB_PASSWORD=<REDACTED:[^>]+> is the one\./)![0]] as Said] : turns;
+    await annotate('default');
+    await engine.executeRaw("DELETE FROM config WHERE key LIKE 'transcripts.archive.ledger.~own.%'");
+    const excerpt = fenceLibraryExcerpt({ librarySlug: 'lib-a', citationId: 'cit:v1:lib-a:0123456789abcdef:doc:p1#raw_bytes=0-9;slice=0123456789abcdef', text: 'Synthetic report of tents.' });
+    const read = [{ type: 'function_call', name: 'mcp__gbrain__query', call_id: 'c', arguments: '{}' }, { type: 'function_call_output', call_id: 'c', output: JSON.stringify({ content: [{ type: 'text', text: excerpt }] }) }];
+    const [head, question, ...rows] = readFileSync(file, 'utf8').trim().split('\n');
+    writeFileSync(file, [head, question, ...read.map(payload => JSON.stringify({ timestamp: at(0), type: 'response_item', payload })), ...rows].join('\n') + '\n');
+    for (let run = 0; run < 2; run++) {
+      await ingestFile();
+      await holds('default', shown);
+    }
   }, 180_000);
 
   test('what gbrain records of a page holds none of its words', async () => {
