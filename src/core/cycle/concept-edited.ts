@@ -2,10 +2,11 @@
  * #13355: a concept page somebody edited keeps their text. Synthesis owns only the narrative of a page, and only while it
  * is still the narrative it wrote.
  *
- * What counts as an edit: other words in the narrative. Frontmatter, spacing, fact and take rows, the timeline and the
+ * What counts as an edit: other words in the narrative. Frontmatter, spacing, fact, take and link rows, the timeline and the
  * curated `## Facets` / `## Merged` sections do not: republication carries them over.
  */
 import type { BrainEngine } from '../engine.ts';
+import { stripLinksSection } from '../links-fence.ts';
 import { parseMarkdown, serializeMarkdown } from '../markdown.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { writtenTextHash } from '../persistence/content-author-schema.ts';
@@ -16,7 +17,8 @@ import { stripPreservedConceptSections } from './concept-sections.ts';
 /** DB-only config key: `{ "<source>:<concept slug>": <change already named> }`. */
 export const CONCEPT_EDITED_NAMED_KEY = 'dream.concepts.edited_named';
 
-const narrativeHash = (body: string): string => writtenTextHash(stripPreservedConceptSections(stripFenceSections(body)));
+/** Curated sections go first: each ends at the next heading or table, so without the tables it would take in the text below them. */
+const narrativeHash = (body: string): string => writtenTextHash(stripLinksSection(stripFenceSections(stripPreservedConceptSections(body))));
 
 /** The `narrative_hash` a publication records in the page's frontmatter, taken from the narrative as the page will hold it. */
 export function publishedNarrativeHash(narrative: string): string {

@@ -43,6 +43,7 @@ import { addSpellingRedirects, canonicalConceptStem, loadConceptRedirects, loadL
 import { conceptProvenanceCovers, conceptPublicationHold, conceptPublishesDatabaseOnly, stripFenceSections } from './concept-publication.ts';
 import { conceptNarrativeState, EditedConcepts, publishedNarrativeHash } from './concept-edited.ts';
 import { conceptWriter, type ConceptWrite } from './concept-writes.ts';
+import { stripPreservedConceptSections } from './concept-sections.ts';
 import { heldConceptRebuild, keptReason, submitHeldConceptPurge, type ConceptRebuild, type RebuildKept } from '../persistence/concept-rebuild.ts';
 import { readPhaseConfigNumber, SYNTHESIZE_CONCEPTS_BUDGET_KEY, SYNTHESIZE_CONCEPTS_DEFAULT_BUDGET_USD } from './phase-config-values.ts';
 import { ConceptRetryBound, MAX_CONCEPT_ATTEMPTS } from './concept-retry-bound.ts';
@@ -519,7 +520,7 @@ export async function runPhaseSynthesizeConcepts(
     let synthesisMode: ConceptSynthesisMode, unverifiedClaims: UnverifiedClaim[] = [];
     let fallbackWriter: string | undefined;
     if (grandfathered) {
-      narrative = stripFenceSections(existing!.compiled_truth);
+      narrative = stripFenceSections(stripPreservedConceptSections(existing!.compiled_truth));
       synthesisMode = priorMode as ConceptSynthesisMode;
       rehashed.push(conceptSlug);
     } else if (group.tier === 'T1' || group.tier === 'T2') {

@@ -11,8 +11,10 @@ import { runPhaseSynthesizeConcepts } from '../../src/core/cycle/synthesize-conc
 import { CONCEPT_EDITED_NAMED_KEY } from '../../src/core/cycle/concept-edited.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { renderFactsTable } from '../../src/core/facts-fence.ts';
+import { renderLinksFence } from '../../src/core/links-fence.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { serializePageToMarkdown } from '../../src/core/markdown.ts';
+import { operationsByName } from '../../src/core/operations.ts';
 import { submitPageMutation } from '../../src/core/persistence/page-mutations.ts';
 import { atom, CONCEPT, MODEL, put, synthesize } from '../helpers/concept-rebuild-9653.ts';
 import { managedBrain } from '../helpers/managed-brain.ts';
@@ -21,6 +23,8 @@ import { requirePostgresTestDatabase, testBackends } from '../helpers/test-backe
 
 const SLUG = 'concepts/usage-pricing';
 const MINE = 'We tried usage pricing in 2025 and lost the renewal: keep a floor.';
+const FACETS = '## Facets\n\n- Merged from [[concepts/metered-pricing]].';
+const FACTS = renderFactsTable([{ rowNum: 1, claim: 'A floor helps', kind: 'fact', confidence: 0.9, visibility: 'world', notability: 'high', validFrom: '2026-01-01', source: 'chat', active: true }]);
 
 for (const backend of testBackends()) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
@@ -122,11 +126,10 @@ for (const backend of testBackends()) {
     }, 120_000);
 
     test('refreshes a page nobody edited on every run, also with new fact rows, a curated section, other spacing or other frontmatter', async () => {
-      const facts = renderFactsTable([{ rowNum: 1, claim: 'A floor helps', kind: 'fact', confidence: 0.9, visibility: 'world', notability: 'high', validFrom: '2026-01-01', source: 'chat', active: true }]);
       const carried = [
         (text: string) => text.replace(/ /, '  '),
-        (text: string) => `${text}\n\n## Facts\n\n${facts}`,
-        (text: string) => text.replace('\n\n## Facts', '\n\n## Facets\n\n- Merged from [[concepts/metered-pricing]].\n\n## Facts'),
+        (text: string) => `${text}\n\n## Facts\n\n${FACTS}`,
+        (text: string) => text.replace('\n\n## Facts', `\n\n${FACETS}\n\n## Facts`),
         (text: string) => `${text}\n`,
       ];
       await run(4);
@@ -138,6 +141,35 @@ for (const backend of testBackends()) {
       }
       expect(await body()).toContain('A floor helps');
       expect(await body()).toContain('Merged from [[concepts/metered-pricing]].');
+    }, 120_000);
+
+    for (const recorded of [true, false]) {
+      test(`keeps a paragraph added below the tables of a page with a curated section${recorded ? '' : ', also without a record of what gbrain wrote'}`, async () => {
+        await run(2);
+        await save(text => `${text}\n\n${FACETS}\n\n## Facts\n\n${FACTS}`);
+        expect((await run(3)).details).toMatchObject({ concepts_written: 1, skipped_edited: [] });
+        if (!recorded) await forgetRecord();
+        await save(text => `${text}\n\n${MINE}`);
+        const edited = await body();
+        expect((await run(4)).details).toMatchObject({ concepts_written: 0, skipped_edited: [SLUG] });
+        expect(await body()).toBe(edited);
+      }, 120_000);
+    }
+
+    test('refreshes a page with a table of links somebody saved, and keeps the table', async () => {
+      const row = { to: 'notes/vendor-example', type: '', source: 'manual', context: 'Their price list from May' };
+      const links = `## Links\n\n${renderLinksFence([row])}`;
+      await run(2);
+      await save(text => `${text}\n\n${FACETS}\n\n## Facts\n\n${FACTS}\n\n${links}`);
+      for (const n of [3, 4, 5, 6]) {
+        expect((await run(n)).details).toMatchObject({ concepts_written: 1, skipped_edited: [] });
+        expect((await body()).split(links)).toHaveLength(2);
+        expect((await body()).split(FACETS)).toHaveLength(2);
+      }
+      expect(await body()).toContain('Narrative 2 about usage pricing.');
+      await save(text => `${text}\n\n${MINE}`);
+      expect((await run(7)).details).toMatchObject({ concepts_written: 0, skipped_edited: [SLUG] });
+      expect(await body()).toContain(MINE);
     }, 120_000);
 
     test('refreshes the page again once the edit is taken back', async () => {
@@ -159,15 +191,21 @@ for (const backend of testBackends()) {
       expect(await synthesize(engine, root, ids(n), { text: `Narrative over ${n} atoms.` })).toMatchObject({ concepts_written: 1, skipped_edited: [] });
       expect((await page()).page.compiled_truth).toContain(`Narrative over ${n} atoms.`);
     }
+    await put(ctx, 'notes/vendor-example', 'The vendor page.', 'note');
+    await operationsByName.add_link!.handler(ctx, { from: CONCEPT, to: 'notes/vendor-example', context: 'Their price list from May', request_id: randomUUID() });
+    expect(await synthesize(engine, root, ids(8), { text: 'Narrative over 8 atoms.' })).toMatchObject({ concepts_written: 1, skipped_edited: [] });
+    expect((await page()).page.compiled_truth).toContain('Narrative over 8 atoms.');
+    expect((await page()).page.compiled_truth).toContain('Their price list from May');
+    expect((await engine.getLinks(CONCEPT, { sourceId: 'default' })).some(link => link.to_slug === 'notes/vendor-example')).toBe(true);
     const before = await page();
     await submitPageMutation(ctx, { operation: 'put_page', params: { slug: CONCEPT, request_id: randomUUID(), expected_revision: before.revision,
       content: serializePageToMarkdown({ ...before.page, compiled_truth: `${before.page.compiled_truth}\n\n${MINE}` }, before.tags) } });
     const requests: never[] = [];
-    expect(await synthesize(engine, root, ids(8), { text: 'Narrative over 8 atoms.', requests })).toMatchObject({ concepts_written: 0, skipped_edited: [CONCEPT] });
+    expect(await synthesize(engine, root, ids(9), { text: 'Narrative over 9 atoms.', requests })).toMatchObject({ concepts_written: 0, skipped_edited: [CONCEPT] });
     expect(requests).toEqual([]);
     const edited = (await page()).page.compiled_truth;
     expect(edited).toContain(MINE);
-    expect(await synthesize(engine, root, ids(8), { text: 'Narrative over 8 atoms.', replaceEdited: CONCEPT })).toMatchObject({ concepts_written: 1, skipped_edited: [] });
+    expect(await synthesize(engine, root, ids(9), { text: 'Narrative over 9 atoms.', replaceEdited: CONCEPT })).toMatchObject({ concepts_written: 1, skipped_edited: [] });
     expect((await page()).page.compiled_truth).not.toContain(MINE);
     expect((await engine.getVersions(CONCEPT, { sourceId: 'default' })).map((v) => v.compiled_truth)).toContain(edited);
   }, { databaseUrl }), 300_000);
