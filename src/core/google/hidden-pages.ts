@@ -95,6 +95,10 @@ export async function pagesWithoutAdditions(tx: Pick<BrainEngine, 'executeRaw'>,
   return rows.filter((row) => !row.added).map((row) => row.slug);
 }
 
+/** The database's time now, for `pagesKeptForAdditions`. */
+export const databaseTime = async (engine: Pick<BrainEngine, 'executeRaw'>): Promise<string> =>
+  (await engine.executeRaw<{ at: string }>('SELECT clock_timestamp()::text AS at'))[0]!.at;
+
 /** The pages among `slugs` kept since `since` for what a person added, though their item is gone upstream. */
 export async function pagesKeptForAdditions(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[], since: string): Promise<string[]> {
   if (slugs.length === 0) return [];

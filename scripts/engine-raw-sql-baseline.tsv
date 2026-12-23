@@ -560,7 +560,7 @@ src/core/google/counterparty.ts	execute_raw	2
 src/core/google/file-modes.ts	execute_raw	2
 src/core/google/gmail-history.ts	execute_raw	5	closes saved versions that may show a message the page no longer shows (one page read, one read of its versions, one update of them, one of their recorded events and the brain's readers mark, in the connector write's transaction, until the Google connector moves behind engine methods)
 src/core/google/google-source.ts	execute_raw	4	+1 GST-3452: re-tier pages whose participants joined the private-senders list (one read of connector email pages, until the Google connector moves behind engine methods)
-src/core/google/hidden-pages.ts	execute_raw	7	the record of Google pages a sync hid (op_checkpoints: write, release, hold, two reads, and the record an older gbrain's purge respects) and the saved pages of one thread; one read replaces google-source.ts's own, until the Google connector moves behind engine methods
+src/core/google/hidden-pages.ts	execute_raw	11	the record of Google pages a sync hid (op_checkpoints: write, release, hold, three reads, the clock one of them is compared with, and the record an older gbrain's purge respects) and the saved pages of one thread and which pages hold something a person added; one read replaces google-source.ts's own, until the Google connector moves behind engine methods
 src/core/google/ingest-tiers.ts	execute_raw	1	GST-3452: which participants have a person page (one alias read per thread, as counterparty.ts does, until the Google connector moves behind engine methods)
 src/core/google/loop-catchup.ts	execute_raw	8
 src/core/google/loops-exclusion.ts	execute_raw	4
@@ -568,7 +568,7 @@ src/core/google/loops-extract.ts	execute_raw	1
 src/core/google/loops-reciprocity.ts	execute_raw	1
 src/core/google/people-calendar-sweep.ts	execute_raw	4	which contact a hidden page belongs to (hiddenContactOwner), until the Google connector moves behind engine methods
 src/core/google/provenance.ts	execute_raw	1	GST-3849: which pages came from Google (one read of pages keyed by Google source ids, for purge and eval suppression, until the Google connector moves behind engine methods)
-src/core/google/own-text.ts	execute_raw	3	text a person saved on a Google page (who wrote the page's text, its last render, and the origin of a render), until the Google connector moves behind engine methods
+src/core/google/own-text.ts	execute_raw	4	text a person saved on a Google page (who wrote the page's text, its last render, its stored entries, and the origin of a render), until the Google connector moves behind engine methods
 src/core/google/sweep-shared.ts	execute_raw	2
 src/core/grants/legacy-token.ts	execute_raw	10	+1: rescope stamps access_tokens.read_shared_revision at the new grant_revision or clears it (GST-2898 read-shared switch, #9590, open before this ratchet landed); no typed engine method exists yet
 src/core/grants/legacy-token.ts	sql_template	3

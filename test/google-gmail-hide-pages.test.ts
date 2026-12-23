@@ -363,8 +363,8 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     const read = engine.executeRaw;
     let added = false;
     engine.executeRaw = async function (this: BrainEngine, ...args: Parameters<BrainEngine['executeRaw']>) {
-      const rows = await read.apply(engine, args);
-      if (!added && /AS state/.test(String(args[0]))) { added = true; await box.op('add_tag', { slug, tag: 'keep-me' }); }
+      const rows = await read.apply(this, args);
+      if (!added && /AS state/.test(String(args[0]))) { added = true; await read.call(this, "INSERT INTO tags (page_id, tag) SELECT id, 'keep-me' FROM pages WHERE source_id = $1 AND slug = $2", [box.id, slug]); }
       return rows;
     } as BrainEngine['executeRaw'];
     try { await box.sync([starred({ labels: ['TRASH', 'STARRED'] }), PEER]); } finally { engine.executeRaw = read; }
@@ -860,7 +860,13 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     await box.sync([starred(), PEER]);
     await box.sync([starred({ labels: ['TRASH', 'STARRED'] }), PEER]);
     await age(engine, box.id);
-    expect(await older()).toEqual([slug]);
+    expect(await older()).toEqual([]);
+    const bare = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
+    await bare.sync();
+    await bare.sync([starred({ labels: ['TRASH', 'STARRED'] }), PEER]);
+    await age(engine, bare.id);
+    box.id = bare.id;
+    expect(await older()).toEqual(mode === 'managed' ? [slug] : []);
   }), 120_000);
 
   test('an address that names a removed message closes the page to everyone but the owner, who can open it again', () => each(mode, async (engine) => {

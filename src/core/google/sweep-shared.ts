@@ -25,7 +25,7 @@ import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
-import { pagesKeptForAdditions, pagesWithoutAdditions, recordHiddenGooglePages, releaseHiddenGmailPages, type RemovedMailOnPage } from './hidden-pages.ts';
+import { databaseTime, pagesKeptForAdditions, pagesWithoutAdditions, recordHiddenGooglePages, releaseHiddenGmailPages, type RemovedMailOnPage } from './hidden-pages.ts';
 import { settleGmailHistory } from './gmail-history.ts';
 import { markRendered, ownTextOf, withOwnText } from './own-text.ts';
 import { parseMarkdown, serializePageToMarkdown, type ParseOpts } from '../markdown.ts';
@@ -415,7 +415,7 @@ type HideSummary = Pick<GoogleSyncSummary, 'deleted' | 'erased' | 'keptForAdditi
 /** Takes the pages away (hidden-pages.ts says how) and removes their files, and adds what it did to `summary`. A page that is hidden already is given up when its item is gone. */
 export async function hidePages(deps: HideDeps, pages: readonly HiddenPage[], summary: HideSummary, hidden: readonly HiddenPage[] = []): Promise<void> {
   const gone = [...pages, ...hidden].filter((p) => !p.keep).map((p) => p.slug);
-  const [clock] = gone.length > 0 ? await deps.engine.executeRaw<{ at: string }>('SELECT clock_timestamp()::text AS at') : [];
+  const since = gone.length > 0 ? await databaseTime(deps.engine) : '';
   if (deps.managed) {
     for (const page of pages) if (await deps.managed.delete(page.slug, page.source_path, page.keep)) summary.deleted++;
     await releaseHiddenGmailPages(deps.engine, deps.sourceId, hidden.map((p) => p.slug));
@@ -423,7 +423,7 @@ export async function hidePages(deps: HideDeps, pages: readonly HiddenPage[], su
     const all = [...pages, ...hidden];
     for (let i = 0; i < all.length; i += HIDE_BATCH) await takeAway(deps, all.slice(i, i + HIDE_BATCH), new Set(hidden.map((p) => p.slug)), summary);
   }
-  const kept = clock ? await pagesKeptForAdditions(deps.engine, deps.sourceId, gone, clock.at) : [];
+  const kept = await pagesKeptForAdditions(deps.engine, deps.sourceId, gone, since);
   if (kept.length > 0) (summary.keptForAdditions ??= []).push(...kept);
 }
 

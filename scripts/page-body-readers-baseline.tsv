@@ -395,7 +395,7 @@ src/core/generations/fence.ts	fenceReadOf	field	NONE	reads the fence block strin
 src/core/generations/fence.ts	readFenceBlocks	field	INLINE	a segmented page reads segmented (held fence_absent) before any body field is read
 src/core/generations/fence.ts	storedBlocks	field	NONE	reads the fence block strings of a FenceRead (already parsed), never a stored page body
 src/core/generations/repair.ts	releaseManaged	field	INLINE	assertInlineBody refuses a segmented origin page before the managed release reads its body to bind the origin
-src/core/google/hidden-pages.ts	threadPages	sql	INLINE	only tests for a facts or takes fence; a segmented page (no body string) counts as holding additions
+src/core/google/hidden-pages.ts	ADDED_SQL	sql	INLINE	only tests for a facts or takes fence; a segmented page (no body string) counts as holding additions
 src/core/google/loops-extract.ts	runLoopsExtract	field	STREAM	tail slice(-12000) of a getPage body; per-job: segmented page: getter throws page_body_segmented
 src/core/google/own-text.ts	lastRender	sql	STREAM	one saved version of a Google page being written again; a segmented version is read from its segments (materializeSegmentedBody)
 src/core/google/own-text.ts	lastRender	field	STREAM	the same version's text, from its segments when it is segmented
