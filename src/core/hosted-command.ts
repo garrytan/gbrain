@@ -4,14 +4,19 @@
  * A local brain has one process at a time. While a serve holds it, the CLI hands its command over
  * (core/persistence/command-run.ts) instead of being refused. The command's code is the same as in a process of its own,
  * so what it takes from "its process" has to be the caller's: the streams it prints to, its exit code, its global flags,
- * who can answer a question, and what stops it. This scope carries those. Outside it every reader below keeps using the
- * real process.
+ * its directory and settings, who can answer a question, and what stops it. This scope carries those. Outside it every
+ * reader below keeps using the real process.
  *
  * Nothing in the scope can end the serve or write to its stdout, which is JSON-RPC: `process.exit` ends the command, and
- * writes go to the caller.
+ * writes go to the caller. `process.env` answers with the caller's settings (`callerSettings`, its unset ones too) and
+ * this process's other variables, provider keys included: the serve holds the brain's provider connections.
+ *
+ * Not carried, because the runtime reads them from the process itself: a relative path given to `fs` (resolve it against
+ * `hookSessionCwd()`), `os.homedir()` (the serve takes no command from another home) and the local time zone (`timeZone`).
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { CliOptions } from './cli-options.ts';
+import { hookSessionCwd } from './session-cwd.ts';
 
 /** What the calling CLI knows about itself; it travels with the command. */
 export interface HostedCaller {
@@ -26,13 +31,30 @@ export interface HostedCaller {
   /** The agent the caller runs under (interaction.ts ownerWriteAgentMarker). */
   agentMarker?: string;
   hostBrain: boolean;
+  /** `callerSettings()` of the calling CLI. */
+  env: Record<string, string>;
+  /** The time zone the caller's process runs in. */
+  timeZone: string;
   /** When the caller's own slow-read heartbeat started (read-heartbeat.ts). */
   slowReadStartedAt?: number;
 }
 
+const SETTING = /^(GBRAIN_\w+|PATH|TZ|HERMES_HOME|GROK_HOME|CODEX_HOME|CLAUDE_CONFIG_DIR|GEMINI_\w+_(DIR|HOME))$/;
+
+/** The variables of this process that say how a command behaves, as opposed to a provider's key: what a command run elsewhere has to see. */
+export function callerSettings(): Record<string, string> {
+  return Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => SETTING.test(entry[0]) && entry[1] !== undefined));
+}
+
+export const processTimeZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+
 export class HostedCommand {
   exitCode: number | null = null;
   exited = false;
+  /** Over: what it left running in this process no longer acts for the caller. */
+  settled = false;
+  /** What `process.env` is inside the scope. */
+  readonly env: Record<string, string | undefined>;
   private readonly exitHooks: Array<(code: number) => void> = [];
   constructor(readonly caller: HostedCaller, private readonly io: {
     signal: AbortSignal;
@@ -40,7 +62,11 @@ export class HostedCommand {
     ask(question: string): Promise<string | null>;
     /** The command stops by itself when told to, so its caller waits for what it reports. */
     stopsItself(yes: boolean): void;
-  }) {}
+    /** The calling process has ended, whether or not `signal` says so yet. */
+    callerGone(): boolean;
+  }) {
+    this.env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !SETTING.test(key))), ...caller.env };
+  }
   /** Aborted when the caller asked for a stop or is gone. */
   get signal(): AbortSignal { return this.io.signal; }
   stdout(text: string): void { this.io.print('stdout', text); }
@@ -53,7 +79,12 @@ export class HostedCommand {
     if (!this.exited) { this.exited = true; this.exitCode = code; }
     throw new HostedCommandExit(this.exitCode ?? code);
   }
+  /** Throws once the caller stopped the command or is gone. */
+  throwIfStopped(): void {
+    if (this.signal.aborted || this.io.callerGone()) throw Object.assign(new Error('The command was stopped.'), { name: 'AbortError' });
+  }
   settle(code: number): void {
+    this.settled = true;
     for (const hook of this.exitHooks.splice(0)) hook(code);
   }
   /** `registerSignalOwner` inside the scope: one call when the caller stops, never a second. */
@@ -74,6 +105,20 @@ const store = new AsyncLocalStorage<HostedCommand>();
 
 export function hostedCommand(): HostedCommand | undefined { return store.getStore(); }
 
+/** The signals that end `caller`'s work: its own and, in a hosted command, the calling CLI's stop. */
+export function withCallerStop(signal: AbortSignal | undefined): AbortSignal[] {
+  const stop = store.getStore()?.signal;
+  return [...(signal ? [signal] : []), ...(stop ? [stop] : [])];
+}
+
+/** For a loop that never waits: lets this process answer others and ends the hosted command if its caller is gone. Nothing outside one. */
+export async function hostedPause(): Promise<void> {
+  const command = store.getStore();
+  if (!command) return;
+  await new Promise(done => setImmediate(done));
+  command.throwIfStopped();
+}
+
 export function withHostedCommand<T>(command: HostedCommand, fn: () => Promise<T>): Promise<T> {
   installHostedProcess();
   return store.run(command, fn);
@@ -81,10 +126,22 @@ export function withHostedCommand<T>(command: HostedCommand, fn: () => Promise<T
 
 let uninstall: (() => void) | undefined;
 
-/** `process.exit` and `process.stdout.write` ask the scope first; outside it they are what they were. Idempotent. */
+/** `process.exit`, `process.stdout.write`, `process.env` and `process.cwd` ask the scope first; outside it they are what they were. Idempotent. */
 function installHostedProcess(): void {
   if (uninstall) return;
-  const exit = process.exit, write = process.stdout.write;
+  const exit = process.exit, write = process.stdout.write, env = process.env, cwd = process.cwd;
+  const active = (): HostedCommand | undefined => { const command = store.getStore(); return command?.settled ? undefined : command; };
+  const settings = (): NodeJS.ProcessEnv => active()?.env ?? env;
+  process.env = new Proxy(env, {
+    get: (_, key) => Reflect.get(settings(), key),
+    set: (_, key, value) => Reflect.set(settings(), key, active() ? String(value) : value),
+    has: (_, key) => Reflect.has(settings(), key),
+    deleteProperty: (_, key) => Reflect.deleteProperty(settings(), key),
+    defineProperty: (_, key, descriptor) => Reflect.defineProperty(settings(), key, descriptor),
+    ownKeys: () => Reflect.ownKeys(settings()),
+    getOwnPropertyDescriptor: (_, key) => Reflect.getOwnPropertyDescriptor(settings(), key),
+  });
+  process.cwd = () => active() ? hookSessionCwd() : cwd.call(process);
   process.exit = ((code?: number | string | null): never => {
     const command = store.getStore();
     if (!command) return exit.call(process, code as number);
@@ -99,7 +156,7 @@ function installHostedProcess(): void {
     if (callback) queueMicrotask(callback);
     return true;
   } as typeof process.stdout.write;
-  uninstall = () => { process.exit = exit; process.stdout.write = write; };
+  uninstall = () => { process.exit = exit; process.stdout.write = write; process.env = env; process.cwd = cwd; };
 }
 
 /** Test-only: the patches are process-global, so a test that hosts a command in its own process takes them back out. */

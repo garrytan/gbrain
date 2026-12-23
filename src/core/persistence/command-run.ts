@@ -4,11 +4,13 @@
  * gives the command its caller's terminal, flags and exit code. The command itself is the one the CLI would have run with
  * no serve open, on this process's engine: a preview gets the same read-only engine, and an apply asks the same question.
  */
+import { homedir } from 'node:os';
 import type { BrainEngine } from '../engine.ts';
 import type { CliOptions } from '../cli-options.ts';
 import { withCliReadOnlyConnectOpts } from '../cli-read-only.ts';
 import { gbrainPath } from '../config.ts';
-import { HostedCommand, HostedCommandExit, withHostedCommand, type HostedCaller } from '../hosted-command.ts';
+import { getFtsLanguage } from '../fts-language.ts';
+import { HostedCommand, HostedCommandExit, processTimeZone, withHostedCommand, type HostedCaller } from '../hosted-command.ts';
 import { opError } from '../ops/contract.ts';
 import { withCallerShell } from '../session-cwd.ts';
 import { isHostedCommand } from './hosted-commands.ts';
@@ -34,6 +36,10 @@ export async function runCommandAdministration(engine: BrainEngine, params: Reco
   if (hasHostedRun(id)) return { hosted: true };
   // Another GBRAIN_HOME has other settings and state files than this process reads.
   if (params.home !== gbrainPath() || !hostedClientVisible(start.pid) || !wholeBrain(writer.grant) || command === undefined || !isHostedCommand(command, args)) return { hosted: false };
+  // Another home has other agent sessions than this process finds; "today" depends on the time zone this process runs in.
+  if (params.user_home !== homedir() || args.includes('--today') && caller.timeZone !== processTimeZone()) return { hosted: false };
+  // Kept for the life of this process from its first use, which may not be a command with another setting.
+  getFtsLanguage();
   const work = (run: HostedRun) => withCallerShell(start.cwd, start.env, () => runCommand(engine, command, args, caller, run));
   hostRun(engine, id, { owner, brain: start.brainId, pid: start.pid }, work);
   return { hosted: true };
@@ -42,19 +48,20 @@ export async function runCommandAdministration(engine: BrainEngine, params: Reco
 function readCaller(params: Record<string, unknown>): HostedCaller | null {
   const { caller, args } = params;
   if (typeof caller !== 'object' || caller === null || !Array.isArray(args)) return null;
-  const { cli_options, interactive, human_stdout, human_stderr, json_guard, agent_marker, host_brain, slow_read_started_at } = caller as Record<string, unknown>;
+  const { cli_options, interactive, human_stdout, human_stderr, json_guard, agent_marker, host_brain, settings, time_zone, slow_read_started_at } = caller as Record<string, unknown>;
   if (typeof cli_options !== 'object' || cli_options === null || [interactive, human_stdout, human_stderr, host_brain].some(flag => typeof flag !== 'boolean')
     || json_guard !== null && json_guard !== 'document' && json_guard !== 'ndjson' || agent_marker !== undefined && typeof agent_marker !== 'string'
+    || typeof settings !== 'object' || settings === null || Object.values(settings).some(value => typeof value !== 'string') || typeof time_zone !== 'string'
     || slow_read_started_at !== undefined && typeof slow_read_started_at !== 'number') return null;
   return { argv: args as string[], cliOptions: cli_options as unknown as CliOptions, interactive: interactive as boolean, humanStdout: human_stdout as boolean, humanStderr: human_stderr as boolean,
-    jsonGuard: json_guard, hostBrain: host_brain as boolean, ...(agent_marker !== undefined ? { agentMarker: agent_marker } : {}), ...(slow_read_started_at !== undefined ? { slowReadStartedAt: slow_read_started_at } : {}) };
+    jsonGuard: json_guard, hostBrain: host_brain as boolean, env: settings as Record<string, string>, timeZone: time_zone, ...(agent_marker !== undefined ? { agentMarker: agent_marker } : {}), ...(slow_read_started_at !== undefined ? { slowReadStartedAt: slow_read_started_at } : {}) };
 }
 
 async function runCommand(engine: BrainEngine, command: string, args: string[], caller: HostedCaller, run: HostedRun): Promise<number> {
   const connect = withCliReadOnlyConnectOpts<{ readOnly?: boolean; allowPreviewApprovalWrite?: boolean }>(undefined, command, args, caller.cliOptions.rawDryRun, engine.kind);
   const brain = connect?.readOnly ? (await import('../read-only-engine.ts')).createReadOnlyEngine(engine, 'hosted-command:read_only', { noDisconnect: true, ...(connect.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : {}) }) : engine;
   const { dispatchConnectedCommand } = await import('../../cli/main.ts');
-  const hosted = new HostedCommand(caller, { signal: run.controller.signal, print: (stream, text) => run.push(stream, text), ask: question => run.ask(question), stopsItself: yes => { run.stops = yes; } });
+  const hosted = new HostedCommand(caller, { signal: run.controller.signal, print: (stream, text) => run.push(stream, text), ask: question => run.ask(question), stopsItself: yes => { run.stops = yes; }, callerGone: () => run.orphaned });
   return withHostedCommand(hosted, async () => {
     try {
       await dispatchConnectedCommand(command, brain, args);

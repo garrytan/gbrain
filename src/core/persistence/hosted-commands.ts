@@ -3,13 +3,11 @@
  * which of its forms. A form belongs here when all it needs is the brain: it opens no second engine, replaces no database
  * file and starts no process that outlives it. Everything else keeps the refusal that names the serve.
  */
-const positional = (args: readonly string[]): string[] => args.filter(arg => !arg.startsWith('-'));
-
 const HOSTED_COMMANDS: Readonly<Record<string, (args: readonly string[]) => boolean>> = {
   sources: ([sub]) => sub === 'status' || sub === 'list',
   repair: ([kind]) => kind === 'file-drift',
   recall: args => !args.includes('--watch'),
-  config: args => args[0] === 'get' || (args[0] === 'set' || args[0] === 'unset') && positional(args)[1]?.startsWith('memory.') === true,
+  config: args => args[0] === 'get' || (args[0] === 'set' || args[0] === 'unset') && args[1]?.startsWith('memory.') === true && !args.some(arg => arg.startsWith('--pattern')),
   transcripts: ([group, sub]) => group === 'archive' && sub !== undefined && sub !== 'setup-import',
 };
 

@@ -4,11 +4,13 @@
  * serve does not take the command; the command then goes its ordinary way, up to the refusal that names the serve.
  */
 import { randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
 import { HOST_BRAIN_ID, loadMounts } from '../core/brain-registry.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
 import { jsonGuardActive } from '../core/cli-force-exit.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { gbrainPath, isThinClient, type GBrainConfig } from '../core/config.ts';
+import { callerSettings, processTimeZone } from '../core/hosted-command.ts';
 import { isHumanStderr, isHumanStdout, isInteractive, ownerWriteAgentMarker, promptLineStderr } from '../core/interaction.ts';
 import { opError } from '../core/ops/contract.ts';
 import { isHostedCommand } from '../core/persistence/hosted-commands.ts';
@@ -31,8 +33,8 @@ export async function maybeHostCommand(hostConfig: GBrainConfig | null, command:
     { fix: { argv: ['gbrain', ...argv], consent: [], actor: 'agent', requires_exclusive: false, why: 'The same command reads what is saved and continues from there.' } });
   const send = hostedRunSender('writer_command', randomUUID(), config, ownerGone);
   const interactive = isInteractive(), marker = ownerWriteAgentMarker(), readStarted = slowReadStartedAt();
-  const start = await send({ ...hostedStart(argv, cli.brain ?? null, brainId, interactive), home: gbrainPath(), caller: {
-    cli_options: cli, interactive, human_stdout: isHumanStdout(), human_stderr: isHumanStderr(), json_guard: jsonGuardActive(), host_brain: brainId === HOST_BRAIN_ID,
+  const start = await send({ ...hostedStart(argv, cli.brain ?? null, brainId, interactive), home: gbrainPath(), user_home: homedir(), caller: {
+    cli_options: cli, interactive, human_stdout: isHumanStdout(), human_stderr: isHumanStderr(), json_guard: jsonGuardActive(), host_brain: brainId === HOST_BRAIN_ID, settings: callerSettings(), time_zone: processTimeZone(),
     ...(marker ? { agent_marker: marker } : {}), ...(readStarted !== undefined ? { slow_read_started_at: readStarted } : {}),
   } });
   if (start.hosted !== true) return false;
