@@ -189,7 +189,7 @@ Per-file detail loads on demand from [KEY_FILES.md](docs/architecture/KEY_FILES.
 - **Multi-source keys.** Slug uniqueness is `(source_id, slug)`; call `validateSourceId` before any `source_id` path join.
 - **One canonical chat-pricing table.** Paid-cloud chat prices live once in `src/core/model-pricing.ts` (`CANONICAL_PRICING`; pinned by `test/model-pricing.test.ts`). Embeddings price separately in `src/core/embedding-pricing.ts`.
 - **Size ratchets & peeled façades.** `scripts/module-size-limits.tsv` (`check:module-size`) and `scripts/function-size-baseline.tsv` (`check:function-size`, <=300 lines/fn) ratchet file/function sizes. Peeled façades (`operations.ts`, engines, `migrate.ts`, `doctor.ts`, `sync.ts`, `serve-http.ts`, `cli.ts`, `jobs.ts`, `hybrid.ts`, `autopilot.ts`, `skillpack.ts`) keep their re-exports; new code goes into the module dirs ([CONTRIBUTING.md](CONTRIBUTING.md#where-does-my-change-go)).
-- **Progress, build, coverage, search & skills.** Bulk commands report progress to stderr via `src/core/progress.ts` ([progress-events.md](docs/progress-events.md)). Compile binary with `bun build --compile --no-compile-autoload-bunfig --outfile bin/gbrain src/cli.ts`. Coverage merges per-lane lcov via `scripts/merge-lcov.ts` (unique `--coverage-dir` per process). `gbrain query` never expands by default (`search.expansion true` opts in; [search-modes.md](docs/guides/search-modes.md)). Shared brain skills keep publication, following, and editing authorities separate ([shared-brain-skills.md](docs/guides/shared-brain-skills.md)).
+- **Progress, build, coverage, search & skills.** Bulk commands report progress to stderr via `src/core/progress.ts` ([progress-events.md](docs/progress-events.md)). Compile binary with `bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --define GBRAIN_DOTENV_AUTOLOAD_OFF=true --outfile bin/gbrain src/cli.ts`. Coverage merges per-lane lcov via `scripts/merge-lcov.ts` (unique `--coverage-dir` per process). `gbrain query` never expands by default (`search.expansion true` opts in; [search-modes.md](docs/guides/search-modes.md)). Shared brain skills keep publication, following, and editing authorities separate ([shared-brain-skills.md](docs/guides/shared-brain-skills.md)).
 
 ## Reference map (load on demand)
 
@@ -298,7 +298,7 @@ f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/garrytan/gbrain/st
 ```
 
 <a id="no-unzip"></a>
-**No `unzip` and no package manager (Linux):** fetch Bun's npm tarball with `curl` + `tar` (set `arch=$arch-musl` on Alpine, `arch=x64-baseline` without AVX2; use `~/.bash_profile` / `~/.zprofile` when `~/.profile` is skipped; never `npm install -g bun`):
+**No `unzip` and no package manager (Linux):** fetch Bun's npm tarball with `curl` + `tar` (on Alpine set `arch=$arch-musl` and run `apk add coreutils`, `arch=x64-baseline` without AVX2; use `~/.bash_profile` / `~/.zprofile` when `~/.profile` is skipped; never `npm install -g bun`):
 
 ```bash
 arch=$(uname -m); [ "$arch" = x86_64 ] && arch=x64; [ "$arch" = arm64 ] && arch=aarch64
@@ -1689,10 +1689,9 @@ model's per-token rates (for example by web search) and register them with
   `--remediation-plan`, MCP `run_doctor`, readiness, `features` without
   `--auto-fix` and `onboard --check` make no provider call: the embedding
   provider check reports `configured, not probed` with a fix that runs the
-  live probe (`gbrain doctor --only embedding_provider --probe --yes`,
-  `consent: ["paid", "egress"]`; one tiny request). Run it only after the
-  user agrees. Local providers that bill nothing (ollama, llama-server,
-  LM Studio) need no consent for either.
+  live probe (`gbrain doctor --only embedding_provider --probe`; one tiny
+  request, a fraction of a cent). Asking for the probe is the approval, so it
+  runs without `--yes`.
 
 ### Queued paid jobs
 
@@ -2648,7 +2647,7 @@ psql gbrain -c "CREATE EXTENSION IF NOT EXISTS vector;"
 gbrain init --url postgresql://localhost:5432/gbrain && gbrain doctor
 ```
 
-To repoint an existing brain without re-initializing, run `gbrain config set database_url <conn>` (works even while the current DB is unreachable).
+To repoint an existing brain without re-initializing, run `gbrain config set database_url <conn>` (works even while the current DB is unreachable). If you also set `GBRAIN_DIRECT_DATABASE_URL` (in your shell, `~/.gbrain/env`, or `~/.gbrain/.env`), update or remove it at the same time and restart `gbrain serve` / `gbrain autopilot` — otherwise DDL and the persistence consumer refuse with `direct_database_mismatch` rather than splitting writes across two databases. For moving a Postgres brain to another server, see [Moving between Postgres servers](guides/move-to-postgres.md#moving-between-postgres-servers).
 
 **Harness auto-selection:** `gbrain init --prefer-postgres` tries an env URL, Supabase Management API, a local server (`PG*` env or `--local-postgres`; `--allow-create-db` to create `gbrain`), or with `--allow-docker` gbrain's loopback container `gbrain-postgres` (`pgvector/pgvector:pg16`, port 5434, volume `gbrain-pgdata`) before falling back to PGLite. It refuses over an already-configured brain (use `gbrain db-repair` during outages).
 
@@ -2693,12 +2692,12 @@ Refusals: `vector_prewarm_wont_fit` (raise `shared_buffers` to >= 2x index size)
 
 <a id="vector-halfvec-index"></a>
 
-On resource-eligible Postgres brains running pgvector `0.7.0+` (1..4,000 dimensions), GBrain enables the compact expression HNSW index `idx_chunks_embedding_halfvec` over `((embedding)::halfvec(D)) halfvec_cosine_ops` **by default** while keeping `content_chunks.embedding` stored in canonical `fp32` (`vector(D)`). Eligibility derives directly from measured valid `fp32` HNSW index size vs Postgres `shared_buffers` (zero arbitrary row-count cutoffs): the `50%` of `shared_buffers` threshold is a **build-eligibility heuristic** based on Postgres `shared_buffers`, **not** total OS page cache or a continuously adapting controller. Small warm brains whose `fp32` HNSW fits within `50%` of `shared_buffers` stay `fp32`-only; brains whose `fp32` HNSW exceeds that heuristic—and all `2,001..4,000`-dim brains where `halfvec` is the only ANN index—auto-enable `idx_chunks_embedding_halfvec`, reducing HNSW index footprint by ~3x at 1,024 dimensions without re-embedding or altering the column type. Selection stays sticky once built to avoid build/drop oscillation, while explicit opt-out (`search.vector_halfvec_index = false` or `GBRAIN_VECTOR_HALFVEC_INDEX=0`) switches back immediately (restart long-running `gbrain serve` / autopilot processes after changing config). Search serves Stage-1 `halfvec` cosine scores (approximate to `~1e-3` vs exact `fp32`); `exactSql` and `scopeScanSql` stay on canonical `fp32`. Populated upgrades never run blocking `CREATE INDEX` during `initSchema` and never auto-drop an existing `idx_chunks_embedding`—migration `v359` marks `search.vector_halfvec_state = 'pending'`, and `gbrain upgrade`, `gbrain maintain --safe`, or `gbrain maintain --unattended` serializes `CREATE INDEX CONCURRENTLY` on a session/direct connection under `pg_try_advisory_lock(289839)` (short-budgeted `gbrain serve` idle ticks and transaction-mode poolers without `GBRAIN_DIRECT_DATABASE_URL` skip cleanly; `gbrain maintain --safe` records disk/DSM deferrals as `skipped` rather than failing) with fail-closed disk and `/dev/shm` DSM headroom guards, bounded 3-attempt retry of interrupted `INVALID` builds (swept with `DROP INDEX CONCURRENTLY`), and automatic query cutover once valid. PGLite, Rust, pgvector `< 0.7.0`, unsupported widths, or explicit opt-out stay on canonical `fp32` search automatically:
+On resource-eligible Postgres brains running pgvector `0.7.0+` (1..4,000 dimensions), GBrain enables the compact expression HNSW index `idx_chunks_embedding_halfvec` over `((embedding)::halfvec(D)) halfvec_cosine_ops` **by default** while keeping `content_chunks.embedding` stored in canonical `fp32` (`vector(D)`). Eligibility derives directly from measured valid `fp32` HNSW index size vs Postgres `shared_buffers` (zero arbitrary row-count cutoffs): the `50%` of `shared_buffers` threshold is a **build-eligibility heuristic** based on Postgres `shared_buffers`, **not** total OS page cache or a continuously adapting controller. Small warm brains whose `fp32` HNSW fits within `50%` of `shared_buffers` stay `fp32`-only; brains whose `fp32` HNSW exceeds that heuristic—and all `2,001..4,000`-dim brains where `halfvec` is the only ANN index—auto-enable `idx_chunks_embedding_halfvec`, reducing HNSW index footprint by ~3x at 1,024 dimensions without re-embedding or altering the column type. Selection stays sticky once built to avoid build/drop oscillation, while explicit opt-out (`search.vector_halfvec_index = false` or `GBRAIN_VECTOR_HALFVEC_INDEX=0`) switches back immediately (restart long-running `gbrain serve` / autopilot processes after changing config). Search serves Stage-1 `halfvec` cosine scores (approximate to `~1e-3` vs exact `fp32`); `exactSql` and `scopeScanSql` stay on canonical `fp32`. Populated upgrades never run blocking `CREATE INDEX` during `initSchema` and never auto-drop an existing `idx_chunks_embedding`—migration `v359` marks `search.vector_halfvec_state = 'pending'`, and `gbrain upgrade`, `gbrain maintain --safe`, or `gbrain maintain --unattended` serializes `CREATE INDEX CONCURRENTLY` on a session/direct connection under `pg_try_advisory_lock(289839)` (short-budgeted `gbrain serve` idle ticks and transaction-mode poolers without a session-capable DDL route skip cleanly; `gbrain maintain --safe` records disk/DSM deferrals as `skipped` rather than failing) with fail-closed disk and `/dev/shm` DSM headroom guards, bounded 3-attempt retry of interrupted `INVALID` builds (swept with `DROP INDEX CONCURRENTLY`), and automatic query cutover once valid. PGLite, Rust, pgvector `< 0.7.0`, unsupported widths, or explicit opt-out stay on canonical `fp32` search automatically:
 
 | Command | Does |
 |---|---|
 | `gbrain embeddings halfvec status --json` | Reports pgvector version, column width, measured cache threshold (`50%` of `shared_buffers`), eligibility, upgrade state, fp32 and halfvec index state/sizes, and estimated peak temporary disk (read-only) |
-| `gbrain embeddings halfvec build [--dry-run] [--drop-fp32-index] [--force] [--available-disk-mb <N>] [--disk-limit-mb <N>] [--shm-mb <N>]` | Runs fail-closed disk and `/dev/shm` DSM guards and builds `idx_chunks_embedding_halfvec` `CONCURRENTLY` on a session/direct connection under `pg_try_advisory_lock(289839)` (requires `GBRAIN_DIRECT_DATABASE_URL` behind a transaction-mode pooler; `--drop-fp32-index` refuses if opted out via env or file config, re-enables a DB-only opt-out, and drops `idx_chunks_embedding` only after the halfvec index is verified valid; `--force` overrides active-build / restricted-`pg_stat_activity` checks once verified; schema replays preserve compact-only even if transiently `INVALID`) |
+| `gbrain embeddings halfvec build [--dry-run] [--drop-fp32-index] [--force] [--available-disk-mb <N>] [--disk-limit-mb <N>] [--shm-mb <N>]` | Runs fail-closed disk and `/dev/shm` DSM guards and builds `idx_chunks_embedding_halfvec` `CONCURRENTLY` on a session/direct connection under `pg_try_advisory_lock(289839)` (behind a transaction-mode pooler, the host brain can use `GBRAIN_DIRECT_DATABASE_URL`; a mounted brain needs a session-capable `database_url` or a direct route derived from its own Supabase URL; `--drop-fp32-index` refuses if opted out via env or file config, re-enables a DB-only opt-out, and drops `idx_chunks_embedding` only after the halfvec index is verified valid; `--force` overrides active-build / restricted-`pg_stat_activity` checks once verified; schema replays preserve compact-only even if transiently `INVALID`) |
 | `gbrain config set search.vector_halfvec_index false` | Opts out to canonical `fp32` search (accepts `true` or `false`; unset = resource-gated default on; env override `GBRAIN_VECTOR_HALFVEC_INDEX=0`, file-plane `false` also stops background builders; set `true` / `1` to opt in unconditionally below the `50%` `shared_buffers` heuristic; restart long-running `gbrain serve` / autopilot processes after changing) |
 | `gbrain embeddings halfvec drop [--dry-run] [--restore-fp32-index] [--force]` | Reverses the index on a session/direct connection: validates `<= 2,000` dims before mutating state, rebuilds `idx_chunks_embedding` `CONCURRENTLY` first when `--restore-fp32-index` is set, persists `search.vector_halfvec_index = false` BEFORE dropping so background builders never re-create it, then drops `idx_chunks_embedding_halfvec` `CONCURRENTLY` (`--force` overrides active-build / restricted-`pg_stat_activity` checks once verified) |
 
@@ -2717,7 +2716,7 @@ Two engine-free commands diagnose and fix connectivity even while the database i
 
 ### `gbrain engine status [--json] [--probe] [--brain <id>]`
 
-Reports effective vs configured engine, `db_url_source`, redacted URLs, cwd-`.env` shadow notes, and (on Postgres) pooler/prepared-statement resolution. `--probe` runs one bounded `SELECT 1` (lock-aware on PGLite: reports `locked_by_serve` instead of hanging) and prints `brain_ref` (16-char one-way persistence digest).
+Reports effective vs configured engine, `db_url_source`, redacted URLs, cwd-`.env` shadow notes, and (on Postgres) pooler/prepared-statement resolution. `--probe` runs one bounded `SELECT 1` (lock-aware on PGLite: reports `locked_by_serve` instead of hanging), checks that a configured direct route reaches the same Postgres database (`direct_database_mismatch`, exit 1), and prints `brain_ref` (16-char one-way persistence digest).
 
 ### `gbrain db-repair [--yes] [--apply-rewrites] [--json] [--force] [--undo-last-rewrite] [--dry-run]`
 
@@ -2945,7 +2944,9 @@ Rules for the wrapper and everything that calls it:
    and autopilot; doctor `host_identity_mismatch` names a process that differs.
 2. **Run the installed binary.** Never `bun run src/cli.ts` from a checkout with
    the caller's inherited environment: it skips the wrapper's settings and can
-   run another build than the serve.
+   run another build than the serve. If a job has to name Bun and the file, add
+   the [start flags](../../SECURITY.md#environment-variables-and-cwd-env-files)
+   right after `bun`.
 3. **Keep stderr and the exit code.** Never send gbrain's stderr to
    `/dev/null`. Append it to a log and branch on the exit code
    ([exit codes](exit-codes.md)): `10` means the write was accepted and is
@@ -3407,7 +3408,7 @@ Source: https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/guides/tro
 | Doctor `links_extraction_lag` says "N page(s) failed link extraction 3 runs in a row and are held", or `extract --stale` lists failed pages | Read each page's code (`unknown_source`: the page's source row is gone; restore the source or delete the page), fix the cause, then `gbrain extract --stale [--source-id <id>] --retry-held` | agent | none | `gbrain extract --stale --dry-run --json`: `held: 0` |
 | [Links into a folder went missing after a past permission or mount outage (`EACCES`/`EIO`), while `doctor --only links_extraction_lag` and `extract --stale` show nothing stale](#unreadable-folder-dropped-links) | restore permissions (or append a subtree glob to `sync.exclude`), then run `gbrain extract links --source db [--source-id <id>]` (preferred) or `gbrain extract links --source fs --dir <git-root> [--source-id <id>]`; run `gbrain sync --full` only if files inside the unreadable folder were also missed | agent | none | `gbrain backlinks <target-slug>` or `gbrain entity <slug>` shows the restored links |
 | `gbrain apply-migrations --yes` or `gbrain upgrade` stops with `Migration <N> … exhausted retries` / SQLSTATE 57014 and the schema stays behind (`migrations_pending`, reason `still_behind`) | upgrade first (#7108: long backfills run in committed batches), then follow the error's or doctor `schema_version`'s `fix` ([migration statement timeout](#migration-statement-timeout)) | agent; a longer `--statement-timeout` or ending a session only after the user agrees | none for a rerun | `gbrain doctor --only schema_version --json` |
-| `gbrain apply-migrations`, `gbrain upgrade` or `gbrain init` stops with `foreign_table` ("`<schema>.<table>.<column>` is `<type>`, but gbrain's `<table>` needs `<type>`"), or an older release stopped at v210 with `operator does not exist: timestamp with time zone > bigint` | a table another application created under one of gbrain's names (`oauth_tokens`, `oauth_clients`, `oauth_codes`, `libraries`, `library_grants`, `library_session_taint`) is in the same schema; nothing was changed. Ask the user, then move that table or give gbrain its own database ([foreign table](#foreign-table)) and run `gbrain apply-migrations --force-schema --yes` | user (the other application's table); agent for the rerun | none for the rerun | `gbrain doctor --only schema_version --json` |
+| `gbrain apply-migrations`, `gbrain upgrade` or `gbrain init` stops with `foreign_table` ("`<schema>.<table>.<column>` is `<type>`, but gbrain's `<table>` needs `<type>`", or "`<schema>.<table>` already exists and gbrain doesn't recognise it as part of a brain"), or an older release stopped at v210 with `operator does not exist: timestamp with time zone > bigint` | a table another application created under one of gbrain's names (`oauth_tokens`, `oauth_clients`, `oauth_codes`, `libraries`, `library_grants`, `library_session_taint`; on a first setup any gbrain table, such as `config`, `pages` or `files`) is in `public` or on gbrain's `search_path`; nothing was changed. If the brain should already be there, move nothing and check the database URL first. Otherwise ask the user, then move that table or give gbrain its own database ([foreign table](#foreign-table)) and run `gbrain apply-migrations --force-schema --yes`, or the same `gbrain init` again if that is what stopped | user (the other application's table); agent for the rerun | none for the rerun | `gbrain doctor --only schema_version --json` |
 | A gbrain call failed with a code you don't recognize | follow `fix.next` ([protocol](../protocol/AGENT_OPERATOR_v1.md)); `gbrain errors <code>` | agent | as the fix's `consent` | the fix's `verify` |
 | A graph read omits a relationship you know existed, or says someone still works somewhere they left | the default read returns relationships true today: repeat with `status: "all"` or `as_of`; to record an end, add a dated timeline line (`Ended works_at [[companies/x]]`) or `add_link ... valid_until` ([temporal edges](temporal-edges.md)) | agent | none | `gbrain doctor --only edge_validity --json` |
 | A command exited 3 (`confirmation_required`) | relay `user_message`; run `fix.command` only after the user agrees | agent, after the user agrees | the payload's `effects` | the fix's `verify` |
@@ -4198,17 +4199,28 @@ type, for example v210 with `operator does not exist: timestamp with time zone >
 migration, and stops with `foreign_table`, naming the table, the column, the type it
 found and the type gbrain needs. Nothing was changed.
 
+A first setup (`gbrain init`) is stricter. When neither `public` nor any other schema on
+gbrain's `search_path` holds a brain yet, it stops if any table or view there has the name of one gbrain creates,
+whatever its columns, and names each one. Other commands stop the same way when
+`GBRAIN_DATABASE_URL` points at such a database. Older releases adopted a shared `config` table, overwrote its `version`
+and added their own settings, or added columns to `pages`, `sources` and `facts` (#13352).
+Tables with other names are fine, and a database that already holds a brain is
+never stopped by this. If your brain should be there, move nothing: check the database
+URL, or restore the tables it lost.
+
 The table holds the other application's data, so ask the user before touching it:
 
-1. Give gbrain a database of its own, or move the other table to a schema of its own.
-   Moving takes its indexes and constraints along:
+1. Give gbrain a database of its own, or move the other table to a schema of its own
+   that is neither `public` nor on gbrain's `search_path`. Moving takes its indexes and constraints along:
    ```sql
    CREATE SCHEMA other_app_example;
    ALTER TABLE public.oauth_tokens SET SCHEMA other_app_example;
    ```
    Then point that application at the new schema (for example
    `ALTER ROLE other_app_role SET search_path = other_app_example, public`).
-2. Run `gbrain apply-migrations --force-schema --yes`. It replays the schema, which
+2. If a first `gbrain init` is what stopped, run the same command again: it saved no
+   configuration, so there is no brain to migrate yet. Otherwise run
+   `gbrain apply-migrations --force-schema --yes`. It replays the schema, which
    creates gbrain's own table, and then applies the pending migrations. Since #9191
    this works on a rerun too: the rerun used to skip the replay, so a table the replay
    creates stayed missing (`relation "oauth_tokens" does not exist`).
@@ -4733,6 +4745,56 @@ Current builds open an isolated single-connection pool for `--from-url-env` (clo
    - Re-run the dry run from step 3 and confirm `replays` is empty (`0 purge(s)`).
    - Check known purged slugs and topics with `gbrain get <slug>` (must return not found) and `gbrain recall "<topic>" --json` (must return no resurrected facts).
 6. If neither the pre-restore Postgres database nor `purge-events.jsonl` was retained, automatic replay cannot reconstruct the purge list. Audit known erased slugs or facts manually with `gbrain get <slug>` / `gbrain recall "<topic>" --json` and re-run `gbrain delete <slug> --purge` (one page at a time with explicit owner approval) or `gbrain forget <fact-id> --purge` (with explicit owner approval) for any resurrected purged facts.
+
+## Detecting and recovering pages soft-deleted by phantom redirect with unmoved data
+
+<a id="phantom-redirect-residue"></a>
+
+On GBrain versions before the first fixed release (since `v0.35.8.0`), the phantom-redirect pass in `extract_facts` / `dream` checked only body text, `timeline_entries.page_id`, and custom frontmatter keys beyond `title`/`type`/`tags`. Root stub pages (`<slug>.md` without a folder prefix) that matched a prefixed canonical page (`people/<slug>-...`) and carried unmoved data — file attachments (`files`, bound or slug-only), `raw_data`, `entity_identities`, `takes`, non-empty `tags`, `timeline_entries.event_page_id`, `link_transitions`, `page_aliases`, `open_loops`, or related records — could be soft-deleted and then cascade-deleted when retention expired.
+
+Current builds block phantom redirect whenever any unmoved record exists (re-checked under `FOR UPDATE` at both unmanaged and managed destructive boundaries) and hold already-soft-deleted phantom tombstones carrying unmoved data out of automatic retention purges (`phantom_redirect_residue_unreviewed`). **Never set `GBRAIN_PHANTOM_REDIRECT_LIMIT=0` as a workaround** — non-positive values silently fall back to the default limit of `50`.
+
+**1. Check for recoverable pre-purge tombstones (still inside retention or held by automatic purge):**
+
+Run a read-only preview first:
+
+```bash
+gbrain pages purge-deleted --older-than 0h --dry-run --json
+```
+
+Look for `phantom_residue_unreviewed > 0` and `phantom_residue_pages` (`[{ "source_id", "slug" }]`), or `blocked` entries with `code: "phantom_redirect_residue_unreviewed"` in cycle purge output. On PostgreSQL or PGLite you can also inspect soft-deleted root pages with a `rename` slug alias inside a `BEGIN READ ONLY` transaction:
+
+```sql
+BEGIN READ ONLY;
+SELECT p.id, p.source_id, p.slug, p.deleted_at, sa.canonical_slug,
+       (SELECT count(*) FROM files f WHERE f.page_id = p.id OR (f.page_id IS NULL AND f.page_slug = p.slug AND (f.source_id = p.source_id OR f.source_id IS NULL))) AS files_n,
+       (SELECT count(*) FROM raw_data r WHERE r.page_id = p.id) AS raw_data_n,
+       (SELECT count(*) FROM entity_identities ei WHERE ei.page_id = p.id) AS identities_n,
+       (SELECT count(*) FROM takes t WHERE t.page_id = p.id) AS takes_n,
+       (SELECT count(*) FROM tags tg WHERE tg.page_id = p.id) AS tags_n
+FROM pages p
+JOIN slug_aliases sa ON sa.source_id = p.source_id AND sa.alias_slug = p.slug AND sa.notes = 'rename'
+WHERE p.deleted_at IS NOT NULL AND p.slug NOT LIKE '%/%'
+  AND p.database_only_reason IS DISTINCT FROM 'origin_twin'
+ORDER BY p.deleted_at DESC;
+COMMIT;
+```
+
+To recover any listed pre-purge tombstone after upgrading to a fixed release:
+
+```bash
+gbrain get <slug> --source-id <source_id> --include-deleted
+gbrain restore <slug> --source-id <source_id> --force
+```
+
+On an unmanaged brain whose markdown file was already unlinked from disk, add `--detach` to `gbrain restore` (or restore the file from Git first). Once restored on a fixed release, `extract_facts` will not re-delete the page while its unmoved records remain attached. If you intentionally want to discard a held tombstone after review, use `gbrain pages purge-deleted --older-than <N>h --dry-run` and confirm with `--yes`. Purging a page doesn't remove facts that a redirect had already moved to another page; `gbrain forget` does.
+
+**2. Distinguish already-purged records (backup restoration required):**
+
+Once retention purge has hard-deleted a phantom tombstone, `gbrain restore` cannot recover it and `pages purge-deleted --dry-run` no longer lists it:
+
+- **Database rows** (`raw_data`, `entity_identities`, `takes`, `tags`, `link_transitions`, `page_aliases`, `open_loops`, and `files` metadata rows on managed brains) were cascade-deleted or scrubbed and can only come back from a database backup.
+- **Forensic pointers that survive purge:** `slug_aliases` retains `(source_id, alias_slug, canonical_slug, notes = 'rename')` for redirected root slugs (and `~/.gbrain/audit/phantoms-*.jsonl` logs past `"outcome":"redirected"` events). On unmanaged brains, `files` rows whose page was hard-deleted retain `page_id IS NULL` under the old `page_slug`, and storage backends (local / B2 / S3 / Supabase) may still hold orphaned attachment blobs under the old `storage_path`.
 
 ---
 

@@ -66,7 +66,7 @@ export async function hasPendingMigrations(engine: BrainEngine): Promise<boolean
   try {
     const currentStr = await engine.getConfig('version');
     const current = parseInt(currentStr || '1', 10);
-    noteSchemaVersion(engine, current);
+    noteSchemaVersion(engine, /^\s*\d+\s*$/.test(currentStr || '1') ? current : NaN); // `360.1` or `7-beta` is no version gbrain wrote
     return current < LATEST_SCHEMA_VERSION;
   } catch (err) {
     rethrowCapabilityRefusal(err);

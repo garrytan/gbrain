@@ -290,9 +290,35 @@ export async function finishHttpServe(
   exitOnce(0);
 }
 
+const SERVE_DIRECT_ROUTE_CHECK_TIMEOUT_MS = 2500;
+
+/** #13130: verify an active Postgres direct route reaches the same database before starting resident consumers. */
+async function verifyServeDirectRoute(engine: BrainEngine, args: string[]): Promise<void> {
+  if (readOnlyServeSkipsResidentDuties(isReadOnlyServeArgs(args), engine.kind)) return;
+  const cm = (engine as unknown as {
+    connectionManager?: {
+      isDualPoolActive?: () => boolean;
+      verifyDirectRoute?: (opts?: { timeoutMs?: number }) => Promise<void>;
+    } | null;
+  }).connectionManager;
+  if (!cm?.isDualPoolActive?.() || !cm.verifyDirectRoute) return;
+  try {
+    await cm.verifyDirectRoute({ timeoutMs: SERVE_DIRECT_ROUTE_CHECK_TIMEOUT_MS });
+  } catch (err: unknown) {
+    if (err && typeof err === 'object' && (err as { code?: unknown }).code === 'direct_database_mismatch') {
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`GBrain MCP server: direct-route startup check deferred (${msg}); continuing on database_url.`);
+  }
+}
+
 /** gbrain serve (stdio and --http) runs in a local scope, so its own AI calls use the process gateway (engine-scope.ts). */
 export function runServe(engine: BrainEngine, args: string[] = [], opts: ServeOptions = {}) {
-  return withLocalScope(() => serveBrain(engine, args, opts));
+  return withLocalScope(async () => {
+    await verifyServeDirectRoute(engine, args);
+    return serveBrain(engine, args, opts);
+  });
 }
 
 async function serveBrain(
