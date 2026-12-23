@@ -23,7 +23,6 @@ describe('ci-census-tests.sh', () => {
     for (const file of [
       'test/doctor-json-golden.test.ts',
       'test/cli-flag-validation.test.ts',
-      'test/conversation-facts-type-allowlist-drift.test.ts',
       'test/mcp-tool-defs.test.ts',
       'test/cli-flag-equals.test.ts',
       'test/remote-privacy-sweep.test.ts',

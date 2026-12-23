@@ -911,6 +911,8 @@ describe('engine parity: facts', () => {
       await engine.consolidateFact(ids.get('w1')!, take.id);
       const health = await engine.getFactsHealth(SRC);
       expect(health.total_active + health.total_expired).toBe(8);
+      expect(health.total_consolidated).toBe(1);
+      expect(health.top_entities).toEqual([{ entity_slug: 'people/wes-example', count: 2 }, { entity_slug: 'people/xia-example', count: 2 }, { entity_slug: 'people/yan-example', count: 1 }]);
       const empty = await engine.getFactsHealth('empty-source');
       expect(empty).toMatchObject({ total_active: 0, total_expired: 0, top_entities: [] });
       return {

@@ -170,6 +170,15 @@ describe('#1434 — runSync auto-routes to sole_non_default source', () => {
     expect(counts['default']).toBeGreaterThan(0);
   }), 60_000);
 
+  test('performSync itself routes nothing: a full sync without sourceId writes to default although another source is registered', () => withEnv({ GBRAIN_HOME: home }, async () => {
+    await runSources(engine, ['add', 'studiovault', '--no-federated']);
+    const { performSync } = await import('../src/commands/sync.ts');
+    const result = await performSync(engine, { repoPath, full: true, noPull: true, noEmbed: true });
+    expect(result.status).toBe('first_sync');
+    expect(result.added).toBe(1);
+    expect(await pageCountBySource()).toEqual({ default: 1 });
+  }), 60_000);
+
   test('2+ non-default sources: no auto-route, no nudge, falls through to default', () => withEnv({ GBRAIN_HOME: home }, async () => {
     // Both need local_path to be counted by the sole_non_default helper.
     // Pre-existing helper filters local_path IS NOT NULL.

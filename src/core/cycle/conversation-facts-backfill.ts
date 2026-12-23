@@ -58,8 +58,8 @@ import {
   type ExtractConversationFactsResult,
 } from '../../commands/extract-conversation-facts.ts';
 // The type allowlist comes straight from the canonical leaf module (same
-// binding extract-conversation-facts.ts re-exports) so this phase is part of
-// the drift-guarded set in test/conversation-facts-type-allowlist-drift.test.ts.
+// binding extract-conversation-facts.ts re-exports) so this phase
+// extracts every allowed type.
 import { ALLOWED_TYPES, type AllowedType } from '../facts/conversation-types.ts';
 import { mergeBudgetCutResultCounts, type BudgetCutPage } from '../facts/conversation-page-progress.ts';
 import { conversationFactsCostCap } from '../facts/conversation-budget.ts';

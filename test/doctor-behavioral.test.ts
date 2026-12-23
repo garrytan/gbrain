@@ -4,7 +4,7 @@
  * Drives the exported `buildChecks(engine, args, dbSource): Promise<Check[]>`
  * seam directly (added in v0.39 — extracted from runDoctor's body so the
  * orchestrator is unit-testable without process.exit). Pairs with the
- * subprocess smoke at test/doctor-cli-smoke.test.ts which covers the
+ * subprocess goldens at test/doctor-json-golden.test.ts which cover the
  * runDoctor render + exit-code path the seam can't reach in-process.
  *
  * Coverage strategy (D2 — "outcome-shaped + snapshot pin"):

@@ -113,6 +113,11 @@ describe('#2185 acceptance — real usage stays legal', () => {
     for (const args of [['--access', 'read-only'], ['--access=read-only']]) expect(validateCommandFlags('serve', args)).toBeNull();
   });
 
+  test('#4135: doctor, sources and repos do not take a flag only extract-conversation-facts reads', () => {
+    expect(validateCommandFlags('extract-conversation-facts', ['--segment-limit', '1'])).toBeNull();
+    for (const command of ['doctor', 'sources', 'repos']) expect(validateCommandFlags(command, ['--segment-limit', '1'])).toBe('--segment-limit');
+  });
+
   test('scope flags require direct consumption on upgrade surfaces', () => {
     expect(validateCommandFlags('reindex', ['--markdown', '--type', 'atom'])).toBeNull();
     expect(validateCommandFlags('upgrade', ['--type', 'atom'])).toBe('--type');

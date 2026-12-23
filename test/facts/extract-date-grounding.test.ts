@@ -8,7 +8,8 @@
  * extractor-stated event date becomes the fact's valid_from while malformed
  * or out-of-range dates are dropped; the attribution variant adds the speaker
  * rule; the conversation extractor never treats an epoch fallback as an
- * observation date.
+ * observation date; doctor names the prompts the setting covers, by default,
+ * set on and set off.
  * Seams: gateway chat transport stub (no provider call).
  */
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
@@ -18,6 +19,9 @@ import { buildExtractorSystem, extractFactsFromTurnWithOutcome, getExtractorVari
 import { observationDateRule } from '../../src/core/ai/date-grounding.ts';
 import { segmentObservationDate } from '../../src/commands/extract-conversation-facts.ts';
 import type { Page } from '../../src/core/types.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import type { DoctorContext } from '../../src/commands/doctor/context.ts';
+import { extractionDateGroundingEntry } from '../../src/commands/doctor/checks/ranking-extraction.ts';
 
 function chatResult(text: string): ChatResult {
   return {
@@ -124,5 +128,18 @@ describe('defaults from the verdicts', () => {
       expect(await isConsumerDateGroundingOn(engineWith('false'), c)).toBe(false);
     }
     expect((await getExtractorVariant(engineWith('off'))).dateGrounding).toBe(false);
+  });
+  test('doctor names the prompts the setting covers: the default, set on, set off', async () => {
+    const message = async (v: string | null) => {
+      const ctx = { engine: engineWith(v) as BrainEngine, args: [], progress: { heartbeat() {} } } as unknown as DoctorContext;
+      const [check] = (await extractionDateGroundingEntry.run(ctx)) as Array<{ status: string; message: string }>;
+      expect(check!.status).toBe('ok');
+      return check!.message;
+    };
+    const byDefault = await message(null);
+    expect(byDefault).toContain('fact extraction, dream synthesis, extract_atoms and propose_takes (the default)');
+    expect(byDefault).toContain('life chronicle events keep their current prompt unless extraction.date_grounding is set to true');
+    expect(await message('true')).toContain('and in life chronicle events (set on explicitly)');
+    expect(await message('false')).toContain('extraction.date_grounding is off');
   });
 });

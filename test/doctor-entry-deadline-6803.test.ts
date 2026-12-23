@@ -257,6 +257,7 @@ for (const kind of testBackends()) {
           expect(fm.details, JSON.stringify(fm)).toMatchObject({ partial: true, exact: false, health: 'unknown', reason: 'bound', bound: 'time' });
           expect(fm.message).toMatch(/partial|NOT SCANNED/i);
           expect(fm.message).toContain('fm-example: NOT SCANNED');
+          expect(fm.message).toContain('PARTIAL SCAN');
           expect(Date.now() - started).toBeLessThan(600 + 400);
         });
       } finally {

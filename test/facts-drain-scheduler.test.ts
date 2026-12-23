@@ -22,7 +22,7 @@ import { runServe, type ServeOptions } from '../src/commands/serve.ts';
 import { _resetStdoutRedirectForTests } from '../src/core/console-prefix.ts';
 import { FACTS_DRAIN_MAX_GAP_MS, FACTS_DRAIN_TICK_MS, startFactsDrainScheduler } from '../src/core/facts/drain-scheduler.ts';
 import type { FactsDrainRunResult } from '../src/core/facts/drain.ts';
-import { __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
+import { __resetFactsDrainNoticesForTests, runFactsDrain } from '../src/core/facts/drain.ts';
 import type { ChatResult } from '../src/core/ai/gateway.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../src/core/ai/gateway.ts';
 
@@ -106,6 +106,7 @@ describe('startFactsDrainScheduler', () => {
     expect(timers.registered).toEqual([]);
     expect(await s.tick()).toBeNull();
     expect(ran).toBe(false);
+    expect((await runFactsDrain({ kind: 'postgres' } as BrainEngine, { owner: 'serve' })).outcome).toBe('not_applicable');
   });
 
   test('#12057: GBRAIN_SWEEP=0 registers no timer and never runs on PGLite', async () => {

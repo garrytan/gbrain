@@ -164,6 +164,15 @@ describe('runPhaseConversationFactsBackfill per-source caps (#3627)', () => {
     expect(perSource['src-b']?.facts_inserted).toBeGreaterThan(0);
   }, 120000);
 
+  test('with no types setting the phase extracts native imessage pages', async () => {
+    await seedSource('src-imessage');
+    await engine.executeRaw("UPDATE pages SET type = 'imessage' WHERE source_id = 'src-imessage'");
+    const r = await runPhaseConversationFactsBackfill(engine, {});
+    expect(r.status).toBe('ok');
+    const perSource = (r.details as Record<string, unknown>).per_source as Record<string, { facts_inserted: number }>;
+    expect(perSource['src-imessage']?.facts_inserted).toBeGreaterThan(0);
+  }, 120000);
+
   test('per-source cost cap: an expensive source is capped but the NEXT source still runs', async () => {
     await seedSource('src-cost-a');
     await seedSource('src-cost-b');

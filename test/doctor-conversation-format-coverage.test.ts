@@ -90,6 +90,15 @@ describe('conversation_format_coverage summary-only handling (#4193)', () => {
     expect(check.message).toContain('_summary_only=1');
   });
 
+  test('native imessage and imessage-daily pages are sampled', async () => {
+    await seedPage('imessage-example', 'imessage', SUPPORTED_TRANSCRIPT_BODY);
+    await seedPage('imessage-daily-example', 'imessage-daily', SUPPORTED_TRANSCRIPT_BODY);
+
+    const check = await computeConversationFormatCoverageCheck(engine);
+    expect(check.status).toBe('ok');
+    expect(check.details?.sampled).toBe(2);
+  });
+
   test('mixed brain: summaries excluded from the denominator, real misses still warn', async () => {
     // 1 supported + 1 unsupported transcript + 2 summaries.
     // Old math: 3/4 unmatched = 75% -> warn either way, but with summaries

@@ -15,11 +15,14 @@ import { operationsByName, OperationError, type OperationContext } from '../src/
 
 describe('#11294: chronicle_coverage_gap source scoping', () => {
   let engine: PGLiteEngine;
-  const fixedNow = new Date('2026-12-08T12:00:00Z');
+  // The advisor operation reads the real clock, so pages are dated from it: fixed dates leave its 30-day window later.
+  const now = new Date();
+  const daysAgo = (days: number) => new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
+  const yesterday = daysAgo(1), since = daysAgo(30);
   const ctx = (over: Partial<AdvisorContext> = {}): AdvisorContext => ({
     engine,
     remote: false,
-    now: fixedNow,
+    now,
     ...over,
   } as unknown as AdvisorContext);
 
@@ -45,10 +48,10 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
   test('named source with empty default emits --source <id> and preserves --source through backfill next_command', async () => {
     await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('team-notes', 'Team Notes')");
     await engine.putPage('meetings/weekly-sync', {
-      type: 'meeting', title: 'Weekly Sync', compiled_truth: 'a'.repeat(140), frontmatter: { date: '2026-12-07' },
+      type: 'meeting', title: 'Weekly Sync', compiled_truth: 'a'.repeat(140), frontmatter: { date: yesterday },
     }, { sourceId: 'team-notes' });
     await engine.putPage('conversations/design-chat', {
-      type: 'conversation', title: 'Design Chat', compiled_truth: 'b'.repeat(140), frontmatter: { date: '2026-12-07' },
+      type: 'conversation', title: 'Design Chat', compiled_truth: 'b'.repeat(140), frontmatter: { date: yesterday },
     }, { sourceId: 'team-notes' });
 
     const findings = await collectChronicle.collect(ctx());
@@ -58,33 +61,33 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
     expect(gaps[0]!.title).toContain('2 recent meeting, conversation or calendar page(s)');
     expect(gaps[0]!.title).toContain('in source team-notes');
     expect(gaps[0]!.fix.command_argv).toEqual([
-      'gbrain', 'chronicle-backfill', '--source', 'team-notes', '--since', '2026-11-08', '--limit', '50', '--dry-run',
+      'gbrain', 'chronicle-backfill', '--source', 'team-notes', '--since', since, '--limit', '50', '--dry-run',
     ]);
 
     // Real seam check: running backfill with the default source scans 0, while running with the emitted --source
     // finds the 2 pages and preserves --source team-notes in the paid --yes next_command handoff.
-    const defaultDryRun = await runChronicleBackfill(engine, { sourceId: 'default', since: '2026-11-08', limit: 50, dryRun: true, now: fixedNow });
-    const scopedDryRun = await runChronicleBackfill(engine, { sourceId: 'team-notes', since: '2026-11-08', limit: 50, dryRun: true, now: fixedNow });
+    const defaultDryRun = await runChronicleBackfill(engine, { sourceId: 'default', since, limit: 50, dryRun: true, now });
+    const scopedDryRun = await runChronicleBackfill(engine, { sourceId: 'team-notes', since, limit: 50, dryRun: true, now });
     expect(defaultDryRun.scanned).toBe(0);
     expect(scopedDryRun.scanned).toBe(2);
     expect(scopedDryRun.queued).toBe(2);
-    expect(scopedDryRun.next_command).toBe('gbrain chronicle-backfill --source team-notes --since 2026-11-08 --limit 50 --yes');
+    expect(scopedDryRun.next_command).toBe(`gbrain chronicle-backfill --source team-notes --since ${since} --limit 50 --yes`);
   });
 
   test('multi-source backfill dry-run does not emit an unscoped --yes command', async () => {
     await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('source-a', 'Source A'), ('source-b', 'Source B')");
-    await engine.putPage('meetings/a-1', { type: 'meeting', title: 'A 1', compiled_truth: 'a'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'source-a' });
-    await engine.putPage('meetings/b-1', { type: 'meeting', title: 'B 1', compiled_truth: 'b'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'source-b' });
+    await engine.putPage('meetings/a-1', { type: 'meeting', title: 'A 1', compiled_truth: 'a'.repeat(140), frontmatter: { date: yesterday } }, { sourceId: 'source-a' });
+    await engine.putPage('meetings/b-1', { type: 'meeting', title: 'B 1', compiled_truth: 'b'.repeat(140), frontmatter: { date: yesterday } }, { sourceId: 'source-b' });
 
-    const multiDryRun = await runChronicleBackfill(engine, { sourceIds: ['source-a', 'source-b'], since: '2026-11-08', limit: 25, maxUsd: 10, model: 'anthropic:claude-sonnet-4-6', dryRun: true, now: fixedNow });
+    const multiDryRun = await runChronicleBackfill(engine, { sourceIds: ['source-a', 'source-b'], since, limit: 25, maxUsd: 10, model: 'anthropic:claude-sonnet-4-6', dryRun: true, now });
     expect(multiDryRun.queued).toBe(2);
     expect(multiDryRun.next_command).toBe('');
-    expect(multiDryRun.message).toContain('gbrain chronicle-backfill --source <id> --since 2026-11-08 --limit 25 --dry-run');
+    expect(multiDryRun.message).toContain(`gbrain chronicle-backfill --source <id> --since ${since} --limit 25 --dry-run`);
     expect(multiDryRun.message).toContain('allocating your $10.00 --max-usd budget per source');
 
     // Archived source pages must be skipped by backfill just like advisor coverage.
     await engine.executeRaw("INSERT INTO sources (id, name, archived) VALUES ('archived-bf', 'Archived BF', true)");
-    await engine.putPage('meetings/arch-bf', { type: 'meeting', title: 'Archived BF', compiled_truth: 'c'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'archived-bf' });
+    await engine.putPage('meetings/arch-bf', { type: 'meeting', title: 'Archived BF', compiled_truth: 'c'.repeat(140), frontmatter: { date: yesterday } }, { sourceId: 'archived-bf' });
 
     // Local CLI __all__ converts to {} via sourceScopeOpts; on a multi-source brain it must also suppress unscoped --yes
     // and exclude archived sources.
@@ -96,20 +99,20 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
       dryRun: false,
       remote: false,
       sourceId: '__all__',
-    } as OperationContext, { since: '2026-11-08', limit: 25, dry_run: true })) as { queued: number; next_command: string; message: string };
+    } as OperationContext, { since, limit: 25, dry_run: true })) as { queued: number; next_command: string; message: string };
     expect(allSourcesDryRun.queued).toBe(2);
     expect(allSourcesDryRun.next_command).toBe('');
     expect(allSourcesDryRun.message).toContain('all sources');
-    expect(allSourcesDryRun.message).toContain('gbrain chronicle-backfill --source <id> --since 2026-11-08 --limit 25 --dry-run');
+    expect(allSourcesDryRun.message).toContain(`gbrain chronicle-backfill --source <id> --since ${since} --limit 25 --dry-run`);
   });
 
   test('multiple sources emit deterministic per-source findings with explicit --source default and skip archived sources', async () => {
     await engine.executeRaw("INSERT INTO sources (id, name, archived) VALUES ('source-b', 'Source B', false), ('source-a', 'Source A', false), ('archived-src', 'Archived', true)");
-    await engine.putPage('meetings/def-1', { type: 'meeting', title: 'Default 1', compiled_truth: 'x'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'default' });
-    await engine.putPage('meetings/a-1', { type: 'meeting', title: 'A 1', compiled_truth: 'x'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'source-a' });
-    await engine.putPage('meetings/a-2', { type: 'meeting', title: 'A 2', compiled_truth: 'x'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'source-a' });
-    await engine.putPage('calendar/b-1', { type: 'calendar-event', title: 'B 1', compiled_truth: 'x'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'source-b' });
-    await engine.putPage('meetings/arch-1', { type: 'meeting', title: 'Archived 1', compiled_truth: 'x'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'archived-src' });
+    await engine.putPage('meetings/def-1', { type: 'meeting', title: 'Default 1', compiled_truth: 'x'.repeat(140), frontmatter: { date: yesterday } }, { sourceId: 'default' });
+    await engine.putPage('meetings/a-1', { type: 'meeting', title: 'A 1', compiled_truth: 'x'.repeat(140), frontmatter: { date: yesterday } }, { sourceId: 'source-a' });
+    await engine.putPage('meetings/a-2', { type: 'meeting', title: 'A 2', compiled_truth: 'x'.repeat(140), frontmatter: { date: yesterday } }, { sourceId: 'source-a' });
+    await engine.putPage('calendar/b-1', { type: 'calendar-event', title: 'B 1', compiled_truth: 'x'.repeat(140), frontmatter: { date: yesterday } }, { sourceId: 'source-b' });
+    await engine.putPage('meetings/arch-1', { type: 'meeting', title: 'Archived 1', compiled_truth: 'x'.repeat(140), frontmatter: { date: yesterday } }, { sourceId: 'archived-src' });
 
     const findings = await collectChronicle.collect(ctx());
     const gaps = findings.filter(f => f.id.startsWith('chronicle_coverage_gap'));
@@ -121,24 +124,24 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
     // On a multi-source brain, default carries explicit --source default so ambient GBRAIN_SOURCE/.gbrain-source cannot redirect it.
     expect(gaps[0]!.title).toBe("1 recent meeting, conversation or calendar page(s) aren't in the timeline yet (1 meeting) in source default");
     expect(gaps[0]!.fix.command_argv).toEqual([
-      'gbrain', 'chronicle-backfill', '--source', 'default', '--since', '2026-11-08', '--limit', '50', '--dry-run',
+      'gbrain', 'chronicle-backfill', '--source', 'default', '--since', since, '--limit', '50', '--dry-run',
     ]);
     expect(gaps[1]!.title).toBe("2 recent meeting, conversation or calendar page(s) aren't in the timeline yet (2 meeting) in source source-a");
     expect(gaps[1]!.fix.command_argv).toEqual([
-      'gbrain', 'chronicle-backfill', '--source', 'source-a', '--since', '2026-11-08', '--limit', '50', '--dry-run',
+      'gbrain', 'chronicle-backfill', '--source', 'source-a', '--since', since, '--limit', '50', '--dry-run',
     ]);
     expect(gaps[2]!.title).toBe("1 recent meeting, conversation or calendar page(s) aren't in the timeline yet (1 calendar-event) in source source-b");
     expect(gaps[2]!.fix.command_argv).toEqual([
-      'gbrain', 'chronicle-backfill', '--source', 'source-b', '--since', '2026-11-08', '--limit', '50', '--dry-run',
+      'gbrain', 'chronicle-backfill', '--source', 'source-b', '--since', since, '--limit', '50', '--dry-run',
     ]);
   });
 
   test('remote MCP advisor op scopes chronicle_coverage_gap to granted sources, hides private pages, and fails closed without grants', async () => {
     await engine.setConfig('mcp.publish_advisor', 'true');
     await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('source-a', 'Source A'), ('source-b', 'Source B')");
-    await engine.putPage('meetings/a-public', { type: 'meeting', title: 'Public A', compiled_truth: 'x'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'source-a' });
-    await engine.putPage('meetings/a-private', { type: 'meeting', title: 'Private A', compiled_truth: 'x'.repeat(140), frontmatter: { date: '2026-12-07', visibility: 'private' } }, { sourceId: 'source-a' });
-    await engine.putPage('meetings/b-secret', { type: 'meeting', title: 'Secret B', compiled_truth: 'x'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'source-b' });
+    await engine.putPage('meetings/a-public', { type: 'meeting', title: 'Public A', compiled_truth: 'x'.repeat(140), frontmatter: { date: yesterday } }, { sourceId: 'source-a' });
+    await engine.putPage('meetings/a-private', { type: 'meeting', title: 'Private A', compiled_truth: 'x'.repeat(140), frontmatter: { date: yesterday, visibility: 'private' } }, { sourceId: 'source-a' });
+    await engine.putPage('meetings/b-secret', { type: 'meeting', title: 'Secret B', compiled_truth: 'x'.repeat(140), frontmatter: { date: yesterday } }, { sourceId: 'source-b' });
 
     const advisorOp = operationsByName['advisor']!;
     const baseOpCtx = (over: Partial<OperationContext>): OperationContext => ({
@@ -166,7 +169,7 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
     }), {})).rejects.toBeInstanceOf(OperationError);
 
     // Remote grant containing only default still emits --source default without enumerating other sources.
-    await engine.putPage('meetings/def-public', { type: 'meeting', title: 'Public Default', compiled_truth: 'x'.repeat(140), frontmatter: { date: '2026-12-07' } }, { sourceId: 'default' });
+    await engine.putPage('meetings/def-public', { type: 'meeting', title: 'Public Default', compiled_truth: 'x'.repeat(140), frontmatter: { date: yesterday } }, { sourceId: 'default' });
     const defaultOnlyRemote = (await advisorOp.handler(baseOpCtx({
       auth: { allowedSources: ['default'] } as unknown as OperationContext['auth'],
     }), {})) as { findings: Array<{ id: string; title: string; fix: { command_argv?: string[] } }> };
@@ -209,11 +212,11 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
     await engine.setConfig('mcp.publish_advisor', 'true');
     await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('held-src', 'Held Source')");
     await engine.putPage('meetings/rederive-held', {
-      type: 'meeting', title: 'Rederive Held', compiled_truth: 'a'.repeat(140), frontmatter: { date: '2026-12-07' },
+      type: 'meeting', title: 'Rederive Held', compiled_truth: 'a'.repeat(140), frontmatter: { date: yesterday },
     }, { sourceId: 'held-src' });
     await engine.putPage('meetings/quarantined', {
       type: 'meeting', title: 'Quarantined', compiled_truth: 'b'.repeat(140),
-      frontmatter: { date: '2026-12-07', quarantine: { reason: 'junk_pattern', detail: 'synthetic', at: '2026-12-07T00:00:00Z' } },
+      frontmatter: { date: yesterday, quarantine: { reason: 'junk_pattern', detail: 'synthetic', at: now.toISOString() } },
     }, { sourceId: 'held-src' });
     const [heldRow] = await engine.executeRaw<{ id: string }>(
       "SELECT id::text FROM pages WHERE source_id='held-src' AND slug='meetings/rederive-held'",
@@ -238,7 +241,7 @@ describe('#11294: chronicle_coverage_gap source scoping', () => {
     expect(remoteReport.findings.filter(f => f.id.startsWith('chronicle_coverage_gap'))).toHaveLength(0);
     expect(JSON.stringify(remoteReport)).not.toContain('held-src');
 
-    const backfillDryRun = await runChronicleBackfill(engine, { sourceId: 'held-src', since: '2026-11-08', dryRun: true, now: fixedNow });
+    const backfillDryRun = await runChronicleBackfill(engine, { sourceId: 'held-src', since, dryRun: true, now });
     expect(backfillDryRun.scanned).toBe(0);
     expect(backfillDryRun.queued).toBe(0);
   });

@@ -1040,7 +1040,7 @@ async function fetchRowsLocal(engine: BrainEngine, flags: ParsedFlags, sourceIds
 /**
  * Codex round 1 #8: compute top-K mentions from the FULL result set, not a
  * LIMIT-100 slice. JSON shape uses `entity_slug` to match engine.getStats()
- * and test/facts-doctor-shape.test.ts:49 (the existing pinned key).
+ * and getFactsHealth()'s `top_entities`.
  *
  * Exported for test/recall-rollup.test.ts — the rollup is a pure function of
  * the FactRow[] and its correctness is independent of transport. Pinning it

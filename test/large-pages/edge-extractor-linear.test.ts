@@ -10,8 +10,8 @@
  *    (differential vs the old resolver), the locator picks a different chunk
  *    than the old per-offset scan, or per-call rescans come back (the
  *    operation-count probes).
- * 3. Existing coverage: test/code-intel/scope-walker-resolution.test.ts pins
- *    the three patterns on small fixtures, not a fuzz corpus against the old
+ * 3. Existing coverage: test/edge-extractor.test.ts pins
+ *    the call patterns on small fixtures, not a fuzz corpus against the old
  *    resolver nor the cost shape.
  * 4. Seam: resolveReceiverType and FileBindings are exported (@internal) so
  *    the oracle compares the resolver itself on every call node.

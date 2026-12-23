@@ -81,6 +81,12 @@ describe('conversation_facts_backlog durable outcomes', () => {
     expect(result.details?.scanned_not_extractable).toBe(1);
   });
 
+  test('with no types setting the check covers all six conversation types', async () => {
+    const result = await computeConversationFactsBacklogCheck(engine);
+    expect(result.status).toBe('ok');
+    expect([...(result.details?.types as string[])].sort()).toEqual(['conversation', 'email', 'imessage', 'imessage-daily', 'meeting', 'slack']);
+  });
+
   test('a content change invalidates the prior outcome', async () => {
     await seedPage('meetings/growing', 'meeting');
     await seedOutcome('meetings/growing', TERMINAL_AUDIT_SOURCE);

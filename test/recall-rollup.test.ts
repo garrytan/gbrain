@@ -5,7 +5,7 @@
  * CRITICAL REGRESSIONS pinned here (Codex round 1 #8):
  *   1. Top-K computed over the FULL FactRow[] result, not a LIMIT-100 slice.
  *   2. JSON shape is `{entity_slug, count}` matching
- *      `test/facts-doctor-shape.test.ts:49` — NOT `{slug, count}`.
+ *      `getFactsHealth().top_entities` — NOT `{slug, count}`.
  */
 
 import { describe, test, expect } from 'bun:test';
@@ -102,7 +102,7 @@ describe('computeRollup — top-5 over the full window (Codex round 1 #8 regress
 });
 
 describe('computeRollup JSON shape (Codex round 1 #8 shape-drift regression)', () => {
-  test('every row uses the key `entity_slug` (matches engine.getStats and test/facts-doctor-shape.test.ts:49)', () => {
+  test('every row uses the key `entity_slug` (matches engine.getStats and getFactsHealth)', () => {
     const rows: FactRow[] = [fact('e/a'), fact('e/b'), fact('e/a')];
     const top = computeRollup(rows);
     for (const row of top) {
