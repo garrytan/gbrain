@@ -67,14 +67,14 @@ const candidate = (query: string, slugs: string[], sources: string[]): EvalCandi
 const capturedSlugs = async (engine: BrainEngine, query: string) =>
   (await engine.executeRaw<{ retrieved_slugs: string[] }>('SELECT retrieved_slugs FROM eval_candidates WHERE query = $1', [query])).map(r => r.retrieved_slugs);
 
-async function page(engine: BrainEngine, sourceId: string, slug: string) {
+async function page(engine: BrainEngine, sourceId: string, slug: string, content_author?: string) {
   await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING', [sourceId]);
-  await importFromContent(engine, slug, `---\ntitle: ${slug}\ntype: note\n---\n# ${slug}\n\nBody text ${randomUUID()}.\n`, { noEmbed: true, sourceId });
+  await importFromContent(engine, slug, `---\ntitle: ${slug}\ntype: note\n---\n# ${slug}\n\nBody text ${randomUUID()}.\n`, { noEmbed: true, sourceId, ...(content_author ? { content_author } : {}) });
 }
 
 /** The page and OTHER in `sourceId`, and every store that names the page (traces). */
-async function traced(engine: BrainEngine, sourceId: string, slug: string) {
-  await page(engine, sourceId, slug);
+async function traced(engine: BrainEngine, sourceId: string, slug: string, contentAuthor?: string) {
+  await page(engine, sourceId, slug, contentAuthor);
   await traces(engine, sourceId, slug);
 }
 
@@ -228,7 +228,7 @@ describe('#9068 the batch hard delete scrubs what names the page', () => {
   test('the connector delete (deletePages) scrubs the source\'s rows and leaves other sources and pages', () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const engine of engines) {
       const slug = 'notes/connector-item';
-      for (const sourceId of ['default', 'source-b']) await traced(engine, sourceId, slug);
+      for (const sourceId of ['default', 'source-b']) await traced(engine, sourceId, slug, 'connector:meetings');
       const solo = `connector solo ${randomUUID()}`, shared = `connector shared ${randomUUID()}`;
       await engine.logEvalCandidate(candidate(solo, [slug, OTHER], ['default']));
       await engine.logEvalCandidate(candidate(shared, [slug, OTHER], ['default', 'source-b']));
