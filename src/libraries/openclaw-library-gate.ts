@@ -96,28 +96,51 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
     }
   };
   /**
+   * `<slug>.access`: digests of who could read the library at each read over a connection that was checked, the stamps of
+   * those reads, and `!stamp` for a read that hasn't passed a check yet. It outlives the excerpt itself, which compaction
+   * can drop while keeping what it said. Only appended to; null before the first check.
+   */
+  const accessRecord = (sessionId: string, slug: string) => {
+    const file = join(sessionDir(sessionId), `${slug}.access`);
+    return { file, saved: statSync(file, { throwIfNoEntry: false }) ? readFileSync(file, 'utf8').split(' ') : null };
+  };
+  const readAccess = <T>(work: () => T, unknown: T): T => {
+    try {
+      return work();
+    } catch (err) {
+      console.warn(`[gbrain-context] could not tell who may still read a reference library this session used: ${(err as Error).message}`);
+      return unknown;
+    }
+  };
+  /** Notes new reads before anything is known about them, so one that can't be checked now is still checked later. */
+  const noteReads = (sessionId: string, slug: string, stamps: readonly string[]): boolean => readAccess(() => {
+    const { file, saved } = accessRecord(sessionId, slug);
+    const fresh = saved ? stamps.filter((stamp) => !saved.includes(stamp) && !saved.includes(`!${stamp}`)) : [];
+    if (fresh.length > 0) appendFileSync(file, fresh.map((stamp) => ` !${stamp}`).join(''));
+    return true;
+  }, false);
+  /**
    * Whether everything that let someone read this library at each of the session's reads over a connection is still
-   * there. Which token or person that was isn't known, so any loss counts. The first call that sees a read records what
-   * it finds, and only if access is still what it was at that read (its stamp). Without a record of the library's first
-   * read the answer is no, because what was allowed then can't be told.
+   * there. Which token or person that was isn't known, so any loss counts. The first call that can check a read records
+   * what it finds, and only if access is still what it was at that read (its stamp). Without a record of the library's
+   * first read the answer is no, because what was allowed then can't be told.
    */
   const accessKept = (sessionId: string | null, slug: string, access: Readonly<Record<string, readonly string[]>>, stamps: readonly string[], firstSeen: () => boolean): boolean => {
     const holds = (stamp: string) => accessStampHolds(stamp, access, slug);
     if (sessionId === null) return firstSeen() && stamps.every(holds);
     const live = accessDigestsFor(access, slug);
-    try {
-      const file = join(sessionDir(sessionId), `${slug}.access`);
-      const saved = statSync(file, { throwIfNoEntry: false }) ? readFileSync(file, 'utf8').split(' ') : null;
-      if (saved ? !saved.every((entry) => isAccessStamp(entry) || live.includes(entry)) : !firstSeen()) return false;
-      const unchecked = stamps.filter((stamp) => !saved?.includes(stamp));
-      if (!unchecked.every(holds)) return false;
-      if (!saved) writeFileSync(file, [...live, ...unchecked].join(' '), { mode: 0o600, flag: 'wx' });
-      else if (unchecked.length > 0) appendFileSync(file, ['', ...live.filter((digest) => !saved.includes(digest)), ...unchecked].join(' '));
+    return readAccess(() => {
+      const { file, saved } = accessRecord(sessionId, slug);
+      if (!saved) {
+        if (!firstSeen() || !stamps.every(holds)) return false;
+        writeFileSync(file, [...live, ...stamps].join(' '), { mode: 0o600, flag: 'wx' });
+        return true;
+      }
+      const unchecked = saved.filter((entry) => entry.startsWith('!')).map((entry) => entry.slice(1)).filter((stamp) => !saved.includes(stamp));
+      if (!unchecked.every(holds) || !saved.every((entry) => entry.startsWith('!') || isAccessStamp(entry) || live.includes(entry))) return false;
+      if (unchecked.length > 0) appendFileSync(file, ['', ...live.filter((digest) => !saved.includes(digest)), ...unchecked].join(' '));
       return true;
-    } catch (err) {
-      console.warn(`[gbrain-context] could not tell who may still read a reference library this session used: ${(err as Error).message}`);
-      return false;
-    }
+    }, false);
   };
   /** Access came back. Racing with a new loss only makes the next call record that loss later, which removes more. */
   const clearLoss = (sessionId: string, slug: string): void => {
@@ -182,9 +205,11 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
     if (unreadable) cuts.push({ slug: '', from: 0, lostAt: now() });
     for (const [slug, { firstAt, lostAt, connectedAt }] of used) {
       const overConnection = connectedAt !== undefined;
+      const stamps = [...accessStamps?.get(slug) ?? []].map((stamp) => (isAccessStamp(stamp) ? stamp : ''));
+      const noted = !sessionId || !overConnection || noteReads(sessionId, slug, stamps);
       // A serve that doesn't answer who may read over a connection leaves that unknown.
       const known = readable !== null && (!overConnection || !readable.has(slug) || readable.access !== undefined);
-      if (known && readable.has(slug) && (!overConnection || accessKept(sessionId, slug, readable.access!, [...accessStamps?.get(slug) ?? []], () => recorded.get(slug)?.connectedAt === undefined && justRead(messages, connected.get(slug), now())))) {
+      if (known && readable.has(slug) && (!overConnection || noted && accessKept(sessionId, slug, readable.access!, stamps, () => recorded.get(slug)?.connectedAt === undefined && justRead(messages, connected.get(slug), now())))) {
         if (sessionId && lostAt !== undefined) clearLoss(sessionId, slug);
         continue;
       }

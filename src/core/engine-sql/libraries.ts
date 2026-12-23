@@ -575,7 +575,7 @@ export async function readLibraryAccessDigests(exec: LibrarySqlExec): Promise<Re
        UNION ALL SELECT '', 'sources:' || (SELECT string_agg(s.id, ' ' ORDER BY s.id) ${wholeBrainSources('o.value')}) FROM config o
                   WHERE o.key = 'access.owner_member' AND EXISTS (SELECT 1 FROM (
                     SELECT member_id, source_grant, source_id, federated_read FROM access_tokens WHERE revoked_at IS NULL
-                    UNION ALL SELECT member_id, source_grant, source_id, federated_read FROM oauth_clients WHERE deleted_at IS NULL) c
+                    UNION ALL SELECT member_id, COALESCE(source_grant, 'unset'), source_id, federated_read FROM oauth_clients WHERE deleted_at IS NULL) c
                     WHERE c.member_id = o.value AND (c.source_grant <> 'default' OR c.source_id IS NOT NULL OR cardinality(c.federated_read) > 0))
        UNION ALL SELECT '', 'unbound:' || c.id FROM (
                     SELECT id::text AS id, extract(epoch FROM date_trunc('milliseconds', created_at)) < $2::float8 AS early, created_at IS NULL AS undated, member_id, may_act_for, attest_actor, reads_unscoped

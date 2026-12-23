@@ -218,6 +218,9 @@ for (const backend of testBackends()) {
           if (lose === 'after its first check') expect([await holdsWord(sid, both, 'canvas'), await holdsWord(sid, both, 'striped')]).toEqual([true, true]);
           await revokeLibraryHost(engine, 'later-news', grants[2]!);
           expect([lose, await holdsWord(sid, both, 'striped')]).toEqual([lose, false]);
+          // Compaction drops the excerpt and its stamp, and keeps what it said.
+          const compacted: Msg[] = [{ role: 'compactionSummary', summary: 'They slept in striped-tents.', content: 'They slept in striped-tents.', timestamp: Date.now() }, { role: 'user', content: 'And then?', timestamp: Date.now() }];
+          for (let turn = 0; turn < 2; turn++) expect([lose, JSON.stringify(await assemble(sid, compacted)).includes('striped-tents')]).toEqual([lose, false]);
         }
       } finally {
         await clean();
@@ -650,6 +653,28 @@ describe('the library prompt gate', () => {
     const gate = createLibraryPromptGate({ readSlugs: async () => new Set(['camp-news']), dir: () => { throw new Error('bad home'); } });
     expect(await gate('s', [BEFORE])).toEqual([BEFORE]);
     expect(await gate('s', [consulted('camp-news', 'canvas')])).toEqual([consulted('camp-news', 'canvas')]);
+  });
+
+  test('a later read that could not be checked at first is still checked once compaction has dropped it', async () => {
+    const access = (digests: string[]) => ({ '': digests });
+    let answer: (Set<string> & { access?: Record<string, string[]> }) | null = Object.assign(new Set(['camp-news']), { access: access(['aaaaaaaaaaaa']) });
+    const now = T0 + 2000;
+    const gate = createLibraryPromptGate({ readSlugs: async () => answer, dir: () => dir, now: () => now });
+    const over = (word: string, digests: string[], start: number) => consulted('camp-news', word, start)
+      .map((m) => (m.role === 'toolResult' ? { ...m, content: [{ type: 'text', text: readOverConnection(excerpt('camp-news', `Report of ${word}-tents.`), libraryAccessStamp(access(digests), 'camp-news')) }] } : m));
+    const first = over('canvas', ['aaaaaaaaaaaa'], 0);
+    const summary: Msg = { role: 'compactionSummary', summary: 'They slept in striped-tents.', content: 'They slept in striped-tents.', timestamp: T0 + 1900 };
+    const kept = async (list: Msg[], word: string) => JSON.stringify(await gate('unchecked', [list])).includes(`${word}-tents`);
+    expect(await kept(first, 'canvas')).toBe(true);
+
+    answer = null; // the serve doesn't answer while a second reader's excerpt arrives, and that reader then loses access
+    expect(await kept([...first, ...over('striped', ['aaaaaaaaaaaa', 'bbbbbbbbbbbb'], 1000)], 'striped')).toBe(false);
+    answer = Object.assign(new Set(['camp-news']), { access: access(['aaaaaaaaaaaa']) });
+    expect(await kept([summary], 'striped')).toBe(false);
+    answer = Object.assign(new Set(['camp-news']), { access: access(['aaaaaaaaaaaa', 'bbbbbbbbbbbb']) });
+    expect(await kept([summary], 'striped')).toBe(true);
+    answer = Object.assign(new Set(['camp-news']), { access: access(['aaaaaaaaaaaa']) });
+    expect(await kept([summary], 'striped')).toBe(false);
   });
 
   test('text read over a connection stays only while everything that allowed it then still does', async () => {
