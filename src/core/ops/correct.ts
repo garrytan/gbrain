@@ -4,6 +4,7 @@
  * five short params; the rest are full-surface only (dispatch accepts them everywhere).
  */
 import type { Operation } from './contract.ts';
+import { SEND_CHOICES } from '../rules/scoped-treatment.ts';
 import { CONTENT_ORIGIN_PARAM, WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 
 const correct: Operation = {
@@ -41,13 +42,14 @@ const save_scoped_correction: Operation = {
   idempotent: true,
   writeInference: 'none',
   outputRedaction: 'no_stored_text',
-  description: 'Propose a correction the user should never have to repeat ("draft only, never auto-send"). Once the owner approves it in their own terminal, later Claude Code and Codex prompts on that subject show it. Relay next.user_message.',
+  description: 'Propose a correction the user should never have to repeat. Once the owner approves it in their own terminal, later Claude Code and Codex prompts on that subject show it. Relay next.user_message.',
   params: {
     correction: { type: 'string', required: true, description: 'The user\'s own words, one sentence.' },
     entity: { type: 'string', description: 'Page slug, when it applies to one subject only.' },
     provenance: { type: 'string', description: 'Where the user said it.' },
     content_origin: { ...CONTENT_ORIGIN_PARAM, description: 'user_said only; tool_output and inferred are refused.' },
-    keep_existing: { type: 'boolean', description: 'Keep an earlier correction on the same subject instead of replacing it.', fullSurfaceOnly: true },
+    sends: { type: 'string', enum: [...SEND_CHOICES], description: 'Only if the user said so: also hold matching sends. Omit to only show the words.' },
+    replaces: { type: 'string', description: 'Fact number of the saved correction this one replaces.' },
     source_id: { type: 'string', description: 'Write source.', fullSurfaceOnly: true },
     request_id: { ...WRITE_REQUEST_PARAM, fullSurfaceOnly: true },
   },
@@ -56,8 +58,8 @@ const save_scoped_correction: Operation = {
   cliHints: { hidden: true },
   annotations: { title: 'save_scoped_correction', destructiveHint: false, idempotentHint: true },
   handler: async (ctx, p) => {
-    const { correction, keep_existing, ...rest } = p;
-    return (await import('../rules/correct.ts')).runCorrect(ctx, { ...rest, rule: correction }, { scoped: { keep_existing: keep_existing === true } });
+    const { correction, sends, replaces, ...rest } = p;
+    return (await import('../rules/correct.ts')).runCorrect(ctx, { ...rest, rule: correction }, { scoped: { sends, replaces } });
   },
 };
 

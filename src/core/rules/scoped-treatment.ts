@@ -1,4 +1,4 @@
-/** How a scoped owner correction is treated, read from the owner's own words. Pure: no engine, no imports. */
+/** How a scoped owner correction is treated: only what the owner chose, never read out of the words. Pure: no engine, no imports. */
 export const SCOPED_DISPOSITIONS = ['allow', 'draft_only', 'ask', 'deny'] as const;
 export type ScopedDisposition = typeof SCOPED_DISPOSITIONS[number];
 /** `send` corrections can hold a send; `guidance` ones are only shown and never block one. */
@@ -9,32 +9,26 @@ export interface ScopedTreatment {
   disposition: ScopedDisposition;
   action_class: ScopedAction;
   provenance: string;
-  keep_existing?: true;
+  /** The number of the saved correction this one replaces, when the owner or his agent named one. */
+  replaces?: number;
 }
 
-const NEGATED = /\b(?:never|don'?t|do not|no longer|stop|not|without|avoid|hold off)\b/i;
-const SEND = /\b(?:auto-?send|send|sends|sending|sent|publish|publishes|publishing|forward|forwards|forwarding)\b/i;
-const DRAFT = /\b(?:drafts?[ -]only|only (?:an? )?drafts?|just (?:an? )?drafts?|as (?:an? )?drafts?|drafts? (?:it|them|first|for me)|(?:prepare|make|write|create|leave|keep)\b[^.;]{0,40}\bdrafts?)\b/i;
-const AUTOMATIC = /\b(?:auto-?send|automatically|automatic)\b/i;
-const ASK = /\b(?:ask me|ask first|check with me|(?:until|unless|before) i (?:approve|confirm|say|ok|okay|review)|my (?:approval|ok|okay|go-ahead|sign-off))\b/i;
+/** What --sends takes. Left out, the correction is shown and holds nothing. */
+export const SEND_CHOICES = ['draft-only', 'ask-first', 'never'] as const;
+export type SendChoice = typeof SEND_CHOICES[number];
+const SEND_DISPOSITION: Record<SendChoice, ScopedDisposition> = { 'draft-only': 'draft_only', 'ask-first': 'ask', never: 'deny' };
 
-/** How the owner's own words are treated. The owner sees this reading and confirms it before anything is saved. */
-export function readTreatment(text: string): Pick<ScopedTreatment, 'disposition' | 'action_class'> {
-  const words = text.replace(/[\u2018\u2019]/g, "'");
-  const negated = NEGATED.test(words);
-  if (SEND.test(words) || DRAFT.test(words)) {
-    if (DRAFT.test(words) || (negated && AUTOMATIC.test(words))) return { action_class: 'send', disposition: 'draft_only' };
-    if (ASK.test(words)) return { action_class: 'send', disposition: 'ask' };
-    return { action_class: 'send', disposition: negated ? 'deny' : 'allow' };
-  }
-  return { action_class: 'guidance', disposition: negated ? 'deny' : 'allow' };
+export function treatmentFor(sends: SendChoice | null): Pick<ScopedTreatment, 'disposition' | 'action_class'> {
+  return sends ? { action_class: 'send', disposition: SEND_DISPOSITION[sends] } : { action_class: 'guidance', disposition: 'allow' };
 }
+
+const HELD = '; gbrain also stops the send itself if you turned policy enforcement on';
 
 export function describeTreatment(t: Pick<ScopedTreatment, 'disposition' | 'action_class'>): string {
-  if (t.action_class === 'guidance') return 'guidance your agents are shown when it applies; it never blocks a send';
-  return t.disposition === 'draft_only' ? 'draft only: agents prepare a draft and do not send it'
-    : t.disposition === 'ask' ? 'ask first: agents ask you before they send'
-      : t.disposition === 'deny' ? 'do not send: agents do not make a matching send' : 'agents may make a matching send';
+  if (t.action_class === 'guidance') return 'shown to your agents when it applies; it never blocks a send';
+  return t.disposition === 'draft_only' ? `draft only: agents are told to prepare a draft and not send it${HELD}`
+    : t.disposition === 'ask' ? `ask first: agents are told to ask you before they send${HELD}`
+      : t.disposition === 'deny' ? `do not send: agents are told not to make a matching send${HELD}` : 'agents may make a matching send';
 }
 
 /** The treatment a stored rule page carries, or null when it carries none or a malformed one. */
@@ -43,5 +37,6 @@ export function parseTreatment(value: unknown): ScopedTreatment | null {
   const o = value as Record<string, unknown>;
   if (!SCOPED_DISPOSITIONS.includes(o.disposition as ScopedDisposition) || !SCOPED_ACTIONS.includes(o.action_class as ScopedAction)) return null;
   if (typeof o.provenance !== 'string' || !o.provenance.trim()) return null;
-  return { disposition: o.disposition as ScopedDisposition, action_class: o.action_class as ScopedAction, provenance: o.provenance.trim(), ...(o.keep_existing === true ? { keep_existing: true as const } : {}) };
+  if (o.replaces !== undefined && !(Number.isSafeInteger(o.replaces) && (o.replaces as number) > 0)) return null;
+  return { disposition: o.disposition as ScopedDisposition, action_class: o.action_class as ScopedAction, provenance: o.provenance.trim(), ...(o.replaces !== undefined ? { replaces: o.replaces as number } : {}) };
 }

@@ -52,7 +52,7 @@ is needed. A call that carries a guest attribution cannot read or resume any rec
 | `pending` | A step's write was accepted and is still being saved. Read the receipt again. |
 | `partial` | A step failed or the process stopped; `step` names it. Run `gbrain correct resume <receipt>`. |
 | `proposed` | The rule is saved as proposed and waits for the owner; the fact has not changed. |
-| `conflicted` | The rule page changed under the last step, so nothing more was written. |
+| `conflicted` | The rule page changed under the last step, or another write replaced the wrong fact first, or replaced, withdrew or purged the new one (error `target_superseded`), so nothing more was written. |
 
 `effect` says what has taken effect (rule `none`, `proposed` or `active`; fact `unchanged`, `replaced`,
 `withdrawn`, `already_withdrawn` (another write withdrew or replaced it first; this correction did not change it) or
@@ -141,6 +141,41 @@ page it corrects is in the top 5 results, every expected word is there and no re
 fails on an id that names no rule, and exits non-zero for a rule it cannot check yet (proposed, retired or not
 confirmed), saying why. `gbrain doctor` runs the same check as `rules_regression`, for every source.
 
+## Changing a saved send rule
+
+While `policy.enforcement` is `enforced`, changing a saved rule needs the owner. gbrain keeps its own copy of every
+saved rule that denies, asks before or drafts a send, and applies it until you release it, whichever source of this
+brain the session uses.
+
+Saved rules count in your own local Claude Code and Codex sessions, and in direct OpenClaw chats that gbrain can verify
+as yours. In groups, channels, relays, scheduled OpenClaw runs and other direct messages, gbrain doesn't read them, so
+they don't stop a send there. To block sends there too, run `gbrain policy deny send`: it blocks every send whose tool is
+in the [tool map](agent-policy.md#harness-hooks), in any chat.
+
+```bash
+gbrain policy release        # list the send rules gbrain holds, with their numbers
+gbrain policy release 2      # let number 2 go (asks for a short code)
+```
+
+- Run both in your own terminal. An agent session is refused with `policy_confirm_required`, and neither that answer nor
+  a blocked send names the rule's id.
+- `gbrain forget <id>` and `gbrain correct ... --fact-id <id>` on a rule gbrain holds ask for the same code, then do both
+  steps at once: they release the rule and change the fact. So does `gbrain forget` on another fact with the same words,
+  and with `--purge`. On a PGLite brain, stop `gbrain serve` first, as for the other `gbrain policy` commands.
+- `gbrain rules retire` and `gbrain access member rm --yes` ask for a code too, because neither can be undone.
+- Releasing a rule that is still saved changes nothing yet. It applies until you forget or change it.
+- A rule with an end date stops applying on that date.
+- The copy applies whomever the brain serves, so it also blocks a send after the brain becomes shared. The answer still
+  doesn't quote the rule.
+- If a stored copy can't be read, every send from those sessions and chats asks until you release that copy.
+- If a rule changes any other way, the held copy still applies until you release it. A stricter rule applies at once.
+- `gbrain policy enforce advisory` drops every copy, and turning enforcement on again starts from the rules saved then.
+  In `advisory` and `host` mode nothing is held and nothing is refused.
+
+This covers changes made through gbrain. It is not protection against a program that runs as your own operating system
+user, which can edit the database or the harness's settings directly (see
+[what the hook does not protect against](agent-policy.md#setting-it-up)).
+
 ## Errors
 
 ### correct_guest_refused
@@ -182,11 +217,12 @@ running. Retry in a few seconds.
 
 ### correction_brain_not_eligible
 A private owner correction (`gbrain correct --scoped`) was refused because someone other than the owner uses this brain, or
-gbrain could not tell. Nothing was saved. The message names the reason, and `gbrain correct explain` shows it again.
+gbrain could not tell. Nothing was saved. The message names the reason, and `gbrain correct explain` shows it again. If
+several of your own clients made it look shared, say that only you use it: `gbrain config set brain.audience personal`.
 
 ### correction_not_saved
-A private owner correction was refused before anything was saved: it overlaps several saved corrections, repeats words you
-undid earlier, or a check could not be read. The suggestion says which and what to do.
+A private owner correction was refused before anything was saved: it repeats words you already saved or undid earlier, the
+correction it should replace is not saved, or a check could not be read. The suggestion says which and what to do.
 
 ### correct_proposals_capped
 This connection already has 20 corrections waiting. Ask the owner to approve or retire them (`gbrain rules list`),
@@ -198,16 +234,19 @@ On a brain only you use, save a correction once and later Claude Code and Codex 
 date and source:
 
 ```bash
-gbrain correct --scoped "Prepare the weekly update as a draft only, never send it automatically."
+gbrain correct --scoped "Prepare the weekly update as a draft only, never send it automatically." --sends draft-only
 ```
 
-- **You confirm it.** Run it in your own terminal, outside an agent session. gbrain shows your words, how it will treat
-  them (draft only, ask first, do not send, or guidance that never blocks a send) and any earlier correction they replace,
-  then asks for a short code. If it read your words wrongly, type anything else to cancel and say it another way.
+- **You confirm it.** Run it in your own terminal, outside an agent session. gbrain shows your words, whether
+  they hold a send, and the saved correction they replace, then asks for a short code. Type anything else to cancel.
+- **gbrain doesn't interpret your words.** Without `--sends`, agents are shown them and nothing is blocked. With
+  `--sends draft-only`, `ask-first` or `never`, agents are also told so, and
+  gbrain stops a matching send itself while policy enforcement is on (see Draft-only mode).
 - **An agent can only propose.** The `save_scoped_correction` tool, or the same command without your terminal, saves a
   proposal that is shown to no agent. Its reply carries the `gbrain rules approve <id>@<revision>` command for you to run.
-- **A newer correction replaces the older one** on the same subject. Pass `--keep-existing` to keep both, and
-  `--entity <slug>` when it applies to one person, company or project only.
+- **Replace an earlier one** with `--replaces <fact number>`. Without it every correction stays; before you confirm, gbrain
+  lists the saved ones that share words with the new one, with their numbers. Pass `--entity <slug>` when it applies to
+  one person, company or project only.
 - **Undo it** with `gbrain rules retire <id>`. Those exact words cannot be saved again; reword the correction to bring it
   back. Undoing a correction does not bring back one it replaced.
 - **See what is saved** with `gbrain correct explain`. On a brain other people use, nothing is saved or shown, and it says

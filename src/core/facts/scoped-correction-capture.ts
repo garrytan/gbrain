@@ -162,6 +162,8 @@ export interface ResolveOwnerDirectRulesInput {
   skip_tenancy_when_no_rules?: boolean;
   /** Maximum active rules returned (clamped 1..500; defaults to MAX_INJECTED_RULES = 12 for prompt injection). */
   max_rules?: number;
+  /** Every rule in force, with no result limit or scan cap and whomever the brain serves: only for the reserved copies (policy/saved-rules.ts), whose text never reaches an answer. */
+  every_rule?: boolean;
   now?: string | Date;
   signal?: AbortSignal;
 }
@@ -170,6 +172,8 @@ export interface ResolveOwnerDirectRulesResult {
   wire: ActiveRulesWireEnvelope | ConstantSilentWireEnvelope;
   internal_diagnostic: string | null;
   active_rule_count: number;
+  /** When each returned rule stops applying, by fact id; a rule with no end is absent. */
+  valid_until?: ReadonlyMap<number, string>;
 }
 
 export interface WithdrawScopedCorrectionInput {
@@ -367,7 +371,7 @@ function flattenSingleLine(text: string): string {
     .trim();
 }
 
-function sanitizeRuleText(raw: string): string {
+export function sanitizeRuleText(raw: string): string {
   const normalized = normalizeForGate(raw);
   const preHits = detectInstructionLike([['claim', normalized]]);
   if (preHits.some((h) => REFUSED_INSTRUCTION_FAMILIES.has(h.family))) {
@@ -689,7 +693,9 @@ async function executeCaptureLocked(
     return parsed ? scopesIntersectForLoosening(parsed.scope, targetScope) : false;
   });
 
-  const { targetRow, refusal: targetRefusal } = resolveSupersessionTarget(normalizedInput, exactScopeRows);
+  // An owner who names the correction to replace may change what it applies to; a match found by words stays in its scope.
+  const replaceable = normalizedInput.replaces !== undefined && normalizedInput.explicit_loosening_confirmed === true ? allActiveTrusted : exactScopeRows;
+  const { targetRow, refusal: targetRefusal } = resolveSupersessionTarget(normalizedInput, replaceable);
   if (targetRefusal) {
     if (normalizedInput.replaces !== undefined && targetRefusal.error_code === 'stale_supersession_target') {
       const { rows: allHistory } = await scanPreferenceFacts(engine, sourceId, { activeOnly: false });
@@ -1182,11 +1188,31 @@ export async function withdrawScopedFactsByRuleRef(
   );
 }
 
-/** The live fact a rule page's correction was saved as, or null. */
-export async function findActiveScopedCorrection(engine: BrainEngine, sourceId: string, ruleRef: string): Promise<number | null> {
-  const ref = canonicalRuleRef(ruleRef);
-  const { rows } = await scanPreferenceFacts(engine, sourceId, { activeOnly: true, ruleMetaOnly: true });
-  return rows.find((r) => !r.expired_at && canonicalRuleRef(parseRuleContext(r.context)?.rule_ref ?? undefined) === ref)?.id ?? null;
+/** The live fact a rule page's correction was saved as, with the rule page of the correction it replaced, or null. */
+export async function findActiveScopedCorrection(engine: BrainEngine, sourceId: string, ruleRef: string): Promise<{ fact_id: number; superseded_rule_ref: string | null } | null> {
+  const refOf = (r: FactRow) => canonicalRuleRef(parseRuleContext(r.context)?.rule_ref ?? undefined);
+  const { rows } = await scanPreferenceFacts(engine, sourceId, { activeOnly: false, ruleMetaOnly: true });
+  const saved = rows.find((r) => !r.expired_at && refOf(r) === canonicalRuleRef(ruleRef));
+  if (!saved) return null;
+  const replaced = rows.find((r) => r.superseded_by === saved.id);
+  return { fact_id: saved.id, superseded_rule_ref: (replaced && refOf(replaced)) ?? null };
+}
+
+export interface SimilarCorrection { fact_id: number; claim: string; rule_ref: string | null; entity_slug: string | null; same_words: boolean }
+
+/** The owner's saved corrections that share at least two distinctive words with `claim`, or repeat it. Only listed for the owner; nothing acts on it. */
+export async function findSimilarScopedCorrections(engine: BrainEngine, sourceId: string, claim: string): Promise<SimilarCorrection[]> {
+  const { wire } = await resolveOwnerDirectRules(engine, {
+    source_id: sourceId, max_rules: 500, diagnostic_wildcard_omitted_filters: true,
+    session: { room_type: 'owner_direct', remote: false, brain_audience: 'personal' },
+  });
+  if (wire.outcome !== 'items') return [];
+  const words = tokenizeStem(claim);
+  return wire.items.flatMap((it) => {
+    const same_words = claimFingerprintKey(it.claim) === claimFingerprintKey(sanitizeRuleText(claim));
+    if (!same_words && [...tokenizeStem(it.claim)].filter((w) => words.has(w)).length < 2) return [];
+    return [{ fact_id: it.fact_id, claim: it.claim, rule_ref: canonicalRuleRef(it.rule_ref ?? undefined) ?? null, entity_slug: it.entity_slug, same_words }];
+  });
 }
 
 type TenancyCheckDiagnostic = 'non_personal_brain_private_ceiling_blocked' | 'personal_tenancy_lookup_failed';
@@ -1287,7 +1313,7 @@ export async function resolveOwnerDirectRules(
 
   const sourceId = input.source_id ?? 'default';
   let preScanned: { rows: FactRow[]; truncated: boolean } | null = null;
-  if (input.skip_tenancy_when_no_rules === true) {
+  if (input.skip_tenancy_when_no_rules === true && input.every_rule !== true) {
     const pre = await preCheckAndScanRules(engine, sourceId, input.signal);
     if (pre.kind === 'short_circuit') {
       return { wire: CONSTANT_SILENT_WIRE_ENVELOPE, internal_diagnostic: pre.diagnostic, active_rule_count: 0 };
@@ -1295,7 +1321,7 @@ export async function resolveOwnerDirectRules(
     preScanned = { rows: pre.rows, truncated: pre.truncated };
   }
 
-  const tenancyErr = await verifyPersonalBrainTenancy(engine);
+  const tenancyErr = input.every_rule === true ? null : await verifyPersonalBrainTenancy(engine);
   if (tenancyErr !== null) {
     return {
       wire: CONSTANT_SILENT_WIRE_ENVELOPE,
@@ -1334,7 +1360,7 @@ export async function resolveOwnerDirectRules(
     scanTruncated = preScanned.truncated;
   } else {
     try {
-      const scan = await scanPreferenceFacts(engine, sourceId, { activeOnly: false, ruleMetaOnly: true, signal: input.signal });
+      const scan = await scanPreferenceFacts(engine, sourceId, { activeOnly: false, ruleMetaOnly: true, signal: input.signal, unbounded: input.every_rule === true });
       if (scan.aborted || input.signal?.aborted) {
         return {
           wire: CONSTANT_SILENT_WIRE_ENVELOPE,
@@ -1453,7 +1479,7 @@ export async function resolveOwnerDirectRules(
     const sb = DISPOSITION_STRICTNESS[pb?.disposition ?? ''] ?? 0;
     return sb - sa || b.id - a.id;
   });
-  const maxRules = input.max_rules !== undefined && Number.isFinite(input.max_rules)
+  const maxRules = input.every_rule === true ? Infinity : input.max_rules !== undefined && Number.isFinite(input.max_rules)
     ? Math.max(1, Math.min(500, Math.floor(input.max_rules)))
     : MAX_INJECTED_RULES;
   const rulesTruncated = activeRows.length > maxRules;
@@ -1530,5 +1556,6 @@ export async function resolveOwnerDirectRules(
         ? 'active_rules_truncated'
         : null,
     active_rule_count: activeRows.length,
+    valid_until: new Map(bounded.flatMap(r => r.valid_until ? [[r.id, r.valid_until.toISOString()] as const] : [])),
   };
 }

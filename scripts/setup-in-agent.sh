@@ -99,5 +99,5 @@ export GBRAIN_HOME="$gbrain_work/setup-home" GBRAIN_SKIP_STARTUP_HOOKS=1
 export BUN_INSTALL_CACHE_DIR="$gbrain_work/cache"
 printf '{"private":true,"dependencies":{"gbrain":"github:garrytan/gbrain#%s"}}\n' "$gbrain_source_ref" > "$gbrain_work/bundle/app/package.json"
 "$gbrain_work/bundle/bun" install --cwd "$gbrain_work/bundle/app" --ignore-scripts >&2
-"$gbrain_work/bundle/bun" --no-env-file "$gbrain_work/bundle/app/node_modules/gbrain/src/core/agent-install/entry.ts" \
+"$gbrain_work/bundle/bun" --no-env-file --config=/dev/null --tsconfig-override=/dev/null "$gbrain_work/bundle/app/node_modules/gbrain/src/core/agent-install/entry.ts" \
   --root "$gbrain_root" --harness "$gbrain_harness" --bundle "$gbrain_work/bundle" --source-ref "$gbrain_source_ref" "${gbrain_extra[@]}"

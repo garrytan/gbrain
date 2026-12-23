@@ -45,11 +45,12 @@ import { fallbackSlugify } from '../entities/resolve.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { detectInstructionLike } from '../write-gate.ts';
 import { confirmOnTerminal, confirmRequiredError, terminalAuthorityProblem, type OwnerProof, type TerminalProbe } from '../policy/authority.ts';
+import { confirmWhileEnforced } from '../policy/saved-rules.ts';
 import { withRuleWriter } from './admission.ts';
 import { currentCliWriteWait } from '../persistence/write-wait.ts';
 import { approvalDigest, clearApproval, readApproval, readConfirmations, saveApproval, saveConfirmation, type ApprovedFact, type PendingApproval } from './confirm.ts';
 import { assertCorrectionEligible, planScopedCorrection, saveConfirmedScopedCorrection } from './scoped.ts';
-import { describeTreatment, readTreatment, type ScopedTreatment } from './scoped-treatment.ts';
+import { describeTreatment, SEND_CHOICES, treatmentFor, type ScopedTreatment, type SendChoice } from './scoped-treatment.ts';
 import { isRuleSlug, parseChecks, readRule, renderRulePage, ruleDigest, ruleIdOf, ruleName, ruleSlugOf, RULE_PREFIX, RULE_SCOPES, RULE_TEXT_MAX, type RuleCheck, type RuleScope, type RuleStatus } from './record.ts';
 
 export const RECEIPT_PREFIX = 'correct.receipt.';
@@ -383,6 +384,15 @@ function writesFact(own: { operation: string; source_id: string; intent: Record<
     : own.operation === 'forget' && String(intent.id) === fact.id;
 }
 
+/** How the fact a correction saved stopped being current since (another fact replaced it, or it was withdrawn or purged); null while it is live. */
+async function replacementEnded(engine: BrainEngine, id: string, sourceId: string): Promise<string | null> {
+  const saved = await readForgetTarget(engine, Number(id), sourceId, false, false);
+  if (!saved) return `fact #${id}, which this correction saved, no longer exists`;
+  if (!saved.expired_at) return null;
+  const by = (await engine.readReplacementTarget({ targetId: Number(id), sourceId, ownPage: null }))?.superseded_by;
+  return `fact #${id}, which this correction saved, was ${by == null ? 'withdrawn' : `replaced by fact #${by}`} since`;
+}
+
 /** Runs the steps not yet committed. `owner`: whether this run carries the owner's authority (the fact and activation need it). */
 async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean, proof: OwnerProof | null, approval: PendingApproval | null = null): Promise<CorrectReceipt> {
   const engine = ctx.engine;
@@ -494,6 +504,9 @@ async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean,
           throw new OperationError('write_pending', 'The write is accepted and is still pending.', 'Read the receipt again with correct {receipt_id}; it finishes the step once the write commits.');
         }
         if (own?.state !== 'committed') {
+          const ended = r.fact.action === 'replace' && r.steps.fact?.fact_id ? await replacementEnded(engine, r.steps.fact.fact_id, r.source_id) : null;
+          if (ended) throw new OperationError('invalid_params', `target_superseded: ${ended}, so the rule was left proposed.`,
+            `Retire ${ruleIdOf(r.rule.slug)} with gbrain rules retire ${ruleIdOf(r.rule.slug)}, and save a new correction if the rule is still right.`);
           retryEnded(own);
           const activate = async (writer: OperationContext) => {
             const who = await requestPrincipalForContext(writer);
@@ -516,7 +529,7 @@ async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean,
       __correctFaults.after?.(step);
     } catch (e) {
       const rawCode = codeOf(e);
-      const code = step === 'fact' && r.fact.action === 'replace'
+      const code = step !== 'rule' && r.fact.action === 'replace'
         && rawCode === 'invalid_params' && e instanceof Error && e.message.startsWith('target_superseded:')
         ? 'target_superseded' : rawCode;
       const refusedAtStart = step === 'rule' && !tried && (REFUSED_AT_START.has(code) || (!RETRYABLE.has(code) && e instanceof OperationError
@@ -541,7 +554,7 @@ async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean,
     if (stored && stored.status === 'active' && approvalDigest(ruleDigest(stored), fact) === proof.digest && labelsOf(r.rule.scope, page!.frontmatter?.visibility, stored.readable_by) === labelsOf(r.rule.scope, r.rule.visibility, r.rule.readable_by)) {
       if (stored.scoped) {
         try {
-          r.scoped_fact_id = String(await commitScoped(engine, stored, r.source_id, approval?.replaces ?? null));
+          r.scoped_fact_id = String(await commitScoped(engine, stored, r.source_id));
         } catch (e) {
           const code = codeOf(e);
           r.state = code === 'correction_not_saved' || code === 'correction_brain_not_eligible' ? 'conflicted' : 'partial';
@@ -572,7 +585,7 @@ async function chooseSlug(engine: BrainEngine, sourceId: string, scope: RuleScop
   return `${slug}-${receiptId.slice(3, 9)}`;
 }
 
-export interface CorrectOptions { probe?: TerminalProbe; scoped?: { keep_existing: boolean } }
+export interface CorrectOptions { probe?: TerminalProbe; scoped?: { sends?: unknown; replaces?: unknown } }
 
 const factNotFound = (id: string) => opError('fact_not_found', `No fact with id "${id}" that this connection can read, so nothing was written.`, 'Pass a fact_id that recall returned to this same connection.');
 
@@ -654,6 +667,12 @@ function approvedRun(r: CorrectReceipt, a: PendingApproval): CorrectReceipt {
   }));
   return { ...r, ...(a.payload as ApprovedPayload), confirmed: false,
     steps: { ...submitted, ...recorded, rule: { state: 'committed', request_id: `${r.receipt_id}.rule`, revision: a.revision } } };
+}
+
+/** What an earlier approval of this same proposal (the same rule and fact change) recorded, so approving it again after a stop continues from there. */
+async function earlierApproval(engine: BrainEngine, r: CorrectReceipt): Promise<{ steps?: CorrectReceipt['steps'] }> {
+  const a = await readApproval(engine, r.receipt_id);
+  return approvalHolds(r, a) && a.steps && JSON.stringify(a.payload) === JSON.stringify(payloadOf(r)) ? { steps: a.steps as CorrectReceipt['steps'] } : {};
 }
 
 /** Stores the owner's approval, then runs the receipt's remaining steps under it; an unfinished run keeps the approval so a later read finishes it. */
@@ -738,9 +757,18 @@ const intentOf = (i: CorrectInput, scoped?: ScopedTreatment) => digestOf([i.rule
 const scopedRule = (rule: { slug: string; text: string; corrects: string | null; scoped?: ScopedTreatment }, sourceId: string) =>
   ({ id: ruleIdOf(rule.slug), source_id: sourceId, text: rule.text, entity: rule.corrects, treatment: rule.scoped! });
 
+/** The owner's or his agent's own choices about a scoped correction; nothing is read out of its words. */
+function scopedChoices(p: { sends?: unknown; replaces?: unknown }): Pick<ScopedTreatment, 'disposition' | 'action_class' | 'replaces'> {
+  const given = (v: unknown) => v !== undefined && v !== null && v !== '';
+  if (given(p.sends) && !SEND_CHOICES.includes(p.sends as SendChoice)) throw opError('invalid_params', `sends must be one of ${SEND_CHOICES.join(', ')}.`, 'Leave it out to have the correction shown without holding any send.');
+  const replaces = given(p.replaces) ? String(p.replaces).trim().replace(/^#/, '') : null;
+  if (replaces !== null && !/^[1-9][0-9]{0,14}$/.test(replaces)) throw opError('invalid_params', `replaces "${replaces.slice(0, 20)}" is not a fact number.`, 'Pass the number shown with the saved correction (gbrain correct explain lists them), or leave it out.');
+  return { ...treatmentFor(given(p.sends) ? p.sends as SendChoice : null), ...(replaces !== null ? { replaces: Number(replaces) } : {}) };
+}
+
 /** Saves a confirmed scoped rule's correction and retires the page of the correction it replaced. */
-async function commitScoped(engine: BrainEngine, rule: Parameters<typeof scopedRule>[0], sourceId: string, replaces: number | null): Promise<number> {
-  const saved = await saveConfirmedScopedCorrection(engine, scopedRule(rule, sourceId), replaces);
+async function commitScoped(engine: BrainEngine, rule: Parameters<typeof scopedRule>[0], sourceId: string): Promise<number> {
+  const saved = await saveConfirmedScopedCorrection(engine, scopedRule(rule, sourceId));
   const old = saved.superseded_rule_ref ? ruleSlugOf(saved.superseded_rule_ref) : null;
   if (old && old !== rule.slug) await withRuleLease(engine, sourceId, old, () => retireHeld(engine, old, sourceId, true)).catch(e => { if (codeOf(e) !== 'page_not_found') throw e; });
   return saved.fact_id;
@@ -756,7 +784,7 @@ export async function runCorrect(ctx: OperationContext, p: Record<string, unknow
   const input = parseCorrectInput(ctx, p);
   const author = await authorOf(ctx);
   const scoped: ScopedTreatment | undefined = opts.scoped
-    ? { ...readTreatment(input.rule), provenance: typeof p.provenance === 'string' && p.provenance.trim() ? oneLine(p.provenance).slice(0, 200) : `your correction, saved by ${author.client}`, ...(opts.scoped.keep_existing ? { keep_existing: true as const } : {}) }
+    ? { ...scopedChoices(opts.scoped), provenance: typeof p.provenance === 'string' && p.provenance.trim() ? oneLine(p.provenance).slice(0, 200) : `your correction, saved by ${author.client}` }
     : undefined;
   if (scoped) await assertCorrectionEligible(ctx.engine);
   const ownerId = remote ? await ownerMemberId(ctx.engine) : null;
@@ -816,7 +844,7 @@ export async function runCorrect(ctx: OperationContext, p: Record<string, unknow
   const plan = scoped && !remote ? await planScopedCorrection(ctx.engine, scopedRule({ slug, text: input.rule, corrects: input.corrects, scoped }, input.source_id)) : null;
   const proof = ownTerminal
     ? await confirmOnTerminal({ argv: scoped ? ['gbrain', 'correct', '--scoped'] : ['gbrain', 'correct'], subject: scoped ? 'correction' : 'standing rule', digest: approvalDigest(ruleDigest({ slug, scope: input.scope, text: input.rule, corrects: input.corrects, checks: input.checks, ...(scoped ? { scoped } : {}) }), fact), probe: opts.probe,
-      summary: scoped ? scopedSummary({ text: input.rule, corrects: input.corrects, scoped }, plan!.lines) : [`Standing rule (${input.scope}): ${input.rule}`, ...(fact ? [factLine(fact)] : [])] })
+      summary: scoped ? scopedSummary({ text: input.rule, corrects: input.corrects, scoped }, plan!) : [`Standing rule (${input.scope}): ${input.rule}`, ...(fact ? [factLine(fact)] : [])] })
     : null;
   const day = new Date().toISOString().slice(0, 10);
   const member = author.member;
@@ -843,7 +871,7 @@ export async function runCorrect(ctx: OperationContext, p: Record<string, unknow
       if (fresh.state === 'conflicted') return fresh;
       if (!scoped || !proof) return advance(ctx, fresh, author.owner, proof);
       const saved = await advance(ctx, fresh, false, null);
-      return saved.state === 'proposed' ? runApproval(ctx, saved, { revision: saved.steps.rule!.revision!, rule_digest: ruleDigest(saved.rule), proof, payload: payloadOf(saved), replaces: plan!.replaces }) : saved;
+      return saved.state === 'proposed' ? runApproval(ctx, saved, { revision: saved.steps.rule!.revision!, rule_digest: ruleDigest(saved.rule), proof, payload: payloadOf(saved) }) : saved;
     }), remote);
   } catch (e) {
     if (e instanceof OperationError && e.code === 'rule_busy') await releaseConfig(ctx.engine, receiptKey(receiptId), JSON.stringify(receipt));
@@ -896,19 +924,30 @@ function staleRevision(id: string, revision: string, current: string | null): Op
     `Run gbrain rules show ${id} to read the current revision, then approve that one.`);
 }
 
-async function ownFactCommitted(engine: BrainEngine, r: CorrectReceipt): Promise<boolean> {
-  const s = r.steps.fact;
-  if (!r.author.owner || !s?.principal) return false;
+/**
+ * The fact this correction itself saved in place of the wrong one, by the write journal: the request an earlier approval
+ * of the same proposal recorded, else the one an owner's receipt holds. Another member's receipt is never taken at its word.
+ */
+async function ownReplacement(engine: BrainEngine, r: CorrectReceipt): Promise<string | null> {
+  const s = (await earlierApproval(engine, r)).steps?.fact ?? (r.author.owner ? r.steps.fact : undefined);
+  if (!s?.principal) return null;
   const reqId = parseWriteRequestId(s.request_id || `${r.receipt_id}.fact`);
-  if (!reqId) return false;
+  if (!reqId) return null;
   const own = await getWriteRequest(engine as never, s.principal, reqId);
-  return own?.state === 'committed' && writesFact(own, r.fact, r.source_id, r.fact.entity);
+  if (own?.state !== 'committed' || !writesFact(own, r.fact, r.source_id, r.fact.entity)) return null;
+  const id = writeResponse(own).id;
+  return id === undefined || id === null ? null : String(id);
 }
 
 async function refuseIfSuperseded(engine: BrainEngine, sourceId: string, ruleId: string, receipt: CorrectReceipt): Promise<void> {
-  if (receipt.fact.action !== 'replace' || await ownFactCommitted(engine, receipt)) return;
+  if (receipt.fact.action !== 'replace') return;
   const repl = await engine.readReplacementTarget({ targetId: Number(receipt.fact.id), sourceId, ownPage: null });
-  if (repl?.superseded_by != null) {
+  if (repl?.superseded_by == null) return;
+  if (await ownReplacement(engine, receipt) === String(repl.superseded_by)) {
+    const ended = await replacementEnded(engine, String(repl.superseded_by), sourceId);
+    if (ended) throw opError('invalid_params', `target_superseded: ${ended}, so rule ${ruleId} was not approved.`,
+      `Retire ${ruleId} with gbrain rules retire ${ruleId}, and save a new correction if the rule is still right.`);
+  } else {
     throw opError('invalid_params', `target_superseded: fact #${receipt.fact.id} was already replaced by fact #${repl.superseded_by}, so rule ${ruleId} was not approved.`,
       `Recall ${receipt.fact.entity ?? 'the entity'} to check fact #${repl.superseded_by}, retire ${ruleId} with gbrain rules retire ${ruleId}, or save a new correction against fact #${repl.superseded_by}.`);
   }
@@ -955,7 +994,7 @@ export async function approveRule(engine: BrainEngine, ref: string, opts: { sour
   const proof = opts.proof ? opts.proof(bound) : await confirmOnTerminal({ argv, digest: bound, probe: opts.probe, subject: 'standing rule',
     summary: [`Rule ${rule.id} (${rule.scope}, ${rule.status}): ${oneLine(rule.text)}`, `Saved: ${oneLine(rule.attribution) || 'outside gbrain correct'}`,
       `Applies to: ${shown.scope === 'team' ? 'every agent in this brain' : shown.readable_by?.length ? `the agents of member ${shown.readable_by.map(oneLine).join(', ')}` : 'your own agents'}`,
-      ...(rule.scoped ? scopedSummary({ ...rule, scoped: rule.scoped }, plan!.lines).slice(1) : rule.corrects ? [`Corrects: ${oneLine(rule.corrects)}`] : []),
+      ...(rule.scoped ? scopedSummary({ ...rule, scoped: rule.scoped }, plan!).slice(1) : rule.corrects ? [`Corrects: ${oneLine(rule.corrects)}`] : []),
       ...(fact ? [`Approving also changes a fact. ${factLine(fact)} (${!target ? 'the fact is not found' : target.entity_slug ? `on ${target.entity_slug}` : 'on no entity page'})`] : []),
       ...(fact?.action === 'replace' && receipt?.fact.entity ? [`The new fact is saved on: ${oneLine(receipt.fact.entity)}`] : [])] });
   if (proof.digest !== bound) throw confirmRequiredError(argv, { reason: 'declined' });
@@ -972,7 +1011,7 @@ export async function approveRule(engine: BrainEngine, ref: string, opts: { sour
         if (held.state === 'conflicted') return { approved: false, rule_id: rule.id, receipt: receiptView(held, false) };
         if (JSON.stringify(payloadOf(held)) !== JSON.stringify(payloadOf(receipt!))) throw changedReceipt(rule.id);
         await refuseIfSuperseded(engine, sourceId, rule.id, held);
-        const approval: PendingApproval = { revision, rule_digest: digest, proof, payload: payloadOf(receipt!), ...(plan ? { replaces: plan.replaces } : {}) };
+        const approval: PendingApproval = { revision, rule_digest: digest, proof, payload: payloadOf(receipt!), ...await earlierApproval(engine, held) };
         const done = await runApproval(ctx, held, approval);
         if (done.state !== 'committed') return { approved: false, rule_id: rule.id, receipt: receiptView(done, false) };
         return { approved: true, rule_id: rule.id, revision: done.steps.activate?.revision ?? null, confirmed: done.confirmed, receipt: receiptView(done, false) };
@@ -982,7 +1021,7 @@ export async function approveRule(engine: BrainEngine, ref: string, opts: { sour
       await withRuleWriter(() => submitPageMutation(ctx, { operation: 'put_page', params: { slug, source_id: sourceId, content: page, expected_revision: revision } }));
       finalRevision = (await pageRevision(engine, slug, sourceId)) ?? revision;
     }
-    if (rule.scoped) await commitScoped(engine, rule, sourceId, plan!.replaces);
+    if (rule.scoped) await commitScoped(engine, rule, sourceId);
     await saveConfirmation(engine, { source_id: sourceId, slug, revision: finalRevision, digest, proof });
     const settled = rule.receipt ? await readReceipt(engine, rule.receipt) : null;
     if (settled && settled.rule.slug === slug && settled.state === 'committed' && !settled.confirmed && settled.steps.activate?.revision === finalRevision) {
@@ -993,11 +1032,13 @@ export async function approveRule(engine: BrainEngine, ref: string, opts: { sour
   });
 }
 
-/** Retire a rule (owner, local): it stops rendering at once and is never revived. */
-export async function retireRule(engine: BrainEngine, id: string, opts: { sourceId?: string } = {}): Promise<Record<string, unknown>> {
+/** Retire a rule (owner, local): it stops rendering at once and is never revived. While enforcement is on, the owner confirms it at their terminal. */
+export async function retireRule(engine: BrainEngine, id: string, opts: { sourceId?: string; probe?: TerminalProbe } = {}): Promise<Record<string, unknown>> {
   const slug = ruleSlugOf(id);
   if (!slug) throw opError('invalid_params', `"${id.slice(0, 80)}" is not a rule id (me/<name> or team/<name>).`, 'gbrain rules list shows each rule\'s id.');
   const sourceId = opts.sourceId ?? 'default';
+  await confirmWhileEnforced(engine, { argv: ['gbrain', 'rules', 'retire', ruleIdOf(slug), ...(sourceId === 'default' ? [] : ['--source', sourceId])],
+    subject: 'retirement of a standing rule', summary: `Retire standing rule ${ruleIdOf(slug)}`, probe: opts.probe });
   return withRuleLease(engine, sourceId, slug, () => retireHeld(engine, slug, sourceId));
 }
 

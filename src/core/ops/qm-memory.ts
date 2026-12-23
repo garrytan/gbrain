@@ -23,6 +23,7 @@ import { federatedSearchScope, parseSourceIdParam } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import type { FactRow } from '../engine.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
+import { boundLibraryEvidenceBundle as boundLibraryEvidenceBundleInline } from '../libraries/render.ts';
 import { appliesRemoteReadPolicy, worldOnlyFacts } from '../search/private-visibility.ts';
 import { currentCallerAccess, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
 import { currentReadMode, scopeReadAccess, scopeReadLabelledOnlyRefused } from '../access/scope-read.ts';
@@ -521,12 +522,15 @@ export const qmMemoryOperations: Operation[] = [memory_recall, memory_write, mem
  * `entity_unspecified` keep only the facts and entities still delivered.
  */
 export function boundRecallChars<T extends { facts: Array<{ id?: unknown; fact: string }>; total: number; results?: Array<{ chunk?: unknown }>;
+  library_evidence?: import('../libraries/types.ts').LibraryEvidenceBundle;
   facts_groups?: Array<{ source_id: string; entity_slug: string | null; fact_ids: string[] }>;
   entity_unspecified?: { candidates: Array<{ source_id: string; entity_slug: string }> } }>(out: T, maxChars: number): T & { truncated: boolean } {
   const lines = [...out.facts.map(f => f.fact), ...(out.results ?? []).map(r => String(r.chunk ?? ''))];
-  const { kept } = boundFactLines(lines, maxChars);
+  const { kept, text: keptText } = boundFactLines(lines, maxChars);
   const facts = out.facts.slice(0, kept);
-  const bounded = { ...out, facts, total: facts.length, ...(out.results ? { results: out.results.slice(0, Math.max(0, kept - out.facts.length)) } : {}), truncated: kept < lines.length };
+  const keptResults = out.results ? out.results.slice(0, Math.max(0, kept - out.facts.length)) : undefined;
+  const libTrim = out.library_evidence ? boundLibraryEvidenceBundleInline(out.library_evidence, Math.max(0, maxChars - keptText.length)) : null;
+  const bounded = { ...out, facts, total: facts.length, ...(keptResults ? { results: keptResults } : {}), ...(libTrim ? { library_evidence: libTrim.bundle } : {}), truncated: kept < lines.length || Boolean(libTrim?.truncated) };
   if (facts.length === out.facts.length || !out.facts_groups) return bounded;
   const ids = new Set(facts.map(f => String(f.id)));
   const facts_groups = out.facts_groups.map(g => ({ ...g, fact_ids: g.fact_ids.filter(id => ids.has(id)) })).filter(g => g.fact_ids.length);

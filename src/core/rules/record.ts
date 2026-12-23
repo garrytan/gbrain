@@ -100,7 +100,7 @@ export function readRule(page: { slug: string; source_id?: string; type?: unknow
 /** What an owner confirms: the rule's own words, scope, checks and scoped treatment, never its status or attribution. */
 export function ruleDigest(r: Pick<RuleRecord, 'slug' | 'scope' | 'text' | 'checks' | 'corrects' | 'scoped'>): string {
   const t = r.scoped;
-  return createHash('sha256').update(JSON.stringify([r.slug, r.scope, r.text, r.corrects, r.checks, ...(t ? [[t.disposition, t.action_class, t.provenance, t.keep_existing === true]] : [])])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([r.slug, r.scope, r.text, r.corrects, r.checks, ...(t ? [[t.disposition, t.action_class, t.provenance, t.replaces ?? null]] : [])])).digest('hex');
 }
 
 export interface RulePageInput {

@@ -231,7 +231,7 @@ The people are labelled on the brain this run opens (`--brain`, `GBRAIN_BRAIN_ID
 the one setup's directory resolves, a `.gbrain-mount` included), and the Claude Code or
 Codex entry pins that brain with `GBRAIN_BRAIN_ID`, so a session started in any other
 directory opens the same brain through MCP. The hooks still read the install's own config,
-and an entry the gbrain plugin owns is not pinned. A later run keeps the pin; an entry that labels nobody
+and an entry the gbrain plugin owns is not pinned. A later run and `gbrain post-upgrade` keep the pin; an entry that labels nobody
 and names no brain stays unpinned, and its sessions' directory picks the brain.
 Keys minted before this (the default grant) are never changed. When the same run
 adds the `company` source (`--shape company`), setup labels the people first and then
@@ -413,7 +413,11 @@ place. `--dry-run` previews it, `--no-instructions` (or
 `GBRAIN_AGENT_INSTRUCTIONS=0`) removes it and remembers the opt-out,
 `--instructions` opts back in, `--instructions-only` manages only the block,
 and `--remove` takes it out with the rest. A hand-edited block with damaged
-markers is left alone and reported. Clients with no instruction file gbrain can
+markers is left alone and reported. A file that is not UTF-8 text (saved as
+Windows-1252 or UTF-16, for example by an older editor or `>` in Windows
+PowerShell 5.1) keeps every byte: setup, `gbrain connect --install` and
+`gbrain bootstrap harness` stop before they change anything and name it. Save it as UTF-8 and run the same command again, or pass
+`--no-instructions` to set up without the block. Clients with no instruction file gbrain can
 write (Claude Desktop, ChatGPT, Perplexity, Grok Build, Grok Bot, Muse) get the
 block printed to paste. `gbrain connect --install` and
 `gbrain bootstrap harness` write the same block beside the connection they

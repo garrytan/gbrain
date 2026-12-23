@@ -3,7 +3,7 @@
  *
  *   gbrain correct "<rule>" [--fact-id N] [--corrected-fact "<text>"] [--entity <slug>] [--scope me|team]
  *                  [--question "<q>" --expect a,b --reject c] [--source <id>] [--request-id <id>] [--json]
- *   gbrain correct --scoped "<correction>" [--entity <slug>] [--provenance "<where>"] [--keep-existing] [--source <id>] [--json]
+ *   gbrain correct --scoped "<correction>" [--sends draft-only|ask-first|never] [--replaces <fact number>] [--entity <slug>] [--provenance "<where>"] [--source <id>] [--json]
  *   gbrain correct status <receipt>
  *   gbrain correct resume <receipt>
  *
@@ -25,9 +25,9 @@ export function printUsage(): void {
     '                   [--question "<q>" --expect a,b --reject c] [--source <id>] [--request-id <id>] [--json]',
     '      writes the rule (proposed), supersedes fact N with --corrected-fact or withdraws it (never purges),',
     '      then makes the rule active; at your own terminal it asks for a short code so your agents load it',
-    '  correct --scoped "<correction>" [--entity <slug>] [--provenance "<where>"] [--keep-existing] [--json]',
+    '  correct --scoped "<correction>" [--sends draft-only|ask-first|never] [--replaces <fact number>] [--entity <slug>] [--provenance "<where>"] [--json]',
     '      your own brain only: once you type the short code, later Claude Code and Codex prompts on that subject show it',
-    '      with its date and source; it replaces your earlier correction on the subject unless you pass --keep-existing',
+    '      with its date and source; --sends also holds matching sends, --replaces retires the saved correction you name',
     '  correct status <receipt> [--json]   where a correction stands and what is next',
     '  correct resume <receipt> [--json]   run the steps a stopped correction has not committed',
     '  correct explain [--project <id>] [--entity <slug>] [--room <key>] [--action <class>] [--limit N] [--json]',
@@ -43,7 +43,7 @@ const CORRECT_FLAGS: Readonly<Record<string, string>> = {
 };
 
 const SCOPED_FLAGS: Readonly<Record<string, string>> = {
-  '--entity': 'entity', '--provenance': 'provenance', '--source': 'source_id', '--request-id': 'request_id',
+  '--entity': 'entity', '--provenance': 'provenance', '--source': 'source_id', '--request-id': 'request_id', '--sends': 'sends', '--replaces': 'replaces',
 };
 
 const EXPLAIN_FLAGS: Readonly<Record<string, string>> = {
@@ -103,7 +103,7 @@ export async function runCorrectCli(engine: BrainEngine, args: string[]): Promis
   let isStatusRead = false;
   try {
     const isScoped = args.includes('--scoped');
-    const filtered = args.filter(a => a !== '--json' && !(isScoped && (a === '--scoped' || a === '--keep-existing')));
+    const filtered = args.filter(a => a !== '--json' && !(isScoped && a === '--scoped'));
     const isExplain = firstPositionalWord(filtered) === 'explain';
     const { values, words } = parse(filtered, isExplain ? EXPLAIN_FLAGS : isScoped ? SCOPED_FLAGS : CORRECT_FLAGS);
     let params: Record<string, unknown>;
@@ -133,7 +133,7 @@ export async function runCorrectCli(engine: BrainEngine, args: string[]): Promis
     if (isScoped) {
       const correction = words.join(' ').trim();
       if (!correction) throw usageError('gbrain correct --scoped needs the correction in your words.', 'Example: gbrain correct --scoped "Prepare the weekly update as a draft only, never send it automatically."');
-      params = { correction, ...values, ...(args.includes('--keep-existing') ? { keep_existing: true } : {}) };
+      params = { correction, ...values };
     } else if (words[0] === 'status' || words[0] === 'resume') {
       if (!words[1]) throw usageError(`gbrain correct ${words[0]} needs a receipt id.`, `Usage: gbrain correct ${words[0]} <receipt>`);
       isStatusRead = words[0] === 'status';
