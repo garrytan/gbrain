@@ -1,15 +1,15 @@
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
-import { parseAllFactsFencesFor, parseFactsFenceFor, hasRepeatedFactsFenceMarker, renderFactsTable, restoreHiddenFactRows, settleRepeatedHiddenRows, replaceOrInsertFactsFence, type FactsFenceParseResult } from './facts-fence.ts';
+import { factsFenceView, parseAllFactsFencesFor, parseFactsFenceFor, hasRepeatedFactsFenceMarker, renderFactsTable, restoreHiddenFactRows, settleRepeatedHiddenRows, replaceOrInsertFactsFence, type FactsFenceParseResult, type ParsedFact } from './facts-fence.ts';
 import { loadFenceChunkOverlay } from './eligibility/fence-overlay.ts';
 import { bodyUnread, fenceBody, pageBodyOverCeilingError } from './page-body/page-shape.ts';
 import { segmentedFactsFenceView } from './page-body/segment-facts.ts';
-import { extractRawRows, primaryFence } from './fence-repair/raw-rows.ts';
+import { extractRawRows, primaryFence, type RawFence } from './fence-repair/raw-rows.ts';
 import { fenceMessage } from './fence-repair/reasons.ts';
 import { fenceOperationError, scanCanonicalFences, targetFenceRefusal } from './fence-repair/refusal.ts';
+import { cellValid } from './fence-repair/schema.ts';
 import type { FenceSection } from './fence-repair/types.ts';
 import { protectedRegions } from './fence-scan.ts';
-import { stripStrikethrough } from './fence-shared.ts';
 import { opError, type OperationError } from './ops/contract.ts';
 import { PROTECTED_PAIRS } from './remote-body.ts';
 import { isInt4RowRef } from './facts/supersede-resolve.ts';
@@ -18,29 +18,41 @@ const factsDefect = (body: string, section: FenceSection, slug: string) =>
   scanCanonicalFences(section === 'body' ? { slug, compiled_truth: body } : { slug, compiled_truth: '', timeline: body }).defects.find(defect => defect.fence === 'facts');
 
 /**
- * Whether `sent` still holds what remote reads left out of a stored section whose facts fence does not parse: that text
- * unchanged, or a table that parses with every claim and every other line of the stored one (its repair).
+ * The rows of a stored facts fence that does not parse, once its only damage (a confidence of one wrong word, missing
+ * last cells) is mended. Null when it then still does not parse: a claim split by a stray `|` never reads as a shorter one.
  */
-function keepsUnreadableFacts(stored: string, section: FenceSection, sent: string, incoming: FactsFenceParseResult): boolean {
+function mendedFacts(stored: string, table: RawFence, slug: string): ParsedFact[] | null {
+  let text = stored;
+  for (const row of [...table.rows].reverse()) {
+    const missing = table.columns.length - row.cells.length;
+    if (missing > 0) text = `${text.slice(0, row.end)}${row.closed ? '' : ' |'}${' |'.repeat(missing)}${text.slice(row.end)}`;
+    const confidence = row.byColumn.get('confidence');
+    if (confidence && /^\S+$/.test(confidence.text) && !cellValid('facts', 'confidence', confidence.text)) {
+      text = `${text.slice(0, confidence.start)}1.0${text.slice(confidence.end)}`;
+    }
+  }
+  const { facts, warnings } = parseFactsFenceFor(text, { slug });
+  return warnings.length ? null : facts;
+}
+
+/**
+ * Whether `sent` still holds what remote reads left out of a stored section whose facts fence does not parse: that text
+ * unchanged, or a table that parses with every row (a confidence or an empty cell may change) and every other line of the stored one (its repair).
+ */
+function keepsUnreadableFacts(stored: string, section: FenceSection, slug: string, sent: string, incoming: FactsFenceParseResult): boolean {
   const { regions, truncatedAt } = protectedRegions(stored, PROTECTED_PAIRS);
-  const hidden = regions.filter(region => region.pair === 0 && region.read).map(region => stored.slice(region.start, region.end));
+  const hidden = regions.filter(region => region.pair === 0).map(region => stored.slice(region.start, region.end));
   if (truncatedAt !== -1) hidden.push(stored.slice(truncatedAt).trimEnd());
   if (hidden.every(text => sent.includes(text))) return true;
   const table = primaryFence(extractRawRows(stored, section), 'facts');
   if (truncatedAt !== -1 || !table?.end || incoming.warnings.length > 0) return false;
-  const claims = incoming.facts.map(fact => fact.claim);
-  const layout = new Set([table.header, ...table.separators].map(row => row?.line));
-  const rows = new Map(table.rows.map(row => [row.line, row]));
+  const rowLines = new Set([table.header, ...table.separators, ...table.rows].map(row => row?.line));
   const sentLines = new Set(sent.split('\n').map(line => line.trim()));
-  return stored.slice(table.regionStart, table.regionEnd).split('\n').every((line, i) => {
-    const number = table.begin.line + i;
-    const row = rows.get(number);
-    if (!row) return layout.has(number) || !line.trim() || sentLines.has(line.trim());
-    const claim = row.shape !== 'extra_cells' && !row.beforeHeader ? row.byColumn.get('claim') : undefined;
-    const at = claim ? claims.indexOf(stripStrikethrough(claim.text).text) : -1;
-    if (at !== -1) claims.splice(at, 1);
-    return at !== -1;
-  });
+  if (!stored.slice(table.regionStart, table.regionEnd).split('\n')
+    .every((line, i) => rowLines.has(table.begin.line + i) || !line.trim() || sentLines.has(line.trim()))) return false;
+  const byRow = new Map(incoming.facts.map(fact => [fact.rowNum, new Map<string, unknown>(Object.entries(fact))]));
+  return mendedFacts(stored, table, slug)?.every(fact => Object.entries(fact)
+    .every(([field, value]) => field === 'confidence' || value === undefined || byRow.get(fact.rowNum)?.get(field) === value)) ?? false;
 }
 
 /** The refusal of a save that would delete a stored facts fence gbrain cannot read. Only the server's log names its rows and line. */
@@ -135,12 +147,22 @@ function mergeHiddenFactRowsIntoBody(
     return replaceOrInsertFactsFence(incomingBody, renderFactsTable(merge.merged));
   }
   if (existingFacts.warnings.length > 0) {
-    if (!keepsUnreadableFacts(existingBody, section, sentBody, incomingFacts)) throw unreadableFactsRefusal(existingBody, section, slug, sourceId);
+    if (!keepsUnreadableFacts(existingBody, section, slug, sentBody, incomingFacts)) throw unreadableFactsRefusal(existingBody, section, slug, sourceId);
   } else if (incomingFacts.warnings.length > 0 && existingFacts.facts.some(f => (f.visibility !== 'world' || held?.has(f.rowNum))
     && !incomingFacts.facts.some(c => c.rowNum === f.rowNum && c.claim === f.claim))) {
     throw fenceOperationError(factsDefect(incomingBody, section, slug) ?? { ...location, reason: 'unparseable' }, slug, sourceId);
   }
   return incomingBody;
+}
+
+/**
+ * Whether a stored page has facts its remote writer may not see (a row that is not `world`, any row with `restoreHeld`) or a
+ * facts fence that cannot be read: a write too large to merge as strings would delete them.
+ */
+export async function holdsHiddenFactRows(engine: BrainEngine, page: Page, restoreHeld?: boolean): Promise<boolean> {
+  const view = bodyUnread(page) ? await segmentedFactsFenceView(engine, page) : factsFenceView(page);
+  return [view.body, view.timeline].some(fence => fence.warnings.length > 0 || fence.facts.some(fact => restoreHeld || fact.visibility !== 'world'))
+    || Object.values(view.repeated).some(Boolean);
 }
 
 /**
@@ -154,10 +176,7 @@ export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, par
   restoreHeld?: boolean, sent: { compiled_truth: string; timeline: string } = { ...parsed }): Promise<{ count: number; renumbered: number }> {
   const kept = { count: 0, renumbered: 0 };
   if (bodyUnread(existing)) {
-    // Too large to merge as strings: a fence with a row its writer may not see, or that does not parse, refuses the write.
-    const view = await segmentedFactsFenceView(engine, existing);
-    if ([view.body, view.timeline].some(fence => fence.warnings.length > 0 || fence.facts.some(fact => restoreHeld || fact.visibility !== 'world'))
-      || Object.values(view.repeated).some(Boolean)) throw pageBodyOverCeilingError(existing, 'save');
+    if (await holdsHiddenFactRows(engine, existing, restoreHeld)) throw pageBodyOverCeilingError(existing, 'save');
     return kept;
   }
   const stored = fenceBody(existing);

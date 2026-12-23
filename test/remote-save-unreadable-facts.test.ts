@@ -84,7 +84,16 @@ for (const backend of testBackends()) describe(`remote saves over an unreadable 
     const short = '| 1 | Example claim | fact | 1.0 | private | medium |', split = '| 1 | Tea | coffee | fact | 1.0 | private | medium | 2026-01-01 |  | chat |  |';
     expect(await over(doc(table(short)), doc(''))).toMatchObject({ saved: false });
     expect(await over(doc(table(short), 'Intro, second.'), doc(table(row(1, 'Example claim', 'private')), 'Intro, repaired.'))).toMatchObject({ saved: true });
-    expect(await over(doc(table(split)), doc(table(row(1, 'Tea', 'private')), 'Intro, again.'))).toMatchObject({ saved: false });
+    // A stray pipe in the claim: with all its last cells, without one, and without three.
+    for (const [i, cells] of [split, split.replace(/  \|$/, ''), '| 1 | Tea | coffee | fact | 1 | private | medium |', '| 1 | Tea | coffee | fact | very | private | medium | 2026-01-01 |  | chat |'].entries()) {
+      expect(await over(doc(table(cells), `Intro ${i}.`), doc(table(row(1, 'Tea', 'private')), 'Intro, again.'))).toMatchObject({ saved: false });
+    }
+  }, 60_000);
+
+  test('a repair that changes another cell of a row it could not read is refused', async () => {
+    const before = [WORLD, PRIVATE, DAMAGED], changed = [row(2, 'Private example note', 'world'), row(5, 'Private example note', 'private'), PRIVATE.replace(' chat ', ' other '), PRIVATE.replace('Private example note', '~~Private example note~~')];
+    for (const [i, other] of changed.entries()) expect(await over(doc(table(...before), `Intro ${i}.`), doc(table(WORLD, other, REPAIRED), 'Intro, repaired.'))).toMatchObject({ saved: false });
+    expect(await over(doc(table(...before), 'Intro, last.'), doc(table(WORLD, PRIVATE, REPAIRED, row(4, 'A new fact', 'world')), 'Intro, repaired.'))).toMatchObject({ saved: true });
   }, 60_000);
 
   test('a table with no end marker hides the rest of the page, so a save without it is refused', async () => {
@@ -104,6 +113,11 @@ for (const backend of testBackends()) describe(`remote saves over an unreadable 
     expect(result.error).toContain('row 3, column confidence');
     expect(result.error).not.toContain('Private example');
     expect(await over(doc(table(WORLD)), doc(table(WORLD, DAMAGED), 'Intro, new.'))).toMatchObject({ saved: true });
+  }, 60_000);
+
+  test('text after a table marker quoted in code, which reads leave out, is not lost', async () => {
+    const quoted = `The marker \`${BEGIN}\` starts a table.\n\nHidden example text.\n\n${END}`;
+    expect(await over(doc(quoted), doc('The marker.', 'Intro, edited.'))).toMatchObject({ saved: false });
   }, 60_000);
 
   test('a page too large to read back whole is refused when its table has rows the writer may not see', async () => {
