@@ -10,7 +10,7 @@ import { readLoopsExtractDailyCap } from './loops-spend.ts';
 
 export interface UnreadMail { source_id: string; threads: number }
 
-const NOT_READ = new Set([LOOPS_UNREAD, 'skipped:extraction_disabled', 'skipped:stale_revision', 'skipped:dead_letter', 'skipped:ineligible_excluded_label_unresolved']);
+const NOT_READ = new Set([LOOPS_UNREAD, 'skipped:extraction_disabled', 'skipped:stale_revision', 'skipped:dead_letter', 'skipped:refused', 'skipped:ineligible_excluded_label_unresolved']);
 
 /** Per source, the threads of the last 30 days that should have been read and were not. Empty when the user turned reading mail off. */
 export async function countUnreadMail(engine: BrainEngine, sourceIds: string[], now = Date.now()): Promise<UnreadMail[]> {

@@ -227,8 +227,8 @@ export const LOOPS_UNREAD = 'unread';
  * Records page revisions' extraction outcomes in one statement (no race with
  * the sync lease holder), pruning entries older than the extraction window so
  * the row stays bounded. A job never replaces a newer revision's entry. What a
- * sweep saw replaces neither an answer nor what the catch-up settled, unless
- * the thread got newer mail.
+ * sweep saw replaces no answer and no mute, unless the thread got newer
+ * mail; a label that changed does replace what an older label decided.
  */
 async function recordOutcomes(engine: BrainEngine, sourceId: string, entries: Record<string, Omit<LoopsExtractOutcome, 'at'>>, fromSweep: boolean): Promise<void> {
   const key = await outcomesKey(engine, sourceId);
@@ -241,7 +241,7 @@ async function recordOutcomes(engine: BrainEngine, sourceId: string, entries: Re
       COALESCE((SELECT jsonb_object_agg(e.key,e.value) FROM jsonb_each(op_checkpoints.completed_keys->0->'outcomes') e
         WHERE (e.value->>'at')::timestamptz > now() - ($4::text || ' days')::interval),'{}'::jsonb)
       || COALESCE((SELECT jsonb_object_agg(n.key,CASE WHEN e.key IS NULL OR (e.value->>'rev')::numeric < (n.value->>'rev')::numeric
-            OR CASE WHEN $5::boolean THEN e.value->>'outcome' NOT IN ('extracted','skipped:refused') AND e.value->>'catchup' IS DISTINCT FROM 'true'
+            OR CASE WHEN $5::boolean THEN e.value->>'outcome' NOT IN ('extracted','skipped:suppressed')
               ELSE (e.value->>'rev')::numeric = (n.value->>'rev')::numeric END
             THEN n.value ELSE e.value END)
         FROM jsonb_each($3::text::jsonb) n LEFT JOIN jsonb_each(op_checkpoints.completed_keys->0->'outcomes') e ON e.key=n.key),'{}'::jsonb))), updated_at=now()`,

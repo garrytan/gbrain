@@ -32,9 +32,9 @@ const EMPTY = '{"commitments":[],"decisions_pending":[]}';
 
 const withKey = () => configureGateway({ embedding_disabled: true, chat_model: 'anthropic:claude-sonnet-4-6', env: { ANTHROPIC_API_KEY: 'test-only-not-a-credential' } } as never);
 const withoutKey = () => { __setChatTransportForTests(null); configureGateway({ embedding_disabled: true, chat_model: 'anthropic:claude-sonnet-4-6', env: {} } as never); };
-const model = () => __setChatTransportForTests(async () => {
+const model = (stopReason: ChatResult['stopReason'] = 'end') => __setChatTransportForTests(async () => {
   const text = EMPTY;
-  return { text, blocks: [{ type: 'text', text }], stopReason: 'end', model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic',
+  return { text, blocks: [{ type: 'text', text }], stopReason, model: 'anthropic:claude-sonnet-4-6', providerId: 'anthropic',
     usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 } } as ChatResult;
 });
 
@@ -200,5 +200,47 @@ onEveryBrain('bulk mail, trashed mail and mail the user turned reading off for d
   box.threads[1]!.labels = ['TRASH'];
   box.changes(box.threads[1]!.tid);
   await box.sync();
+  expect((await box.waiting()).completeness).toBe('complete');
+});
+
+onEveryBrain('mail the model refused to read counts until it is trashed', async (engine, managed) => {
+  const box = await mailbox(engine, managed, [thread(12, Date.now() - HOUR)]);
+  await box.sync();
+  model('refusal');
+  expect(await box.work()).toEqual(['refused']);
+  expect(await box.waiting()).toMatchObject(counted(box, 1));
+  await box.sync({ full: true });
+  expect(await box.waiting()).toMatchObject(counted(box, 1));
+  box.threads[0]!.labels = ['TRASH'];
+  box.changes(box.threads[0]!.tid);
+  await box.sync();
+  expect((await box.waiting()).completeness).toBe('complete');
+});
+
+onEveryBrain('mail that a changed label makes readable counts, also when the catch-up had settled it', async (engine, managed) => {
+  const box = await mailbox(engine, managed, [thread(13, Date.now() - HOUR, ['INBOX', 'CATEGORY_PROMOTIONS'])]);
+  await box.sync();
+  const [page] = await engine.executeRaw<{ slug: string; date: string }>("SELECT slug, frontmatter->>'date' AS date FROM pages WHERE source_id=$1 AND type='email'", [box.id]);
+  await recordLoopsExtractOutcome(engine, box.id, page!.slug, { rev: Date.parse(page!.date), outcome: 'skipped:ineligible_bulk_category', catchup: true });
+  expect((await box.waiting()).completeness).toBe('complete');
+  box.threads[0]!.labels = ['INBOX', 'SENT'];
+  box.changes(box.threads[0]!.tid);
+  await box.sync();
+  expect(await box.waiting()).toMatchObject(counted(box, 1));
+});
+
+onEveryBrain('muted mail and mail no model may read do not count', async (engine, managed) => {
+  const box = await mailbox(engine, managed, [thread(14, Date.now() - HOUR), thread(15, Date.now() - 2 * HOUR), thread(16, Date.now() - 3 * HOUR)]);
+  await box.sync();
+  expect(await box.waiting()).toMatchObject(counted(box, 3));
+  const [page] = await engine.executeRaw<{ slug: string; date: string }>("SELECT slug, frontmatter->>'date' AS date FROM pages WHERE source_id=$1 AND frontmatter->>'thread_id'=$2", [box.id, thread(16, 0).tid]);
+  await recordLoopsExtractOutcome(engine, box.id, page!.slug, { rev: Date.parse(page!.date), outcome: 'skipped:suppressed', catchup: false });
+  await box.sync({ full: true });
+  expect(await box.waiting()).toMatchObject(counted(box, 2));
+  await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+  for (const [n, fields] of [[14, { extract_atoms: false }], [15, { ingest_tier: 'record' }]] as const) {
+    await engine.executeRaw("UPDATE pages SET frontmatter = frontmatter || $3::text::jsonb WHERE source_id=$1 AND frontmatter->>'thread_id'=$2", [box.id, thread(n, 0).tid, JSON.stringify(fields)]);
+  }
+  if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
   expect((await box.waiting()).completeness).toBe('complete');
 });
