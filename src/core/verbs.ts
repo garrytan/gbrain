@@ -144,6 +144,11 @@ const remember: Operation = {
       if (promoCheck.blocked) {
         throw verbError('library_promotion_forbidden', promoCheck.reason!, 'Keep library findings as citations, or pass promote_from_library: true with provenance when the user explicitly asks to save an excerpt.');
       }
+      if (promoCheck.slugs.length > 0) {
+        // The user asked for it, so from here on it is their own fact: with the marker of a fresh excerpt, every conversation that finds it would lose its replies.
+        const { withoutQuoteMarker } = await import('./libraries/envelope-markers.ts');
+        p = { ...p, fact: withoutQuoteMarker(p.fact as string, promoCheck.slugs), provenance: withoutQuoteMarker(p.provenance as string, promoCheck.slugs) };
+      }
     }
     const { unquoteFactText } = await import('./search/transcript-quote.ts');
     // #8377: a fact an agent copied out of a quoted read (recall, context_pack, hot memory) is stored without the fence.
