@@ -1698,6 +1698,10 @@ export async function decideAndDispatch(deps: DedupDeps, opts: DedupOptions): Pr
         knownHeadIds,
       );
     }
+    // A release branch also runs the macOS cell (docs/ci-event-parity.md#macos-runners), which another run's receipt may not cover.
+    if (/^(refs\/heads\/)?release\//.test(opts.ref)) {
+      return await executeFreshRerun(lease1.expiresAt, 'fresh_rerun', 'changed_inputs', 'a release branch runs more jobs than other branches; fresh rerun required', liveHeadSha, knownHeadIds);
+    }
 
     const prFailure = await checkTargetPrHealth(deps, profile, opts.repo, liveHeadSha, headRuns);
     if (prFailure) {

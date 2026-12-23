@@ -787,6 +787,25 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(rInput.invalidation_reason).toBe('changed_inputs');
       expect(rInput.dispatched).toBe(true);
 
+      // A release branch also runs the macOS cell, so the same tree's run from another branch is never reused.
+      const onBranch = async (ref: string) => {
+        const state = makePositiveRustState();
+        state.refs[ref] = PR_12200_SHA;
+        return decideAndDispatch(makeDeps(state), {
+          repo: REPO,
+          workflow: 'rust-engine.yml',
+          ref,
+          expectedSha: PR_12200_SHA,
+          expectedBase: MASTER_SHA,
+          mode: 'execute',
+          leaseStore: store,
+          dispatchVisibilityWaitMs: 0,
+          nowMs: Date.parse('2026-12-17T22:47:35Z'),
+        });
+      };
+      expect((await onBranch('feature/same-tree')).decision).toBe('reuse');
+      expect(await onBranch('release/0.60.900.0')).toMatchObject({ decision: 'rerun', invalidation_reason: 'changed_inputs', dispatched: true });
+
       // 6c. Candidate artifact records sizing_experiment
       const stateSizing = makePositiveRustState();
       stateSizing.artifactsByRun[`${RUN_RUST_SHADOW}:rust-engine-tree`] = {
