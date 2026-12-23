@@ -188,6 +188,24 @@ describe('gbrain/credentials', () => {
     });
   });
 
+  test('a link on the way counts only where nobody else can change it', async () => {
+    const { m, file, policy } = await ready(), keys = dirname(file), shared = join(m.home, 'shared'), own = join(m.home, 'own');
+    for (const folder of [shared, own]) mkdirSync(folder);
+    symlinkSync(keys, join(shared, 'link')); symlinkSync(keys, join(own, 'link')); symlinkSync('../shared/link/', join(own, 'around')); symlinkSync(shared, join(own, 'up')); symlinkSync('up/../keys', join(own, 'back'));
+    for (const [mode, open] of [[0o755, false], [0o777, true], [0o1777, true]] as const) {
+      chmodSync(shared, mode);
+      for (const [way, through] of [['shared/link', true], ['own/link', false], ['own/around', true], ['own/up/link', true], ['own//up//link/', true], ['own/back', true]] as const) {
+        const path = `${m.home}/${way}/one`, name = `${way.replaceAll(/\W+/g, '-')}-${mode.toString(8)}${through}`.replace(/-+$/, ''), refused = open && through;
+        const stored = await put(m, name, VALUE, ['--source', path]);
+        expect([way, mode, stored.json.reason]).toEqual([way, mode, refused ? 'unsafe_permissions' : undefined]);
+        if (!refused) { write(policy, GRANT(name, path)); expect((await sdk(m, 'list')).map((item: any) => item.state)).toEqual(['ready']); }
+      }
+    }
+    // Stored while the way was safe. Another user could point the link somewhere else from now on.
+    write(policy, GRANT('shared-link-755true', join(shared, 'link', 'one')));
+    expect([(await sdk(m, 'list'))[0].state, (await sdk(m, 'reference', 'shared-link-755true')).code, (await m.run(['doctor'])).json.findings.find((item: any) => item.id === 'shared-link-755true')?.fix.includes(`The one to look at is ${shared},`)]).toEqual(['invalid', 'credential_not_ready', true]);
+  }, 60_000);
+
   // The access time moves when a file is read, so an unmoved one shows that it wasn't.
   test('a file that breaks a rule is granted and invalid, and is never opened', async () => {
     const { m, file, policy } = await ready();

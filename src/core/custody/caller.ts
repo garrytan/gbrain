@@ -2,7 +2,7 @@
 import { STDIO_MEMBER_KEY, stdioMemberIdentity } from '../access/caller.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { AuthInfo } from '../ops/contract.ts';
-import { currentCallerAccess, OWNER_MEMBER_KEY } from '../search/private-visibility.ts';
+import { currentCallerAccess, OWNER_MEMBER_KEY, readServesPolicy } from '../search/private-visibility.ts';
 import type { Caller } from './access.ts';
 
 export interface Connection {
@@ -20,9 +20,12 @@ async function isOwner(engine: BrainEngine, member: string): Promise<boolean> {
   return (await engine.getConfig(OWNER_MEMBER_KEY))?.trim() === member;
 }
 
+/** A connection that is bound to nobody is the owner's only as long as the brain serves one person. */
+const servesOne = async (engine: BrainEngine): Promise<boolean> => !(await readServesPolicy(engine)).several;
+
 async function stdioAllowed(engine: BrainEngine, registered: string | undefined): Promise<boolean> {
   const member = registered ?? (await engine.getConfig(STDIO_MEMBER_KEY))?.trim();
-  if (!member) return registered === undefined;
+  if (!member) return registered === undefined && await servesOne(engine);
   return await isOwner(engine, member) && (await stdioMemberIdentity(engine, member)).includes(`member:${member}`);
 }
 
@@ -38,5 +41,5 @@ export async function mcpCaller(engine: BrainEngine, { auth, transport, remote, 
   }
   const principal = auth?.principal, member = auth?.member;
   if (!principal) return { principal: 'mcp-unidentified', allowed: false };
-  return { principal: `mcp:${principal.kind}:${principal.id}`, allowed: member !== undefined && await allowed(async () => member === null || await isOwner(engine, member.id)) };
+  return { principal: `mcp:${principal.kind}:${principal.id}`, allowed: member !== undefined && await allowed(() => member === null ? servesOne(engine) : isOwner(engine, member!.id)) };
 }

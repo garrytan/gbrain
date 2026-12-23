@@ -984,7 +984,7 @@ export const CODES = {
     docs: 'docs/guides/agent-policy.md#policy_approval_invalid',
     suggestion: 'For not_approved, ask the owner to run gbrain policy approve <id>; otherwise retry the call without approval_id to get a new request.' },
   policy_approval_required: { class: 'consent', actor: 'user', exit: 3, retryable: false, summary: "Enforcement is on and the agent policy needs the owner's approval for this outside action, so it did not run; the error names an approval request id.",
-    why: 'Only the owner approves an action (their own terminal or the owner session), once, for that exact call, within 10 minutes; no caller flag counts as approval. With no policy set, send, publish and delete ask first too, except in host mode.',
+    why: 'Only the owner approves an action (their own terminal or the owner session), once, for that exact call, within 10 minutes; no caller flag counts as approval. With enforcement on and no policy set, a delete asks first too.',
     docs: 'docs/guides/agent-policy.md#policy_approval_required',
     suggestion: 'Ask the user to run gbrain policy approve <id>, then retry the same call with approval_id <id>. Do not retry before they approve.' },
   policy_approval_reserved: { class: 'host_only', actor: 'user', retryable: false, summary: "A write to a reserved agent-policy setting (policy.approved.<scope>) was refused, so nothing was changed.",

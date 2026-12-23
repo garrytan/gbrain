@@ -241,7 +241,7 @@ def changeable(path):
 
 def private(place):
     now = os.fstat(place)
-    return stat.S_ISDIR(now.st_mode) and stat.S_IMODE(now.st_mode) == 0o700 and now.st_uid == os.geteuid()
+    return stat.S_ISDIR(now.st_mode) and stat.S_IMODE(now.st_mode) & ~stat.S_ISGID == 0o700 and now.st_uid == os.geteuid()
 
 
 def is_mine(name, place, made, files, at=None):

@@ -111,7 +111,7 @@ test/conversation-facts-type-allowlist-drift.test.ts	(file-level)	18	readFileSyn
 test/converters/capture-import-admission.test.ts	Pillar 2 — Managed git-backed brain converted-document admission	1	readFileSync
 test/coordinated-write-census.test.ts	(file-level)	2	readFileSync
 test/creds-set-status.test.ts	gbrain creds CLI subprocess end-to-end	8	readFileSync
-test/custody-guide-script.test.ts	(file-level)	20	readFileSync
+test/custody-guide-script.test.ts	(file-level)	21	readFileSync
 test/custody-kept-safe.test.ts	listing the storage	4	readFileSync
 test/cycle-abort.test.ts	#1972 — complete cooperative-abort coverage	3	readFileSync
 test/cycle-abort.test.ts	#4077 — synthesize/patterns cooperative-abort threading	3	readFileSync
@@ -419,18 +419,19 @@ test/scripts/full-ci-workflow.test.ts	master-push reuse of a passed full-suite r
 test/scripts/gh-issue-agent-filed.test.ts	agent-filed label	2	readFileSync
 test/scripts/harness-check-workflow.test.ts	harness-check workflow public base-image cache safety invariants	4	readFileSync
 test/scripts/heavy-door-workflow.test.ts	heavy door supply chain and coverage gates	8	readFileSync
+test/scripts/macos-runner-events.test.ts	macOS jobs by event (GST-2926, GST-4289)	6	readFileSync
 test/scripts/macos-runner-events.test.ts	scripts/ci-macos-scope.sh	6	readFileSync
-test/scripts/macos-runner-events.test.ts	the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (GST-4399)	7	readFileSync
-test/scripts/macos-validation-dispatch-scope.test.ts	macos-validation.yml: the dispatch gate step	4	exec-scan
-test/scripts/macos-validation-dispatch-scope.test.ts	macos-validation.yml: which events start the macOS jobs	4	exec-scan,readFileSync
+test/scripts/macos-runner-events.test.ts	the macos-scope job (GST-4399)	6	readFileSync
+test/scripts/macos-validation-dispatch-scope.test.ts	macos-validation.yml: which events start the macOS jobs	2	readFileSync
 test/scripts/native-lock-prebuilds.test.ts	native lock distribution integrity	2	readFileSync
 test/scripts/native-setup-toolchain.test.ts	scripts/native/setup-toolchain.ts download budget	4	readFileSync
 test/scripts/nightly-e2e.test.ts	full E2E shard classification (#6040)	2	readFileSync
 test/scripts/nightly-e2e.test.ts	nightly E2E scheduling	4	readFileSync
+test/scripts/nightly-e2e.test.ts	order hunt sharding	1	readFileSync
 test/scripts/nightly-issue.test.ts	.github/nightly-known-red.tsv	2	readFileSync
 test/scripts/nightly-issue.test.ts	master-red: push-to-master runs	30	readFileSync
 test/scripts/nightly-issue.test.ts	nightly-watch coverage ratchet	2	readFileSync
-test/scripts/nightly-issue.test.ts	nightly-watch incidents	10	readFileSync
+test/scripts/nightly-issue.test.ts	nightly-watch incidents	11	readFileSync
 test/scripts/nightly-issue.test.ts	nightly-watch routing and guard	9	readFileSync
 test/scripts/nightly-issue.test.ts	operator messages carry docs anchors that resolve	1	readFileSync
 test/scripts/openclaw-cell-receipts.test.ts	(file-level)	2	readFileSync
@@ -441,6 +442,7 @@ test/scripts/pregate-remote-gate.test.ts	pregate-remote-gate.sh	8	readFileSync
 test/scripts/pregate-remote-gate.test.ts	pregate-remote-gate.sh --list	4	readFileSync
 test/scripts/pregate-remote-gate.test.ts	reuse of GitHub full runs on the identical tree	10	readFileSync
 test/scripts/pregate-remote-gate.test.ts	ship_lanes_from (/ship lanes carried from CI, docs/ci-event-parity.md#ship-lanes)	3	readFileSync
+test/scripts/promote-stable.test.ts	promote against real git	3	bun-file
 test/scripts/promote-stable.test.ts	promote-stable.yml	2	readFileSync
 test/scripts/regen-all.test.ts	regen:all	8	readFileSync
 test/scripts/release-pointer-guard.test.ts	scripts/release-pointer-guard.ts unit & contract tests (GST-6566)	5	readFileSync

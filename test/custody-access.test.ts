@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { __trustFoldersAboveForTest } from '../src/core/custody/native.ts';
-import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { addMember, bindCredential, disableMember } from '../src/core/access/members.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { operations } from '../src/core/operations.ts';
@@ -177,20 +177,24 @@ for (const kind of backends) describe(kind, () => {
     await addMember(engine, 'alice-example'); await addMember(engine, 'bob-example');
     await engine.setConfig('access.owner_member', 'alice-example');
     const owner = await token(`${kind}-owner`, OPS), member = await token(`${kind}-member`, OPS), unbound = await token(`${kind}-unbound`, OPS), clientOfMember = await client(`${kind}-member`, OPS);
+    const agent = await token(`${kind}-agent`, OPS), unscoped = await token(`${kind}-unscoped`, OPS), gateway = await token(`${kind}-gateway`, OPS);
     await bindCredential(engine, { kind: 'token', id: owner.id }, { member: 'alice-example' });
     await bindCredential(engine, { kind: 'token', id: member.id }, { member: 'bob-example' });
     await bindCredential(engine, { kind: 'client', id: clientOfMember.id }, { member: 'bob-example' });
-    policy(...[owner, member, unbound, clientOfMember].map(who => grant(who.principal, [{ id: 'ready' }])), grant('mcp-stdio', [{ id: 'ready' }]));
+    await bindCredential(engine, { kind: 'token', id: agent.id }, { mayActFor: ['member:alice-example', 'member:bob-example'] });
+    await bindCredential(engine, { kind: 'token', id: unscoped.id }, { readsUnscoped: true });
+    await bindCredential(engine, { kind: 'token', id: gateway.id }, { attestActor: 'qm' });
+    policy(...[owner, member, unbound, agent, unscoped, gateway, clientOfMember].map(who => grant(who.principal, [{ id: 'ready' }])), grant('mcp-stdio', [{ id: 'ready' }]));
     const sees = async (base: string, who: { token: string }) => [(await listed(base, who.token)).includes('credentials_list'), bodyOf(await callTool(base, who.token, 'credentials_list')).credentials.length];
     for (const base of servers()) {
       expect(await sees(base, owner)).toEqual([true, 1]);
-      expect(await sees(base, unbound)).toEqual([true, 1]);
+      for (const who of [unbound, agent, unscoped, gateway]) expect(await sees(base, who)).toEqual([false, 0]);
       expect(await sees(base, member)).toEqual([false, 0]);
     }
     expect(await sees(oauth.base, clientOfMember)).toEqual([false, 0]);
 
     const localSees = async (stdioMember?: string) => [(await listedLocally(stdioMember)).includes('credentials_list'), bodyOf(await local('credentials_list', {}, stdioMember === undefined ? {} : { stdioMember })).credentials.length];
-    expect(await localSees()).toEqual([true, 1]);
+    expect(await localSees()).toEqual([false, 0]);
     expect(await localSees('alice-example')).toEqual([true, 1]);
     expect(await localSees('bob-example')).toEqual([false, 0]);
     expect(await localSees('')).toEqual([false, 0]);
@@ -201,13 +205,20 @@ for (const kind of backends) describe(kind, () => {
     }
     await engine.unsetConfig('mcp.stdio_member');
 
+    // A brain that serves one person is that person's, also over a connection that names nobody.
+    await engine.setConfig('access.serves', 'one');
+    for (const base of servers()) expect(await sees(base, unbound)).toEqual([true, 1]);
+    expect([await localSees(), bodyOf(await call('credentials_list')).credentials.length]).toEqual([[true, 1], 1]);
+    await engine.unsetConfig('access.serves');
+    expect(await localSees()).toEqual([false, 0]);
+
     // When gbrain can't look the binding up, the caller counts as restricted.
     const real = engine.getConfig.bind(engine);
     engine.getConfig = async key => { if (key === 'mcp.stdio_member' || key === 'access.owner_member') throw new Error('stub'); return real(key); };
     try {
       expect(await localSees()).toEqual([false, 0]);
       expect(bodyOf(await local('credentials_list', {}, { transport: 'http', auth: { token: '', clientId: 'x', scopes: ['read'], allowedOperations: OPS, principal: { kind: 'legacy_token', id: owner.id }, member: { id: 'alice-example', groups: [] } } }))).toEqual({ credentials: [] });
-    } finally { engine.getConfig = real; await engine.unsetConfig('access.owner_member'); }
+    } finally { engine.getConfig = real; await engine.unsetConfig('access.owner_member'); await disableMember(engine, 'bob-example'); }
   }, 120_000);
 
   test('a request that nobody can be held to is denied', async () => {

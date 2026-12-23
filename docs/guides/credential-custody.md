@@ -173,7 +173,8 @@ it does today.
    ```
 
    The two have to hold the same bytes. gbrain never changes that file. It has to be private (0600), belong to you, be no link,
-   and be outside gbrain's folders and your brain folders. A credential that you stored without `--source` gets one only when you
+   and be outside gbrain's folders and your brain folders. No other user may be able to write to a folder on the way to it,
+   also behind a link. A credential that you stored without `--source` gets one only when you
    store it again under another name.
 
 2. **Print the grant,** then paste it into `~/.gbrain/custody-policy.yaml`. No gbrain command writes that file:
@@ -233,7 +234,9 @@ gbrain auth rescope --client <client_id> --operations <every operation it has>,c
 
 The agent then sees `credentials_list` and `credentials_status`. They answer with names, types and `ready` or `unavailable`, for
 what the policy grants to that token, and nothing about anything else. A token of a brain member other than the owner is always
-refused.
+refused. **On a brain that serves several people, bind the agent to yourself first:** `gbrain auth rescope --token <name> --member <you>`
+for a token, and `gbrain setup claude-code --stdio-member <you>` (or `codex`) for an agent on this machine. A connection that is bound
+to nobody, or that acts for several people, gets nothing there, whatever the policy says.
 
 ### From your own program
 
@@ -442,8 +445,8 @@ checked it yourself. A key with a passphrase has no fingerprint that gbrain can 
 **Each version is accepted by itself.** The first one you accept is the one in use. Another version of the same name joins the
 older ones when you accept it with `--version <version_id>`, and stays inactive until then.
 
-**When you restored two backups of different ages before accepting anything,** `gbrain custody get <name>` refuses, because
-gbrain can't tell which version was in use. It lists them with their dates. `get <name> --version <version_id>` gets the one you want.
+**When restored backups hold different versions and gbrain can't tell which one was in use,** `gbrain custody get <name>` refuses.
+It lists them with their dates. `get <name> --version <version_id>` gets the one you want.
 
 **When a backup lacks something, gbrain says what,** restores the rest and exits 1. Look for the missing ones in another
 backup.
@@ -575,7 +578,7 @@ shasum -a 256 open-custody-backup.py
 ```
 
 The script that belongs to this guide has the SHA-256
-`9f5b93f8047d7ff5d82901d6b3d8110947d802f3a2ee7c382db6ab46850a70ba`. **Save the script and this page with
+`3b7d26df530573fe25992af19d4ab9115ea5f9971be394f6aeb0b55f7823e5c8`. **Save the script and this page with
 your recovery key,** so you never depend on a download.
 
 **3. Run it.** Name the backup, a file with the recovery key, a folder that doesn't exist yet, and the SHA-256 that you saved

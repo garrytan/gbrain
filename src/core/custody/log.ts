@@ -20,7 +20,7 @@ export function writeTrace(error: unknown): string | null {
     const word = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(value) ? value : 'unknown';
     const frames = (stack ?? '').split('\n').filter(line => /^\s+at [\w.<> ]*\(?[^\s'"]+:\d+:\d+\)?$/.test(line));
     const folder = gbrainPath('creds', 'logs');
-    mkdirPrivate(folder);
+    mkdirPrivate(folder, gbrainPath('creds'));
     const path = join(folder, `custody-internal-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(4).toString('hex')}.log`);
     writeNewPrivateFile(path, Buffer.from([`gbrain custody internal error`, `kind: ${word(name)}`, `code: ${word(code)}`, `step: ${word(syscall)}`, ...frames, ''].join('\n'), 'utf8'));
     return path;

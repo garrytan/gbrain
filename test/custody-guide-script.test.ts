@@ -493,6 +493,12 @@ describe.skipIf(!AGE && !REQUIRED)('a folder on the way that another user could 
     expect([done.out.includes(done.ok ? 'can\'t tell whether another user' : 'another user of this computer can change'), done.out.includes('directly in /tmp')]).toEqual([true, true]);
   }, 60_000);
 
+  test('works in a folder that hands its group on to new folders', async () => {
+    const { mine, run } = await ready(), folder = join(mine, 'opened');
+    chmodSync(mine, 0o2700);
+    expect([run(folder), readdirSync(folder), statSync(folder).mode & 0o777]).toMatchObject([{ ok: true }, ['deploy'], 0o700]);
+  }, 60_000);
+
   test('what the script cannot find out gives a line and does not stop it', async () => {
     const { m, mine, run } = await ready(), folder = join(mine, 'opened');
     const real = readFileSync(SCRIPT, 'utf8'), at = join(m.root, 'blind.py'), blind = real.replace('def changeable(path):', 'def changeable(path):\n    raise OSError');
