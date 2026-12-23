@@ -11,6 +11,7 @@
  * test/pages-move.test.ts compares the three lists with the tables of the live schema, so a new table has to be placed.
  */
 import type { BrainEngine } from '../engine.ts';
+import { resealPageOriginals } from '../secret-store/store.ts';
 
 export interface MoveKeys { from: string; to: string; from_incarnation: string; to_incarnation: string; slug: string; page_id: number }
 type Exec = Pick<BrainEngine, 'executeRaw'>;
@@ -150,7 +151,7 @@ export async function rehomeRows(tx: BrainEngine, keys: MoveKeys): Promise<{ fac
   }
   await run('UPDATE open_loops t SET counterparty_source_id = :to WHERE t.counterparty_source_id = :from AND t.counterparty_slug = :slug');
   // A sealed original goes along when only this page refers to it; the plan refuses a page that shares one (sharedSecret).
-  await run(`UPDATE secret_store s SET source_id = :to WHERE s.source_id = :from AND EXISTS (SELECT 1 FROM secret_store_occurrence o WHERE o.entry_id = s.id AND o.page_id = :page_id)`);
+  await resealPageOriginals(tx, keys.page_id, keys.to);
   return { facts };
 }
 

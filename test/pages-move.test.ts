@@ -18,9 +18,11 @@ import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { movedTables, STAYS } from '../src/core/persistence/page-move-rows.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { recordOccurrence, reveal, seal } from '../src/core/secret-store/store.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { createSegmentedPage } from './helpers/segmented-page.ts';
 import { callWithToken, mintMemberToken } from './helpers/token-caller.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 
@@ -283,6 +285,53 @@ for (const backend of testBackends()) describe(`[${backend}] gbrain pages move`,
     for (const source of SOURCES) await settleManagedGitEffects(engine, source);
     expect([existsSync(join(root, 'notes/waiting.md')), atHead(root, 'notes/waiting.md')]).toEqual([false, null]);
     expect(await where(engine, 'notes/waiting')).toMatchObject([{ source_id: 'private' }]);
+  }), 240_000);
+
+  test('a hidden key stays readable after the move and after moving back, and a page whose key can\'t come along is refused', () => twoSources(databaseUrl, async ({ engine, put }) => {
+    for (const slug of ['notes/keyed', 'notes/shares-one', 'notes/shares-two']) await put('default', slug, page(slug, `Text of ${slug}.`, PRIVATE));
+    await settleManagedGitEffects(engine);
+    const hide = async (value: string, ...slugs: string[]) => {
+      const { id } = await seal(engine, { sourceId: 'default', rule: 'example', value });
+      for (const slug of slugs) await recordOccurrence(engine, { entryId: id, sourceId: 'default', pageId: (await where(engine, slug))[0]!.id, slug, field: 'compiled_truth', origin: 'repair' });
+      return id;
+    };
+    const id = await hide('made-up-original', 'notes/keyed');
+    await hide('another-made-up-original', 'notes/shares-one', 'notes/shares-two');
+    const read = async () => { const { source_id, value, occurrences } = await reveal(engine, id, 'test'); return [source_id, value, occurrences.map(place => `${place.source_id}:${place.slug}`)]; };
+    expect(await read()).toEqual(['default', 'made-up-original', ['default:notes/keyed']]);
+    await move(engine, ['notes/keyed'], 'default', 'private');
+    expect(await read()).toEqual(['private', 'made-up-original', ['private:notes/keyed']]);
+    await move(engine, ['notes/keyed'], 'private', 'default');
+    expect(await read()).toEqual(['default', 'made-up-original', ['default:notes/keyed']]);
+    const refused = async (slug: string) => (await cli(engine, slug, '--from', 'default', '--to', 'private')).doc.blocked.map((entry: any) => entry.code);
+    expect(await refused('notes/shares-one')).toEqual(['shared_secret']);
+    const [{ key_id: key }] = await engine.executeRaw<{ key_id: string }>('SELECT key_id FROM secret_store WHERE id=$1', [id]) as [{ key_id: string }];
+    await engine.executeRaw("UPDATE secret_store SET key_id='0000000000000000' WHERE id=$1", [id]);
+    expect(await refused('notes/keyed')).toEqual(['secret_store_key_missing']);
+    await engine.executeRaw('UPDATE secret_store SET key_id=$2 WHERE id=$1', [id, key]);
+    expect(await read()).toEqual(['default', 'made-up-original', ['default:notes/keyed']]);
+  }), 240_000);
+
+  test('most pages of a source can move at once, and a page over 1 MiB, a connector\'s source and a brain without managed writes are refused', () => twoSources(databaseUrl, async ({ engine, root, other, put }) => {
+    const slugs = Array.from({ length: 12 }, (_, i) => `notes/many-${i}`);
+    for (const slug of [...slugs, 'notes/stays']) await put('default', slug, page(slug, `Text of ${slug}.`, PRIVATE));
+    await settleManagedGitEffects(engine);
+    await move(engine, slugs, 'default', 'private');
+    await sync(engine);
+    const homes = async () => Object.fromEntries((await engine.executeRaw<{ slug: string; source_id: string }>("SELECT slug, source_id FROM pages WHERE slug LIKE 'notes/%' AND deleted_at IS NULL ORDER BY slug")).map(row => [row.slug, row.source_id]));
+    const moved = { ...Object.fromEntries(slugs.map(slug => [slug, 'private'])), 'notes/stays': 'default' };
+    expect(await homes()).toEqual(moved);
+    expect([slugs.every(slug => atHead(other, `${slug}.md`) !== null), slugs.some(slug => atHead(root, `${slug}.md`) !== null)]).toEqual([true, false]);
+
+    await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => createSegmentedPage(tx, { slug: 'notes/large', sourceId: 'default', truth: 'A long line.\n' }), TEST_WRITE_ATTRIBUTION));
+    const preview = (slug: string) => cli(engine, slug, '--from', 'default', '--to', 'private');
+    expect((await preview('notes/large')).doc.blocked).toMatchObject([{ code: 'page_too_large' }]);
+    await engine.updateSourceConfig('private', { kind: 'google' });
+    expect(await preview('notes/stays')).toMatchObject({ doc: { error: 'invalid_params' }, verdict: 2 });
+    await engine.updateSourceConfig('private', { kind: null });
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false');
+    expect(await preview('notes/stays')).toMatchObject({ doc: { error: 'writer_not_initialized' }, verdict: 1 });
+    expect(await homes()).toMatchObject(moved);
   }), 240_000);
 
   test('every table that names a source and a page is placed', () => twoSources(databaseUrl, async ({ engine }) => {

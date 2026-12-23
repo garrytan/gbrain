@@ -35,6 +35,7 @@ import type { PageSnapshot } from '../page-state/types.ts';
 import { carryPrivate, markPagePrivate } from '../repair/origin-carry.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
 import { isNeverFiledDerivedPage } from '../storage-config.ts';
+import { pageOriginalsReadable } from '../secret-store/store.ts';
 import { resolveSlugForPath } from '../sync.ts';
 import { scannerSlugRootMode, scannerSourcePath } from '../write-through.ts';
 import { publicationAttribution } from './attribution.ts';
@@ -149,6 +150,7 @@ async function planPage(engine: BrainEngine, from: MoveSource, to: MoveSource, s
   const leftovers = await targetLeftovers(engine, keys);
   if (leftovers.length) return block(slug, 'target_leftovers', `${to.id} still holds ${leftovers.join(' and ')} under this name, from a page that is gone.`, `Rename the page before moving it, or clear them: gbrain doctor --json`);
   if (await sharedSecret(engine, keys)) return block(slug, 'shared_secret', 'The page holds a hidden key that another page or commit holds too.', 'Take the key out of the page first.');
+  if (!await pageOriginalsReadable(engine, pageId)) return block(slug, 'secret_store_key_missing', 'The page holds a hidden key, and the store key that hid it is not on this host, so it can\'t be taken along.', 'Import that store key first: gbrain secrets key status lists the ones this host has.');
 
   const drift = await liveFileDrift(engine, from.id, slug, snapshot);
   if (drift.still_present === true) return block(slug, 'file_differs', 'The page\'s file was changed by hand and the change isn\'t imported yet.', `gbrain sync --source ${from.id}`);
