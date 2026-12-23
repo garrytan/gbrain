@@ -12,16 +12,19 @@ import { createGBrainContextEngine } from '../../src/core/context-engine.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withLocalScope } from '../../src/core/engine-scope.ts';
 import { mutateClientLifecycle } from '../../src/core/grants/lifecycle.ts';
+import { readLibraryAccessDigests } from '../../src/core/engine-sql/libraries.ts';
+import { accessStampHolds, libraryAccessStamp } from '../../src/core/libraries/access-stamp.ts';
+import { resolveLibraryCaller } from '../../src/core/libraries/grants.ts';
 import { fenceLibraryExcerpt } from '../../src/core/libraries/envelope.ts';
 import { readHostLibrarySlugs } from '../../src/core/libraries/host-access.ts';
-import { readOverConnection } from '../../src/core/libraries/envelope-markers.ts';
+import { connectionQuotesInText, readOverConnection } from '../../src/core/libraries/envelope-markers.ts';
 import { LIBRARY_TEXT_REMOVED } from '../../src/core/libraries/prompt-scrub.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 import { hashToken } from '../../src/core/utils.ts';
 import { createLibraryPromptGate, readLibrarySlugsForHost } from '../../src/libraries/openclaw-library-gate.ts';
-import { attachLibraryHost, disconnectLibraryHost, grantLibraryHost, indexLibraryHost, revokeLibraryHost } from '../../src/libraries/runtime.ts';
+import { attachLibraryHost, disconnectLibraryHost, grantLibraryHost, indexLibraryHost, reopenCitationHost, revokeLibraryHost, searchLibrariesHost } from '../../src/libraries/runtime.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { bindResolveIpcForServe } from '../../src/mcp/resolve-ipc-binding.ts';
 import { writeSyntheticNewspaperCorpus } from '../fixtures/libraries/synthetic-builders.ts';
@@ -167,13 +170,85 @@ for (const backend of testBackends()) {
       }
     }, 240_000);
 
-    test('text read over a token is removed when that access ends after the read and before the first check', async () => {
-      const archive = mkdtempSync(join(tmpdir(), 'gb-gap-news-'));
+    /** A searchable archive that needs a grant; returns its folder. */
+    const attachArchive = async (slug: string): Promise<string> => {
+      const archive = mkdtempSync(join(tmpdir(), `gb-${slug}-`));
       writeSyntheticNewspaperCorpus(archive);
       const manifest = join(archive, 'library.manifest.json');
-      writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, 'utf8')), library_slug: 'gap-news' }));
-      await attachLibraryHost(engine, { librarySlug: 'gap-news', title: 'Gap news', adapterId: 'newspaper-ocr-v1', backend: 'local', bucketUri: archive, visibilityScope: 'grant_only', configuredBackupBucket: null, gbrainHome: home });
-      await indexLibraryHost(engine, { librarySlug: 'gap-news', gbrainHome: home });
+      writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, 'utf8')), library_slug: slug }));
+      await attachLibraryHost(engine, { librarySlug: slug, title: slug, adapterId: 'newspaper-ocr-v1', backend: 'local', bucketUri: archive, visibilityScope: 'grant_only', configuredBackupBucket: null, gbrainHome: home });
+      await indexLibraryHost(engine, { librarySlug: slug, gbrainHome: home });
+      return archive;
+    };
+    /** One question whose answer came over a connection, `ago` milliseconds back. */
+    const readOver = (slug: string, word: string, text: string, ago: number): Msg[] => consulted(slug, word, Date.now() - T0 - ago)
+      .map((m) => (m.role === 'toolResult' ? { ...m, content: [{ type: 'text', text }] } : m));
+    const holdsWord = async (sid: string, list: Msg[], word: string) => {
+      const out = JSON.stringify(await assemble(sid, list));
+      const seen = [`Report of ${word}-tents.`, `People slept in ${word}-tents.`].map((part) => out.includes(part));
+      expect(out).toContain(`What happened with the ${word} camps?`);
+      expect(seen[0]).toBe(seen[1]!);
+      return seen[0]!;
+    };
+
+    test('every later read over a connection is checked too, also when the session already has a record', async () => {
+      await attach('later-news', 'grant_only');
+      const grants = ['member:owner-example', 'client:first-room', 'client:second-room'];
+      const stamped = async (word: string) => readOverConnection(excerpt('later-news', `Report of ${word}-tents.`), libraryAccessStamp(await readLibraryAccessDigests(engine), 'later-news'));
+      const clean = async () => { for (const table of ['library_grants', 'access_members', 'oauth_tokens', 'oauth_clients']) await engine.executeRaw(`DELETE FROM ${table}`); };
+      try {
+        await engine.setConfig('access.owner_member', 'owner-example');
+        await engine.setConfig('mcp.stdio_member', 'owner-example');
+        for (const lose of ['before its first check', 'after its first check'] as const) {
+          await clean();
+          await engine.executeRaw("INSERT INTO access_members (id) VALUES ('owner-example')");
+          await engine.executeRaw("INSERT INTO oauth_clients (client_id, client_name) VALUES ('first-room', 'First room'), ('second-room', 'Second room')");
+          await engine.executeRaw("INSERT INTO oauth_tokens (token_hash, token_type, client_id, scopes, expires_at) VALUES ('h1', 'access', 'first-room', ARRAY['read']::text[], extract(epoch FROM now())::bigint + 3600)");
+          for (const grant of grants.slice(0, 2)) await grantLibraryHost(engine, 'later-news', grant);
+          const sid = nextSession();
+          const first = readOver('later-news', 'canvas', await stamped('canvas'), 60_000);
+          expect(await holdsWord(sid, first, 'canvas')).toBe(true);
+
+          // An hour-long access token runs out while its client keeps access, and someone else gains access.
+          await engine.executeRaw('DELETE FROM oauth_tokens');
+          await grantLibraryHost(engine, 'later-news', grants[2]!);
+          expect(await holdsWord(sid, first, 'canvas')).toBe(true);
+
+          const both = [...first, ...readOver('later-news', 'striped', await stamped('striped'), 1_000)];
+          if (lose === 'after its first check') expect([await holdsWord(sid, both, 'canvas'), await holdsWord(sid, both, 'striped')]).toEqual([true, true]);
+          await revokeLibraryHost(engine, 'later-news', grants[2]!);
+          expect([lose, await holdsWord(sid, both, 'striped')]).toEqual([lose, false]);
+        }
+      } finally {
+        await clean();
+      }
+    }, 240_000);
+
+    test('a citation is stamped with the access it was handed out on, not with a later check that failed', async () => {
+      const archive = await attachArchive('late-news');
+      try {
+        await engine.executeRaw("INSERT INTO access_members (id) VALUES ('alice-example')");
+        await grantLibraryHost(engine, 'late-news', 'member:alice-example');
+        const caller = resolveLibraryCaller({ remote: true, transport: 'http', explicitPrincipals: ['member:alice-example'] } as never);
+        const found = await searchLibrariesHost(engine, { query: 'relief committees', caller, gbrainHome: home, explicitScope: true });
+        let checks = 0;
+        const cited = await reopenCitationHost(engine, {
+          citationId: found.items[0]!.citation_id, caller, gbrainHome: home,
+          onBeforeDeliveryCheck: async () => { if (++checks === 2) await revokeLibraryHost(engine, 'late-news', 'member:alice-example'); },
+        });
+        expect(checks).toBe(2);
+        const stamp = connectionQuotesInText(cited.excerpt)[0]!.stamp!;
+        expect(accessStampHolds(stamp, await readLibraryAccessDigests(engine), 'late-news')).toBe(false);
+        await engine.executeRaw('UPDATE library_grants SET revoked_at = NULL');
+        expect(accessStampHolds(stamp, await readLibraryAccessDigests(engine), 'late-news')).toBe(true);
+      } finally {
+        for (const table of ['library_grants', 'access_members']) await engine.executeRaw(`DELETE FROM ${table}`);
+        rmSync(archive, { recursive: true, force: true });
+      }
+    }, 240_000);
+
+    test('text read over a token is removed when that access ends after the read and before the first check', async () => {
+      const archive = await attachArchive('gap-news');
       const tables = ['library_grants', 'access_tokens', 'access_group_members', 'access_members'];
       const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
       const ends: Array<[string, () => Promise<unknown>]> = [

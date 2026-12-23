@@ -5,13 +5,13 @@
  * never blocked. Node-loadable (no bun:* imports): it ships in the OpenClaw plugin.
  */
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gbrainPath, loadConfig } from '../core/config.ts';
 import { getDirectPostgresEngine, isPostgres } from '../core/context/reflex.ts';
 import { hookResolveSocketForConfig, IPC_UNAVAILABLE, readIpcSecretForConfig, requestContextPack } from '../core/context/resolve-ipc.ts';
 import { readLibraryAccessDigests } from '../core/engine-sql/libraries.ts';
-import { accessStampHolds } from '../core/libraries/access-stamp.ts';
+import { accessStampHolds, isAccessStamp } from '../core/libraries/access-stamp.ts';
 import { readHostLibrarySlugsWithoutServe } from '../core/libraries/host-access.ts';
 import { isSummaryRole, libraryUseInMessages, removeRevokedLibraryText, type ScrubMessage, withoutNamedArguments, writtenAt } from '../core/libraries/prompt-scrub.ts';
 
@@ -96,19 +96,23 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
     }
   };
   /**
-   * Whether everything that let someone read this library when the session first read it over a connection is still
-   * there. Which token or person that was isn't known, so any loss counts. Only the first call that sees the text records
-   * what it finds, and only if access is still what it was when each excerpt was read; without that record the answer is
-   * no, because what was allowed then can't be told.
+   * Whether everything that let someone read this library at each of the session's reads over a connection is still
+   * there. Which token or person that was isn't known, so any loss counts. The first call that sees a read records what
+   * it finds, and only if access is still what it was at that read (its stamp). Without a record of the library's first
+   * read the answer is no, because what was allowed then can't be told.
    */
-  const accessKept = (sessionId: string | null, slug: string, access: Readonly<Record<string, readonly string[]>>, firstSeen: () => boolean): boolean => {
-    if (sessionId === null) return firstSeen();
-    const live = new Set([...access[''] ?? [], ...access[slug] ?? []]);
+  const accessKept = (sessionId: string | null, slug: string, access: Readonly<Record<string, readonly string[]>>, stamps: readonly string[], firstSeen: () => boolean): boolean => {
+    const holds = (stamp: string) => accessStampHolds(stamp, access, slug);
+    if (sessionId === null) return firstSeen() && stamps.every(holds);
+    const live = [...new Set([...access[''] ?? [], ...access[slug] ?? []])];
     try {
       const file = join(sessionDir(sessionId), `${slug}.access`);
-      if (statSync(file, { throwIfNoEntry: false })) return readFileSync(file, 'utf8').split(' ').every((digest) => live.has(digest));
-      if (!firstSeen()) return false;
-      writeFileSync(file, [...live].join(' '), { mode: 0o600, flag: 'wx' });
+      const saved = statSync(file, { throwIfNoEntry: false }) ? readFileSync(file, 'utf8').split(' ') : null;
+      if (saved ? !saved.every((entry) => isAccessStamp(entry) || live.includes(entry)) : !firstSeen()) return false;
+      const unchecked = stamps.filter((stamp) => !saved?.includes(stamp));
+      if (!unchecked.every(holds)) return false;
+      if (!saved) writeFileSync(file, [...live, ...unchecked].join(' '), { mode: 0o600, flag: 'wx' });
+      else if (unchecked.length > 0) appendFileSync(file, ['', ...live.filter((digest) => !saved.includes(digest)), ...unchecked].join(' '));
       return true;
     } catch (err) {
       console.warn(`[gbrain-context] could not tell who may still read a reference library this session used: ${(err as Error).message}`);
@@ -180,8 +184,7 @@ export function createLibraryPromptGate(deps: { readSlugs?: ReadLibrarySlugs; di
       const overConnection = connectedAt !== undefined;
       // A serve that doesn't answer who may read over a connection leaves that unknown.
       const known = readable !== null && (!overConnection || !readable.has(slug) || readable.access !== undefined);
-      if (known && readable.has(slug) && (!overConnection || accessKept(sessionId, slug, readable.access!, () => recorded.get(slug)?.connectedAt === undefined && justRead(messages, connected.get(slug), now())
-        && [...accessStamps?.get(slug) ?? []].every((stamp) => accessStampHolds(stamp, readable.access!, slug))))) {
+      if (known && readable.has(slug) && (!overConnection || accessKept(sessionId, slug, readable.access!, [...accessStamps?.get(slug) ?? []], () => recorded.get(slug)?.connectedAt === undefined && justRead(messages, connected.get(slug), now())))) {
         if (sessionId && lostAt !== undefined) clearLoss(sessionId, slug);
         continue;
       }

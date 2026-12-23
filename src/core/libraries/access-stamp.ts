@@ -1,7 +1,8 @@
 /**
  * Ties an excerpt read over a connection to who could read the library at that moment. OpenClaw's prompt gate checks
  * access for the first time before the next model call; without the stamp, access that ended in between was never
- * noticed and the text stayed in that conversation. The nonce makes each stamp different, so a reader can't tell from
+ * noticed and the text stayed in that conversation. An OAuth access token that runs out isn't an end of access, since its
+ * client can get the next one: readLibraryAccessDigests has the client, whose row every way of ending it changes. The nonce makes each stamp different, so a reader can't tell from
  * two of them whether anyone's access changed.
  */
 import { createHash, randomBytes } from 'node:crypto';
@@ -10,11 +11,15 @@ import { createHash, randomBytes } from 'node:crypto';
 export type AccessDigests = Readonly<Record<string, readonly string[]>>;
 
 const NONCE_CHARS = 8;
+const HASH_CHARS = 12;
 
 export function libraryAccessStamp(access: AccessDigests, slug: string, nonce = randomBytes(NONCE_CHARS / 2).toString('hex')): string {
   const facts = [...new Set([...access[''] ?? [], ...access[slug] ?? []])].sort().join(' ');
-  return nonce + createHash('sha256').update(`${nonce} ${facts}`).digest('hex').slice(0, 12);
+  return nonce + createHash('sha256').update(`${nonce} ${facts}`).digest('hex').slice(0, HASH_CHARS);
 }
+
+/** Tells a stamp from one of the shorter digests it is made of. */
+export const isAccessStamp = (entry: string): boolean => entry.length === NONCE_CHARS + HASH_CHARS;
 
 /** Whether access is still exactly what it was when the stamp was made. */
 export const accessStampHolds = (stamp: string, access: AccessDigests, slug: string): boolean =>

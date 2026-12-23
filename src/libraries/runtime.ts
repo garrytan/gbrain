@@ -917,7 +917,7 @@ export async function reopenCitationHost(
   let access: AccessDigests = {};
   const assertStillAuthorized = async (): Promise<void> => {
     if (input.onBeforeDeliveryCheck) await input.onBeforeDeliveryCheck();
-    if (input.caller.overConnection) access = await readLibraryAccessDigests(engine); // before the check below, as in searchLibrariesHost
+    const accessNow = input.caller.overConnection ? await readLibraryAccessDigests(engine) : {}; // before the check below, as in searchLibrariesHost
     const caller = input.callerNow ? await input.callerNow() : input.caller;
     const fresh = !caller ? [] : await resolveAuthorizedLibraries(engine, caller, {
       requestedSlugs: [lib.library_slug],
@@ -930,6 +930,7 @@ export async function reopenCitationHost(
     ) {
       throw opError('library_citation_not_found', 'No authorized reference library citation matched that ID.', 'Run library_list or repeat your search.');
     }
+    access = accessNow; // a check that fails later must not replace what the delivered text was allowed on
   };
 
   let reopened: ReopenCitationResult;
