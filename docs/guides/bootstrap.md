@@ -89,7 +89,8 @@ up with your next prompt. You are warned again if a repository gbrain couldn't
 check turns out to be public, or if a private one becomes public.
 
 One exception: imported iMessage days (`.gbrain-owned/`) aren't pushed to a
-repository that is known to be public.
+repository that is known to be public. `gbrain git commit-push` doesn't check
+this: it sends what is committed.
 
 To skip the check and its warning: `--allow-unverified-remote` on
 `gbrain sources push`, `GBRAIN_ALLOW_UNVERIFIED_REMOTE=1`, or
