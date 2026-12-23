@@ -11,7 +11,7 @@ import { applyExtractAtomsNoPricing, readExtractAtomsNoPricing } from '../../../
 import { applyFactsReconcileBacklog, readFactsReconcileBacklog } from '../../../core/facts/reconcile-watermark.ts';
 import { managedPersistenceEnabled } from '../../../core/persistence/ownership.ts';
 import { dirname, join } from 'path';
-import { gbrainPath } from '../../../core/config.ts';
+import { configDir, gbrainPath } from '../../../core/config.ts';
 import { shellQuote } from '../../../core/shell-quote.ts';
 import { multiSourceDriftCheck, multiSourceDriftNotVerified } from '../schema-pack-checks.ts';
 import { checkPriority } from '../priority.ts';
@@ -526,12 +526,22 @@ async function runHomeDirInWorktree(ctx: DoctorContext): Promise<Check[]> {
   }
   // GBRA-108: cron lines (and scripts they run) that call gbrain without GBRAIN_HOME (doctor/checks/cron-gbrain-home.ts).
   // No environment gate: a container can run cron too; without a crontab the check emits nothing.
+  let crontab: string | null = null;
   try {
     const { cronGbrainHomeCheck } = await import('./cron-gbrain-home.ts');
-    const cron = cronGbrainHomeCheck(await localProbe(entryDeadlineAt, 'crontab', ['-l']), process.env.GBRAIN_HOME || undefined);
+    crontab = await localProbe(entryDeadlineAt, 'crontab', ['-l']);
+    const cron = cronGbrainHomeCheck(crontab, process.env.GBRAIN_HOME || undefined);
     if (cron) checks.push(cron);
   } catch {
     // Best-effort: an unreadable crontab never blocks doctor.
+  }
+  // Names in a folder's .env that gbrain does not take, here and where cron starts it (doctor/checks/folder-env-names.ts).
+  try {
+    const { folderEnvNamesCheck } = await import('./folder-env-names.ts');
+    const names = folderEnvNamesCheck({ cwd: process.cwd(), configDir: configDir(), crontab });
+    if (names) checks.push(names);
+  } catch {
+    // Best-effort: an unreadable folder or an invalid GBRAIN_HOME never blocks doctor.
   }
   // Engine graduation state (filesystem only; src/commands/doctor/checks/engine-graduation.ts).
   try {
@@ -546,7 +556,7 @@ async function runHomeDirInWorktree(ctx: DoctorContext): Promise<Check[]> {
 
 export const homeDirInWorktreeEntry: DoctorEntry = {
   name: 'home_dir_in_worktree',
-  emits: ['home_dir_in_worktree', 'npm_squat', 'pglite_leftovers', 'cron_gbrain_home', 'graduation_interrupted'],
+  emits: ['home_dir_in_worktree', 'npm_squat', 'pglite_leftovers', 'cron_gbrain_home', 'folder_env_names', 'graduation_interrupted'],
   run: runHomeDirInWorktree,
 };
 
