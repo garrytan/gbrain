@@ -63,8 +63,8 @@ export function deleteSafetyConfigRefusal(key: string, value: string): string | 
  */
 export const DEFAULT_PURGE_RETENTION_HOURS = 72;
 export const MIN_PURGE_RETENTION_HOURS = 72;
-/** 100 years. A larger setting means "never" and is read as this: the databases can't subtract a much larger one from today. */
-export const MAX_PURGE_RETENTION_HOURS = 876_000;
+/** About 6,600 years, near the oldest date Postgres can hold. A larger setting means "never" and is read as this, because subtracting it from today fails. */
+export const MAX_PURGE_RETENTION_HOURS = 58_000_000;
 export function parsePurgeRetentionHours(raw: string | null | undefined): number | null {
   const text = raw?.trim();
   if (!text) return null;

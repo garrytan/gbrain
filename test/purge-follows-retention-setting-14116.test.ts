@@ -10,6 +10,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { embeddingStateEntry } from '../src/commands/doctor/checks/embedding-state.ts';
+import type { Check } from '../src/commands/doctor.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { runPages } from '../src/commands/pages.ts';
 import { _resetCliExitVerdictForTests } from '../src/core/cli-force-exit.ts';
@@ -49,7 +50,7 @@ for (const backend of testBackends()) describe(`the purge window on ${backend}`,
     try { await withEnv({ GBRAIN_NON_INTERACTIVE: '1' }, () => runPages(engine, [...args, '--json'])); } finally { log.mockRestore(); err.mockRestore(); }
     return JSON.parse(lines.join('\n')) as T;
   };
-  const doctor = async () => (await embeddingStateEntry.run({ engine, progress: { heartbeat() {} }, tier: 'standard' } as unknown as DoctorContext))[0]!;
+  const doctor = async () => (await embeddingStateEntry.run({ engine, progress: { heartbeat() {} }, tier: 'standard' } as unknown as DoctorContext) as Check[])[0]!;
   const op = (params: Record<string, unknown>, dryRun = false) => operations.find(o => o.name === 'purge_deleted_pages')!
     .handler({ engine, config: { engine: engine.kind }, remote: false, dryRun, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext, params);
 
@@ -95,10 +96,18 @@ for (const backend of testBackends()) describe(`the purge window on ${backend}`,
 
   test('a setting far beyond what a date can hold keeps every deleted page and breaks nothing', async () => {
     await engine.setConfig('purge.retention_hours', '999999999999');
-    await age(100_000);
+    await age(10_000_000);
     expect(await doctor()).toMatchObject({ details: { deleted_page_chunks: { within_window: 1, past_window: 0 } } });
     expect(await pages<{ rows: unknown[] }>('unsearchable', '--state', 'deleted_page_chunks')).toMatchObject({ rows: [{ slug: DELETED, reason: 'within_purge_window' }] });
     expect(await pages('purge-deleted', '--yes')).toMatchObject({ count: 0 });
+    expect(await op({ yes: true })).toMatchObject({ count: 0 });
+    expect(await restorable()).toBe(true);
+  });
+
+  test('a setting of more than 100 years is used as it is', async () => {
+    await engine.setConfig('purge.retention_hours', '1000000');
+    await age(900_000);
+    expect(await pages('purge-deleted', '--yes')).toMatchObject({ older_than_hours: 1_000_000, count: 0 });
     expect(await op({ yes: true })).toMatchObject({ count: 0 });
     expect(await restorable()).toBe(true);
   });
