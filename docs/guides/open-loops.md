@@ -98,9 +98,12 @@ on a federated brain the Gmail source holds the threads while
 in the mail's own source first and then across sources by identity only. In
 the mail's own source the address decides: the promise goes to the one page
 that has it in `email`, `emails` or `aliases`. Several pages count as one when
-they are one person's: linked in one identity group, or one contact saved twice
-with the same name and address. Pages you recorded as different people
-(`gbrain dedupe reject`) never do. The name is used only when no
+they are one person's: you confirmed them as one (`gbrain dedupe confirm`), or
+one contact was saved twice, with exactly the same name, an address of their
+own on both (not `team@` or `support@`) and nothing that contradicts it. Pages
+you recorded as different people (`gbrain dedupe reject`), also before a rename
+or a merge, and contacts you marked as not a person never do. When it is
+unclear, the promise goes to nobody. The name is used only when no
 address was given and only one person has it, so of two contacts called Alex
 Example each gets their own promises, and a stranger who signs "Robin" never
 lands on the card of the Robin you know. A promise that matches nobody keeps

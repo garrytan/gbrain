@@ -23,7 +23,9 @@
  * the loop row and its typed edge point.
  */
 import type { BrainEngine } from '../engine.ts';
+import type { IdentityMemberRef } from '../engine-sql/identity-decisions.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
+import type { EntityPage } from '../entities/duplicates.ts';
 import { listEntityIdentities } from '../entity-identity.ts';
 import { exactIdentityStatement, type ExactIdentityProbes, type ExactIdentityRow } from '../engine-sql/exact-identity.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
@@ -31,10 +33,6 @@ import { isMissingSchemaObject } from '../utils.ts';
 
 /** Pages of one source read per address or name; past it nobody is named. */
 const EXACT_CANDIDATES = 100;
-/** Pages compared as one person; with more, nobody is named. */
-const ONE_PERSON_PAGES = 10;
-/** Who made an identity link that nobody has looked at (google/contact-identity.ts, apple-contacts/identity-match.ts). */
-const UNCONFIRMED_LINKS: ReadonlySet<string> = new Set(['google-contacts', 'apple-contacts']);
 const ENTITY_DIRS: ReadonlySet<string> = new Set(NAME_KEY_PAGE_DIRS);
 
 export interface ResolvedCounterparty {
@@ -110,48 +108,63 @@ async function nameProbes(name: string): Promise<Partial<ExactIdentityProbes>> {
   return { titleKeys: keys, titleRaw: name, aliasKeys: keys, basenames: words.length ? [words.join('-')] : [] };
 }
 
-/** `tied`: several people here match, so nobody is named. */
-export interface OwnSourceMatch { slug: string | null; tied?: true }
+/** `tied`: several people here match, so nobody is named. `several`: more than one page matched, and `slug` is the one to take. */
+export interface OwnSourceMatch { slug: string | null; tied?: true; several?: true }
+
+const within = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => [...a].every((value) => b.has(value));
+
+/** One contact saved twice: word for word the same name, an own address on both, and no address, phone or profile of one that the other contradicts. */
+function sameContact(a: EntityPage, b: EntityPage, isRoleAddress: (email: string, names: string[]) => boolean): boolean {
+  const theirs = b.keys.get('email:email')?.values;
+  const shared = [...a.keys.get('email:email')?.values ?? []].some((email) => theirs?.has(email) && !isRoleAddress(email, [a.title, b.title]));
+  return a.strict !== '' && a.strict === b.strict && shared && [...a.keys].every(([id, { values }]) => {
+    const other = b.keys.get(id)?.values;
+    return !other || within(values, other) || within(other, values);
+  });
+}
 
 /**
- * The page to take when several with one key are one person, else null: all of
- * them in one identity group, or one contact saved twice, with the same name
- * and an address they share (`sameAddress`: the key is one). Pages in two groups, pages the owner
- * recorded as different people, also through a page their group holds, and
- * linked contacts whose names disagree stay apart.
+ * The page to take when several with one key are one person, else null: pages
+ * the owner put in one identity group, or one contact saved twice
+ * (`sameContact`). A link nobody looked at (a contacts sync, `dedupe --auto`)
+ * proves nothing here. Pages in two groups, a page the owner marked as not a
+ * person, and pages recorded as different people, also through a page their
+ * group holds, a merged page or a renamed one, stay apart.
  */
-async function onePerson(engine: BrainEngine, sourceId: string, slugs: string[], sameAddress: boolean): Promise<string | null> {
-  if (slugs.length > ONE_PERSON_PAGES) return null;
+async function onePerson(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<string | null> {
+  const { CROWDED_LIMIT, decidedChecks, entityPagesOf, isRoleAddress } = await import('../entities/duplicates.ts');
   const { decidedSets, memberKey } = await import('../entities/identity-decisions.ts');
-  const { namesAgree } = await import('../entities/name-variants.ts');
-  const here = (slug: string) => ({ source_id: sourceId, slug });
-  const members = new Map(slugs.map((slug) => [memberKey(here(slug)), here(slug)]));
-  const links = [];
-  for (const slug of slugs) {
-    const group = await listEntityIdentities(engine, { slug, slugSourceId: sourceId });
-    for (const { source_id, slug: member } of group) members.set(memberKey({ source_id, slug: member }), { source_id, slug: member });
-    const link = group.find((m) => m.source_id === sourceId && m.slug === slug);
-    if (link) links.push(link);
+  const { AUTO_DECIDED_BY } = await import('../entities/evidence/auto.ts');
+  const { followRetirement } = await import('../entities/resolve.ts');
+  if (slugs.length > CROWDED_LIMIT) return null;
+  const pages = [...(await entityPagesOf(engine, slugs.map((slug) => ({ source_id: sourceId, slug })))).values()];
+  const entityIds = [...new Set(pages.flatMap((page) => page.identity?.entity_id ?? []))];
+  if (pages.length < slugs.length || entityIds.length > 1) return null;
+  const group = entityIds.length ? await listEntityIdentities(engine, { entityId: entityIds[0]! }) : [];
+  const everyone = [...pages, ...(await entityPagesOf(engine, group.filter((m) => m.source_id !== sourceId || !slugs.includes(m.slug)))).values()];
+
+  const read = await engine.listIdentityDecisions();
+  const { apart, confirmed, apartEvidence } = decidedSets(read);
+  const written = everyone.flatMap(({ source_id, slug, distinctFrom }) => [...distinctFrom].map((other) => [{ source_id, slug }, { source_id, slug: other }]));
+  const recorded = [...apart, ...written];
+  const live = await entityPagesOf(engine, recorded.flat());
+  const now = new Map<string, IdentityMemberRef>();
+  for (const member of recorded.flat()) {
+    const key = memberKey(member);
+    if (now.has(key)) continue;
+    const kept = live.has(key) ? null : await followRetirement(engine, member.source_id, member.slug);
+    now.set(key, kept ? { source_id: member.source_id, slug: kept.slug } : member);
   }
-  if (new Set(links.map((link) => link.entity_id)).size > 1) return null;
-  const { apart } = decidedSets(await engine.listIdentityDecisions());
-  if (apart.some((set) => set.filter((member) => members.has(memberKey(member))).length > 1)) return null;
-  const names: string[] = [];
-  const addresses: Array<Set<string>> = [];
-  for (const { source_id, slug } of members.values()) {
-    const page = await engine.getPage(slug, { sourceId: source_id });
-    const distinct = [page?.frontmatter?.distinct_from].flat();
-    if ([...members.values()].some((other) => other.slug !== slug && distinct.includes(other.slug))) return null;
-    if (source_id !== sourceId || !slugs.includes(slug)) continue;
-    names.push(page?.title?.trim() ?? '');
-    addresses.push(new Set([page?.frontmatter?.email, page?.frontmatter?.emails].flat().filter((a) => typeof a === 'string').map((a) => a.trim().toLowerCase()).filter(Boolean)));
-  }
-  if (links.length < slugs.length) {
-    const keys = new Set(names.map(normalizeAlias));
-    const shared = sameAddress || [...addresses[0] ?? []].some((address) => addresses.every((own) => own.has(address)));
-    if (!shared || keys.size > 1 || keys.has('')) return null;
-  } else if (links.some((link) => UNCONFIRMED_LINKS.has(link.established_by)) && names.some((a) => names.some((b) => namesAgree(a, b) === false))) return null;
-  return (links.find((link) => link.canonical) ?? links[0])?.slug ?? slugs[0]!;
+  const current = recorded.map((set) => set.map((member) => now.get(memberKey(member))!));
+  const keys = new Set(everyone.map(memberKey));
+  if (current.some((set) => set.length === 1 && keys.has(memberKey(set[0]!)))) return null;
+  if (decidedChecks({ apart: current, confirmed, apartEvidence }).keptApart(everyone)) return null;
+
+  const byOwner = new Set(read.decisions.filter((d) => d.verdict === 'same' && d.entity_id === entityIds[0] && !d.decided_by.startsWith(AUTO_DECIDED_BY)).flatMap((d) => d.members.map(memberKey)));
+  const linked = pages.every((page) => page.identity?.established_by === 'manual' || byOwner.has(memberKey(page)));
+  if (!linked && !pages.every((a, i) => pages.slice(i + 1).every((b) => sameContact(a, b, isRoleAddress)))) return null;
+  const own = group.filter((m) => m.source_id === sourceId && slugs.includes(m.slug));
+  return (own.find((m) => m.canonical) ?? own[0])?.slug ?? slugs[0]!;
 }
 
 /**
@@ -178,8 +191,8 @@ async function exactPage(engine: BrainEngine, sourceId: string, probes: Partial<
   const slugs = entities.length ? entities : [...live.keys()];
   if (slugs.length < 2) return { slug: slugs[0] ?? null };
   const { siblingCanonical } = await import('../mentions/siblings.ts');
-  const one = await siblingCanonical(engine, sourceId, slugs) ?? await onePerson(engine, sourceId, slugs, Boolean(probes.emails?.length));
-  return one ? { slug: one } : { slug: null, tied: true };
+  const one = await siblingCanonical(engine, sourceId, slugs) ?? await onePerson(engine, sourceId, slugs);
+  return one ? { slug: one, several: true } : { slug: null, tied: true };
 }
 
 /** The counterparty's page in the loop's own source: by address when there is one, else by a name only one person here has. */
@@ -191,9 +204,10 @@ export async function ownSourceCounterparty(engine: BrainEngine, sourceId: strin
   }
   const name = ref.name?.trim();
   if (!name) return { slug: null };
-  if ((await exactPage(engine, sourceId, await nameProbes(name))).tied) return { slug: null, tied: true };
+  const exact = await exactPage(engine, sourceId, await nameProbes(name));
+  if (exact.tied) return exact;
   const { resolveEntitySlugWithSource } = await import('../entities/resolve.ts');
-  const resolved = await resolveEntitySlugWithSource(engine, sourceId, name);
+  const resolved = exact.several ? { slug: exact.slug!, source: 'exact' as const } : await resolveEntitySlugWithSource(engine, sourceId, name);
   if (!resolved || resolved.source === 'fallback_slugify') return { slug: null };
   // A name spelled without the title's punctuation or accents reaches the page by its slug; two people can still share that title.
   const title = (await engine.getPage(resolved.slug, { sourceId }))?.title?.trim();
