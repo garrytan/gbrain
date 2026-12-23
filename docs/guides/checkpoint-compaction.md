@@ -90,7 +90,10 @@ makes this the exception path.
 - **OpenClaw** — engine-internal: `compact()` runs the checkpoint step before
   delegating (spool-first; serve IPC on PGLite, direct connection on
   Postgres) and `assemble()` injects the checkpoint block from the banked
-  manifest. No hooks, no recipe.
+  manifest. No hooks, no recipe. When a `GBRAIN_DATABASE_URL` or `DATABASE_URL`
+  names another database than `config.json`, the segments are kept in that
+  database's own folder below `<gbrain home>/transcripts/separate`, or in the
+  folder it names itself. Only that database's sweep learns from them.
 - **Codex / opencode** — not wired. The pull protocol
   (`gbrain context-pack` after compaction, per `docs/guides/ambient-recall.md`)
   is the supported path; codex has a native SessionEnd capture lane (trust-gated hooks.json entry, `gbrain bootstrap hooks --harness codex`) — per-turn/compaction context on codex stays the pull protocol.
@@ -125,11 +128,24 @@ only — never content.
   the error stands and the sweep resumes the segment. Only the writeback
   lane re-queues a busy-writer refusal.
 
-**Single-corpus-dir invariant:** the hook resolves the corpus dir from file
-config while serve resolves it from DB config. Keep
-`dream.synthesize.session_corpus_dir` consistent (or unset on both) — a split
-resolves as a typed `not_found` skip on the flush and the sweep extracts from
-wherever the hook actually wrote.
+**Two folders can hold captured sessions.** The hooks read `config.json` only,
+while `gbrain config set dream.synthesize.session_corpus_dir <folder>` writes to
+the database. So the setting never moves where the hooks write: it adds a folder
+to read. The sweep, `gbrain sweep --retry-failed` and `--assign-corpus`,
+`gbrain doctor` and `gbrain serve` look in the setting's folder and in the
+hooks' folder, each once. Captured sessions in `sourced/` go first, the oldest
+ahead, 20 files a pass. Dream synthesis and `extract_atoms` still read only the
+setting's folder.
+
+**Your own sessions stay out of every other brain.** A mounted brain learns only
+from the session and meeting folders its own database names, and from none when
+it names none. A folder in `config.json` doesn't count for it. A `gbrain serve`
+for a mounted brain doesn't answer your session hooks either: they need a serve
+of your own brain. The same goes for a database that `GBRAIN_DATABASE_URL` or
+`DATABASE_URL` names instead of the one in `config.json`; `gbrain doctor` then
+says which sessions are left unread. If that database is your own brain, run
+`gbrain config set dream.synthesize.session_corpus_dir <folder>` with that
+variable set.
 
 **A folder of your own is safe to name there.** Only in gbrain's default folder
 does the end of a session delete old files. In any other folder nothing is

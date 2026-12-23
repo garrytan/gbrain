@@ -144,6 +144,8 @@ import { makeContextPackIpcHandler } from './context-pack-handler.ts';
 import { logBriefDeliveryFireAndForget, logTurnContextDeliveryFireAndForget } from '../core/context/volunteer-events.ts';
 import { persistenceSocketPathForConfig, startPersistenceIpcServer, type PersistenceIpcProvider, type PersistenceIpcBinding } from '../core/persistence/ipc.ts';
 import { residentPersistenceConfig } from '../core/persistence/local-client.ts';
+import { FILE_CONFIG_BY_ENGINE } from '../core/published-config.ts';
+import { brainOfEngine } from '../core/host-brain.ts';
 import { findIpcPathTooLong, ipcPathTooLongMessage } from '../core/context/ipc-path-too-long.ts';
 import { rustOwnerServesPersistence } from '../core/rust-engine/owner-ipc/client.ts';
 
@@ -263,7 +265,7 @@ async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: Tu
           clock,
         ),
       );
-  if (!shuttingDownShadowEngines.has(engine) && prompt.trim().length > 0) {
+  if (!shuttingDownShadowEngines.has(engine) && prompt.trim().length > 0 && brainOfEngine(engine) === 'host') {
     const isRemote = isRemotePostgresEngine(engine as BrainEngine & { connectedDatabaseUrl?: string });
     const baseModeTimeout = isRemote ? 150 : 20;
     const remainingMs = innerDeadlineAt !== undefined ? innerDeadlineAt - Date.now() : baseModeTimeout;
@@ -354,16 +356,18 @@ export async function bindResolveIpcForServe(
   let persistence: PersistenceIpcBinding | null = null;
   try {
     const cfg = tryLoadConfig();
-    // The owner socket follows the brain the engine opened, which may be a mount (#5237).
-    const owner = residentPersistenceConfig(cfg);
-    const socketCfg = cfg ?? owner;
+    // Every socket follows the brain the engine opened, which may be a mount (#5237). On the host's socket a mounted
+    // serve would be handed the host's conversations by the session hooks and store them (#13376).
+    const opened = FILE_CONFIG_BY_ENGINE.get(engine);
+    const owner = opened ?? residentPersistenceConfig(cfg);
+    if (!opened && owner === cfg && brainOfEngine(engine) === 'mounted') return NULL_BINDING;
     // #5042: this serve's own source-keyed socket, plus the legacy URL-only
     // socket when it is free (older hooks and hooks naming no source).
     // #7612: a lean serve on Postgres binds its read socket alone, so it can
     // never hold either delegation-capable socket ahead of a read-write serve.
-    const readSocket = opts.lean ? resolveSocketPathForConfig(socketCfg, 'read', defaultSource) : null;
-    const resolveSocket = readSocket ?? resolveSocketPathForConfig(socketCfg, 'resolve', defaultSource);
-    const legacySocket = readSocket ?? resolveSocketPathForConfig(socketCfg);
+    const readSocket = opts.lean ? resolveSocketPathForConfig(owner, 'read', defaultSource) : null;
+    const resolveSocket = readSocket ?? resolveSocketPathForConfig(owner, 'resolve', defaultSource);
+    const legacySocket = readSocket ?? resolveSocketPathForConfig(owner);
     if (!resolveSocket || !legacySocket) return NULL_BINDING;
 
     // #6573: a socket path the OS cannot bind (even after the per-user
@@ -392,7 +396,7 @@ export async function bindResolveIpcForServe(
     // the secret-free resolve kind keeps working.
     let ipcSecret: string | undefined;
     try {
-      ipcSecret = ensureIpcSecretForConfig(socketCfg) ?? undefined;
+      ipcSecret = ensureIpcSecretForConfig(owner) ?? undefined;
     } catch { /* turn_context disabled; resolve unaffected */ }
 
     // Serve-delegated sync kinds — built in their OWN try/catch so a
@@ -445,7 +449,7 @@ export async function bindResolveIpcForServe(
       }
     }
 
-    const { turnContextBudgetMs, contextPackBudgetMs } = resolveServeIpcBudgets(engine, socketCfg);
+    const { turnContextBudgetMs, contextPackBudgetMs } = resolveServeIpcBudgets(engine, owner);
 
     const handlers: IpcHandlers = {
       // [CX2-10] Bound-source posture for BOTH kinds: the IPC layer
@@ -514,6 +518,9 @@ export async function bindResolveIpcForServe(
       ...(opts.lean ? {} : { policy_hook: async (req: Parameters<NonNullable<IpcHandlers['policy_hook']>>[0]) => (await import('../core/policy/hook-serve.ts')).policyHookOnServe(engine, cfg, req, new Date(), defaultSource) }),
     };
     const publisher = opts.lean ? null : (await import('../core/policy/served.ts')).startServedPublisher(engine, { config: cfg });
+    // The hooks report this computer's own conversations: another brain records neither their session nor which of its
+    // pages came up in them (#13376).
+    const recordsDeliveries = brainOfEngine(engine) === 'host';
     const serverOpts: IpcServerOpts = {
       // The IPC resolve path IS the ambient reflex channel. Logging happens
       // at DELIVERY (post-write), not inside the resolver — a block the
@@ -529,7 +536,7 @@ export async function bindResolveIpcForServe(
       // wide volunteer pool cap): a normal pointer resolve stamping
       // probe:'volunteer' to evade delivery telemetry still logs.
       onDelivered: (block, req) => {
-        if (isVolunteerProbeShaped(req)) return;
+        if (!recordsDeliveries || isVolunteerProbeShaped(req)) return;
         logDeliveredReflexPointers(engine, block.pointers);
       },
       // The hook lane's feedback loop (#2095 closed over turn_context):
@@ -540,6 +547,7 @@ export async function bindResolveIpcForServe(
       // Wave 5 D5: a delivered brief (UserPromptSubmit or SessionStart) is
       // ledgered for repeat suppression and logged under channel 'brief'.
       onTurnContextDelivered: (result, req) => {
+        if (!recordsDeliveries) return;
         logTurnContextDeliveryFireAndForget(engine, result, req);
         briefDelivered(engine, defaultSource, result, req.sessionId);
         if (!opts.lean) {
@@ -554,6 +562,7 @@ export async function bindResolveIpcForServe(
         }
       },
       onContextPackDelivered: (result, req) => {
+        if (!recordsDeliveries) return;
         briefDelivered(engine, defaultSource, result, req.sessionId);
         if (!opts.lean) {
           recordLiveTurnContextEpisodeFireAndForget({

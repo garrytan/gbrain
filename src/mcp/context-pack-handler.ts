@@ -14,7 +14,7 @@
 
 import { readPressureGate } from '../core/context/pressure.ts';
 import { existsSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import type { ContextPackHandler } from '../core/context/resolve-ipc.ts';
@@ -28,8 +28,10 @@ import {
   upsertSessionContextState,
 } from '../core/context/session-state.ts';
 import { scheduleCheckpointHarvest, type HarvestAck } from '../core/context/checkpoint-harvest.ts';
-import { corpusSpoolDir, parseWbFileName } from '../core/context/corpus-segments.ts';
+import { parseWbFileName } from '../core/context/corpus-segments.ts';
 import { freezeSessionSource, resolveCorpusFileSource } from '../core/context/corpus-source.ts';
+import { corpusScans, sessionCorpusDirs } from '../core/context/session-corpus-dirs.ts';
+import { brainOfEngine } from '../core/host-brain.ts';
 import { loadCoreBlock } from '../core/core-memory.ts';
 import { opError } from '../core/ops/contract.ts';
 import { atRiskLineFromEngine, coreTrustIdentity, isV2CoreIdentity, learnedLineFromEngine } from '../core/context/openclaw-core.ts';
@@ -51,19 +53,6 @@ export const PUSH_PACK_MAX_ENTITIES = 4;
 
 /** Segment basenames only: no separators, no traversal, `.txt` suffix. */
 const SAFE_CORPUS_BASENAME = /^[A-Za-z0-9._-]{1,240}\.txt$/;
-
-/** Corpus dir resolved the SERVE way (sweep.ts precedent) — the hook resolves
- * its own from file config; under a misconfigured split a flushed basename
- * may not exist here, answered with a typed not_found skip (the sweep
- * backstop covers wherever the hook actually wrote). */
-async function serveCorpusDir(engine: BrainEngine): Promise<string> {
-  const configured = await engine.getConfig('dream.synthesize.session_corpus_dir');
-  // isAbsolute parity with the hook/engine resolvers (pre-landing review):
-  // a relative config value must never resolve against the serve cwd.
-  if (configured && isAbsolute(configured)) return configured;
-  const { configDir } = await import('../core/config.ts');
-  return join(configDir(), 'transcripts', 'corpus');
-}
 
 /** The session's core block for the push path; null on any failure (fail-open, never blocks a pack). */
 async function coreForSession(engine: BrainEngine, sourceId: string): Promise<TurnContextResult['core'] | null> {
@@ -185,7 +174,15 @@ export function makeContextPackIpcHandler(
     // binding; an UNRESOLVED corpus record it already wrote is frozen to it,
     // so its unresolved-stamped files follow the source this lane serves.
     if (sessionId && !req.sourceId) {
-      try { freezeSessionSource(await serveCorpusDir(engine), sessionId, sessionSource, 'serve', { onlyExisting: true }); } catch { /* best effort */ }
+      try {
+        for (const dir of await sessionCorpusDirs(engine)) freezeSessionSource(dir, sessionId, sessionSource, 'serve', { onlyExisting: true });
+      } catch { /* best effort */ }
+    }
+    // #13376: the hooks of this computer bank its own conversations. An added brain, or one a database URL in the
+    // environment put in the main brain's place, answers from its pages and keeps nothing of the conversation.
+    const banksConversations = brainOfEngine(engine) === 'host';
+    if (req.bankOnly === true && !banksConversations) {
+      return { text: '', pointers: [], factsCount: 0, mode: 'pack' as const, ...(req.flushCorpusFile ? { checkpointFlush: { status: 'skipped' as const, reason: 'not_this_computers_brain' } } : {}) };
     }
     if (req.bankOnly === true) {
       const bankState = sessionId
@@ -211,12 +208,10 @@ export function makeContextPackIpcHandler(
         } else if (!sessionId) {
           checkpointFlush = { status: 'skipped', reason: 'no_session' };
         } else {
-          const dir = await serveCorpusDir(engine);
           // #6268: stamped files live in the spool; a pre-stamp hook flushes a top-level name.
-          const spool = corpusSpoolDir(dir);
-          const location = existsSync(join(spool, base)) ? 'spool' as const : existsSync(join(dir, base)) ? 'legacy' as const : null;
-          const fileSource = location ? await resolveCorpusFileSource(engine, dir, base, location).catch(() => null) : null;
-          if (!location) {
+          const at = corpusScans(await sessionCorpusDirs(engine)).find(scan => existsSync(join(scan.base, base)));
+          const fileSource = at ? await resolveCorpusFileSource(engine, at.root, base, at.location).catch(() => null) : null;
+          if (!at) {
             checkpointFlush = { status: 'skipped', reason: 'not_found' };
           } else if (!fileSource || !fileSource.ok) {
             checkpointFlush = { status: 'skipped', reason: fileSource ? fileSource.reason : 'corpus_source_error' };
@@ -235,7 +230,7 @@ export function makeContextPackIpcHandler(
             const lane = parseWbFileName(base) !== null ? ('writeback' as const) : ('compact' as const);
             checkpointFlush = scheduleCheckpointHarvest({
               engine, sourceId: fileSource.sourceId, sourceIncarnation: fileSource.incarnation, sessionId,
-              corpusDir: location === 'spool' ? spool : dir, file: base, lane,
+              corpusDir: at.base, file: base, lane,
             });
           }
         }
@@ -253,7 +248,7 @@ export function makeContextPackIpcHandler(
     // cold assembly that runs past the budget still delivers it; it counts only after the hook's receipt, as before.
     const [sessionRead, first] = await Promise.all([
       sessionId ? getSessionContextStateWithManifest(engine, sessionSource, null, sessionId) : Promise.resolve(null),
-      wantsSections && req.sections!.includes('first_session')
+      wantsSections && banksConversations && req.sections!.includes('first_session')
         ? firstSessionFor(engine, req, sessionSource, sessionId, opts.firstSessionLane).then((f) => {
             if (progress && f && !progress.timedOut && !progress.assembled) {
               const seededSections = f.section ? fitSessionStartSections([f.section]).kept : [];
@@ -316,7 +311,7 @@ export function makeContextPackIpcHandler(
     // known at-most-once edge of the push path; the pull `delta` verb is
     // the lossless channel.) The cursor upsert is monotonic (GREATEST), so
     // an interleaved delta advance is never rewound.
-    const upsertPromise = sessionId
+    const upsertPromise = sessionId && banksConversations
       ? upsertSessionContextState(engine, sessionSource, null, sessionId, {
           standingEntities: entities.slice(0, PUSH_PACK_MAX_ENTITIES * 2),
           ...(result.degradedReason ? {} : { lastWakeAt: new Date().toISOString() }),

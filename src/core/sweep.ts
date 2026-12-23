@@ -297,6 +297,7 @@ export async function runMaintenanceSweep(
           sourceId,
           batchLimit,
           overBudget,
+          budgetLeft,
           signal: opts.signal ?? new AbortController().signal,
           capabilities: opts.capabilities,
           now,
@@ -741,9 +742,19 @@ async function writeCorpusSkipSidecar(full: string, skipped: string): Promise<vo
   await writeFile(full + CORPUS_INGESTED_SUFFIX, JSON.stringify({ ingested_at: new Date().toISOString(), skipped }) + '\n');
 }
 
+/** `files` by the time they were last written, the oldest first. What `mayLook` leaves no time to look at comes last. */
+async function longestWaitingFirst<F extends { base: string; name: string }>(files: readonly F[], mayLook: () => boolean): Promise<F[]> {
+  const age = new Map<F, number>();
+  for (let i = 0; i < files.length && mayLook(); i += 64) {
+    await Promise.all(files.slice(i, i + 64).map(async file => { age.set(file, (await stat(join(file.base, file.name)).catch(() => null))?.mtimeMs ?? Infinity); }));
+  }
+  const since = (file: F) => age.get(file) ?? Infinity;
+  return [...files].sort((x, y) => since(x) < since(y) ? -1 : since(x) > since(y) ? 1 : 0);
+}
+
 async function runCorpusIngestPass(
   engine: BrainEngine,
-  ctx: PassCtx & {
+  ctx: PassCtx & FreshBudget & {
     signal: AbortSignal;
     capabilities?: CapabilityReport;
     now: () => number;
@@ -752,29 +763,24 @@ async function runCorpusIngestPass(
 ): Promise<void> {
   const { batchLimit, overBudget, signal, report, skip, log, now } = ctx;
 
-  // Corpus dir: dream's session corpus (transcripts.ts:66 precedent);
-  // default ~/.gbrain/transcripts/corpus (GBRAIN_HOME-aware via configDir).
-  let dir = await engine.getConfig('dream.synthesize.session_corpus_dir');
-  if (!dir) {
-    const { configDir } = await import('./config.ts');
-    dir = join(configDir(), 'transcripts', 'corpus');
-  }
-
-  // #6268: source-stamped files live in the spool subdirectory (listed
-  // first); top-level files are the legacy, unstamped corpus.
-  const { CORPUS_SPOOL_SUBDIR, corpusSpoolDir, parseWbFileName, selfCaptureSidecarJson, corpusFileSessionId, corpusFileCompletion, corpusFileFinished, corpusFailureStopped, corpusRefusedPages, readCorpusFailure, CORPUS_WINDOW_FAILURE_CAP } = await import('./context/corpus-segments.ts');
+  // #13376: the setting's folder and the one the session hooks write to. #6268: a source-stamped capture lives in the
+  // spool subdirectory of either; a top-level file is the legacy, unstamped corpus.
+  const { corpusScans, sessionCorpusDirs } = await import('./context/session-corpus-dirs.ts');
+  const dirs = await sessionCorpusDirs(engine);
+  const { parseWbFileName, selfCaptureSidecarJson, corpusFileSessionId, corpusFileCompletion, corpusFileFinished, corpusFailureStopped, corpusRefusedPages, readCorpusFailure, CORPUS_WINDOW_FAILURE_CAP } = await import('./context/corpus-segments.ts');
   const { extractableCorpusText } = await import('./context/ambient-recall-strip.ts');
-  const spoolDir = corpusSpoolDir(dir);
+  const { corpusHoldProbe, resolveCorpusFileSource } = await import('./context/corpus-source.ts');
   const windows = await import('./context/corpus-windows.ts');
-  type Candidate = { base: string; name: string; location: 'spool' | 'legacy'; label: string };
-  const candidates: Candidate[] = [];
+  type Candidate = { root: string; base: string; name: string; location: 'spool' | 'legacy'; label: string };
+  const captures: Candidate[] = [];
+  const loose: Candidate[] = [];
   const deferred: Candidate[] = [];
   // #6785: a capped window re-arms once when this fingerprint changed since its last failure.
   const { extractionConfigFingerprint } = await import('./facts/extraction-availability.ts');
   const fingerprint = await extractionConfigFingerprint(engine).catch(() => null);
 
   const failures = { fingerprint, now, repaired: (record: CorpusFailureRecord) => corpusTablesReadable(engine, record) };
-  for (const [base, location] of [[spoolDir, 'spool'], [dir, 'legacy']] as const) {
+  for (const { root, base, location, label } of corpusScans(dirs)) {
     let entries: string[];
     try {
       entries = await readdir(base);
@@ -786,15 +792,27 @@ async function runCorpusIngestPass(
     const txtFiles = entries.filter(n => n.endsWith('.txt')).sort();
     if (txtFiles.length === 0) continue;
     // #5887: finished files re-enter when changed since their `.progress`.
-    const picked = await windows.selectCorpusCandidates(base, txtFiles, entrySet, batchLimit - candidates.length, overBudget,
+    const picked = await windows.selectCorpusCandidates(base, txtFiles, entrySet, Infinity, overBudget,
       (full) => windows.corpusFileParked(full, failures));
     skip('already_ingested', picked.alreadyIngested);
+    const candidate = (name: string): Candidate => ({ root, base, name, location, label: label(name) });
+    (location === 'spool' ? captures : loose).push(...picked.candidates.map(candidate));
+    deferred.push(...picked.deferred.map(candidate));
     skip('corpus_mark_not_ours', picked.foreignMarks);
-    const label = (name: string) => location === 'spool' ? join(CORPUS_SPOOL_SUBDIR, name) : name;
-    for (const name of picked.candidates) candidates.push({ base, name, location, label: label(name) });
-    for (const name of picked.deferred) deferred.push({ base, name, location, label: label(name) });
   }
-  candidates.push(...deferred.slice(0, Math.max(0, batchLimit - candidates.length)));
+  // Captured sessions first, the longest-waiting first. A file no sweep can extract yet (its source is unknown or gone)
+  // takes a place only when nothing extractable wants it, or a folder of them would fill every pass.
+  // Looking through a large backlog may use half the budget; what is left then waits behind what was looked at.
+  const mayLook = () => ctx.budgetLeft() > 0.5;
+  const candidates: Candidate[] = [];
+  const held: Candidate[] = [];
+  const isHeld = corpusHoldProbe(engine);
+  for (const candidate of [...await longestWaitingFirst(captures, mayLook), ...loose]) {
+    if (candidates.length >= batchLimit) break;
+    const blocked = mayLook() && await isHeld(candidate.root, candidate.name, candidate.location);
+    (blocked ? held : candidates).push(candidate);
+  }
+  candidates.push(...[...deferred, ...held].slice(0, Math.max(0, batchLimit - candidates.length)));
   if (candidates.length === 0) return;
 
   // #6091: every corpus file answers to the capture gate, resolved once per
@@ -808,16 +826,15 @@ async function runCorpusIngestPass(
   // files even when the brain cannot extract — otherwise they linger eligible
   // and a later re-enable would extract text the operator already revoked.
   const { applyCaptureGate, captureLaneForFile, resolveCaptureGate } = await import('./context/capture-consent.ts');
-  const { resolveCorpusFileSource } = await import('./context/corpus-source.ts');
   const gate = await resolveCaptureGate(engine);
   const retireCandidatesIfOff = async (): Promise<Set<string>> => {
     const retired = new Set<string>();
-    for (const { base, name, label } of candidates) {
+    for (const { base, name } of candidates) {
       const decision = gate[captureLaneForFile(name)];
       if (decision.action !== 'retire') continue;
       try {
         if ((await applyCaptureGate(join(base, name), decision)).action !== 'retire') continue;
-        retired.add(label);
+        retired.add(join(base, name));
         skip('writeback_off');
       } catch { /* per-file best effort — the next sweep retries */ }
     }
@@ -835,7 +852,10 @@ async function runCorpusIngestPass(
   const extractionOff = !(await isFactsExtractionEnabled(engine));
   if (keyless || extractionOff) {
     const retired = await retireCandidatesIfOff();
-    if (extractionOff) await (await import('./context/released-transcripts.ts')).releaseStartedTranscripts(engine, dir, now());
+    if (extractionOff) {
+      const { releaseStartedTranscripts } = await import('./context/released-transcripts.ts');
+      for (const dir of dirs) await releaseStartedTranscripts(engine, dir, now());
+    }
     skip(keyless ? 'keyless' : 'extraction_disabled', candidates.length - retired.size);
     return;
   }
@@ -866,7 +886,7 @@ async function runCorpusIngestPass(
       skip('corpus_window_cap', candidates.length - i);
       break;
     }
-    const { base, name, location, label } = candidates[i];
+    const { root, base, name, location, label } = candidates[i];
     const full = join(base, name);
 
     // Atomic claim BEFORE any spend — the losing sweep skips, never re-pays.
@@ -916,7 +936,7 @@ async function runCorpusIngestPass(
       // go to the source its NAME (or its session's frozen record) carries,
       // never the pass's source. A file with no evidence of its source is
       // held: no sidecar, a typed skip, an operator mapping releases it.
-      const fileSource = await resolveCorpusFileSource(engine, dir, name, location);
+      const fileSource = await resolveCorpusFileSource(engine, root, name, location);
       if (!fileSource.ok) {
         skip(fileSource.reason);
         continue;
@@ -1201,18 +1221,14 @@ export interface CorpusDrainOpts {
 }
 
 /**
- * True when the corpus dir holds a `.txt` the sweep would extract: not
+ * True when a corpus dir holds a `.txt` the sweep would extract: not
  * finished by the one classifier (#6786), and not stopped at the failure cap
  * at the window it starts at now (#6785; a backing-off file still counts).
  * Missing dir = false.
  */
 async function corpusHasPendingFiles(engine: BrainEngine): Promise<boolean> {
-  let dir = await engine.getConfig('dream.synthesize.session_corpus_dir');
-  if (!dir) {
-    const { configDir } = await import('./config.ts');
-    dir = join(configDir(), 'transcripts', 'corpus');
-  }
-  const { CORPUS_FAILURE_SUFFIX, corpusFileAwaitsExtraction, corpusSpoolDir, readCorpusFailure } = await import('./context/corpus-segments.ts');
+  const { corpusScans, sessionCorpusDirs } = await import('./context/session-corpus-dirs.ts');
+  const { CORPUS_FAILURE_SUFFIX, corpusFileAwaitsExtraction, readCorpusFailure } = await import('./context/corpus-segments.ts');
   const { corpusFailureGate, corpusFrontierKey } = await import('./context/corpus-windows.ts');
   const { extractionConfigFingerprint } = await import('./facts/extraction-availability.ts');
   let fingerprint: Promise<string | null> | null = null;
@@ -1223,7 +1239,7 @@ async function corpusHasPendingFiles(engine: BrainEngine): Promise<boolean> {
     fingerprint ??= extractionConfigFingerprint(engine).catch(() => null);
     return corpusFailureGate(rec, rec.key, rec.source_incarnation, await fingerprint, Date.now(), !!rec.pages?.length && await corpusTablesReadable(engine, rec)) === 'dead_lettered';
   };
-  for (const base of [corpusSpoolDir(dir), dir]) {
+  for (const { base } of corpusScans(await sessionCorpusDirs(engine))) {
     const names = await readdir(base).catch(() => [] as string[]);
     const present = new Set(names);
     for (const n of names) {

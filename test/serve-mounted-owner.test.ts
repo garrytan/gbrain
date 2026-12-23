@@ -102,7 +102,8 @@ afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 
 describe('resident serve owner on a mounted brain (#5237)', () => {
   test('a CLI write from a .gbrain-mount project commits through the mounted serve owner', async () => {
-    await startServe(project, hostDb);
+    await startServe(project, mountDb);
+    expect(existsSync(resolveSocketPath(hostDb))).toBe(false);
     expect(existsSync(persistenceSocketPathForConfig({ engine: 'pglite', database_path: mountDb })!)).toBe(true);
     const put = await cli(['put', 'notes/mounted-example', '--content', '# Mounted example\n\nWritten through the resident owner.'], project);
     expect(put.stderr).not.toContain('owner_unavailable');

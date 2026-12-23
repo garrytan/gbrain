@@ -44,6 +44,7 @@ import {
   CORPUS_UNRESOLVED_STAMP,
   SESSION_SOURCE_LOCK_SUFFIX,
   SESSION_SOURCE_SUFFIX,
+  corpusDirIdentity,
   corpusFileSessionId,
   corpusFileStamp,
   corpusSpoolDir,
@@ -311,6 +312,21 @@ export async function resolveCorpusFileSource(
 }
 
 /**
+ * True for a corpus file resolveCorpusFileSource holds, asked without writing a record. The answer depends only on the
+ * file's stamp and its session's record, so a folder of alike files costs one lookup.
+ */
+export function corpusHoldProbe(engine: BrainEngine): (corpusDir: string, name: string, location: CorpusFileLocation) => Promise<boolean> {
+  const answers = new Map<string, Promise<boolean>>();
+  return (corpusDir, name, location) => {
+    const record = readSessionSource(corpusSpoolDir(corpusDir), corpusFileSessionId(name));
+    const key = JSON.stringify([location, corpusFileStamp(name), record?.source_id, record?.source_incarnation, record?.cwd]);
+    if (!answers.has(key)) answers.set(key, resolveCorpusFileSource(engine, corpusDir, name, location, { readOnly: true })
+      .then(r => !r.ok, () => false)); // silent-read-ok: the caller resolves the file again before it reads it, and reports the error then
+    return answers.get(key)!;
+  };
+}
+
+/**
  * Whether `corpusDir` is gbrain's own default folder under `gbrainHome`, the only one a cleanup may delete old files from
  * (#13401). A folder the user chose, or one that a link leads to, holds their files too, and neither a name nor a
  * session record proves who wrote a file, so nothing there is deleted by age.
@@ -344,19 +360,29 @@ export interface CorpusSourceHolds {
  * it. Engine-free; `soleSource` is the caller's `SELECT id FROM sources`
  * answer. `includeIngested` also lists sessions the sweep already extracted:
  * dream synthesis holds them too until their source is known (#7805).
+ * `otherRoots` are corpus folders listed on their own: the walk doesn't enter them, and leaves out files in their spool.
  */
-export function listCorpusSourceHolds(corpusDir: string, soleSource: boolean, opts: { includeIngested?: boolean } = {}): CorpusSourceHolds {
+export function listCorpusSourceHolds(corpusDir: string, soleSource: boolean, opts: { includeIngested?: boolean; otherRoots?: readonly string[] } = {}): CorpusSourceHolds {
   const out: CorpusSourceHolds = { legacy_unstamped: 0, unresolved: 0, sessions: [] };
   const spool = corpusSpoolDir(corpusDir);
   const sessions = new Set<string>();
+  const otherRoots = new Set((opts.otherRoots ?? []).map(corpusDirIdentity));
+  const otherSpools = new Set((opts.otherRoots ?? []).map(root => corpusDirIdentity(corpusSpoolDir(root))));
   const scan = (dir: string) => {
     let entries: Dirent[];
     try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
     const present = new Set(entries.map(entry => entry.name));
+    const elsewhere = dir !== spool && otherSpools.size > 0 && otherSpools.has(corpusDirIdentity(dir));
+    const closed = dir !== corpusDir && otherRoots.size > 0 && otherRoots.has(corpusDirIdentity(dir));
     const location: CorpusFileLocation = dir === spool ? 'spool' : 'legacy';
     for (const entry of entries) {
       const name = entry.name;
-      if (entry.isDirectory()) { if (pruneDir(name, dir)) scan(join(dir, name)); continue; }
+      if (entry.isDirectory()) {
+        const sub = join(dir, name);
+        if (!closed && pruneDir(name, dir) && (sub === spool || !otherRoots.size || !otherRoots.has(corpusDirIdentity(sub)))) scan(sub);
+        continue;
+      }
+      if (elsewhere) continue;
       if (!(name.endsWith('.txt') || name.endsWith('.md')) || (!opts.includeIngested && present.has(name + '.ingested'))) continue;
       const sid = corpusFileSessionId(name);
       const record = readSessionSource(spool, sid);

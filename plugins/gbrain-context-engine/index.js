@@ -24197,14 +24197,178 @@ var init_contract2 = __esm(() => {
   VALID_PRIORITY_CLASSES = new Set(["scoped_correction", "pre_action_check", "project_resume", "decision_record", "situation_analogy", "discovery", "general"]);
 });
 
+// src/core/autopilot-paths.ts
+var init_autopilot_paths = __esm(() => {
+  init_config();
+});
+
+// src/core/autopilot-lock.ts
+var init_autopilot_lock = __esm(() => {
+  init_spawn();
+});
+
+// src/core/autopilot-heartbeat.ts
+import { createHash as createHash15 } from "node:crypto";
+function normalizePostgresHostPort(host, port, defaultPort) {
+  const lower = host.toLowerCase();
+  const effectivePort = port || defaultPort;
+  if (SUPAVISOR_POOLER_HOST.test(lower) && (effectivePort === "5432" || effectivePort === "6543")) {
+    return { host: lower, port: "pooler" };
+  }
+  return { host: lower, port: effectivePort };
+}
+function databaseUrlFingerprint(databaseUrl, env = {}) {
+  const trimmed = typeof databaseUrl === "string" ? databaseUrl.trim() : "";
+  if (!trimmed)
+    return null;
+  const schemeIdx = trimmed.indexOf("://");
+  if (schemeIdx <= 0)
+    return null;
+  const scheme = trimmed.slice(0, schemeIdx).toLowerCase();
+  if (scheme !== "postgres" && scheme !== "postgresql")
+    return null;
+  try {
+    const afterScheme = trimmed.slice(schemeIdx + 3);
+    const pathOrQueryIdx = afterScheme.search(/[/?#]/);
+    const authority = pathOrQueryIdx === -1 ? afterScheme : afterScheme.slice(0, pathOrQueryIdx);
+    const rest = pathOrQueryIdx === -1 ? "" : afterScheme.slice(pathOrQueryIdx);
+    const atIdx = authority.lastIndexOf("@");
+    const userInfo = atIdx === -1 ? "" : authority.slice(0, atIdx);
+    const rawHostList = atIdx === -1 ? authority : authority.slice(atIdx + 1);
+    const colonIdx = userInfo.indexOf(":");
+    const rawUser = colonIdx === -1 ? userInfo : userInfo.slice(0, colonIdx);
+    const decodedUser = decodeURIComponent(rawUser);
+    const defaultPort = env.PGPORT?.trim() || "5432";
+    const hostEntries = rawHostList.length > 0 ? rawHostList.split(",") : [""];
+    const hosts = [];
+    for (const rawEntry of hostEntries) {
+      const entry = decodeURIComponent(rawEntry);
+      if (entry === "") {
+        hosts.push({ host: "", port: defaultPort });
+        continue;
+      }
+      const probe = new URL(`postgresql://${entry}/`);
+      hosts.push(normalizePostgresHostPort(probe.hostname, probe.port, defaultPort));
+    }
+    const tailUrl = new URL(`postgresql://placeholder.invalid${rest.startsWith("/") ? rest : "/" + rest}`);
+    const queryDb = tailUrl.searchParams.get("database") ?? tailUrl.searchParams.get("dbname") ?? tailUrl.searchParams.get("db");
+    const pathDb = decodeURIComponent(tailUrl.pathname).replace(/^\/+/, "");
+    const effectiveDb = (queryDb !== null ? queryDb : pathDb) || env.PGDATABASE?.trim() || "";
+    const queryUser = tailUrl.searchParams.get("user");
+    const effectiveUser = (queryUser !== null ? queryUser : decodedUser) || env.PGUSER?.trim() || "";
+    const params = [...tailUrl.searchParams.entries()].filter(([key]) => ROUTING_URL_PARAMS.has(key)).sort(([a, av], [b, bv]) => a === b ? av.localeCompare(bv) : a.localeCompare(b));
+    const canonical = JSON.stringify({
+      protocol: "postgresql:",
+      hosts,
+      database: effectiveDb,
+      user: effectiveUser,
+      params: new URLSearchParams(params).toString()
+    });
+    return createHash15("sha256").update(canonical).digest("hex");
+  } catch {
+    return null;
+  }
+}
+var SUPAVISOR_POOLER_HOST, ROUTING_URL_PARAMS, VALID_ENGINES;
+var init_autopilot_heartbeat = __esm(() => {
+  init_autopilot_paths();
+  init_autopilot_lock();
+  SUPAVISOR_POOLER_HOST = /(^|\.)pooler\.supabase\.com$/i;
+  ROUTING_URL_PARAMS = new Set([
+    "search_path",
+    "options",
+    "currentSchema",
+    "target_session_attrs",
+    "role",
+    "host",
+    "hostaddr",
+    "port"
+  ]);
+  VALID_ENGINES = new Set(["postgres", "pglite", "rust"]);
+});
+
+// src/core/postgres-engine/session-ddl-connection.ts
+var init_session_ddl_connection = () => {};
+
+// src/core/vector-index.ts
+function isPostgresEngineKind(kind) {
+  switch (kind) {
+    case "postgres":
+      return true;
+    case "pglite":
+    case "rust":
+      return false;
+    default: {
+      const unreachable = kind;
+      return unreachable;
+    }
+  }
+}
+var PGLITE_HNSW_GRAPH_BUDGET_BYTES, HALFVEC_SAFE_WHERE_ATOM = `(?:\\(?[a-z_][a-z0-9_]*\\s+IS\\s+(?:NOT\\s+)?NULL\\)?|\\(?[a-z_][a-z0-9_]*\\s*(?:=|<>|!=)\\s*(?:'[A-Za-z0-9_.:/-]*'|true|false|[0-9]+)(?:::[a-z_][a-z0-9_]*)?\\)?)`, HALFVEC_SAFE_WHERE_CLAUSE;
+var init_vector_index = __esm(() => {
+  init_contract();
+  init_session_ddl_connection();
+  PGLITE_HNSW_GRAPH_BUDGET_BYTES = 1536 * 1024 * 1024;
+  HALFVEC_SAFE_WHERE_CLAUSE = new RegExp(`^WHERE\\s+\\(?${HALFVEC_SAFE_WHERE_ATOM}(?:\\s+AND\\s+${HALFVEC_SAFE_WHERE_ATOM})*\\)?$`, "i");
+});
+
+// src/core/host-database-url.ts
+var exports_host_database_url = {};
+__export(exports_host_database_url, {
+  databaseUrlReplacesHostBrain: () => databaseUrlReplacesHostBrain,
+  separateCorpusDir: () => separateCorpusDir
+});
+import { readFileSync as readFileSync16 } from "node:fs";
+function sameDatabase(a, b) {
+  if (a.trim() === b.trim())
+    return true;
+  const target = fingerprint(a);
+  return target !== null && target === fingerprint(b);
+}
+function unreadable(name, parse = () => null) {
+  try {
+    parse(readFileSync16(gbrainPath(name), "utf-8"));
+    return false;
+  } catch (err) {
+    return err.code !== "ENOENT";
+  }
+}
+function databaseUrlReplacesHostBrain() {
+  const url = effectiveEnvDatabaseUrl();
+  if (!url)
+    return false;
+  if (unreadable(".env") || unreadable("config.json", JSON.parse))
+    return true;
+  const own = readGbrainEnvFileValues(() => gbrainPath());
+  const ownUrl = own.GBRAIN_DATABASE_URL?.trim() || own.DATABASE_URL?.trim();
+  if (ownUrl)
+    return !sameDatabase(url, ownUrl);
+  const file = loadConfigFileOnly();
+  const localEngine = file?.engine !== undefined && !isPostgresEngineKind(file.engine);
+  if (file?.database_url && !localEngine)
+    return !sameDatabase(url, file.database_url);
+  return Boolean(file?.database_path) || localEngine;
+}
+function separateCorpusDir() {
+  const key = databaseUrlReplacesHostBrain() ? fingerprint(effectiveEnvDatabaseUrl()) : null;
+  return key && gbrainPath("transcripts", "separate", key);
+}
+var fingerprint = (url) => databaseUrlFingerprint(url, process.env);
+var init_host_database_url = __esm(() => {
+  init_autopilot_heartbeat();
+  init_config();
+  init_gbrain_env_file();
+  init_vector_index();
+});
+
 // src/core/context/corpus-marks.ts
-import { createHash as createHash15, randomInt } from "node:crypto";
-import { constants as constants3, copyFileSync, lstatSync as lstatSync6, readFileSync as readFileSync16, renameSync as renameSync5, rmSync as rmSync4, writeFileSync as writeFileSync7 } from "node:fs";
+import { createHash as createHash16, randomInt } from "node:crypto";
+import { constants as constants3, copyFileSync, lstatSync as lstatSync6, readFileSync as readFileSync17, renameSync as renameSync5, rmSync as rmSync4, writeFileSync as writeFileSync7 } from "node:fs";
 function isOwnMark(path) {
   try {
     if (!lstatSync6(path).isFile())
       return false;
-    const text = readFileSync16(path, "utf8").trim();
+    const text = readFileSync17(path, "utf8").trim();
     return !text || marks().find(([suffix]) => path.endsWith(suffix))?.[1](text) === true;
   } catch (e) {
     return e.code === "ENOENT";
@@ -24224,7 +24388,7 @@ function replaceFile(path, text, lastLook) {
 function breakStaleLock(path) {
   if (!isOwnMark(path))
     return false;
-  if (!readFileSync16(path, "utf8").startsWith("gbrain "))
+  if (!readFileSync17(path, "utf8").startsWith("gbrain "))
     keepCopy(path, "stale");
   rmSync4(path, { force: true });
   return true;
@@ -24240,13 +24404,13 @@ function copyToFreeName(file, copy) {
   }
 }
 function keepCopy(file, label) {
-  const bytes = readFileSync16(file);
-  const stem = `${file}.${label}-${createHash15("sha256").update(bytes).digest("hex").slice(0, 12)}`;
+  const bytes = readFileSync17(file);
+  const stem = `${file}.${label}-${createHash16("sha256").update(bytes).digest("hex").slice(0, 12)}`;
   for (let n = 1;; n++) {
     const copy = n > 1 ? `${stem}-${n}` : stem;
     if (copyToFreeName(file, copy))
       return;
-    if (lstatSync6(copy).isFile() && readFileSync16(copy).equals(bytes))
+    if (lstatSync6(copy).isFile() && readFileSync17(copy).equals(bytes))
       return;
   }
 }
@@ -24542,7 +24706,7 @@ var init_write_promise_ops = __esm(() => {
 });
 
 // src/libraries/transcript-side-reads.ts
-import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync17, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync6 } from "node:fs";
+import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync18, readSync as readSync2, realpathSync as realpathSync5, statSync as statSync6 } from "node:fs";
 function observeSkippedRange(path, from, to, tracker) {
   if (to <= from || tracker.marked)
     return;
@@ -24645,7 +24809,7 @@ var init_claude_code_jsonl = __esm(() => {
 });
 
 // src/core/voice-ref/identity.ts
-import { createHash as createHash16 } from "node:crypto";
+import { createHash as createHash17 } from "node:crypto";
 function isVoiceRef(value) {
   return typeof value === "string" && VOICE_REF_RE.test(value);
 }
@@ -24761,7 +24925,7 @@ function makeVoiceRef(origin) {
     topic_id: parsed.topic_id ?? null,
     message_id: parsed.message_id
   });
-  return VOICE_REF_PREFIX + createHash16("sha256").update(canonical).digest("hex");
+  return VOICE_REF_PREFIX + createHash17("sha256").update(canonical).digest("hex");
 }
 function readCandidateOrigins(source) {
   const out = [];
@@ -25358,6 +25522,7 @@ __export(exports_corpus_segments, {
   bankCompactSegment: () => bankCompactSegment,
   bankWritebackTurn: () => bankWritebackTurn,
   corpusBacklog: () => corpusBacklog,
+  corpusDirIdentity: () => corpusDirIdentity,
   corpusFailureJson: () => corpusFailureJson,
   corpusFailureStopped: () => corpusFailureStopped,
   corpusFileAwaitsExtraction: () => corpusFileAwaitsExtraction,
@@ -25404,21 +25569,28 @@ __export(exports_corpus_segments, {
   writeSegment: () => writeSegment,
   writebackOffSidecarJson: () => writebackOffSidecarJson
 });
-import { createHash as createHash17 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync18, readSync as readSync3, rmSync as rmSync5, statSync as statSync7 } from "node:fs";
-import { basename as basename6, join as join20 } from "node:path";
+import { createHash as createHash18 } from "node:crypto";
+import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync19, readSync as readSync3, realpathSync as realpathSync6, rmSync as rmSync5, statSync as statSync7 } from "node:fs";
+import { basename as basename6, join as join20, resolve as resolve9 } from "node:path";
 function safeIdComponent(id) {
   const s = String(id).replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 120);
   return s && !/^\.+$/.test(s) ? s : "unknown";
 }
 function segmentHash(text) {
-  return createHash17("sha256").update(text, "utf8").digest("hex").slice(0, SEGMENT_HASH_LEN);
+  return createHash18("sha256").update(text, "utf8").digest("hex").slice(0, SEGMENT_HASH_LEN);
 }
 function isCorpusSourceStamp(stamp) {
   return typeof stamp === "string" && (stamp === CORPUS_UNRESOLVED_STAMP || SOURCE_STAMP_RE.test(stamp));
 }
 function corpusSpoolDir(corpusDir) {
   return join20(corpusDir, CORPUS_SPOOL_SUBDIR);
+}
+function corpusDirIdentity(dir) {
+  try {
+    return realpathSync6(dir);
+  } catch {
+    return resolve9(dir);
+  }
 }
 function ensureCorpusSpoolDir(corpusDir) {
   const dir = corpusSpoolDir(corpusDir);
@@ -25498,7 +25670,7 @@ async function renderSegmentText(turns) {
 }
 function readSegmentLedger(dir, sessionId) {
   try {
-    const raw = readFileSync18(join20(dir, ledgerFileName(sessionId)), "utf8");
+    const raw = readFileSync19(join20(dir, ledgerFileName(sessionId)), "utf8");
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed))
       return [];
@@ -25555,7 +25727,7 @@ function readOpenclawBoundaryTail(path, opts = {}) {
   try {
     const size = statSync7(path).size;
     if (size <= maxBytes) {
-      raw = readFileSync18(path, "utf8");
+      raw = readFileSync19(path, "utf8");
     } else {
       const fd = openSync3(path, "r");
       try {
@@ -25759,7 +25931,7 @@ function corpusRetentionDays(cfg) {
 function corpusSidecarState(full) {
   let text;
   try {
-    text = readFileSync18(full + INGESTED_SUFFIX, "utf8");
+    text = readFileSync19(full + INGESTED_SUFFIX, "utf8");
   } catch (e) {
     return e.code === "ENOENT" ? "absent" : "final";
   }
@@ -25804,7 +25976,7 @@ function corpusFileCompletion(full, name) {
   const st = statSync7(full);
   let progress = null;
   try {
-    progress = parseCorpusProgress(readFileSync18(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
+    progress = parseCorpusProgress(readFileSync19(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
   } catch (e) {
     if (e.code !== "ENOENT")
       throw e;
@@ -25831,7 +26003,7 @@ function corpusFailureJson({ count, rearmed, upgrade_retried = false, ...record 
 }
 function readCorpusFailure(full) {
   try {
-    return parseCorpusFailure(readFileSync18(full + CORPUS_FAILURE_SUFFIX, "utf8"));
+    return parseCorpusFailure(readFileSync19(full + CORPUS_FAILURE_SUFFIX, "utf8"));
   } catch {
     return null;
   }
@@ -25851,7 +26023,7 @@ function corpusFailureStopped(record) {
 }
 function readCorpusProgressFile(full) {
   try {
-    return parseCorpusProgress(readFileSync18(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
+    return parseCorpusProgress(readFileSync19(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
   } catch (e) {
     return e.code === "ENOENT" ? undefined : null;
   }
@@ -26004,6 +26176,7 @@ var init_corpus_segments = __esm(() => {
 var exports_corpus_source = {};
 __export(exports_corpus_source, {
   assignCorpusSessions: () => assignCorpusSessions,
+  corpusHoldProbe: () => corpusHoldProbe,
   freezeSessionSource: () => freezeSessionSource,
   isOwnCorpusFolder: () => isOwnCorpusFolder,
   isOwnFolder: () => isOwnFolder,
@@ -26013,7 +26186,7 @@ __export(exports_corpus_source, {
   readSessionSource: () => readSessionSource,
   resolveCorpusFileSource: () => resolveCorpusFileSource
 });
-import { existsSync as existsSync17, mkdirSync as mkdirSync11, readFileSync as readFileSync19, readdirSync as readdirSync5, realpathSync as realpathSync6, rmSync as rmSync6, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
+import { existsSync as existsSync17, mkdirSync as mkdirSync11, readFileSync as readFileSync20, readdirSync as readdirSync5, realpathSync as realpathSync7, rmSync as rmSync6, statSync as statSync8, writeFileSync as writeFileSync8 } from "node:fs";
 import { join as join21 } from "node:path";
 function recordPath(spoolDir, sessionId) {
   return join21(spoolDir, sessionSourceFileName(sessionId));
@@ -26036,7 +26209,7 @@ function parseRecord(raw) {
 }
 function readSessionSource(spoolDir, sessionId) {
   try {
-    return parseRecord(readFileSync19(recordPath(spoolDir, sessionId), "utf8"));
+    return parseRecord(readFileSync20(recordPath(spoolDir, sessionId), "utf8"));
   } catch {
     return null;
   }
@@ -26208,6 +26381,16 @@ async function resolveCorpusFileSource(engine, corpusDir, name, location, opts =
   }
   return { ok: true, sourceId: candidate, incarnation, via };
 }
+function corpusHoldProbe(engine) {
+  const answers = new Map;
+  return (corpusDir, name, location) => {
+    const record = readSessionSource(corpusSpoolDir(corpusDir), corpusFileSessionId(name));
+    const key = JSON.stringify([location, corpusFileStamp(name), record?.source_id, record?.source_incarnation, record?.cwd]);
+    if (!answers.has(key))
+      answers.set(key, resolveCorpusFileSource(engine, corpusDir, name, location, { readOnly: true }).then((r) => !r.ok, () => false));
+    return answers.get(key);
+  };
+}
 function isOwnCorpusFolder(corpusDir, gbrainHome) {
   const own = join21("transcripts", "corpus");
   const spool = corpusSpoolDir(corpusDir);
@@ -26215,7 +26398,7 @@ function isOwnCorpusFolder(corpusDir, gbrainHome) {
 }
 function isOwnFolder(dir, gbrainHome, path) {
   try {
-    return realpathSync6(dir) === join21(realpathSync6(gbrainHome), path);
+    return realpathSync7(dir) === join21(realpathSync7(gbrainHome), path);
   } catch {
     return false;
   }
@@ -26224,6 +26407,8 @@ function listCorpusSourceHolds(corpusDir, soleSource, opts = {}) {
   const out = { legacy_unstamped: 0, unresolved: 0, sessions: [] };
   const spool = corpusSpoolDir(corpusDir);
   const sessions = new Set;
+  const otherRoots = new Set((opts.otherRoots ?? []).map(corpusDirIdentity));
+  const otherSpools = new Set((opts.otherRoots ?? []).map((root) => corpusDirIdentity(corpusSpoolDir(root))));
   const scan = (dir) => {
     let entries;
     try {
@@ -26232,14 +26417,19 @@ function listCorpusSourceHolds(corpusDir, soleSource, opts = {}) {
       return;
     }
     const present = new Set(entries.map((entry) => entry.name));
+    const elsewhere = dir !== spool && otherSpools.size > 0 && otherSpools.has(corpusDirIdentity(dir));
+    const closed = dir !== corpusDir && otherRoots.size > 0 && otherRoots.has(corpusDirIdentity(dir));
     const location = dir === spool ? "spool" : "legacy";
     for (const entry of entries) {
       const name = entry.name;
       if (entry.isDirectory()) {
-        if (pruneDir(name, dir))
-          scan(join21(dir, name));
+        const sub = join21(dir, name);
+        if (!closed && pruneDir(name, dir) && (sub === spool || !otherRoots.size || !otherRoots.has(corpusDirIdentity(sub))))
+          scan(sub);
         continue;
       }
+      if (elsewhere)
+        continue;
       if (!(name.endsWith(".txt") || name.endsWith(".md")) || !opts.includeIngested && present.has(name + ".ingested"))
         continue;
       const sid = corpusFileSessionId(name);
@@ -26284,10 +26474,10 @@ var init_corpus_source = __esm(() => {
 });
 
 // src/core/context/seat.ts
-import { createHash as createHash18 } from "node:crypto";
-import { readFileSync as readFileSync20, realpathSync as realpathSync7 } from "node:fs";
+import { createHash as createHash19 } from "node:crypto";
+import { readFileSync as readFileSync21, realpathSync as realpathSync8 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
-import { basename as basename7, dirname as dirname10, join as join22, resolve as resolve9 } from "node:path";
+import { basename as basename7, dirname as dirname10, join as join22, resolve as resolve10 } from "node:path";
 function seatReasonHint(reason) {
   return reason !== undefined && Object.hasOwn(SEAT_REASON_HINTS, reason) ? SEAT_REASON_HINTS[reason] : undefined;
 }
@@ -26298,7 +26488,7 @@ function normalizeSeatLabel(raw) {
   return SEAT_LABEL_RE.test(label) ? label : null;
 }
 function parentOfNearestAncestor(path, name) {
-  let dir = dirname10(resolve9(path));
+  let dir = dirname10(resolve10(path));
   for (;; ) {
     if (basename7(dir) === name)
       return dirname10(dir);
@@ -26321,11 +26511,11 @@ function harnessHome(opts) {
 function homeSeat(dir) {
   let real;
   try {
-    real = realpathSync7(dir);
+    real = realpathSync8(dir);
   } catch {
-    real = resolve9(dir);
+    real = resolve10(dir);
   }
-  return `home-${createHash18("sha256").update(real, "utf8").digest("hex").slice(0, 8)}`;
+  return `home-${createHash19("sha256").update(real, "utf8").digest("hex").slice(0, 8)}`;
 }
 function resolveSeat(opts) {
   const raw = opts.env.GBRAIN_SEAT;
@@ -26342,7 +26532,7 @@ function resolveSeat(opts) {
 }
 function readSeatSidecar(dir, sessionId) {
   try {
-    const parsed = JSON.parse(readFileSync20(join22(dir, seatFileName(sessionId)), "utf8"));
+    const parsed = JSON.parse(readFileSync21(join22(dir, seatFileName(sessionId)), "utf8"));
     return parsed?.version === 1 && typeof parsed.seat === "string" && SEAT_LABEL_RE.test(parsed.seat) ? parsed : null;
   } catch {
     return null;
@@ -26384,8 +26574,8 @@ var init_seat = __esm(() => {
 });
 
 // src/core/context/hook-heartbeat.ts
-import { createHash as createHash19 } from "node:crypto";
-import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync4, constants as constants4, mkdirSync as mkdirSync12, openSync as openSync4, readFileSync as readFileSync21, readSync as readSync4, renameSync as renameSync6, rmSync as rmSync7, statSync as statSync9, writeFileSync as writeFileSync9 } from "node:fs";
+import { createHash as createHash20 } from "node:crypto";
+import { accessSync as accessSync2, appendFileSync as appendFileSync3, chmodSync as chmodSync7, closeSync as closeSync4, constants as constants4, mkdirSync as mkdirSync12, openSync as openSync4, readFileSync as readFileSync22, readSync as readSync4, renameSync as renameSync6, rmSync as rmSync7, statSync as statSync9, writeFileSync as writeFileSync9 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { delimiter, join as join23 } from "node:path";
 function relayRefusalHeartbeat(hit) {
@@ -26469,7 +26659,7 @@ async function writeHeartbeat2(entry, opts) {
       size = statSync9(p).size;
     } catch {}
     if (size > HEARTBEAT_COMPACT_CHECK_BYTES) {
-      const lines = readFileSync21(p, "utf8").split(`
+      const lines = readFileSync22(p, "utf8").split(`
 `).filter((l) => l.trim().length > 0);
       if (lines.length > 2 * HEARTBEAT_MAX_LINES) {
         const tmp = `${p}.tmp-${process.pid}`;
@@ -26564,7 +26754,7 @@ async function maybeTrimRelayResults(nowMs = Date.now()) {
     const stale = nowMs - st.mtimeMs > RELAY_TRIM_STALE_MS;
     if (!stale && st.size <= RELAY_FORCE_TRIM_BYTES)
       return;
-    const lines = readFileSync21(p, "utf8").split(`
+    const lines = readFileSync22(p, "utf8").split(`
 `).filter((l) => l.trim().length > 0);
     trimJsonlToNewest(p, lines, { targetBytes: RELAY_TRIM_TARGET_BYTES });
   } catch {}
@@ -26584,7 +26774,7 @@ async function appendSessionReceipt(entry, opts = {}) {
       size = statSync9(p).size;
     } catch {}
     if (size > RECEIPTS_MAX_BYTES) {
-      const lines = readFileSync21(p, "utf8").split(`
+      const lines = readFileSync22(p, "utf8").split(`
 `).filter((l) => l.trim().length > 0);
       trimJsonlToNewest(p, lines, { targetBytes: RECEIPTS_TARGET_BYTES, maxLines: SESSION_RECEIPTS_MAX_LINES });
     }
@@ -26605,11 +26795,11 @@ async function lastReceiptMatches(sessionId, contentHash) {
   return false;
 }
 function memorableDisclosureSha256() {
-  return createHash19("sha256").update(MEMORABLE_DISCLOSURE_TEXT, "utf8").digest("hex");
+  return createHash20("sha256").update(MEMORABLE_DISCLOSURE_TEXT, "utf8").digest("hex");
 }
 async function readMemorableConsent() {
   try {
-    const raw = JSON.parse(readFileSync21(join23(resolveGbrainHome(), "integrations", "hooks", "memorable-consent.json"), "utf8"));
+    const raw = JSON.parse(readFileSync22(join23(resolveGbrainHome(), "integrations", "hooks", "memorable-consent.json"), "utf8"));
     if (typeof raw?.accepted_disclosure === "string" && typeof raw?.disclosure_sha256 === "string" && Array.isArray(raw?.harnesses))
       return raw;
   } catch {}
@@ -26639,7 +26829,7 @@ function memorableCliConfigPath() {
 }
 function memorableConsentEvidence() {
   try {
-    const raw = JSON.parse(readFileSync21(memorableCliConfigPath(), "utf8"));
+    const raw = JSON.parse(readFileSync22(memorableCliConfigPath(), "utf8"));
     if (raw?.backend === "gbrain")
       return { ok: true };
     if (raw?.backend === "local") {
@@ -27066,11 +27256,11 @@ __export(exports_session_speaker, {
   bankAsSpeaker: () => bankAsSpeaker,
   speakerOf: () => speakerOf
 });
-import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync22, readSync as readSync5 } from "node:fs";
+import { closeSync as closeSync5, constants as constants5, existsSync as existsSync19, fstatSync as fstatSync2, openSync as openSync5, readdirSync as readdirSync6, readFileSync as readFileSync23, readSync as readSync5 } from "node:fs";
 import { basename as basename8, dirname as dirname11, join as join24 } from "node:path";
 function readSpeakerSidecar(dir, sessionId) {
   try {
-    const parsed = JSON.parse(readFileSync22(join24(dir, speakerFileName(sessionId)), "utf8"));
+    const parsed = JSON.parse(readFileSync23(join24(dir, speakerFileName(sessionId)), "utf8"));
     return parsed?.version === 1 && typeof parsed.principal === "string" && LABEL_RE.test(parsed.principal) && (parsed.source === "env" || parsed.source === "detected") ? parsed : null;
   } catch {
     return null;
@@ -27281,7 +27471,7 @@ var init_writeback_config = __esm(() => {
 });
 
 // src/core/context/corpus-turns.ts
-import { createHash as createHash20 } from "node:crypto";
+import { createHash as createHash21 } from "node:crypto";
 function parseCorpusTurns(raw) {
   const starts = [];
   if (raw.startsWith(`[user]
@@ -27337,7 +27527,7 @@ function parseCorpusTurns(raw) {
   }
   return turns;
 }
-var sha2562 = (text) => createHash20("sha256").update(text).digest("hex");
+var sha2562 = (text) => createHash21("sha256").update(text).digest("hex");
 var init_corpus_turns = __esm(() => {
   init_pasted_content();
 });
@@ -27348,22 +27538,22 @@ __export(exports_capture_consent, {
   gateCorpusFile: () => gateCorpusFile,
   recordCaptureIfOff: () => recordCaptureIfOff
 });
-import { createHash as createHash21 } from "node:crypto";
-import { readFileSync as readFileSync23, realpathSync as realpathSync8 } from "node:fs";
+import { createHash as createHash22 } from "node:crypto";
+import { readFileSync as readFileSync24, realpathSync as realpathSync9 } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename as basename9 } from "node:path";
 function brainIdentity() {
   const dir = configDir();
   let resolved = dir;
   try {
-    resolved = realpathSync8(dir);
+    resolved = realpathSync9(dir);
   } catch {}
-  return createHash21("sha256").update(resolved).digest("hex").slice(0, 24);
+  return createHash22("sha256").update(resolved).digest("hex").slice(0, 24);
 }
 function readRecord(path) {
   let raw;
   try {
-    raw = readFileSync23(path, "utf8");
+    raw = readFileSync24(path, "utf8");
   } catch (e) {
     return e.code === "ENOENT" ? null : "unreadable";
   }
@@ -27456,7 +27646,7 @@ import { homedir as homedir7 } from "node:os";
 import { isAbsolute as isAbsolute10, join as join26 } from "node:path";
 
 // src/core/context-engine.ts
-import { readFileSync as readFileSync24, existsSync as existsSync20, lstatSync as lstatSync7, statSync as statSync10 } from "fs";
+import { readFileSync as readFileSync25, existsSync as existsSync20, lstatSync as lstatSync7, statSync as statSync10 } from "fs";
 import { join as join25 } from "path";
 
 // src/libraries/openclaw-library-gate.ts
@@ -33290,7 +33480,7 @@ function loadJsonFile(filePath) {
   try {
     if (!existsSync20(filePath))
       return null;
-    const parsed = JSON.parse(readFileSync24(filePath, "utf8"));
+    const parsed = JSON.parse(readFileSync25(filePath, "utf8"));
     return isPlainObject2(parsed) ? parsed : null;
   } catch {
     return null;
@@ -33534,7 +33724,7 @@ function resolveTodayTasks(workspaceDir) {
     const path = join25(workspaceDir, "ops", "tasks.md");
     if (statSync10(path).size > MAX_TASKS_MD_BYTES)
       return [];
-    const raw = readFileSync24(path, "utf8");
+    const raw = readFileSync25(path, "utf8");
     const todayMatch = raw.match(/^##\s+(?:P\d\s*[—–-]\s*)?Today\b[\s\S]*?(?=\n##\s|$(?![\s\S]))/m);
     if (!todayMatch)
       return [];
@@ -33688,7 +33878,9 @@ async function engineCorpusDir(cfg, dbCorpusCache) {
     home = resolveGbrainHome();
   }
   const dbDir = dbCorpusCache ? await readDbCorpusDirBounded(cfg, dbCorpusCache) : null;
-  const dir = resolveCorpusDirValue(dbDir, configured, joinPath(home, "transcripts", "corpus"), isAbsolute);
+  const { databaseUrlReplacesHostBrain, separateCorpusDir } = await loadContextModule("src/core/host-database-url.ts", () => Promise.resolve().then(() => (init_host_database_url(), exports_host_database_url)));
+  const separate = databaseUrlReplacesHostBrain() ? separateCorpusDir() ?? joinPath(home, "transcripts", "separate", "unknown") : null;
+  const dir = resolveCorpusDirValue(dbDir, separate ? undefined : configured, separate ?? joinPath(home, "transcripts", "corpus"), isAbsolute);
   mkdirSync(dir, { recursive: true, mode: 448 });
   return dir;
 }
@@ -34113,8 +34305,8 @@ function createGBrainContextEngine(ctx) {
         lastCoreIdentityBySession,
         buildLiveContextBlock: () => {
           const base = formatContextBlock(generateLiveContext(workspaceDir));
-          const effSrc = ctx.sourceId ?? resolveDotfileSourceIdFromFs(workspaceDir, { lstatSync: lstatSync7, readFileSync: readFileSync24 }) ?? undefined;
-          const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync: existsSync20, readFileSync: readFileSync24 }, { sourceId: effSrc });
+          const effSrc = ctx.sourceId ?? resolveDotfileSourceIdFromFs(workspaceDir, { lstatSync: lstatSync7, readFileSync: readFileSync25 }) ?? undefined;
+          const c = readTurn1ContinuityBlockFromFs(ctx.gbrainHome, { existsSync: existsSync20, readFileSync: readFileSync25 }, { sourceId: effSrc });
           return c ? `${base}
 
 ${c}` : base;
