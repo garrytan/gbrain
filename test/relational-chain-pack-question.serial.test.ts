@@ -156,6 +156,19 @@ beforeAll(async () => {
       }
       await engine.addLink('people/merged-owner-example', 'companies/merged-company-example', 'founded the merged company', 'founded', 'manual', undefined, undefined, linkOpts);
       await engine.addLink('people/merged-employee-example', 'companies/merged-company-example', 'works at the merged company', 'works_at', 'manual', undefined, undefined, linkOpts);
+      const ownerSlug = sourceId === 'default' ? 'people/federated-owner-example' : 'people/project-owner-example';
+      const employeeSlug = sourceId === 'default' ? 'people/federated-employee-example' : 'people/project-employee-example';
+      const companySlug = sourceId === 'default' ? 'companies/federated-company-example' : 'companies/project-company-example';
+      for (const [slug, type, title] of [
+        [ownerSlug, 'person', 'Federated Owner Example'],
+        [employeeSlug, 'person', sourceId === 'default' ? 'Federated Employee Example' : 'Project Employee Example'],
+        [companySlug, 'company', sourceId === 'default' ? 'Federated Company Example' : 'Project Company Example'],
+      ] as const) {
+        await engine.putPage(slug, { type: type as never, title, compiled_truth: `${title} body`, timeline: '' }, pageOpts as never);
+        await installFixtureChunks(engine, slug, [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: `${title} body` }], { sourceId });
+      }
+      await engine.addLink(ownerSlug, companySlug, 'founded the federated company', 'founded', 'manual', undefined, undefined, linkOpts);
+      await engine.addLink(employeeSlug, companySlug, 'works at the federated company', 'works_at', 'manual', undefined, undefined, linkOpts);
     }
   });
 }, 60_000);
@@ -266,6 +279,20 @@ describe('schema-pack custom chain signatures', () => {
       expect(rows.find(r => r.relational?.role === 'answer')?.slug).toBe('deals/source-widget-deal');
       expect(meta.plan).toMatchObject({ status: 'fired', anchor: 'Source Acme Example', answers: 1 });
     }
+  }));
+
+  test('federated answers keep the seed that produced their path', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+    const rows = await buildRelationalArm(engine, 'Who works at the companies that Federated Owner Example founded?', {
+      planner: true,
+      sourceIds: ['default', 'projects'],
+    });
+    const answers = rows.filter(r => r.relational?.role === 'answer' && r.slug.includes('employee-example'));
+    const seedBySource = new Map(answers.map(r => [r.source_id, r.relational?.seed]));
+    const fanoutSeedBySource = new Map(answers.map(r => [r.source_id, r.relational_seed]));
+    expect(seedBySource.get('default')).toBe('people/federated-owner-example');
+    expect(seedBySource.get('projects')).toBe('people/project-owner-example');
+    expect(fanoutSeedBySource.get('default')).toBe('people/federated-owner-example');
+    expect(fanoutSeedBySource.get('projects')).toBe('people/project-owner-example');
   }));
 
   test('federated planning merges answers across sources grouped by pack', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {

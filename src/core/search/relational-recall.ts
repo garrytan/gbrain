@@ -267,7 +267,7 @@ async function resolveSeedScoped(
  *  filtered on deleted_at alone and leaked private/archived pages. */
 async function hydrate(
   engine: BrainEngine,
-  rows: RelationalFanoutRow[],
+  rows: Array<RelationalFanoutRow & { seed_slug?: string }>,
   seedSlug: string,
   policy: PageReadPolicy & Pick<RelationalArmOpts, 'excludeSlugPrefixes' | 'includeSlugPrefixes' | 'beforeDate' | 'beforeDateInclusive' | 'afterDate' | 'afterDateInclusive'>,
 ): Promise<SearchResult[]> {
@@ -314,7 +314,7 @@ async function hydrate(
       stale: false,
       source_id: r.source_id,
       relational_via_link_types: r.via_link_types,
-      relational_seed: seedSlug,
+      relational_seed: r.seed_slug ?? seedSlug,
       relational_hop: r.hop,
       relational_path: r.path,
       relational_path_edges: r.path_edges,
@@ -717,12 +717,13 @@ async function hydrateChain(
     ? rows.filter(r => !isHardExcludedSlug(r.slug, hardExcludes))
     : rows;
   const picked = eligible.slice(0, limit);
-  const fanoutShaped: RelationalFanoutRow[] = picked.map(r => ({
+  const seed = anchors[0]?.slug ?? '';
+  const fanoutShaped: Array<RelationalFanoutRow & { seed_slug?: string }> = picked.map(r => ({
     source_id: r.source_id, slug: r.slug, hop: r.hop, edge_count: r.path_count,
     via_link_types: [...new Set(r.best_path.edges.map(e => e.link_type))], path: r.best_path.nodes,
+    seed_slug: r.seed_slug ?? r.best_path.nodes[0] ?? seed,
     canonical_chunk_id: r.canonical_chunk_id,
   }));
-  const seed = anchors[0]?.slug ?? '';
   const hydrated = await hydrate(engine, fanoutShaped, seed, opts);
   const remote = requiresSafeChunks(opts);
   const byKey = new Map(picked.map(r => [`${r.source_id}:${r.slug}`, r] as const));
@@ -735,7 +736,7 @@ async function hydrateChain(
     return {
       ...h,
       relational: {
-        role: r.role, seed, hop: r.hop, path_count: r.path_count,
+        role: r.role, seed: r.seed_slug ?? r.best_path.nodes[0] ?? seed, hop: r.hop, path_count: r.path_count,
         edges: r.best_path.edges.slice(-3).map(e => ({ ...e, context: presentEdgeContext(contexts[next++] ?? null, remote) })),
       },
     };

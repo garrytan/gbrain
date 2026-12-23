@@ -120,6 +120,8 @@ export interface RelationalChainRow {
   path_count: number;
   score: number;
   best_path: { nodes: string[]; edges: ChainEvidenceEdge[] };
+  /** Starting slug of the path that produced this row; federated runs can merge rows from different anchors. */
+  seed_slug?: string;
   canonical_chunk_id: number | null;
 }
 
@@ -303,6 +305,7 @@ export async function runRelationalChain(
       source_id: a.source_id, slug: a.slug, page_id: a.id, role: 'answer', hop: best.edges.length,
       path_count: a.paths.length, score: a.score,
       best_path: { nodes: best.slugs, edges: best.edges.map(evidence) },
+      seed_slug: best.slugs[0],
       canonical_chunk_id: chunkIds.get(nodeKey(a.source_id, a.id)) ?? null,
     });
   }
@@ -317,6 +320,7 @@ export async function runRelationalChain(
         source_id: a.source_id, slug: path.slugs[j + 1], page_id: id, role: 'support', hop: j + 1,
         path_count: 0, score: 0,
         best_path: { nodes: path.slugs.slice(0, j + 2), edges: path.edges.slice(0, j + 1).map(evidence) },
+        seed_slug: path.slugs[0],
         canonical_chunk_id: chunkIds.get(nodeKey(a.source_id, id)) ?? null,
       }));
       path.edges.forEach((e, j) => {
@@ -324,7 +328,7 @@ export async function runRelationalChain(
         push({
           source_id: a.source_id, slug: e.origin_slug, page_id: e.origin_page_id, role: 'origin', hop: j + 1,
           path_count: 0, score: 0, best_path: { nodes: [e.stored_from_slug, e.stored_to_slug], edges: [evidence(e)] },
-          canonical_chunk_id: null,
+          seed_slug: path.slugs[0], canonical_chunk_id: null,
         });
       });
     }
