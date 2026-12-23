@@ -75,7 +75,7 @@ export async function provisionHarnessGrant(engine: BrainEngine, input: Provisio
       federatedRead: patch.federatedRead,
       boundTools: patch.boundTools ?? undefined,
       boundSlugPrefixes: patch.boundSlugPrefixes !== undefined ? patch.boundSlugPrefixes
-        : existing?.boundSlugPrefixes ?? (profile === 'coding-agent' ? [`agents/${input.name}/`] : undefined),
+        : profile === 'skills-reader' ? undefined : existing?.boundSlugPrefixes ?? (profile === 'coding-agent' ? [`agents/${input.name}/`] : undefined),
       delegatedSlugPrefixes: patch.delegatedSlugPrefixes,
       delegatedNamespace: patch.delegatedNamespace,
     }) : {};

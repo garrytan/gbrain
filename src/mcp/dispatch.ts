@@ -65,7 +65,7 @@ import {
 } from './validate-params.ts';
 import { backupCheckDisabled, backupNagGate, backupNoticeText, loadBackupStatus } from '../core/backup/status-file.ts';
 import { maybeRefreshBackupStatusInProcess } from '../core/backup/coverage.ts';
-import { hasScope, operationScopesAllowed } from '../core/scope.ts';
+import { hasScope, operationScopesAllowed, SKILLS_READ_OPERATIONS } from '../core/scope.ts';
 import { grantBlockedNotices, refusedByGrant, sessionGrantDiagnosis, SESSION_ID_MAX_CHARS } from './grant-notices.ts';
 import { enforceReadTrustFloor } from '../core/eligibility/registry.ts';
 import { invalidateHotMemoryForEngine } from '../core/facts/meta-hook.ts';
@@ -1000,7 +1000,8 @@ export async function dispatchToolCall(
   const { fullMeta, wantHotMemory } = resolveDispatchMetaMode(opts, params); params = stripResponseMetaParams(params);
   const args = op && params ? normalizeOptionalParams(op, params) : params;
   const [privateSources, privateFactSources] = readOnly && opts.remote !== false && !WORLD_ONLY_PACK_OPS.has(name) ? [opts.auth?.privatePages?.sources, opts.auth?.privateFacts?.sources] : [];
-  const resolved: DispatchOpts = { ...opts, includeMeta: fullMeta, ...(opts.metaHook && (!wantHotMemory || (opts.auth && !hasScope(opts.auth.scopes, 'read'))) ? { metaHook: undefined } : {}) };
+  // A skill read by a connection holding `skills_read` carries no hot memory even beside `read`: its `read` may be withdrawn while the call runs.
+  const resolved: DispatchOpts = { ...opts, includeMeta: fullMeta, ...(opts.metaHook && (!wantHotMemory || (opts.auth && (!hasScope(opts.auth.scopes, 'read') || (opts.auth.scopes.includes('skills_read') && SKILLS_READ_OPERATIONS.includes(name))))) ? { metaHook: undefined } : {}) };
   // GBRA-218: a remote call also carries its credential's member identity, which every caller-aware read checks page readers against.
   // GBRA-231: or the audience a shared agent's harness asserts, resolved (and refused) on every call before any work.
   const run = async () => {

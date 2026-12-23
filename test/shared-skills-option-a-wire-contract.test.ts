@@ -321,6 +321,14 @@ function suite(databaseUrl?: string) {
     for (const row of rows) expect((await b.call('role_worker_a', 'get_skill', { schema_version: 2, qualified_id: row.qualified_id, revision: row.revision })).code).toBe(row.usable ? undefined : 'skill_dependency_denied');
   });
 
+  it('a request still running after its client was narrowed to skills_read carries no hot memory', async b => {
+    const s = skill('canary-checksum-badge'); const auth = { ...b.clients.role_worker_a.auth, scopes: ['read', 'skills_read'] };
+    for (const [op, args] of [['list_skills', { schema_version: 2 }], ['get_skill', pin(s)], ['get_skill_asset', pin(s, { path: s.files[1]!.path })]] as const) {
+      const r = await b.call('role_worker_a', op, args, { auth });
+      expect({ code: r.code, memory: r.meta?.brain_hot_memory }).toEqual({ code: undefined, memory: undefined });
+    }
+  });
+
   it('a connection that holds read beside skills_read gets no withdrawn skill back, on any path', async b => {
     const parent = skill('dep-parent-checklist'); const child = skill('dep-child-helper');
     const auth = { ...b.clients.role_worker_a.auth, scopes: ['skills_read', 'read'] };
@@ -467,6 +475,14 @@ function suite(databaseUrl?: string) {
     expect({ scopes: planned.scopes, operations: planned.allowedOperations, reads: planned.federatedRead }).toEqual({ scopes: ['skills_read'], operations: SKILL_READS, reads: ['source_alpha'] });
     validateClientGrant(planned, await grantValidationContext(b.engine));
     await expect(provisionHarnessGrant(b.engine, { ...input, sharedSkills: 'follow' }, 'test')).rejects.toThrow('skills-reader');
+
+    // A client that could write under its own prefix becomes a skills-reader; asking for a prefix on one is still refused.
+    const { grant: coder } = await provisionHarnessGrant(b.engine, { ...input, name: 'fenced-example', profile: 'coding-agent', dryRun: false }, 'test');
+    expect((coder as ClientGrant).boundSlugPrefixes).toEqual(['agents/fenced-example/']);
+    const convert = { ...input, name: 'fenced-example', clientId: (coder as ClientGrant).clientId, expectedRevision: (coder as ClientGrant).revision, dryRun: false };
+    await expect(provisionHarnessGrant(b.engine, { ...convert, patch: { boundSlugPrefixes: ['agents/fenced-example/'] } }, 'test')).rejects.toThrow('skills-reader takes no write prefixes');
+    const converted = (await provisionHarnessGrant(b.engine, convert, 'test')).grant as ClientGrant;
+    expect({ scopes: converted.scopes, prefixes: converted.boundSlugPrefixes, operations: converted.allowedOperations }).toEqual({ scopes: ['skills_read'], prefixes: null, operations: SKILL_READS });
   });
 }
 
