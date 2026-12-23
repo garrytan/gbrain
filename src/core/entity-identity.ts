@@ -333,19 +333,22 @@ export async function unionLinksAcrossIdentity(
   direction: 'out' | 'in',
   opts: {
     sourceId?: string; allowedSources?: string[]; excludePrivate?: boolean; temporal?: import('./link-validity.ts').EdgeTemporalOpts;
+    /** The alias owner's source pins the seed page while co-members remain readable across the caller's scope. */
+    slugSourceId?: string;
     /** #6876: the caller's keyset page, applied to each member read; `onMemberRead` sees each member's rows before the merge. */
     page?: import('./link-validity.ts').LinkReadPage; onMemberRead?: (rows: Link[]) => void;
   } = {},
 ): Promise<Link[]> {
   if (opts.allowedSources !== undefined && opts.allowedSources.length === 0 && !opts.sourceId) return links;
   if (!(await isIdentityUnionEnabled(engine))) return links;
+  const slugSourceId = opts.slugSourceId ?? opts.sourceId;
   let members: EntityIdentityMember[];
   try {
     members = await listEntityIdentities(engine, {
       slug,
       // #4224 review fix: seed group resolution from the BASE page's
       // (slug, source) — never from a foreign same-slug page.
-      slugSourceId: opts.sourceId,
+      slugSourceId,
       sourceId: opts.sourceId,
       allowedSources: opts.allowedSources,
       excludePrivate: opts.excludePrivate,
@@ -359,8 +362,8 @@ export async function unionLinksAcrossIdentity(
   // the base source is unknown (trusted unscoped / federated multi-grant),
   // the base read already spanned every visible same-slug page, so
   // slug-level exclusion is exact there.
-  const coMembers = opts.sourceId
-    ? members.filter(m => !(m.slug === slug && m.source_id === opts.sourceId))
+  const coMembers = slugSourceId
+    ? members.filter(m => !(m.slug === slug && m.source_id === slugSourceId))
     : members.filter(m => m.slug !== slug);
   if (coMembers.length === 0) return links;
 

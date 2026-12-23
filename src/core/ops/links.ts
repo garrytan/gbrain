@@ -6,7 +6,7 @@ import { resolveLinksFenceTargets } from '../engine-sql/links-fence-targets.ts';
 import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
 import { WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
-import { backlinkTypeFilter, parseBacklinkType, readBacklinkPage, readLinkPageStatus, withLinkPageStatus } from './backlinks-paged.ts';
+import { backlinkTypeFilter, linkAliasTarget, parseBacklinkType, readBacklinkPage, readLinkPageStatus, withLinkPageStatus } from './backlinks-paged.ts';
 import { cutLinkPage, finishLinkPage, linkId, parseLinkListing, reportLinkPage } from './link-paging.ts';
 /**
  * Links + graph operation cluster — pure move from operations.ts (v0.46.x
@@ -351,7 +351,7 @@ async function readLinkEdges(
   direction: 'out' | 'in',
 ): Promise<{ links: Link[]; pageStatus?: Map<string, string>; nextCursor?: string }> {
   requireNonemptySelector(ctx, opName, 'link_type', p.link_type);
-  const slug = p.slug as string;
+  let slug = p.slug as string;
   const { requested, policy } = await resolveLinkReadScope(ctx, p, opName);
   const temporal = await resolveEdgeTemporal(ctx, p, opName);
   const listing = parseLinkListing(ctx, opName, p, policy);
@@ -361,7 +361,8 @@ async function readLinkEdges(
   // itself runs in SQL (and a second read counts what it hid).
   const annotate = temporal.disabled ? undefined : { ...temporal, status: 'all' as const, during: undefined };
   const filtering = !temporal.disabled && relationshipFilterSql('l', temporal) !== 'TRUE';
-  const scopes: PageReadPolicy[] = !appliesRemoteReadPolicy(ctx.remote) && policy.sourceIds
+  let sourceId = policy.sourceId;
+  let scopes: PageReadPolicy[] = !appliesRemoteReadPolicy(ctx.remote) && policy.sourceIds
     ? policy.sourceIds.map((sourceId) => ({ ...policy, sourceIds: undefined, sourceId }))
     : [policy];
   const read = async (page: LinkReadPage) => {
@@ -378,6 +379,7 @@ async function readLinkEdges(
     }
     const unioned = await unionLinksAcrossIdentity(ctx.engine, slug, [...merged.values()], direction, {
       sourceId: policy.sourceId,
+      slugSourceId: sourceId,
       allowedSources: policy.sourceIds,
       excludePrivate: policy.excludePrivate,
       ...(annotate ? { temporal: annotate } : {}),
@@ -396,8 +398,19 @@ async function readLinkEdges(
   let afterId = listing.afterId;
   let nextId: number | undefined;
   do {
-    const { streams, rows } = await read({ ...base, afterId, limit: listing.limit + 1, ...(filtering ? { relationship: { policy: temporal, keep: 'match' as const } } : {}) });
-    const page = cutLinkPage(streams, rows, listing.limit);
+    const query: LinkReadPage = { ...base, afterId, limit: listing.limit + 1, ...(filtering ? { relationship: { policy: temporal, keep: 'match' } as const } : {}) };
+    let result = await read(query);
+    if (!result.rows.length && afterId === listing.afterId) {
+      const target = await linkAliasTarget(ctx, slug, policy);
+      if (target) {
+        slug = target.slug;
+        sourceId = target.source_id;
+        // Pin the near endpoint. A remote read still checks the far endpoint and origin against the original grant.
+        scopes = [{ ...policy, sourceId, sourceIds: appliesRemoteReadPolicy(ctx.remote) ? policy.sourceIds : undefined }];
+        result = await read(query);
+      }
+    }
+    const page = cutLinkPage(result.streams, result.rows, listing.limit);
     if (filtering) {
       const counted = await read({ ...(linkType ? { linkType } : {}), ...(fromType ? { fromType } : {}), afterId, throughId: page.nextId, relationship: { policy: temporal, keep: 'hidden' }, count: true });
       for (const stream of counted.streams) hidden += Number((stream[0] as Link & { link_total?: number } | undefined)?.link_total ?? 0);
