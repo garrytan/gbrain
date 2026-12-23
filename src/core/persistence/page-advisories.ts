@@ -1086,7 +1086,8 @@ function replaceDanglingLinksOnResponse(
     return copyWriteAdvisoryMarkers(sidecar, obj, advisory ? { ...rest, dangling_links: advisory } : { ...rest });
   };
   const next = apply(response);
-  if (isPlainObject(response.receipt)) next.receipt = apply(response.receipt);
+  // An append carries its live advisory at the top level. Only update a receipt that already carried one.
+  if (isPlainObject(response.receipt) && 'dangling_links' in response.receipt) next.receipt = apply(response.receipt);
   return next;
 }
 
