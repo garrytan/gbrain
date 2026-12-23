@@ -2,9 +2,9 @@
  * W1a, the cross-harness outcome check for the household tools (docs/guides/household.md#check-it-across-harnesses).
  * Real agents, no judge, no published number:
  *
- *   1. Claude Code (Opus 5.5), with gbrain over MCP, records two household updates on a repo-less keyless brain
+ *   1. Claude Code (newest Opus), with gbrain over MCP, records two household updates on a repo-less keyless brain
  *      seeded with the synthetic household: a new gas bill, and milk bought.
- *   2. A fresh Codex session (GPT-6.2 Sol), with gbrain over MCP, answers "what's at risk at home this week?" through
+ *   2. A fresh Codex session (newest GPT), with gbrain over MCP, answers "what's at risk at home this week?" through
  *      household_due. Its list must be the overdue and at-risk part of the hand-computed ranking below, in order, each
  *      item cited by slug.
  *   3. The native baseline: the same two steps with gbrain disconnected, using each harness's own memory (an
@@ -14,7 +14,7 @@
  *
  * Opt-in and paid: GBRAIN_TEST_LIVE_HOUSEHOLD=1 GBRAIN_TEST_KEEP_PROVIDER_KEYS=1 bun test <this file>, with the claude and
  * codex commands and their keys (ANTHROPIC_API_KEY; CODEX_API_KEY or OPENAI_API_KEY). An opted-in run that is missing any
- * of them, or whose claude is older than 2.1.280 (Opus 5.5 needs it), fails instead of skipping. Every home is a temp
+ * of them, or whose claude is older than 2.1.354 (Opus 5.6 needs it), fails instead of skipping. Every home is a temp
  * dir (HOME, CLAUDE_CONFIG_DIR and CODEX_HOME), every name is invented.
  */
 import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
@@ -27,11 +27,13 @@ import {
   claudeHeadlessTurn, codexExecTurn, hasClaudeAuth, resolveClaudeBinary, resolveCodexBinary, resolveGbrainServerCommand, writeGbrainMcpConfig,
 } from '../helpers/agent-harness.ts';
 import { householdDueIn, seedSyntheticHouseholdBrain } from '../../scripts/synthetic-household.ts';
+import { frontierModel } from '../../src/core/eval/frontier-models.ts';
+import { splitProviderModelId } from '../../src/core/model-id.ts';
 import { AS_OF, MARKS, RECORDS, TIMEZONE } from '../fixtures/synthetic-household/household.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '..', '..');
-const CLAUDE_MODEL = process.env.GBRAIN_TEST_HOUSEHOLD_CLAUDE_MODEL || 'claude-opus-5-5';
-const CODEX_MODEL = process.env.GBRAIN_TEST_HOUSEHOLD_CODEX_MODEL || 'gpt-6.2-sol';
+const CLAUDE_MODEL = process.env.GBRAIN_TEST_HOUSEHOLD_CLAUDE_MODEL || splitProviderModelId(frontierModel('anthropic/opus')).model;
+const CODEX_MODEL = process.env.GBRAIN_TEST_HOUSEHOLD_CODEX_MODEL || splitProviderModelId(frontierModel('openai/frontier')).model;
 const CODEX_KEY = process.env.CODEX_API_KEY || process.env.OPENAI_API_KEY || '';
 const CLAUDE_BIN = resolveClaudeBinary();
 const CODEX_BIN = resolveCodexBinary();
@@ -128,8 +130,8 @@ describe.skipIf(!READY)('household outcome across Claude Code and Codex (W1a, li
   beforeAll(async () => {
     const version = spawnSync(CLAUDE_BIN!, ['--version'], { encoding: 'utf8' }).stdout ?? '';
     const [major = 0, minor = 0, patch = 0] = (version.match(/(\d+)\.(\d+)\.(\d+)/)?.slice(1) ?? []).map(Number);
-    if (CLAUDE_MODEL === 'claude-opus-5-5' && (major * 1e6 + minor * 1e3 + patch) < 2_001_280) {
-      throw new Error(`Claude Code ${version.trim() || '(unknown)'} cannot run ${CLAUDE_MODEL}; install 2.1.280 or newer.`);
+    if (CLAUDE_MODEL === 'claude-opus-5-6' && (major * 1e6 + minor * 1e3 + patch) < 2_001_354) {
+      throw new Error(`Claude Code ${version.trim() || '(unknown)'} cannot run ${CLAUDE_MODEL}; install 2.1.354 or newer.`);
     }
     gbrainHome = temp(mkdtempSync(join(tmpdir(), 'gb-w1a-brain-')));
     await seedSyntheticHouseholdBrain(gbrainHome);

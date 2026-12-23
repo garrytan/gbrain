@@ -31,7 +31,7 @@ receipt file from disk and re-renders it. The other modes need the brain.
 | `--budget-usd N` | unset | Abort before next call's projected cost would exceed cap. Models without a `pricing.ts` entry fail loud rather than silently blowing the budget. |
 | `--source db|fs` | `db` | `fs` is reserved; the runner refuses it and asks for `--source db`. |
 | `--slug-prefix P` | unset | Filter takes to pages whose slug starts with P. |
-| `--models a,b,c` | `google:gemini-4-neon,anthropic:claude-opus-5-5,deepseek:deepseek-v4-pro` | Comma-separated panel (default spans 3 distinct providers). At least 2 panel models need a configured provider key; otherwise the run returns a zero-call `inconclusive` receipt (exit 2) naming the missing keys before calling any judge. With 2 of 3 usable, only those judges are priced and called, and the third is recorded in `errors` as `provider_unavailable`. |
+| `--models a,b,c` | `google:gemini-4-neon,anthropic:claude-opus-5-6,deepseek:deepseek-v4-pro` | Comma-separated panel (default spans 3 distinct providers). At least 2 panel models need a configured provider key; otherwise the run returns a zero-call `inconclusive` receipt (exit 2) naming the missing keys before calling any judge. With 2 of 3 usable, only those judges are priced and called, and the third is recorded in `errors` as `provider_unavailable`. |
 | `--json` | off | Emit the full receipt to stdout. |
 
 ## Receipt JSON shape (`schema_version: 1`)
@@ -50,7 +50,7 @@ receipt file from disk and re-renders it. The other modes need the brain.
   },
   "prompt_sha8": "abcd1234",
   "models_sha8": "abcd1234",
-  "models": ["google:gemini-4-neon", "anthropic:claude-opus-5-5", "deepseek:deepseek-v4-pro"],
+  "models": ["google:gemini-4-neon", "anthropic:claude-opus-5-6", "deepseek:deepseek-v4-pro"],
   "cycles_run": 3,
   "successes_per_cycle": [3, 3, 2],
   "verdict": "pass",

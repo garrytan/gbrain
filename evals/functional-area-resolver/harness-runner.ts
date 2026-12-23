@@ -9,7 +9,7 @@
  * Receipts bind (model, prompt_template_hash, fixtures_hash, ts, seed)
  * so re-runs are auditable. Output JSONL begins with a receipt header.
  *
- * Defaults derive from DEFAULT_ALIASES in src/core/model-config.ts so the
+ * Defaults come from src/core/eval/frontier-models.json so the
  * runner tracks family bumps without hard-coded model IDs.
  *
  * Lives outside `skills/` deliberately — the skillpack bundler walks

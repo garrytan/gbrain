@@ -193,7 +193,7 @@ checks that with real agents on a keyless brain with no git repository, seeded w
 
 It costs a few dollars of model use, so it runs only when you ask:
 `GBRAIN_TEST_LIVE_HOUSEHOLD=1 GBRAIN_TEST_KEEP_PROVIDER_KEYS=1 bun test test/e2e/household-cross-harness-real.serial.test.ts`,
-with the `claude` (2.1.280 or newer, for Opus 5.5) and `codex` commands, and `ANTHROPIC_API_KEY` plus `CODEX_API_KEY`
+with the `claude` (2.1.354 or newer, for Opus 5.6) and `codex` commands, and `ANTHROPIC_API_KEY` plus `CODEX_API_KEY`
 or `OPENAI_API_KEY`. If you ask for it and something is missing, it fails and names what. It uses no judge and publishes
 no number. The seed script refuses a directory that already has a `.gbrain` folder, and removes the folder it made if seeding fails.
 

@@ -61,7 +61,9 @@ Both matter:
 - n=3 seeded repeats per (fixture, variant, model).
 - 95% confidence interval via t-distribution across the 3 seeded means
   (t-critical=4.303 for df=2).
-- Models: `claude-opus-4-7`, `claude-sonnet-4-6`, `claude-haiku-4-5-20251001`.
+- Models: `opus`, `sonnet` and `haiku` name the newest model of each family
+  (`src/core/eval/frontier-models.json`). The results below are from
+  `claude-opus-4-7`, `claude-sonnet-4-6` and `claude-haiku-4-5-20251001`.
 
 ### Receipt format
 
@@ -75,6 +77,9 @@ Baseline receipts committed in `baseline-runs/` after the v0.32.3.0
 re-baseline.
 
 ## Results (2026-05-11)
+
+Dated history on the models of that day. A run on today's models is a new
+series: rerun every variant and don't add its numbers to these tables.
 
 Training corpus (n=20, 3 seeds, LENIENT scoring):
 
@@ -104,12 +109,12 @@ cd evals/functional-area-resolver
 # Smoke test (1 call, ~$0.01)
 node harness.mjs --limit 1 --yes
 
-# Full run on Opus 4.7 (225 calls, ~$1.70)
+# Full run on the newest Opus (225 calls)
 node harness.mjs --model opus --parallel 3 --yes
 
 # Cross-model
-node harness.mjs --model sonnet --parallel 3 --yes      # ~$1.00
-node harness.mjs --model haiku --parallel 3 --yes       # ~$0.30
+node harness.mjs --model sonnet --parallel 3 --yes
+node harness.mjs --model haiku --parallel 3 --yes
 
 # Re-score an existing run without spending more API budget
 node rescore.mjs baseline-runs/2026-05-11-opus-4-7.jsonl

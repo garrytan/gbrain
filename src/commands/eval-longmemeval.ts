@@ -53,8 +53,7 @@ import {
   rawSessionId,
   readerConfigHash,
   renderRetrievedAsHypothesis,
-  resolveReaderConfig,
-  withThinkingRoom,
+  resolveReaderConfig, withThinkingRoom,
   type ReaderConfig,
 } from '../eval/longmemeval/reader.ts';
 import { recordPostSearchTelemetry } from '../eval/longmemeval/sanitize.ts';
@@ -206,8 +205,7 @@ interface ParsedArgs {
   record: boolean;
   /** `--judge`: LLM-judge each answer (implies --by-type: qa_accuracy lands on the summary line). */
   judge: boolean;
-  /** Empty until the reader model is known, then `frontierJudgeFor(reader)` unless `--judge-model` named one. */
-  judgeModel: string;
+  judgeModel: string; // empty until the reader is known, then frontierJudgeFor(reader) unless --judge-model named one
   /** Judge spend cap in USD; null = `--max-usd off`. */
   maxUsd: number | null;
   yes: boolean;
@@ -249,7 +247,7 @@ const LME_FLAGS: LmeFlag[] = [
     apply: (o, v) => { o.limit = Number(v); if (!Number.isInteger(o.limit) || o.limit < 1) throw new Error(`--limit must be a positive integer (got: ${v})`); } },
   { name: '--model', arg: 'M', help: ['Override answer-generation model (default: resolveModel).'],
     apply: (o, v) => { o.model = v; } },
-  { name: '--reader-mode', arg: 'direct|notes', help: ['Reader instruction: notes (default, 1024 tokens) extracts evidence before a concise answer; direct preserves the prior prompt (512 tokens).'],
+  { name: '--reader-mode', arg: 'direct|notes', help: ['Reader instruction: notes (default, 1024 tokens, or 4096 for a reader that always thinks) extracts evidence before a concise answer; direct preserves the prior prompt (512 tokens).'],
     apply: (o, v) => { o.readerMode = v; resolveReaderConfig({ mode: v }); } },
   { name: '--reader-max-tokens', arg: 'N', help: ['Override the reader output budget (positive integer; use 512 to reproduce the original notes treatment).'],
     apply: (o, v) => { o.readerMaxTokens = Number(v); resolveReaderConfig({ maxTokens: o.readerMaxTokens }); } },
@@ -372,7 +370,7 @@ const LME_FLAGS: LmeFlag[] = [
     apply: (o) => { o.record = true; } },
   { name: '--judge', help: [
       'LLM-judge each answer against the gold with the official LongMemEval',
-      `evaluate_qa.py prompts (thinking low, max_tokens ${JUDGE_MAX_TOKENS} or more). Implies --by-type:`,
+      `evaluate_qa.py prompts (lowest thinking, max_tokens ${JUDGE_MAX_TOKENS} or more). Implies --by-type:`,
       'the summary line gains a qa_accuracy block whose headline scores judge',
       'errors as incorrect. Incompatible with --retrieval-only. With',
       '--resume-from FILE: judge-only backfill of rows lacking a settled verdict',
