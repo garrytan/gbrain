@@ -51,7 +51,7 @@ function pick(root: string, listed: string, name: string, own = false): Hook | n
   }
   try { accessSync(path, constants.X_OK); } catch { return null; } // silent-read-ok: git passes over a hook it may not execute
   if (!own && name === 'pre-commit' && size <= GENERATED_MAX_BYTES) {
-    try { if (isGeneratedFrontmatterHook(readFileSync(path, 'utf8'))) return null; } catch { /* a hook gbrain can't read isn't gbrain's own */ }
+    try { if (isGeneratedFrontmatterHook(readFileSync(path, 'utf8'))) return null; } catch { /* silent-read-ok: a hook gbrain can't read isn't gbrain's own */ }
   }
   return { name, path, top, note: resolve(root, note) };
 }
@@ -239,7 +239,7 @@ function noted(hook: Hook, asked: string | undefined, refusal: OperationError): 
 
 /** The hook now lets `asked` through, so its earlier refusal says nothing any more. */
 function agreed(hook: Hook, asked: string): void {
-  try { if ((JSON.parse(readFileSync(hook.note, 'utf8')) as { asked?: string }).asked === asked) rmSync(hook.note); } catch { /* no note, or one the next refusal replaces */ }
+  try { if ((JSON.parse(readFileSync(hook.note, 'utf8')) as { asked?: string }).asked === asked) rmSync(hook.note); } catch { /* silent-read-ok: no note, or one the next refusal replaces */ }
 }
 
 /** The refusal of `asked` (a commit to push, or a staged tree) by a hook that is still there. Work nobody asked for stops at it instead of asking the hook again. */
