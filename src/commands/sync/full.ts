@@ -109,10 +109,10 @@ export async function performFullSync(
   // PGLite stays serial because its engine is single-connection. Routes the
   // policy through autoConcurrency() so it stays consistent with incremental
   // sync and the jobs handler.
-  const baseline = opts.sourceId ? await readDeleteBaseline(engine, opts.sourceId, `full:${opts.strategy ?? 'markdown'}:${gitRelativePath(gitContextRoot, syncScopeRoot)}`) : null;
-  await baseline?.keep();
   const FULL_SYNC_LARGE_MARKER = Number.MAX_SAFE_INTEGER;
   const fullConcurrency = autoConcurrency(engine, FULL_SYNC_LARGE_MARKER, opts.concurrency);
+  const baseline = opts.sourceId ? await readDeleteBaseline(engine, opts.sourceId, `full:${opts.strategy ?? 'markdown'}:${gitRelativePath(gitContextRoot, syncScopeRoot)}`) : null;
+  await baseline?.keep();
   slog(`Running full import of ${syncScopeRoot}${fullConcurrency > 1 ? ` (${fullConcurrency} workers)` : ''}...`);
   const { runImport, ImportAbortError } = await import('../import.ts');
   const importArgs = [syncScopeRoot];
