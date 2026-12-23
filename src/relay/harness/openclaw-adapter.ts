@@ -14,7 +14,7 @@
  *     explicit argv array (never `shell: true`). It never blocks the listener:
  *     a slow program keeps running until it answers or reaches the hang limit.
  */
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, renameSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from '../../core/spawn.ts';
 import { sanitizePlainText } from '../sanitize.ts';
@@ -292,9 +292,11 @@ function ensurePrivateDir(dirPath: string): void {
   }
 }
 
+/** Leaves an identical file alone; a card tried again with a new answer time replaces the old one. */
 function writeAtomicPrivateJson(destPath: string, payload: unknown): void {
   const tmpPath = `${destPath}.tmp-${process.pid}-${Date.now()}`;
   const data = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  if (existsSync(destPath) && readFileSync(destPath).equals(data)) return;
   const fd = openSync(tmpPath, 'wx', 0o600);
   try {
     writeSync(fd, data);
@@ -360,9 +362,7 @@ export class OpenClawAdapter implements UpstreamHarnessAdapter {
     ensurePrivateDir(this.triageInboxDir);
 
     const cardPath = join(this.triageInboxDir, `${card.op_id}.json`);
-    if (!existsSync(cardPath)) {
-      writeAtomicPrivateJson(cardPath, card);
-    }
+    writeAtomicPrivateJson(cardPath, card);
 
     if (this.openclawBin) {
       await this.runProgram(this.openclawBin, [...this.submitArgs, cardPath]);
@@ -413,12 +413,7 @@ export class OpenClawAdapter implements UpstreamHarnessAdapter {
     ensurePrivateDir(this.triageInboxDir);
 
     const crisisPath = join(this.triageInboxDir, `crisis-${card.op_id}.json`);
-    if (!existsSync(crisisPath)) {
-      writeAtomicPrivateJson(crisisPath, {
-        ...card,
-        priority: 'urgent_crisis',
-      });
-    }
+    writeAtomicPrivateJson(crisisPath, { ...card, priority: 'urgent_crisis' });
     return this.submitTriageCard(card);
   }
 

@@ -485,7 +485,7 @@ export async function runRelayV2Grant(args: string[]): Promise<void> {
           ? 'No Relay v2 grants found.'
           : grants
               .map((g) => {
-                const state = g.revoked_at ? `revoked(${g.revoked_at})` : `active(exp ${g.expires_at})`;
+                const state = g.revoked_at ? `revoked(${g.revoked_at})` : `${Date.parse(g.expires_at) <= Date.now() ? 'expired' : 'active'}(exp ${g.expires_at})`;
                 return `${g.grant_id}  principal=${g.principal_id}  role=${g.role}  route=${g.require_route}  ${state}`;
               })
               .join('\n');

@@ -1,7 +1,9 @@
 /**
- * Read-only count of parent cards that never reached the parent's program,
- * for `gbrain doctor`. A card counts as delivered once its message was ever
- * `awaiting_parent`; one the parent simply did not answer is not counted.
+ * Read-only counts for `gbrain doctor` of what a paired device could not get
+ * to the parent. A card counts as delivered once its message was ever
+ * `awaiting_parent`; one the parent simply did not answer is not counted. A
+ * device whose token has expired sends no cards except safety alerts, and the
+ * relay stores nothing it refused, so only the token itself can tell.
  */
 import { Database } from 'bun:sqlite';
 import { CRISIS_ALERT_INTENT, PARENT_CARD_INTENTS } from './parent-card-intents.ts';
@@ -9,14 +11,19 @@ import { assertPrivateFile } from './store-sqlite-open.ts';
 
 export const UNDELIVERED_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 export const ALERT_OVERDUE_MS = 5 * 60 * 1000;
+export const TOKEN_EXPIRY_NOTICE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface UndeliveredParentCards {
-  /** Safety alerts that ended (expired or refused) without reaching the parent. */
+  /** Safety alerts that ended (refused, or expired under an older gbrain) without reaching the parent. */
   alerts_lost: number;
   /** Safety alerts still being tried after ALERT_OVERDUE_MS. */
   alerts_waiting: number;
   /** Every other parent card that ended without reaching the parent. */
   cards_lost: number;
+  /** Child devices that used the relay and hold no valid token any more. Pairing one again, or revoking its old token, clears it. */
+  devices_expired: number;
+  /** Child devices whose last token expires within TOKEN_EXPIRY_NOTICE_MS. */
+  devices_expiring: number;
 }
 
 export function countUndeliveredParentCards(dbPath: string, nowMs: number = Date.now()): UndeliveredParentCards {
@@ -33,7 +40,7 @@ export function countUndeliveredParentCards(dbPath: string, nowMs: number = Date
          COUNT(*) FILTER (WHERE NOT alert AND ended) AS cards_lost
        FROM (
          SELECT m.created_at, m.intent = '${CRISIS_ALERT_INTENT}' AS alert,
-           (m.status IN ('expired', 'failed') OR m.expires_at <= ?) AS ended
+           (m.status IN ('expired', 'failed') OR (m.expires_at <= ? AND m.intent <> '${CRISIS_ALERT_INTENT}')) AS ended
          FROM relay_messages m
          WHERE m.intent IN (${intents.map(() => '?').join(', ')})
            AND (
@@ -47,8 +54,13 @@ export function countUndeliveredParentCards(dbPath: string, nowMs: number = Date
     ).get(
       new Date(nowMs - ALERT_OVERDUE_MS).toISOString(), now, ...intents,
       new Date(nowMs - UNDELIVERED_LOOKBACK_MS).toISOString(), new Date(nowMs - UNDELIVERED_LOOKBACK_MS).toISOString(),
-    ) as UndeliveredParentCards;
-    return row;
+    ) as Pick<UndeliveredParentCards, 'alerts_lost' | 'alerts_waiting' | 'cards_lost'>;
+    const devices = db.prepare(
+      `SELECT COUNT(*) FILTER (WHERE ends_at <= ?) AS devices_expired, COUNT(*) FILTER (WHERE ends_at > ? AND ends_at <= ?) AS devices_expiring
+       FROM (SELECT MAX(expires_at) AS ends_at FROM relay_tokens WHERE role = 'kid_agent' AND revoked_at IS NULL
+         GROUP BY device_id, child_id HAVING MAX(last_used_at) IS NOT NULL)`,
+    ).get(now, now, new Date(nowMs + TOKEN_EXPIRY_NOTICE_MS).toISOString()) as Pick<UndeliveredParentCards, 'devices_expired' | 'devices_expiring'>;
+    return { ...row, ...devices };
   } finally {
     db.close();
   }

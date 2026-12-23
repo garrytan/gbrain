@@ -11,6 +11,7 @@
 import { RateLimiter } from '../mcp/rate-limit.ts';
 import { bareIp, classifyIp, isWildcardHost, localInterfaceAddresses, parseHostHeader, pickDefaultRelayHost } from './net-guard.ts';
 import { executeRelayTool, isRelayToolName, type RelayToolResult } from './operations.ts';
+import { CRISIS_ALERT_INTENT } from './parent-card-intents.ts';
 import { RELAY_FROZEN_TOOL_DEFINITIONS, preScanJsonBody } from './schema.ts';
 import { RELAY_ALL_INTENTS, RELAY_ENDPOINT_PATH, RELAY_MAX_BODY_BYTES, type RelayStore, type RelayTokenPrincipal } from './types.ts';
 import type { YoutubeFetchImpl } from './youtube-channel.ts';
@@ -91,6 +92,16 @@ function rpcResult(id: RpcId, result: unknown): Response {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+const isExpired = (principal: RelayTokenPrincipal, nowMs: number): boolean => Date.parse(principal.expires_at) <= nowMs;
+
+/** What a paired device may still do after its token expired: send a safety alert, and the calls an MCP client makes before that, which show nothing of the child's. */
+function openToExpiredToken(body: Record<string, unknown>): boolean {
+  const { method, params } = body;
+  if (method !== 'tools/call') return typeof method === 'string' && (['initialize', 'ping', 'tools/list'].includes(method) || method.startsWith('notifications/'));
+  if (!isPlainObject(params)) return false;
+  return params.name === 'relay_capabilities' || (params.name === 'relay_send' && isPlainObject(params.arguments) && params.arguments.intent === CRISIS_ALERT_INTENT);
 }
 
 /** Outcome label written to the audit table; fixed vocabulary only. */
@@ -220,7 +231,10 @@ export class RelayMcpHandler {
     return null;
   }
 
-  /** Step 8: bearer auth. Every failure looks the same; ten failures a minute from one address lock it out. */
+  /**
+   * Step 8: bearer auth. Every failure looks the same; ten failures a minute from one address lock it out. An expired
+   * token still names a paired device, so it passes here and `handle` lets it send a safety alert and nothing else.
+   */
   private authenticate(req: Request, ip: string): RelayTokenPrincipal | Response {
     const now = this.now();
     const lockedUntil = this.lockouts.get(ip);
@@ -229,7 +243,7 @@ export class RelayMcpHandler {
       this.lockouts.delete(ip);
     }
     const match = /^Bearer (gbrain_rl_[0-9a-f]{64})$/.exec(req.headers.get('authorization') ?? '');
-    const principal = match ? this.opts.store.authenticateToken(match[1]!, now) : null;
+    const principal = match ? this.opts.store.authenticateToken(match[1]!, now, { accept_expired: true }) : null;
     if (principal) return principal;
     const charge = this.failedAuth.check(ip);
     if (!charge.allowed) {
@@ -287,6 +301,7 @@ export class RelayMcpHandler {
         store: this.opts.store,
         principal,
         canary: this.opts.canary ?? { release_sha: '', config_hash: '' },
+        alertsOnly: isExpired(principal, this.now()),
         rateLimit: { remaining, reset_at: new Date(this.now() + 60_000).toISOString() },
         youtube: { apiKey: this.opts.youtubeApiKey, fetchImpl: this.opts.youtubeFetchImpl },
         env: this.opts.env,
@@ -368,7 +383,9 @@ export class RelayMcpHandler {
         verdict = { response: httpError(429, { 'retry-after': String(allowance.retryAfter ?? 1) }), tool: 'http', status: 'rate_limited' };
       } else {
         const body = await this.readBody(req);
-        if ('response' in body) verdict = body;
+        if (isExpired(principal, this.now()) && ('response' in body || !openToExpiredToken(body.value))) {
+          verdict = { response: httpError(401, { 'www-authenticate': 'Bearer' }), tool: 'http', status: 'token_expired' };
+        } else if ('response' in body) verdict = body;
         else {
           bytes = body.bytes;
           verdict = await this.dispatch(body.value, principal, allowance.remaining, AbortSignal.any([req.signal, this.stopping.signal]));

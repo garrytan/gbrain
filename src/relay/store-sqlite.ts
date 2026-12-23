@@ -112,13 +112,13 @@ export class SqliteRelayStore extends SqliteRelayV11 implements RelayStore {
   }
 
   /** Looks the digest up on every call: a revocation or expiry takes effect on the very next request. */
-  authenticateToken(rawBearer: string, nowMs: number = Date.now()): RelayTokenPrincipal | null {
+  authenticateToken(rawBearer: string, nowMs: number = Date.now(), opts: { accept_expired?: boolean } = {}): RelayTokenPrincipal | null {
     if (typeof rawBearer !== 'string' || !RELAY_TOKEN_RE.test(rawBearer)) return null;
     const digest = sha256Hex(rawBearer);
     const row = this.stmt(`SELECT ${TOKEN_COLUMNS}, token_sha256 FROM relay_tokens WHERE token_sha256 = ?`).get(digest) as TokenRow | null;
     if (!row || !safeHexEqual(row.token_sha256, digest)) return null;
     const nowIso = isoAt(nowMs);
-    if (row.revoked_at !== null || row.expires_at <= nowIso) return null;
+    if (row.revoked_at !== null || (row.expires_at <= nowIso && !opts.accept_expired)) return null;
     if (row.role !== 'kid_agent' && row.role !== 'parent_device') return null;
     if (row.last_used_at === null || nowMs - Date.parse(row.last_used_at) >= LAST_USED_GRANULARITY_MS) {
       this.tx(() => {

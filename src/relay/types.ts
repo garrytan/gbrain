@@ -864,7 +864,8 @@ export interface RelayStore {
     role: RelayRole;
     ttl_seconds?: number;
   }): RelayMintedToken;
-  authenticateToken(rawBearer: string, nowMs?: number): RelayTokenPrincipal | null;
+  /** Null for an unknown, revoked or expired token. With `accept_expired` an expired one is returned too; the caller compares `expires_at`. */
+  authenticateToken(rawBearer: string, nowMs?: number, opts?: { accept_expired?: boolean }): RelayTokenPrincipal | null;
   listTokens(opts?: { child_id?: string; include_revoked?: boolean }): RelayTokenRecord[];
   revokeToken(token_id: string, nowMs?: number): boolean;
 

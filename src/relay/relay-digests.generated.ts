@@ -9,17 +9,17 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["harness/ghome-reconciler.ts", "e966f1c8a313813b31c40d012b2238a186c252e92101b0f6bea62661e4b36051"],
 
-  ["harness/openclaw-adapter.ts", "978ec7bda78f501e1e26be48ab0d0f1dc362e6ec368803aae708cec21b8357c4"],
+  ["harness/openclaw-adapter.ts", "f87c200690b028110d56dc5cbd1cadf34bc812a6bf8383874ee38c67a0632e89"],
 
   ["harness/types.ts", "9483bfc9b5ad100ff737c255b61aa36ad067db3d66fbe5084670c11139d7ad77"],
 
   ["listener.ts", "11d7e176cfaca999b5dd17c3a8ca8dc0943a5c6d0c5cac10406f380354d92dc0"],
 
-  ["mcp-server.ts", "9479f26eb16e6bcf29e0c7ec9a4ea454b96eeaf1856f155a76474d1aa3853ffb"],
+  ["mcp-server.ts", "3bdf58213fc735d2225af7a8466d1f918583dc43f50c423477e92e1f3232c474"],
 
   ["net-guard.ts", "4bf543dc9f4f1e28c948c2d73b6111ddcba220875d07da55fb3eb13b0068a98e"],
 
-  ["operations.ts", "8c9315bf6abcad5a57513c9d0bd6dff2205ca1463aa1c0aa5ccacf78c3b3536b"],
+  ["operations.ts", "84560236ef0977cde2d75548ed24f96d4a76c1a1b8786fec56e8eeb45054e06c"],
 
   ["parent-card-intents.ts", "65c5444f11f9f5ce92287b704b6a4bcb30b2c7423d82ff92da9e1c933ce9ca87"],
 
@@ -31,19 +31,19 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["schema.ts", "c7657d2f268d873b84ef8ef1cdea675747ad40160e4e83f5263b4175ad2340e9"],
 
-  ["store-sqlite-messages.ts", "58e6a289e09308089983cef0bca9fc4a2eeae7eb1281cc6b5f13bdcfa11b7a1c"],
+  ["store-sqlite-messages.ts", "26a3b1116ce2c4e004ab0d7675e231393ac6d2646bd270402618633e6195ef91"],
 
   ["store-sqlite-open.ts", "ed8217f9610927a08101a4f0f082c6f6497129bedd1e92a9a52f1b9cbc77b721"],
 
   ["store-sqlite-v1-1.ts", "80b558fe937d91adc82eb3f4fc0826d8a9aae7c7d2b8d76983c9350bef740a58"],
 
-  ["store-sqlite.ts", "c0c65ffd13007ed23921bdb0daa4e39e74f7858c2bb22db7d62a74af75119205"],
+  ["store-sqlite.ts", "86849c4fbf9c2c27eaabd51d5f4076ef4fd81542c0c2e312d0c6a1bc87ec18db"],
 
   ["store.ts", "b32fb769b963be53b3a4985389acc20375755823f7aefa9c791833edb2eea7d1"],
 
-  ["types.ts", "bd9bd687c2eea0613338b95c296c7a72a8cc22324a32232c84a224938196f312"],
+  ["types.ts", "78dfb1cf149c7a895a2595d392492336cf919a1b9b087fe8c69dd98a31be9198"],
 
-  ["undelivered-cards.ts", "ff7a6bbfd7323433f921590775635a63e395756da548a9d3ead2d28b06711784"],
+  ["undelivered-cards.ts", "01fff1a3ac5a37cb33b7eda226846d9506209012e0edc637e85cbebb3b858e96"],
 
   ["upstream-ipc.ts", "953af500d7b6af468a5c8360636423fc96b3c9c992d1817f58a75d02ece1bdf6"],
 
