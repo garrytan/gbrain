@@ -77,10 +77,10 @@ changed since that date that have no record, such as those of a sync of more
 than 50 pages, which makes no facts. Excluded conversations are never sent.
 
 - Without `--apply` nothing is sent. Show the user the pages and the cost, and
-  use the amount they approve for `--max-usd`.
+  use the amount they approve for `--max-usd`. A paid run without it stops at $1.
 - One run takes up to 100 pages; `--limit` changes that. Run it again for the rest.
-- With the default model, `anthropic:claude-haiku-5-5`, 100 notes cost at most about $0.13, and usually less. The
-  preview gives the figure for your pages and your model.
+- With the default model, `anthropic:claude-haiku-5-5`, 100 notes cost at most about $0.13, and usually less. A larger
+  model costs many times that. The preview names the model that will run (`facts.extraction_model`) and uses its price.
 - Facts have to be on for `--apply`. Switching them on also starts automatic
   facts from new pages, and the waiting sessions are then read by themselves,
   under the same exclusions. Session files that haven't been read aren't deleted
