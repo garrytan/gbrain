@@ -1455,7 +1455,9 @@ suggestions and it restarts with backoff. Report it if it repeats.
 
 ### skill_resolver_worker_stuck
 
-The worker missed the deadline three turns in a row and was restarted. A
+The worker missed the deadline three turns in a row and was restarted. Turns
+that arrive while the worker is still loading get no suggestions but don't
+count, unless loading takes longer than about 10 seconds. A
 loaded host misses more often; `gbrain doctor --only skill_resolver` shows the
 miss rate.
 
