@@ -271,5 +271,28 @@ for (const kind of testBackends()) {
       await engine.initSchema();
       expect(await engine.getConfig('version')).toBe(String(LATEST_VERSION));
     }, 300_000);
+
+    test('a setup that crashed part-way is not taken for another application and finishes on the next run', async () => {
+      const leftovers: number[] = [];
+      for (const statement of [1, 400, 1300]) {
+        const engine = await connect(await create());
+        await engine.executeRaw('CREATE SCHEMA crash_example');
+        await engine.executeRaw('CREATE SEQUENCE crash_example.ddl_count');
+        await engine.executeRaw(`CREATE FUNCTION crash_example.stop() RETURNS event_trigger LANGUAGE plpgsql AS
+          $$ BEGIN IF nextval('crash_example.ddl_count') = ${statement} THEN RAISE EXCEPTION 'setup crashed here'; END IF; END $$`);
+        await engine.executeRaw('CREATE EVENT TRIGGER crash_example_stop ON ddl_command_end EXECUTE FUNCTION crash_example.stop()');
+        const error = await engine.initSchema().then(() => null, (e: unknown) => e as Error);
+        expect(error?.message).toContain('setup crashed here');
+        await engine.executeRaw('DROP EVENT TRIGGER crash_example_stop');
+        leftovers.push((await listRelations(engine)).length);
+        await check(engine);
+        await engine.initSchema();
+        expect(await engine.getConfig('version')).toBe(String(LATEST_VERSION));
+        await close(engine);
+      }
+      expect(leftovers[0]).toBe(0);
+      // PGLite builds a fresh schema in one transaction; Postgres commits the replay and then each migration.
+      if (kind === 'postgres') expect(leftovers.at(-1)).toBeGreaterThan(100);
+    }, 300_000);
   });
 }
