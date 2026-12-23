@@ -27,8 +27,7 @@ describe('redactConfigValue URL redaction (single-homed via redactPgUrl)', () =>
 
   test('redacts complex passwords with special chars', () => {
     const out = redactConfigValue('database_url', 'postgresql://postgres:p@ss!w0rd#123@db.supabase.co:5432/postgres');
-    expect(out).not.toContain('p@ss');
-    expect(out).toContain('***');
+    expect(out).toBe('<redacted-url>');
   });
 
   test('non-URL, non-sensitive values pass through unchanged', () => {
@@ -88,6 +87,21 @@ describe('isSensitiveConfigKey plurals, acronyms and missing words (#8920)', () 
       expect([key, isSensitiveConfigKey(key)]).toEqual([key, false]);
     }
   });
+});
+
+test('a Postgres URL under a sensitive key is masked whole, whatever the case of its scheme', () => {
+  for (const scheme of ['postgresql', 'POSTGRES', 'PostgreSQL']) {
+    for (const key of ['database.password', 'admin_token', 'client_secret']) {
+      expect(redactConfigValue(key, `${scheme}://db.example.com:5432/app`)).toBe('***');
+    }
+  }
+});
+
+test('redactConfigValue reads a Postgres URL as one whatever the case of its scheme', () => {
+  for (const scheme of ['postgres', 'POSTGRES', 'PostgreSQL']) {
+    expect(redactConfigValue('database_url', `${scheme}://user:abc@hidden-pw@host:5432/db`)).toBe(`${scheme}://***@host:5432/db`);
+    expect(redactConfigValue('database_url', `${scheme}://user:abc/hidden-pw@host:5432/db`)).toBe('<redacted-url>');
+  }
 });
 
 describe('redactConfigValue strips URL credentials of any scheme (#8920)', () => {

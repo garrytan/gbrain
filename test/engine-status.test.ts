@@ -121,6 +121,25 @@ describe('gbrain engine status', () => {
     expect(stdout).not.toContain('u:p');
   }, 60_000);
 
+  test('a configured address shows its host and database', () => {
+    const at = 'db.example.com:5432/app';
+    for (const [url, shown] of [
+      [`postgres://user-example:abc@hidden-pw@${at}`, `postgres://***@${at}`],
+      [`postgres://user-example:abc/hidden-pw@${at}`, '<redacted-url>'],
+      [`postgres://user-example:abc?hidden-pw@${at}`, '<redacted-url>'],
+      [`postgres://${at}?password=hidden-pw&sslmode=require`, `postgres://${at}?password=***&sslmode=require`],
+    ] as const) {
+      for (const args of [['engine', 'status', '--json'], ['engine', 'status']]) {
+        writeConfig({ engine: 'postgres', database_url: url });
+        const { stdout, stderr } = run(args);
+        expect(stdout + stderr).not.toContain('hidden-pw');
+        expect(stdout + stderr).not.toContain('user-example');
+        if (args.includes('--json')) expect(parseReport(stdout).database_url).toBe(shown);
+        else expect(stdout).toContain(shown);
+      }
+    }
+  }, 120_000);
+
   test('#427 shadow: cwd .env DATABASE_URL is excluded, env_shadowed diagnosis', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'gbrain-shadow-cwd-'));
     try {
