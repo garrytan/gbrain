@@ -216,6 +216,51 @@ for (const backend of testBackends()) describe(`a folder imported again (${backe
     expect(await f.timeline()).toEqual(['Joined', 'Signed the renewal', 'Visited Acme']);
   });
 
+  inFolder('of a long timeline, entries both sides added are kept, and one taken out is not brought back', async f => {
+    const entry = (n: number) => `- **2026-01-05** | notes — Call ${n}`, all = Array.from({ length: 201 }, (_, n) => entry(n));
+    const file = (entries: string[]) => f.save(FILE, note(`Alice runs sales.\n\n## Timeline\n\n${entries.join('\n')}`));
+    const lines = async () => (await f.page()).page.timeline!.split('\n').filter(line => line.startsWith('- ')).length;
+    file(all);
+    expect((await f.importFolder()).counts).toEqual(counts(1, 1));
+    await f.call('add_timeline_entry', { slug: PAGE, date: '2026-12-01', summary: 'Signed the renewal' }, f.agent);
+    file([...all, entry(201)]);
+    expect((await f.importFolder()).refused).toEqual([]);
+    expect(await f.text()).toContain('Signed the renewal');
+    expect(await lines()).toBe(203);
+
+    file([...all.slice(1), entry(201)]);
+    expect((await f.importFolder()).refused[0]).toContain('its timeline was changed in the brain');
+    expect(await lines()).toBe(203);
+    expect((await f.importFolder(f.dir, '--fresh')).refused).toEqual([]);
+    expect(await f.text()).not.toContain(`${entry(0)}\n`);
+    expect(await lines()).toBe(201);
+    file(all.slice(2));
+    expect((await f.importFolder()).refused).toEqual([]);
+    expect(await lines()).toBe(199);
+  });
+
+  inFolder('a marker set in the file counts while the page keeps the text it got in the brain', async f => {
+    const frontmatter = async () => (await f.page()).page.frontmatter;
+    const file = (...lines: string[]) => f.save(FILE, note('Alice runs sales.', HEAD.replace('born:', [...lines, 'born:'].join('\n'))));
+    const imported = async () => { expect((await f.importFolder()).refused).toEqual([]); expect(await f.text()).toContain('Alice runs support.'); };
+    await f.edit('Alice runs sales.', 'Alice runs support.');
+    file('embed_skip: {reason: manual}', 'trust_tier: external_untrusted');
+    await imported();
+    expect(await frontmatter()).toMatchObject({ embed_skip: { reason: 'manual' }, trust_tier: 'external_untrusted' });
+    expect(await f.tier()).toBe('external_untrusted');
+    expect(f.canonical()).toContain('embed_skip:');
+    expect((await f.importFolder()).counts).toEqual(counts(0, 2));
+    file('trust_tier: user_confirmed');
+    await imported();
+    expect(await frontmatter()).not.toContainKey('embed_skip');
+    expect(await frontmatter()).toMatchObject({ trust_tier: 'external_untrusted' });
+    f.save(FILE, f.canonical().replace('trust_tier:', 'embed_skip: {reason: pinned}\ntrust_tier:'), f.root);
+    expect((await f.importFolder(join(f.root, FILE))).counts).toEqual(counts(1, 0));
+    file('priority: high');
+    await imported();
+    expect(await frontmatter()).toMatchObject({ embed_skip: { reason: 'pinned' }, priority: 'high' });
+  });
+
   for (const [what, before, after] of [['indentation', '\n  archive()', '\n      archive()'], ['last column', '\n  a\t1\n', '\n  a\t1\t\n']] as const) inFolder(`a timeline entry whose ${what} was changed in the brain is an edit`, async f => {
     const entry = '- **2026-01-05** | notes — Example:\n  ```\n  if approved:\n      sign()\n  archive()\n  a\t1\n  ```';
     const file = (...entries: string[]) => f.save(FILE, note(`Alice runs sales.\n\n## Timeline\n\n${entries.join('\n')}`));

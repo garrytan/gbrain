@@ -32,9 +32,10 @@ type Parts = Record<Part, string>;
 type Marks = Record<string, string>;
 /**
  * What the last import of a page read (`input` hashes the file's bytes) and left on the page and in the brain's file of it (`disk`, its bytes); `page` is null where the brain's own part stayed.
+ * `entries` are the file's timeline entries, or one digest of them all when there are more than ENTRIES_MAX (a receipt has little room beside its intent).
  * `fields` are the title, type and frontmatter as the file stated them, `derived` the values gbrain gave the page itself. Any other value on the page is the brain's.
  */
-export interface ImportBase { input: string | null; disk?: string; file: Parts; page: Record<Part, string | null>; entries: string | null; fields: Marks; derived: Marks }
+export interface ImportBase { input: string | null; disk?: string; file: Parts; page: Record<Part, string | null>; entries: string; fields: Marks; derived: Marks }
 export interface FolderImport { base: ImportBase | null; files_win?: true }
 
 const ENTRIES_MAX = 200;
@@ -47,6 +48,8 @@ const KINDS = MANAGED_FENCES.map(spec => spec.kind);
 const entriesOf = (timeline: string) => trimmed(timeline).split(/\n(?=(?:[-*+]|#{1,6}|\d+[.)])[ \t]|\*\*\d)/).map(entry => entry.replace(/(?:\r?\n[ \t]*)+$|\r$/, '')).filter(Boolean);
 const entryKey = (entry: string) => digest(entry.replace(/\r$/gm, '')).slice(0, 8);
 const entryKeys = (timeline: string) => entriesOf(timeline).map(entryKey);
+const ALL = 'all:';
+const allOf = (keys: Iterable<string>) => `${ALL}${digest([...new Set(keys)].sort())}`;
 
 function partsOf(page: PageText): Parts {
   const body = extractAndStripManagedFences(page.compiled_truth ?? ''), tail = extractAndStripManagedFences(page.timeline ?? '');
@@ -93,7 +96,7 @@ export function pageHoldsFile({ page, tags }: PageSnapshot, file: ParsedMarkdown
 
 function baseOf(input: string | null, page: PageText, fields: Marks): ImportBase {
   const parts = partsOf(page), entries = entryKeys(without(page.timeline ?? '', KINDS));
-  return { input, file: parts, page: parts, entries: entries.length > ENTRIES_MAX ? null : entries.join(' '), fields, derived: {} };
+  return { input, file: parts, page: parts, entries: entries.length > ENTRIES_MAX ? allOf(entries) : entries.join(' '), fields, derived: {} };
 }
 
 /**
@@ -232,11 +235,17 @@ export function mergeFolderImport(file: ParsedPage, snapshot: PageSnapshot | nul
     const textSide = side.text === 'page' ? 'page' : 'file', tailSide = side.timeline === 'page' ? 'page' : 'file';
     let tail = tailSide === 'page' ? pageTail : fileTail;
     if (side.timeline === 'both') {
-      const had = new Set(base?.entries?.split(' ') ?? []), fileKeys = new Set(entryKeys(without(fileTail, KINDS))), inPage = new Set(entryKeys(without(pageTail, KINDS)));
+      const fileKeys = new Set(entryKeys(without(fileTail, KINDS))), inPage = new Set(entryKeys(without(pageTail, KINDS)));
+      let had = new Set(base?.entries.split(' '));
+      if (base?.entries.startsWith(ALL)) {
+        // Entries both still have are the ones the last import read when neither side took one out. Otherwise nothing says who did.
+        had = new Set([...fileKeys].filter(key => inPage.has(key)));
+        if (allOf(had) !== base.entries) { if (!folder.files_win) throw refusal(NAMES.timeline); had = inPage; }
+      }
       // An entry the brain rewrote or removed and the file still has: keeping both versions would be a guess.
       if (!folder.files_win && [...had].some(key => key && fileKeys.has(key) && !inPage.has(key))) throw refusal(NAMES.timeline);
       const added = entriesOf(without(pageTail, KINDS)).filter(entry => { const key = entryKey(entry); return !fileKeys.has(key) && !had.has(key); });
-      tail = [tail.trimEnd(), ...added].filter(Boolean).join('\n');
+      if (added.length) tail = [tail.trimEnd(), ...added].filter(Boolean).join('\n'); else kept.delete('timeline');
     }
     const body = textSide === 'page' ? page.compiled_truth : fileText;
     file.compiled_truth = withFences(body, textSide === 'page' ? fileText : page.compiled_truth, moved(textSide));
@@ -261,7 +270,10 @@ export function mergeFolderImport(file: ParsedPage, snapshot: PageSnapshot | nul
       // A `trust_tier` that is no tier says nothing.
       const silent = theirs === undefined || key === 'trust_tier' && !isTrustTier(theirs);
       const stays = silent ? mine !== undefined && (tables || set) : set && isTrustTier(mine) && isTrustTier(theirs) && compareTrust(mine, theirs) < 0;
-      const value = textSide === 'page' || stays ? mine : theirs;
+      // Beside the page's own text, a marker someone newly set in the file counts too, and an `embed_skip` taken out of it goes.
+      const said = Object.hasOwn(fields, key), news = textSide === 'page' && base!.input !== input && mark(fields, key) !== base!.fields[short(key)] && (said ? setByHand(fields, key) : key === EMBED_SKIP_KEY && leftBy(base, own, key))
+        && (key === EMBED_SKIP_KEY ? mine === undefined || setByHand(own, key) : isTrustTier(theirs) && (!isTrustTier(mine) || compareTrust(theirs, mine) < 0));
+      const value = (textSide === 'page' ? !news : stays) ? mine : theirs;
       if (value === undefined) delete frontmatter[key]; else frontmatter[key] = value;
       keptFields ||= set && stays;
     }
