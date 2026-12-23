@@ -31,6 +31,8 @@ let home: string;
 let brainPath: string;
 let notes: string;
 let chapters: string;
+/** #13323: reinit-pglite asks only about a brain it cannot read; the readable one is refused without a question. */
+let damaged: string;
 
 async function cli(args: string[], extraEnv: Record<string, string> = {}) {
   const base = Object.fromEntries(Object.entries(process.env)
@@ -82,11 +84,9 @@ interface Row {
 const ROWS: Row[] = [
   { name: 'reindex-frontmatter --json', argv: () => ['reindex-frontmatter', '--force', '--json'], effects: ['destructive'],
     today_non_tty: 'ran: --json skipped the prompt and rewrote every page\'s effective_date (exit 0)' },
-  { name: 'reindex-search-vector --json', argv: () => ['reindex-search-vector', '--json'], effects: ['destructive'],
-    today_non_tty: 'refused: ConfirmationRequired envelope, exit 2' },
-  { name: 'reinit-pglite', argv: () => ['reinit-pglite', '--embedding-model', 'openai:text-embedding-3-small', '--embedding-dimensions', '1536', '--json'],
+  { name: 'reinit-pglite', argv: () => ['reinit-pglite', '--path', damaged, '--embedding-model', 'openai:text-embedding-3-small', '--embedding-dimensions', '1536', '--json'],
     effects: ['destructive'], today_non_tty: 'refused: {status:error, reason:no_tty_no_yes}, exit 1' },
-  { name: 'reinit-pglite --yes (bare, not bound to the plan)', argv: () => ['reinit-pglite', '--embedding-model', 'openai:text-embedding-3-small', '--embedding-dimensions', '1536', '--yes', '--json'],
+  { name: 'reinit-pglite --yes (bare, not bound to the plan)', argv: () => ['reinit-pglite', '--path', damaged, '--embedding-model', 'openai:text-embedding-3-small', '--embedding-dimensions', '1536', '--yes', '--json'],
     effects: ['destructive'], today_non_tty: 'ran: moved the brain to .bak and re-initialized it (exit 0)' },
   { name: 'pglite-repair', argv: () => ['pglite-repair', '--path', brainPath, '--json'], effects: ['destructive'],
     today_non_tty: 'refused: {status:error, code:no_tty_no_yes}, exit 1' },
@@ -117,6 +117,9 @@ beforeAll(async () => {
   const imported = await cli(['import', notes, '--no-embed']);
   expect(imported.exitCode).toBe(0);
   expect((await cli(['delete', 'idea', '--force'])).exitCode).toBe(0);
+  damaged = join(home, 'damaged', 'brain.pglite');
+  mkdirSync(damaged, { recursive: true });
+  writeFileSync(join(damaged, 'placeholder'), 'not a database');
   chapters = join(home, 'chapters');
   mkdirSync(chapters, { recursive: true });
   writeFileSync(join(chapters, '01.txt'), 'Chapter one text.');

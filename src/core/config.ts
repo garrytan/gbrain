@@ -7,7 +7,7 @@ import { loadConfigSnapshot } from './config-snapshot.ts';
 import { loadGbrainEnvFile } from './gbrain-env-file.ts';
 import { assertValidGbrainHomeForWrite, readConfigFileStrict } from './gbrain-home-guard.ts';
 import { assertValidPgliteDatabasePathForConfig } from './pglite-path-inspect.ts';
-import { dotenvValuesForKey } from './env-trust.ts';
+import { bunMergedCwdDotenv, cwdDotenvMayProduce, dotenvValuesForKey } from './env-trust.ts';
 import { REMOTE_PRIVATE_PAGES_KEY } from './search/private-visibility.ts';
 import { RUNTIME_READER_CONFIG_KEYS } from './config-runtime-keys.ts';
 import { mergeServeCliSocket, mergeServeVectorPrewarm } from './published-config.ts';
@@ -37,6 +37,7 @@ function getConfigPath() { return configPath(); }
 
 export interface GBrainConfig {
   engine: 'postgres' | 'pglite' | 'rust';
+  /** In memory only, set by the mount registry, never a config.json key: EngineConfig.mounted. */ mounted?: boolean;
   /** File-plane hook-lane keys (read by engine-free hook/push children).
    * `gbrain config set` routes these two dotted keys here, not to the DB. */
   push?: { allow_unverified_remote?: boolean };
@@ -630,6 +631,7 @@ export function isThinClient(config: GBrainConfig | null): boolean {
 // and embed silently fell through to the hardcoded OpenAI default, blocking
 // Voyage / Cohere / Mistral users from using their configured provider.
 function migrateLegacyEmbeddingConfig(raw: Record<string, unknown>): Record<string, unknown> {
+  delete raw.mounted; // set in memory by the mount registry: a config.json that carries it is still the host brain's (#13330)
   if (raw.embedding_model !== undefined) return raw;
   const provider = typeof raw.provider === 'string' ? raw.provider : undefined;
   const model = typeof raw.model === 'string' ? raw.model : undefined;
@@ -700,7 +702,7 @@ export function effectiveEnvDatabaseUrl(dir: string = process.cwd()): string | u
   if (process.env.GBRAIN_DATABASE_URL) return process.env.GBRAIN_DATABASE_URL;
   const url = process.env.DATABASE_URL;
   if (!url) return undefined;
-  if (dotenvValuesForKey('DATABASE_URL', dir).has(url)) {
+  if (dotenvValuesForKey('DATABASE_URL', dir).has(url) || (bunMergedCwdDotenv() && cwdDotenvMayProduce('DATABASE_URL', dir))) {
     if (!warnedCwdEnvDbUrlIgnored) {
       warnedCwdEnvDbUrlIgnored = true;
       console.warn(
@@ -717,17 +719,16 @@ export function effectiveEnvDatabaseUrl(dir: string = process.cwd()): string | u
 
 /**
  * The #427 shadow predicate, single-homed: a bare DATABASE_URL exists in the
- * process env but the cwd-.env guard excluded it (and GBRAIN_DATABASE_URL is
- * unset) — the "init inside a web-app checkout" confusion shape. Consumers:
+ * process env but the cwd-.env guard excluded it, or a cwd .env assigns one and
+ * gbrain did not load it (and GBRAIN_DATABASE_URL is unset) — the "init inside
+ * a web-app checkout" confusion shape. Consumers:
  * engine-status, db-repair, the CLI's no-config marker site.
  */
 export function envShadowDetected(dir: string = process.cwd()): boolean {
-  return (
-    typeof process.env.DATABASE_URL === 'string' &&
-    process.env.DATABASE_URL.length > 0 &&
-    !process.env.GBRAIN_DATABASE_URL &&
-    effectiveEnvDatabaseUrl(dir) === undefined
-  );
+  if (process.env.GBRAIN_DATABASE_URL) return false;
+  const url = process.env.DATABASE_URL;
+  if (url === undefined) return dotenvValuesForKey('DATABASE_URL', dir).size > 0;
+  return url !== '' && effectiveEnvDatabaseUrl(dir) === undefined;
 }
 
 export function loadConfig(): GBrainConfig | null {
@@ -1375,6 +1376,12 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.unified_multimodal_only',
   'search.cross_modal.llm_intent',
   'search.graph_signals',
+  'libraries.allowed_prefixes',
+  'libraries.cache_max_bytes',
+  'libraries.default_search',
+  'libraries.search_timeout_ms',
+  'libraries.reopen_max_bytes',
+  'libraries.reopen_stream_max_bytes',
   'search.contextual_retrieval',
   'search.contextual_retrieval_disabled',
   'search.relational_retrieval',
@@ -1973,10 +1980,9 @@ export function saveConfig(config: GBrainConfig): void {
  * The doctor check `home_dir_in_worktree` surfaces these vectors at audit
  * time so the user can act on them.
  */
-export function ensureGitignore(): void {
+export function ensureGitignore(dir: string = configDir()): void {
   try {
-    const dir = configDir();
-    const file = join(dir, '.gitignore');
+    const file = join(dir, '.gitignore'); // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dir is GBrain's own .gbrain folder (configDir, or the one around a saved-key file), never request input, and '.gitignore' is a constant name
     mkdirSync(dir, { recursive: true });
     if (existsSync(file)) {
       // Don't clobber user customization. Only write when the file is missing
@@ -2001,7 +2007,7 @@ export function ensureGitignore(): void {
 export function toEngineConfig(config: GBrainConfig): EngineConfig {
   const isPglite = (config.engine ?? (config.database_path ? 'pglite' : 'postgres')) === 'pglite';
   if (isPglite && !config.database_path && config.database_url) throw new GBrainError('PGLite configuration requires database_path (not database_url).', 'Missing PGLite database_path', 'Set database_path to a local filesystem directory or switch engine to postgres.', undefined, 'config_unreadable');
-  return { engine: config.engine, database_url: config.database_url, database_path: isPglite && config.database_path !== undefined ? assertValidPgliteDatabasePathForConfig(config.database_path as string) : config.database_path, keyword_statement_timeout_ms: config.search?.keyword_statement_timeout_ms };
+  return { engine: config.engine, database_url: config.database_url, database_path: isPglite && config.database_path !== undefined ? assertValidPgliteDatabasePathForConfig(config.database_path as string) : config.database_path, keyword_statement_timeout_ms: config.search?.keyword_statement_timeout_ms, ...(config.mounted ? { mounted: true } : {}) };
 }
 
 export function configDir(): string {
