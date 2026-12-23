@@ -14978,9 +14978,6 @@ async function weakTitleHits(engine, scope, norms, onDegraded) {
   }
 }
 function surnamePushEnabled() {
-  const env = process.env.GBRAIN_RETRIEVAL_REFLEX_SURNAME_PUSH;
-  if (env != null && env !== "")
-    return !isEnvDisabled(env);
   return loadConfigFileOnly()?.retrieval_reflex_surname_push === true;
 }
 async function resolveEntitiesToPointers(engine, sourceId, candidates, opts = {}) {
