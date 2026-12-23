@@ -5,7 +5,7 @@
  *
  * Page writes on a managed brain and a plain one, with and without files, with a stubbed model. Made-up names only.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -20,6 +20,7 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { emptyHome, withEnv } from './helpers/with-env.ts';
 
@@ -60,18 +61,19 @@ async function seed(engine: BrainEngine) {
 
 for (const backend of testBackends()) describe(`facts about the page they are read from (${backend})`, () => {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+  let pglite: PGLiteEngine;
+  beforeAll(async () => {
+    if (databaseUrl) return;
+    pglite = new PGLiteEngine();
+    await pglite.connect({});
+    await pglite.initSchema();
+  }, 120_000);
+  afterAll(async () => { await pglite?.disconnect(); });
 
   async function plainBrain(files: boolean, run: (engine: BrainEngine) => Promise<void>) {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-own-page-'));
-    let engine: BrainEngine, close: () => Promise<void>;
-    if (databaseUrl) ({ engine, close } = await isolatedPersistencePostgres(databaseUrl));
-    else {
-      const pglite = new PGLiteEngine();
-      await pglite.connect({});
-      await pglite.initSchema();
-      engine = pglite;
-      close = () => pglite.disconnect();
-    }
+    if (!databaseUrl) await resetPgliteState(pglite);
+    const { engine, close } = databaseUrl ? await isolatedPersistencePostgres(databaseUrl) : { engine: pglite as BrainEngine, close: async () => {} };
     try {
       await withEnv({ GBRAIN_HOME: emptyHome(), DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
         await seed(engine);
