@@ -117,8 +117,7 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
       const auth = await requireEmbedBackfillConsent(engine, {
         command: 'jobs submit', preview_argv: [...argv, '--dry-run'], args, scope, plan, argv: approved,
       });
-      // A job for every page runs under the cap its price question printed, whoever set it.
-      if (auth && (auth.cap_source === 'user' || scope.all) && Number.isFinite(auth.cap_usd)) spendAuthorization = jobSpendAuthorization(auth, { command: `jobs submit ${name}`, of: 1, argv: approved });
+      if (auth?.cap_source === 'user' && Number.isFinite(auth.cap_usd)) spendAuthorization = jobSpendAuthorization(auth, { command: `jobs submit ${name}`, of: 1, argv: approved });
     } catch (e) {
       if (!isConsentRefusal(e)) throw e;
       setCliExitVerdict(printConsentRefusal(e, { json: hasFlag(args, '--json') }));

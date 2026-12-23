@@ -301,13 +301,12 @@ for (const kind of ['pglite', 'postgres']) {
       expect(sent.length).toBe(0);
     });
 
-    test('a submitted job keeps the cap its price question printed, and names the run it continues', async () => {
+    test('a submitted job names the run it continues', async () => {
       const submitted = async (...extra: string[]) => {
         await runJobsSubmit({ args: ['submit', 'embed', '--params', '{"all":true}', '--queue-only', ...extra], engine, queue: new MinionQueue(engine) } as never);
         const [row] = await engine.executeRaw<{ data: Record<string, unknown>; spend_authorization: { cap_usd: number; cap_source: string; argv: string[] } | null }>("SELECT data, spend_authorization FROM minion_jobs WHERE name = 'embed' ORDER BY id DESC LIMIT 1");
         return row!;
       };
-      expect((await submitted('--yes')).spend_authorization).toMatchObject({ cap_usd: 0.25, cap_source: 'derived' });
       await stoppedRun(engine, 8);
       const { continue_run: start } = await planEmbedBackfill(engine, { all: true, noImages: true });
       const job = await submitted('--max-usd', '1');

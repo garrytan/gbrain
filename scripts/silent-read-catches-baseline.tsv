@@ -424,8 +424,6 @@ src/commands/migrate-engine.ts#markerRelease<anon@1>	catch_empty	1
 src/commands/migrate-engine.ts#quiesceAutopilot	capability_refusal_swallowed	1
 src/commands/migrate-engine.ts#quiesceAutopilot	catch_empty	3
 src/commands/migrate-engine.ts#runMigrateEngine	catch_empty	1
-src/commands/migrate-engine.ts#targetHasFactRows	capability_refusal_swallowed	1
-src/commands/migrate-engine.ts#targetHasFactRows	catch_empty	1
 src/commands/migrations/v0_11_0-install.ts#autopilotInstalledForBrain	catch_empty	1
 src/commands/migrations/v0_11_0-install.ts#clearRepoPathWedge	promise_catch_empty	1
 src/commands/migrations/v0_11_0.ts#rewriteCronManifest	catch_empty	1
