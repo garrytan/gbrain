@@ -6,7 +6,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { runReinitPglite } from '../src/commands/reinit-pglite.ts';
@@ -229,6 +229,12 @@ describe('reinit-pglite replaces a brain that cannot be read with an empty one',
     expect(readdirSync(join(b.home, 'docs')).sort()).toEqual(['ignored.md', 'plan.md']);
   }, 240_000);
 
+  const damagedPages: Damage = async brain => {
+    const e = await openBrain(brain);
+    await e.executeRaw("INSERT INTO pages(source_id,slug,type,title,compiled_truth,timeline) VALUES('default','x','note','x','x','')");
+    await e.disconnect();
+    await emptied('pages')(brain);
+  };
   test('it lists the folders it could still find, warns about those not to add as they are, and its steps bring the notes back', async () => {
     const b = await oldBrain(async (old, home) => {
       await old.setConfig('sync.repo_path', repo(home, "my notes' folder", { 'widget-plan.md': 'Widget plan' }));
@@ -239,12 +245,7 @@ describe('reinit-pglite replaces a brain that cannot be read with an empty one',
       await addSource(old, 'gone', join(home, 'gone'));
       await addSource(old, 'old', join(home, 'work'), {}, true);
       await addSource(old, 'mail', join(home, 'work'), { kind: 'google' });
-    }, async brain => {
-      const e = await openBrain(brain);
-      await e.executeRaw("INSERT INTO pages(source_id,slug,type,title,compiled_truth,timeline) VALUES('default','x','note','x','x','')");
-      await e.disconnect();
-      await emptied('pages')(brain);
-    });
+    }, damagedPages);
     const r = await approved(b);
     expect(r.json.folders_found).toEqual([
       { source_id: 'default', path: join(b.home, "my notes' folder") },
@@ -262,27 +263,32 @@ describe('reinit-pglite replaces a brain that cannot be read with an empty one',
     expect((await withEnv(b.env, () => contents(b.brain))).pages).toEqual(['default:widget-plan', 'work:acme-plan']);
   }, 240_000);
 
-  test('a folder that holds the brain or the gbrain config is never in the steps, so following them puts neither into Git', async () => {
-    const damagedPages: Damage = async brain => {
-      const e = await openBrain(brain);
-      await e.executeRaw("INSERT INTO pages(source_id,slug,type,title,compiled_truth,timeline) VALUES('default','x','note','x','x','')");
-      await e.disconnect();
-      await emptied('pages')(brain);
-    };
+  for (const [where, dir, linkConfig] of [['beside the notes', 'notes', false], ['in a folder named ..archive', 'notes/..archive', false], ['outside, with a linked config file in it', undefined, true]] as const) test(`a folder that holds the brain or the gbrain config is never in the steps, so following them puts neither into Git (${where})`, async () => {
     const b = await oldBrain(async (old, home) => {
-      writeFileSync(join(home, 'notes', 'widget-plan.md'), '# Widget plan\n');
-      await setDefault(old, join(home, 'notes'));
+      const notes = repo(home, 'notes', { 'widget-plan.md': 'Widget plan' });
+      await setDefault(old, notes);
+      if (linkConfig) {
+        mkdirSync(join(notes, '.settings'));
+        renameSync(join(home, '.gbrain', 'config.json'), join(notes, '.settings', 'gbrain-config'));
+        symlinkSync(join(notes, '.settings', 'gbrain-config'), join(home, '.gbrain', 'config.json'));
+      }
+      mkdirSync(join(home, 'plain'));
+      writeFileSync(join(home, 'plain', 'note.md'), '# Never synced\n');
+      await addSource(old, 'plain', join(home, 'plain'));
       await addSource(old, 'everything', home);
       await addSource(old, 'work', repo(home, 'work', { 'acme-plan.md': 'Acme plan' }));
-    }, damagedPages, { dir: 'notes' });
+    }, damagedPages, { dir });
     const r = await approved(b);
     const inside = expect.stringContaining('would copy them into Git');
-    expect(r.json.folders_found).toEqual([{ source_id: 'default', path: join(b.home, 'notes'), warning: inside }, { source_id: 'everything', path: b.home, warning: inside }, { source_id: 'work', path: join(b.home, 'work') }]);
+    expect(r.json.folders_found).toEqual([{ source_id: 'default', path: join(b.home, 'notes'), warning: inside }, { source_id: 'everything', path: b.home, warning: inside },
+      { source_id: 'plain', path: join(b.home, 'plain'), warning: expect.stringContaining('is not a Git checkout') }, { source_id: 'work', path: join(b.home, 'work') }]);
     expect(r.json.next).toEqual([expect.stringContaining('gbrain sources add work'), 'gbrain sync --all']);
     expect(r.json.warning).toContain('a sync commits the whole folder to Git');
+    const commits = () => spawnSync('git', ['-C', join(b.home, 'notes'), 'rev-list', '--all']).stdout.toString();
+    const before = commits();
     for (const command of r.json.next) expect((await cli(b, [...words(command), ...(command.includes('sync') ? ['--no-embed'] : [])])).exit).toBe(0);
-    expect(existsSync(join(b.home, 'notes', '.git'))).toBe(false);
-    expect(existsSync(join(b.home, '.git'))).toBe(false);
+    expect(commits()).toBe(before);
+    for (const dir of ['plain', '.']) expect(existsSync(join(b.home, dir, '.git'))).toBe(false);
   }, 240_000);
 
   test('a gbrain backup is offered before anything else, and the warning comes before the import steps', async () => {

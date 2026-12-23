@@ -6,7 +6,7 @@ important: data-loss
 ### Changed
 - If the brain can still be read, the command changes nothing. It names `gbrain migrate embeddings`, which changes the embedding model or width and keeps every page, fact and rule.
 - If the brain can't be read, the command moves it to `brain.pglite.bak`, starts an empty one and exits 1. It never deletes the old brain, and it prints the full path and a command that puts it back.
-- Nothing is imported automatically. The new brain doesn't know what you purged or which files your rules kept out, so the command warns you about that first. Then it lists the note folders it could still find and the commands to add them. A folder with the brain or your gbrain config inside it is left out of those commands, because a sync would copy both into Git. `--no-sync` is still accepted and does nothing.
+- Nothing is imported automatically. The new brain doesn't know what you purged or which files your rules kept out, so the command warns you about that first. Then it lists the note folders it could still find and the commands to add them. A folder that isn't a Git checkout yet, or that has the brain or your gbrain config inside it, is left out of those commands with the reason, because a sync would commit every file in it to Git. `--no-sync` is still accepted and does nothing.
 - An archive from `gbrain backup create` that lies next to the brain or in your home folder is offered first.
 
 ### Fixed

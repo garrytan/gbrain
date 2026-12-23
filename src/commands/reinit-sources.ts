@@ -4,13 +4,13 @@
  * one had (purges, exclude rules, access rules, private marks), and those are lost with the brain that cannot be read.
  */
 import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { configPath, gbrainPath } from '../core/config.ts';
 import { PGLiteEngine } from '../core/pglite-engine.ts';
 import { isConnectorSourceKind } from '../core/persistence/connector-kinds.ts';
 import type { HeldUnmanagedPglite } from '../core/persistence/maintenance.ts';
-import { belongsToGitCheckout } from '../core/persistence/root-registry.ts';
+import { belongsToGitCheckout, isPlainUnindexedDirectory } from '../core/persistence/root-registry.ts';
 import { parseSourceConfig } from '../core/sources-load.ts';
 
 export interface OldFolder { source_id: string; path: string; /** Why the folder should not be added as it is. */ warning?: string }
@@ -36,7 +36,8 @@ async function readWhole(engine: BrainEngine, table: string, key: string | null)
 }
 
 const real = (path: string) => { try { return realpathSync(path); } catch { return path; } };
-const holds = (folder: string, path: string) => !relative(real(folder), real(path)).startsWith('..');
+/** Is `path`, or the file it links to, inside the folder? */
+const holds = (folder: string, path: string) => [path, real(path)].some(p => { const at = relative(real(folder), p); return at !== '..' && !at.startsWith(`..${sep}`) && !isAbsolute(at); });
 
 async function foldersOf(engine: BrainEngine, dbPath: string): Promise<OldFolder[]> {
   const sources = await engine.executeRaw<{ id: string; local_path: string | null; last_commit: string | null; archived: boolean | null; config: unknown }>('SELECT id, local_path, last_commit, archived, config FROM sources ORDER BY id');
@@ -45,8 +46,9 @@ async function foldersOf(engine: BrainEngine, dbPath: string): Promise<OldFolder
     const path = s.local_path || (s.id === 'default' ? repo?.value : null);
     if (!path || !isAbsolute(path) || s.archived || isConnectorSourceKind(parseSourceConfig(s.config).kind)) return [];
     const warning = !existsSync(path) ? 'this folder no longer exists'
-      : [dirname(dbPath), dirname(configPath())].some(d => holds(path, d)) ? 'the brain, its backup or your gbrain config is inside this folder, and a sync would copy them into Git; move them out first'
-      : s.last_commit && !belongsToGitCheckout(path) ? 'this folder was a Git checkout and no longer is, so files Git ignored would be read too; restore the checkout first' : undefined;
+      : [dbPath, configPath(), gbrainPath()].some(p => holds(path, p)) ? 'the brain, its backup or your gbrain config is inside this folder, and a sync would copy them into Git; move them out first'
+      : s.last_commit && !belongsToGitCheckout(path) ? 'this folder was a Git checkout and no longer is, so files Git ignored would be read too; restore the checkout first'
+      : isPlainUnindexedDirectory(path, null) ? 'this folder is not a Git checkout, so the first sync would commit every file in it to Git; check it for private files first' : undefined;
     return [{ source_id: s.id, path, ...(warning ? { warning } : {}) }];
   });
 }
