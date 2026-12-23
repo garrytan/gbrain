@@ -615,36 +615,26 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
 
   test('Capy Round 1: populated answer wrapper in first fence is preserved over later excluded example', () => {
     const realEvent = {
-      title: 'Signed enterprise pilot',
-      summary: 'Acme Example signed its enterprise pilot agreement.',
-      event_date: '2026-04-12',
-      event_date_precision: 'day',
-      category: 'work',
-      significance: 4,
-      sentiment: 'positive',
-      confidence: 0.9,
-      people: [],
+      when: '2026-04-12T10:00:00Z',
+      who: ['people/alice-example'],
+      what: 'Signed enterprise pilot',
+      kind: 'milestone' as const,
     };
     const excludedEvent = {
-      title: 'Hypothetical future merger',
-      summary: 'Excluded hypothetical example that must not be published.',
-      event_date: '2026-05-01',
-      event_date_precision: 'day',
-      category: 'work',
-      significance: 3,
-      sentiment: 'neutral',
-      confidence: 0.5,
-      people: [],
+      when: '2026-05-01T10:00:00Z',
+      who: ['people/alice-example'],
+      what: 'Hypothetical future merger',
+      kind: 'decision' as const,
     };
     const eventsReply = `${fence(JSON.stringify({ events: [realEvent] }))}\n\nExcluded hypothetical example:\n${fence(JSON.stringify([excludedEvent]))}`;
     const parsedEvents = parseJudgeJson(eventsReply);
     expect(parsedEvents).toHaveLength(1);
-    expect(parsedEvents?.[0]?.title).toBe('Signed enterprise pilot');
+    expect(parsedEvents?.[0]?.what).toBe('Signed enterprise pilot');
 
     const eventsWithSibling = `${fence(JSON.stringify({ note: 'verified', events: [realEvent] }))}\n\nExcluded:\n${fence(JSON.stringify([excludedEvent]))}`;
     const parsedEventsSibling = parseJudgeJson(eventsWithSibling);
     expect(parsedEventsSibling).toHaveLength(1);
-    expect(parsedEventsSibling?.[0]?.title).toBe('Signed enterprise pilot');
+    expect(parsedEventsSibling?.[0]?.what).toBe('Signed enterprise pilot');
 
     const excludedAtom = {
       title: 'Excluded draft atom',
@@ -656,8 +646,10 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     const atomsReply = `${fence(JSON.stringify({ atoms: [ATOM_ORDINARY_CODE] }))}\n\nExcluded example:\n${fence(JSON.stringify([excludedAtom]))}`;
     const parsedAtoms = parseAtomsOutcome(atomsReply);
     expect(parsedAtoms.ok).toBe(true);
-    expect(parsedAtoms.atoms).toHaveLength(1);
-    expect(parsedAtoms.atoms[0]?.title).toBe(ATOM_ORDINARY_CODE.title);
+    if (parsedAtoms.ok) {
+      expect(parsedAtoms.atoms).toHaveLength(1);
+      expect(parsedAtoms.atoms[0]?.title).toBe(ATOM_ORDINARY_CODE.title);
+    }
 
     const messagesReply = `${fence(JSON.stringify({ messages: [{ role: 'user', text: 'Real message' }] }))}\n\nExcluded:\n${fence(JSON.stringify([{ role: 'user', text: 'Excluded message' }]))}`;
     const parsedMsgs = parseLlmJson<Array<{ role: string; text: string }>>(messagesReply, { array: true });
@@ -666,26 +658,16 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
 
   test('Outside Voice T7 & Red Team: custom/nested fenced and bare populated wrappers beat later excluded examples', () => {
     const realEvent = {
-      title: 'Signed enterprise pilot',
-      summary: 'Acme Example signed its enterprise pilot agreement.',
-      event_date: '2026-04-12',
-      event_date_precision: 'day',
-      category: 'work',
-      significance: 4,
-      sentiment: 'positive',
-      confidence: 0.9,
-      people: [],
+      when: '2026-04-12T10:00:00Z',
+      who: ['people/alice-example'],
+      what: 'Signed enterprise pilot',
+      kind: 'milestone' as const,
     };
     const excludedEvent = {
-      title: 'Hypothetical future merger',
-      summary: 'Excluded hypothetical example that must not be published.',
-      event_date: '2026-05-01',
-      event_date_precision: 'day',
-      category: 'work',
-      significance: 3,
-      sentiment: 'neutral',
-      confidence: 0.5,
-      people: [],
+      when: '2026-05-01T10:00:00Z',
+      who: ['people/alice-example'],
+      what: 'Hypothetical future merger',
+      kind: 'decision' as const,
     };
     const excludedAtom = {
       title: 'Excluded draft atom',
@@ -699,14 +681,16 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     const customAtoms = `${fence(JSON.stringify({ extracted_atoms: [ATOM_ORDINARY_CODE] }))}\n\nExcluded hypothetical example:\n${fence(JSON.stringify([excludedAtom]))}`;
     const parsedCustomAtoms = parseAtomsOutcome(customAtoms);
     expect(parsedCustomAtoms.ok).toBe(true);
-    expect(parsedCustomAtoms.atoms).toHaveLength(1);
-    expect(parsedCustomAtoms.atoms[0]?.title).toBe(ATOM_ORDINARY_CODE.title);
+    if (parsedCustomAtoms.ok) {
+      expect(parsedCustomAtoms.atoms).toHaveLength(1);
+      expect(parsedCustomAtoms.atoms[0]?.title).toBe(ATOM_ORDINARY_CODE.title);
+    }
 
     const customEvents = `${fence(JSON.stringify({ proposals: [realEvent] }))}\n\nExcluded:\n${fence(JSON.stringify([excludedEvent]))}`;
-    expect(parseJudgeJson(customEvents)?.map((e) => e.title)).toEqual(['Signed enterprise pilot']);
+    expect(parseJudgeJson(customEvents)?.map((e) => e.what)).toEqual(['Signed enterprise pilot']);
 
     const nestedEvents = `${fence(JSON.stringify({ result: { events: [realEvent] } }))}\n\nExcluded:\n${fence(JSON.stringify([excludedEvent]))}`;
-    expect(parseJudgeJson(nestedEvents)?.map((e) => e.title)).toEqual(['Signed enterprise pilot']);
+    expect(parseJudgeJson(nestedEvents)?.map((e) => e.what)).toEqual(['Signed enterprise pilot']);
 
     const customMsgs = `${fence(JSON.stringify({ data: [{ role: 'user', text: 'Real message' }] }))}\n\nExcluded:\n${fence(JSON.stringify([{ role: 'user', text: 'Excluded message' }]))}`;
     expect(parseLlmJson<Array<{ role: string; text: string }>>(customMsgs, { array: true })).toEqual([
@@ -715,13 +699,15 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
 
     // Red Team: bare populated wrapper before later fenced excluded example
     const bareEvents = `${JSON.stringify({ events: [realEvent] })}\n\nExcluded as hypothetical:\n${fence(JSON.stringify([excludedEvent]))}`;
-    expect(parseJudgeJson(bareEvents)?.map((e) => e.title)).toEqual(['Signed enterprise pilot']);
+    expect(parseJudgeJson(bareEvents)?.map((e) => e.what)).toEqual(['Signed enterprise pilot']);
 
     const bareAtoms = `${JSON.stringify({ atoms: [ATOM_ORDINARY_CODE] })}\n\nExcluded as hypothetical:\n${fence(JSON.stringify([excludedAtom]))}`;
     const parsedBareAtoms = parseAtomsOutcome(bareAtoms);
     expect(parsedBareAtoms.ok).toBe(true);
-    expect(parsedBareAtoms.atoms).toHaveLength(1);
-    expect(parsedBareAtoms.atoms[0]?.title).toBe(ATOM_ORDINARY_CODE.title);
+    if (parsedBareAtoms.ok) {
+      expect(parsedBareAtoms.atoms).toHaveLength(1);
+      expect(parsedBareAtoms.atoms[0]?.title).toBe(ATOM_ORDINARY_CODE.title);
+    }
 
     const bareMsgs = `${JSON.stringify({ messages: [{ role: 'user', text: 'Real message' }] })}\n\nExcluded as hypothetical:\n${fence(JSON.stringify([{ role: 'user', text: 'Excluded message' }]))}`;
     expect(parseLlmJson<Array<{ role: string; text: string }>>(bareMsgs, { array: true })).toEqual([
@@ -731,26 +717,16 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
 
   test('Outside Voice T8 & Red Team: malformed wrappers refuse instead of returning excluded examples, and non-answer leading objects never beat fenced answers', () => {
     const realEvent = {
-      title: 'Signed enterprise pilot',
-      summary: 'Acme Example signed its enterprise pilot agreement.',
-      event_date: '2026-04-12',
-      event_date_precision: 'day',
-      category: 'work',
-      significance: 4,
-      sentiment: 'positive',
-      confidence: 0.9,
-      people: [],
+      when: '2026-04-12T10:00:00Z',
+      who: ['people/alice-example'],
+      what: 'Signed enterprise pilot',
+      kind: 'milestone' as const,
     };
     const excludedEvent = {
-      title: 'Hypothetical future merger',
-      summary: 'Excluded hypothetical example that must not be published.',
-      event_date: '2026-05-01',
-      event_date_precision: 'day',
-      category: 'work',
-      significance: 3,
-      sentiment: 'neutral',
-      confidence: 0.5,
-      people: [],
+      when: '2026-05-01T10:00:00Z',
+      who: ['people/alice-example'],
+      what: 'Hypothetical future merger',
+      kind: 'decision' as const,
     };
     const excludedAtom = {
       title: 'Excluded draft atom',
@@ -779,12 +755,14 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
 
     // Red Team: bare non-answer object {"excluded":[...]} before fenced final answer must return final answer
     const bareExcludedBeforeEvents = `${JSON.stringify({ excluded: [excludedEvent] })}\n\nFinal answer:\n${fence(JSON.stringify([realEvent]))}`;
-    expect(parseJudgeJson(bareExcludedBeforeEvents)?.map((e) => e.title)).toEqual(['Signed enterprise pilot']);
+    expect(parseJudgeJson(bareExcludedBeforeEvents)?.map((e) => e.what)).toEqual(['Signed enterprise pilot']);
 
     const bareExcludedBeforeAtoms = `${JSON.stringify({ excluded: [excludedAtom] })}\n\nFinal answer:\n${fence(JSON.stringify([ATOM_ORDINARY_CODE]))}`;
     const resAtoms = parseAtomsOutcome(bareExcludedBeforeAtoms);
     expect(resAtoms.ok).toBe(true);
-    expect(resAtoms.atoms.map((a) => a.title)).toEqual([ATOM_ORDINARY_CODE.title]);
+    if (resAtoms.ok) {
+      expect(resAtoms.atoms.map((a) => a.title)).toEqual([ATOM_ORDINARY_CODE.title]);
+    }
 
     const bareExcludedBeforeMsgs = `${JSON.stringify({ excluded: [{ role: 'user', text: 'Excluded' }] })}\n\nFinal answer:\n${fence(JSON.stringify([{ role: 'user', text: 'Real' }]))}`;
     expect(parseLlmJson<Array<{ role: string; text: string }>>(bareExcludedBeforeMsgs, { array: true })).toEqual([
@@ -793,7 +771,7 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
 
     // Red Team: bare object with sibling "excluded" array before named "events" prefers "events"
     const siblingExcluded = `${JSON.stringify({ excluded: [excludedEvent], events: [realEvent] })}\n\nExcluded:\n${fence(JSON.stringify([excludedEvent]))}`;
-    expect(parseJudgeJson(siblingExcluded)?.map((e) => e.title)).toEqual(['Signed enterprise pilot']);
+    expect(parseJudgeJson(siblingExcluded)?.map((e) => e.what)).toEqual(['Signed enterprise pilot']);
   });
 
   test('Outside Voice T9 & Red Team: spanned sibling excluded prefers named answer, single object and bare malformed wrapper refuse excluded fence', () => {
@@ -818,7 +796,9 @@ describe('quoted code blocks in JSON replies (#13394)', () => {
     const t9Atoms = JSON.stringify({ excluded: [excludedAtom], atoms: [ATOM_ORDINARY_CODE] });
     const t9AtomsOut = parseAtomsOutcome(t9Atoms);
     expect(t9AtomsOut.ok).toBe(true);
-    expect(t9AtomsOut.atoms.map((a) => a.title)).toEqual([ATOM_ORDINARY_CODE.title]);
+    if (t9AtomsOut.ok) {
+      expect(t9AtomsOut.atoms.map((a) => a.title)).toEqual([ATOM_ORDINARY_CODE.title]);
+    }
 
     // Red Team single-object ruling: fenced {"note":"none"} followed by excluded array must refuse
     const singleObjEvents = `${fence('{"note":"none"}')}\n\nExcluded as hypothetical:\n${fence(JSON.stringify([excludedEvent]))}`;
