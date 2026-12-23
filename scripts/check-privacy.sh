@@ -83,9 +83,13 @@ fi
 
 # Build the file list by scanning-mode.
 if [ "$MODE" = staged ]; then
-  FILES=$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null || true)
+  FILES=$(git diff --cached --name-only --diff-filter=ACMR) || FILES_UNREAD=1
 else
-  FILES=$(git ls-files 2>/dev/null || true)
+  FILES=$(git ls-files) || FILES_UNREAD=1
+fi
+if [ -n "${FILES_UNREAD:-}" ]; then
+  echo "check-privacy: git could not list the files, so nothing was scanned" >&2
+  exit 2
 fi
 
 if [ -z "$FILES" ]; then

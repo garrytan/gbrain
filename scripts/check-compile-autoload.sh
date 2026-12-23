@@ -28,7 +28,7 @@
 # loads its module through a literal `() => import('./help/<name>.ts')`.
 #
 # Usage: scripts/check-compile-autoload.sh
-# Exit:  0 when every invocation carries the flag (and help loads are literal), 1 otherwise.
+# Exit:  0 when every invocation carries the flag (and help loads are literal), 2 when a file could not be read, 1 otherwise.
 
 set -uo pipefail
 
@@ -52,7 +52,13 @@ fi
 SHAPE_A='bun build --compile[^`]*--outfile'
 SHAPE_B="['\"]build['\"],[[:space:]]*['\"]--compile['\"]"
 
-hits="$(grep -rnE --exclude="$(basename "$SELF")" -e "$SHAPE_A" -e "$SHAPE_B" "${TARGETS[@]}" 2>/dev/null | grep -v -- "$FLAG" || true)"
+scan_rc=0
+builds="$(grep -rnE --exclude="$(basename "$SELF")" -e "$SHAPE_A" -e "$SHAPE_B" "${TARGETS[@]}")" || scan_rc=$?
+if [ "$scan_rc" -gt 1 ]; then
+  echo "FAIL: grep could not read every file under ${TARGETS[*]} (exit $scan_rc), so a build without $FLAG could be missed" >&2
+  exit 2
+fi
+hits="$(printf '%s\n' "$builds" | grep -v -e '^$' -e "$FLAG" || true)"
 
 if [ -n "$hits" ]; then
   echo "ERROR: bun build --compile invocation(s) without $FLAG:" >&2
@@ -71,6 +77,10 @@ fi
 # eager import would load it on `gbrain --version`.
 TABLE="src/cli/command-table.ts"
 if [ -f "$TABLE" ]; then
+  if [ ! -r "$TABLE" ]; then
+    echo "FAIL: $TABLE could not be read, so the help modules were not checked" >&2
+    exit 2
+  fi
   help_hits="$(grep -nE "name: '.*[[:space:],]help:" "$TABLE" | grep -vE "help: \(\) => import\('\./help/[a-z0-9-]+\.ts'\)" || true)"
   for spec in $(grep -oE "help: \(\) => import\('\./help/[a-z0-9-]+\.ts'\)" "$TABLE" | sed -E "s/.*'\.\/(help\/[a-z0-9-]+\.ts)'.*/\1/"); do
     [ -f "src/cli/$spec" ] || help_hits="$help_hits"$'\n'"$TABLE: help module src/cli/$spec does not exist"

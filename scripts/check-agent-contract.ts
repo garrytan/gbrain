@@ -58,8 +58,8 @@ export const BASELINED_RULES: readonly Rule[] = [
   'flag-in-mcp-text', 'in-scope-placeholder', 'retry-on-mutating',
 ];
 
-/** Rules whose advice could repeat a write or skip the user's consent. Their findings always stop `bun run verify`. */
-const BLOCKING_RULES: ReadonlySet<Rule> = new Set(['retry-on-mutating', 'verify-not-read-only', 'yes-rerun-string']);
+/** Rules whose advice could repeat a write, skip the user's consent or name a command that spends or deletes. Their findings always stop `bun run verify`. */
+const BLOCKING_RULES: ReadonlySet<Rule> = new Set(['retry-on-mutating', 'verify-not-read-only', 'yes-rerun-string', 'hand-built-command', 'legacy-advice-key']);
 
 export interface Hit { rule: Rule; file: string; line: number; text: string }
 
@@ -100,7 +100,7 @@ const TRANSPORT_PREFIX = /^(mcp|http|cli|stdio)_/;
 const ERROR_CALLEE = /^(OperationError|verbError|opError|OperationError\.bare|hostOnlyError)$/;
 const FLAG_RE = /(?:^|[\s(`'"])--[a-z][a-z0-9-]*/;
 const PLACEHOLDER_RE = /<(?:source|source[-_]id|slug|id|request[-_]id|client[-_]id|page|uuid|brain|name)>/;
-const RETRY_RE = /\bretry\b/i;
+const RETRY_RE = /\b(?:re-?try|try (?:\w+ ){0,3}again|re-?submit|re-?send|re-?run|repeat (?:it|the|this))\b/i;
 const SAFE_RETRY_RE = /(?:do not|don't|never) retry|same request_id|same request identity/i;
 
 const SUGGESTION_PARAM = /(?:suggestion|hint)$/i;

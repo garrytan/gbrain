@@ -375,6 +375,7 @@ if (RUN_CLI_REFS) {
     failures.push('[cli-refs] --tools-json parsed to an EMPTY command set, so no gbrain command in a skill was checked. Fix: make `bun src/cli.ts --tools-json` print the tool list, or pass --no-cli-refs to skip this lane deliberately');
   }
   if (known && known.size > 0) {
+    const unlisted = (e) => failures.push(`[cli-refs] part of the command list could not be read (${e.message}), so a command reported as unknown may exist. Fix: make the file readable, or update the paths in scripts/check-skill-refs.mjs`);
     // top-level commands defined directly in the dispatcher (src/cli/main.ts, not ops): derive from source
     try {
       const cliSrc = readFileSync('src/cli/main.ts', 'utf8');
@@ -386,17 +387,17 @@ if (RUN_CLI_REFS) {
       const registrySrc = readFileSync('src/core/cli-flag-registry.generated.ts', 'utf8');
       const registry = registrySrc.slice(registrySrc.indexOf('CLI_FLAG_REGISTRY'), registrySrc.indexOf('CLI_ROUTING_FLAGS'));
       for (const m of registry.matchAll(/^\s+'([a-z][a-z0-9-]*)': \[/gm)) known.add(m[1]);
-    } catch {}
+    } catch (e) {
+      unlisted(e);
+    }
     // ops cliHints that --tools-json does not serialize: read them from source.
     // operations.ts is a façade post-peel — the op declarations (and their
     // cliHints) live in src/core/ops/*.ts, so scan the whole surface.
     try {
       const opsFiles = ['src/core/operations.ts'];
-      try {
-        for (const f of readdirSync('src/core/ops')) {
-          if (f.endsWith('.ts')) opsFiles.push(`src/core/ops/${f}`);
-        }
-      } catch {}
+      for (const f of readdirSync('src/core/ops')) {
+        if (f.endsWith('.ts')) opsFiles.push(`src/core/ops/${f}`);
+      }
       for (const opsFile of opsFiles) {
         const opsSrc = readFileSync(opsFile, 'utf8');
         for (const m of opsSrc.matchAll(/cliHints:\s*\{\s*name:\s*'([a-z][a-z0-9-]*)'/g)) known.add(m[1]);
@@ -404,7 +405,9 @@ if (RUN_CLI_REFS) {
           for (const a of m[1].matchAll(/'([a-z][a-z0-9-]*)'/g)) known.add(a[1]);
         }
       }
-    } catch {}
+    } catch (e) {
+      unlisted(e);
+    }
     for (const file of files) {
       if (file.includes('/migrations/')) continue;
       if (!file.endsWith('.md')) continue; // gbrain-cmd scan is markdown-only
@@ -446,6 +449,8 @@ for (const root of generatedRoots.filter((r) => existsSync(r))) {
 const PAID_COMMAND_RE = /(?:^|[|&;(]|\$)\s*(?:(?:nohup|exec|time)\s+|[A-Z_][A-Z0-9_]*=\S*\s+)*gbrain\s+(embed|reindex|reindex-code|enrich|extract-conversation-facts|book-mirror|dream|jobs\s+submit|doctor)(?![\w-])([^\n`]*)/;
 const PREAPPROVAL_RE = /(?:^|\s)--(?:yes|max-usd|max-cost|max-cost-usd)(?:[=\s]|$)/;
 const APPROVAL_WORDING_RE = /\b(?:ask|asks|asked|agree|agrees|agreed|approv\w*|consent\w*|confirm\w*|permission)\b/i;
+// Wording that skips approval ("without asking", "no approval needed") names it without giving it; "never ... without asking" gives it.
+const APPROVAL_SKIPPED_RE = /(?:(?<!\b(?:never|not|don't|nothing|nobody)\b[^.;]{0,120})\bwithout\s+(?:\w+\s+){0,4}?|\b(?:no|skip|skips|skipping|do not|don't|never|need not|no need to)\s+(?:(?:for|the|any|user|user's|your|their|a|an|further|explicit)\s+){0,3})(?:ask|agree|approv|consent|confirm|permission)(?:(?!\n\s*\n|\n\s*(?:`{3}|~{3}))[^.;])*/gi;
 for (const file of files) {
   if (!file.endsWith('.md')) continue;
   const rel = join('skills', relative(SKILLS_DIR, file));
@@ -461,7 +466,7 @@ for (const file of files) {
       if (m[1] === 'doctor' && !/--remediate\b/.test(m[2])) continue;
       if (m[1] === 'dream' && !/--phase\s+(?:synthesize|patterns|chronicle)\b/.test(m[2]) && /--phase\b/.test(m[2])) continue;
       const context = lines.slice(Math.max(0, i - 8), i + 1).join('\n');
-      if (APPROVAL_WORDING_RE.test(context)) continue;
+      if (APPROVAL_WORDING_RE.test(context.replace(APPROVAL_SKIPPED_RE, ''))) continue;
       failures.push(`[paid-consent] ${rel}:${i + 1} — \`${snippet}\` pre-approves paid work with no approval step near it, so an agent following this doc would be taught to spend without asking (the runtime consent check still applies; this lint only checks the wording). Fix: say to ask the user first (for example "only after the user agrees:" on the line above), and show the free preview (--dry-run) before it`);
     }
   });

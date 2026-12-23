@@ -143,6 +143,10 @@ self_test_guard() {
       echo "FAIL  $guard: did NOT flag the known-bad fixture $(basename "$bad_tree") — the guard is a no-op there (the check-no-double-retry class)"
       failed=$((failed + 1))
       guard_ok=0
+    elif [ "$rc" != "1" ]; then
+      echo "FAIL  $guard: exited $rc on the known-bad fixture $(basename "$bad_tree") — a finding exits 1, so this run crashed or never started and proves nothing"
+      failed=$((failed + 1))
+      guard_ok=0
     fi
   done
   rc="$(cat "$OUT_DIR/$guard.good.rc" 2>/dev/null)"

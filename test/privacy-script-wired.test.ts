@@ -57,6 +57,20 @@ describe('check-privacy.sh', () => {
     }
   });
 
+  it('stops when git cannot list the files, instead of passing with nothing scanned', () => {
+    const root = privacyFixture({ 'src/a.rs': `${bannedName}\n` });
+    try {
+      writeFileSync(join(root, '.git/index'), 'broken');
+      for (const args of [[], ['--staged']]) {
+        const r = runPrivacy(root, args);
+        expect(r.status, r.stderr).toBe(2);
+        expect(r.stderr).toContain('nothing was scanned');
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('reports every name and path violation with its original line number', () => {
     const root = privacyFixture({
       'docs/a file.md': `safe\n${bannedName.toUpperCase()}\n${bannedPath}\n`,

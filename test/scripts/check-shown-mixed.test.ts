@@ -7,9 +7,11 @@
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { parseNoticeFragment } from '../../scripts/build-behavior-changes.ts';
+import { driftIn } from '../../scripts/check-install-ref.ts';
 import { runCheck, type CheckRun } from '../helpers/check-shown.ts';
 
 const REPO = resolve(import.meta.dir, '../..');
@@ -45,6 +47,16 @@ function expectSplit(run: (files: Record<string, string>) => CheckRun, undoable:
   expectStops(run({ ...undoable, ...blocking }));
 }
 
+/** Root reads a file whatever its mode, so an unreadable one can't be staged. */
+const canHide = process.getuid?.() !== 0;
+/** The same tree stops while `hidden` is readable and while it isn't: an unread file is not a clean one. */
+function expectStopsUnread(root: string, hidden: string, run: () => CheckRun) {
+  expectStops(run());
+  if (!canHide) return;
+  chmodSync(join(root, hidden), 0o000);
+  try { expectStops(run()); } finally { chmodSync(join(root, hidden), 0o644); }
+}
+
 describe('mixed checks', () => {
   test('agent-contract: advice that repeats a write or skips consent stops, every other rule is shown', () => {
     const dir = join(GUARDS, 'check-agent-contract.ts');
@@ -59,10 +71,27 @@ describe('mixed checks', () => {
     }
   }, 120_000);
 
-  test('agent-contract: a count that fell is shown, except for the three blocking rules', () => {
+  test('agent-contract: a ready-made command, or a retry in other words, stops beside a shown finding', () => {
+    const at = join(GUARDS, 'check-agent-contract.ts');
+    const generic = readFileSync(join(at, 'bad-generic-suggestion/src/core/ops/sample.ts'), 'utf8');
+    for (const advice of ["fix: 'gbrain embed --stale --yes'", "next_action: 'gbrain delete demo --purge'", "fix_argv: ['gbrain', 'embed', '--stale', '--yes']"]) {
+      const run = guard('check-agent-contract.ts', tmp({ 'src/core/ops/advice.ts': `export const a = { ${advice} };\n`, 'src/core/ops/other.ts': generic }, join(at, 'good')));
+      expect(run.output).toContain('src/core/ops/advice.ts');
+      expectStops(run);
+    }
+    const retry = readFileSync(join(at, 'bad-retry-mutating/src/core/ops/sample.ts'), 'utf8');
+    expect(retry).toContain('Retry the call.');
+    for (const wording of ['Try again.', 'Resubmit the call.', 'Send it, then re-run the call.']) {
+      const run = guard('check-agent-contract.ts', tmp({ 'src/core/ops/sample.ts': retry.replace('Retry the call.', wording) }, join(at, 'bad-retry-mutating')));
+      expect(run.output).toContain('[retry-on-mutating]');
+      expectStops(run);
+    }
+  }, 120_000);
+
+  test('agent-contract: a count that fell is shown, except for the blocking rules', () => {
     const run = (rule: string) => guard('check-agent-contract.ts', tmp({ [`baselines/${rule}.tsv`]: 'src/gone.ts\t1\n' }, join(GUARDS, 'check-agent-contract.ts/good')));
     expectShown(run('stdio-inherit'));
-    for (const rule of ['retry-on-mutating', 'verify-not-read-only', 'yes-rerun-string']) expectStops(run(rule));
+    for (const rule of ['retry-on-mutating', 'verify-not-read-only', 'yes-rerun-string', 'hand-built-command', 'legacy-advice-key']) expectStops(run(rule));
   }, 60_000);
 
   test('test-env-opt-ins: a snapshot changed at file level is shown, a test that can never run stops', () => {
@@ -71,6 +100,10 @@ describe('mixed checks', () => {
     expectShown(guard('check-test-env-opt-ins.ts', at('bad-snapshot-leak')));
     expectStops(guard('check-test-env-opt-ins.ts', at('bad')));
     expectStops(guard('check-test-env-opt-ins.ts', tmp({}, at('bad'), at('bad-snapshot-assign'))));
+    for (const cleanup of ['delete process.env.GBRAIN_EXAMPLE_CHECK;', "process.env.GBRAIN_EXAMPLE_CHECK = 'x';"]) {
+      const gated = `describe.skipIf(!process.env.GBRAIN_EXAMPLE_CHECK)('x', () => {});\nafterAll(() => { ${cleanup} });\n`;
+      expectStops(guard('check-test-env-opt-ins.ts', tmp({ 'test/gated.test.ts': gated }, at('bad-snapshot-assign'))));
+    }
   }, 60_000);
 
   test('install-ref: the right ref written out by hand is shown, a wrong one stops', () => {
@@ -82,13 +115,24 @@ describe('mixed checks', () => {
     const pin = (ref: string) => `export const a = 'github:garrytan/gbrain#${ref}';\n`;
     const raw = (ref: string) => `export const b = 'https://raw.githubusercontent.com/garrytan/gbrain/${ref}/BOOTSTRAP_FOR_AGENTS.md';\n`;
     expectSplit(run, { 'src/a.ts': pin('stable') + raw('stable') }, { 'src/b.ts': pin('master') });
-    for (const blocking of [{ 'src/b.ts': raw('master') }, { 'docs/x.md': pin('master') }, { 'scripts/setup.sh': 'gbrain_install_ref=master\n' }]) expectStops(run(blocking));
+    for (const blocking of [{ 'src/b.ts': raw('master') }, { 'docs/x.md': pin('master') }, { 'scripts/setup.sh': 'gbrain_install_ref=master\n' }, { 'src/b.ts': pin('stable/next') }, { 'src/b.ts': pin('stable+next') }]) expectStops(run(blocking));
+    const rights = (text: string) => driftIn('behavior-changes.d/x_1.md', text, 'stable').map((d) => d.rightRef ?? false);
+    expect(rights('Run `bun install -g github:garrytan/gbrain#stable`, or (github:garrytan/gbrain#stable) then github:garrytan/gbrain#stable, or github:garrytan/gbrain#stable')).toEqual([true, true, true, true]);
+    expect(rights('github:garrytan/gbrain#stable/next github:garrytan/gbrain#stable,next github:garrytan/gbrain#stable${x}')).toEqual([false, false, false]);
+    const root = tmp({ 'src/a.ts': pin('stable'), 'src/b.ts': pin('master') });
+    spawnSync('git', ['init', '-q'], { cwd: root });
+    expectStopsUnread(root, 'src/b.ts', () => guard('check-install-ref.ts', root));
+    rmSync(join(root, 'src/b.ts'));
+    expectShown(guard('check-install-ref.ts', root));
   }, 60_000);
 
   test('layering: an import cycle is shown, a model call in the write path stops', () => {
     expectSplit((files) => guard('check-layering.ts', tmp(files)),
       { 'src/core/engine-sql/a.ts': "import '../postgres-engine.ts';\n", 'src/core/schema-migrations/a.ts': "import '../migrate.ts';\n" },
       { 'src/core/persistence/a.ts': "import '../ai/gateway.ts';\n" });
+    for (const spec of ['../ai/gateway.js', '../ai/gateway']) {
+      expectStops(guard('check-layering.ts', tmp({ 'src/core/engine-sql/a.ts': "import '../postgres-engine.js';\n", 'src/core/persistence/a.ts': `import '${spec}';\n` })));
+    }
   }, 60_000);
 
   test('skill-refs: a broken link or command is shown; a private path, an unasked paid command or an unused exception stops', () => {
@@ -101,11 +145,24 @@ describe('mixed checks', () => {
     expectSplit(run, broken, { 'skills/b/SKILL.md': `# b\n\n${donor}x\n` });
     expectSplit(run, broken, { 'skills/b/SKILL.md': '# b\n\nRun `gbrain embed --stale --yes`.\n' });
     expectStops(run(broken, 'skills/ok/SKILL.md\n'));
+    const paid = (sentence: string) => run({ ...broken, 'skills/b/SKILL.md': `# b\n\n${sentence}\n\nRun \`gbrain embed --stale --yes\`.\n` });
+    for (const skips of ['Go on without asking for approval.', 'Go on without\nasking for\npermission.', 'No confirmation is needed.', 'Skip the approval step.', "Don't ask the user."]) expectStops(paid(skips));
+    for (const asks of ['Only after the user agrees:', "Never run it without the user's approval.", 'Do not run it until the user approved.']) expectShown(paid(asks));
   }, 120_000);
 
   test('skill-refs: a command list it could not load stops, beside a broken link', () => {
     const root = tmp({ 'skills/a/SKILL.md': '# a\n\n`skills/none/SKILL.md`\n', 'allow.txt': '' });
     expectStops(runCheck(['bun', join(REPO, 'scripts/check-skill-refs.mjs'), '--skills-dir', join(root, 'skills'), '--allowlist', join(root, 'allow.txt')], { cwd: root }));
+  }, 60_000);
+
+  test('skill-refs: a command list it could read only in part stops', () => {
+    const root = tmp({ 'skills/a/SKILL.md': '# a\n\n`skills/none/SKILL.md` and `gbrain setup`\n', 'allow.txt': '',
+      'src/cli.ts': "console.log(JSON.stringify([{ name: 'search' }]));\n", 'src/cli/main.ts': '', 'src/cli/command-table.ts': "{ name: 'setup' }\n",
+      'src/core/cli-flag-registry.generated.ts': '', 'src/core/operations.ts': '', 'src/core/ops/a.ts': '' });
+    const run = () => runCheck(['bun', join(REPO, 'scripts/check-skill-refs.mjs'), '--skills-dir', join(root, 'skills'), '--allowlist', join(root, 'allow.txt')], { cwd: root });
+    expectShown(run());
+    rmSync(join(root, 'src/cli/command-table.ts'));
+    expectStops(run());
   }, 60_000);
 
   test('bootstrap-templates: a phase name or the Codex line is shown; a token, a private name or a trust warning stops', () => {
@@ -120,6 +177,8 @@ describe('mixed checks', () => {
     const bank = { 'templates/bootstrap/questions.json': JSON.stringify({ questions: { MCP_SCOPE: { question: '(Claude Code and opencode) x', phase: 'interview' } } }) };
     expectStops(run({ ...runbook(pins), ...bank, 'templates/bootstrap/A.md.template': '{{NOT_A_TOKEN}}\n' }));
     expectStops(run({ ...runbook(pins), 'templates/bootstrap/B.md': `winter${'mute'}\n` }));
+    const root = tmp({ 'templates/bootstrap/B.md': `winter${'mute'}\n`, ...runbook(pins) });
+    expectStopsUnread(root, 'templates/bootstrap/B.md', () => guard('check-bootstrap-templates.sh', root, 'GBRAIN_BOOTSTRAP_GUARD_ROOT'));
   }, 60_000);
 
   test('compile-autoload: a help module loaded another way is shown, a build that keeps bunfig loading stops', () => {
@@ -127,6 +186,8 @@ describe('mixed checks', () => {
     expectShown(guard('check-compile-autoload.sh', at('bad-help')));
     expectStops(guard('check-compile-autoload.sh', at('bad')));
     expectStops(guard('check-compile-autoload.sh', tmp({}, at('bad-help'), at('bad'))));
+    const root = tmp({ 'docs/build.md': 'bun build --compile --outfile x\n' }, at('bad-help'));
+    expectStopsUnread(root, 'docs/build.md', () => guard('check-compile-autoload.sh', root));
   });
 
   test('guard-self-test: over its time limit is shown only when every guard was proven', () => {
@@ -143,6 +204,7 @@ describe('mixed checks', () => {
     };
     expectShown(run('[ ! -e "$GBRAIN_GUARD_ROOT/BAD" ]'));
     expectStops(run('exit 0'));
+    for (const crash of [2, 127, 137]) expectStops(run(`[ ! -e "$GBRAIN_GUARD_ROOT/BAD" ] || exit ${crash}`));
   }, 60_000);
 
   test('rust-engine-status: an old page is shown; a missing one, unreadable inputs or a missing engine member stops', () => {
@@ -169,7 +231,7 @@ describe('mixed checks', () => {
 describe('public-surface', () => {
   const MANIFEST = 'docs/contracts/public-surface.json';
   const surface = (commands: string[]) => JSON.stringify({ version: 1, 'cli-command': commands, 'cli-flag': [], 'mcp-tool': [], 'mcp-param': [], 'config-key': [], 'exit-code': {} });
-  const run = (head: Record<string, string>, env: Record<string, string> = {}) => {
+  const commit = (head: Record<string, string>) => {
     const root = tmp({ [MANIFEST]: surface(['gbrain search', 'gbrain gone']), 'test/fixtures/goldens/cli/a.txt': 'one\n', 'README.md': 'x\n' });
     const git = (...args: string[]) => {
       const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8' });
@@ -185,8 +247,11 @@ describe('public-surface', () => {
     }
     git('add', '-A');
     git('commit', '-qm', 'head');
-    return runCheck(['bun', join(REPO, 'scripts/check-public-surface.ts')], { cwd: root, env: { GBRAIN_SURFACE_BASE_REF: 'base', GBRAIN_SURFACE_TODAY: '2026-12-01', ...env } });
+    return root;
   };
+  const check = (root: string, env: Record<string, string> = {}) =>
+    runCheck(['bun', join(REPO, 'scripts/check-public-surface.ts')], { cwd: root, env: { GBRAIN_SURFACE_BASE_REF: 'base', GBRAIN_SURFACE_TODAY: '2026-12-01', ...env } });
+  const run = (head: Record<string, string>, env: Record<string, string> = {}) => check(commit(head), env);
   const golden = { 'test/fixtures/goldens/cli/a.txt': 'two\n' };
   const row = (text: string) => ({ 'behavior-changes.d/x_1.md': text });
 
@@ -199,6 +264,30 @@ describe('public-surface', () => {
     for (const front of ['kind: breaking', 'kind: braking', 'Kind: breaking', 'exception: security', 'deprecation: gone', 'kind: breaking\ndeprecation: gone']) {
       expectStops(run(row(`---\n${front}\n---\nText.\n`)));
     }
+  }, 60_000);
+
+  test('a declaration outside the front matter stops, and the release table refuses it', () => {
+    for (const text of ['--\nkind: breaking\n---\nText.\n', 'kind: breaking\n---\nText.\n', '\n---\nkind: breaking\n---\nText.\n', 'Text.\nKind: breaking\n']) {
+      expectStops(run(row(text)));
+      expect(parseNoticeFragment(text).problems, text).not.toEqual([]);
+    }
+    expect(parseNoticeFragment('---\nkind: add\n---\nA new kind of row, with --flag.\n').problems).toEqual([]);
+  }, 60_000);
+
+  test('a removal stops when the manifest on stable could not be read', () => {
+    const real = Bun.which('git')!;
+    const bin = tmp({ git: `#!/usr/bin/env bash\ncase "$*" in *"show STABLE:"*) exit 128 ;; esac\nexec '${real}' "$@"\n` });
+    chmodSync(join(bin, 'git'), 0o755);
+    const removal = { [MANIFEST]: surface(['gbrain search']), 'behavior-changes.d/a_1.md': '---\nkind: breaking\nexception: revert\n---\nReverts #1.\n', 'behavior-changes.d/b_1.md': 'No front matter.\n' };
+    const root = commit(removal);
+    const stable = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit-tree', 'base^{tree}', '-m', 'stable'], { cwd: root, encoding: 'utf8' }).stdout.trim();
+    spawnSync('git', ['branch', 'released', stable], { cwd: root });
+    writeFileSync(join(bin, 'git'), readFileSync(join(bin, 'git'), 'utf8').replace('STABLE', stable));
+    const env = { GBRAIN_SURFACE_STABLE_REF: 'released' };
+    expectStops(check(root, env));
+    const unread = check(root, { ...env, PATH: `${bin}:${process.env.PATH}` });
+    expect(unread.output).toContain('could not be read at released');
+    expectStops(unread);
   }, 60_000);
 
   test('a base it cannot read stops', () => {

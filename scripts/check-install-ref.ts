@@ -27,6 +27,8 @@ const ARTIFACT = /raw\.githubusercontent\.com\/garrytan\/gbrain\/([A-Za-z0-9._-]
 const HELPER_REF = /^gbrain_install_ref=([A-Za-z0-9._-]+)$/gm;
 const EXACT_PIN = /^v|^[0-9]|^[0-9a-f]{7,40}$/;
 const OWNER = 'src/core/install-ref.ts';
+/** What may follow a whole ref: closing punctuation, then a quote, a space or the end. Anything else (`/next`, `+x`) continues it. */
+const REF_END = /^[,;:)]*(?:['"`\s\\]|$)/;
 
 const skipped = (file: string) => file === 'CHANGELOG.md' || file.startsWith('test/') || file === OWNER;
 const foldedIntoTs = (file: string) => file.endsWith('.ts') || (/^behavior-changes\.d\/[^/]+\.md$/.test(file) && file !== 'behavior-changes.d/README.md');
@@ -39,7 +41,7 @@ export function driftIn(file: string, text: string, ref: string = INSTALL_REF): 
   const ts = foldedIntoTs(file);
   for (const m of text.matchAll(PIN)) {
     if (EXACT_PIN.test(m[1]!)) continue;
-    if (ts) out.push({ file, line: at(m.index!), found: m[0], why: `TypeScript names install refs through INSTALL_PIN (${OWNER})`, ...(m[1] === ref && { rightRef: true as const }) });
+    if (ts) out.push({ file, line: at(m.index!), found: m[0], why: `TypeScript names install refs through INSTALL_PIN (${OWNER})`, ...(m[1] === ref && REF_END.test(text.slice(m.index! + m[0].length)) && { rightRef: true as const }) });
     else if (m[1] !== ref) out.push({ file, line: at(m.index!), found: m[0], why: `install pins name ${ref}` });
   }
   for (const m of text.matchAll(ARTIFACT)) {
@@ -72,7 +74,10 @@ export function findInstallRefDrift(root: string, write = false): InstallRefDrif
   const drift: InstallRefDrift[] = [];
   for (const file of trackedFiles(root)) {
     let text: string;
-    try { text = readFileSync(join(root, file), 'utf8'); } catch { continue; }
+    try { text = readFileSync(join(root, file), 'utf8'); } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw new Error(`check-install-ref: ${file} could not be read, so its install refs were not checked`, { cause: e });
+    }
     if (write) {
       const next = rewriteText(file, text);
       if (next !== text) writeFileSync(join(root, file), next);

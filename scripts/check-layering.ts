@@ -95,7 +95,7 @@ for (const rule of RULES) {
     const sf = ts.createSourceFile(abs, readFileSync(abs, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
     for (const { spec, line } of specifiers(sf)) {
       if (!spec.startsWith('.')) continue;
-      const target = normalize(join(dirname(rel), spec)).replace(/\\/g, '/');
+      const target = normalize(join(dirname(rel), spec)).replace(/\\/g, '/').replace(/\.([cm]?)js$/, '.$1ts');
       const hit = rule.banned.find((b) => target === b || target === b.replace(/\.ts$/, ''));
       if (!hit) continue;
       if (rule.harm !== 'cycle') onlyCycles = false;

@@ -198,7 +198,14 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
         return 1;
       }
     }
-    const stableManifest = stableCommit.ok ? git('show', `${stableCommit.out.trim()}:${MANIFEST}`) : null;
+    const stableListed = stableCommit.ok ? git('ls-tree', '--name-only', stableCommit.out.trim(), '--', MANIFEST) : null;
+    const stableManifest = stableListed?.ok && stableListed.out.trim() ? git('show', `${stableCommit.out.trim()}:${MANIFEST}`) : null;
+    if (dropped.length && (stableListed?.ok === false || stableManifest?.ok === false)) {
+      log(`FAIL: check-public-surface: this change drops public entries, and ${MANIFEST} could not be read at ${stableRef}, so it cannot tell which of them reached stable.`);
+      log(`git: ${(stableManifest ?? stableListed)!.err}`);
+      log('Fix:  rerun once origin answers, or fetch the stable ref in full');
+      return 1;
+    }
     const stable: PublicSurface | null = stableManifest?.ok ? JSON.parse(stableManifest.out) : null;
     if (!stableCommit.ok) log(`check-public-surface: stable ref ${stableRef} is unavailable (a shallow clone or a missing tag), so every entry counts as on stable`);
     else if (!stable) log(`check-public-surface: stable (${stableRef}) has no ${MANIFEST} yet, so every entry counts as on stable`);

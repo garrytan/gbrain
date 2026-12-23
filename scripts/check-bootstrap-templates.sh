@@ -64,6 +64,14 @@ fi
 
 sorted_nonempty() { grep -v '^$' | LC_ALL=C sort -u; }
 
+for input in "$TDIR/questions.json" scripts/check-privacy.sh src/core/bootstrap/assets.ts src/core/bootstrap/status.ts BOOTSTRAP_FOR_AGENTS.md; do
+  case "$input" in /*) ;; *) input="$ROOT/$input" ;; esac
+  if [ -e "$input" ] && [ ! -r "$input" ]; then
+    fail=1
+    echo "FAIL: $input could not be read, so what it guards was not checked" >&2
+  fi
+done
+
 # ── (a) token ↔ question-bank bijection ─────────────────────────────────────
 QUESTIONS="$TDIR/questions.json"
 have_templates=0
@@ -100,8 +108,13 @@ if [ "$have_templates" -eq 1 ] && [ -f "$QUESTIONS" ]; then
     derived=$'GITHUB_REPO_URL\nCORPUS_RETENTION_DAYS'
   fi
 
-  tokens=$(grep -ohE '\{\{[A-Z][A-Z0-9_]*\}\}' "$TDIR"/*.template 2>/dev/null \
-    | sed -E 's/[{}]//g' | sorted_nonempty || true)
+  scan_rc=0
+  tokens=$(grep -ohE '\{\{[A-Z][A-Z0-9_]*\}\}' "$TDIR"/*.template) || scan_rc=$?
+  if [ "$scan_rc" -gt 1 ]; then
+    fail=1
+    echo "FAIL: grep could not read every template (exit $scan_rc), so an unknown token could be missed" >&2
+  fi
+  tokens=$(printf '%s\n' "$tokens" | sed -E 's/[{}]//g' | sorted_nonempty || true)
   legal=$(printf '%s\n%s\n' "$bank_all" "$derived" | sorted_nonempty)
 
   if [ -n "$bank_all" ]; then
@@ -144,7 +157,12 @@ if [ -z "$banned_terms" ]; then
 fi
 while IFS= read -r term; do
   [ -n "$term" ] || continue
-  hits=$(grep -rilF "$term" "$TDIR" 2>/dev/null || true)
+  scan_rc=0
+  hits=$(grep -rilF "$term" "$TDIR") || scan_rc=$?
+  if [ "$scan_rc" -gt 1 ]; then
+    fail=1
+    echo "FAIL: grep could not read every file in the bootstrap template tree (exit $scan_rc), so a banned term could be missed" >&2
+  fi
   if [ -n "$hits" ]; then
     fail=1
     echo "FAIL: banned term found in the bootstrap template tree (privacy IRON RULE):" >&2

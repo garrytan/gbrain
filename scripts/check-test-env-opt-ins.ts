@@ -88,6 +88,15 @@ const isAssignmentTarget = (node: ts.Node): boolean => {
     && parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
 };
 
+/** An assignment that can set the value a gate reads: not a delete, and not cleanup in afterAll/afterEach. */
+const setsValue = (node: ts.Node): boolean => {
+  if (ts.isDeleteExpression(node.parent)) return false;
+  for (let cur = node.parent; cur; cur = cur.parent) {
+    if (ts.isCallExpression(cur) && ts.isIdentifier(cur.expression) && /^after(All|Each)$/.test(cur.expression.text)) return false;
+  }
+  return true;
+};
+
 /** Whether `node` sits outside every function body: evaluated once, at module load. */
 const atModuleScope = (node: ts.Node): boolean => {
   for (let cur = node.parent; cur; cur = cur.parent) {
@@ -204,7 +213,7 @@ function scanFile(path: string): Finding[] {
     const name = envName(node);
     if (name && name.startsWith('GBRAIN_')) {
       if (isAssignmentTarget(node)) {
-        assigned.add(name);
+        if (setsValue(node)) assigned.add(name);
         if (matrixFile && name === SNAPSHOT_ENV && atModuleScope(node)) {
           const verb = ts.isDeleteExpression(node.parent) ? 'deletes' : 'assigns';
           findings.push({ kind: 'snapshot_module_scope', file, line: lineOf(node), name, verb });
