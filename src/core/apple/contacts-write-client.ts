@@ -16,6 +16,7 @@ import { isAbsolute } from 'node:path';
 import type { KeyObject } from 'node:crypto';
 import { socks5HttpGet } from '../net/socks5-http.ts';
 import { parseSocksProxy } from '../apple-contacts/source-config.ts';
+import { directFetch } from './direct-fetch.ts';
 import { readBounded } from './helper-client.ts';
 import { appleContactsError, APPLE_CONTACTS_RETRY_DELAYS_MS } from './contacts-client.ts';
 import { sendKeyPairFromSeed, signSendRequest } from './send-sign.ts';
@@ -126,7 +127,7 @@ export async function sendContactsBatch(opts: ContactsWriteOpts): Promise<Contac
         maxBytes: MAX_RESPONSE_BYTES, body });
       return { status: res.status, text: res.body.toString('utf8') };
     }
-    const res = await fetch('http://' + where + CONTACTS_WRITE_ROUTE, { method: 'POST', headers, body, redirect: 'manual', signal });
+    const res = await directFetch('http://' + where + CONTACTS_WRITE_ROUTE, { method: 'POST', headers, body, redirect: 'manual', signal });
     return { status: res.status, text: await readBounded(res, CONTACTS_WRITE_ROUTE) };
   }
 
