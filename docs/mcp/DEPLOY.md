@@ -710,7 +710,7 @@ Retry-After: 5
   in-flight budget ([pool diagnostics](../ENGINES.md#pg-connection-stuck)). A
   two-minute interval is fine; one deep probe runs at a time. Every 503 names a
   stable `code` (`persistence_restart_required`, `pool_inflight_over_budget`,
-  `deep_health_probe_failed`) with `fix` and `docs`, and both answers carry the
+  `deep_health_probe_failed`, `direct_database_mismatch`) with `fix` and `docs`, and both answers carry the
   `transport` block (pooler mode, `max_pipeline`, the server
   `statement_timeout`); the probe only reports
   ([serve deep health](../ENGINES.md#serve-deep-health)).
