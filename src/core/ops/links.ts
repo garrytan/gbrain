@@ -617,7 +617,8 @@ async function traverseChain(ctx: OperationContext, p: Record<string, unknown>, 
   }
   const plan: ChainPlan = { hops: parsed.hops, excludeAnchor: false };
   const runnable = scopedSources.some(sourceId => chainPlanSupportedBySignatures(plan, signaturesBySource.get(sourceId) ?? ambientSignatures));
-  if (anchors.length > 0 && !runnable) {
+  const explicitSourceSelection = scope.sourceIds !== undefined || scope.sourceId !== undefined;
+  if ((explicitSourceSelection || anchors.length > 0) && !runnable) {
     throw opError('invalid_params',
       'traverse_graph: no selected source schema pack supports the whole hop chain.',
       'Use hops declared by one selected source pack, or narrow the source selection to the pack that declares the whole chain.');
