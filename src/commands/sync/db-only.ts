@@ -619,7 +619,6 @@ export async function applyPreflightDbOnlyProtection<R extends { readonly from: 
   }
   if (downgradedRenames?.length) {
     for (const d of downgradedRenames) {
-      if (d.reason === 'id_conflict') continue;
       const mf = mapGitPathToMode(d.from, scope.gitContextRoot, scope.syncScopeRoot, sourceRootMode);
       const mt = mapGitPathToMode(d.to, scope.gitContextRoot, scope.syncScopeRoot, sourceRootMode);
       if (mf && mt && mf !== mt) {

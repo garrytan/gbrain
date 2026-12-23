@@ -724,7 +724,6 @@ export async function computeDbOnlyInheritedLabels(
       if (dest === s.modePath || dest === s.originKey) continue;
       const n = newPrep.get(toGitPath(dest));
       if (!n) continue;
-      if (o.fmId && n.fmId && o.fmId !== n.fmId) continue;
       const idMatch = !!(o.fmId && o.fmId === n.fmId);
       const sim = idMatch ? 100 : Math.max(bagSimilarityScore(o, n), originContainmentScore(o, n) >= 60 ? 60 : 0);
       if (sim < 50) continue;
