@@ -78,6 +78,7 @@ function storedPlaces(storageFolder: string): Set<string> {
     places.add(place);
     for (const entry of readdirSync(folder, { withFileTypes: true })) {
       if (entry.isFile()) continue;
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- entry.name comes from readdirSync of that folder, so it can't hold a path separator, and nothing is written here
       const path = join(folder, entry.name);
       const stat = statSync(path, { throwIfNoEntry: false });
       if (stat?.isDirectory()) folders.push(path);
@@ -98,6 +99,7 @@ function storedPlaces(storageFolder: string): Set<string> {
 export function removeCheckedFile(path: string, isChecked: (movedTo: string) => boolean): string | null {
   // A name can have 255 bytes, so a long one is shortened to leave room for the suffix.
   const name = Buffer.from(basename(path)).subarray(0, 220).toString().replace(/\uFFFD+$/, '');
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- name is basename() of the caller's own path, so the file stays in its folder
   const movedTo = join(dirname(path), `${name}.gbrain-${randomBytes(8).toString('hex')}`);
   renameSync(path, movedTo);
   try {
