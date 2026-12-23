@@ -81,7 +81,9 @@ This invokes the `unify-types` handler in dry-run mode and prints:
 - How many concept-redirect pages would become alias rows
 - How many edge-shaped pages would convert to real links
 - The synthesized catch-all rules for unknown types
-- Under **Warnings**, each redirect or edge page that would be kept, and why
+- Under **Warnings**, each redirect or edge page that would be kept, and why.
+  Pages that not everyone may read are only counted there; the warning gives the
+  `gbrain list` command that shows them
 
 A redirect or edge page is deleted only after its alias or link has been stored
 and read back, in the page's own source. A page that can't be replaced (the

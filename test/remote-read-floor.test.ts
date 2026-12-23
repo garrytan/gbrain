@@ -44,7 +44,7 @@ const PLAIN: Record<string, string> = {
   'src/core/persistence/change-reason.ts pageWorldVisible privatePagesFilterFragment': 'write-side: whether a change reason may be published',
   'src/core/persistence/concept-rebuild.ts ACCESS_SQL privatePagesFilterFragment': 'maintenance: compares a hidden concept\'s access with its rebuild\'s, to refuse a wider one',
   'src/core/persistence/concept-rebuild.ts readHeldConceptRows privatePagesFilterFragment': 'maintenance: classifies a held concept\'s members as private for the purge preview; callers get a count or the local CLI',
-  'src/core/schema-pack/page-conversion.ts storedPageSql privatePagesFilterFragment': 'maintenance: the unify-types job keeps a page that is not world-readable, judged as world under withoutCallerAccess; never a remote read',
+  'src/core/schema-pack/page-conversion.ts storedPageSql privatePagesFilterFragment': 'maintenance: the unify-types job keeps a page that is not world-readable, judged as world under withoutCallerAccess, and reports only how many',
   'src/core/persistence/origin-twins.ts readOriginClaimants privatePagesFilterFragment': 'maintenance: classifies twin pages as private',
   'src/core/persistence/rows-behind.ts scanRowsBehind privatePagesFilterFragment': 'maintenance: lineage privacy of rows behind the projection',
   'src/core/published-works/linker.ts loadLinkableEntities privatePagesFilterFragment': 'write-side: filters candidate link targets for public catalog Markdown to world-visible pages only',

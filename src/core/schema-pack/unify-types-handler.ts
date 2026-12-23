@@ -53,6 +53,12 @@ export interface UnifyTypesInput {
   onProgress?: (msg: string) => void;
 }
 
+/**
+ * The pages of a phase that have no replacement and so stay (#13393). A job's result, warnings and progress are read
+ * without a check of each page, so the pages that not everyone may read are only counted.
+ */
+interface KeptPages<Reason extends string> { kept: KeptPage<Exclude<Reason, 'restricted'>>[]; kept_restricted: number }
+
 export interface UnifyTypesResult {
   schema_version: 1;
   apply: boolean;
@@ -64,9 +70,8 @@ export interface UnifyTypesResult {
   per_phase: {
     retype_explicit: { rules: number; would_apply: number; applied: number };
     retype_catch_all: { synthesized_rules: number; would_apply: number; applied: number };
-    /** `kept`: pages of these types that have no replacement and so stay (#13393). */
-    page_to_link: { rules: number; would_convert: number; converted: number; kept: KeptPage<PageToLinkKeptReason>[] };
-    page_to_alias: { rules: number; would_alias: number; aliased: number; kept: KeptPage<PageToAliasKeptReason>[] };
+    page_to_link: { rules: number; would_convert: number; converted: number } & KeptPages<PageToLinkKeptReason>;
+    page_to_alias: { rules: number; would_alias: number; aliased: number } & KeptPages<PageToAliasKeptReason>;
     final_sync: { total_would_apply: number; total_applied: number };
   };
   active_pack_flipped: boolean;
@@ -127,11 +132,10 @@ async function flipActivePack(ctx: OperationContext, targetPack: string, warning
   return activeAfter.identity;
 }
 
-const KEPT_BECAUSE: Record<PageToLinkKeptReason | PageToAliasKeptReason, string> = {
+const KEPT_BECAUSE: Record<Exclude<PageToLinkKeptReason | PageToAliasKeptReason, 'restricted'>, string> = {
   no_source: 'it does not say which page the link starts from',
   no_target: 'it does not say which page the link goes to',
   cycle: 'it links a page to itself',
-  restricted: 'not everyone may read it',
   parse_failed: 'its frontmatter cannot be read',
   text_too_large: 'its text is too large to carry over',
   source_missing: 'the page its link starts from does not exist in its source',
@@ -152,15 +156,21 @@ const KEPT_BECAUSE: Record<PageToLinkKeptReason | PageToAliasKeptReason, string>
 const KEPT_NAMED = 20;
 
 /** The pages a phase kept, once each, without those a later rule converted. */
-function keptPages<Reason extends string>(perRule: ReadonlyArray<{ unresolved: KeptPage<Reason>[] }>, replaced: ReadonlySet<string>): KeptPage<Reason>[] {
-  return [...new Map(perRule.flatMap(rule => rule.unresolved).map(page => [pageRef(page), page])).entries()].filter(([ref]) => !replaced.has(ref)).map(([, page]) => page);
+function keptPages<Reason extends string>(perRule: ReadonlyArray<{ unresolved: KeptPage<Reason>[] }>, replaced: ReadonlySet<string>): KeptPages<Reason> {
+  const pages = [...new Map(perRule.flatMap(rule => rule.unresolved).map(page => [pageRef(page), page])).entries()].filter(([ref]) => !replaced.has(ref)).map(([, page]) => page);
+  const kept = pages.filter((page): page is KeptPage<Exclude<Reason, 'restricted'>> => page.reason !== 'restricted');
+  return { kept, kept_restricted: pages.length - kept.length };
 }
 
-function keptWarnings(phase: 'page_to_link' | 'page_to_alias', apply: boolean, kept: ReadonlyArray<KeptPage<PageToLinkKeptReason | PageToAliasKeptReason>>): string[] {
-  if (!kept.length) return [];
+function keptWarnings(phase: 'page_to_link' | 'page_to_alias', apply: boolean, { kept, kept_restricted }: KeptPages<PageToLinkKeptReason | PageToAliasKeptReason>, perRule: ReadonlyArray<{ from_type: string; unresolved: ReadonlyArray<{ reason: string }> }>): string[] {
+  const stay = `${apply ? 'were' : 'would be'} kept, not turned into ${phase === 'page_to_link' ? 'links' : 'aliases'}`;
   const named = kept.slice(0, KEPT_NAMED).map(page => `${pageRef(page)} (${KEPT_BECAUSE[page.reason]})`).join('; ');
   const rest = kept.length > KEPT_NAMED ? `; and ${kept.length - KEPT_NAMED} more, all listed under per_phase.${phase}.kept in the job's result` : '';
-  return [`${kept.length} page(s) ${apply ? 'were' : 'would be'} kept, not turned into ${phase === 'page_to_link' ? 'links' : 'aliases'}: ${named}${rest}. Correct them, or create the page they need, and run the job again.`];
+  const lists = [...new Set(perRule.filter(rule => rule.unresolved.some(page => page.reason === 'restricted')).map(rule => `\`gbrain list --type ${rule.from_type} --source-id __all__ --limit 100000\``))].join(', ');
+  return [
+    ...(kept.length ? [`${kept.length} page(s) ${stay}: ${named}${rest}. Correct them, or create the page they need, and run the job again.`] : []),
+    ...(kept_restricted ? [`${kept_restricted} page(s) that not everyone may read ${stay}. They are not named here, because others may see this result. To see them, run on the brain host: ${lists}. It lists every page of the type.`] : []),
+  ];
 }
 
 /** The preview cannot show which pages a retype would move into, or out of, a type whose pages are then deleted. */
@@ -370,7 +380,7 @@ export async function runUnifyTypes(
       : await runPageToAliasCore(ctx, { rules: pageToAliasRules, apply, sourceId, replacedTypes, replaced });
     const keptLinks = keptPages(pageToLink.per_rule, replaced);
     const keptAliases = keptPages(pageToAlias.per_rule, replaced);
-    warnings.push(...keptWarnings('page_to_link', apply, keptLinks), ...keptWarnings('page_to_alias', apply, keptAliases),
+    warnings.push(...keptWarnings('page_to_link', apply, keptLinks, pageToLink.per_rule), ...keptWarnings('page_to_alias', apply, keptAliases, pageToAlias.per_rule),
       ...[...pageToLink.per_rule, ...pageToAlias.per_rule].filter(rule => rule.limited)
         .map(rule => `There are more '${rule.from_type}' pages than one run looks at. Correct any that were kept, then run the job again for the rest.`));
 
@@ -447,13 +457,13 @@ export async function runUnifyTypes(
           rules: pageToLinkRules.length,
           would_convert: pageToLink.total_convertible,
           converted: pageToLink.total_converted,
-          kept: keptLinks,
+          ...keptLinks,
         },
         page_to_alias: {
           rules: pageToAliasRules.length,
           would_alias: pageToAlias.total_convertible,
           aliased: pageToAlias.total_aliased,
-          kept: keptAliases,
+          ...keptAliases,
         },
         final_sync: {
           total_would_apply: finalSync.total_would_apply,

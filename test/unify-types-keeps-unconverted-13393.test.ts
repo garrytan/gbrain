@@ -1,7 +1,7 @@
 /**
  * #13393: unify-types replaces a page that only records a relationship with a link, then deletes the page. The page may
- * go only once that link is stored, in the page's own source; a page that cannot be converted stays and is named, and
- * the preview says the same as the run.
+ * go only once that link is stored, in the page's own source; a page that cannot be converted stays and is named (or only
+ * counted, when not everyone may read it), and the preview says the same as the run.
  *
  * Runs on PGLite always and real Postgres when DATABASE_URL is set.
  */
@@ -32,6 +32,8 @@ interface Brain {
   put: (slug: string, type: string, opts?: { source?: string; frontmatter?: Record<string, unknown>; body?: string }) => Promise<unknown>;
   /** The job `gbrain jobs submit unify-types --params '{"target_pack":"gbrain-base-v2",…}'` runs. */
   run: (params?: Record<string, unknown>) => Promise<UnifyTypesResult>;
+  /** What the job reported while it ran. */
+  progress: unknown[];
   /** A user's schema pack with these mapping rules, for `run({ target_pack })`. */
   pack: (name: string, rules: Record<string, unknown>[]) => string;
   live: () => Promise<string[]>;
@@ -45,12 +47,14 @@ async function withBrain(backend: 'pglite' | 'postgres', sources: string[], fn: 
     _resetPackCacheForTests();
     for (const id of sources) await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1)', [id]);
     const refs = async (sql: string) => (await engine.executeRaw<{ ref: string }>(sql)).map(row => row.ref);
+    const progress: unknown[] = [];
     await fn({
       engine,
+      progress,
       put: (slug, type, opts = {}) => engine.putPage(slug, { title: slug, type: type as never, compiled_truth: opts.body ?? 'A page body long enough for every minimum-length guard.',
         frontmatter: opts.frontmatter ?? {} }, { sourceId: opts.source ?? 'default' }),
       run: params => withEnv({ GBRAIN_HOME: home, GBRAIN_SCHEMA_PACK: undefined }, async () => await makeUnifyTypesHandler(engine)(
-        { id: 1, data: { target_pack: 'gbrain-base-v2', apply: true, ...params }, updateProgress: async () => {} } as never) as UnifyTypesResult),
+        { id: 1, data: { target_pack: 'gbrain-base-v2', apply: true, ...params }, updateProgress: async (update: unknown) => { progress.push(update); } } as never) as UnifyTypesResult),
       pack: (name, rules) => {
         const dir = join(home, '.gbrain', 'schema-packs', name);
         mkdirSync(dir, { recursive: true });
@@ -303,8 +307,8 @@ for (const backend of testBackends()) {
       });
     }, 60_000);
 
-    test('a page that not everyone may read stays and is named', async () => {
-      await withBrain(backend, ['team'], async ({ engine, put, run, live, links }) => {
+    test('a page that not everyone may read stays; the job counts it without its name, and the command in the warning lists it', async () => {
+      await withBrain(backend, ['team'], async ({ engine, put, run, progress, live, links }) => {
         for (const source of ['default', 'team']) {
           await put(ALICE, 'person', { source });
           await put(ACME, 'company', { source });
@@ -315,9 +319,19 @@ for (const backend of testBackends()) {
         const before = await live();
         const preview = await run({ apply: false });
         const result = await run();
-        const kept = ['default', 'team'].flatMap(source => ['edges/private', 'edges/readers', 'names/private'].map(slug => `${source}:${slug} restricted`));
-        expect(phases(preview)).toEqual({ link: [0, 0], alias: [0, 0], kept });
-        expect(phases(result)).toEqual({ link: [0, 0], alias: [0, 0], kept });
+        for (const { per_phase: { page_to_link, page_to_alias }, warnings } of [preview, result]) {
+          expect(page_to_link).toEqual({ rules: 5, would_convert: 0, converted: 0, kept: [], kept_restricted: 4 });
+          expect(page_to_alias).toEqual({ rules: 1, would_alias: 0, aliased: 0, kept: [], kept_restricted: 2 });
+          expect(warnings).toHaveLength(2);
+        }
+        const said = JSON.stringify([preview, result, progress]);
+        expect(said).toContain('4 page(s) that not everyone may read');
+        for (const name of ['edges/', 'names/']) expect(said).not.toContain(name);
+        const ctx = { engine, config: { engine: backend }, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
+        const types = [...said.matchAll(/gbrain list --type (\S+) --source-id __all__ --limit 100000/g)].map(match => match[1]!);
+        const listed = await Promise.all([...new Set(types)].map(type => operationsByName.list_pages!.handler(ctx, { type, source_id: '__all__', limit: 100000 }) as Promise<{ slug: string }[]>));
+        expect([...new Set(types)].sort()).toEqual(['atom-partner-link', 'concept-redirect']);
+        expect(listed.flat().map(page => page.slug).sort()).toEqual(['edges/private', 'edges/private', 'edges/readers', 'edges/readers', 'names/private', 'names/private']);
         expect(await links()).toEqual([]);
         expect(await engine.executeRaw('SELECT alias_slug FROM slug_aliases')).toEqual([]);
         expect(await live()).toEqual(before);
