@@ -399,7 +399,7 @@ src/core/cycle/calibration-profile.ts	execute_raw	4	GST-4658: cold-start diagnos
 src/core/cycle/chronicle.ts	execute_raw	4
 src/core/cycle/concept-publication.ts	execute_raw	3
 src/core/cycle/concept-redirects.ts	execute_raw	2
-src/core/cycle/conversation-exclusions.ts	execute_raw	2	gbrain#13603: which conversation pages an exclusion keeps out; the WHERE is atom discovery's own raw fragment (extract-atoms.ts), so it moves with that area
+src/core/cycle/conversation-exclusions.ts	execute_raw	3	gbrain#13603: which conversation pages an exclusion keeps out, and their revisions; the WHERE is atom discovery's own raw fragment (extract-atoms.ts), so it moves with that area
 src/core/cycle/derived-write-through.ts	execute_raw	5
 src/core/cycle/dream-breaker.ts	execute_raw	5
 src/core/cycle/dream-provenance.ts	execute_raw	3
