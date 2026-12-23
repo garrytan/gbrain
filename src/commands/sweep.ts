@@ -60,8 +60,10 @@ model call (the fence write was refused, the provider errored) is retried
 on the next sweep, then after 10, 20 and 40 minutes, then no longer paid
 for: the sweep skips it as corpus_window_dead_lettered. An extraction-config change (model, provider,
 key presence) retries it once more. --retry-failed lists the files waiting
-or stopped; --apply clears their failure counts so the next sweep pays to
-extract those windows again.
+or stopped; --apply clears their failure counts so the next sweep can pay to
+extract those windows again. A window whose facts wait for a page's broken
+"## Facts" table needs no retry: the next sweep after the repair reads on. A
+file is kept until all of it is read, or until fact extraction is turned off.
 
 Exit codes: 0 = success or partial (see "skipped" in the report);
 1 = total failure (every pass errored). Local-only; never runs over MCP.
@@ -169,24 +171,25 @@ async function sessionCorpusDir(engine: BrainEngine): Promise<string> {
   return join(configDir(), 'transcripts', 'corpus');
 }
 
-/** #6785: preview (default) or clear the failure counts of corpus windows that keep failing after the model call. */
+/** #6785: preview (default) or reset the failure counts of corpus windows that keep failing after the model call. */
 async function runRetryFailed(engine: BrainEngine, args: string[]): Promise<void> {
   const json = jsonRequested(args);
   const apply = args.includes('--apply');
-  const { CORPUS_SPOOL_SUBDIR, CORPUS_WINDOW_FAILURE_CAP, corpusSpoolDir, listCorpusFailures } = await import('../core/context/corpus-segments.ts');
-  const { clearCorpusFailure } = await import('../core/context/corpus-windows.ts');
+  const { CORPUS_SPOOL_SUBDIR, CORPUS_WINDOW_FAILURE_CAP, corpusFailureStopped, corpusSpoolDir, listCorpusFailures } = await import('../core/context/corpus-segments.ts');
+  const { resetCorpusFailure } = await import('../core/context/corpus-windows.ts');
   const dir = await sessionCorpusDir(engine);
   const files = [
     ...listCorpusFailures(corpusSpoolDir(dir)).map(f => ({ ...f, label: `${CORPUS_SPOOL_SUBDIR}/${f.name}` })),
     ...listCorpusFailures(dir).map(f => ({ ...f, label: f.name })),
   ];
-  if (apply) for (const f of files) await clearCorpusFailure(f.full);
+  if (apply) for (const f of files) await resetCorpusFailure(f.full, f.record);
   const rows = files.map(f => ({
     file: f.label,
     attempts: f.record.count,
-    stopped: f.record.count >= CORPUS_WINDOW_FAILURE_CAP,
+    stopped: corpusFailureStopped(f.record),
     last_code: f.record.last_code,
     last_failed_at: new Date(f.record.last_at).toISOString(),
+    ...(f.record.pages ? { pages: f.record.pages } : {}),
   }));
   if (json) {
     console.log(JSON.stringify({ applied: apply, cap: CORPUS_WINDOW_FAILURE_CAP, files: rows }, null, 2));
@@ -197,10 +200,11 @@ async function runRetryFailed(engine: BrainEngine, args: string[]): Promise<void
     return;
   }
   console.log(apply
-    ? `Cleared the failure counts of ${rows.length} corpus file(s); the next sweep pays to extract their windows again (gbrain sweep --once).`
+    ? `Cleared the failure counts of ${rows.length} corpus file(s); the next sweep tries their windows again and can pay for one extraction each (gbrain sweep --once). Each file is kept until it is read to its end.`
     : `${rows.length} corpus file(s) have a window that failed after the model call:`);
   for (const r of rows) {
     console.log(`  ${r.file}: ${r.attempts} failed attempt(s), last ${r.last_code} at ${r.last_failed_at}${r.stopped ? ' (stopped)' : ' (retrying with backoff)'}`);
+    for (const p of r.pages ?? []) console.log(`    repair ${p.slug}: ${p.where}`);
   }
   if (!apply) console.log('Fix the cause first (the last code names it), then retry them (paid): gbrain sweep --retry-failed --apply');
 }

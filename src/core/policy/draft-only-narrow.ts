@@ -8,6 +8,8 @@
  *   verification (owner_brain_allowed === true && sender_is_owner === true) and rejects
  *   groups, channels, unverified DMs, subagents, or session-key-only claims.
  * - Fails closed (returns ask, side_effects: 'none') on correction mode/lookup/tenancy DB errors.
+ * - Applies the owner's saved rules even when they are no longer live, until the owner releases them
+ *   (saved-rules.ts). A reason never carries a fact id.
  */
 import type { BrainEngine } from '../engine.ts';
 import { POLICY_HOOK_MAX_INPUT_BYTES, type PolicyHookRequest } from '../context/policy-hook-ipc.ts';
@@ -24,6 +26,7 @@ import {
 import { classifyOpenClawSessionKeyClass, classifySessionOwnerScope, sessionScopePolicyFromPluginConfig } from '../context/session-scope.ts';
 import { resolveOwnerDirectRules, type ActiveScopedRuleItem } from '../facts/scoped-correction-capture.ts';
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { savedRulesFor } from './saved-rules.ts';
 
 export const DRAFT_ONLY_DOCS_ANCHOR = 'docs/guides/standing-rules.md#draft-only-mode';
 
@@ -43,7 +46,7 @@ const CAP_EXCEEDED_DIAGNOSTICS = new Set([
   'scan_cap_exceeded',
   'active_rules_truncated',
 ]);
-const GENERIC_SEND_TERMS = new Set([
+const CORE_GENERIC_SEND_TERMS = new Set([
   'always', 'never', 'only', 'draft', 'drafts', 'send', 'sending', 'sent', 'auto', 'autosend', 'automatically',
   'approve', 'approval', 'approved', 'confirm', 'confirmation', 'review', 'before',
   'without', 'hold', 'off', 'ask', 'asking', 'check', 'checking', 'wait', 'outbound', 'external', 'externally',
@@ -51,6 +54,19 @@ const GENERIC_SEND_TERMS = new Set([
   'rule', 'policy', 'require', 'required', 'permission', 'deny', 'block', 'prepare', 'owner', 'first',
   'anything', 'anyone', 'someone', 'dont', 'please', 'make', 'sure', 'out',
 ]);
+export const GENERIC_SEND_TERMS: ReadonlySet<string> = new Set([
+  ...CORE_GENERIC_SEND_TERMS,
+  'save', 'show', 'see', 'read', 'look', 'let', 'know', 'give', 'tell', 'write', 'compose', 'create', 'preview', 'version', 'copy', 'text',
+  'explicit', 'explicitly', 'direct', 'directly', 'immediately', 'manual', 'manually', 'personally', 'silently', 'actually', 'really',
+  'any', 'anybody', 'everyone', 'everybody', 'everything', 'nothing', 'nobody', 'people', 'them', 'they', 'myself', 'yourself',
+  'ever', 'once', 'then', 'than', 'rather', 'until', 'unless', 'must', 'need', 'cannot', 'cant', 'wont', 'behalf', 'okay', 'consent', 'sign', 'signoff',
+]);
+/**
+ * From one of these on, a claim says what the send waits for, not which send it is about ("... without Alice's sign-off"),
+ * up to a word that names the send again ("... without approval when discussing Acme").
+ */
+const LEADING_SEND_CONDITION = /^\s*(?:without|unless|until)\b(?:(?!\b(?:when|whenever|if|for|to|about|regarding|concerning)\b)[^,])*/;
+const SEND_CONDITION = /\b(?:without|unless|until)\b(?:(?!\b(?:when|whenever|if|for|to|about|regarding|concerning)\b).)*/gs;
 
 export interface DraftOnlyNarrowHit {
   narrowed: true;
@@ -142,11 +158,12 @@ function buildSendContextText(req: PolicyHookRequest, m: MappedCall): { text: st
 export function matchesSingleTargetSendRule(text: string, item: ActiveScopedRuleItem): boolean {
   if ((item.action_class !== 'send' && item.action_class !== '*') || item.entity_slug || item.project_id) return false;
   if (item.action_class === '*' && !hasExplicitSendSignalInClaim(item.claim)) return false;
-  const specificClaimStems = [...extractSalientStems(item.claim)].filter((t) => !GENERIC_SEND_TERMS.has(t));
-  if (specificClaimStems.length !== 1) return false;
-  const target = specificClaimStems[0]!;
+  const claimStems = [...extractSalientStems(item.claim)];
   const textStems = extractSalientStems(text);
-  return textStems.has(target);
+  return [GENERIC_SEND_TERMS, CORE_GENERIC_SEND_TERMS].some((generic) => {
+    const specific = claimStems.filter((t) => !generic.has(t));
+    return specific.length === 1 && textStems.has(specific[0]!);
+  });
 }
 
 function stemSendToken(t: string): string {
@@ -181,14 +198,12 @@ function hasExplicitSendSignalInClaim(claim: string): boolean {
 
 export function isBlanketSendRule(item: ActiveScopedRuleItem): boolean {
   if ((item.action_class !== 'send' && item.action_class !== '*') || item.entity_slug || item.project_id) return false;
-  const rawTokens = item.claim
-    .toLowerCase()
-    .replace(/['\u2019]/g, '')
-    .split(/[^a-z0-9]+/)
-    .filter((t) => t.length >= 3);
-  if (rawTokens.length === 0) return false;
+  const tokens = (text: string) => text.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+  const claim = item.claim.toLowerCase().replace(/['\u2019]/g, '');
+  if (tokens(claim).length === 0) return false;
   if (item.action_class === '*' && !hasExplicitSendSignalInClaim(item.claim)) return false;
-  const specificTokens = rawTokens.filter((t) => !tokenIsGenericSend(t));
+  const about = claim.split(/[.;]\s/).map((clause) => clause.replace(LEADING_SEND_CONDITION, '').replace(SEND_CONDITION, '')).join(' ');
+  const specificTokens = tokens(about).filter((t) => !tokenIsGenericSend(t));
   return specificTokens.length === 0;
 }
 
@@ -306,11 +321,13 @@ function pickStrictestMatchingRule(
     }
   }
   if (matched.length === 0) return null;
-  const rank = (d: string) => (d === 'deny' ? 3 : d === 'draft_only' || d === 'ask' ? 2 : 1);
-  matched.sort((a, b) => rank(b.disposition) - rank(a.disposition) || b.fact_id - a.fact_id);
+  matched.sort((a, b) => dispositionRank(b.disposition) - dispositionRank(a.disposition) || b.fact_id - a.fact_id);
   return matched[0]!;
 }
 
+function dispositionRank(d: string): number {
+  return d === 'deny' ? 3 : d === 'draft_only' || d === 'ask' ? 2 : 1;
+}
 
 
 /**
@@ -359,7 +376,7 @@ export async function evaluateDraftOnlySendNarrow(
     if (modeRead.mode !== 'draft_only') return { narrowed: false };
 
     const remainingMs = Math.max(10, totalBudgetMs - Math.max(0, Date.now() - startedAt));
-    const resolvePromise = resolveOwnerDirectRules(engine, {
+    const resolvePromise = Promise.all([savedRulesFor(engine, { room: req.session_scope?.room_key ?? ownerRoom.room_key, project: req.session_scope?.project_id, now: opts?.now ?? new Date() }), resolveOwnerDirectRules(engine, {
       source_id: sourceId,
       session: ownerRoom,
       action_class: 'send',
@@ -370,7 +387,7 @@ export async function evaluateDraftOnlySendNarrow(
       ...(opts?.now ? { now: opts.now } : {}),
       ...(req.session_scope?.room_key ? { room_key: req.session_scope.room_key } : {}),
       ...(req.session_scope?.project_id ? { project_id: req.session_scope.project_id } : {}),
-    });
+    })]);
     const raced = await Promise.race([
       resolvePromise.then((res) => ({ timedOut: false as const, res })),
       new Promise<{ timedOut: true }>((resolve) => {
@@ -396,11 +413,46 @@ export async function evaluateDraftOnlySendNarrow(
         docs: DRAFT_ONLY_DOCS_ANCHOR,
       };
     }
-    const resolved = raced.res;
+    const [saved, resolved] = raced.res;
 
     const sendContext = buildSendContextText(req, m);
+    const explicitProject = Boolean(req.session_scope?.project_id?.trim());
+    const liveItems = resolved.wire.outcome === 'items' ? resolved.wire.items : [];
+    const kept = pickStrictestMatchingRule(saved, sendContext.text, explicitProject);
+    const liveHit = pickStrictestMatchingRule(liveItems, sendContext.text, explicitProject);
+    const clipped = req.truncated === true || sendContext.clipped;
+    const keptAsk = !kept && clipped && saved.some(isSendApplicableRule);
+    const capExceeded = resolved.internal_diagnostic !== null && CAP_EXCEEDED_DIAGNOSTICS.has(resolved.internal_diagnostic);
+    // The unread part of the input, or a rule past the cap, can match a deny rule, so this call gets no one-time approval.
+    if (clipped && kept?.disposition !== 'deny' && liveHit?.disposition !== 'deny' && (capExceeded || [...saved, ...liveItems].some(r => isSendApplicableRule(r) && r.disposition === 'deny'))) {
+      return {
+        narrowed: true,
+        decision: 'ask',
+        code: 'policy_ask',
+        fact_id: null,
+        disposition: 'truncated_input_fail_closed',
+        source_citation: null,
+        reason: 'send tool input was truncated while active owner deny send corrections exist; refusing silent send',
+        side_effects: 'none',
+        docs: DRAFT_ONLY_DOCS_ANCHOR,
+      };
+    }
+    if ((kept && dispositionRank(kept.disposition) > dispositionRank(liveHit?.disposition ?? '')) || (keptAsk && !liveHit)) {
+      const deny = kept?.disposition === 'deny';
+      return {
+        narrowed: true,
+        decision: deny ? 'deny' : 'ask',
+        code: deny ? 'policy_denied' : 'policy_ask',
+        fact_id: null,
+        disposition: kept?.disposition ?? 'truncated_input_fail_closed',
+        source_citation: null,
+        reason: 'a rule the owner saved applies to this send; only the owner can release it, with gbrain policy release in their own terminal',
+        side_effects: 'none',
+        docs: DRAFT_ONLY_DOCS_ANCHOR,
+      };
+    }
     if (resolved.wire.outcome === 'items' && resolved.wire.items.length > 0) {
-      const hit = pickStrictestMatchingRule(resolved.wire.items, sendContext.text, Boolean(req.session_scope?.project_id?.trim()));
+      const hit = liveHit;
       if (hit) {
         const isDeny = hit.disposition === 'deny';
         if (
@@ -420,26 +472,9 @@ export async function evaluateDraftOnlySendNarrow(
             docs: DRAFT_ONLY_DOCS_ANCHOR,
           };
         }
-        if (
-          !isDeny &&
-          (req.truncated === true || sendContext.clipped) &&
-          resolved.wire.items.some((r) => isSendApplicableRule(r) && r.disposition === 'deny')
-        ) {
-          return {
-            narrowed: true,
-            decision: 'ask',
-            code: 'policy_ask',
-            fact_id: null,
-            disposition: 'truncated_input_fail_closed',
-            source_citation: null,
-            reason: 'send tool input was truncated while active owner deny send corrections exist; refusing silent send',
-            side_effects: 'none',
-            docs: DRAFT_ONLY_DOCS_ANCHOR,
-          };
-        }
         const decision = isDeny ? ('deny' as const) : ('ask' as const);
         const code = isDeny ? ('policy_denied' as const) : ('policy_ask' as const);
-        const citation = hit.provenance_display;
+        const citation = hit.provenance_display.replace(/ · fact #\d+(?= · )/, '');
         const reason = isDeny
           ? `owner scoped correction denies send (disposition=${hit.disposition}; source: ${citation})`
           : `owner scoped correction requires draft/approval before sending (disposition=${hit.disposition}; source: ${citation})`;
@@ -456,7 +491,7 @@ export async function evaluateDraftOnlySendNarrow(
           docs: DRAFT_ONLY_DOCS_ANCHOR,
         };
       }
-      if ((req.truncated === true || sendContext.clipped) && resolved.wire.items.some(isSendApplicableRule)) {
+      if (clipped && resolved.wire.items.some(isSendApplicableRule)) {
         return {
           narrowed: true,
           decision: 'ask',

@@ -17,6 +17,7 @@
  * `embedding-dim-check.ts`; this preflight runs AFTER that check fires.
  */
 
+import { savedKeyNote } from './ai/saved-provider-keys.ts';
 import { diagnoseEmbedding, type EmbeddingDiagnosis } from './ai/gateway.ts';
 
 /**
@@ -107,7 +108,7 @@ export function formatEmbeddingCredsError(d: EmbeddingDiagnosis): string {
       const envs = d.missingEnvVars.join(', ');
       const primaryEnv = d.missingEnvVars[0];
       const lines = [
-        `Embedding model "${d.model}" requires ${envs}.`,
+        `Embedding model "${d.model}" requires ${envs}.${savedKeyNote(primaryEnv)}`,
         '',
         `Set it in your shell, or:`,
         `  • Re-run with --no-embed to import-only and embed later once the key is set.`,

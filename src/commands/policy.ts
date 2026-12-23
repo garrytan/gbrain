@@ -13,6 +13,7 @@
  *   gbrain policy status [--json]
  *   gbrain policy enforce advisory|enforced|host (on = enforced, off = advisory)
  *   gbrain policy approve <approval_id> [--json]
+ *   gbrain policy release [<number>] [--json]
  *   gbrain policy setup --harness claude-code|codex|openclaw [--preset <name>] [--dry-run] [--gbrain-bin <path>] [--json]
  *   gbrain policy test <tool> [--input <json>] [--harness claude-code|codex|openclaw] [--json]
  */
@@ -58,6 +59,7 @@ export function usage(): string {
     '  enforce advisory|enforced|host                       advisory (default) answers advice; enforced refuses gbrain\'s own denied or',
     '                                                       unapproved outside actions; host leaves your host in charge (on/off: enforced/advisory)',
     '  approve <approval_id> [--json]                       let an agent run the one action a policy_approval_required named, once, within 10 minutes',
+    '  release [<number>] [--json]                          list the saved send rules gbrain holds; with a number, let that one go',
     '  setup --harness claude-code|codex|openclaw [--preset <name>] [--dry-run] [--gbrain-bin <path>] [--json]',
     '                                                       turn enforcement on for one harness: policy, its tool hooks, one code; rerun to finish',
     '  test <tool> [--input <json>] [--harness claude-code|codex|openclaw] [--json]',
@@ -271,6 +273,24 @@ export async function runPolicy(engine: BrainEngine, args: string[]): Promise<vo
         const record = await approveAction(engine, id);
         const retry = record.op.startsWith('hook:') ? 'The agent can retry now: the same tool call, once.' : `The agent can retry the same call with approval_id ${record.id} now.`;
         out({ approval_id: record.id, op: record.op, effect: record.effect, valid_until: record.valid_until }, [`Approved ${record.op} (${describeEffect(record.effect)}) once, until ${record.valid_until}. ${retry}`]);
+        return;
+      }
+      case 'release': {
+        const problem = terminalAuthorityProblem();
+        if (problem) throw confirmRequiredError(['gbrain', 'policy', 'release'], problem, '', null);
+        const { heldSavedRules, releaseSavedRules } = await import('../core/policy/saved-rules.ts');
+        const held = await heldSavedRules(engine);
+        const pick = rest.find(a => !a.startsWith('-'));
+        if (pick === undefined) {
+          out({ held: held.map((r, i) => ({ number: i + 1, rule: r.item.claim, decision: r.item.disposition, held_at: r.held_at })) }, held.length
+            ? [...held.map((r, i) => `${i + 1}. ${r.item.claim} (${r.unreadable ? 'a copy gbrain could not read' : `${r.item.disposition}, held since ${r.held_at.slice(0, 10)}`})`), 'Let one go with gbrain policy release <number>.'].join('\n')
+            : 'No saved send rules are held.');
+          return;
+        }
+        const rule = /^\d+$/.test(pick) ? held[Number(pick) - 1] : undefined;
+        if (!rule) throw opError('invalid_params', `${pick} is not the number of a held rule.`, 'Run gbrain policy release to list the held rules with their numbers.');
+        const released = await releaseSavedRules(engine, [rule]);
+        out({ released }, `Released: ${rule.item.claim} If it is still saved, it applies until you forget or change it.`);
         return;
       }
       case 'setup': {
