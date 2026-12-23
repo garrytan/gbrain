@@ -34,19 +34,27 @@ const channel = (alias: string) => `COALESCE(${alias}.write_origin->>'channel','
 const SYSTEM_CHANNEL = '^(connector:|derive:|ingest:|import(:|$)|managed_|canonical_|code_projection_|derivation_unreadable$)';
 /** The tier backfill's channels: it stamped rows whose writer was not recorded. */
 const UNKNOWN_CHANNEL = '^(trust_(backfill|claim|relower))?$';
-const ownerChannel = (alias: string) => `(${channel(alias)} !~ '${UNKNOWN_CHANNEL}' AND ${channel(alias)} !~ '${SYSTEM_CHANNEL}')`;
 /** A page's prose: its text without the fences gbrain keeps (takes, facts, links), whose rows are counted on their own. */
 const proseSql = (text: string) => `btrim(regexp_replace(regexp_replace(COALESCE(${text},''), '<!--- gbrain:[a-z]+?:begin -->.*?<!--- gbrain:[a-z]+?:end -->', '', 'g'), '(## (Takes|Facts|Links)|\\s)+', ' ', 'g'))`;
 
+/** Journaled operations that save page text for a person or agent; a connector's import is a `submit_job`. */
+const TEXT_OPERATIONS = ['put_page', 'put_pages', 'capture', 'edit_page', 'append_page', 'revert_version', 'restore_page'];
+/** Who wrote the text of `row` (a page or a saved version), 'owner', 'system' or 'unknown': by its write channel, else by the journaled request `requestId`. */
+const writerSql = (row: string, requestId: string) => `CASE WHEN ${channel(row)} !~ '${UNKNOWN_CHANNEL}' THEN CASE WHEN ${channel(row)} ~ '${SYSTEM_CHANNEL}' THEN 'system' ELSE 'owner' END
+      ELSE COALESCE((SELECT CASE WHEN sdw.operation = 'submit_job' THEN 'system' WHEN sdw.operation IN (${list(TEXT_OPERATIONS)}) THEN 'owner' END
+        FROM persistence_requests sdw WHERE sdw.id = ${row}.${requestId}), 'unknown') END`;
+
 /**
- * The page's text, now or in a saved version, was written by a person or agent and not by its importer. A text whose
- * writer was not recorded counts when it differs from a saved version, for then someone may have edited it, unless the page
- * names its connector as the author of exactly this text.
+ * The page's text, now or in a saved version, was written by a person or agent and not by its importer. A text whose writer
+ * was not recorded counts when it differs from the oldest text saved, which is what the importer first wrote, unless the
+ * page names its connector as the author of exactly this text.
  */
-export const OWNER_TEXT_SQL = (alias: string) => `(${ownerChannel(alias)}
-      OR EXISTS (SELECT 1 FROM page_versions sdv WHERE sdv.page_id = ${alias}.id AND (${ownerChannel('sdv')}
-        OR (${channel(alias)} ~ '${UNKNOWN_CHANNEL}' AND NOT COALESCE(starts_with(${alias}.content_author, 'connector:') AND ${alias}.content_author_hash = ${alias}.content_hash, false)
-          AND ${proseSql('sdv.compiled_truth')} <> ${proseSql(`${alias}.compiled_truth`)}))))`;
+export const OWNER_TEXT_SQL = (alias: string) => `EXISTS (SELECT 1 FROM (
+      SELECT ${alias}.compiled_truth AS body, CASE WHEN ${channel(alias)} ~ '${UNKNOWN_CHANNEL}' AND starts_with(${alias}.content_author, 'connector:') AND ${alias}.content_author_hash = ${alias}.content_hash
+        THEN 'system' ELSE ${writerSql(alias, 'revision_write_request_id')} END AS writer
+      UNION ALL SELECT sdv.compiled_truth, ${writerSql('sdv', 'write_request_id')} FROM page_versions sdv WHERE sdv.page_id = ${alias}.id) sdx
+      WHERE sdx.writer = 'owner' OR (sdx.writer = 'unknown'
+        AND ${proseSql('sdx.body')} <> ${proseSql(`(SELECT sdo.compiled_truth FROM page_versions sdo WHERE sdo.page_id = ${alias}.id ORDER BY sdo.id LIMIT 1)`)}))`;
 
 /** Kinds whose deletions are not recorded: pages named after a person (#13087), and works the owner removes himself. */
 export const UNRECORDED_KINDS: readonly string[] = ['google', 'apple-contacts', 'published-works'];

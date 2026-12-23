@@ -314,6 +314,45 @@ describe('the owner\'s additions count however they were saved', () => {
       AND (p.compiled_truth LIKE '%My own note%' OR v.compiled_truth LIKE '%My own note%') LIMIT 1`, [f.id, slug])).length).toBe(1);
   }), 360_000);
 
+  /** As if everything saved so far dated from before writers were recorded; `journaled` keeps the write requests that saved it. */
+  const unrecorded = async (engine: BrainEngine, id: string, isManaged: boolean, journaled: boolean) => {
+    await managed(engine, false);
+    await engine.executeRaw('ALTER TABLE page_versions DISABLE TRIGGER USER');
+    try {
+      await engine.executeRaw(`UPDATE pages SET write_origin=NULL${journaled ? '' : ',revision_write_request_id=NULL'} WHERE source_id=$1 AND slug=$2`, [id, slug]);
+      await engine.executeRaw(`UPDATE page_versions SET write_origin=NULL${journaled ? '' : ',write_request_id=NULL'} WHERE page_id=(SELECT id FROM pages WHERE source_id=$1 AND slug=$2)`, [id, slug]);
+    } finally { await engine.executeRaw('ALTER TABLE page_versions ENABLE TRIGGER USER'); }
+    await managed(engine, isManaged);
+  };
+  for (const way of ['changed', 'came back'] as const) test(`an edit from before writers were recorded, after the item ${way}`, () => each(async (engine, isManaged) => {
+    for (const journaled of [true, false]) {
+      const f = await github(engine, isManaged);
+      await edit(engine, f.id);
+      await unrecorded(engine, f.id, isManaged, journaled);
+      if (way === 'changed') await f.change();
+      else { await f.deleteItem(); await f.sync({ full: true }); }
+      expect((await stored(engine, f.id)).live).toBe(1);
+      await f.deleteItem();
+      expect({ journaled, kept: await keptAfterPurge(engine, f.id, isManaged) }).toEqual({ journaled, kept: [{ ...NONE, edited_text: true }] });
+      expect((await engine.executeRaw(`SELECT 1 FROM page_versions v JOIN pages p ON p.id=v.page_id WHERE p.source_id=$1 AND p.slug=$2 AND v.compiled_truth LIKE '%My own note%'`, [f.id, slug])).length).toBeGreaterThan(0);
+    }
+  }), 360_000);
+
+  test('a page from before writers were recorded that nobody edited is erased', () => each(async (engine, isManaged) => {
+    const f = await github(engine, isManaged);
+    await unrecorded(engine, f.id, isManaged, false);
+    await f.change();
+    await f.deleteItem();
+    expect(await keptAfterPurge(engine, f.id, isManaged)).toEqual([]);
+    if (!isManaged) return;
+    const journal = await github(engine, true);
+    await journal.change();
+    await unrecorded(engine, journal.id, true, true);
+    await journal.sync({ full: true });
+    await journal.deleteItem();
+    expect(await keptAfterPurge(engine, journal.id, true)).toEqual([]);
+  }), 360_000);
+
   test('a saved fact whose provenance names a transcript or connector', () => each(async (engine, isManaged) => {
     for (const provenance of ['transcript: planning meeting', 'connector: example']) {
       const f = await github(engine, isManaged);
