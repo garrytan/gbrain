@@ -227,9 +227,8 @@ export async function runBackupCli(
       if (sub === 'create') {
         if (!values['--output'] || values['--into'] || values['--mode'] || values['--purge-mirror'] || confirmations.size || positional.length) throw backupUsageError(sub, 'gbrain backup create takes exactly --output <absolute archive path>.');
         const result = await createBackup({ output: values['--output'] });
-        const restoreBlockers = 'restore_blockers' in result ? result.restore_blockers : [];
         if (json) console.log(JSON.stringify({ ok: true, ...result }));
-        else console.log(`Backup created: ${result.archive}\nSensitive full database state; protect any off-VM copy.\nExcluded assets: ${(result.manifest.omitted as string[]).join('; ')}${restoreBlockers.length ? `\n${restoreBlockers.join('\n')}` : ''}`);
+        else console.log(`Backup created: ${result.archive}\nSensitive full database state; protect any off-VM copy.\nExcluded assets: ${(result.manifest.omitted as string[]).join('; ')}${result.restore_blockers.map(blocker => `\n${blocker}`).join('')}`);
       } else {
         if (!values['--into'] || values['--output'] || positional.length !== 1) throw backupUsageError(sub, 'gbrain backup restore takes one ARCHIVE and --into <absolute new root>.');
         if (values['--mode'] !== undefined && !['new-brain', 'recovery'].includes(values['--mode'])) throw new Error('Restore --mode must be new-brain or recovery.');

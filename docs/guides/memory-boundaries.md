@@ -497,7 +497,8 @@ and verify a restore into a separate location:
 - **Postgres:** a dump of the brain's database, `pg_dump --format=custom --file <dump> --dbname <database>`,
   restored into a new, empty database with `pg_restore --no-owner --dbname <new database> <dump>`;
   `gbrain init --url <new database>` under a separate `GBRAIN_HOME` then opens it with its
-  sources, members, tokens, folder rules and facts. `gbrain backup create` refuses on Postgres.
+  sources, members, tokens, folder rules and facts. `gbrain backup create` refuses on Postgres,
+  also when the address comes from `GBRAIN_DATABASE_URL`, `DATABASE_URL` or `~/.gbrain/.env`.
   The restored brain's sources still name the original's content folders, so keep
   only one of the two brains writing to them. For a planned server cutover using a fresh,
   quiesced dump (including updating or removing `GBRAIN_DIRECT_DATABASE_URL`), follow

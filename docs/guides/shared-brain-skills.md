@@ -753,7 +753,10 @@ applicable, review restored content, claim the correct restored roots, recheck
 writer quiescence, establish publication policy, and issue new credentials
 before serving. A backup with unresolved file recovery fails with
 `restore_recovery_required`; preserve the archive/source installation, reconcile
-recovery with its current owner, and make a new backup.
+recovery with its current owner, and make a new backup. `gbrain backup create`
+says so when it makes such an archive (`restore_blockers` with `--json`). If the
+source installation is lost, [read the pages from the refused
+restore](in-agent-setup.md#read-a-backup-that-a-restore-refuses).
 
 ### Recover the same brain identity
 

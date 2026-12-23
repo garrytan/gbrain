@@ -15,7 +15,8 @@ import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, m
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { VERSION } from '../../version.ts';
 import { acquireBootstrapLock } from '../bootstrap/lock.ts';
-import { configDir, type GBrainConfig } from '../config.ts';
+import { configDir, getDbUrlSource, type GBrainConfig } from '../config.ts';
+import { loadGbrainEnvFile } from '../gbrain-env-file.ts';
 import { LATEST_VERSION } from '../migrate.ts';
 import { AgentInstallError, checkedManagedPaths, checkedRoot, confinedPath, privateWrite, readFileConfigState, readInstallReceipt, syncDirectory, type AgentInstallReceipt } from '../agent-install/state.ts';
 import { openRustEngine, type RustEngine } from '../rust-engine.ts';
@@ -34,7 +35,7 @@ import { settingsKeptOnRestore } from './restored-sources.ts';
 import { actingSetting, recordedValue, removedSettingNotice, withoutActingSettings } from './acting-settings.ts';
 import { leaveOutActingFiles } from './restored-files.ts';
 import { parseSourceConfig } from '../sources-load.ts';
-import { rustBackupPreflight, RUST_STORE_FILES } from './preflight.ts';
+import { postgresBackupRefusal, rustBackupPreflight, RUST_STORE_FILES } from './preflight.ts';
 import { RESTORE_REFUSAL_DOCS, buildQuarantinePlan, checkStoreIdentity, restoreAddonSupportsSafety, restoreRefusal, restoreRefusalFor } from './rust-restore-safety.ts';
 
 /** The snapshot is retaken while it holds unfinished work: this many snapshots, over this long. */
@@ -475,8 +476,17 @@ export async function restoreRustBackup(options: { archive: string; into: string
   }
 }
 
-/** `gbrain backup create`: a Rust brain takes the Rust path, any other brain the unchanged PGLite one (which also owns the Postgres refusal). */
+/**
+ * `gbrain backup create`: a Rust brain takes the Rust path, any other brain the PGLite one (which also owns the refusal of a
+ * Postgres address in config.json). Without `root` it backs up the brain the other commands use, so an address in the
+ * environment is refused first: the brain in config.json is then not the one in use.
+ */
 export async function createBackup(options: { output: string; root?: string } & Partial<Pick<RustBackupOptions, 'addon' | 'retake'>>): Promise<RustBackupResult | Awaited<ReturnType<typeof createPgliteBackup>>> {
+  if (options.root === undefined) {
+    loadGbrainEnvFile(configDir);
+    const from = getDbUrlSource();
+    if (from?.startsWith('env:')) throw postgresBackupRefusal(from.slice('env:'.length));
+  }
   const root = checkedRoot(options.root ?? dirname(configDir()));
   const state = readFileConfigState(join(root, '.gbrain', 'config.json'));
   return state.kind === 'present' && isRustConfig(state.config) ? createRustBackup({ ...options, root }) : createPgliteBackup({ output: options.output, root: options.root });
