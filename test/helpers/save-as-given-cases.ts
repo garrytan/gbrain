@@ -37,6 +37,14 @@ const OWN = 'BLUEFALCON-[0-9]+';
 /** A session as every version before secrets.on_write covered chats redacted it. */
 const earlier = (s: ParsedSession) => redactSession(s, { patterns: loadImportRedactionPatterns(), labeledEcho: true });
 
+async function repairSecrets(engine: BrainEngine, sourceId: string, slug: string): Promise<void> {
+  const scope = await resolveRepairScope(engine, sourceId);
+  const options = { explicit: true, sourceFlag: sourceId, slugs: [slug] };
+  const logger = { info() {}, warn() {}, error() {} };
+  const preview = await (await repairRunner(engine, { apply: false, logger })).run('secret-spans', scope, options);
+  await (await repairRunner(engine, { apply: true, logger })).run('secret-spans', scope, { ...options, expect: preview.preview_hash });
+}
+
 export function defineSaveAsGivenCases(getEngine: () => BrainEngine, reset: () => Promise<void>): void {
   const files: string[] = [];
   const dir = () => { const d = mkdtempSync(join(tmpdir(), 'as-given-')); files.push(d); return d; };
@@ -179,11 +187,7 @@ export function defineSaveAsGivenCases(getEngine: () => BrainEngine, reset: () =
         const mail: Turn = ['user', '2026-10-01T10:01:30.000Z', `use ${KEY} and mail ${EMAIL}`];
         const turns = [day1[0]!, mail];
         const { slug } = (await withOnWrite(undefined, () => archive(engine, turns))).page;
-        const scope = await resolveRepairScope(engine, 'conversations');
-        const options = { explicit: true, sourceFlag: 'conversations', slugs: [slug] };
-        const logger = { info() {}, warn() {}, error() {} };
-        const preview = await (await repairRunner(engine, { apply: false, logger })).run('secret-spans', scope, options);
-        await (await repairRunner(engine, { apply: true, logger })).run('secret-spans', scope, { ...options, expect: preview.preview_hash });
+        await repairSecrets(engine, 'conversations', slug);
         const hidden = (await archivedPages(engine)).find(page => page.slug === slug)!.body;
         const id = /<REDACTED:aws_access_key:(ss_[0-9a-f]{12})>/.exec(hidden)![1]!;
         expect(hidden).not.toContain(KEY);
@@ -196,6 +200,15 @@ export function defineSaveAsGivenCases(getEngine: () => BrainEngine, reset: () =
       });
     });
   }
+
+  run('archive: a message found later is saved as given, also one that reads like a hidden one or is older than the page', async engine => {
+    const first = await withOnWrite('redact', () => archive(engine, day1, { redact: earlier }));
+    const found: Turn[] = [['user', '2026-10-01T09:30:00.000Z', `earlier I used ${NEW_KEY}`], ['user', '2026-10-01T09:59:59.000Z', `deploy with ${NEW_KEY}`], ['user', '2026-10-01T10:00:00.000Z', `deploy with ${NEW_KEY}`]];
+    const { page } = await withOnWrite(undefined, () => archive(engine, [found[0]!, found[1]!, found[2]!, ...day1]));
+    expect(page.body.split(NEW_KEY).length).toBe(4);
+    expect(page.body).not.toContain(KEY);
+    expect(page.body).toContain(first.page.body.trimEnd());
+  });
 
   // ── Chat imports ──────────────────────────────────────────────────────────
   type Message = [role: 'user' | 'assistant', at: string, text: string];
@@ -254,6 +267,31 @@ export function defineSaveAsGivenCases(getEngine: () => BrainEngine, reset: () =
     const longer = chat.map(([role, at, text]): Message => [role, at, text.replace(KEY, `${KEY} and then restart the workers`)]);
     const { body } = await withOnWrite(undefined, () => ingest(engine, session(path, longer)));
     expect(body).toContain('deploy with <REDACTED:aws_access_key> and then restart the workers');
+  });
+
+  run('chat import: a value in the secret store stays recoverable when its message grows or changes, and an unreadable key stops the import', async engine => {
+    const path = join(dir(), 'chat.jsonl');
+    const sealed = Buffer.alloc(32, 9).toString('base64');
+    const read = async () => (await engine.executeRaw<{ slug: string; body: string }>("SELECT slug, compiled_truth AS body FROM pages WHERE source_id = 'default' AND deleted_at IS NULL"))[0]!;
+    await withEnv({ GBRAIN_SECRET_STORE_KEY: sealed }, async () => {
+      await withOnWrite(undefined, () => ingest(engine, session(path, chat)));
+      const { slug } = await read();
+      await repairSecrets(engine, 'default', slug);
+      const id = /<REDACTED:aws_access_key:(ss_[0-9a-f]{12})>/.exec((await read()).body)![1]!;
+      const marker = `<REDACTED:aws_access_key:${id}>`;
+      const say = (text: string) => withOnWrite(undefined, () => ingest(engine, session(path, chat.map(([role, at, old]): Message => [role, at, old.replace(`deploy with ${KEY}`, text)]))));
+      expect((await say(`deploy with ${KEY} and then restart`)).body).toContain(`deploy with ${marker} and then restart`);
+      const edited = (await say(`please deploy with ${KEY}, then restart ${NEW_KEY}`)).body;
+      expect(edited).toContain(`please deploy with ${marker}, then restart <REDACTED:aws_access_key>`);
+      expect(edited).toContain(`saved ${PASSWORD} for you`);
+      const other = { GBRAIN_SECRET_STORE_KEY: Buffer.alloc(32, 8).toString('base64') };
+      session(path, chat.map(([role, at, old]): Message => [role, at, old.replace('deploy with', 'go with')]));
+      const refused = await withEnv(other, () => withOnWrite(undefined, () => runTranscriptsIngest(engine, { paths: [path], sourceId: 'default' })));
+      expect(refused.sessionsErrored).toBe(1);
+      expect((await read()).body).toBe(edited);
+      await applyRestore(engine, id, (await previewRestore(engine, id)).hash, 'test');
+      expect((await read()).body).toContain(`please deploy with ${KEY}, then restart`);
+    });
   });
 
   run('chat import: a redacted message that changed at its source isn\'t brought back', async engine => {

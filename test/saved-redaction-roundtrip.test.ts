@@ -1,7 +1,7 @@
 /**
  * Protects: saving a chat again as it was given changes nothing on a page that hides values. Whatever mix of hidden and
  * plain messages the page holds (equal messages, several in one minute, messages split over pages, speakers, private keys),
- * each message takes its own stored text again. 400 generated chats with a fixed seed. Every credential is made up.
+ * each message takes its own stored text again, and messages added since are saved as they are. 400 generated chats with a fixed seed. Every credential is made up.
  */
 import { expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -15,32 +15,39 @@ const PEM = [`${'-----BEGIN'} RSA PRIVATE KEY-----`, ...Array.from({ length: 12 
 const TEXTS = [`deploy ${KEY}`, `password: ${PASSWORD}`, `saved ${PASSWORD} ok`, 'plain words here', 'mail alice@example.com now', PEM, '**X** (2026-01-01 1:00 PM): quoted',
   '', '  indented', `${KEY}${KEY}`, 'trailing  ', '# head', 'x'.repeat(700), `Authorization: Bearer ${'aB3xY9'.repeat(6)}`];
 
-test('a page that hides values reads the same when its chat is saved again', async () => {
+test('a page that hides values reads the same when its chat is saved again, and what was added is saved as given', async () => {
   let seed = 7;
   const below = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
   const patterns = loadImportRedactionPatterns('/nonexistent');
   let hidden = 0;
   for (let run = 0; run < 400; run++) {
     let at = Date.UTC(2026, 9, 1, 10);
-    const messages: ParsedSession['messages'] = Array.from({ length: 1 + below(12) }, () => ({
-      role: below(2) ? 'user' as const : 'assistant' as const, timestamp: new Date(at += below(3) * 20_000).toISOString(),
+    const message = (step: number): ParsedSession['messages'][number] => ({
+      role: below(2) ? 'user' : 'assistant', timestamp: new Date(at += step).toISOString(),
       ...(below(4) ? {} : { speaker: below(2) ? 'alice-example' : `bob ${KEY}` }),
       text: Array.from({ length: 1 + below(4) }, () => TEXTS[below(TEXTS.length)]!).join(below(2) ? '\n' : ' '),
-    }));
+    });
+    const messages = Array.from({ length: 1 + below(12) }, () => message(below(3) * 20_000));
     const session: ParsedSession = { meta: { harness: 'openclaw', sessionId: `chat-${run}`, startedAt: messages[0]!.timestamp!, title: below(2) ? `about ${KEY}` : 'about work' }, messages };
     const earlier = redactSession(session, { patterns, labeledEcho: true });
     const plain = redactSession(session, { patterns: [], credentials: false });
     const redacted = below(2) ? earlier : redactSession(session, { patterns });
+    const known = below(2) === 0;
+    const held = messages.length;
     const upTo = below(3) ? messages.length : 1 + below(messages.length);
     const saved: RedactedSession = { ...redacted, session: { meta: redacted.session.meta, messages: redacted.session.messages.map((m, i) => (i < upTo ? m : plain.session.messages[i]!)) } };
     const size = [600, 900, 100_000][below(3)]!;
     const pages = (s: RedactedSession) => renderSessionParts(s, { sourcePath: '', layout: size === 100_000 ? 'single' : 'split', partTargetBytes: size }).parts.map(p => ({ title: p.frontmatter.title as string, body: p.body }));
     const stored = pages(saved);
     const engine = { executeRaw: async () => stored.map((p, id) => ({ id, ...p, body: `${p.body.trimEnd()}\n`, segmented: false, cron_job: null, hides: `${p.title}${p.body}`.includes('<REDACTED:') })) } as unknown as BrainEngine;
+    const more = Array.from({ length: below(4) }, (_, i) => message(known || i ? below(3) * 20_000 : 60_000));
+    const grown = { ...session, messages: [...messages, ...more] };
     const read = await readSavedText(engine, 'default', 'chat');
     if (!read) continue;
     hidden++;
-    expect(pages(keepHidden(session, plain, () => earlier, read)), `chat ${run}`).toEqual(stored);
+    const now = redactSession(grown, { patterns: [], credentials: false });
+    const kept = keepHidden(grown, now, () => redactSession(grown, { patterns, labeledEcho: true }), read, undefined, known ? i => i >= held : undefined);
+    expect(pages(kept), `chat ${run}`).toEqual(pages({ ...saved, session: { ...saved.session, messages: [...saved.session.messages, ...now.session.messages.slice(held)] } }));
   }
   expect(hidden).toBeGreaterThan(200);
 });

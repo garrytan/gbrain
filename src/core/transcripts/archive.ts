@@ -991,12 +991,12 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const voiceLinks = collectDayVoiceLinks(raw, slice.indexes, archiveMessageId);
       const lastTs = slice.messages[slice.messages.length - 1]?.timestamp;
       const quiet = quietMs === 0 || (!!lastTs && now.getTime() - Date.parse(lastTs) >= quietMs);
-      const hold: DayWrite['hold'] = opts.mode === 'backfill' ? 'backfill' : (embedLive || complete || quiet ? 'release' : 'open');
+      const embedHold: DayWrite['hold'] = opts.mode === 'backfill' ? 'backfill' : (embedLive || complete || quiet ? 'release' : 'open');
       const before = prior(outcome.day);
       let day: Awaited<ReturnType<typeof redactedDay>>;
-      try { day = await redactedDay(engine, sourceId, save, conv.session, { redacted, indexes: slice.indexes, slug: before?.slug, source: 'transcript:' + conv.harness,
+      try { day = await redactedDay(engine, sourceId, save, conv.session, { redacted, indexes: slice.indexes, slug: before?.slug, added: before?.ids?.every(id => ids.includes(id)) ? i => !before.ids!.includes(archiveMessageId(raw[i]!)) : undefined, source: 'transcript:' + conv.harness,
         ...(conv.channel?.cronJob ? { cronHashLabel: 'cron-' + conversationHash8(conv.harness, conv.scopeKey ?? conv.conversationKey) } : {}) });
-      } catch (err) { Object.assign(outcome, { status: 'error', code: 'archive_redaction_failed', message: (err instanceof Error ? err.message : String(err)).slice(0, 300) }); continue; }
+      } catch (err) { await hold(outcome, { code: 'archive_redaction_failed', message: (err instanceof Error ? err.message : String(err)).slice(0, 300) }, before); continue; }
       const dayInput = {
         harness: conv.harness, conversationKey: conv.conversationKey, ...(conv.scopeKey ? { scopeKey: conv.scopeKey } : {}), channel: conv.channel, day: outcome.day, timezone: tz.timezone,
         redacted: day.redacted, slice: { ...slice, messages: day.messages }, complete, partTargetBytes: pageCeiling, readableBy, owner: (ownerStamp ?? undefined) as SpeakerOwnerStamp | undefined, redactionPatterns: day.redactionPatterns, credentials: day.credentials,
@@ -1032,7 +1032,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
           const { pending, ...rest } = before;
           await writeLedger(engine, { ...rest, hash: pending.hash, complete: pending.complete });
           outcome.status = 'unchanged';
-          if (hold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
+          if (embedHold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
           if (pendingPageReady && opts.mode === 'run' && !dryRun && !privacy.shared && !(context?.config && isThinClient(context.config))) {
             await (await import('../episodes/live-hooks.ts')).emitLiveArchiveVoiceEpisodesBestEffort({ engine, remote: context ? context.remote : false, brainId: context?.brainId, mode: opts.mode, dryRun, shared: privacy.shared, sourceId, slug: rendered.baseSlug, harness: conv.harness, voiceTurns });
           }
@@ -1045,11 +1045,11 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         if (voiceLinks.length > 0) await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
         outcome.status = 'unchanged';
         if (!redactionVersion.current(before.redaction)) await writeLedger(engine, { ...before, redaction: redactionVersion.write });
-        if (hold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
+        if (embedHold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
         if (embedLive) for (const part of rendered.parts) embedSlugs.add(part.slug);
         continue;
       }
-      const embeddingHold = hold === 'backfill' ? ARCHIVE_BACKFILL_HOLD_REASON : hold === 'open' ? ARCHIVE_OPEN_DAY_HOLD_REASON : undefined;
+      const embeddingHold = embedHold === 'backfill' ? ARCHIVE_BACKFILL_HOLD_REASON : embedHold === 'open' ? ARCHIVE_OPEN_DAY_HOLD_REASON : undefined;
       if (embeddingHold) rendered = renderArchiveDay({ ...dayInput, embeddingHold });
       const renamed = before?.slug && before.slug !== rendered.baseSlug
         ? [before.slug, ...Array.from({ length: Math.max(0, (before.parts ?? 1) - 1) }, (_, i) => before.slug + '-p' + (i + 2))]
@@ -1061,7 +1061,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         ...(day.redacted.session.meta.raw ? { raw: day.redacted.session.meta.raw } : {}),
         ...(voiceLinks.length > 0 ? { voiceLinks, voiceTurns } : {}),
         ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, source: daySignature(ids), redaction: redactionVersion.write },
-        hold,
+        hold: embedHold,
         staleSlugs: renamed.length ? renamed : Array.from({ length: Math.max(0, (before?.parts ?? 0) - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)),
       });
       batchBytes += rendered.parts.reduce((n, p) => n + p.content.length, 0);
