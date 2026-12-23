@@ -752,6 +752,7 @@ export async function preserveStreamedFileFrontmatter(
   filePath: string,
   parseOpts?: ParseOpts,
   stored?: Pick<Page, 'type' | 'frontmatter'> | null,
+  maxBytes?: number,
 ): Promise<
   | { kind: 'unchanged' }
   | { kind: 'preserved'; content: StreamedFileContent; unverifiedRawFrontmatter: boolean; preservedHead: string; renderedHead: string }
@@ -825,7 +826,7 @@ export async function preserveStreamedFileFrontmatter(
       yield out;
     }
   });
-  if (wrapped.bytes > PUSH_SCAN_MAX_FILE_BYTES) return { kind: 'over_push_scan_cap' };
+  if (maxBytes !== undefined && wrapped.bytes > maxBytes) return { kind: 'over_push_scan_cap' };
   return {
     kind: 'preserved',
     content: wrapped,
@@ -857,8 +858,8 @@ const isH1Space = (ch: string): boolean => ch !== '\n' && /\s/.test(ch);
 function createBodyTitleScanner(targetTitle = '') {
   let openFence: string | null = null;
   let embedState: 'init' | 'in' | 'done' = 'init';
-  let embeddedTitle: { text: string; truncated: boolean } | null = null;
-  let h1Result: { text: string; truncated: boolean } | null = null;
+  let embeddedTitle: { raw: string; truncated: boolean } | null = null;
+  let h1Result: { raw: string; truncated: boolean } | null = null;
   let pendingCr = false;
 
   // Per-line streaming state (O(1) memory for lines of any length, including arbitrarily long leading spaces).
@@ -921,10 +922,9 @@ function createBodyTitleScanner(targetTitle = '') {
         embedState = 'done';
       } else if (mode === 'embed_text' && embeddedTitle === null) {
         if (textTruncated) {
-          embeddedTitle = { text: '', truncated: true };
-        } else {
-          const val = embeddedTitleLineValue(`title: ${textBuf}`);
-          if (val !== null) embeddedTitle = { text: val, truncated: false };
+          embeddedTitle = { raw: '', truncated: true };
+        } else if (embeddedTitleLineValue(`title: ${textBuf}`) !== null) {
+          embeddedTitle = { raw: textBuf, truncated: false };
         }
       }
     }
@@ -941,13 +941,12 @@ function createBodyTitleScanner(targetTitle = '') {
 
     if (openFence === null && mode === 'h1_text') {
       if (textTruncated) {
-        h1Result = { text: '', truncated: true };
+        h1Result = { raw: '', truncated: true };
         resetLine();
         return true;
       }
-      const val = h1TitleLineValue(`# ${textBuf}`);
-      if (val !== null) {
-        h1Result = { text: val, truncated: false };
+      if (h1TitleLineValue(`# ${textBuf}`) !== null) {
+        h1Result = { raw: textBuf, truncated: false };
         resetLine();
         return true;
       }
@@ -1118,9 +1117,9 @@ function createBodyTitleScanner(targetTitle = '') {
       endLine();
     }
     const mismatch = targetTitle === '__gbrain_truncated_title__' ? '__gbrain_truncated_title_alt__' : '__gbrain_truncated_title__';
-    if (h1Result !== null) return h1Result.truncated ? `\n# ${mismatch}\n` : `\n# ${h1Result.text}\n`;
+    if (h1Result !== null) return h1Result.truncated ? `\n# ${mismatch}\n` : `\n# ${h1Result.raw}\n`;
     if (embedState === 'done' && embeddedTitle !== null) {
-      return embeddedTitle.truncated ? `\n---\ntitle: ${mismatch}\n---\n` : `\n---\ntitle: ${JSON.stringify(embeddedTitle.text)}\n---\n`;
+      return embeddedTitle.truncated ? `\n---\ntitle: ${mismatch}\n---\n` : `\n---\ntitle: ${embeddedTitle.raw}\n---\n`;
     }
     return '\nbody\n';
   };

@@ -158,11 +158,96 @@ export async function blobText(root: string, blob: string, signal?: AbortSignal)
   return gitRead(root, ['cat-file', 'blob', blob], signal).then(out => out, error => { if (signal?.aborted) throw error; return null; });
 }
 
+function blobContainsLines(
+  root: string,
+  blob: string,
+  needed: Set<string>,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (needed.size === 0) return Promise.resolve(true);
+  let maxNeeded = 0;
+  for (const line of needed) if (line.length > maxNeeded) maxNeeded = line.length;
+  return new Promise<boolean>((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason); return; }
+    const group = process.platform !== 'win32';
+    const child = spawn('git', ['-c', 'core.quotepath=false', ...HARDENED_GIT_ARGS, '-C', root, 'cat-file', 'blob', blob], {
+      env: gitChildEnv(NO_LAZY_FETCH_ENV),
+      stdio: ['ignore', 'pipe', 'ignore'],
+      detached: group,
+    });
+    const kill = (name: NodeJS.Signals) => { try { if (group && child.pid) process.kill(-child.pid, name); else child.kill(name); } catch { /* already gone */ } };
+    let settled = false;
+    const settle = (value: boolean, err?: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      if (child.exitCode === null && child.signalCode === null) {
+        kill('SIGTERM');
+        setTimeout(() => kill('SIGKILL'), GIT_KILL_GRACE_MS).unref();
+      }
+      if (err !== undefined) reject(err);
+      else resolve(value);
+    };
+    const onAbort = () => settle(false, signal!.reason);
+    const timer = setTimeout(() => settle(false), GIT_TIMEOUT_MS);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (!child.stdout) { settle(false); return; }
+    const decoder = new TextDecoder('utf-8');
+    let carry = '';
+    let skipLine = false;
+    const checkLine = (raw: string) => {
+      if (skipLine) { skipLine = false; carry = ''; return; }
+      const clean = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+      if (needed.delete(clean) && needed.size === 0) settle(true);
+    };
+    const feed = (text: string) => {
+      let start = 0;
+      while (!settled) {
+        const nl = text.indexOf('\n', start);
+        if (nl === -1) {
+          if (!skipLine) {
+            carry += text.slice(start);
+            if (carry.length > maxNeeded + 1) {
+              carry = '';
+              skipLine = true;
+            }
+          }
+          break;
+        }
+        if (skipLine) {
+          skipLine = false;
+          carry = '';
+        } else {
+          if (carry.length + (nl - start) <= maxNeeded + 1) {
+            checkLine(carry + text.slice(start, nl));
+          }
+          carry = '';
+        }
+        start = nl + 1;
+      }
+    };
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      feed(decoder.decode(chunk, { stream: true }));
+    });
+    child.on('error', () => settle(false));
+    child.on('close', code => {
+      if (settled) return;
+      if (code !== 0) { settle(false); return; }
+      const tail = decoder.decode();
+      if (tail.length > 0) feed(tail);
+      if (!settled && !skipLine) checkLine(carry);
+      settle(needed.size === 0);
+    });
+  });
+}
+
 /**
  * #8896 / #13043: whether every line of `published` already exists in HEAD's blob at `path`
- * or was rendered by gbrain (`rendered`). When true, committing `published` introduces only
- * gbrain's page write and no uncommitted on-disk frontmatter bytes, so the commit stays
- * verified for pre-push secret scanning. Fails closed when HEAD has no blob or Git cannot read it.
+ * or was rendered by gbrain (`rendered`). Streams `git cat-file blob` in bounded memory and
+ * stops as soon as all non-rendered lines are found, avoiding full-blob buffering on segmented
+ * pages. Fails closed when HEAD has no blob or Git cannot read it.
  */
 export async function addsOnlyPageWrite(
   root: string,
@@ -173,12 +258,13 @@ export async function addsOnlyPageWrite(
 ): Promise<boolean> {
   const blob = await headBlob(root, path, signal);
   if (blob === null) return false;
-  const head = await blobText(root, blob, signal);
-  if (head === null) return false;
-  const known = new Set<string>();
-  for (const line of head.split(/\r?\n/)) known.add(line);
-  for (const line of rendered.split(/\r?\n/)) known.add(line);
-  return published.split(/\r?\n/).every(line => known.has(line));
+  const renderedLines = new Set(rendered.split(/\r?\n/));
+  const needed = new Set<string>();
+  for (const line of published.split(/\r?\n/)) {
+    if (!renderedLines.has(line)) needed.add(line);
+  }
+  if (needed.size === 0) return true;
+  return blobContainsLines(root, blob, needed, signal);
 }
 
 /**

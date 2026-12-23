@@ -1131,7 +1131,7 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
     expect(refused.code).toBe('source_changed');
     expect(readFileSync(mergePath, 'utf8')).toBe(afterBodyWrite);
     expect(beforeMerge).toContain('<<: *defaults');
-    // Unmanaged writePageThrough also refuses to overwrite an unspliceable frontmatter edit.
+    // Unmanaged writePageThrough also refuses to overwrite an unspliceable frontmatter edit or unreadable prior file.
     if (classicPglite) {
       const classicRoot = mkdtempSync(join(tmpdir(), 'gbrain-13043-unspliceable-wt-'));
       try {
@@ -1150,6 +1150,26 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
         expect(wtRes.written).toBe(false);
         expect(wtRes.skipped).toBe('frontmatter_unspliceable');
         expect(readFileSync(wtPath, 'utf8')).toBe(beforeMerge);
+
+        if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+          const unreadPath = join(classicRoot, 'notes/wt-unreadable.md');
+          const rawWithComment = richFrontmatter('WT Unreadable', [], '\n') + 'Old body.\n';
+          writeFileSync(unreadPath, rawWithComment);
+          await classicPglite.putPage('notes/wt-unreadable', {
+            type: 'note', title: 'WT Unreadable',
+            compiled_truth: 'New body.', timeline: '',
+            frontmatter: { zip: 2134 },
+          }, { sourceId: 'default' });
+          chmodSync(unreadPath, 0o000);
+          try {
+            const unreadableRes = await writePageThrough(classicPglite, 'notes/wt-unreadable', { sourceId: 'default' });
+            expect(unreadableRes.written).toBe(false);
+            expect(unreadableRes.skipped).toBe('frontmatter_head_unreadable');
+          } finally {
+            chmodSync(unreadPath, 0o600);
+          }
+          expect(readFileSync(unreadPath, 'utf8')).toBe(rawWithComment);
+        }
       } finally {
         rmSync(classicRoot, { recursive: true, force: true });
       }

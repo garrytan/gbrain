@@ -57,27 +57,49 @@ export function hashFile(path: string): string | null {
   try { return hashDescriptor(fd).hash; } finally { closeSync(fd); }
 }
 
-/** Read at most the bounded frontmatter head prefix of a regular file (never following symlinks). */
+const isAbsentFsError = (err: unknown): boolean => {
+  const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+};
+
+/**
+ * Read at most the bounded frontmatter head prefix of a regular file (never following symlinks).
+ * Returns null only when the path is absent (ENOENT/ENOTDIR), non-regular, or empty; rethrows I/O
+ * failures and throws on short reads so callers abort/retry instead of overwriting raw YAML.
+ */
 export function readFileHeadPrefix(filePath: string, maxBytes = FRONTMATTER_HEAD_MAX_BYTES): Buffer | null {
+  let st: ReturnType<typeof lstatSync>;
   try {
-    const st = lstatSync(filePath);
-    if (!st.isFile() || st.size <= 0) return null;
-    const want = Math.min(st.size, maxBytes);
-    const fd = openSync(filePath, 'r');
-    try {
-      const buf = Buffer.allocUnsafe(want);
-      let offset = 0;
-      while (offset < want) {
-        const n = readSync(fd, buf, offset, want - offset, offset);
-        if (n <= 0) break;
-        offset += n;
+    st = lstatSync(filePath);
+  } catch (err) {
+    if (isAbsentFsError(err)) return null;
+    throw err;
+  }
+  if (!st.isFile() || st.size <= 0) return null;
+  const want = Math.min(st.size, maxBytes);
+  let fd: number;
+  try {
+    fd = openSync(filePath, 'r');
+  } catch (err) {
+    if (isAbsentFsError(err)) return null;
+    throw err;
+  }
+  try {
+    const buf = Buffer.allocUnsafe(want);
+    let offset = 0;
+    while (offset < want) {
+      const n = readSync(fd, buf, offset, want - offset, offset);
+      if (n <= 0) {
+        throw Object.assign(
+          new Error(`Short read while reading frontmatter head prefix of ${filePath} (${offset}/${want} bytes)`),
+          { code: 'EIO' },
+        );
       }
-      return offset === want ? buf : buf.subarray(0, offset);
-    } finally {
-      closeSync(fd);
+      offset += n;
     }
-  } catch { // silent-read-ok: absent, non-regular, or unreadable prior file has no raw frontmatter to preserve
-    return null;
+    return buf;
+  } finally {
+    closeSync(fd);
   }
 }
 

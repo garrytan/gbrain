@@ -29,7 +29,7 @@ import { flushDirectory } from './fs-durable.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
 import type { BrainEngine } from './engine.ts';
 import { hashFile, readFileHeadPrefix, type StreamedFileContent } from './persistence/large-file.ts';
-import { preserveMatchedFileFrontmatterResult, preserveStreamedFileFrontmatter } from './persistence/frontmatter-splice.ts';
+import { preserveMatchedFileFrontmatterResult, preservePrefixFileFrontmatterResult, preserveStreamedFileFrontmatter } from './persistence/frontmatter-splice.ts';
 import { isRelativeFileUri, serializePageToMarkdown, resolvePageFilePath, resolveSourceLocalFilePath } from './markdown.ts';
 import { isForeignAbsolutePath, isHostAbsolutePath, isWriteTargetContained, msysToNativePath } from './path-confine.ts';
 import { readSlugRootMode, resolveSlugRootMode, type SlugRootMode } from './sync-anchor.ts';
@@ -106,7 +106,7 @@ export interface WriteThroughResult {
    *   - mirror_read_only / url_clone: the source is a read-only mirror (#5409,
    *     #7098) or a clone gbrain owns and pulls (#6946); its checkout is never written.
    */
-  skipped?: 'disabled_by_config' | 'mirror_read_only' | 'url_clone' | 'no_repo_configured' | 'repo_not_found' | 'source_repo_belongs_to_other_source' | 'page_not_found_after_write' | 'path_escapes_source_root' | 'case_insensitive_collision' | 'file_changed' | 'over_push_scan_cap' | 'segmented_page' | 'frontmatter_unspliceable';
+  skipped?: 'disabled_by_config' | 'mirror_read_only' | 'url_clone' | 'no_repo_configured' | 'repo_not_found' | 'source_repo_belongs_to_other_source' | 'page_not_found_after_write' | 'path_escapes_source_root' | 'case_insensitive_collision' | 'file_changed' | 'over_push_scan_cap' | 'segmented_page' | 'frontmatter_unspliceable' | 'frontmatter_head_unreadable';
   /** Caller-visible advisory when a permitted DB-only outcome is still risky. */
   warning?: string;
   /** Set when the render/write/rename itself threw (EACCES, ENOTDIR, disk full). */
@@ -535,20 +535,33 @@ export async function writePageThrough(
 
     // #13043: preserve existing raw YAML frontmatter (comments, formatting, quoting, precision, EOL) when re-rendering.
     let existingBytes: string | null = null;
+    let existingHeadPrefix: Buffer | null = null;
     if (rendered !== null && opts.fileText === undefined) {
       if (typeof opts.expectedFileBytes === 'string') {
         existingBytes = opts.expectedFileBytes;
       } else {
         try {
           const st = lstatSync(filePath);
-          if (st.isFile() && st.size <= PUSH_SCAN_MAX_FILE_BYTES) existingBytes = readFileSync(filePath, 'utf-8');
-        } catch { // silent-read-ok: absent or unreadable prior file has no frontmatter to preserve and falls back to canonical render
+          if (st.isFile() && st.size > 0) {
+            if (st.size <= PUSH_SCAN_MAX_FILE_BYTES) existingBytes = readFileSync(filePath, 'utf-8');
+            else existingHeadPrefix = readFileHeadPrefix(filePath);
+          }
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
+          if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+            opts.logger?.warn(`[write-through] ${slug}: failed to read existing file before preserving frontmatter — file not written (DB row is intact)`);
+            return { written: false, skipped: 'frontmatter_head_unreadable' };
+          }
           existingBytes = null;
         }
       }
     }
-    const preservedRes = rendered !== null && existingBytes !== null
-      ? preserveMatchedFileFrontmatterResult(existingBytes, rendered, slug)
+    const preservedRes = rendered !== null
+      ? existingBytes !== null
+        ? preserveMatchedFileFrontmatterResult(existingBytes, rendered, slug)
+        : existingHeadPrefix !== null
+          ? preservePrefixFileFrontmatterResult(existingHeadPrefix, rendered, slug)
+          : null
       : null;
     if (preservedRes?.kind === 'unspliceable') {
       opts.logger?.warn(`[write-through] ${slug}: cannot safely splice frontmatter without rewriting raw YAML syntax or comments — file not written (DB row is intact)`);
@@ -562,9 +575,15 @@ export async function writePageThrough(
 
     let finalStreamed = streamed;
     if (finalStreamed !== null && !overByBody) {
-      const headPrefix = readFileHeadPrefix(filePath);
+      let headPrefix: Buffer | null;
+      try {
+        headPrefix = readFileHeadPrefix(filePath);
+      } catch {
+        opts.logger?.warn(`[write-through] ${slug}: failed to read existing segmented head before preserving frontmatter — file not written (DB row is intact)`);
+        return { written: false, skipped: 'frontmatter_head_unreadable' };
+      }
       const streamedRes = headPrefix
-        ? await preserveStreamedFileFrontmatter(engine, headPrefix, finalStreamed, slug)
+        ? await preserveStreamedFileFrontmatter(engine, headPrefix, finalStreamed, slug, undefined, undefined, PUSH_SCAN_MAX_FILE_BYTES)
         : null;
       if (streamedRes?.kind === 'unspliceable') {
         opts.logger?.warn(`[write-through] ${slug}: cannot safely splice segmented frontmatter without rewriting raw YAML syntax or comments — file not written (DB row is intact)`);

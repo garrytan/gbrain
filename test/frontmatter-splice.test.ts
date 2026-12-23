@@ -7,10 +7,16 @@
 import { describe, expect, test } from 'bun:test';
 import { parseMarkdown, serializePageToMarkdown } from '../src/core/markdown.ts';
 import type { Page } from '../src/core/types.ts';
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PUSH_SCAN_MAX_FILE_BYTES } from '../src/core/page-size-policy.ts';
 import { FRONTMATTER_HEAD_MAX_BYTES } from '../src/core/page-body/limits.ts';
 import { scanMarkdownString } from '../src/core/page-body/body-scan.ts';
-import { isCanonicalJsonbFileHead, preserveMatchedFileFrontmatter, preserveMatchedFileFrontmatterResult, preservePrefixFileFrontmatterResult, preserveStreamedFileFrontmatter, sortJsonbKeys } from '../src/core/persistence/frontmatter-splice.ts';
-import { StreamedFileContent } from '../src/core/persistence/large-file.ts';
+import { finalizeMatchedFileTarget, isCanonicalJsonbFileHead, preserveMatchedFileFrontmatter, preserveMatchedFileFrontmatterResult, preservePrefixFileFrontmatterResult, preserveStreamedFileFrontmatter, sortJsonbKeys } from '../src/core/persistence/frontmatter-splice.ts';
+import { readFileHeadPrefix, StreamedFileContent } from '../src/core/persistence/large-file.ts';
+import { addsOnlyPageWrite } from '../src/core/persistence/pending-import.ts';
+import { git } from './helpers/git-publication.ts';
 
 const render = (slug: string, overrides: Partial<Page>, tags: string[] = []) =>
   serializePageToMarkdown(
@@ -711,6 +717,122 @@ describe('preserveMatchedFileFrontmatter', () => {
     expect(hugeH1Res.kind).toBe('preserved');
     if (hugeH1Res.kind === 'preserved') {
       expect(hugeH1Res.preservedHead).toContain('title: Reading Log\n');
+    }
+
+    // Double-hash closing H1 (# Reading Log # #) must not be normalized twice (parseMarkdown yields 'Reading Log #', not 'Reading Log').
+    const doubleHashBody = 'Initial body.\n\n# Reading Log # #\n';
+    const doubleHashStream = await StreamedFileContent.measure(null as never, async function* () {
+      yield canonicalHead;
+      yield Buffer.from(doubleHashBody, 'utf8');
+    });
+    const doubleHashRes = await preserveStreamedFileFrontmatter(null as never, before, doubleHashStream, 'notes/reading-log');
+    expect(doubleHashRes.kind).toBe('preserved');
+    if (doubleHashRes.kind === 'preserved') {
+      const parts: Buffer[] = [];
+      for await (const chunk of doubleHashRes.content.pieces(null as never)) parts.push(Buffer.from(chunk));
+      const out = Buffer.concat(parts).toString('utf8');
+      expect(out).toContain('# keep reading log comment\n');
+      expect(out).toContain('title: Reading Log\n');
+      expect(parseMarkdown(out, 'notes/reading-log').title).toBe('Reading Log');
+      const scanned = scanMarkdownString(out, 'notes/reading-log');
+      expect(scanned.kind).toBe('ok');
+      if (scanned.kind === 'ok') expect(scanned.parsed.title).toBe('Reading Log');
+    }
+    const doubleHashPrefix = preservePrefixFileFrontmatterResult(before, canonicalHead + '\n' + doubleHashBody, 'notes/reading-log');
+    expect(doubleHashPrefix.kind).toBe('preserved');
+    if (doubleHashPrefix.kind === 'preserved') {
+      expect(doubleHashPrefix.content).toContain('title: Reading Log\n');
+      expect(parseMarkdown(doubleHashPrefix.content, 'notes/reading-log').title).toBe('Reading Log');
+    }
+  });
+
+  test('readFileHeadPrefix returns null only for absent/non-regular/empty files and throws on I/O errors', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-head-prefix-'));
+    try {
+      expect(readFileHeadPrefix(join(dir, 'absent.md'))).toBeNull();
+      const empty = join(dir, 'empty.md');
+      writeFileSync(empty, '');
+      expect(readFileHeadPrefix(empty)).toBeNull();
+      const target = join(dir, 'target.md');
+      writeFileSync(target, '---\ntitle: Target\n---\n');
+      const link = join(dir, 'link.md');
+      symlinkSync(target, link);
+      expect(readFileHeadPrefix(link)).toBeNull();
+      // ENAMETOOLONG fails lstatSync even as root; must throw rather than return null.
+      expect(() => readFileHeadPrefix(join(dir, 'a'.repeat(5000)))).toThrow();
+      if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+        chmodSync(target, 0o000);
+        try {
+          expect(() => readFileHeadPrefix(target)).toThrow();
+        } finally {
+          chmodSync(target, 0o600);
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('preserveStreamedFileFrontmatter and finalizeMatchedFileTarget support >25 MiB managed segmented streams while optional maxBytes caps unmanaged write-through', async () => {
+    const beforeHead = Buffer.from('---\ntype: note\ntitle: Huge Segmented\n# keep huge comment\nzip: 02134\n---\n\nBody.\n', 'utf8');
+    const canonicalHead = render('notes/huge-seg', { type: 'note', title: 'Huge Segmented', compiled_truth: '', frontmatter: { zip: 2134 } }, ['added-tag']).slice(0, -1);
+    const oneMiB = Buffer.alloc(1024 * 1024, 'a');
+    oneMiB[oneMiB.length - 1] = 0x0a;
+    const stream27MiB = await StreamedFileContent.measure(null as never, async function* () {
+      yield canonicalHead;
+      for (let i = 0; i < 27; i++) yield oneMiB;
+    });
+    expect(stream27MiB.bytes).toBeGreaterThan(PUSH_SCAN_MAX_FILE_BYTES);
+
+    // Managed streamed path (no maxBytes cap) preserves >25 MiB segmented writes cleanly.
+    const managedRes = await preserveStreamedFileFrontmatter(null as never, beforeHead, stream27MiB, 'notes/huge-seg');
+    expect(managedRes.kind).toBe('preserved');
+    if (managedRes.kind === 'preserved') {
+      expect(managedRes.content.bytes).toBeGreaterThan(27 * 1024 * 1024);
+      expect(managedRes.preservedHead).toContain('# keep huge comment\n');
+      expect(managedRes.preservedHead).toContain('zip: 02134\n');
+      expect(managedRes.preservedHead).toContain('added-tag');
+    }
+
+    // finalizeMatchedFileTarget on a 27 MiB canonical LF head + added tag succeeds without throwing frontmatter_over_push_scan_cap.
+    const canonBefore = Buffer.from(render('notes/huge-seg', { type: 'note', title: 'Huge Segmented', compiled_truth: '', frontmatter: { zip: 2134 } }, []), 'utf8');
+    const finalized = await finalizeMatchedFileTarget(null as never, {
+      matches: true,
+      exactContent: false,
+      content: stream27MiB,
+      before: canonBefore,
+      beforeUtf8: null,
+      beforeHash: 'deadbeef',
+      expectedHeadPin: undefined,
+      path: '/tmp/nonexistent/notes/huge-seg.md',
+      root: '/tmp/nonexistent',
+      slug: 'notes/huge-seg',
+      snapshot: { page: { type: 'note', frontmatter: { zip: 2134 } } } as never,
+    });
+    expect((finalized.content as StreamedFileContent).bytes).toBeGreaterThan(27 * 1024 * 1024);
+
+    // Explicit maxBytes (unmanaged writePageThrough) still enforces the 25 MiB push-scan cap.
+    const cappedRes = await preserveStreamedFileFrontmatter(null as never, beforeHead, stream27MiB, 'notes/huge-seg', undefined, undefined, PUSH_SCAN_MAX_FILE_BYTES);
+    expect(cappedRes).toEqual({ kind: 'over_push_scan_cap' });
+  });
+
+  test('addsOnlyPageWrite streams HEAD blobs without full-blob buffering and fails closed on uncommitted lines', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'gbrain-adds-only-stream-'));
+    try {
+      git(repo, 'init', '-b', 'main');
+      git(repo, 'config', 'user.email', 'test@example.com');
+      git(repo, 'config', 'user.name', 'Test');
+      const head = '---\n# keep committed comment\ntype: note\ntitle: Big Blob\nzip: 02134\n---\n';
+      const notePath = join(repo, 'big.md');
+      // 4 MiB committed body with a >1 MiB single line to verify streaming skip of overlong lines.
+      writeFileSync(notePath, head + '\n' + 'x'.repeat(1_500_000) + '\n' + 'body line\n'.repeat(250_000));
+      git(repo, 'add', 'big.md');
+      git(repo, 'commit', '-m', 'seed big blob');
+      const canonical = '---\ntype: note\ntitle: Big Blob\nzip: 2134\ntags:\n  - new-tag\n---\n';
+      expect(await addsOnlyPageWrite(repo, notePath, head + 'tags:\n  - new-tag\n', canonical)).toBe(true);
+      expect(await addsOnlyPageWrite(repo, notePath, head + '# uncommitted-secret-comment\n', canonical)).toBe(false);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
     }
   });
 
