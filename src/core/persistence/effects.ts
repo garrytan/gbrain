@@ -1083,6 +1083,41 @@ function collectBatchHeadPins(targets: ReadonlyArray<{ path: string; effect: Per
   return pins;
 }
 
+/** The effects a pass committed, by checkout, still to be pushed. */
+type Unpushed = Map<string, { binding: WorktreeBinding; items: { effect: PersistenceEffect; outcome: Record<string, unknown>; target?: string }[] }>;
+
+/** The end of a pass: one push per checkout, whose outcome completes every effect committed there. */
+async function pushCommitted(engine: BrainEngine, opts: EffectWorkerOptions, unpushed: Unpushed, takeLock: (binding: WorktreeBinding) => ReturnType<typeof acquireWorktree>): Promise<void> {
+  for (const [root, { binding, items }] of unpushed) {
+    let pushed: Awaited<ReturnType<typeof pushGitRoot>> | undefined;
+    let failure: unknown;
+    let lock: Awaited<ReturnType<typeof acquireWorktree>> = null;
+    try {
+      lock = await takeLock(binding);
+      if (!lock) throw writerBusy(items[0]!.effect);
+      const turnedOff = new Map<string, Awaited<ReturnType<typeof gitTurnedOff>>>();
+      for (const id of new Set(items.map(item => item.effect.source_id))) turnedOff.set(id, await gitTurnedOff(engine, id, await getWorktreeBinding(engine, id, opts.hostId)));
+      // A push takes the whole branch: while one source of this checkout still pushes, every commit goes along and says so.
+      if ([...turnedOff.values()].every(off => off)) {
+        for (const { effect, outcome, target } of items) {
+          const off = turnedOff.get(effect.source_id)!;
+          try { await completeEffect(engine, effect, { ...outcome, push: off.push, reason: off.reason }); }
+          catch (error) { await recordFailure(engine, effect, error, opts.signal, target); }
+        }
+        continue;
+      }
+      pushed = await pushGitRoot(root, opts.signal);
+    } catch (error) { failure = error; } finally { await lock?.release(); }
+    await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
+    for (const { effect, outcome, target } of items) {
+      try {
+        if (!pushed) throw failure;
+        await completeEffect(engine, effect, { ...outcome, ...pushed });
+      } catch (error) { await recordFailure(engine, effect, error, opts.signal, target); }
+    }
+  }
+}
+
 async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: EffectWorkerOptions, touched: Set<string>, derived: DerivedFailures,
   waited: Set<string>): Promise<number> {
   const limit = Math.max(1, Math.min(opts.limit ?? 2, 20));
@@ -1167,7 +1202,7 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
   type DurabilityProbe = { durable: boolean } | { error: unknown };
   const probes = new Map<string, Promise<DurabilityProbe>>();
   const deferred: { effects: PersistenceEffect[]; binding: WorktreeBinding; hardened: Promise<DurabilityProbe> }[] = [];
-  const unpushed = new Map<string, { binding: WorktreeBinding; items: { effect: PersistenceEffect; outcome: Record<string, unknown>; target?: string }[] }>();
+  const unpushed: Unpushed = new Map();
   const commitGroup = async (effects: PersistenceEffect[], binding: WorktreeBinding & { local_path: string }) => {
     // A group yields to publications still queued for its worktree: a serial
     // producer (the grandfather step) publishes ahead and its Git work arrives
@@ -1365,33 +1400,6 @@ async function runEffectPass(engine: BrainEngine, config: GBrainConfig, opts: Ef
       }
     }
   }
-  for (const [root, { binding, items }] of unpushed) {
-    let pushed: Awaited<ReturnType<typeof pushGitRoot>> | undefined;
-    let failure: unknown;
-    let lock: Awaited<ReturnType<typeof acquireWorktree>> = null;
-    try {
-      lock = await takeLock(binding);
-      if (!lock) throw writerBusy(items[0]!.effect);
-      const turnedOff = new Map<string, Awaited<ReturnType<typeof gitTurnedOff>>>();
-      for (const id of new Set(items.map(item => item.effect.source_id))) turnedOff.set(id, await gitTurnedOff(engine, id, await getWorktreeBinding(engine, id, opts.hostId)));
-      // A push takes the whole branch: while one source of this checkout still pushes, every commit goes along and says so.
-      if ([...turnedOff.values()].every(off => off)) {
-        for (const { effect, outcome, target } of items) {
-          const off = turnedOff.get(effect.source_id)!;
-          try { await completeEffect(engine, effect, { ...outcome, push: off.push, reason: off.reason }); }
-          catch (error) { await recordFailure(engine, effect, error, opts.signal, target); }
-        }
-        continue;
-      }
-      pushed = await pushGitRoot(root, opts.signal);
-    } catch (error) { failure = error; } finally { await lock?.release(); }
-    await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, pushed);
-    for (const { effect, outcome, target } of items) {
-      try {
-        if (!pushed) throw failure;
-        await completeEffect(engine, effect, { ...outcome, ...pushed });
-      } catch (error) { await recordFailure(engine, effect, error, opts.signal, target); }
-    }
-  }
+  await pushCommitted(engine, opts, unpushed, takeLock);
   return attempted;
 }

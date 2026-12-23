@@ -1375,7 +1375,6 @@ src/core/persistence/drift-conflicts.ts#readDriftSkips	catch_empty	1
 src/core/persistence/drift-conflicts.ts#recordDriftSkip	capability_refusal_swallowed	1
 src/core/persistence/drift-conflicts.ts#releaseDriftSkip	capability_refusal_swallowed	1
 src/core/persistence/drift-conflicts.ts#twinReading	capability_refusal_swallowed	1
-src/core/persistence/effect-git.ts#restoreIndex	catch_empty	1
 src/core/persistence/effect-retry.ts#retryIndexLockParks	capability_refusal_swallowed	1
 src/core/persistence/effect-retry.ts#retryIndexLockParks	catch_empty	1
 src/core/persistence/effects.ts#claimAndRecoverEffect	capability_refusal_swallowed	1

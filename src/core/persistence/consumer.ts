@@ -458,6 +458,7 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
         await new Promise(resolve => setTimeout(resolve, this.pollMs));
       }
     })();
+    // silent-read-ok: the race below reports a failure; this only keeps one that comes after the cap from being unhandled
     left.catch(() => undefined);
     try {
       const ended = await Promise.race([left, cap]);
