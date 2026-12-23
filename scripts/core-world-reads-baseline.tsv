@@ -1351,3 +1351,6 @@ src/core/gbrain-home-guard.ts	fs_import	1	W7: local GBRAIN_HOME/config.json spli
 src/core/gbrain-home-guard.ts	process_env	1	W6: default env parameter for diagnoseInvalidGbrainHome() (callers and tests pass their own); runs before any engine exists; stays
 src/core/lossy-rewrite.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/pglite-path-guard.ts	fs_import	1	W7: local PGLite database_path directory safety guard runs before PGLiteEngine opens; stays
+src/core/user-crontab.ts	process_env	1	W7: hands the whole environment to crontab so PATH decides which one runs; moves to the local app with it
+src/core/user-crontab.ts	spawn_import	1	W7: process-wide effects move to src/cli
+src/core/user-file.ts	fs_import	1	W7: filesystem boundary moves to the local app
