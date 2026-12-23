@@ -143,8 +143,8 @@ export async function dropReplayedCopies(tx: Sql, sourceId: string, purge: { slu
     if (copy.purged || copy.stood || purged.has(copy.page_id) || earlier.length && await addsNoText(tx, copy.id, earlier)) gone.push(copy);
   }
   await dropKeptPages(tx, sourceId, { ids: gone.map(copy => copy.id) });
-  // A page brought back from its copy still has its number, and its rows are its own.
-  const back = new Set((await tx.executeRaw<{ id: number }>('SELECT id FROM pages WHERE id = ANY($1::int[])', [gone.map(copy => copy.page_id)])).map(row => Number(row.id)));
+  // A page brought back from its copy, live or in a copy that stays, still has its number, and its rows are its own.
+  const back = new Set((await tx.executeRaw<{ id: number }>('SELECT id FROM pages WHERE id = ANY($1::int[]) UNION SELECT page_id FROM kept_pages WHERE page_id = ANY($1::bigint[])', [gone.map(copy => copy.page_id)])).map(row => Number(row.id)));
   const pages = [...gone.map(copy => copy.page_id).filter(id => id && !back.has(id)), ...(purge.restoredId === undefined ? [] : [purge.restoredId])];
   await tx.executeRaw(`DELETE ${KEPT_FROM_PAGES_SQL}`, keptFromPagesParams(sourceId, [], pages));
   await tx.executeRaw(`DELETE FROM kept_page_rows WHERE id IN (SELECT r.id ${KEPT_FROM_PAGES_SQL}) AND (SELECT k.kept_at FROM kept_pages k WHERE k.id = kept_id) <= $3::timestamptz`,

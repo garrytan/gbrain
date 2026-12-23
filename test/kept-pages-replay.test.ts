@@ -52,6 +52,18 @@ const linkedCopy = async (engine: BrainEngine): Promise<number> => {
   return Number(fact.id);
 };
 
+/** A brain restored from a backup with a copy at the name that was purged later, and the page of that copy brought back in it. */
+const broughtBack = async (brain: CopyableBrain): Promise<{ restored: BrainEngine; archivedAt: string }> => {
+  await put(brain.engine, PLAN, 'The old plan.');
+  await brain.engine.putRawData(PLAN, 'crm', { change_reason: 'Old' }, { sourceId: 'default' });
+  await night(brain.engine, PLAN);
+  const archivedAt = new Date().toISOString(), restored = await brain.copy();
+  await put(brain.engine, PLAN, 'The old plan.');
+  await purgePage(brain.engine, PLAN);
+  await bringBack(restored, (await listKeptPages(restored))[0]!.id);
+  return { restored, archivedAt };
+};
+
 for (const backend of testBackends()) {
   const it = (name: string, run: (brain: CopyableBrain, replay: (engine: BrainEngine, archivedAt: string) => Promise<void>) => Promise<void>) => test(`${backend}: ${name}`, async () => {
     const root = mkdtempSync(join(tmpdir(), 'kept-replay-')), home = join(root, 'home');
@@ -75,7 +87,7 @@ for (const backend of testBackends()) {
     const archivedAt = new Date().toISOString(), restored = await brain.copy();
     await put(brain.engine, PLAN, 'The old plan, once more.');
     await purgePage(brain.engine, PLAN);
-    expect(await copies(brain.engine)).toEqual([]);
+    expect((await copies(brain.engine)).length).toBe(0);
 
     // Its text is one the purge records, but its timeline is new.
     await put(restored, PLAN, 'The old plan, once more.');
@@ -131,22 +143,30 @@ for (const backend of testBackends()) {
     await put(restored, PLAN, 'The old plan, edited.');
     await night(restored, PLAN);
     await replay(restored, archivedAt);
-    expect(await copies(restored)).toEqual([]);
+    expect((await copies(restored)).length).toBe(0);
   });
 
-  for (const written of [false, true]) it(`a page purge replayed after a restore ${written ? 'keeps' : 'drops'} the second copy of a page brought back ${written ? 'and written in' : 'unchanged'}`, async (brain, replay) => {
-    await put(brain.engine, PLAN, 'The old plan.');
-    await night(brain.engine, PLAN);
-    const archivedAt = new Date().toISOString(), restored = await brain.copy();
-    await put(brain.engine, PLAN, 'The old plan.');
-    await purgePage(brain.engine, PLAN);
-
-    await bringBack(restored, (await listKeptPages(restored))[0]!.id);
-    if (written) await restored.addTimelineEntry(PLAN, { date: '2026-04-20', summary: 'The plan went on', source: 'test' }, { sourceId: 'default' });
+  it('a page purge replayed after a restore drops the second copy of a page brought back unchanged', async (brain, replay) => {
+    const { restored, archivedAt } = await broughtBack(brain);
     await night(restored, PLAN);
-    expect(await copies(restored)).toHaveLength(2);
+    expect((await copies(restored)).map(copy => copy.slug)).toEqual([PLAN, PLAN]);
     await replay(restored, archivedAt);
-    expect((await copies(restored)).map(copy => copy.rows.timeline_entries?.map(entry => entry.summary))).toEqual(written ? [['The plan went on']] : []);
+    expect((await copies(restored)).length).toBe(0);
+  });
+
+  const writing: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
+    'a timeline entry': engine => engine.addTimelineEntry(PLAN, { date: '2026-04-20', summary: 'Written since', source: 'test' }, { sourceId: 'default' }),
+    'raw data': engine => engine.putRawData(PLAN, 'crm', { change_reason: 'Written since' }, { sourceId: 'default' }),
+    'a link': async engine => { await put(engine, LIST, 'A list.'); await engine.addLink(PLAN, LIST, 'Written since', 'mentions', 'manual', undefined, undefined, { fromSourceId: 'default', toSourceId: 'default' }); },
+  };
+  for (const [what, write] of Object.entries(writing)) it(`a page purge replayed after a restore keeps the second copy of a page brought back and given ${what}`, async (brain, replay) => {
+    const { restored, archivedAt } = await broughtBack(brain);
+    await write(restored);
+    await night(restored, PLAN);
+    await replay(restored, archivedAt);
+    const left = await copies(restored);
+    expect(left).toHaveLength(1);
+    expect(JSON.stringify(left[0]!.rows)).toContain('Written since');
   });
 
   it('a fact purge takes its linked timeline entry out of a copy', async ({ engine }) => {
