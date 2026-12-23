@@ -514,7 +514,7 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
       }
     }
     const indexBefore = await indexSnapshot(session, paths);
-    session.undoStaging = () => restoreIndex(session, prefix, paths, indexBefore);
+    session.undoStaging = async () => { await restoreIndex(session, prefix, paths, indexBefore); };
     // GST-5715 (p3/outside-voice#3): refuse to overwrite uncoordinated staged index edits on pinned paths.
     if (normalizedPins.size && pinnedTreeEntries) {
       for (const [requested, path] of normalized) {

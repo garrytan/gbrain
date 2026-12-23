@@ -10,7 +10,7 @@ important: data-loss
 - On a managed brain with Git durability on, only a running `gbrain serve`, `jobs` or `autopilot` committed and pushed saved pages. Used from the command line alone, the last pages stayed uncommitted and unpushed, with no word about it. Now each command that saves pages commits and pushes them before it exits, also those earlier commands left behind. It waits at most 10 seconds and says when something hasn't reached Git yet. It never starts embedding or other work that calls a provider for this. (#13794)
 - A commit or push that a stopping gbrain process interrupts is tried again at once by the next one, instead of after 30 seconds.
 - Making a source a read-only mirror, or turning its Git durability off, now also stops commits and pushes that were already waiting. Before, a page saved earlier was still pushed. The command first lets a push that has already begun finish, for up to 15 seconds, and says so if it's still running. When several sources share one checkout, a push for one of them still takes along pages of the others that were already committed.
-- When a commit by gbrain fails while someone else stages an edit of the same file, that staged edit stays.
+- When a commit by gbrain fails while someone else stages an edit of the same file, that staged edit stays. One case is left, as before: an edit staged before gbrain runs its own `git add` for that file is replaced in the index by the page on disk.
 - `gbrain lint` on a PGLite brain now reads the settings and schema pack stored in the brain. It opened an empty database instead.
 
 ### If a clone is already blocked
