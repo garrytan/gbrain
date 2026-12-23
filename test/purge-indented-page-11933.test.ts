@@ -41,6 +41,8 @@ const flushHash = (content: string) => {
   const page = parseMarkdown(content, `${SLUG}.md`);
   return contentHash({ ...page, compiled_truth: page.compiled_truth.trim(), timeline: page.timeline.trim() });
 };
+const factRow = (rowNum: number, claim: string, context: string) => ({ rowNum, kind: 'fact' as const, claim, active: true, validFrom: '2026-09-01', validUntil: undefined,
+  notability: 'high' as const, visibility: 'world' as const, context, source: 'mcp:put_page', confidence: 0.95 });
 const OPTS = { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true };
 const tombstones = async (engine: BrainEngine) => (await engine.executeRaw<{ content_hash: string }>("SELECT content_hash FROM page_purges WHERE source_id='default' ORDER BY 1")).map(row => row.content_hash);
 const live = async (engine: BrainEngine) => (await engine.executeRaw("SELECT slug FROM pages WHERE source_id='default' AND deleted_at IS NULL AND slug<>'notes/keep'")).length;
@@ -97,8 +99,7 @@ for (const backend of testBackends()) {
   });
 
   describe(`[${backend}] a fact that goes with the purge of the page it came from`, () => {
-    const SECRET = 'The vault code is 4471', row = (rowNum: number, claim: string, context: string) => ({ rowNum, kind: 'fact' as const, claim, active: true, validFrom: '2026-09-01', validUntil: undefined,
-      notability: 'high' as const, visibility: 'world' as const, context, source: 'mcp:put_page', confidence: 0.95 });
+    const SECRET = 'The vault code is 4471';
     test.each([['small', 'committed'], ['small', 'not committed'], ['large', 'committed'], ['large', 'not committed']])('leaves the file of a %s page an older gbrain stored without its indentation, %s', async (size, state) => {
       const repo = mkdtempSync(join(tmpdir(), 'gbrain-purge-11933-')), git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });
       let engine: BrainEngine, close: () => Promise<void>;
@@ -110,7 +111,7 @@ for (const backend of testBackends()) {
         await engine.setConfig('pages.segmented_storage', 'on');
         for (const slug of ['meetings/a', 'meetings/b']) await engine.putPage(slug, { type: 'meeting', title: slug, compiled_truth: `Notes of ${slug}.`, timeline: '', frontmatter: {} }, { sourceId: 'default' });
         const slug = 'companies/acme-example', path = join(repo, `${slug}.md`);
-        const body = `code line\n\n${'A line of prose about widgets. '.repeat(size === 'large' ? 40_000 : 3)}\n\n## Facts\n\n${renderFactsTable([row(1, SECRET, 'meetings/a'), row(2, 'Acme was founded in 2019', 'owner note')])}`;
+        const body = `code line\n\n${'A line of prose about widgets. '.repeat(size === 'large' ? 40_000 : 3)}\n\n## Facts\n\n${renderFactsTable([factRow(1, SECRET, 'meetings/a'), factRow(2, 'Acme was founded in 2019', 'owner note')])}`;
         await importFromContent(engine, slug, `---\ntype: company\ntitle: Acme\n---\n\n${body}\n`, { noEmbed: true, sourceId: 'default' });
         await runExtractFacts(engine, { sourceId: 'default', slugs: [slug], deferEmbedding: true });
         await writePageThrough(engine, slug, { sourceId: 'default' });
@@ -131,6 +132,27 @@ for (const backend of testBackends()) {
       } finally { await close(); rmSync(repo, { recursive: true, force: true }); }
     }, 120_000);
   });
+
+  test.each(['committed', 'not committed'])(`[${backend}] forgetting a fact takes it out of a file whose page an older gbrain stored without its indentation, %s`, async state => {
+    const brain = await openAppendBrain(backend, { repo: true }), root = brain.root!, git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', '-c', 'commit.gpgsign=false', ...args], { stdio: 'pipe' });
+    try {
+      const slug = `companies/acme-${state.replace(' ', '-')}`, fact = 'The vault code is 4471', path = join(root, `${slug}.md`);
+      const body = `code line\n\nProse.\n\n## Facts\n\n${renderFactsTable([factRow(1, fact, 'owner note'), factRow(2, 'Acme was founded in 2019', 'owner note')])}`;
+      await brain.seed(slug, `---\ntype: company\ntitle: Acme\n---\n\n${body}\n`);
+      await runExtractFacts(brain.engine, { sourceId: 'default', slugs: [slug], deferEmbedding: true });
+      mkdirSync(join(root, 'companies'), { recursive: true });
+      writeFileSync(path, `---\ntype: company\ntitle: Acme\n---\n\n    ${body}\n`);
+      git('init', '-q');
+      if (state === 'committed') { git('add', '-A'); git('commit', '-qm', 'page'); }
+      const [{ id }] = await brain.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact=$1 AND source_markdown_slug=$2', [fact, slug]) as [{ id: number }];
+      const forgotten = await brain.call('forget', { id: String(id), request_id: randomUUID() });
+      expect([forgotten.isError, JSON.stringify(forgotten.body)]).toEqual([false, expect.anything()]);
+      await settleManagedGitEffects(brain.engine);
+      const file = readFileSync(path, 'utf8');
+      expect(file).toContain('Acme was founded in 2019');
+      expect(file.split('\n').filter(line => line.includes(fact) && !line.includes('~~'))).toEqual([]);
+    } finally { await brain.close(); }
+  }, 60_000);
 
   describe(`[${backend}] a stored page and its purge`, () => {
     let brain: AppendBrain;
