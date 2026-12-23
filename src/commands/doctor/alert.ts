@@ -28,7 +28,7 @@ import { tryLoadConfig } from '../../cli/safe-config.ts';
 import { PAGE_CHECK_LEVELS, PAGE_CHECK_NAMES } from '../../core/doctor-categories.ts';
 import { DOCTOR_ALERT_ACT_EXIT_CODE, DOCTOR_ALERT_UNKNOWN_EXIT_CODE } from '../../core/exit-codes.ts';
 import type { Check, DoctorReport } from '../doctor.ts';
-import { fixLine } from './check-fix.ts';
+import { fixLine, reachedDatabase } from './check-fix.ts';
 import { writeJsonDocument } from '../../core/cli-force-exit.ts';
 import { entryRunsAt } from './budget.ts';
 import { agentFix, type FixUnavailableReason } from './check-fix.ts';
@@ -90,12 +90,12 @@ export function alertRunArgs(args: readonly string[]): string[] {
 }
 
 /**
- * The page-class checks this run executed: none when the database checks did not run (no connection check that is
- * ok), else every page-class check whose entry runs at tier and that `only` (--only) names, when given. A page-class
+ * The page-class checks this run executed: none when the database checks did not run (no connection check that
+ * reached the database), else every page-class check whose entry runs at tier and that `only` (--only) names, when given. A page-class
  * check missing from such a run did not apply. Under `--priority`, a page-class check of the other priority did not run.
  */
-export function alertRanChecks(checks: readonly Pick<Check, 'name' | 'status'>[], tier: DoctorTier, only?: ReadonlySet<string> | null, priority: DoctorPriority = 'all'): Set<string> {
-  if (!checks.some((c) => c.name === 'connection' && c.status === 'ok')) return new Set();
+export function alertRanChecks(checks: readonly Pick<Check, 'name' | 'status' | 'details'>[], tier: DoctorTier, only?: ReadonlySet<string> | null, priority: DoctorPriority = 'all'): Set<string> {
+  if (!checks.some((c) => c.name === 'connection' && reachedDatabase(c))) return new Set();
   return new Set([...PAGE_CHECK_NAMES].filter((name) => (!only || only.has(name)) && (priority === 'all' || checkPriority(name) === priority)
     && DOCTOR_CHECK_REGISTRY.some((e) => e.emits.includes(name) && entryRunsAt(e.tier, tier))));
 }
