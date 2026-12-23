@@ -449,6 +449,44 @@ for (const kind of testBackends()) describe(`managed rename onto a taken name ($
     expect(await holds()).toEqual([]);
   }, 180_000);
 
+  // A code file's or an image's page repeats its file, and code can't take another name: it is held only for what was saved on it.
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  for (const [file, strategy, first, second, third] of [
+    ['parser.ts', 'code', 'export const parse = (text: string) => text.split(",");\n', 'export function parse(text: string): string[] {\n  return text.trim().split("\\n");\n}\n', 'export const VERSION = 3;\n'],
+    ['photo.png', 'markdown', Buffer.from(PNG, 'base64'), Buffer.concat([Buffer.from(PNG, 'base64'), Buffer.from('two')]), Buffer.concat([Buffer.from(PNG, 'base64'), Buffer.from('three')])],
+  ] as const) for (const when of ['an earlier sync removed', 'an earlier commit removed', 'the same commit replaces'] as const) for (const saved of [false, true]) test(`${file} renamed to the name of a file that ${when}: ${saved ? 'held, since raw data was saved on its page' : 'imported there, and so is its next edit'}`, () => withEnv({ GBRAIN_EMBEDDING_MULTIMODAL: 'true' }, async () => {
+    const other = file.replace('.', '-v2.');
+    const live = async () => (await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY 1', [source])).map(row => row.source_path);
+    writeFileSync(join(root, file), first); writeFileSync(join(root, other), second); write('people/peer.md', person('Peer Example')); write('keep.ts', 'export const keep = true;\n');
+    commit();
+    const peer = strategy === 'code' ? 'keep.ts' : 'people/peer.md';
+    await writes(false);
+    await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,jsonb_build_object('strategy',$3::text))", [source, root, strategy]);
+    await scoped(() => claimWorktree(engine, source, root));
+    await writes(true);
+    await sync();
+    expect(await live()).toEqual([peer, file, other].sort());
+    const [{ id }] = await engine.executeRaw<{ id: number }>('SELECT id::int AS id FROM pages WHERE source_id=$1 AND source_path=$2', [source, other]) as [{ id: number }];
+    if (saved) await engine.executeRaw(`INSERT INTO raw_data(page_id,source,data) VALUES($1,'crm','{"a":1}')`, [id]);
+    git('rm', '-q', file);
+    if (when !== 'the same commit replaces') commit();
+    if (when === 'an earlier sync removed') await sync();
+    git('mv', other, file);
+    commit();
+    if (when === 'an earlier sync removed' && strategy === 'code') expect((await sync({ dryRun: true })).would_hold_count ?? 0).toBe(saved ? 1 : 0);
+    await everyStep(async step => {
+      expect({ step, held: (await holds()).map(hold => [hold.path, hold.meta.rename_from?.sourcePath]) }).toEqual({ step, held: saved ? [[file, other]] : [] });
+      if (saved) expect({ step, page: await page(id) }).toMatchObject({ step, page: { live: true, raw: 1 } });
+      else expect({ step, live: await live() }).toEqual({ step, live: [peer, file].sort() });
+    });
+    if (saved) return;
+    writeFileSync(join(root, file), third);
+    commit();
+    await sync();
+    expect({ holds: await holds(), live: await live() }).toEqual({ holds: [], live: [peer, file].sort() });
+    if (strategy === 'code') expect(await engine.executeRaw('SELECT compiled_truth AS body FROM pages WHERE source_id=$1 AND source_path=$2 AND deleted_at IS NULL', [source, file])).toEqual([{ body: third }]);
+  }), 180_000);
+
   for (const deleted of [false, true]) test(`sync.holds=fail with a ${deleted ? 'deleted' : 'live'} stored page: sync stops and says why, and the note's page stays`, async () => {
     const { old, stored } = await arrange();
     if (deleted) await removeStored();

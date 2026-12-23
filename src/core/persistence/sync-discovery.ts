@@ -14,6 +14,7 @@ import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir }
 import { assertRemovableVolumeReadable, classifyRemovableVolumeTccFailure, removableVolumeTccOpError } from '../macos-removable-volume.ts';
 import { serr } from '../console-prefix.ts';
 import { confirmedSyncDelta, confirmRenameIdentities, explicitIdVeto, frontmatterIdentity, identityHeadDigest } from '../sync-rename-identity.ts';
+import { pagesOnlyFromFile } from '../engine-sql/page-saved-records.ts';
 import { isSyncable, isSyncMetafile, isCodeFilePath, isImageFilePath, matchesAnyGlob, readMetafilePagesMode, resolveSlugForPath, slugifyPath, type DowngradedRename, type SyncManifest } from '../sync.ts';
 import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listMetafileNamedBlobs, metafilePagePredicate, type GitMetafileHeads } from '../sync-metafile-pages.ts';
 import { databaseOnlyPageSql } from './unbound-pages.ts';
@@ -757,7 +758,8 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   const collisions: SyncSlugCollision[] = [];
   const gitPath = (entry: SyncEntry) => relative(nativeGitRoot, join(nativeRoot, entry.path)).split(sep).join('/');
   const moveOf = (entry: SyncEntry) => pageMovedBy(entry, { discovered, identities, deleted, deletions, renamedFrom, holdByPath, scope: originScope, gitPath });
-  if (!company && (renamedFrom.size || holdByPath.size)) holdRenamesOntoOwnPath(selected, entry => deleted.has(entry.pageId!) || (holdByPath.get(entry.path)?.meta.rename_from?.pageId ?? entry.pageId) !== entry.pageId, moveOf, retired);
+  const plain = claims.size || renamedFrom.size || holdByPath.size ? await pagesOnlyFromFile(engine, sourceId, [...deletions.values()].flatMap(entry => entry.pageId == null ? [] : [{ id: entry.pageId, sourcePath: entry.sourcePath }])) : new Set<number>();
+  if (!company && (renamedFrom.size || holdByPath.size)) holdRenamesOntoOwnPath(selected, entry => deleted.has(entry.pageId!) || (holdByPath.get(entry.path)?.meta.rename_from?.pageId ?? entry.pageId) !== entry.pageId, moveOf, retired, plain);
   for (const [slug, candidates] of claims) {
     const holder = bySlug.get(slug);
     // A legacy Git-root spelling of a source-root origin (#5610) is matched against this sync's deletions by its source-relative form.
@@ -777,7 +779,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     if (losers.length) collisions.push({ slug, kept: kept ?? winner!.sourcePath, skipped: losers.map(entry => entry.sourcePath) });
     if (!winner) continue;
     const { deletion, identityHead, held, rename, owes } = moveOf(winner);
-    if (holder && (holderOrigin === null || deleted.has(holder.id)) && !company && (owes || rename)) {
+    if (holder && (holderOrigin === null || deleted.has(holder.id)) && !company && (owes || rename) && !plain.has((owes ? held! : rename!).pageId)) {
       Object.assign(winner, { pageId: holder.id, revision: holder.knowledge_revision, renameHeld: owes ? held : rename });
       if (deletion) retired.add(deletion);
       continue;
@@ -834,11 +836,12 @@ function pageMovedBy(entry: SyncEntry, at: { discovered: SyncDiscovery; identiti
  * #13388: a deleted page of the file's own path (or one restored while the file was held) has the name a note was renamed to.
  * The file is held and the note's own page stays, as at a stored page without a file or a deleted page of another file (discoverManagedSync's claims, batchEntries).
  */
-function holdRenamesOntoOwnPath(selected: SyncEntry[], taken: (entry: SyncEntry) => boolean, moveOf: (entry: SyncEntry) => ReturnType<typeof pageMovedBy>, retired: Set<SyncEntry>): void {
+function holdRenamesOntoOwnPath(selected: SyncEntry[], taken: (entry: SyncEntry) => boolean, moveOf: (entry: SyncEntry) => ReturnType<typeof pageMovedBy>, retired: Set<SyncEntry>, plain: ReadonlySet<number>): void {
   for (const entry of selected) if (entry.action === 'import' && entry.pageId != null && taken(entry)) {
     const { deletion, held, rename, owes } = moveOf(entry);
-    if (!owes && !rename) continue;
-    entry.renameHeld = owes ? held! : rename;
+    const from = owes ? held! : rename;
+    if (!from || plain.has(from.pageId)) continue;
+    entry.renameHeld = from;
     if (deletion) retired.add(deletion);
   }
 }

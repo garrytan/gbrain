@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { confirmedSyncDelta, confirmRenameIdentities, explicitIdVeto } from '../sync-rename-identity.ts';
 import { buildDetachedWorkingTreeManifest } from '../sync-delta.ts';
 import { commitHistory, type CommitHistory } from '../sync-git.ts';
+import { pagesOnlyFromFile } from '../engine-sql/page-saved-records.ts';
 import type { DowngradedRename, SyncManifest } from '../sync.ts';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -336,11 +337,15 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     for (const gone of paused.values()) leavesAt(gone);
     return paused;
   };
+  // A code file's or an image's page is built from its file alone, and its name is code's to choose: it is only held when something
+  // was saved on the page.
+  const keeps = async (rename: SyncRename) => !(await pagesOnlyFromFile(engine, level.sourceId, [{ id: rename.pageId, sourcePath: rename.sourcePath }])).size;
   const moveOwed = async (entry: ShadowPath, from?: string): Promise<{ renameHeld: SyncRename; drift: 'unknown' } | null> => {
     const held = await matchHeldRename(entry), matched = held ? null : await matchLiveRename(entry, await pausedDeletes());
     if (from !== undefined && matched && matched.gone.path !== from) return null;
-    if (matched) { deleteEntries.delete(matched.gone.path); renamed.add(matched.gone.path); }
     const owed = held?.renameFrom ?? held?.renameHeld ?? matched?.rename;
+    if (owed && !await keeps(owed)) return null;
+    if (matched) { deleteEntries.delete(matched.gone.path); renamed.add(matched.gone.path); }
     return owed ? { renameHeld: owed, drift: 'unknown' } : null;
   };
   for (const [built, entry] of revived) {
@@ -420,9 +425,10 @@ async function batchEntries(engine: BrainEngine, level: ShadowLevel, deletes: Sh
     const waiting = await pausedDeletes();
     const left = (leavingAt.get(entry.state.level ?? '') ?? []).filter(gone => gone.pageId !== null && (deleteEntries.has(gone.path) || waiting.has(gone.path)));
     const gone = left.length === 1 && !renamed.has(left[0]!.path) ? left[0]! : null;
-    if (!gone) continue;
+    const rename = gone && { sourcePath: entryPaths(level, gone.path).sourcePath, slug: gone.slug!, pageId: gone.pageId!, revision: gone.revision! };
+    if (!rename || !await keeps(rename)) continue;
     deleteEntries.delete(gone.path); renamed.add(gone.path);
-    hold(entry, { renameHeld: { sourcePath: entryPaths(level, gone.path).sourcePath, slug: gone.slug!, pageId: gone.pageId!, revision: gone.revision! } }, built);
+    hold(entry, { renameHeld: rename }, built);
   }
   const batch = [...deleteEntries.values(), ...entries.sort((a, b) => a.path.localeCompare(b.path))];
   // The drain freezes the batch's first entry (and reads its blob window) right after: it starts on a turn of its own too.
