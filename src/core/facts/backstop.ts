@@ -138,6 +138,12 @@ export interface FactsBackstopCtx {
   source: FactsBackstopSource;
   /** Execution mode — D8. Default 'queue' (fire-and-forget). */
   mode?: 'queue' | 'inline';
+  /**
+   * #13122: queue mode submits a durable facts-absorb job in every process, not only a one-shot CLI. For work its caller
+   * has already acknowledged (a sync whose bookmark advanced, a connector whose cursor moved): nothing else owes it
+   * again, and the in-process queue loses it when a long-lived process (serve, autopilot) stops mid-call.
+   */
+  durable?: boolean;
   /** Notability filter — D4. Default 'all'; sync uses 'high-only'; the
    * ambient-writeback lane uses 'medium-and-up' in salient mode; page-write
    * jobs carry `facts.page_write_notability_filter` (notability-filter.ts). */
@@ -470,7 +476,9 @@ export async function runFactsBackstop(
     // the in-process queue if durable submission fails (old schema, no
     // minions infra), preserving prior behavior + absorb-log visibility.
     const { isShortLivedCliProcess } = await import('./cli-process-mode.ts');
-    if (isShortLivedCliProcess()) {
+    const shortLived = isShortLivedCliProcess();
+    const { factsJobWillRun, signalFactsJobQueued } = await import('./drain-signal.ts');
+    if (shortLived || (ctx.durable && factsJobWillRun(ctx.engine))) {
       try {
         const { MinionQueue } = await import('../minions/queue.ts');
         const { createHash } = await import('node:crypto');
@@ -482,12 +490,16 @@ export async function runFactsBackstop(
         const resolvedVis = ctx.visibility ?? (await resolveDefaultVisibility(ctx.engine));
         const pageRow = await ctx.engine.readPageSnapshot(parsedPage.slug, { sourceId: ctx.sourceId });
         let liveBodyForHash = parsedPage.compiled_truth;
+        const { computeExtractableContentHash, computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } = await import('./durable-coverage.ts');
+        const { offeredText } = await import('../engine-sql/derived-coverage-state.ts');
+        // Without a snapshot (the page was deleted meanwhile) the job still names its text, so it never extracts what replaces it.
+        let offered = offeredText({ extractableHash: computeExtractableContentHash(parsedPage.compiled_truth) });
         if (pageRow && !pageRow.page.deleted_at) {
-          const { computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } = await import('./durable-coverage.ts');
           const { isSegmentedPage } = await import('../page-body/page-shape.ts');
           const seg = isSegmentedPage(pageRow.page);
           const liveCompiledTruth = seg ? null : pageRow.page.compiled_truth;
           if (liveCompiledTruth !== null) liveBodyForHash = liveCompiledTruth;
+          offered = offeredText(liveCompiledTruth === null ? { bodyGeneration: pageRow.bodyGeneration } : { extractableHash: computeExtractableContentHash(liveCompiledTruth) });
           const marked = await markFactsPending(ctx.engine, {
             pageId: Number(pageRow.page.id),
             revision: pageRow.revision,
@@ -525,13 +537,16 @@ export async function runFactsBackstop(
             sessionId: ctx.sessionId,
             notabilityFilter: ctx.notabilityFilter ?? 'all',
             visibility: resolvedVis,
+            ...(offered ? { offered_text: offered } : {}),
             ...(ctx.model ? { model: ctx.model } : {}),
+            ...(ctx.remote === true ? { remote_write: true } : {}),
           },
           {
             queue: 'default',
             // Content-hash key: re-submits after edits, dedups rapid
             // identical writes (idempotent ON CONFLICT returns existing row).
-            idempotency_key: `facts-absorb:${ctx.sourceId}:${parsedPage.slug}:${contentHash}`,
+            // #13122: the policy is part of it, so an offer under a new policy is not answered with the old job.
+            idempotency_key: ['facts-absorb', ctx.sourceId, parsedPage.slug, contentHash, resolvedVis, ctx.notabilityFilter ?? 'all', ...(ctx.remote === true ? ['remote'] : [])].join(':'),
             // 5 attempts at a 60s exponential base (not the 3×1s default):
             // execution-time chat_unavailable is config drift the operator
             // fixes on a human timescale — 3 attempts in ~seconds would
@@ -542,6 +557,7 @@ export async function runFactsBackstop(
             backoff_delay: 60_000,
           },
         );
+        if (!shortLived) signalFactsJobQueued(ctx.engine);
         return { mode: 'queue', enqueued: true, queueDepth: 0 };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -598,7 +614,9 @@ export async function runFactsBackstop(
     ctx = { ...ctx, model: queueModel, visibility: resolvedVisibility, policyHash: queuePolicyHash };
     const { getFactsQueue } = await import('./queue.ts');
     const queue = getFactsQueue();
-    const enqueued = queue.enqueue(async (signal) => {
+    const { outsideSourceFilesystem } = await import('../minions/source-filesystem.ts');
+    // The extraction outlives the sync that queued it, so it must not inherit that sync's checkout lock.
+    const enqueued = outsideSourceFilesystem(() => queue.enqueue(async (signal) => {
       try {
         await runInProcessQueuedExtractionWithCoverage(ctx.engine, {
           unmanaged: pendingRes.unmanaged,
@@ -618,7 +636,7 @@ export async function runFactsBackstop(
         const { writeFactsAbsorbFailure } = await import('./absorb-log.ts');
         await writeFactsAbsorbFailure(ctx.engine, parsedPage.slug, err, ctx.sourceId);
       }
-    }, ctx.sessionId ?? parsedPage.slug);
+    }, ctx.sessionId ?? parsedPage.slug));
 
     if (enqueued < 0) {
       // -1 means the queue is shutting down OR cap-overflow drop fired.
