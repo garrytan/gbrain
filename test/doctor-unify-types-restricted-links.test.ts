@@ -52,12 +52,13 @@ for (const backend of testBackends()) describe(`${backend}: doctor unify_types_r
     expect(await run()).toMatchObject({ status: 'ok', details: { count: 0 } });
   });
 
-  test('a link is found through the file of its purged page, and its command removes it', async () => {
+  test('a link is found through the file of its purged page, and the documented command removes it', async () => {
     file(EDGE, ['type: atom-partner-link', 'visibility: private', ...ends]);
     await link();
     const check = await run();
     expect(check).toMatchObject({ status: 'warn', details: { count: 1, links: [{ ...LINK, page: EDGE, page_source: 'default', page_state: 'file' }] } });
-    expect(check.fix).toMatchObject({ ask_user: true, argv: ['gbrain', 'unlink', ALICE, ACME, '--link-type', 'partner_of', '--link-source', 'manual', '--source', 'default'] });
+    expect(check.fix).toBeUndefined();
+    expect(JSON.stringify(check)).not.toContain('unlink');
     expect(await links()).toBe(1);
     const { from, to, link_type } = LINK;
     await operationsByName.remove_link!.handler({ engine, remote: false, sourceId: 'default', config: {}, logger: console, dryRun: false } as unknown as OperationContext, { from, to, link_type, link_source: 'manual' });
@@ -109,15 +110,13 @@ for (const backend of testBackends()) describe(`${backend}: doctor unify_types_r
     expect(JSON.stringify(await operationsByName.run_doctor!.handler(ctx, { only: ['unify_types_restricted_links'] }))).not.toMatch(/alice-example|acme-example|partner-example/);
   });
 
-  test('a link that a page also has in its text is counted, but its removal is not suggested', async () => {
+  test('a link that a page also has in its text is counted and marked', async () => {
     file(EDGE, ['type: atom-partner-link', 'visibility: private', ...ends]);
     await link();
-    expect(JSON.stringify((await run()).details)).not.toContain('unlink');
+    expect(await run()).toMatchObject({ details: { links: [{ ...LINK, also_in_page_text: false }] } });
     await engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, link_source, origin_page_id)
       SELECT from_page_id, to_page_id, link_type, link_source, from_page_id FROM links`);
-    const check = await run();
-    expect(check).toMatchObject({ status: 'warn', details: { count: 1, links: [{ ...LINK, also_in_page_text: true }] }, fix_unavailable_reason: 'operator_judgement' });
-    expect(check.fix).toBeUndefined();
+    expect(await run()).toMatchObject({ status: 'warn', details: { count: 1, links: [{ ...LINK, also_in_page_text: true }] } });
   });
 
   test('a file outside the checkout is not read, and what could not be compared makes the result unknown', async () => {
@@ -130,7 +129,7 @@ for (const backend of testBackends()) describe(`${backend}: doctor unify_types_r
     try {
       renameSync(join(home, 'atoms'), join(outside, 'atoms'));
       symlinkSync(join(outside, 'atoms'), join(home, 'atoms'));
-      const unknown = { status: 'warn', details: { count: 0, not_compared: 1, health: 'unknown', exact: false } };
+      const unknown = { status: 'warn', details: { count: 0, files_read: 1, not_compared: 1, health: 'unknown', exact: false } };
       expect(await run()).toMatchObject(unknown);
       rmSync(join(home, 'atoms'));
       file(EDGE, ['type: atom-partner-link', 'visibility: private', ...ends], 'long '.repeat(300_000));

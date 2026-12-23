@@ -242,17 +242,18 @@ with the Markdown files left in the checkout. It only reads. For each link,
 check cannot tell the two apart. It cannot find a link whose page and file are
 both gone. Run it on the brain host: a remote `run_doctor` does not include it.
 
-To remove a link, use its fields from `details.links`, and add the same
-`--brain` you gave doctor, if any:
+To remove a link, first run the command above again, so that you see the link as
+it is now. Then use its fields from `details.links`, and add the same `--brain`
+you gave doctor, if any:
 
 ```bash
 gbrain unlink <from> <to> --link-type <link_type> --link-source manual --source <source_id>
 ```
 
-When `also_in_page_text` is true, a page's own `## Links` section has the same
-link, and this command removes that one too. Edit that page first if you want to
-keep it. To keep the link but show it to fewer people, restrict one of the two
-pages it connects.
+The command also removes dates saved for a link of this type between the two
+pages. When `also_in_page_text` is true, a page's own `## Links` section has the
+same link, and the command removes that one too. To keep a link but show it to
+fewer people, restrict one of the two pages it connects.
 
 ## What's NOT yet supported
 

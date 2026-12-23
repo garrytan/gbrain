@@ -2,7 +2,8 @@
  * `unify_types_restricted_links`: before #13393, `unify-types` also turned relationship pages that not everyone may
  * read into links, and a link has no readers of its own. This check finds those pages again, among the stored pages and
  * among the Markdown files the purge left behind, and counts the saved links that say the same as one of them. A person
- * may have added such a link on purpose, so nothing is removed.
+ * may have added such a link on purpose, and a saved result can be older than the link, so the check removes nothing and
+ * offers no command to run; the guide says how to remove one.
  *
  * It names restricted pages, so a remote caller gets nothing from it. Read-only and bounded: files are read only when a
  * link the migration could have made exists, and only those without a live page, at most RESTRICTED_LINK_FILE_LIMIT.
@@ -10,7 +11,7 @@
  */
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import type { Check } from '../../doctor.ts';
-import { agentFix, checkError } from '../check-fix.ts';
+import { checkError } from '../check-fix.ts';
 import { boundUnknownDetails } from '../bounded-unknown.ts';
 import { connectedEngine, doctorSourceIds, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { checkoutOf } from './slug-path-mismatch.ts';
@@ -138,9 +139,9 @@ export async function checkUnifyTypesRestrictedLinks(ctx: DoctorContext): Promis
       const live = await liveSlugsAmong(raw, id, batch.map(file => file.slug));
       for (const file of batch.filter(({ slug }) => !live.has(slug))) {
         if (late()) { stopped = true; break scan; }
+        filesRead++;
         try {
           const page = await restrictedPageOf(engine, id, checkout.root, file, typeSet);
-          filesRead++;
           if (page) compare(page, 'file');
         } catch (error) {
           rethrowCapabilityRefusal(error);
@@ -150,7 +151,7 @@ export async function checkUnifyTypesRestrictedLinks(ctx: DoctorContext): Promis
     }
   }
 
-  const findings = [...found.values()].sort((a, b) => Number(a.also_in_page_text) - Number(b.also_in_page_text));
+  const findings = [...found.values()];
   const listed = findings.slice(0, LISTED);
   const details = { count: findings.length, files_read: filesRead, not_compared: notCompared, sources_without_checkout: noCheckout, docs: DOCS, ...(listed.length ? { links: listed, listed: listed.length } : {}) };
   const partial = stopped || notCompared > 0;
@@ -160,10 +161,7 @@ export async function checkUnifyTypesRestrictedLinks(ctx: DoctorContext): Promis
     return { name: NAME, status: 'warn', details: { ...details, ...(partial ? { exact: false } : {}) },
       message: `${findings.length}${partial ? ' or more' : ''} saved link(s) say the same as a page that not everyone may read, most likely because unify-types made them from it before gbrain kept such pages. Everyone who may read the two linked pages sees the link. ${unseen}`
         + `For example ${first.source_id}: ${first.from} ${first.link_type} ${first.to}, from ${first.page_source}:${first.page}. details.links lists ${listed.length === findings.length ? 'all of them' : `the first ${listed.length}`}. Keep the ones you added on purpose; ${DOCS} says how to remove the others.`,
-      // `gbrain unlink` also removes the same link written in a page's own text, so it is offered only when there is none.
-      ...(first.also_in_page_text ? { fix_unavailable_reason: 'operator_judgement' as const }
-        : { fix: agentFix(['gbrain', 'unlink', first.from, first.to, '--link-type', first.link_type, '--link-source', 'manual', '--source', first.source_id],
-          'Removes the first link in details.links. The page it came from is not changed. Ask the user first: a person may have added the link on purpose.', NAME, { ask_user: true, docs: DOCS }) }) };
+      fix_unavailable_reason: 'operator_judgement' };
   }
   if (partial) return { name: NAME, status: 'warn', details: { ...details, ...boundUnknownDetails(stopped ? 'files' : 'unreadable') }, fix_unavailable_reason: 'operator_judgement',
     message: `Unknown: ${unseen}It found no link made from a restricted page so far.` };
