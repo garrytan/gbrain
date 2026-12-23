@@ -743,15 +743,10 @@ export function createStagingWorktreeDir(
   env: Record<string, string | undefined> = process.env,
 ): string {
   const { worktreeDir } = resolveHandoffWorktreeDir(sessionId, env);
-  for (let n = 0; ; n++) {
-    const dir = n === 0 ? worktreeDir : worktreeDir + '.epoch-' + Number(toEpoch) + (n === 1 ? '' : '-' + n);
-    try {
-      mkdirSync(dir, { mode: 0o700 });
-      return dir;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-    }
-  }
+  let dir = worktreeDir;
+  for (let n = 1; lstatOrNull(dir); n++) dir = worktreeDir + '.epoch-' + Number(toEpoch) + (n === 1 ? '' : '-' + n);
+  mkdirSync(dir, { mode: 0o700 });
+  return dir;
 }
 
 /** Records a handoff being staged and keeps the activation it would replace, which `releaseStagedHandoff` puts back. */
@@ -779,12 +774,12 @@ export function releaseStagedHandoff(sessionId: string, handoffId: string, env: 
   if (!marker || marker.state !== 'staging' || marker.handoff_id !== handoffId) return false;
   const created = marker.created_worktree === true ? markedWorktreePath(marker, env) : null;
   if (created) {
-    try { rmSync(created, { recursive: true, force: true }); } catch { /* silent-read-ok */ }
+    try { rmSync(created, { recursive: true, force: true }); } catch { /* silent-read-ok: what is left stays beside the next stage's folder */ }
   }
   if (marker.previous) {
     writeWorktreeOwnerMarker(marker.previous, env);
   } else {
-    try { unlinkSync(resolveHandoffWorktreeDir(sessionId, env).ownerMarkerPath); } catch { /* silent-read-ok */ }
+    try { unlinkSync(resolveHandoffWorktreeDir(sessionId, env).ownerMarkerPath); } catch { /* silent-read-ok: already gone */ }
   }
   return true;
 }
