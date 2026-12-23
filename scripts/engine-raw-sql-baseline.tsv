@@ -722,9 +722,10 @@ src/core/owned-folder/destination.ts	execute_raw	1	GST-3022 owned folders, no ty
 src/core/owned-folder/remove.ts	execute_raw	1	GST-3022 owned folders, no typed engine method yet: reads the source row (incarnation, local_path, config) to find its connector cursor
 src/core/owned-folder/status.ts	execute_raw	1	GST-3022 owned folders, no typed engine method yet: reads the owned-folder sources' rows for pages_in
 src/core/owner-holder.ts	execute_raw	3	GST-4658: trusted-local owner-page lookup and unique page_aliases lookup alongside identity/owner.ts; converts when owner-identity/alias reads move behind typed engine methods
+src/core/page-body/fence-refresh.ts	execute_raw	2	#13556: the stored chunks of a page's facts occurrences and the delete of the rows a rebuild replaced; the segmented projection is still raw SQL and converts with it
 src/core/page-body/body-tiling.ts	execute_raw	3
 src/core/page-body/ingest.ts	execute_raw	3
-src/core/page-body/projection.ts	execute_raw	11
+src/core/page-body/projection.ts	execute_raw	12	#13556: a build without a queue row checks that none was queued meanwhile; the segmented projection is still raw SQL and converts with it
 src/core/page-body/read-range.ts	execute_raw	5
 src/core/page-body/rechunk.ts	execute_raw	8
 src/core/page-body/segment-blocks.ts	execute_raw	1
@@ -923,7 +924,7 @@ src/core/persistence/resolve-paths.ts	execute_raw	5
 src/core/persistence/rows-behind.ts	execute_raw	4
 src/core/persistence/schema-admission.ts	execute_raw	3
 src/core/persistence/searchable.ts	execute_raw	2
-src/core/persistence/segmented-apply.ts	execute_raw	9
+src/core/persistence/segmented-apply.ts	execute_raw	11	#13556: whether a write that keeps chunks owes the page a rebuild, and the page key that rebuild is queued under; the segmented apply is still raw SQL and converts with it
 src/core/persistence/segmented-mirror-gate.ts	execute_raw	1
 src/core/persistence/semantic-pages.ts	execute_raw	2
 src/core/persistence/skill-activation.ts	execute_raw	12

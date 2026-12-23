@@ -218,7 +218,7 @@ async function buildClaimedProjection(engine: BrainEngine, ref: { sourceId: stri
     if (!await renewClaim(tx, ref, claim)) { claimLost = true; return false; }
     await sealSegmentedPage(tx, pageId, current.timeline_lead ?? '');
     // A page whose rebuild was due keeps its other occurrences' chunks, and so the chunker version they were made at.
-    if (rebuildDue(page) && page.chunker_version !== null) await tx.executeRaw('UPDATE pages SET chunker_version=$2 WHERE id=$1', [pageId, page.chunker_version]);
+    if (rebuildDue(page) && page.chunker_version !== null) await tx.setProjectionChunkerVersion(ref.sourceId, ref.slug, page.chunker_version);
     return true;
   });
   return claimLost ? { chunks, retired, sealed: false, claimLost: true } : { chunks, retired, sealed };
