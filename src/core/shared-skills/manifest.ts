@@ -140,11 +140,12 @@ export function skillContentDigest(files: ReadonlyArray<Pick<SharedSkillFile, 'p
   const closure = files.map(f => ({ file_class: f.file_class, path: f.path, sha256: f.sha256 })).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   return `sha256:${sha256(JSON.stringify(closure))}`;
 }
-const DEPENDENCY_FIELDS = ['qualified_id', 'source_incarnation', 'revision', 'content_digest', 'required'];
+const DEPENDENCY_PIN_FIELDS = ['qualified_id', 'source_incarnation', 'revision', 'content_digest'];
+const DEPENDENCY_FIELDS = [...DEPENDENCY_PIN_FIELDS, 'required'];
 const DEPENDENCY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-/** Pinned skill dependencies from the frontmatter `depends_on` list. A list of plain names pins nothing and is not read as one. */
+/** Pinned skill dependencies from the frontmatter `depends_on` list. A list in which no entry carries a pin field pins nothing and is not read as one. */
 function skillDependencies(name: string, value: unknown): SkillDependencyRef[] {
-  if (!Array.isArray(value) || !value.some(item => item && typeof item === 'object')) return [];
+  if (!Array.isArray(value) || !value.some(item => item && typeof item === 'object' && DEPENDENCY_PIN_FIELDS.some(key => key in item))) return [];
   const refs = value.map((item): SkillDependencyRef | null => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
     const ref = item as Record<string, unknown>;

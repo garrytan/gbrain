@@ -397,9 +397,8 @@ async function detail(active: OperationContext, params: SharedSkillSelector) {
       { fix: catalogFix(selected.source_id) });
   }
   if (params.expected_content_digest !== undefined && params.expected_content_digest !== skillContentDigest(files)) {
-    const history = await sharedSkillPolicyHistory(active.engine, selected.source_id, selected.source_incarnation, snapshot.enabled);
-    throw history.some(earlier => skillContentDigest(approvedFiles(row.files, earlier, snapshot.principal)) === params.expected_content_digest)
-      ? policyChanged() : revisionMismatch('The pinned content digest does not match this revision.');
+    // One answer for every wrong digest, decided without the caller's guess, so it says nothing about a file they cannot see.
+    throw files.length < row.files.length ? policyChanged() : revisionMismatch('The pinned content digest does not match this revision.');
   }
   const depends_on = await authorizeDependencies(active, snapshot, row.metadata.depends_on ?? []);
   const visible = new Set(files.map(f => f.path));

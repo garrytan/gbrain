@@ -353,6 +353,43 @@ function suite(databaseUrl?: string) {
     denied(await b.call('reader', 'get_skill', pin(s, { source_incarnation: other })), 'invalid_params', 'invalid_params');
   });
 
+  it('a wrong digest gets one answer, whether or not it describes a file this connection cannot see', async b => {
+    const s = skill('canary-checksum-badge'); const path = s.files[1]!.path;
+    await setPolicy(b.engine, 'source_alpha', p => ({ ...p, classes: ['prose'] }));
+    const [stored] = await b.engine.executeRaw<{ metadata: unknown; files: StoredSkillFile[] }>('SELECT metadata,files FROM shared_skill_revisions WHERE revision=$1::uuid', [s.revision]);
+    const text = Buffer.from('synthetic hidden text\n');
+    const files = stored!.files.map(f => f.path === path ? { ...f, content: text.toString('base64'), size: text.length, sha256: sha256(text) } : f);
+    const revision = randomUUID();
+    await publish(b.engine, s, revision, stored!.metadata, files);
+    for (const who of ['reader', 'role_worker_a'] as const) {
+      const seen = await b.call(who, 'get_skill', pin(s, { revision }));
+      expect(seen.body).toMatchObject({ assets_manifest: [], delivery: 'prose_only' });
+      const guess = (hidden: string) => b.call(who, 'get_skill', pin(s, { revision, expected_content_digest: skillContentDigest(files.map(f => f.path === path ? { ...f, sha256: hidden } : f)) }));
+      await guess('0'.repeat(64)); // A session's first refused call also carries a one-time notice about its grant.
+      const right = await guess(sha256(text)); const wrong = await guess('f'.repeat(64));
+      denied(right, 'skill_policy_changed');
+      expect(right.text).toBe(wrong.text);
+    }
+  });
+
+  it('a request still running after its client was narrowed to skills_read cannot read as the owner', async b => {
+    const s = skill('owner-only-secret-procedure', 'source_private'); const { id, auth } = b.clients.role_worker_a;
+    await b.engine.executeRaw("INSERT INTO access_members(id,display_name) VALUES('owner-example','Owner')");
+    await b.engine.setConfig('access.owner_member', 'owner-example');
+    await b.engine.executeRaw("UPDATE oauth_clients SET member_id='owner-example',federated_read='{source_alpha,source_beta,source_private}' WHERE client_id=$1", [id]);
+    await setPolicy(b.engine, 'source_private', p => ({ ...p, enabled: true, classes: ['prose'], audiences: ['readers'] }));
+    const [stored] = await b.engine.executeRaw<{ metadata: Record<string, unknown>; files: StoredSkillFile[] }>('SELECT metadata,files FROM shared_skill_revisions WHERE revision=$1::uuid', [s.revision]);
+    await publish(b.engine, s, randomUUID(), { ...stored!.metadata, private: false, audience: ['readers'], file_policy: [{ file_class: 'prose', audience: ['readers'] }] }, stored!.files.map(f => ({ ...f, audience: ['readers'] })));
+    const listed = async (scopes: string[]) => (await b.call('role_worker_a', 'list_skills', { schema_version: 2, limit: 100 }, { auth: { ...auth, allowedSources: ['source_alpha', 'source_beta', 'source_private'], scopes } })).body.skills.map((row: { source_id: string }) => row.source_id);
+    for (const scopes of [['skills_read'], ['read', 'skills_read']]) {
+      const sources = await listed(scopes);
+      expect(sources).toContain('source_alpha');
+      expect(sources).not.toContain('source_private');
+    }
+    await b.engine.executeRaw("UPDATE oauth_clients SET scope='read' WHERE client_id=$1", [id]);
+    expect(await listed(['read'])).toContain('source_private');
+  });
+
   it('V6: a digest the server does not hold is refused before any content', async b => {
     const s = skill('canary-checksum-badge'); const wrong = '0'.repeat(64);
     const refused = await b.call('role_worker_a', 'get_skill', pin(s, { expected_content_digest: `sha256:${wrong}` }));
@@ -493,6 +530,7 @@ test('frontmatter pins skill dependencies; plain names pin nothing and a malform
   const yaml = (digest: string) => `  - qualified_id: "${parent.qualified_id}"\n    source_incarnation: ${parent.source_incarnation}\n    revision: ${parent.revision}\n    content_digest: ${digest}`;
   expect(metadata(yaml(parent.content_digest))).toMatchObject({ when_to_use: 'Use in tests.', depends_on: [parent] });
   expect(metadata('  - beta').depends_on).toBeUndefined();
+  expect(metadata('  - name: beta\n    optional: true').depends_on).toBeUndefined();
   expect(() => metadata(yaml('latest'))).toThrow('Invalid skill dependency');
 });
 

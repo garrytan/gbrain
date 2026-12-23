@@ -196,7 +196,7 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
   }
   await assertSkillsOnlyAccess(ctx, liveScopes);
   const liveSlugFence = await ctx.engine.readWriterSlugFence(auth.principal);
-  liveSources = (await filterOwnerOnlySkillSources(ctx, liveSources, callerMemberId, liveSlugFence != null)) ?? liveSources;
+  liveSources = (await filterOwnerOnlySkillSources({ ...ctx, auth: { ...auth, scopes: liveScopes } }, liveSources, callerMemberId, liveSlugFence != null)) ?? liveSources;
   const scope = sourceScopeOpts(ctx);
   const allowed = intersect(scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : []), liveSources);
   return { ...ctx, sourceId: allowed[0] ?? '__denied__', auth: { ...auth, allowedSources: allowed, scopes: liveScopes, allowedOperations: liveOperations, grantRevision } };
