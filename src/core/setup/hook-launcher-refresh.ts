@@ -78,7 +78,7 @@ async function refreshSetup(log: (line: string) => void): Promise<void> {
         const homeEnv = claudeHookEntries(paths.settingsPath).filter((e) => owned.has(hookEntryHash(e) ?? '')).map((e) => parseClaudeHookCommand(e.command as string)?.env.GBRAIN_HOME).find((h) => h !== undefined)
           ?? (receipt.mcp_plugin ? undefined : claudeMcpHome(paths.configPath, receipt.name, receipt.project_dir, [receipt.entry_hash, receipt.pending_entry_hash]));
         const recorded: ClaudeSetupPlan = { name: receipt.name, scope: receipt.scope, ...(receipt.project_dir ? { projectDir: receipt.project_dir } : {}), launcher: receipt.launcher, brainHome: receipt.gbrain_home, ...(homeEnv ? { gbrainHomeEnv: homeEnv } : {}),
-          sourceId: receipt.source_id, surface: receipt.surface, advertise: receipt.advertise ?? null, events: Object.keys({ ...receipt.hooks.owned, ...receipt.hooks.pending }) as ClaudeHookEvent[] };
+          sourceId: receipt.source_id, ...(receipt.brain_id ? { brainId: receipt.brain_id } : {}), surface: receipt.surface, advertise: receipt.advertise ?? null, events: Object.keys({ ...receipt.hooks.owned, ...receipt.hooks.pending }) as ClaudeHookEvent[] };
         // GST-363: the rewrite carries the entry's own --stdio-member forward and never adds one.
         const carried = receipt.mcp_plugin ? undefined : inspectClaudeSetup(recorded).mcp.stdioMember;
         const plan: ClaudeSetupPlan = carried ? { ...recorded, stdioMember: carried } : recorded;
