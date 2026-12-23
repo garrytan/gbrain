@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { SAVING_FACTS_PROMPT } from '../src/core/saving-facts.ts';
 
 const ROOT = join(import.meta.dir, '..');
-const COPIES = ['skills/conventions/saving-facts.md', 'templates/bootstrap/AGENTS.md.template'];
+const COPIES = ['skills/conventions/saving-facts.md', 'templates/bootstrap/AGENTS.md.template', 'templates/bootstrap/template-repo/AGENTS.md'];
 const REGION = /(<!-- BEGIN GENERATED saving-facts[^>]*-->\n)[\s\S]*?(<!-- END GENERATED saving-facts -->)/;
 
 const check = process.argv.includes('--check');
