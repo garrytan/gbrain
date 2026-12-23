@@ -243,7 +243,7 @@ function withStorage(): { m: Machine; storage: string; held: (key: string) => Pr
     const names: string[] = [];
     for (const name of existsSync(storage) ? readdirSync(storage, { recursive: true, encoding: 'utf8' }).filter(item => item.endsWith('.age')) : []) {
       const plan = (await machine().run(['restore', join(storage, name), '--recovery-key-stdin'], piped(key))).json;
-      names.push(...JSON.stringify(plan).match(/saved-keys/g) ?? []);
+      names.push(...JSON.stringify([plan.new, plan.existing]).match(/saved-keys/g) ?? []);
     }
     return names;
   };
@@ -260,6 +260,25 @@ test('a new key in the store is backed up to the storage that is set up, also af
   expect(encrypted(m)).toBe(true);
   expect(JSON.parse((await creds(m, 'encrypt', '--json')).out)).toEqual({ ok: true, status: 'already_encrypted', key_backup: 'failed' });
   rmSync(storage);
+  await withEnv(m.env, () => vault(m).put(exa));
+  expect((await held(key)).length).toBeGreaterThan(0);
+  expect(existsSync(`${file(m)}.unbacked`)).toBe(false);
+});
+
+test('a backup that went through without the key does not count', async () => {
+  const { m, storage, held } = withStorage();
+  const key = await confirmed(m);
+  rmSync(storage, { recursive: true, force: true });
+  writeFileSync(storage, 'not a folder');
+  await withEnv(m.env, () => vault(m).put(exa));
+  rmSync(storage);
+  const copy = readdirSync(m.creds, { recursive: true, encoding: 'utf8' }).map(name => join(m.creds, name)).find(path => path.includes('saved-keys') && statSync(path).isFile())!;
+  const bytes = readFileSync(copy);
+  rmSync(copy);
+  await withEnv(m.env, () => vault(m).put(exa));
+  expect(await held(key)).toEqual([]);
+  expect(existsSync(`${file(m)}.unbacked`)).toBe(true);
+  writeFileSync(copy, bytes, { mode: 0o600 });
   await withEnv(m.env, () => vault(m).put(exa));
   expect((await held(key)).length).toBeGreaterThan(0);
   expect(existsSync(`${file(m)}.unbacked`)).toBe(false);

@@ -140,16 +140,20 @@ export async function backUpStoredKey(vaultPath: string, target?: () => Promise<
   try {
     const { custodyDirs, readState } = await custody();
     const dirs = custodyDirs(dirname(vaultPath)), state = readState(dirs);
-    const version = state.credentials.find(entry => entry.id === SAVED_KEYS_ID)?.current.version_id;
-    if (!version) return null;
-    const held = (kind: 'uploaded' | 'exported') => state.receipts.some(receipt => receipt.state === kind && receipt.recovery_id === state.recovery.recovery_id && version in receipt.versions);
+    if (!state.credentials.some(entry => entry.id === SAVED_KEYS_ID)) return null;
+    const covers = (now: typeof state, receipt: (typeof state)['receipts'][number]) => {
+      const version = now.credentials.find(entry => entry.id === SAVED_KEYS_ID)?.current.version_id;
+      return version !== undefined && receipt.recovery_id === now.recovery.recovery_id && version in receipt.versions;
+    };
+    const held = (kind: 'uploaded' | 'exported') => state.receipts.some(receipt => receipt.state === kind && covers(state, receipt));
     if (held('uploaded')) return done('held');
     // The settings are the ones of this process's own gbrain folder. The storage in them isn't for another folder's keys.
     const own = target !== undefined || realpathSync(dirname(vaultPath)) === realpathSync(gbrainPath());
     const to = state.auto_backup && own ? await (target ?? (await import('../custody/places.ts')).configuredTarget)() : null;
     if (!to) return held('exported') ? done('held') : 'no_storage';
-    await (await import('../custody/bundle.ts')).backupStore(dirs, { target: to }, 0);
-    return done('uploaded');
+    // A backup can succeed and still lack a version it couldn't read, or go where the storage doesn't list it.
+    const made = await (await import('../custody/bundle.ts')).backupStore(dirs, { target: to }, 0), after = readState(dirs);
+    return made.discoverable && after.receipts.some(receipt => receipt.bundle_id === made.bundle_id && covers(after, receipt)) ? done('uploaded') : 'failed';
   } catch { return 'failed'; } // silent-read-ok: the caller says so
 }
 
