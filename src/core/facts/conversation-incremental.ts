@@ -219,6 +219,14 @@ function adoptEarlierRow(row: SegmentDerivationRow, contextHash: Uint8Array): Se
   return { ...row, contextHash, state: 'partial', output: { ...(row.output as object), windows: windows.filter(w => !w.failed), retries: [] } };
 }
 
+/** The page's stored rows, those an earlier facts model wrote as the current one's. `force` leaves them as they are: the operator asks for the new model's reading. */
+async function readPriorRows(engine: BrainEngine, pageId: number, model: string, contextOf: (model: string) => Uint8Array, force: boolean): Promise<SegmentDerivationRow[]> {
+  const rows = await engine.readSegmentDerivations(pageId, { kind: KIND });
+  if (force) return rows;
+  const earlier = contextsOfEarlierModels(model, rows, await loadPricingOverrides(engine), m => [contextOf(m)]);
+  return rows.map(row => earlier.has(hex(row.contextHash)) ? adoptEarlierRow(row, contextOf(model)) : row);
+}
+
 /** True when a prior noise record must reopen because scrubber mode or rules version changed. */
 function isStaleNoiseRecord(w: WindowRecord, scrubberMode: 'on' | 'off' | 'shadow'): boolean {
   if (w.noise_skipped) return scrubberMode !== 'on' || w.noise_scrubber_v !== AGENT_NOISE_SCRUBBER_RULES_VERSION;
@@ -331,10 +339,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
   const { body, occurrences } = await readConversationOccurrences(engine, page.id);
   const live = occurrences.map(o => ({ occurrenceId: o.row.occurrenceId, sha256: o.row.sha256, contextHash }));
   const liveIds = live.map(segment => segment.occurrenceId);
-  const storedRows = await engine.readSegmentDerivations(page.id, { kind: KIND });
-  // A --force run after a model change is the operator asking for the new model's reading of the page.
-  const earlier = opts.retryFailed ? new Map<string, Uint8Array>() : contextsOfEarlierModels(model, storedRows, await loadPricingOverrides(engine), m => [contextOf(m)]);
-  const prior = storedRows.map(row => earlier.has(hex(row.contextHash)) ? adoptEarlierRow(row, contextHash) : row);
+  const prior = await readPriorRows(engine, page.id, model, contextOf, opts.retryFailed === true);
   const plan = planSegmentDerivations(KIND, CONVERSATION_FACTS_DERIVATION_VERSION, live, prior);
   const priorRow = new Map(prior.map(row => [row.occurrenceId, row]));
   const current = new Set(plan.current.map(row => row.occurrenceId));
