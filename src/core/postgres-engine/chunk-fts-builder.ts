@@ -1233,6 +1233,17 @@ async function ensureChunkFtsIndexAndPublish(
   });
 }
 
+/** Whether a bounded build would stop at `index_requires_repair`: too many chunks for an index build inside a time budget. */
+// engine-sql-ok: Postgres-only size probe before a bounded chunk_fts build
+export async function chunkFtsBuildNeedsRepair(engine: BrainEngine): Promise<boolean> {
+  const [probe] = await engine.executeRaw<{ exceeds: boolean }>(
+    // chunk-visibility-ok: bounded existence probe at inline index threshold; no chunk rows returned
+    `SELECT EXISTS (SELECT 1 FROM content_chunks WHERE search_vector IS NOT NULL OFFSET $1::int LIMIT 1) AS exceeds`,
+    [CHUNK_FTS_INLINE_THRESHOLD],
+  );
+  return probe?.exceeds === true;
+}
+
 /**
  * Build, resume, or reconcile the Postgres `chunk_fts` projection and its
  * single composite partial `idx_chunk_fts_l8b` index online.

@@ -64,6 +64,10 @@ export const UPKEEP_BACKOFF_MS = 7 * 24 * 60 * 60 * 1000;
 export const UPKEEP_PARK_AFTER_SLICES = 30;
 /** One runner embeds at a time, so two serves finishing a round together never both spend the day's cap. */
 export const MAINTENANCE_EMBED_LOCK_ID = 'gbrain-maintenance-embed';
+/** Facts one embed step adds per source. The daily dollar cap still bounds the spend. */
+export const UPKEEP_FACTS_PER_SOURCE = 1_000;
+/** Longest time one maintenance run spends advancing the keyword projection. */
+const CHUNK_FTS_STEP_BUDGET_MS = 30_000;
 /** An autopilot whose global pass is younger than this owns upkeep. */
 export const AUTOPILOT_OWNS_WITHIN_MS = 48 * 60 * 60 * 1000;
 
@@ -321,13 +325,16 @@ function backedOff(failures: UpkeepFailure[], step: string, scope: string, now: 
   return !!entry && entry.count >= UPKEEP_BACKOFF_FAILURES && now.getTime() - Date.parse(entry.last_at) < UPKEEP_BACKOFF_MS;
 }
 
+/** `facts` leaves pages alone: autopilot's own embed phase already covers them. */
+type EmbedStepScope = 'all' | 'facts';
+
 /** One embed step at a time per brain (auto-refreshed lease), so overlapping or >60m runs cannot share the daily cap. */
-async function runEmbedStep(engine: BrainEngine, now: Date, signal: AbortSignal | undefined): Promise<{ step: UpkeepStep; embed: { spent_today_usd: number; cap_usd: number } }> {
+async function runEmbedStep(engine: BrainEngine, now: Date, signal: AbortSignal | undefined, scope: EmbedStepScope = 'all'): Promise<{ step: UpkeepStep; embed: { spent_today_usd: number; cap_usd: number } }> {
   try {
     return await withRefreshingLock(engine, MAINTENANCE_EMBED_LOCK_ID, async (lockSignal) => {
       const merged = anyAbortSignal(signal ? [lockSignal, signal] : [lockSignal]);
       try {
-        return await embedWithinDailyCap(engine, now, merged.signal, lockSignal);
+        return await embedWithinDailyCap(engine, now, merged.signal, lockSignal, scope);
       } finally {
         merged.dispose();
       }
@@ -346,7 +353,7 @@ async function runEmbedStep(engine: BrainEngine, now: Date, signal: AbortSignal 
 }
 
 /** Reserves each provider call's worst-case cost in the daily ledger before dispatch and settles it to actual spend afterwards, so a crash mid-step never bypasses the daily cap or locks out the rest of the UTC day. */
-async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: AbortSignal | undefined, lockSignal?: AbortSignal): Promise<{ step: UpkeepStep; embed: { spent_today_usd: number; cap_usd: number } }> {
+async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: AbortSignal | undefined, lockSignal: AbortSignal, scope: EmbedStepScope): Promise<{ step: UpkeepStep; embed: { spent_today_usd: number; cap_usd: number } }> {
   const cap = await readEmbedDailyCapUsd(engine);
   const spentBefore = await readEmbedSpentToday(engine, now);
   const embed = (spent: number) => ({ spent_today_usd: Math.round(spent * 1e6) / 1e6, cap_usd: cap });
@@ -425,8 +432,10 @@ async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: Abort
         },
       };
     }, async () => {
-      const result = await costCap.metered(() => runEmbedCore(engine, { stale: true, quiet: true, signal: combined.signal }));
-      if (result.failures > 0 && !result.lock_skipped) status = 'warn';
+      if (scope === 'all') {
+        const result = await costCap.metered(() => runEmbedCore(engine, { stale: true, quiet: true, signal: combined.signal }));
+        if (result.failures > 0 && !result.lock_skipped) status = 'warn';
+      }
       spent = Math.max(costCap.spent(), settled);
       if (!costCap.hit() && !guardCapHit && !combined.signal.aborted) {
         for (const source of await engine.listAllSources()) {
@@ -434,7 +443,7 @@ async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: Abort
           if (left <= 0 || guardCapHit || combined.signal.aborted) break;
           const hitBefore = guardCapHit;
           try {
-            const facts = await embedStaleFacts(engine, { sourceId: source.id, yes: true, maxCostUsd: left, signal: combined.signal });
+            const facts = await embedStaleFacts(engine, { sourceId: source.id, yes: true, maxFacts: UPKEEP_FACTS_PER_SOURCE, maxCostUsd: left, signal: combined.signal });
             spent += facts.cost_usd;
             if (facts.failures > 0 && !(guardCapHit && !hitBefore)) status = 'warn';
           } catch (error) {
@@ -464,6 +473,47 @@ async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: Abort
   }
   const reason = costCap.hit() || guardCapHit ? 'daily_cap_reached' : undefined;
   return { step: { name: 'embed', scope: 'global', status, ...(code ? { code } : {}), ...(reason ? { reason } : {}) }, embed: embed(total) };
+}
+
+/** Advances an unfinished Postgres keyword projection, or null when there is nothing to do. */
+async function chunkFtsStep(engine: BrainEngine, remainingMs: number, signal: AbortSignal | undefined, opts: { skipLarge?: boolean } = {}): Promise<UpkeepStep | null> {
+  const { isPostgresChunkFtsEngine, CHUNK_FTS_STATE_KEY } = await import('../search/chunk-fts-config.ts');
+  if (!isPostgresChunkFtsEngine(engine)) return null;
+  const base = { name: 'chunk_fts', scope: 'global' };
+  try {
+    const state = await engine.getConfig(CHUNK_FTS_STATE_KEY);
+    if (state !== 'pending' && state !== 'building' && state !== 'indexing') return null;
+    if (remainingMs < 1_000) return { ...base, status: 'skipped', reason: 'budget_exhausted' };
+    const { buildChunkFtsProjection, chunkFtsBuildNeedsRepair } = await import('../postgres-engine/chunk-fts-builder.ts');
+    if (opts.skipLarge && await chunkFtsBuildNeedsRepair(engine)) return { ...base, status: 'skipped', reason: 'index_requires_repair' };
+    const res = await buildChunkFtsProjection(engine, { budgetMs: Math.min(CHUNK_FTS_STEP_BUDGET_MS, remainingMs), signal });
+    return { ...base, status: res.status === 'ready' ? 'ok' : 'skipped', ...(res.reason ? { reason: res.reason } : {}) };
+  } catch (error) {
+    return { ...base, status: 'warn', code: (error as { code?: string } | null)?.code ?? 'chunk_fts_build_failed' };
+  }
+}
+
+/**
+ * The search upkeep a brain-wide autopilot pass owes the brain. Free upkeep stands aside while autopilot owns the
+ * brain, and no cycle phase embeds saved facts or fills the keyword projection, so autopilot's pass runs both here.
+ * A brain too large for a bounded index build is left untouched for `gbrain repair chunk-fts --apply`.
+ */
+export async function runAutopilotSearchUpkeep(engine: BrainEngine, opts: { signal?: AbortSignal; deadlineMs?: number; embedding?: boolean } = {}): Promise<UpkeepStep[]> {
+  if (!await upkeepEnabled(engine)) return [];
+  const remaining = () => opts.deadlineMs === undefined ? Infinity : opts.deadlineMs - Date.now();
+  const steps: UpkeepStep[] = [];
+  const keyword = await chunkFtsStep(engine, remaining(), opts.signal, { skipLarge: true });
+  if (keyword) steps.push(keyword);
+  if (!(opts.embedding ?? isAvailable('embedding')) || opts.signal?.aborted) return steps;
+  if (remaining() < 1_000) return [...steps, { name: 'embed_facts', scope: 'global', status: 'skipped', reason: 'budget_exhausted' }];
+  const budget = anyAbortSignal([...(opts.signal ? [opts.signal] : []), ...(opts.deadlineMs === undefined ? [] : [AbortSignal.timeout(remaining())])]);
+  try {
+    const { step } = await runEmbedStep(engine, new Date(), budget.signal, 'facts');
+    steps.push({ ...step, name: 'embed_facts' });
+  } finally {
+    budget.dispose();
+  }
+  return steps;
 }
 
 /**
@@ -663,24 +713,8 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
     }
     if (finished && engine.kind === 'pglite' && !opts.signal?.aborted) steps.push(await checkpointStep(engine));
     if (finished && !opts.signal?.aborted) {
-      const { isPostgresChunkFtsEngine } = await import('../search/chunk-fts-config.ts');
-      if (isPostgresChunkFtsEngine(engine)) {
-        try {
-          const cfState = await engine.getConfig('search.chunk_fts_state');
-          if (cfState === 'pending' || cfState === 'building' || cfState === 'indexing') {
-            const remaining = Number.isFinite(deadline) ? Math.max(0, deadline - Date.now()) : 30_000;
-            if (remaining < 1_000) {
-              steps.push({ name: 'chunk_fts', scope: 'global', status: 'skipped', reason: 'budget_exhausted' });
-            } else {
-              const { buildChunkFtsProjection } = await import('../postgres-engine/chunk-fts-builder.ts');
-              const res = await buildChunkFtsProjection(engine, { budgetMs: Math.min(30_000, remaining), signal: opts.signal });
-              steps.push({ name: 'chunk_fts', scope: 'global', status: res.status === 'ready' ? 'ok' : 'skipped', ...(res.reason ? { reason: res.reason } : {}) });
-            }
-          }
-        } catch (error) {
-          steps.push({ name: 'chunk_fts', scope: 'global', status: 'warn', code: (error as { code?: string } | null)?.code ?? 'chunk_fts_build_failed' });
-        }
-      }
+      const step = await chunkFtsStep(engine, Number.isFinite(deadline) ? Math.max(0, deadline - Date.now()) : CHUNK_FTS_STEP_BUDGET_MS, opts.signal);
+      if (step) steps.push(step);
     }
     const { isPostgresEngineKind } = await import('../vector-index.ts');
     if (finished && isPostgresEngineKind(engine.kind) && !opts.signal?.aborted) {

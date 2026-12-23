@@ -592,6 +592,11 @@ pages exist, the arm could not rank them in time.
 **Say to your agent:** *"Check whether keyword search is hitting its time
 limit"* — the agent runs `gbrain doctor` and reads the `keyword_plan` check.
 
+If `keyword_plan` says `chunk_fts` is not built, keyword search still reads the
+larger `content_chunks` table. Upkeep and autopilot don't build it on a brain
+with more than 25,000 chunks. Preview it with `gbrain repair chunk-fts`, then run
+`gbrain repair chunk-fts --apply` on the brain host after the user agrees.
+
 `gbrain doctor` reports `keyword_plan` (Postgres only):
 
 - `ok`: the brain's commonest keyword term (from the planner's statistics for
