@@ -193,7 +193,8 @@ for (const backend of backends) describe(`[${backend}] sources_remove on a sourc
     try {
       const { body } = await call(false);
       expect(body).toMatchObject({ code: 'confirmation_required' });
-      expect(body.message).toContain("1 contact facts on people's pages (retired, not erased)");
+      expect(body.message).toContain("1 contact facts on people's pages");
+      expect(body.fix.user_message).toBe(`Removing source '${SOURCE}' permanently deletes no saved data from the brain. It also retires 1 contact facts on people's pages, which are not erased. Do you want to go ahead?`);
       const [fact] = await engine().executeRaw<{ active: boolean }>('SELECT expired_at IS NULL AS active FROM facts WHERE id = $1', [id]);
       expect([await count('sources'), fact!.active]).toEqual([1, true]);
       const remote = (await call(true)).body;

@@ -104,9 +104,9 @@ export class SourceOpError extends Error {
   }
 }
 
-/** #13493: the source holds data (`holds` counts it) and the caller did not confirm its removal; nothing was changed. */
+/** #13493: the source holds data (`holds` counts it; its removal erases `erases` and retires `retires`) and the caller did not confirm its removal; nothing was changed. */
 export class SourceRemovalUnconfirmedError extends SourceOpError {
-  constructor(id: string, public holds: string) {
+  constructor(id: string, public holds: string, public erases: string, public retires: string | null) {
     super('confirmation_required', `Refusing to remove source "${id}" with ${holds} without --confirm-destructive or --yes.`);
   }
 }
@@ -1026,10 +1026,10 @@ async function countRemoval(engine: BrainEngine, id: string): Promise<{ pages: n
  * What the removal takes out besides the source row's own data: files in its folder in the brain repository, and contact
  * facts on people's pages. Those pages can lie outside a remote caller's sources, so it learns that there are facts, not how many.
  */
-async function countRemovalElsewhere(engine: BrainEngine, id: string, opts: { keepStorage?: boolean; remote?: boolean }): Promise<string | null> {
+async function countRemovalElsewhere(engine: BrainEngine, id: string, opts: { keepStorage?: boolean; remote?: boolean }): Promise<{ files: string | null; retires: string | null }> {
   const files = opts.keepStorage ? 0 : await (await import('./owned-folder/remove.ts')).countOwnedFiles(engine, id);
   const facts = await countContactFacts(engine, id);
-  return [files && `${files} files in its folder`, facts && `${opts.remote === false ? `${facts} ` : ''}contact facts on people's pages (retired, not erased)`].filter(Boolean).join(', ') || null;
+  return { files: files ? `${files} files in its folder` : null, retires: facts ? `${opts.remote === false ? `${facts} ` : ''}contact facts on people's pages` : null };
 }
 
 /** Contact facts an apple-contacts source wrote on people's pages: its removal expires those rows and strikes their lines, it doesn't delete them. */
@@ -1116,9 +1116,9 @@ export async function removeSource(
   }
 
   const confirmed = opts.confirmDestructive === true || opts.yes === true;
-  const refuseUnconfirmed = (...parts: Array<string | null>) => {
-    const all = parts.filter(Boolean).join(', ');
-    if (all) throw new SourceRemovalUnconfirmedError(opts.id, all);
+  const refuseUnconfirmed = (holds: string | null, { files, retires }: { files: string | null; retires: string | null }) => {
+    const erases = [holds, files].filter(Boolean).join(', '), all = [erases, retires].filter(Boolean).join(', ');
+    if (all) throw new SourceRemovalUnconfirmedError(opts.id, all, erases || 'no saved data', retires);
   };
   if (!confirmed) refuseUnconfirmed(holds, await countRemovalElsewhere(engine, opts.id, opts));
 

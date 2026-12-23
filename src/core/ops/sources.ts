@@ -328,7 +328,7 @@ const sources_remove: Operation = {
         { fix: { mcp: { tool: 'sources_remove', arguments: { id, confirm_destructive: true, ...(keep ? { keep_storage: true } : {}) } }, argv: ['gbrain', 'sources', 'remove', ...sourceIdArg(id), '--confirm-destructive', ...keepFlag],
           preview_argv: ['gbrain', 'sources', 'remove', ...sourceIdArg(id), '--dry-run', ...keepFlag], consent: ['destructive'], actor: 'agent', requires_exclusive: false,
           why: `Deletes source '${id}' and everything saved in it from the brain; it cannot be undone.`,
-          user_message: `Removing source '${id}' permanently deletes ${err.holds} from the brain. Do you want to go ahead?`,
+          user_message: `Removing source '${id}' permanently deletes ${err.erases} from the brain.${err.retires ? ` It also retires ${err.retires}, which are not erased.` : ''} Do you want to go ahead?`,
           verify: { mcp: { tool: 'sources_list', arguments: {} }, argv: ['gbrain', 'sources', 'list', '--json'] } } });
     });
   },
