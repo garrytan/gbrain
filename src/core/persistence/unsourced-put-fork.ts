@@ -146,10 +146,11 @@ function unsourcedAmbiguousSourceRefusal(slug: string, holders: string[], target
  * would otherwise publish it: the copy is open unless the mark is sent along. A page counts as private by its own mark, a
  * privacy alias or its lineage, or because it lives in a private source (access/private-source.ts). Judged with the
  * caller's own reads (get_page's grant, visibility and rederive rules); a page it can't read changes nothing, and an open
- * page in another source doesn't stop a put. Null when nothing is in the way.
+ * page in another source doesn't stop a put. As get_page does, it follows the old name of a renamed page, and answers with
+ * the page's own slug. A deleted page in `target` doesn't count as the page there. Null when nothing is in the way.
  */
-async function privateForkSource(ctx: OperationContext, target: string, slug: string, targetHasRow: boolean | undefined): Promise<string | null> {
-  if (targetHasRow ?? Boolean(await ctx.engine.readPageSnapshot(slug, { sourceId: target, includeDeleted: true }))) return null;
+async function privateForkSource(ctx: OperationContext, target: string, slug: string, targetHasPage: boolean | undefined): Promise<{ source: string; slug: string } | null> {
+  if (targetHasPage ?? Boolean(await ctx.engine.readPageSnapshot(slug, { sourceId: target }))) return null;
   const reader = await resolveAdvisoryReadContext(ctx, currentCallerAccess());
   if (!reader) return null;
   return withCallerAccess(reader.readAccess, async () => {
@@ -157,9 +158,9 @@ async function privateForkSource(ctx: OperationContext, target: string, slug: st
     for (const source of await ctx.engine.listAllSources()) {
       if (source.id === target) continue;
       try { federatedSearchScope(reader.readCtx, source.id); } catch { continue; } // outside the caller's grant
-      const page = (await ctx.engine.readPageSnapshot(slug, { sourceId: source.id, excludePrivate }))?.page;
+      const page = (await ctx.engine.readPageSnapshot(slug, { sourceId: source.id, excludePrivate, resolveAlias: true }))?.page;
       if (!page || (excludePrivate && isPrivatePageForCaller(page)) || await isPageHiddenByRederive(ctx.engine, page)) continue;
-      if (privateSourceOwner(parseSourceConfig(source.config)) !== null || await privacyClassOf(ctx.engine, source.id, page) !== null) return source.id;
+      if (privateSourceOwner(parseSourceConfig(source.config)) !== null || await privacyClassOf(ctx.engine, source.id, page) !== null) return { source: source.id, slug: page.slug };
     }
     return null;
   });
@@ -212,7 +213,7 @@ export async function stdioWriterAllowedSourceIds(engine: BrainEngine): Promise<
  * Refuses an unsourced put that would fork a page living in exactly one other source (local), or a private page the
  * caller can read there (remote, `privateForkSource`).
  * `admitted` comes from the durable write path, after the write authority and the replay check, with whether the
- * target already has a row; without it (a dry run, which has no admission) a slug-restricted writer is left alone.
+ * target already has a row (for a remote caller: a live page); without it (a dry run, which has no admission) a slug-restricted writer is left alone.
  */
 export async function assertUnsourcedPutKeepsSource(ctx: OperationContext, target: string, p: Record<string, unknown>,
   admitted?: { targetHasRow?: boolean; uploadCommit?: true; operation?: UnsourcedWriteOp }): Promise<void> {
@@ -221,7 +222,7 @@ export async function assertUnsourcedPutKeepsSource(ctx: OperationContext, targe
     const creates = admitted?.operation === undefined || admitted.operation === 'put_page' || admitted.operation === 'capture';
     if (!creates || admitted?.uploadCommit || !isUnsourcedPut(ctx, p) || typeof p.slug !== 'string') return;
     const slug = normalizeSlug(p.slug), holder = await privateForkSource(ctx, target, slug, admitted?.targetHasRow);
-    if (holder) throw privateForkRefusal(slug, holder, target);
+    if (holder) throw privateForkRefusal(holder.slug, holder.source, target);
     return;
   }
   if (!isUnsourcedLocalPut(ctx, p, admitted?.uploadCommit === true) || typeof p.slug !== 'string') return;

@@ -34,7 +34,15 @@ function parseArgs(args: string[]): { sourceId: string; owner: string | null; dr
   return { sourceId, owner: off ? null : to!, dryRun };
 }
 
-async function setPrivate(engine: BrainEngine, opts: ReturnType<typeof parseArgs>): Promise<SetPrivateResult> {
+/** Decides and writes with every source row locked, so no other command federates this source or names a second one for the same person meanwhile. */
+function setPrivate(engine: BrainEngine, opts: ReturnType<typeof parseArgs>): Promise<SetPrivateResult> {
+  return engine.transaction(async tx => {
+    await tx.executeRaw('SELECT id FROM sources ORDER BY id FOR UPDATE');
+    return setPrivateLocked(tx, opts);
+  });
+}
+
+async function setPrivateLocked(engine: BrainEngine, opts: ReturnType<typeof parseArgs>): Promise<SetPrivateResult> {
   const { sourceId, owner } = opts;
   const sources = await engine.listAllSources({ includeArchived: true });
   const source = sources.find(row => row.id === sourceId);
