@@ -473,6 +473,11 @@ describe('the purge mirror a Rust restore reads', () => {
     expect(read.state === 'ok' && read.lines.map(l => `${l.kind}:${l.request}`)).toEqual(['intent:r1', 'committed:r1', 'intent:r2']);
   });
 
+  test('a purge the owner withdrew is not there to check', () => {
+    const read = readMirrorForRestore(mirror([intent('r1'), committed('r1'), intent('r2'), committed('r2'), JSON.stringify({ kind: 'withdrawn', request: 'r1' })]));
+    expect(read.state === 'ok' && read.lines.map(l => `${l.kind}:${l.request}`)).toEqual(['intent:r2', 'committed:r2']);
+  });
+
   test('an absent mirror is "no purges" under a root that has a config, and "unavailable" when the root is gone', () => {
     const root = join(home, `root-${++count}`);
     mkdirSync(join(root, '.gbrain'), { recursive: true });

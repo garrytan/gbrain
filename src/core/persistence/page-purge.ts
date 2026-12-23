@@ -57,7 +57,7 @@ import { derivedRowsFrom, hideDerivedRows } from '../facts/derivation-inputs.ts'
 import { assertDerivedPurgeEffectsFit, assertDerivedPurgeGitConsumers, DERIVED_PURGE_NEEDLE_CAP, listDerivedFactTargetSlugs, mirrorScrubbedDerivedPagesToDisk, queueDerivedPurgeEffects, readDerivedPurgeClaims, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, scrubDerivedPurgeSecondaryStores, type DerivedPageScrubResult } from '../facts/derived-page-purge.ts';
 import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { continueDerivationPurges } from '../page-body/segment-derive.ts';
-import { appendPurgeCommitted } from '../belief/purge-mirror.ts';
+import { appendPurgeCommitted, appendPurgeWithdrawn } from '../belief/purge-mirror.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import { contentHash } from '../utils.ts';
@@ -782,7 +782,8 @@ export async function unpurgePage(ctx: OperationContext, p: Record<string, unkno
   const sourceId = typeof p.source_id === 'string' ? p.source_id : ctx.sourceId ?? 'default';
   const scoped = scope !== undefined;
   const hashes = scope?.contentHashes?.length ? [...scope.contentHashes] : null;
-  return ctx.engine.transaction(async tx => {
+  let requests: string[] = [];
+  const result = await ctx.engine.transaction(async tx => {
     await tx.executeRaw('SELECT id FROM sources WHERE id=$1 FOR UPDATE', [sourceId]);
     const cleared = await tx.executeRaw<{ request_id: string | null; by_request: boolean }>(
       `DELETE FROM page_purges WHERE source_id=$1 AND slug=$2
@@ -793,13 +794,15 @@ export async function unpurgePage(ctx: OperationContext, p: Record<string, unkno
         ($4::uuid IS NOT NULL AND (request_id=$4::uuid OR request_id IN (SELECT id FROM persistence_requests WHERE source_id=$1 AND request_id=$4::uuid))) AS by_request`,
       [sourceId, slug, scoped, scope?.requestId ?? null, hashes],
     );
-    const requests = [...new Set(cleared.filter(r => !scoped || r.by_request).map(r => r.request_id).filter((id): id is string => !!id))];
+    requests = [...new Set(cleared.filter(r => !scoped || r.by_request).map(r => r.request_id).filter((id): id is string => !!id))];
     const facts = requests.length ? (await tx.executeRaw('DELETE FROM fact_purges WHERE source_id=$1 AND request_id=ANY($2::uuid[]) RETURNING 1', [sourceId, requests])).length : 0;
     const takes = requests.length ? (await tx.executeRaw('DELETE FROM take_purges WHERE source_id=$1 AND request_id=ANY($2::uuid[]) RETURNING 1', [sourceId, requests])).length : 0;
     const rederive = requests.length ? (await tx.executeRaw("DELETE FROM needs_rederive WHERE source_id=$1 AND derived_table='facts' AND request_id=ANY($2::uuid[]) RETURNING 1", [sourceId, requests])).length : 0;
     return { slug, source_id: sourceId, cleared: cleared.length, fact_tombstones_cleared: facts, take_tombstones_cleared: takes, rederive_marks_cleared: rederive,
       next: cleared.length ? `The next import of ${slug} with its old content is accepted (gbrain sync --source ${sourceId} --no-pull). Nothing was restored.` : `No purge tombstone is recorded for ${slug} in source ${sourceId}.` };
   });
+  const unrecorded = requests.filter(request => !appendPurgeWithdrawn(request));
+  return unrecorded.length ? { ...result, next: `${result.next} The purge record could not be updated, so a restore from a backup made before the purge deletes the page again. Make a new backup.` } : result;
 }
 
 /**

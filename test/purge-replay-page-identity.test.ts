@@ -2,7 +2,7 @@
  * A replayed purge removes the page or fact that was purged, found by its identity. Another one that holds the same text
  * stays, and the replay does not call itself complete: on a PGLite restore, and on a Postgres replay from the purge record or
  * the pre-restore database. A Postgres replay from a record put back from an older copy also applies the purges that only the
- * original database knows.
+ * original database knows. A purge the owner withdrew with `gbrain pages unpurge` is not applied again.
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -112,6 +112,22 @@ const CASES: Case[] = [
     before: async b => { await b.put('companies/acme-example', withFacts([CLAIM])); },
     after: async b => { await b.put('companies/widget-example', withFacts([CLAIM, OTHER])); await purgeFact(b, CLAIM, 'companies/widget-example'); },
     pages: ['companies/acme-example'], facts: [`companies/acme-example: ${CLAIM}`], undecided: true },
+  { name: 'a purge was withdrawn: the page stays',
+    before: async b => { await b.put('notes/original', NOTES); await b.put('notes/other', RENEWED); },
+    after: async b => {
+      await purgePage(b, 'notes/original');
+      await opOf('unpurge_page').handler(b.ctx, { slug: 'notes/original', source_id: b.sourceId });
+      await b.put('notes/original', NOTES);
+      await purgePage(b, 'notes/other');
+    }, pages: ['notes/original'], facts: [`notes/original: ${CLAIM}`] },
+  { name: 'a withdrawn purge was made again: the page goes',
+    before: async b => { await b.put('notes/original', NOTES); },
+    after: async b => {
+      await purgePage(b, 'notes/original');
+      await opOf('unpurge_page').handler(b.ctx, { slug: 'notes/original', source_id: b.sourceId });
+      await b.put('notes/original', NOTES);
+      await purgePage(b, 'notes/original');
+    }, pages: [], facts: [] },
 ];
 
 async function restored(home: string, root: string): Promise<{ pages: string[]; facts: string[] }> {

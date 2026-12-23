@@ -129,8 +129,8 @@ export async function ownerConfirmsRecord(mirror: string, owner: RecordOwner = {
   return ownerSays(owner, 'no later purge', `The record of purges at ${mirror} ${last ? `ends with a purge of ${last}` : 'names no purge'}, and nothing beside it says whether later ones are missing. What such a purge removed would come back. Do you know that no later purge was made in the original brain?`);
 }
 
-/** The purges the pre-restore database at `url` holds, or null when that is the restored database itself. */
-async function readOriginalDatabase(engine: BrainEngine, url: string): Promise<PurgeMirrorLine[] | null> {
+/** The purges the pre-restore database at `url` holds, null when that is the restored database itself, or why it could not be read. */
+async function readOriginalDatabase(engine: BrainEngine, url: string): Promise<PurgeMirrorLine[] | null | { unreadable: unknown }> {
   const targetUrl = (engine as { connectedDatabaseUrl?: string }).connectedDatabaseUrl;
   if (targetUrl && sameNormalizedPgUrl(targetUrl, url)) return null;
   const targetIdentity = await readPgDatabaseIdentity(engine);
@@ -141,6 +141,7 @@ async function readOriginalDatabase(engine: BrainEngine, url: string): Promise<P
     const sourceIdentity = await readPgDatabaseIdentity(pre);
     if (targetIdentity && sourceIdentity && isSamePgDatabase(targetIdentity, sourceIdentity)) return null;
     return await purgeLinesFromDatabase(pre);
+  } catch (unreadable) { return { unreadable };
   } finally { await pre.disconnect().catch(() => undefined); }
 }
 
@@ -148,7 +149,8 @@ async function readOriginalDatabase(engine: BrainEngine, url: string): Promise<P
 async function originalPurges(engine: BrainEngine, mirror: string): Promise<PurgeMirrorLine[] | 'unreadable' | undefined> {
   const state = readFileConfigState(join(dirname(mirror), 'config.json')), url = state.kind === 'present' && state.config.engine === 'postgres' ? state.config.database_url : undefined;
   if (engine.kind !== 'postgres' || typeof url !== 'string' || !url.trim()) return undefined;
-  try { return await readOriginalDatabase(engine, url) ?? undefined; } catch { return 'unreadable'; } // silent-read-ok: the replay says that it was not compared
+  const read = await readOriginalDatabase(engine, url);
+  return Array.isArray(read) ? read : read ? 'unreadable' : undefined;
 }
 
 export interface ReplayPurgesReport extends PurgeReplayResult { applied: boolean; archived_at: string; from: 'purge_mirror' | 'database'; apply_argv?: string[]; notes?: string[] }
@@ -178,15 +180,13 @@ export async function replayPurgesCli(engine: BrainEngine, args: string[], owner
   } else {
     const url = process.env[urlEnv!];
     if (!url || !url.trim()) throw opError('invalid_params', `Environment variable ${urlEnv} is not set.`, `Set ${urlEnv} to the pre-restore database URL, then run the command again.`);
-    let read;
-    try { read = await readOriginalDatabase(engine, url); } catch (err) {
-      throw opError(
-        'database_error',
-        `Could not read pre-restore Postgres database from ${urlEnv} (${redactUrl(url)}): ${redactAuxiliaryDetail(err)}`,
-        `Verify that ${urlEnv} holds a reachable pre-restore Postgres database URL with the brain schema, or pass --purge-mirror <absolute path> instead.`,
-      );
-    }
+    const read = await readOriginalDatabase(engine, url);
     if (!read) throw sameDatabaseError(urlEnv!, url);
+    if (!Array.isArray(read)) throw opError(
+      'database_error',
+      `Could not read pre-restore Postgres database from ${urlEnv} (${redactUrl(url)}): ${redactAuxiliaryDetail(read.unreadable)}`,
+      `Verify that ${urlEnv} holds a reachable pre-restore Postgres database URL with the brain schema, or pass --purge-mirror <absolute path> instead.`,
+    );
     lines = read;
   }
   const apply = args.includes('--apply');
