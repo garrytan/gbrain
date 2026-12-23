@@ -385,16 +385,57 @@ test.each([
   expect(await onTarget(linksAndEntries)).toEqual(await linksAndEntries(source));
 }, 240_000);
 
-test('a fact confirmed only on the target stops the retry and stays confirmed', async () => {
+const setTrust = (engine: PGLiteEngine, tier: string) => engine.transaction(async (tx) => {
+  await tx.executeRaw("SELECT set_config('gbrain.write_trust_promotion', 'user_confirmed', true)");
+  await tx.executeRaw('UPDATE facts SET trust_tier = $1', [tier]);
+});
+const levels = async (engine: PGLiteEngine) => (await trustOfFacts(engine)).map((fact) => fact.trust_tier);
+test.each([
+  ['confirmed', 'agent_written', 'user_confirmed', async () => {}],
+  ['trusted less', 'user_confirmed', 'agent_written', async () => {}],
+  ['confirmed, on a brain from before trust levels,', 'unknown', 'user_confirmed', async () => { for (const change of ['DISABLE TRIGGER USER', 'DROP COLUMN trust_tier CASCADE']) await source.executeRaw(`ALTER TABLE facts ${change}`); }],
+] as Array<[string, string, string, () => Promise<unknown>]>)('a fact %s only on the target stops the retry and stays that way', async (_what, before, after, age) => {
   await seedLinks();
+  await setTrust(source, before);
+  await age();
   await interruptedAt('notes/stops-here');
-  await onTarget((target) => target.transaction(async (tx) => {
-    await tx.executeRaw("SELECT set_config('gbrain.write_trust_promotion', 'user_confirmed', true)");
-    await tx.executeRaw("UPDATE facts SET trust_tier = 'user_confirmed'");
-  }));
+  expect(await onTarget(levels)).toEqual([before]);
+  await onTarget((target) => setTrust(target, after));
   await expect(migrate()).rejects.toThrow('facts table has 1 row');
-  expect((await onTarget(trustOfFacts)).map((fact) => fact.trust_tier)).toEqual(['user_confirmed']);
+  expect(await onTarget(levels)).toEqual([after]);
 }, 180_000);
+
+test.each([['more', 'agent_written', 'user_confirmed'], ['less', 'user_confirmed', 'external_untrusted']])('a fact trusted %s on this brain since an interrupted run arrives as it is now', async (_how, before, after) => {
+  await seedLinks();
+  await setTrust(source, before);
+  await interruptedAt('notes/stops-here');
+  await setTrust(source, after);
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await onTarget(levels)).toEqual([after]);
+}, 180_000);
+
+test('a setting or old page name changed on the target stays when this brain removed its own', async () => {
+  for (const slug of ['notes/kept', 'notes/stops-here']) await source.putPage(slug, note());
+  await source.setConfig('mcp.publish_skills', 'true');
+  await source.setConfig('facts.default_visibility', 'world');
+  await source.executeRaw("INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ('default', 'notes/old', 'notes/kept')");
+  await interruptedAt('notes/stops-here');
+  await onTarget(async (target) => {
+    await target.setConfig('mcp.publish_skills', 'false');
+    await target.executeRaw("UPDATE slug_aliases SET canonical_slug = 'notes/stops-here'");
+  });
+  for (const key of ['mcp.publish_skills', 'facts.default_visibility']) await source.unsetConfig(key);
+  await source.executeRaw('DELETE FROM slug_aliases');
+  await interruptedAt('notes/stops-here');
+  expect(await onTarget((target) => target.getConfig('facts.default_visibility'))).toBeNull();
+  await onTarget((target) => target.setConfig('facts.default_visibility', 'world'));
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  await onTarget(async (target) => {
+    expect(await target.getConfig('mcp.publish_skills')).toBe('false');
+    expect(await target.getConfig('facts.default_visibility')).toBe('world');
+    expect(await target.executeRaw('SELECT canonical_slug FROM slug_aliases')).toEqual([{ canonical_slug: 'notes/stops-here' }]);
+  });
+}, 240_000);
 
 /** A first run that gets everything across and then stops, because a page changed on the source at the very end. */
 async function interruptedAtSwitch(): Promise<void> {

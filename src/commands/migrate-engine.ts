@@ -38,7 +38,7 @@ import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive, makeManifestKey } from './migrate-needs-rederive.ts';
 import { announceLeftBehind, assertReadRulesCanMove, copyDeletedAt, copySlugHistory, deletedPageRefs } from './migrate-access.ts';
-import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, copyTakesAndSwitch, emptyRefilledTables, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
+import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, copyTakesAndSwitch, emptyRefilledTables, factTrust, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
 import { addedLinkedRows, copyMigrationConfig, dropRemovedAliases, linkedRows, MIGRATE_CONFIG_ENGINE_LOCAL_KEYS, type CopiedRecord } from './migrate-resume.ts';
 import {
   copyMigrationFiles,
@@ -1037,7 +1037,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   try { targetEngine = await createEngine(targetConfig); await targetEngine.connect(targetConfig); }
   catch (error) { resumeAutopilot(); throw error; }
   let manifest: MigrateManifest | null = null;
-  let nonEmptyMessage: string | null = null, copiedSettings: string[] | undefined;
+  let nonEmptyMessage: string | null = null, copiedSettings: CopiedRecord['settings'];
   try {
     if (opts.targetEngine === 'postgres' && !opts.targetUrl) await (await import('../core/foreign-database-guard.ts')).assertNotForeignDatabase(targetEngine, { source: getDbUrlSource() });
     await assertMigrationSeesEveryRow(targetEngine, { side: 'target', ...migration });
@@ -1065,7 +1065,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     const targetStats = await targetEngine.getStats();
     if (opts.force) {
       console.log('--force: wiping target brain...');
-      copiedSettings = manifest?.config_keys;
+      copiedSettings = manifest?.settings;
       clearManifest(); // A wipe that fails must not leave a manifest calling the wiped pages copied.
       await targetEngine.transaction(async tx => {
         await tx.executeRaw('DELETE FROM pages');
@@ -1100,7 +1100,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   // back-compat resume.
   const completedSet = new Set(manifest?.completed_slugs || []);
   if (!manifest) {
-    manifest = { ...newManifest(opts.targetEngine, targetId, await purgeCount(sourceEngine)), config_keys: copiedSettings };
+    manifest = { ...newManifest(opts.targetEngine, targetId, await purgeCount(sourceEngine)), settings: copiedSettings };
   }
   // Persist immediately, before any page copy runs. Otherwise a run where
   // EVERY page fails after its putPage lands (but before completed_slugs
@@ -1209,16 +1209,17 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       progress.tick(1);
     }
     rowCounts.timeline_entries += await copyMigrationEventTimeline(sourceEngine, targetEngine, failedKeys);
-    manifest.linked_rows = await linkedRows(targetEngine, makeManifestKey);
-    saveManifest(manifest);
+    saveManifest(Object.assign(manifest, { linked_rows: await linkedRows(targetEngine, makeManifestKey) }));
     progress.finish();
 
     // Copy facts (#4350): hot memory has no markdown mirror for
     // conversation facts, so skipping this table loses them permanently.
-    const facts = await emptyRefilledTables(sourceEngine, targetEngine);
+    const facts = await emptyRefilledTables(sourceEngine, targetEngine, manifest.fact_trust);
+    saveManifest(Object.assign(manifest, { fact_trust: undefined })); // a run that dies halfway through the facts leaves no record
     console.log('Copying facts...');
     progress.start('migrate.copy_facts');
     factsResult = await copyMigrationFacts(sourceEngine, targetEngine, () => progress.tick(1), true);
+    saveManifest(Object.assign(manifest, { fact_trust: await factTrust(targetEngine) }));
     openLoopsResult = await copyMigrationSimpleTable(sourceEngine, targetEngine, 'open_loops', () => progress.tick(1), true);
     loopSuppressionsResult = await copyMigrationSimpleTable(sourceEngine, targetEngine, 'loop_suppressions', () => progress.tick(1), true);
     await copyMigrationNeedsRederive(sourceEngine, targetEngine, 'others');
@@ -1251,7 +1252,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // as part of copy-all. The file-plane config (`~/.gbrain/config.json`)
     // is untouched by this — the newConfig flip below preserves it.
     console.log('Copying config rows...');
-    configResult = await copyMigrationConfig(sourceEngine, targetEngine, manifest.config_keys, keys => { manifest!.config_keys = keys; saveManifest(manifest!); });
+    configResult = await copyMigrationConfig(sourceEngine, targetEngine, manifest.settings, settings => { manifest!.settings = settings; saveManifest(manifest!); });
 
     // Update local config. v0.37 fix wave: preserve existing file-plane
     // embedding/expansion/chat config across the engine migration; only

@@ -6,7 +6,7 @@ import { classifyItemFailure } from '../core/item-failure.ts';
 import type { ProgressReporter } from '../core/progress.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withTrustBackfill, withTrustPromotion } from '../core/persistence/context.ts';
-import { trustRankSql } from '../core/trust/tier.ts';
+import { TRUST_TIER_RANK, trustRankSql } from '../core/trust/tier.ts';
 import { migrationReadPolicy, pageReadGuardSql, tableColumns, tableHasRows } from './migrate-files.ts';
 import { assertReadRulesCanMove, copyOwnerOnlyRows, refuse } from './migrate-access.ts';
 import { copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
@@ -164,12 +164,21 @@ const REFILLED: ReadonlyArray<{ table: string; same: readonly string[] }> = [
 ];
 
 /**
+ * `factTrust` of the target after the earlier run copied its facts says whether anyone changed a level there since. Without it, only
+ * a level above this brain's shows that: a copy by an older gbrain has them all as `unknown`.
+ */
+const TRUST = `GREATEST(${trustRankSql('trust_tier')}, 1)`;
+export async function factTrust(engine: BrainEngine): Promise<string> {
+  return (await engine.executeRaw<{ levels: string }>(`SELECT count(*) || ' ' || COALESCE(md5(string_agg(id || ' ' || ${TRUST}, ',' ORDER BY id)), '') AS levels FROM facts`))[0]!.levels;
+}
+
+/**
  * Empties those tables, so the copy can fill them again. Throws, and deletes nothing, when one has a row this brain
- * doesn't, because that may be the only copy, or a fact that was made private, withdrawn or trusted more there only. Nobody else writes to them between that check and the delete, and the copy
+ * doesn't, because that may be the only copy, or a fact that was made private, withdrawn or given another trust level there only. Nobody else writes to them between that check and the delete, and the copy
  * itself deletes nothing: a row added later stays, and if its id is one the copy needs, the refused row stops the switch.
  * Returns the state of the source's facts, so the switch can tell whether they changed since: the next run copies them all again.
  */
-export async function emptyRefilledTables(source: BrainEngine, target: BrainEngine): Promise<string | undefined> {
+export async function emptyRefilledTables(source: BrainEngine, target: BrainEngine, trustLeft?: string): Promise<string | undefined> {
   await target.transaction(async tx => {
     await readCommitted(tx);
     await tx.executeRaw(`LOCK TABLE ${REFILLED.map(t => t.table).join(', ')} IN SHARE ROW EXCLUSIVE MODE`);
@@ -178,12 +187,16 @@ export async function emptyRefilledTables(source: BrainEngine, target: BrainEngi
       const has = new Set(await tableColumns(source, table));
       const row = `md5(jsonb_build_array(${same.filter(c => has.has(c)).join(', ')})::text)`;
       const hidden = table === 'facts' && has.has('visibility') ? `(visibility = 'private')::int + 2 * (expired_at IS NOT NULL)::int` : '0';
-      const trust = table === 'facts' && has.has('trust_tier') ? `GREATEST(${trustRankSql('trust_tier')}, 1)` : '1';
-      const rows = async (engine: BrainEngine) => (await engine.executeRaw<{ row: string; hidden: number; trust: number }>(`SELECT ${row} AS row, ${hidden} AS hidden, ${trust} AS trust FROM ${table}`))
+      const rows = async (engine: BrainEngine, trust: string) => (await engine.executeRaw<{ row: string; hidden: number; trust: number }>(`SELECT ${row} AS row, ${hidden} AS hidden, ${trust} AS trust FROM ${table}`))
         .map(r => ({ row: r.row, hidden: Number(r.hidden), trust: Number(r.trust) }));
-      const here = new Map((has.size > 0 ? await rows(source) : []).map(r => [r.row, r]));
-      const own = (await rows(tx)).filter(r => { const from = here.get(r.row); return !from || (r.hidden & ~from.hidden) !== 0 || r.trust > from.trust; }).length;
-      if (own > 0) throw new Error(`The new database's ${table} table has ${own} row${own === 1 ? '' : 's'} that this brain doesn't have, or that ${own === 1 ? 'was' : 'were'} made private, withdrawn or confirmed there. Copying the table again would lose that. `
+      const facts = table === 'facts', trustChanged = !facts ? 'no' : trustLeft === undefined ? 'maybe' : await factTrust(tx) === trustLeft ? 'no' : 'yes';
+      // A source from before trust levels has only facts that arrive as `unknown`.
+      const here = new Map((has.size > 0 ? await rows(source, facts ? has.has('trust_tier') ? TRUST : String(TRUST_TIER_RANK.unknown) : '0') : []).map(r => [r.row, r]));
+      const own = (await rows(tx, facts ? TRUST : '0')).filter(r => {
+        const from = here.get(r.row);
+        return !from || (r.hidden & ~from.hidden) !== 0 || (trustChanged === 'yes' ? r.trust !== from.trust : trustChanged === 'maybe' && r.trust > from.trust);
+      }).length;
+      if (own > 0) throw new Error(`The new database's ${table} table has ${own} row${own === 1 ? '' : 's'} that this brain doesn't have, or that ${own === 1 ? 'was' : 'were'} made private, withdrawn or given another trust level there. Copying the table again would lose that. `
         + 'Nothing there was replaced, and this brain stays in use. Save what you need from the new database, then run the migration with --force, which starts over and discards what is there.');
     }
     for (const { table } of REFILLED) await tx.executeRaw(`DELETE FROM ${table}`);

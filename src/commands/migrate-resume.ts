@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { ACCESS_RESTRICTIONS_KEY, SERVES_DERIVED_KEY, SERVES_SINCE_KEY } from '../core/search/private-visibility.ts';
@@ -13,12 +14,14 @@ export const MIGRATE_CONFIG_ENGINE_LOCAL_KEYS: ReadonlySet<string> = new Set([
   COPY_RUN_KEY,
 ]);
 
-/** What a run brought over by name, or left on the target, so the next one can tell its own copies from what was added there. Kept in the manifest. */
+/** What a run left on the target, so the next one can tell its own copies from what was added or changed there. Kept in the manifest. */
 export interface CopiedRecord {
-  /** Settings copied so far, by a run that `--force` started over from too, because that keeps the target's settings. */
-  config_keys?: string[];
-  /** Old page names copied so far, each as `[source_id, alias_slug]`. */
-  slug_aliases?: Array<[string, string]>;
+  /** Settings copied so far, each with a digest of its value. `--force` carries them over, because it keeps the target's settings. */
+  settings?: Array<[key: string, value: string]>;
+  /** Old page names copied so far. */
+  slug_aliases?: Array<[sourceId: string, alias: string, canonical: string]>;
+  /** The trust level of every fact on the target once the facts were copied, in one digest. */
+  fact_trust?: string;
   /** Per page, a digest of its links and event entries on the target once they were copied. */
   linked_rows?: Record<string, string>;
 }
@@ -32,34 +35,42 @@ const DERIVED_SETTINGS: ReadonlySet<string> = new Set([ACCESS_RESTRICTIONS_KEY, 
  * chunk_strategy — schema metadata recording what the schema was sized
  * with); those still copy, now alongside everything else. The reserved agent-policy
  * rows (an owner approval checks its own digest) copy unchanged too.
- * A setting in `copied` that this brain no longer has is removed from the target. `record` gets the new list before anything is copied.
+ * A setting in `copied` that this brain no longer has is removed from the target, unless its value was changed there. `record` gets the new
+ * list before anything is copied, and again once those are gone.
  */
 export async function copyMigrationConfig(
   source: BrainEngine,
   target: BrainEngine,
-  copied: readonly string[] = [],
-  record: (keys: string[]) => void = () => {},
+  copied: NonNullable<CopiedRecord['settings']> = [],
+  record: (settings: NonNullable<CopiedRecord['settings']>) => void = () => {},
 ): Promise<{ copied: number; skipped: string[] }> {
   const rows = await readMigrationConfigRows(source), here = new Set(rows.map(row => row.key));
   const skipped = rows.map(row => row.key).filter(key => MIGRATE_CONFIG_ENGINE_LOCAL_KEYS.has(key));
   const own = rows.filter(row => !MIGRATE_CONFIG_ENGINE_LOCAL_KEYS.has(row.key));
-  record([...new Set([...copied, ...own.map(row => row.key)])]);
+  const now = own.map((row): [string, string] => [row.key, digest(row.value)]), removed = copied.filter(([key]) => !here.has(key));
+  record([...now, ...removed]);
   await withReservedConfigWrite(async () => {
     for (const row of own) await target.setConfig(row.key, row.value);
-    for (const key of copied) if (!here.has(key) && !DERIVED_SETTINGS.has(key)) await target.unsetConfig(key);
+    if (removed.length === 0) return;
+    const there = new Map((await readMigrationConfigRows(target)).map(row => [row.key, digest(row.value)]));
+    for (const [key, value] of removed) if (there.get(key) === value && !DERIVED_SETTINGS.has(key)) await target.unsetConfig(key);
   });
+  record(now);
   return { copied: own.length, skipped };
 }
 
-/** Takes old page names off the target that an earlier run copied and this brain no longer has. Returns the names it has now, for the next run. */
-export async function dropRemovedAliases(source: BrainEngine, target: BrainEngine, copied: ReadonlyArray<[string, string]> = []): Promise<Array<[string, string]>> {
+const digest = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 32);
+
+/** Takes old page names off the target that an earlier run copied and this brain no longer has, unless they lead elsewhere there now. Returns the names it has now, for the next run. */
+export async function dropRemovedAliases(source: BrainEngine, target: BrainEngine, copied: NonNullable<CopiedRecord['slug_aliases']> = []): Promise<NonNullable<CopiedRecord['slug_aliases']>> {
   if ((await tableColumns(source, 'slug_aliases')).length === 0) return [];
-  const now = (await source.executeRaw<{ source_id: string; alias_slug: string }>('SELECT source_id, alias_slug FROM slug_aliases ORDER BY 1, 2')).map((row): [string, string] => [row.source_id, row.alias_slug]);
-  const here = new Set(now.map(name => JSON.stringify(name)));
-  const removed = copied.filter(name => !here.has(JSON.stringify(name)));
+  const now = (await source.executeRaw<{ source_id: string; alias_slug: string; canonical_slug: string }>('SELECT source_id, alias_slug, canonical_slug FROM slug_aliases ORDER BY 1, 2'))
+    .map((row): [string, string, string] => [row.source_id, row.alias_slug, row.canonical_slug]);
+  const here = new Set(now.map(([sourceId, alias]) => JSON.stringify([sourceId, alias])));
+  const removed = copied.filter(([sourceId, alias]) => !here.has(JSON.stringify([sourceId, alias])));
   if (removed.length > 0) {
     await target.executeRaw(`DELETE FROM slug_aliases a USING jsonb_array_elements($1::text::jsonb) AS r(name)
-      WHERE a.source_id = r.name->>0 AND a.alias_slug = r.name->>1`, [JSON.stringify(removed)]);
+      WHERE a.source_id = r.name->>0 AND a.alias_slug = r.name->>1 AND a.canonical_slug = r.name->>2`, [JSON.stringify(removed)]);
   }
   return now;
 }
