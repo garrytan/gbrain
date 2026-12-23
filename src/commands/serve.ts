@@ -703,7 +703,6 @@ function installFactsDrain(engine: BrainEngine, opts: ServeOptions, deps: StdioL
   if (opts.factsDrain === false || engine.kind !== 'pglite') return null;
   let lastStdinDataAt = 0;
   let listenerAttached = false;
-  if (process.env.GBRAIN_SWEEP !== '0') void import('../core/google/loops-older-mail.ts').then(m => m.startReadingMail(engine)); // #13296: mail from here on is read for promises
   return startFactsDrainScheduler(engine, {
     owner: 'serve',
     env: process.env,

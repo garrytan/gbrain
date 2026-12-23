@@ -15,9 +15,8 @@
  *   gbrain loops mute <sender|thread> <value> [--source <id>] [--dry-run]
  *   gbrain loops unmute <sender|thread> <value> [--source <id>] [--dry-run]
  *   gbrain loops hide <id> | share <id> [--json]
- *   gbrain loops read-older [--source <id>] [--dry-run | --yes] [--max-usd <n>]
  *
- * All paths but read-older dispatch through the trusted-local op layer (handleToolCall,
+ * All paths dispatch through the trusted-local op layer (handleToolCall,
  * remote:false) so CLI and MCP share one behavior. Reads default to the
  * `__all__` brain span (loops live in google sources, not 'default' — an
  * unqualified dispatch would silently scope to 'default' and answer "You are
@@ -50,8 +49,6 @@ export function printUsage(): void {
       '        undo a mute; loops it closed are re-checked on the next sync',
       '  hide  <id>   keep a loop from other readers of this brain; you still see it here',
       '  share <id>   undo hide',
-      '  read-older    [--source <id>] [--dry-run | --yes] [--max-usd <n>]',
-      '        check mail from before automatic checking for promises (paid; shows count and cost, then asks)',
       '',
       'The ranked digest lives at: gbrain waiting',
     ].join('\n') + '\n',
@@ -637,17 +634,6 @@ export async function runLoops(
     const undo = `gbrain loops ${sub === 'hide' ? 'share' : 'hide'} ${id}`;
     if (json) process.stdout.write(JSON.stringify({ ok: true, status: sub === 'hide' ? 'hidden' : 'shared', id, changed, undo_command: undo }, null, 2) + '\n');
     else process.stdout.write(`Loop ${id} is ${sub === 'hide' ? 'hidden from other readers of this brain' : 'shown to every reader of its source'}${changed ? '' : ' already'}. Undo: ${undo}\n`);
-    return;
-  }
-
-  if (sub === 'read-older') {
-    if (thinClient) {
-      refuseThinClientLoops(sub, ['gbrain', 'loops', 'read-older'],
-        `\`gbrain loops read-older\` runs on the brain host (this is a thin client of ${opts?.remoteMcpUrl ?? 'remote'}).`,
-        'Ask the brain host operator to run `gbrain loops read-older` there.',
-        'It spends money with the brain host\'s chat model, so the host\'s owner approves it.', json);
-    }
-    await (await import('./loops-read-older.ts')).readOlderMail(engine!, rest);
     return;
   }
 

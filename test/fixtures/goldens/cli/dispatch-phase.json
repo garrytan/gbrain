@@ -1272,15 +1272,6 @@
         "phase": "post-connect",
         "preConnectRules": [
           {
-            "condition": "command === 'loops' && args[0] === 'read-older' && !hasHelpFlag(args) && await (await import('../commands/loops-read-older.ts')).maybeDelegateReadOlder(tryLoadConfig(), args.slice(1))",
-            "connectsEngine": false,
-            "refusesThinClient": false,
-            "routesThinClient": false,
-            "terminates": true,
-            "thinClientCheck": false,
-            "unconditionalFor": []
-          },
-          {
             "condition": "(command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder' || command === 'profile' || command === 'loops') && isThinClient(tryLoadConfig())",
             "connectsEngine": false,
             "refusesThinClient": false,

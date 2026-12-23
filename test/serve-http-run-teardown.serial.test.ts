@@ -148,8 +148,8 @@ test('#13122: runServeHttp with GBRAIN_SWEEP=0 records that no drain will run a 
   }
 }, 30_000);
 
-// #13296: a call started or left running while a slow capture is waited for is paid for again after the restart, and a facts job loses its page.
-test('runServeHttp stops the facts and mail drain while a capture is still being written, on both ways out', async () => {
+// #13296: a facts job left running while a slow capture is waited for loses its page.
+test('runServeHttp stops the facts drain while a capture is still being written, on both ways out', async () => {
   const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
   let written = () => {};
   const stopped: string[] = [];

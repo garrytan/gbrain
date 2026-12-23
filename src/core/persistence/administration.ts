@@ -195,7 +195,6 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
     keys(params, []);
     return { ...await (await import('../setup/owner-card.ts')).ownerCardPayload(engine) };
   }
-  if (operation === 'loops_older_mail') return (await import('../google/loops-older-mail.ts')).runOlderMailAdministration(engine, params);
   if (operation === 'writer_lock' || operation === 'writer_unlock') {
     keys(params, []);
     return { ...await setWriterAdminLock(engine, operation === 'writer_lock') };

@@ -1,12 +1,11 @@
 /**
- * What `gbrain serve --http` accepts and holds on PGLite gets done while it runs (#13296).
+ * What `gbrain serve --http` accepts on PGLite gets written while it runs (#13296).
  *
- * Value: protects=a capture answered 202 becomes a page, the 51st capture is not refused for good, and older mail can
- * be approved without stopping serve; fails_when=nothing in the process that owns the brain runs `ingest_capture`, or
- * `gbrain loops read-older` cannot reach a brain that serve holds;
+ * Value: protects=a capture answered 202 becomes a page, and the 51st capture is not refused for good;
+ * fails_when=nothing in the process that owns the brain runs `ingest_capture`;
  * why_new=the /ingest suites run the queued job themselves and never start the server;
  * seam=the real CLI: init, serve --http, HTTP requests with a token, MCP reads;
- * no_claim=reading the approved mail, which needs a model (test/loops-drain-pglite.test.ts).
+ * no_claim=the order of captures for one page (test/capture-drain-pglite.test.ts).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
@@ -144,39 +143,5 @@ describe('gbrain serve --http on PGLite', () => {
     expect(status).toBe(202);
     expect(await pageOnce('notes/after-the-queue', 'Room again.')).toContain('Room again.');
     expect(await page('notes/left-0')).toContain('Left over 0.');
-  }, 240_000);
-
-  test('older mail is counted, asked about and approved while serve holds the brain', async () => {
-    expect(JSON.parse(ok('loops', 'read-older', '--json'))).toMatchObject({ ok: true, status: 'nothing_to_read', threads: 0 });
-    await stop();
-    await withBrain(async (engine) => {
-      await engine.setConfig('loops.extraction_enabled', 'false');
-      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('mail', 'mail', '{"kind":"google"}'::jsonb)`);
-      for (const n of [1, 2]) {
-        const slug = `emails/old-${n}`;
-        await engine.putPage(slug, { type: 'email', title: `Old ${n}`, compiled_truth: 'Me: I will send you the deck by Friday.', timeline: '', frontmatter: {} } as never, { sourceId: 'mail' });
-        await new MinionQueue(engine).add('loops_extract', { slug, sourceId: 'mail', newestMs: Date.parse('2026-01-0' + n) }, { idempotency_key: `loops:mail:${slug}` });
-      }
-    });
-    await start();
-
-    const off = cli('loops', 'read-older', '--yes', '--json');
-    expect(off.status).toBe(1);
-    expect(JSON.parse(off.stdout)).toMatchObject({ code: 'loops_extraction_skipped', reason: 'extraction_disabled' });
-    await stop();
-    await withBrain(engine => engine.setConfig('loops.extraction_enabled', 'true'));
-    await start();
-
-    const asked = cli('loops', 'read-older', '--json');
-    expect(asked.status).toBe(3);
-    expect(JSON.parse(asked.stdout)).toMatchObject({ code: 'confirmation_required', effects: ['paid'], est_usd: expect.any(Number) });
-    expect(JSON.parse(asked.stdout).user_message).toMatch(/Check 2 older mail thread\(s\) \(2026-01-01 to 2026-01-02\) for promises\? It costs about \$0\.\d\d/);
-    expect(JSON.parse(ok('loops', 'read-older', '--yes', '--json'))).toMatchObject({ status: 'queued', queued: 2 });
-    expect(JSON.parse(ok('loops', 'read-older', '--json'))).toMatchObject({ status: 'nothing_to_read' });
-    await stop();
-    await withBrain(async (engine) => {
-      const rows = await engine.executeRaw<{ status: string; command: string }>("SELECT status, spend_authorization->>'command' AS command FROM minion_jobs WHERE name = 'loops_extract'");
-      expect(rows).toEqual([{ status: 'waiting', command: 'loops read-older' }, { status: 'waiting', command: 'loops read-older' }]);
-    });
   }, 240_000);
 });

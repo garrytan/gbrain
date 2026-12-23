@@ -1,4 +1,0 @@
----
-kind: default
----
-On a PGLite brain with a chat model key, gbrain serve and the dream cycle now read new mail for promises: one paid chat call per mail thread that changes, at most $2 a day (loops.extraction_max_usd_per_day). Turn it off with gbrain config set loops.extraction_enabled false. These jobs used to be queued and never run. Mail from before the first start with this version is not read by itself; run gbrain loops read-older to see how many threads that is and about what it costs, and it starts only after a yes. Captures sent to /ingest on PGLite now become pages right after they are accepted, and captures accepted earlier that never became pages are written when gbrain serve --http starts; one whose page was changed since is saved next to it as <slug>-capture-<date>-<job>. Postgres brains are unchanged: their job worker already ran both.

@@ -1,8 +1,7 @@
 /**
- * Runs one queued job in the process that owns a single-writer brain, for the owners that stand in for a job worker:
- * the facts drain (src/core/facts/drain.ts), its open-loop pass (src/core/google/loops-drain.ts) and the capture
- * drain (./capture-drain.ts). Claiming, lock renewal, submission authority, shutdown and the retry rules are the
- * worker's; what to run, and what stops a run, is the caller's.
+ * Runs one queued job in the process that owns a single-writer brain, for an owner that stands in for a job worker
+ * (the capture drain, ./capture-drain.ts). Claiming, lock renewal, submission authority, shutdown and the retry rules
+ * are the worker's; what to run is the caller's.
  */
 import { randomUUID } from 'node:crypto';
 import { OwnerShutdown } from '../abort-signals.ts';
@@ -37,7 +36,7 @@ export type InlineJobOutcome =
   | { kind: 'completed'; job: MinionJob; value: unknown }
   /** The owner is shutting down: back in the queue, no attempt counted. */
   | { kind: 'aborted'; job: MinionJob }
-  /** Back in the queue, no attempt counted: the handler deferred it, the provider is refusing calls, or `deferOn` said so. */
+  /** Back in the queue, no attempt counted: the handler deferred it, or the provider is refusing calls. */
   | { kind: 'deferred'; job: MinionJob; error: unknown }
   | { kind: 'lock_lost'; job: MinionJob }
   | { kind: 'failed'; job: MinionJob; dead: boolean; message: string };
@@ -48,8 +47,6 @@ export interface InlineJobOpts {
   handler: (ctx: MinionJobContext, job: MinionJob) => Promise<unknown>;
   /** The owner's shutdown. */
   signal?: AbortSignal;
-  /** A caller-specific deferral, or null when `error` is not one. */
-  deferOn?: (error: unknown) => { note: string; delayMs?: number } | null;
 }
 
 export async function runInlineJob(engine: BrainEngine, queue: MinionQueue, opts: InlineJobOpts): Promise<InlineJobOutcome> {
@@ -101,11 +98,6 @@ export async function runInlineJob(engine: BrainEngine, queue: MinionQueue, opts
   }
   if (thrown instanceof RateLeaseUnavailableError) {
     await queue.deferJob(job.id, lockToken, `deferred (provider_halted): ${thrown.message}`, thrown.retryInMs ?? leaseFullBackoffMs());
-    return { kind: 'deferred', job, error: thrown };
-  }
-  const deferral = opts.deferOn?.(thrown) ?? null;
-  if (deferral !== null) {
-    await queue.deferJob(job.id, lockToken, deferral.note, deferral.delayMs ?? 0);
     return { kind: 'deferred', job, error: thrown };
   }
   if (abort.signal.aborted && String((abort.signal.reason as Error)?.message) === 'lock-lost') return { kind: 'lock_lost', job };

@@ -2404,7 +2404,6 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
   if (command === 'identity' && await (await import('../commands/identity.ts')).maybeDelegateOwnerCard(tryLoadConfig(), args)) return null;
   if (command === 'extract' && args.includes('--stale') && !hasHelpFlag(args) && await (await import('../commands/extract-stale-delegate.ts')).maybeDelegateExtractStale(tryLoadConfig(), args)) return null;
 
-  if (command === 'loops' && args[0] === 'read-older' && !hasHelpFlag(args) && await (await import('../commands/loops-read-older.ts')).maybeDelegateReadOlder(tryLoadConfig(), args.slice(1))) return null;
   if (command === 'embed' && args.includes('--facts')) {
     if (await (await import('../commands/embed-facts-delegate.ts')).maybeDelegateFactEmbed(tryLoadConfig(), args)) return null;
   }

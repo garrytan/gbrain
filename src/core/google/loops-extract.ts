@@ -73,8 +73,6 @@ export const LOOPS_EXTRACT_WINDOW_DAYS = 30;
  */
 const LOOPS_EXTRACT_MAX_TOKENS = 2048;
 const LOOPS_EXTRACT_RETRY_MAX_TOKENS = 8192;
-/** The newest characters of a thread the judge reads. */
-export const LOOPS_EXTRACT_MAX_INPUT_CHARS = 12_000;
 
 export { BULK_CATEGORY_LABELS } from './gmail-categories.ts';
 
@@ -176,7 +174,7 @@ export function loopExtractionEligibility(
   return { eligible: true, reason: 'human_correspondence' };
 }
 
-export async function isLoopsExtractionEnabled(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
+export async function isLoopsExtractionEnabled(engine: BrainEngine): Promise<boolean> {
   try {
     const v = await engine.getConfig('loops.extraction_enabled');
     return v !== 'false' && v !== '0' && v !== 'off';
@@ -187,7 +185,7 @@ export async function isLoopsExtractionEnabled(engine: Pick<BrainEngine, 'getCon
 
 // ── Judge ────────────────────────────────────────────────────────────────────
 
-export const JUDGE_SYSTEM = `You extract OPEN LOOPS from one email thread: commitments and pending decisions.
+const JUDGE_SYSTEM = `You extract OPEN LOOPS from one email thread: commitments and pending decisions.
 
 A commitment is a concrete promise to do something. Direction matters:
 - "owed_by_me": the ACCOUNT OWNER promised something to someone.
@@ -302,8 +300,6 @@ export interface LoopsExtractResult {
   commitments: number;
   decisions: number;
   loop_ids: number[];
-  /** When the newest message in the page the model read arrived. */
-  read_through_ms?: number;
 }
 
 /**
@@ -633,11 +629,11 @@ export async function runLoopsExtract(
   // the tail so the newest evidence is always visible to the judge.
   // Its facts and takes fences stay out (trust/hidden-inputs.ts): others can list the loops of a page they can read.
   const fullBody = stripProtectedFencesForLlmExtraction(page.compiled_truth ?? '');
-  const bodyTruncated = fullBody.length > LOOPS_EXTRACT_MAX_INPUT_CHARS || protectedRegions(page.compiled_truth ?? '', PROTECTED_PAIRS).truncatedAt !== -1;
+  const bodyTruncated = fullBody.length > 12_000 || protectedRegions(page.compiled_truth ?? '', PROTECTED_PAIRS).truncatedAt !== -1;
   const incompleteThread = bodyTruncated || isIncompleteGmailThreadPage(fm, fullBody);
   const snapshotRevision = page.knowledge_revision ?? null;
   const priorLoops = await loadThreadLlmLoops(engine, payload.sourceId, threadId);
-  const rawContent = fullBody.slice(-LOOPS_EXTRACT_MAX_INPUT_CHARS);
+  const rawContent = fullBody.slice(-12_000);
   let content = rawContent;
   for (const p of INJECTION_PATTERNS) content = content.replace(p.rx, p.replacement);
 
@@ -828,12 +824,10 @@ export async function runLoopsExtract(
   rethrowIfAborted(signal, 'loops_extract aborted');
   await writePendingLoopLinks(engine, payload.sourceId, payload.slug, pendingLinks);
 
-  const readThroughMs = typeof fm.date === 'string' ? Date.parse(fm.date) : NaN;
   return {
     status: 'extracted',
     commitments: extraction.commitments.length,
     decisions: extraction.decisions_pending.length,
     loop_ids: loopIds,
-    ...(Number.isFinite(readThroughMs) ? { read_through_ms: readThroughMs } : {}),
   };
 }
