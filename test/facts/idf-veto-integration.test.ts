@@ -145,7 +145,10 @@ for (const backend of testBackends()) {
       // The same text still deduplicates cleanly at cosine 0.96 with zero vetoes; a rewording is kept and counted (#13216).
       await engine.executeRaw('DELETE FROM facts');
       const p1 = await extract('meetings/para-1', 'acme ships on Fridays', unitVec(1, 20, 21));
-      await engine.executeRaw("UPDATE facts SET fact = fact || chr(160)"); // the same text, past the exact-text lookup
+      // The same text with a space at the end, which the exact-text lookup does not strip.
+      await engine.executeRaw('DELETE FROM facts');
+      await engine.insertFact({ fact: 'acme ships on Fridays\u00a0', kind: 'fact', entity_slug: ENTITY, visibility: 'world', source: 'sync:import',
+        embedding: Float32Array.from(unitVec(1, 20, 21)), embedding_model: MODEL }, { source_id: 'default' });
       const p2 = await extract('meetings/para-2', 'acme ships on Fridays', unitVec(0.96, 20, 21));
       const p3 = await extract('meetings/para-3', 'acme releases every Friday', unitVec(0.96, 20, 21));
       expect([p1.inserted, p1.duplicate, p1.dedup_vetoed ?? 0]).toEqual([1, 0, 0]);
@@ -524,7 +527,10 @@ describe('sb2-02 Step 1 managed extraction (facts-prepare + OCC validate)', () =
           expect(second).toMatchObject({ inserted: 1, duplicate: 0, dedup_vetoed: 1 });
 
           const p1 = await runExtract('acme ships on Fridays', unitVec(1, 10, 11));
-          await engine.executeRaw("UPDATE facts SET fact = fact || chr(160) WHERE fact = 'acme ships on Fridays'"); // the same text, past the exact-text lookup
+          // The same text with a space at the end, which the exact-text lookup does not strip.
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+          await engine.executeRaw("UPDATE facts SET fact = fact || chr(160), embedded_text_hash = md5(fact || chr(160)) WHERE fact = 'acme ships on Fridays'");
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
           const p2 = await runExtract('acme ships on Fridays', unitVec(0.96, 10, 11));
           const p3 = await runExtract('acme releases every Friday', unitVec(0.96, 10, 11));
           expect(p1).toMatchObject({ inserted: 1, duplicate: 0 });
