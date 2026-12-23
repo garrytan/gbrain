@@ -22,11 +22,12 @@ import { operationsByName, type OperationContext } from '../src/core/operations.
 import { __setChatTransportForTests, __setGenerateTextTransportForTests, configureGateway, resetGateway, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
 import { registerGuardrailProvider, unregisterGuardrailProvider } from '../src/core/guardrails.ts';
 import { countExtractAtomsBacklog, runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
-import { EXCLUDE_PATTERNS_KEY, exclusionRulesId, isExcludedConversation, loadConversationExclusions, loadSynthesisExclusions } from '../src/core/cycle/conversation-exclusions.ts';
+import { EXCLUDE_PATTERNS_KEY, exclusionRulesId, isExcludedConversation, isExcludedPage, loadConversationExclusions, loadSynthesisExclusions } from '../src/core/cycle/conversation-exclusions.ts';
 import { buildLinkManifest, buildManifestContext } from '../src/core/cycle/link-manifest.ts';
 import { makeSubagentHandler } from '../src/core/minions/handlers/subagent.ts';
 import { buildBrainTools } from '../src/core/minions/tools/brain-allowlist.ts';
 import type { MinionJobContext, SubagentHandlerData } from '../src/core/minions/types.ts';
+import type { Page } from '../src/core/types.ts';
 import { EXTRACT_ATOMS_ROUTE_KEY } from '../src/core/cycle/extract-atoms-batch-route.ts';
 import { atomSendDecision } from '../src/core/cycle/extract-atoms-limits.ts';
 import { runExtractAtomsDrainForSource } from '../src/core/cycle/extract-atoms-drain.ts';
@@ -423,6 +424,8 @@ for (const backend of testBackends()) {
         expect(hidden[2]).toContain('Made-up ordinary');
         const restore = failing(w.engine, EXCLUDE_PATTERNS_KEY);
         try { for (const o of await outputs(true)) expect(o).toStartWith('refused:'); } finally { restore.mockRestore(); }
+        await w.engine.unsetConfig(EXCLUDE_PATTERNS_KEY);
+        expect(leaks(await outputs(true))).toBe(leaks(await outputs(false)));
       });
     }, 180_000);
 
@@ -467,6 +470,10 @@ for (const backend of testBackends()) {
         words.length = 0;
         await runPhaseSynthesize(w.engine, { brainDir: w.root, dryRun: false, sourceId: 'default' });
         expect(words).toContain('child'); // allowed again: the refused conversation is queued again
+
+        await w.engine.unsetConfig(EXCLUDE_PATTERNS_KEY);
+        await child({ ...old, oneshot_slug_suffix: 'abc123', prompt: 'other text' });
+        expect(words[0]).toBe('child'); // without an own list a job an older build queued still runs
       });
     }, 180_000);
 
@@ -688,6 +695,16 @@ describe('#13603 which words are excluded', () => {
     expect(await load({ [EXCLUDE_PATTERNS_KEY]: '[]' })).toEqual([]);
     expect(await load({ [EXCLUDE_PATTERNS_KEY]: '["acmeword","medical","acmeword"]' })).toEqual(['acmeword', 'medical']);
     expect(await load({ [EXCLUDE_PATTERNS_KEY]: 'acmeword, other-word' })).toEqual(['acmeword', 'other-word']);
+  });
+
+  test('without a list no page is held back: not one stored in segments, nor one that changed since it was read', async () => {
+    const stored = { id: 7, slug: 'conversations/a', type: 'conversation', title: 'A talk', compiled_truth: null, timeline: null, body_storage: 'segmented', frontmatter: {}, knowledge_revision: 'new' } as unknown as Page;
+    const item = { kind: 'page', slug: stored.slug, content: 'read before', contentHash: 'x', identity: { pageId: 7, revision: 'old' } } as const;
+    const decide = (value: string | null) => atomSendDecision({ getConfig: async () => value } as unknown as BrainEngine, item, stored);
+    expect(isExcludedPage(stored, [])).toBe(false);
+    expect(isExcludedPage(stored, ['acmeword'])).toBe(true);
+    expect(await decide(null)).toBe('send');
+    expect(await decide('["acmeword"]')).toBe('excluded');
   });
 
   test('synthesis keeps its two default words when no list is set, and an own list replaces them', async () => {
