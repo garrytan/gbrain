@@ -23,7 +23,8 @@ import { opError, type Operation, type OperationContext, type OperationError } f
 import type { Action, Notice } from '../agent-output.ts';
 import { hostFix, invalidParam, opTransport, paramUse, readFix } from './op-fix.ts';
 import { resolveRequestedScope, sourceScopeOpts } from './context.ts';
-import { appliesRemoteReadPolicy } from '../search/private-visibility.ts';
+import { appliesRemoteReadPolicy, worldOnlyFacts } from '../search/private-visibility.ts';
+import { remotePageAccess } from '../persistence/page-visibility.ts';
 import { validateSourceId } from '../utils.ts';
 import { isGmailHoldKey } from '../google/types.ts';
 import { closedLoopWithActiveFact, retireLoopFact } from '../persistence/loop-fact-retirement.ts';
@@ -32,6 +33,7 @@ import {
   addSuppression,
   closeMutedLoops,
   closeOpenLoop,
+  isOwnerOnlyLoop,
   listOpenLoops,
   removeSuppression,
   requeueMutedLoops,
@@ -144,6 +146,14 @@ async function heldCoverage(ctx: OperationContext, sources: GoogleSourceFreshnes
 
 interface WithheldNoiseSender { source_id: string; email: string; open_loops: number; reason: string; preview_command: string }
 
+async function countWithheldForOthers(ctx: OperationContext, sourceId: string, emails: ReadonlySet<string>): Promise<Array<{ email: string; n: number }>> {
+  const counts = new Map<string, number>();
+  for (const { counterparty_email: email } of await loopsForOthers(ctx, await listOpenLoops(ctx.engine, { sourceIds: [sourceId], status: 'open', loopType: 'unanswered_inbound', limit: LISTED_LOOPS_MAX }))) {
+    if (email && emails.has(email)) counts.set(email, (counts.get(email) ?? 0) + 1);
+  }
+  return [...counts].map(([email, n]) => ({ email, n }));
+}
+
 /**
  * #5012: open reply-owed loops from senders the detector now withholds (the
  * `loop_withheld_senders` record in each google source's connector state):
@@ -163,7 +173,7 @@ async function withheldNoise(ctx: OperationContext, sources: GoogleSourceFreshne
       const record = ((await readConnectorCursorState(ctx.engine, row, managed))?.loop_withheld_senders ?? {}) as Record<string, { reason?: string }>;
       const emails = Object.keys(record);
       if (!emails.length) continue;
-      const counts = await ctx.engine.executeRaw<{ email: string; n: number }>(
+      const counts = appliesRemoteReadPolicy(ctx.remote) ? await countWithheldForOthers(ctx, row.id, new Set(emails)) : await ctx.engine.executeRaw<{ email: string; n: number }>(
         `SELECT counterparty_email AS email, count(*)::int AS n FROM open_loops
           WHERE source_id = $1 AND status = 'open' AND loop_type = 'unanswered_inbound'
             AND counterparty_email = ANY(string_to_array($2, E'\n'))
@@ -247,6 +257,8 @@ interface LoopView {
   /** Trusted-local only. */
   quote?: string;
   deep_link?: string;
+  /** Hidden from remote readers (`gbrain loops hide`). */
+  owner_only?: true;
 }
 
 function loopView(l: OpenLoopRow, trusted: boolean, deepLinks: Map<string, string>): LoopView {
@@ -269,8 +281,20 @@ function loopView(l: OpenLoopRow, trusted: boolean, deepLinks: Map<string, strin
     if (q) base.quote = q;
     const link = deepLinks.get(`${l.id}`);
     if (link) base.deep_link = link;
+    if (isOwnerOnlyLoop(l)) base.owner_only = true;
   }
   return base;
+}
+
+/** The loops a remote reader gets: not one the owner hid, nor one whose page is gone or closed to that reader. The owner keeps hidden ones and those of a page that is gone. */
+async function loopsForOthers(ctx: OperationContext, loops: OpenLoopRow[]): Promise<OpenLoopRow[]> {
+  const owner = !worldOnlyFacts(ctx.remote);
+  const shown = owner ? loops : loops.filter(loop => !isOwnerOnlyLoop(loop));
+  const { readable, closed } = await remotePageAccess(ctx.engine, shown.flatMap(loop => loop.page_slug ? [{ source_id: loop.source_id, slug: loop.page_slug }] : []));
+  return shown.filter(loop => {
+    const page = `${loop.source_id}\u0000${loop.page_slug}`;
+    return !loop.page_slug || (owner ? !closed.has(page) : readable.has(page));
+  });
 }
 
 interface CounterpartyGroup {
@@ -395,6 +419,8 @@ function renderText(groups: CounterpartyGroup[], none: NoCounterpartyLoops | nul
 }
 
 const OPEN_LOOPS_ROW_CAP = 500;
+/** The most loops one listOpenLoops read returns; a remote read filters them before the row cap applies. */
+const LISTED_LOOPS_MAX = 1000;
 
 const ISO_AS_OF_RE = /^([+-]\d{6}|\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?:Z|([+-])(\d{2}):?(\d{2}))?)?$/i;
 
@@ -514,17 +540,18 @@ const open_loops: Operation = {
         { fix: sourcesFix('Lists the sources this connection can read.') },
       );
     }
-    const loops = await listOpenLoops(ctx.engine, {
+    const listed = await listOpenLoops(ctx.engine, {
       ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : {}),
       ...(scope.sourceId ? { sourceIds: [scope.sourceId] } : {}),
       status,
       ...(p.loop_type ? { loopType: p.loop_type as LoopType } : {}),
       ...(p.counterparty ? { counterparty: p.counterparty as string } : {}),
       ...(loopId === undefined ? {} : { loopId }),
-      limit: OPEN_LOOPS_ROW_CAP + 1,
+      limit: trusted ? OPEN_LOOPS_ROW_CAP + 1 : LISTED_LOOPS_MAX,
     });
-    const capped = loops.length > OPEN_LOOPS_ROW_CAP;
-    if (capped) loops.length = OPEN_LOOPS_ROW_CAP;
+    const loops = trusted ? listed : await loopsForOthers(ctx, listed);
+    const capped = loops.length > OPEN_LOOPS_ROW_CAP || listed.length === LISTED_LOOPS_MAX;
+    if (loops.length > OPEN_LOOPS_ROW_CAP) loops.length = OPEN_LOOPS_ROW_CAP;
     const freshness = await googleSourceFreshness(ctx, scope);
     // #8452: a failed sources read proves neither that no google source exists nor that coverage is complete.
     const noGoogleSources = freshness.failed ? null : freshness.sources.length === 0;

@@ -421,7 +421,7 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       error.suggestion = `The current admin_state is ${await writerAdminState(engine)}. Review gbrain sources writer status --json, then rerun with --expected-state <that admin_state>.`;
       throw error;
     }
-    return { ...await deactivatePersistence(engine, { expectedState, requestId: params.request_id === undefined ? undefined
+    return { ...await deactivatePersistence(engine, { expectedState, config, requestId: params.request_id === undefined ? undefined
       : uuid(params.request_id, 'A valid deactivation request UUID is required.', 'Pass --request-id as a UUID, or omit it and gbrain generates one.') }) };
   }
   if (operation === 'writer_transfer_prepare' || operation === 'writer_transfer_accept' || operation === 'writer_transfer_cancel') return (await import('./transfer-administration.ts')).runWriterTransferAdministration(engine, operation, params);

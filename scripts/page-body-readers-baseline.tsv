@@ -669,7 +669,7 @@ src/core/repair/agent-session-facts.ts	retireTakes	call:serializePageToMarkdown	
 src/core/repair/agent-session-facts.ts	rewriteFencedFacts	call:serializePageToMarkdown	INLINE	inline pages only: a segmented page returns before the read and its fenced facts are kept (changed_since_preview)
 src/core/repair/agent-session-facts.ts	rewriteFencedFacts	field	INLINE	inline pages only: a segmented page returns before the read and its fenced facts are kept (changed_since_preview)
 src/core/repair/atom-fence-rows.ts	atomFenceRowsRepair	call:serializePageToMarkdown	SEGW	
-src/core/repair/atom-fence-rows.ts	findAtomFenceRows	sql	INLINE	inline source pages only: a segmented source page (compiled_truth NULL) is counted origin_unread and never read
+src/core/repair/atom-fence-rows.ts	scanFenceRows	sql	INLINE	inline source pages only: a segmented source page (compiled_truth NULL) is counted origin_unread and never read
 src/core/repair/captured-facts.ts	strikeFencedRows	call:serializePageToMarkdown	SEGW	
 src/core/repair/captured-facts.ts	strikeFencedRows	field	SEGW	
 src/core/repair/connector-fences.ts	candidates	sql	STREAM	
@@ -810,6 +810,8 @@ src/core/transcripts/secret-audit.ts	auditTranscriptSecrets	field	STREAM
 src/core/transcripts/secret-audit.ts	auditTranscriptSecrets	sql	STREAM	
 src/core/trust/held-removals.ts	acceptHeldRemoval	field	SEGW	materializeSegmentedBody within the single-string ceiling; over it assertInlineBody refuses (no fences there) and the proposal stays pending
 src/core/trust/held-removals.ts	heldRow	sql	SEGW	inline body only; acceptHeldRemoval reads a segmented page within the single-string ceiling with materializeSegmentedBody
+src/core/trust/hidden-inputs.ts	quotesHiddenRows	field	INLINE	reads the inline text of the few pages one prompt quoted, only when it names a fence; a segmented page (compiled_truth NULL) is never read and counts as hidden when all of it or a fence marker was in the prompt
+src/core/trust/hidden-inputs.ts	quotesHiddenRows	sql	INLINE	reads the inline text of the few pages one prompt quoted, only when it names a fence; a segmented page (compiled_truth NULL) is never read and counts as hidden when all of it or a fence marker was in the prompt
 src/core/trust/label-lowerings.ts	listLabelLowerings	sql	INLINE	read-only listing compares inline bodies in SQL (no body leaves the database); a segmented page or version (compiled_truth NULL) is classed unreadable
 src/core/trust/page-handlers.ts	markdownWithoutMarker	call:serializeMarkdown	SEGW	
 src/core/trust/page-handlers.ts	markdownWithoutMarker	field	SEGW	

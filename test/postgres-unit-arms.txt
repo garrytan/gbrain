@@ -62,6 +62,7 @@ test/attribution-backfill-history.test.ts
 test/auth-create-member-scopes.test.ts
 test/backlinks-type-exists-gbra449.test.ts
 test/backstop-same-page-shadow-managed-6333.test.ts
+test/backup-restore-acting-settings.test.ts
 test/backup-restore-brain-id.test.ts
 test/backup-restore-source-settings.test.ts
 test/behavior-change-notice.test.ts
@@ -510,6 +511,7 @@ test/facts-relink-owner-gst3216.test.ts
 test/facts-stranded-recovery-6991.test.ts
 test/facts-subject-infer-10895.test.ts
 test/facts-subject-infer-7405.test.ts
+test/facts-survive-serve-exit-13122.test.ts
 test/facts-unknown-event-date-10288.test.ts
 test/facts/idf-veto-integration.test.ts
 test/federated-local-reads-12126.test.ts
@@ -1316,6 +1318,7 @@ test/timeline-date-parity.test.ts
 test/timeline-placement-drift.test.ts
 test/transcript-redaction-key-names.test.ts
 test/transcripts-accept-fences-9427.test.ts
+test/transcripts-chatgpt-voice-canvas-12715.test.ts
 test/transcripts-export-tool-results.test.ts
 test/trust-backfill-relower-and-inherit-cap.test.ts
 test/trust-channel-writes.test.ts
