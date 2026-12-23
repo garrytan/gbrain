@@ -5,7 +5,8 @@
  *
  * - `sync-origin-deleted`, fingerprint `<source>:<incarnation>:<origin>`: written by `writeOriginDeletedMarker` in
  *   the transaction of every page-row deletion of a managed Git source (`page-purge.ts`, the belief purge-mirror
- *   replay), only when it can matter: the origin is in the source's `last_commit` tree or a file backs it on disk.
+ *   replay), only when it can matter: the origin is in the source's `last_commit` tree or a file backs it on disk, or
+ *   the 72-hour retention purge runs and its file may return before the next sync (#13019).
  *   The classifier reads it (`sync-pass.ts` `readMarkers`: `kind`, `blob_oids`), so a purged page's file is never
  *   imported as a new page without the user: a changed one, or (LC-1) its unchanged bytes back in the checkout, is held
  *   for the file-drift preview; a removal not committed yet settles `deleted_same`. A full round retires it by
@@ -167,10 +168,11 @@ async function ownedRoot(engine: BrainEngine, sourceId: string): Promise<string 
  * Writes the deletion marker of `page`'s origin inside `tx`, the transaction that deletes the page row (call it before
  * the delete). Writes nothing on an unmanaged brain, for a page without an origin, while another live page records the
  * origin (a shared origin, #6517: the live page owns it), for a source without a worktree binding or a company-brain
- * source (its frozen manifest decides), or when the origin left both `last_commit` and the disk. Returns the marker
- * written, or null.
+ * source (its frozen manifest decides), or when the origin left both `last_commit` and the disk. A retention purge skips
+ * that last test: its file can return right after the test (#13019), and the next full round retires a marker nobody needs.
+ * Returns the marker written, or null.
  */
-export async function writeOriginDeletedMarker(tx: BrainEngine, input: { sourceId: string; page: { id: number; slug: string; source_path?: string | null }; ask?: boolean }):
+export async function writeOriginDeletedMarker(tx: BrainEngine, input: { sourceId: string; page: { id: number; slug: string; source_path?: string | null }; ask?: boolean; retention?: boolean }):
   Promise<OriginDeletedMarker | null> {
   const { sourceId, page } = input;
   if (!page.source_path) return null;
@@ -187,7 +189,7 @@ export async function writeOriginDeletedMarker(tx: BrainEngine, input: { sourceI
   if (!binding) return null;
   const root = binding.local_path ? resolve(binding.local_path, binding.relative_path) : null;
   const slugMode = typeof source.config?.slug_root_mode === 'string' ? source.config.slug_root_mode : null;
-  if (!originStillBacked(root, source.last_commit, slugMode, page.source_path)) return null;
+  if (!input.retention && !originStillBacked(root, source.last_commit, slugMode, page.source_path)) return null;
   // #13019: with no blob ids every level differs, so sync asks before it imports the file.
   const record = input.ask ? null : await readSyncImportProvenance(tx, sourceId, source.incarnation, page.id);
   const marker: OriginDeletedMarker = {

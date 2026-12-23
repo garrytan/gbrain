@@ -377,6 +377,42 @@ for (const backend of testBackends()) {
       }, { databaseUrl, setup: repoSetup }), 240_000);
     }
 
+    for (const strict of [false, true] as const) for (const when of ['as the purge commits', 'after the purge and before the next sync'] as const) {
+      test(`a file restored ${when} (${strict ? 'strict canonical:git' : 'default'}): sync asks, and a file that stays gone leaves no marker`, () => managedBrain(async ({ engine, ctx, root }) => {
+        if (strict) await engine.executeRaw(`UPDATE sources SET config = config || '{"canonical":"git"}'::jsonb WHERE id='default'`);
+        const [back, gone] = ['notes/late-return', 'notes/stays-gone'];
+        mkdirSync(join(root, 'notes'), { recursive: true });
+        for (const slug of [back, gone]) writeFileSync(join(root, `${slug}.md`), ROADMAP_NOTE.replaceAll('Roadmap', slug === back ? 'Late' : 'Gone'));
+        await commitAll(root, 'add notes');
+        await performManagedSync(engine, SYNC_OPTS);
+        for (const slug of [back, gone]) {
+          const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+          await submitPageMutation(ctx, { operation: 'delete_page', params: { slug, expected_revision: snap.revision, request_id: randomUUID() } });
+        }
+        await settleManagedGitEffects(engine);
+        await commitAll(root, 'commit deletions');
+        await performManagedSync(engine, SYNC_OPTS);
+
+        const restore = () => restoreUncommittedFromHistory(root, `${back}.md`);
+        let restored = false;
+        if (when === 'as the purge commits') installFaultHook(async (point, detail) => {
+          if (point !== 'publication:before_commit' || detail.operation !== 'delete_page' || restored) return;
+          restored = true;
+          await restore();
+        });
+        let purged: Awaited<ReturnType<typeof purgeDeletedPagesCoordinated>>;
+        try { purged = await purgeDeletedPagesCoordinated(engine, 0); } finally { installFaultHook(undefined); }
+        if (!restored) await restore();
+        expect([[...purged.slugs].sort(), purged.failed, purged.deferred]).toEqual([[back, gone], 0, 0]);
+        await expectSyncAsks(engine, root, `${back}.md`, back, strict ? null : true);
+
+        await performManagedSync(engine, { ...SYNC_OPTS, full: true });
+        expect(await originDeletedMarkers(engine, `${back}.md`)).toBe(1);
+        expect(await originDeletedMarkers(engine, `${gone}.md`)).toBe(0);
+        expect((await syncHolds(engine))[`${gone}.md`]).toBeUndefined();
+      }, { databaseUrl, setup: repoSetup }), 240_000);
+    }
+
     const slug = 'notes/draft', rel = 'notes/draft.md';
     for (const how of ['no receipt', 'a deleting revert_version receipt from before outcome.deleted', 'a delete receipt with no write_through', 'a receipt of a delete that found no file (strict)'] as const) {
       test(`${how}: the restored file stays, and the page never comes back without asking`, () => managedBrain(async ({ engine, ctx, root }) => {
