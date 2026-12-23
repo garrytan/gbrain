@@ -13,7 +13,7 @@ import { assertFenceRewritable, escapeFenceCell, FenceRewriteRefusal, isSeparato
 import { locateOutsideCode } from '../fence-scan.ts';
 import {
   FACTS_FENCE_BEGIN, FACTS_FENCE_COLUMNS, FACTS_FENCE_END, factsFenceEditor, factsHeaderLayout, hasRepeatedFactsFenceMarker, hasRepeatedSectionFactsFence,
-  HOLDING_FACTS_COLUMNS, isHoldingSlug, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, upsertFactRow,
+  HOLDING_FACTS_COLUMNS, isHoldingSlug, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFenceFor, renderFactsTable, replacedFact, replaceOrInsertFactsFence, upsertFactRow,
   type FactsFenceColumn, type FactsFenceParseOpts, type FactsFenceParseResult, type NewFactRow, type ParsedFact,
 } from '../facts-fence.ts';
 import { FENCE_SOURCE_DEFAULT } from './extract-from-fence.ts';
@@ -142,7 +142,7 @@ export function factRowEditor<T extends { compiled_truth: string; timeline: stri
         const parsed = parseFactsFenceFor(current[key], opts);
         if (!parsed.facts.some(fact => fact.rowNum === rowNum)) continue;
         const next = hasRepeatedFactsFenceMarker(current[key]) ? null : endFactRow(current[key], rowNum,
-          fact => ({ ...fact, active: false, supersededBy: by, context: `superseded by #${by}`, ...(validUntil ? { validUntil } : {}) }), opts);
+          fact => replacedFact(fact, by, validUntil), opts);
         if (next === null) throw new FenceRewriteRefusal('facts', parsed.warnings);
         current = { ...current, [key]: next };
         return;

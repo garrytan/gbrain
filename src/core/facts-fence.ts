@@ -46,6 +46,7 @@ import {
   stripStrikethrough,
   parseStringCell,
   parsePlainNumberCell,
+  plainDecimal,
   escapeFenceCell,
   assertFenceRewritable,
   fenceRewriteWarnings,
@@ -182,6 +183,10 @@ export interface ParsedFact {
    * the cell on rewrite.
    */
   attributedTo?: FactAttribution;
+  /** #13567: the confidence cell as it was written, where two decimals would change it. */
+  writtenConfidence?: string;
+  /** #13567: the claim_value cell as it was written, where it is not the plain number: `€1,200`, `1.2M`. */
+  writtenClaimValue?: string;
   /** GST-2492: on `memory/unattributed` only, the entity a held row is about (its page does not exist yet). */
   entity?: string;
 }
@@ -530,6 +535,8 @@ function parseFactsTable(inner: string, opts?: FactsFenceParseOpts): FactsFenceP
       claimPeriod: parseStringCell(claimPeriodRaw),
       ...(attributedTo ? { attributedTo: attributedTo as FactAttribution } : {}),
       ...(entity ? { entity } : {}),
+      ...(plainDecimal(formatConfidence(confidence)) === plainDecimal(confidenceRaw) ? {} : { writtenConfidence: confidenceRaw.trim() }),
+      ...(claimValue === undefined || String(claimValue) === claimValueRaw.trim() ? {} : { writtenClaimValue: claimValueRaw.trim() }),
     });
   }
 
@@ -595,9 +602,10 @@ function formatConfidence(c: number): string {
  * invariant: every CLI that re-renders a fence (forgetFactInFence,
  * upsertFactRow, the v0_32_2 migration backfill) must read existing rows
  * via parseFactsFence and pass them through renderFactsTable so existing
- * fence state survives unrelated edits to other rows.
+ * fence state survives unrelated edits to other rows. `plainNumbers` drops the numbers' own text (#13567), for a comparison
+ * with a table that a version before it, or the database alone, rendered.
  */
-export function renderFactsTable(facts: ParsedFact[]): string {
+export function renderFactsTable(facts: ParsedFact[], opts: { plainNumbers?: boolean } = {}): string {
   // v0.35.4 (D-CDX-5): widen to 14 cells when ANY row has a non-undefined
   // typed-claim field. Otherwise stay at the 10-cell legacy shape so
   // existing fences don't get widened on unrelated rewrites (no churn diff
@@ -622,9 +630,10 @@ export function renderFactsTable(facts: ParsedFact[]): string {
     : `|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|`;
   const rows = facts.map(f => {
     const claimCell = f.active ? f.claim : `~~${f.claim}~~`;
-    const base = `| ${f.rowNum} | ${escapeFenceCell(claimCell)} | ${f.kind} | ${formatConfidence(f.confidence)} | ${f.visibility} | ${f.notability} | ${escapeFenceCell(f.validFrom ?? '')} | ${escapeFenceCell(f.validUntil ?? '')} | ${escapeFenceCell(f.source ?? '')} | ${escapeFenceCell(f.context ?? '')} |`;
+    const confidenceCell = !opts.plainNumbers && f.writtenConfidence && parsePlainNumberCell(f.writtenConfidence) === f.confidence ? escapeFenceCell(f.writtenConfidence) : formatConfidence(f.confidence);
+    const base = `| ${f.rowNum} | ${escapeFenceCell(claimCell)} | ${f.kind} | ${confidenceCell} | ${f.visibility} | ${f.notability} | ${escapeFenceCell(f.validFrom ?? '')} | ${escapeFenceCell(f.validUntil ?? '')} | ${escapeFenceCell(f.source ?? '')} | ${escapeFenceCell(f.context ?? '')} |`;
     if (!wide) return base;
-    const valueCell = f.claimValue === undefined ? '' : String(f.claimValue);
+    const valueCell = f.claimValue === undefined ? '' : !opts.plainNumbers && f.writtenClaimValue && parseNumericCell(f.writtenClaimValue) === f.claimValue ? f.writtenClaimValue : String(f.claimValue);
     const typed = `${base} ${escapeFenceCell(f.claimMetric ?? '')} | ${escapeFenceCell(valueCell)} | ${escapeFenceCell(f.claimUnit ?? '')} | ${escapeFenceCell(f.claimPeriod ?? '')} |`;
     if (f.entity) return `${typed} ${f.attributedTo ?? ''} | ${escapeFenceCell(f.entity)} |`;
     return f.attributedTo ? `${typed} ${f.attributedTo} |` : typed;
@@ -784,7 +793,9 @@ export function settleRepeatedHiddenRows(
   opts: { held?: ReadonlySet<number>; minNextRowNum?: number; edits?: boolean; extraReferenced?: ReadonlySet<number> } = {},
 ): { facts: ParsedFact[]; max: number; moved: number } | { refused: 'downgrade' | 'referenced' | 'held'; rowNum: number } {
   const cells = ({ rowNum: _rowNum, ...rest }: ParsedFact) => JSON.stringify(rest);
-  const distinct = [...new Map(stored.map(f => [JSON.stringify(f), f])).values()];
+  const all = [...new Map(stored.map(f => [JSON.stringify(f), f])).values()];
+  const plainCopies = new Set(all.filter(f => f.writtenConfidence || f.writtenClaimValue).map(f => JSON.stringify(factValues(f))));
+  const distinct = all.filter(f => !plainCopies.has(JSON.stringify(f)));
   const sharing = new Map<number, number>();
   for (const f of distinct) sharing.set(f.rowNum, (sharing.get(f.rowNum) ?? 0) + 1);
   const referenced = new Set<number>([
@@ -902,6 +913,16 @@ function factRow(newRow: NewFactRow, rowNum: number): ParsedFact {
   };
 }
 
+/** A row as a version before #13567 rendered it: without the text its numbers were written in. */
+export function factValues({ writtenConfidence: _confidence, writtenClaimValue: _value, ...values }: ParsedFact): ParsedFact {
+  return values;
+}
+
+/** A row replaced by row `by`: struck, keeping what its context said beside the reference (#13567). */
+export function replacedFact(fact: ParsedFact, by: number, validUntil?: string): ParsedFact {
+  return { ...fact, active: false, supersededBy: by, context: [`superseded by #${by}`, fact.context?.trim()].filter(Boolean).join(' | '), ...(validUntil ? { validUntil } : {}) };
+}
+
 /**
  * #6898 follow-up: upsertFactRow and strikeFactRowInPage for a whole batch of
  * rows, with the section's fence parsed once (at the first append, which
@@ -929,8 +950,7 @@ export function factsFenceEditor<T extends { compiled_truth: string; timeline: s
       rows.push(factRow(newRow, newRow.rowNum));
     },
     strike(rowNum: number, by: number, validUntil?: string): void {
-      const struck = (f: ParsedFact): ParsedFact => f.rowNum === rowNum
-        ? { ...f, active: false, supersededBy: by, context: `superseded by #${by}`, ...(validUntil ? { validUntil } : {}) } : f;
+      const struck = (f: ParsedFact): ParsedFact => f.rowNum === rowNum ? replacedFact(f, by, validUntil) : f;
       for (const key of ['compiled_truth', 'timeline'] as const) {
         if (key === section && rows) {
           if (!rows.some(f => f.rowNum === rowNum)) continue;
@@ -1110,8 +1130,7 @@ export function strikeFactRowInPage<T extends { compiled_truth: string; timeline
     const rows = parsed.facts;
     if (!rows.some(f => f.rowNum === rowNum)) continue;
     assertFenceRewritable('facts', parsed);
-    return { ...page, [key]: replaceOrInsertFactsFence(page[key], renderFactsTable(rows.map(f => f.rowNum === rowNum
-      ? { ...f, active: false, supersededBy: by, context: `superseded by #${by}`, ...(validUntil ? { validUntil } : {}) } : f))) };
+    return { ...page, [key]: replaceOrInsertFactsFence(page[key], renderFactsTable(rows.map(f => f.rowNum === rowNum ? replacedFact(f, by, validUntil) : f))) };
   }
   return page;
 }
