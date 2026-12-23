@@ -2512,8 +2512,11 @@ before and after the window. It also counts, by category and without slugs, the
 pages that the window would expose along with its own (`details.dependents`).
 It judges each page by the same rules remote reads use, before and after the
 window: `derived_from` pages, atoms whose origin is a listed page, synthesized
-concepts built from such atoms, and life-chronicle events extracted from a
-listed page. A warning names the counts when they aren't zero. To keep one of
+concepts built from a listed page or from such atoms, in this or any other
+source, and life-chronicle events extracted from a listed page. If the database
+login can't read every row that count needs, the preview and the apply refuse
+with `permission_denied` and name the tables; run the command with the login
+that owns the gbrain tables. A warning names the counts when they aren't zero. To keep one of
 those pages private, give it its own label before you apply. The preview hash
 covers the pages it counted, so if a new page would be exposed by the time you
 apply, the apply refuses with `preview_changed` and you preview again.

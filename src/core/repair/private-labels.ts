@@ -64,6 +64,7 @@ import { chunkGenerationFilter } from '../search/safe-chunks.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { PRIVACY_ALIASES, privacyAliasSql, privacyPartSql, privateSnapshotFilterFragment, readHonorAliases } from '../search/private-visibility.ts';
+import { ownerOnlyReadsCompleteExpr } from '../schema-migrations/v328-owner-only-reads-complete.ts';
 import { asciiLower } from '../edge-whitespace.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairPlanOptions, type RepairScope, type RepairSettlement } from './core.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
@@ -254,7 +255,9 @@ function namingSql(from: string, depthOnly = false): string {
  * the cleared pages ($1 ids, $2 source ids, $3 slugs, $4 comma-joined label keys). It never pairs every page with every
  * cleared page: one scan of the window's sources lists each page's references (source_slug, event.depth, each
  * derived_from slug without `.md`), and every tie is an equality join of those references, or of concept-provenance
- * links through idx_links_to, to the cleared pages. The postimage is the pages table shadowed with the window's keys
+ * links through idx_links_to, to the cleared pages. A `source_slug` also ties to the cleared page a rename moved it to
+ * (slug_aliases with notes 'rename', slug_rename_history), and a concept to its inputs in any source, as privacyPartSql
+ * follows them. The postimage is the pages table shadowed with the window's keys
  * removed; its privacy rules read only candidate pages and the pages they name.
  *
  * GST-2689 `remove`: the postimage is the pages table with the cleared pages removed instead (their rows, so the links to
@@ -277,7 +280,10 @@ export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
       UNION SELECT a.source_id, a.alias_slug FROM cleared c JOIN slug_aliases a ON a.source_id = c.source_id AND a.canonical_slug = c.slug AND a.notes = 'rename'
       UNION SELECT m.source_id, m.old_slug FROM cleared c JOIN slug_rename_history m ON m.source_id = c.source_id AND m.new_slug = c.slug),
     naming AS MATERIALIZED (${namingSql('named')}),
-    depth_naming AS MATERIALIZED (${namingSql('(SELECT DISTINCT source_id, slug FROM naming WHERE declares)', true)}),` : ''}
+    depth_naming AS MATERIALIZED (${namingSql('(SELECT DISTINCT source_id, slug FROM naming WHERE declares)', true)}),` : `
+    names AS MATERIALIZED (SELECT c.id, c.source_id, c.slug, false AS former FROM cleared c
+      UNION SELECT c.id, a.source_id, a.alias_slug, true FROM cleared c JOIN slug_aliases a ON a.source_id = c.source_id AND a.canonical_slug = c.slug AND a.notes = 'rename'
+      UNION SELECT c.id, m.source_id, m.old_slug, true FROM cleared c JOIN slug_rename_history m ON m.source_id = c.source_id AND m.new_slug = c.slug),`}
     refs AS MATERIALIZED (SELECT p.id, p.source_id, p.slug, p.deleted_at, r.kind, r.ref FROM ${remove ? `(SELECT id FROM naming UNION SELECT id FROM depth_naming) k
       JOIN LATERAL (SELECT pages.id, pages.source_id, pages.slug, pages.deleted_at, pages.frontmatter FROM pages WHERE pages.id = k.id OFFSET 0) p ON true` : 'pages p'}
       CROSS JOIN LATERAL (SELECT 'source_slug' AS kind, p.frontmatter->>'source_slug' AS ref
@@ -291,14 +297,14 @@ export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
           AND moved.old_slug = p.frontmatter->>'source_slug'` : ''}) r
       WHERE p.source_id = ANY($2::text[]) AND r.ref IS NOT NULL),
     hits AS MATERIALIZED (SELECT r.id, r.source_id, r.slug, r.deleted_at, r.kind, c.id AS cleared_id
-      FROM refs r JOIN cleared c ON c.source_id = r.source_id AND c.slug = r.ref),
+      FROM refs r JOIN ${remove ? 'cleared c ON c.source_id = r.source_id AND c.slug = r.ref' : "names c ON c.source_id = r.source_id AND c.slug = r.ref AND (r.kind = 'source_slug' OR NOT c.former)"}),
     provenance AS MATERIALIZED (SELECT l.from_page_id, x.cleared_id, x.source_id
       FROM (SELECT c.id, c.id AS cleared_id, c.source_id FROM cleared c UNION ALL SELECT h.id, h.cleared_id, h.source_id FROM hits h WHERE h.kind = 'source_slug') x
       JOIN links l ON l.to_page_id = x.id WHERE l.link_source = 'concept-provenance' AND l.link_type = 'synthesized_from'),
     ties AS (SELECT h.id, h.cleared_id FROM hits h${live(' WHERE h.deleted_at IS NULL')}
       UNION ALL SELECT r.id, h.cleared_id FROM hits h JOIN refs r ON r.source_id = h.source_id AND r.kind = 'depth' AND r.ref = h.slug
         WHERE h.kind = 'declared'${live(' AND r.deleted_at IS NULL')}
-      UNION ALL SELECT p.id, t.cleared_id FROM provenance t JOIN pages p ON p.id = t.from_page_id AND p.source_id = t.source_id${live(' AND p.deleted_at IS NULL')}),
+      UNION ALL SELECT p.id, t.cleared_id FROM provenance t JOIN pages p ON p.id = t.from_page_id AND ${remove ? 'p.source_id = t.source_id' : 'p.deleted_at IS NULL'}),
     candidates AS MATERIALIZED (SELECT DISTINCT t.id, t.cleared_id FROM ties t WHERE ${remove ? 't.id <> t.cleared_id' : 'NOT EXISTS (SELECT 1 FROM cleared x WHERE x.id = t.id)'}),${remove ? `
     candidate_rows AS MATERIALIZED (SELECT a.id, a.source_id, a.slug, a.type, a.frontmatter FROM (SELECT DISTINCT id FROM candidates) k
       JOIN LATERAL (SELECT pages.id, pages.source_id, pages.slug, pages.type, pages.frontmatter FROM pages WHERE pages.id = k.id OFFSET 0) a ON true),` : ''}
@@ -315,15 +321,20 @@ export function dependentsSql(mode: 'clear' | 'remove' = 'clear'): string {
       ORDER BY cand.id, cand.cleared_id`;
 }
 
+/** The tables the ties and the privacy rules read. */
+const TIE_TABLES = ['pages', 'links', 'slug_aliases', 'slug_rename_history'];
+
 type Dependents = { derived_from: number; atom: number; concept: number; life_chronicle: number };
 
 /**
  * GST-2093: the pages a window's clears expose besides themselves, by category, judged by the remote privacy rules
- * (privacyPartSql) on each page as it is now and as it would be once the window applies. A candidate is a live page of
- * the same source tied to a cleared page the way those rules follow privacy: `derived_from`, an atom's `source_slug`, a
- * life-chronicle event's `event.depth` (or the `derived_from` of the page it names), or a concept-provenance link to a cleared atom or to an atom of a cleared origin.
+ * (privacyPartSql) on each page as it is now and as it would be once the window applies. A candidate is a live page
+ * tied to a cleared page the way those rules follow privacy: `derived_from`, an atom's `source_slug` (under the page's name
+ * or one a rename moved it from), a life-chronicle event's `event.depth` (or the `derived_from` of the page it names), or,
+ * from any source, a concept-provenance link to a cleared page or to an atom of a cleared origin.
  * The postimage is the pages table shadowed with the window's keys removed. Also returned, per cleared page id, the
  * exposed page ids tied to it: the preview hash binds them, and apply refuses a window that would expose a page outside them.
+ * A login that cannot read every row of TIE_TABLES gets a refusal, since a tie it misses would leave a page out.
  */
 export async function windowDependents(engine: BrainEngine, window: Approved[]): Promise<{ counts: Dependents; exposes: Map<number, number[]> }> {
   requireLegacyPart5Sql(engine, 'listClearDependents');
@@ -331,6 +342,13 @@ export async function windowDependents(engine: BrainEngine, window: Approved[]):
   const exposes = new Map<number, number[]>();
   const clears = window.filter(entry => entry.mode === 'clear');
   if (!clears.length) return { counts, exposes };
+  const limited = await engine.executeRaw<{ name: string }>(`SELECT t.name FROM unnest($1::text[]) AS t(name)
+    WHERE NOT (${ownerOnlyReadsCompleteExpr("('public.' || t.name)::regclass", "'r'")}) ORDER BY 1`, [TIE_TABLES], bounded);
+  if (limited.length) {
+    const tables = limited.map(row => row.name).join(', ');
+    throw opError('permission_denied', `gbrain repair private-labels cannot tell which other pages this window exposes: this database login does not read every row of ${tables} `
+      + '(a missing SELECT grant or a row-level security policy). Nothing was changed.', 'Run it with the login that owns the gbrain tables.');
+  }
   await readHonorAliases(engine);
   const rows = await engine.executeRaw<{ id: number; cleared_id: number; category: keyof Dependents }>(dependentsSql(),
     [clears.map(entry => entry.page_id), clears.map(entry => entry.source_id), clears.map(entry => entry.slug), clears.map(entry => Object.keys(entry.labels).sort().join(','))],
