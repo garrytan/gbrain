@@ -25315,7 +25315,6 @@ __export(exports_corpus_segments, {
   readOpenclawEventsTail: () => readOpenclawEventsTail,
   readSegmentLedger: () => readSegmentLedger,
   redactCorpusText: () => redactCorpusText,
-  removeCorpusFile: () => removeCorpusFile,
   renderSegmentText: () => renderSegmentText,
   seatFileName: () => seatFileName,
   segmentFileName: () => segmentFileName,
@@ -25331,7 +25330,7 @@ __export(exports_corpus_segments, {
   writebackOffSidecarJson: () => writebackOffSidecarJson
 });
 import { createHash as createHash16 } from "node:crypto";
-import { closeSync as closeSync3, existsSync as existsSync16, linkSync, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync17, readSync as readSync3, renameSync as renameSync5, rmSync as rmSync4, statSync as statSync7, writeFileSync as writeFileSync7 } from "node:fs";
+import { closeSync as closeSync3, existsSync as existsSync16, mkdirSync as mkdirSync10, openSync as openSync3, readdirSync as readdirSync4, readFileSync as readFileSync17, readSync as readSync3, renameSync as renameSync5, rmSync as rmSync4, statSync as statSync7, writeFileSync as writeFileSync7 } from "node:fs";
 import { basename as basename6, join as join20 } from "node:path";
 function safeIdComponent(id) {
   const s = String(id).replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 120);
@@ -25837,29 +25836,14 @@ function corpusBacklog(dir, retentionMs, now = Date.now()) {
   }
   return backlog;
 }
-function sidecarParses(full) {
+function recordsBearOutFinish(full) {
   try {
-    JSON.parse(readFileSync17(full + INGESTED_SUFFIX, "utf8"));
-    return true;
+    if (!JSON.parse(readFileSync17(full + INGESTED_SUFFIX, "utf8")))
+      return false;
   } catch {
     return false;
   }
-}
-function removeCorpusFile(full, checked) {
-  const aside = `${full}.tmp-${process.pid}`;
-  renameSync5(full, aside);
-  const moved = statSync7(aside);
-  if (moved.ino !== checked.ino || moved.size !== checked.size || moved.mtimeMs !== checked.mtimeMs) {
-    try {
-      linkSync(aside, full);
-    } catch (e) {
-      if (e.code !== "EEXIST" && !existsSync16(full)) {
-        renameSync5(aside, full);
-        return;
-      }
-    }
-  }
-  rmSync4(aside, { force: true });
+  return !CORPUS_NON_TERMINAL_SKIPS.includes(readCorpusProgressFile(full)?.skipped_reason ?? "");
 }
 function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
   try {
@@ -25869,8 +25853,11 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
       const p = join20(dir, name);
       try {
         const checked = statSync7(p);
-        if (now - checked.mtimeMs > retentionMs && corpusFileFinished(corpusFileCompletion(p, name)) && sidecarParses(p))
-          removeCorpusFile(p, checked);
+        if (now - checked.mtimeMs <= retentionMs || !corpusFileFinished(corpusFileCompletion(p, name)) || !recordsBearOutFinish(p))
+          continue;
+        const last = statSync7(p);
+        if (last.ino === checked.ino && last.size === checked.size && last.mtimeMs === checked.mtimeMs)
+          rmSync4(p, { force: true });
       } catch {}
     }
   } catch {}

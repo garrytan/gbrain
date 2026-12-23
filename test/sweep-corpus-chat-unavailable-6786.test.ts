@@ -17,8 +17,8 @@
  * Imports only modules that predate #6786, so it runs against the old tree.
  * Hermetic in-memory PGLite + chat-transport stub (sweep.test.ts harness).
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -28,7 +28,7 @@ import { RECIPES } from '../src/core/ai/recipes/index.ts';
 import type { CapabilityReport } from '../src/core/capability.ts';
 import { toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts';
 import { parseCorpusTurns } from '../src/core/context/corpus-turns.ts';
-import { corpusSpoolDir, ensureCorpusSpoolDir, gcCorpusTurnFiles, removeCorpusFile, segmentFileName, writeSegment, appendSegmentLedger, wbFileName } from '../src/core/context/corpus-segments.ts';
+import { corpusSpoolDir, ensureCorpusSpoolDir, gcCorpusTurnFiles, segmentFileName, writeSegment, appendSegmentLedger, wbFileName } from '../src/core/context/corpus-segments.ts';
 import { __drainCheckpointHarvestForTests, __resetCheckpointHarvestForTests, HARVEST_RECEIPT_SUFFIX, scheduleCheckpointHarvest } from '../src/core/context/checkpoint-harvest.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -328,22 +328,31 @@ describe('#6786: retention GC keeps a chat_unavailable file until it is extracte
       writeFileSync(file, corpus(1));
       age(file, 40);
       await legacyUnavailable(file, { progress });
-      writeFileSync(file + CORPUS_INGESTED_SUFFIX, '');
-      gcCorpusTurnFiles(dir, RETENTION);
-      expect(existsSync(file)).toBe(true);
+      for (const damaged of ['', '{"ingested_at":"20', 'null', ...(progress ? ['{}'] : [])]) {
+        writeFileSync(file + CORPUS_INGESTED_SUFFIX, damaged);
+        gcCorpusTurnFiles(dir, RETENTION);
+        expect({ progress, damaged, kept: existsSync(file) }).toEqual({ progress, damaged, kept: true });
+      }
     }
   });
 
-  test('a session resumed while its old file is being cleaned up keeps the new text (#13603)', () => {
+  test('a session resumed while the cleanup looks at its old file keeps the new text (#13603)', () => {
     const file = join(dir, 'resumed.txt');
     writeFileSync(file, 'the old text');
-    const checked = statSync(file);
-    writeFileSync(`${file}.new`, 'the old text and more');
-    renameSync(`${file}.new`, file);
-    removeCorpusFile(file, checked);
+    age(file, 40);
+    writeFileSync(file + CORPUS_INGESTED_SUFFIX, JSON.stringify({ ingested_at: new Date().toISOString(), facts_inserted: 1 }) + '\n');
+    const parse = JSON.parse;
+    let reads = 0;
+    const resumed = spyOn(JSON, 'parse').mockImplementation((text: string) => {
+      if (++reads === 2) { // the last record the cleanup reads
+        writeFileSync(`${file}.new`, 'the old text and more');
+        renameSync(`${file}.new`, file);
+      }
+      return parse(text);
+    });
+    try { gcCorpusTurnFiles(dir, RETENTION); } finally { resumed.mockRestore(); }
+    expect(reads).toBe(2);
     expect(readFileSync(file, 'utf8')).toBe('the old text and more');
-    removeCorpusFile(file, statSync(file));
-    expect(readdirSync(dir).filter((name) => name.startsWith('resumed'))).toEqual([]);
   });
 
   test('a chat_unavailable file stays however old it is, with progress (#13438) and without (#13603)', async () => {

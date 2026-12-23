@@ -30,7 +30,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
@@ -919,23 +919,12 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
   return backlog;
 }
 
-/** Whether the completion record is whole. A damaged one counts as finished elsewhere, but no file is deleted on its word. */
-function sidecarParses(full: string): boolean {
-  try { JSON.parse(readFileSync(full + INGESTED_SUFFIX, 'utf8')); return true; } catch { return false; }
-}
-
-/**
- * Deletes `full` only if it is still the file `checked` was read from. A resumed session renames its new text onto the same
- * name at any moment, so the file is moved aside first; a newer one that was moved goes back, unless an even newer one is there.
- */
-export function removeCorpusFile(full: string, checked: Pick<CorpusFileStat, 'size' | 'ino'> & { mtimeMs: number }): void {
-  const aside = `${full}.tmp-${process.pid}`;
-  renameSync(full, aside);
-  const moved = statSync(aside);
-  if (moved.ino !== checked.ino || moved.size !== checked.size || moved.mtimeMs !== checked.mtimeMs) {
-    try { linkSync(aside, full); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST' && !existsSync(full)) { renameSync(aside, full); return; } }
-  }
-  rmSync(aside, { force: true });
+/** Whether the records beside a finished file bear it out. A damaged one counts as finished elsewhere, but no file is deleted on its word (#13603). */
+function recordsBearOutFinish(full: string): boolean {
+  try {
+    if (!JSON.parse(readFileSync(full + INGESTED_SUFFIX, 'utf8'))) return false;
+  } catch { return false; } // silent-read-ok: the file stays
+  return !CORPUS_NON_TERMINAL_SKIPS.includes(readCorpusProgressFile(full)?.skipped_reason ?? '');
 }
 
 /**
@@ -954,7 +943,10 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
       const p = join(dir, name);
       try {
         const checked = statSync(p);
-        if (now - checked.mtimeMs > retentionMs && corpusFileFinished(corpusFileCompletion(p, name)) && sidecarParses(p)) removeCorpusFile(p, checked);
+        if (now - checked.mtimeMs <= retentionMs || !corpusFileFinished(corpusFileCompletion(p, name)) || !recordsBearOutFinish(p)) continue;
+        // A resumed session renames its new text onto the same name. Nothing here waits between this check and the delete.
+        const last = statSync(p);
+        if (last.ino === checked.ino && last.size === checked.size && last.mtimeMs === checked.mtimeMs) rmSync(p, { force: true });
       } catch {
         /* per-file best effort */
       }
