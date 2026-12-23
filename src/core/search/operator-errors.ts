@@ -94,17 +94,15 @@ export function refuseCjkKeywordExclusions(
   throw opError(
     'invalid_params',
     'search: inline exclusions (-term / -"phrase") cannot be pushed down in match: "keyword" for this query (CJK, non-English FTS, stopword-only aliases, or compiled query length limit).',
-    'Confirm rerunning without match: "keyword" (hybrid mode enforces exclusions across every arm and may call the configured embedding provider).',
+    'Rerun without match: "keyword" (hybrid mode enforces exclusions across every arm and may call the configured embedding provider).',
     {
       reason: 'cjk_keyword_exclusions_unsupported',
       fix: {
-        ask_user: true,
         argv,
         mcp: { tool: 'search', arguments: retryArgs },
-        consent: ['egress'],
+        consent: [],
         actor: 'agent',
         why: 'Hybrid search enforces inline exclusions across every arm and may send the positive query to the configured embedding provider.',
-        user_message: 'Inline exclusions on this query require hybrid search instead of keyword-only mode, which may call the configured embedding provider. Confirm before rerunning.',
         requires_exclusive: false,
       },
     },

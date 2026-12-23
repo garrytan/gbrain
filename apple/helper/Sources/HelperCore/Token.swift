@@ -5,11 +5,14 @@ public struct TokenGrant: Equatable {
     public let name: String
     public let verifier: [UInt8]
     public let scopes: Set<String>
+    /// The one other machine that may use this token. Nothing on this Mac may.
+    public let onlyFrom: UInt32?
 
-    public init(name: String, verifier: [UInt8], scopes: Set<String>) {
+    public init(name: String, verifier: [UInt8], scopes: Set<String>, onlyFrom: UInt32? = nil) {
         self.name = name
         self.verifier = verifier
         self.scopes = scopes
+        self.onlyFrom = onlyFrom
     }
 }
 
