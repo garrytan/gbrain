@@ -30,13 +30,20 @@ const native = load('native-locks.yml').jobs;
 /** The primary (pinned) Bun and the oldest supported one: matrices run every supported version (one cell today: the floor is the primary). */
 const PRIMARY_BUN = '1.4.4';
 const SUPPORTED_BUN = [...new Set([MINIMUM_BUN_VERSION, PRIMARY_BUN])];
+/** The native cells whose job runs this Windows probe step. */
+const probeCells = (name: string, nativeTargets: string[]) => {
+  const step = (native.native as unknown as { steps: Array<{ name?: string; if?: string }> }).steps.find(entry => entry.name === name)!;
+  expect(step.if).toContain("startsWith(matrix.target, 'win32-')");
+  return nativeTargets.filter(cell => cell.includes('win32-'));
+};
 const nativeCells = (scope: string, event_name = 'push') => {
   const context = { github: { event_name }, inputs: { scope } };
+  const targets = cells(native.native, context);
   return {
-    native: cells(native.native, context),
+    native: targets,
     musl: cells(native.musl, context),
-    console: cells(native['windows-backup-console'], context),
-    dotnet: cells(native['windows-backup-dotnet'], context),
+    console: probeCells('Compare native hidden-window launch behavior', targets),
+    dotnet: probeCells('Compare cmdlet and direct dotnet ACL programs', targets),
     openclaw: evaluate(native.openclaw.if!, context),
   };
 };
@@ -64,8 +71,8 @@ describe('pull-request CI scope', () => {
     const primary = nativeCells('primary', 'pull_request');
     expect(primary.native.sort()).toEqual(['linux-arm64-glibc', 'linux-x64-glibc', 'win32-arm64', 'win32-x64'].map(target => `1.4.4/${target}`));
     expect(primary.musl).toEqual(['1.4.4/linux-x64-musl', '1.4.4/linux-arm64-musl']);
-    expect(primary.console).toEqual(['windows-2022/1.4.4', 'windows-11-arm/1.4.4']);
-    expect(primary.dotnet).toEqual(['windows-2022/1.4.4', 'windows-11-arm/1.4.4']);
+    expect(primary.console).toEqual(['1.4.4/win32-x64', '1.4.4/win32-arm64']);
+    expect(primary.dotnet).toEqual(['1.4.4/win32-x64', '1.4.4/win32-arm64']);
     expect(primary.openclaw).toBe(true);
   });
 
@@ -343,7 +350,7 @@ esac
       .map(job => job.strategy?.matrix.bun).filter(Boolean);
     expect(matrices).toHaveLength(8);
     for (const bun of matrices) expect(bun).toEqual(SUPPORTED_BUN);
-    for (const job of ['native', 'musl', 'windows-backup-console', 'windows-backup-dotnet']) {
+    for (const job of ['native', 'musl']) {
       expect(native[job].strategy!.matrix.bun).toEqual(SUPPORTED_BUN);
     }
   });

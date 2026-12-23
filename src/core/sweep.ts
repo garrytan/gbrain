@@ -53,6 +53,7 @@ import { readdir, readFile, writeFile, rm, stat } from 'node:fs/promises';
 import type { CorpusFactTime } from './context/corpus-windows.ts';
 import type { BrainEngine, LinkBatchInput, TimelineBatchInput } from './engine.ts';
 import type { FactsBackstopCtx } from './facts/backstop.ts';
+import type { CorpusFailureRecord } from './context/corpus-segments.ts';
 import type { CapabilityReport } from './capability.ts';
 import { maintenanceTransaction } from './persistence/attribution.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
@@ -765,7 +766,8 @@ async function runCorpusIngestPass(
   // #13376: the setting's folder and the one the session hooks write to. #6268: a source-stamped capture lives in the
   // spool subdirectory of either; a top-level file is the legacy, unstamped corpus.
   const { corpusScans, sessionCorpusDirs } = await import('./context/session-corpus-dirs.ts');
-  const { parseWbFileName, selfCaptureSidecarJson, corpusFileSessionId, corpusFileCompletion, corpusFileFinished, CORPUS_WINDOW_FAILURE_CAP } = await import('./context/corpus-segments.ts');
+  const dirs = await sessionCorpusDirs(engine);
+  const { parseWbFileName, selfCaptureSidecarJson, corpusFileSessionId, corpusFileCompletion, corpusFileFinished, corpusFailureStopped, corpusRefusedPages, readCorpusFailure, CORPUS_WINDOW_FAILURE_CAP } = await import('./context/corpus-segments.ts');
   const { extractableCorpusText } = await import('./context/ambient-recall-strip.ts');
   const { corpusHoldProbe, resolveCorpusFileSource } = await import('./context/corpus-source.ts');
   const windows = await import('./context/corpus-windows.ts');
@@ -777,8 +779,8 @@ async function runCorpusIngestPass(
   const { extractionConfigFingerprint } = await import('./facts/extraction-availability.ts');
   const fingerprint = await extractionConfigFingerprint(engine).catch(() => null);
 
-  const parkedAt = now();
-  for (const { root, base, location, label } of corpusScans(await sessionCorpusDirs(engine))) {
+  const failures = { fingerprint, now, repaired: (record: CorpusFailureRecord) => corpusTablesReadable(engine, record) };
+  for (const { root, base, location, label } of corpusScans(dirs)) {
     let entries: string[];
     try {
       entries = await readdir(base);
@@ -791,7 +793,7 @@ async function runCorpusIngestPass(
     if (txtFiles.length === 0) continue;
     // #5887: finished files re-enter when changed since their `.progress`.
     const picked = await windows.selectCorpusCandidates(base, txtFiles, entrySet, Infinity, overBudget,
-      (full) => windows.corpusFileParked(full, fingerprint, parkedAt));
+      (full) => windows.corpusFileParked(full, failures));
     skip('already_ingested', picked.alreadyIngested);
     const candidate = (name: string): Candidate => ({ root, base, name, location, label: label(name) });
     (location === 'spool' ? captures : loose).push(...picked.candidates.map(candidate));
@@ -842,18 +844,19 @@ async function runCorpusIngestPass(
   // [CX-P0.5] Keyless rule: no extraction provider configured ⇒ skip the
   // whole pass. Agent-authored fences (pass 1) carry keyless memory.
   const { extractionAvailableForEngine } = await import('./facts/extraction-availability.ts');
-  if (!(await extractionAvailableForEngine(engine, ctx.capabilities))) {
-    const retired = await retireCandidatesIfOff();
-    skip('keyless', candidates.length - retired.size);
-    return;
-  }
+  const keyless = !(await extractionAvailableForEngine(engine, ctx.capabilities));
 
   // Existing spend gate: operators flip facts.extraction_enabled off to
   // stop ALL fact extraction brain-wide (facts/extract.ts:43).
   const { isFactsExtractionEnabled } = await import('./facts/extract.ts');
-  if (!(await isFactsExtractionEnabled(engine))) {
+  const extractionOff = !(await isFactsExtractionEnabled(engine));
+  if (keyless || extractionOff) {
     const retired = await retireCandidatesIfOff();
-    skip('extraction_disabled', candidates.length - retired.size);
+    if (extractionOff) {
+      const { releaseStartedTranscripts } = await import('./context/released-transcripts.ts');
+      for (const dir of dirs) await releaseStartedTranscripts(engine, dir, now());
+    }
+    skip(keyless ? 'keyless' : 'extraction_disabled', candidates.length - retired.size);
     return;
   }
 
@@ -866,6 +869,13 @@ async function runCorpusIngestPass(
   const { claudeCliSelfProjectDirs, isClaudeCliSelfSessionId } = await import('./ai/providers/claude-cli-scratch.ts');
   const selfProjectDirs = claudeCliSelfProjectDirs();
 
+  const stoppedLine = (full: string, label: string): string => {
+    const record = readCorpusFailure(full);
+    const pages = record && record.count < CORPUS_WINDOW_FAILURE_CAP ? corpusRefusedPages([record]) : '';
+    return `[sweep] ${label}: corpus_window_dead_lettered — ` + (pages
+      ? `a page could not take this session's facts, so the rest of the session waits: ${pages}. Repair the page and run gbrain sync; the next sweep then goes on by itself`
+      : `its next window failed ${record?.count ?? CORPUS_WINDOW_FAILURE_CAP} times after the model call, so the sweep stopped paying for it. Fix the cause, then preview a retry: gbrain sweep --retry-failed`);
+  };
   let windowsLeft = windows.resolveCorpusWindowsPerSweepTotal(process.env, log);
   for (let i = 0; i < candidates.length; i++) {
     if (overBudget()) {
@@ -961,13 +971,13 @@ async function runCorpusIngestPass(
         const wbText = extractableCorpusText(name, raw, { scrubberMode });
         if (!wbText.trim()) { await writeCorpusSkipSidecar(full, 'agent_envelope_only'); skip('agent_envelope_only'); continue; }
         const turn = await windows.runCorpusTurn({
-          full, signal, incarnation: fileSource.incarnation, failures: { fingerprint, now }, attempted,
+          full, signal, incarnation: fileSource.incarnation, failures, attempted,
           extract: () => runFactsPipeline(wbText, pipelineCtx),
         });
         if (turn.status !== 'complete') {
           abortLoop = turn.status === 'unavailable';
           skip(CORPUS_WINDOW_SKIP[turn.status], abortLoop ? candidates.length - i : 1);
-          if (turn.status === 'dead_lettered') log(deadLetterLine(label, CORPUS_WINDOW_FAILURE_CAP));
+          if (turn.status === 'dead_lettered') log(stoppedLine(full, label));
           continue;
         }
         r = turn.result;
@@ -977,14 +987,14 @@ async function runCorpusIngestPass(
           source: { id: fileSource.sourceId, incarnation: fileSource.incarnation },
           maxWindows: Math.min(windows.CORPUS_WINDOWS_PER_SWEEP, windowsLeft),
           extract: text => runFactsPipeline(text, pipelineCtx),
-          failures: { fingerprint, now }, attempted,
+          failures, attempted,
         });
         report.corpus_files.push({ file: label, windows_done: run.windowsDone, windows_remaining: run.windowsRemaining });
         if (run.shadowWouldSkip || run.shadowStrippedBytes) log(`[sweep] corpus shadow scrubber ${label}: would_skip=${run.shadowWouldSkip ?? 0} stripped_bytes=${run.shadowStrippedBytes ?? 0}`);
         if (run.status !== 'complete') {
           abortLoop = run.status === 'aborted' || run.status === 'unavailable';
           skip(CORPUS_WINDOW_SKIP[run.status], abortLoop ? candidates.length - i : 1);
-          if (run.status === 'dead_lettered') log(deadLetterLine(label, CORPUS_WINDOW_FAILURE_CAP));
+          if (run.status === 'dead_lettered') log(stoppedLine(full, label));
           continue;
         }
         r = run.result;
@@ -1036,6 +1046,8 @@ async function runCorpusIngestPass(
         skip('corpus_file_error');
         const code = (e as { code?: unknown }).code;
         log(`[sweep] corpus ingest failed for ${name}${typeof code === 'string' ? ` (${code})` : ''}: ${e instanceof Error ? e.message : String(e)}`);
+        const failed = readCorpusFailure(full);
+        if (failed && corpusFailureStopped(failed)) log(stoppedLine(full, label));
       }
     } finally {
       // #6785: every attempted window counts against the total, a thrown one included.
@@ -1046,6 +1058,15 @@ async function runCorpusIngestPass(
     }
     if (abortLoop) break;
   }
+}
+
+/** #13277: whether every page the record's window waits for can take facts again: its table can be read, or it was deleted. */
+async function corpusTablesReadable(engine: BrainEngine, record: CorpusFailureRecord): Promise<boolean> {
+  const { factsTableReadable } = await import('./persistence/facts-maintenance.ts');
+  const [source] = await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE incarnation::text=$1', [record.source_incarnation]);
+  if (!source) return false;
+  for (const { slug } of record.pages ?? []) if (!await factsTableReadable(engine, source.id, slug)) return false;
+  return true;
 }
 
 /** Cathedral 5: publish a compaction segment's verified entity links to its session manifest; the count banked, 0 on any failure. */
@@ -1095,11 +1116,6 @@ async function corpusWriterPreflight(engine: BrainEngine, log: (msg: string) => 
     }
     return held.get(sourceId)!;
   };
-}
-
-function deadLetterLine(label: string, cap: number): string {
-  return `[sweep] ${label}: corpus_window_dead_lettered — its next window failed ${cap} times after the model call, `
-    + 'so the sweep stopped paying for it. Fix the cause, then preview a retry: gbrain sweep --retry-failed';
 }
 
 /**
@@ -1221,7 +1237,7 @@ async function corpusHasPendingFiles(engine: BrainEngine): Promise<boolean> {
     // A record for a window the file no longer starts at (rewritten) is stale.
     if (!rec || (await corpusFrontierKey(full, name)) !== rec.key) return false;
     fingerprint ??= extractionConfigFingerprint(engine).catch(() => null);
-    return corpusFailureGate(rec, rec.key, rec.source_incarnation, await fingerprint, Date.now()) === 'dead_lettered';
+    return corpusFailureGate(rec, rec.key, rec.source_incarnation, await fingerprint, Date.now(), !!rec.pages?.length && await corpusTablesReadable(engine, rec)) === 'dead_lettered';
   };
   for (const { base } of corpusScans(await sessionCorpusDirs(engine))) {
     const names = await readdir(base).catch(() => [] as string[]);

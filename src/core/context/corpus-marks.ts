@@ -3,11 +3,11 @@
  * holds the user's own files, and one of them can have the name of a mark, so a mark is replaced or removed only when it
  * holds what gbrain writes under that name. Engine-free: the session hooks load it.
  */
-import { createHash } from 'node:crypto';
-import { constants, copyFileSync, lstatSync, readFileSync, rmSync } from 'node:fs';
+import { createHash, randomInt } from 'node:crypto';
+import { constants, copyFileSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import {
   CORPUS_FAILURE_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, HARVEST_RECEIPT_SUFFIX, SEAT_SIDECAR_SUFFIX,
-  SESSION_SOURCE_LOCK_SUFFIX, SESSION_SOURCE_SUFFIX, SPEAKER_SIDECAR_SUFFIX,
+  SESSION_SOURCE_LOCK_SUFFIX, SESSION_SOURCE_SUFFIX, SPEAKER_SIDECAR_SUFFIX, parseCorpusFailure,
 } from './corpus-segments.ts';
 
 type Mark = Record<string, unknown>;
@@ -27,7 +27,7 @@ const marks = (): ReadonlyArray<readonly [suffix: string, isOwn: (text: string) 
   ['.ingested', json(mark => isText(mark.ingested_at) || isEmpty(mark))],
   ['.in-progress', json(mark => isText(mark.claimed_at) || isEmpty(mark))],
   [CORPUS_PROGRESS_SUFFIX, versioned(mark => Array.isArray(mark.turns))],
-  [CORPUS_FAILURE_SUFFIX, versioned(mark => isText(mark.last_code))],
+  [CORPUS_FAILURE_SUFFIX, text => parseCorpusFailure(text) !== null],
   [HARVEST_RECEIPT_SUFFIX, json(mark => isText(mark.session_id) && Array.isArray(mark.links))],
   [SESSION_SOURCE_SUFFIX, versioned(mark => isText(mark.session_id))],
   [SEAT_SIDECAR_SUFFIX, versioned(mark => isText(mark.seat))],
@@ -50,6 +50,19 @@ export function isOwnMark(path: string): boolean {
 export function corpusMarksAreOwn(full: string): boolean {
   return ['.ingested', '.in-progress', CORPUS_PROGRESS_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_FAILURE_SUFFIX, HARVEST_RECEIPT_SUFFIX]
     .every(suffix => isOwnMark(full + suffix));
+}
+
+/** Replaces `path` in one step. The new text goes into a file of its own first: a name that is taken may be the user's, or a link to a file of theirs. `lastLook` runs when only the rename is left. */
+export function replaceFile(path: string, text: string, lastLook?: () => void): void {
+  const staged = `${path}.tmp-${process.pid}${randomInt(1e9, 1e10)}`;
+  writeFileSync(staged, text, { mode: 0o600, flag: 'wx' });
+  try {
+    lastLook?.();
+    renameSync(staged, path);
+  } catch (e) {
+    rmSync(staged, { force: true });
+    throw e;
+  }
 }
 
 /** What a lock holds; older versions wrote only the process id. */
