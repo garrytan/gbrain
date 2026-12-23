@@ -28,7 +28,7 @@
  * what the phase-liveness tests set to exercise the claim's BEGIN as the first
  * direct statement.
  */
-import type { BrainEngine, ReservedConnection } from '../engine.ts';
+import type { BrainEngine } from '../engine.ts';
 import { unwrapReadOnlyEngine } from '../read-only-state.ts';
 import { registerEngineView, viewedEngine } from './switches.ts';
 
@@ -68,21 +68,6 @@ export function consumerStatementEngine(engine: BrainEngine): BrainEngine {
     const member = Reflect.get(target, key, target);
     return typeof member === 'function' ? member.bind(target) : member;
   } }), viewedEngine(engine));
-}
-
-/**
- * A read on the consumer's reserved lane with JIT off (#13704). The idle check costs more than `jit_optimize_above_cost` once
- * tens of thousands of effects wait, and Postgres then compiled it for 5 s to run it for 8 ms. The three statements are sent
- * together, so the lane pays one round trip; the promise settles after `COMMIT`, which rolls a failed read back.
- */
-export async function readReservedJitOff<T>(lane: ReservedConnection, sql: string, params: unknown[]): Promise<T[]> {
-  const [open, read, close] = await Promise.allSettled([
-    lane.executeRaw('BEGIN READ ONLY; SET LOCAL jit = off'), lane.executeRaw<T>(sql, params), lane.executeRaw('COMMIT'),
-  ]);
-  if (open.status === 'rejected') throw open.reason;
-  if (read.status === 'rejected') throw read.reason;
-  if (close.status === 'rejected') throw close.reason;
-  return read.value;
 }
 
 /** The one loud line a consumer prints when it starts on a transaction-mode pooler with no direct route. */

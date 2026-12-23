@@ -13,7 +13,7 @@ import type { ReservedConnection } from '../../src/core/engine.ts';
 import { unscopedExecutor } from '../../src/core/engine-sql/brands.ts';
 import { selectClaimableEffect } from '../../src/core/engine-sql/persistence-effect-scans.ts';
 import { PersistenceConsumer } from '../../src/core/persistence/consumer.ts';
-import { readReservedJitOff } from '../../src/core/persistence/consumer-lane.ts';
+import { readReservedJitOff } from '../../src/core/postgres-engine/jit-off-statement.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { withEnv } from '../helpers/with-env.ts';
