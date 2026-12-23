@@ -10,6 +10,7 @@ import { configPath, gbrainPath } from '../core/config.ts';
 import { hardenedGitSync } from '../core/hardened-git.ts';
 import { relativeEscapesRoot } from '../core/path-confine.ts';
 import { PGLiteEngine } from '../core/pglite-engine.ts';
+import { clearRepairFailedMarker } from '../core/pglite-repair.ts';
 import { isConnectorSourceKind } from '../core/persistence/connector-kinds.ts';
 import type { HeldUnmanagedPglite } from '../core/persistence/maintenance.ts';
 import { belongsToGitCheckout } from '../core/persistence/root-registry.ts';
@@ -78,6 +79,7 @@ export async function readOldBrain(dbPath: string, held: HeldUnmanagedPglite): P
       throw error;
     }
     if (!existsSync(join(copy, 'PG_VERSION'))) return { damage: 'it holds no database', folders: [] };
+    clearRepairFailedMarker(copy); // a failed repair's mark is in the folder, so the copy has it; whether the copy can be read is what's asked here
     process.env.GBRAIN_PGLITE_WAL_REPAIR = 'off';
     // capability-refusal-ok: a private PGLite copy; the message is the answer
     try { await engine.connectForRestore({ engine: 'pglite', database_path: copy }); } catch (error) {

@@ -12,6 +12,7 @@ import { join, relative } from 'node:path';
 import { runReinitPglite } from '../src/commands/reinit-pglite.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { writeRepairFailedMarker } from '../src/core/pglite-repair.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -168,6 +169,15 @@ describe('reinit-pglite leaves a brain that can be read alone', () => {
       expect(chunks!.n).toBeGreaterThan(1);
       expect(chunks).toMatchObject({ done: chunks!.n, dims: change === 'another width' ? 16 : 8 });
     } finally { await e.disconnect(); }
+  }, 240_000);
+
+  test('also when an automatic repair of it failed before: the mark stays, and nothing is replaced', async () => {
+    const b = await oldBrain(async () => {}, brain => writeRepairFailedMarker(brain, { ts: 1, repair: 'failed-restored' }));
+    const refused = await reinit(b, ['--json']);
+    expect([refused.exits, JSON.parse(refused.text).reason]).toEqual([[1], 'brain_readable']);
+    expect(digest(b.brain)).toBe(b.before);
+    expect(existsSync(join(b.brain, '.repair-failed.json'))).toBe(true);
+    expect(existsSync(b.bak)).toBe(false);
   }, 240_000);
 
   test('an embedding width the model does not have, and an existing backup, are refused before anything is read', async () => {
