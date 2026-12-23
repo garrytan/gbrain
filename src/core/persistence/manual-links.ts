@@ -235,7 +235,7 @@ export async function prepareManualLinkMutation(engine: BrainEngine, row: WriteR
         fix);
     }
   }
-  let cachedStoredState: Awaited<ReturnType<typeof storedFenceState>> | undefined;
+  let cachedStoredState: ReturnType<typeof storedFenceState> | undefined;
   const loadStoredState = () => (cachedStoredState ??= storedFenceState(engine, pageId));
   if (required.sourceFallback) {
     const { edges } = await loadStoredState();
