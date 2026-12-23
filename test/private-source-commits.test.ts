@@ -177,6 +177,24 @@ for (const backend of testBackends()) describe(`[${backend}] a private source co
     await applyGitConversion(engine, 'default', again.preview_hash, { noEmbed: true, noExtract: true });
     expect(await stamp()).toEqual({ reason: null, source_path: 'notes/turned.md', withheld: null });
     expect(atHead(root, 'notes/turned')).toContain('Private since.');
+    // Saved while the source was not private for a moment, after the next run made its plan: the page keeps its stamp and its
+    // text, and the preview after that writes its file again.
+    await engine.executeRaw("UPDATE pages SET database_only_reason='private', withheld_source_path=source_path, source_path=NULL WHERE source_id='default' AND slug='notes/turned'");
+    const third = (await planGitConversion(engine, 'default')).preview;
+    installFaultHook(async (point, detail) => {
+      if (point !== 'conversion:adopt_group' || detail.round !== 0) return;
+      await patch(engine, { private_to: null });
+      const now = (await engine.readPageSnapshot('notes/turned', { sourceId: 'default' }))!;
+      expect(await put(ctx, 'notes/turned', page('Turned', 'Saved in between.', 'visibility: private\n'), now.revision)).toMatchObject({ state: 'committed' });
+      await patch(engine, { private_to: 'owner' });
+    });
+    try { await applyGitConversion(engine, 'default', third.preview_hash, { noEmbed: true, noExtract: true }).catch(() => null); }
+    finally { installFaultHook(undefined); }
+    expect(await stamp()).toEqual({ reason: 'private', source_path: null, withheld: 'notes/turned.md' });
+    const last = (await planGitConversion(engine, 'default')).preview;
+    expect(last).toMatchObject({ adopt: { count: 1 }, git_wins: { count: 0 }, discard: { count: 0 } });
+    await applyGitConversion(engine, 'default', last.preview_hash, { noEmbed: true, noExtract: true });
+    expect([atHead(root, 'notes/turned'), (await row(engine, 'notes/turned'))!.live]).toEqual([expect.stringContaining('Saved in between.'), true]);
   }, { databaseUrl, setup }), 180_000);
 
   test('a private calendar entry is committed in a private source', () => withEnv({ CONNECTOR_TEST_TOKEN: 'synthetic-local-fixture' }, () => managedBrain(async ({ engine, root }) => {
