@@ -15,8 +15,10 @@ import { createAdminLimiters } from '../src/commands/serve-http-admin-limits.ts'
 import { mountAdminConnections } from '../src/commands/serve-http-connections.ts';
 import { parseSealedVault } from '../src/core/creds/vault-seal.ts';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
+import type { StoreTarget } from '../src/core/custody/bundle.ts';
+import { isHolding } from '../src/core/custody/made.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { cleanMachines, machine, piped, type Machine } from './helpers/custody-home.ts';
+import { cleanMachines, machine, memoryStorage, piped, type Machine } from './helpers/custody-home.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const SAVED = 'fake-saved-provider-key-000000';
@@ -28,6 +30,7 @@ let m: Machine;
 let server: Server;
 let base: string;
 let logs: string[];
+let storage: StoreTarget | null;
 
 async function open(issuer?: string): Promise<void> {
   const app = express();
@@ -36,7 +39,7 @@ async function open(issuer?: string): Promise<void> {
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   mountAdminConnections(app, {
     engine, issuerUrl: new URL(issuer ?? base), requireAdmin: createRequireAdmin(new Map([[SESSION, Date.now() + 3_600_000]])), adminLimits: createAdminLimiters(), usageGbrainHome: m.home,
-  } as unknown as Parameters<typeof mountAdminConnections>[1], { gbrainHome: m.home, env: {}, log: line => { logs.push(line); }, probeSecret: async () => ({ ok: true }), backupTarget: async () => null });
+  } as unknown as Parameters<typeof mountAdminConnections>[1], { gbrainHome: m.home, env: {}, log: line => { logs.push(line); }, probeSecret: async () => ({ ok: true }), backupTarget: async () => storage });
 }
 const close = () => new Promise<void>(resolve => server.close(() => resolve()));
 
@@ -45,6 +48,7 @@ afterAll(async () => { await engine.disconnect(); });
 beforeEach(async () => {
   m = machine();
   logs = [];
+  storage = null;
   await engine.executeRaw('DELETE FROM mcp_request_log');
 });
 afterEach(async () => { await close(); cleanMachines(); });
@@ -134,6 +138,22 @@ describe('turning encryption on', () => {
     expect(res.body.notices.map((notice: { message: string }) => notice.message).join(' ')).toContain('damaged: note.');
     writeFileSync(stored[0]!, whole);
     expect((await post('encryption/confirm', { recovery_key: key })).body).toMatchObject({ confirmed: true, encryption: { state: 'on' } });
+  });
+
+  test('tries restores for several requests at once while files are saved, and saves go on working afterwards', async () => {
+    const recovery_key = await setUp();
+    const kept = memoryStorage();
+    storage = kept.target;
+    expect((await post('key-files', { id: 'first', content_base64: Buffer.from('made-up-first').toString('base64') })).status).toBe(200);
+    expect(kept.objects.size).toBeGreaterThan(0);
+    const all = await Promise.all([1, 2, 3, 4].flatMap(n => [
+      post('encryption/confirm', { recovery_key }),
+      post('key-files', { id: `during-${n}`, content_base64: Buffer.from(`made-up-${n}`).toString('base64') }),
+    ]));
+    expect(all.map(answer => [answer.status, answer.body.code ?? null])).toEqual(all.map(() => [200, null]));
+    expect(isHolding()).toBe(false);
+    expect((await post('key-files', { id: 'after', content_base64: Buffer.from('made-up-after').toString('base64') })).status).toBe(200);
+    expect((await get()).files.map((file: { id: string }) => file.id).sort()).toEqual(['after', 'during-1', 'during-2', 'during-3', 'during-4', 'first']);
   });
 
   test('puts the machine key where the owner says, and refuses a place inside the gbrain folder', async () => {

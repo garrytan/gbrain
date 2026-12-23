@@ -16,6 +16,7 @@
  * Not covered: another program of the same user that puts a file at a random name that gbrain made up a moment ago, or that
  * puts something at a new name before gbrain opens it there. An empty folder that another program puts in the place of one of gbrain's can go. It holds nothing.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -175,19 +176,16 @@ function hasBytes({ fd, bytes, length }: Pick<Held, 'fd' | 'bytes' | 'length'>):
   return size === length && back.subarray(0, size).equals(bytes!.subarray(0, length));
 }
 
-let current: Made | null = null;
+/** One per piece of work: a server can try a restore for one request while another one writes to the store. */
+const current = new AsyncLocalStorage<Made>();
 /** Whether everything that is made now belongs to a private folder that goes at the end. */
-export const isHolding = (): boolean => current !== null;
-export async function holding<T>(made: Made, work: () => Promise<T>): Promise<T> {
-  const before = current;
-  current = made;
-  try { return await work(); } finally { current = before; }
-}
-export const holdFolder = (path: string): void => { current?.holdFolder(path); };
+export const isHolding = (): boolean => current.getStore() !== undefined;
+export const holding = <T>(made: Made, work: () => Promise<T>): Promise<T> => current.run(made, work);
+export const holdFolder = (path: string): void => { current.getStore()?.holdFolder(path); };
 /** A new file that is open and still empty. `wrote` says how much of it is written, and `end` closes it, unless it is held to the end. */
 export function newFile(fd: number, bytes: Uint8Array): { wrote(length: number): void; end(): void } {
-  const held = current?.addFile(fd, bytes, 0);
+  const held = current.getStore()?.addFile(fd, bytes, 0);
   return { wrote: length => { if (held) held.length = length; }, end: () => { if (!held) closeSync(fd); } };
 }
 /** The same for a file that was whole before it had a name. */
-export const holdFile = (fd: number, bytes: Uint8Array): void => { if (current) current.addFile(fd, bytes); else closeSync(fd); };
+export const holdFile = (fd: number, bytes: Uint8Array): void => { const made = current.getStore(); if (made) made.addFile(fd, bytes); else closeSync(fd); };
