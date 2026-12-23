@@ -34,8 +34,8 @@
 # Shown, not blocking: a check named in SHOWN_CHECKS that found only problems
 # we can undo exits 1 and prints `GBRAIN_CHECK_SHOWN: <fix>` as its last line.
 # The run lists it with its fix at the end and goes on. Every other nonzero
-# exit stops the run: a crash, a timeout, an input the check could not read, a
-# missing marker, or a marker from a check that is not in SHOWN_CHECKS.
+# exit stops the run: a crash, a timeout, a check that left no exit code, an
+# input the check could not read, a missing marker, or a marker from a check that is not in SHOWN_CHECKS.
 #
 # Exit codes:
 #   0   no check failed (shown and skipped checks are listed)
@@ -425,6 +425,9 @@ spawn_check() {
   SAFE_NAMES+=("$safe")
   LOG_FILE="$LOG_DIR/$safe.log"
   EXIT_FILE="$LOG_DIR/$safe.exit"
+  DEADLINE_FILE="$LOG_DIR/$safe.deadline"
+  # A record left by an earlier run in the same log dir would stand in for this one.
+  rm -f "$LOG_FILE" "$EXIT_FILE" "$DEADLINE_FILE" "$LOG_DIR/$safe.seconds"
   (
     started=$(date +%s)
     if [ -n "$TIMEOUT_BIN" ]; then
@@ -448,7 +451,7 @@ spawn_check() {
           if [ -n "$stop" ]; then kill "$n" 2>/dev/null; wait "$n" 2>/dev/null; exit 0; fi
           wait "$n"
         }
-        nap "$TIMEOUT" && kill -TERM "$pid" 2>/dev/null && \
+        nap "$TIMEOUT" && : > "$DEADLINE_FILE" && kill -TERM "$pid" 2>/dev/null && \
           nap 5 && kill -KILL "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
       cap_pid=$!
       wait "$pid" 2>/dev/null
@@ -465,6 +468,8 @@ spawn_check() {
       pkill -P "$cap_pid" 2>/dev/null
       kill "$cap_pid" 2>/dev/null
       wait "$cap_pid" 2>/dev/null
+      # A check that traps the TERM picks its own exit code; the deadline still passed.
+      [ -f "$DEADLINE_FILE" ] && rc=124
     fi
     echo "$(( $(date +%s) - started ))" > "$LOG_DIR/$safe.seconds"
     echo "$rc" > "$EXIT_FILE"
@@ -518,13 +523,17 @@ ESC=$(printf '\033')
 # Same rule as shownFix in scripts/lib/check-shown.ts. The `error: script` line
 # is `bun run`'s own report of the check's exit code.
 shown_fix() {
-  local name="$1" rc="$2" log="$3" last
+  local name="$1" rc="$2" log="$3" last fix
   [ "$rc" = "1" ] && [ -f "$log" ] || return 1
   case " ${SHOWN_CHECKS[*]} " in *" $name "*) ;; *) return 1 ;; esac
-  last=$(sed -e "s/$ESC\[[0-9;]*m//g" -e 's/[[:space:]]*$//' "$log" |
-    grep -vE '^$|^error: script "[^"]+" exited with code 1$' | tail -1)
-  case "$last" in "GBRAIN_CHECK_SHOWN: "?*) ;; *) return 1 ;; esac
-  printf '%s' "${last#GBRAIN_CHECK_SHOWN: }" | tr '\t' ' '
+  # Bytes, not characters (LC_ALL=C, grep -a): a log no tool can decode must not hide what follows the marker.
+  last=$(export LC_ALL=C; sed -e "s/$ESC\[[0-9;]*m//g" -e 's/[[:space:]]*$//' "$log" |
+    grep -avE '^$|^error: script "[^"]+" exited with code 1$' | tail -1) || return 1
+  case "$last" in "GBRAIN_CHECK_SHOWN: "*) ;; *) return 1 ;; esac
+  fix="${last#GBRAIN_CHECK_SHOWN: }"
+  printf '%s' "$fix" | LC_ALL=C grep -q '[!-~]' || return 1
+  if printf '%s' "$fix" | LC_ALL=C grep -q '[[:cntrl:]]'; then return 1; fi
+  printf '%s' "$fix"
 }
 
 for i in "${!ALL_CHECKS[@]}"; do
@@ -533,8 +542,9 @@ for i in "${!ALL_CHECKS[@]}"; do
   EXIT_FILE="$LOG_DIR/$safe.exit"
   LOG_FILE="$LOG_DIR/$safe.log"
 
-  rc=1
-  [ -f "$EXIT_FILE" ] && rc=$(cat "$EXIT_FILE" 2>/dev/null || echo 1)
+  # No exit code on record (the worker was killed) is a failure of its own, never the check's own exit 1.
+  rc=$(cat "$EXIT_FILE" 2>/dev/null)
+  case "$rc" in ''|*[!0-9]*) rc="missing" ;; esac
   secs=""
   [ -f "$LOG_DIR/$safe.seconds" ] && secs=$(cat "$LOG_DIR/$safe.seconds" 2>/dev/null)
   skip_reason=""
@@ -555,7 +565,7 @@ for i in "${!ALL_CHECKS[@]}"; do
   elif fix=$(shown_fix "$c" "$rc" "$LOG_FILE"); then
     SHOWN=$((SHOWN + 1))
     SHOWN_LIST+="  $c: $fix"$'\n'
-    SHOWN_REPORT+=$'\n--- '"$c"' (shown, not blocking) ---'$'\n'"$(tail -30 "$LOG_FILE")"$'\n'
+    SHOWN_REPORT+=$'\n--- '"$c"' (shown, not blocking) ---'$'\n'"$(tail -30 "$LOG_FILE" | sed -E 's/^([[:space:]]*):(:)/\1: \2/')"$'\n'
     printf '%s\tshown\t%s\t%s\t%s\n' "$c" "$rc" "$fix" "$secs" >> "$OUTCOMES"
     JUNIT_CASES+="    <testcase name=\"$c\" classname=\"verify\" file=\"verify\"><system-out>shown, not blocking: $(printf '%s' "$fix" | xml_escape)</system-out></testcase>"$'\n'
   else

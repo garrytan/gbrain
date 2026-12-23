@@ -14,7 +14,15 @@ set -euo pipefail
 
 cd "${GBRAIN_GUARD_ROOT:-$(dirname "$0")/..}"
 
-hits="$(grep -rnE --exclude-dir=guards 'changelog\.d' test/ \
+# grep and rg exit 1 for "no match" and 2 or more when they could not read something.
+scan() {
+  local rc=0
+  "$@" || rc=$?
+  [ "$rc" -le 1 ] || { echo "ERROR: $1 could not scan the tree (exit $rc)" >&2; return "$rc"; }
+}
+
+hits="$(scan grep -rnE --exclude-dir=guards 'changelog\.d' test/)" || exit 2
+hits="$(printf '%s\n' "$hits" \
   | grep -E '[A-Za-z0-9_.-]+\.md' \
   | grep -vE "changelog\.d['\"/, ]+README\.md" \
   | grep -E '\b(ROOT|REPO|REPO_ROOT)\b|import\.meta\.dir|__dirname|process\.cwd\(\)' || true)"

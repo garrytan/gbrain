@@ -243,7 +243,8 @@ if (import.meta.main) {
     let committed = '';
     try {
       committed = readFileSync(OUT_TSV, 'utf-8');
-    } catch {
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
       console.error(`FAIL: ${relative(REPO_ROOT, OUT_TSV)} missing. Run: bun scripts/classify-tests.ts`);
       console.error(shownLine('bun scripts/classify-tests.ts'));
       process.exit(1);

@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ERROR_CATALOGUE, catalogueError, catalogueStructuredError, type CatalogueName } from '../src/core/error-catalogue.ts';
 import { serializeError } from '../src/core/errors.ts';
+import { renderErrorCodesCatalogMarkdown, renderErrorCodesMarkdown } from '../src/core/error-docs.ts';
 import { expectCleanOrShown } from './helpers/check-shown.ts';
 
 const ROOT = join(import.meta.dir, '..');
@@ -19,8 +20,14 @@ function headingAnchor(heading: string): string {
   return heading.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
 }
 
+/** Generated pages are read as they would be generated now; the committed copies are only compared by the freshness check. */
+const GENERATED: Record<string, () => string> = {
+  'docs/guides/error-codes.md': renderErrorCodesMarkdown,
+  'docs/reference/error-codes-catalog.md': renderErrorCodesCatalogMarkdown,
+};
+
 function anchorsOf(path: string): Set<string> {
-  const text = readFileSync(join(ROOT, path), 'utf8').replace(/^```[\s\S]*?^```/gm, '');
+  const text = (GENERATED[path]?.() ?? readFileSync(join(ROOT, path), 'utf8')).replace(/^```[\s\S]*?^```/gm, '');
   const anchors = new Set<string>();
   for (const [, heading] of text.matchAll(/^#{1,6}\s+(.+)$/gm)) anchors.add(headingAnchor(heading!));
   for (const [, id] of text.matchAll(/<a id="([^"]+)"><\/a>/g)) anchors.add(id!);

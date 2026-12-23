@@ -24,7 +24,8 @@ import {
 import { expectCleanOrShown } from './helpers/check-shown.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '..');
-const DOC_PATH = join(REPO_ROOT, TOOL_REFERENCE_PATH);
+/** The reference as it would be generated now; the committed copy is only compared by the freshness check. */
+const RENDERED = renderToolReferenceMarkdown(OPERATION_MANIFEST, loadToolReferenceNotes(REPO_ROOT));
 
 const tempDirs: string[] = [];
 function makeTmpDir(): string {
@@ -46,7 +47,7 @@ describe('docs/mcp/TOOL_REFERENCE.md generator', () => {
   });
 
   test('documents every live starter tool and excludes non-starter tools', () => {
-    const doc = readFileSync(DOC_PATH, 'utf8');
+    const doc = RENDERED;
     const headings = [...doc.matchAll(/^## `([a-z0-9_]+)`$/gm)].map((m) => m[1]);
     const expectedStarter = [...STARTER_OPS].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
@@ -62,7 +63,7 @@ describe('docs/mcp/TOOL_REFERENCE.md generator', () => {
   });
 
   test('documents every live parameter, value restrictions, ceilings, hints, and curated long guidance', () => {
-    const doc = readFileSync(DOC_PATH, 'utf8');
+    const doc = RENDERED;
     const nonLocalOps = OPERATION_MANIFEST.filter((op) => !op.localOnly);
     const fullByName = new Map(nonLocalOps.map((op) => [op.name, op]));
     const starterOps = filterOpsForSurface([...nonLocalOps], 'starter');

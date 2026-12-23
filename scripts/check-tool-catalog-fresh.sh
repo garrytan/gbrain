@@ -20,14 +20,20 @@ trap 'rm -f "$TMP"' EXIT
 cd "$REPO_ROOT"
 bun -e "import { renderToolCatalogMarkdown } from './src/mcp/tool-catalog.ts'; process.stdout.write(renderToolCatalogMarkdown() + '\n');" > "$TMP"
 
-if [ ! -f "$COMMITTED" ]; then
+if [ ! -e "$COMMITTED" ]; then
   echo "ERROR: $COMMITTED not found." >&2
   echo "Run: bun run scripts/generate-tool-catalog.ts" >&2
   echo "GBRAIN_CHECK_SHOWN: bun run scripts/generate-tool-catalog.ts"
   exit 1
 fi
 
-if ! diff -q "$COMMITTED" "$TMP" >/dev/null 2>&1; then
+differs=0
+diff -q "$COMMITTED" "$TMP" >/dev/null || differs=$?
+if [ "$differs" -gt 1 ]; then
+  echo "ERROR: diff could not compare $COMMITTED (exit $differs)." >&2
+  exit 2
+fi
+if [ "$differs" -eq 1 ]; then
   echo "ERROR: docs/TOOL_CATALOG.md is stale." >&2
   echo "" >&2
   echo "Diff between committed and freshly-generated:" >&2

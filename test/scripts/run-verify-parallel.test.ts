@@ -546,6 +546,49 @@ exit 0
       ["check:doc-history", "check:function-size", "check:module-size", "check:progress", "check:resolver", "check:windows-hide"]);
   }, 60_000);
 
+  it("no exit code on record stops the run: the worker was killed after the marker, or an earlier run left its files in the same log dir", () => {
+    const { r, outcomes } = runHooked('[ "$name" != "check:newlines" ] || { echo "GBRAIN_CHECK_SHOWN: fix it"; kill -9 $PPID; exit 1; }');
+    expect(r.status).toBe(1);
+    expect(withOutcome(outcomes, "fail")).toEqual(["check:newlines"]);
+    expect(r.stderr).toContain("--- check:newlines (rc=missing)");
+
+    const { root, env } = makeFallbackHarness();
+    try {
+      mkdirSync(join(root, "logs"), { recursive: true });
+      writeFileSync(join(root, "logs", "check_privacy.exit"), "0\n");
+      const hook = join(root, "hook.sh");
+      writeFileSync(hook, '[ "$name" != "check:privacy" ] || { kill -9 $PPID; exit 0; }\n');
+      const stale = spawnSync("bash", [join(root, "scripts", "run-verify-parallel.sh")], { encoding: "utf8", env: { ...env, STUB_HOOK: hook } });
+      expect(stale.status).toBe(1);
+      expect(stale.stderr).toContain("Failed: check:privacy\n");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("a check past its deadline is a timeout, whatever it exits with; a log that hides text behind binary bytes is not shown", () => {
+    const { r, outcomes } = runHooked([
+      'M="GBRAIN_CHECK_SHOWN: fix it"',
+      'case "$name" in',
+      '  check:progress) trap \'echo "$M"; exit 1\' TERM; sleep 30 & wait ;;',
+      "  check:newlines) echo \"$M\"; printf '%90000s\\n\\000fatal: out of memory\\n' ' '; exit 1 ;;",
+      "  check:doc-history) printf 'GBRAIN_CHECK_SHOWN: \\302\\240\\n'; exit 1 ;;",
+      "  check:resolver) printf 'GBRAIN_CHECK_SHOWN: a\\rb\\n'; exit 1 ;;",
+      "esac",
+    ].join("\n"), {}, "4");
+    expect(r.status).toBe(1);
+    expect(withOutcome(outcomes, "shown")).toEqual([]);
+    expect(withOutcome(outcomes, "timeout")).toEqual(["check:progress"]);
+    expect(withOutcome(outcomes, "fail")).toEqual(["check:doc-history", "check:newlines", "check:resolver"]);
+  }, 60_000);
+
+  it("a shown log cannot issue a GitHub workflow command", () => {
+    const { r } = runHooked('[ "$name" != "check:newlines" ] || { echo "::add-mask::x"; echo "  ::error::y"; echo "GBRAIN_CHECK_SHOWN: fix it"; exit 1; }', { GITHUB_ACTIONS: "true" });
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain(": :add-mask::x");
+    expect(r.stderr).not.toMatch(/^\s*::/m);
+  }, 60_000);
+
   it("a blocking failure beside a shown finding still exits 1 and names both", () => {
     const { r, outcomes } = runHooked('[ "$name" != "check:newlines" ] || { echo "GBRAIN_CHECK_SHOWN: add a newline"; exit 1; }', { STUB_FAIL_CHECK: "check:privacy" });
     expect(r.status).toBe(1);

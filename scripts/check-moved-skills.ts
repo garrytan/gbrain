@@ -19,7 +19,7 @@ export function main(root: string = process.env.GBRAIN_GUARD_ROOT ?? join(import
   try {
     registry = parseMovedRegistry(JSON.parse(readFileSync(join(root, 'skills', 'moved-skills.json'), 'utf8')));
   } catch (e) {
-    log(`FAIL: skills/moved-skills.json: ${(e as Error).message}`);
+    log(`FAIL: skills/moved-skills.json: ${(e as Error).message.replace(/\s*[\r\n]+\s*/g, ' ')}`);
     return 1;
   }
   if (!registry.destination) {
