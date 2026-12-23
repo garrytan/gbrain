@@ -9,5 +9,5 @@ important: data-loss
 - The files of each source are in `restored-sources/<source id>` under the new root, and the restore prints the path. The source stays unconnected until you connect it: [the steps](docs/guides/in-agent-setup.md#connect-the-restored-files). Connecting it keeps pages and facts that are only in the database.
 - A file that doesn't fit or can't be read is left out and named, and the backup still finishes. Git history, `node_modules`, caches, browser profiles and links are not in the archive.
 
-A backup needs more disk space than before. While it is written, it needs free space for the source files twice.
+**Backups get larger.** They grow by the size of your source folders and local attachments, up to the archive's 8 GiB, and need that space twice while they are written. `gbrain backup create` prints the size, each folder's share and the free disk space before it copies them. To leave a folder out, use `--skip-source <id>`; to leave out all of them and the attachments, `--no-source-files`.
 <!-- behavior-change: backup_includes_source_files_gst6990 -->

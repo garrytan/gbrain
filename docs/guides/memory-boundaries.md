@@ -515,7 +515,8 @@ and verify a restore into a separate location:
 
 - **PGLite:** `gbrain backup create --output <absolute path>`, restored with
   `gbrain backup restore` ([isolated local backup guide](in-agent-setup.md#6-back-up-the-complete-local-database)).
-  The archive also holds each source's folder as it is on disk and a local attachment store.
+  The archive also holds each source's folder as it is on disk and a local attachment store;
+  `--skip-source <id>` and `--no-source-files` leave them out.
 - **Postgres:** a dump of the brain's database, `pg_dump --format=custom --file <dump> --dbname <database>`,
   restored into a new, empty database with `pg_restore --no-owner --dbname <new database> <dump>`;
   `gbrain init --url <new database>` under a separate `GBRAIN_HOME` then opens it with its

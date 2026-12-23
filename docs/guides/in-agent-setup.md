@@ -218,7 +218,15 @@ A source's folder never makes a backup fail. A file that cannot be read, or that
 does not fit in the archive's 8 GiB, its 100,000 files or the free disk space, is
 left out and named in `omitted` or, past the first 20, in `source_files_left_out`.
 Markdown files go in first, then the smallest files.
-The copies take disk space next to the archive until it is written.
+The copies take disk space next to the archive until it is written, so the source
+files need their size twice for that time.
+
+Before it copies the source files, the command prints how large the backup will be,
+how much each folder adds and how much disk space is free. To leave a large folder
+out, add `--skip-source <id>` (once per source); `--no-source-files` leaves out every
+source folder and the local attachments. The backup names what was left out. If the
+disk has no room for the database either, the command fails, removes its work files
+and leaves earlier backups as they are.
 
 **The archive contains sensitive full database state and may contain secrets.**
 Excluded managed paths are listed in the inventory. Ordinary memory documents,
@@ -374,7 +382,7 @@ are in the database either way.
 
 For a source called `notes`, with `GBRAIN_HOME` set to the new root:
 
-1. **If pages were purged after the backup was made,** remove their files from the
+1. **If pages or facts were purged after the backup was made,** remove their files from the
    folder first. The restore says so when it replayed a purge.
 2. **If the source was a Git checkout,** make the folder one again: run `git init` in it
    and commit all its files. To keep the history instead, clone the repository

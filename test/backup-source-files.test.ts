@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process';
 import { checkedRelativePath, writeInstallReceipt } from '../src/core/agent-install/state.ts';
 import { readBackupManifest } from '../src/core/backup/archive.ts';
 import { leaveOutActingFiles } from '../src/core/backup/restored-files.ts';
-import { collectOutsideFiles, giveBackNames, publishWithOutside } from '../src/core/backup/source-files.ts';
+import { collectOutsideFiles, giveBackNames, publishWithOutside, type BackupSize, type SkippedSources } from '../src/core/backup/source-files.ts';
 import { createBackup, restoreBackup } from '../src/core/backup/rust-snapshot.ts';
 import { PHYSICAL_ROOT_MARKER } from '../src/core/persistence/root-metadata.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -124,6 +124,10 @@ describe.each(['new', 'previous release'] as const)('a %s brain', made => {
     expect(omitted).toContain('cache or browser profile: .cache.');
     expect(created.manifest.entries.map((e: { path: string }) => e.path)).toContain('files/restored-sources/vault/.env');
 
+    const lean = await cli(home, ['backup', 'create', '--output', `${archive}-lean`, '--skip-source', 'vault']);
+    expect(lean.stderr).toContain('Backup size: about ');
+    expect(lean.stdout).toContain('because it was made with --skip-source vault');
+
     renameSync(home, `${home}-lost`);
     const into = join(temporary, `restored-${made.replace(' ', '-')}`);
     const restored = await json(temporary, ['backup', 'restore', archive, '--into', into, '--json']);
@@ -159,10 +163,10 @@ describe.each(['new', 'previous release'] as const)('a %s brain', made => {
 });
 
 /** Collects the files of made-up sources the way `backup create` does. */
-function collect(root: string, sources: Array<{ id: string; local_path: string | null }>, options: { used?: number; managedPaths?: string[]; config?: Record<string, unknown> } = {}) {
+function collect(root: string, sources: Array<{ id: string; local_path: string | null }>, options: { used?: number; managedPaths?: string[]; config?: Record<string, unknown>; skip?: SkippedSources; onSize?: (size: BackupSize) => void } = {}) {
   const work = mkdtempSync(join(temporary, 'work-'));
   const result = collectOutsideFiles({ root, work, sources: sources.map(s => ({ ...s, managed_relative_path: null })), managedPaths: options.managedPaths ?? [],
-    config: (options.config ?? {}) as never, used: [{ path: 'database.tar', size: options.used ?? 0 }] });
+    config: (options.config ?? {}) as never, used: [{ path: 'database.tar', size: options.used ?? 0 }], skip: options.skip, onSize: options.onSize });
   return { ...result, paths: result.files.map(f => f.path.slice(6)).sort() };
 }
 /** Unpacks collected files and gives them their names back, as a restore does. */
@@ -294,6 +298,29 @@ describe('which files are collected', () => {
     expect(giveBackNames(unpacked, paths, ['restored-sources/v', 'restored-names'], { 'restored-names/1-x.md': 'restored-sources/v/Foo/bar/x.md' }).paths).toEqual(paths);
   });
 
+  test('the owner can leave out a folder or all of them, and the size is known before anything is copied', () => {
+    const root = mkdtempSync(join(temporary, 'skip-'));
+    put(root, { 'v/a.md': 'a', 'v/media/film.bin': 'x'.repeat(5000), 'w/c.md': 'c', 'store/s.bin': 's' });
+    const sources = [{ id: 'media', local_path: join(root, 'v/media') }, { id: 'v', local_path: join(root, 'v') }, { id: 'w', local_path: join(root, 'w') }];
+    const config = { storage: { backend: 'local', localPath: join(root, 'store') } };
+    const sizes: BackupSize[] = [], onSize = (size: BackupSize): void => { sizes.push(size); };
+    const some = collect(root, sources, { config, skip: ['media'], used: 10, onSize });
+    expect(some.paths).toEqual(['restored-attachments/s.bin', 'restored-sources/v/a.md', 'restored-sources/w/c.md']);
+    expect(some.sources).toEqual({ v: 'restored-sources/v', w: 'restored-sources/w' });
+    expect(some.omitted.join()).toContain(`External source media: ${join(root, 'v/media')} (its files are not in this backup, because it was made with --skip-source media).`);
+    const none = collect(root, sources, { config, skip: 'all', used: 10, onSize });
+    expect(none).toMatchObject({ paths: [], managed: [], sources: {}, config });
+    expect(none.omitted.join()).toContain('--no-source-files');
+    collect(root, sources, { config, used: CAP, onSize });
+    expect(sizes.map(s => [s.database, s.total])).toEqual([[10, 13], [10, 10], [CAP, CAP + 5003]]);
+    expect(sizes[2]).toMatchObject({ fits: false, folders: [{ name: 'External source v', bytes: 5001 }, { bytes: 1 }, { bytes: 1 }] });
+    // Another source with the same folder keeps it in, and the answer does not say otherwise.
+    const shared = collect(root, [...sources, { id: 'twin', local_path: join(root, 'w') }], { skip: ['twin'] });
+    expect(shared.sources.twin).toBe('restored-sources/w');
+    expect(shared.omitted.join()).not.toContain('twin');
+    expect(() => collect(root, sources, { skip: ['w', 'typo'] })).toThrow('No source with a folder of its own is called typo');
+  });
+
   test('a disk that refuses the larger archive still gets the database, and the backup says so', async () => {
     const root = mkdtempSync(join(temporary, 'limit-'));
     put(root, { 'v/a.md': 'a' });
@@ -350,6 +377,28 @@ describe('backup after backup on PGLite', () => {
     expect((gone.manifest.omitted as string[]).join()).toContain('External source notes: ');
   }, 180_000);
 });
+
+test.skipIf(process.platform === 'win32')('a source file with a very long path does not stop the restore, and its bytes come back', async () => {
+  const root = join(temporary, 'long'), folder = join(temporary, 'long-folder'), part = 'n'.repeat(200);
+  put(folder, { 'a.md': 'a' });
+  // As long as this system lets a path be; the restore needs room for its own folders in front of it.
+  const limit = process.platform === 'darwin' ? 1000 : 4080;
+  let deep = '';
+  while (join(folder, deep, part, 'deep.md').length < limit) deep = join(deep, part);
+  put(folder, { [join(deep, 'deep.md')]: '# Deep\n' });
+  mkdirSync(join(root, '.gbrain'), { recursive: true });
+  await withEngine(root, async engine => {
+    await engine.initSchema();
+    await engine.executeRaw(`INSERT INTO sources (id, name, local_path, config) VALUES ('notes', 'notes', $1, '{}')`, [folder]);
+  });
+  writeFileSync(join(root, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(root, '.gbrain', 'brain.pglite'), embedding_disabled: true }));
+  await createBackup({ output: `${root}.bak`, root });
+  const into = join(temporary, `long-restored-${'r'.repeat(100)}`);
+  await restoreBackup({ archive: `${root}.bak`, into });
+  expect(readFileSync(join(into, 'restored-sources', 'notes', 'a.md'), 'utf8')).toBe('a');
+  const kept = [join(into, 'restored-names'), join(into, 'restored-sources')].filter(existsSync).flatMap(at => Object.values(tree(at)));
+  expect(kept.sort()).toEqual(Object.values(tree(folder)).sort());
+}, 180_000);
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);

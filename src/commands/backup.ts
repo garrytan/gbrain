@@ -21,6 +21,8 @@ import { redactUrlsInText } from '../core/url-redact.ts';
 import { redactConnectionInfo } from '../core/audit/redact-connection-info.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { getCliOptions } from '../core/cli-options.ts';
+import { formatGiB } from '../core/backup/preflight.ts';
+import type { BackupSize } from '../core/backup/source-files.ts';
 import { getBackupStatus } from '../core/backup/coverage.ts';
 import {
   backupCacheAge,
@@ -36,7 +38,7 @@ import {
 } from '../core/backup/status-file.ts';
 
 const BACKUP_USAGE: Record<string, { usage: string; example: string }> = {
-  create: { usage: 'gbrain backup create --output /absolute/private/path/archive.gbrain-backup [--json]',
+  create: { usage: 'gbrain backup create --output /absolute/private/path/archive.gbrain-backup [--skip-source <id>]... [--no-source-files] [--json]',
     example: 'gbrain backup create --output /srv/private/brain-2026-10-03.gbrain-backup' },
   'verify-store': { usage: 'gbrain backup verify-store /absolute/copied/brain.rust [--json]',
     example: 'gbrain backup verify-store /srv/restore-home/.gbrain/brain.rust --json' },
@@ -87,6 +89,9 @@ const HELP =
   '           Remote evidence expires after one hour; offline is not verified.\n' +
   '  create --output ABS   Snapshot a local PGLite or Rust brain and installer-managed files.\n' +
   '                        Pause file writers. Archive contains sensitive full DB state.\n' +
+  '                        It also holds the files of every source folder and local attachments;\n' +
+  '                        the command prints the size before it copies them. Leave a large folder\n' +
+  '                        out with --skip-source ID (repeatable), all of them with --no-source-files.\n' +
   '                        A Rust brain over the 8 GiB archive cap, and a Postgres brain\n' +
   '                        (pg_dump), are backed up as the docs describe.\n' +
   '  verify-store DIR      Read-only check of a copied Rust brain directory (the physical-copy\n' +
@@ -108,6 +113,18 @@ const HELP =
   '`gbrain config set backup.check_enabled false`. Interval:\n' +
   '`gbrain config set backup.check_interval_days <n>` (default 30, min 1;\n' +
   'env GBRAIN_BACKUP_CHECK_DAYS wins over config).';
+
+const megabytes = (bytes: number): string => bytes >= 1024 ** 3 ? formatGiB(bytes) : `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
+const SIZE_LINE_FOLDERS = 5;
+/** Said before the source files are copied, so a large folder can be left out. */
+function sizeLine({ database, folders, total, free, fits }: BackupSize, noSourceFiles: boolean): string {
+  if (noSourceFiles) return `Backup size: about ${megabytes(total)}, without source files. Free disk space there: ${megabytes(free)}.`;
+  const more = folders.length - SIZE_LINE_FOLDERS;
+  const list = folders.slice(0, SIZE_LINE_FOLDERS).map(f => `${f.name} ${megabytes(f.bytes)}`).join(', ') + (more > 0 ? ` and ${more} more` : '');
+  return `Backup size: about ${megabytes(total)}: the brain ${megabytes(database)}${folders.length ? `, ${list}` : ''}. Free disk space there: ${megabytes(free)}; the source files need their size twice while the backup is written.`
+    + (fits ? '' : ' Not every source file will fit; the backup names those it leaves out.')
+    + (folders.length ? ' To leave a folder out, use --skip-source <id>; for all of them, --no-source-files.' : '');
+}
 
 function exitFor(s: BackupStatus | null): 0 | 1 {
   return !s || s.overall === 'warn' ? 1 : 0;
@@ -212,21 +229,27 @@ export async function runBackupCli(
       if (resolveBrainId(getCliOptions().brain) !== 'host') throw new Error('Full local backup currently supports the selected host installation only; use --brain host with its explicit GBRAIN_HOME.');
       const values: Record<string, string> = {};
       const confirmations = new Set<string>();
-      const positional: string[] = [];
+      const positional: string[] = [], skipped: string[] = [];
+      let noSourceFiles = false;
       for (let i = 1; i < args.length; i++) {
         const arg = args[i];
         if (arg === '--json') continue;
         if (arg === '--output' || arg === '--into' || arg === '--mode' || arg === '--purge-mirror') {
           if (!args[i + 1] || args[i + 1].startsWith('--')) throw backupUsageError(sub, `Missing value for ${arg}.`);
           values[arg] = args[++i];
-        } else if (['--confirm-quiesced', '--confirm-backup-compatible', '--confirm-authority-reviewed'].includes(arg)) confirmations.add(arg);
+        } else if (sub === 'create' && arg === '--skip-source') {
+          if (!args[i + 1] || args[i + 1].startsWith('--')) throw backupUsageError(sub, `Missing value for ${arg}.`);
+          skipped.push(args[++i]);
+        } else if (sub === 'create' && arg === '--no-source-files') noSourceFiles = true;
+        else if (['--confirm-quiesced', '--confirm-backup-compatible', '--confirm-authority-reviewed'].includes(arg)) confirmations.add(arg);
         else if (arg.startsWith('-')) throw backupUsageError(sub, `Unknown backup option: ${arg}.`);
         else positional.push(arg);
       }
       const { createBackup, restoreBackup } = await import('../core/backup/rust-snapshot.ts');
       if (sub === 'create') {
-        if (!values['--output'] || values['--into'] || values['--mode'] || values['--purge-mirror'] || confirmations.size || positional.length) throw backupUsageError(sub, 'gbrain backup create takes exactly --output <absolute archive path>.');
-        const result = await createBackup({ output: values['--output'] });
+        if (!values['--output'] || values['--into'] || values['--mode'] || values['--purge-mirror'] || confirmations.size || positional.length) throw backupUsageError(sub, 'gbrain backup create takes --output <absolute archive path>, and only --skip-source and --no-source-files beside it.');
+        const result = await createBackup({ output: values['--output'], skipSources: noSourceFiles ? 'all' : skipped,
+          onSize: size => { if (getCliOptions().quiet !== true) console.error(sizeLine(size, noSourceFiles)); } });
         const restoreBlockers = 'restore_blockers' in result ? result.restore_blockers : [];
         const withFiles = (result.manifest.sources as Array<{ id: string; archived_files?: string }>).filter(s => s.archived_files).map(s => s.id);
         if (json) console.log(JSON.stringify({ ok: true, ...result }));
