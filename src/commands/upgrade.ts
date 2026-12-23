@@ -1007,6 +1007,8 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
         // v0.32.3 search-lite mode banner (one-shot, `search.mode_upgrade_notice_shown`).
         await printSearchModeUpgradeBanner(engine, { json });
 
+        // #13602: a skills source an earlier restore left without its kind. Best effort; doctor names one that stays (shared_skills_sources).
+        for (const id of await (await import('../core/backup/restored-sources.ts')).putBackSkillsKinds(engine).catch(() => [])) console.error(`Source "${id}" is marked as a skills source again (a backup restore had dropped the mark).`);
         // #5876: auto_chronicle now defaults on; one-shot [AGENT] cost + opt-out notice, best-effort.
         await (await import('../core/chronicle/upgrade-notice.ts')).printAutoChronicleUpgradeNotice(engine);
         await (await import('../core/feedback/upgrade-notice.ts')).printRetrievalFeedbackUpgradeNotice(engine);

@@ -28,6 +28,7 @@ import { brainServes, brainShared } from '../core/access/serves.ts';
 import { ownerMemberId } from '../core/access/owner.ts';
 import { isOwnerOnlySourceConfig } from '../core/access/owner-only.ts';
 import { isConnectorSourceKind } from '../core/persistence/connector-identity.ts';
+import { skillsKindLostOnRestore } from '../core/backup/restored-sources.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../core/source-config-sql.ts';
 import { writeThroughConfigured } from '../core/persistence/switches.ts';
 import { NOT_PAGE_EMBEDDING_LEASE } from '../core/page-embedding-lease.ts';
@@ -545,6 +546,8 @@ export async function provisionSkillSource(
         `UPDATE sources SET config = COALESCE(config, '{}'::jsonb) || '{"kind":"personal_skills","owner_only":true}'::jsonb WHERE id=$1 AND incarnation=$2::uuid`,
         [sourceId, existing.incarnation],
       );
+    } else if (await skillsKindLostOnRestore(engine, sourceId, existing.config) === configObj.kind) {
+      await engine.updateSourceConfig(sourceId, { kind: configObj.kind });
     }
     incarnation = existing.incarnation;
     root = ensureSafeRootDir(plannedRoot);
