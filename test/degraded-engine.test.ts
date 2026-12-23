@@ -140,6 +140,25 @@ describe('createDegradedEngine', () => {
     expect((await e.getStats()).page_count).toBe(42);
   });
 
+  it('with disconnectAwaitsOpen, disconnect waits for an open in progress and closes it; by default it returns at once', async () => {
+    for (const disconnectAwaitsOpen of [true, false]) {
+      let opened!: () => void;
+      let closed = false;
+      const engine = createDegradedEngine({
+        initialError: new Error('held'), minIntervalMs: 0, disconnectAwaitsOpen,
+        reconnect: async () => { await new Promise<void>(r => { opened = r; }); return { disconnect: async () => { closed = true; } } as unknown as BrainEngine; },
+      });
+      engine.getConfig('version').catch(() => {});
+      let settled = false;
+      const disconnecting = engine.disconnect().then(() => { settled = true; });
+      await new Promise(r => setTimeout(r, 20));
+      expect({ settled, closed }).toEqual({ settled: !disconnectAwaitsOpen, closed: false });
+      opened();
+      await disconnecting;
+      expect(closed).toBe(disconnectAwaitsOpen);
+    }
+  });
+
   it('disconnect is a no-op while dead — shutdown must never trigger a reconnect', async () => {
     let attempts = 0;
     const engine = createDegradedEngine({

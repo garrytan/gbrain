@@ -62,6 +62,9 @@ export interface DegradedEngineOptions {
   now?: () => number;
   /** `kind` reported while dead (default postgres); status-only serve passes the configured engine. */
   kind?: 'postgres' | 'pglite';
+  /** disconnect() waits for a reconnect in progress and closes what it opened (a local brain's open holds its lock);
+   *  the caller's shutdown deadline bounds the wait. Default: disconnect() while dead returns at once. */
+  disconnectAwaitsOpen?: boolean;
 }
 
 /**
@@ -218,6 +221,7 @@ export function createDegradedEngine(opts: DegradedEngineOptions): BrainEngine {
   }
   // Shutdown must never trigger a reconnect: no-op while dead.
   target.disconnect = async () => {
+    if (inFlight && opts.disconnectAwaitsOpen) await inFlight.catch(() => { /* a failed open released its lock */ });
     if (live) await live.disconnect();
   };
   for (const name of enginePrototypeGetterNames()) {

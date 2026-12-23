@@ -440,17 +440,18 @@ async function sharedServerWaits(): Promise<boolean> {
  * be in the middle of a repair or a copy, and waits for a tool call. While
  * the brain is held a tick only reads files and tries the lock without
  * waiting; an open that fails for another reason is logged once and ends the
- * watching. `stop` waits for an open in progress so shutdown can close it.
+ * watching. `opening` wraps the open: the server counts it like a request, so
+ * a client that leaves meanwhile waits for it as for a tool call's.
  */
 export function watchForRelease(
   engine: { getConfig(key: string): Promise<unknown> }, state: StatusModeState,
-  opts: { isShuttingDown: () => boolean; intervalMs?: number; log?: (line: string) => void },
-): { stop(): Promise<void> } {
+  opts: { isShuttingDown: () => boolean; opening?: (open: () => Promise<unknown>) => Promise<unknown>; intervalMs?: number; log?: (line: string) => void },
+): { stop(): void } {
   const log = opts.log ?? ((line: string) => { process.stderr.write(`${line}\n`); });
+  const opening = opts.opening ?? (open => open());
   const startedUnreadable = state.reason === 'config_unreadable';
   let brain: string | undefined;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let inflight: Promise<void> | null = null;
   let stopped = false;
   const done = () => stopped || opts.isShuttingDown() || !isEngineDegraded(engine);
 
@@ -461,7 +462,7 @@ export function watchForRelease(
     if (probed) { Object.assign(state, probed); return; }
     if (!brain || hostPgliteDataDir() !== brain || graduationHandoffRequested() || await sharedServerWaits() || done()) return;
     try {
-      await engine.getConfig('version');
+      await opening(() => engine.getConfig('version'));
     } catch (e) {
       const code = (e as { code?: unknown } | null)?.code;
       if (!isEngineDegraded(engine) || code === 'pglite_busy' || code === 'serve_status_only') return;
@@ -474,18 +475,12 @@ export function watchForRelease(
     timer = setTimeout(() => {
       timer = null;
       if (done()) return;
-      inflight = tick().catch(() => { /* the next tick looks again */ }).finally(() => { inflight = null; schedule(); });
+      void tick().catch(() => { /* the next tick looks again */ }).finally(schedule);
     }, opts.intervalMs ?? STDIO_RECHECK_MS);
     timer.unref?.();
   };
   schedule();
-  return {
-    stop: async () => {
-      stopped = true;
-      if (timer) clearTimeout(timer);
-      await inflight;
-    },
-  };
+  return { stop: () => { stopped = true; if (timer) clearTimeout(timer); } };
 }
 
 /** `gbrain_status` as an MCP result (never isError: the status IS the answer). */

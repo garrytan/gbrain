@@ -18,7 +18,7 @@ const settle = () => new Promise(r => setTimeout(r, TICK * 15));
 
 async function waiting(run: (h: {
   brain: string; opens: () => number; logs: string[]; state: ReturnType<typeof initialStatusState>;
-  hold(): void; release(): void; setConfig(path: string): void; onOpen(fn: () => Promise<void>): void; stop(): Promise<void>; shutDown(): void;
+  hold(): void; release(): void; setConfig(path: string): void; onOpen(fn: () => Promise<void>): void; opening: () => number; stop(): void; shutDown(): void;
 }) => Promise<void>): Promise<void> {
   const home = mkdtempSync(join(tmpdir(), 'gb-watch-'));
   await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
@@ -31,18 +31,19 @@ async function waiting(run: (h: {
     mkdirSync(brain);
     setConfig(brain);
     hold();
-    let live = false, opens = 0, shuttingDown = false;
+    let live = false, opens = 0, opening = 0, shuttingDown = false;
     let open = async () => {};
     const engine = { [DEGRADED_STATE]: () => !live, getConfig: async () => { opens++; await open(); live = true; return null; } };
     const logs: string[] = [];
     const state = initialStatusState('lock_held');
     expect(state.reason).toBe('lock_held');
-    const watch = watchForRelease(engine, state, { isShuttingDown: () => shuttingDown, intervalMs: TICK, log: line => logs.push(line) });
+    const watch = watchForRelease(engine, state, { isShuttingDown: () => shuttingDown, intervalMs: TICK,
+      opening: async work => { opening++; try { return await work(); } finally { opening--; } }, log: line => logs.push(line) });
     try {
       await run({ brain, opens: () => opens, logs, state, hold, setConfig, release: () => rmSync(lockDir, { recursive: true }),
-        onOpen: fn => { open = fn; }, stop: () => watch.stop(), shutDown: () => { shuttingDown = true; } });
+        onOpen: fn => { open = fn; }, opening: () => opening, stop: () => watch.stop(), shutDown: () => { shuttingDown = true; } });
     } finally {
-      await watch.stop();
+      watch.stop();
       rmSync(home, { recursive: true, force: true });
     }
   });
@@ -112,7 +113,7 @@ describe('watchForRelease', () => {
     });
   });
 
-  test('shutdown starts no open, and stop waits for one in progress', async () => {
+  test('no open starts once shutdown began or the watch stopped, and an open in progress is counted while it runs', async () => {
     await waiting(async h => {
       h.shutDown();
       h.release();
@@ -125,12 +126,16 @@ describe('watchForRelease', () => {
       h.release();
       await settle();
       expect(h.opens()).toBe(1);
-      let stopped = false;
-      const stopping = h.stop().then(() => { stopped = true; });
-      await settle();
-      expect(stopped).toBe(false);
+      expect(h.opening()).toBe(1);
       finish();
-      await stopping;
+      await settle();
+      expect(h.opening()).toBe(0);
+    });
+    await waiting(async h => {
+      h.stop();
+      h.release();
+      await settle();
+      expect(h.opens()).toBe(0);
     });
   });
 });

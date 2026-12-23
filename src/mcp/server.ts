@@ -611,7 +611,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   // attempts on background work instead of tool calls.
   let ipcBinding: { close: () => void } | null = null;
   let startupSweep: { cancel: () => void } | null = null;
-  let releaseWatch: { stop(): Promise<void> } | null = null;
+  let releaseWatch: { stop(): void } | null = null;
   let shuttingDown = false;
   const isShuttingDown = (): boolean => shuttingDown || opts.lifecycle?.isShuttingDown() === true;
   let mcpCleanedUp = false;
@@ -619,11 +619,11 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     if (mcpCleanedUp) return;
     mcpCleanedUp = true;
     try { startupSweep?.cancel(); } catch { /* silent-read-ok: best-effort shutdown cancel */ }
+    releaseWatch?.stop();
     ipcBinding?.close();
     ipcBinding = null;
     // Cathedral 5: abort the in-flight checkpoint harvest + shadow observations BEFORE engine.disconnect.
     await Promise.all([
-      releaseWatch?.stop(),
       import('../core/context/checkpoint-harvest.ts').then((m) => m.shutdownCheckpointHarvest()).catch(() => { /* silent-read-ok: best-effort harvest abort */ }),
       import('./resolve-ipc-binding.ts').then((m) => m.shutdownShadowObservations(500, engine)).catch(() => { /* silent-read-ok: best-effort shadow abort */ }),
     ]);
@@ -694,7 +694,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       Promise.resolve(server.sendToolListChanged()).catch(() => { /* best-effort */ });
       bootEngineDependents().catch(() => { /* deferred boot is best-effort */ });
     });
-    if (statusMode) releaseWatch = watchForRelease(engine, statusMode, { isShuttingDown });
+    if (statusMode) releaseWatch = watchForRelease(engine, statusMode, { isShuttingDown, opening: trackStdioRpc });
   } else {
     await gate.run(bootPhase, bootEngineDependents);
   }

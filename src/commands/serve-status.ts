@@ -127,6 +127,7 @@ export async function runStatusModeServe(
     // A PGLite open + pending migrations can take longer than the degraded default.
     callerWaitMs: 20_000,
     kind,
+    disconnectAwaitsOpen: true,
   }), state);
   const { runServe } = await import('./serve.ts');
   await runServe(engine, args);

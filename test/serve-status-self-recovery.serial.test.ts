@@ -28,8 +28,10 @@ function cli(args: string[], input = '') {
   return spawnSync('bun', ['--no-env-file', 'run', 'src/cli.ts', ...args], { cwd: process.cwd(), env, input, encoding: 'utf8', timeout: 60_000 });
 }
 
-async function openSession(): Promise<Session> {
-  const transport = new StdioClientTransport({ command: 'bun', args: ['--no-env-file', 'run', 'src/cli.ts', 'serve'], cwd: process.cwd(), env, stderr: 'pipe' });
+/** `openTakesMs`: this server's open of the brain takes that much longer, with the brain's lock already held, as an open that migrates does. */
+async function openSession(openTakesMs = 0): Promise<Session> {
+  const slow = openTakesMs > 0 ? ['--preload', slowOpen()] : [];
+  const transport = new StdioClientTransport({ command: 'bun', args: ['--no-env-file', 'run', ...slow, 'src/cli.ts', 'serve'], cwd: process.cwd(), env: { ...env, TEST_OPEN_TAKES_MS: String(openTakesMs) }, stderr: 'pipe' });
   const client = new Client({ name: 'self-recovery-test', version: '1.0.0' }, { capabilities: {} });
   let stderr = '';
   let changed = false;
@@ -39,6 +41,15 @@ async function openSession(): Promise<Session> {
   const session = { client, pid: transport.pid!, stderr: () => stderr, listChanged: () => changed };
   opened.add(session);
   return session;
+}
+
+function slowOpen(): string {
+  const path = join(home, 'slow-open.ts');
+  writeFileSync(path, `import { PGLiteEngine } from ${JSON.stringify(join(process.cwd(), 'src', 'core', 'pglite-engine.ts'))};
+const connect = PGLiteEngine.prototype.connect;
+PGLiteEngine.prototype.connect = async function (config) { await connect.call(this, config); await Bun.sleep(Number(process.env.TEST_OPEN_TAKES_MS)); };
+`);
+  return path;
 }
 
 async function close(session: Session): Promise<void> {
@@ -126,6 +137,39 @@ describe('a waiting stdio serve opens the brain by itself', () => {
     expect(first.stderr()).toContain('graceful exit');
     expect(first.stderr()).not.toContain('forcing exit');
     expect(await waitFor(() => recovered(third))).toBe(true);
+  }, 180_000);
+
+  /** A waiting server, stopped with SIGTERM just after it took the brain's lock, while its open still runs. */
+  async function stoppedWhileOpening(openTakesMs: number): Promise<{ session: Session; exitMs: number }> {
+    const first = await openSession();
+    expect(await toolNames(first)).toContain('search');
+    const session = await openSession(openTakesMs);
+    expect(await toolNames(session)).toEqual(['gbrain_status']);
+    await close(first);
+    expect(await waitFor(() => holderPid() === session.pid)).toBe(true);
+    const from = Date.now();
+    process.kill(session.pid, 'SIGTERM');
+    expect(await waitFor(() => !alive(session.pid), 15_000)).toBe(true);
+    expect(recovered(session)).toBe(openTakesMs < 5_000);
+    return { session, exitMs: Date.now() - from };
+  }
+
+  test('stopped while an open of more than two seconds runs, the server waits for it and closes the brain', async () => {
+    const { session } = await stoppedWhileOpening(2_300);
+    expect(session.stderr()).not.toContain('forcing exit');
+    // A clean close removes the lock's metadata; a process that just exits leaves it behind.
+    expect(holderPid()).toBeNull();
+    expect(await toolNames(await openSession())).toContain('search');
+  }, 180_000);
+
+  test('stopped while an open outlasts the whole shutdown limit, the server still exits and the brain opens normally', async () => {
+    const { session, exitMs } = await stoppedWhileOpening(60_000);
+    expect(session.stderr()).toContain('forcing exit');
+    expect(exitMs).toBeLessThan(10_000);
+    const next = await openSession();
+    const found = await next.client.callTool({ name: 'search', arguments: { query: 'Alice Example' } });
+    expect(JSON.stringify(found)).toContain('alice-example');
+    expect(next.stderr()).not.toContain('repair');
   }, 180_000);
 
   test('two waiting servers: one takes the brain, the other stays quiet and takes it next', async () => {
