@@ -189,6 +189,12 @@ describe('text that only looks like a key', () => {
     expect(out + streamer.finish().emit).toBe(full);
   });
 
+  test("GBrain's own server tokens are blocked without blockLikelyKeys", () => {
+    for (const kind of ['at_', 'rt_', 'cs_', 'code_', '']) {
+      expect(relayV2Sanitize({ text: `token: gbrain_${kind}${SAMPLE_HEX_64}` }, { env: {} }).ok, kind).toBe(false);
+    }
+  });
+
   test('a secret of this host is still blocked in the same text', () => {
     const own = ['host', 'secret', 'value', '1234'].join('-');
     const text = `${makeLargeJwt(200)} ${own}`;

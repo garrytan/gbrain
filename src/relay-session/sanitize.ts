@@ -2,7 +2,7 @@
  * Sanitizer, env-needle collector, workspace path hygiene, and 16 KiB streaming
  * hold-back buffer for GBrain Agent Relay v2.
  *
- * It blocks what belongs to the relay's host: its own tokens and webhook
+ * It blocks what belongs to the relay's host: GBrain's own tokens and webhook
  * secrets, the values of its secret environment variables, and its credential
  * paths. Text that only looks like somebody's key passes, unless the caller
  * sets `blockLikelyKeys` (the text goes to another agent or a git remote).
@@ -51,8 +51,8 @@ const FILE_POINTER_ENV_RE = /(?:^|_)(?:PATH|FILE|DIR|BIN)$/i;
 const URL_ENV_NAME_RE = /(?:^|_)(?:URL|DSN|URI|ENDPOINT)$/i;
 const SECRET_PATH_URL_ENV_RE = /(?:^|_)(?:WEBHOOK|SECRET|TOKEN|PRIVATE)(?:$|_)/i;
 
-/** Relay v1 + v2 + Level 1 scoped tokens (including short/partial 16+ hex tokens) and Standard Webhooks secrets. */
-const RELAY_TOKEN_RE = /gbrain_(?:rl|rs|l1)_[0-9a-f]{16,}/i;
+/** GBrain's own tokens: relay v1, v2 and Level 1, server access, refresh and client secrets (including short/partial 16+ hex tokens), and Standard Webhooks secrets. */
+const GBRAIN_TOKEN_RE = /gbrain_(?:(?:rl|rs|l1|at|rt|cs|code)_[0-9a-f]{16,}|[0-9a-f]{64})/i;
 const WEBHOOK_SECRET_RE = /whsec_[A-Za-z0-9+/=_-]{20,}/;
 
 /**
@@ -385,7 +385,7 @@ function sanitizeLeafString(
   for (const needle of needles) {
     if (text.includes(needle)) return null;
   }
-  if (RELAY_TOKEN_RE.test(text)) return null;
+  if (GBRAIN_TOKEN_RE.test(text)) return null;
   if (WEBHOOK_SECRET_RE.test(text)) return null;
   if (hasForbiddenPath(text, forbiddenDirs, normHome)) return null;
   if (blockLikelyKeys && looksLikeKey(text)) return null;
@@ -592,7 +592,8 @@ function findSafeHoldBackCut(pending: string, holdBackBytes: number): number {
  * Streaming hold-back sanitizer for message.delta / tool.update chunks.
  *
  * Always retains at least the trailing 16 KiB undecidable suffix in memory,
- * snapping commits back to a whitespace boundary outside any open token. Idle pauses (>= 2s) NEVER flush raw bytes — they emit only the inert
+ * snapping commits back to a whitespace boundary outside any open token. Idle
+ * pauses (>= 2s) NEVER flush raw bytes — they emit only the inert
  * [stream_tail_pending_scan] notice. The held tail flushes ONLY on finish().
  */
 export class RelayV2StreamSanitizer {
