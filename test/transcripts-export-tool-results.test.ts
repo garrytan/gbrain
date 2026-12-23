@@ -23,6 +23,7 @@ import { claudeExportAdapter } from '../src/core/transcripts/claude-export.ts';
 import { runTranscriptsIngest } from '../src/core/transcripts/ingest.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { withOnWrite } from './helpers/on-write.ts';
 
 const EXCERPT = fenceLibraryExcerpt({
   librarySlug: 'sf-call-1906',
@@ -127,7 +128,7 @@ describe.each(testBackends())('%s', (kind) => {
       await expectWithheld(claude(rows));
     });
 
-    test('the secret scan reads a withheld reply and title, also when the file has another order', async () => {
+    test('the secret scan reads a withheld reply and title, also when the file has another order', () => withOnWrite('redact', async () => {
       const secret = 'q7Rk2ZpX9vLm4TnB8sWc';
       const repeat = row('human', 5, `The last one was ${secret}.`);
       for (const conversation of [claude([question, row('assistant', 3, `Password: ${secret}`), asked, repeat]), { ...claude([question, asked, reply, repeat]), name: `Password: ${secret}` }]) {
@@ -136,7 +137,7 @@ describe.each(testBackends())('%s', (kind) => {
         expect(JSON.stringify(pages)).not.toContain(secret);
         await engine.executeRaw('DELETE FROM pages');
       }
-    });
+    }));
 
     test('one library result that two tools claim is never saved', async () => {
       await expectAlwaysRefused(claude([question, asked, reply, row('assistant', 4, '', call({}, 'view'), result('A file', 'view'))]));
@@ -232,14 +233,14 @@ describe.each(testBackends())('%s', (kind) => {
       await expectAlwaysRefused(claude([question, asked, row('human', 2, `Password:\n${secret}`, call({}, 'query', 't2'), result('Password:', 'query', 't2')), reply]));
     });
 
-    test('words beside another tool\'s result stay as they are, and a secret in them is still redacted', async () => {
+    test('words beside another tool\'s result stay as they are, and a secret in them is still redacted', () => withOnWrite('redact', async () => {
       const chat = (text: string, other: string) => claude([question, asked, row('human', 2, text, call({}, 'view', 't2'), result(other, 'view', 't2')), reply]);
       for (const [text, other] of [['I know nothing yet, and 10 users wait.', 'no'], ['I know nothing yet, and 10 users wait.', '1'], ['The same words', 'The same words']] as const) {
         expect((await imported(chat(text, other))).pages[0]!.body).toContain(text);
       }
       const secret = 'q7Rk2ZpX9vLm4TnB8sWc';
       expect(JSON.stringify((await imported(chat(`Password: ${secret}`, 'Password:'))).pages)).not.toContain(secret);
-    });
+    }));
 
     test('library text in another field of the result is not saved as the person\'s words', async () => {
       await expectAlwaysRefused(copied('Synthetic report of tents in the park.', { ...result('Done'), body: EXCERPT }));
