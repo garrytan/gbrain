@@ -288,8 +288,16 @@ describe('ItemHoldsRun counting', () => {
       held = done.newlyHeld;
     }
     expect(held).toHaveLength(5);
-    expect(state.items['noted-1']?.class).toBe('content');
-    expect(state.items['noted-1']?.next_attempt_at).toBeNull();
+    expect(state.items['noted-1']?.class).toBe('transient');
+    expect(state.items['noted-1']?.next_attempt_at).toBe(new Date(t0 + 3 * HOUR).toISOString());
+
+    // Once the user resolves local edits, the next due scheduled run clears the transient holds automatically.
+    const recover = new ItemHoldsRun(state, { now: () => t0 + 3 * HOUR });
+    for (let n = 1; n <= 5; n++) {
+      expect(recover.shouldAttempt(`noted-${n}`)).toBe(true);
+      recover.succeed(`noted-${n}`);
+    }
+    expect(Object.keys(recover.finish().state.items)).toHaveLength(0);
 
     // Control: 5 pre-submission revision_conflict refusals never mask 5 real provider 503s
     const mixed = new ItemHoldsRun(emptyItemHolds(), { now: () => t0 });

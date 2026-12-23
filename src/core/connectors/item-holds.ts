@@ -27,7 +27,8 @@
  *    items failed with the same error code. Pre-submission local-file edit
  *    refusals (`file_database_drift` / `revision_conflict` without a write
  *    request) say nothing about the provider: they are left out of the breaker
- *    sum and always count toward their own hold.
+ *    sum and count toward their own hold whenever the remaining items do not
+ *    trip the breaker.
  *
  * A run's failures and successes are merged into the stored holds only by
  * `finish()`; checkpoints saved during the run carry the holds the run began
@@ -143,7 +144,7 @@ export function classifyConnectorError(error: unknown): ClassifiedConnectorError
     return {
       code,
       scope: 'item',
-      class: CONTENT_CODES.has(code) || localEditConflict ? 'content' : 'transient',
+      class: CONTENT_CODES.has(code) ? 'content' : 'transient',
       ...(localEditConflict ? { outageExempt: true } : {}),
       message,
     };

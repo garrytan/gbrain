@@ -224,14 +224,20 @@ function registerSuite(backend: TestBackend) {
           });
         };
         const cfg = parseMeetingsSourceConfig(cfgObj, '');
-        const sync = (hours: number) => {
+        const sync = async (hours: number) => {
           const now = () => BASE + hours * HOUR;
-          return withEnv({ GBRAIN_HOME: home }, () =>
-            runMeetingsSync(engine, id, cfg, options, {
-              now,
-              provider: firefliesProvider({ token: 'synthetic', userAgent: 'gbrain-test', fetchImpl: fetchImpl as never, sleep: async () => {}, now }),
-            }),
-          );
+          const origNow = Date.now;
+          Date.now = now;
+          try {
+            return await withEnv({ GBRAIN_HOME: home }, () =>
+              runMeetingsSync(engine, id, cfg, options, {
+                now,
+                provider: firefliesProvider({ token: 'synthetic', userAgent: 'gbrain-test', fetchImpl: fetchImpl as never, sleep: async () => {}, now }),
+              }),
+            );
+          } finally {
+            Date.now = origNow;
+          }
         };
         const pages = () => engine.executeRaw<{ source_path: string; body: string }>(
           'SELECT source_path, compiled_truth AS body FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug',
@@ -260,12 +266,21 @@ function registerSuite(backend: TestBackend) {
         for (let hour = 2; hour <= 6; hour++) last = await sync(hour);
         const afterHold = (await pages()).filter(p => p.body.includes('Post-hold meeting arrived.')).length;
         const notesKept = files.filter(f => readFileSync(f, 'utf8').includes('memo before Friday')).length;
-        return { held: last.connectorHolds?.held ?? 0, afterFirst, afterHold, notesKept };
+        const heldBeforeDiscard = last.connectorHolds?.held ?? 0;
+
+        // Once the user discards uncommitted notes, the next due scheduled sync automatically clears the holds.
+        let heldAfterDiscard = heldBeforeDiscard;
+        if (!commitNotes) {
+          git('checkout', '--', ...files);
+          const recovered = await sync(11);
+          heldAfterDiscard = recovered.connectorHolds?.held ?? 0;
+        }
+        return { held: heldBeforeDiscard, afterFirst, afterHold, notesKept, heldAfterDiscard };
       };
 
-      expect(await runNoted('five-uncommitted', 5, false)).toEqual({ held: 5, afterFirst: 1, afterHold: 1, notesKept: 5 });
-      expect(await runNoted('five-committed', 5, true)).toEqual({ held: 5, afterFirst: 1, afterHold: 1, notesKept: 5 });
-      expect(await runNoted('two-control', 2, false)).toEqual({ held: 2, afterFirst: 1, afterHold: 1, notesKept: 2 });
+      expect(await runNoted('five-uncommitted', 5, false)).toEqual({ held: 5, afterFirst: 1, afterHold: 1, notesKept: 5, heldAfterDiscard: 0 });
+      expect(await runNoted('five-committed', 5, true)).toEqual({ held: 5, afterFirst: 1, afterHold: 1, notesKept: 5, heldAfterDiscard: 5 });
+      expect(await runNoted('two-control', 2, false)).toEqual({ held: 2, afterFirst: 1, afterHold: 1, notesKept: 2, heldAfterDiscard: 0 });
     }, 180_000);
 
     test('slack (git, unmanaged): 5 recent days with local notes are held after 3 runs without tripping the outage breaker while new days arrive', async () => {
@@ -307,12 +322,18 @@ function registerSuite(backend: TestBackend) {
         [id, dir, JSON.stringify(cfgObj)],
       );
       const cfg = parseSlackSourceConfig(cfgObj, '');
-      const sync = (hours: number) => {
+      const sync = async (hours: number) => {
         const nowMs = BASE + hours * HOUR;
-        return runSlackSync(engine, id, cfg, { ...options }, {
-          now: () => nowMs,
-          api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', minDelayMs: 0, sleep: async () => {}, now: () => nowMs, fetchImpl: slackFetch(fake) }),
-        });
+        const origNow = Date.now;
+        Date.now = () => nowMs;
+        try {
+          return await runSlackSync(engine, id, cfg, { ...options }, {
+            now: () => nowMs,
+            api: slackApi({ token: slackTestToken(), userAgent: 'gbrain-test', minDelayMs: 0, sleep: async () => {}, now: () => nowMs, fetchImpl: slackFetch(fake) }),
+          });
+        } finally {
+          Date.now = origNow;
+        }
       };
 
       expect((await sync(0)).added).toBe(5);
@@ -334,6 +355,15 @@ function registerSuite(backend: TestBackend) {
       const r3 = await sync(3);
       expect(r3.connectorHolds?.held).toBe(5);
       expect(editedFiles.filter(f => readFileSync(f, 'utf8').includes('USER SLACK NOTE'))).toHaveLength(5);
+
+      // Once the user discards local edits, scheduled sync automatically catches all 5 days up after the 1h backoff.
+      git('checkout', '--', ...editedFiles);
+      const rRecovered = await sync(5);
+      expect(rRecovered.connectorHolds?.held ?? 0).toBe(0);
+      for (const d of [6, 5, 4, 3, 2]) {
+        const page = await engine.getPage(slugifyPath(slackPagePath(CH, dayOf(d))), { sourceId: id });
+        expect(page?.compiled_truth).toContain(`Update day ${d}.`);
+      }
     }, 180_000);
   });
 }
