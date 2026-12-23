@@ -15,8 +15,11 @@ import { readBlobs } from './sync-git-stream.ts';
 /** Of a file read in pieces, how much is searched for the block. */
 const HEAD_BYTES = 1024 * 1024, BLOB_BYTES = 256 * 1024 * 1024;
 
-/** The blank lines `parseMarkdown` skips before the opening line (stripLeadingBlanksBeforeFence in markdown.ts, a public entry that doesn't export it). */
-const BLANKS_BEFORE_FENCE = /^[ \t\r]*\n(?:[^\S\n]*\n)*(?=[^\S\n]*---[^\S\n]*(?:\n|$))/;
+/**
+ * The blank lines `parseMarkdown` skips before the opening line (stripLeadingBlanksBeforeFence in markdown.ts, a public entry
+ * that doesn't export it). One `\s*` for all of them: a group per line stops matching in Bun at about a million lines.
+ */
+const BLANKS_BEFORE_FENCE = /^[ \t\r]*\n(?:\s*\n)?(?=[^\S\n]*---[^\S\n]*(?:\n|$))/;
 
 /** The YAML block `parseMarkdown` finds, null without one (or one in a language it doesn't read). */
 function yamlBlock(text: string): string | null {
