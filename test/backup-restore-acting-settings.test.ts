@@ -21,7 +21,7 @@ import { readBackupArchive, writeBackupArchive } from '../src/core/backup/archiv
 import { DB_MERGED_PROVIDER_KEY_FIELDS } from '../src/core/config-db-merge.ts';
 import { withReservedConfigWrite } from '../src/core/config-snapshot.ts';
 import { ACTING_SETTINGS, actingSetting } from '../src/core/backup/acting-settings.ts';
-import { DEFAULT_TOOL_MAP, matchToolCall, readToolMap, toolMapDigest, type ToolMapEntry } from '../src/core/policy/tool-map.ts';
+import { DEFAULT_TOOL_MAP, matchToolCall, prefilterLines, readToolMap, toolMapDigest, type ToolMapEntry } from '../src/core/policy/tool-map.ts';
 import { pathsToLeaveOut } from '../src/core/backup/restored-files.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
@@ -82,7 +82,7 @@ const FILE_SETTINGS = {
   ...Object.fromEntries(DB_MERGED_PROVIDER_KEY_FIELDS.map(key => [key, 'key-part'])),
 };
 /** A map that adds a gate, changes one gbrain ships with and drops the others. */
-const TOOL_MAP: ToolMapEntry[] = [{ id: 'own-deploy', tools: ['deploy_*'], verb: 'publish' }, { id: 'mcp-send', tools: ['own_send'], verb: 'send' }];
+const TOOL_MAP: ToolMapEntry[] = [{ id: 'own-deploy', tools: ['deploy_*'], verb: 'publish', contains: 'a\nb\tc' }, { id: 'mcp-send', tools: ['own_send'], verb: 'send' }];
 const CONFIRMED_TOOL_MAP = JSON.stringify({ entries: TOOL_MAP, proof: { method: 'terminal', digest: toolMapDigest(TOOL_MAP) } });
 const DATABASE_SETTINGS: Record<string, string> = {
   'provider_base_urls.openai': ADDRESS, 'policy.approval.example': '{"state":"approved"}', 'mcp.instructions': 'instruction-part',
@@ -190,6 +190,9 @@ for (const engine of ['pglite', 'rust'] as const) {
       for (const [tool, verb] of [['deploy_site', 'publish'], ['own_send', 'send'], ['mcp__mail__send_email', 'send'], ['mcp__shop__purchase_item', 'spend']] as const) {
         expect({ tool, verb: matchToolCall(map.entries, tool, {})?.effect.verb }).toEqual({ tool, verb });
       }
+      const lines = prefilterLines(map.entries).trimEnd().split('\n').map(line => line.split('\t'));
+      expect(lines.map(([glob]) => glob)).toEqual(map.entries.flatMap(entry => entry.tools));
+      expect(lines.filter(([glob]) => glob === 'deploy_*')).toEqual([['deploy_*', '']]);
     });
 
     test('can be backed up again', async () => {
