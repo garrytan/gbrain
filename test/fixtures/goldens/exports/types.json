@@ -10003,7 +10003,8 @@
           "spend?: JobSpendContext | undefined",
           "submission_authority?: SubmissionAuthority | null | undefined",
           "updateProgress: (progress: unknown) => Promise<void>",
-          "updateTokens: (tokens: TokenUpdate) => Promise<void>"
+          "updateTokens: (tokens: TokenUpdate) => Promise<void>",
+          "workerStopping?: (() => boolean) | undefined"
         ],
         "name": "MinionJobContext"
       },
@@ -10392,6 +10393,7 @@
           "params: Record<string, ParamDef>",
           "policyVerb?: \"other\" | \"send\" | \"publish\" | \"spend\" | \"delete\" | \"sign_up\" | \"call\" | \"book\" | \"cancel\" | \"dispute\" | \"submit\" | \"return\" | \"use\" | \"renew\" | \"remind\" | undefined",
           "publishGateKey?: \"mcp.publish_advisor\" | \"mcp.publish_episodes\" | \"mcp.publish_memory_settings\" | \"mcp.publish_skills\" | \"mcp.publish_wakeshift\" | undefined",
+          "refuse?: ((ctx: OperationContext, params: Record<string, unknown>) => void) | undefined",
           "requiredScopes?: readonly string[] | undefined",
           "scope?: \"agent\" | \"read\" | \"write\" | \"admin\" | \"sources_admin\" | \"users_admin\" | undefined",
           "verb?: boolean | undefined",
@@ -13922,6 +13924,7 @@
           "persist_base?: { sourceId: string; slug: string; revision: string | null; } | undefined",
           "question: string",
           "quote_check?: { grounded: number; repaired: number; unverified: number; } | undefined",
+          "quotes_hidden?: boolean | undefined",
           "requested_model?: string | undefined",
           "room_extra?: ({ table: \"pages\"; sourceId: string; slug: string; } | { table: \"calibration\"; id: number; })[] | undefined",
           "rounds: number",
