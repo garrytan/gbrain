@@ -61,28 +61,10 @@ describe('runner boundaries — pre-LLM (no API calls fire)', () => {
   });
 
   test('--budget-usd null with unknown model → does NOT pre-flight pricing (allowed; cost may be unknown)', async () => {
-    // Without --budget-usd, the runner doesn't need exact pricing — it
-    // estimates best-effort and prints what it knows. Unknown model just
-    // contributes 0 to cost_usd. The runner shouldn't pre-flight error.
-    //
-    // We can't actually call the unknown model (provider lookup would fail)
-    // so we test the negative: pre-flight does NOT fire when budgetUsd is null.
-    // The actual call would error at gateway level, separate from pricing.
-    //
-    // Verify by checking that the error (if any) is NOT the no_pricing
-    // refusal — it should be a provider-resolve error.
-    try {
-      await runEval(engine, {
-        models: ['unknown:gpt-99'],
-        budgetUsd: null,
-        limit: 1,
-      });
-    } catch (e) {
-      // If the call reached the gateway, the error message should be
-      // about provider/recipe, NOT pricing.
-      const msg = (e as Error).message;
-      expect(msg).not.toContain('no pricing for chat model');
-    }
+    // Without a cap no price is needed: the judge is tried, and only its missing provider stops the run.
+    const { receipt, budgetAborted } = await runEval(engine, { models: ['unknown:gpt-99'], budgetUsd: null, limit: 1 });
+    expect({ verdict: receipt.verdict, budgetAborted }).toEqual({ verdict: 'inconclusive', budgetAborted: false });
+    expect(receipt.errors?.map(e => e.modelId)).toEqual(['unknown:gpt-99']);
   });
 
   test('default panel with only 1 usable provider (OpenAI + Anthropic, no Google/DeepSeek) returns zero-call inconclusive receipt BEFORE any paid call', async () => {
