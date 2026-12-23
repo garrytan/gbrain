@@ -379,6 +379,7 @@ export function mountToEngineConfig(mount: MountEntry): EngineConfig {
     database_path: isPglite && mount.database_path !== undefined
       ? assertValidPgliteDatabasePath(mount.database_path as string)
       : mount.database_path,
+    mounted: true,
   };
 }
 
@@ -388,6 +389,7 @@ function mountToGBrainConfig(mount: MountEntry): GBrainConfig {
     engine: mount.engine,
     database_url: mount.database_url,
     database_path: mount.database_path,
+    mounted: true,
   };
 }
 
