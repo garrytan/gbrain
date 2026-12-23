@@ -15,5 +15,6 @@
 - **After a start-over without the old recovery key,** `gbrain custody doctor` prints how to bring the old credentials back with the old machine key.
 - **`gbrain custody get` no longer picks a version by itself** when copies from two backups wait for your yes. It lists them, and `--version` chooses.
 - **A `gbrain custody` command that is told to stop right after it starts** begins nothing new, so it leaves no folder behind.
+- **The recovery script** (`open-custody-backup.py`) also works in a folder that hands its group on to new folders. It used to stop there and blame the disk.
 
 <!-- behavior-change: custody_program_access -->
