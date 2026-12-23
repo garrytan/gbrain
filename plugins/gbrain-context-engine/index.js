@@ -16467,14 +16467,7 @@ function envSafeDirectories(source = process.env) {
   return values;
 }
 function safeDirectoryEnv(values) {
-  if (!values.length)
-    return {};
-  const env = { GIT_CONFIG_COUNT: String(values.length) };
-  values.forEach((value, i) => {
-    env[`GIT_CONFIG_KEY_${i}`] = "safe.directory";
-    env[`GIT_CONFIG_VALUE_${i}`] = value;
-  });
-  return env;
+  return values.length ? configEnv(values.map((value) => ["safe.directory", value])) : {};
 }
 function gitChildEnv(extra = {}, source = process.env) {
   const env = {};
@@ -16482,9 +16475,16 @@ function gitChildEnv(extra = {}, source = process.env) {
     if (!DROPPED.has(key) && !/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(key))
       env[key] = value;
   }
-  return { ...env, ...safeDirectoryEnv(envSafeDirectories(source)), ...extra };
+  return { ...env, ...configEnv([...envSafeDirectories(source).map((value) => ["safe.directory", value]), DURABLE_WRITES]), ...extra };
 }
-var GIT_LOCAL_ENV_VARS, GIT_PATHSPEC_ENV_VARS, DROPPED;
+var GIT_LOCAL_ENV_VARS, GIT_PATHSPEC_ENV_VARS, DROPPED, configEnv = (entries) => {
+  const env = { GIT_CONFIG_COUNT: String(entries.length) };
+  entries.forEach(([key, value], i) => {
+    env[`GIT_CONFIG_KEY_${i}`] = key;
+    env[`GIT_CONFIG_VALUE_${i}`] = value;
+  });
+  return env;
+}, DURABLE_WRITES;
 var init_git_env = __esm(() => {
   GIT_LOCAL_ENV_VARS = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -16506,6 +16506,7 @@ var init_git_env = __esm(() => {
   ];
   GIT_PATHSPEC_ENV_VARS = ["GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"];
   DROPPED = new Set([...GIT_LOCAL_ENV_VARS, ...GIT_PATHSPEC_ENV_VARS]);
+  DURABLE_WRITES = ["core.fsync", "all"];
 });
 
 // src/core/bun-start-flags.ts
