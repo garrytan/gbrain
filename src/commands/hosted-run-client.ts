@@ -40,7 +40,7 @@ export const hostedStart = (args: string[], brain: string | null, brainId: strin
 
 /** Whether the owner runs `operation`; an older owner, or any failure to reach it, leaves the command to its own path. */
 export async function ownerHosts(owner: ResidentOwner, operation: PersistenceAdminExtension): Promise<boolean> {
-  if (!owner.socketPath) return false;
+  if (!owner.hostsRuns || !owner.socketPath) return false;
   for (const deadline = Date.now() + OWNER_STARTUP_WAIT_MS; ;) {
     try { return ownerAdministers(await requestPersistenceCapabilities(owner.socketPath), operation); } catch (error) {
       if (!(error instanceof PersistenceIpcTransportError) || Date.now() > deadline || !(await owner.inspect()).held) return false;
