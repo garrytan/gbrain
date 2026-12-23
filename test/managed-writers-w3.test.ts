@@ -26,8 +26,10 @@ import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { extractManagedStaleLinks } from '../src/core/persistence/links-maintenance.ts';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const backends = testBackends();
@@ -383,6 +385,7 @@ async function gradeManaged(engine: BrainEngine, sourceId: string, claim: string
   };
   const result = await runPhaseGradeTakes({ engine: Object.assign(Object.create(engine), over), sourceId, remote: false, config: {} as never, dryRun: false, logger } as never,
     { autoResolve: true, minAgeMonths: 0, judge: judge as never, evidenceRetriever: (async () => 'evidence') as never, promptVersion });
+  expect({ failed: result.details.judge_calls_failed, warnings: result.details.judge_calls_failed ? result.details.warnings : [] }).toEqual({ failed: 0, warnings: [] });
   const [stored] = await engine.executeRaw<{ q: string | null }>('SELECT t.resolved_quality AS q FROM takes t JOIN pages p ON p.id=t.page_id WHERE p.source_id=$1 AND t.claim=$2', [sourceId, claim]);
   return { calls, applied: result.details.auto_applied, quality: stored?.q };
 }
@@ -391,16 +394,16 @@ const takesPage = (title: string, claim: string, heading = '') => ['---', `title
 
 const OTHER = [['holder', "holder = 'world'"], ['date', "since_date = '2019-01'"]] as const;
 // An edit below a confirmed take's trust tier changes the page and leaves the stored row as it was, so the two can differ.
-test.each(OTHER)('#12738: a verdict judged for another %s than the page now holds is not written to the page', async (field, stored) => {
+test.each(['holder', 'date'])('#12738: a verdict judged for another %s than the page now holds is not written to the page', async (field) => {
   const claim = `Sprockets ship on a new ${field}`;
   await managedFixture(async (engine, sourceId) => { await putPage(engine, sourceId, `notes/other-${field}`, takesPage(`Other ${field}`, claim)); }, async (engine, sourceId) => {
     const [row] = await engine.executeRaw<{ holder: string; since_date: string }>('SELECT holder, since_date FROM takes WHERE claim=$1', [claim]);
     const slug = `notes/other-${field}`;
     const whileJudged = async () => {
-      const { page } = (await engine.readPageSnapshot(slug, { sourceId }))!;
-      await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId, dryRun: false, logger } as never, { operation: 'put_page', params: { slug, source_id: sourceId,
+      const { page, revision } = (await engine.readPageSnapshot(slug, { sourceId }))!;
+      await submitPageMutation({ engine, config: { engine: engine.kind } as never, remote: false, sourceId, dryRun: false, logger } as never, { operation: 'put_page', params: { slug, source_id: sourceId, expected_revision: revision,
         content: takesPage(page.title, claim).replace('| brain |', field === 'holder' ? '| world |' : '| brain |').replace('2025-01', field === 'date' ? '2019-01' : '2025-01') } });
-      await engine.executeRaw('UPDATE takes SET holder=$2, since_date=$3 WHERE claim=$1', [claim, row!.holder, row!.since_date]);
+      await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => tx.executeRaw('UPDATE takes SET holder=$2, since_date=$3 WHERE claim=$1', [claim, row!.holder, row!.since_date]), TEST_WRITE_ATTRIBUTION));
     };
     expect(await gradeManaged(engine, sourceId, claim, `w3-other-${field}`, {}, whileJudged)).toEqual({ calls: 1, applied: 0, quality: null });
     expect((await engine.readPageSnapshot(slug, { sourceId }))!.page.compiled_truth).not.toContain('grade_takes');
