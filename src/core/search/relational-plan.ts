@@ -75,16 +75,22 @@ function entries(rel: string, form: Form, phrases: string[], needsAux = false): 
 }
 
 
+function normalizeQuestionPhrases(phrases: readonly string[] | undefined): string[] {
+  return (phrases ?? [])
+    .map(p => p.trim().toLowerCase().replace(/\u2019/g, "'").split(/\s+/).join(' '))
+    .filter(Boolean);
+}
+
 /** Planner lexicon entries declared by pack chain signatures. Pack authors own phrase precision; extraction is unaffected. */
 export function chainLexiconWithLinkTypes(linkTypes: readonly LinkTypeChainDeclaration[] | null | undefined): LexEntry[] {
   const out: LexEntry[] = [];
   for (const lt of linkTypes ?? []) {
     const q = lt.chain?.question;
     if (!q) continue;
-    out.push(...entries(lt.name, 'verb', q.verbs ?? []));
-    out.push(...entries(lt.name, 'passive', q.passives ?? []));
-    out.push(...entries(lt.name, 'agent', q.agents ?? []));
-    out.push(...entries(lt.name, 'out', q.out ?? []));
+    out.push(...entries(lt.name, 'verb', normalizeQuestionPhrases(q.verbs)));
+    out.push(...entries(lt.name, 'passive', normalizeQuestionPhrases(q.passives)));
+    out.push(...entries(lt.name, 'agent', normalizeQuestionPhrases(q.agents)));
+    out.push(...entries(lt.name, 'out', normalizeQuestionPhrases(q.out)));
   }
   return out;
 }

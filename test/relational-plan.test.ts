@@ -397,6 +397,24 @@ describe('pack-supplied chain lexicon', () => {
     } });
   });
 
+  test('pack question phrases match regardless of manifest case or surrounding whitespace', () => {
+    const linkTypes = [
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['Built '] } } },
+      { name: 'reference_for', chain: { subject_types: ['project'], object_types: ['deal'], question: { verbs: [' support'] } } },
+    ];
+    const r = parseRelationalPlan('Which deals do the projects Acme Example built support?', {
+      signatures: chainSignaturesWithLinkTypes(linkTypes),
+      extraLexicon: chainLexiconWithLinkTypes(linkTypes),
+    });
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Example',
+      hops: [
+        { linkTypes: ['built'], toward: 'object' },
+        { linkTypes: ['reference_for'], toward: 'object' },
+      ],
+    } });
+  });
+
   test('pack endpoint types supply singular and plural answer head nouns', () => {
     const linkTypes = [
       { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['built'] } } },
