@@ -186,7 +186,9 @@ describe('CI runner routing', () => {
       const { trigger = false, write = [], secrets = [] } = elevated[file] ?? {};
       expect(Object.keys(workflow.on).includes('pull_request_target'), file).toBe(trigger);
       expect(Object.entries(job.permissions ?? workflow.permissions).filter(([, access]) => access !== 'read').map(([scope]) => scope), file).toEqual(write);
-      expect([...new Set([...JSON.stringify(job).matchAll(/secrets\.(\w+)/g)].map(match => match[1]!))], file).toEqual(secrets);
+      const text = JSON.stringify(job);
+      for (const secret of secrets) expect(text, file).toContain(`secrets.${secret} }}`);
+      expect(secrets.reduce((rest, secret) => rest.replaceAll(`secrets.${secret} }}`, ''), text), file).not.toMatch(/\bsecrets\b/);
     }
     // These two run only master's code, so their bun never comes from a cache a pull request's own runs can write.
     for (const [file, name] of [['fix-wave-gate.yml', 'contributor-gate'], ['fix-wave-closeout.yml', 'close-superseded']] as const) {
