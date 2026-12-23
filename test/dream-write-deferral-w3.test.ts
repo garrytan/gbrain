@@ -16,6 +16,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runCycle } from '../src/core/cycle.ts';
+import { orderPurge } from './helpers/ordered-purge.ts';
 import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { purgeDeletedPagesCoordinated, purgePhaseStatus } from '../src/core/persistence/purge-deleted.ts';
 import { acquireWorktree, claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
@@ -167,9 +168,10 @@ test('purge: a pending write defers (warn, never failed, no park), holds its sou
   });
 }, 120_000);
 
-test('purge through runCycle: a deferred write is a warn phase, the cycle is partial and never failed', async () => {
+test('purge an owner ordered, through runCycle: a deferred write is a warn phase, the cycle is partial and never failed', async () => {
   await fixture({ repo: true, managed: true }, async (engine, sourceId) => {
     await tombstone(engine, sourceId, 'notes/old-c');
+    await orderPurge(engine, 'notes/old-c', sourceId);
   }, async (engine, sourceId, root) => {
     __setMaintenanceWriteWaitForTests(300);
     const lock = await holdWriter(engine, sourceId);

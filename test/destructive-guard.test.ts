@@ -875,7 +875,9 @@ describe('formatters (display helpers)', () => {
     });
     expect(out).toContain('archived');
     expect(out).toContain('restore src-a');
-    expect(out).toContain('72');
+    expect(out).toContain('stays stored until someone deletes the source for good');
+    expect(out).toContain('gbrain sources purge src-a --confirm-destructive');
+    expect(out).not.toContain('72');
   });
 });
 

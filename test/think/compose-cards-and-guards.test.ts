@@ -11,7 +11,8 @@ import {
   assertBulkPurgeSafe,
   evaluateBulkPurgeBreaker,
 } from '../../src/core/persistence/bulk-purge-breaker.ts';
-import { consentedPurgeDeletedPages, guardPurgeJob, purgeDeletedPagesCoordinated, purgeDeletedPagesForCycle, purgeTargets, selectPurgeCandidates } from '../../src/core/persistence/purge-deleted.ts';
+import { runCycle } from '../../src/core/cycle.ts';
+import { consentedPurgeDeletedPages, guardPurgeJob, purgeDeletedPagesCoordinated, purgeTargets, selectPurgeCandidates } from '../../src/core/persistence/purge-deleted.ts';
 import { installFaultHook } from '../../src/core/persistence/fault-points.ts';
 import { parsePurgeArgs } from '../../src/commands/pages.ts';
 import { runEvalPrune } from '../../src/commands/eval-prune.ts';
@@ -293,7 +294,7 @@ describe('>50% store-deletion circuit breaker on bulk purge/prune commands (K1)'
     expect(exitCodeForCode('bulk_purge_aborted')).toBe(3);
   });
 
-  test('purgeDeletedPagesForCycle warns and continues (count=0, bulk_purge_aborted=true) instead of failing the cycle', async () => {
+  test('the cycle purge phase keeps every deleted page and stays ok', async () => {
     for (let i = 0; i < 4; i++) {
       await engine.executeRaw(
         "INSERT INTO pages (source_id, slug, type, title, deleted_at) VALUES ('default', $1, 'note', $1, NULL)",
@@ -307,9 +308,10 @@ describe('>50% store-deletion circuit breaker on bulk purge/prune commands (K1)'
       );
     }
 
-    const res = await purgeDeletedPagesForCycle(engine, 72);
-    expect(res.count).toBe(0);
-    expect(res.bulk_purge_aborted).toBe(true);
+    const { phases } = await runCycle(engine, { brainDir: null, phases: ['purge'] });
+    const phase = phases.find(entry => entry.phase === 'purge')!;
+    expect(phase.status).toBe('ok');
+    expect(phase.details).toMatchObject({ purged_pages_count: 0, kept_deleted_pages_count: 7 });
     const remaining = await engine.executeRaw<{ n: number }>('SELECT COUNT(*)::int AS n FROM pages');
     expect(Number(remaining[0]!.n)).toBe(11);
   });

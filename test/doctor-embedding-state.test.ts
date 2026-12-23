@@ -90,14 +90,14 @@ describe('doctor embedding_state', () => {
     expect(c.message).toContain('pages unsearchable --state keyword_only');
   });
 
-  test('deleted chunks past the purge window warn and point at pages purge-deleted', async () => {
+  test('deleted chunks past the purge window are information that points at pages purge-deleted', async () => {
     await chunk(await page('notes/deleted-old', { deletedHoursAgo: 100 }), true);
     const c = await run('deep');
-    expect(c.status).toBe('warn');
+    expect(c).toMatchObject({ status: 'ok', severity: 'info' });
     expect(c.details.code).toBe('deleted_page_chunks_overdue');
-    expect(c.fix?.argv).toEqual(['gbrain', 'pages', 'purge-deleted', '--yes']);
-    expect(c.fix?.preview_argv).toEqual(['gbrain', 'pages', 'purge-deleted', '--dry-run', '--json']);
-    expect(c.fix?.verify?.argv).toEqual(['gbrain', 'doctor', '--only', 'embedding_state', '--json']);
+    expect(c.message).toContain('`gbrain pages purge-deleted --dry-run --json` lists the pages');
+    expect(c.message).toContain('ask the user first');
+    expect(c.fix).toBeUndefined();
   });
 
   test('#7825: chunks of a held derived retirement past the window are information, not a purge warning', async () => {
@@ -108,10 +108,10 @@ describe('doctor embedding_state', () => {
     expect(held.message).not.toContain('purge-deleted');
     await chunk(await page('notes/deleted-old', { deletedHoursAgo: 100 }), true);
     const mixed = await run('standard');
-    expect(mixed.status).toBe('warn');
+    expect(mixed).toMatchObject({ status: 'ok', severity: 'info' });
     expect(mixed.details.code).toBe('deleted_page_chunks_overdue');
     expect(mixed.details.deleted_page_chunks).toMatchObject({ past_window: 2, purgeable: 1, held: 1 });
-    expect(mixed.message).toContain('1 chunk(s) belong to pages soft-deleted more than 72h ago');
+    expect(mixed.message).toContain('1 chunk(s) on pages soft-deleted more than 72h ago stay stored until the owner purges them');
   });
 
   test('a chunkless page with body text warns on a keyed brain and is info on a keyless one', async () => {

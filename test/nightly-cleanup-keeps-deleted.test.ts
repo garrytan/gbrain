@@ -2,26 +2,25 @@
  * The nightly cleanup deletes no page and no archived source for good.
  *
  * Protects: the cycle's purge phase leaves every deleted page, its versions and every archived source stored, whatever
- * their age, counts them without naming them and stays `ok`; it never hides or deletes a live page whose input was deleted
- * long ago; it still finishes a purge an owner ordered that a park held, and touches no other deleted page then; a purge a
- * person orders still deletes; and concept synthesis leaves a hidden concept alone once anyone but a job wrote on it.
+ * their age, and every live page as it was, counts what it keeps without naming it and stays `ok`; it still finishes a purge
+ * an owner ordered that a park held, and touches no other deleted page then; a purge a person orders still deletes; and
+ * concept synthesis replaces a hidden concept only when the record of its writers names jobs alone.
  *
  * PGLite always; Postgres with DATABASE_URL (test/postgres-unit-arms.txt).
  */
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
 import { __setChatTransportForTests } from '../src/core/ai/gateway.ts';
 import { runCycle } from '../src/core/cycle.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { makePurgeHandler } from '../src/core/minions/handlers/purge.ts';
+import { withTrustKeep } from '../src/core/persistence/context.ts';
 import { operations } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import * as preparedMaintenance from '../src/core/persistence/prepared-maintenance.ts';
 import { formatSoftDelete, softDeleteSource } from '../src/core/destructive-guard.ts';
-import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { managedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { age, atom, CONCEPT, deletePage, MODEL, NEW, put, raw, synthesize, unmanagedWhile } from './helpers/concept-rebuild-9653.ts';
@@ -31,8 +30,6 @@ const MINE = 'My own plan, written by hand.';
 type Brain = { engine: BrainEngine; ctx: OperationContext; root: string };
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { stdio: 'pipe' });
 const setup = ({ root }: { root: string }) => { git(root, 'init', '-q', '-b', 'main'); git(root, 'commit', '-q', '--allow-empty', '-m', 'start'); };
-const note = (body: string) => `---\ntitle: Plan\ntype: note\nvisibility: world\n---\n${body}`;
-const file = (root: string, slug: string) => { const path = join(root, `${slug}.md`); return existsSync(path) ? readFileSync(path, 'utf8') : null; };
 async function call({ engine, ctx }: Brain, name: string, params: Record<string, unknown> & { slug: string }): Promise<Record<string, any>> {
   const revision = (await engine.readPageSnapshot(params.slug, { sourceId: 'default', includeDeleted: true }))?.revision;
   return await operations.find(op => op.name === name)!.handler({ ...ctx, viaSubagent: false } as OperationContext, { request_id: randomUUID(), ...(revision ? { expected_revision: revision } : {}), ...params }) as Record<string, any>;
@@ -69,7 +66,8 @@ for (const backend of testBackends()) {
         await deletePage(engine, ctx, 'notes/other');
         for (const slug of ['notes/gone', 'notes/other']) await age(engine, slug, 5000);
         await archivedLongAgo(engine, 'shelf');
-        const before = await stored(engine, 'notes/gone');
+        const everyPage = () => engine.executeRaw(`SELECT id, slug, deleted_at::text, compiled_truth, write_origin, knowledge_revision::text FROM pages ORDER BY id`);
+        const before = await everyPage();
         for (let night = 0; night < 2; night++) {
           const phase = await nightly(engine, root, managed);
           expect(phase).toMatchObject({ status: 'ok', details: { purged_pages_count: 0, purged_sources_count: 0, kept_deleted_pages_count: 2, kept_archived_sources_count: 1 } });
@@ -77,7 +75,8 @@ for (const backend of testBackends()) {
           expect(phase.summary).toContain('gbrain pages purge-deleted');
           expect(phase.summary).toContain('gbrain sources purge <id>');
           expect(JSON.stringify(phase)).not.toMatch(/notes\/|shelf/);
-          expect(await stored(engine, 'notes/gone')).toEqual(before);
+          expect(await everyPage()).toEqual(before);
+          expect((await stored(engine, 'notes/gone')).versions).toBeGreaterThan(0);
           expect(await sources(engine, 'shelf')).toBe(1);
         }
         await purgeByHand(brain, 'notes/gone');
@@ -85,26 +84,6 @@ for (const backend of testBackends()) {
         const job = await unmanagedWhile(engine, !managed, () => makePurgeHandler(engine)({ name: 'purge', data: {} } as never)) as { pagesPurged: number; sourcesPurged: string[] };
         expect(job).toMatchObject({ pagesPurged: 1, sourcesPurged: ['shelf'] });
         expect((await stored(engine, 'notes/other')).rows).toBe(0);
-      }, options);
-    }, 300_000);
-
-    for (const replaced of [true, false]) test(`never hides or deletes a page a person ${replaced ? 'deleted and wrote again' : 'rewrote'}, however long ago its input was deleted`, async () => {
-      await managedBrain(async brain => {
-        const { engine, ctx, root } = brain;
-        await built(brain);
-        if (replaced) await deletePage(engine, ctx, CONCEPT);
-        await call(brain, 'put_page', { slug: CONCEPT, content: note(MINE) });
-        await call(brain, 'put_page', { slug: CONCEPT, content: note(`${MINE} Second version.`) });
-        await deletePage(engine, ctx, atom(0));
-        await age(engine, atom(0), 5000);
-        await settleManagedGitEffects(engine);
-        const before = await stored(engine, CONCEPT), onDisk = file(root, CONCEPT);
-        expect(before).toMatchObject({ rows: 1, live: 1 });
-        for (let night = 0; night < 2; night++) expect((await nightly(engine, root, managed)).status).toBe('ok');
-        await settleManagedGitEffects(engine);
-        expect(await stored(engine, CONCEPT)).toEqual(before);
-        expect(file(root, CONCEPT)).toBe(onDisk);
-        expect((await stored(engine, atom(0))).rows).toBe(1);
       }, options);
     }, 300_000);
 
@@ -130,26 +109,26 @@ for (const backend of testBackends()) {
       }, options);
     }, 300_000);
 
-    test('concept synthesis replaces a hidden concept only while a job alone wrote it', async () => {
-      const added: Array<[string, (brain: Brain) => Promise<unknown>]> = [
-        ['nothing', async () => undefined],
-        ['appended', brain => call(brain, 'append_page', { slug: CONCEPT, text: MINE })],
-        ['edited', brain => call(brain, 'edit_page', { slug: CONCEPT, edits: [{ old_text: 'A narrative', new_text: `${MINE} A narrative` }] })],
-        ['no record of the writer', ({ engine }) => unmanagedWhile(engine, true, () => engine.executeRaw(`UPDATE pages SET write_origin = NULL WHERE slug = $1`, [CONCEPT]))],
+    test('concept synthesis replaces a hidden concept only when its record of writers names jobs alone', async () => {
+      const records: Array<[string, string | null]> = [
+        ['a job', null],
+        ['no record', `UPDATE pages SET write_origin = NULL WHERE slug = $1`],
+        ['another writer', `UPDATE pages SET write_origin = '{"channel":"cli:put_page"}'::jsonb WHERE slug = $1`],
+        ['another writer in a version', `UPDATE page_versions SET write_origin = '{"channel":"cli:put_page"}'::jsonb WHERE page_id = (SELECT id FROM pages WHERE slug = $1)`],
       ];
-      for (const [what, add] of added) await managedBrain(async brain => {
+      for (const [writer, sql] of records) await managedBrain(async brain => {
         const { engine, ctx, root } = brain;
         await built(brain);
         if (!managed) await synthesize(engine, root, [0, 1, 2, 3, 4], { text: 'A narrative written without managed writes.', unmanaged: true });
-        await add(brain);
         await deletePage(engine, ctx, atom(0));
         await purgeByHand(brain, atom(0));
+        if (sql) await unmanagedWhile(engine, true, () => engine.transaction(tx => withTrustKeep(tx, ['pages'], () => tx.executeRaw(sql, [CONCEPT]))));
         const before = await stored(engine, CONCEPT);
         expect(before).toMatchObject({ rows: 1, live: 0 });
         await synthesize(engine, root, [1, 2, 3, 4, 5], { text: NEW, unmanaged: !managed });
         const after = await stored(engine, CONCEPT);
-        if (what === 'nothing') expect(after).toMatchObject({ rows: 1, live: 1, body: expect.stringContaining(NEW) });
-        else expect({ what, ...after }).toEqual({ what, ...before });
+        if (!sql) expect(after).toMatchObject({ rows: 1, live: 1, body: expect.stringContaining(NEW) });
+        else expect({ writer, ...after }).toEqual({ writer, ...before });
       }, options);
     }, 600_000);
   });

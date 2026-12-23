@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import type { OperationContext } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runCycle } from '../src/core/cycle.ts';
+import { orderPurge } from './helpers/ordered-purge.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -72,13 +73,14 @@ describe('#6741 C: the owner marker deleted while the worktree state is still ac
     expect(source).toMatchObject({ source_id: SOURCE, state: 'recovery_required', physical_error: expect.any(String) });
   });
 
-  test('the purge spends no request id and reports why, and the cycle purge phase warns', async () => {
+  test('the purge spends no request id and reports why, and the cycle purge phase warns about a purge an owner ordered', async () => {
     deleteMarker();
     const before = await lifetimeIds();
     const result = await withEnv(env(), () => purgeDeletedPagesCoordinated(engine, 72));
     expect(result).toMatchObject({ count: 0, failed: 0, inactive: 1 });
     expect(result.blocked).toEqual([expect.objectContaining({ slug: 'notes/expired', code: 'writer_not_active', binding_state: 'recovery_required' })]);
     expect(result.blocked[0]!.reason.length).toBeGreaterThan(80);
+    await orderPurge(engine, 'notes/expired', SOURCE);
     const phase = (await withEnv(env(), () => runCycle(engine, { brainDir: root, phases: ['purge'], sourceId: SOURCE }))).phases.find(p => p.phase === 'purge')!;
     expect(phase.status).toBe('warn');
     expect(await lifetimeIds()).toBe(before);

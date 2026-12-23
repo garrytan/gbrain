@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import type { OperationContext } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runCycle } from '../src/core/cycle.ts';
+import { orderPurge } from './helpers/ordered-purge.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -198,6 +199,7 @@ describe('#6741 C v3: the #6729 rename-recovery hold', () => {
 describe('#6741 C v3: the cycle purge phase warns instead of failing', () => {
   test('a source whose writer needs recovery: warn, nothing submitted', async () => {
     await expired(ORDINARY);
+    await orderPurge(engine, ORDINARY, SOURCE);
     await setWorktree('recovering');
     const before = await lifetimeIds();
     const report = await cycle();
@@ -211,6 +213,7 @@ describe('#6741 C v3: the cycle purge phase warns instead of failing', () => {
 
   test('a parked page: warn, and the parked page takes no request id', async () => {
     await expired(PARKED);
+    await orderPurge(engine, PARKED, SOURCE);
     await park(PARKED);
     const before = await lifetimeIds();
     const phase = (await cycle()).phases.find(p => p.phase === 'purge')!;
@@ -223,6 +226,7 @@ describe('#6741 C v3: the cycle purge phase warns instead of failing', () => {
 describe('#6741 C v3: the op_checkpoints GC keeps parks', () => {
   test('a park untouched for 8 days survives purgeStaleCheckpoints and the cycle purge phase; an ordinary stale row does not', async () => {
     await expired(PARKED);
+    await orderPurge(engine, PARKED, SOURCE);
     await park(PARKED);
     await engine.executeRaw("INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('purge-v3-control','stale','[]'::jsonb)");
     const backdate = () => engine.executeRaw("UPDATE op_checkpoints SET updated_at=now() - interval '8 days' WHERE op IN ($1,'purge-v3-control')", [PURGE_PARK_OP]);
@@ -278,8 +282,9 @@ describe('#6741 C v3: end to end', () => {
     expect(await exists(PARKED)).toBe(false);
     expect(await exists(HELD)).toBe(true);
     expect(currentExitCode()).toBe(0);
-    // 3. A later page expires while the writer is in recovery: the cycle warns and submits nothing.
+    // 3. A later page an owner ordered purged waits while the writer is in recovery: the cycle warns and submits nothing.
     await expired('notes/later');
+    await orderPurge(engine, 'notes/later', SOURCE);
     await setWorktree('recovering');
     const before = await lifetimeIds();
     const phase = (await cycle()).phases.find(p => p.phase === 'purge')!;

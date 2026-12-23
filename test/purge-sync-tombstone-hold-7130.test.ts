@@ -2,12 +2,12 @@
  * #7130: a managed sync deletion is not a person's decision, so its tombstone never becomes an automatic hard delete.
  *
  * Protects: the `managed_sync_delete` apply records the tombstone it made (op `sync-delete-tombstone`, `deleted_at` equal to
- * the page row's) and the checkpoint sweep keeps the record while that tombstone exists; the automatic purges (the cycle
- * purge phase and the `purge` job) keep an expired sync tombstone that no live page of its source duplicates, report it
+ * the page row's) and the checkpoint sweep keeps the record while that tombstone exists; the automatic purges (the
+ * `purge` job; the cycle's purge phase keeps every deleted page nobody ordered purged) keep an expired sync tombstone that no live page of its source duplicates, report it
  * `held` (blocked `sync_delete_unreviewed`, phase warn), and fall back to the uncompacted committed receipt when the
  * record is missing (a tombstone made before records existed); a sync tombstone with a live twin and a person's delete are
  * still purged; the consented `gbrain pages purge-deleted` names the count in its preview and consent and purges them; the
- * cycle cutoff follows `purge.retention_hours`.
+ * job's cutoff follows `purge.retention_hours`.
  *
  * PGLite always; Postgres with DATABASE_URL (test/postgres-unit-arms.txt).
  */
@@ -20,7 +20,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { runCycle } from '../src/core/cycle.ts';
 import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
-import { purgeConsentRequest, purgeDeletedPagesCoordinated, selectPurgeCandidates } from '../src/core/persistence/purge-deleted.ts';
+import { purgeConsentRequest, purgeDeletedPagesCoordinated, purgePhaseNote, purgePhaseStatus, selectPurgeCandidates } from '../src/core/persistence/purge-deleted.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from '../src/core/persistence/sync-delete-tombstones.ts';
@@ -72,6 +72,7 @@ async function age(engine: BrainEngine, hours: number): Promise<void> {
 }
 const purgePhase = async (engine: BrainEngine, root: string) =>
   (await withEnv(CONSENT_ENV, () => runCycle(engine, { brainDir: root, phases: ['purge'], sourceId: 'default' }))).phases.find(p => p.phase === 'purge')!;
+const purgeJob = (engine: BrainEngine) => withEnv(CONSENT_ENV, () => makePurgeHandler(engine)({ data: { scope: 'pages' } } as never)) as Promise<{ pagesPurged: number }>;
 async function cli(engine: BrainEngine, args: string[]): Promise<string> {
   const out: string[] = [];
   const log = spyOn(console, 'log').mockImplementation((...parts: unknown[]) => { out.push(parts.map(String).join(' ')); });
@@ -96,14 +97,16 @@ for (const backend of testBackends()) {
       expect((await record(engine, GONE))?.same).toBe(true);
     }, { setup, databaseUrl }), 300_000);
 
-    test('cycle: a unique sync tombstone is held and reported, a twin and a person\'s delete are purged; the consented manual purge removes the held one', () => managedBrain(async ({ engine, ctx, root }) => {
+    test('the cycle keeps all three; the automatic purge holds and reports a unique sync tombstone and purges a twin and a person\'s delete; the consented manual purge removes the held one', () => managedBrain(async ({ engine, ctx, root }) => {
       await deleteBoth(engine, ctx, root);
       await age(engine, 100);
-      const phase = await purgePhase(engine, root);
-      expect(phase.status).toBe('warn');
-      expect(phase.summary).toContain('1 deleted by a managed sync held for review');
-      expect(phase.details.purged_pages_blocked).toEqual([expect.objectContaining({ slug: GONE, code: 'sync_delete_unreviewed' })]);
-      expect([...phase.details.purged_page_slugs as string[]].sort()).toEqual([TWIN, USER]);
+      expect(await purgePhase(engine, root)).toMatchObject({ status: 'ok', details: { purged_pages_count: 0, purged_page_slugs: [], purged_pages_blocked: [] } });
+      for (const slug of [GONE, TWIN, USER]) expect(await page(engine, slug)).toBeDefined();
+      const purged = await withEnv(CONSENT_ENV, () => purgeDeletedPagesCoordinated(engine, 72, { automatic: true }));
+      expect(purgePhaseStatus(purged)).toBe('warn');
+      expect(purgePhaseNote(purged)).toContain('1 deleted by a managed sync held for review');
+      expect(purged.blocked).toEqual([expect.objectContaining({ slug: GONE, code: 'sync_delete_unreviewed' })]);
+      expect([...purged.slugs].sort()).toEqual([TWIN, USER]);
       expect(await page(engine, GONE)).toBeDefined();
       expect(await page(engine, TWIN)).toBeUndefined();
       expect(await page(engine, USER)).toBeUndefined();
@@ -142,14 +145,16 @@ for (const backend of testBackends()) {
       await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
     }, { setup, databaseUrl }), 300_000);
 
-    test('purge.retention_hours sets the cycle cutoff', () => managedBrain(async ({ engine, ctx, root }) => {
+    test('purge.retention_hours sets the purge job\'s cutoff', () => managedBrain(async ({ engine, ctx, root }) => {
       await deleteBoth(engine, ctx, root);
       await age(engine, 100);
       await engine.setConfig('purge.retention_hours', '200');
-      expect((await purgePhase(engine, root)).details.purged_pages_count).toBe(0);
+      expect((await purgeJob(engine)).pagesPurged).toBe(0);
       expect(await page(engine, USER)).toBeDefined();
       await engine.setConfig('purge.retention_hours', '96');
-      expect([...(await purgePhase(engine, root)).details.purged_page_slugs as string[]].sort()).toEqual([TWIN, USER]);
+      expect((await purgeJob(engine)).pagesPurged).toBe(2);
+      expect(await page(engine, GONE)).toBeDefined();
+      for (const slug of [TWIN, USER]) expect(await page(engine, slug)).toBeUndefined();
     }, { setup, databaseUrl }), 300_000);
 
     // Contract for every soft delete that promises a 72-hour restore (an automatic repair's 'restore_72h' undo, such as
@@ -163,7 +168,7 @@ for (const backend of testBackends()) {
         expect(deleteSafetyConfigRefusal('purge.retention_hours', value)).toContain('at least 72');
         await engine.setConfig('purge.retention_hours', value);
         expect(await readPurgeRetentionHours(engine)).toBe(72);
-        expect((await purgePhase(engine, root)).details.purged_pages_count).toBe(0);
+        expect((await purgeJob(engine)).pagesPurged).toBe(0);
       }
       expect(await page(engine, USER)).toBeDefined();
       expect(await page(engine, TWIN)).toBeDefined();

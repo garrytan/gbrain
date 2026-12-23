@@ -389,7 +389,7 @@ describe('#4587: full-sync reconcile + unsyncable lane are SOFT, purge window is
     expect(swept.softDeleted).toBe(true);
   });
 
-  test('purge after the 72h window: cycle purge hard-deletes a 73h sync tombstone; a 71h one survives', async () => {
+  test('purge after the 72h window: the cycle keeps a 73h sync tombstone, a purge job hard-deletes it; a 71h one survives', async () => {
     const repo = mkRepo({
       'notes/old.md': '# Old\n\nwill age past the window\n',
       'notes/recent.md': '# Recent\n\nstays inside the window\n',
@@ -411,12 +411,15 @@ describe('#4587: full-sync reconcile + unsyncable lane are SOFT, purge window is
       `UPDATE pages SET deleted_at = now() - INTERVAL '71 hours' WHERE source_id = 'default' AND slug = 'notes/recent'`,
     );
 
-    // The CYCLE purge phase owns the eventual hard delete (72h constant).
+    // The cycle's purge phase keeps both; a purge job somebody submits owns the eventual hard delete (72h by default).
     const { runCycle } = await import('../src/core/cycle.ts');
     const report = await runCycle(engine, { brainDir: null, phases: ['purge'] });
     const purgePhase = report.phases.find((p) => p.phase === 'purge');
     expect(purgePhase).toBeDefined();
     expect(purgePhase!.status).not.toBe('failed');
+    expect((await rowState('notes/old')).softDeleted).toBe(true);
+    const { makePurgeHandler } = await import('../src/core/minions/handlers/purge.ts');
+    await makePurgeHandler(engine)({ name: 'purge', data: {} } as never);
 
     // 73h: HARD-gone — the row no longer exists at all.
     expect((await rowState('notes/old')).exists).toBe(false);

@@ -18,6 +18,7 @@ import type { OperationContext } from '../src/core/operations.ts';
 import { operations } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runCycle } from '../src/core/cycle.ts';
+import { orderPurge } from './helpers/ordered-purge.ts';
 import { runPhaseSynthesizeConcepts } from '../src/core/cycle/synthesize-concepts.ts';
 import { runChronicleExtract } from '../src/core/chronicle/extract-events.ts';
 import { runEnrichCore } from '../src/commands/enrich.ts';
@@ -177,13 +178,14 @@ test('#5523: chronicle extract publishes the event page and its depth timeline r
   });
 });
 
-test('#5405: the purge phase hard-deletes expired tombstones through the coordinator and still runs', async () => {
+test('#5405: the purge phase finishes a purge an owner ordered through the coordinator and still runs', async () => {
   await managedFixture(async (engine, sourceId) => {
     await putPage(engine, sourceId, 'notes/expired', '---\ntitle: Expired\ntype: note\n---\nGone soon.');
     const snapshot = await engine.readPageSnapshot('notes/expired', { sourceId });
     await submitPageMutation(ctxFor(engine, sourceId), { operation: 'delete_page', params: {
       slug: 'notes/expired', expected_revision: snapshot!.revision, request_id: randomUUID() } });
     await engine.executeRaw("UPDATE pages SET deleted_at=now() - interval '100 hours' WHERE source_id=$1 AND slug='notes/expired'", [sourceId]);
+    await orderPurge(engine, 'notes/expired', sourceId);
   }, async (engine, sourceId, root) => {
     const report = await runCycle(engine, { brainDir: root, phases: ['purge'], sourceId });
     const phase = report.phases.find(p => p.phase === 'purge')!;

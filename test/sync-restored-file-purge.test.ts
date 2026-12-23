@@ -20,6 +20,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { runCycle } from '../src/core/cycle.ts';
+import { orderPurge } from './helpers/ordered-purge.ts';
 import { makePurgeHandler } from '../src/core/minions/handlers/purge.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
@@ -75,6 +76,8 @@ async function cli(engine: BrainEngine, args: string[]): Promise<void> {
 type Purge = 'cycle phase' | 'purge job' | 'CLI purge-deleted';
 const PURGES: Purge[] = ['cycle phase', 'purge job', 'CLI purge-deleted'];
 async function purge(engine: BrainEngine, root: string, how: Purge): Promise<void> {
+  // The cycle purges only what an owner ordered (`gbrain delete --purge`) and a park held.
+  if (how === 'cycle phase') for (const { slug } of await engine.executeRaw<{ slug: string }>("SELECT slug FROM pages WHERE source_id='default' AND deleted_at IS NOT NULL")) await orderPurge(engine, slug);
   if (how === 'cycle phase') await withEnv(CONSENT_ENV, () => runCycle(engine, { brainDir: root, phases: ['purge'], sourceId: 'default' }));
   else if (how === 'purge job') await withEnv(CONSENT_ENV, () => makePurgeHandler(engine)({ data: { scope: 'pages' } } as never));
   else await cli(engine, ['purge-deleted', '--json', '--yes']);
