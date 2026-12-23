@@ -9,7 +9,8 @@
  */
 import postgres from '#postgres';
 import { createHash, randomUUID } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { getEmbeddingDimensions, getEmbeddingModel } from '../../src/core/ai/gateway.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
@@ -47,15 +48,20 @@ export function migratedPostgresTemplate(databaseUrl: string, opts: { collation?
   return template;
 }
 
+/** After a copy found its template dropped: the next call looks again, and builds it if it's gone. */
+export function forgetPostgresTemplates(): void { templates.clear(); }
+
 async function ensureTemplate(databaseUrl: string, name: string, embedding: { model: string; dimensions: number } | null, collation?: 'C'): Promise<string> {
   const admin = postgres(databaseUrl, { max: 1, prepare: false });
   try {
     if ((await admin`SELECT 1 FROM pg_database WHERE datname = ${name}`).length) return name;
   } finally { await admin.end(); }
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-postgres-template-'));
   const child = Bun.spawn([process.execPath, import.meta.path, JSON.stringify({ name, embedding, collation })], {
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, DATABASE_URL: databaseUrl }, stdout: 'ignore', stderr: 'pipe',
+    env: { PATH: process.env.PATH, HOME: home, GBRAIN_HOME: home, TMPDIR: process.env.TMPDIR, DATABASE_URL: databaseUrl }, stdout: 'ignore', stderr: 'pipe',
   });
   const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+  rmSync(home, { recursive: true, force: true });
   if (code !== 0) throw new Error(`postgres-template: building ${name} failed (exit ${code})\n${stderr}`);
   return name;
 }

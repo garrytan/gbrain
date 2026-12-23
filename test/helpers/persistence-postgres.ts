@@ -2,7 +2,7 @@ import postgres from '#postgres'
 import { randomBytes, randomUUID } from 'node:crypto';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { assertSafeE2eDatabaseUrl } from './db-guard.ts';
-import { migratedPostgresTemplate } from './postgres-template.ts';
+import { forgetPostgresTemplates, migratedPostgresTemplate } from './postgres-template.ts';
 
 /** The rows a fresh schema fills with random ids and the current time; a copy of the template gets its own. */
 async function renewBrainIdentity(engine:PostgresEngine):Promise<void> {
@@ -23,9 +23,14 @@ async function renewBrainIdentity(engine:PostgresEngine):Promise<void> {
 export async function isolatedPersistencePostgres(databaseUrl:string, connectionStyle:'instance'|'module'='instance', poolSize=4, opts:{collation?:'C'}={}):Promise<{engine:PostgresEngine;databaseUrl:string;close:()=>Promise<void>}> {
   assertSafeE2eDatabaseUrl(databaseUrl);
   const database=`gbrain_test_persistence_${randomUUID().replace(/-/g,'')}`;
-  const template=await migratedPostgresTemplate(databaseUrl,opts);
   const admin=postgres(databaseUrl,{max:1,prepare:false});
-  await admin.unsafe(`CREATE DATABASE ${database} TEMPLATE ${template}`);
+  const copy=async()=>admin.unsafe(`CREATE DATABASE ${database} TEMPLATE ${await migratedPostgresTemplate(databaseUrl,opts)}`);
+  try {await copy();}
+  catch(error){
+    if((error as {code?:string}).code!=='3D000'){await admin.end();throw error;}
+    forgetPostgresTemplates(); // another process dropped it for its age
+    await copy();
+  }
   const url=new URL(databaseUrl);url.pathname=`/${database}`;
   const engine=new PostgresEngine();
   const close=async()=>{await engine.disconnect();await admin.unsafe(`DROP DATABASE ${database} WITH (FORCE)`);await admin.end();};
