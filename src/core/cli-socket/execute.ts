@@ -129,7 +129,7 @@ async function runOp(engine: BrainEngine, request: Extract<CliSocketRequest, { k
     const retrieval = op.name === 'search' || op.name === 'query'
       ? recallInteropNotices(op.name, raw, { retrieval: meta ?? {} }, params, { config: ctx.config, transport: 'cli' })
       : [];
-    notices.push(...await privateItemsNotices(engine, op, raw, ctx.sourceId, meta));
+    notices.push(...await privateItemsNotices(engine, op, raw, ctx, meta));
     const result = JSON.parse(JSON.stringify(raw, bigintToStringReplacer) ?? 'null');
     const inBandError = typeof result === 'object' && result !== null && (result as { status?: unknown }).status === 'error';
     const isCorrection = op.name === 'correct' || (op.name === 'remember' && Boolean(params.replaces));

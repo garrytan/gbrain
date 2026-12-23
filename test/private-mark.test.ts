@@ -8,7 +8,8 @@
  *    result doesn't hold; another member's read mentions it; the prompt drops out of one of its places.
  * 3. Real seams: member-bound legacy tokens verified by the OAuth provider and dispatched through MCP dispatch.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { parseFlags, recallVerbForCaller, renderRecallVerbResult } from '../src/commands/recall.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
@@ -17,7 +18,7 @@ import { operations } from '../src/core/operations.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { PRIVATE_MARK_CLAUSE, PRIVATE_MARK_PROMPT } from '../src/core/private-mark.ts';
 import { privateItemsNotices } from '../src/core/private-mark-notice.ts';
-import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { renderBrainFirstBlock } from '../src/core/setup/brain-first.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
@@ -31,6 +32,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const page = (title: string, fm: string[], body: string) => ['---', 'type: note', `title: ${title}`, ...fm, '---', `# ${title}`, '', body].join('\n');
+const LOCAL = { remote: false, sourceId: 'default' } as const;
 const OPEN = 'notes/harbor-plan', PRIVATE = 'notes/harbor-health';
 
 for (const kind of testBackends()) {
@@ -95,16 +97,52 @@ for (const kind of testBackends()) {
       for (let i = 0; i < 2; i++) expect((await call('owner-example', 'get_page', { slug: PRIVATE })).notice).toContain(PRIVATE);
     });
 
+    test('a page that names other pages or facts in its frontmatter never makes the notice tell a reader about them', async () => {
+      const [{ id }] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = $1`, [PRIVATE]) as [{ id: number }];
+      const [{ id: fact }] = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE visibility = 'private' LIMIT 1`) as [{ id: number }];
+      await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('other', 'other', '{}'::jsonb) ON CONFLICT DO NOTHING`);
+      await importFromContent(engine, 'notes/other-health', page('Other health', ['visibility: private'], 'Quay surgery.'), { sourceId: 'other', noEmbed: true });
+      const [{ id: other }] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'notes/other-health'`) as [{ id: number }];
+      const probe = { probe: { page_id: Number(id) }, also: [{ page_id: Number(other) }, { slug: PRIVATE }], facts: [{ id: Number(fact) }] };
+      await importFromContent(engine, 'notes/probe', page('Probe', Object.entries(probe).map(([k, v]) => `${k}: ${JSON.stringify(v)}`), 'Nothing here.'), { sourceId: 'default', noEmbed: true });
+      for (const who of ['ben-example', 'owner-example']) {
+        const read = await call(who, 'get_page', { slug: 'notes/probe' });
+        expect(read.body).toContain('page_id');
+        expect({ who, notice: read.notice }).toEqual({ who, notice: undefined });
+      }
+      const rows = [{ page_id: Number(id) }, { slug: 'notes/other-health', source_id: 'other' }];
+      const op = operations.find(o => o.name === 'search')!;
+      expect(await privateItemsNotices(engine, op, rows, { remote: true, sourceId: 'default' })).toEqual([]);
+      const [owned] = await withCallerAccess({ identity: ['member:owner-example'], owner: true, hidePrivate: false }, () => privateItemsNotices(engine, op, rows, { remote: true, sourceId: 'default' }));
+      expect(owned?.why).toContain(PRIVATE);
+      expect(owned?.why).not.toContain('other-health');
+    });
+
+    test('gbrain recall prints it: under notices with --json, on stderr without', async () => {
+      const result = (await recallVerbForCaller(engine, ['--query', 'harbor launch', '--json'], { cwd: '/', env: 'default' }))!;
+      expect(result.private_items?.[0]?.why).toContain(PRIVATE);
+      const out: string[] = [], err: string[] = [];
+      const io = [spyOn(process.stdout, 'write').mockImplementation(((s: string) => { out.push(s); return true; }) as never), spyOn(process.stderr, 'write').mockImplementation(((s: string) => { err.push(s); return true; }) as never)];
+      try {
+        await renderRecallVerbResult(parseFlags(['--query', 'harbor launch', '--json']), result);
+        await renderRecallVerbResult(parseFlags(['--query', 'harbor launch']), result);
+      } finally { for (const s of io) s.mockRestore(); }
+      const doc = JSON.parse(out[0]!);
+      expect(doc.private_items).toBeUndefined();
+      expect(doc.notices.map((n: { code: string }) => n.code)).toEqual(['private_items']);
+      expect(err.join('')).toContain(PRIVATE);
+    });
+
     test('the local command line gets it too', async () => {
       const op = operations.find(o => o.name === 'search')!;
-      const [notice] = await privateItemsNotices(engine, op, [{ slug: PRIVATE, source_id: 'default' }, { slug: OPEN, source_id: 'default' }], 'default');
+      const [notice] = await privateItemsNotices(engine, op, [{ slug: PRIVATE, source_id: 'default' }, { slug: OPEN, source_id: 'default' }], LOCAL);
       expect(notice?.why).toContain(PRIVATE);
       expect(notice?.why).not.toContain(OPEN);
     });
 
     test('a check that fails says so instead of keeping quiet', async () => {
       const broken = { executeRaw: async () => { throw new Error('connection lost'); } } as unknown as BrainEngine;
-      const [notice] = await privateItemsNotices(broken, operations.find(o => o.name === 'search')!, [{ slug: PRIVATE, source_id: 'default' }], 'default');
+      const [notice] = await privateItemsNotices(broken, operations.find(o => o.name === 'search')!, [{ slug: PRIVATE, source_id: 'default' }], LOCAL);
       expect(notice?.why).toContain('could not check whether something in this result is private');
     });
   });
