@@ -1,0 +1,4 @@
+---
+kind: default
+---
+Search no longer guesses from the wording that you want certain dates or pictures; the caller says so. To search a period, pass since and until: gbrain query "what did we ship" --since 2023-05-01 --until 2023-08-31. Before, "between May and August 2023" lifted only pages from August. To find a photo, screenshot or diagram itself, pass --cross-modal image (cross_modal over MCP). Before, a question such as "What does success look like for this project?" could search only pictures on a brain that holds embedded images. since and until are now also listed for the search tool on the small tool lists. Asking for pictures on a brain that has none searches the text and says so. The setting search.cross_modal.llm_intent is gone and ignored; gbrain config unset search.cross_modal.llm_intent clears it.

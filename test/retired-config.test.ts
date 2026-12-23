@@ -26,8 +26,8 @@ describe('settings that steered removed code', () => {
   });
   afterEach(() => { spy.mockRestore(); resetRetiredConfigNoticesForTests(); });
 
-  test('none of them is still a known key', () => {
-    for (const key of Object.keys(RETIRED_CONFIG_KEYS)) expect(KNOWN_CONFIG_KEYS).not.toContain(key);
+  test('each stays a registered name, so no command calls it unknown before its deprecation date', () => {
+    for (const key of Object.keys(RETIRED_CONFIG_KEYS)) expect(KNOWN_CONFIG_KEYS).toContain(key);
   });
 
   test('a brain that still holds one searches as if it were unset and says so once per process', async () => {

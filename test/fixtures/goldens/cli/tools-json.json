@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366180,
-    "stdoutSha256": "5c0b210d743adbd77c18efc78d6b6b19ab6bc01b6174a8ab21c2af964b377035",
+    "stdoutBytes": 366002,
+    "stdoutSha256": "5f56b74372187e0e32d6b972ca00d21098e3c2ebcf1e5e0cd3366537af07535e",
     "toolNames": [
       "remember",
       "entity",
@@ -913,7 +913,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit for all).",
+              "description": "Only these sources.",
               "items": {
                 "type": "string"
               },
@@ -932,7 +932,7 @@
               "type": "string"
             },
             "updated_after_slug": {
-              "description": "Last row's slug (with updated_after).",
+              "description": "Last row's slug.",
               "type": "string"
             },
             "where": {
@@ -1852,7 +1852,7 @@
         "scope": "write"
       },
       {
-        "description": "Cheap hybrid search, no LLM expansion, top 20: exact tokens, names, field values. NOT proof of coverage; match: \"keyword\" pages every keyword match and takes OR across quoted names or codes (\"A\" OR \"B\" OR …): one call lists every page matching any. Name lists: entity names. Concepts/landscape or people/companies/projects by topic: `query`; lists: list_pages; personal: get_recent_salience. return_unit: sections or conversations. fields: \"full\" adds diagnostics.",
+        "description": "Cheap hybrid search, no LLM expansion, top 20: exact tokens, names, field values. NOT proof of coverage; match: \"keyword\" pages every keyword match and takes OR across quoted names or codes (\"A\" OR \"B\" OR …): one call lists every page matching any. Name lists: entity names. Concepts/landscape or people/companies/projects by topic: `query`; lists: list_pages; personal: get_recent_salience. return_unit: sections or chats. fields: \"full\" adds diagnostics.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -1925,7 +1925,7 @@
               "type": "number"
             },
             "match": {
-              "description": "keyword: every match, paged.",
+              "description": "keyword: all matches.",
               "enum": [
                 "hybrid",
                 "keyword"
@@ -1949,11 +1949,11 @@
               "type": "string"
             },
             "offset": {
-              "description": "Rows to skip.",
+              "description": "Skip rows.",
               "type": "number"
             },
             "query": {
-              "description": "Exact tokens or names.",
+              "description": "Tokens or names.",
               "type": "string"
             },
             "recency": {
@@ -1990,7 +1990,7 @@
               "type": "string"
             },
             "since": {
-              "description": "On/after: YYYY-MM-DD or 7d/2w/1y.",
+              "description": "Pages dated from YYYY-MM-DD or 7d/2w/1y. Too few: drop it.",
               "type": "string"
             },
             "snippet_chars": {
@@ -2002,7 +2002,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit for all).",
+              "description": "Only these sources.",
               "items": {
                 "type": "string"
               },
@@ -2020,7 +2020,7 @@
               "type": "array"
             },
             "until": {
-              "description": "On/before.",
+              "description": "Pages dated up to.",
               "type": "string"
             },
             "where": {
@@ -2036,7 +2036,7 @@
         "scope": "read"
       },
       {
-        "description": "Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows. expand: one LLM call (expansion recovers synonyms; rarely helps). Still top-K; return_unit: sections or conversations. Lists: list_pages. Exact tokens: `search` is cheaper. Personal: get_recent_salience, find_anomalies; transcripts: `gbrain transcripts recent`. Do NOT assume 'crazy' means impressive (often difficult or emotionally charged). Needs an embedding key (else keyword-only); expansion needs a chat key. Fact rows: use follow_up. fields: \"full\" adds diagnostics.",
+        "description": "Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows (use follow_up). expand: one LLM call, needs a chat key (expansion recovers synonyms). Still top-K; return_unit: sections or chats. Lists: list_pages. Exact tokens: `search` is cheaper. Personal: get_recent_salience, find_anomalies; transcripts: `gbrain transcripts recent`. Do NOT assume 'crazy' means impressive (often difficult or emotionally charged). No embedding key: keyword-only. fields: \"full\" adds diagnostics.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -2092,7 +2092,7 @@
               "type": "boolean"
             },
             "cross_modal": {
-              "description": "Default auto.",
+              "description": "image: photos or screenshots. Default text.",
               "enum": [
                 "text",
                 "image",
@@ -2110,7 +2110,7 @@
               "type": "string"
             },
             "expand": {
-              "description": "Default off; one LLM call, rarely helps.",
+              "description": "Default off; rarely helps.",
               "type": "boolean"
             },
             "explain": {
@@ -2164,7 +2164,7 @@
               "type": "array"
             },
             "limit": {
-              "description": "Default 10/25/50 by search mode.",
+              "description": "Default 10/25/50 by mode.",
               "type": "number"
             },
             "min_trust": {
@@ -2188,11 +2188,11 @@
               "type": "string"
             },
             "offset": {
-              "description": "Rows to skip.",
+              "description": "Skip rows.",
               "type": "number"
             },
             "query": {
-              "description": "Question or topic (or image).",
+              "description": "Question or topic.",
               "type": "string"
             },
             "recency": {
@@ -2233,7 +2233,7 @@
               "type": "string"
             },
             "since": {
-              "description": "On/after: YYYY-MM-DD or 7d/2w/1y.",
+              "description": "Pages dated from YYYY-MM-DD or 7d/2w/1y. Too few: drop it.",
               "type": "string"
             },
             "snippet_chars": {
@@ -2245,7 +2245,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit for all).",
+              "description": "Only these sources.",
               "items": {
                 "type": "string"
               },
@@ -2267,7 +2267,7 @@
               "type": "array"
             },
             "until": {
-              "description": "On/before.",
+              "description": "Pages dated up to.",
               "type": "string"
             },
             "walk_depth": {
@@ -3203,7 +3203,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit for all).",
+              "description": "Only these sources.",
               "items": {
                 "type": "string"
               },
@@ -8285,7 +8285,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit for all).",
+              "description": "Only these sources.",
               "items": {
                 "type": "string"
               },
@@ -8745,7 +8745,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit for all).",
+              "description": "Only these sources.",
               "items": {
                 "type": "string"
               },
@@ -9523,7 +9523,7 @@
               "type": "number"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit for all).",
+              "description": "Only these sources.",
               "items": {
                 "type": "string"
               },

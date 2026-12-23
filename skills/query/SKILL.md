@@ -70,6 +70,11 @@ This skill guarantees:
    - List pages in gbrain by type or check backlinks for structural queries
    - Narrow with filters instead of grepping the brain checkout: `--types '["meeting"]'`,
      `--match keyword`, `gbrain query "<q>" --since 2026-09-01 --until 2026-09-30`, `--source <id>`.
+     gbrain never reads a date or a wish for pictures out of the question, so say it yourself:
+     "between May and August 2023" is `--since 2023-05-01 --until 2023-08-31`; for a photo,
+     screenshot or diagram itself use `gbrain query "<what it shows>" --cross-modal image`.
+     Dates cut on the page's own date. If too little comes back, or the answer may sit in a
+     later page about that time, search again without them.
      Every call and flag: "Which gbrain call for which lookup" in `skills/conventions/brain-first.md`.
 3. **Read top results.** Read the top 3-5 pages from gbrain to get full context.
 4. **Synthesize answer** with citations. Every claim traces back to a specific page slug.

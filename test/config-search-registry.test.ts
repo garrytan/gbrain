@@ -12,6 +12,7 @@
 // import closure serves engine-free hook children).
 import { describe, expect, test } from 'bun:test';
 import { KNOWN_CONFIG_KEYS } from '../src/core/config.ts';
+import { RETIRED_CONFIG_KEYS } from '../src/core/retired-config.ts';
 import { KNOB_CONFIG_KEY, SEARCH_MODE_CONFIG_KEYS, SEARCH_MODE_KEY } from '../src/core/search/mode.ts';
 import { REMOTE_PRIVATE_PAGES_KEY } from '../src/core/search/private-visibility.ts';
 import { PAGE_RANK_CUT_FACTOR_KEY, PAGE_RANK_CUT_KEY } from '../src/core/search/page-rank-cut.ts';
@@ -21,6 +22,7 @@ import { VECTOR_HALFVEC_INDEX_KEY } from '../src/core/search/vector-halfvec-inde
 
 /** search.* keys read directly via engine.getConfig (not mode-bundle knobs). */
 const DIRECTLY_READ_SINGLETONS = [
+  ...Object.keys(RETIRED_CONFIG_KEYS),       // search/mode.ts reads them to say they are ignored, until deprecations.d lets the name go
   SEARCH_MODE_KEY,
   'search.mode_upgrade_notice_shown',        // commands/upgrade.ts
   'search.mode_source',                      // init --search-mode / config set search.mode (who chose search.mode)

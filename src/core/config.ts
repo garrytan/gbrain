@@ -1371,6 +1371,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.evidence_cosine_floor',
   'search.cross_modal.both_mode_text_weight',
   'search.cross_modal.both_mode_image_weight',
+  'search.cross_modal.llm_intent',
   'search.image_query.text_refinement_weight',
   'search.image_query.image_refinement_weight',
   'search.unified_multimodal',
