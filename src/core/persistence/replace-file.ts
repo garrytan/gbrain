@@ -12,7 +12,7 @@
  * before a plain rename, which leaves the instant between the two. A program that already has the old file open and writes
  * to it after the comparison writes to a removed file.
  */
-import { lstatSync, renameSync, unlinkSync } from 'node:fs';
+import { lstatSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { hashFile } from './large-file.ts';
 
 /** What the caller checked: the SHA-256 it expects at the path (null: no file), and the error for any other content. */
@@ -28,12 +28,10 @@ let native: ((from: string, to: string, flag: RenameFlag) => boolean) | null | u
 function loadNative(): typeof native {
   try {
     if (typeof Bun === 'undefined') return null;
-    const { dlopen, FFIType, ptr } = require('bun:ffi') as typeof import('bun:ffi');
-    // The buffers stay referenced until the call returned: ptr() alone does not keep them.
-    const call = (from: string, to: string, run: (a: number, b: number) => number | bigint) => {
-      const paths = [Buffer.from(`${from}\0`), Buffer.from(`${to}\0`)] as const;
-      return Number(run(ptr(paths[0]), ptr(paths[1]))) === 0 && paths.length === 2;
-    };
+    const { dlopen, FFIType } = require('bun:ffi') as typeof import('bun:ffi');
+    // The buffers themselves are the arguments, so they outlive the call.
+    const call = (from: string, to: string, run: (a: Uint8Array, b: Uint8Array) => number | bigint) =>
+      Number(run(Buffer.from(`${from}\0`), Buffer.from(`${to}\0`))) === 0;
     if (process.platform === 'darwin') {
       const { symbols } = dlopen('libSystem.B.dylib', { renamex_np: { args: [FFIType.ptr, FFIType.ptr, FFIType.u32], returns: FFIType.i32 } });
       return (from, to, flag) => call(from, to, (a, b) => symbols.renamex_np(a, b, flag === 'swap' ? 2 : 4));
@@ -68,14 +66,17 @@ function present(path: string): boolean {
 }
 /** Renames `from` to `to` unless something is there already. */
 export function renameNew(from: string, to: string): boolean {
-  if (renameWith('new', from, to)) return true;
-  if (present(to)) return false;
+  // Refused again and again with nothing in the way: this system has no such rename.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (renameWith('new', from, to)) return true;
+    if (present(to)) return false;
+  }
   renameSync(from, to);
   return true;
 }
 /** Whether the file at `path` holds exactly the bytes of `hash`; anything unreadable does not. */
 export function holds(path: string, hash: string): boolean {
-  try { return hashFile(path) === hash; } catch { return false; } // silent-read-ok: an unreadable file is not the checked version; the caller puts it back and reports the conflict
+  try { return statSync(path).isFile() && hashFile(path) === hash; } catch { return false; } // silent-read-ok: an unreadable file is not the checked version; the caller puts it back and reports the conflict
 }
 
 function isLink(path: string): boolean {
@@ -91,7 +92,8 @@ export function replaceCheckedFile(stage: string, stageHash: string, path: strin
   replaceFileSeams.before?.(path);
   if (!renameNew(stage, checked.hash === null ? path : aside)) throw checked.changed();
   if (checked.hash === null) return;
-  if (!swapFiles(aside, path)) {
+  // Tried twice: a page that was away for a moment is no sign that this system can't trade names.
+  if (!swapFiles(aside, path) && !swapFiles(aside, path)) {
     if (holds(path, checked.hash)) { renameSync(aside, path); return; }
     renameNew(aside, stage);
     throw checked.changed();

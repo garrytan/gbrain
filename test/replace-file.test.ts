@@ -3,6 +3,7 @@
  * in between is undone by recovery (staging.ts) without guessing what a file is.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -74,6 +75,13 @@ describe('replaceCheckedFile', () => {
     replaceFileSeams.before = () => { unlinkSync(path); symlinkSync(join(root, 'sibling'), path); };
     expect(() => replace('checked')).toThrow('changed');
     expect([lstatSync(path).isSymbolicLink(), read(stage)]).toEqual([true, 'ours']);
+  });
+
+  test('a pipe that took the place of the page is not read, and stays', () => {
+    if (process.platform === 'win32') return;
+    replaceFileSeams.before = () => { unlinkSync(path); execFileSync('mkfifo', [path]); };
+    expect(() => replace('checked')).toThrow('changed');
+    expect([lstatSync(path).isFIFO(), read(stage)]).toEqual([true, 'ours']);
   });
 
   test('a file removed or replaced by a link or a directory in that instant is left as it is', () => {
@@ -182,13 +190,28 @@ describe('a crash in between', () => {
     });
   }
 
-  test('while taking a new page away again', () => {
-    const r = record({ before: null });
-    writeFileSync(path, 'after');
-    replaceFileSeams.swapped = stop;
-    expect(() => removeCheckedFile(path, reservedStage(r), checked('after'))).toThrow('stopped');
-    undoInterruptedReplacement(r);
-    expect([read(path), beside()]).toEqual(['after', []]);
+  test('while taking a new page away again, also with a record from before staging', () => {
+    for (const r of [record({ before: null }), { ...record({ before: null }), staging: {} }]) {
+      writeFileSync(path, 'after');
+      replaceFileSeams.before = () => writeFileSync(path, 'saved'); replaceFileSeams.swapped = stop;
+      expect(() => removeCheckedFile(path, reservedStage(r), checked('after'))).toThrow('stopped');
+      undoInterruptedReplacement(r);
+      expect([read(path), beside()]).toEqual(['saved', []]);
+    }
+  });
+
+  test('a directory or a link that a replacement took from the path is back there', () => {
+    if (process.platform === 'win32') return;
+    for (const put of [() => { mkdirSync(path); writeFileSync(join(path, 'note'), 'inside'); }, () => symlinkSync(join(root, 'nowhere'), path)]) {
+      const r = record(), slot = r.staging.publication!;
+      writeFileSync(path, large); writeFileSync(slot.path, 'after');
+      replaceFileSeams.before = () => { unlinkSync(path); put(); }; replaceFileSeams.swapped = stop;
+      expect(() => replaceCheckedFile(slot.path, slot.hash, path, checked(large))).toThrow('stopped');
+      undoInterruptedReplacement(r);
+      const leaf = lstatSync(path);
+      expect([leaf.isDirectory() || leaf.isSymbolicLink(), read(slot.path)]).toEqual([true, 'after']);
+      rmSync(path, { recursive: true }); unlinkSync(slot.path);
+    }
   });
 
   test('before the files traded places: the stage gets its name back', () => {

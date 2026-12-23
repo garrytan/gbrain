@@ -41,8 +41,13 @@ function stages(record: StagedRecovery): RecoveryStagingFile[] {
   }
   return result;
 }
-/** A name the record reserves, for a removal that has no stage of its own (replace-file.ts `removalPath`). A record without one has no file to remove. */
-export function reservedStage(record: StagedRecovery): string { return stages(record)[0]?.path ?? atomicStagingPath(record.path); }
+/**
+ * A name the record reserves, for a removal that has no stage of its own (replace-file.ts `removalPath`). A record from
+ * before staging that takes a new page away again reserves none; its name follows from the path, so recovery finds it too.
+ */
+export function reservedStage(record: StagedRecovery): string {
+  return stages(record)[0]?.path ?? atomicStagingPath(record.path).replace(/[0-9a-f-]{36}$/, '00000000-0000-4000-8000-000000000000');
+}
 function statIfPresent(path: string) {
   try { return lstatSync(path); }
   catch (error) {
@@ -121,7 +126,8 @@ export function cleanupRecoveryStaging(record: StagedRecovery, opts: { keepBefor
  * Recovery then decides as if it had never begun. A file whose place someone has taken since stays where it is.
  */
 export function undoInterruptedReplacement(record: StagedRecovery): void {
-  for (const stage of stages(record)) {
+  const reserved = stages(record);
+  for (const stage of reserved.length ? reserved : [{ path: reservedStage(record), hash: '' }]) {
     const removed = removalPath(stage.path), exchanged = exchangePath(stage.path);
     const interrupted = [removed, exchanged].filter(path => statIfPresent(path));
     if (!interrupted.length) continue;
