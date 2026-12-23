@@ -344,20 +344,23 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     } };
   }
   await holdUnsupportedPaths(engine, holds, bytePaths);
-  // A path an interrupted run already drained at its uncommitted state is drained again now that it changed back.
-  const changedBack = new Set(workingTreePaths ? [...workingTreePaths.present, ...workingTreePaths.gone].map(workingTreePaths.pagePath) : []);
-  const undrained = changedBack.size ? completedPaths.filter(path => !changedBack.has(path)) : completedPaths;
 
   return {
     plan: {
       opts, company, repoPath, gitContextRoot, anchorPath, syncImportRoot, syncActivePack, lastCommit, headCommit, pin,
-      pullFailed, ckpt, completedPaths: undrained, checkpointEvery, manifest, filtered, malformedSkipped, totalChanges,
+      pullFailed, ckpt, completedPaths: stillDrained(completedPaths, workingTreePaths), checkpointEvery, manifest, filtered, malformedSkipped, totalChanges,
       uncommittedDrift, inScope, scopeRel, excluded, syncScopeRelPath, isSelectedForRun, syncOpts, modePath, holds, gitlinks: bytePaths.gitlinks, metafilePages,
       ...(workingTreePaths ? { workingTreePaths } : {}),
       ...(importWorkingTree && workingTreeUncheckable.length > 0 ? { workingTreeUncheckable } : {}),
       ...(upgradeRechunk ? { upgradeRechunk } : {}),
     },
   };
+}
+
+/** A path an interrupted run already drained at its uncommitted state is drained again now that it changed back. */
+function stillDrained(completedPaths: string[], workingTreePaths: WorkingTreePaths | null): string[] {
+  const changedBack = new Set(workingTreePaths ? [...workingTreePaths.present, ...workingTreePaths.gone].map(workingTreePaths.pagePath) : []);
+  return changedBack.size ? completedPaths.filter(path => !changedBack.has(path)) : completedPaths;
 }
 
 type SyncRepo = {
