@@ -951,16 +951,18 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
   const closeInFence = (body: string): string => {
     if (!fenceCloses.size) return body;
     const fence = parseFactsFence(body);
+    const until = new Map([...fenceCloses].map(([rowNum, close]) => [rowNum, fenceCloseInstant(close.until)]));
+    // A close that changes only the cells keeps a person's own line in the table; rendering the table again would lose it.
+    const closed = withFactValidUntil(body, until);
     for (const [rowNum, { fact }] of fenceCloses) {
-      if (!fenceRewriteWarnings(fence).length && !fenceCellReadBackProblem(fence.facts.find(f => f.rowNum === rowNum), { fact: String(fact.value.fact), visibility: String(fact.value.visibility) })) continue;
+      if (!(closed === null ? fenceRewriteWarnings(fence) : fence.warnings).length && !fenceCellReadBackProblem(fence.facts.find(f => f.rowNum === rowNum), { fact: String(fact.value.fact), visibility: String(fact.value.visibility) })) continue;
       throw opError('revision_conflict', 'A consolidated fact does not match its fence row.',
         `Fact ${fact.id} on ${row.slug} in ${row.source_id} does not read back from fence row ${rowNum}, so consolidation request ${row.request_id} could not close it in the page and wrote nothing. The next extract_facts run reconciles the fence, and the next consolidate run re-clusters the current facts.`,
         { fix: receiptFix(row) });
     }
-    const until = new Map([...fenceCloses].map(([rowNum, close]) => [rowNum, fenceCloseInstant(close.until)]));
     const rows = fence.facts.map(f => until.has(f.rowNum) ? { ...f, validUntil: until.get(f.rowNum) } : f);
     closedRows = rows.filter(f => until.has(f.rowNum));
-    return withFactValidUntil(body, until) ?? replaceOrInsertFactsFence(body, renderFactsTable(rows));
+    return closed ?? replaceOrInsertFactsFence(body, renderFactsTable(rows));
   };
   const prepared = await prepareTakesMutation(engine, { ...row, operation: existing ? 'takes_update' : 'takes_add',
       intent: existing ? { source: p.source, row_num: Number(existing.row_num), expected_revision: p.expected_revision }

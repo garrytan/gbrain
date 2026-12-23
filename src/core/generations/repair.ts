@@ -603,9 +603,11 @@ async function pageWithReopenedFacts(engine: BrainEngine, adapter: GenerationAda
       .map(fact => [fact.rowNum, until.get(fact.rowNum) == null ? undefined : fenceCloseInstant(until.get(fact.rowNum)!)] as const)
       .filter(([rowNum, cell]) => { const now = fence.facts.find(fact => fact.rowNum === rowNum)!.validUntil; return (now ? Date.parse(now) : null) !== (cell ? Date.parse(cell) : null); }));
     if (!cells.size) return body;
-    assertFenceRewritable('facts', fence);
+    const reopened = withFactValidUntil(body, cells);
+    // Only rendering the table again would lose a person's own line in it.
+    if (reopened === null || fence.warnings.length) assertFenceRewritable('facts', fence);
     changed = true;
-    return withFactValidUntil(body, cells) ?? replaceOrInsertFactsFence(body, renderFactsTable(fence.facts.map(fact => cells.has(fact.rowNum) ? { ...fact, validUntil: cells.get(fact.rowNum) } : fact)));
+    return reopened ?? replaceOrInsertFactsFence(body, renderFactsTable(fence.facts.map(fact => cells.has(fact.rowNum) ? { ...fact, validUntil: cells.get(fact.rowNum) } : fact)));
   };
   const page = { ...base, compiled_truth: reopen(base.compiled_truth), timeline: reopen(base.timeline ?? '') };
   return changed ? serializePageToMarkdown(page, input.tags) : null;

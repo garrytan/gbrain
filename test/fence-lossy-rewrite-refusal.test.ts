@@ -615,6 +615,8 @@ for (const backend of testBackends()) {
           await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
         }
 
+        // #13216: facts with different text merge only with the check off.
+        await engine.setConfig('facts.dedup_veto', 'off');
         await runPhaseConsolidate(engine, {});
 
         // Lossy page MUST remain byte-for-byte untouched!
