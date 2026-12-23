@@ -135,7 +135,7 @@ const remember: Operation = {
       return runRememberBatch(ctx, p, remember.handler, (code, message, suggestion) => verbError(code as never, message, suggestion));
     }
     p = await (await import('./profile/remember.ts')).profileRemember(ctx, p);
-    const { checkLibraryFactPromotion } = await import('./libraries/taint.ts');
+    const { checkLibraryFactPromotion, withoutQuoteMarker } = await import('./libraries/taint.ts');
     if (typeof p.fact === 'string') {
       const promoCheck = checkLibraryFactPromotion(p.fact, {
         explicitPromotion: p.promote_from_library === true,
@@ -146,7 +146,6 @@ const remember: Operation = {
       }
       if (promoCheck.slugs.length > 0) {
         // The user asked for it, so from here on it is their own fact: with the marker of a fresh excerpt, every conversation that finds it would lose its replies.
-        const { withoutQuoteMarker } = await import('./libraries/envelope-markers.ts');
         p = { ...p, fact: withoutQuoteMarker(p.fact as string, promoCheck.slugs), provenance: withoutQuoteMarker(p.provenance as string, promoCheck.slugs) };
       }
     }
