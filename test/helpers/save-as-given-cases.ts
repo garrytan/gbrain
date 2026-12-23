@@ -19,7 +19,7 @@ import { materializeSegmentedBody } from '../../src/core/page-body/ingest.ts';
 import { resolveRepairScope } from '../../src/core/repair/core.ts';
 import { repairRunner } from '../../src/core/repair/registry.ts';
 import { applyRestore, previewRestore } from '../../src/core/secret-store/restore.ts';
-import { reveal } from '../../src/core/secret-store/store.ts';
+import { purgeSecretsForSlugs, reveal } from '../../src/core/secret-store/store.ts';
 import { ARCHIVE_TIMEZONE_KEY, readArchiveLedger, runTranscriptArchive, setArchiveEnabled } from '../../src/core/transcripts/archive.ts';
 import { runTranscriptsIngest } from '../../src/core/transcripts/ingest.ts';
 import { loadImportRedactionPatterns, redactSession } from '../../src/core/transcripts/render.ts';
@@ -281,6 +281,9 @@ export function defineSaveAsGivenCases(getEngine: () => BrainEngine, reset: () =
       const marker = `<REDACTED:aws_access_key:${id}>`;
       const say = (text: string) => withOnWrite(undefined, () => ingest(engine, session(path, chat.map(([role, at, old]): Message => [role, at, old.replace(`deploy with ${KEY}`, text)]))));
       expect((await say(`deploy with ${KEY} and then restart`)).body).toContain(`deploy with ${marker} and then restart`);
+      const twice = (await say(`please use ${KEY} or ${KEY}`)).body;
+      expect(twice).toContain(`please use ${marker} or ${marker}\n`);
+      expect(twice.split(marker).length).toBe(3);
       const edited = (await say(`please deploy with ${KEY}, then restart ${NEW_KEY}`)).body;
       expect(edited).toContain(`please deploy with ${marker}, then restart <REDACTED:aws_access_key>`);
       expect(edited).toContain(`saved ${PASSWORD} for you`);
@@ -292,6 +295,27 @@ export function defineSaveAsGivenCases(getEngine: () => BrainEngine, reset: () =
       await applyRestore(engine, id, (await previewRestore(engine, id)).hash, 'test');
       expect((await read()).body).toContain(`please deploy with ${KEY}, then restart`);
     });
+  });
+
+  run('chat import: a value in the secret store stays recoverable when its message moves to another page of the chat', async engine => {
+    const path = join(dir(), 'chat.jsonl');
+    await engine.setConfig('content_sanity.bytes_block', '20000');
+    try {
+      await withEnv({ GBRAIN_SECRET_STORE_KEY: Buffer.alloc(32, 9).toString('base64') }, async () => {
+        const body = (rest: string): Message[] => [['user', '2026-10-01T10:00:00.000Z', 'The build ran. '.repeat(700)], ['user', '2026-10-01T10:01:00.000Z', `deploy with ${KEY}${rest}`]];
+        const pages = () => engine.executeRaw<{ slug: string; body: string }>("SELECT slug, compiled_truth AS body FROM pages WHERE source_id = 'default' AND deleted_at IS NULL ORDER BY id");
+        await withOnWrite(undefined, () => ingest(engine, session(path, body(''))));
+        const [first] = await pages();
+        await repairSecrets(engine, 'default', first!.slug);
+        const id = /<REDACTED:aws_access_key:(ss_[0-9a-f]{12})>/.exec((await pages())[0]!.body)![1]!;
+        await withOnWrite(undefined, () => ingest(engine, session(path, body(` and then ${'restart the workers '.repeat(600)}`))));
+        const moved = await pages();
+        expect(moved.map(page => page.body.includes(id))).toEqual([false, true]);
+        await purgeSecretsForSlugs(engine, 'default', [first!.slug]);
+        expect((await applyRestore(engine, id, (await previewRestore(engine, id)).hash, 'test')).restored).toEqual([expect.objectContaining({ slug: moved[1]!.slug, markers: 1 })]);
+        expect((await pages())[1]!.body).toContain(`deploy with ${KEY} and then restart`);
+      });
+    } finally { await engine.unsetConfig('content_sanity.bytes_block'); }
   });
 
   run('chat import: a redacted message that changed at its source isn\'t brought back', async engine => {

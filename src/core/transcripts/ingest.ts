@@ -69,7 +69,7 @@ import {
   type RenderSessionResult,
   type TranscriptLayout,
 } from './render.ts';
-import { keepHidden, keepHiddenRaw, readSavedText, saveRedaction } from './saved-redaction.ts';
+import { keepHidden, keepHiddenRaw, readSavedText, recordMovedMarkers, saveRedaction } from './saved-redaction.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import { effectiveBytesBlock } from '../import-screen.ts';
@@ -380,7 +380,8 @@ export async function runTranscriptsIngest(
             // the first N eligible sessions — an upper bound on what the write
             // path would import.
             newWorkSessions++;
-          } else if (await importSession(engine, opts, { coordinator, items, path, session, redacted, hides: stored.existingSlug ? () => save.hidden(session).session.meta.raw : null, rendered, outcome, result })) {
+          } else if (saved) await recordMovedMarkers(engine, opts.sourceId ?? 'default', stored.existingSlug!, rendered.parts);
+          if (!opts.dryRun && await importSession(engine, opts, { coordinator, items, path, session, redacted, hides: stored.existingSlug ? () => save.hidden(session).session.meta.raw : null, rendered, outcome, result })) {
             newWorkSessions++;
           }
           if (outcome.pending) {

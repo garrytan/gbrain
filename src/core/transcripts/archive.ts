@@ -72,7 +72,7 @@ import {
   type VoiceRefLinkInput,
 } from '../voice-ref/index.ts';
 import { PAGE_CEILING_FILL, type RedactedSession, type RenderedPart, type SpeakerOwnerStamp } from './render.ts';
-import { redactedDay, redactionVersions, saveRedaction } from './saved-redaction.ts';
+import { recordMovedMarkers, redactedDay, redactionVersions, saveRedaction } from './saved-redaction.ts';
 import { deleteStaleTranscriptPart, submitTranscriptPart, transcriptPageCeiling } from './ingest.ts';
 import {
   addDays, assertTimeZone, localDay, renderArchiveDay, renderDayIndex, sliceSessionByDay, conversationHash8,
@@ -1054,6 +1054,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const renamed = before?.slug && before.slug !== rendered.baseSlug
         ? [before.slug, ...Array.from({ length: Math.max(0, (before.parts ?? 1) - 1) }, (_, i) => before.slug + '-p' + (i + 2))]
         : [];
+      if (before?.slug) await recordMovedMarkers(engine, sourceId, before.slug, rendered.parts);
       batch.push({
         outcome,
         parts: rendered.parts,

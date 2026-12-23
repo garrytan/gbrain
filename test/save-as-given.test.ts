@@ -38,6 +38,9 @@ describe('saving as given, without a brain', () => {
       mkdirSync(join(home, '.gbrain'));
       writeFileSync(join(home, '.gbrain', 'config.json'), '{"secrets": {"on_write": "red');
       expect(await withEnv({ GBRAIN_HOME: home }, onWriteMode)).toBe('block');
+      rmSync(join(home, '.gbrain'), { recursive: true });
+      writeFileSync(join(home, '.gbrain'), 'not a folder');
+      expect(await withEnv({ GBRAIN_HOME: home }, onWriteMode)).toBe('block');
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 

@@ -18,7 +18,7 @@ import { neutralizeOutsideText } from '../outside-content.ts';
 import { materializeSegmentedBody } from '../page-body/ingest.ts';
 import { redactsWhileSaving } from '../persistence/on-write-mode.ts';
 import { openSpooled } from '../secret-store/spool.ts';
-import { entryRow, openEntry, STORE_MARKER } from '../secret-store/store.ts';
+import { entryRow, occurrencesOf, openEntry, recordOccurrence, STORE_MARKER } from '../secret-store/store.ts';
 import { OVERLAP_MESSAGES, loadImportRedactionPatterns, loadUserRedactionPatterns, redactSession, speakerLabel, type ImportRedactionPattern, type RedactedSession } from './render.ts';
 import type { ParsedSession } from './types.ts';
 
@@ -70,12 +70,14 @@ export function redactionVersions(rules: string, save: SaveRedaction): { write: 
 
 /** One stored message, or one piece of a message too long for a page. */
 interface SavedBlock { at: number; speaker: string; text: string }
+/** A block that starts a page and equals the one `back` places before it, at the end of the page before. */
+interface RepeatedBlock extends SavedBlock { of: SavedBlock; back: number }
 /**
- * `minutes`: the blocks no message has taken yet, in page order. `repeats`: blocks that start a page and equal the end of
- * the page before it, where two equal messages can't be told from the overlap. `original`: what a secret-store id stands
+ * `minutes`: the blocks no message has taken yet, in page order. `repeats`: those a page may repeat from the end of the
+ * page before it, or equal messages: only one that stands right after the messages it repeats is. `original`: what a secret-store id stands
  * for, null when this host can't read it (throws instead when `must`).
  */
-export interface SavedText { titles: string[]; minutes: Map<number, SavedBlock[]>; repeats: Map<number, SavedBlock[]>; original: (id: string, must?: boolean) => string | null; newest: number; cronJob: string | null }
+export interface SavedText { titles: string[]; minutes: Map<number, SavedBlock[]>; repeats: RepeatedBlock[]; original: (id: string, must?: boolean) => string | null; newest: number; cronJob: string | null }
 
 /** The stored parts of the page at `slug`, or null when there are none or nothing in them is hidden. */
 export async function readSavedText(engine: BrainEngine, sourceId: string, slug: string): Promise<SavedText | null> {
@@ -93,7 +95,7 @@ export async function readSavedText(engine: BrainEngine, sourceId: string, slug:
     row.body = `${compiled_truth}\n${timeline}`;
   }
   if (!rows.some(row => row.hides || row.body.includes(HIDDEN))) return null;
-  const saved: SavedText = { titles: rows.map(r => r.title ?? ''), minutes: new Map(), repeats: new Map(), original: await originals(engine, rows.map(row => row.body)), newest: Number.NEGATIVE_INFINITY, cronJob: rows.find(r => r.cron_job)?.cron_job ?? null };
+  const saved: SavedText = { titles: rows.map(r => r.title ?? ''), minutes: new Map(), repeats: [], original: await originals(engine, rows.map(row => row.body)), newest: Number.NEGATIVE_INFINITY, cronJob: rows.find(r => r.cron_job)?.cron_job ?? null };
   // Two equal messages stand on either side of a page break only when both don't fit on one page (render.ts).
   const largest = Math.max(...rows.map(row => Buffer.byteLength(row.body)));
   let previous: SavedBlock[] = [];
@@ -112,11 +114,13 @@ export async function readSavedText(engine: BrainEngine, sourceId: string, slug:
     let repeated = Math.min(previous.length, blocks.length, OVERLAP_MESSAGES);
     while (repeated > 0 && !blocks.slice(0, repeated).every((block, i) => same(block, previous[previous.length - repeated + i]!))) repeated--;
     for (const [i, block] of blocks.entries()) {
-      if (i < repeated && 2 * Buffer.byteLength(block.text) + PAGE_ROOM < largest) continue;
-      const into = i < repeated ? saved.repeats : saved.minutes;
-      const minute = into.get(block.at);
+      if (i < repeated) {
+        if (2 * Buffer.byteLength(block.text) + PAGE_ROOM >= largest) saved.repeats.push(Object.assign(block, { of: previous[previous.length - repeated + i]!, back: repeated }));
+        continue;
+      }
+      const minute = saved.minutes.get(block.at);
       if (minute) minute.push(block);
-      else into.set(block.at, [block]);
+      else saved.minutes.set(block.at, [block]);
       saved.newest = Math.max(saved.newest, block.at);
     }
     previous = blocks;
@@ -202,7 +206,8 @@ function grownSpans(text: string, stored: string, earlier: () => string, origina
 function hide(text: string, spans: Span[], more: Span[]): string {
   let out = '';
   let at = 0;
-  for (const { from, to, marker } of [...spans, ...more.filter(m => !spans.some(s => s.from < m.to && m.from < s.to))].sort((a, b) => a.from - b.from)) {
+  for (const { from, to, marker } of [...spans, ...more.filter(m => !spans.some(s => s.from < m.to && m.from < s.to))].sort((a, b) => a.from - b.from || b.to - a.to)) {
+    if (from < at) continue;
     out += text.slice(at, from) + marker;
     at = to;
   }
@@ -213,14 +218,14 @@ function hide(text: string, spans: Span[], more: Span[]): string {
 const storedSpeaker = (label: string) => label.replace(/<REDACTED ([^<>]+)>/g, (_, rule: string) => `<REDACTED:${rule.replaceAll(' ', ':')}>`);
 
 /** Takes the block that holds `text`, or the run of pieces of a message too long for one page, out of `blocks`. */
-function takeBlock(blocks: SavedBlock[], label: string, text: string, earlier: () => string, original: SavedText['original']): { spans: Span[]; speaker: string } | null {
+function takeBlock(blocks: SavedBlock[], label: string, text: string, earlier: () => string, original: SavedText['original']): { spans: Span[]; speaker: string; block?: SavedBlock } | null {
   const spoken = (block: SavedBlock) => hiddenSpans(label, storedSpeaker(block.speaker)) !== null;
   for (const named of [true, false]) {
     for (const [i, block] of blocks.entries()) {
       const spans = named && !spoken(block) ? null : storedSpans(text, block.text.trimEnd(), earlier, original);
       if (!spans) continue;
       blocks.splice(i, 1);
-      return { spans, speaker: storedSpeaker(block.speaker) };
+      return { spans, speaker: storedSpeaker(block.speaker), block };
     }
   }
   for (let from = 0; from < blocks.length - 1; from++) {
@@ -278,11 +283,14 @@ export function keepHidden(session: ParsedSession, saves: RedactedSession, earli
   };
   const spoken = (block: { speaker: string }) => (block.speaker.includes(HIDDEN) ? block.speaker : undefined);
   const missing: number[] = [];
-  for (const i of only) {
+  const takenBy = new Map<SavedBlock, number>();
+  for (const [place, i] of only.entries()) {
     if (added(i)) continue;
     const { text, rest, before, now } = texts(i);
-    const take = (from: SavedText['minutes']) => takeBlock(from.get(minuteOf[i]!) ?? [], speakerLabel(messages[i]!), text, before, saved.original);
-    const block = take(saved.minutes) ?? take(saved.repeats);
+    const take = (from: SavedBlock[]) => takeBlock(from, speakerLabel(messages[i]!), text, before, saved.original);
+    const block = take(saved.minutes.get(minuteOf[i]!) ?? [])
+      ?? take(saved.repeats.filter(({ at, of, back }) => at === minuteOf[i] && takenBy.get(of) === place - back));
+    if (block?.block) takenBy.set(block.block, place);
     if (block) set(i, block.spans.length ? hide(text, block.spans, now()) + rest : null, spoken(block));
     else missing.push(i);
   }
@@ -302,11 +310,11 @@ export function keepHidden(session: ParsedSession, saves: RedactedSession, earli
     const other = earlier().session.messages[i]!;
     const all = hiddenSpans(text, before());
     if (!all) { set(i, other.text, other.speaker); continue; }
-    const stored = left.flatMap(block => (block.text.match(MARKER) ?? []).flatMap(marker => {
+    const stored = [...new Set(left.flatMap(block => block.text.match(MARKER) ?? []))].flatMap(marker => {
       const id = storeId(marker);
       const value = id ? saved.original(id, true) : null;
       return value === null ? [] : occurrences(text, value).map(from => ({ from, to: from + value.length, marker }));
-    }));
+    });
     const shown = left.flatMap(block => block.text.split(MARKER));
     const own = now();
     const more = all.filter(({ from, to }) => !own.some(s => s.from < to && from < s.to) && !shown.some(piece => piece.includes(text.slice(from, to))));
@@ -328,6 +336,22 @@ export function keepHiddenRaw(saves: Record<string, unknown>, hides: () => Recor
   const other = hides();
   const value = (key: string, held: string) => (typeof saves[key] === 'string' && storedSpans(saves[key], held, () => other?.[key] as string | undefined) ? held : other?.[key]);
   return { ...saves, ...Object.fromEntries(kept.filter(([key]) => key in saves).map(([key, held]) => [key, value(key, held as string)])) };
+}
+
+/**
+ * Records where the secret-store markers of a transcript (stored at `baseSlug`) stand in `parts`, before they're written:
+ * when a message moves to another page of it, `secrets restore` still finds the marker, and deleting the page it left
+ * doesn't delete the original. A marker the store never recorded on this transcript is only text and gets no record.
+ */
+export async function recordMovedMarkers(engine: BrainEngine, sourceId: string, baseSlug: string, parts: readonly { slug: string; body: string }[]): Promise<void> {
+  const places = new Map<string, Awaited<ReturnType<typeof occurrencesOf>>>();
+  for (const { slug, body } of parts) {
+    for (const id of new Set([...body.matchAll(STORE_MARKER)].map(marker => marker[2]!))) {
+      if (!places.has(id)) places.set(id, (await occurrencesOf(engine, id)).filter(o => o.source_id === sourceId && !o.commit_sha && o.slug?.replace(/-p\d+$/, '') === baseSlug.replace(/-p\d+$/, '')));
+      const known = places.get(id)!;
+      if (known.length && !known.some(o => o.slug === slug)) await recordOccurrence(engine, { entryId: id, sourceId, slug, field: known[0]!.field, origin: known[0]!.origin, createdBy: 'transcript moved to another page' });
+    }
+  }
 }
 
 /**

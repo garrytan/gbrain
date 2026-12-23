@@ -51,3 +51,19 @@ test('a page that hides values reads the same when its chat is saved again, and 
   }
   expect(hidden).toBeGreaterThan(200);
 });
+
+test('a message added in the same minute as one that two pages hold is saved as given, also when it reads like it', async () => {
+  const say = (second: number, text: string) => ({ role: 'user' as const, timestamp: new Date(Date.UTC(2026, 9, 1, 10, 0, second)).toISOString(), text });
+  const long = 'the staging host takes this one '.repeat(14);
+  const session: ParsedSession = { meta: { harness: 'openclaw', sessionId: 'chat', startedAt: '2026-10-01T10:00:00.000Z', title: 'about work' }, messages: [say(0, 'filler '.repeat(33)), say(1, `${long}${KEY}`), say(2, 'fine')] };
+  const patterns = loadImportRedactionPatterns('/nonexistent');
+  const pages = (s: RedactedSession) => renderSessionParts(s, { sourcePath: '', layout: 'split', partTargetBytes: 800 }).parts.map(p => p.body);
+  const stored = pages(redactSession(session, { patterns, labeledEcho: true }));
+  expect(stored.map(body => body.split('<REDACTED:').length - 1)).toEqual([1, 1]);
+  const read = await readSavedText({ executeRaw: async () => stored.map((body, id) => ({ id, title: 'about work', body, segmented: false, cron_job: null, hides: true })) } as unknown as BrainEngine, 'default', 'chat');
+  const added = `${long}${['AKIA', 'QRSTUVWXYZABCDEF'].join('')}`;
+  const grown = { ...session, messages: [...session.messages, say(3, added)] };
+  const kept = keepHidden(grown, redactSession(grown, { patterns: [], credentials: false }), () => redactSession(grown, { patterns, labeledEcho: true }), read!);
+  expect(kept.session.messages[1]!.text).toBe(`${long}<REDACTED:aws_access_key>`);
+  expect(kept.session.messages[3]!.text).toBe(added);
+});
