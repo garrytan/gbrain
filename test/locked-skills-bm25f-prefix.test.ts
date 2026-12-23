@@ -6,6 +6,15 @@
  * bytes of its trimmed Markdown body (boundBody). Rewriting that prefix shifts
  * corpus avgdl/IDF and regresses calibrated routing gates.
  *
+ * voice-note-ingest, conversation-archive, webhook-transforms,
+ * two-tier-extraction and perplexity-research carry newer pins: what they ask
+ * the user, and what they no longer hold back from the user's own models, sits
+ * in the prefix on purpose (test/skills-ask-first.test.ts), after the
+ * routing-eval intents of every skill ranked no worse than before.
+ * conversation-archive's prefix also stopped saying that the native importer
+ * redacts secrets, which it no longer does by default; the same intents picked
+ * the same first skill.
+ *
  * Pins:
  * 1. All 20 locked GBrain-origin skills touched by #11257 keep their exact
  *    v0.60.781.0 BM25F frontmatter fields and first-4 KB boundBody prefix
@@ -19,12 +28,6 @@
  * 3. skills/skill-creator/SKILL.md keeps its calibrated BM25F frontmatter and
  *    first-4 KB boundBody prefix intact while carrying its composes: tail
  *    addendum strictly past byte 4,096.
- *
- * conversation-archive's body prefix is pinned to its #13927 text, not to
- * v0.60.781.0: the old prefix told agents that the native importer redacts
- * secrets, which is no longer true by default. Over every skill's
- * routing-eval.jsonl (315 intents) the resolver picks the same first skill
- * with the old text and the new one.
  */
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
@@ -101,7 +104,7 @@ const LOCKED_20_V060781: Record<string, PinnedBm25Prefix> = {
   },
   'conversation-archive': {
     bm25FmSha256: '34bd4c978a03f0c7993e92e0766b29096fdc5d437e0489ac535c3d029137a273',
-    boundBodySha256: '1c13c4a238d19dc3973f940e4a9afd75017b7eb68db8540180e77a639662c90b',
+    boundBodySha256: '58737d2b6a087d8d55fb55dd2dd369e26ee4f88dd0710ff659b3b278d1958bf6',
   },
   'daily-task-manager': {
     bm25FmSha256: '673230f31a57525e21702d70c90bbb12df9e2a059511572d39bdc6fff72b95a0',
@@ -121,23 +124,23 @@ const LOCKED_20_V060781: Record<string, PinnedBm25Prefix> = {
   },
   'perplexity-research': {
     bm25FmSha256: '2375b3a77c99f80d17cf19c1ebf811ff8990b9aa7216a0c980754f7c05209a7e',
-    boundBodySha256: '462abea6700d4223935cea707e6ac46984fa99eaef8dcf59954aa2653b2db32a',
+    boundBodySha256: '4b159734f4787cf094b85461c0f6acf64263246da33eb526711cbaf71b527b67',
   },
   'research-compendium': {
     bm25FmSha256: '53023670e3e2e0cebcfb4947268887522a0de2b2cb40c628f74351375bad8e04',
     boundBodySha256: '57252503445b49afdd35e8c227e23ef79a263bb3b9a44b13fbb44dae5819e5ef',
   },
   'two-tier-extraction': {
-    bm25FmSha256: 'b119d05f8c66d00e165f35972f15ab7161bf5d57aa55a546aebd69861d943b80',
-    boundBodySha256: 'c11488213e341a31faf6e0e48926b3ced0f7669063c4c94f3ddeaf20c6f7dfb5',
+    bm25FmSha256: '9bcee3626df6b987c8a877e2d1f75aa78a30497655f9077805d82c4faa84bfb4',
+    boundBodySha256: '58c49a02c5e664993c9566961982ba00b0a1be2b5148ac4f442d84d9df24bd88',
   },
   'voice-note-ingest': {
     bm25FmSha256: '564914a083097437b596bbca5fdbb3688bc57b3c57b5ac7715ef06dc3eecbe95',
-    boundBodySha256: '0ed3ab8756de0b2caac412a96642a35894e483c3bce0156ab106800cd71d1737',
+    boundBodySha256: 'fb63f903ea3bff774e8118388eb3e7836ce71006b41d26d409b6586f6f5d0034',
   },
   'webhook-transforms': {
     bm25FmSha256: '22146cb25d2e1f8103496b899e062b6678bef955f79e59b7d0edcfadfcab7938',
-    boundBodySha256: 'fab48bd50bc14d66739e740efa4e7553128e4508ce66c5963df0f039c664648d',
+    boundBodySha256: '54211e333b0cb9e86b9844d90a2ae3cb85cf58d09bb14e1ae544c2842c5a203d',
   },
 };
 

@@ -63,6 +63,30 @@ Years of AI-assistant history is one of the largest personal corpora most
 users own. This skill makes it first-class brain content instead of a JSON
 blob in a downloads folder.
 
+## Before a bulk import: preview, and ask if others can read the brain
+
+This covers every bulk import you start: chat history files, `gbrain
+transcripts ingest`, and `gbrain transcripts archive run`, `backfill` or
+`setup-import`. The archive's own automatic runs need no question.
+
+1. **Preview, writing nothing.** Native: `gbrain transcripts ingest <file>
+   --dry-run` (add `--json` for the slugs). Manual: convert into a private
+   local folder and count there; `gbrain import` has no dry run.
+2. **Find out who can read the brain.** `gbrain whoami` saying `shared: false`
+   doesn't prove that only the user can read it: access keys tied to no member
+   aren't counted. On the brain host check `gbrain auth list` and `gbrain auth
+   clients`.
+3. **If others can read it, or you can't tell, ask first.** Show the exact
+   brain and source, who can read it, the input, counts and redactions, and
+   wait for a yes. It covers the whole plan; ask again only if the plan changes.
+   If only the user can read it, import: asking you to import was the yes.
+4. **Import one thread first** (native: `--limit 1`), read the page back, then
+   import the rest.
+
+The models the user set up read imported chats like every other page:
+embeddings, events, atoms, takes and facts. Put the rough cost in the preview;
+don't hold chats back or ask again because they're personal.
+
 **A native importer now exists: `gbrain transcripts ingest`.** It parses
 agent session logs (Claude Code, Codex, OpenClaw, Hermes, Grok Build) AND
 extracted consumer exports (ChatGPT `conversations.json`, Claude.ai export)
@@ -72,7 +96,7 @@ over the manual procedure whenever the source is one of those seven
 formats:
 
 ```
-gbrain transcripts ingest ~/Downloads/conversations.json   # unzip first
+gbrain transcripts ingest ~/Downloads/conversations.json --dry-run   # unzip first; drop --dry-run to import
 gbrain transcripts ingest                                  # discover harness logs
 gbrain transcripts ingest --max-bytes 4gb <store>          # oversized store (omit = per-format caps)
 gbrain transcripts ingest converted.json --format claude-export --provider muse-example
@@ -89,10 +113,7 @@ separate `--since last` checkpoint.
 Native-vs-manual delta to know: GBrain saves what you give it, so don't put
 passwords in it. The native lane keeps the text as it is, hides only what your
 `~/.gbrain/harvest-private-patterns.txt` regexes match, and counts
-agent-directed imperatives into frontmatter. Broad PII detection (names,
-phones, addresses) remains YOUR review pass: the manual procedure's human scrub
-step still applies to sensitive corpora. Preview what will be imported with
-`--dry-run` before a bulk `--all`. If a secret is in a page, rotate
+agent-directed imperatives into frontmatter. If a secret is in a page, rotate
 it first, then remove the page immediately with
 `gbrain delete <slug> --purge` (local CLI only — no 72h tombstone); the
 brain-repo git history or a synced file may still hold it. Two more deltas: the
@@ -123,7 +144,7 @@ import on the brain host). Limits and costs:
 ## Contract
 
 - **Inputs:** exported AI chat files (`conversations.json`, ZIP archives) or local agent session logs.
-- **Guarantees:** checks personal-vs-shared visibility, scrubs credentials and PII on the manual lane before writing, discloses real paid-flow eligibility (`auto_chronicle`, backfill, `facts.extraction_enabled`), verifies a canary write receipt before bulk waves, and keeps one page per conversation up to 24 MiB.
+- **Guarantees:** checks personal-vs-shared visibility, saves the text as it was said, discloses real paid-flow eligibility (`auto_chronicle`, backfill, `facts.extraction_enabled`), verifies a canary write receipt before bulk waves, and keeps one page per conversation up to 24 MiB.
 
 ## Output Format
 
