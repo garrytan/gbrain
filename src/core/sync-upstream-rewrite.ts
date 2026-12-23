@@ -25,27 +25,22 @@
  * `gbrain git commit-push --pull`. Nothing is classified while a rebase,
  * merge, cherry-pick or revert is in progress in the checkout.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { cliRenderContext, renderAction, type Action, type RenderedAction } from './agent-output.ts';
 import type { BrainEngine } from './engine.ts';
-import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { GIT_OPERATION_MARKERS } from './git/commit-push.ts';
 import { gitChildEnv } from './git-env.ts';
 import { GIT_ENV } from './git-transport.ts';
 import { execFileSync } from './spawn.ts';
-import { gitAsync } from './sync-git.ts';
 
 export const UPSTREAM_BASELINE_KEY = 'upstream_baseline';
 export const UPSTREAM_DIVERGENCE_KEY = 'upstream_divergence';
-export const BOOKMARK_UPSTREAM_KEY = 'bookmark_upstream';
 export const UPSTREAM_DOCS = 'docs/guides/troubleshooting.md#upstream-rewritten';
-const REFLOG_CAP = 500;
 
 export type UpstreamCode = 'upstream_rewritten' | 'upstream_unknown' | 'upstream_diverged';
 
 export interface UpstreamBaseline { sha: string; tracking_ref: string; recorded_at: string }
-export interface BookmarkUpstream { commit: string; tracking_ref: string; remote: string; remote_branch: string }
 
 /** What the checkout looked like when the pull could not fast-forward. */
 export interface UpstreamDivergence {
@@ -68,14 +63,7 @@ export interface UpstreamDivergenceReport extends UpstreamDivergence { message: 
 /** The classic sync result with the source's standing upstream report. */
 export interface UpstreamResultField { upstream?: UpstreamDivergenceReport }
 
-export interface CheckoutUpstream {
-  head: string;
-  upstream: string;
-  tracking_ref: string;
-  branch: string | null;
-  remote?: string | null;
-  remote_branch?: string | null;
-}
+export interface CheckoutUpstream { head: string; upstream: string; tracking_ref: string; branch: string | null }
 
 const READ_ENV: NodeJS.ProcessEnv = { ...GIT_ENV, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' };
 
@@ -102,160 +90,13 @@ export function hasCommit(root: string, sha: string): boolean {
   return gitRead(root, ['cat-file', '-e', `${sha}^{commit}`]) !== null;
 }
 
-/**
- * Every commit SHA the tracking ref has pointed at (both old and new values in
- * its reflog, newest-first and capped at REFLOG_CAP). A forced fetch records the
- * replaced tip as the old value on the reflog line.
- */
-export function trackingRefHistory(root: string, trackingRef: string): string[] {
-  const path = gitRead(root, ['rev-parse', '--path-format=absolute', '--git-path', `logs/${trackingRef}`]);
-  if (!path || !existsSync(path)) return [];
-  let rawLines: string[];
-  try {
-    rawLines = readFileSync(path, 'utf8').split('\n').slice(-REFLOG_CAP);
-  } catch { // silent-read-ok: unreadable git reflog fails closed to empty history so rewrite proof refuses
-    return [];
-  }
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (let i = rawLines.length - 1; i >= 0; i--) {
-    const parts = rawLines[i]!.split(' ', 2);
-    for (const sha of parts) {
-      if (/^[0-9a-f]{40,64}$/.test(sha) && !/^0+$/.test(sha) && !seen.has(sha)) {
-        seen.add(sha);
-        out.push(sha);
-      }
-    }
-  }
-  return out;
-}
-
-async function isAncestorAsync(root: string, a: string, b: string, signal?: AbortSignal): Promise<boolean | null> {
-  if (signal?.aborted) return null;
-  try {
-    await gitAsync(root, ['merge-base', '--is-ancestor', a, b], { silenceStderr: true });
-    return true;
-  } catch (e) {
-    const code = (e as { status?: unknown; code?: unknown }).status ?? (e as { code?: unknown }).code;
-    return code === 1 ? false : null;
-  }
-}
-
-async function remoteRefsContaining(root: string, commit: string, signal?: AbortSignal): Promise<string[] | null> {
-  if (signal?.aborted) return null;
-  try {
-    const out = await gitAsync(
-      root,
-      ['for-each-ref', '--format=%(refname)', '--contains', commit, 'refs/remotes/'],
-      { silenceStderr: true },
-    );
-    return out.split('\n').map(l => l.trim()).filter(Boolean);
-  } catch { // silent-read-ok: unreadable refs/remotes fails closed so rewrite exception refuses
-    return null;
-  }
-}
-
-async function queryLiveRemoteBranchTip(
-  root: string,
-  remote: string,
-  remoteBranch: string,
-  signal?: AbortSignal,
-): Promise<string | null> {
-  if (signal?.aborted) return null;
-  try {
-    const out = await gitAsync(
-      root,
-      ['ls-remote', '--', remote, remoteBranch],
-      { silenceStderr: true, timeoutMs: 30_000 },
-    );
-    for (const line of out.split('\n')) {
-      const [sha, ref] = line.trim().split(/\s+/);
-      if (ref === remoteBranch && sha && /^[0-9a-f]{40,64}$/.test(sha)) return sha;
-    }
-    return null;
-  } catch { // silent-read-ok: unreachable or failed ls-remote fails closed so rewrite exception refuses
-    return null;
-  }
-}
-
-async function anyCommitDescendsFrom(
-  root: string,
-  bookmark: string,
-  history: string[],
-  signal?: AbortSignal,
-): Promise<boolean> {
-  if (signal?.aborted || history.length === 0) return false;
-  if (history.includes(bookmark)) return true;
-  try {
-    const out = await gitAsync(
-      root,
-      ['rev-list', '--ignore-missing', '--max-count=1', '--ancestry-path', `^${bookmark}`, ...history],
-      { silenceStderr: true },
-    );
-    return out.trim().length > 0;
-  } catch { // silent-read-ok: failed rev-list fails closed so rewrite exception refuses
-    return false;
-  }
-}
-
-/**
- * True when this checkout holds a published history rewrite on the SAME upstream branch
- * that dropped `bookmark`:
- * (1) HEAD matches `headCommit`, tracks a real remote ref (`refs/remotes/*`), and matches
- *     the upstream branch identity recorded when `bookmark` was synced;
- * (2) HEAD contains `state.upstream`, `state.upstream` does NOT contain `bookmark` (strict false),
- *     and for a backwards rollback (`state.upstream` is an ancestor of `bookmark` or unknown)
- *     HEAD strictly equals `state.upstream`;
- * (3) NO ref under `refs/remotes/*` still contains `bookmark`;
- * (4) the live remote still advertises `state.remote_branch` at `state.upstream`; and
- * (5) `state.tracking_ref`'s own reflog previously reached `bookmark` (checked in one batched async rev-list).
- */
-export async function publishedRewriteDroppedBookmark(
-  root: string,
-  headCommit: string,
-  bookmark: string,
-  recordedUpstream: BookmarkUpstream | null,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  const state = readCheckoutUpstream(root);
-  if (!state || state.head !== headCommit) return false;
-  if (!state.tracking_ref.startsWith('refs/remotes/')) return false;
-  if (!state.remote || state.remote === '.' || !state.remote_branch?.startsWith('refs/heads/')) return false;
-  if (
-    !recordedUpstream ||
-    recordedUpstream.commit !== bookmark ||
-    recordedUpstream.tracking_ref !== state.tracking_ref ||
-    recordedUpstream.remote_branch !== state.remote_branch
-  ) {
-    return false;
-  }
-  if (state.upstream !== state.head && (await isAncestorAsync(root, state.upstream, state.head, signal)) !== true) {
-    return false;
-  }
-  if (state.upstream === bookmark || (await isAncestorAsync(root, bookmark, state.upstream, signal)) !== false) {
-    return false;
-  }
-  if (state.head !== state.upstream && (await isAncestorAsync(root, state.upstream, bookmark, signal)) !== false) {
-    return false;
-  }
-  const refsStillHolding = await remoteRefsContaining(root, bookmark, signal);
-  if (refsStillHolding === null || refsStillHolding.length > 0) return false;
-  const liveTip = await queryLiveRemoteBranchTip(root, state.remote, state.remote_branch, signal);
-  if (liveTip !== state.upstream) return false;
-  const history = trackingRefHistory(root, state.tracking_ref);
-  return await anyCommitDescendsFrom(root, bookmark, history, signal);
-}
-
 /** HEAD, the branch's upstream commit and tracking ref; null when HEAD is unborn or the branch has no upstream. */
 export function readCheckoutUpstream(root: string): CheckoutUpstream | null {
   const head = gitRead(root, ['rev-parse', '--verify', '-q', 'HEAD^{commit}']);
   const trackingRef = gitRead(root, ['rev-parse', '--symbolic-full-name', '@{upstream}']);
   const upstream = trackingRef ? gitRead(root, ['rev-parse', '--verify', '-q', `${trackingRef}^{commit}`]) : null;
   if (!head || !trackingRef || !upstream) return null;
-  const branch = gitRead(root, ['symbolic-ref', '--short', '-q', 'HEAD']) || null;
-  const remote = branch ? gitRead(root, ['config', '--get', `branch.${branch}.remote`]) : null;
-  const remote_branch = branch ? gitRead(root, ['config', '--get', `branch.${branch}.merge`]) : null;
-  return { head, upstream, tracking_ref: trackingRef, branch, remote, remote_branch };
+  return { head, upstream, tracking_ref: trackingRef, branch: gitRead(root, ['symbolic-ref', '--short', '-q', 'HEAD']) || null };
 }
 
 /** The in-progress git operation marker (rebase-merge, MERGE_HEAD, ...), or null. */
@@ -283,48 +124,6 @@ const asDivergence = (value: unknown): UpstreamDivergence | null =>
 export async function readUpstreamBaseline(engine: BrainEngine, sourceId: string): Promise<UpstreamBaseline | null> {
   const value = (await readSourceConfig(engine, sourceId))[UPSTREAM_BASELINE_KEY] as UpstreamBaseline | null | undefined;
   return value && typeof value.sha === 'string' ? value : null;
-}
-
-export async function readBookmarkUpstream(engine: BrainEngine, sourceId: string): Promise<BookmarkUpstream | null> {
-  const value = (await readSourceConfig(engine, sourceId))[BOOKMARK_UPSTREAM_KEY] as BookmarkUpstream | null | undefined;
-  if (
-    value &&
-    typeof value.commit === 'string' &&
-    typeof value.tracking_ref === 'string' &&
-    typeof value.remote === 'string' &&
-    typeof value.remote_branch === 'string'
-  ) {
-    return value;
-  }
-  return null;
-}
-
-/**
- * Record the remote upstream identity bound to the source's synced `last_commit`.
- * Clears any previous binding when the syncing checkout has no remote tracking ref
- * so a later rewrite check fails closed rather than inheriting an older branch.
- */
-export async function recordBookmarkUpstream(
-  engine: BrainEngine,
-  sourceId: string,
-  commit: string,
-  repoDir?: string,
-): Promise<void> {
-  if (typeof engine.updateSourceConfig !== 'function') return;
-  try {
-    const state = repoDir ? readCheckoutUpstream(repoDir) : null;
-    const binding: BookmarkUpstream | null =
-      state &&
-      state.tracking_ref.startsWith('refs/remotes/') &&
-      state.remote &&
-      state.remote !== '.' &&
-      state.remote_branch?.startsWith('refs/heads/')
-        ? { commit, tracking_ref: state.tracking_ref, remote: state.remote, remote_branch: state.remote_branch }
-        : null;
-    await engine.updateSourceConfig(sourceId, { [BOOKMARK_UPSTREAM_KEY]: binding });
-  } catch (err) { // silent-read-ok: missing bookmark_upstream binding fails closed on rewrite check without aborting a completed sync
-    rethrowCapabilityRefusal(err);
-  }
 }
 
 /** Record the checkout's upstream commit as the baseline, only when HEAD contains it. */

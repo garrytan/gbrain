@@ -3,25 +3,23 @@
  * published history is rewritten (amend + force-push, or another host's
  * force-push followed by `gbrain sources reset-upstream`).
  *
- * Regression from #13100 (commit 110a3d84dd):
- * - Rows 1-3: a non-last-syncer host whose checkout holds a published rewrite
- *   that dropped the shared bookmark (proven via HEAD containing the live
- *   upstream, the upstream not containing the bookmark, and the branch's own
- *   tracking reflog having previously reached the bookmark after a successful
- *   pull) must sync via the #1970 tree-to-tree delta rather than refusing with
- *   `behind_other_host`.
+ * Fail-closed contract (#13100 + #13599):
+ * - Rows 1-3: a non-last-syncer host whose HEAD does not contain the shared
+ *   bookmark stays strictly refused (`behind_other_host`, nothing changed) with
+ *   a clear message naming rewritten history and `gbrain sync --full` to adopt
+ *   an intentional rewrite/reset. Explicit `gbrain sync --full` adopts it.
  * - Rows 4-5: a host that IS refused with `behind_other_host` after a failed
- *   pull must still print its own local pull-failure diagnosis
+ *   pull still prints its own local pull-failure diagnosis
  *   (`[upstream_rewritten]` with `reset-upstream` and "This checkout syncs
  *   nothing", without reading/writing shared DB baseline/divergence; and
  *   `pull_blocked_local_changes` / `gbrain repair url-clone-fences` + dream
  *   cycle `pull_blocked` for an owned URL clone with dirty tracked files).
- * - Rows 6-9: #13100 protections stay intact — a checkout that went back,
- *   rewrote locally without publishing, moved to another published branch,
- *   remained behind or on replaced history, or ran offline/`--no-pull` after
- *   a rewrite was undone stays refused with `behind_other_host`.
+ * - Rows 6-9, 11-14, 16-17: all #13100 and multi-branch/fork/rollback bypass
+ *   variants stay refused fail-closed with zero deletions.
  * - Row 10: the host that DOES sync the source keeps its existing
  *   `[upstream_rewritten]` report ("keeps syncing") and DB observation.
+ * - Row 15: dream cycle propagates actual pull outcome so `pull_blocked` and
+ *   `upstream_refresh` reflect whether the pull actually failed.
  *
  * Dual-backend: PGLite always, plus Postgres 16 when DATABASE_URL is set
  * (registered in test/postgres-unit-arms.txt). Synthetic fixtures only.
@@ -171,7 +169,7 @@ for (const backend of testBackends()) {
 
       const syncHost = async (
         host: HostKey,
-        extra: { noPull?: boolean; dryRun?: boolean } = {},
+        extra: { noPull?: boolean; dryRun?: boolean; full?: boolean } = {},
       ): Promise<SyncResult & { stderr: string }> => {
         const repoPath = mountHost(host);
         const { value, stderr } = await captureStderr(() =>
@@ -258,7 +256,7 @@ for (const backend of testBackends()) {
       };
     }
 
-    test('row 1a: non-last-syncer host amends and force-pushes -> dry-run previews and live sync imports the rewrite', async () => {
+    test('row 1a: non-last-syncer host amends and force-pushes -> stays fail-closed with clear message until explicit --full', async () => {
       const ctx = await setupTwoHosts();
       await ctx.syncBetaOn('hostB');
 
@@ -267,17 +265,30 @@ for (const backend of testBackends()) {
       const c2 = commitAll(dirA, ['--amend']);
       ctx.forcePublish(dirA);
 
+      // Dry-run stays fail-closed and makes no writes
       const preview = await ctx.syncHost('hostA', { dryRun: true });
-      expect(preview.status).toBe('dry_run');
+      expect(preview.status).toBe('partial');
+      expect(preview.reason).toBe('behind_other_host');
+      expect(preview.stderr).toContain('branch history was rewritten');
+      expect(preview.stderr).toContain('gbrain sync --full');
+      expect(preview.stderr).toContain('Nothing was changed.');
       expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta one.');
 
-      const live = await ctx.syncHost('hostA');
-      expect(live.status).toBe('synced');
-      expect(live.toCommit).toBe(c2);
+      // Normal live sync stays fail-closed and changes nothing
+      const liveRefused = await ctx.syncHost('hostA');
+      expect(liveRefused.status).toBe('partial');
+      expect(liveRefused.reason).toBe('behind_other_host');
+      expect(liveRefused.stderr).toContain('gbrain sync --full');
+      expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta one.');
+
+      // Explicit gbrain sync --full adopts the rewritten history cleanly
+      const adopted = await ctx.syncHost('hostA', { full: true });
+      expect(adopted.status).toBe('first_sync');
+      expect(adopted.toCommit).toBe(c2);
       expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta amended.');
     }, 60_000);
 
-    test('row 1b: non-last-syncer host amends, force-pushes, and adds a new commit on top -> syncs both', async () => {
+    test('row 1b: non-last-syncer host amends, force-pushes, and adds a commit on top -> stays fail-closed until --full', async () => {
       const ctx = await setupTwoHosts();
       await ctx.syncBetaOn('hostB');
 
@@ -288,15 +299,21 @@ for (const backend of testBackends()) {
       writeNote(dirA, 'notes/gamma.md', 'Gamma on top.');
       const c3 = commitAll(dirA);
 
-      const live = await ctx.syncHost('hostA');
-      expect(live.status).toBe('synced');
-      expect(live.toCommit).toBe(c3);
+      const refused = await ctx.syncHost('hostA');
+      expect(refused.status).toBe('partial');
+      expect(refused.reason).toBe('behind_other_host');
+      expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta one.');
+      expect((await ctx.pagesBySlug())['notes/gamma']).toBeUndefined();
+
+      const adopted = await ctx.syncHost('hostA', { full: true });
+      expect(adopted.status).toBe('first_sync');
+      expect(adopted.toCommit).toBe(c3);
       const pages = await ctx.pagesBySlug();
       expect(pages['notes/beta']).toBe('Beta amended.');
       expect(pages['notes/gamma']).toBe('Gamma on top.');
     }, 60_000);
 
-    test('row 1c: shallow (--depth=1) clone on non-last-syncer host amends and force-pushes -> syncs', async () => {
+    test('row 1c: shallow (--depth=1) clone on non-last-syncer host amends and force-pushes -> stays fail-closed with --full hint', async () => {
       const ctx = await setupTwoHosts({ shallow: true });
       await ctx.syncBetaOn('hostB');
 
@@ -305,13 +322,19 @@ for (const backend of testBackends()) {
       const c2 = commitAll(dirA, ['--amend']);
       ctx.forcePublish(dirA);
 
-      const live = await ctx.syncHost('hostA');
-      expect(live.status).toBe('synced');
-      expect(live.toCommit).toBe(c2);
+      const refused = await ctx.syncHost('hostA');
+      expect(refused.status).toBe('partial');
+      expect(refused.reason).toBe('behind_other_host');
+      expect(refused.stderr).toContain('gbrain sync --full');
+      expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta one.');
+
+      const adopted = await ctx.syncHost('hostA', { full: true });
+      expect(adopted.status).toBe('first_sync');
+      expect(adopted.toCommit).toBe(c2);
       expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta shallow rewrite.');
     }, 60_000);
 
-    test('row 2: after someone force-pushes, running prescribed reset-upstream on non-last-syncer host lets sync succeed', async () => {
+    test('row 2: after someone force-pushes, reset-upstream on non-last-syncer host still requires explicit --full to overwrite bookmark', async () => {
       const ctx = await setupTwoHosts();
       const c1 = await ctx.syncBetaOn('hostB');
       const c2 = ctx.forcePushExternalRewrite('Beta via reset-upstream.');
@@ -328,14 +351,20 @@ for (const backend of testBackends()) {
       );
       expect(receipt.status).toBe('reset');
 
-      // Prescribed follow-up sync on Host A must now take the rewrite instead of behind_other_host
+      // Incremental sync stays fail-closed (clear message naming --full); explicit --full adopts c2
       const afterReset = await ctx.syncHost('hostA');
-      expect(afterReset.status).toBe('synced');
-      expect(afterReset.toCommit).toBe(c2);
+      expect(afterReset.status).toBe('partial');
+      expect(afterReset.reason).toBe('behind_other_host');
+      expect(afterReset.stderr).toContain('gbrain sync --full');
+      expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta one.');
+
+      const adopted = await ctx.syncHost('hostA', { full: true });
+      expect(adopted.status).toBe('first_sync');
+      expect(adopted.toCommit).toBe(c2);
       expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta via reset-upstream.');
     }, 60_000);
 
-    test('row 3: behind host that only fetched the old commit fast-forwards onto the rewrite and syncs', async () => {
+    test('row 3: behind host that fast-forwards onto an external rewrite stays fail-closed until --full', async () => {
       const ctx = await setupTwoHosts();
       expect((await ctx.syncHost('hostA')).status).toBe('first_sync');
 
@@ -346,16 +375,22 @@ for (const backend of testBackends()) {
       runGit(dirB, 'push', '-q', 'origin', 'HEAD');
       expect((await ctx.syncHost('hostB')).status).toBe('synced');
 
-      // Host A only fetches c1 (HEAD remains at baseCommit, tracking reflog now has c1)
+      // Host A only fetches c1 (HEAD remains at baseCommit)
       const dirA = ctx.mountHost('hostA');
       runGit(dirA, 'fetch', '-q', 'origin');
 
       // Someone rewrites c1 -> c2 on origin/main (same parent baseCommit, so Host A can ff)
       const c2 = ctx.forcePushExternalRewrite('Beta rewritten before pull.');
 
-      const live = await ctx.syncHost('hostA');
-      expect(live.status).toBe('synced');
-      expect(live.toCommit).toBe(c2);
+      const refused = await ctx.syncHost('hostA');
+      expect(refused.status).toBe('partial');
+      expect(refused.reason).toBe('behind_other_host');
+      expect(refused.stderr).toContain('gbrain sync --full');
+      expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta old commit.');
+
+      const adopted = await ctx.syncHost('hostA', { full: true });
+      expect(adopted.status).toBe('first_sync');
+      expect(adopted.toCommit).toBe(c2);
       expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta rewritten before pull.');
     }, 60_000);
 
@@ -367,7 +402,8 @@ for (const backend of testBackends()) {
       writeNote(dirA, 'notes/beta.md', 'Beta new truth.');
       const c2 = commitAll(dirA, ['--amend']);
       ctx.forcePublish(dirA);
-      expect((await ctx.syncHost('hostA')).status).toBe('synced');
+      // Host A adopts the rewrite explicitly via --full (now recordedSyncer = hostA, last_commit = c2)
+      expect((await ctx.syncHost('hostA', { full: true })).status).toBe('first_sync');
 
       const baselineBefore = await readUpstreamBaseline(engine, ctx.sourceId);
       expect(baselineBefore?.sha).toBe(c2);
@@ -506,19 +542,19 @@ for (const backend of testBackends()) {
       const ctx = await setupTwoHosts();
       const c1 = await ctx.syncBetaOn('hostB');
 
-      // Host A amends c1 -> c2, force-pushes, and syncs (requires row 1)
+      // Host A amends c1 -> c2, force-pushes, and adopts with --full
       const dirA = ctx.mountHost('hostA');
       writeNote(dirA, 'notes/beta.md', 'Beta temporary rewrite.');
       commitAll(dirA, ['--amend']);
       ctx.forcePublish(dirA);
-      expect((await ctx.syncHost('hostA')).status).toBe('synced');
+      expect((await ctx.syncHost('hostA', { full: true })).status).toBe('first_sync');
       expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta temporary rewrite.');
 
-      // Rewrite is undone on origin (c1 restored) and Host B fetches c2 then force-restores c1 and syncs it
+      // Rewrite is undone on origin (c1 restored) and Host B adopts c1 via --full
       const dirB = ctx.mountHost('hostB');
-      runGit(dirB, 'fetch', '-q', 'origin'); // puts c2 in Host B's tracking reflog
-      ctx.forcePublish(dirB); // origin/main restored back to c1
-      expect((await ctx.syncHost('hostB')).status).toBe('synced');
+      runGit(dirB, 'fetch', '-q', 'origin');
+      ctx.forcePublish(dirB);
+      expect((await ctx.syncHost('hostB', { full: true })).status).toBe('first_sync');
       expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta one.');
 
       // Host A still has HEAD=c2 and STALE refs/remotes/origin/main=c2 (whose reflog holds c1 -> c2!)
@@ -562,7 +598,7 @@ for (const backend of testBackends()) {
       const pages = await ctx.pagesBySlug();
       expect(pages['notes/local-only']).toBe('Local work on syncing host.');
     }, 60_000);
-    test('row 11 (red-team #1): rollback to ancestor of stale intermediate HEAD stays refused; reset to published tip syncs', async () => {
+    test('row 11 (red-team #1): rollback to ancestor of stale intermediate HEAD stays refused; reset to published tip stays refused until --full', async () => {
       const ctx = await setupTwoHosts();
       expect((await ctx.syncHost('hostA')).status).toBe('first_sync');
 
@@ -605,14 +641,14 @@ for (const backend of testBackends()) {
       expect(pagesAfterRefuse['notes/beta']).toBe('Beta kept at c2.');
       expect(pagesAfterRefuse['notes/mid']).toBeUndefined();
 
-      // Once Host A actually resets HEAD to the published rollback tip (baseCommit), sync adopts it
+      // Even after Host A resets HEAD to the published rollback tip (baseCommit), normal sync stays fail-closed until --full
       ctx.mountHost('hostA');
       runGit(dirA, 'reset', '--hard', 'origin/main');
       expect(runGit(dirA, 'rev-parse', 'HEAD')).toBe(ctx.baseCommit);
       const afterReset = await ctx.syncHost('hostA');
-      expect(afterReset.status).toBe('synced');
-      expect(afterReset.toCommit).toBe(ctx.baseCommit);
-      expect((await ctx.pagesBySlug())['notes/mid']).toBeUndefined();
+      expect(afterReset.status).toBe('partial');
+      expect(afterReset.reason).toBe('behind_other_host');
+      expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta kept at c2.');
     }, 60_000);
 
     test('row 12 (outside-voice #1 & red-team #2): another published branch that previously held bookmark stays refused', async () => {
@@ -670,18 +706,18 @@ for (const backend of testBackends()) {
       const ctx = await setupTwoHosts();
       await ctx.syncBetaOn('hostB');
 
-      // Host A rewrites c1 -> c2, publishes, and syncs
+      // Host A rewrites c1 -> c2, publishes, and adopts with --full
       const dirA = ctx.mountHost('hostA');
       writeNote(dirA, 'notes/beta.md', 'Beta temp rewrite.');
       commitAll(dirA, ['--amend']);
       ctx.forcePublish(dirA);
-      expect((await ctx.syncHost('hostA')).status).toBe('synced');
+      expect((await ctx.syncHost('hostA', { full: true })).status).toBe('first_sync');
 
-      // Rewrite is undone on origin (Host B restores c1 and syncs)
+      // Rewrite is undone on origin (Host B restores c1 and adopts with --full)
       const dirB = ctx.mountHost('hostB');
       runGit(dirB, 'fetch', '-q', 'origin');
       ctx.forcePublish(dirB);
-      expect((await ctx.syncHost('hostB')).status).toBe('synced');
+      expect((await ctx.syncHost('hostB', { full: true })).status).toBe('first_sync');
       expect((await ctx.pagesBySlug())['notes/beta']).toBe('Beta one.');
 
       // Remote renames main -> trunk (points origin HEAD at trunk, then deletes refs/heads/main)
@@ -740,6 +776,56 @@ for (const backend of testBackends()) {
       expect(cleanFailPhase.details.pull_blocked).toBeUndefined();
       expect(cleanFailPhase.details.upstream_refresh).toBe('failed');
     }, 60_000);
+    test('row 16 (p2 outside-voice #1): host holding published-then-removed commit y on sibling rewrite x stays refused and preserves live notes', async () => {
+      const ctx = await setupTwoHosts();
+      await ctx.syncBetaOn('hostB');
+
+      // Remote rewritten to sibling x, then bad commit y deletes notes/alpha.md, Host A gets y, then remote force-pushes back to x
+      const x = ctx.forcePushExternalRewrite('Beta sibling x.');
+      const dirA = ctx.mountHost('hostA');
+      runGit(dirA, 'fetch', '-q', 'origin');
+      runGit(dirA, 'reset', '--hard', x);
+      rmSync(join(dirA, 'notes', 'alpha.md'));
+      commitAll(dirA);
+      runGit(dirA, 'push', '-q', 'origin', 'HEAD:main');
+      // Undo y on origin back to x
+      const undoing = mkdtempSync(join(ctx.base, 'undo-y-'));
+      execFileSync('git', ['clone', '-q', ctx.origin, undoing]);
+      runGit(undoing, 'reset', '--hard', x);
+      runGit(undoing, 'push', '-q', '--force', 'origin', 'HEAD:main');
+
+      const res = await ctx.syncHost('hostA');
+      expect(res.status).toBe('partial');
+      expect(res.reason).toBe('behind_other_host');
+      const pages = await ctx.pagesBySlug();
+      expect(pages['notes/alpha']).toBe('Alpha baseline.');
+      expect(pages['notes/beta']).toBe('Beta one.');
+    }, 60_000);
+
+    test('row 17 (p2 red-team #1 & outside-voice #2): second host whose origin is a fork tracking origin/main stays refused and preserves canonical notes', async () => {
+      const ctx = await setupTwoHosts();
+      await ctx.syncBetaOn('hostB');
+
+      // Clone origin into a separate bare fork repository that initially holds c1
+      const forkBare = join(ctx.base, 'fork.git');
+      execFileSync('git', ['clone', '-q', '--bare', ctx.origin, forkBare]);
+
+      // Repoint Host A's origin to the fork and force-push fork's main without notes/beta.md
+      const dirA = ctx.mountHost('hostA');
+      runGit(dirA, 'remote', 'set-url', 'origin', forkBare);
+      runGit(dirA, 'fetch', '-q', 'origin');
+      runGit(dirA, 'reset', '--hard', ctx.baseCommit);
+      writeNote(dirA, 'notes/fork.md', 'Fork-only note.');
+      commitAll(dirA);
+      runGit(dirA, 'push', '-q', '--force', 'origin', 'HEAD:main');
+
+      // Canonical origin/main STILL has c1; Host A MUST be refused fail-closed
+      const res = await ctx.syncHost('hostA');
+      expect(res.status).toBe('partial');
+      expect(res.reason).toBe('behind_other_host');
+      const pages = await ctx.pagesBySlug();
+      expect(pages['notes/beta']).toBe('Beta one.');
+      expect(pages['notes/fork']).toBeUndefined();
+    }, 60_000);
   });
 }
-

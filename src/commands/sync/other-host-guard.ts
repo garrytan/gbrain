@@ -16,8 +16,6 @@ import { composeAbortSignals } from '../../core/sync-reconcile.ts';
 import {
   diagnoseRefusedPullDivergence,
   formatUpstreamNotice,
-  publishedRewriteDroppedBookmark,
-  readBookmarkUpstream,
   type CheckoutUpstream,
 } from '../../core/sync-upstream-rewrite.ts';
 import { formatUrlClonePullBlock, urlClonePullBlock } from '../../core/url-clone.ts';
@@ -55,16 +53,12 @@ async function tryDeepenForBookmarkCheck(
 }
 
 /**
- * #13100: guard classic incremental sync when another host last advanced the source's bookmark
- * (for the current source incarnation) and this checkout's HEAD does not contain that commit
- * (either absent because the other host has not pushed, or fetched without merging). Runs
- * before `syncAccessPolicyAt`, full-sync fallback, and tree-to-tree diffing; uses
+ * #13100 / #13599: fail-closed classic incremental sync guard when another host last
+ * advanced the source's bookmark (for the current source incarnation) and this checkout's
+ * HEAD does not contain that commit (either absent because the other host has not pushed,
+ * fetched without merging, or because branch history was rewritten/reset). Runs before
+ * `syncAccessPolicyAt`, full-sync fallback, and tree-to-tree diffing; uses
  * `existingHostIdFor` so `--dry-run` and refused runs never mint `host.json`.
- *
- * #13599: allows a published history rewrite (force-push / reset-upstream) that dropped
- * `lastCommit`, ONLY when this run verified the remote via a successful pull (or is a
- * pull-enabled `--dry-run` preview that writes nothing) and the current branch's own
- * tracking reflog proves this branch once held `lastCommit`.
  */
 export async function guardAgainstOtherHostBookmark(
   engine: BrainEngine,
@@ -76,7 +70,6 @@ export async function guardAgainstOtherHostBookmark(
     company: ReturnType<typeof currentCompanyBrainSync>;
     dryRun: boolean;
     noPull: boolean;
-    detachedHead: boolean;
     pullAttempted: boolean;
     pullFailed: boolean;
     originRemotePresent: boolean;
@@ -85,7 +78,7 @@ export async function guardAgainstOtherHostBookmark(
 ): Promise<SyncResult | null> {
   const {
     sourceId, gitContextRoot, lastCommit, headCommit, company, dryRun, noPull,
-    detachedHead, pullAttempted, pullFailed, originRemotePresent, signal,
+    pullAttempted, pullFailed, originRemotePresent, signal,
   } = input;
   if (!lastCommit || lastCommit === headCommit || company) return null;
   const recordedSyncer = await readRecordedSyncerHost(engine, sourceId);
@@ -115,21 +108,15 @@ export async function guardAgainstOtherHostBookmark(
     }
     shallow = await isShallowGitRepo(gitContextRoot);
   }
-  const pullVerifiedOrPreview = (pullAttempted && !pullFailed) || (dryRun && !noPull && !detachedHead && originRemotePresent);
-  if (pullVerifiedOrPreview) {
-    const recordedUpstream = await readBookmarkUpstream(engine, sourceId);
-    if (await publishedRewriteDroppedBookmark(gitContextRoot, headCommit, lastCommit, recordedUpstream, signal)) {
-      return null;
-    }
-  }
   serr(
     shallow
       ? `[sync] Another host (${recordedSyncer.slice(0, 8)}) synced this source up to ${lastCommit.slice(0, 8)}, ` +
         `which this shallow checkout cannot verify without deepening history. Run 'git fetch --unshallow' and sync again ` +
-        `(or run 'gbrain sync --full' to make this checkout win). Nothing was changed.`
+        `(or if branch history was intentionally rewritten or reset, run 'gbrain sync --full' once to make this checkout win). Nothing was changed.`
       : `[sync] Another host (${recordedSyncer.slice(0, 8)}) synced this source up to ${lastCommit.slice(0, 8)}, ` +
-        `which this checkout does not contain. Pull that host's commits, then sync again ` +
-        `(or run 'gbrain sync --full' to make this checkout win). Nothing was changed.`,
+        `which this checkout does not contain (that host has unpulled commits, or branch history was rewritten). ` +
+        `Pull that host's commits, then sync again — or if branch history was intentionally rewritten or reset, ` +
+        `run 'gbrain sync --full' once to make this checkout win. Nothing was changed.`,
   );
   return buildPartialResult({
     fromCommit: lastCommit,

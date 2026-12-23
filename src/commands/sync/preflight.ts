@@ -94,7 +94,6 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
       company,
       dryRun: opts.dryRun === true,
       noPull: opts.noPull === true,
-      detachedHead,
       pullAttempted,
       pullFailed,
       originRemotePresent,
