@@ -2,8 +2,8 @@ name: Fix-wave gate
 
 # Outside contributions land only through an independent internal implementation
 # on a garrytan/gbrain branch (docs/RELEASING.md, "Fix-wave gate"). This check
-# fails every PR into master unless its head repository is garrytan/gbrain with
-# a matching repository id; no label or override can bypass it.
+# fails every PR unless its head repository is garrytan/gbrain with a matching
+# repository id; no label or override can bypass it.
 #
 # pull_request_target runs this file and the checked-out script from the
 # default branch, so a PR that edits either cannot change its own result. It
@@ -14,21 +14,23 @@ name: Fix-wave gate
 
 on:
   pull_request_target:
-    branches: [master]
-    types: [opened, edited, reopened, synchronize]
+    # No `branches` filter: moving a PR to master from another base branch starts
+    # nothing, so its result has to be there already. Without one, a job the PR
+    # itself names `contributor-gate` would be the only result.
+    #
+    # Never `edited` or `labeled`: GitHub counts a required check only from its
+    # workflow's newest run, so a run that skips `contributor-gate` blocks the
+    # pull request (docs/ci-event-parity.md#description-edits).
+    types: [opened, reopened, synchronize]
 
 permissions: {}
 
-# A title or description edit changes nothing this check reads, so it starts no
-# job, cancels no running one and reports under another name (docs/ci-event-parity.md#description-edits).
 concurrency:
-  group: fix-wave-gate-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && format('-edit-{0}', github.run_id) || '' }}
+  group: fix-wave-gate-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   contributor-gate:
-    name: ${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'contributor-gate (text edit, not run)' || 'contributor-gate' }}
-    if: ${{ github.event.action != 'edited' || github.event.changes.base.ref.from }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -60,7 +62,7 @@ jobs:
         run: bun scripts/fix-wave-gate.ts
 
   welcome-comment:
-    if: github.event.action == 'opened'
+    if: github.event.action == 'opened' && github.event.pull_request.base.ref == 'master'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
