@@ -186,9 +186,13 @@ export function buildLlmsFiles(): {
 
 /** Internal pages linked from or inlined in the two public files, one line each. */
 export function internalContent(llmsTxt: string, llmsFullTxt: string): string[] {
+  const headings = llmsFullTxt.split(/[\n\r\u2028\u2029]/).flatMap((line) => {
+    const mark = /^ {0,3}#{1,6}[ \t]+/.exec(line);
+    return mark ? [line.slice(mark[0].length)] : [];
+  });
   return INTERNAL_ARTIFACT_PREFIXES.flatMap((prefix) => [
-    ...(new RegExp(`(?:^|[^\\w.-])${prefix}`, "m").test(llmsTxt) ? [`llms.txt links an internal page (${prefix})`] : []),
-    ...(new RegExp(`^ {0,3}#{1,6}[ \\t]+${prefix}`, "m").test(llmsFullTxt) ? [`llms-full.txt inlines an internal page (${prefix})`] : []),
+    ...(llmsTxt.split(prefix).slice(0, -1).some((before, i) => !/[\w.-]$/.test(i ? prefix + before : before)) ? [`llms.txt links an internal page (${prefix})`] : []),
+    ...(headings.some((heading) => heading.startsWith(prefix)) ? [`llms-full.txt inlines an internal page (${prefix})`] : []),
   ]);
 }
 
