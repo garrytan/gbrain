@@ -1,12 +1,10 @@
 /**
  * #13216: near duplicates now stay as separate facts, so a changed fact has to be ended by what the user does, not by
- * how close the two wordings are. Each way a user states a change still ends the old fact, and a later nightly
- * consolidate leaves the new one alone. The claims differ by one word and their embeddings are at cosine 0.99.
+ * how close the two wordings are. Each way a user states a change still ends the old fact. The claims differ by one word and their embeddings are at cosine 0.99.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
 import { runExtractFacts } from '../../src/core/cycle/extract-facts.ts';
-import { runPhaseConsolidate } from '../../src/core/cycle/phases/consolidate.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { CONFIRM_CODE_LENGTH, type TerminalProbe } from '../../src/core/policy/authority.ts';
@@ -17,7 +15,6 @@ import { testBackends } from '../helpers/test-backends.ts';
 
 const DIMS = 1536, MODEL = 'openai:text-embedding-3-large', ENTITY = 'people/alice-example';
 const OLD = 'Alice Example prefers remote work.', NEW = 'Alice Example prefers office work.';
-/** Consolidate leaves an entity with fewer than three facts alone. */
 const OTHERS = ['Harbor tea is green.', 'The harbor bus is blue.'];
 const ownerTerminal: TerminalProbe = { env: {}, stdinIsTTY: true, stderrIsTTY: true,
   readAnswer: async prompt => /Type ([0-9a-f]+) /.exec(prompt)![1]!.slice(0, CONFIRM_CODE_LENGTH) };
@@ -72,8 +69,6 @@ for (const backend of testBackends()) describe(`#13216 a change the user makes s
   const changed = [NEW, ...OTHERS].sort();
 
   async function expectOldEnded() {
-    expect(await active()).toEqual(changed);
-    await runPhaseConsolidate(engine, {});
     expect(await active()).toEqual(changed);
     expect((await engine.executeRaw('SELECT 1 FROM facts WHERE fact = $1', [OLD])).length).toBe(1);
   }

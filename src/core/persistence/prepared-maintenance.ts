@@ -14,9 +14,7 @@ import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
-import { withFactValidUntil } from '../fence-repair/raw-rows.ts';
 import { fenceOperationError, scanCanonicalFences } from '../fence-repair/refusal.ts';
-import type { ClaimShape } from '../cycle/phases/consolidate.ts';
 import { fenceRewriteWarnings } from '../fence-shared.ts';
 import { fenceCellReadBackProblem, formatFenceDate, normalizeClaimWhitespace, parseFactsFence, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, isHoldingSlug, UNATTRIBUTED_MEMORY_SLUG, type ParsedFact } from '../facts-fence.ts';
 import { heldRowsInVersions, prepareFenceRowRetirement } from '../facts/fence-fact-append.ts';
@@ -437,9 +435,6 @@ export async function verifyMaintenanceOutputs(engine: BrainEngine, authority: M
 
 export interface FactSnapshot { id: number; value: Record<string, unknown>; trust_tier?: string | null; flagged?: boolean; }
 
-/** What a member of a chain says: its text and its recorded value. Only a later member that says something else ends it. */
-export const chainStatement = (text: string, value: unknown): string => JSON.stringify([normalizeClaimWhitespace(text), value == null ? null : Number(value)]);
-
 /**
  * Which members of a consolidation cluster end, and at which later member's effective time: the first one that says
  * something else. A restatement (the same claim text and typed value said again later) is the value still holding, so it
@@ -454,7 +449,7 @@ export const chainStatement = (text: string, value: unknown): string => JSON.str
  */
 export function consolidationCloses<T>(members: readonly T[],
   claim: (member: T) => { text: string; value: unknown; at: number; dated: boolean }): Array<{ member: T; next: T }> {
-  const read = (member: T) => { const c = claim(member); return { ...c, key: chainStatement(c.text, c.value) }; };
+  const read = (member: T) => { const c = claim(member); return { ...c, key: JSON.stringify([normalizeClaimWhitespace(c.text), c.value == null ? null : Number(c.value)]) }; };
   const chronological = members.map((member, index) => ({ member, index, ...read(member) })).sort((a, b) => a.at - b.at || a.index - b.index);
   return chronological.flatMap((own, i) => {
     const next = chronological.slice(i + 1).find(later => later.key !== own.key && (later.dated || !own.dated) && ((own.dated && later.dated) || later.at > own.at));
@@ -470,7 +465,7 @@ export async function factSaveTimes(engine: BrainEngine, sourceId: string, ids: 
 }
 
 /** A fence cell for a chain close: milliseconds kept when present, since a close to the second can end a fact before it began. */
-export function fenceCloseInstant(at: string): string {
+function fenceCloseInstant(at: string): string {
   const d = new Date(at);
   return d.getUTCMilliseconds() ? d.toISOString() : formatFenceDate(d);
 }
@@ -517,19 +512,9 @@ export async function readFacts(engine: BrainEngine, sourceId: string, ids: numb
   return rows.map(row => ({ ...row, id: Number(row.id), flagged: row.flagged === true }));
 }
 
-/** Whether a fact no longer reads as it did when the consolidate phase clustered it: its text, date, source or typed claim, or it ended since. */
-export function changedSinceClustering(observed: FactRow, claim: ClaimShape | undefined, { value }: FactSnapshot): boolean {
-  const number = (n: unknown) => (n == null ? null : Number(n));
-  return value.fact !== observed.fact || value.confidence !== observed.confidence || value.source !== observed.source || value.source_session !== observed.source_session
-    || (value.valid_from == null ? null : Date.parse(String(value.valid_from))) !== (observed.valid_from?.getTime() ?? null)
-    || value.expired_at != null || value.consolidated_at != null
-    || claim !== undefined && (number(value.claim_value) !== number(claim.value) || (value.claim_metric ?? null) !== claim.metric
-      || (value.claim_unit ?? null) !== claim.unit || (value.claim_period ?? null) !== claim.period);
-}
-
 export async function submitMaintenanceConsolidation(engine: BrainEngine, authority: MaintenanceAuthority,
   slug: string, cluster: FactRow[], take: { claim: string; weight: number; source: string; since: string },
-  derivation?: DerivationDeclaration, claims?: ReadonlyMap<number, ClaimShape>): Promise<Record<string, unknown>> {
+  derivation?: DerivationDeclaration): Promise<Record<string, unknown>> {
   const sourceId = authority.writer.sourceId;
   const rawFacts = await readFacts(engine, sourceId, cluster.map(f => f.id));
   if (rawFacts.length !== cluster.length || rawFacts.some(f => f.value.visibility !== 'world' || f.value.expired_at || f.value.consolidated_at)) {
@@ -550,7 +535,9 @@ export async function submitMaintenanceConsolidation(engine: BrainEngine, author
   }
   for (const fact of facts) {
     const observed = cluster.find(f => f.id === fact.id)!;
-    if (fact.value.entity_slug !== slug || changedSinceClustering(observed, claims?.get(fact.id), fact)) {
+    if (fact.value.fact !== observed.fact || fact.value.entity_slug !== slug || fact.value.confidence !== observed.confidence ||
+      fact.value.source !== observed.source || fact.value.source_session !== observed.source_session ||
+      (fact.value.valid_from == null ? null : Date.parse(String(fact.value.valid_from))) !== (observed.valid_from?.getTime() ?? null)) {
       throw opError('revision_conflict', 'The consolidation input changed after clustering.',
         `A fact on ${slug} in '${sourceId}' was edited after clustering; nothing was submitted. The next consolidate run re-clusters the current facts.`);
     }
@@ -951,18 +938,15 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
   const closeInFence = (body: string): string => {
     if (!fenceCloses.size) return body;
     const fence = parseFactsFence(body);
-    const until = new Map([...fenceCloses].map(([rowNum, close]) => [rowNum, fenceCloseInstant(close.until)]));
-    // A close that changes only the cells keeps a person's own line in the table; rendering the table again would lose it.
-    const closed = withFactValidUntil(body, until);
     for (const [rowNum, { fact }] of fenceCloses) {
-      if (!(closed === null ? fenceRewriteWarnings(fence) : fence.warnings).length && !fenceCellReadBackProblem(fence.facts.find(f => f.rowNum === rowNum), { fact: String(fact.value.fact), visibility: String(fact.value.visibility) })) continue;
+      if (!fenceRewriteWarnings(fence).length && !fenceCellReadBackProblem(fence.facts.find(f => f.rowNum === rowNum), { fact: String(fact.value.fact), visibility: String(fact.value.visibility) })) continue;
       throw opError('revision_conflict', 'A consolidated fact does not match its fence row.',
         `Fact ${fact.id} on ${row.slug} in ${row.source_id} does not read back from fence row ${rowNum}, so consolidation request ${row.request_id} could not close it in the page and wrote nothing. The next extract_facts run reconciles the fence, and the next consolidate run re-clusters the current facts.`,
         { fix: receiptFix(row) });
     }
-    const rows = fence.facts.map(f => until.has(f.rowNum) ? { ...f, validUntil: until.get(f.rowNum) } : f);
-    closedRows = rows.filter(f => until.has(f.rowNum));
-    return closed ?? replaceOrInsertFactsFence(body, renderFactsTable(rows));
+    const rows = fence.facts.map(f => fenceCloses.has(f.rowNum) ? { ...f, validUntil: fenceCloseInstant(fenceCloses.get(f.rowNum)!.until) } : f);
+    closedRows = rows.filter(f => fenceCloses.has(f.rowNum));
+    return replaceOrInsertFactsFence(body, renderFactsTable(rows));
   };
   const prepared = await prepareTakesMutation(engine, { ...row, operation: existing ? 'takes_update' : 'takes_add',
       intent: existing ? { source: p.source, row_num: Number(existing.row_num), expected_revision: p.expected_revision }

@@ -21,7 +21,6 @@ import { factRowIdentity, fenceRowKey, FACT_FENCE_KIND, publishFenceGeneration, 
 import { activateGeneration, generationKeyLock, itemSetHash, readLiveGeneration, recordHeld } from '../publish.ts';
 import { factsFenceHeld } from '../fence-evidence.ts';
 import { openedFactRowSql } from '../../persistence/context.ts';
-import { unbackedEntitySql, withdrawalCoversRowSql } from '../../facts/withdrawal-schema.ts';
 
 export const CONSOLIDATION_KIND = 'consolidation';
 
@@ -95,8 +94,7 @@ export async function projectFactFenceGeneration(tx: BrainEngine, input: { sourc
  */
 export async function restoreFactRow(tx: BrainEngine, sourceId: string, preimage: Record<string, unknown>): Promise<boolean> {
   const p = preimage as unknown as FactPreimage;
-  // `fact` is written back unchanged so that the purge guard, which fires on that column, judges the row as well.
-  const rows = await tx.executeRaw<{ id: number }>(`UPDATE facts f SET fact=f.fact, expired_at=$4::timestamptz, valid_until=$5::timestamptz, superseded_by=$6::bigint,
+  const rows = await tx.executeRaw<{ id: number }>(`UPDATE facts f SET expired_at=$4::timestamptz, valid_until=$5::timestamptz, superseded_by=$6::bigint,
       consolidated_at=$7::timestamptz, consolidated_into=$8::bigint,
       row_num=CASE WHEN $9::integer IS NULL OR f.row_num IS NOT DISTINCT FROM $9::integer THEN f.row_num
         WHEN NOT EXISTS (SELECT 1 FROM facts o WHERE o.source_id=f.source_id AND o.source_markdown_slug=f.source_markdown_slug AND o.row_num=$9::integer AND o.id<>f.id)
@@ -106,24 +104,12 @@ export async function restoreFactRow(tx: BrainEngine, sourceId: string, preimage
   return rows.length === 1;
 }
 
-/** Of the facts `ids`, those whose claim a withdrawal or a purge covers (the rule of the two guards on `facts`), with which of the two. */
-async function forgottenFacts(db: BrainEngine, sourceId: string, ids: readonly number[]): Promise<Map<number, 'withdrawn' | 'purged'>> {
-  const rows = await db.executeRaw<{ id: number; purged: boolean }>(`SELECT * FROM (SELECT f.id,
-      EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=f.source_id AND p.visibility=f.visibility AND p.fact_hash=gbrain_fact_fingerprint(f.fact)
-        AND (p.subject='*' OR p.subject=f.entity_slug OR ${unbackedEntitySql('f')})) AS purged,
-      EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id AND w.visibility=f.visibility
-        AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversRowSql('w', 'f')}) AS withdrawn
-    FROM facts f WHERE f.source_id=$1 AND f.id=ANY($2::bigint[])) covered WHERE purged OR withdrawn`, [sourceId, [...ids]]);
-  return new Map(rows.map(row => [Number(row.id), row.purged ? 'purged' : 'withdrawn']));
-}
-
 /** One consolidation chain's identity: a member's id, its claim and the close it carries. */
 const memberIdentity = (row: { id: number; fact: string; valid_until: string | null; consolidated_into: number | null }) =>
   digest(['consolidation-member-v1', Number(row.id), row.fact, row.valid_until ? new Date(row.valid_until).toISOString() : null, row.consolidated_into === null ? null : Number(row.consolidated_into)]).slice(0, 32);
 
 /** The owner key of a consolidation cluster: its entity and sorted member ids. */
 export const consolidationOwnerKey = (entitySlug: string, ids: readonly number[]) => `entity:${entitySlug}:cluster:${[...ids].map(Number).sort((a, b) => a - b).join(',')}`;
-const clusterEntity = (ownerKey: string) => ownerKey.split(':cluster:')[0]!.replace(/^entity:/, '');
 const clusterIds = (ownerKey: string) => (ownerKey.split(':cluster:')[1] ?? '').split(',').filter(Boolean).map(Number);
 
 const memberKey = (id: number) => `fact:${Number(id)}`;
@@ -186,9 +172,7 @@ export const consolidationAdapter: GenerationAdapter<undefined> = {
   retiredBy: 'generation-restore',
   modelProduced: false,
   strictOrder: true,
-  // A managed brain restores the chain in one request on the entity's page, which also reopens the rows of its Facts table.
-  databaseOnly: true,
-  lockKeys: key => [{ sourceId: key.sourceId, slug: clusterEntity(key.ownerKey) }],
+  lockKeys: () => [],
   async readInput(engine, key) {
     const ids = clusterIds(key.ownerKey);
     const rows = await factPreimages(engine, key.sourceId, ids);
@@ -200,17 +184,11 @@ export const consolidationAdapter: GenerationAdapter<undefined> = {
     return new Map(rows.map(row => [`fact:${row.id}`, { key: `fact:${row.id}`, identityHash: memberIdentity(row), live: row.expired_at === null, owned: true, segmented: false,
       preimage: () => ({ json: row as unknown as Record<string, unknown>, bytes: JSON.stringify(row).length }) } satisfies ItemRow]));
   },
-  async refuseRestore(db, key, itemKeys) {
-    const forgotten = await forgottenFacts(db, key.sourceId, itemKeys.map(itemKey => Number(itemKey.replace(/^fact:/, ''))));
-    return new Map([...forgotten].map(([id, why]) => [memberKey(id), why]));
-  },
   legacyEvidence: async () => new Set(),
   publishItems: async () => { throw new Error('consolidation members publish through the consolidate phase'); },
   retireItems: async () => {},
   async restoreItem(tx: BrainEngine, key: GenerationKey, _itemKey: string, preimage: Record<string, unknown>) {
-    // A forget that landed after the plan was read must win: the restore writes the before-state, `expired_at` included.
-    const [live] = await tx.executeRaw('SELECT id FROM facts WHERE source_id=$1 AND id=$2::bigint AND expired_at IS NULL FOR UPDATE', [key.sourceId, preimage.id]);
-    if (!live || !await restoreFactRow(tx, key.sourceId, preimage)) throw new Error(`consolidation member ${String(preimage.id)} changed; nothing restored`);
+    if (!await restoreFactRow(tx, key.sourceId, preimage)) throw new Error(`consolidation member ${String(preimage.id)} changed; nothing restored`);
   },
   preimageIdentity: preimage => memberIdentity(preimage as unknown as FactPreimage),
 };
