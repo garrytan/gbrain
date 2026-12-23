@@ -247,10 +247,11 @@ describe('CI runner routing', () => {
       const expr = rustJobs[jobName]!['runs-on']!;
       expect(expr.startsWith('${{'), jobName).toBe(true);
       for (const tc of trustedContexts) {
-        expect(ghaNullSafe(expr, { github: tc.github }), `${jobName}: ${tc.label}`).toBe(runner);
+        expect(ghaNullSafe(expr, { github: tc.github, vars: {} }), `${jobName}: ${tc.label}`).toBe(runner);
+        if (!jobName.startsWith('shadow-')) expect(ghaNullSafe(expr, { github: tc.github, vars: { LINUX_JOBS_ON_GITHUB: 'true' } }), `${jobName}: switched back`).toBe('ubuntu-latest');
       }
       for (const tc of untrustedContexts) {
-        expect(ghaNullSafe(expr, { github: tc.github }), `${jobName}: ${tc.label}`).toBe('ubuntu-latest');
+        expect(ghaNullSafe(expr, { github: tc.github, vars: {} }), `${jobName}: ${tc.label}`).toBe('ubuntu-latest');
       }
     }
 

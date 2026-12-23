@@ -230,7 +230,7 @@ jobs:
   scope:
     # Every other job waits for this one, and rust-engine-tree ends the run. GitHub's shared runners held each of
     # them for minutes when several full runs overlapped, so trusted runs use Ubicloud.
-    runs-on: ${{ github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 8
     permissions:
       contents: read
@@ -455,7 +455,7 @@ jobs:
       && (vars.GBRAIN_PR_RUST_DEDUP_MODE || 'shadow') != 'off'
       && vars.GBRAIN_DISPATCH_DEDUP != '0' }}
     # Same runner image as checks, whose image version it compares.
-    runs-on: ${{ github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -556,7 +556,7 @@ jobs:
     # that changes nothing this job reads, or when reuse-join verified an identical Linux run in active mode.
     # A scope or reuse-join job that failed or timed out leaves the output empty, so the job runs.
     if: ${{ !cancelled() && needs.scope.outputs.checks != 'false' && (github.event_name != 'pull_request' || needs.reuse-join.outputs.reused_linux != 'true') }}
-    runs-on: ${{ github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-8-ubuntu-2404' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-8-ubuntu-2404' || 'ubuntu-latest' }}
     # On GitHub's 4-core runner this took 23 minutes (median of 63 passed runs, December 19 to 22).
     timeout-minutes: 45
     outputs:
@@ -1667,7 +1667,7 @@ jobs:
       && needs.shadow-follow-pg.result == 'success'
       && needs.keyword-goldens.result == 'success'
       && needs.without-rust.result == 'success' }}
-    runs-on: ${{ github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.LINUX_JOBS_ON_GITHUB != 'true' && github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-2-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 8
     steps:
       - id: checkout
