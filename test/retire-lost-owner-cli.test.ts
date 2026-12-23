@@ -194,7 +194,7 @@ describe('#12976 --retire-lost-owner', () => {
     expect((await atTerminal(b, preview.apply_command, 'no')).code).toBe(3);
     expect(await db(b, async engine => [await engine.executeRaw(column), await engine.getConfig('version')])).toEqual([[], '359']);
     await retire(b, preview);
-    expect(await db(b, engine => engine.executeRaw('SELECT cardinality(retired_hosts)::int AS n FROM persistence_brain'))).toEqual([{ n: 1 }]);
+    expect(await db(b, engine => engine.executeRaw('SELECT cardinality(retired_hosts)::int AS n FROM persistence_brain'))).toEqual([{ n: 2 }]); // the old machine, and the mark that keeps an older gbrain out
   }, 180_000);
 
   test('a copied machine id is refused by name, and --copied-identity gives this machine its own', async () => {
@@ -274,7 +274,7 @@ describe('#12976 --retire-lost-owner', () => {
     expect(markers()).not.toEqual([]);
     const after = await db(b, async engine => ({ hosts: await engine.executeRaw('SELECT retired_hosts::text[] AS hosts FROM persistence_brain'),
       write: await engine.executeRaw("SELECT state, error_code FROM persistence_requests WHERE slug='notes/waiting'") }));
-    expect(after).toEqual({ hosts: [{ hosts: [hostId(a)] }], write: [{ state: 'failed', error_code: 'owner_retired' }] });
+    expect(after).toEqual({ hosts: [{ hosts: ['00000000-0000-0000-0000-000000000000', hostId(a)] }], write: [{ state: 'failed', error_code: 'owner_retired' }] });
 
     const again = await atTerminal(b, preview.apply_command, hostId(a).slice(0, 8));
     expect(again.code).not.toBe(0);

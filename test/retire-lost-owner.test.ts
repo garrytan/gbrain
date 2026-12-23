@@ -170,6 +170,9 @@ describe('#12976 the work a lost owner left', () => {
       expect(await count("persistence_requests WHERE slug='committed' AND state='committed' AND recovery IS NULL")).toBe(1);
       expect(await count('persistence_counters WHERE recovery_bytes<>0')).toBe(0);
       expect(readFileSync(done.path, 'utf8')).toBe(AFTER.slice(0, -4));
+      // Its earlier version may be text the person purged with this write: no copy is made of it.
+      expect(JSON.stringify(await engine.executeRaw("SELECT error_detail FROM persistence_requests WHERE slug='committed'"))).not.toContain('before_copy');
+      expect(existsSync(join(newHome, '.gbrain', 'persistence', 'retired'))).toBe(false);
     });
   }, 120_000);
 
@@ -565,9 +568,12 @@ describe('#12976 the fence', () => {
     await asOlder('1');
     await on(newHome, async () => { await registerLocalWriter(engine, 'cli'); await retire(); });
     const changes = [overwrite, () => engine.executeRaw("DELETE FROM pages WHERE slug='notes/kept'"), () => engine.executeRaw("UPDATE sources SET archived=true WHERE id='extra'"),
-      () => engine.executeRaw("DELETE FROM sources WHERE id='extra'"), () => engine.executeRaw('DELETE FROM facts'), () => engine.executeRaw("INSERT INTO sources(id,name) VALUES('new','new')")];
+      () => engine.executeRaw("DELETE FROM sources WHERE id='extra'"), () => engine.executeRaw('DELETE FROM facts'),
+      () => engine.executeRaw("INSERT INTO access_tokens(name,token_hash) VALUES('late','x')"), () => engine.executeRaw("INSERT INTO oauth_clients(client_id,client_name) VALUES('late','late')"), () => engine.executeRaw("INSERT INTO sources(id,name) VALUES('new','new')")];
     const refused = async () => { await asOlder(''); try { for (const change of changes) await expect(change()).rejects.toThrow('owner_retired: this brain moved to another machine'); } finally { await asOlder('1'); } };
     await refused(); // before this machine's first save
+    await on(oldHome, () => retire()); // moved back at once, so no machine is retired any more
+    await refused();
     await on(newHome, async () => { await claimWorktree(engine, 'default', root); await write('default', 'put_page', { slug: 'notes/first', content: page('First', 'First.') }); });
     await refused(); // and after it
     expect(await engine.executeRaw("SELECT slug FROM pages WHERE compiled_truth LIKE '%Kept.%'")).toEqual([{ slug: 'notes/kept' }]);

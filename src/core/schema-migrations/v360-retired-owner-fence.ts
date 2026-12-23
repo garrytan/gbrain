@@ -6,7 +6,7 @@ import type { Migration } from './types.ts';
 // writes the retirement ended (`owner_retired`): dropping it needs `gbrain.retired_text`, which this release sets where its
 // retention rules or a purge allow it. An older build knows neither the list nor the rule; it reads 55P03 as a busy receipt.
 // gbrain_refuse_older_writer covers what a trigger can't tie to a machine: an older gbrain checks no list when it connects, so
-// on a brain with a retired owner it may only read: pages, facts, sources, links, search data, access rules and settings are closed to it. This release says so on each connection.
+// on a brain that ever retired an owner it may only read. This release says so on each connection.
 // Fresh installs get the column, function and triggers from this migration (as v294), so column ordinals match.
 const FENCE = `
     ALTER TABLE persistence_brain ADD COLUMN IF NOT EXISTS retired_hosts uuid[] NOT NULL DEFAULT '{}';
@@ -46,18 +46,23 @@ const FENCE = `
       EXECUTE FUNCTION gbrain_guard_retired_owner();
 `;
 
+/** What an older gbrain still writes while it only reads: usage counts, caches, locks and progress. Every other table is closed to it. */
+const BOOKKEEPING = ['page_retrievals','search_telemetry','query_cache','retrieval_events','retrieval_event_links','retrieval_event_pages','context_volunteer_events','session_context_state','access_read_log',
+  'mcp_request_log','mcp_request_log_rollup','mcp_spend_log','mcp_spend_reservations','chat_usage_log','budget_ledger','budget_reservations','eval_candidates','eval_capture_failures','code_traversal_cache',
+  'gbrain_cycle_locks','op_checkpoints','op_checkpoint_paths','extract_rollup_7d','page_facts_reconcile','ingest_log','planner_stats_deltas','planner_stats_state','persistence_consumers','persistence_local_writers'].map(name => `'${name}'`).join(',');
+
 /** Only PGLite brains retire owners, so a shared Postgres brain pays nothing for this. */
 const OLDER_WRITER = `
     CREATE OR REPLACE FUNCTION gbrain_refuse_older_writer() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
     BEGIN
-      IF COALESCE(current_setting('gbrain.retired_owner_aware',true),'')<>'1' AND EXISTS (SELECT 1 FROM persistence_brain WHERE retired_hosts<>'{}') THEN
+      IF COALESCE(current_setting('gbrain.retired_owner_aware',true),'')='1' THEN RETURN NULL; END IF;
+      IF EXISTS (SELECT 1 FROM persistence_brain WHERE retired_hosts<>'{}') THEN
         RAISE EXCEPTION 'owner_retired: this brain moved to another machine, and this gbrain is too old to write to it. Update gbrain on this computer; until then it can only read' USING ERRCODE='42501';
       END IF;
       RETURN NULL;
     END $$;
     DO $$ DECLARE t text; BEGIN
-      FOREACH t IN ARRAY ARRAY['pages','sources','facts','takes','tags','timeline_entries','page_aliases','slug_aliases','page_body_manifest','page_segment_texts','page_versions','content_chunks','links','raw_data','files',
-        'access_members','access_groups','access_group_members','access_member_sources','access_rules','config','persistence_worktrees','persistence_source_bindings','persistence_host_bindings'] LOOP
+      FOR t IN SELECT relname FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' AND relname<>ALL(ARRAY[${BOOKKEEPING}]) ORDER BY relname LOOP
         EXECUTE format('DROP TRIGGER IF EXISTS gbrain_older_writer ON %I', t);
         EXECUTE format('CREATE TRIGGER gbrain_older_writer BEFORE INSERT OR UPDATE OR DELETE ON %I FOR EACH STATEMENT EXECUTE FUNCTION gbrain_refuse_older_writer()', t);
       END LOOP;

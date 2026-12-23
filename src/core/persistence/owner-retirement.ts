@@ -161,7 +161,7 @@ export async function retireLostOwners(tx: BrainEngine, plan: RetirementPlan, se
       message: row.half ? 'The machine that owned this write stopped while writing it. Compare the page with the write before making it again.'
         : 'The machine that owned this write was retired before it ran.' });
     if (!row.recovery) continue;
-    await releaseRecovery(tx, row, recoveryFiles(row.recovery).map((file, i) => ({ path: file.path, before_hash: file.beforeHash, after_hash: file.afterHash, ...earlierFile(file, `${row.id}-${i}`) })));
+    await releaseRecovery(tx, row, recoveryFiles(row.recovery).map((file, i) => ({ path: file.path, before_hash: file.beforeHash, after_hash: file.afterHash, ...(row.state === 'committed' ? {} : earlierFile(file, `${row.id}-${i}`)) })));
   }
   ended.push(...await settleOpenEffects(tx, plan.worktrees, OWNER_RETIRED, self));
   await keepGitOff(tx, plan.worktrees);

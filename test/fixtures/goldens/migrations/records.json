@@ -5982,8 +5982,8 @@
         },
         "sqlFor": {
           "pglite": {
-            "length": 3615,
-            "sha256": "9cb11719b787627bb19ed508f4b25dab2ece068bdc0665019bb1ecae0a480517"
+            "length": 3974,
+            "sha256": "b63986d60bc4320d582eaeeea65a3f885eceabebac0fd2d7a877564fbb56c2c5"
           },
           "postgres": "absent"
         },

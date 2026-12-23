@@ -105,6 +105,7 @@ export async function databaseState(engine: BrainEngine): Promise<Record<string,
 /** Undoes migration 360 (the retired-owner fence), as a brain from the release before has it. */
 export async function beforeFence(engine: BrainEngine) {
   await engine.executeRaw('DROP FUNCTION gbrain_guard_retired_owner() CASCADE');
+  await engine.executeRaw('DROP FUNCTION IF EXISTS gbrain_refuse_older_writer() CASCADE');
   await engine.executeRaw('ALTER TABLE persistence_brain DROP COLUMN retired_hosts');
   await engine.setConfig('version', '359');
 }

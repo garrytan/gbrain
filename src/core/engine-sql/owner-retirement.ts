@@ -88,12 +88,12 @@ export async function carryGitOff(tx: RawSql, worktree: string, sourceId: string
     UPDATE persistence_host_bindings SET git_durability='disabled' WHERE worktree_id=$1::uuid AND EXISTS (SELECT 1 FROM kept)`, [worktree, GIT_OFF_KEY, `${sourceId} ${incarnation}`]);
 }
 
-/** Retires the worktrees, with any checkout refresh the old machine left running, and lists their owners as retired; `self` never stays on the list. The states are ACTIVE_REFRESH_STATES_SQL (worktree-refresh-schema.ts) written out. */
+/** Retires the worktrees, with any checkout refresh the old machine left running, and lists their owners as retired; `self` never stays on the list, and the zero id keeps it from emptying (an older gbrain stays shut out). The states are ACTIVE_REFRESH_STATES_SQL (worktree-refresh-schema.ts) written out. */
 export async function retireOwners(tx: RawSql, worktrees: string[], owners: string[], self: string | null): Promise<void> {
   await tx.executeRaw(`UPDATE persistence_worktree_refreshes SET state='aborted',completed_at=now(),updated_at=now(),outcome=outcome||'{"refusal":{"code":"owner_retired"}}'
     WHERE worktree_id=ANY($1::uuid[]) AND state IN ('draining','fenced','merged','syncing','recovery_required')`, [worktrees]);
   await tx.executeRaw("UPDATE persistence_worktrees SET state='retired' WHERE id=ANY($1::uuid[])", [worktrees]);
-  await tx.executeRaw('UPDATE persistence_brain SET retired_hosts=ARRAY(SELECT DISTINCT h FROM unnest(retired_hosts||$1::uuid[]) h WHERE h IS DISTINCT FROM $2::uuid) WHERE singleton=1',
+  await tx.executeRaw("UPDATE persistence_brain SET retired_hosts=ARRAY(SELECT DISTINCT h FROM unnest(retired_hosts||$1::uuid[]||'00000000-0000-0000-0000-000000000000'::uuid) h WHERE h IS DISTINCT FROM $2::uuid) WHERE singleton=1",
     [owners, self]);
 }
 
