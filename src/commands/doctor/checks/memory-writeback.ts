@@ -35,13 +35,14 @@ import {
   AUTO_WRITEBACK_NOTICE_KEY,
   PRIVATE_DEFAULT_REMOTE_CONSEQUENCE,
 } from '../../../core/facts/writeback-config.ts';
+import { isFactsExtractionEnabled } from '../../../core/facts/extract.ts';
 import { resolveDefaultVisibility } from '../../../core/facts/visibility.ts';
 import { classifyBrainAudience } from '../../../core/facts/writeback-audience.ts';
 import { readVerbUsage } from '../../../core/verbs/usage-log.ts';
 import { readClientOpUsage } from '../../../core/mcp-usage.ts';
 import { OPENCLAW_COMPACT_EVENT, readHeartbeatTail } from '../../../core/context/hook-heartbeat.ts';
-import { CORPUS_UNINGESTED_RETENTION_FACTOR, CORPUS_UNRESOLVED_STAMP, CORPUS_WINDOW_FAILURE_CAP, corpusBacklog, corpusFileAwaitsExtraction, corpusFileSessionId, corpusFileStamp, corpusFailureHeld, corpusSpoolDir, isCorpusSourceStamp, listCorpusFailures, parseWbFileName, readCorpusFailure } from '../../../core/context/corpus-segments.ts';
-import { listCorpusSourceHolds, readSessionSource, type SessionSourceRecord } from '../../../core/context/corpus-source.ts';
+import { CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_UNINGESTED_RETENTION_FACTOR, CORPUS_UNRESOLVED_STAMP, CORPUS_WINDOW_FAILURE_CAP, corpusBacklog, corpusFileAwaitsExtraction, corpusFileSessionId, corpusFileStamp, corpusFailureStopped, corpusFileStarted, corpusRefusedPages, corpusRetentionDays, corpusSpoolDir, isCorpusSourceStamp, listCorpusFailures, parseWbFileName, readCorpusFailure, type CorpusFailureRecord } from '../../../core/context/corpus-segments.ts';
+import { isOwnCorpusFolder, listCorpusSourceHolds, readSessionSource, type SessionSourceRecord } from '../../../core/context/corpus-source.ts';
 import { readHarnessReceiptState } from '../../../core/bootstrap/format.ts';
 import { mutedFirstRunDecisionsNotice } from '../../../core/onboard/mcp-onboarding.ts';
 import {
@@ -217,7 +218,7 @@ function missingSourceFiles(
     out.names.add(name);
     if (mtimeMs < now - retentionMs) {
       out.pastRetention++;
-      if (corpusFailureHeld(readCorpusFailure(full))) out.held++;
+      if (corpusFileStarted(full)) out.held++;
     }
   }
   return out;
@@ -253,16 +254,15 @@ function filteredCorpusBacklog(
     if (backlog.oldestPendingMtimeMs === null || mtimeMs < backlog.oldestPendingMtimeMs) backlog.oldestPendingMtimeMs = mtimeMs;
     if (mtimeMs < now - retentionMs) {
       backlog.pastRetention++;
-      if (corpusFailureHeld(readCorpusFailure(full))) backlog.held++;
+      if (corpusFileStarted(full)) backlog.held++;
     }
   }
   return backlog;
 }
 
 async function corpusBacklogProblem(engine: BrainEngine, fileCfg: ReturnType<typeof tryLoadConfig>, details: Record<string, unknown>, sourceIds: () => Promise<ReadonlySet<string>>): Promise<string | null> {
-  const synth = fileCfg?.dream?.synthesize as Record<string, unknown> | undefined;
   const dir = await sessionCorpusDir(engine, fileCfg);
-  const days = typeof synth?.corpus_retention_days === 'number' && synth.corpus_retention_days > 0 ? synth.corpus_retention_days : 30;
+  const days = corpusRetentionDays(fileCfg);
   const now = Date.now();
   const spoolDir = corpusSpoolDir(dir);
   let knownSourceIds: ReadonlySet<string> | null = null;
@@ -273,23 +273,77 @@ async function corpusBacklogProblem(engine: BrainEngine, fileCfg: ReturnType<typ
   const top = filteredCorpusBacklog(dir, days * DAY_MS, now, topGone.names);
   const spool = filteredCorpusBacklog(spoolDir, days * DAY_MS, now, spoolGone.names);
   const sourceMissing = topGone.pastRetention + spoolGone.pastRetention;
-  const sourceMissingHeld = topGone.held + spoolGone.held;
+  const extractionOff = await extractionTurnedOff(engine);
+  const sourceMissingHeld = extractionOff ? 0 : topGone.held + spoolGone.held;
   const oldest = [top.oldestPendingMtimeMs, spool.oldestPendingMtimeMs].filter((m): m is number => m !== null);
-  const backlog = { pending: top.pending + spool.pending, pastRetention: top.pastRetention + spool.pastRetention, held: top.held + spool.held, oldestPendingMtimeMs: oldest.length ? Math.min(...oldest) : null };
+  const backlog = { pending: top.pending + spool.pending, pastRetention: top.pastRetention + spool.pastRetention, held: extractionOff ? 0 : top.held + spool.held, oldestPendingMtimeMs: oldest.length ? Math.min(...oldest) : null };
   const oldestDays = backlog.oldestPendingMtimeMs === null ? null : Math.floor((now - backlog.oldestPendingMtimeMs) / DAY_MS);
   const purgeDays = days * CORPUS_UNINGESTED_RETENTION_FACTOR;
-  details.corpus_backlog = { pending: backlog.pending, oldest_pending_days: oldestDays, past_retention: backlog.pastRetention, held: backlog.held, source_missing: knownSourceIds ? sourceMissing : null, ...(sourceMissingHeld ? { source_missing_held: sourceMissingHeld } : {}), retention_days: days, deleted_after_days: purgeDays };
-  const goneDisposition = sourceMissingHeld === 0
+  const chosen = !isOwnCorpusFolder(dir, resolveGbrainHome()); // #13401: nothing is deleted there
+  details.corpus_backlog = { pending: backlog.pending, oldest_pending_days: oldestDays, past_retention: backlog.pastRetention, held: backlog.held, ...(chosen && backlog.pastRetention ? { kept_past_retention: backlog.pastRetention } : {}), source_missing: knownSourceIds ? sourceMissing : null, ...(sourceMissingHeld ? { source_missing_held: sourceMissingHeld } : {}), retention_days: days, deleted_after_days: purgeDays };
+  const goneDisposition = chosen ? '' : sourceMissingHeld === 0
     ? `, so they are deleted at ${purgeDays}d`
     : sourceMissingHeld === sourceMissing
-      ? `; ${sourceMissingHeld} held by a deterministic refusal are retained on disk rather than auto-deleted at ${purgeDays}d`
-      : `, so ${sourceMissing - sourceMissingHeld} are deleted at ${purgeDays}d (${sourceMissingHeld} held by a deterministic refusal are retained on disk)`;
+      ? `; ${sourceMissingHeld} already partly read are retained on disk rather than auto-deleted at ${purgeDays}d`
+      : `, so ${sourceMissing - sourceMissingHeld} are deleted at ${purgeDays}d (${sourceMissingHeld} already partly read are retained on disk)`;
   const gone = sourceMissing ? `${sourceMissing} captured session file(s) older than the ${days}-day corpus retention name a source that is no longer in this brain (corpus_source_missing): a sweep skips them and nothing re-maps them${goneDisposition}` : '';
   if (backlog.pastRetention === 0) return gone || null;
-  const kept = backlog.held ? ` (${backlog.held} held by a refusal that retrying cannot change are kept until extracted)` : '';
+  const kept = backlog.held ? ` (${backlog.held} whose reading has started are kept until they are read to the end)` : '';
   return `${backlog.pastRetention} of ${backlog.pending} captured session file(s) are older than the ${days}-day corpus retention and were never extracted `
-    + `(oldest ${oldestDays}d); they are deleted at ${purgeDays}d${kept}. Extract them now: gbrain sweep --once --budget-ms 600000`
+    + `(oldest ${oldestDays}d); ${chosen ? 'gbrain deletes nothing in a folder you chose' : `they are deleted at ${purgeDays}d${kept}`}. Extract them now: gbrain sweep --once --budget-ms 600000`
     + (gone ? `. Separately, ${gone}` : '');
+}
+
+/** #13438: with fact extraction turned off, a transcript that was started waits for nothing and goes at the ceiling (sweep.ts). */
+const extractionTurnedOff = async (engine: BrainEngine): Promise<boolean> =>
+  !(await isFactsExtractionEnabled(engine).catch(() => true));
+
+const MAX_KEPT_NAMED = 5;
+
+/**
+ * #13438: transcripts kept past the un-ingested ceiling because their extraction started and a part is still unread.
+ * Each is named with the day it would have been deleted, what it waits for, and both ways out: have it read, or delete
+ * it. Records every one in `details.transcripts_kept`; the message names the oldest MAX_KEPT_NAMED.
+ */
+async function keptTranscriptProblem(engine: BrainEngine, fileCfg: ReturnType<typeof tryLoadConfig>, details: Record<string, unknown>, sourceIds: () => Promise<ReadonlySet<string>>): Promise<string | null> {
+  if (await extractionTurnedOff(engine)) return null;
+  const dir = await sessionCorpusDir(engine, fileCfg);
+  if (!isOwnCorpusFolder(dir, resolveGbrainHome())) return null; // #13401: nothing is deleted there, so nothing is kept past a limit
+  const days = corpusRetentionDays(fileCfg) * CORPUS_UNINGESTED_RETENTION_FACTOR;
+  const now = Date.now();
+  let known: ReadonlySet<string> | null = null;
+  try { known = await sourceIds(); } catch { /* silent-read-ok: without the sources the wait is described from the file alone */ }
+  const sessions = new Map<string, SessionSourceRecord | null>();
+  const kept: Array<{ file: string; kept_since: string; waits_for: string; read: string | null; delete: string }> = [];
+  for (const [location, base] of [['spool', corpusSpoolDir(dir)], ['legacy', dir]] as const) {
+    let names: string[];
+    try { names = readdirSync(base); } catch { continue; }
+    const gone = missingSourceFiles(known, dir, location, days * DAY_MS, now, sessions).names;
+    for (const name of names) {
+      if (!name.endsWith('.txt')) continue;
+      const full = join(base, name);
+      try {
+        const due = statSync(full).mtimeMs + days * DAY_MS;
+        if (due >= now || !corpusFileAwaitsExtraction(full, name) || !corpusFileStarted(full)) continue;
+        kept.push({ file: full, kept_since: new Date(due).toISOString().slice(0, 10), ...keptBecause(readCorpusFailure(full), gone.has(name)), delete: `rm '${full.replaceAll("'", "'\\''")}'` });
+      } catch { /* silent-read-ok: gone since the listing */ }
+    }
+  }
+  if (!kept.length) return null;
+  kept.sort((a, b) => a.kept_since.localeCompare(b.kept_since));
+  details.transcripts_kept = kept;
+  const named = kept.slice(0, MAX_KEPT_NAMED).map((k) => `${k.file}, since ${k.kept_since}: ${k.waits_for}. ${k.read ? `To have it read: ${k.read}. ` : ''}To delete it unread: ${k.delete}`);
+  return `${kept.length} transcript(s) stay past the ${days}-day limit because gbrain started reading them and a part is still unread. ${named.join(' | ')}`
+    + (kept.length > named.length ? ` | and ${kept.length - named.length} more in details.transcripts_kept` : '');
+}
+
+function keptBecause(record: CorpusFailureRecord | null, sourceGone: boolean): { waits_for: string; read: string | null } {
+  if (sourceGone) return { waits_for: 'the source it belongs to is no longer in this brain', read: null };
+  const sweep = 'gbrain sweep --once --budget-ms 600000';
+  const pages = record && record.count < CORPUS_WINDOW_FAILURE_CAP ? corpusRefusedPages([record]) : '';
+  if (pages) return { waits_for: `a page cannot take its facts until its table is repaired: ${pages}`, read: `repair the page, then gbrain sync, then ${sweep}` };
+  if (record && corpusFailureStopped(record)) return { waits_for: `extraction stopped after ${record.count} paid attempt(s), the last one failed with ${record.last_code}`, read: `fix the cause, then ${CORPUS_RETRY_COMMAND}, then ${sweep}` };
+  return { waits_for: record ? `its last attempt failed with ${record.last_code} and is tried again by the next sweep` : 'the next sweep reads on', read: sweep };
 }
 
 /** #6785: the problem text a stopped corpus window carries; the check's fix keys on it. */
@@ -304,18 +358,23 @@ const CORPUS_RETRY_COMMAND = 'gbrain sweep --retry-failed --apply';
 async function corpusFailureProblem(engine: BrainEngine, fileCfg: ReturnType<typeof tryLoadConfig>, details: Record<string, unknown>): Promise<string | null> {
   const dir = await sessionCorpusDir(engine, fileCfg);
   const failed = [...listCorpusFailures(corpusSpoolDir(dir)), ...listCorpusFailures(dir)];
-  const stopped = failed.filter((f) => f.record.count >= CORPUS_WINDOW_FAILURE_CAP);
+  const stopped = failed.filter((f) => corpusFailureStopped(f.record));
   if (!failed.length) return null;
   const codes = new Map<string, number>();
   for (const f of stopped) codes.set(f.record.last_code, (codes.get(f.record.last_code) ?? 0) + 1);
-  const held = stopped.filter((f) => corpusFailureHeld(f.record)).length;
-  details.corpus_failed_windows = { retrying: failed.length - stopped.length, stopped: stopped.length, held, last_codes: Object.fromEntries(codes) };
+  details.corpus_failed_windows = { retrying: failed.length - stopped.length, stopped: stopped.length, held: stopped.length, last_codes: Object.fromEntries(codes),
+    ...(stopped.some((f) => f.record.pages) ? { refused_pages: stopped.flatMap((f) => f.record.pages ?? []) } : {}) };
   if (!stopped.length) return null;
   const [topCode] = [...codes.entries()].sort((a, b) => b[1] - a[1])[0]!;
   // #9279: a deterministic refusal stops its window after one paid attempt; retention keeps the file, and the first sweep on a new build retries it once.
-  const heldLine = held ? ` ${held} of them stopped at once on a refusal that retrying cannot change; retention keeps them and the first sweep after a gbrain upgrade retries each once.` : '';
-  return `${stopped.length} captured session file(s) stopped extracting after ${CORPUS_WINDOW_FAILURE_CAP} failed attempts at one window (top: ${topCode});${heldLine} `
-    + `fix the cause, then retry them (paid): ${CORPUS_RETRY_COMMAND}`;
+  const atOnce = stopped.filter((f) => !f.record.pages?.length && CORPUS_DETERMINISTIC_FAILURE_CODES.includes(f.record.last_code)).length;
+  const heldLine = atOnce ? ` ${atOnce} of them stopped at once on a refusal that retrying cannot change; retention keeps them and the first sweep after a gbrain upgrade retries each once.` : '';
+  const onPage = stopped.filter((f) => f.record.pages?.length && f.record.count < CORPUS_WINDOW_FAILURE_CAP);
+  const pages = corpusRefusedPages(onPage.map((f) => f.record));
+  const waiting = onPage.length;
+  const pageLine = pages ? ` A page could not take the facts of ${waiting} of them, and the rest of that session waits: ${pages}. Repair the page and run gbrain sync; the next sweep then goes on by itself.` : '';
+  const retry = waiting === stopped.length ? '' : ` Fix the cause, then retry them (paid): ${CORPUS_RETRY_COMMAND}`;
+  return `${stopped.length} captured session file(s) stopped extracting${atOnce + waiting === stopped.length ? '' : ` after ${CORPUS_WINDOW_FAILURE_CAP} failed attempts at one window`} (top: ${topCode});${heldLine}${pageLine}${retry}`;
 }
 
 const CORPUS_RETRY_FIX = {
@@ -432,12 +491,14 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
       if (offHoldProblem) offProblems.push(offHoldProblem);
       const offCompactProblem = explicitOff ? null : await openclawCompactionProblem(details).catch(() => null);
       if (offCompactProblem) offProblems.push(offCompactProblem);
+      const offKeptProblem = explicitOff ? null : await keptTranscriptProblem(engine, fileCfg, details, sourceIds).catch(() => null);
+      if (offKeptProblem) offProblems.push(offKeptProblem);
       const offFailureProblem = explicitOff ? null : await corpusFailureProblem(engine, fileCfg, details).catch(() => null);
       if (offFailureProblem) offProblems.push(offFailureProblem);
       if (explicitOff) details.restart_after_off = WRITEBACK_RESTART_AFTER_OFF;
       return {
         name: MEMORY_WRITEBACK_CHECK_NAME,
-        ...(offFailureProblem && !lingering.length ? { fix: CORPUS_RETRY_FIX } : {}),
+        ...(offFailureProblem?.includes(CORPUS_RETRY_COMMAND) && !lingering.length ? { fix: CORPUS_RETRY_FIX } : {}),
         status: offProblems.length ? 'warn' : 'ok',
         message: offProblems.length
           ? `ambient writeback off: ${offProblems.join('; ')}`
@@ -453,6 +514,8 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
     const sourceIds = () => (cachedSources ??= brainSourceIdSet(engine));
     const corpusProblem = await corpusBacklogProblem(engine, fileCfg, details, sourceIds).catch(() => null);
     if (corpusProblem) problems.push(corpusProblem);
+    const keptProblem = await keptTranscriptProblem(engine, fileCfg, details, sourceIds).catch(() => null);
+    if (keptProblem) problems.push(keptProblem);
     const holdProblem = await corpusSourceHoldProblem(engine, fileCfg, details, sourceIds).catch(() => null);
     if (holdProblem) problems.push(holdProblem);
     const compactProblem = await openclawCompactionProblem(details).catch(() => null);
@@ -600,7 +663,7 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
           why: 'Rewrites the gbrain memory instruction block in each harness config from the current writeback settings.',
           user_message: "gbrain's memory instructions in your agent app's config are missing or out of date. OK if I reinstall them?",
           verify: { argv: ['gbrain', 'doctor', '--only', MEMORY_WRITEBACK_CHECK_NAME, '--json'] } } }
-        : failureProblem ? { fix: CORPUS_RETRY_FIX }
+        : failureProblem?.includes(CORPUS_RETRY_COMMAND) ? { fix: CORPUS_RETRY_FIX }
         : problems.length ? { fix_unavailable_reason: 'operator_judgement' as const } : {}),
     };
   } catch (e) {

@@ -1425,8 +1425,10 @@ describeE2E('serve-http OAuth 2.1 E2E (v0.26.1 + v0.26.2 + v0.26.3)', () => {
         body: `grant_type=client_credentials&client_id=${clientId!}&client_secret=${clientSecret!}&scope=read`,
       });
       const { access_token } = await tokenRes.json() as any;
+      const before = Number((await sql`SELECT COALESCE(max(id), 0)::text AS id FROM mcp_request_log`)[0]!.id);
       await mcpCall(access_token, 'tools/list');
-      await pollLogRows(sql, clientId!, all => all.length > 0);
+      const logged = await pollLogRows(sql, clientId!, all => all.some(r => Number(r.id) > before && r.operation === 'tools/list'));
+      expect(logged.some(r => Number(r.id) > before && r.operation === 'tools/list')).toBe(true);
 
       const oauthRows = await sql`
         SELECT agent_name FROM mcp_request_log

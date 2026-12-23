@@ -8,6 +8,7 @@
  * path end to end (start serve, write after startup, restart with a backlog).
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +22,8 @@ import { MinionQueue } from '../src/core/minions/queue.ts';
 import { runServe, type ServeOptions } from '../src/commands/serve.ts';
 import { _resetStdoutRedirectForTests } from '../src/core/console-prefix.ts';
 import { FACTS_DRAIN_MAX_GAP_MS, FACTS_DRAIN_TICK_MS, startFactsDrainScheduler } from '../src/core/facts/drain-scheduler.ts';
+import { factsJobWillRun, signalFactsJobQueued } from '../src/core/facts/drain-signal.ts';
+import { capabilitiesForEngineKind, type SqlEngineKind } from '../src/core/engine-capabilities.ts';
 import type { FactsDrainRunResult } from '../src/core/facts/drain.ts';
 import { __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
 import type { ChatResult } from '../src/core/ai/gateway.ts';
@@ -156,12 +159,15 @@ describe('stdio serve wiring', () => {
     expect(h.timers.registered).toEqual([]);
   });
 
-  test('factsDrain: false and non-PGLite engines install nothing', async () => {
-    const off = harness({ kind: 'pglite', disconnect: async () => {} } as unknown as BrainEngine, false);
-    await runServe({ kind: 'pglite', disconnect: async () => {} } as unknown as BrainEngine, [], off.opts);
-    _resetStdoutRedirectForTests();
-    expect(off.timers.registered).toEqual([]);
-    off.stdin.emit('end'); await off.exited;
+  test('factsDrain: false and a Postgres engine install nothing', async () => {
+    for (const [kind, drain] of [['pglite', false], ['postgres', { run: async () => fakeResult('serve') }]] as const) {
+      const engine = { kind, disconnect: async () => {} } as unknown as BrainEngine;
+      const h = harness(engine, drain);
+      await runServe(engine, [], h.opts);
+      _resetStdoutRedirectForTests();
+      expect({ kind, timers: h.timers.registered.filter(t => t.ms === FACTS_DRAIN_TICK_MS) }).toEqual({ kind, timers: [] });
+      h.stdin.emit('end'); await h.exited;
+    }
   });
 
   test('#12057: stdio serve honors GBRAIN_SWEEP=0 and installs no facts drain timer', async () => {
@@ -176,6 +182,73 @@ describe('stdio serve wiring', () => {
       expect(await h.exited).toBe(0);
     });
     expect(calls).toBe(0);
+  });
+});
+
+describe('#13122: a job queued in this process is drained soon', () => {
+  const wait = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+  const until = async (done: () => boolean) => { while (!done()) await wait(2); };
+  const start = (over: Partial<Parameters<typeof startFactsDrainScheduler>[1]> = {}, kind: SqlEngineKind = 'pglite') => {
+    const runs: unknown[] = [];
+    const lock = new AsyncLocalStorage<string>();
+    const engine = { kind, capabilities: capabilitiesForEngineKind(kind) } as unknown as BrainEngine;
+    const s = startFactsDrainScheduler(engine, {
+      owner: 'serve', nudgeMs: 5, ...intervalStub(), lastActivityAt: () => Number.MAX_SAFE_INTEGER,
+      run: async () => { runs.push(lock.getStore() ?? null); return fakeResult('serve'); }, ...over,
+    });
+    return { s, runs, lock, signal: () => signalFactsJobQueued(engine), engine };
+  };
+
+  test('a burst of signals starts one run, outside the async context of the sync that queued the jobs', async () => {
+    const { s, runs, lock, signal } = start();
+    lock.run('worktree-lock', () => { signal(); signal(); });
+    await until(() => runs.length > 0);
+    await wait(40);
+    expect(runs).toEqual([null]);
+    signal();
+    await until(() => runs.length > 1);
+    expect(runs).toEqual([null, null]);
+    await s.stop();
+  });
+
+  test('a vetoed nudge waits for the veto to clear', async () => {
+    let syncRunning = true;
+    let vetoed = 0;
+    const { s, runs, signal } = start({ canRun: () => { if (syncRunning) vetoed++; return !syncRunning; } });
+    signal();
+    await until(() => vetoed > 1);
+    expect(runs).toEqual([]);
+    syncRunning = false;
+    await until(() => runs.length > 0);
+    expect(runs).toEqual([null]);
+    await s.stop();
+  });
+
+  test('stop cancels a pending nudge; Postgres and GBRAIN_SWEEP=0 never run one', async () => {
+    const stopped = start();
+    stopped.signal();
+    await stopped.s.stop();
+    stopped.signal();
+    const pg = start({}, 'postgres');
+    const off = start({ env: { GBRAIN_SWEEP: '0' } });
+    pg.signal();
+    off.signal();
+    await wait(60);
+    expect([stopped.runs, pg.runs, off.runs]).toEqual([[], [], []]);
+    expect([factsJobWillRun(stopped.engine), factsJobWillRun(off.engine)]).toEqual([true, false]);
+    await pg.s.stop();
+    await off.s.stop();
+  });
+
+  test('a signal wakes only its own brain, and one from a transaction engine reaches the root engine', async () => {
+    const a = start();
+    const b = start();
+    signalFactsJobQueued(Object.create(a.engine) as BrainEngine);
+    await until(() => a.runs.length > 0);
+    await wait(40);
+    expect([a.runs, b.runs]).toEqual([[null], []]);
+    await a.s.stop();
+    await b.s.stop();
   });
 });
 

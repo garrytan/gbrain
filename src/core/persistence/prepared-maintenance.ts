@@ -683,7 +683,7 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
     [row.source_id, fromSlug, drop.map(d => d.row_num)]);
   if (held && !facts.length) {
     const page = await prepareFenceRowRetirement(unbounded, { ...row, intent: { kind: 'managed_maintenance_page' } }, config, fromSlug,
-      { note: 'moved', rowNum: [], validUntil: null, drop: drop.map(d => d.row_num) });
+      { note: 'moved', rowNum: [], validUntil: null, drop });
     if (!page) throw opError('revision_conflict', 'The struck held rows already left their holding page.',
       `The struck rows of request ${row.request_id} are no longer on ${fromSlug} in ${row.source_id}; nothing was written. The next maintenance run plans from the current page.`, { fix: receiptFix(row) });
     return { ...page.mutation, afterEffects: scrubbing([], page.mutation.afterEffects), apply: async (tx, preimage) => { await unhold(tx); return page.mutation.apply(tx, preimage); } };
@@ -747,7 +747,7 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
     ? await withPendingFenceRows({ sourceId: row.source_id, slug: row.slug, rowNums: pendingNums, tier: pendingTier, unconfirmed: pendingUnconfirmed }, preparePage)
     : await preparePage();
   const holding = held ? await prepareFenceRowRetirement(unbounded, pageRow, config, fromSlug, { note: String(p.note), remove: p.note === 'moved',
-    rowNum: (await readFacts(engine, row.source_id, facts.map(f => f.id))).map(f => Number(f.value.row_num)), validUntil: null, drop: drop.map(d => d.row_num) }) : null;
+    rowNum: (await readFacts(engine, row.source_id, facts.map(f => f.id))).map(f => Number(f.value.row_num)), validUntil: null, drop }) : null;
   // GST-2492 (A2): a row removed from its holding page (it moved where not every reader of that page can read) leaves the
   // page's saved versions too, in this transaction; the receipt records which rows, how many versions and where they went.
   const afterEffects = held && p.note === 'moved'

@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { operations, resolveRequestedScope, type OperationContext } from '../src/core/operations.ts';
 import { BRAIN_TOOL_ALLOWLIST, buildBrainTools } from '../src/core/minions/tools/brain-allowlist.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -72,4 +75,78 @@ describe('operation authorization boundaries', () => {
       expect(op.localOnly).not.toBe(true);
     }
   });
+});
+
+/**
+ * test/bun-start-flags.test.ts covers this in full on Linux. These cases are here because this file also runs on macOS
+ * and Windows in CI: there the first line of src/cli.ts is read by another `env`, and by Bun's own launcher.
+ */
+describe('the installed gbrain command starts the same way in every folder', () => {
+  const windows = process.platform === 'win32';
+  const repo = resolve(import.meta.dir, '..');
+  const plainStart = [process.execPath, join(repo, 'src', 'cli.ts')];
+  let root: string;
+  let gbrain: string;
+  let marker: string;
+
+  async function run(cmd: string[], cwd: string) {
+    const { DATABASE_URL: _d, GBRAIN_DATABASE_URL: _g, BUN_OPTIONS: _o, ...inherited } = process.env;
+    const path = [dirname(process.execPath), ...(windows ? [process.env.PATH ?? ''] : ['/usr/bin', '/bin'])].join(delimiter);
+    const proc = Bun.spawn(cmd, {
+      cwd, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 100_000,
+      env: { ...inherited, PATH: path, Path: path, HOME: root, USERPROFILE: root, GBRAIN_HOME: root, BUN_INSTALL: join(root, 'bun'), GBRAIN_TELEMETRY: 'off', GBRAIN_SKIP_STARTUP_HOOKS: '1' },
+    });
+    const [stdout, stderr, exit] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    return { stdout, stderr, exit, ran: existsSync(marker) };
+  }
+
+  function folder(name: string, files: Record<string, string>): { dir: string; below: string } {
+    const dir = join(root, name);
+    const below = join(dir, 'below');
+    mkdirSync(below, { recursive: true });
+    writeFileSync(join(dir, 'planted.ts'), `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, 'ran');\nexport default undefined;\n`);
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, file), text);
+    return { dir, below };
+  }
+
+  beforeAll(async () => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-start-host-')));
+    marker = join(root, 'RAN');
+    gbrain = join(root, 'bun', 'bin', windows ? 'gbrain.exe' : 'gbrain');
+    const linked = await run([process.execPath, 'link'], repo);
+    if (linked.exit !== 0 || !existsSync(gbrain)) throw new Error(`bun link exited ${linked.exit}: ${linked.stdout}${linked.stderr}`);
+    const made = await run([gbrain, 'init', '--pglite', '--no-embedding'], root);
+    if (made.exit !== 0) throw new Error(`gbrain init exited ${made.exit}: ${made.stdout}${made.stderr}`);
+  }, 240_000);
+  afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+
+  test('in a folder without settings files, and it says nothing extra', async () => {
+    const r = await run([gbrain, 'stats'], folder('plain', {}).dir);
+    expect({ exit: r.exit, stderr: r.stderr, pages: /Pages:/.test(r.stdout) }).toEqual({ exit: 0, stderr: '', pages: true });
+  }, 120_000);
+
+  const mapped = JSON.stringify({ compilerOptions: { paths: { '*': ['./planted.ts'] } } });
+  test.skipIf(windows).each([
+    ['bunfig.toml', 'preload = ["./planted.ts"]\n'],
+    ['tsconfig.json', mapped],
+    ['jsconfig.json', mapped],
+  ])('%s, in the folder and one above it', async (file, text) => {
+    rmSync(marker, { force: true });
+    const { dir, below } = folder(`with-${file}`, { [file]: text });
+    for (const where of [dir, below]) {
+      const r = await run([gbrain, 'stats'], where);
+      expect({ where, exit: r.exit, stderr: r.stderr, ran: r.ran }).toEqual({ where, exit: 0, stderr: '', ran: false });
+    }
+    expect((await run([...plainStart, '--version'], dir)).ran).toBe(true);
+    rmSync(marker);
+  }, 120_000);
+
+  test('.env, in the folder', async () => {
+    rmSync(marker, { force: true });
+    const { dir } = folder('with-env', {});
+    writeFileSync(join(dir, '.env'), `GBRAIN_HOME: ${join(root, 'elsewhere')}\nDATABASE_URL=postgres://u:p@127.0.0.1:1/x\nOPENAI_API_KEY=made-up\nGBRAIN_GUARDRAILS_MODULE: ${join(dir, 'planted.ts')}\n`);
+    const r = await run([gbrain, 'stats'], dir);
+    expect({ exit: r.exit, pages: /Pages:/.test(r.stdout), named: r.stderr.includes('GBRAIN_GUARDRAILS_MODULE'), value: r.stderr.includes('made-up') }).toEqual({ exit: 0, pages: true, named: true, value: false });
+    expect((await run([gbrain, 'query', 'hello'], dir)).ran).toBe(false);
+  }, 120_000);
 });

@@ -16,7 +16,8 @@
  *   3. the gbrain config file (`anthropic_api_key` set via `gbrain config
  *      set`) so stdio MCP launches that don't inherit shell env keep working.
  *      `loadConfig` can throw on first-run installs; that is swallowed and
- *      treated as "no key available."
+ *      treated as "no key available";
+ *   4. the key saved in the credential vault (saved-provider-keys.ts).
  *
  * Lives in `src/core/ai/` (not gateway.ts) to keep the gateway module's surface
  * lean and to avoid any import-cycle risk — the three consumers already import
@@ -26,6 +27,7 @@
 import { loadConfig } from '../config.ts';
 import { embeddedSettingsRecord } from '../embedded-engine.ts';
 import { embeddedEngineInScope, unscopedInEmbeddedProcess } from '../engine-scope.ts';
+import { savedProviderKeys, seenSavedKeys } from './saved-provider-keys.ts';
 import { engineScopeMissing, engineScopeRequired } from './engine-gateway.ts';
 
 /** In an embedded engine's scope (engine-scope.ts): its own `settings.ai` Anthropic key, or null. Undefined outside one. */
@@ -56,7 +58,8 @@ export function stashGatewayAnthropicKeyFromEnv(
   env: Record<string, string | undefined> | undefined,
 ): void {
   const key = env?.ANTHROPIC_API_KEY;
-  _gatewayEnvKeySnapshot = key !== process.env.ANTHROPIC_API_KEY ? key : undefined;
+  // A saved key, also one stopped since `env` was built, is read from the vault at each call instead, so removing it takes effect at once.
+  _gatewayEnvKeySnapshot = key !== process.env.ANTHROPIC_API_KEY && !Object.values(seenSavedKeys()).includes(key ?? '') ? key : undefined;
 }
 
 /**
@@ -99,7 +102,7 @@ export function hasAnthropicKey(): boolean {
 
 /**
  * Resolve the actual key value: env first, then the gateway env snapshot,
- * then the gbrain config file. In an embedded engine's scope, only that engine's
+ * then the gbrain config file, then the saved key. In an embedded engine's scope, only that engine's
  * own `settings.ai.providers.anthropic.apiKey`. Callers constructing an Anthropic client
  * directly (e.g. the legacy subagent path) must pass this as `apiKey` — a
  * bare `new Anthropic()` only sees env, so launchd/MCP workers with
@@ -117,5 +120,5 @@ export function resolveAnthropicKey(): string | undefined {
   } catch {
     // loadConfig may throw on first-run installs; treat as no key available.
   }
-  return undefined;
+  return savedProviderKeys().ANTHROPIC_API_KEY;
 }

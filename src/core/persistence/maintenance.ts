@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, realpathSync, renameSync } from 'node:fs';
+import { constants, cpSync, existsSync, lstatSync, realpathSync, renameSync } from 'node:fs';
 import { flushDirectory } from '../fs-durable.ts';
 import { dirname, join } from 'node:path';
 import { acquireLock, releaseLock, type LockHandle } from '../pglite-lock.ts';
@@ -9,6 +9,7 @@ import type { SqlEngine } from './model.ts';
 import { managedModeFromRows } from './ownership.ts';
 import type { BrainEngine } from '../engine.ts';
 import { DEFAULT_TARGET_URL_ENV, planArgv } from './graduation-errors.ts';
+import { rowSecurityBrainTables } from '../repair/slug-spelling-guards.ts';
 
 // Every facts-family bulk writer now publishes through the coordinator on a
 // managed brain (#5280); status and activation keep reporting the (empty) list.
@@ -88,6 +89,29 @@ async function assertNotStrictSource(engine: Pick<BrainEngine, 'getSourceStrictn
       user_message: `Source ${sourceId} is set to git-canonical, which only a managed brain can serve, so gbrain wrote nothing. Should this brain move to managed writes, or should ${sourceId} stop being git-canonical?` } });
 }
 
+/** The tables whose hidden rows would change what the engine copier copies or protects; a refusal names these first. */
+const MIGRATION_READ_TABLES = ['pages', 'files', 'sources', 'config', 'access_members', 'access_rules'];
+
+/**
+ * The legacy engine copier decides what to copy, and what stays private, from the rows it can read. Row-level security
+ * can hide rows from the running role without an error, so this refuses when it applies to any brain table on either side.
+ */
+export async function assertMigrationSeesEveryRow(engine: Pick<BrainEngine, 'executeRaw'>, migration: EngineMigrationSide): Promise<void> {
+  const all = await rowSecurityBrainTables(engine);
+  if (!all.length) return;
+  const ordered = [...MIGRATION_READ_TABLES.filter(t => all.includes(t)), ...all.filter(t => !MIGRATION_READ_TABLES.includes(t))];
+  const rest = ordered.length - 6;
+  const tables = rest > 0 ? `${ordered.slice(0, 6).join(', ')} and ${rest} other table${rest === 1 ? '' : 's'}` : ordered.join(', ');
+  const [side, setting] = migration.side === 'source'
+    ? ['source brain', "this brain's configured database_url"] : ['target database', 'the --url connection string'];
+  const why = `Row-level security applies to ${tables} in the ${side} for this database role, so rows can be hidden from it and the copy could miss pages, attachments or the settings that keep them private.`;
+  throw opError('writer_coordinator_required',
+    `Engine migration needs a database role that sees every row: row-level security applies to ${tables} in the ${side}. Nothing was copied.`,
+    `Connect as the role that owns every table (with FORCE ROW LEVEL SECURITY off) or a role with BYPASSRLS, by changing ${setting}, then run the same migrate command again.`,
+    { why, reason: 'row_security', docs: ENGINE_MIGRATION_DOCS, fix: { consent: [], actor: 'user', requires_exclusive: false, docs: ENGINE_MIGRATION_DOCS, verify: DOCTOR_VERIFY, why,
+      user_message: `The database login used for the ${side} may not see every row, so gbrain copied nothing. Change ${setting} to use the role that owns the tables or one with BYPASSRLS, then run the migration again.` } });
+}
+
 /** The legacy engine copier cannot transfer permanent IDs, withdrawals, ownership or the belief ledger. */
 export async function assertLegacyEngineMigration(engine: SqlEngine, migration: EngineMigrationSide = { side: 'source', from: 'pglite', to: 'postgres' }): Promise<void> {
   const tables = ['belief_events', 'persistence_requests', 'fact_withdrawals', 'persistence_worktrees'] as const;
@@ -128,19 +152,32 @@ async function assertNoPageHistory(engine: SqlEngine, migration: EngineMigration
     { why, reason: 'page_history', docs: ENGINE_MIGRATION_DOCS, fix: engineMigrationFix(migration, why) });
 }
 
+/** What legacy reinit does to an unmanaged datastore while `run` holds its stable sibling kernel lock, so no client writes in between. */
+export interface HeldUnmanagedPglite { copyTo(copyDir: string): void; moveTo(backupDir: string): void }
+
+export async function withUnmanagedPglite<T>(dataDir: string, run: (held: HeldUnmanagedPglite) => Promise<T>): Promise<T> {
+  assertManagedFilesystemWrite(dataDir);
+  const lock = await acquireLock(dataDir, { timeoutMs: 0 });
+  try {
+    return await run({
+      copyTo: copyDir => cpSync(dataDir, copyDir, { recursive: true, mode: constants.COPYFILE_FICLONE, filter: path => !path.endsWith('.gbrain-lock') }),
+      moveTo: backupDir => {
+        assertManagedFilesystemWrite(dataDir);
+        if (existsSync(backupDir)) throw new Error('PGLite backup already exists; inspect before retrying.');
+        renameSync(dataDir, backupDir);
+        // Metadata moved with the old datastore. Remove only this ticket's marker;
+        // release still targets the original stable sibling native lock.
+        lock.lockDir = join(backupDir, '.gbrain-lock');
+      },
+    });
+  } finally { await releaseLock(lock); }
+}
+
 /** Legacy reinit may rename only after acquiring the stable sibling kernel lock. */
 export async function backupUnmanagedPglite(dataDir: string, backupDir: string): Promise<void> {
   assertManagedFilesystemWrite(dataDir);
   if (!existsSync(dataDir) || existsSync(backupDir)) throw new Error('PGLite backup paths changed; inspect before retrying.');
-  const lock = await acquireLock(dataDir, { timeoutMs: 0 });
-  try {
-    assertManagedFilesystemWrite(dataDir);
-    if (existsSync(backupDir)) throw new Error('PGLite backup already exists; inspect before retrying.');
-    renameSync(dataDir, backupDir);
-    // Metadata moved with the old datastore. Remove only this ticket's marker;
-    // release still targets the original stable sibling native lock.
-    lock.lockDir = join(backupDir, '.gbrain-lock');
-  } finally { await releaseLock(lock); }
+  await withUnmanagedPglite(dataDir, async held => held.moveTo(backupDir));
 }
 
 /**
