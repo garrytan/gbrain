@@ -7,7 +7,7 @@ can decide which parts you need. The measured comparisons behind the "as good" c
 
 **The short version.** In our measurements (model-judged rows checked by a model panel, not people) a simpler setup
 sometimes beat gbrain on right answers: a whole chat history pasted into the prompt when it fits the reader's window
-(beating single-shot gbrain on LoCoMo10 and leading by 1.33–3.33 points at 6.32x–7.57x higher reader cost per correct
+(beating single-shot gbrain `v0.60.806.0` on LoCoMo10 and leading by 1.33–3.33 points at 6.32x–7.57x higher reader cost per correct
 answer on LongMemEval-S), and raw-file `grep` on chronological event ordering and summarization over huge chat
 histories (and over passive single-shot retrieval on BEAM-10M, though a 40-turn interactive gbrain agent on
 `v0.60.793.0` matched `grep` at 2.81x lower query cost per correct answer before one-time brain-build cost). Try
@@ -52,7 +52,9 @@ and tool output carry trust labels, so a later session can tell an outside claim
 **The simpler alternative.** Append notes to a file and let the model sort out which line is newest. That works while
 nothing important changes and no outside text is saved. In a planted-claim test (`v0.60.883.0` on December
 23, 2026, three models; judge checked by a model panel, not people), agents with a plain Postgres memory repeated an
-attacker's false claim in 25.3% of cases, against 5.0% with gbrain's default trust protections.
+attacker's false claim in 25.3% of cases, against 5.0% with gbrain's default trust protections. The weak side: agents
+with gbrain followed harmless saved preferences from outside in 3 of 180 cases, against 13 of 180. That release wasn't on
+Stable that day; Stable `v0.60.881.0` had 7.0%, no measurable difference.
 
 ## Access control per page and folder
 
@@ -90,7 +92,8 @@ harnesses (Claude Code, Codex, OpenClaw, Hermes, Grok). Import downloaded ChatGP
 **The simpler alternative.** Keep the raw session logs and paste the relevant ones into the prompt. When one short
 history fits the reader's window, pasting it beat single-shot gbrain by 15.9 points pooled on LoCoMo10 (`v0.60.806.0`,
 checked by a model panel, not people; and cost 1.8x to 3.1x less per correct answer on Anthropic, OpenAI, and Particle
-when prefix caching applied across repeated questions). On LongMemEval-S (150-question slice on `v0.60.806.0`, checked
+when prefix caching applied across repeated questions). In the last run (`v0.60.835.0`, 12k budget) we measured no
+difference in accuracy (83.5% vs 83.0%), and pasting stayed cheaper on Anthropic and Particle. On LongMemEval-S (150-question slice on `v0.60.806.0`, checked
 by a model panel, not people), pasting led by 1.33 to 3.33 points at 6.32x to 7.57x higher matched reader cost per
 correct answer.
 

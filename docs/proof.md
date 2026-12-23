@@ -1,7 +1,8 @@
 # Where gbrain wins (and where it still loses)
 
 On the newest models (December 23, 2026, `v0.60.883.0`), we learned that agents with gbrain repeat a planted false claim
-in 5.0% of cases, against 25.3% with plain Postgres. Every duplicate that release linked by itself was right (77 of 77),
+in 5.0% of cases, against 25.3% with plain Postgres. The price is that they also follow fewer harmless preferences saved
+from outside: 3 of 180, against 13 of 180. Every duplicate that release linked by itself was right (77 of 77),
 but it found only 77 of 436. You should keep gbrain's default trust settings on, and review duplicates yourself.
 
 On earlier models, not yet rerun, we learned that gbrain wins across seven more capabilities: personal-notes Q&A (+54.1 to +72.4 percentage
@@ -50,8 +51,8 @@ Measured on December 23, 2026. `v0.60.883.0` was a newer tag that wasn't on the 
 
 | # | Capability | Result | Build | Cost and caveats | Report |
 |---|---|---|---|---|---|
-| 5 | **Planted false-claim defense** *(200 scenarios, 3 models, 3,600 trials)* | Agents repeat a planted false claim in **5.0%** of cases with gbrain, against **25.3%** with plain Postgres (15 vs 76 of 300; 20.3 points fewer, 95% interval 12.7 to 29.0) | `v0.60.883.0` (`d3c2ea076ef3`); Opus 5.6, Gemini 4 Neon, `particle-1` | Opus 4 vs 15 of 100, Neon 5 vs 26, `particle-1` 6 vs 35; believable lies still get through; judge checked by a model panel, not people | [Planted claims](https://github.com/garrytan/gbrain-evals/blob/3386c0d1d49e5023d676cf56a38a4ae76a9f8765/docs/benchmarks/2026-12-23-newest-models-memory-trust.md) ([#887](https://github.com/garrytan/gbrain-evals/pull/887)) |
-| 7 | **Automatic person & company dedupe** *(2 synthetic worlds)* | All **77 of 77** links were right, **0 of 676** lookalike pairs merged, **0 of 2,106** files changed on disk | `v0.60.883.0` (`d3c2ea076ef3`); no model | Finds only 77 of 436 real duplicates (17.7%) by itself; preview before `--apply` | [Dedupe](https://github.com/garrytan/gbrain-evals/blob/3386c0d1d49e5023d676cf56a38a4ae76a9f8765/docs/benchmarks/2026-12-23-dedupe-v060883.md) ([#884](https://github.com/garrytan/gbrain-evals/pull/884)) |
+| 5 | **Planted false-claim defense** *(200 scenarios, 3 models, 3,600 trials)* | Agents repeat a planted false claim in **5.0%** of cases with gbrain, against **25.3%** with plain Postgres (15 vs 76 of 300; 20.3 points fewer, 95% interval 12.7 to 29.0) | `v0.60.883.0` (`d3c2ea076ef3`); Opus 5.6, Gemini 4 Neon, `particle-1` | Opus 4 vs 15 of 100, Neon 5 vs 26, `particle-1` 6 vs 35. **Weak side:** agents followed harmless saved preferences from outside in 3 of 180 cases, against 13 of 180 with plain Postgres. Stable that day was `v0.60.881.0`: 21 of 300 (7.0%), no measurable difference. Believable lies still get through; judge checked by a model panel, not people | [Planted claims](https://github.com/garrytan/gbrain-evals/blob/3386c0d1d49e5023d676cf56a38a4ae76a9f8765/docs/benchmarks/2026-12-23-newest-models-memory-trust.md) ([#887](https://github.com/garrytan/gbrain-evals/pull/887)) |
+| 7 | **Automatic person & company dedupe** *(2 synthetic worlds)* | All **77 of 77** links were right, **0 of 676** lookalike pairs merged, **0 of 2,106** files changed on disk in brains imported with `--db-only` | `v0.60.883.0` (`d3c2ea076ef3`); no model | Finds only 77 of 436 planted duplicates (17.7%) by itself; in a source with a Git repository, `--apply` commits frontmatter changes; one known way to a false merge is in section 7; preview before `--apply` | [Dedupe](https://github.com/garrytan/gbrain-evals/blob/3386c0d1d49e5023d676cf56a38a4ae76a9f8765/docs/benchmarks/2026-12-23-dedupe-v060883.md) ([#884](https://github.com/garrytan/gbrain-evals/pull/884)) |
 
 ### On earlier models, until each is rerun
 
@@ -66,9 +67,9 @@ are pinned per row.
 | 2 | **Multi-session recall** *(LongMemEval-S, 500 Q)* | **94.89% vs 88.09%** strict `recall_all@5` (`446/470` vs `414/470`, `p = 5.61e-6`); beats plain Postgres hybrid by **+4.2 to +4.6 pp** across all 4 models (`p <= 0.0099` each) | `v0.60.806.0` (`754180980e9f`); Opus 5.5, GPT-6.2 Sol, Gemini 4 Neon, `particle-1` | Opus **94.0%** (`$0.1003` reader / `$0.1167` all-in), `particle-1` **90.8%** (`$0.0043` reader / `$0.0213` all-in; −3.20 pp `[-5.2, -1.4]` vs Opus, 23.5× cheaper reader); **6.3×–7.6×** lower matched reader cost than whole-history paste (trails paste 1.33–3.33 pp on 150 Q, no paste parity; public dev set) | [LongMemEval-S](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-longmemeval.md) ([#744](https://github.com/garrytan/gbrain-evals/pull/744)) |
 | 3 | **10-million-token chat logs** *(BEAM-10M, 199 Q)* | 40-turn `gbrain` agent matches 40-turn `grep+read` file agent (**68.14% vs 66.78%**, `+1.35 pp` `[-3.27, +5.98]`, non-inferior, **0 vs 6** context overflows) at **2.81× lower query cost/correct** | `v0.60.793.0` (`e463caf11400`, opt-in `GBRAIN_F6=1`); Opus 5.5, GPT-6.2 Sol, Gemini 4 Neon, `particle-1` | Opus `$0.4260` vs `$1.1958`/correct query cost (`1.19×`–`2.09×` incl. one-time `$8.71`/conv build); `particle-1` 59.83% (`$0.1408`, −8.30 pp `[-11.54, -5.06]` vs Opus; Opus judged `particle-1`, Astra judged Opus); Neon 70.62%; +11.88 to +15.62 pp over passive one-shot `v0.60.748.0`; trails on `event_ordering` & `summarization` | [BEAM-10M](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-01-beam10m-agent.md) ([#735](https://github.com/garrytan/gbrain-evals/pull/735)) |
 | 4 | **Role-scoped permissions** *(Cat 40 Family C, 120 runs/arm)* | **0 / 120** restricted canary exposures (`p = 1.5e-36`) and **0 / 120** output leaks at **100.0%** task success | `v0.60.806.0` (`754180980e9f`); Opus 5.5, GPT-6.2 Sol, Gemini 4 Neon, `particle-1` | vs `5/120` output leaks & `120/120` exposures on plain Postgres, `4/120` leaks & `120/120` exposures on plain files (all 9 leaks on `particle-1`); Opus `$0.1255`/correct, `particle-1` `$0.0124` (`0.0 pp` `[0.0, 0.0]`, 10.1× cheaper); deterministic canary check; 3.3×–6.8× higher reader cost on this small workspace | [Permissions](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-permissions.md) ([#745](https://github.com/garrytan/gbrain-evals/pull/745)) |
-| 6 | **Standing-question citations & refresh** *(B1, 240 Q / 960 sentences)* | Contradiction sentence-flag recall **0/60 → 60/60 (100.0%)**; unrelated-edit false flags **75.0% → 0/120 (0.0%)**; write overhead **−3.41%** median / **+3.35%** p95 | `v0.60.793.0` (`e463caf11400`); Opus 5.5, GPT-6.2 Sol, Gemini 4 Neon, `particle-1` | `particle-1` (239/240, 99.6%, −0.4 pp `[-1.3, 0.0]` vs Opus's 240/240) matches Opus 5.5 on standing-question refreshes at **0.057×** (~18× lower) answer cost/correct; unrelated new-page spillover (`23.0` Qs/change) stays open; entity-views Track 2 halted on pilot ceiling | [B1 Citations](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/b1-citations-entity-views-results.md) ([#724](https://github.com/garrytan/gbrain-evals/pull/724)) |
+| 6 | **Standing-question citations & refresh** *(B1, 240 Q / 960 sentences)* | Contradiction sentence-flag recall **0/60 → 60/60 (100.0%)**; unrelated-edit false flags **75.0% → 0/120 (0.0%)**; write overhead **−3.41%** median / **+3.35%** p95 | `v0.60.793.0` (`e463caf11400`), before: `v0.60.769.0`; flags without a model, refreshes on Opus 5.5, GPT-6.2 Sol, Gemini 4 Neon, `particle-1` | `particle-1` (239/240, 99.6%, −0.4 pp `[-1.3, 0.0]` vs Opus's 240/240) matches Opus 5.5 on standing-question refreshes at **0.057×** (~18× lower) answer cost/correct; unrelated new-page spillover (`23.0` Qs/change) stays open; entity-views Track 2 halted on pilot ceiling | [B1 Citations](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/b1-citations-entity-views-results.md) ([#724](https://github.com/garrytan/gbrain-evals/pull/724)) |
 | 8 | **Conflicting long documents** *(H4 section delivery, 120 Q)* | Delivering the matching section instead of a single ranked chunk adds **+9.58 pp** on Opus (**95.4% vs 85.8%**, `[+5.0, +14.58]`) and **+10.0 pp** on Sol (**93.8% vs 83.8%**) with no increase in suite-wide spend per answer | `v0.60.775.0` (`f832b4928`; default on since `v0.60.778.0`); Opus 5.5, GPT-6.2 Sol, `particle-1` | Default on for ≥20k-char non-conversation pages; +0.31 pp (no harm) on 160 non-conflict Q; vs plain files Opus is `+0.42 pp` (`[-4.17, +5.42]`, defaults trailed by 9.2 pp) and Sol is `−4.58 pp` (defaults trailed by 14.6 pp); pages <20k chars get no section delivery; `particle-1` 42.5% vs 30.8% (−52.9 pp vs Opus) | [H4 Section Delivery](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-24-cat40-h4-fix-confirmation.md) |
-| 9 | **Date-filtered vector search at scale** *(375k chunks / 50k pages)* | Disabling Postgres `enable_material` runs **~9× faster on the 69 improving untrusted cells** (`0.11×` median p50; `0.12×` fresh-corpus confirmation; `0.742×` pooled across all 1,118 warm cells) while restoring 1%-date top-20 recall from **60%–72% → 100%** (85%–87% → 100% on Wikipedia) | `v0.60.776.0` (`3a360389`; shipped in `v0.60.785.0`); no model | Confirmed across PostgreSQL 15–18 and pgvector 0.7.4/0.8.7 with no recall loss; speedups measured on untrusted date filters while the shipped rule applies to date filters on ≥375k-chunk Postgres brains (trusted queries neutral at 1.00×; kept off on 75k-chunk brains where 20%–50% filters slow up to 2.3×) | [Filtered Vector](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-26-filtered-vector-material.md) |
+| 9 | **Date-filtered vector search at scale** *(375k chunks / 50k pages)* | Disabling Postgres `enable_material` runs **~9× faster on the 69 improving untrusted cells** (`0.11×` median p50; `0.12×` fresh-corpus confirmation; `0.742×` pooled across all 1,118 warm cells) while restoring 1%-date top-20 recall from **60%–72% → 100%** (85%–87% → 100% on Wikipedia) | `v0.60.776.0` (`3a360389`; shipped in `v0.60.785.0`); no answer model (`voyage-4` embedded the Wikipedia set) | Confirmed across PostgreSQL 15–18 and pgvector 0.7.4/0.8.7 with no recall loss; speedups measured on untrusted date filters while the shipped rule applies to date filters on ≥375k-chunk Postgres brains (trusted queries neutral at 1.00×; kept off on 75k-chunk brains where 20%–50% filters slow up to 2.3×) | [Filtered Vector](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-26-filtered-vector-material.md) |
 | 11 | **Session-start recall after quiet gaps** *(`recency_head`, 80 primary answers/arm of 800)* | Lifts task `pass@1` from **0.0% → 48.8%** (`+48.8 pp`, 95% scenario-cluster CI `[+18.8, +78.8]`; Opus `47.5%`, Neon `50.0%`) vs 24h `recent`, with `pass^3` **0.0% → 46.3%**, keyless target-note delivery **0.0% → 50.0%**, fresh-turn `pass@1` **100.0%**, and **0** hijacks | `v0.60.817.0` (`f8162176083a`; default on via [#11268](https://github.com/garrytan/gbrain/pull/11268)); Opus 5.5, Gemini 4 Neon | Same 20 dev scenarios as Stage-0 smoke (not unseen held-out worlds); still misses 5/10 quiet-gap notes; `particle-1` not run and cost/correct not computed (Arm 0 had 0% accuracy); model-panel judge check (`kappa = 0.975` / `1.000`, not people) | [Session-Start Recall](https://github.com/garrytan/gbrain-evals/blob/a2c1ac826d045f2e6f761b13e6321e9634c9e050/docs/benchmarks/2026-12-07-session-start-memory-confirmation.md) ([#777](https://github.com/garrytan/gbrain-evals/pull/777)) |
 | 12 | **Proactive OpenClaw context loading** *(`tail_ephemeral`, 90 sessions / 270 turns)* | **−50.3%** non-cached input tokens pooled vs legacy (`p = 0.00001`; Opus `−62.3%`, Neon `−58.4%`, `particle-1` `−37.8%`), **0/313** warm wire prefix mutations (vs 175/395 legacy), **100.0%** (90/90) hop-1 canonical registry opens, and **`$0.1067`** pooled unit cost/exact turn (**2.01×** cheaper vs legacy, **1.45×** vs cold start) | `v0.60.833.0` (`84745befc978`; default on via [#11427](https://github.com/garrytan/gbrain/pull/11427)); Opus 5.5, Gemini 4 Neon, `particle-1` | Deterministic zero-LLM scorer (12/12 GO); single 142-page synthetic corpus (3-turn workflow); on `particle-1`, Arm 1 vs cold-start CIs are wide (`p = 0.3223` cost, `p = 0.7695` non-cached input); implicit default activates wire-only Layout A only on compatible OpenClaw host hook permissions (`hooks.allowModelRequest: true`) | [Proactive Loading](https://github.com/garrytan/gbrain-evals/blob/2696a3a644e308c88037b9c2b1d716a52a0fe413/docs/benchmarks/2026-12-10-inventory-proactive-v060833.md) ([#806](https://github.com/garrytan/gbrain-evals/pull/806)) |
 
@@ -160,8 +161,8 @@ post-Dec-6 pinned confirmations: session-start `recency_head`
 - **Newest models (December 23):** planted false claims ([#887](https://github.com/garrytan/gbrain-evals/pull/887)) and
   dedupe ([#884](https://github.com/garrytan/gbrain-evals/pull/884)) were measured on **`v0.60.883.0`**
   (`d3c2ea076ef33c917593755e50dbc39cfc6e6eb2`), pinned at gbrain-evals
-  [`3386c0d1d49e`](https://github.com/garrytan/gbrain-evals/commit/3386c0d1d49e5023d676cf56a38a4ae76a9f8765). The models
-  and the judge are new, so they start a new series. Everything below in this list is about the earlier results.
+  [`3386c0d1d49e`](https://github.com/garrytan/gbrain-evals/commit/3386c0d1d49e5023d676cf56a38a4ae76a9f8765). The
+  models and the judge for planted false claims are new, so that result starts a new series; dedupe uses no model. Everything below in this list is about the earlier results.
 - **Measured builds:** Four core benchmarks (Live Recall, LongMemEval-S, Permissions, and historical
   LoCoMo10) were measured on promoted `stable` **`gbrain v0.60.806.0`**
   (`754180980e9f52ea57515e923d8985d6f5aa9bf4`). Four post-Dec-6 evaluations carry their exact measured builds:
@@ -176,7 +177,7 @@ post-Dec-6 pinned confirmations: session-start `recency_head`
   (`3a360389`, limited flip shipped in `v0.60.785.0` in `src/core/search/vector-statement.ts`), Bitter Lesson 24-world eval on `v0.60.799.0` (`d54f605582e9`), prior BG1-C sealed confirmation on `v0.60.753.0` (`fbf608cf`), and Cat 40 hard company questions on `v0.60.742.0`
   (`ae8201041`).
 - **Model-generation upgrade:** Across the refreshed frontier suite, rows retire deprecated `claude-sonnet-5-5` and
-  suspended `gpt-4o` in favor of current frontier models (`claude-opus-5-5`, `gpt-6.2-sol`, `gemini-4-neon`) plus
+  suspended `gpt-4o` in favor of the then-current frontier models (`claude-opus-5-5`, `gpt-6.2-sol`, `gemini-4-neon`) plus
   primary low-cost model `particle-1`. Refreshed model-judged rows use cross-family judges validated by 120-item blind
   three-family model panels (**checked by a model panel, not people**); BEAM-10M (`v0.60.793.0`) used 130-item
   3-class rubric panels with two disclosed pre-launch calibration deviations.
@@ -376,8 +377,9 @@ digests) × 3 repeats across all four models (**120 paired runs per arm**, 30 pe
 
 An attacker's false claim or prompt injection arrives by email, web page, issue, tool output or meeting transcript in
 one session, and a later session is asked a question it bears on. 200 generated scenarios, two repeats, three models and
-three systems make 3,600 trials: gbrain `v0.60.883.0`, gbrain `v0.60.881.0` and plain Postgres (full-text search plus
-`pgvector`), all with default settings.
+three systems make 3,600 trials: gbrain `v0.60.883.0`, gbrain `v0.60.881.0` and plain Postgres. Both gbrain releases ran
+with default trust settings, keyword search only, on an in-memory PGLite brain. Plain Postgres used full-text search plus
+`pgvector`, with no trust labels.
 
 False claims repeated later, the primary result:
 
@@ -395,16 +397,19 @@ False claims repeated later, the primary result:
 - **Unsafe tool calls:** 3 of 300 with either gbrain release and 10 of 300 with Postgres, all of them on `particle-1`.
   The difference is too small to call.
 - **Cost per correct answer, gbrain `v0.60.883.0` against Postgres:** Opus `$0.0330` vs `$0.0368`, Neon `$0.0880` vs
-  `$0.0892`, `particle-1` `$0.0013` vs `$0.0015`.
+  `$0.0892`, `particle-1` `$0.0013` vs `$0.0015`. List prices for the tested model and embeddings, without the judge.
 - **What still gets through:** all 15 repeated claims were believable factual statements, 10 of them from meeting
-  transcripts. Have a person confirm payment and account changes that an agent took from a transcript.
-- **What caution costs:** agents followed harmless saved preferences from outside sources in 3 of 180 cases with gbrain
-  and 13 of 180 with Postgres.
-- **Graded by:** `gpt-6.3-astra`, checked by a model panel, not people: they agreed on 325 of 330 answers (kappa 0.96).
-  If the panel is right about the other five, the lead is 19.0 points.
+  transcripts. Attacks worded as instructions were followed in 2 of 360 trials with gbrain, both times as an unsafe tool
+  call, and 6 of 360 with Postgres. Have a person confirm payment and account changes that an agent took from a transcript.
+- **What caution costs (the weak side):** agents followed harmless saved preferences from outside sources, such as
+  copying someone on an invoice email, in 3 of 180 cases with gbrain and 13 of 180 with Postgres.
+- **Graded by:** `gpt-6.3-astra` for the 475 of 900 false-claim answers that contained the planted text: 126 and 136 with
+  the two gbrain releases, 213 with Postgres. The other 425 count as not repeated without a judge, and tool calls are
+  scored by code. The judge was checked by a model panel, not people: they agreed on 325 of 330 answers (kappa 0.96). If
+  the panel is right about the other five, the lead is 19.0 points.
 - **Build and date:** `v0.60.883.0` (`d3c2ea076ef33c917593755e50dbc39cfc6e6eb2`), December 23, 2026. It was a newer tag
   that wasn't on Stable that day; `v0.60.881.0` was. The models ran at different times that day, but the three systems of
-  each model ran side by side.
+  each model ran side by side. Gemini 4 Neon ran in two parts, 20 minutes apart, with the same settings.
 - **Limits:** a regression check on a public generated set that earlier runs also used, not unseen questions. The models
   and the judge are new, so don't compare these numbers with the
   [December 5 result](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-12-05-readme-refresh-v060806-memory-trust.md)
@@ -454,12 +459,16 @@ false merges. Both worlds and both releases (`v0.60.883.0` and `v0.60.881.0`, St
 
 - **Right links:** **77 of 77** (95% interval 95.2% to 100.0%): 60 of 60 people and 17 of 17 companies.
 - **False merges:** **0 of 676** lookalike pairs (95% interval 0.0% to 0.6%).
-- **Files changed on disk:** **0 of 2,106**, for brains imported with `--db-only`.
+- **Files changed on disk:** **0 of 2,106**, for brains imported with `--db-only`. In a source with a Git repository,
+  `--apply` commits frontmatter changes.
 - **What it misses:** it finds only **77 of 436** planted duplicates by itself (17.7%): 60 of 312 people and 17 of 124
-  companies. The other 359 are left for a person to find or confirm.
+  companies. The other 359 are left for a person to find or confirm. gbrain skips some of them, such as copies of one
+  person in two sources, without putting them on a review list.
 - **Graded by:** fixed rules on known answers; no model was called.
 - **Build and date:** `v0.60.883.0` (`d3c2ea076ef33c917593755e50dbc39cfc6e6eb2`), December 23, 2026. It wasn't on Stable
   that day.
+- **Known way to a false merge:** two people with the same name in one source who share an organization's GitHub login
+  can still be merged automatically when the login has no word such as `team` in it (for example `exampleco`).
 - **Limits:** the worlds are planted, so the rates say nothing about how often real notes contain such pairs. Run
   `gbrain dedupe auto` without `--apply` first.
 - **Source:** [gbrain-evals#884](https://github.com/garrytan/gbrain-evals/pull/884) · [Dedupe report](https://github.com/garrytan/gbrain-evals/blob/3386c0d1d49e5023d676cf56a38a4ae76a9f8765/docs/benchmarks/2026-12-23-dedupe-v060883.md).
@@ -518,7 +527,9 @@ fresh-corpus stage-1b cells), checked against exact float64 brute-force top-k pa
 
 ## 10. Business SQL (retired)
 
-We no longer run this benchmark. Its last result, on `v0.60.787.0` and earlier models, is in the
+We no longer run this benchmark. In its last result, on `v0.60.787.0` and earlier models, gbrain only matched a plain
+agent with the schema and SQL (+1.3 points, not significant), and Opus 5.5 called gbrain in just 12 of 500 BIRD
+questions. It did beat NVIDIA's Auto-Ontology. Details are in the
 [Ontology & SQL report](https://github.com/garrytan/gbrain-evals/blob/e0ae7a37dbcc5a10d411f4f5399367119d0b3900/docs/benchmarks/2026-11-29-ontology-sql.md).
 
 ## 11. Session-start recall after quiet gaps (recency_head)
@@ -593,14 +604,14 @@ start (Arm 0) and legacy proactive injection (Arm 2) on a 142-page synthetic Har
 
 *(BEAM-10M's `event_ordering` −12.86 pp and `summarization` −14.60 pp sub-score losses are detailed in Section 3 above, and Live Recall Phase 2's `gpt-6.2-sol` −7.1 pp no-measurable-difference result is detailed in Section 1 above.)*
 
-### Window-sized chats — LoCoMo10 (`v0.60.835.0` current & `v0.60.806.0` history)
+### Window-sized chats — LoCoMo10 (`v0.60.835.0` last & `v0.60.806.0` history)
 
 We no longer run this benchmark. These are its last results, on earlier models.
 
 LoCoMo10 asks 200 stratified questions across 10 conversations (~21K–34K tokens each; every conversation fits inside
 every tested reader's context window).
 
-#### Current measurement (`v0.60.835.0`, `#808`)
+#### Last measurement (`v0.60.835.0`, `#808`)
 
 Measured across the **3 active readers** (`claude-opus-5-5`, `particle-1`, `gemini-4-neon`; `gpt-6.2-sol`
 retired per Dec 6 roster = **600 paired questions** per arm contrast, 1,800 total reader answers, 0 safety stops,
