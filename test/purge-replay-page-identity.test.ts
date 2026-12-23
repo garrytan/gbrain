@@ -269,6 +269,23 @@ describe('replayed purges (pglite restore)', () => {
     ]);
   }, 300_000);
 
+  test('a new brain at the place of the original never says that there was no purge', async () => {
+    let state: unknown;
+    await withFileBeliefBrain(SOURCE, async fb => {
+      await fb.open(async b => { await b.put('notes/kept', NOTES); });
+      const archive = join(fb.home, 'a.gbrain-backup'), home = join(fb.home, '.gbrain'), database = join(home, 'brain.pglite');
+      await createPgliteBackup({ root: fb.home, output: archive });
+      for (const name of [PURGE_MIRROR_FILE, PURGE_LAST_FILE, 'config.json']) rmSync(join(home, name), { force: true });
+      rmSync(database, { recursive: true, force: true });
+      const fresh = new PGLiteEngine();
+      await fresh.connect({ engine: 'pglite', database_path: database });
+      try { await fresh.initSchema(); } finally { await fresh.disconnect(); }
+      const { purge_replay: replay } = await restorePgliteBackup({ archive, into: join(fb.home, 'restored') });
+      state = { state: replay.state, record: replay.record?.state, original: replay.original };
+    }, { enable: true });
+    expect(state).toEqual({ state: 'unavailable', record: 'missing', original: 'other' });
+  }, 300_000);
+
   test('an earlier version reads the mark of a withdrawn purge as an ordinary line of that purge', async () => {
     let kinds: string[] = [];
     await withFileBeliefBrain(SOURCE, fb => fb.open(async b => {

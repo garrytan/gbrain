@@ -910,7 +910,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
   /** A purge is or may be missing, and nothing says in which source what it removed is back. */
   const unknown = short && hasConfig;
   const said = { ...(record ? { record: { ...record, ...(unknown ? { closed: true as const } : {}) } } : {}), ...(typeof input.live === 'string' ? { original: input.live } : missing ? { original: 'other' as const } : {}), ...(confirmed ? { record_confirmed: true as const } : {}), ...(input.record?.state === 'read' && !live && (!short || later) ? { as_of: input.record.as_of ?? input.record.lines.at(-1)?.recorded_at ?? input.archivedAt } : {}) };
-  const lines = original ? [...input.lines ?? [], ...original] : input.lines ?? (short && !(check.unmarked && input.record?.state === 'missing') || confirmed ? [] : null);
+  const lines = original && (original.length || !missing) ? [...input.lines ?? [], ...original] : input.lines ?? (short && !(check.unmarked && input.record?.state === 'missing') || confirmed ? [] : null);
   const worst = (states: ReadonlyArray<PurgeReplayState | null>) => states.reduce<PurgeReplayState>((a, b) => b && RANK[b] > RANK[a] ? b : a, short ? 'incomplete' : 'none');
   let resumedState: PurgeReplayState | null = null;
   let text: Pick<PurgeReplayResult, 'text_elsewhere' | 'places'> = {};
