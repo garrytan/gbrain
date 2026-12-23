@@ -1074,6 +1074,7 @@ test/purge-rederive-concept-hold-9653.test.ts
 test/purge-repeated-after-restore.test.ts
 test/purge-replay-identity-and-record.test.ts
 test/purge-replay-proof.test.ts
+test/purge-replay-used-brain.test.ts
 test/purge-root-metafile-7613.test.ts
 test/purge-scrub-followups-9068.test.ts
 test/purge-slug-stores-9146.test.ts

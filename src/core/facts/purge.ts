@@ -65,7 +65,7 @@ import { sweepPeopleStores } from '../people/purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamRows, derivedStreamSlugs, redactCarryingFields, redactPurgedKeys, registerLiveCarriers, registerVersionCarriers, sourceHasBeliefEvents,
   type LedgerPurgeReport } from '../belief/purge.ts';
-import { deletePurgedMirroredTimelineEntries, hasQueuedPurgeWork, listMirroredEntryRecords, makePurgeWorkDue, listPurgeMirroredTimelineEntries, listRecordedPurges, lockTimelineForPurge, readPageIdBySlug, refreshPurgedTimelinePageSearchVectors, type PurgeMirroredTimelineEntry } from '../engine-sql/facts-purge.ts';
+import { deletePurgedMirroredTimelineEntries, hasQueuedPurgeWork, listMirroredEntryRecords, makePurgeWorkDue, listPurgeMirroredTimelineEntries, listRecordedPurges, lockTimelineForPurge, readCreatedTimes, readPageIdBySlug, refreshPurgedTimelinePageSearchVectors, type PurgeMirroredTimelineEntry } from '../engine-sql/facts-purge.ts';
 import { withTrustKeep } from '../persistence/context.ts';
 
 export const PURGE_OPERATION = 'purge_fact';
@@ -649,10 +649,11 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
     await lockCounters(tx, ['brain', principalKey(principal), ...redactionCounterKeys([...committedPlan.requests, ...committedPlan.held])]);
     const authority = await submissionAuthority({ ...ctx, engine: tx }, PURGE_OPERATION, p.sourceId, source.incarnation, slug);
     const admitted = await admitWriteInTransaction(tx, { principal, operation: PURGE_OPERATION, sourceId: p.sourceId, sourceIncarnation: source.incarnation,
-      slug, requestId: p.requestId, callerIntent, intent: { ...callerIntent, ...confirmed, fact_hash: current.fact_hash }, authority, terminalReservation: PURGE_TERMINAL_RESERVATION + 24 * (committedPlan.factIds.length + committedPlan.takes.length) });
+      slug, requestId: p.requestId, callerIntent, intent: { ...callerIntent, ...confirmed, fact_hash: current.fact_hash }, authority, terminalReservation: PURGE_TERMINAL_RESERVATION + 80 * (committedPlan.factIds.length + committedPlan.takes.length) });
     if (isTerminal(admitted)) { earlier = true; return admitted; }
     return withCoordinatedWrite(tx, [p.sourceId], async () => {
-      const plan = committedPlan;
+      const plan = committedPlan, takeIds = plan.takes.map(t => t.id), subjectPage = await readPageIdBySlug(tx.executeRaw.bind(tx), p.sourceId, plan.subject);
+      const named = { fact_ids: plan.factIds, take_ids: takeIds, created: await readCreatedTimes(tx.executeRaw.bind(tx), { facts: plan.factIds, takes: takeIds, pages: subjectPage === null ? [] : [subjectPage] }) };
       await assertNoPendingPublication(tx, p.sourceId, plan.pages, admitted.id);
       const effectReasons = await redactGitEffectReasons(tx, p.sourceId, current.fact);
       const reasonTombstones = await recordReasonTombstones(tx, { sourceId: p.sourceId, claim: current.fact, rawId: p.rawId, plan: trailers });
@@ -756,12 +757,11 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
           appendDerivedHidden(tx, { sourceId: p.sourceId, request: admitted.id, publicationId: admitted.id, op: PURGE_OPERATION,
             targets: derivedTargets, truncated: walk === 'truncated' }), current.id, p.sourceId), null) : null;
       counts.belief_events = ledger ? ledger.purged_events + ledger.redacted_fields.length : 0;
-      const subjectPage = await readPageIdBySlug(tx.executeRaw.bind(tx), p.sourceId, plan.subject);
       appendPurgeIntent({ request: admitted.id, request_id: p.requestId, source_id: p.sourceId, source_incarnation: source.incarnation, scope: 'fact',
-        purge_epoch: epoch, facts: [{ fact_hash: current.fact_hash, visibility: current.visibility, subject: plan.subject, ...(subjectPage === null ? {} : { page_id: subjectPage }) }], takes: [], lifetimes: [], fact_ids: plan.factIds, take_ids: plan.takes.map(t => t.id) }, undefined, await listRecordedPurges(tx.executeRaw.bind(tx)));
+        purge_epoch: epoch, facts: [{ fact_hash: current.fact_hash, visibility: current.visibility, subject: plan.subject, ...(subjectPage === null ? {} : { page_id: subjectPage }) }], takes: [], lifetimes: [], ...named }, undefined, await listRecordedPurges(tx.executeRaw.bind(tx)));
       await openPurgeCheck(tx, admitted.id);
       await recordPurgedFacts(tx, p.sourceId, plan.factIds);
-      return completeWrite(tx, admitted, 'committed', { purge: { fact_id: p.id, fact_ids: plan.factIds, take_ids: plan.takes.map(t => t.id), ...(subjectPage === null ? {} : { page_id: subjectPage }), hash8: token, fact_hash: current.fact_hash, subject: plan.subject,
+      return completeWrite(tx, admitted, 'committed', { purge: { fact_id: p.id, ...named, ...(subjectPage === null ? {} : { page_id: subjectPage }), hash8: token, fact_hash: current.fact_hash, subject: plan.subject,
         visibility: current.visibility, removed: counts, derived: { ...derivedHidden, truncated: plan.derived.truncated }, pages: rewritten.length,
         ...(ledger ? { ledger: { purged_events: ledger.purged_events, redacted_fields: ledger.redacted_fields.length, live_carriers: ledger.live_carriers.length, version_carriers: ledger.version_carriers?.length ?? 0, derived_hidden: ledger.derived_hidden, derived_walk: ledger.derived_walk } } : {}) },
         persistence: { mode: 'database' } });

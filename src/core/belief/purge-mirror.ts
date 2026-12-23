@@ -31,7 +31,7 @@ import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, pageLifetime
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
 import { repointLegacyPhantomDerivationInputs } from '../engine-sql/phantom-residue.ts';
-import { declareWriteSource, deletePurgedMirroredTimelineEntries, holdsPurge, listPurgeMirroredTimelineEntries, listSameStatements, listSameTakes, readLivePageStorage, readPageIdBySlug, readPageName, readTakenFactIds, readWithheldLeft,
+import { CREATED_SQL, type CreatedTimes, declareWriteSource, deletePurgedMirroredTimelineEntries, holdsPurge, listPurgeMirroredTimelineEntries, listSameStatements, listSameTakes, readLivePageStorage, readPageIdBySlug, readPageName, readTakenFactIds, readWithheldLeft,
   refreshPurgedTimelinePageSearchVectors, type SameStatement, type SameTake } from '../engine-sql/facts-purge.ts';
 import { readConfigWithPrefix } from '../engine-sql/config.ts';
 import { listFactsWithoutPage, listPagesById, listPagesOfFacts } from '../engine-sql/closed-sources.ts';
@@ -96,6 +96,13 @@ export const replayState = (records: readonly ReplayRecord[]): PurgeReplayState 
   records.reduce<PurgeReplayState>((worst, r) => RANK[r.outcome] > RANK[worst] ? r.outcome : worst, 'none');
 
 /**
+ * `existed_by`: for a purge recorded by a version that did not note when a row was made, when the purged row was there at the latest. A replay
+ * by hand (`allTimes`) may reach a brain that was used since the backup: there it is the earlier one of the purge's and the backup's time, and
+ * null, which proves no row, when the backup's may only be the guess of the command purge-gate.ts prints for a record file.
+ */
+type ReplayedIntent = PurgeMirrorIntent & { existed_by: string | null };
+
+/**
  * One replayed purge inside the restore transaction. No other process can reach the restored database, so it takes no page keys.
  * `ledger` is false for an archive older than the ledger (schema before v249): tombstones and row removal replay, the ledger passes do not.
  * Rows derived from the purged ones are hidden again and, with a ledger, get their `derived.hidden`; a walk that cannot run
@@ -103,13 +110,13 @@ export const replayState = (records: readonly ReplayRecord[]): PurgeReplayState 
  */
 /**
  * The restored page a page-scope intent names: the one with a recorded lifetime (with a ledger), or with a recorded content
- * hash under the recorded page id, or under the name in a record without that id, and is older than the purge. `similar`: pages that share only the name or only the text.
+ * hash under the recorded page id, or under the name in a record without that id, and made when the purged one was. `similar`: pages that share only the name or only the text.
  */
-async function replayedPage(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boolean): Promise<{ page: { id: number; slug: string; source_path: string | null } | null; similar: Array<{ id: number; slug: string }> }> {
-  const rows = await tx.executeRaw<{ id: number; slug: string; source_path: string | null; proven: boolean }>(`SELECT * FROM (SELECT p.id, p.slug, p.source_path, (COALESCE(p.content_hash = ANY($2::text[]), false) AND p.created_at <= $6::timestamptz AND (p.id = $5::int OR $5::int IS NULL AND p.slug = $4)
+async function replayedPage(tx: BrainEngine, intent: ReplayedIntent, ledger: boolean): Promise<{ page: { id: number; slug: string; source_path: string | null } | null; similar: Array<{ id: number; slug: string }> }> {
+  const rows = await tx.executeRaw<{ id: number; slug: string; source_path: string | null; proven: boolean }>(`SELECT * FROM (SELECT p.id, p.slug, p.source_path, (COALESCE(p.content_hash = ANY($2::text[]), false) AND CASE WHEN $7::text IS NULL THEN COALESCE(p.created_at <= $6::timestamptz, false) ELSE ${CREATED_SQL.p} = $7 END AND (p.id = $5::int OR $5::int IS NULL AND p.slug = $4)
       ${ledger ? 'OR p.id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($3::uuid[]))' : 'OR $3::uuid[] IS NULL'}) AS proven
-    FROM pages p WHERE p.source_id = $1 AND (p.slug = $4 OR p.id = $5::int OR p.content_hash = ANY($2::text[]) ${ledger ? 'OR p.id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($3::uuid[]))' : ''})) q
-    ORDER BY proven DESC, (slug = $4) DESC, id`, [intent.source_id, intent.content_hashes ?? [], intent.lifetimes ?? [], intent.slug, intent.page_id ?? null, intent.recorded_at]);
+    FROM pages p WHERE p.source_id = $1 AND (p.slug = $4 OR p.id = $5::int AND ($7::text IS NULL OR ${CREATED_SQL.p} = $7) OR p.content_hash = ANY($2::text[]) ${ledger ? 'OR p.id IN (SELECT l.page_id FROM belief_page_lifetimes l WHERE l.source_id = $1 AND l.page_lifetime = ANY($3::uuid[]))' : ''})) q
+    ORDER BY proven DESC, (slug = $4) DESC, id`, [intent.source_id, intent.content_hashes ?? [], intent.lifetimes ?? [], intent.slug, intent.page_id ?? null, intent.existed_by, intent.page_id === undefined ? null : intent.created?.pages?.[intent.page_id] ?? null]);
   const [first] = rows;
   return first?.proven ? { page: { id: Number(first.id), slug: first.slug, source_path: first.source_path }, similar: [] } : { page: null, similar: rows.map(r => ({ id: Number(r.id), slug: r.slug })) };
 }
@@ -296,23 +303,24 @@ interface ReplayedFact {
   tombstones: PurgeMirrorFact[];
 }
 /**
- * A fact is the purged one when the purge recorded its id, it says the same and it is older than the purge. Any other row that says the same of the
+ * A fact is the purged one when the purge recorded its id, it says the same and it was made when that one was. Any other row that says the same of the
  * same person or thing may be someone else's by now, so it is hidden and named, never deleted. The person is found by the page the purge
  * recorded, whatever its name here, and by the purged rows; only a purge that recorded neither goes by the name.
  */
-async function readReplayedFact(tx: BrainEngine, intent: PurgeMirrorIntent): Promise<ReplayedFact> {
+async function readReplayedFact(tx: BrainEngine, intent: ReplayedIntent): Promise<ReplayedFact> {
   const raw = tx.executeRaw.bind(tx), src = intent.source_id, hashes = [...new Set([...intent.facts.map(f => f.fact_hash), ...intent.takes])];
   const recorded = new Set(intent.fact_ids ?? []), pageNames = new Map<PurgeMirrorFact, string | null>();
-  for (const f of intent.facts) pageNames.set(f, f.page_id === undefined ? null : await readPageName(raw, src, f.page_id));
-  const read = await listSameStatements(raw, src, hashes, [], intent.recorded_at), own = read.filter(r => recorded.has(r.id) && r.older), ownIds = own.map(r => r.id);
+  const made = (of: 'facts' | 'takes') => ({ existedBy: intent.existed_by, ...(intent.created ? { created: intent.created[of] ?? {} } : {}) });
+  for (const f of intent.facts) pageNames.set(f, f.page_id === undefined ? null : await readPageName(raw, src, f.page_id, intent.created?.pages?.[f.page_id]));
+  const read = await listSameStatements(raw, src, hashes, [], made('facts')), own = read.filter(r => recorded.has(r.id) && r.dated), ownIds = own.map(r => r.id);
   const known = [...own.map(r => r.entity_slug), ...pageNames.values()].filter((n): n is string => n !== null);
   const everyone = !intent.facts.length || intent.facts.some(f => f.subject === '*');
   const names = everyone ? ['*'] : known.length ? [...new Set(known)] : intent.facts.map(f => f.subject);
-  const others = (await listSameStatements(raw, src, hashes, names, intent.recorded_at)).filter(r => !ownIds.includes(r.id));
+  const others = (await listSameStatements(raw, src, hashes, names, made('facts'))).filter(r => !ownIds.includes(r.id));
   const levels = new Set([...own.map(r => r.visibility), ...intent.facts.map(f => f.visibility)]);
   const maybe = others.filter(r => r.named && (!own.length || levels.has(r.visibility)));
-  const sameTakes = await listSameTakes(raw, src, hashes, ownIds, names, intent.recorded_at), takeIds = new Set(intent.take_ids ?? []);
-  const takes = sameTakes.filter(t => takeIds.has(t.id) && t.older), maybeTakes = sameTakes.filter(t => !takes.includes(t));
+  const sameTakes = await listSameTakes(raw, src, hashes, ownIds, names, made('takes')), takeIds = new Set(intent.take_ids ?? []);
+  const takes = sameTakes.filter(t => takeIds.has(t.id) && t.dated), maybeTakes = sameTakes.filter(t => !takes.includes(t));
   const tombstones = new Map<string, PurgeMirrorFact>();
   const add = (fact_hash: string, visibility: string, subject: string) => {
     if (!others.some(o => o.visibility === visibility && (subject === '*' || o.entity_slug === subject || o.slug === subject))) tombstones.set(`${fact_hash} ${visibility} ${subject}`, { fact_hash, visibility, subject });
@@ -333,7 +341,7 @@ async function readReplayedFact(tx: BrainEngine, intent: PurgeMirrorIntent): Pro
  * the source's request journal then finds every terminal and pending request carrying any of them. Uncapped: a restore
  * runs offline, so it has no budget.
  */
-async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[], ledger: boolean): Promise<ReplayRun> {
+async function replayRun(tx: BrainEngine, intents: readonly ReplayedIntent[], ledger: boolean): Promise<ReplayRun> {
   const { PURGE_SWEEP_STORES, readPurgeClaims } = await import('../persistence/page-purge.ts');
   const checkedTables = [
     ...PURGE_SWEEP_STORES,
@@ -460,7 +468,7 @@ async function withhold(tx: BrainEngine, intent: PurgeMirrorIntent, run: ReplayR
 }
 
 /** An entry that names a purged id stays out either way: whoever keeps the fact saves it in other words, under a new id. */
-async function withholdUnverified(tx: BrainEngine, intent: PurgeMirrorIntent, run: ReplayRun) {
+async function withholdUnverified(tx: BrainEngine, intent: ReplayedIntent, run: ReplayRun) {
   const { own, maybe, takes, maybeTakes } = await readReplayedFact(tx, intent), ids = await replayedFactIds(tx, intent, own.map(r => r.id));
   if (ids.length && run.present.has('config')) await recordPurgedFacts(tx, intent.source_id, ids);
   return { ...(own.length + maybe.length + takes.length + maybeTakes.length ? {} : { unresolved: true as const }), ...await withhold(tx, intent, run, [...own, ...maybe], [...takes, ...maybeTakes], ids) };
@@ -484,7 +492,7 @@ const withLinkedRemoval = (tx: BrainEngine, src: string, purgedIds: readonly num
   await withTrustKeep(tx, ['pages'], () => refreshPurgedTimelinePageSearchVectors(raw, src, pageIds));
 };
 
-async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boolean, run: ReplayRun): Promise<{ outcome: ReplayOutcome; unresolved?: true } & Withheld> {
+async function replayOne(tx: BrainEngine, intent: ReplayedIntent, ledger: boolean, run: ReplayRun): Promise<{ outcome: ReplayOutcome; unresolved?: true } & Withheld> {
   const src = intent.source_id, actor = 'restore_replay', publicationId = randomUUID();
   await tx.executeRaw("SELECT set_config('gbrain.write_sources', $1, true)", [JSON.stringify([src])]);
   if (ledger) await bumpPurgeEpoch(tx, src);
@@ -799,6 +807,8 @@ export interface PurgeReplayResult { state: PurgeReplayState; replays: ReplayRec
   record_confirmed?: true;
   /** Every source that is closed after this replay (closed-sources.ts), for this restore or an earlier one. */
   closed_sources?: string[];
+  /** A dry run's: the pages this replay would delete. */
+  would_delete?: Array<{ source_id: string; slug: string }>;
   /** Why the original brain's own database was not compared with the record. */
   original?: 'in_use' | 'unreadable' }
 
@@ -867,6 +877,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
   deferCoverageRestored?: boolean;
   /** Where a page folder's files are while the restore runs. */
   restoredFiles?: (path: string) => string;
+  onPage?: (page: { source_id: string; slug: string }) => void;
   onRebuilt?: (rebuilt: Map<string, ReplayedPurgeSourceRebuild>) => void;
   onDeferredCoverage?: (deferred: DeferredCoverageRestored) => void;
 }):
@@ -905,7 +916,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
     const seen = new Set<string>();
     const newer = lines.filter((l): l is PurgeMirrorIntent => l.kind === 'intent' && (input.allTimes || l.recorded_at > input.archivedAt)
       && sources.some(s => s.id === l.source_id && s.incarnation === l.source_incarnation));
-    const pending: Array<{ intent: PurgeMirrorIntent; replay: boolean }> = [];
+    const pending: Array<{ intent: ReplayedIntent; replay: boolean }> = [];
     for (const intent of newer) {
       if (seen.has(intent.request)) continue;
       seen.add(intent.request);
@@ -916,7 +927,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
       }
       if (before?.outcome === 'complete' || await holdsPurge(tx.executeRaw.bind(tx), intent.request)) continue;
       if (replayFault === 'skip_replay') continue;
-      pending.push({ intent, replay: committed.has(intent.request) || replayFault === 'replay_uncommitted' });
+      pending.push({ intent: { ...intent, existed_by: input.allTimes && input.record ? null : input.allTimes && Date.parse(input.archivedAt) < Date.parse(intent.recorded_at) ? input.archivedAt : intent.recorded_at }, replay: committed.has(intent.request) || replayFault === 'replay_uncommitted' });
     }
     const run = await replayRun(tx, pending.filter(p => p.replay).map(p => p.intent), ledger);
     const priorMarkers = new Map<string, PendingPurgeReplayMarker>();
@@ -938,6 +949,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: {
     }
     for (const { intent, replay } of pending) {
       const found = intent.scope === 'page' && intent.slug ? await replayedPage(tx, intent, ledger) : null;
+      if (replay && found?.page) input.onPage?.({ source_id: intent.source_id, slug: found.page.slug });
       const page = found && { slug: found.page?.slug ?? intent.slug, ...(found.page ? {} : { absent: true as const }), ...(found.similar.length ? { similar: found.similar.map(p => p.slug), open_pages: found.similar } : found.page && !replay ? { open_pages: [{ id: found.page.id, slug: found.page.slug }] } : {}) };
       const done = replay ? await replayOne(tx, intent, ledger, run) : { outcome: 'unverified' as const, ...(intent.scope === 'fact' ? await withholdUnverified(tx, intent, run) : {}) };
       const detail: ReplayDetail = { ...done, ...(done.outcome === 'complete' ? {} : page) };
@@ -1084,7 +1096,7 @@ export async function readRestorePurgeReplay(engine: Pick<BrainEngine, 'executeR
  * grouped by request, each with its committed line. The database is complete by construction, so `purged_at` bounds nothing.
  */
 export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'executeRaw'>): Promise<PurgeMirrorLine[]> {
-  interface Recorded { request: string; source_id: string; at: string; request_id: string | null; purge: { fact_ids?: number[]; take_ids?: number[]; page_id?: number; subject?: string } | null }
+  interface Recorded { request: string; source_id: string; at: string; request_id: string | null; purge: { fact_ids?: number[]; take_ids?: number[]; page_id?: number; created?: CreatedTimes; subject?: string } | null }
   const facts = await preRestore.executeRaw<Recorded & { visibility: string; subject: string; fact_hash: string; has_surviving: boolean }>(`SELECT
       fp.request_id::text AS request, fp.source_id, fp.visibility, fp.subject, fp.fact_hash, fp.purged_at::text AS at,
       (SELECT r.outcome->'purge' FROM persistence_requests r WHERE r.id = fp.request_id) AS purge,
@@ -1134,15 +1146,17 @@ export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'exec
   // Read as it was stored: today's page of that name may be another one.
   const read = (purge: Recorded['purge'] | string) => typeof purge === 'string' ? JSON.parse(purge) as Recorded['purge'] : purge;
   for (const p of pages) {
-    const i = intentFor(p.request, p.source_id, p.at), page_id = read(p.purge)?.page_id;
+    const i = intentFor(p.request, p.source_id, p.at), { page_id, created } = read(p.purge) ?? {};
     i.scope = 'page'; i.slug = p.slug; i.request_id = p.request_id ?? i.request_id; i.content_hashes = [...(i.content_hashes ?? []), p.content_hash];
     if (page_id !== undefined) i.page_id = page_id;
+    if (created) i.created = created;
   }
   for (const f of facts) {
     const i = intentFor(f.request, f.source_id, f.at), purge = i.scope === 'fact' ? read(f.purge) : null;
     if (f.request_id && i.scope === 'fact') i.request_id = f.request_id;
     if (purge?.fact_ids) i.fact_ids = purge.fact_ids;
     if (purge?.take_ids) i.take_ids = purge.take_ids;
+    if (purge?.created) i.created = purge.created;
     // A purge also leaves a tombstone for a page that held the fact for someone else; the fact itself is about `subject`.
     if (purge?.subject !== undefined && purge.subject !== f.subject) continue;
     i.facts.push({ fact_hash: f.fact_hash, visibility: f.visibility, subject: f.subject, ...(purge?.page_id === undefined ? {} : { page_id: purge.page_id }), ...(i.scope === 'page' && f.has_surviving ? { partial: true as const } : {}) });
@@ -1283,7 +1297,7 @@ export async function finalizeReplayedPurgeRestore(
 
 export async function replayPurges(restored: BrainEngine, input: { lines: PurgeMirrorLine[] | null; record?: PurgeRecord; confirmed?: boolean; archivedAt: string; apply: boolean }): Promise<PurgeReplayResult> {
   const preview = new Error('replay preview rolled back');
-  const restoreId = randomUUID();
+  const restoreId = randomUUID(), pages: Array<{ source_id: string; slug: string }> = [];
   const archivedAt = new Date(input.archivedAt).toISOString();
   let result: PurgeReplayResult | undefined;
   let rebuilt: Map<string, ReplayedPurgeSourceRebuild> | undefined;
@@ -1297,6 +1311,7 @@ export async function replayPurges(restored: BrainEngine, input: { lines: PurgeM
         restoreId,
         allTimes: true,
         deferCoverageRestored: input.apply,
+        onPage: page => { pages.push(page); },
         onRebuilt: map => { rebuilt = map; },
         onDeferredCoverage: deferred => { deferredCoverage = deferred; },
       });
@@ -1306,7 +1321,7 @@ export async function replayPurges(restored: BrainEngine, input: { lines: PurgeM
   if (input.apply && (rebuilt?.size || deferredCoverage)) {
     await finalizeReplayedPurgeRestore(restored, rebuilt ?? new Map(), deferredCoverage);
   }
-  return result!;
+  return { ...result!, ...(!input.apply && pages.length ? { would_delete: pages } : {}) };
 }
 
 /** `replayPurges` from a pre-restore database, applied. */

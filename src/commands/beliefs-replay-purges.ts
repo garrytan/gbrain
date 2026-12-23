@@ -190,7 +190,7 @@ export async function replayPurgesCli(engine: BrainEngine, args: string[], owner
   const value: ReplayPurgesReport = { ...result, ...(notes.length ? { notes } : {}), applied: apply, archived_at: new Date(archivedAt).toISOString(), from: mirror ? 'purge_mirror' : 'database', ...(apply ? {} : { apply_argv: applyArgv }) };
   const counts = `${result.replays.length} purge(s) (${result.state}${result.ledger === 'absent' ? ', no belief ledger in the restored database' : ''})`;
   const text = apply ? `Replayed ${counts} into the restored database.${notes.map(note => `\n${note}`).join('')}`
-    : `Dry run: ${counts} would be replayed; nothing was written. Ask the user, then run ${applyArgv.join(' ')}.`;
+    : `Dry run: ${counts} would be replayed; nothing was written.${result.would_delete ? ` It would delete ${result.would_delete.length === 1 ? 'this page' : 'these pages'} for good: ${result.would_delete.map(p => `${p.slug} (source ${p.source_id})`).join(', ')}.` : ''} Ask the user, then run ${applyArgv.join(' ')}.`;
   // A dry run only previews: what it could not replay is in its state.
   return { value, text, exitCode: apply ? purgeReplayExitCode(result) : 0 };
 }
