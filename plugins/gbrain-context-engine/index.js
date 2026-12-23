@@ -5126,6 +5126,27 @@ function encodeFenceMarkers(s) {
 function isSeparatorRow(cells) {
   return cells.every((c) => /^[-:\s]+$/.test(c)) && cells.length > 0;
 }
+function editTableRows(inner, rowNums, numberAt, replacement) {
+  const lines = inner.split(`
+`);
+  let header;
+  return lines.flatMap((line, i) => {
+    const cells = parseRowCells(line);
+    if (!cells || isSeparatorRow(cells))
+      return [line];
+    if (!header) {
+      header = cells;
+      return [line];
+    }
+    const rowNum = parseInt(cells[numberAt(header)] ?? "", 10);
+    if (!rowNums.has(rowNum))
+      return [line];
+    if (replacement)
+      return [replacement(rowNum, header.length) + (line.endsWith("\r") ? "\r" : "")];
+    return i === lines.length - 1 ? [""] : [];
+  }).join(`
+`);
+}
 function stripStrikethrough(s) {
   const m = s.match(/^~~([\s\S]+?)~~$/);
   if (m)
@@ -5508,11 +5529,16 @@ function parseFactsFenceFor(body, opts) {
     parseCache.delete(old);
     cachedChars -= old.length;
   }
-  return { facts: parsed.facts.map((fact) => ({ ...fact })), warnings: [...parsed.warnings] };
+  return {
+    facts: parsed.facts.map((fact) => ({ ...fact })),
+    warnings: [...parsed.warnings],
+    ...parsed.rewriteWarnings?.length ? { rewriteWarnings: [...parsed.rewriteWarnings] } : {}
+  };
 }
 function parseFactsTable(inner, opts) {
   tableParses++;
   const warnings = [];
+  const rewriteWarnings = [];
   const lines = inner.split(`
 `);
   const facts = [];
@@ -5525,8 +5551,10 @@ function parseFactsTable(inner, opts) {
     if (!line.trim())
       continue;
     const cells = parseRowCells(line);
-    if (!cells)
+    if (!cells) {
+      rewriteWarnings.push(`FACTS_FENCE_NON_TABLE_LINE: non-table line inside facts fence (line ${i + 1})`);
       continue;
+    }
     if (!sawHeader) {
       const lower = cells.map((c) => c.toLowerCase());
       if (lower.includes("claim") && lower.includes("kind")) {
@@ -5534,7 +5562,7 @@ function parseFactsTable(inner, opts) {
         const header = factsHeaderLayout(cells, readsEntity(opts) ? HOLDING_FACTS_COLUMNS : FACTS_FENCE_COLUMNS);
         if ("problem" in header) {
           warnings.push(`FACTS_TABLE_MALFORMED: ${header.problem}`);
-          return { facts: [], warnings };
+          return { facts: [], warnings, ...rewriteWarnings.length ? { rewriteWarnings } : {} };
         }
         ({ layout, named } = header);
         continue;
@@ -5637,7 +5665,7 @@ function parseFactsTable(inner, opts) {
   if (!sawHeader && facts.length === 0 && lines.some((l) => l.trim().startsWith("|"))) {
     warnings.push("FACTS_TABLE_MALFORMED: pipe-rows present but no recognizable header");
   }
-  return { facts, warnings };
+  return { facts, warnings, ...rewriteWarnings.length ? { rewriteWarnings } : {} };
 }
 function formatConfidence(c) {
   if (Number.isInteger(c))
@@ -9216,7 +9244,7 @@ function stripTakesFence(body) {
   }
   return out + (truncatedAt === -1 ? body.slice(cursor) : body.slice(cursor, truncatedAt));
 }
-var TAKES_FENCE_BEGIN = "<!--- gbrain:takes:begin -->", TAKES_FENCE_END = "<!--- gbrain:takes:end -->", HOLDER_REGEX, TAKE_KIND_VALUES, QUALITY_VALUES, TAKES_PAIR;
+var TAKES_FENCE_BEGIN = "<!--- gbrain:takes:begin -->", TAKES_FENCE_END = "<!--- gbrain:takes:end -->", HOLDER_REGEX, TAKE_KIND_VALUES, QUALITY_VALUES, RESOLUTION_HEADER_TOKENS, RESOLUTION_HEADER_SET, TAKES_PAIR;
 var init_takes_fence = __esm(() => {
   init_sync();
   init_fence_shared();
@@ -9224,6 +9252,8 @@ var init_takes_fence = __esm(() => {
   HOLDER_REGEX = new RegExp(`^(?:world|brain|(?:people|companies)/${SLUG_SEGMENT_PATTERN.source}|${SLUG_SEGMENT_PATTERN.source})$`, "u");
   TAKE_KIND_VALUES = new Set(["fact", "take", "bet", "hunch"]);
   QUALITY_VALUES = new Set(["correct", "incorrect", "partial", "unresolvable"]);
+  RESOLUTION_HEADER_TOKENS = ["resolved", "quality", "evidence", "value", "unit", "by"];
+  RESOLUTION_HEADER_SET = new Set(RESOLUTION_HEADER_TOKENS);
   TAKES_PAIR = [{ begin: TAKES_FENCE_BEGIN, end: TAKES_FENCE_END }];
 });
 
@@ -11638,6 +11668,100 @@ function fenceClaimHashes(normalizedTexts) {
   }
   return [...hashes];
 }
+function dropFactsFenceRows(fence, rowNums) {
+  return FACTS_FENCE_BEGIN + editTableRows(fence.slice(FACTS_FENCE_BEGIN.length, -FACTS_FENCE_END.length), rowNums, (header) => header.findIndex((cell) => cell.trim() === "#")) + FACTS_FENCE_END;
+}
+function strikeFactsFenceRows(blockText, strikeRows) {
+  const inner = blockText.slice(FACTS_FENCE_BEGIN.length, blockText.length - FACTS_FENCE_END.length);
+  const lines = inner.split(`
+`);
+  let sawHeader = false;
+  let widened = 0;
+  let layout = [];
+  let named = 0;
+  let rowNumCol = 0;
+  let claimCol = -1;
+  let validUntilCol = -1;
+  let contextCol = -1;
+  const kept = [];
+  for (const line of lines) {
+    if (!line.trim()) {
+      kept.push(line);
+      continue;
+    }
+    const cells = parseRowCells(line);
+    if (!cells) {
+      kept.push(line);
+      continue;
+    }
+    if (!sawHeader) {
+      const lower = cells.map((c) => c.toLowerCase());
+      if (lower.includes("claim") && lower.includes("kind")) {
+        sawHeader = true;
+        const header = factsHeaderLayout(cells, HOLDING_FACTS_COLUMNS);
+        if (!("problem" in header)) {
+          ({ layout, named } = header);
+          rowNumCol = layout.indexOf("#");
+          claimCol = layout.indexOf("claim");
+          validUntilCol = layout.indexOf("valid_until");
+          contextCol = layout.indexOf("context");
+          if (contextCol === -1 || contextCol >= named) {
+            const cr = line.endsWith("\r") ? "\r" : "";
+            if (contextCol === -1) {
+              contextCol = layout.length;
+              layout = [...layout, "context"];
+            }
+            named += 1;
+            widened = cells.length;
+            kept.push(`| ${[...cells.map((c) => escapeFenceCell(c)), "context"].join(" | ")} |${cr}`);
+            continue;
+          }
+        }
+      }
+      kept.push(line);
+      continue;
+    }
+    if (isSeparatorRow(cells)) {
+      if (cells.length === widened) {
+        widened = 0;
+        const cr = line.endsWith("\r") ? "\r" : "";
+        kept.push(`| ${[...cells, "---"].join(" | ")} |${cr}`);
+      } else {
+        kept.push(line);
+      }
+      continue;
+    }
+    widened = 0;
+    if (!layout.length || factsRowProblem(layout, named, cells)) {
+      kept.push(line);
+      continue;
+    }
+    const rowNum = parseInt(cells[rowNumCol] ?? "", 10);
+    if (!Number.isFinite(rowNum)) {
+      kept.push(line);
+      continue;
+    }
+    const struck = strikeRows.get(rowNum);
+    if (!struck) {
+      kept.push(line);
+      continue;
+    }
+    const cr = line.endsWith("\r") ? "\r" : "";
+    const before = cells.map((c) => escapeFenceCell(c)), escaped = [...before];
+    if (claimCol >= 0 && claimCol < escaped.length)
+      escaped[claimCol] = `~~${escapeFenceCell(struck.claim)}~~`;
+    if (validUntilCol >= 0 && validUntilCol < escaped.length)
+      escaped[validUntilCol] = escapeFenceCell(struck.validUntil ?? "");
+    if (contextCol >= 0 && struck.context !== undefined) {
+      while (escaped.length <= contextCol)
+        escaped.push("");
+      escaped[contextCol] = escapeFenceCell(struck.context);
+    }
+    kept.push(escaped.length === before.length && escaped.every((cell, at) => cell === before[at]) ? line : `| ${escaped.join(" | ")} |${cr}`);
+  }
+  return FACTS_FENCE_BEGIN + kept.join(`
+`) + FACTS_FENCE_END;
+}
 function overlayWithdrawalBody(body, normalizedBody, withdrawals) {
   if (!withdrawals.length || !body.includes("gbrain:facts:begin"))
     return body;
@@ -11653,25 +11777,33 @@ function overlayWithdrawalBody(body, normalizedBody, withdrawals) {
     if (!norm || block.parsed.warnings.length || norm.parsed.warnings.length)
       continue;
     const claims = new Map(norm.parsed.facts.map((f) => [f.rowNum, f.claim]));
-    let changed = false;
-    const facts = block.parsed.facts.flatMap((f) => {
+    const drop = new Set;
+    const strikeRows = new Map;
+    for (const f of block.parsed.facts) {
       const claim = claims.get(f.rowNum);
       if (claim === undefined)
-        return [f];
+        continue;
       const entry = ledger.get(`${f.visibility}:${createHash2("sha256").update(normalizeLoweredClaim(claim)).digest("hex")}`) ?? ledger.get(`${f.visibility}:${createHash2("sha256").update(claim).digest("hex")}`);
-      if (!entry)
-        return [f];
-      changed = true;
-      return entry.purged ? [] : [withdrawnFact(f, new Date(entry.withdrawn_at).toISOString().slice(0, 10))];
-    });
-    if (changed)
-      body = body.slice(0, block.start) + renderFactsTable(facts) + body.slice(block.end);
+      if (entry?.purged)
+        drop.add(f.rowNum);
+      else if (entry)
+        strikeRows.set(f.rowNum, withdrawnFact(f, new Date(entry.withdrawn_at).toISOString().slice(0, 10)));
+    }
+    if (!drop.size && !strikeRows.size)
+      continue;
+    let fence = body.slice(block.start, block.end);
+    if (drop.size)
+      fence = dropFactsFenceRows(fence, drop);
+    if (strikeRows.size)
+      fence = strikeFactsFenceRows(fence, strikeRows);
+    body = body.slice(0, block.start) + fence + body.slice(block.end);
   }
   return body;
 }
 var WITHDRAWAL_MARKER_LIMIT = 16384, WITHDRAWAL_LIMITS, READER;
 var init_withdrawal_overlay = __esm(() => {
   init_facts_fence();
+  init_fence_shared();
   init_contract();
   init_withdrawal_schema();
   WITHDRAWAL_LIMITS = { targets: 256, targetBytes: 1024 * 1024, scanMs: 1e4, batch: 128, matchRows: 16384, matchBytes: 8 * 1024 * 1024 };
@@ -11680,8 +11812,8 @@ var init_withdrawal_overlay = __esm(() => {
 
 // src/core/facts/purge-overlay.ts
 var init_purge_overlay = __esm(() => {
-  init_facts_fence();
   init_fence_scan();
+  init_fence_shared();
   init_takes_fence();
   init_withdrawal_overlay();
 });
@@ -24968,10 +25100,12 @@ __export(exports_corpus_segments, {
   CAPTURE_OFF_INFIX: () => CAPTURE_OFF_INFIX,
   CAPTURE_OFF_SUFFIX: () => CAPTURE_OFF_SUFFIX,
   CORPUS_DETERMINISTIC_FAILURE_CODES: () => CORPUS_DETERMINISTIC_FAILURE_CODES,
+  CORPUS_FACTS_REFUSED: () => CORPUS_FACTS_REFUSED,
   CORPUS_FAILURE_SUFFIX: () => CORPUS_FAILURE_SUFFIX,
   CORPUS_NON_TERMINAL_SKIPS: () => CORPUS_NON_TERMINAL_SKIPS,
   CORPUS_PROGRESS_LOCK_SUFFIX: () => CORPUS_PROGRESS_LOCK_SUFFIX,
   CORPUS_PROGRESS_SUFFIX: () => CORPUS_PROGRESS_SUFFIX,
+  CORPUS_RETENTION_DAYS_DEFAULT: () => CORPUS_RETENTION_DAYS_DEFAULT,
   CORPUS_SPOOL_SUBDIR: () => CORPUS_SPOOL_SUBDIR,
   CORPUS_UNINGESTED_RETENTION_FACTOR: () => CORPUS_UNINGESTED_RETENTION_FACTOR,
   CORPUS_UNRESOLVED_STAMP: () => CORPUS_UNRESOLVED_STAMP,
@@ -24985,12 +25119,16 @@ __export(exports_corpus_segments, {
   bankCompactSegment: () => bankCompactSegment,
   bankWritebackTurn: () => bankWritebackTurn,
   corpusBacklog: () => corpusBacklog,
-  corpusFailureHeld: () => corpusFailureHeld,
+  corpusFailureJson: () => corpusFailureJson,
+  corpusFailureStopped: () => corpusFailureStopped,
   corpusFileAwaitsExtraction: () => corpusFileAwaitsExtraction,
   corpusFileCompletion: () => corpusFileCompletion,
   corpusFileFinished: () => corpusFileFinished,
   corpusFileSessionId: () => corpusFileSessionId,
   corpusFileStamp: () => corpusFileStamp,
+  corpusFileStarted: () => corpusFileStarted,
+  corpusRefusedPages: () => corpusRefusedPages,
+  corpusRetentionDays: () => corpusRetentionDays,
   corpusSidecarState: () => corpusSidecarState,
   corpusSpoolDir: () => corpusSpoolDir,
   corpusTextForExtraction: () => corpusTextForExtraction,
@@ -25007,6 +25145,7 @@ __export(exports_corpus_segments, {
   parseSessionCorpusFileName: () => parseSessionCorpusFileName,
   parseWbFileName: () => parseWbFileName,
   readCorpusFailure: () => readCorpusFailure,
+  readCorpusProgressFile: () => readCorpusProgressFile,
   readOpenclawBoundaryTail: () => readOpenclawBoundaryTail,
   readOpenclawEventsTail: () => readOpenclawEventsTail,
   readSegmentLedger: () => readSegmentLedger,
@@ -25377,6 +25516,10 @@ async function decideCorpusMode(dir, sessionId, turns, boundaryTurnIndexes) {
   } catch {}
   return { mode: "full_fallback", turns, startTurnIndex: 0 };
 }
+function corpusRetentionDays(cfg) {
+  const v = cfg?.dream?.synthesize?.corpus_retention_days;
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : CORPUS_RETENTION_DAYS_DEFAULT;
+}
 function corpusSidecarState(full) {
   let text;
   try {
@@ -25446,18 +25589,40 @@ function corpusFileAwaitsExtraction(full, name) {
     return existsSync16(full);
   }
 }
+function corpusFailureJson({ count, rearmed, upgrade_retried = false, ...record }) {
+  return JSON.stringify({ ...record, count: CORPUS_WINDOW_FAILURE_CAP, held: true, rearmed: true, upgrade_retried: true, attempts: { count, rearmed, upgrade_retried } }) + `
+`;
+}
 function readCorpusFailure(full) {
   try {
-    const r = JSON.parse(readFileSync17(full + CORPUS_FAILURE_SUFFIX, "utf8"));
-    if (!r || r.version !== 1 || typeof r.key !== "string" || !Number.isSafeInteger(r.count) || r.count < 1 || !Number.isFinite(r.last_at) || !Number.isFinite(r.first_at) || typeof r.last_code !== "string" || !(r.source_incarnation === null || typeof r.source_incarnation === "string") || !(r.fingerprint === null || typeof r.fingerprint === "string") || typeof r.rearmed !== "boolean" || !(r.build === undefined || typeof r.build === "string") || !(r.upgrade_retried === undefined || typeof r.upgrade_retried === "boolean") || !(r.held === undefined || typeof r.held === "boolean"))
+    const { attempts, held: _held, ...stored } = JSON.parse(readFileSync17(full + CORPUS_FAILURE_SUFFIX, "utf8"));
+    const r = { ...stored, ...attempts };
+    if (r.version !== 1 || typeof r.key !== "string" || !Number.isSafeInteger(r.count) || r.count < 0 || !Number.isFinite(r.last_at) || !Number.isFinite(r.first_at) || typeof r.last_code !== "string" || !(r.source_incarnation === null || typeof r.source_incarnation === "string") || !(r.fingerprint === null || typeof r.fingerprint === "string") || typeof r.rearmed !== "boolean" || !(r.build === undefined || typeof r.build === "string") || !(r.upgrade_retried === undefined || typeof r.upgrade_retried === "boolean") || !(r.pages === undefined || Array.isArray(r.pages) && r.pages.every((p) => typeof p?.slug === "string" && typeof p.where === "string")))
       return null;
     return r;
   } catch {
     return null;
   }
 }
-function corpusFailureHeld(record) {
-  return !!record && (record.held === true || record.count >= CORPUS_WINDOW_FAILURE_CAP && CORPUS_DETERMINISTIC_FAILURE_CODES.includes(record.last_code));
+function corpusFailureStopped(record) {
+  return record.count >= CORPUS_WINDOW_FAILURE_CAP || !!record.pages?.length;
+}
+function readCorpusProgressFile(full) {
+  try {
+    return parseCorpusProgress(readFileSync17(full + CORPUS_PROGRESS_SUFFIX, "utf8"));
+  } catch (e) {
+    return e.code === "ENOENT" ? undefined : null;
+  }
+}
+function corpusFileStarted(full) {
+  if (existsSync16(full + CORPUS_FAILURE_SUFFIX) || existsSync16(full + CLAIM_SUFFIX) || corpusSidecarState(full) === "final")
+    return true;
+  const progress = readCorpusProgressFile(full);
+  return progress === null || !!progress && (!!progress.lease || progress.turns.length > 0 || progress.continuation !== null);
+}
+function corpusRefusedPages(records) {
+  const pages = [...new Set(records.flatMap((r) => r.pages ?? []).map((p) => `${p.slug} (${p.where})`))];
+  return pages.slice(0, 5).join("; ") + (pages.length > 5 ? `; and ${pages.length - 5} more` : "");
 }
 function listCorpusFailures(dir) {
   let names;
@@ -25500,7 +25665,7 @@ function corpusBacklog(dir, retentionMs, now = Date.now()) {
       backlog.oldestPendingMtimeMs = mtimeMs;
     if (mtimeMs < now - retentionMs) {
       backlog.pastRetention++;
-      if (corpusFailureHeld(readCorpusFailure(join20(dir, name))))
+      if (corpusFileStarted(join20(dir, name)))
         backlog.held++;
     }
   }
@@ -25518,7 +25683,7 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
           continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFailureHeld(readCorpusFailure(p))))
+        if (age > ageLimit && (finished || !corpusFileStarted(p)))
           rmSync4(p, { force: true });
       } catch {}
     }
@@ -25578,7 +25743,7 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
     }
   } catch {}
 }
-var SEGMENT_HASH_LEN = 24, CORPUS_SPOOL_SUBDIR = "sourced", CORPUS_UNRESOLVED_STAMP = "_unresolved", SOURCE_STAMP_RE, SEAT_SIDECAR_SUFFIX = ".seat.json", SPEAKER_SIDECAR_SUFFIX = ".speaker.json", SESSION_SOURCE_SUFFIX = ".source.json", SESSION_SOURCE_LOCK_SUFFIX = ".source.lock", SEAT_ORPHAN_GRACE_MS, HARVEST_RECEIPT_SUFFIX = ".receipt.json", CAPTURE_OFF_SUFFIX = ".capture-off.json", CAPTURE_OFF_INFIX = ".capture-off.", CORPUS_PROGRESS_SUFFIX = ".progress", CORPUS_PROGRESS_LOCK_SUFFIX = ".progress.lock", CORPUS_UNINGESTED_RETENTION_FACTOR = 3, INGESTED_SUFFIX = ".ingested", CORPUS_NON_TERMINAL_SKIPS, CORPUS_FAILURE_SUFFIX = ".failures.json", CORPUS_WINDOW_FAILURE_CAP = 5, CORPUS_DETERMINISTIC_FAILURE_CODES;
+var SEGMENT_HASH_LEN = 24, CORPUS_SPOOL_SUBDIR = "sourced", CORPUS_UNRESOLVED_STAMP = "_unresolved", SOURCE_STAMP_RE, SEAT_SIDECAR_SUFFIX = ".seat.json", SPEAKER_SIDECAR_SUFFIX = ".speaker.json", SESSION_SOURCE_SUFFIX = ".source.json", SESSION_SOURCE_LOCK_SUFFIX = ".source.lock", SEAT_ORPHAN_GRACE_MS, HARVEST_RECEIPT_SUFFIX = ".receipt.json", CAPTURE_OFF_SUFFIX = ".capture-off.json", CAPTURE_OFF_INFIX = ".capture-off.", CORPUS_PROGRESS_SUFFIX = ".progress", CORPUS_PROGRESS_LOCK_SUFFIX = ".progress.lock", CORPUS_UNINGESTED_RETENTION_FACTOR = 3, CORPUS_RETENTION_DAYS_DEFAULT = 30, INGESTED_SUFFIX = ".ingested", CLAIM_SUFFIX = ".in-progress", CORPUS_NON_TERMINAL_SKIPS, CORPUS_FAILURE_SUFFIX = ".failures.json", CORPUS_WINDOW_FAILURE_CAP = 5, CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED = "facts_refused";
 var init_corpus_segments = __esm(() => {
   init_claude_code_jsonl();
   init_openclaw();
@@ -33341,14 +33506,14 @@ async function rung3SegmentHold(fullPath, name) {
   const failing = readCorpusFailure(fullPath);
   if (!failing)
     return null;
-  return failing.count >= CORPUS_WINDOW_FAILURE_CAP ? "corpus_window_dead_lettered" : "corpus_window_backoff";
+  return corpusFailureStopped(failing) ? "corpus_window_dead_lettered" : "corpus_window_backoff";
 }
 async function rung3Counted(engine, fullPath, name, incarnation, signal, run) {
   const windows = await Promise.resolve().then(() => (init_unused_dynamic_stub(), {}));
   const { extractionConfigFingerprint } = await Promise.resolve().then(() => (init_unused_dynamic_stub(), exports_unused_dynamic_stub));
   const key = await corpusFrontierKey(fullPath, name) ?? "unreadable@0";
   const fingerprint = await extractionConfigFingerprint(engine).catch(() => null);
-  return (await extractUnderFailureCount({ full: fullPath, record: null, key, incarnation, fingerprint, nowMs: Date.now, signal }, run)).value;
+  return extractUnderFailureCount({ full: fullPath, record: null, key, incarnation, fingerprint, nowMs: Date.now, signal }, run);
 }
 async function rung3WriterHeld(engine, sourceId) {
   try {
@@ -33592,9 +33757,9 @@ function createGBrainContextEngine(ctx) {
         if (deadlineHit())
           abort.abort();
       }, 250);
-      let r;
+      let r, refused;
       try {
-        r = await rung3Counted(pg, fullPath, segName(w.hash), fileSource.incarnation, abort.signal, () => runFactsPipeline(rendered.text, {
+        ({ value: r, refused } = await rung3Counted(pg, fullPath, segName(w.hash), fileSource.incarnation, abort.signal, () => runFactsPipeline(rendered.text, {
           engine: pg,
           sourceId,
           sessionId,
@@ -33603,7 +33768,7 @@ function createGBrainContextEngine(ctx) {
           mode: "inline",
           remote: false,
           abortSignal: abort.signal
-        }));
+        })));
       } finally {
         clearTimeout(timer);
         clearInterval(deadlinePoll);
@@ -33612,6 +33777,8 @@ function createGBrainContextEngine(ctx) {
         return { status: "banked", reason: "aborted" };
       if (r.skipped_reason === "chat_unavailable")
         return { status: "banked", reason: "extract_skipped_chat_unavailable" };
+      if (refused)
+        return { status: "banked", reason: "facts_refused" };
       const verified = [];
       for (const slug of r.entity_slugs) {
         try {
