@@ -156,6 +156,13 @@ Subcommands:
                                     The live page never changes. agent_policy pages, deleted pages
                                     and segmented versions keep their history. A pruned version
                                     can't be restored.
+  move <slug...> --from <source> --to <source> [--open] [--apply --expect <hash>] [--json]
+                                    Move pages to another source, with their files, links, facts
+                                    and history (undo: the same with --from and --to swapped).
+                                    Shows what would move; --apply --expect <hash> does it. The
+                                    old repository's commits keep the text. A page that leaves
+                                    someone's private source gets visibility: private, unless
+                                    you pass --open.
   unsearchable --source <id> [--state <state>] [--limit N] [--json]
                                     Read-only: pages search cannot fully see, one row per
                                     page and embedding state (pending, keyword_only,
@@ -188,6 +195,7 @@ export async function runPages(engine: BrainEngine, args: string[]): Promise<voi
     case 'unsearchable': return (await import('./pages-unsearchable.ts')).runPagesUnsearchable(engine, args.slice(1));
     case 'ghosts': return (await import('./pages-ghosts.ts')).runPagesGhosts(engine, args.slice(1));
     case 'status': return (await import('./pages-status.ts')).runPagesStatus(engine, args.slice(1));
+    case 'move': return (await import('./pages-move.ts')).runPagesMove(engine, args.slice(1));
     case 'prune-history': return (await import('./pages-prune-history.ts')).runPruneHistory(engine, args.slice(1));
     case undefined:
       printUsage();

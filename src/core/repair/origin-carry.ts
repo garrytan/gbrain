@@ -117,6 +117,12 @@ export async function carryPrivate(engine: BrainEngine, origins: Origin[], batch
   });
 }
 
+/** Marks one page private through the label door, its trust tier kept; throws when it could not. */
+export async function markPagePrivate(engine: BrainEngine, page: { id: number; source_id: string; slug: string }, batch: string): Promise<void> {
+  const failure = (await stamp(engine, [{ ...page, origin_id: page.id, deleted: false }], batch)).get(page.id);
+  if (failure) throw Object.assign(new Error(failure.reason), { code: failure.code });
+}
+
 async function originOf(engine: BrainEngine, sourceId: string, slug: string): Promise<(Origin & { deleted: boolean }) | null> {
   return withoutCallerAccess(async () => {
     await readHonorAliases(engine);
