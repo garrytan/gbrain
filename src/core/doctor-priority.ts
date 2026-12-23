@@ -43,6 +43,8 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   'connection', 'embed_backfill_stalled', 'embedding_restamp_stalled', 'extract_health', 'global_maintenance_stalled',
   'legacy_job_authority', 'managed_guard_schema_drift', 'managed_sync_blocked', 'managed_sync_not_moving', 'minions_migration', 'pages_upsert_arbiter',
   'runtime_build_skew', 'schema_missing_tables', 'schema_version', 'wedged_queue', 'worker_oom_loop',
+  // Child safety: an alert or request from a child's device never reached the parent.
+  'relay_parent_cards',
   // Money: a paid loop that keeps spending until it is stopped.
   'dream_paid_loop',
 ]);
