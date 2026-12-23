@@ -93,6 +93,12 @@ for (const backend of testBackends()) describe(`[${backend}] the archive`, () =>
     if (file) writeFileSync(join(folder, `${slug}.md`), file);
     return engine.restorePage(slug, { sourceId: 'conversations' });
   };
+  const move = async (kind: string, from: string, to: string) => {
+    if (kind === 'checkout') { mkdirSync(join(folder, to, '..'), { recursive: true }); renameSync(join(folder, `${from}.md`), join(folder, `${to}.md`)); }
+    await engine.updateSlug(from, to, { sourceId: 'conversations' });
+    if (kind === 'checkout') await engine.executeRaw('UPDATE pages SET source_path = $2 WHERE slug = $1', [to, `${to}.md`]);
+    return to;
+  };
   const expire = () => engine.executeRaw('DELETE FROM pages WHERE deleted_at IS NOT NULL');
   const oldDay = async () => (await archivedPages(engine)).filter(p => p.slug.includes(`/${OLD}/`));
   const files = () => (existsSync(folder) ? execFileSync('find', [folder, '-name', '*.md', '-path', `*${OLD}/*`], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).map(f => readFileSync(f, 'utf8')) : []);
@@ -102,6 +108,7 @@ for (const backend of testBackends()) describe(`[${backend}] the archive`, () =>
     return (await oldDay())[0]!.slug;
   };
 
+  const INDEX = `conversations/days/${OLD}`;
   const places = [['no folder', false], ['plain folder', false], ['checkout', false], ['checkout', true]] as const;
   for (const [kind, committed] of places) for (const state of ['there', 'deleted', 'deleted and past its restore window'] as const) {
     if (state === 'there' && committed) continue;
@@ -134,23 +141,54 @@ for (const backend of testBackends()) describe(`[${backend}] the archive`, () =>
     expect({ pages: await oldDay(), files: files() }).toEqual({ pages: [], files: [] });
   }, 120_000);
 
-  for (const kind of ['no folder', 'plain folder', 'checkout'] as const) for (const how of ['deleted', 'moved, then deleted', 'deleted in a source with a belief ledger'] as const) test(`${kind}: a day that is ${how} stays gone when its page is purged before the archive runs again`, async () => {
+  for (const kind of ['no folder', 'plain folder', 'checkout'] as const) for (const how of ['deleted', 'moved, then deleted', 'renamed, then deleted', 'deleted in a source with a belief ledger'] as const) test(`${kind}: a day that is ${how} stays gone when its page is purged before the archive runs again`, async () => {
     const run = await source(kind);
     await run(`${OLD}T09:00:00Z`, first);
     let { slug } = (await oldDay())[0]!;
-    if (how === 'moved, then deleted') {
-      if (kind === 'checkout') { mkdirSync(join(folder, 'notes')); renameSync(join(folder, `${slug}.md`), join(folder, 'notes/widget-plan.md')); }
-      await engine.updateSlug(slug, slug = 'notes/widget-plan', { sourceId: 'conversations' });
-    }
+    const moves = how.includes(', then');
+    if (moves) slug = await move(kind, slug, how.startsWith('moved') ? 'notes/widget-plan' : `${slug}-personal`);
     if (how === 'deleted in a source with a belief ledger') await enableBeliefLedger(engine, 'conversations');
-    await remove(slug, how === 'moved, then deleted');
+    await remove(slug, moves);
     expect((await local(() => purgeDeletedPagesCoordinated(engine, 0, { allowBulkPurge: true }))).slugs).toEqual([slug]);
     for (const at of [`${OLD}T13:00:00Z`, '2026-02-24T09:00:00Z']) {
       const back = await run(at, more, at.startsWith(OLD) ? {} : { mode: 'backfill', from: '2026-02-01', to: '2026-02-24' });
       expect(back).toMatchObject({ errors: [], written: 0 });
       expect(back.days.find(d => d.day === OLD)?.status).toBe('deleted');
       expect({ pages: await archivedPages(engine).then(pages => pages.filter(p => !p.slug.startsWith('conversations/days/'))), files: files() }).toEqual({ pages: [], files: [] });
+      expect((await archivedPages(engine)).find(p => p.slug === INDEX)!.body).not.toContain('[[');
     }
+  }, 120_000);
+
+  for (const kind of ['no folder', 'plain folder', 'checkout'] as const) for (const part of [1, 2] as const) for (const how of ['deleted', 'left where it was moved'] as const) test(`${kind}: part ${part} of a long day that was moved and ${how} ${how === 'deleted' ? 'stays gone when it is purged before the archive runs again' : 'does not count as deleted'}`, async () => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    const run = await source(kind);
+    const long: Turn[] = [...first, ...Array.from({ length: 12 }, (_, i): Turn => ['user', `${OLD}T08:${10 + i}:00.000Z`, `Note ${i}: ${'the lid is teal. '.repeat(300)}`])];
+    await run(`${OLD}T09:00:00Z`, long);
+    const slugs = (await oldDay()).map(p => p.slug).sort();
+    expect(slugs).toEqual([slugs[0]!, `${slugs[0]}-p2`]);
+    const moved = await move(kind, slugs[part - 1]!, 'notes/widget-plan');
+    if (how === 'deleted') {
+      await remove(moved, true);
+      expect((await local(() => purgeDeletedPagesCoordinated(engine, 0, { allowBulkPurge: true }))).slugs).toEqual([moved]);
+    }
+    const before = { pages: (await oldDay()).map(p => [p.slug, p.body]), files: files() };
+    const after = await run(`${OLD}T13:00:00Z`, [...long, ['user', `${OLD}T12:00:00.000Z`, 'And the launch is in May.']]);
+    expect(after.days.map(d => d.status)).toEqual([how === 'deleted' ? 'deleted' : 'written']);
+    if (how === 'deleted') expect({ pages: (await oldDay()).map(p => [p.slug, p.body]), files: files() }).toEqual(before);
+    else expect((await archivedPages(engine)).map(p => p.slug)).toContain(moved);
+  }, 120_000);
+
+  for (const kind of ['no folder', 'plain folder', 'checkout'] as const) test.skipIf(backend === 'postgres' && kind !== 'no folder')(`${kind}: a moved day the user purges at once stays gone, and the day index no longer lists it`, async () => {
+    const run = await source(kind);
+    await run(`${OLD}T09:00:00Z`, first);
+    const slug = await move(kind, (await oldDay())[0]!.slug, 'notes/widget-plan');
+    await op('delete_page', { slug, purge: true, expected_revision: (await engine.readPageSnapshot(slug, { sourceId: 'conversations' }))?.revision });
+    const before = files();
+    const back = await run(`${OLD}T13:00:00Z`, more);
+    expect(back).toMatchObject({ errors: [], written: 0, index_pages: [INDEX] });
+    expect(back.days.map(d => d.status)).toEqual(['deleted']);
+    expect({ pages: await oldDay(), files: files() }).toEqual({ pages: [], files: before });
+    expect((await archivedPages(engine)).find(p => p.slug === INDEX)!.body).not.toContain('[[');
   }, 120_000);
 
   for (const kind of ['no folder', 'plain folder', 'checkout'] as const) for (const between of [false, true]) test(`${kind}: a later part of a long day that was deleted and purged ${between ? 'after' : 'before'} the next run keeps the day as it is`, async () => {
@@ -214,7 +252,6 @@ for (const backend of testBackends()) describe(`[${backend}] the archive`, () =>
     expect((await archivedPages(engine)).filter(p => !p.slug.startsWith('conversations/days/'))).toEqual(before.filter(p => !p.slug.startsWith('conversations/days/')));
   }, 120_000);
 
-  const INDEX = `conversations/days/${OLD}`;
   const nothing = { readers: [staticReader('claude-code', [])] };
 
   for (const kind of ['no folder', 'checkout'] as const) for (const how of ['only a deletion to record', 'new messages'] as const) test(`${kind}: a note under the name of a day index is left as it is by a run with ${how}`, async () => {

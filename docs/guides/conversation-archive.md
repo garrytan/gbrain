@@ -136,7 +136,7 @@ gbrain transcripts archive allow <slug>                           # let the arch
 
 `run` reports such a day with the status `deleted`. A restored page goes on growing. gbrain remembers only which chat
 and day it was, never what the page said. Facts taken from the page go with it. The chat's own file and a session you
-imported with `gbrain transcripts ingest` stay. A chat that its own tool shortened, a page you moved, and a part gbrain
+imported with `gbrain transcripts ingest` stay. A chat that its own tool shortened, a page you moved and still have, and a part gbrain
 itself no longer needs do not count as deleted. In a Git checkout, removing the file counts once the removal is committed,
 also on another computer; a missing or half-cloned folder deletes nothing. A page of something else that now has the name
 of a chat day is not the day: the archive leaves it as it is, and reports the day as `kept` when it would have saved it.

@@ -177,7 +177,7 @@ export interface ArchiveLedgerEntry {
   held?: ArchiveHeld;
   /** A write the coordinator accepted and has not published: its request ids and the content hash it carries. */
   pending?: { requests: string[]; hash: string; complete: boolean };
-  saved?: number; // with a pending write: how many pages of the day were saved before it
+  saved?: number; // with a pending write: how many of its pages were saved before it
   deleted?: true; // the user deleted the day's page (archive-deleted.ts), so the day index does not list it
   updated_at?: string;
 }
@@ -878,7 +878,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
   const snapshotPool = opts.snapshotPool ?? createHermesSnapshotPool();
   const pending: ArchiveDayOutcome[] = [];
   const pendingKey = INDEX_PENDING_PREFIX + sourceId;
-  const touched = new Set<string>(dryRun ? [] : readDays(await engine.getConfig(`${INDEX_PENDING_PREFIX}${sourceId}`)));
+  const touched = new Set<string>(dryRun ? [] : readDays(await engine.getConfig(pendingKey)));
   const embedLive = opts.mode === 'run' && opts.embed === true;
   const embedSlugs = new Set<string>();
   let batch: DayWrite[] = [];
@@ -1234,6 +1234,12 @@ async function embedArchivedSlugs(
   }
 }
 
+/** Has the next run write these days' index pages again. */
+export async function queueDayIndexes(engine: BrainEngine, sourceId: string, days: string[]): Promise<void> {
+  const key = INDEX_PENDING_PREFIX + sourceId;
+  await engine.setConfig(key, JSON.stringify([...new Set([...readDays(await engine.getConfig(key)), ...days])].sort()));
+}
+
 function readDays(value: string | null): string[] {
   try {
     const days = JSON.parse(value ?? '[]') as unknown;
@@ -1353,7 +1359,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
   for (const w of writes) {
     if (w.outcome.status === 'accepted' && w.ledger) {
       const { hash, complete, ...queued } = w.ledger;
-      await writeLedger(engine, { ...queued, ...(savedParts(w.prior) ? { saved: savedParts(w.prior) } : {}), pending: { requests: w.pending ?? [], hash: hash ?? '', complete: complete === true } });
+      await writeLedger(engine, { ...queued, ...(savedParts(w.prior) ? { saved: Math.min(savedParts(w.prior), w.parts.length) } : {}), pending: { requests: w.pending ?? [], hash: hash ?? '', complete: complete === true } });
     }
     if (w.outcome.status !== 'written') continue;
     if (w.raw) await engine.putRawData(w.parts[0]!.slug, 'transcript:' + w.harness, w.raw, { sourceId });

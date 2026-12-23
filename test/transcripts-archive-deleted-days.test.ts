@@ -228,6 +228,24 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     }
   }, 120_000);
 
+  test.skipIf(!managed)('a part gbrain took away itself does not count as deleted while its last write was only accepted', async () => {
+    const slug = await save();
+    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { doTick?: () => Promise<void>; wake(now: boolean): void };
+    const row = (await ledgerRows(engine)).find(r => r.key.includes('.ledger.'))!;
+    await op('put_page', { slug: `${slug}-p2`, content: (await engine.getPage(slug, { sourceId: 'conversations' }).then(page => `---\n${JSON.stringify({ ...page!.frontmatter, type: 'conversation', title: page!.title, id: 'part-2' })}\n---\n\nMarigold, part 2.\n`)) });
+    await engine.setConfig(row.key, JSON.stringify({ ...JSON.parse(row.value), parts: 2, hash: 'earlier' }));
+    consumer.doTick = async () => {};
+    const run = (at: string, turns: Turn[], deadlineAtMs?: number) => local(() => runTranscriptArchive(engine, { mode: 'run', readers: [staticReader('claude-code', [conversation('claude-code', KEY, turns)])], now: new Date(`${at}:00:00Z`),
+      ...(deadlineAtMs ? { deadlineAtMs } : {}), makeContext: source => makeContext(engine, { source, dry_run: false }) }));
+    expect((await run('2026-11-10T13', [...morning, noon], Date.now() + 1_500)).days.map(d => d.status)).toEqual(['accepted']);
+    delete consumer.doTick;
+    consumer.wake(true);
+    await waitFor(async () => (await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE state NOT IN ('committed', 'failed', 'cancelled', 'conflict')")).length === 0, { timeoutMs: 30_000, label: 'the queued update ends' });
+    expect((await pages()).map(p => p.slug)).toEqual([slug]);
+    expect((await run('2026-11-10T14', [...morning, noon, ['user', '2026-11-10T13:30:00.000Z', 'One more thing.']])).days.map(d => d.status)).toEqual(['written']);
+    expect((await pages()).map(p => p.body).join()).toContain('One more thing.');
+  }, 120_000);
+
   test.skipIf(!managed)('a day whose first part was never saved is not deleted because another part was', async () => {
     const slug = await save();
     const row = (await ledgerRows(engine)).find(r => r.key.includes('.ledger.'))!;
