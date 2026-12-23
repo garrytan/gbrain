@@ -99,7 +99,8 @@ describe('rust-engine.yml/addon run_profile and rust-engine-tree artifact', () =
     const job = wf.jobs['rust-engine-tree'];
     expect(job).toBeDefined();
     expect(job!.name).toBe('rust-engine-tree');
-    expect(job!['runs-on']).toBe('ubuntu-latest');
+    // test/scripts/ci-runner-routing.test.ts evaluates the runner expression for each event.
+    expect(job!['runs-on']).toBe(wf.jobs.scope!['runs-on']);
     expect(job!['timeout-minutes']).toBe(8);
     expect(wf.jobs.scope!['timeout-minutes']).toBe(8);
     for (const [jName, jSpec] of [['scope', wf.jobs.scope!], ['rust-engine-tree', job!]] as const) {
