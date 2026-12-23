@@ -12,6 +12,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { FileVaultBackend } from '../src/core/creds/vault.ts';
+import { agentPipe } from '../src/service-connect/main.ts';
 import { startTracker, TRACKER_TOKEN, type Tracker } from './fixtures/service-connect/tracker.ts';
 
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
@@ -245,6 +246,23 @@ describe('service connect writes', () => {
     const next = await connect();
     expect(await create(next.c, 'Once')).toBe('service_write_unconfirmed');
     expect(tracker.calls).toHaveLength(1);
+  });
+
+  test('an answer that waits behind another one is delivered only when its own bytes are out', async () => {
+    let out = '';
+    const { stdout, flushed } = agentPipe((bytes, done) => { setTimeout(() => {
+      const part = Buffer.from(bytes.subarray(0, 4)).toString();
+      if (part === 'chan') return done(Object.assign(new Error('nobody reads'), { code: 'EPIPE' }), 0);
+      out += part;
+      done(null, part.length);
+    }, 5); });
+    stdout.write('read 1;');
+    expect(await flushed()).toBe(true);
+    stdout.write('read 2;');
+    stdout.write('changed');
+    expect(await flushed()).toBe(false);
+    expect(await flushed()).toBe(false);
+    expect(out).toBe('read 1;read 2;');
   });
 
   test.each([
