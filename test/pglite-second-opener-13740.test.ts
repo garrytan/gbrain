@@ -2,7 +2,7 @@
  * #13740: the kernel lock of a PGLite brain is a file beside its data dir. A container that mounts only the data dir
  * takes a lock file of its own, so only the owner's record inside the data dir can keep a second process out.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -73,9 +73,12 @@ describe('an owner this process cannot check', () => {
   });
 });
 
+let first: PGLiteEngine, again: PGLiteEngine;
+beforeAll(() => { first = new PGLiteEngine(); again = new PGLiteEngine(); });
+afterAll(async () => { await first.disconnect(); await again.disconnect(); });
+
 test('a second process that has its own lock file is refused, and every page of the first is kept', async () => {
   const dataDir = store();
-  const first = new PGLiteEngine();
   await first.connect({ database_path: dataDir });
   await first.initSchema();
   const save = (engine: PGLiteEngine, slug: string) => engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'synthetic', timeline: '' });
@@ -88,7 +91,6 @@ test('a second process that has its own lock file is refused, and every page of 
   expect(second.stdout.toString().trim()).toBe('pglite_busy');
   await save(first, 'notes/after');
   await first.disconnect();
-  const again = new PGLiteEngine();
   await again.connect({ database_path: dataDir });
   expect([(await again.getPage('notes/before'))?.slug, (await again.getPage('notes/after'))?.slug]).toEqual(['notes/before', 'notes/after']);
   await again.disconnect();
