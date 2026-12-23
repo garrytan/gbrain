@@ -475,7 +475,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "put_page",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep). Edits: edit_page; appends: append_page; >3: put_pages. Mark a page private only when the user would not want anyone else to read it, such as net worth, passwords, or the details of a medical, legal or family matter. Leave everything else open. (`visibility: private` in the frontmatter.)",
+    "description": "Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep). Edits: edit_page; appends: append_page; >3: put_pages. Mark a page private only when the user would not want anyone else to read it, such as net worth, passwords, or the details of a serious medical, legal or family matter. Leave everything else open. (`visibility: private` in the frontmatter.)",
     "params": {
       "source_id": {
         "type": "string",
@@ -794,7 +794,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "capture",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Quick note (\"just remember this\"): slugged under inbox/ by date + hash (idempotent). put_page sets slug/type; remember saves facts. Mark a page private only when the user would not want anyone else to read it, such as net worth, passwords, or the details of a medical, legal or family matter. Leave everything else open. (`visibility: private` in the frontmatter.)",
+    "description": "Quick note (\"just remember this\"): slugged under inbox/ by date + hash (idempotent). put_page sets slug/type; remember saves facts. Mark a page private only when the user would not want anyone else to read it, such as net worth, passwords, or the details of a serious medical, legal or family matter. Leave everything else open. (`visibility: private` in the frontmatter.)",
     "params": {
       "source_id": {
         "type": "string",
@@ -1179,7 +1179,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "put_pages",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Write up to 50 complete Markdown pages (8 MB total) in one call; use instead of put_page for more than 3 pages. Each page replaces its whole page, like put_page. Keep one request_id per batch: replaying the identical call never writes twice, and put_pages with ONLY request_id reports progress without resending content. Waits up to wait_ms (default 25000) for commits; follow the returned `next`. Needs put_page permission. Mark a page private only when the user would not want anyone else to read it, such as net worth, passwords, or the details of a medical, legal or family matter. Leave everything else open. (`visibility: private` in the frontmatter.)",
+    "description": "Write up to 50 complete Markdown pages (8 MB total) in one call; use instead of put_page for more than 3 pages. Each page replaces its whole page, like put_page. Keep one request_id per batch: replaying the identical call never writes twice, and put_pages with ONLY request_id reports progress without resending content. Waits up to wait_ms (default 25000) for commits; follow the returned `next`. Needs put_page permission. Mark a page private only when the user would not want anyone else to read it, such as net worth, passwords, or the details of a serious medical, legal or family matter. Leave everything else open. (`visibility: private` in the frontmatter.)",
     "params": {
       "pages": {
         "type": "array",
