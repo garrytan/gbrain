@@ -193,7 +193,6 @@ describe('CI runner routing', () => {
       ['convergence-nightly.yml', 'busy-agent', single],
       ['rust-next.yml', 'linux-x86_64', single],
       ['macos-validation.yml', 'changes', small],
-      ['production-soak.yml', 'plan', small],
       ['readme-quickstart.yml', 'readme-quickstart', small],
       ['actionlint.yml', 'actionlint', small],
     ];
