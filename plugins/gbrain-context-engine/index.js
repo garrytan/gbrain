@@ -5241,8 +5241,11 @@ function parseRowCells(line) {
   return cells.map(decodeFenceCell);
 }
 function decodeFenceCell(cell) {
-  return cell.replace(/<br\s*\/?>/gi, `
-`).replace(ENCODED_MARKER_RE, (_m, amps, kind, edge) => amps === "" ? `gbrain:${kind}:${edge}` : `gbrain&${amps.slice("amp;".length)}#58;${kind}:${edge}`);
+  return readLineBreaks(cell).replace(ENCODED_BREAK_RE, (_m, amps, tag) => amps === "" ? `<${tag}` : `&${amps.slice("amp;".length)}#60;${tag}`).replace(ENCODED_MARKER_RE, (_m, amps, kind, edge) => amps === "" ? `gbrain:${kind}:${edge}` : `gbrain&${amps.slice("amp;".length)}#58;${kind}:${edge}`);
+}
+function readLineBreaks(text) {
+  return text.replace(/<br\s*\/?>/gi, `
+`);
 }
 function encodeFenceMarkers(s) {
   return s.replace(BARE_OR_ENCODED_MARKER_RE, (_m, mid, kind, edge) => mid === ":" ? `gbrain&#58;${kind}:${edge}` : `gbrain&amp;${mid.slice(1)}${kind}:${edge}`);
@@ -5275,7 +5278,10 @@ function stripStrikethrough(s) {
   const m = s.match(/^~~([\s\S]+?)~~$/);
   if (m)
     return { text: m[1].trim(), struck: true };
-  return { text: s, struck: false };
+  return { text: s.replace(ENCODED_STRIKE_RE, (_m, space, amps, rest) => `${space}${amps === "" ? "~" : `&${amps.slice("amp;".length)}#126;`}${rest}`), struck: false };
+}
+function escapeClaimCell(claim, active = true) {
+  return escapeFenceCell(!active ? `~~${claim}~~` : claim.replace(BARE_OR_ENCODED_STRIKE_RE, (_m, space, amps, rest) => amps === undefined ? `${space}&#126;${rest}` : `${space}&amp;${amps}#126;${rest}`));
 }
 function parseStringCell(raw) {
   const trimmed = raw.trim();
@@ -5289,12 +5295,16 @@ function parsePlainNumberCell(raw) {
   return Number.isFinite(n) ? n : undefined;
 }
 function escapeFenceCell(s) {
-  return encodeFenceMarkers(s.replace(/\|/g, "\\|").replace(/\r\n?|\n/g, "<br>"));
+  return encodeFenceMarkers(s.replace(/\|/g, "\\|").replace(BARE_OR_ENCODED_BREAK_RE, (_m, amps, tag) => amps === undefined ? `&#60;${tag}` : `&amp;${amps}#60;${tag}`).replace(/\r\n?|\n/g, "<br>"));
 }
-var BARE_OR_ENCODED_MARKER_RE, ENCODED_MARKER_RE, PLAIN_NUMBER_RE;
+var BARE_OR_ENCODED_BREAK_RE, ENCODED_BREAK_RE, BARE_OR_ENCODED_MARKER_RE, ENCODED_MARKER_RE, BARE_OR_ENCODED_STRIKE_RE, ENCODED_STRIKE_RE, PLAIN_NUMBER_RE;
 var init_fence_shared = __esm(() => {
+  BARE_OR_ENCODED_BREAK_RE = /(?:<|&((?:amp;)*)#60;)(br\s*\/?>)/gi;
+  ENCODED_BREAK_RE = /&((?:amp;)*)#60;(br\s*\/?>)/gi;
   BARE_OR_ENCODED_MARKER_RE = /gbrain(:|&(?:amp;)*#58;)(facts|takes):(begin|end)/g;
   ENCODED_MARKER_RE = /gbrain&((?:amp;)*)#58;(facts|takes):(begin|end)/g;
+  BARE_OR_ENCODED_STRIKE_RE = /^(\s*)(?:~|&((?:amp;)*)#126;)(~[\s\S]+?~~\s*)$/;
+  ENCODED_STRIKE_RE = /^(\s*)&((?:amp;)*)#126;(~[\s\S]+?~~\s*)$/;
   PLAIN_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 });
 
@@ -5804,8 +5814,7 @@ function renderFactsTable(facts) {
   const header = wide ? `| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | claim_metric | claim_value | claim_unit | claim_period |${anyAttributed ? " attributed_to |" : ""}${anyEntity ? " entity |" : ""}` : `| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |`;
   const separator = wide ? `|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|--------------|-------------|------------|--------------|${anyAttributed ? "---------------|" : ""}${anyEntity ? "--------|" : ""}` : `|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|`;
   const rows = facts.map((f) => {
-    const claimCell = f.active ? f.claim : `~~${f.claim}~~`;
-    const base = `| ${f.rowNum} | ${escapeFenceCell(claimCell)} | ${f.kind} | ${formatConfidence(f.confidence)} | ${f.visibility} | ${f.notability} | ${escapeFenceCell(f.validFrom ?? "")} | ${escapeFenceCell(f.validUntil ?? "")} | ${escapeFenceCell(f.source ?? "")} | ${escapeFenceCell(f.context ?? "")} |`;
+    const base = `| ${f.rowNum} | ${escapeClaimCell(f.claim, f.active)} | ${f.kind} | ${formatConfidence(f.confidence)} | ${f.visibility} | ${f.notability} | ${escapeFenceCell(f.validFrom ?? "")} | ${escapeFenceCell(f.validUntil ?? "")} | ${escapeFenceCell(f.source ?? "")} | ${escapeFenceCell(f.context ?? "")} |`;
     if (!wide)
       return base;
     const valueCell = f.claimValue === undefined ? "" : String(f.claimValue);
@@ -23863,7 +23872,7 @@ function confirmDiskLeakLocally(diskViewText, liveViewText, confirmedHashes, sco
     if (!trimmed)
       continue;
     const lower = trimmed.toLowerCase();
-    const escaped = escapeFenceCell(trimmed).toLowerCase();
+    const escaped = escapeClaimCell(trimmed).toLowerCase();
     const norm = normalizeWhitespaceLower(trimmed);
     const inRemoved = trimmed.length >= 4 ? removedLower.includes(lower) || removedLower.includes(escaped) || norm.length >= 4 && removedNorm.includes(norm) : removedLines.some((line) => line.trim().toLowerCase() === lower);
     if (!inRemoved)

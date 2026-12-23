@@ -279,7 +279,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/purge-absent-stores.ts", "ea55c73bbaa74be44d9ede47e2e123fd4588d620b6520aeba90cf5bfbdec6ba8"],
 
-  ["store-members/purge-plan.ts", "e794fb35ebe15506f5d54f7b2b73e952c9ccc21e2cfdffcccb9c878f27231e64"],
+  ["store-members/purge-plan.ts", "846dceaad0578c757159da0517d39973d8088c1b4a1ce20b58bd818ae6440b29"],
 
   ["store-members/purge-receipt.ts", "b80f6d117b335d95279b58194d5ba669ca5e92ac6920935b1126a3f2bb234606"],
 
