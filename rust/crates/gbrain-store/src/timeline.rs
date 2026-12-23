@@ -427,12 +427,13 @@ pub(crate) fn event_visible(
     }
 }
 
-/// `deletedEventHiddenSql(te)`: the event page this entry was projected from is soft-deleted or gone.
+/// `deletedEventHiddenSql(te)`: the event page this entry was projected from is soft-deleted. A page the store no longer holds hides nothing
+/// here: a hard delete removes its rows (`remove_event_projections`), and `event_visible` judges the rest.
 fn event_deleted(read: &dyn KvRead, entry: &TimelineRecord) -> Result<bool> {
     let Some(id) = entry.event_page_id else {
         return Ok(false);
     };
-    Ok(read_page_by_id(read, id)?.is_none_or(|event| event.deleted_at_us.is_some()))
+    Ok(read_page_by_id(read, id)?.is_some_and(|event| event.deleted_at_us.is_some()))
 }
 
 /// The entries of one page that `keep` accepts, newest first, inside `[after, before]`, at most
