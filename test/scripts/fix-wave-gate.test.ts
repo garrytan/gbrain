@@ -219,7 +219,7 @@ describe('fix-wave gate workflow', () => {
     // pull_request_target runs the default-branch copy of both files; a pull_request trigger would run the PR's copy.
     expect(Object.keys(wf.on)).toEqual(['pull_request_target']);
     expect(wf.on.pull_request_target.branches).toEqual(['master']);
-    expect([...wf.on.pull_request_target.types].sort()).toEqual(['edited', 'opened', 'reopened', 'synchronize']);
+    expect([...wf.on.pull_request_target.types].sort()).toEqual(['opened', 'reopened', 'synchronize']);
     for (const job of Object.values(wf.jobs)) {
       const checkout = job.steps.find(s => s.uses?.startsWith('actions/checkout@'))!;
       expect(checkout.with).toEqual({ 'persist-credentials': false, 'sparse-checkout': 'scripts/fix-wave-gate.ts', 'sparse-checkout-cone-mode': false });
