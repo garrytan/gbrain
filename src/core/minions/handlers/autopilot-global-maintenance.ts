@@ -19,7 +19,8 @@ import { reportJobProgress } from './job-progress.ts';
  * recorded phase. A phase that was running when a job died (timeout or crash)
  * is skipped for the rest of that pass so later phases still run; the row
  * names it as the resume point too, so finished phases are not repeated.
- * No phase starts unless the row was read and saved. Doctor's
+ * No phase starts unless the row was read and saved. Progress that could not
+ * be saved is kept in this process for the next job. Doctor's
  * `global_maintenance_timeouts` check reports it and names
  * `gbrain dream --phase <name>` to run it without the job deadline.
  *
@@ -178,6 +179,8 @@ function backoffUntil(key: string, count: number, lastAt: string, floorMin: numb
  * when a pass completes without a blocking phase so the dispatch gate backs off.
  */
 export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps: { runCycle?: typeof import('../../cycle.ts').runCycle; saveRetryDelaysMs?: readonly number[] } = {}): MinionHandler {
+  /** Progress a job could not save and the row stored at that time. While the row is unchanged, this is what really ran. */
+  let unsavedProgress: { stored: string | null; value: string } | null = null;
   return async (job) => {
     const cycle = await import('../../cycle.ts');
     const { MAINTENANCE_PHASES, LAST_GLOBAL_AT_KEY } = cycle;
@@ -199,7 +202,8 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
     const phases = (requested.length > 0 ? requested : MAINTENANCE_PHASES) as typeof MAINTENANCE_PHASES;
 
     // A failed read stops the job: read as an empty row, it would repeat the finished phases and overwrite the cursor.
-    const progress = parseProgress(await engine.getConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY));
+    let stored = await engine.getConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY);
+    const progress = parseProgress(unsavedProgress && unsavedProgress.stored === stored ? unsavedProgress.value : stored);
     /** Saves one row, trying again after a passing error: what stays unsaved is repeated, and paid for, by a later job. Returns the last error, or null. */
     const persist = async (key: string, value: () => string, what: string): Promise<unknown> => {
       const delays = [...(deps.saveRetryDelaysMs ?? [500, 2_000])];
@@ -213,7 +217,13 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
         }
       }
     };
-    const save = () => persist(GLOBAL_MAINTENANCE_PROGRESS_KEY, () => JSON.stringify(progress), 'record progress');
+    const save = async (): Promise<unknown> => {
+      const value = JSON.stringify(progress);
+      const unsaved = await persist(GLOBAL_MAINTENANCE_PROGRESS_KEY, () => value, 'record progress');
+      unsavedProgress = unsaved ? { stored, value } : null;
+      if (!unsaved) stored = value;
+      return unsaved;
+    };
     progress.durations ??= {};
     progress.timeouts ??= {};
     progress.skip_this_pass ??= [];
@@ -233,6 +243,8 @@ export function makeAutopilotGlobalMaintenanceHandler(engine: BrainEngine, deps:
     const died = progress.running_phase;
     if (died && progress.running_job !== runToken) {
       recordTimeout(died);
+      progress.running_phase = undefined; // counted once, also when no later phase starts
+      progress.running_job = undefined;
       console.warn(`[autopilot-global-maintenance] phase ${died} was running when an earlier job died; skipping it for this pass. Run it alone with: gbrain dream --phase ${died}`);
     }
     const resumeAt = progress.next_phase ? phases.indexOf(progress.next_phase as never) : -1;

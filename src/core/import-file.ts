@@ -1271,6 +1271,11 @@ export async function importCodeFile(
   const hash = createHash('sha256')
     .update(JSON.stringify({ title, type: 'code', content, lang, chunker_version: CHUNKER_VERSION, ...(grammarRevision ? { grammar_revision: grammarRevision } : {}) }))
     .digest('hex');
+  // Stored in place of `hash` while the page's call graph is missing (the database refused it): the next import of the
+  // file finds no matching hash and writes the graph, instead of skipping the file for good.
+  const graphPendingHash = createHash('sha256').update(`${hash}:call_graph_pending`).digest('hex');
+  const storeHash = (tx: BrainEngine, value: string) =>
+    tx.executeRaw('UPDATE pages SET content_hash=$3 WHERE source_id=$1 AND slug=$2', [txOpts.sourceId, slug, value]);
 
   // Scoped to the exact (source_id, slug) row the writes below target —
   // engine.putPage defaults to 'default' when sourceId is unset, so the read
@@ -1292,13 +1297,26 @@ export async function importCodeFile(
     const resealed = reseal ? await resealSafeChunks(engine, slug, sourceId ?? 'default') : null;
     return { slug, status: 'skipped', chunks: 0, ...(resealed ? { resealed } : {}) };
   }
-  if (existing?.content_hash === hash && !existing.deleted_at && opts.noEmbed) {
+  const graphPending = existing?.content_hash === graphPendingHash;
+  if (graphPending && !opts.prepare && (!opts.force || opts.noEmbed) && !existing.deleted_at && existing.text_projection_revision === existing.knowledge_revision) {
+    // Only the graph is missing: the stored chunks and their vectors stay as they are.
+    const code = await prepareCodeChunks(parsedPage, relativePath);
+    await maintenanceTransaction(engine, async tx => {
+      await assertImportBase(tx, slug, txOpts.sourceId, existing);
+      await installCodeChunkEdges(tx, slug, txOpts.sourceId, code);
+      await storeHash(tx, hash);
+    });
+    return { slug, status: 'imported', chunks: code.chunks.length };
+  }
+  if (existing && (existing.content_hash === hash || graphPending) && !existing.deleted_at && opts.noEmbed) {
     const snapshot = await readProjectionSnapshot(engine, slug, txOpts.sourceId, { allowUnsealed: true });
     if (!snapshot || snapshot.snapshot.revision !== existing.knowledge_revision) throw new Error('Code changed during import preparation. Retry the import.');
     const projection = await preparePageProjection(snapshot);
     const result: ImportResult = { slug, status: 'imported', chunks: projection.chunks.length };
-    const apply = (tx: BrainEngine) => installPageProjection(tx, snapshot, projection.chunks,
-      { seal: true, preserveEmbeddings: true, code: projection.code });
+    const apply = async (tx: BrainEngine) => {
+      await installPageProjection(tx, snapshot, projection.chunks, { seal: true, preserveEmbeddings: true, code: projection.code });
+      if (graphPending) await storeHash(tx, hash);
+    };
     if (opts.prepare) return opts.prepare({ slug, parsedPage, observedRevision: snapshot.snapshot.revision, noop: false, result, validate: async () => {}, apply });
     await engine.transaction(apply);
     return result;
@@ -1359,6 +1377,7 @@ export async function importCodeFile(
   // Store. Every per-page tx call carries `txOpts.sourceId` so multi-source
   // brains write to the correct (source_id, slug) row instead of duplicating
   // under the schema DEFAULT.
+  let graphRefusal: { error: unknown } | null = null;
   const apply = async (tx: BrainEngine) => {
     await assertImportBase(tx, slug, sourceId ?? 'default', existing);
     if (existing) await tx.createVersion(slug, { ...txOpts, ...opts.history });
@@ -1412,25 +1431,31 @@ export async function importCodeFile(
     // The call graph commits with the page: edges written afterwards could fail alone, and the unchanged content hash then
     // skipped the file on every later import, so its callers and callees stayed missing. A prepared apply fails whole; it
     // calls no provider. Here the transaction holds vectors just paid for, so a refused graph leaves the page and its
-    // vectors, and the projection queue rebuilds the graph from the stored page.
+    // vectors with the pending hash, and the import fails once they are committed.
     if (opts.prepare) await installCodeChunkEdges(tx, slug, txOpts.sourceId, code);
     else {
+      graphRefusal = null;
       try {
         await tx.transaction(graph => installCodeChunkEdges(graph, slug, txOpts.sourceId, code));
       } catch (error) {
-        await queuePageProjection(tx, txOpts.sourceId, slug, 'code_graph_failed');
-        console.warn(`[gbrain] call graph of ${slug} not saved; queued for gbrain projections drain: ${error instanceof Error ? error.message : String(error)}`);
+        graphRefusal = { error };
+        await storeHash(tx, graphPendingHash);
       }
     }
     // Read-back inside the transaction, as the markdown path does (#6011): a page is not written until it reads back,
     // and a concurrent writer that commits after this transaction can no longer fail an import that committed.
-    if (!opts.prepare) await verifyPageReadable(tx, slug, hash, sourceId, 'importCodeFile');
+    if (!opts.prepare) await verifyPageReadable(tx, slug, graphRefusal ? graphPendingHash : hash, sourceId, 'importCodeFile');
   };
   if (opts.prepare) {
     const result: ImportResult = { slug, status: 'imported', chunks: chunks.length };
     return opts.prepare({ slug, parsedPage, observedRevision: existing?.knowledge_revision ?? null, noop: false, result, validate: async () => {}, apply });
   }
   await maintenanceTransaction(engine, apply);
+  const refused = graphRefusal as { error: unknown } | null;
+  if (refused) {
+    console.warn(`[gbrain] ${slug} is saved without its call graph; the next import of the file writes it`);
+    throw refused.error;
+  }
 
   return { slug, status: 'imported', chunks: chunks.length };
 }

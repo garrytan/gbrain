@@ -87,8 +87,8 @@ describeDb('writes on a pooled connection another client left read-only', () => 
     ['putRawData, scoped', () => engine.putRawData('notes/a', 'two', { a: 1 }, { sourceId: 'default' }), () => count("raw_data WHERE source = 'two'"), 1],
     ['putDreamVerdict', () => engine.putDreamVerdict('f.md', 'h', { worth_processing: true, reasons: ['r'], score: null, content_type: null, segments: [], entities: [], model: null, triage_version: null } as never), () => count('dream_verdicts'), 1],
     ['logEvalCaptureFailure', () => engine.logEvalCaptureFailure('other'), () => count('eval_capture_failures'), 1],
-    ['mergeOntologyFact', () => engine.mergeOntologyFact({ entitySlug: 'people/alice-example', dimension: 'role', value: 'founder', source: 'notes/a', validFrom: '2026-01-01' }), () => count("facts WHERE dimension = 'role' AND valid_until IS NULL"), 1],
-    ['mergeOntologyFact, superseding', () => engine.mergeOntologyFact({ entitySlug: 'people/alice-example', dimension: 'role', value: 'advisor', source: 'notes/b', validFrom: '2026-02-01' }), () => count("facts WHERE dimension = 'role' AND valid_until IS NULL"), 1],
+    ['mergeOntologyFact', () => engine.transaction(tx => tx.mergeOntologyFact({ entitySlug: 'people/alice-example', dimension: 'role', value: 'founder', source: 'notes/a', validFrom: '2026-01-01' })), () => count("facts WHERE dimension = 'role' AND valid_until IS NULL"), 1],
+    ['mergeOntologyFact, superseding', () => engine.transaction(tx => tx.mergeOntologyFact({ entitySlug: 'people/alice-example', dimension: 'role', value: 'advisor', source: 'notes/b', validFrom: '2026-02-01' })), () => count("facts WHERE dimension = 'role' AND valid_until IS NULL"), 1],
     ['migrateFactsToCanonical', () => engine.migrateFactsToCanonical('notes/none', 'notes/a', 'default'), async () => null, null],
     ['softDeletePage', () => engine.softDeletePage('notes/b'), () => count("pages WHERE slug = 'notes/b' AND deleted_at IS NOT NULL"), 1],
   ];
@@ -98,6 +98,11 @@ describeDb('writes on a pooled connection another client left read-only', () => 
       expect(await stored()).toEqual(expected as never);
     });
   }
+
+  test('an ontology fact outside a transaction is refused before anything is stored, never half saved', async () => {
+    await expect(engine.mergeOntologyFact({ entitySlug: 'people/bob-example', dimension: 'role', value: 'founder', source: 'notes/a', validFrom: '2026-01-01' })).rejects.toMatchObject({ code: '25006' });
+    expect(await count("facts WHERE entity_slug = 'people/bob-example'")).toBe(0);
+  });
 
   test('writes with nothing to change are not refused', async () => {
     expect(await engine.sweepDreamVerdicts()).toBe(0);

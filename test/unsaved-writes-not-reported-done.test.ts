@@ -34,45 +34,61 @@ describe('importCodeFile', () => {
   const code = 'export function alpha() { return beta(); }\n\nexport function beta() { return 1; }\n';
   const edges = async () => (await engine.executeRaw('SELECT id FROM code_edges_symbol')).length;
 
-  test('a refused call graph keeps the page and is queued with it, and the queue rebuilds the graph', async () => {
-    const spy = spyOn(PGLiteEngine.prototype, 'addCodeEdges').mockRejectedValue(refusal());
-    spies.push(spy);
-    expect((await importCodeFile(engine, 'src/x.ts', code, { noEmbed: true })).status).toBe('imported');
-    expect(spy).toHaveBeenCalled();
-    expect(await engine.getPage('src-x-ts')).not.toBeNull();
-    expect(await engine.executeRaw('SELECT slug, reason FROM page_projection_jobs')).toEqual([{ slug: 'src-x-ts', reason: 'code_graph_failed' }]);
-    spy.mockRestore();
-    expect(await drainProjections(engine)).toMatchObject({ rebuilt: 1, remaining: 0 });
-    expect(await edges()).toBe(1);
-  });
-
-  test('a graph that fails on the server rolls back alone, and the vectors just bought are kept', async () => {
-    await engine.executeRaw(`CREATE FUNCTION refuse_edge() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'could not serialize access' USING ERRCODE='40001'; END $f$`);
-    await engine.executeRaw('CREATE TRIGGER refuse_edge BEFORE INSERT ON code_edges_symbol FOR EACH ROW EXECUTE FUNCTION refuse_edge()');
-    let bought = 0;
+  const vectors = async () => (await engine.executeRaw('SELECT id FROM content_chunks WHERE embedding IS NOT NULL')).length;
+  let bought = 0;
+  beforeEach(async () => {
+    bought = 0;
     configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'sk-test' } });
     __setEmbedTransportForTests((async ({ values }: { values: string[] }) => { bought += values.length; return { values, embeddings: values.map(() => Array.from({ length: 1536 }, () => 0.1)), usage: { tokens: 1 }, warnings: [] }; }) as never);
-    const vectors = async () => (await engine.executeRaw('SELECT id FROM content_chunks WHERE embedding IS NOT NULL')).length;
-    try {
-      await importCodeFile(engine, 'src/x.ts', code, {});
-      expect(await edges()).toBe(0);
-      const paid = bought;
-      expect(paid).toBeGreaterThan(0);
-      expect(await vectors()).toBe(paid);
-      await engine.executeRaw('DROP FUNCTION refuse_edge() CASCADE');
-      await drainProjections(engine);
-      expect(await edges()).toBe(1);
-      expect(await vectors()).toBe(paid);
+    await engine.executeRaw(`CREATE FUNCTION refuse_edge() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'cannot execute INSERT in a read-only transaction' USING ERRCODE='25006'; END $f$`);
+    await engine.executeRaw('CREATE TRIGGER refuse_edge BEFORE INSERT ON code_edges_symbol FOR EACH ROW EXECUTE FUNCTION refuse_edge()');
+  });
+  const acceptEdges = () => engine.executeRaw('DROP FUNCTION IF EXISTS refuse_edge() CASCADE');
+  afterEach(async () => { __setEmbedTransportForTests(null); resetGateway(); await acceptEdges(); });
+  /** Imports the file while its call graph is refused: the import fails, the page and the vectors just bought stay. */
+  const importRefused = async () => {
+    await expect(importCodeFile(engine, 'src/x.ts', code, {})).rejects.toMatchObject({ code: '25006' });
+    expect(await engine.getPage('src-x-ts')).not.toBeNull();
+    expect(await edges()).toBe(0);
+    expect(bought).toBeGreaterThan(0);
+    expect(await vectors()).toBe(bought);
+    return bought;
+  };
+
+  test('a refused call graph fails the import and keeps the page, and the next import writes the graph and buys nothing', async () => {
+    const paid = await importRefused();
+    await expect(importCodeFile(engine, 'src/x.ts', code, {})).rejects.toMatchObject({ code: '25006' });
+    await acceptEdges();
+    expect((await importCodeFile(engine, 'src/x.ts', code, {})).status).toBe('imported');
+    expect(await edges()).toBe(1);
+    expect((await importCodeFile(engine, 'src/x.ts', code, {})).status).toBe('skipped');
+    expect([bought, await vectors()]).toEqual([paid, paid]);
+    expect(await engine.executeRaw('SELECT id FROM page_versions')).toEqual([]);
+  });
+
+  for (const force of [false, true]) {
+    test(`an import without embedding calls${force ? ', forced,' : ''} writes the missing graph and keeps vectors whose input hash is unknown`, async () => {
+      const paid = await importRefused();
+      await engine.executeRaw('UPDATE content_chunks SET embedding_input_hash=NULL');
+      await acceptEdges();
+      expect((await importCodeFile(engine, 'src/x.ts', code, { noEmbed: true, force })).status).toBe('imported');
+      expect([await edges(), bought, await vectors()]).toEqual([1, paid, paid]);
       expect((await importCodeFile(engine, 'src/x.ts', code, {})).status).toBe('skipped');
-      expect(bought).toBe(paid);
-    } finally {
-      __setEmbedTransportForTests(null);
-      resetGateway();
-      await engine.executeRaw('DROP FUNCTION IF EXISTS refuse_edge() CASCADE');
-    }
+    });
+  }
+
+  for (const rebuilt of [false, true]) test(`changing the page in between${rebuilt ? ', with a refused rebuild,' : ''} does not hide the missing graph`, async () => {
+    const paid = await importRefused();
+    await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"note":"x"}'::jsonb WHERE slug='src-x-ts'`);
+    if (rebuilt) await drainProjections(engine);
+    await acceptEdges();
+    expect((await importCodeFile(engine, 'src/x.ts', code, { noEmbed: true })).status).toBe('imported');
+    expect([await edges(), bought, await vectors()]).toEqual([1, paid, paid]);
+    expect((await importCodeFile(engine, 'src/x.ts', code, {})).status).toBe('skipped');
   });
 
   test('a changed file replaces its call graph', async () => {
+    await acceptEdges();
     await importCodeFile(engine, 'src/x.ts', code, { noEmbed: true });
     await importCodeFile(engine, 'src/x.ts', code.replaceAll('beta', 'gamma'), { noEmbed: true });
     expect(await engine.executeRaw('SELECT to_symbol_qualified AS callee FROM code_edges_symbol')).toEqual([{ callee: 'gamma' }]);
@@ -100,7 +116,8 @@ describe('autopilot-global-maintenance', () => {
     return { schema_version: '1', timestamp: '', duration_ms: 1, status: 'ok', brain_dir: null, totals: {},
       phases: opts.phases.map(phase => ({ phase, status: 'ok', duration_ms: 1, summary: '', details: {} })) };
   };
-  const run = (attempt = 0) => makeAutopilotGlobalMaintenanceHandler(engine, { runCycle: runCycle as never, saveRetryDelaysMs: [0, 0] })({ id: 1, attempts_made: attempt,
+  const worker = () => makeAutopilotGlobalMaintenanceHandler(engine, { runCycle: runCycle as never, saveRetryDelaysMs: [0, 0] });
+  const run = (attempt = 0, handler = worker()) => handler({ id: 1, attempts_made: attempt,
     data: { repoPath: '/tmp', phases: ['orphans', 'purge'] } } as never) as Promise<any>;
   /** Refuses the setConfig calls `refuses` picks. */
   const refuseConfig = (refuses: (key: string, value: string) => boolean) => {
@@ -124,6 +141,36 @@ describe('autopilot-global-maintenance', () => {
     expect(await run(1)).toMatchObject({ status: 'ok' });
     expect(ran).toEqual(['orphans', 'purge']);
     expect(await engine.getConfig(LAST_GLOBAL_AT_KEY)).not.toBeNull();
+  });
+
+  test('progress that could not be saved at all is known to the next job of the same worker', async () => {
+    let refuse = true;
+    refuseConfig((key, value) => key === GLOBAL_MAINTENANCE_PROGRESS_KEY && refuse && !(JSON.parse(value).running_phase === 'orphans'));
+    const handler = worker();
+    await expect(run(0, handler)).rejects.toMatchObject({ code: '25006' });
+    expect(JSON.parse((await engine.getConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY))!).running_phase).toBe('orphans');
+    refuse = false;
+    expect(await run(1, handler)).toMatchObject({ status: 'ok' });
+    expect(ran).toEqual(['orphans', 'purge']);
+    expect(await engine.getConfig(LAST_GLOBAL_AT_KEY)).not.toBeNull();
+  });
+
+  test('a row another process saved since wins over progress this worker could not save', async () => {
+    let refuse = true;
+    refuseConfig((key, value) => key === GLOBAL_MAINTENANCE_PROGRESS_KEY && refuse && !(JSON.parse(value).running_phase === 'orphans'));
+    const handler = worker();
+    await expect(run(0, handler)).rejects.toMatchObject({ code: '25006' });
+    refuse = false;
+    await engine.setConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY, '{}');
+    await run(1, handler);
+    expect(ran).toEqual(['orphans', 'orphans', 'purge']);
+  });
+
+  test('a phase that killed a job is counted once when no later phase starts', async () => {
+    await engine.setConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY, JSON.stringify({ next_phase: 'purge', running_phase: 'purge', running_job: 'other', pass_id: 'p' }));
+    await run();
+    const saved = JSON.parse((await engine.getConfig(GLOBAL_MAINTENANCE_PROGRESS_KEY))!);
+    expect([saved.timeouts.purge.count, saved.running_phase, saved.skip_this_pass]).toEqual([1, undefined, []]);
   });
 
   test('a save that fails twice in a row is tried again, and the pass finishes', async () => {
@@ -178,13 +225,15 @@ describe('autopilot-global-maintenance', () => {
 
 describe('PostgresEngine writes on its pool', () => {
   const WRITE = /`\s*(?:INSERT|UPDATE|DELETE|MERGE|TRUNCATE|CREATE|ALTER|DROP)\b/;
+  /** Runs only inside a transaction (ops/chronicle.ts), which is read-write already; rerun alone, its second write could fail after the first was stored. */
+  const IN_TRANSACTION_ONLY = ['mergeOntologyFact'];
   /** Every tagged-template write outside `this.autocommit(...)`, as `member: statement`. */
   function unprotected(source: string): string[] {
     const found: string[] = [];
     let member = '';
     for (const line of source.replace(/`\s*\n\s*/g, '`').split('\n')) {
       member = /^ {2}(?:private |protected |async |get )*(\w+)(?:<[^(]*>)?\(/.exec(line)?.[1] ?? member;
-      if (/\bsql(?:<[^`]*>)?`/.test(line) && WRITE.test(line) && !line.includes('this.autocommit(')) found.push(`${member}: ${line.trim().slice(0, 80)}`);
+      if (/\bsql(?:<[^`]*>)?`/.test(line) && WRITE.test(line) && !line.includes('this.autocommit(') && !IN_TRANSACTION_ONLY.includes(member)) found.push(`${member}: ${line.trim().slice(0, 80)}`);
     }
     return found;
   }

@@ -2521,9 +2521,9 @@ export class PostgresEngine implements BrainEngine {
        LIMIT 1`;
     const current = cur[0];
     // GBRA-574 B2: a conversation fact holding this exact stint key gives up its slot, so the observation is stored.
-    const freeKey = () => validFrom == null ? null : this.autocommit(async sql => await sql`UPDATE facts SET dimension = NULL, value = NULL, value_hash = NULL, dim_status = NULL
+    const freeKey = () => validFrom == null ? null : sql`UPDATE facts SET dimension = NULL, value = NULL, value_hash = NULL, dim_status = NULL
       WHERE source_id = ${sourceId} AND entity_slug = ${obs.entitySlug} AND dimension = ${dimension} AND value_hash = ${vh}
-        AND source_markdown_slug = ${obs.source} AND valid_from = ${validFrom}::timestamptz AND ${sql.unsafe(CONVERSATION_SLOT_SQL)}`);
+        AND source_markdown_slug = ${obs.source} AND valid_from = ${validFrom}::timestamptz AND ${sql.unsafe(CONVERSATION_SLOT_SQL)}`;
 
     if (current && current.value_hash === vh && !isBackdatedObservation(validFrom, current.valid_from)) {
       // Same value → corroboration, or noop when this provenance already
@@ -2536,28 +2536,28 @@ export class PostgresEngine implements BrainEngine {
          LIMIT 1`;
       if (seen.length) return { action: 'noop', factId: null, supersededId: null };
       await freeKey();
-      const ins = await this.autocommit(async sql => await sql<{ id: number }[]>`
+      const ins = await sql<{ id: number }[]>`
         INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, dimension, value, value_hash, dim_status,
                            confidence, source, source_markdown_slug, valid_from, valid_until, expired_at, consolidated_into)
         VALUES (${sourceId}, ${obs.entitySlug}, ${factText}, 'fact', ${visibility}, ${dimension}, ${obs.value}, ${vh}, ${status},
                 ${conf}, ${obs.source}, ${obs.source}, COALESCE(${validFrom}::timestamptz, now()), ${validUntil}, now(), ${current.id})
         ON CONFLICT (source_id, entity_slug, dimension, value_hash, source_markdown_slug, valid_from) WHERE dimension IS NOT NULL
         DO NOTHING
-        RETURNING id`);
+        RETURNING id`;
       return ins.length
         ? { action: 'corroborated', factId: Number(ins[0].id), supersededId: null }
         : { action: 'noop', factId: null, supersededId: null };
     }
 
     await freeKey();
-    const ins = await this.autocommit(async sql => await sql<{ id: number }[]>`
+    const ins = await sql<{ id: number }[]>`
       INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, dimension, value, value_hash, dim_status,
                          confidence, source, source_markdown_slug, valid_from, valid_until)
       VALUES (${sourceId}, ${obs.entitySlug}, ${factText}, 'fact', ${visibility}, ${dimension}, ${obs.value}, ${vh}, ${status},
               ${conf}, ${obs.source}, ${obs.source}, COALESCE(${validFrom}::timestamptz, now()), ${validUntil})
       ON CONFLICT (source_id, entity_slug, dimension, value_hash, source_markdown_slug, valid_from) WHERE dimension IS NOT NULL
       DO NOTHING
-      RETURNING id`);
+      RETURNING id`;
     if (!ins.length) return { action: 'noop', factId: null, supersededId: null };
     const newId = Number(ins[0].id);
 
@@ -2567,8 +2567,8 @@ export class PostgresEngine implements BrainEngine {
         || new Date(validFrom).getTime() >= new Date(current.valid_from).getTime();
       if (forward) {
         // Close the prior row's valid window at the new fact's valid_from (or now()).
-        const closed = await this.autocommit(async sql => await sql`UPDATE facts SET valid_until = COALESCE(${validFrom}::timestamptz, now()), superseded_by = ${newId}
-                   WHERE id = ${current.id} AND valid_until IS NULL${sql.unsafe(ONTOLOGY_SUPERSEDE_GUARD)} RETURNING id`);
+        const closed = await sql`UPDATE facts SET valid_until = COALESCE(${validFrom}::timestamptz, now()), superseded_by = ${newId}
+                   WHERE id = ${current.id} AND valid_until IS NULL${sql.unsafe(ONTOLOGY_SUPERSEDE_GUARD)} RETURNING id`;
         supersededId = closed.length ? Number(current.id) : null;
       }
     }
