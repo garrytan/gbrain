@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runBootstrap } from '../src/commands/bootstrap.ts';
@@ -257,6 +257,24 @@ describe('attached, but still not pushing', () => {
     expect(out).not.toContain('gbrain bootstrap repo');
     expect((await hook('stop')).pushed).toEqual([]);
   }, T);
+
+  for (const [name, attached, shown] of [
+    ['a GitHub address', 'https://example-login@github.com/alice-example/private-notes.git', 'set-url origin https://github.com/alice-example/private-notes`'],
+    ['a GitHub address with a password', 'https://alice:example-login@github.com/alice-example/private-notes.git', 'set-url origin https://github.com/alice-example/private-notes`'],
+    ['another host', 'https://alice:example-login@git.example/alice-example/private-notes.git', 'set-url origin <URL of the repository it was attached to>`'],
+    ['control: SSH, where the user is no secret', 'ssh://git@github.com/alice-example/private-notes.git', 'set-url origin ssh://git@github.com/alice-example/private-notes.git`'],
+  ] as const) {
+    test(`the login in the saved address is not shown: ${name}`, async () => {
+      git(ws, 'remote', 'set-url', 'origin', attached);
+      await attach();
+      git(ws, 'remote', 'set-url', 'origin', join(root, 'elsewhere.git'));
+      const said = [(await sessionStart()).out, (await prompt()).out];
+      expect(said.join('\n')).toContain(shown);
+      expect(said.join('\n')).not.toContain('example-login');
+      const announced = join(process.env.GBRAIN_HOME!, 'bootstrap', 'push-off.announced');
+      if (existsSync(announced)) expect(readFileSync(announced, 'utf8')).not.toContain('example-login');
+    }, T);
+  }
 
   test('no origin when attached: names the remote to add', async () => {
     git(ws, 'remote', 'remove', 'origin');
