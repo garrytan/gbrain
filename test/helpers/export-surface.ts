@@ -179,6 +179,12 @@ export interface CollapsedAlias {
   alias: string;
 }
 
+/**
+ * Parsed files by path. Reading and parsing the 6,000 files is a quarter of a capture, and the golden test captures
+ * twice, so captures share them. A file with an override is never shared.
+ */
+const parsedFiles = new Map<string, ts.SourceFile | undefined>();
+
 /** A fresh checker-only source view: replacements and virtual files never touch the shared working tree. */
 export function compilerHostWithSourceOverrides(options: ts.CompilerOptions, sources: Readonly<Record<string, string>> = {}): ts.CompilerHost {
   const overrides = new Map(Object.entries(sources).map(([file, text]) => [resolve(REPO, file), text]));
@@ -232,8 +238,19 @@ function computeTypeSurface(opts: TypeSurfaceOptions): Record<string, TypeSurfac
     noEmit: true,
     types: ['bun-types'],
   };
-  const program = ts.createProgram(subpaths.map((s) => s.file), options, compilerHostWithSourceOverrides(options, opts.sourceOverrides));
+  const host = compilerHostWithSourceOverrides(options, opts.sourceOverrides);
+  const overridden = new Set(Object.keys(opts.sourceOverrides ?? {}).map((file) => resolve(REPO, file)));
+  const parse = host.getSourceFile.bind(host);
+  host.getSourceFile = (file, ...rest) => {
+    if (overridden.has(resolve(REPO, file))) return parse(file, ...rest);
+    if (!parsedFiles.has(file)) parsedFiles.set(file, parse(file, ...rest));
+    return parsedFiles.get(file);
+  };
+  const program = ts.createProgram(subpaths.map((s) => s.file), options, host);
   const checker = program.getTypeChecker();
+  // To print a type, the checker looks through every export of every file for other modules that also export it. That
+  // only decides the `import("<path>").` qualifier, which is stripped below, and took more than half of the capture.
+  program.getSourceFiles = () => [];
   const out: Record<string, TypeSurfaceEntry[]> = {};
   for (const { subpath, file } of subpaths) {
     const sf = program.getSourceFile(file);
