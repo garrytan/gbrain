@@ -4,6 +4,7 @@
  * --supersessions, --since-last-run, bare). Keeps single-source reads on the
  * direct fast path and matches the `recall` operation's federated scope.
  */
+import { EARLIEST_FACT_EVENT_TIME } from '../core/facts/event-time.ts';
 import { clampSearchLimit, MAX_SEARCH_LIMIT, type BrainEngine, type FactRow } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import {
@@ -149,7 +150,7 @@ export async function listRowsLocalFederated(
       resolvedSince && !windowEventTime ? r => r.created_at : r => r.valid_from ?? r.created_at,
     );
     if (helpers.entityTextFallbackApplies(flags, rows.length)) {
-      const textLists = await Promise.all(sourceIds.map(src => engine.listFactsSince(src, resolvedSince ?? new Date(0), {
+      const textLists = await Promise.all(sourceIds.map(src => engine.listFactsSince(src, resolvedSince ?? EARLIEST_FACT_EVENT_TIME, {
         eventTime: resolvedSince ? windowEventTime : true,
         includeUndated: !resolvedSince || windowIncludeUndated,
         activeOnly: !flags.includeExpired,
@@ -205,7 +206,7 @@ export async function listRowsLocalFederated(
     const sinceRows = mergeNewestFacts(lists, flags.limit, windowEventTime ? r => r.valid_from ?? r.created_at : r => r.created_at);
     return helpers.rowFilter ? helpers.rowFilter(sinceRows) : sinceRows;
   }
-  const lists = await Promise.all(sourceIds.map(src => engine.listFactsSince(src, new Date(0), {
+  const lists = await Promise.all(sourceIds.map(src => engine.listFactsSince(src, EARLIEST_FACT_EVENT_TIME, {
     eventTime: true,
     includeUndated: true,
     activeOnly: !flags.includeExpired,
