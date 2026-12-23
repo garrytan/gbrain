@@ -1,0 +1,4 @@
+---
+kind: action
+---
+GBrain can now call OpenAI, Anthropic, Gemini and Voyage with the keys saved on the Connections page or with gbrain creds set. Before, those keys were stored and never used. A key you saved before this release stays off, because background jobs can spend money with it: to use it, run gbrain creds use <provider> on, or save it again. gbrain doctor --only embedding_key_source lists your saved keys and whether each one is on. A key saved from now on is used at once, within your spending limits, by background jobs too and for everyone who uses the same brain. To stop that and keep the key, run gbrain creds use <provider> off. An environment variable or config.json still wins over a saved key. After you remove or switch off a saved key, GBrain stops calling that provider and doesn't move the work to another one; choose another model if you want that. Saving a key is refused when Git would commit the file it is stored in.
