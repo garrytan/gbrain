@@ -14,8 +14,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { loadConfig, loadConfigWithEngine, type GBrainConfig } from '../config.ts';
 import { resolveGbrainHome } from '../gbrain-home.ts';
-import { brainOfEngine } from '../host-brain.ts';
-import { separateCorpusDir } from '../host-database-url.ts';
+import { brainOfEngine, separateDirOfEngine } from '../host-brain.ts';
 import { resolveCorpusDirValue } from './checkpoint-policy.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
 import { corpusDirIdentity, corpusSpoolDir } from './corpus-segments.ts';
@@ -36,9 +35,8 @@ export async function sessionCorpusDirs(
   read: (key: string) => Promise<string | null> = key => engine.getConfig(key),
 ): Promise<string[]> {
   const inDatabase = await read(CORPUS_KEY);
-  const brain = brainOfEngine(engine);
-  if (brain !== 'host') {
-    const separate = brain === 'replaced' ? separateCorpusDir() : null;
+  if (brainOfEngine(engine) !== 'host') {
+    const separate = separateDirOfEngine(engine);
     return [...(inDatabase && isAbsolute(inDatabase.trim()) ? [inDatabase.trim()] : []), ...(separate ? [separate] : [])];
   }
   const inFile = fileSetting();

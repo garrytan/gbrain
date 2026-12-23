@@ -359,6 +359,8 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
       try {
         process.env.GBRAIN_DATABASE_URL = first;
         await compactInOpenClaw('oc-first', 'FIRST the offer was turned down.');
+        const stillOpen = { kind: 'postgres', getConfig: async () => null } as unknown as BrainEngine;
+        markEngineBrain(stillOpen, HOST_BRAIN_ID);
         process.env.GBRAIN_DATABASE_URL = second;
         await compactInOpenClaw('oc-second', 'SECOND the launch moved to Friday.');
         await opened.setConfig(KEY, join(tmp, 'own'));
@@ -366,6 +368,9 @@ describe.each(backends.map(url => [url ? 'postgres' : 'pglite', url] as const))(
         expect(read.join()).toContain('SECOND');
         expect(read.join()).not.toContain('FIRST');
         expect(read.join()).not.toContain('sess-private');
+        expect(await sessionCorpusDirs(stillOpen)).toEqual([keptFor(first)]);
+        process.env.GBRAIN_DATABASE_URL = 'mysql://db.example.com/notes';
+        expect(await sessionCorpusDirs({ getConfig: async () => null })).toEqual([]);
       } finally { await opened.disconnect(); }
     }, 60_000);
 
