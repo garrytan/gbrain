@@ -9,7 +9,7 @@ import { _resetCliExitVerdictForTests, currentExitCode } from '../../src/core/cl
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
-import { afterNewConcept, goneFactId, LEFT_BEHIND, newFactId, readAsEveryone, seedRelatedRows, seedTakesAndFiles, seedTrustedFacts, seedTrustedPages, seedWholeBrainMark, storedRows, takesAndFiles, trustOfFacts, trustOfPages } from '../helpers/migrate-copied-facts.ts';
+import { afterNewConcept, confirmedText, goneFactId, LEFT_BEHIND, newFactId, readAsEveryone, seedConfirmedPagesWithAgentFacts, seedRelatedRows, seedTakesAndFiles, seedTrustedFacts, seedTrustedPages, seedWholeBrainMark, storedRows, takesAndFiles, trustOfFacts, trustOfPages } from '../helpers/migrate-copied-facts.ts';
 import { seedTakes } from '../helpers/migrate-takes-fixture.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { withEnv } from '../helpers/with-env.ts';
@@ -142,23 +142,28 @@ const DB_URL = process.env.DATABASE_URL ?? '';
   test.each([['PGLite to Postgres', false], ['Postgres to PGLite', true]])('%s: every page keeps its level of trust, and a new fact never gets the number of a deleted one', async (_direction, down) => {
     const source = await start(down);
     await seedTrustedPages(source);
-    const before = await trustOfPages(source), gone = await goneFactId(source);
+    await seedConfirmedPagesWithAgentFacts(source);
+    const before = await trustOfPages(source), text = await confirmedText(source), gone = await goneFactId(source);
     expect(await move(source, down)).toEqual({ exit: 0, engine: down ? 'pglite' : 'postgres' });
     if (down) await local!.connect({ database_path: join(root, 'target', 'brain.pglite') });
     const target: BrainEngine = down ? local! : brain!.engine;
     expect(await trustOfPages(target)).toEqual(before);
+    expect(text).toMatchObject({ approval: ['notes/long', 'notes/short'], zebra: [] });
+    expect(await confirmedText(target)).toEqual(text);
     expect(await newFactId(target)).toBeGreaterThan(gone);
   }, 300_000);
 
   test.each([
-    ['a take', "UPDATE takes SET trust_tier = 'external_untrusted' WHERE row_num = 1", 'SELECT trust_tier AS now FROM takes WHERE row_num = 1', 'external_untrusted'],
-    ['a proposed take', "UPDATE take_proposals SET status = 'accepted'", 'SELECT status AS now FROM take_proposals', 'accepted'],
+    ['a take', ["UPDATE takes SET trust_tier = 'external_untrusted' WHERE row_num = 1"], 'SELECT trust_tier AS now FROM takes WHERE row_num = 1', 'external_untrusted'],
+    ['a proposed take', ["UPDATE take_proposals SET status = 'accepted'"], 'SELECT status AS now FROM take_proposals', 'accepted'],
+    ['a take added and deleted again', ["INSERT INTO takes (page_id, row_num, claim, kind, holder) SELECT page_id, 77, 'never mind', 'take', 'self' FROM takes WHERE row_num = 1", 'DELETE FROM takes WHERE row_num = 77'],
+      'SELECT count(*)::int AS now FROM takes', 3],
   ])('%s changed while takes are copied stops the switch, and the next run brings it along', async (_what, change, read, now) => {
     const source = await start(true), log = spyOn(console, 'error'), original = PGLiteEngine.prototype.executeRaw;
     let changed = false;
     const spy = spyOn(PGLiteEngine.prototype, 'executeRaw').mockImplementation(async function (this: PGLiteEngine, ...call: Parameters<typeof original>) {
       const rows = await original.apply(this, call);
-      if (!changed && call[0].startsWith('INSERT INTO take_purges')) { changed = true; await source.executeRaw(change); }
+      if (!changed && call[0].startsWith('INSERT INTO take_purges')) { changed = true; for (const sql of change) await source.executeRaw(sql); }
       return rows;
     } as typeof original);
     try {
@@ -170,5 +175,33 @@ const DB_URL = process.env.DATABASE_URL ?? '';
     } finally { spy.mockRestore(); log.mockRestore(); }
     await local!.connect({ database_path: join(root, 'target', 'brain.pglite') });
     expect(await local!.executeRaw(read)).toEqual([{ now }]);
+  }, 300_000);
+
+  test('the move waits for a decision about a take that is being saved, and stops', async () => {
+    const source = await start(true), log = spyOn(console, 'error'), original = PGLiteEngine.prototype.executeRaw;
+    let saved: Promise<unknown> | undefined;
+    const spy = spyOn(PGLiteEngine.prototype, 'executeRaw').mockImplementation(async function (this: PGLiteEngine, ...call: Parameters<typeof original>) {
+      const rows = await original.apply(this, call);
+      if (!saved && call[0].startsWith('INSERT INTO take_purges')) await new Promise<void>((written, failed) => {
+        saved = source.transaction(async (tx) => {
+          await tx.executeRaw("UPDATE take_proposals SET status = 'accepted'");
+          written();
+          for (const until = Date.now() + 20_000; Date.now() < until; await Bun.sleep(50)) {
+            if ((await tx.executeRaw("SELECT 1 FROM pg_locks WHERE relation = 'take_proposals'::regclass AND NOT granted")).length > 0 || loadConfigFileOnly()?.engine === 'pglite') break;
+          }
+        });
+        saved.catch(failed);
+      });
+      return rows;
+    } as typeof original);
+    try {
+      await seedTakes(source);
+      expect(await move(source, true)).toEqual({ exit: 1, engine: 'postgres' });
+      await saved;
+      expect(log.mock.calls.flat().join('\n')).toContain('takes changed on this brain while they were copied');
+      expect(await move(source, true)).toEqual({ exit: 0, engine: 'pglite' });
+    } finally { await saved; spy.mockRestore(); log.mockRestore(); }
+    await local!.connect({ database_path: join(root, 'target', 'brain.pglite') });
+    expect(await local!.executeRaw('SELECT status FROM take_proposals')).toEqual([{ status: 'accepted' }]);
   }, 300_000);
 });

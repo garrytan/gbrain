@@ -22,6 +22,8 @@ export interface CopiedRecord {
   slug_aliases?: Array<[sourceId: string, alias: string, canonical: string]>;
   /** The trust level of every fact on the target once the facts were copied, in one digest. */
   fact_trust?: string;
+  /** The trust level each page was given on the target, so a level that was set there itself stands out. */
+  page_trust?: Record<string, string>;
   /** Per page, a digest of its links and event entries on the target once they were copied. */
   linked_rows?: Record<string, string>;
 }

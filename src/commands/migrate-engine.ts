@@ -31,14 +31,14 @@ export { MIGRATE_PAUSE_MARKER_PREFIX };
 import { listLiveLocks } from '../core/db-lock.ts';
 import { withTrustBackfill, withTrustPromotion } from '../core/persistence/context.ts';
 import { isTrustTier } from '../core/trust/tier.ts';
-import { drainProjections, queuePageProjection } from '../core/page-state/projections.ts';
+import { drainProjections, queuePageProjection, type ProjectionDrainResult } from '../core/page-state/projections.ts';
 import { carryChunkMetadata } from '../core/embed-stale.ts';
 import { normalizeAliasList } from '../core/search/alias-normalize.ts';
 import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
 import { copyMigrationEventTimeline, copyMigrationNeedsRederive, makeManifestKey } from './migrate-needs-rederive.ts';
 import { announceLeftBehind, assertReadRulesCanMove, copyDeletedAt, copySlugHistory, deletedPageRefs } from './migrate-access.ts';
-import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, copyTakesAndSwitch, emptyRefilledTables, factTrust, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
+import { assertCopyUnchanged, assertTakesCanMove, changedSinceCopied, clearCopyRun, clearForcedTarget, copyPageTrust, copyTakesAndSwitch, emptyRefilledTables, factTrust, markCopyRun, occupiedTargetTable, pageDigest, purgeCount, resumeConflict, takesSummary, type MigrateTakesResult } from './migrate-takes.ts';
 import { addedLinkedRows, copyMigrationConfig, dropRemovedAliases, linkedRows, MIGRATE_CONFIG_ENGINE_LOCAL_KEYS, type CopiedRecord } from './migrate-resume.ts';
 import {
   copyMigrationFiles,
@@ -478,8 +478,8 @@ export interface PageCopyCounts {
   raw_data: number;
 }
 
-/** Queue reasons the migration rebuilds before its flip: pages it copied sealed, and earlier attempts that failed. */
-const MIGRATION_PROJECTION_REASONS = ['engine_migration', 'rebuild_failed'] as const;
+/** Queue reasons the migration rebuilds before its flip: pages it copied sealed, earlier attempts that failed, and pages whose trust it copied later. */
+const MIGRATION_PROJECTION_REASONS = ['engine_migration', 'rebuild_failed', 'trust_tier_changed'] as const;
 
 export async function copyPageToTarget(
   source: BrainEngine,
@@ -675,6 +675,14 @@ function forgetCopied(manifest: MigrateManifest, refs: readonly MigratePageRef[]
 
 /** Without a prototype, so that a page named `__proto__` is recorded like any other. */
 const byPage = (saved?: Record<string, string>): Record<string, string> => Object.assign(Object.create(null), saved);
+/** Gives the copied pages their trust levels first, because a rebuilt chunk shows which facts are trusted less than their page. */
+async function rebuildProjections(source: BrainEngine, target: BrainEngine, manifest: MigrateManifest): Promise<ProjectionDrainResult> {
+  const page_trust = byPage(manifest.page_trust);
+  await target.transaction(tx => copyPageTrust(source, tx, { page_trust, key: makeManifestKey }));
+  saveManifest(Object.assign(manifest, { page_trust }));
+  return drainProjections(target, { reasons: MIGRATION_PROJECTION_REASONS });
+}
+
 export async function copyMigrationPages(
   sourceEngine: BrainEngine,
   targetEngine: BrainEngine,
@@ -1274,7 +1282,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     const restLanded = failures.length === 0 && factsResult.failed.length === 0 && loopRowsFailed === 0 && filesRowsFailed === 0;
     if (restLanded) {
       console.log('Rebuilding text projections on the target...');
-      const drained = await drainProjections(targetEngine, { reasons: MIGRATION_PROJECTION_REASONS });
+      const drained = await rebuildProjections(sourceEngine, targetEngine, manifest);
       projectionsFailed = drained.failed.length;
       console.log(`Projections: ${drained.rebuilt} rebuilt, ${drained.superseded} superseded, ${drained.failed.length} failed, ${drained.remaining} still queued.`);
       if (projectionsFailed) {

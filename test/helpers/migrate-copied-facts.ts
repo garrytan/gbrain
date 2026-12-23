@@ -1,4 +1,6 @@
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { renderFactsTable } from '../../src/core/facts-fence.ts';
+import { drainProjections, queuePageProjection } from '../../src/core/page-state/projections.ts';
 import { operationsByName } from '../../src/core/operations.ts';
 import { privateLinkOriginFilterForCaller, privatePagesFilterForCaller, privateTimelineEventFilterForCaller, withCallerAccess, withSchemaVersion } from '../../src/core/search/private-visibility.ts';
 import { deleteSourceRow } from '../../src/core/source-delete.ts';
@@ -167,6 +169,7 @@ export async function seedTrustedPages(source: BrainEngine): Promise<void> {
   await source.putPage('notes/confirmed-gone', page());
   await setPageTrust(source, 'notes/confirmed-gone', 'user_confirmed');
   await source.softDeletePage('notes/confirmed-gone');
+  await source.executeRaw("UPDATE pages SET content_hash = NULL WHERE slug = 'notes/operator_curated'");
 }
 /** What is stored about each page's trust, and the pages a remote caller gets who asks for confirmed ones only. */
 export async function trustOfPages(engine: BrainEngine): Promise<{ stored: unknown[]; confirmed: string[] }> {
@@ -178,6 +181,34 @@ export async function trustOfPages(engine: BrainEngine): Promise<{ stored: unkno
   }
   return { confirmed, stored: await engine.executeRaw(`SELECT slug, trust_tier, write_origin, date_trunc('milliseconds', updated_at)::text AS updated, deleted_at IS NOT NULL AS deleted,
     text_projection_revision IS NOT DISTINCT FROM knowledge_revision AS sealed FROM pages ORDER BY slug`) };
+}
+
+/** Confirmed pages that also hold facts an agent wrote: a short one, and one whose facts take several chunks. */
+export async function seedConfirmedPagesWithAgentFacts(source: BrainEngine): Promise<void> {
+  for (const [slug, count] of [['notes/short', 1], ['notes/long', 60]] as const) {
+    const facts = Array.from({ length: count }, (_, i) => ({ rowNum: i + 1, claim: `${slug.slice(6)} agent claim ${i + 1}, ${'widget-co ships crates '.repeat(4)}zebra`, kind: 'fact' as const, confidence: 0.5,
+      visibility: 'world' as const, notability: 'low' as const, source: 'test', active: true }));
+    await source.putPage(slug, { ...page(), compiled_truth: `Transfers need dual approval.\n\n## Facts\n\n${renderFactsTable(facts)}\n` });
+    await setPageTrust(source, slug, 'user_confirmed');
+    for (const fact of facts) await source.transaction(async (tx) => {
+      await tx.executeRaw("SELECT set_config('gbrain.write_trust_backfill', 'on', true)");
+      await tx.executeRaw(`INSERT INTO facts (source_id, fact, kind, source, trust_tier, visibility, source_markdown_slug, row_num, entity_slug) VALUES ('default', $1, 'fact', 'test', 'agent_written', 'world', $2, $3, $2)`,
+        [fact.claim, slug, fact.rowNum]);
+    });
+    await queuePageProjection(source, 'default', slug, 'trust_tier_changed');
+  }
+  await drainProjections(source);
+}
+/** The stored chunks, and what a remote caller finds who asks for confirmed text only. */
+export async function confirmedText(engine: BrainEngine): Promise<{ chunks: unknown[]; approval: string[]; zebra: string[]; waiting: number }> {
+  const context = { engine, config: { engine: engine.kind }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: true, sourceId: 'default',
+    auth: { token: 't', clientId: 'c', scopes: ['read'], sourceId: 'default' } };
+  const find = async (query: string) => [...new Set((await operationsByName.search!.handler(context as never, { query, match: 'keyword', min_trust: 'user_confirmed' }) as Array<{ slug: string }>).map((row) => row.slug))].sort();
+  return {
+    chunks: await engine.executeRaw('SELECT p.slug, c.chunk_index, c.chunk_text FROM content_chunks c JOIN pages p ON p.id = c.page_id ORDER BY 1, 2'),
+    approval: await find('dual approval'), zebra: await find('zebra'),
+    waiting: (await engine.executeRaw('SELECT 1 FROM page_projection_jobs')).length,
+  };
 }
 
 /** Saves a fact and deletes it for good, so only the counter knows its number. */

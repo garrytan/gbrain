@@ -11,9 +11,10 @@ import { runMigrateEngine } from '../src/commands/migrate-engine.ts';
 import { loadConfigFileOnly, saveConfig } from '../src/core/config.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { drainProjections, queuePageProjection } from '../src/core/page-state/projections.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { deleteSourceRow } from '../src/core/source-delete.ts';
-import { afterNewConcept, goneFactId, LEFT_BEHIND, newFactId, readAsEveryone, seedRelatedRows, seedTakesAndFiles, seedTrustedFacts, seedTrustedPages, seedWholeBrainMark, setPageTrust, storedRows, takesAndFiles, trustOfFacts, trustOfPages } from './helpers/migrate-copied-facts.ts';
+import { afterNewConcept, confirmedText, goneFactId, LEFT_BEHIND, newFactId, readAsEveryone, seedConfirmedPagesWithAgentFacts, seedRelatedRows, seedTakesAndFiles, seedTrustedFacts, seedTrustedPages, seedWholeBrainMark, setPageTrust, storedRows, takesAndFiles, trustOfFacts, trustOfPages } from './helpers/migrate-copied-facts.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const originalGetRawData = PGLiteEngine.prototype.getRawData;
@@ -487,14 +488,16 @@ test('every page keeps its level of trust and where it came from, a deleted one 
 test('a page trusted less on this brain while the move runs arrives that way', async () => {
   await source.putPage('notes/kept', note());
   await setPageTrust(source, 'notes/kept', 'user_confirmed');
+  await drainProjections(source);
   const run = source.executeRaw;
   source.executeRaw = async function (this: PGLiteEngine, ...call: Parameters<typeof run>) {
-    if (/FROM loop_suppressions/.test(call[0])) { source.executeRaw = run; await setPageTrust(source, 'notes/kept', 'external_untrusted'); }
+    if (/'slug', slug, 'hash'/.test(call[0])) { source.executeRaw = run; const rows = await run.apply(this, call); await setPageTrust(source, 'notes/kept', 'external_untrusted'); return rows; }
     return run.apply(this, call);
   } as typeof run;
   expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
   expect(source.executeRaw).toBe(run);
   expect(await onTarget(pageLevels)).toEqual({ 'notes/kept': 'external_untrusted' });
+  expect(await onTarget((target) => target.executeRaw('SELECT slug, reason FROM page_projection_jobs'))).toEqual([{ slug: 'notes/kept', reason: 'trust_tier_changed' }]);
 }, 180_000);
 
 const pageLevels = async (engine: PGLiteEngine) => Object.fromEntries((await engine.executeRaw<{ slug: string; trust_tier: string }>('SELECT slug, trust_tier FROM pages ORDER BY slug')).map((row) => [row.slug, row.trust_tier]));
@@ -512,6 +515,40 @@ test('after an interrupted run, text or trust that only the target has keeps its
   });
   expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
   expect(await onTarget(pageLevels)).toEqual({ 'notes/confirmed-there': 'user_confirmed', 'notes/distrusted-there': 'external_untrusted', 'notes/edited-there': 'unknown', 'notes/lowered-here': 'external_untrusted', 'notes/stops-here': 'agent_written' });
+}, 240_000);
+
+test('facts an agent wrote on a confirmed page stay marked in search, and the page itself stays found', async () => {
+  await seedConfirmedPagesWithAgentFacts(source);
+  const before = await confirmedText(source);
+  expect(before).toMatchObject({ approval: ['notes/long', 'notes/short'], zebra: [], waiting: 0 });
+  expect(before.chunks.length).toBeGreaterThan(5);
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await onTarget(confirmedText)).toEqual(before);
+}, 180_000);
+
+test('trust that changed here since an interrupted run arrives as it is now, a higher level too', async () => {
+  await seedConfirmedPagesWithAgentFacts(source);
+  await setPageTrust(source, 'notes/short', 'agent_written');
+  await queuePageProjection(source, 'default', 'notes/short', 'trust_tier_changed');
+  for (const slug of ['notes/kept-there', 'notes/no-longer-known']) { await source.putPage(slug, note()); await setPageTrust(source, slug, 'agent_written'); }
+  await drainProjections(source);
+  const run = source.executeRaw;
+  source.executeRaw = async function (this: PGLiteEngine, ...call: Parameters<typeof run>) {
+    if (/'slug', slug, 'hash'/.test(call[0])) { source.executeRaw = run; await about('notes/late'); }
+    return run.apply(this, call);
+  } as typeof run;
+  expect(await migrate()).toEqual({ exit: 1, engine: 'postgres' });
+  expect(source.executeRaw).toBe(run);
+  expect(await onTarget(pageLevels)).toMatchObject({ 'notes/short': 'agent_written', 'notes/long': 'user_confirmed' });
+  await onTarget((target) => setPageTrust(target, 'notes/kept-there', 'external_untrusted'));
+  await setPageTrust(source, 'notes/no-longer-known', 'unknown');
+  await setPageTrust(source, 'notes/short', 'user_confirmed');
+  await queuePageProjection(source, 'default', 'notes/short', 'trust_tier_changed');
+  await drainProjections(source);
+  const before = await confirmedText(source);
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await onTarget(pageLevels)).toMatchObject({ 'notes/short': 'user_confirmed', 'notes/long': 'user_confirmed', 'notes/kept-there': 'external_untrusted', 'notes/no-longer-known': 'unknown' });
+  expect(await onTarget(confirmedText)).toEqual(before);
 }, 240_000);
 
 test('a new fact never gets the number of one that was deleted for good, also after a second move', async () => {
