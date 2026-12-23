@@ -1312,6 +1312,6 @@ src/shadow/writer-observations.ts	execute_raw	4	swap eligibility's writer observ
 src/core/foreign-database-guard.ts	execute_raw	1	#12629 foreign-database guard queries pg_class/pg_namespace/pg_depend via executeRaw before schema init
 src/libraries/cache.ts	driver_call	3	GBLIB-289767: local disposable bun:sqlite catalog sidecar LRU cache bookkeeping (not brain DB)
 src/libraries/catalog.ts	driver_call	8	GBLIB-289767: local disposable bun:sqlite catalog sidecar for snapshot pointer & pin records (not brain DB)
-src/libraries/indexer.ts	driver_call	3	GBLIB-289767: local disposable bun:sqlite staging index fragment checkpointing (not brain DB)
+src/libraries/indexer.ts	driver_call	6	GBLIB-289767: local disposable bun:sqlite staging index fragment checkpointing (not brain DB); +3 #13873: exact copies and files without records are looked up in the same local staging index
 src/libraries/search-child.ts	driver_call	5	GBLIB-289767: isolated readonly bun:sqlite FTS5 query subprocess over local derived library snapshot (not brain DB)
 src/libraries/staging-index.ts	driver_call	5	GBLIB-289767: local disposable bun:sqlite staging FTS5 builder & atomic snapshot publisher (not brain DB)

@@ -23,7 +23,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync } f
 import { join } from 'node:path';
 import { clearLibraryCache } from './cache.ts';
 import { opError } from '../core/ops/contract.ts';
-import { StorageObjectTooLargeError } from '../core/storage.ts';
+import { StorageObjectTooLargeError, type StorageObjectMeta } from '../core/storage.ts';
 import { buildCitationId, formatLocatorCanonical } from '../core/libraries/citation-id.ts';
 import {
   computeManifestSha256,
@@ -300,6 +300,8 @@ export interface IndexLibraryResult {
   requests: number;
   reused_fragments: number;
   pruned_snapshots: string[];
+  /** Files of an archive without a manifest in which the adapter found no records, such as a README (at most MAX_FILES_WITHOUT_RECORDS). */
+  files_without_records?: string[];
 }
 
 async function readStreamChunks(
@@ -361,7 +363,16 @@ interface StagingTargetObject {
   expectedSha256?: string;
   expectedSize?: number;
   framing: LibraryObjectFraming;
+  /** What this run's listing says about it, for an archive without a manifest. */
+  listed?: StorageObjectMeta;
 }
+
+/** The manifest schema takes no more uncertain items than this. */
+const MAX_FILES_WITHOUT_RECORDS = 500;
+const ARCHIVE_FILE_RE = /\.(?:jsonl|ndjson)(?:\.\w+)?$|\.(?:gz|bgzf|bgz|bz2)$/i;
+const DETECT_SAMPLE_BYTES = 2 * 1024 * 1024;
+/** macOS writes a "._name" file with this header next to each file it copies to another disk. */
+const APPLE_DOUBLE_MAGIC = Buffer.from([0x00, 0x05, 0x16, 0x07]);
 
 interface IndexerBudgetState {
   netNewBytes: number;
@@ -470,7 +481,8 @@ function checkUnchangedRerun(input: {
       const listed = dataListed[idx];
       if (!listed || listed.key !== mo.key) return false;
       if (listed.size === undefined || listed.size !== mo.size_bytes) return false;
-      const hasEtagMatch = Boolean(mo.etag && listed.etag && mo.etag === listed.etag);
+      // Some stores list times in milliseconds and give whole seconds for a single object, so an equal ETag decides.
+      if (mo.etag && mo.etag === listed.etag) return true;
       const hasMtimeMatch = Boolean(
         mo.last_modified_ms !== undefined
         && listed.lastModifiedMs !== undefined
@@ -478,7 +490,7 @@ function checkUnchangedRerun(input: {
       );
       if (mo.etag && listed.etag && mo.etag !== listed.etag) return false;
       if (mo.last_modified_ms !== undefined && listed.lastModifiedMs !== undefined && mo.last_modified_ms !== listed.lastModifiedMs) return false;
-      return hasEtagMatch || hasMtimeMatch;
+      return hasMtimeMatch;
     });
     if (allMetaMatch) {
       const delta = opts.storage.egressStats();
@@ -517,6 +529,40 @@ function hasStagingObjectIdentityDiverged(
   const inoChanged = Boolean((stObj.ino || head.ino) && stObj.ino !== head.ino);
   const hasIdentityToken = Boolean(head.etag || head.versionId || (head.mtimeNs && head.ino));
   return sizeChanged || etagChanged || versionChanged || mtimeChanged || inoChanged || !hasIdentityToken;
+}
+
+/** Whether this run's listing already shows that an indexed object is unchanged, which saves a request for each one. */
+function isUnchangedInListing(stObj: StagingObjectRow, listed: StorageObjectMeta | undefined): listed is StorageObjectMeta & { size: number } {
+  if (!listed || listed.size !== stObj.size_bytes) return false;
+  if (stObj.etag || listed.etag) return stObj.etag === listed.etag;
+  return stObj.mtime_ns !== null && listed.lastModifiedMs === Number(BigInt(stObj.mtime_ns) / 1_000_000n);
+}
+
+/**
+ * Whether a file the adapter could not read was only kept beside the archive, such as a README or a .DS_Store.
+ * A file named like archive data, one that starts with a record, or one the adapter recognises is damaged instead.
+ */
+async function isKeptBesideArchive(adapter: AsyncLibraryAdapter, key: string, bytes: Buffer): Promise<boolean> {
+  if (bytes.subarray(0, 4).equals(APPLE_DOUBLE_MAGIC)) return true;
+  if (ARCHIVE_FILE_RE.test(key) || isGzipBuffer(bytes)) return false;
+  const lineEnd = bytes.indexOf(0x0a);
+  try {
+    const first: unknown = JSON.parse(bytes.toString('utf8', 0, lineEnd === -1 ? bytes.byteLength : lineEnd));
+    if (first !== null && typeof first === 'object') return false;
+  } catch {
+    // Not a record
+  }
+  const sample = bytes.subarray(0, DETECT_SAMPLE_BYTES);
+  return !(await adapter.detect({ keys: [key], sampleContents: { [key]: sample } })).matched;
+}
+
+/** Files without records, not counting copies of a file whose records are indexed. */
+function filesWithoutRecords(stagingDb: ReturnType<typeof openStagingSnapshotDb>): string[] {
+  return (stagingDb.query(
+    `SELECT object_key FROM staging_objects
+      WHERE doc_count = 0 AND content_sha256 NOT IN (SELECT content_sha256 FROM staging_objects WHERE doc_count > 0)
+      ORDER BY object_key LIMIT ?`,
+  ).all(MAX_FILES_WITHOUT_RECORDS) as Array<{ object_key: string }>).map((r) => r.object_key);
 }
 
 function shiftAndGroupStagingDocuments(
@@ -725,10 +771,16 @@ async function indexSingleStagingObject(input: {
         return;
       }
     } else {
-      checkBreakers(sPath, state.netNewBytes, state.totalUncompressed, 1);
-      const doneHead = await opts.storage.headMeta(target.key);
-      checkBreakers(sPath, state.netNewBytes, state.totalUncompressed);
-      if (!doneHead || hasStagingObjectIdentityDiverged(stObj, doneHead)) {
+      let doneHead: { size: number; etag?: string; lastModifiedMs?: number } | null;
+      if (isUnchangedInListing(stObj, target.listed)) {
+        doneHead = target.listed;
+      } else {
+        checkBreakers(sPath, state.netNewBytes, state.totalUncompressed, 1);
+        const fresh = await opts.storage.headMeta(target.key);
+        checkBreakers(sPath, state.netNewBytes, state.totalUncompressed);
+        doneHead = fresh && !hasStagingObjectIdentityDiverged(stObj, fresh) ? fresh : null;
+      }
+      if (!doneHead) {
         throw opError(
           'library_stream_prefix_mismatch',
           `Upstream object "${target.key}" changed, disappeared, or lacks identity token during manifest-free resume.`,
@@ -837,17 +889,33 @@ async function indexSingleStagingObject(input: {
     checkBreakers,
   });
 
-  const parsedDocs = await opts.adapter.parseObject({
-    librarySlug: opts.library.library_slug,
-    objectKey: target.key,
-    objectSha256: objSha256,
-    framing: target.framing,
-    bytes: fullBytes,
-    provenanceDefaults: manifest?.provenance_defaults,
-    maxUncompressedBytes: remainingUncompressed || maxUncompressedBytes,
-    preScannedFrames,
-    baseByteOffset: resumeStartByte,
-  });
+  // A citation names the file's content, not its path, so the records of an exact copy are already indexed.
+  const isCopy = stagingDb.query(
+    'SELECT 1 FROM staging_objects WHERE content_sha256 = ? AND object_key <> ? AND doc_count > 0 LIMIT 1',
+  ).get(objSha256, target.key) !== null;
+  stagingDb.run('UPDATE staging_objects SET content_sha256 = ? WHERE object_key = ?', [objSha256, target.key]);
+
+  let parsedDocs: LibraryDocumentInput[] = [];
+  if (!isCopy) {
+    try {
+      parsedDocs = await opts.adapter.parseObject({
+        librarySlug: opts.library.library_slug,
+        objectKey: target.key,
+        objectSha256: objSha256,
+        framing: target.framing,
+        bytes: fullBytes,
+        provenanceDefaults: manifest?.provenance_defaults,
+        maxUncompressedBytes: remainingUncompressed || maxUncompressedBytes,
+        preScannedFrames,
+        baseByteOffset: resumeStartByte,
+      });
+    } catch (err) {
+      if (manifest || !await isKeptBesideArchive(opts.adapter, target.key, fullBytes)) {
+        if ((err as { code?: string }).code) throw err;
+        throw new Error(`Could not read the records in "${target.key}": ${(err as Error).message}`, { cause: err });
+      }
+    }
+  }
 
   const batches = shiftAndGroupStagingDocuments(parsedDocs, target.framing, resumeStartByte, fragDocs);
 
@@ -1060,7 +1128,7 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
       checkBreakers(sPath, state.netNewBytes, state.totalUncompressed);
       const targetObjects: StagingTargetObject[] = manifest
         ? manifest.objects.map((o) => ({ key: o.key, expectedSha256: o.content_sha256, expectedSize: o.size_bytes, framing: o.framing }))
-        : dataListed.map((e) => ({ key: e.key, expectedSize: e.size, framing: inferObjectFraming(e.key) }));
+        : dataListed.map((e) => ({ key: e.key, expectedSize: e.size, framing: inferObjectFraming(e.key), listed: e }));
 
       if (!manifest) {
         const targetKeys = new Set(targetObjects.map((t) => t.key));
@@ -1070,6 +1138,11 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
         if (stagedKeys.length > 0) {
           const pruneTx = stagingDb.transaction((keys: string[]) => {
             for (const k of keys) {
+              // A copy of this file has no records of its own, so it has to be read again.
+              stagingDb.run(
+                'DELETE FROM staging_objects WHERE doc_count = 0 AND content_sha256 = (SELECT content_sha256 FROM staging_objects WHERE object_key = ?)',
+                [k],
+              );
               stagingDb.run('DELETE FROM documents WHERE object_key = ?', [k]);
               stagingDb.run('DELETE FROM staging_fragments WHERE object_key = ?', [k]);
               stagingDb.run('DELETE FROM staging_objects WHERE object_key = ?', [k]);
@@ -1086,6 +1159,14 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
         });
       }
 
+      const withoutRecords = manifest ? [] : filesWithoutRecords(stagingDb);
+      if (withoutRecords.length > 0 && !stagingDb.query('SELECT 1 FROM documents LIMIT 1').get()) {
+        throw opError(
+          'library_adapter_not_found',
+          `The adapter "${opts.adapter.id}" found no records in any of the ${synthesizedObjects.length} files in "${opts.library.library_slug}", starting with "${withoutRecords[0]}".`,
+          'Check the adapter with gbrain library inspect, then disconnect the library and attach it with the right one.',
+        );
+      }
       const finalManifest: LibraryManifest = manifest ?? synthesizeManifestFromObjects({
         librarySlug: opts.library.library_slug,
         title: opts.library.title,
@@ -1100,6 +1181,7 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
         },
         objects: synthesizedObjects,
         inventoryComplete: false,
+        uncertainItems: withoutRecords.map((key) => ({ key, reason: 'The adapter found no records in this file, so it cannot be searched.' })),
       });
 
       const finalSnapshotId = computeSnapshotId(finalManifest.objects);
@@ -1154,6 +1236,7 @@ async function indexLibraryLocked(opts: IndexLibraryOptions, libDir: string): Pr
         requests: endEgress.requests - startEgress.requests,
         reused_fragments: state.reusedFragments,
         pruned_snapshots: pruned,
+        ...(withoutRecords.length > 0 ? { files_without_records: withoutRecords } : {}),
       };
     } catch (err) {
       try { stagingDb.close(); } catch {}

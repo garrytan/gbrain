@@ -75,6 +75,8 @@ export function openStagingSnapshotDb(dbPath: string): Database {
     bytes_read INTEGER NOT NULL DEFAULT 0
   );`);
 
+  db.run('CREATE INDEX IF NOT EXISTS idx_staging_objects_sha ON staging_objects (content_sha256);');
+
   db.run(`CREATE TABLE IF NOT EXISTS staging_fragments (
     object_key TEXT NOT NULL,
     fragment_seq INTEGER NOT NULL,
