@@ -171,6 +171,22 @@ export const CAPTURE_OFF_INFIX = '.capture-off.';
  * hook's resume rewrite never deletes them. */
 export const CORPUS_PROGRESS_SUFFIX = '.progress';
 export const CORPUS_PROGRESS_LOCK_SUFFIX = '.progress.lock';
+/**
+ * #13259: a read of this transcript left out a claim a purge took (`purged_claim`), or one began and didn't come back
+ * (`reading`, written before each read, so a stop or an older version finishing that read changes nothing). A purged claim
+ * used to refuse the whole part, and a part nothing had finished was never deleted. Now the rest is saved and the part is
+ * finished, but whether this read found every fact an earlier one failed to save cannot be known, so the text stays.
+ */
+export const CORPUS_KEPT_SUFFIX = '.kept';
+export type CorpusKept = 'reading' | 'purged_claim';
+export function parseCorpusKept(text: string): CorpusKept | null {
+  try {
+    const mark = JSON.parse(text) as { version?: unknown; reason?: unknown } | null;
+    return mark?.version === 1 && (mark.reason === 'reading' || mark.reason === 'purged_claim') ? mark.reason : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Inverse of `segmentFileName`: `{sessionId, hash}` when `name` is a corpus
@@ -939,7 +955,7 @@ export function corpusBacklog(dir: string, retentionMs: number, now = Date.now()
  * extracting (no sidecar, a non-terminal skip such as `chat_unavailable`
  * #6786, windows still pending, or rewritten since) stays until
  * `CORPUS_UNINGESTED_RETENTION_FACTOR` x `retentionMs` (E-N1), and past it once its extraction has started
- * (corpusFileStarted, #13438). Best-effort per file; never throws.
+ * (corpusFileStarted, #13438). A finished one with a CORPUS_KEPT_SUFFIX mark stays too (#13259). Best-effort per file; never throws.
  */
 export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.now()): void {
   try {
@@ -951,7 +967,7 @@ export function gcCorpusTurnFiles(dir: string, retentionMs: number, now = Date.n
         if (age <= retentionMs) continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFileStarted(p))) rmSync(p, { force: true });
+        if (age > ageLimit && (finished ? !existsSync(p + CORPUS_KEPT_SUFFIX) : !corpusFileStarted(p))) rmSync(p, { force: true });
       } catch {
         /* per-file best effort */
       }

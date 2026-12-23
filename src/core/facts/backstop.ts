@@ -194,9 +194,9 @@ export interface FactsBackstopCtx {
   /**
    * #6048: with no request id (the batch is keyed by its input), re-admit the
    * retained facts of entity requests the canonical file check refused once
-   * their pages pass it again (persistence/facts-maintenance.ts). 'reread' (#13259): and an earlier read of this text failed.
+   * their pages pass it again (persistence/facts-maintenance.ts).
    */
-  reAdmitFileRefusals?: boolean | 'reread';
+  reAdmitFileRefusals?: boolean;
   /** Invoked immediately before calling the external LLM extractor (Cut C dispatch stamp). */
   onBeforeLlmDispatch?: (managed: boolean) => Promise<void>;
   /** Snapshot revision read by the caller (used for CAS-fenced empty-tail no-op advancement). */

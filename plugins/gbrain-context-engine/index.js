@@ -24260,6 +24260,7 @@ var isText = (value) => typeof value === "string", isEmpty = (mark) => JSON.stri
   [".in-progress", json2((mark) => isText(mark.claimed_at) || isEmpty(mark))],
   [CORPUS_PROGRESS_SUFFIX, versioned((mark) => Array.isArray(mark.turns))],
   [CORPUS_FAILURE_SUFFIX, (text) => parseCorpusFailure(text) !== null],
+  [CORPUS_KEPT_SUFFIX, (text) => parseCorpusKept(text) !== null],
   [HARVEST_RECEIPT_SUFFIX, json2((mark) => isText(mark.session_id) && Array.isArray(mark.links))],
   [SESSION_SOURCE_SUFFIX, versioned((mark) => isText(mark.session_id))],
   [SEAT_SIDECAR_SUFFIX, versioned((mark) => isText(mark.seat))],
@@ -25341,6 +25342,7 @@ __export(exports_corpus_segments, {
   CORPUS_DETERMINISTIC_FAILURE_CODES: () => CORPUS_DETERMINISTIC_FAILURE_CODES,
   CORPUS_FACTS_REFUSED: () => CORPUS_FACTS_REFUSED,
   CORPUS_FAILURE_SUFFIX: () => CORPUS_FAILURE_SUFFIX,
+  CORPUS_KEPT_SUFFIX: () => CORPUS_KEPT_SUFFIX,
   CORPUS_NON_TERMINAL_SKIPS: () => CORPUS_NON_TERMINAL_SKIPS,
   CORPUS_PROGRESS_LOCK_SUFFIX: () => CORPUS_PROGRESS_LOCK_SUFFIX,
   CORPUS_PROGRESS_SUFFIX: () => CORPUS_PROGRESS_SUFFIX,
@@ -25380,6 +25382,7 @@ __export(exports_corpus_segments, {
   ledgerFileName: () => ledgerFileName,
   listCorpusFailures: () => listCorpusFailures,
   parseCorpusFailure: () => parseCorpusFailure,
+  parseCorpusKept: () => parseCorpusKept,
   parseCorpusProgress: () => parseCorpusProgress,
   parseSegmentFileName: () => parseSegmentFileName,
   parseSessionCorpusFileName: () => parseSessionCorpusFileName,
@@ -25449,6 +25452,14 @@ function speakerFileName(sessionId) {
 }
 function sessionSourceFileName(sessionId) {
   return `${safeIdComponent(sessionId)}${SESSION_SOURCE_SUFFIX}`;
+}
+function parseCorpusKept(text) {
+  try {
+    const mark = JSON.parse(text);
+    return mark?.version === 1 && (mark.reason === "reading" || mark.reason === "purged_claim") ? mark.reason : null;
+  } catch {
+    return null;
+  }
 }
 function parseSegmentFileName(name) {
   const m = /^(.+)\.seg-([0-9a-f]{12,64})(?:\.src-([a-z0-9_-]{1,40}))?\.txt$/.exec(name);
@@ -25925,7 +25936,7 @@ function gcCorpusTurnFiles(dir, retentionMs, now = Date.now()) {
           continue;
         const finished = corpusFileFinished(corpusFileCompletion(p, name));
         const ageLimit = finished ? retentionMs : retentionMs * CORPUS_UNINGESTED_RETENTION_FACTOR;
-        if (age > ageLimit && (finished || !corpusFileStarted(p)))
+        if (age > ageLimit && (finished ? !existsSync16(p + CORPUS_KEPT_SUFFIX) : !corpusFileStarted(p)))
           rmSync5(p, { force: true });
       } catch {}
     }
@@ -25985,7 +25996,7 @@ function gcCorpusArtifacts(dir, maxAgeMs, sidecarSuffixes, liveSessionDirs = [di
     }
   } catch {}
 }
-var SEGMENT_HASH_LEN = 24, CORPUS_SPOOL_SUBDIR = "sourced", CORPUS_UNRESOLVED_STAMP = "_unresolved", SOURCE_STAMP_RE, SEAT_SIDECAR_SUFFIX = ".seat.json", SPEAKER_SIDECAR_SUFFIX = ".speaker.json", SESSION_SOURCE_SUFFIX = ".source.json", SESSION_SOURCE_LOCK_SUFFIX = ".source.lock", SEAT_ORPHAN_GRACE_MS, HARVEST_RECEIPT_SUFFIX = ".receipt.json", CAPTURE_OFF_SUFFIX = ".capture-off.json", CAPTURE_OFF_INFIX = ".capture-off.", CORPUS_PROGRESS_SUFFIX = ".progress", CORPUS_PROGRESS_LOCK_SUFFIX = ".progress.lock", CORPUS_UNINGESTED_RETENTION_FACTOR = 3, CORPUS_RETENTION_DAYS_DEFAULT = 30, INGESTED_SUFFIX = ".ingested", CLAIM_SUFFIX = ".in-progress", CORPUS_NON_TERMINAL_SKIPS, CORPUS_FAILURE_SUFFIX = ".failures.json", CORPUS_WINDOW_FAILURE_CAP = 5, CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED = "facts_refused";
+var SEGMENT_HASH_LEN = 24, CORPUS_SPOOL_SUBDIR = "sourced", CORPUS_UNRESOLVED_STAMP = "_unresolved", SOURCE_STAMP_RE, SEAT_SIDECAR_SUFFIX = ".seat.json", SPEAKER_SIDECAR_SUFFIX = ".speaker.json", SESSION_SOURCE_SUFFIX = ".source.json", SESSION_SOURCE_LOCK_SUFFIX = ".source.lock", SEAT_ORPHAN_GRACE_MS, HARVEST_RECEIPT_SUFFIX = ".receipt.json", CAPTURE_OFF_SUFFIX = ".capture-off.json", CAPTURE_OFF_INFIX = ".capture-off.", CORPUS_PROGRESS_SUFFIX = ".progress", CORPUS_PROGRESS_LOCK_SUFFIX = ".progress.lock", CORPUS_KEPT_SUFFIX = ".kept", CORPUS_UNINGESTED_RETENTION_FACTOR = 3, CORPUS_RETENTION_DAYS_DEFAULT = 30, INGESTED_SUFFIX = ".ingested", CLAIM_SUFFIX = ".in-progress", CORPUS_NON_TERMINAL_SKIPS, CORPUS_FAILURE_SUFFIX = ".failures.json", CORPUS_WINDOW_FAILURE_CAP = 5, CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED = "facts_refused";
 var init_corpus_segments = __esm(() => {
   init_corpus_marks();
   init_claude_code_jsonl();

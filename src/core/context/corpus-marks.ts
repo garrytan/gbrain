@@ -6,8 +6,8 @@
 import { createHash, randomInt } from 'node:crypto';
 import { constants, copyFileSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import {
-  CORPUS_FAILURE_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, HARVEST_RECEIPT_SUFFIX, SEAT_SIDECAR_SUFFIX,
-  SESSION_SOURCE_LOCK_SUFFIX, SESSION_SOURCE_SUFFIX, SPEAKER_SIDECAR_SUFFIX, parseCorpusFailure,
+  CORPUS_FAILURE_SUFFIX, CORPUS_KEPT_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, HARVEST_RECEIPT_SUFFIX, SEAT_SIDECAR_SUFFIX,
+  SESSION_SOURCE_LOCK_SUFFIX, SESSION_SOURCE_SUFFIX, SPEAKER_SIDECAR_SUFFIX, parseCorpusFailure, parseCorpusKept,
 } from './corpus-segments.ts';
 
 type Mark = Record<string, unknown>;
@@ -28,6 +28,7 @@ const marks = (): ReadonlyArray<readonly [suffix: string, isOwn: (text: string) 
   ['.in-progress', json(mark => isText(mark.claimed_at) || isEmpty(mark))],
   [CORPUS_PROGRESS_SUFFIX, versioned(mark => Array.isArray(mark.turns))],
   [CORPUS_FAILURE_SUFFIX, text => parseCorpusFailure(text) !== null],
+  [CORPUS_KEPT_SUFFIX, text => parseCorpusKept(text) !== null],
   [HARVEST_RECEIPT_SUFFIX, json(mark => isText(mark.session_id) && Array.isArray(mark.links))],
   [SESSION_SOURCE_SUFFIX, versioned(mark => isText(mark.session_id))],
   [SEAT_SIDECAR_SUFFIX, versioned(mark => isText(mark.seat))],
@@ -48,7 +49,7 @@ export function isOwnMark(path: string): boolean {
 
 /** Whether every mark a sweep or a harvest would replace beside the corpus file `full` is gbrain's own. */
 export function corpusMarksAreOwn(full: string): boolean {
-  return ['.ingested', '.in-progress', CORPUS_PROGRESS_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_FAILURE_SUFFIX, HARVEST_RECEIPT_SUFFIX]
+  return ['.ingested', '.in-progress', CORPUS_PROGRESS_SUFFIX, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_FAILURE_SUFFIX, CORPUS_KEPT_SUFFIX, HARVEST_RECEIPT_SUFFIX]
     .every(suffix => isOwnMark(full + suffix));
 }
 

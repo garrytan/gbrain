@@ -28,6 +28,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MAX_TURN_TEXT_CHARS } from '../facts/extract.ts';
@@ -38,8 +39,8 @@ import { classifyNoiseTurn, projectSpansOntoSlice, type AgentNoiseScrubberMode }
 import { findSessionStartPullSpans, projectTextSpans } from './ambient-recall-strip.ts';
 import { VERSION } from '../../version.ts';
 import {
-  CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED, CORPUS_FAILURE_SUFFIX, corpusFailureJson, corpusFailureStopped, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_WINDOW_FAILURE_CAP,
-  corpusFileCompletion, corpusFileFinished, parseCorpusProgress, parseWbFileName, readCorpusFailure, type CorpusFailureRecord,
+  CORPUS_DETERMINISTIC_FAILURE_CODES, CORPUS_FACTS_REFUSED, CORPUS_FAILURE_SUFFIX, CORPUS_KEPT_SUFFIX, corpusFailureJson, corpusFailureStopped, CORPUS_NON_TERMINAL_SKIPS, CORPUS_PROGRESS_LOCK_SUFFIX, CORPUS_PROGRESS_SUFFIX, CORPUS_WINDOW_FAILURE_CAP,
+  corpusFileCompletion, corpusFileFinished, parseCorpusKept, parseCorpusProgress, parseWbFileName, readCorpusFailure, type CorpusFailureRecord, type CorpusKept,
 } from './corpus-segments.ts';
 import { breakStaleLock, corpusLockText, corpusMarksAreOwn, replaceFile } from './corpus-marks.ts';
 
@@ -425,6 +426,7 @@ export async function retireCorpusFile(full: string, reason: string = 'writeback
     lease: null,
   }));
   if (!written) return false;
+  await rm(full + CORPUS_KEPT_SUFFIX, { force: true });
   await writeFile(full + '.ingested', JSON.stringify({ ingested_at: new Date().toISOString(), skipped: reason }) + '\n');
   return true;
 }
@@ -551,12 +553,13 @@ export async function corpusFrontierKey(full: string, name: string): Promise<str
  * (#13438). An unreadable facts table stops it at once (`pages`), until the
  * table can be read. On a managed brain a refusal is stored with its facts and
  * replayed unpaid, thrown when no page of the batch took them; the facts of a
- * page deleted since have nowhere to go, so they hold nothing. #13259: `extract` is told when the file has a failure on
- * record, whose facts may never have been saved, also when the session was rewritten or has grown since.
+ * page deleted since have nowhere to go, so they hold nothing. #13259: every
+ * read of a transcript comes through here, so this is where its CORPUS_KEPT_SUFFIX
+ * mark is set and, when the read left out no purged claim, taken away again.
  */
 export async function extractUnderFailureCount<T>(
   failure: { full: string; record: CorpusFailureRecord | null; key: string; incarnation: string | null; fingerprint: string | null; nowMs: () => number; signal?: AbortSignal },
-  extract: (reread: boolean) => Promise<T>,
+  extract: () => Promise<T>,
 ): Promise<{ value: T; paid: boolean; refused?: CorpusFailureRecord }> {
   let paid = false;
   const record = (error: unknown, pages?: CorpusFailureRecord['pages']) =>
@@ -565,12 +568,18 @@ export async function extractUnderFailureCount<T>(
     const code = pages?.length ? CORPUS_FACTS_REFUSED : refused?.find((r) => !gone?.includes(r.slug))?.code ?? (fence_refused ? 'facts_write_failed' : null);
     return code ? record({ code }, pages) : null;
   };
+  const kept = failure.full + CORPUS_KEPT_SUFFIX;
+  const keep = (reason: CorpusKept) => replaceFile(kept, JSON.stringify({ version: 1, reason }) + '\n');
+  const wasKept = existsSync(kept) && parseCorpusKept(readFileSync(kept, 'utf8')) === 'purged_claim';
+  if (!wasKept) keep('reading');
   try {
     // Inherit: an outer guard admits first, so this one only sees admitted calls.
     const value = await withAIInvocationGuard(async (call) => {
       if (call.kind === 'chat') paid = true;
       return { settle: async () => {} };
-    }, () => extract(failure.record !== null), { inherit: true });
+    }, extract, { inherit: true });
+    if ((value as Partial<PipelineResult> | null)?.skipped_claims?.some(claim => claim.reason === 'purged_content')) keep('purged_claim');
+    else if (!wasKept) rmSync(kept, { force: true });
     const refused = await refusal((value ?? {}) as Partial<PipelineResult>);
     return { value, paid, ...(refused ? { refused } : {}) };
   } catch (e) {
@@ -685,7 +694,7 @@ export async function runCorpusTurn(opts: {
   failures?: CorpusFailureOptions;
   /** Incremented before each attempted extraction, thrown or not: the caller's window budget. */
   attempted?: { count: number };
-  extract: (reread: boolean) => Promise<PipelineResult>;
+  extract: () => Promise<PipelineResult>;
 }): Promise<{ status: 'complete'; result: PipelineResult } | { status: 'unavailable' | 'backoff' | 'dead_lettered' }> {
   const fingerprint = opts.failures?.fingerprint ?? null;
   const clock = opts.failures?.now ?? Date.now;
@@ -734,7 +743,7 @@ export async function runCorpusWindows(opts: {
   raw: string;
   fileStat: CorpusFileStat;
   maxWindows: number;
-  extract: (text: string, reread: boolean) => Promise<PipelineResult>;
+  extract: (text: string) => Promise<PipelineResult>;
   overBudget: () => boolean;
   signal: AbortSignal;
   /** #6268: the file's resolved source; binds on the first run, refuses a resume under another. */
@@ -791,7 +800,7 @@ export async function runCorpusWindows(opts: {
         if (gate !== 'run') { status = gate; break; }
         const text = win.text;
         if (opts.attempted) opts.attempted.count++;
-        const attempt = await extractUnderFailureCount({ full, record: failure, key, incarnation, fingerprint, nowMs: clock, signal }, reread => opts.extract(text, reread));
+        const attempt = await extractUnderFailureCount({ full, record: failure, key, incarnation, fingerprint, nowMs: clock, signal }, () => opts.extract(text));
         r = attempt.value;
         paid = attempt.paid;
         if (r.skipped_reason && CORPUS_NON_TERMINAL_SKIPS.includes(r.skipped_reason)) { status = 'unavailable'; break; }

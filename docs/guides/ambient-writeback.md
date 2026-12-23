@@ -212,7 +212,10 @@ the file's claim and before any provider call:
    `gbrain doctor` names it, says what it waits for, and gives the command
    that reads it and the one that deletes it. If you turn fact extraction
    off (`gbrain config set facts.extraction_enabled false`), started files
-   go at the same limit as the others. `GBRAIN_SWEEP=0` turns every serve sweep and drain off.
+   go at the same limit as the others. A transcript from which gbrain left out
+   a claim that a purge had removed is kept after it was read, with a `.kept`
+   file beside it, because another read of it may have missed a fact; delete it
+   yourself when you no longer need it. `GBRAIN_SWEEP=0` turns every serve sweep and drain off.
    The drain writes its skip reasons and failures to serve's stderr.
 
    **Extraction that keeps failing stops costing money.** When a window's
