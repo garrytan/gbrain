@@ -1,4 +1,4 @@
-import { prepareRemoteJob, prepareRemoteAgent, assertRemoteJobControl } from '../minions/submission-authority.ts';
+import { assertRemoteJobName, prepareRemoteJob, prepareRemoteAgent, assertRemoteJobControl } from '../minions/submission-authority.ts';
 import type { MinionJob } from '../minions/types.ts';
 import { jobAudienceKey, jobOwnedSql, jobOwnerParams, type JobActor, type JobOwner } from '../minions/types.ts';
 import { appliesRemoteReadPolicy, currentCallerAccess } from '../search/private-visibility.ts';
@@ -190,6 +190,7 @@ const submit_job: Operation = {
   },
   mutating: true,
   scope: 'admin',
+  refuse: (ctx, p) => { if (ctx.remote !== false) assertRemoteJobName(typeof p.name === 'string' ? p.name.trim() : ''); },
   handler: async (ctx, p) => {
     let name = typeof p.name === 'string' ? p.name.trim() : '';
     let jobData = { ...((p.data as Record<string, unknown>) || {}) };
