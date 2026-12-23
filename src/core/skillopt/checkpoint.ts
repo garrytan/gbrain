@@ -47,6 +47,8 @@ const CHECKPOINT_SCHEMA = 1;
 
 /** The run's reproducible shape: resume refusal + the printed resume command read it. */
 export interface RunSpec {
+  /** For local rollouts, the bound source followed by its sorted federated peers. */
+  local_read_scope?: string[];
   skills_dir: string;
   benchmark_path: string;
   benchmark_sha8: string;
@@ -219,6 +221,9 @@ export function assertResumeCompatible(cp: RunCheckpoint, current: RunSpec): voi
       hint: `Resume with the original settings (the run's resume command reproduces them), or start a fresh run without --resume.`,
     });
   };
+  const previousScope = stored?.local_read_scope ?? ['default'];
+  const currentScope = current.local_read_scope ?? ['default'];
+  if (JSON.stringify(previousScope) !== JSON.stringify(currentScope)) refuse('local_read_scope', previousScope, currentScope);
   if (!stored) {
     if (cp.benchmark_sha8 !== current.benchmark_sha8) refuse('benchmark_sha8', cp.benchmark_sha8, current.benchmark_sha8);
     return;
