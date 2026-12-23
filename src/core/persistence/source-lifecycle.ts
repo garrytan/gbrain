@@ -217,7 +217,8 @@ async function runManagedSourceDryRun(
   }
   const addPreview = input.operation === 'add' && root ? dryRunAddManifestPreview(bindings, root, input.createDirectory) : {};
   const epPreview = await managedEpisodeRemovalPreview(engine, input.operation, input.sourceId);
-  return { dry_run: true, operation: input.operation, source_id: input.sourceId, source_incarnation: before?.incarnation ?? null, path: root?.source ?? before?.local_path ?? null, manifest_required: manifestRequired, ...addPreview, ...epPreview, ...(duplicateImport ? { duplicate_import: duplicateImport.entries, ...(duplicateImport.truncated_sources ? { duplicate_import_truncated: duplicateImport.truncated_sources } : {}) } : {}) };
+  const removal = before && (input.operation === 'remove' || input.operation === 'purge') ? (await (await import('../sources-ops.ts')).previewManagedRemoval(engine, input.sourceId)).counts : {};
+  return { dry_run: true, operation: input.operation, source_id: input.sourceId, source_incarnation: before?.incarnation ?? null, path: root?.source ?? before?.local_path ?? null, manifest_required: manifestRequired, ...removal, ...addPreview, ...epPreview, ...(duplicateImport ? { duplicate_import: duplicateImport.entries, ...(duplicateImport.truncated_sources ? { duplicate_import_truncated: duplicateImport.truncated_sources } : {}) } : {}) };
 }
 
 /** One source transition; shared-root members are fenced and invalidated together. */
@@ -392,12 +393,15 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       `A source named '${input.sourceId}' already exists; nothing was added. Pick a different ID, or inspect the existing source with the command in fix.`,{fix:sourcesListFix()});
     if(input.operation==='purge'&&!input.expiredOnly&&!source?.archived) throw opError('invalid_params','Only an archived source can be purged.',
       `Source '${input.sourceId}' is active. Purge only follows an archive: gbrain sources archive ${input.sourceId} first, and confirm the purge with the user because it deletes the source's pages.`,{fix:sourcesListFix()});
-    if(['remove','purge'].includes(input.operation)&&!input.confirmDestructive) throw opError('invalid_params','Source removal requires explicit destructive confirmation.',
-      `Nothing was changed. ${input.operation} deletes the pages of source '${input.sourceId}' from the brain (its files stay on disk); ask the user, and only with their agreement run the command in fix.`,
+    if(['remove','purge'].includes(input.operation)&&!input.confirmDestructive) {
+      const {deletes,note}=source?await (await import('../sources-ops.ts')).previewManagedRemoval(tx,input.sourceId):{deletes:'no saved data',note:''};
+      throw opError('invalid_params','Source removal requires explicit destructive confirmation.',
+      `Nothing was changed. ${input.operation} permanently deletes source '${input.sourceId}' from the brain, with ${deletes}. Its files on disk stay.${note&&` ${note}`} Ask the user, and only with their agreement run the command in fix.`,
       {fix:{argv:['gbrain','sources',input.operation,input.sourceId,'--confirm-destructive'],preview_argv:['gbrain','sources',input.operation,input.sourceId,'--dry-run'],
         consent:['destructive'],actor:'agent',requires_exclusive:false,
-        why:`Deletes every page of source '${input.sourceId}' from the brain database; local storage is retained.`,
-        user_message:`Removing source '${input.sourceId}' deletes its pages from the brain. Its files on disk stay. Do you want to go ahead?`}});
+        why:`Deletes source '${input.sourceId}' and everything saved in it from the brain database; local storage is retained.`,
+        user_message:`Removing source '${input.sourceId}' permanently deletes it from the brain, with ${deletes}. Its files on disk stay.${note&&` ${note}`} Do you want to go ahead?`}});
+    }
     if(missingCheckout) await assertRetirableWithoutCheckout(tx,input.sourceId,missingCheckout);
     const worktrees=bindings.map(binding=>binding.worktree_id);
     if(input.operation==='claim'&&currentBinding&&!sameBinding)

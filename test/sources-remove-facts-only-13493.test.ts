@@ -5,7 +5,8 @@
  * Protects, through the tool dispatch agents use (local and remote callers, a brain without managed persistence):
  * - without the confirmation nothing is deleted, and the refusal tells the agent to ask the user and what would be lost;
  * - memory proposals, take proposals, open loops and stored secrets count as well, here and for `gbrain sources remove`;
- * - the preview and the receipt count facts and attachments; a managed brain's preview does too;
+ * - the preview and the receipt count facts and attachments; on a managed brain `gbrain sources remove` and `purge` count them
+ *   too, in the preview and in the refusal, and say that the files don't hold the values of stored secrets;
  * - a fact saved while the removal runs is not lost, nor is a source that takes the place of the one being removed;
  * - the refusal's next step keeps `keep_storage`, and files the source committed to its folder count too.
  * Controls: a source with pages still refuses, a confirmed removal and an empty source still go.
@@ -16,8 +17,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { assessDestructiveImpact, checkDestructiveConfirmation } from '../src/core/destructive-guard.ts';
+import { assessDestructiveImpact, checkDestructiveConfirmation, formatImpact } from '../src/core/destructive-guard.ts';
 import { writeOwnedState } from '../src/core/owned-folder/writer.ts';
+import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { removeSource } from '../src/core/sources-ops.ts';
@@ -261,6 +263,38 @@ for (const backend of backends) describe(`[${backend}] sources_remove on a sourc
       });
     } finally { rmSync(home, { recursive: true, force: true }); }
     expect([await count('sources'), await count('facts')]).toEqual([1, 2]);
+  });
+
+  for (const operation of ['remove', 'purge'] as const) test(`a managed brain, gbrain sources ${operation}: the preview and the refusal say what goes`, async () => {
+    const secret = OTHER_SAVED.find(([table]) => table === 'secret_store')!;
+    await engine().putPage('notes/widget-co', { type: 'note', title: 'Widget Co', compiled_truth: 'The code is <REDACTED:example:ss_0123456789ab>.' }, { sourceId: SOURCE });
+    await addFacts();
+    await addFile();
+    await engine().executeRaw(secret[2], [SOURCE]);
+    if (operation === 'purge') await engine().executeRaw('UPDATE sources SET archived = true, archived_at = now() WHERE id = $1', [SOURCE]);
+    const home = mkdtempSync(join(tmpdir(), 'sources-remove-13493-'));
+    try {
+      await withEnv({ GBRAIN_HOME: home }, async () => {
+        await registerLocalWriter(engine(), 'cli');
+        await engine().executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+        const preview = await runManagedSourceLifecycle(engine(), { operation, sourceId: SOURCE, dryRun: true });
+        expect(preview).toMatchObject({ dry_run: true, pages_deleted: 1, facts_deleted: 2, files_deleted: 1, other_deleted: { secret_store: 1 },
+          deletes: '1 pages, 2 facts, 1 files, 1 stored secrets', stored_secrets_note: expect.stringContaining(`gbrain secrets list --source ${SOURCE}`) });
+        const refusal = await runManagedSourceLifecycle(engine(), { operation, sourceId: SOURCE }).then(() => null, (error: unknown) => error as { suggestion: string; fix: { user_message: string } });
+        for (const text of [refusal!.suggestion, refusal!.fix.user_message]) {
+          expect(text).toContain('1 pages, 2 facts, 1 files, 1 stored secrets');
+          expect(text).toContain('whose values are deleted too');
+        }
+        expect([await count('sources'), await count('pages'), await count('facts')]).toEqual([1, 1, 2]);
+      });
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  test('the note about stored secrets is in the preview without managed writes, and only when there are some', async () => {
+    await addFacts();
+    expect(formatImpact((await assessDestructiveImpact(engine(), SOURCE))!)).not.toContain('gbrain secrets');
+    await engine().executeRaw(OTHER_SAVED.find(([table]) => table === 'secret_store')![2], [SOURCE]);
+    expect(formatImpact((await assessDestructiveImpact(engine(), SOURCE))!)).toContain(`gbrain secrets list --source ${SOURCE}`);
   });
 
   test('pages and facts are both named, and a confirmed removal reports what went', async () => {

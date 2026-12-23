@@ -159,6 +159,10 @@ restored. Backups uploaded before the purge still hold the sealed original (encr
 those objects from the bucket when it must be gone from there too, and a restore from one never brings it back while
 the page is gone.
 
+Removing a source (`gbrain sources remove`, `gbrain sources purge`, or the expiry of an archived source) also removes every
+original stored for it, while its files keep only the markers. `--dry-run` counts them. List them first with
+`gbrain secrets list --source <id>`.
+
 `gbrain doctor` runs the `secret_store` check, which never prints a value. It reports entries and occurrences, where the
 store is backed up, and warns when:
 

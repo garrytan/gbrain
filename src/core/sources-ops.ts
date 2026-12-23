@@ -1033,6 +1033,14 @@ async function countRemovalElsewhere(engine: BrainEngine, id: string, opts: { ke
   return [files && `${files} files in its folder`, facts && `${opts.remote === false ? `${facts} ` : ''}contact facts on people's pages`].filter(Boolean).join(', ') || null;
 }
 
+/** What `sources remove` or `purge` deletes on a managed brain, for its preview (`counts`) and its refusal (`deletes`, `note`). Files on disk stay. */
+export async function previewManagedRemoval(engine: BrainEngine, id: string): Promise<{ counts: Record<string, unknown>; deletes: string; note: string }> {
+  const { pages, counts, holds } = await countRemoval(engine, id);
+  const deletes = [holds, await countRemovalElsewhere(engine, id, { keepStorage: true, remote: false })].filter(Boolean).join(', ') || 'no saved data';
+  const note = counts.other_deleted?.secret_store ? (await import('./destructive-guard.ts')).storedSecretsNote(id) : '';
+  return { counts: { pages_deleted: pages, ...counts, deletes, ...(note ? { stored_secrets_note: note } : {}) }, deletes, note };
+}
+
 /**
  * Hard-remove a source row + cascade. v0.28 additions:
  *  - protected-id guard for "default"

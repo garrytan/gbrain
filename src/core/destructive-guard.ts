@@ -89,6 +89,10 @@ export async function countOtherSaved(engine: Pick<BrainEngine, 'executeRaw'>, s
 export const describeOtherSaved = (counts: OtherSavedCounts): string[] =>
   Object.entries(counts).map(([name, n]) => `${n.toLocaleString()} ${OTHER_SAVED[name as keyof typeof OTHER_SAVED]}`);
 
+/** #13493: said wherever a removal is previewed or refused, because "the files stay" reads as if nothing were lost. */
+export const storedSecretsNote = (sourceId: string): string =>
+  `Its files hold only <REDACTED:…> markers for the stored secrets, whose values are deleted too. To keep one, run gbrain secrets list --source ${sourceId}, then gbrain secrets reveal <id>.`;
+
 /** An OAuth client row that references a source via oauth_clients.source_id.
  * `deleted` marks soft-deleted (revoked-but-retained) rows — the FK is
  * PHYSICAL (ON DELETE RESTRICT ignores deleted_at), so they block too. */
@@ -645,6 +649,7 @@ export function formatImpact(impact: DestructiveImpact): string {
     `╚══════════════════════════════════════════════════════════╝`,
     ``,
   ];
+  if (impact.otherCounts?.secret_store) lines.push(`⚠️  ${storedSecretsNote(impact.sourceId)}`, ``);
   // PR6 D5b: surface the FK-RESTRICT block in the preview. Rendered outside
   // the box (variable-width padding inside would misalign the frame).
   if ((impact.oauthClientCount ?? 0) > 0) {
