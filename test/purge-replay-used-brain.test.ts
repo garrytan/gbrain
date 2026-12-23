@@ -3,8 +3,9 @@
  *
  * 1. Protects: both brains go on from one backup, so each gives the same next number to a page, fact or take of its own, and both can say
  *    the same. A purge in the first one, replayed in the second, leaves the second one's row there, with its timeline entries. What was in
- *    the backup is still deleted. The purged page itself stays when the second brain wrote more on it since the backup. The dry run names each page it would delete. A purge recorded without the time the page was made deletes
- *    no page by its text: the replay names it.
+ *    the backup is still deleted. Held writes and take proposals with the purged words go too. The purged page
+ *    itself stays when the second brain wrote more on it since the backup. The dry run names each page it would delete. A purge recorded
+ *    without the time the page was made deletes no page by its text: the replay names it.
  * 2. Fails when: a row made after the backup is gone from the second brain, or the purged one from the backup is still there.
  * 3. PGLite, and PostgreSQL when DATABASE_URL is set (test/postgres-unit-arms.txt).
  */
@@ -166,6 +167,21 @@ for (const kind of testBackends()) {
       const result: PurgeReplayResult = await replay(second, archivedAt, await purgeLinesFromDatabase(first));
       expect(result.replays.map(r => r.outcome)).toEqual(['complete', 'complete']);
       expect({ page: await count(second, "pages WHERE slug = 'notes/plan'", []), facts: await count(second, 'facts WHERE id = $1', [ids.fact]), takes: await count(second, 'takes WHERE id = $1', [ids.take]) }).toEqual({ page: 0, facts: 0, takes: 0 });
+    });
+
+    used(`by ${way}: a held write and a take proposal in the backup that say what the purged fact said go, though the backup has no such fact`, async engine => {
+      await put(engine, 'people/alice-example');
+      for (const said of ['Acme Example leased the HELDWHARF.', 'Bob keeps the HELDMAP.']) {
+        await engine.executeRaw(`INSERT INTO write_gate_holds (kind, source_id, slug, fingerprint, detector_version, tier, payload)
+          VALUES ('fact', 'default', 'people/alice-example', gbrain_fact_fingerprint($1), 1, 'agent_written', jsonb_build_object('fact', $1::text))`, [said]);
+        await engine.executeRaw(`INSERT INTO take_proposals (source_id, page_slug, content_hash, prompt_version, proposal_run_id, claim_text, kind, holder, weight, model_id)
+          VALUES ('default', 'people/alice-example', 'hash-' || $1::text, 'p1', 'run-1', $1, 'take', 'brain', 0.5, 'model-example')`, [said]);
+      }
+    }, async ({ first, second, archivedAt }) => {
+      await purgeFact(first, await remember(first, 'Acme Example leased the HELDWHARF.', 'people/alice-example'));
+      const result: PurgeReplayResult = await replay(second, archivedAt, await purgeLinesFromDatabase(first));
+      expect(await second.executeRaw(`SELECT payload->>'fact' AS said FROM write_gate_holds UNION ALL SELECT claim_text FROM take_proposals`)).toEqual([{ said: 'Bob keeps the HELDMAP.' }, { said: 'Bob keeps the HELDMAP.' }]);
+      expect(result.replays.map(r => r.outcome)).toEqual(['partial']);
     });
   }
 
