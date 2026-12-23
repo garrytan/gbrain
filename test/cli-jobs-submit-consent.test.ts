@@ -53,7 +53,16 @@ describe('jobs submit consent for paid job names', () => {
   test('subagent without --yes is refused the same way', async () => {
     const r = await submit('subagent', '--params', '{"prompt":"x","model":"anthropic:claude-sonnet-5"}', '--queue-only', '--json');
     expect(r.exitCode).toBe(3);
-    expect(JSON.parse(r.stdout).risk).toContain('$5 cap');
+    expect(JSON.parse(r.stdout).risk).toContain('The cost is unknown in advance');
+    expect(await queued()).toEqual([]);
+  }, 120_000);
+
+  test('a model without a known price is named in the question', async () => {
+    const r = await submit('subagent', '--params', '{"prompt":"x","model":"anthropic:claude-unpriced-example"}', '--queue-only', '--json');
+    expect(r.exitCode).toBe(3);
+    const payload = JSON.parse(r.stdout);
+    expect(payload.est_usd).toBeNull();
+    expect(payload.user_message).toContain("GBrain has no price for anthropic:claude-unpriced-example, so it can't say what this costs.");
     expect(await queued()).toEqual([]);
   }, 120_000);
 

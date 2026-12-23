@@ -67,6 +67,8 @@ export interface ReindexCodeOpts {
   maxCostUsd?: number;
   /** A4: where `maxCostUsd` came from (default `user`); a derived cap warns-and-runs an unpriced model. */
   capSource?: CapSource;
+  /** The command line shows what the run has cost so far. */
+  showSpend?: boolean;
   pricingOverrides?: PricingOverrides;
   /**
    * v0.41.15.0 (T11, D9): per-batch parallel workers. Default 1.
@@ -356,8 +358,9 @@ export async function runReindexCode(
   };
 
   try {
-    if (typeof opts.maxCostUsd === 'number' && opts.maxCostUsd > 0) {
-      const tracker = await createBudgetTracker(engine, { pricingOverrides, maxCostUsd: opts.maxCostUsd, label: 'reindex-code', capSource: opts.capSource });
+    const maxCostUsd = typeof opts.maxCostUsd === 'number' && opts.maxCostUsd > 0 ? opts.maxCostUsd : undefined;
+    if (maxCostUsd !== undefined || opts.showSpend && !opts.noEmbed) {
+      const tracker = await createBudgetTracker(engine, { pricingOverrides, maxCostUsd, label: 'reindex-code', capSource: opts.capSource, showSpend: opts.showSpend });
       await withBudgetTracker(tracker, reindexBody);
     } else {
       await reindexBody();
@@ -550,7 +553,7 @@ export async function runReindexCodeCli(engine: BrainEngine, args: string[]): Pr
     }
   }
 
-  const result = await runReindexCode(engine, { sourceId, yes, json, force, noEmbed, maxCostUsd, capSource, workers, pricingOverrides });
+  const result = await runReindexCode(engine, { sourceId, yes, json, force, noEmbed, maxCostUsd, capSource, showSpend: true, workers, pricingOverrides });
   if (result.status === 'budget_exhausted') setCliExitVerdict(BUDGET_STOP_EXIT_CODE);
   if (json) {
     console.log(JSON.stringify(result));

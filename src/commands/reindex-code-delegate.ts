@@ -9,6 +9,7 @@ import { readFix } from '../core/ops/op-fix.ts';
 import { reportPersistenceCliError } from './persistence-delegate.ts';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { BUDGET_STOP_EXIT_CODE } from '../core/exit-codes.ts';
+import { DEFAULT_PAID_CAP_USD } from '../core/consent.ts';
 import { consentGate } from '../core/consent-cli.ts';
 import { CapFlagError, mergeCapFlag, parseCapFlag, type CapFlag } from '../core/budget/cap-flag.ts';
 import { formatUsdAmount } from '../core/budget/format-usd.ts';
@@ -60,13 +61,13 @@ export async function maybeDelegateReindexCode(hostConfig: GBrainConfig | null, 
     if (config.embedding_disabled === true) options.noEmbed = true;
     if (!options.noEmbed && !options.dryRun) {
       // A4: paid. The owner holds the brain, so no estimate is available here: the cap is
-      // --max-cost when given, else none. The owner re-checks `yes`.
+      // --max-cost when given, else the default: this command can neither show what the owner spends nor stop it. The owner re-checks `yes`.
       const auth = await consentGate({
         command: 'reindex-code', effects: ['paid'], actor: 'agent',
         what: 'Re-embed the code pages through the running gbrain serve',
         why: 'Rebuilds code chunks and their embeddings so code search uses current chunking; the running serve owns the brain, so it does the work.',
-        risk: `Spends with the embedding provider, ${options.maxCostUsd !== undefined ? `at most ${formatUsdAmount(options.maxCostUsd)}` : 'with no limit set'} (no estimate while the serve holds the brain). --no-embed rebuilds text and symbol metadata for free.`,
-        user_message: `Re-embed the brain's code pages (paid embeddings, ${options.maxCostUsd !== undefined ? `at most ${formatUsdAmount(options.maxCostUsd)}` : 'cost unknown in advance'})? --no-embed does the free text-only rebuild instead.`,
+        risk: `Spends with the embedding provider, capped at ${options.maxCostUsd !== undefined ? formatUsdAmount(options.maxCostUsd) : `the default ${formatUsdAmount(DEFAULT_PAID_CAP_USD)}`} (no estimate while the serve holds the brain). --no-embed rebuilds text and symbol metadata for free.`,
+        user_message: `Re-embed the brain's code pages (paid embeddings, at most ${options.maxCostUsd !== undefined ? formatUsdAmount(options.maxCostUsd) : formatUsdAmount(DEFAULT_PAID_CAP_USD)})? --no-embed does the free text-only rebuild instead.`,
         argv: ['gbrain', 'reindex-code', ...args.filter(a => a !== '--yes' && a !== '-y')],
         preview_argv: ['gbrain', 'reindex-code', ...args.filter(a => a !== '--yes' && a !== '-y' && a !== '--json'), '--dry-run', '--json'],
         est_usd: null,
@@ -78,7 +79,7 @@ export async function maybeDelegateReindexCode(hostConfig: GBrainConfig | null, 
           }),
           ...(options.maxCostUsd !== undefined ? ['--max-usd', String(options.maxCostUsd)] : []),
         ],
-      }, { json: options.json === true });
+      }, { json: options.json === true, env: { configuredCapUsd: DEFAULT_PAID_CAP_USD } });
       if (!auth) return true;
       options.yes = true;
       if (options.maxCostUsd === undefined && auth.cap_usd !== null) options.maxCostUsd = auth.cap_usd;

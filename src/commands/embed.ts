@@ -38,7 +38,7 @@ import { slog, serr } from '../core/console-prefix.ts';
 import { embedBudgetStopVerdict, noteEmbedBudgetStop } from '../core/embed-budget-stop.ts';
 import { embedCostCap, embedCostStopVerdict, isCostCapAbort, noteEmbedCostStop } from '../core/embed-cost-cap.ts';
 import type { Authorization } from '../core/consent.ts';
-import { BudgetExhausted, loadPricingOverrides } from '../core/budget/budget-tracker.ts';
+import { BudgetExhausted, BudgetTracker, loadPricingOverrides } from '../core/budget/budget-tracker.ts';
 import { filterOutEmbedSkipped, isEmbedSkipped } from '../core/embed-skip.ts';
 import { runSlidingPool } from '../core/worker-pool.ts';
 import { isAborted, anySignal, AbortError } from '../core/abort-check.ts';
@@ -58,6 +58,7 @@ export { resolveEmbedConcurrency, _resetEmbedConcurrencyClampWarningForTest } fr
 import { isEmbeddingZeroNormError } from '../core/ai/embedding-guard.ts';
 import { wrapChunkTextsForStoredMode } from '../core/embedding-context.ts';
 import { meterPageBatch, spendGrant } from '../core/page-embedding-budget.ts';
+import { getCurrentBudgetTracker, withBudgetTracker } from '../core/ai/gateway.ts';
 import { heldApprovalUsd, heldEmbedArgv } from '../core/held-embedding.ts';
 import { countSegmentedEmbedRows, embedSegmentedPage, readSealedSegmentedEmbedPage, readSegmentedEmbedPage, type SegmentedEmbedPage } from '../core/page-body/segmented-embedding.ts';
 import {
@@ -928,6 +929,11 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
   }
   const authorization = consent?.authorization ?? null;
   const costCap = args.includes('--dry-run') || authorization?.cap_usd == null ? null : embedCostCap(authorization.cap_usd, authorization.cap_source, consent?.plan?.pricingOverrides ?? await loadPricingOverrides(engine));
+  // An approved run without a cap still shows what it has cost so far.
+  if (authorization && !costCap && !args.includes('--dry-run') && !args.includes('--background') && !getCurrentBudgetTracker()) {
+    const tracker = new BudgetTracker({ label: 'embed', showSpend: true, pricingOverrides: consent?.plan?.pricingOverrides ?? await loadPricingOverrides(engine) });
+    return withBudgetTracker(tracker, () => runEmbed(engine, args, selectedConfig, consent));
+  }
   if (args.includes('--images')) return (await import('../core/embed-stale-images.ts')).runEmbedStaleImagesCli(engine, args, costCap, consent?.plan?.imagePlan); // lazy: keeps import-file out of embed's graph
   // v0.36+ T7: --background submits via Minion queue, returns job_id to
   // stdout, exits. Same semantics in TTY and cron (D9).

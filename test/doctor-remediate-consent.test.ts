@@ -111,7 +111,7 @@ test('--yes without --max-usd runs without a cap and says so', async () => {
   await waveBrain(async ({ engine }) => {
     const hash = await remediationPlanHash(engine, ['--remediate', '--include-repairs', '--no-embed']);
     const r = await run(engine, ['--remediate', '--yes', '--include-repairs', '--no-embed', '--expect', hash, '--json']);
-    expect(r.stderr).toMatch(/\[consent\] doctor --remediate: the estimate is \$0\.00, and no limit is set/);
+    expect(r.stderr).toMatch(/\[consent\] doctor --remediate: the estimate is \$0\.01, and no limit is set/);
     const body = JSON.parse(r.stdout.slice(r.stdout.indexOf('{')));
     expect(body.budget).toMatchObject({ max_usd: null });
     expect(body.repairs_completed).toBe(3);

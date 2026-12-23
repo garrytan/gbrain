@@ -50,7 +50,7 @@ export interface EmbedCostStopFields {
  */
 export function embedCostCap(capUsd: number | null | undefined, capSource: CapSource | null | undefined, pricingOverrides?: PricingOverrides): EmbedCostCap | null {
   if (typeof capUsd !== 'number' || !Number.isFinite(capUsd) || capUsd <= 0) return null;
-  const tracker = new BudgetTracker({ maxCostUsd: capUsd, label: 'embed', ...(capSource ? { capSource } : {}), ...(pricingOverrides ? { pricingOverrides } : {}) });
+  const tracker = new BudgetTracker({ maxCostUsd: capUsd, label: 'embed', showSpend: true, ...(capSource ? { capSource } : {}), ...(pricingOverrides ? { pricingOverrides } : {}) });
   const controller = new AbortController();
   let refusal: BudgetExhausted | null = null;
   // The refusal itself (cost, or a model with no price under a user cap) is kept for the verdict.

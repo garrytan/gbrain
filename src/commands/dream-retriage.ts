@@ -35,6 +35,8 @@
  * config / engine, 2 usage error.
  */
 
+import { withBudgetTracker } from '../core/ai/gateway.ts';
+import { createBudgetTracker } from '../core/budget/budget-tracker.ts';
 import { basename } from 'node:path';
 import { consentGate, engineConsentEnv } from '../core/consent-cli.ts';
 import type { Authorization } from '../core/consent.ts';
@@ -453,7 +455,8 @@ export async function runDreamRetriage(engine: BrainEngine | null, args: string[
         }
       : undefined;
 
-    const pass = await runTriagePass(engine, transcripts, {
+    const tracker = await createBudgetTracker(engine, { label: 'dream retriage', showSpend: true });
+    const pass = await withBudgetTracker(tracker, () => runTriagePass(engine, transcripts, {
       model: config.triage.model,
       maxChars: config.triage.maxChars,
       maxTokens: config.triage.maxTokens,
@@ -465,7 +468,7 @@ export async function runDreamRetriage(engine: BrainEngine | null, args: string[
       shouldStop,
       rescue: rescueCfg,
       decide,
-    });
+    }));
     reports = pass.reports;
     for (const [k, v] of pass.byPath) byPath.set(k, v);
     passStats = { judged: pass.judged, cacheHits: pass.cacheHits, unreliable: pass.unreliable, deferred: pass.deferred };

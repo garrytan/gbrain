@@ -49,7 +49,7 @@ own to a run the user approved:
 | Authorization | Cap | `cap_source` |
 |---|---|---|
 | `--max-usd <n>` / `--max-cost <n>` | `<n>`. An amount GBrain can't read (`1,50`, `$1`, `0`) refuses before anything is sent; it is never replaced by a larger one | `user` |
-| a configured cap for the command (for example `embed.backfill_max_usd`) | that value | `user` |
+| a configured cap for the command (for example `decide.budget.daily_usd`) | that value | `user` |
 | the user's preapproval `consent.preapprove.paid.max_usd_per_run <usd>` (covers runs whose estimate is at or under it; a run with an unknown cost asks) | the preapproved limit | `user` |
 | `--yes` alone, or `y` at the prompt | none; the estimate is printed, or that the cost is unknown | — |
 | `spend.posture=tokenmax` | none | — |

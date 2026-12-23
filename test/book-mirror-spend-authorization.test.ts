@@ -59,6 +59,12 @@ describe('book-mirror spend authorization', () => {
     expect(stderr).toContain(`under group ${records[0]!.group_id}`);
   });
 
+  test('a model without a known price is named before the yes', async () => {
+    const stderr = await run(['--chapters-dir', dir, '--slug', 'b-book', '--model', 'anthropic:claude-unpriced-example', '--dry-run']);
+    expect(stderr).toContain('est. cost:   unknown');
+    expect(stderr).toContain("GBrain has no price for anthropic:claude-unpriced-example, so it can't say what this costs.");
+  });
+
   test('a rerun keeps queued children on their authorization and names the cancel-and-resubmit commands', async () => {
     const [{ group_id }] = await engine.executeRaw<{ group_id: string }>(
       `SELECT spend_authorization->>'group_id' AS group_id FROM minion_jobs WHERE name = 'subagent' LIMIT 1`);

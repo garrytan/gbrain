@@ -51,6 +51,7 @@ import type { MinionJob, MinionJobInput, SubagentHandlerData } from '../core/min
 import { jobSpendAuthorization, spendSubmitSummary } from '../core/minions/spend-authorization.ts';
 import { operations } from '../core/operations.ts';
 import { loadConfig } from '../core/config.ts';
+import { unpricedChat } from '../core/unpriced-work.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { intFlagValue } from '../cli/flag-values.ts';
 import { consentGateOrExit, engineConsentEnv } from '../core/consent-cli.ts';
@@ -441,7 +442,8 @@ export async function runBookMirrorCmd(engine: BrainEngine, args: string[]): Pro
   );
 
   const estimateUsd = estimateCost(chapters, flags.model);
-  process.stderr.write(`  est. cost:   ~$${estimateUsd.toFixed(2)} (${chapters.length} subagents)\n\n`);
+  const unpriced = await unpricedChat(engine, flags.model);
+  process.stderr.write(`  est. cost:   ${unpriced ? 'unknown' : `~$${estimateUsd.toFixed(2)}`} (${chapters.length} subagents)\n${unpriced ? `  ${unpriced}\n` : ''}\n`);
 
   if (flags.dryRun) {
     process.stderr.write(`gbrain book-mirror: --dry-run — exiting without submission.\n`);
@@ -457,15 +459,16 @@ export async function runBookMirrorCmd(engine: BrainEngine, args: string[]): Pro
     command: 'book-mirror', effects: ['paid'], actor: 'agent',
     what: `Run ${chapters.length} chapter subagent(s) for ${targetSlug}`,
     why: `Writes a personalized two-column mirror of "${bookTitle}" from the brain's context, one ${flags.model} subagent per chapter.`,
-    risk: `Spends about $${estimateUsd.toFixed(2)} (~$${(estimateUsd / chapters.length).toFixed(2)} per chapter) with the model provider. Subagents are read-only; the result is one new page.`,
-    user_message: `Spend about $${estimateUsd.toFixed(2)} to mirror ${chapters.length} chapter(s) of "${bookTitle}" against your brain?`,
+    risk: `${unpriced ? `Spends with the model provider. ${unpriced}` : `Spends about $${estimateUsd.toFixed(2)} (~$${(estimateUsd / chapters.length).toFixed(2)} per chapter) with the model provider.`} Subagents are read-only; the result is one new page.`,
+    user_message: unpriced ? `Mirror ${chapters.length} chapter(s) of "${bookTitle}" against your brain? ${unpriced}`
+      : `Spend about $${estimateUsd.toFixed(2)} to mirror ${chapters.length} chapter(s) of "${bookTitle}" against your brain?`,
     argv: consentArgv,
     preview_argv: [...consentArgv, '--dry-run'],
-    est_usd: estimateUsd,
+    est_usd: unpriced ? null : estimateUsd,
     args: flags.noConfirm ? [...args, '--yes'] : args,
   }, { json: false, env: engineConsentEnv(engine) });
   // One approved total for every chapter subagent (the worker enforces it across the group).
-  const spend = jobSpendAuthorization(auth, { command: 'book-mirror', est_usd: estimateUsd, of: chapters.length, argv: consentArgv });
+  const spend = jobSpendAuthorization(auth, { command: 'book-mirror', ...(unpriced ? {} : { est_usd: estimateUsd }), of: chapters.length, argv: consentArgv });
 
   const publish = await prepareBookMirrorPublication(engine, targetSlug);
 

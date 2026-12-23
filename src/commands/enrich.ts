@@ -66,6 +66,7 @@ import { consentGateOrExit, engineConsentEnv } from '../core/consent-cli.ts';
 import { jobSpendAuthorization, spendSubmitSummary, type SpendAuthorization } from '../core/minions/spend-authorization.ts';
 import { getCliOptions, cliOptsToProgressOptions, maybeBackground } from '../core/cli-options.ts';
 import { loadConfig } from '../core/config.ts';
+import { unpricedChat } from '../core/unpriced-work.ts';
 import { isMustAbortError, runSlidingPool } from '../core/worker-pool.ts';
 import { parseWorkers, resolveWorkersWithClamp } from '../core/sync-concurrency.ts';
 import { withRefreshingLock, LockUnavailableError } from '../core/db-lock.ts';
@@ -149,6 +150,8 @@ export interface EnrichCoreOpts {
   reenrichAfterMs?: number;
   /** Cost cap (USD) when budgetTracker is NOT passed. Default DEFAULT_MAX_COST_USD. */
   maxCostUsd?: number;
+  /** The command line shows what the run has cost so far. */
+  showSpend?: boolean;
   /** Externally-managed tracker. If present, used as-is (no withBudgetTracker wrap). */
   budgetTracker?: BudgetTracker;
   /** Preview only: count candidates + grounding decisions; no LLM, no write. */
@@ -782,6 +785,7 @@ export async function runEnrichCore(
   const tracker = opts.budgetTracker ?? new BudgetTracker({
     maxCostUsd: resolvedCap,
     label: `enrich:${sourceId}`,
+    showSpend: opts.showSpend,
     pricingOverrides: await loadPricingOverrides(engine),
   });
   try {
@@ -1127,20 +1131,22 @@ export async function runEnrich(engine: BrainEngine, args: string[]): Promise<vo
   }
   if (!parsed.dryRun && !explicitOff) {
     const limit = parsed.limit ?? DEFAULT_LIMIT;
-    const estUsd = Math.ceil(limit * sourceIds.length * COST_ESTIMATE_PER_PAGE_USD * 100) / 100;
+    const unpriced = await unpricedChat(engine, parsed.model);
+    const estUsd = unpriced ? null : Math.ceil(limit * sourceIds.length * COST_ESTIMATE_PER_PAGE_USD * 100) / 100;
+    const cost = estUsd === null ? unpriced : `about $${estUsd.toFixed(2)}`;
     const auth = await consentGateOrExit({
       command: 'enrich', effects: ['paid'], actor: 'agent',
       what: `Enrich up to ${limit} page(s) per source across ${sourceIds.length} source(s)${background ? ' as background jobs' : ''}`,
       why: 'Fills thin person and company pages with model-written summaries from the brain\'s own evidence.',
-      risk: `Spends about $${estUsd.toFixed(2)} with the chat model provider; pages gain model-written text (each write is attributed and can be reviewed).`,
-      user_message: `Enrich up to ${limit} thin page(s) per source across ${sourceIds.length} source(s) for about $${estUsd.toFixed(2)}?`,
+      risk: `${estUsd === null ? `Spends with the chat model provider. ${cost} P` : `Spends ${cost} with the chat model provider; p`}ages gain model-written text (each write is attributed and can be reviewed).`,
+      user_message: `Enrich up to ${limit} thin page(s) per source across ${sourceIds.length} source(s)${estUsd === null ? `? ${cost}` : ` for ${cost}?`}`,
       argv: ['gbrain', 'enrich', ...base],
       preview_argv: ['gbrain', 'enrich', ...base.filter(a => a !== '--json' && a !== '--background' && a !== '--follow'), '--dry-run'],
       est_usd: estUsd,
       args,
     }, { json: parsed.json === true, env: engineConsentEnv(engine) });
     maxCostUsd ??= auth.cap_usd ?? Infinity;
-    if (background) spend = jobSpendAuthorization(auth, { command: 'enrich', est_usd: estUsd, of: sourceIds.length, argv: ['gbrain', 'enrich', ...base] });
+    if (background) spend = jobSpendAuthorization(auth, { command: 'enrich', ...(estUsd !== null ? { est_usd: estUsd } : {}), of: sourceIds.length, argv: ['gbrain', 'enrich', ...base] });
   }
 
   if (background) {
@@ -1194,6 +1200,7 @@ export async function runEnrich(engine: BrainEngine, args: string[]): Promise<vo
         // no limit → Infinity sentinel; runEnrichCore maps it
         // to "no BudgetTracker ceiling".
         maxCostUsd,
+        showSpend: true,
         minContextChars: parsed.minContextChars,
         thinThreshold: parsed.thinThreshold,
         reenrichAfterMs: parsed.reenrichAfterMs,

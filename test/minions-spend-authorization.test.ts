@@ -12,6 +12,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from '
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { invokeAI } from '../src/core/ai/invocation-guard.ts';
+import { readGroupSpend } from '../src/core/minions/budget-meter.ts';
 import { chatInvocation } from '../src/core/ai/guarded-generation.ts';
 import {
   jobSpendAuthorization, parseSpendAuthorization, runWithJobSpend, spendBasis, spendSubmitSummary, SpendGroupRefusedError,
@@ -179,13 +180,13 @@ describe('per-acquisition fence', () => {
 });
 
 describe('uncapped records', () => {
-  test('reserve nothing', async () => {
+  test('refuse nothing, and count what the job spent for `jobs list --group`', async () => {
     const spend = jobSpendAuthorization({ uncapped: true, via: 'max_usd' }, { command: 'enrich', of: 1 });
     const job = await claimed('subagent', {}, spend);
     let sawSpend = false;
-    await runWithJobSpend(engine, job, ctxFor(job), async (ctx) => { sawSpend = ctx.spend?.record.uncapped === true; await attempt(300, 100); });
+    await runWithJobSpend(engine, job, ctxFor(job), async (ctx) => { sawSpend = ctx.spend?.record.uncapped === true; await attempt(300, 100); await attempt(300, 100, 'example:unpriced-model'); });
     expect(sawSpend).toBe(true);
-    expect(await engine.executeRaw('SELECT 1 FROM mcp_spend_reservations')).toEqual([]);
+    expect(await readGroupSpend(engine, `group:${spend.group_id}`)).toMatchObject({ committedCents: 100, liveCents: 0 });
   });
 });
 

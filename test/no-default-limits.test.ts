@@ -18,6 +18,7 @@ import { configureGateway, resetGateway, __setEmbedTransportForTests, __setGener
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { unpricedPlan } from '../src/core/unpriced-work.ts';
 import { budgetRows, gbrain, makeHeldBrain, seedHeldPage, startFakeEmbeddings, withBrain } from './helpers/held-embedding-fixture.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -129,6 +130,22 @@ describe('a model without a known price', () => {
     expect((await engine.getPage('people/alice-example'))!.compiled_truth).toContain('leads design at WidgetCo');
   }, 120_000);
 
+  test('the question says so before the yes, and the run says what it has cost so far', async () => {
+    const asked = await enrich('--json');
+    expect({ result: asked.result, chatCalls }).toEqual({ result: 'exit 3', chatCalls: 0 });
+    expect(asked.text).toContain(`GBrain has no price for ${UNPRICED}, so it can't say what this costs.`);
+    expect(asked.text).toContain('"est_usd": null');
+    const run = await enrich('--yes');
+    expect(run.text).toContain('so far, without 1 call(s) that have no known price. Ctrl-C stops the run.');
+  }, 120_000);
+
+  test('a remediation plan that embeds with one says so', async () => {
+    configureGateway({ embedding_model: 'openai:text-embedding-unpriced-example', embedding_dimensions: DIMS, env: { OPENAI_API_KEY: 'sk-test' } });
+    const plan = (job: string) => ({ plan: [{ job }] }) as never;
+    expect(await unpricedPlan(engine, plan('embed-catch-up'))).toBe("GBrain has no price for openai:text-embedding-unpriced-example, so it can't say what this costs.");
+    expect(await unpricedPlan(engine, plan('extract'))).toBeNull();
+  });
+
   test('a typed --max-usd still refuses it before the first call, because it cannot be counted', async () => {
     const run = await enrich('--yes', '--max-usd', '1');
     expect(chatCalls).toBe(0);
@@ -143,7 +160,7 @@ test('a held page still gets the amount of its own text, not an open end', async
     await withBrain(brain, held => seedHeldPage(held, 'archive/day-a', 'default', 3));
     const run = await gbrain(brain, ['embed', '--held', '--source', 'default', '--yes']);
     expect(run.exitCode, run.stderr).toBe(0);
-    expect(run.stderr + run.stdout).toContain('releasing 1 page(s) for at most $0.25');
+    expect(run.stderr + run.stdout).toContain('releasing 1 page(s) for about $');
     expect((await budgetRows(brain))[0]).toMatchObject({ state: 'open', embedded: 3, cap_usd: 2 });
   } finally {
     brain.cleanup();

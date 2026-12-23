@@ -279,9 +279,9 @@ async function logSpendBasis(engine: BrainEngine, job: MinionJob, record: SpendA
 
 /**
  * Runs one claimed job's handler under its spend authorization. NULL rows
- * run exactly as before. An uncapped record reserves nothing (spend is still
- * ledgered by the handler's own tracker). A capped record runs under the
- * invocation guard, nested inside any outer guard (both must admit): each
+ * run exactly as before. A record runs under the invocation guard, uncapped
+ * ones too, so that `jobs list --group` shows what the group has cost; only a
+ * capped one is refused. The guard is nested inside any outer guard (both must admit): each
  * attempt reserves its maximum against the group and settles its usage; an
  * attempt with unknown usage keeps its maximum charged. Refusals are typed:
  * settled exhaustion (or a model without a price under a user cap) is
@@ -302,8 +302,7 @@ export async function runWithJobSpend<T>(
   if (!record) return handler(ctx);
   const budgetKey = `group:${record.group_id}`;
   const spendCtx: MinionJobContext = { ...ctx, spend: { record, budget_key: budgetKey } };
-  if (record.uncapped) return handler(spendCtx);
-  const capCents = cents(record.cap_usd!);
+  const capCents = record.cap_usd === null ? null : cents(record.cap_usd);
   const seen: { refusal: SpendGroupRefusedError | SpendGroupPressureError | null } = { refusal: null };
   let warned = false;
   const pricingOverrides = await loadPricingOverrides(engine);
@@ -311,12 +310,13 @@ export async function runWithJobSpend<T>(
     const max = maximumInvocationCents(call, pricingOverrides);
     if (max === null) {
       const kind = unboundedInvocationCause(call, pricingOverrides);
-      if (record.cap_source === 'user') throw (seen.refusal = await spendRefusal(engine, job, record, { kind, model: call.model }));
+      if (capCents !== null && record.cap_source === 'user') throw (seen.refusal = await spendRefusal(engine, job, record, { kind, model: call.model }));
       if (!warned) {
         warned = true;
+        const under = capCents === null ? '' : ` unmetered under its ${record.cap_source} $${record.cap_usd!.toFixed(2)} cap`;
         process.stderr.write(kind === 'no_context_ceiling'
-          ? `[budget] BUDGET_TRACKER_NO_PRICING: model "${call.model}" has a known price but no known context-token ceiling; job ${job.id} runs it unmetered under its ${record.cap_source} $${record.cap_usd!.toFixed(2)} cap.\n`
-          : `[budget] BUDGET_TRACKER_NO_PRICING: model "${call.model}" has no known price; job ${job.id} runs it unmetered under its ${record.cap_source} $${record.cap_usd!.toFixed(2)} cap. Register its rate with \`gbrain pricing set\` to meter it.\n`);
+          ? `[budget] BUDGET_TRACKER_NO_PRICING: model "${call.model}" has a known price but no known context-token ceiling; job ${job.id} runs it${under}, and its cost is unknown.\n`
+          : `[budget] BUDGET_TRACKER_NO_PRICING: model "${call.model}" has no known price; job ${job.id} runs it${under}, and its cost is unknown. Register its rate with \`gbrain pricing set\` to meter it.\n`);
       }
     }
     let hold;
@@ -326,7 +326,7 @@ export async function runWithJobSpend<T>(
     } catch (error) {
       if (!(error instanceof GroupBudgetRefusal)) throw error;
       if (error.kind === 'pressure' && await pressureRenewals(engine, job.id, budgetKey) < MAX_PRESSURE_RENEWALS) {
-        throw (seen.refusal = new SpendGroupPressureError(budgetKey, error.spend.liveCents, capCents));
+        throw (seen.refusal = new SpendGroupPressureError(budgetKey, error.spend.liveCents, capCents!));
       }
       throw (seen.refusal = await spendRefusal(engine, job, record, { kind: 'cost', overdueHolds: true }));
     }
@@ -373,11 +373,12 @@ export function spendSubmitSummary(record: SpendAuthorization, jobs: MinionJob[]
     } else reused.push(job.id);
   }
   const lines = [`[spend] ${record.command}: ${fresh.length} job(s) queued or re-authorized under group ${record.group_id} `
-    + `(${record.uncapped ? 'uncapped, spend ledgered' : `$${record.cap_usd!.toFixed(2)} ${record.cap_source} cap shared by the group`}).`];
+    + `(${record.uncapped ? 'no limit' : `$${record.cap_usd!.toFixed(2)} ${record.cap_source} cap shared by the group`}).`];
   for (const k of kept.values()) {
     lines.push(`[spend] ${k.job_ids.length} job(s) (${k.job_ids.join(', ')}) keep their earlier authorization: group ${k.group_id}, `
       + `${k.cap_usd === null ? 'uncapped' : `$${k.cap_usd.toFixed(2)} cap`}. To run them under the new cap: gbrain jobs cancel --group ${k.group_id}, then ${shellQuote(rerunArgv)}`);
   }
+  if (fresh.length) lines.push(`[spend] What it has cost so far: gbrain jobs list --group ${record.group_id}. Stop it: gbrain jobs cancel --group ${record.group_id}`);
   if (reused.length) lines.push(`[spend] ${reused.length} finished job(s) reused: ${reused.join(', ')}.`);
   if (!record.uncapped && record.cap_source !== 'user') {
     lines.push(`[spend] A model with no known price runs unmetered under this ${record.cap_source} cap (it warns); register its rate with \`gbrain pricing set\` to meter it.`);
