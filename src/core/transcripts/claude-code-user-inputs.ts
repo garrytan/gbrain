@@ -19,6 +19,7 @@ export interface ExtractedWindowTurn {
 export interface AskUserQuestionCallSpec {
   questions: string[];
   optionLabelsByQuestion: Map<string, string[]>;
+  multiSelectQuestions: Set<string>;
   libraryMarked: boolean;
 }
 
@@ -222,7 +223,8 @@ function addOptionLabels(map: Map<string, string[]>, question: string, labels: s
 function extractAskUserQuestionInputSpec(input: unknown, libraryMarked: boolean): AskUserQuestionCallSpec {
   const questions: string[] = [];
   const optionLabelsByQuestion = new Map<string, string[]>();
-  if (!isPlainRecord(input)) return { questions, optionLabelsByQuestion, libraryMarked };
+  const multiSelectQuestions = new Set<string>();
+  if (!isPlainRecord(input)) return { questions, optionLabelsByQuestion, multiSelectQuestions, libraryMarked };
   if (Array.isArray(input.questions)) {
     for (const item of input.questions) {
       if (!isPlainRecord(item)) continue;
@@ -230,15 +232,17 @@ function extractAskUserQuestionInputSpec(input: unknown, libraryMarked: boolean)
       if (typeof q === 'string' && q.trim()) {
         questions.push(q);
         addOptionLabels(optionLabelsByQuestion, q, collectOptionLabels(item.options));
+        if (item.multiSelect === true) multiSelectQuestions.add(q);
       }
     }
-    return { questions, optionLabelsByQuestion, libraryMarked };
+    return { questions, optionLabelsByQuestion, multiSelectQuestions, libraryMarked };
   }
   if (typeof input.question === 'string' && input.question.trim()) {
     questions.push(input.question);
     addOptionLabels(optionLabelsByQuestion, input.question, collectOptionLabels(input.options));
+    if (input.multiSelect === true) multiSelectQuestions.add(input.question);
   }
-  return { questions, optionLabelsByQuestion, libraryMarked };
+  return { questions, optionLabelsByQuestion, multiSelectQuestions, libraryMarked };
 }
 
 /**
@@ -395,54 +399,34 @@ interface RawAskPair {
   note?: string;
 }
 
-function collectStructuredOptionLabels(
+function isWs(ch: string | undefined): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
+}
+
+function collectStructuredQuestionMeta(
   entry: Record<string, unknown> | undefined,
   expectedSet: Set<string>,
   trimmedUnique: Map<string, string | null>,
-): Map<string, string[]> {
-  const out = new Map<string, string[]>();
+): { labels: Map<string, string[]>; multiSelect: Set<string> } {
+  const labels = new Map<string, string[]>();
+  const multiSelect = new Set<string>();
   const tur = entry?.toolUseResult;
-  if (!isPlainRecord(tur) || !Array.isArray(tur.questions)) return out;
+  if (!isPlainRecord(tur) || !Array.isArray(tur.questions)) return { labels, multiSelect };
   for (const item of tur.questions) {
     if (!isPlainRecord(item) || typeof item.question !== 'string') continue;
     const q = resolveStructuredQuestionKey(item.question, expectedSet, trimmedUnique);
-    if (q !== null) addOptionLabels(out, q, collectOptionLabels(item.options));
-  }
-  return out;
-}
-
-function isAllAssistantOptionLabels(answer: string, sortedLabels: readonly string[]): boolean {
-  const n = answer.length;
-  if (n === 0 || sortedLabels.length === 0) return false;
-  const starts: number[] = [0];
-  for (let i = 0; i < n; i++) {
-    if (answer[i] === ',') {
-      let next = i + 1;
-      while (next < n && answer[next] === ' ') next++;
-      if (next < n && next > starts[starts.length - 1]!) starts.push(next);
+    if (q !== null) {
+      addOptionLabels(labels, q, collectOptionLabels(item.options));
+      if (item.multiSelect === true) multiSelect.add(q);
     }
   }
-  const reachable = new Set<number>([0]);
-  for (const pos of starts) {
-    if (!reachable.has(pos)) continue;
-    for (const label of sortedLabels) {
-      if (!answer.startsWith(label, pos)) continue;
-      let end = pos + label.length;
-      while (end < n && answer[end] === ' ') end++;
-      if (end === n) return true;
-      if (answer[end] === ',') {
-        let next = end + 1;
-        while (next < n && answer[next] === ' ') next++;
-        if (next < n) reachable.add(next);
-      }
-    }
-  }
-  return false;
+  return { labels, multiSelect };
 }
 
 function filterAssistantOptionLabels(
   answer: string,
   rawLabels: readonly string[],
+  multiSelect: boolean,
 ): { keptAnswer: string; strippedLabels: string[] } {
   const trimmed = answer.trim();
   if (!trimmed || rawLabels.length === 0) {
@@ -454,41 +438,55 @@ function filterAssistantOptionLabels(
   if (sortedLabels.length === 0) {
     return { keptAnswer: trimmed, strippedLabels: [] };
   }
-  if (isAllAssistantOptionLabels(trimmed, sortedLabels)) {
+  if (sortedLabels.includes(trimmed)) {
     return { keptAnswer: '', strippedLabels: [trimmed] };
   }
-  const kept: string[] = [];
-  const stripped: string[] = [];
-  let pos = 0;
+  if (!multiSelect) {
+    return { keptAnswer: trimmed, strippedLabels: [] };
+  }
   const n = trimmed.length;
-  while (pos < n) {
-    while (pos < n && trimmed[pos] === ' ') pos++;
-    if (pos >= n) break;
-    let matchedLabel: string | undefined;
-    let matchedEnd = pos;
+  const segs: Array<{ start: number; end: number; text: string }> = [];
+  let cursor = 0;
+  while (cursor <= n) {
+    const comma = trimmed.indexOf(',', cursor);
+    const rawEnd = comma < 0 ? n : comma;
+    let s = cursor;
+    while (s < rawEnd && isWs(trimmed[s])) s++;
+    let e = rawEnd;
+    while (e > s && isWs(trimmed[e - 1])) e--;
+    if (e > s) segs.push({ start: s, end: e, text: trimmed.slice(s, e) });
+    if (comma < 0) break;
+    cursor = comma + 1;
+  }
+  if (segs.length === 0) return { keptAnswer: '', strippedLabels: [] };
+
+  // Union of ALL valid comma-boundary option label spans (handles overlapping prefix/comma splits + typed text).
+  const covered = new Array<boolean>(segs.length).fill(false);
+  const matchedLabels = new Set<string>();
+  for (let i = 0; i < segs.length; i++) {
+    const pos = segs[i]!.start;
     for (const label of sortedLabels) {
       if (!trimmed.startsWith(label, pos)) continue;
       let end = pos + label.length;
-      while (end < n && trimmed[end] === ' ') end++;
-      if (end === n || trimmed[end] === ',') {
-        matchedLabel = label;
-        matchedEnd = end;
-        break;
+      while (end < n && isWs(trimmed[end])) end++;
+      if (end !== n && trimmed[end] !== ',') continue;
+      matchedLabels.add(label);
+      for (let j = i; j < segs.length && segs[j]!.start < pos + label.length; j++) {
+        covered[j] = true;
       }
     }
-    if (matchedLabel !== undefined) {
-      stripped.push(matchedLabel);
-      pos = matchedEnd < n && trimmed[matchedEnd] === ',' ? matchedEnd + 1 : matchedEnd;
-    } else {
-      const comma = trimmed.indexOf(',', pos);
-      const end = comma < 0 ? n : comma;
-      const part = trimmed.slice(pos, end).trim();
-      if (part) kept.push(part);
-      pos = comma < 0 ? n : comma + 1;
-    }
   }
-  if (stripped.length === 0) return { keptAnswer: trimmed, strippedLabels: [] };
-  return { keptAnswer: kept.join(', '), strippedLabels: stripped };
+  if (matchedLabels.size === 0) {
+    return { keptAnswer: trimmed, strippedLabels: [] };
+  }
+  const kept: string[] = [];
+  for (let i = 0; i < segs.length; i++) {
+    if (!covered[i]) kept.push(segs[i]!.text);
+  }
+  if (kept.length === 0) {
+    return { keptAnswer: '', strippedLabels: [trimmed] };
+  }
+  return { keptAnswer: kept.join(', '), strippedLabels: [...matchedLabels] };
 }
 
 function finalizeAskPairs(
@@ -496,7 +494,7 @@ function finalizeAskPairs(
   spec: AskUserQuestionCallSpec,
   structuredEntry?: Record<string, unknown>,
 ): ExtractedToolItem[] {
-  const extraLabels = spec.libraryMarked
+  const extraMeta = spec.libraryMarked
     ? (() => {
         const expectedSet = new Set(spec.questions);
         const trimmedUnique = new Map<string, string | null>();
@@ -504,7 +502,7 @@ function finalizeAskPairs(
           const t = q.trim();
           trimmedUnique.set(t, trimmedUnique.has(t) ? null : q);
         }
-        return collectStructuredOptionLabels(structuredEntry, expectedSet, trimmedUnique);
+        return collectStructuredQuestionMeta(structuredEntry, expectedSet, trimmedUnique);
       })()
     : undefined;
 
@@ -520,9 +518,10 @@ function finalizeAskPairs(
     }
     const labels = [
       ...(spec.optionLabelsByQuestion.get(pair.question) ?? []),
-      ...(extraLabels?.get(pair.question) ?? []),
+      ...(extraMeta?.labels.get(pair.question) ?? []),
     ];
-    const { keptAnswer, strippedLabels } = filterAssistantOptionLabels(ans, labels);
+    const multiSelect = spec.multiSelectQuestions.has(pair.question) || (extraMeta?.multiSelect.has(pair.question) ?? false);
+    const { keptAnswer, strippedLabels } = filterAssistantOptionLabels(ans, labels, multiSelect);
     if (strippedLabels.length === 0) {
       const text = ans && note ? `${ans} (notes: ${note})` : (ans || note);
       out.push({ kind: 'ask_pair', question: pair.question, answer: text });
@@ -599,7 +598,11 @@ function extractStructuredAskUserQuestionPairs(
   return pairs;
 }
 
-function cleanExpectedAnswerSlice(rawSlice: string): { answer?: string; note?: string } | null {
+function cleanExpectedAnswerSlice(
+  rawSlice: string,
+  libraryOptionLabels?: readonly string[],
+  multiSelect = false,
+): { answer?: string; note?: string } | null {
   const s = rawSlice.trim();
   if (!s) return null;
   if (s.startsWith('(no option selected)')) {
@@ -613,6 +616,17 @@ function cleanExpectedAnswerSlice(rawSlice: string): { answer?: string; note?: s
   }
   if (!s.startsWith('"')) return null;
   const rest = s.slice(1);
+  if (libraryOptionLabels && libraryOptionLabels.length > 0) {
+    const fullInner = rest.endsWith('"') ? rest.slice(0, -1).trim() : rest.endsWith('".') ? rest.slice(0, -2).trim() : null;
+    if (
+      fullInner !== null &&
+      fullInner.length > 0 &&
+      !UNCONSUMED_ASK_PAIR_RE.test(fullInner) &&
+      filterAssistantOptionLabels(fullInner, libraryOptionLabels, multiSelect).keptAnswer === ''
+    ) {
+      return { answer: fullInner };
+    }
+  }
   const tailMatch = ASK_QUOTED_TAIL_RE.exec(rest);
   if (tailMatch) {
     const mainPart = rest.slice(0, tailMatch.index).trim();
@@ -637,9 +651,12 @@ function cleanExpectedAnswerSlice(rawSlice: string): { answer?: string; note?: s
  */
 function matchAskUserQuestionBodyWithExpected(
   body: string,
-  expectedQuestions: string[],
+  spec: AskUserQuestionCallSpec,
 ): { matched: boolean; pairs: RawAskPair[] } {
+  const expectedQuestions = spec.questions;
   if (expectedQuestions.length === 0) return { matched: false, pairs: [] };
+  const labelsFor = (q: string): readonly string[] | undefined =>
+    spec.libraryMarked ? spec.optionLabelsByQuestion.get(q) : undefined;
   const remaining = [...new Set(expectedQuestions)].map((q) => ({ question: q, anchor: `"${q}"=` }));
   let firstIdx = -1;
   for (let i = 0; i < remaining.length; i++) {
@@ -668,8 +685,9 @@ function matchAskUserQuestionBodyWithExpected(
         let k = pos - 1;
         while (k >= searchFrom && (body[k] === ' ' || body[k] === '\t' || body[k] === '\r' || body[k] === '\n')) k--;
         if (k >= searchFrom && body[k] === ',') {
-          const candidateSlice = body.slice(matchedAnchors[matchedAnchors.length - 1]!.valStart, k);
-          if (cleanExpectedAnswerSlice(candidateSlice) !== null) {
+          const prev = matchedAnchors[matchedAnchors.length - 1]!;
+          const candidateSlice = body.slice(prev.valStart, k);
+          if (cleanExpectedAnswerSlice(candidateSlice, labelsFor(prev.question), spec.multiSelectQuestions.has(prev.question)) !== null) {
             if (
               bestAnchorPos < 0 ||
               pos < bestAnchorPos ||
@@ -695,7 +713,11 @@ function matchAskUserQuestionBodyWithExpected(
   for (let i = 0; i < matchedAnchors.length; i++) {
     const cur = matchedAnchors[i]!;
     const sliceEnd = i + 1 < matchedAnchors.length ? matchedAnchors[i + 1]!.anchorStart : body.length;
-    const cleaned = cleanExpectedAnswerSlice(body.slice(cur.valStart, sliceEnd));
+    const cleaned = cleanExpectedAnswerSlice(
+      body.slice(cur.valStart, sliceEnd),
+      labelsFor(cur.question),
+      spec.multiSelectQuestions.has(cur.question),
+    );
     if (cleaned === null) return { matched: false, pairs: [] };
     if (cleaned.answer || cleaned.note) {
       pairs.push({ question: cur.question, ...cleaned });
@@ -746,7 +768,7 @@ export function extractAskUserQuestionItems(
 
   // Without structured toolUseResult, assistant-written `selected preview:` spans cannot be safely delimited from user text.
   if (!body.includes('selected preview:')) {
-    const matched = matchAskUserQuestionBodyWithExpected(body, spec.questions);
+    const matched = matchAskUserQuestionBodyWithExpected(body, spec);
     if (matched.matched) {
       return finalizeAskPairs(matched.pairs, spec, structuredEntry);
     }

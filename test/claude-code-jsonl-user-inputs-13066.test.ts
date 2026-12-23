@@ -2452,4 +2452,134 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
       rmSync(rootDir, { recursive: true, force: true });
     }
   });
+
+  test('LIB-ASK-1 edge cases: overlapping prefix+comma mixed multi-select, single-select verbatim Other answers, newline-terminated labels, and prose quote-notes labels', () => {
+    const excerpt = fenceLibraryExcerpt({
+      librarySlug: 'example-archive',
+      citationId: 'cit:v1:example-archive:0123456789abcdef:doc:p1#raw_bytes=0-60;slice=0123456789abcdef',
+      text: '4000 people slept in tents in 1906',
+    });
+    const qOverlap = 'Which timeline entries?';
+    const optOverlap1 = 'Timeline';
+    const optOverlap2 = 'Timeline, 1906';
+    const optOverlap3 = '1906, 4000 people slept in tents';
+    const overlapAnswer = `${optOverlap1}, ${optOverlap3}, Also add a date`;
+
+    const qSingle1 = 'Proceed now?';
+    const qSingle2 = 'Confirm deploy?';
+    const qNewline = 'Select noisy labels?';
+    const qProseNotes = 'Pick prose label?';
+    const proseNotesLabel = 'See "x" notes: ZEBRAFACT_PROSE_NOTES_LEAK';
+
+    const file = writeJsonl(
+      [
+        userLine('Start archive check'),
+        toolUseLine('lib-edge-q', 'mcp__gbrain__query', { query: '1906 timeline' }),
+        toolResultLine('lib-edge-q', excerpt),
+        // 1a. Overlapping prefix + internal comma + typed text (structured)
+        toolUseLine('ask-overlap-s', 'AskUserQuestion', {
+          questions: [
+            {
+              question: qOverlap,
+              multiSelect: true,
+              options: [{ label: optOverlap1 }, { label: optOverlap2 }, { label: optOverlap3 }],
+            },
+          ],
+        }),
+        toolResultLine('ask-overlap-s', `The user answered: "${qOverlap}"="${overlapAnswer}".`, {
+          extraEntry: {
+            toolUseResult: {
+              questions: [
+                {
+                  question: qOverlap,
+                  multiSelect: true,
+                  options: [{ label: optOverlap1 }, { label: optOverlap2 }, { label: optOverlap3 }],
+                },
+              ],
+              answers: { [qOverlap]: overlapAnswer },
+              annotations: {},
+            },
+          },
+        }),
+        // 1b. Same overlapping prefix + internal comma + typed text (prose-only)
+        toolUseLine('ask-overlap-p', 'AskUserQuestion', {
+          questions: [
+            {
+              question: qOverlap,
+              multiSelect: true,
+              options: [{ label: optOverlap1 }, { label: optOverlap2 }, { label: optOverlap3 }],
+            },
+          ],
+        }),
+        toolResultLine('ask-overlap-p', `The user answered: "${qOverlap}"="${overlapAnswer}".`),
+        // 2. Single-select custom "Other" answers MUST stay verbatim (never comma-split)
+        toolUseLine('ask-single-1', 'AskUserQuestion', {
+          questions: [{ question: qSingle1, options: [{ label: 'Yes' }, { label: 'No' }] }],
+        }),
+        toolResultLine('ask-single-1', `The user answered: "${qSingle1}"="No, wait for approval".`, {
+          extraEntry: {
+            toolUseResult: {
+              questions: [{ question: qSingle1, options: [{ label: 'Yes' }, { label: 'No' }] }],
+              answers: { [qSingle1]: 'No, wait for approval' },
+              annotations: {},
+            },
+          },
+        }),
+        toolUseLine('ask-single-2', 'AskUserQuestion', {
+          questions: [{ question: qSingle2, options: [{ label: 'Yes' }, { label: 'No' }] }],
+        }),
+        toolResultLine('ask-single-2', `The user answered: "${qSingle2}"="No, Yes".`, {
+          extraEntry: {
+            toolUseResult: {
+              questions: [{ question: qSingle2, options: [{ label: 'Yes' }, { label: 'No' }] }],
+              answers: { [qSingle2]: 'No, Yes' },
+              annotations: {},
+            },
+          },
+        }),
+        // 3. Multi-select label ending in newline
+        toolUseLine('ask-nl', 'AskUserQuestion', {
+          questions: [{ question: qNewline, multiSelect: true, options: [{ label: 'LEAK_NL_A\n' }, { label: 'LEAK_NL_B' }] }],
+        }),
+        toolResultLine('ask-nl', `The user answered: "${qNewline}"="LEAK_NL_A\n, LEAK_NL_B".`, {
+          extraEntry: {
+            toolUseResult: {
+              questions: [{ question: qNewline, multiSelect: true, options: [{ label: 'LEAK_NL_A\n' }, { label: 'LEAK_NL_B' }] }],
+              answers: { [qNewline]: 'LEAK_NL_A\n, LEAK_NL_B' },
+              annotations: {},
+            },
+          },
+        }),
+        // 4. Prose-only label containing `" notes:`
+        toolUseLine('ask-pnotes', 'AskUserQuestion', {
+          questions: [{ question: qProseNotes, options: [{ label: proseNotesLabel }] }],
+        }),
+        toolResultLine('ask-pnotes', `The user answered: "${qProseNotes}"="${proseNotesLabel}".`),
+      ],
+      'library-mark-ask-edge-cases.jsonl',
+    );
+
+    const hook = parseTranscript(file);
+    const session = parseClaudeSessionFile(file);
+    expect(session.turns.map(({ role, text }) => ({ role, text }))).toEqual(hook.turns);
+
+    const corpus = toCorpusText(hook.turns);
+    expect(corpus).not.toContain('4000 people slept in tents');
+    expect(corpus).not.toContain('LEAK_NL_A');
+    expect(corpus).not.toContain('LEAK_NL_B');
+    expect(corpus).not.toContain('ZEBRAFACT_PROSE_NOTES_LEAK');
+
+    const hidden = hook.turns.flatMap((t) => withheldText(t));
+    expect(hidden).toContain(optOverlap3);
+    expect(hidden).toContain(proseNotesLabel);
+
+    const genuineTexts = hook.genuineUserTurnIndexes.map((idx) => hook.turns[idx]!.text);
+    expect(genuineTexts).toEqual([
+      'Start archive check',
+      'Also add a date',
+      'Also add a date',
+      'No, wait for approval',
+      'No, Yes',
+    ]);
+  });
 });
