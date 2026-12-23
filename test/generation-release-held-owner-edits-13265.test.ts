@@ -215,13 +215,13 @@ for (const backend of testBackends()) {
     }), 180_000);
 
     test('a synthesis page edited before the hold, to text the new page does not cover, stays live, is named and is not recorded as the producer\'s', () => unmanaged(databaseUrl, async engine => {
-      const recorded = () => engine.executeRaw(`SELECT i.identity_hash FROM derived_generation_items i JOIN derived_generations g ON g.id = i.generation_id WHERE g.state='live' AND i.item_key=$1`, [OLD[0]]);
-      let before: unknown;
+      const recorded = () => engine.executeRaw<{ identity_hash: string }>(`SELECT i.identity_hash FROM derived_generation_items i JOIN derived_generations g ON g.id = i.generation_id WHERE g.state='live' AND i.item_key=$1`, [OLD[0]]);
+      let before: Array<{ identity_hash: string }> = [];
       await heldSynthesis(engine, { beforeHold: async () => { before = await recorded(); await engine.setConfig('generations.shrink_floor', '1'); await putDream(engine, OLD[0]!, NOTE); } });
       expect(before).toHaveLength(1);
       expect((await release(engine, 'synthesis', (await release(engine, 'synthesis')).preview_hash!)).outcome_items).toEqual(released({ retired: 3, kept_edited: [OLD[0]] }));
       expect(await pageState(engine, FOLDER)).toEqual(synthesisAfter('live with the note'));
-      expect(await recorded()).toEqual(before as object[]);
+      expect(await recorded()).toEqual(before);
     }), 180_000);
 
     for (const change of ['edited', 'deleted'] as const) {
