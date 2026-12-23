@@ -1,4 +1,5 @@
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { operationsByName } from '../../src/core/operations.ts';
 import { privateLinkOriginFilterForCaller, privatePagesFilterForCaller, privateTimelineEventFilterForCaller, withCallerAccess, withSchemaVersion } from '../../src/core/search/private-visibility.ts';
 import { deleteSourceRow } from '../../src/core/source-delete.ts';
 
@@ -150,3 +151,39 @@ export async function seedTrustedFacts(source: BrainEngine): Promise<void> {
 }
 export const trustOfFacts = (engine: BrainEngine) =>
   engine.executeRaw('SELECT fact, trust_tier, write_origin, source_window, superseded_by::int AS by, expired_at IS NOT NULL AS expired FROM facts ORDER BY id');
+
+const LEVELS = ['user_confirmed', 'operator_curated', 'tool_observed', 'agent_written', 'unknown', 'external_untrusted'] as const;
+/** Gives a page a level of trust and an origin, as its owner's decision would. */
+export const setPageTrust = (engine: BrainEngine, slug: string, tier: string) => engine.transaction(async (tx) => {
+  await tx.executeRaw("SELECT set_config('gbrain.write_trust_backfill', 'on', true), set_config('gbrain.write_trust_promotion', 'user_confirmed', true)");
+  await tx.executeRaw('UPDATE pages SET trust_tier = $2, write_origin = $3::text::jsonb WHERE slug = $1', [slug, tier, JSON.stringify({ op: 'put_page', by: { tier } })]);
+});
+/** A page at every level of trust, and one in the trash. */
+export async function seedTrustedPages(source: BrainEngine): Promise<void> {
+  for (const tier of LEVELS) {
+    await source.putPage(`notes/${tier}`, page());
+    await setPageTrust(source, `notes/${tier}`, tier);
+  }
+  await source.putPage('notes/confirmed-gone', page());
+  await setPageTrust(source, 'notes/confirmed-gone', 'user_confirmed');
+  await source.softDeletePage('notes/confirmed-gone');
+}
+/** What is stored about each page's trust, and the pages a remote caller gets who asks for confirmed ones only. */
+export async function trustOfPages(engine: BrainEngine): Promise<{ stored: unknown[]; confirmed: string[] }> {
+  const context = { engine, config: { engine: engine.kind }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: true, sourceId: 'default',
+    auth: { token: 't', clientId: 'c', scopes: ['read'], sourceId: 'default' } };
+  const confirmed: string[] = [];
+  for (const slug of [...LEVELS.map((tier) => `notes/${tier}`), 'notes/confirmed-gone']) {
+    if (await operationsByName.get_page!.handler(context as never, { slug, min_trust: 'user_confirmed' }).then(() => true, () => false)) confirmed.push(slug);
+  }
+  return { confirmed, stored: await engine.executeRaw(`SELECT slug, trust_tier, write_origin, date_trunc('milliseconds', updated_at)::text AS updated, deleted_at IS NOT NULL AS deleted,
+    text_projection_revision IS NOT DISTINCT FROM knowledge_revision AS sealed FROM pages ORDER BY slug`) };
+}
+
+/** Saves a fact and deletes it for good, so only the counter knows its number. */
+export async function goneFactId(engine: BrainEngine): Promise<number> {
+  const { id } = await engine.insertFact({ fact: 'deleted for good', kind: 'fact', source: 'test' }, { source_id: 'default' });
+  await engine.executeRaw('DELETE FROM facts WHERE id = $1', [id]);
+  return id;
+}
+export const newFactId = async (engine: BrainEngine) => (await engine.insertFact({ fact: 'a new fact', kind: 'fact', source: 'test' }, { source_id: 'default' })).id;

@@ -153,6 +153,14 @@ async function factsState(source: BrainEngine): Promise<string | undefined> {
   return (await source.executeRaw<{ state: string }>(`SELECT count(*) || ' ' || COALESCE(md5(string_agg(md5(jsonb_build_array(${row})::text), '' ORDER BY id)), '') AS state FROM facts`))[0]?.state;
 }
 
+/** Every stored version of the rows the takes step reads before `holdAccess`, in one value: any write to one of them changes it. */
+async function takesState(stx: BrainEngine): Promise<string> {
+  const present = [];
+  for (const table of ['takes', ...LINKED_TABLES.map(t => t.table), 'derivation_inputs']) if ((await tableColumns(stx, table)).length > 0) present.push(table);
+  const [row] = await stx.executeRaw<{ state: string }>(`SELECT concat_ws(' ', ${present.map(table => `(SELECT count(*) || ':' || COALESCE(md5(string_agg(ctid::text || xmin::text, ',' ORDER BY ctid)), '') FROM ${table})`).join(', ')}) AS state`);
+  return row!.state;
+}
+
 const PURGED_MEANWHILE = 'Something was permanently removed from this brain since the migration started, and the new database may still have it.';
 
 /** The tables a run empties and fills again, with what makes a row the same one on both sides. */
@@ -373,9 +381,10 @@ async function vectorSize(engine: BrainEngine): Promise<string | null> {
  * transaction, so the target never holds a take without the hold or the owner-only mark that hides it (#13003). Take ids are
  * kept, because facts and several tables below refer to them by id; page ids are looked up again by source and slug.
  * It runs last, once everything else has landed, and only adds rows: it stops if the target has any about takes, if
- * another move is filling it now, or if something was purged on the source since the move started. The purge check, the
- * read checks, the owner-only marks and the holds come after the rows and under `holdAccess`, which lasts until the
- * switch: whatever changed before them counts, and nothing can change between them and the switch.
+ * another move is filling it now, or if something was purged on the source since the move started or a take changed while
+ * they were copied. Those checks, the trust of pages, the read checks, the owner-only marks and the holds come after the
+ * rows and under `holdAccess`, which lasts until the switch: whatever changed before them counts, and nothing can change
+ * between them and the switch.
  */
 async function copyTakesThenSwitch(source: BrainEngine, target: BrainEngine, move: CopiedPages, switchOver: () => void, onRow?: () => void): Promise<MigrateTakesResult> {
   const result: MigrateTakesResult = { copied: 0, linked: 0, on_deleted_pages: 0, embeddings_dropped: 0, failed: [] };
@@ -390,6 +399,7 @@ async function copyTakesThenSwitch(source: BrainEngine, target: BrainEngine, mov
         if (await targetCopyRun(tx) !== move.run) throw new RowRefused('every take', new Error('another move is filling that database now'));
         const occupied = await occupiedTakeTable(tx);
         if (occupied) throw new RowRefused('every take', new Error(`its ${occupied} table already has rows about takes`));
+        const takes = hasTakes ? await takesState(stx) : '';
         if (hasTakes) {
           await copyTakes(stx, tx, result, onRow);
           if ((await tableColumns(stx, 'derivation_inputs')).length > 0) await copyLineage(stx, tx);
@@ -401,6 +411,9 @@ async function copyTakesThenSwitch(source: BrainEngine, target: BrainEngine, mov
         const changed = await changedDuringCopy(stx, move);
         if (changed.length > 0) throw stopSwitch(`${changed.length} page(s) changed on this brain while the move ran, such as ${changed[0]}. Run the migration again, and it copies them again`);
         if (await factsState(stx) !== move.facts) throw stopSwitch('facts changed on this brain while the move ran. Run the migration again, and it copies them again');
+        if (hasTakes && await takesState(stx) !== takes) throw stopSwitch('takes changed on this brain while they were copied. Run the migration again, and it copies them again');
+        await copyPageTrust(stx, tx);
+        if ((await tableColumns(stx, 'facts')).length > 0) await startIdsAbove(tx, 'facts', await highestId(stx, 'facts'));
         await assertReadRulesCanMove(stx, 'The move stopped before the switch, so this brain stays in use.');
         await copyOwnerOnlyMarks(stx, tx, hasTakes);
         if (hasTakes) {
@@ -418,6 +431,42 @@ async function copyTakesThenSwitch(source: BrainEngine, target: BrainEngine, mov
     return { ...result, copied: 0, linked: 0, embeddings_dropped: 0, failed: [{ row: error.row, code: failure.code, reason: failure.message.slice(0, 500) }] };
   }
   return result;
+}
+
+/**
+ * The highest id a brain ever gave out or set aside in a table, those of deleted rows included. `also` is one more id it
+ * names. Reads the counter itself: `pg_sequence_last_value` is NULL for one that `startIdsAbove` has set and nobody has used.
+ */
+async function highestId(engine: BrainEngine, table: string, also = '0'): Promise<string> {
+  const [sequence] = await engine.executeRaw<{ name: string | null }>(`SELECT pg_get_serial_sequence('${table}', 'id') AS name`);
+  const counted = sequence?.name ? `(SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM ${sequence.name})` : '0';
+  return (await engine.executeRaw<{ id: string }>(`SELECT GREATEST(${counted}, (SELECT COALESCE(max(id), 0) FROM ${table}), ${also})::text AS id`))[0]!.id;
+}
+
+/** New rows get ids above that one, so an id left in another row never comes to mean a new row. */
+async function startIdsAbove(tx: BrainEngine, table: string, id: string): Promise<void> {
+  await tx.executeRaw(`SELECT setval(pg_get_serial_sequence('${table}', 'id'), GREATEST($1::text::bigint, $2::text::bigint) + 1, false)`, [id, await highestId(tx, table)]);
+}
+
+/**
+ * Gives the pages on the target the trust stored with them on the source; the copy leaves them all `unknown`. A page whose
+ * text changed on the target, or that was given a level there, is only ever lowered to what the source says.
+ */
+async function copyPageTrust(stx: BrainEngine, tx: BrainEngine): Promise<void> {
+  if (!(await tableColumns(stx, 'pages')).includes('trust_tier')) return;
+  const rows = await stx.executeRaw<{ row: string }>(
+    `SELECT jsonb_build_object('source_id', source_id, 'slug', slug, 'hash', content_hash, 'updated', date_trunc('milliseconds', updated_at),
+              'tier', CASE WHEN ${trustRankSql('trust_tier')} > 0 THEN trust_tier ELSE 'external_untrusted' END, 'origin', write_origin)::text AS row
+       FROM pages WHERE trust_tier <> 'unknown' OR write_origin IS NOT NULL`);
+  for (let at = 0; at < rows.length; at += 1000) {
+    await withTrustBackfill(tx, () => withTrustPromotion(tx, 'user_confirmed', () => tx.executeRaw(
+      `UPDATE pages t SET trust_tier = p.tier, write_origin = NULLIF(p.origin, 'null'::jsonb)
+         FROM jsonb_to_recordset($1::text::jsonb) AS p(source_id text, slug text, hash text, updated timestamptz, tier text, origin jsonb)
+        WHERE t.source_id = p.source_id AND t.slug = p.slug
+          AND ((t.trust_tier = 'unknown' AND t.content_hash IS NOT DISTINCT FROM p.hash AND date_trunc('milliseconds', t.updated_at) = p.updated)
+            OR (p.tier <> 'unknown' AND ${trustRankSql('p.tier')} < ${trustRankSql('t.trust_tier')}))`,
+      [`[${rows.slice(at, at + 1000).map(r => r.row).join(',')}]`])));
+  }
 }
 
 /** The last check before takes are saved: a page changed or shared while the move ran must not open its takes to more people. */
@@ -477,12 +526,6 @@ async function copyTakes(stx: BrainEngine, tx: BrainEngine, result: MigrateTakes
     });
     return copied;
   };
-  /** New rows get ids above every one the source ever gave out, so an id left in another row never comes to mean a new row. */
-  const continueIds = async (table: string, also = '0') => {
-    const [used] = await stx.executeRaw<{ id: string }>(`SELECT GREATEST(COALESCE(pg_sequence_last_value(pg_get_serial_sequence('${table}', 'id')::regclass), 0), (SELECT COALESCE(max(id), 0) FROM ${table}), ${also})::text AS id`);
-    await tx.executeRaw(`SELECT setval(pg_get_serial_sequence('${table}', 'id'), GREATEST($1::text::bigint, (SELECT COALESCE(max(id), 0) FROM ${table})) + 1, false)`, [used?.id ?? '0']);
-  };
-
   const dropVector = await vectorSize(stx) !== await vectorSize(tx);
   const takeCols = await columns('takes');
   result.copied = await withTrustBackfill(tx, () => withTrustPromotion(tx, 'user_confirmed', () => copy('takes', takeCols, {
@@ -493,7 +536,7 @@ async function copyTakes(stx: BrainEngine, tx: BrainEngine, result: MigrateTakes
       return { embedding: null, embedded_at: null, embedding_model: null, embedded_text_hash: null };
     }),
   })));
-  await continueIds('takes', (await tableColumns(stx, 'facts')).includes('consolidated_into') ? '(SELECT COALESCE(max(consolidated_into), 0) FROM facts)' : '0');
+  await startIdsAbove(tx, 'takes', await highestId(stx, 'takes', (await tableColumns(stx, 'facts')).includes('consolidated_into') ? '(SELECT COALESCE(max(consolidated_into), 0) FROM facts)' : '0'));
   const [left] = await stx.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM takes t WHERE NOT ${LIVE_PAGE('t.page_id')}`);
   result.on_deleted_pages = Number(left?.n ?? 0);
 
@@ -501,7 +544,7 @@ async function copyTakes(stx: BrainEngine, tx: BrainEngine, result: MigrateTakes
     const cols = (await columns(table)).filter(c => !(newId && c === 'id'));
     if (cols.length === 0) continue;
     result.linked += await copy(table, cols, { where, pages, order: cols.includes('id') ? 'ORDER BY t.id' : '' });
-    if (cols.includes('id')) await continueIds(table);
+    if (cols.includes('id')) await startIdsAbove(tx, table, await highestId(stx, table));
   }
 }
 

@@ -9,7 +9,8 @@ import { _resetCliExitVerdictForTests, currentExitCode } from '../../src/core/cl
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
-import { afterNewConcept, LEFT_BEHIND, readAsEveryone, seedRelatedRows, seedTakesAndFiles, seedTrustedFacts, seedWholeBrainMark, storedRows, takesAndFiles, trustOfFacts } from '../helpers/migrate-copied-facts.ts';
+import { afterNewConcept, goneFactId, LEFT_BEHIND, newFactId, readAsEveryone, seedRelatedRows, seedTakesAndFiles, seedTrustedFacts, seedTrustedPages, seedWholeBrainMark, storedRows, takesAndFiles, trustOfFacts, trustOfPages } from '../helpers/migrate-copied-facts.ts';
+import { seedTakes } from '../helpers/migrate-takes-fixture.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { hasDatabase } from './helpers.ts';
@@ -136,5 +137,38 @@ const DB_URL = process.env.DATABASE_URL ?? '';
     } finally { log.mockRestore(); }
     expect(await onTarget((target) => target.executeRaw("SELECT (SELECT count(*)::int FROM config WHERE key = 'facts.default_visibility') AS settings, (SELECT count(*)::int FROM slug_aliases) AS names, (SELECT string_agg(context, ',') FROM links) AS links")))
       .toEqual([{ settings: 0, names: 0, links: 'copied later' }]);
+  }, 300_000);
+
+  test.each([['PGLite to Postgres', false], ['Postgres to PGLite', true]])('%s: every page keeps its level of trust, and a new fact never gets the number of a deleted one', async (_direction, down) => {
+    const source = await start(down);
+    await seedTrustedPages(source);
+    const before = await trustOfPages(source), gone = await goneFactId(source);
+    expect(await move(source, down)).toEqual({ exit: 0, engine: down ? 'pglite' : 'postgres' });
+    if (down) await local!.connect({ database_path: join(root, 'target', 'brain.pglite') });
+    const target: BrainEngine = down ? local! : brain!.engine;
+    expect(await trustOfPages(target)).toEqual(before);
+    expect(await newFactId(target)).toBeGreaterThan(gone);
+  }, 300_000);
+
+  test.each([
+    ['a take', "UPDATE takes SET trust_tier = 'external_untrusted' WHERE row_num = 1", 'SELECT trust_tier AS now FROM takes WHERE row_num = 1', 'external_untrusted'],
+    ['a proposed take', "UPDATE take_proposals SET status = 'accepted'", 'SELECT status AS now FROM take_proposals', 'accepted'],
+  ])('%s changed while takes are copied stops the switch, and the next run brings it along', async (_what, change, read, now) => {
+    const source = await start(true), log = spyOn(console, 'error'), original = PGLiteEngine.prototype.executeRaw;
+    let changed = false;
+    const spy = spyOn(PGLiteEngine.prototype, 'executeRaw').mockImplementation(async function (this: PGLiteEngine, ...call: Parameters<typeof original>) {
+      const rows = await original.apply(this, call);
+      if (!changed && call[0].startsWith('INSERT INTO take_purges')) { changed = true; await source.executeRaw(change); }
+      return rows;
+    } as typeof original);
+    try {
+      await seedTakes(source);
+      expect(await move(source, true)).toEqual({ exit: 1, engine: 'postgres' });
+      expect(changed).toBe(true);
+      expect(log.mock.calls.flat().join('\n')).toContain('takes changed on this brain while they were copied');
+      expect(await move(source, true)).toEqual({ exit: 0, engine: 'pglite' });
+    } finally { spy.mockRestore(); log.mockRestore(); }
+    await local!.connect({ database_path: join(root, 'target', 'brain.pglite') });
+    expect(await local!.executeRaw(read)).toEqual([{ now }]);
   }, 300_000);
 });

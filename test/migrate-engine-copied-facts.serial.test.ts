@@ -13,7 +13,7 @@ import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-f
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { deleteSourceRow } from '../src/core/source-delete.ts';
-import { afterNewConcept, LEFT_BEHIND, readAsEveryone, seedRelatedRows, seedTakesAndFiles, seedTrustedFacts, seedWholeBrainMark, storedRows, takesAndFiles, trustOfFacts } from './helpers/migrate-copied-facts.ts';
+import { afterNewConcept, goneFactId, LEFT_BEHIND, newFactId, readAsEveryone, seedRelatedRows, seedTakesAndFiles, seedTrustedFacts, seedTrustedPages, seedWholeBrainMark, setPageTrust, storedRows, takesAndFiles, trustOfFacts, trustOfPages } from './helpers/migrate-copied-facts.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const originalGetRawData = PGLiteEngine.prototype.getRawData;
@@ -475,3 +475,57 @@ test('a page edited since an interrupted run arrives as it is now', async () => 
   expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
   expect(await onTarget(async (target) => (await target.getPage('notes/kept'))?.compiled_truth)).toBe('the second version');
 }, 180_000);
+
+test('every page keeps its level of trust and where it came from, a deleted one too', async () => {
+  await seedTrustedPages(source);
+  const before = await trustOfPages(source);
+  expect(before.confirmed).toEqual(['notes/user_confirmed']);
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await onTarget(trustOfPages)).toEqual(before);
+}, 180_000);
+
+test('a page trusted less on this brain while the move runs arrives that way', async () => {
+  await source.putPage('notes/kept', note());
+  await setPageTrust(source, 'notes/kept', 'user_confirmed');
+  const run = source.executeRaw;
+  source.executeRaw = async function (this: PGLiteEngine, ...call: Parameters<typeof run>) {
+    if (/FROM loop_suppressions/.test(call[0])) { source.executeRaw = run; await setPageTrust(source, 'notes/kept', 'external_untrusted'); }
+    return run.apply(this, call);
+  } as typeof run;
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect(source.executeRaw).toBe(run);
+  expect(await onTarget(pageLevels)).toEqual({ 'notes/kept': 'external_untrusted' });
+}, 180_000);
+
+const pageLevels = async (engine: PGLiteEngine) => Object.fromEntries((await engine.executeRaw<{ slug: string; trust_tier: string }>('SELECT slug, trust_tier FROM pages ORDER BY slug')).map((row) => [row.slug, row.trust_tier]));
+
+test('after an interrupted run, text or trust that only the target has keeps its own level, unless this brain trusts the page less', async () => {
+  const levels = { 'notes/confirmed-there': 'unknown', 'notes/distrusted-there': 'user_confirmed', 'notes/edited-there': 'user_confirmed', 'notes/lowered-here': 'user_confirmed', 'notes/stops-here': 'agent_written' };
+  for (const [slug, tier] of Object.entries(levels)) { await source.putPage(slug, note()); if (tier !== 'unknown') await setPageTrust(source, slug, tier); }
+  await interruptedAt('notes/stops-here');
+  await setPageTrust(source, 'notes/lowered-here', 'external_untrusted');
+  await onTarget(async (target) => {
+    await target.putPage('notes/edited-there', { ...note(), compiled_truth: 'text nobody confirmed' });
+    await setPageTrust(target, 'notes/confirmed-there', 'user_confirmed');
+    await setPageTrust(target, 'notes/distrusted-there', 'external_untrusted');
+    await setPageTrust(target, 'notes/lowered-here', 'user_confirmed');
+  });
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  expect(await onTarget(pageLevels)).toEqual({ 'notes/confirmed-there': 'user_confirmed', 'notes/distrusted-there': 'external_untrusted', 'notes/edited-there': 'unknown', 'notes/lowered-here': 'external_untrusted', 'notes/stops-here': 'agent_written' });
+}, 240_000);
+
+test('a new fact never gets the number of one that was deleted for good, also after a second move', async () => {
+  await about('notes/kept');
+  const gone = await goneFactId(source);
+  expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  const first = targetPath;
+  targetPath = join(root, 'next', 'brain.pglite');
+  const middle = new PGLiteEngine(), original = source;
+  await middle.connect({ database_path: first });
+  try {
+    source = middle;
+    await withEnv({ GBRAIN_HOME: home, HOME: home }, async () => saveConfig({ engine: 'postgres', database_url: 'postgresql://unused/guard-only' }));
+    expect(await migrate()).toEqual({ exit: 0, engine: 'pglite' });
+  } finally { source = original; await middle.disconnect(); }
+  expect(await onTarget(newFactId)).toBeGreaterThan(gone);
+}, 240_000);
