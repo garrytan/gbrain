@@ -256,4 +256,25 @@ for (const backend of testBackends()) describe(`[${backend}] a working-tree sync
     write(root, 'brain/near.md', 'Near.'); write(root, 'brain/far.md', 'Far.');
     commit(root, 'notes');
   } }), 240_000);
+
+  test('a removed twin outside the source does not claim the rename of a page', () => managedBrain(async ({ engine, root }) => {
+    await performManagedSync(engine, OPTS);
+    const [page] = await engine.executeRaw<{ id: number; slug: string }>("SELECT id, slug FROM pages WHERE source_id='default' AND source_path LIKE '%old.md' AND deleted_at IS NULL");
+    git(root, 'mv', 'brain/old.md', 'brain/moved.md');
+    git(root, 'rm', '-q', 'aux/moved.md');
+    git(root, 'update-index', '--skip-worktree', 'brain/moved.md');
+    rmSync(join(root, 'brain/moved.md'));
+    await performManagedSync(engine, WORKING_TREE);
+    expect(await idOf(engine, page!.slug)).toBe(page!.id);
+    git(root, 'commit', '-qm', 'move');
+    await performManagedSync(engine, WORKING_TREE);
+    expect(await idOf(engine, page!.slug.replace('old', 'moved'))).toBe(page!.id);
+    expect((await live(engine)).length).toBe(1);
+  }, { databaseUrl, sourceDir: 'brain', setup: ({ root }) => {
+    git(root, 'init', '-q', '-b', 'main');
+    write(root, 'brain/old.md', 'Twins.');
+    mkdirSync(join(root, 'aux'));
+    copyFileSync(join(root, 'brain/old.md'), join(root, 'aux/moved.md'));
+    commit(root, 'notes');
+  } }), 240_000);
 });

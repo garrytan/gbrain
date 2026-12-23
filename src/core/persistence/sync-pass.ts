@@ -281,13 +281,13 @@ function levelReader(mode: 'committed' | 'working', tree: Map<string, GitTreeEnt
 /**
  * Working mode, a path with no level: whether Git still has its file with nothing to import yet, so its page stays as it is.
  * That is a path the index keeps off disk (skip-worktree) that is only staged or is no regular file, and the old path of an
- * uncommitted move to such a path (`absent`: no file there). Git's own pairing names the move, one old path per new one;
- * for a file edited too much to be paired, `imported` (the blobs its page was imported from) does.
+ * uncommitted move to such a path (`absent`: no file there). Git's own pairing names the move, one old path per new one; for
+ * a file it did not pair with a page of the source (`paged`), `imported` (the blobs the page was imported from) does.
  */
-function hiddenKept(gitRoot: string, index: Map<string, GitIndexEntry>, tree: Map<string, GitTreeEntry>, absent: (path: string) => boolean): (path: string, imported: string[]) => boolean {
+function hiddenKept(gitRoot: string, index: Map<string, GitIndexEntry>, tree: Map<string, GitTreeEntry>, absent: (path: string) => boolean, paged: (path: string) => boolean): (path: string, imported: string[]) => boolean {
   const staged = new Map<string, string>(), movedFrom = new Set<string>();
   for (const [path, entry] of index) if (entry.hidden && !tree.has(path) && absent(path)) staged.set(path, entry.oid);
-  if (staged.size) for (const pair of buildDetachedWorkingTreeManifest(gitRoot).renamed) if (staged.delete(pair.to)) movedFrom.add(pair.from);
+  if (staged.size) for (const pair of buildDetachedWorkingTreeManifest(gitRoot).renamed) if (paged(pair.from) && staged.delete(pair.to)) movedFrom.add(pair.from);
   const unpaired = new Set(staged.values());
   return (path, imported) => index.get(path)?.hidden === true || (!index.has(path) && (movedFrom.has(path) || imported.some(oid => unpaired.has(oid))));
 }
@@ -845,7 +845,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   timings.Dp = t();
 
   const levelOf = levelReader(mode, tree, root, scope);
-  const keptHidden = mode === 'working' ? hiddenKept(gitRoot, index, tree, path => inLevel(path) && levelOf(path, probes.get(path)) === null) : null;
+  const keptHidden = mode === 'working' ? hiddenKept(gitRoot, index, tree, path => inLevel(path) && levelOf(path, probes.get(path)) === null, path => byOrigin.has(path) && !pages.deleted(byOrigin.get(path)!)) : null;
   // `A` only matters where the file or the database moved (no row settles on `fileSame ∧ dbSame` with a proof): read it
   // for those pages alone, so a converged source reads none. The same walk finds whether any path needs the baseline tree.
   t = timer();
