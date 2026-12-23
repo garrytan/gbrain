@@ -53,7 +53,8 @@ const edits: Array<[name: string, content: string, edit: (file: string) => strin
   ['a cell added to the row of the purged take', cases[0]![2], file => file.replace(/^(\| 2 \| Door code is 4417 \| take .*)$/m, '$1 my own note |')],
   ['the source of the purged row', page(facts(BREAK)), file => file.replace(/^(\| 2 \| .*)\| manual \|/m, '$1| my own note |')],
   ['the context of the purged row', page(facts(BREAK)), file => file.replace(/^(\| 2 \| .*\| manual \|).*$/m, '$1 my own note |')],
-  ['a copy of the table in a code block', page(facts(BREAK)), file => `${file}\n\`\`\`markdown\n${facts(BREAK).replace(/\| manual \|  \|/g, '| manual | my own note |')}\n\`\`\`\n`],
+  ['a row in a code block that shows such a table', `${page(facts(BREAK))}\n\`\`\`markdown\n${facts(BREAK).replace(/^\| 2 .*\n/m, '')}\n\`\`\`\n`,
+    file => file.replace(new RegExp(`\\n${FE}\\n\`\`\``), `\n| 2 | ${BREAK} | fact | 1.0 | world | medium | 2026-01-02 |  | manual | my own note |$&`)],
 ];
 
 const op = ({ ctx }: ManagedBrain, name: string, params: object) =>
