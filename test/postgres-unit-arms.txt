@@ -1157,6 +1157,7 @@ test/restored-skills-source.test.ts
 test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
 test/rules-approve-rerun-13264.test.ts
+test/rules-retire-ends-the-saved-fact-13562.test.ts
 test/run-child-engine-scope.test.ts
 test/salience-enrich-parity.test.ts
 test/saved-rule-shared-check.test.ts

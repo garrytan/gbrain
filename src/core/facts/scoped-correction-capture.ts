@@ -4,7 +4,6 @@
  */
 import type { BrainEngine, FactRow, FactVisibility } from '../engine.ts';
 import { brainShared } from '../access/serves.ts';
-import { withReservedConfigWrite } from '../config-snapshot.ts';
 import { SERVES_DERIVED_KEY, SERVES_KEY, servesPolicyFrom } from '../search/private-visibility.ts';
 import { ruleSlugOf } from '../rules/record.ts';
 import { classifyBrainAudience } from './writeback-audience.ts';
@@ -27,11 +26,10 @@ import {
   type RuleAudienceScope,
   type RuleScopeDescriptor,
 } from './rule-resolution-pure.ts';
-import { recordFactWithdrawal } from './withdrawal.ts';
+import { endScopedFact, SCOPED_WITHDRAWN_IDS_CONFIG_KEY } from './scoped-fact-withdrawal.ts';
 import { normalizeLoweredClaim } from './withdrawal-schema.ts';
 
 export const MAX_INJECTED_RULES = 12;
-const SCOPED_WITHDRAWN_IDS_CONFIG_KEY = 'facts.scoped_withdrawn_ids';
 const SCAN_PAGE_SIZE = 100;
 const MAX_SCAN_PAGES = 100;
 const WITHDRAW_BATCH_SIZE = 8;
@@ -956,33 +954,6 @@ async function readScopedWithdrawnIds(
   }
 }
 
-async function recordScopedWithdrawnIdUnlocked(
-  engine: BrainEngine,
-  sourceId: string,
-  factId: number,
-): Promise<boolean> {
-  const raw = await engine.getConfig(SCOPED_WITHDRAWN_IDS_CONFIG_KEY);
-  let map: Record<string, number[]> = {};
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        map = parsed as Record<string, number[]>;
-      }
-    } catch {
-      map = {};
-    }
-  }
-  const existing = Array.isArray(map[sourceId]) ? map[sourceId]! : [];
-  if (existing.includes(factId)) return false;
-  map[sourceId] = [...existing, factId];
-  await withReservedConfigWrite(
-    () => engine.setConfig(SCOPED_WITHDRAWN_IDS_CONFIG_KEY, JSON.stringify(map)),
-    [SCOPED_WITHDRAWN_IDS_CONFIG_KEY],
-  );
-  return true;
-}
-
 async function withdrawSingleScopedRowUnlocked(
   engine: BrainEngine,
   sourceId: string,
@@ -999,13 +970,7 @@ async function withdrawSingleScopedRowUnlocked(
       other.visibility === row.visibility &&
       claimFingerprintKey(other.fact) === rowFp,
   );
-  if (hasOtherActiveSameClaim) {
-    const expired = row.expired_at ? [] : await engine.expireFactsByIds(sourceId, [row.id]);
-    const marked = await recordScopedWithdrawnIdUnlocked(engine, sourceId, row.id);
-    return expired.length > 0 || marked;
-  }
-  const res = await recordFactWithdrawal(engine, row.id, sourceId, false);
-  return res.withdrawn;
+  return endScopedFact(engine, sourceId, row, hasOtherActiveSameClaim);
 }
 
 export async function withdrawScopedCorrection(
@@ -1111,16 +1076,12 @@ export async function withdrawScopedCorrection(
   };
 }
 
-async function withdrawScopedFactsByRuleRefUnlocked(
-  engine: BrainEngine,
-  ruleRef: string | readonly string[],
-  sourceId: string,
-): Promise<number[]> {
+/** The owner's facts that name one of these rules, ended ones too. */
+export async function scopedFactsByRuleRef(engine: BrainEngine, ruleRef: string | readonly string[], sourceId: string): Promise<FactRow[]> {
   const targetAliases = normalizeRuleRefAliases(ruleRef);
   if (targetAliases.size === 0) return [];
   const { rows } = await scanPreferenceFacts(engine, sourceId, { unbounded: true, activeOnly: false });
   const matching: FactRow[] = [];
-  const batchIds = new Set<number>();
   for (const r of rows) {
     const parsed = parseRuleContext(r.context);
     if (!parsed?.rule_ref) continue;
@@ -1134,13 +1095,22 @@ async function withdrawScopedFactsByRuleRefUnlocked(
     }
     if (!matches) continue;
     matching.push(r);
-    batchIds.add(r.id);
   }
   if (matching.length === 0) return [];
   const { trusted: trustedMatching, enrichmentFailed } = await filterTrustedOwnerRows(engine, matching);
   if (enrichmentFailed) {
     throw new Error('trust_enrichment_failed: unable to verify row trust before withdrawing scoped rules.');
   }
+  return trustedMatching;
+}
+
+async function withdrawScopedFactsByRuleRefUnlocked(
+  engine: BrainEngine,
+  ruleRef: string | readonly string[],
+  sourceId: string,
+): Promise<number[]> {
+  // A copy without an entity cannot be withdrawn while a linked copy of its claim is active, so linked ones go first.
+  const trustedMatching = (await scopedFactsByRuleRef(engine, ruleRef, sourceId)).sort((a, b) => Number(a.entity_slug === null) - Number(b.entity_slug === null) || a.id - b.id);
   if (trustedMatching.length === 0) return [];
   const trustedBatchIds = new Set(trustedMatching.map((r) => r.id));
   const allActiveAnyKind = await scanActiveFactsAllKinds(engine, sourceId);
