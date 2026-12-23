@@ -28,7 +28,7 @@ import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
-import { purgeMirrorPath, readPurgeMirror } from '../src/core/belief/purge-mirror.ts';
+import { purgeMirrorPath, readPurgeMirror, type PurgeMirrorIntent } from '../src/core/belief/purge-mirror.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -186,7 +186,7 @@ for (const kind of testBackends()) {
         expect(tombSet.has(`${ALICE}:${await fp(DERIVED_ONLY)}`)).toBe(true);
 
         // Purge mirror intent must also omit the skipped tombstones so restore replay stays consistent.
-        const mirrorIntents = (readPurgeMirror(purgeMirrorPath()) ?? []).filter(l => l.kind === 'intent' && l.scope === 'page' && l.slug === CHAT);
+        const mirrorIntents = (readPurgeMirror(purgeMirrorPath()) ?? []).filter((l): l is PurgeMirrorIntent => l.kind === 'intent' && l.scope === 'page' && l.slug === CHAT);
         if (mirrorIntents.length) {
           const mirrored = new Set(mirrorIntents.flatMap(i => i.facts.map(f => `${f.subject}:${f.fact_hash}`)));
           expect(mirrored.has(`${ALICE}:${await fp(SHARED_CLAIM)}`)).toBe(false);
@@ -285,6 +285,33 @@ for (const kind of testBackends()) {
         const remoteRecall = await callRemote(engine, token, 'recall', { entity: DAN });
         expect(remoteRecall.isError).not.toBe(true);
         expect(textOf(remoteRecall)).toContain('Acme Example');
+
+        // Purging a second note carrying a corroboration of Dan's retained observation must not tombstone Dan's live observation even though NOTE is gone.
+        const NOTE2 = 'notes/followup-example';
+        await putManaged(ctx, NOTE2, pageDoc('note', 'Followup Note', 'Another note.'));
+        await callLocal(engine, 'ontology_propose', {
+          entity: DAN,
+          dimension: 'employer',
+          value: 'Acme Example',
+          source: NOTE2,
+          confidence: 0.9,
+          visibility: 'world',
+        });
+        await deleteManaged(engine, ctx, NOTE2, true);
+        const obsTombs = await engine.executeRaw<{ subject: string }>(
+          "SELECT subject FROM fact_purges WHERE source_id = 'default' AND subject = $1", [DAN],
+        );
+        expect(obsTombs).toEqual([]);
+
+        // Once Dan's own page is later soft-deleted and retention-purged, the unheld observation about Dan is cleaned up too.
+        await deleteManaged(engine, ctx, DAN, false);
+        const purgedDan = await purgeDeletedPagesCoordinated(engine, 0);
+        expect(purgedDan.slugs).toContain(DAN);
+        const obsAfterDan = await engine.executeRaw<{ entity_slug: string; value: string }>(
+          "SELECT entity_slug, value FROM facts WHERE source_id = 'default' AND dimension = 'employer' AND entity_slug = $1 AND expired_at IS NULL",
+          [DAN],
+        );
+        expect(obsAfterDan).toEqual([]);
       }, opts), 180_000);
   });
 }

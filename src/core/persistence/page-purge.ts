@@ -106,10 +106,11 @@ const purgeReceipts = new Map<string, { receipt: Record<string, unknown>; purge:
  * Under retention expiry (`retention: true`), ontology observations (`dimension IS NOT NULL AND row_num IS NULL`) about another
  * entity whose `source_markdown_slug` merely names the expired note are kept, matching unmanaged `expireFactsOfGonePages`. */
 function pageFactsSql(alias: string, slugParam: string, retention = false): string {
-  const filed = retention
-    ? `(${alias}.source_markdown_slug=${slugParam} AND NOT (${alias}.dimension IS NOT NULL AND ${alias}.row_num IS NULL AND ${alias}.entity_slug IS DISTINCT FROM ${slugParam}))`
-    : `${alias}.source_markdown_slug=${slugParam}`;
-  return `(${filed} OR ${extractedFromPageSql(alias, slugParam)})`;
+  if (!retention) return `(${alias}.source_markdown_slug=${slugParam} OR ${extractedFromPageSql(alias, slugParam)})`;
+  const filed = `(${alias}.source_markdown_slug=${slugParam} AND NOT (${alias}.dimension IS NOT NULL AND ${alias}.row_num IS NULL AND ${alias}.entity_slug IS DISTINCT FROM ${slugParam}))`;
+  // Match unmanaged EXPIRE_ABOUT_SQL for ontology observations whose provenance note already expired before the entity itself.
+  const unheldOntologyAbout = `(${alias}.dimension IS NOT NULL AND ${alias}.row_num IS NULL AND ${alias}.entity_slug=${slugParam} AND (${alias}.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id=${alias}.source_id AND hp.slug=${alias}.source_markdown_slug AND hp.slug<>${slugParam})))`;
+  return `(${filed} OR ${unheldOntologyAbout} OR ${extractedFromPageSql(alias, slugParam)})`;
 }
 
 /**
@@ -124,6 +125,12 @@ function survivingOtherPageFactSql(alias: string, slugParam: string): string {
       ON other.source_markdown_slug IS NOT NULL
      AND op.source_id = other.source_id
      AND op.slug = other.source_markdown_slug
+    LEFT JOIN pages oe
+      ON other.dimension IS NOT NULL
+     AND other.row_num IS NULL
+     AND other.entity_slug IS NOT NULL
+     AND oe.source_id = other.source_id
+     AND oe.slug = other.entity_slug
    WHERE other.source_id = ${alias}.source_id
      AND other.visibility = ${alias}.visibility
      AND gbrain_fact_fingerprint(other.fact) = gbrain_fact_fingerprint(${alias}.fact)
@@ -139,16 +146,32 @@ function survivingOtherPageFactSql(alias: string, slugParam: string): string {
           AND nr.derived_id = other.id::text
           AND nr.reason <> 'input_lowered'
      )
-     AND (other.source_markdown_slug IS NULL OR (
-       op.id IS NOT NULL
-       AND op.deleted_at IS NULL
-       AND NOT EXISTS (
-         SELECT 1 FROM needs_rederive nrp
-          WHERE nrp.derived_table = 'pages'
-            AND nrp.derived_id = op.id::text
-            AND nrp.reason <> 'input_lowered'
-       )
-     ))
+     AND (
+       (other.dimension IS NOT NULL AND other.row_num IS NULL AND (
+         other.entity_slug IS NULL OR (
+           oe.id IS NOT NULL
+           AND oe.deleted_at IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM needs_rederive nre
+              WHERE nre.derived_table = 'pages'
+                AND nre.derived_id = oe.id::text
+                AND nre.reason <> 'input_lowered'
+           )
+         )
+       ))
+       OR (NOT (other.dimension IS NOT NULL AND other.row_num IS NULL) AND (
+         other.source_markdown_slug IS NULL OR (
+           op.id IS NOT NULL
+           AND op.deleted_at IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM needs_rederive nrp
+              WHERE nrp.derived_table = 'pages'
+                AND nrp.derived_id = op.id::text
+                AND nrp.reason <> 'input_lowered'
+           )
+         )
+       ))
+     )
   )`;
 }
 
