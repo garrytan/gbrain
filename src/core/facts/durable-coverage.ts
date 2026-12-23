@@ -943,7 +943,7 @@ async function handleTerminalSkipInReconcile(
 
 export async function reconcileDueFactsPages(
   engine: BrainEngine,
-  opts: { limit?: number; dryRun?: boolean; includeRevisionDrift?: boolean; shouldStop?: () => boolean } = {},
+  opts: { limit?: number; dryRun?: boolean; includeRevisionDrift?: boolean; owedInSource?: string; shouldStop?: () => boolean } = {},
 ): Promise<ReconcileFactsResult> {
   const res: ReconcileFactsResult = { scanned: 0, enqueued: 0, skippedPolicy: 0, alreadyQueued: 0, errors: 0 };
   if (opts.shouldStop?.()) return res;
@@ -955,6 +955,7 @@ export async function reconcileDueFactsPages(
       pipeline: 'facts_backstop',
       limit: opts.limit ?? 50,
       includeRevisionDrift: opts.includeRevisionDrift,
+      owedInSource: opts.owedInSource,
     });
   } catch (err) {
     if (isMissingDerivedCoverageSchemaError(err)) return res;

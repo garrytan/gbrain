@@ -8,6 +8,7 @@ import { chunkerStamp } from '../../core/chunkers/code.ts';
 import { serr, slog } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { clearOpCheckpoint } from '../../core/op-checkpoint.ts';
+import { FACTS_PAGES_PER_RUN } from '../../core/facts/owed.ts';
 import { commitTimeMsAsync } from '../../core/source-health.ts';
 import { writeSyncAnchor, writeChunkerVersion } from '../../core/sync-anchor.ts';
 import { recordMetafilePagesApplied } from '../../core/sync-metafile-pages.ts';
@@ -218,7 +219,11 @@ export async function finalizeIncrementalSync(
     ? await collectExtractSlugs(run, opts.sourceId ?? DEFAULT_SOURCE_ID)
     : [];
   const gated = await applyBookmarkGate(run, plan, headVerificationSucceeded, extractSlugs);
-  if ('done' in gated) return gated.done;
+  if ('done' in gated) {
+    // #13122: one failing file does not hold back the facts of the pages this run saved; the run that resumes skips those.
+    await backstopAffectedPageFacts(run, plan);
+    return gated.done;
+  }
   const { gate, prefetchedTree } = gated;
 
   // Advanced. Surface what the gate did past the failures.
@@ -793,7 +798,7 @@ async function backstopAffectedPageFacts(run: SyncRun, plan: Pick<SyncPlan, 'opt
   // ('conversation'/'transcript'/'therapy'/'call' aren't real
   // PageTypes), (b) a divergent eligibility shape from put_page,
   // and (c) raw extract→insert without dedup/supersede.
-  if (!opts.noExtract && pagesAffected.length > 0 && pagesAffected.length <= 50) {
+  if (!opts.noExtract && pagesAffected.length > 0 && pagesAffected.length <= FACTS_PAGES_PER_RUN) {
     const { runFactsBackstop } = await import('../../core/facts/backstop.ts');
     const factsSourceId = opts.sourceId ?? 'default';
     for (const slug of pagesAffected) {

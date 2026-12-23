@@ -179,6 +179,8 @@ export async function discoverDueDerivedPagesSql(
     pipelineVersion?: number;
     limit?: number;
     includeRevisionDrift?: boolean;
+    /** #13122: only this source's pages that a sync or connector run owes facts and nothing has tried yet (facts/owed.ts). */
+    owedInSource?: string;
   } = {},
 ): Promise<DueDerivedPageRow[]> {
   const pipeline = opts.pipeline ?? 'facts_backstop';
@@ -248,9 +250,11 @@ export async function discoverDueDerivedPagesSql(
                  AND mj.data->>'revision' = p.knowledge_revision::text
             )
           )
+          AND ($4::text IS NULL OR (p.source_id = $4::text AND s.outcome = 'pending'
+            AND s.last_attempted_revision IS NULL AND s.write_policy->>'origin_kind' = 'sync:import'))
         ORDER BY COALESCE(s.next_retry_at, s.first_pending_at, p.updated_at) ASC, p.id ASC
         LIMIT $3::integer`,
-      [pipeline, pipelineVersion, limit],
+      [pipeline, pipelineVersion, limit, opts.owedInSource ?? null],
     )
     : await engine.executeRaw<Record<string, unknown>>(
       `WITH cutoff AS (

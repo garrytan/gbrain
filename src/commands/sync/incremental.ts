@@ -5,10 +5,11 @@
  * partial result when the run aborts, which ends the sync.
  */
 import { cliOptsToProgressOptions, getCliOptions } from '../../core/cli-options.ts';
-import { slog } from '../../core/console-prefix.ts';
+import { serr, slog } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { recordCompleted } from '../../core/op-checkpoint.ts';
 import { createProgress } from '../../core/progress.ts';
+import { FACTS_PAGES_PER_RUN, openOwedFacts, settleOwedFacts } from '../../core/facts/owed.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { sweepUnsyncableModified, runDeletesPhase } from './deletes.ts';
 import { finishWithoutChanges, finalizeIncrementalSync } from './finalize.ts';
@@ -24,9 +25,16 @@ export async function performSyncInner(engine: BrainEngine, opts: SyncOpts): Pro
   // #5988: content refusals are held, not failed; every exit reports the holds.
   const holds = await openLegacyHolds(engine, opts.sourceId);
   const result = await runSyncPhases(engine, opts, holds);
+  if (['synced', 'up_to_date', 'blocked_by_failures'].includes(result.status) && !opts.dryRun && !opts.signal?.aborted) {
+    await settleOwedFacts(engine, { ...gitFactsRun(opts), offered: result.pagesAffected }).catch((err: unknown) => {
+      serr(`  Pages an earlier, stopped sync saved were not queued for fact extraction: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
   const upstream = opts.sourceId ? await readUpstreamDivergence(engine, opts.sourceId) : null;
   return { ...result, ...(holds ? await legacyHoldFields(engine, holds) : {}), ...(upstream ? { upstream } : {}) };
 }
+
+const gitFactsRun = (opts: SyncOpts) => ({ sourceId: opts.sourceId ?? 'default', sessionId: (slug: string) => `sync:${slug}`, noExtract: opts.noExtract, remote: opts.remote });
 
 async function runSyncPhases(engine: BrainEngine, opts: SyncOpts, holds: LegacyHolds | null): Promise<SyncResult> {
   const pre = await preflightIncrementalSync(engine, opts, holds);
@@ -73,6 +81,10 @@ async function runPlannedPhases(engine: BrainEngine, plan: SyncPlan): Promise<Sy
   if (!pinPersisted) return await abortUnpersistedPin(run, plan);
 
   registerCheckpointCleanup(run);
+
+  // Whether a larger range changed few enough pages to read them for facts is known only at its end, so it records none.
+  const { added, modified, renamed } = plan.filtered;
+  if (added.length + modified.length + renamed.length <= FACTS_PAGES_PER_RUN) run.owed = await openOwedFacts(engine, gitFactsRun(opts));
 
   // Per-file progress on stderr so agents see each step of a big sync.
   // Phases: sync.deletes, sync.renames, sync.imports.
