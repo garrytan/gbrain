@@ -27,7 +27,7 @@ const REPO = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
 const SKIP_SUBPROCESS = process.env.GBRAIN_TEST_SKIP_SUBPROCESS === '1';
 
 /** The brief's floor: these must page as p0. */
-const REQUIRED_P0 = ['privacy_label_ignored', 'wedged_queue', 'sync_overwritten_db_edits', 'persistence_terminal_failures',
+const REQUIRED_P0 = ['wedged_queue', 'sync_overwritten_db_edits', 'persistence_terminal_failures',
   'lost_caller_writes', 'embed_backfill_stalled', 'google_oauth', 'secret_store'];
 
 describe('doctor priority registry guard', () => {
@@ -129,8 +129,8 @@ describe('priority selection', () => {
   });
 
   test('every check carries its priority and the report rolls them up, unknowns apart', () => {
-    const report = computeDoctorReport([fail('wedged_queue'), warn('secret_store'), unknown('privacy_label_ignored'), warn('orphan_ratio'), fail('stale_locks'), unknown('salience_health'), ok('integrity')]);
-    expect(Object.fromEntries(report.checks.map((c) => [c.name, c.priority]))).toEqual({ wedged_queue: 'p0', secret_store: 'p0', privacy_label_ignored: 'p0',
+    const report = computeDoctorReport([fail('wedged_queue'), warn('secret_store'), unknown('derived_visibility'), warn('orphan_ratio'), fail('stale_locks'), unknown('salience_health'), ok('integrity')]);
+    expect(Object.fromEntries(report.checks.map((c) => [c.name, c.priority]))).toEqual({ wedged_queue: 'p0', secret_store: 'p0', derived_visibility: 'p0',
       orphan_ratio: 'hygiene', stale_locks: 'hygiene', salience_health: 'hygiene', integrity: 'hygiene' });
     expect(report.priority_counts).toEqual({ p0_failures: 1, p0_warnings: 1, p0_unknown: 1, hygiene_failures: 1, hygiene_warnings: 1, hygiene_unknown: 1 });
     expect(priorityLine(report.priority_counts)).toBe('Priority:      P0 1 failed, 1 warning(s), 1 unknown; hygiene 1 failed, 1 warning(s), 1 unknown');
@@ -181,7 +181,7 @@ describe('gbrain doctor --priority (subprocess, PGLite)', () => {
       expect(q.complete).toBe(false);
       const lk = q.checks.find((c) => c.name === 'doctor_last_known');
       expect(lk?.priority).toBe('p0');
-      expect(lk?.details?.unknown_checks).toContain('privacy_label_ignored');
+      expect(lk?.details?.unknown_checks).toContain('derived_visibility');
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -222,9 +222,9 @@ describe('GST-4426 review fixes: unknowns and the last-known aggregate', () => {
   });
 
   test('a mixed entry runs only the names at the selected priority', () => {
-    expect(priorityRunNames(null, 'all', ['timeline_history', 'privacy_label_ignored'])).toBeUndefined();
-    expect([...priorityRunNames(null, 'p0', ['timeline_history', 'privacy_label_ignored'])!]).toEqual(['privacy_label_ignored']);
-    expect([...priorityRunNames(new Set(['timeline_history', 'privacy_label_ignored']), 'hygiene', ['timeline_history', 'privacy_label_ignored'])!]).toEqual(['timeline_history']);
+    expect(priorityRunNames(null, 'all', ['timeline_history', 'derived_visibility'])).toBeUndefined();
+    expect([...priorityRunNames(null, 'p0', ['timeline_history', 'derived_visibility'])!]).toEqual(['derived_visibility']);
+    expect([...priorityRunNames(new Set(['timeline_history', 'derived_visibility']), 'hygiene', ['timeline_history', 'derived_visibility'])!]).toEqual(['timeline_history']);
   });
 
   test('--alert under --priority hygiene counts no page-class check as run', () => {
@@ -249,7 +249,7 @@ describe('GST-4426 review fixes: unknowns and the last-known aggregate', () => {
   test('an unread count and a remote host action in an unknown state count as unknown', () => {
     const counts = priorityCounts([
       { name: 'sync_rows_behind_checkpoint', status: 'warn', message: 'permission denied', details: { count: 'unknown' } },
-      { name: 'privacy_label_ignored', status: 'warn', message: 'host action', details: { host_action: { check_id: 'privacy_label_ignored', state: 'unknown' } } },
+      { name: 'derived_visibility', status: 'warn', message: 'host action', details: { host_action: { check_id: 'derived_visibility', state: 'unknown' } } },
     ]);
     expect([counts.p0_unknown, counts.p0_warnings]).toEqual([2, 0]);
   });

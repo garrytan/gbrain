@@ -1,9 +1,8 @@
 /**
  * Ambient-writeback consent nudge (WP8): the classifier (declaration beats
- * heuristics, conservative client-count evidence, fail directions), the
- * one-time init/post-upgrade ask (double gate + [AGENT] relay + stamp-after-
- * print + never-auto-enable + never-throws), and the advisor's reminder-role
- * collector (local-only, info, never --apply-able).
+ * heuristics, conservative client-count evidence, fail directions) and
+ * the one-time init/post-upgrade ask (double gate + [AGENT] relay + stamp-after-
+ * print + never-auto-enable + never-throws).
  */
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -12,11 +11,8 @@ import { join } from 'node:path';
 
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import type { GBrainConfig } from '../src/core/config.ts';
 import { classifyBrainAudience, SHARED_CLIENT_THRESHOLD, BRAIN_AUDIENCE_KEY } from '../src/core/facts/writeback-audience.ts';
 import { runWritebackNudge } from '../src/core/onboard/writeback-nudge.ts';
-import { collectWritebackConsent } from '../src/core/advisor/collect-writeback-consent.ts';
-import type { AdvisorContext } from '../src/core/advisor/types.ts';
 import { AUTO_WRITEBACK_KEY, AUTO_WRITEBACK_NOTICE_KEY } from '../src/core/facts/writeback-config.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -172,33 +168,5 @@ describe('runWritebackNudge — one-time ask, never auto-enables, never throws',
     await withEnv({ GBRAIN_HOME: tmp }, async () => {
       expect(await captureLog(() => runWritebackNudge(dead))).toBe('');
     });
-  });
-});
-
-describe('collectWritebackConsent — pending until answered, reaches MCP callers, never apply-able', () => {
-  function ctx(overrides: Partial<AdvisorContext> = {}): AdvisorContext {
-    return {
-      engine, config: { engine: 'pglite' } as GBrainConfig, version: 'test',
-      workspace: null, skillsDir: null, now: new Date(), remote: false,
-      ...overrides,
-    };
-  }
-
-  test('personal + unanswered → one info finding, ask_user, NO dispatch_id, null argv (sentinel not required, F7)', async () => {
-    const found = await collectWritebackConsent.collect(ctx());
-    expect(found.length).toBe(1);
-    expect(found[0].severity).toBe('info');
-    expect(found[0].ask_user).toBe(true);
-    expect(found[0].fix.command_argv).toBeNull();
-    expect(found[0].fix.dispatch_id).toBeUndefined();
-  });
-
-  test('returned to MCP (remote) callers; suppressed for answered and shared brains', async () => {
-    expect((await collectWritebackConsent.collect(ctx({ remote: true }))).length).toBe(1);
-    await engine.setConfig(AUTO_WRITEBACK_KEY, 'salient');
-    expect(await collectWritebackConsent.collect(ctx())).toEqual([]);
-    await engine.unsetConfig(AUTO_WRITEBACK_KEY);
-    await engine.setConfig(BRAIN_AUDIENCE_KEY, 'shared');
-    expect(await collectWritebackConsent.collect(ctx())).toEqual([]);
   });
 });

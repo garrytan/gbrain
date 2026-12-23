@@ -9,7 +9,6 @@ import { structuralExactLookup } from '../src/core/search/exact-lookup.ts';
 import { collapseResults, type PageFacts } from '../src/core/search/collapse.ts';
 import { rowPreview } from '../src/core/search/transcript-quote.ts';
 import { capDeliveredSnippets, type DeliveryMeta } from '../src/core/search/evidence-delivery.ts';
-import { displayLabelValue } from '../src/core/search/ignored-privacy-labels.ts';
 import { applyFactsArm } from '../src/core/search/facts-arm.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { Page, SearchResult } from '../src/core/types.ts';
@@ -172,13 +171,6 @@ describe('UTF-16 surrogate-pair safe search truncation (#11325)', () => {
     const out = capDeliveredSnippets([row], 20, delivery);
     expect(out[0].chunk_text.isWellFormed()).toBe(true);
     expect(out[0].chunk_text.startsWith('a'.repeat(19) + '… [truncated 22 chars')).toBe(true);
-  });
-
-  test('displayLabelValue never splits a surrogate pair at DISPLAY_CHARS boundary', () => {
-    const label = 'a'.repeat(79) + '🚀' + 'z'.repeat(10);
-    const shown = displayLabelValue(label);
-    expect(shown.isWellFormed()).toBe(true);
-    expect(shown).toBe(JSON.stringify('a'.repeat(79) + '…'));
   });
 
   test('applyFactsArm follow_up grep argument never splits a surrogate pair at 60-char cap', async () => {

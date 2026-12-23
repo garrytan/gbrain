@@ -472,12 +472,12 @@ async function refuseInvalidChronicleValue(key: string, value: string, force: bo
 }
 
 /**
- * #5876: an explicit `config set auto_chronicle` answers the default-on change, which clears the
- * durable doctor/advisor `auto_chronicle_default_on` notice. Best-effort: the value already persisted.
+ * #5876: an explicit `config set auto_chronicle` answers the default-on change, so the one-time
+ * upgrade notice does not print. Best-effort: the value already persisted.
  */
 async function acknowledgeAutoChronicle(engine: BrainEngine, value: string): Promise<void> {
   const { CHRONICLE_ACK_KEY, autoChronicleSetting } = await import('../core/chronicle/config.ts');
-  try { await engine.setConfig(CHRONICLE_ACK_KEY, new Date().toISOString()); } catch { /* the notice stays; harmless */ }
+  try { await engine.setConfig(CHRONICLE_ACK_KEY, new Date().toISOString()); } catch { /* the notice prints once; harmless */ }
   if (autoChronicleSetting(value) === 'on') {
     console.log('Automatic event extraction is on: each eligible new or changed meeting, conversation or calendar page gets one paid chat call, bounded by chronicle.job_budget_usd per page and chronicle.auto_daily_limit per day.');
     console.log('To turn it off: gbrain config set auto_chronicle false');

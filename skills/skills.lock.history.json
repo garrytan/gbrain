@@ -601,6 +601,7 @@
       "fb7ae8746a578500d6789b68ff40049037aa4d337b65b42f7c1745ae7080c2db"
     ],
     "conventions/page-privacy.md": [
+      "2acc7014db00e62bc9ee41d721dd09c3bda3e19d9ea929d0d09fc6b32598fb4a",
       "ccaa3f8f996eca27cfc57a7c1b0d1979057c8253f9b7672fed31183e569410c9",
       "f2fb32fa6e89a2fb4d2f68050cb164e0207a13d6745f2cb76db49bea2840eef5"
     ],
@@ -1295,6 +1296,7 @@
       "415d05b4587e49c7bdad40b55878b0b50f5330915a5e49065638fb6680ced3fe"
     ],
     "migrations/v0.60.45.0.md": [
+      "5efd5683412601c13220056d6ed65711ef3aabe9ff11c5ff44da7a183ec7c8e3",
       "ed92f7b642f1e84e6381ef9e7e855db1ac7d20abd9b79a7bb359c707a04b8b9d"
     ],
     "migrations/v0.60.468.0.md": [

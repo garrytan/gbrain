@@ -32,7 +32,7 @@ export const P0_CHECK_NAMES: ReadonlySet<string> = new Set([
   'rls_event_trigger', 'secret_store', 'shared_stdio_binding', 'transcript_secret_exposure',
   'unscoped_multi_user_token', 'unscoped_shared_reads',
   // Privacy: private content is readable by someone it should not be, or a privacy label, purge or withdrawal did not take.
-  'atom_fence_rows', 'compiled_context_withdrawal_stale', 'derivation_purge_sweeps', 'derived_visibility', 'google_file_modes', 'mount_path_boundary', 'open_shared_pages', 'privacy_label_ignored', 'purge_mirror',
+  'atom_fence_rows', 'compiled_context_withdrawal_stale', 'derivation_purge_sweeps', 'derived_visibility', 'google_file_modes', 'mount_path_boundary', 'open_shared_pages', 'purge_mirror',
   'purge_parked_pages', 'purged_page_facts', 'unlabeled_people_folders',
   // Data loss or corruption: a write was lost, overwritten or never committed, a deletion Git never held, or a stored row is corrupt.
   'db_ahead_of_git', 'dream_write_deferred', 'git_index_lag', 'jsonb_integrity', 'lost_caller_writes',
@@ -56,7 +56,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'access_raw_only_rules', 'access_readers_malformed', 'access_recent_narrowings', 'access_shared_source_unread',
   'access_unknown_readers', 'agent_contract', 'agent_session_facts', 'alternative_providers',
   'atom_provenance_drift', 'atom_retirements_restorable', 'attest_read_shared_scope', 'auto_chronicle',
-  'auto_chronicle_default_on', 'autopilot_fanout_concurrency', 'autopilot_lock_scope', 'backup_coverage',
+  'autopilot_fanout_concurrency', 'autopilot_lock_scope', 'backup_coverage',
   'batch_retry_health', 'behavior_changes', 'belief_ledger_coverage', 'bootstrap_durability_job',
   'bootstrap_harness_health', 'bootstrap_hook_schema_pairing', 'bootstrap_hooks_heartbeat', 'bootstrap_last_verify',
   'bootstrap_push_health', 'bootstrap_runbook_skew', 'bootstrap_serve_lock', 'brain_audience', 'brain_score', 'brainstorm_health',

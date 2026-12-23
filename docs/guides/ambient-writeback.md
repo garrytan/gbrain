@@ -39,8 +39,7 @@ default.
 - **The ask fires once.** On personal brains, `gbrain init` and the
   post-upgrade banner print a one-time `[AGENT]`-relayed disclosure + ask
   (sentinel `memory.auto_writeback_notice_shown`); declining is permanent.
-  `gbrain advisor` keeps a quiet reminder afterward — informational only,
-  never `--apply`-able: consent is never automated.
+  Without an answer it comes back at the next upgrade, nowhere else.
 - **Silence everywhere else:** shared/unknown brains, mounted team brains,
   thin clients, remote MCP callers, and any classifier failure.
 - Explicitly enabling on a shared-classified brain works (operator

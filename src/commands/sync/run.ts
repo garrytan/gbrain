@@ -65,9 +65,9 @@ type PerSourceResult = {
   localPath?: string;
 };
 
-/** A sync result's own notices: a degraded tail, the change-reason scan, and ignored privacy labels (GST-2462). */
+/** A sync result's own notices: a degraded tail and the change-reason scan. */
 function runNotices(result: SyncResult): Notice[] {
-  return [...(result.tail?.notice ? [result.tail.notice] : []), ...(result.reason_notices ?? []), ...(result.privacy_label_notice ? [result.privacy_label_notice] : [])];
+  return [...(result.tail?.notice ? [result.tail.notice] : []), ...(result.reason_notices ?? [])];
 }
 const failureContract = (error: unknown): Record<string, unknown> | undefined => {
   if (!(error instanceof Error) || error.name !== 'OperationError') return undefined;

@@ -1083,7 +1083,6 @@
       "readHandoverRow": "out-of-scope:part5 ../engine-sql/handover-reads (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
       "readHealthMemoClock": "out-of-scope:write-misc (born in engine-sql/write-misc.ts; pinned by test/write-misc-sql-pin.test.ts)",
       "readIdentitySiblingCandidates": "out-of-scope:part5 ../engine-sql/entity-reads (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
-      "readIgnoredPrivacyLabelPages": "out-of-scope:entity-reads (born in engine-sql/entity-reads.ts; pinned by test/engine-parity/entity-reads.test.ts)",
       "readIncompleteSyncReceipt": "out-of-scope:part5 ../engine-sql/checkpoint-validation (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
       "readIncompleteSyncReceiptRows": "out-of-scope:part5 ../engine-sql/checkpoint-validation (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
       "readInlinePageRegions": "out-of-scope:part5 ../engine-sql/write-guards (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",

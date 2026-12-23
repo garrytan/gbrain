@@ -4874,7 +4874,6 @@
         "readHandoverRow": "none",
         "readHealthMemoClock": "none",
         "readIdentitySiblingCandidates": "none",
-        "readIgnoredPrivacyLabelPages": "none",
         "readIncompleteSyncReceipt": "none",
         "readIncompleteSyncReceiptRows": "none",
         "readInlinePageRegions": "none",

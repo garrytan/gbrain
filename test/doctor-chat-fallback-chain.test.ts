@@ -73,7 +73,7 @@ describe('chat_fallback_chain doctor check', () => {
     expect(c.fix).toBeUndefined();
   });
 
-  test('a DB chain is an informational ok: entries, providers, errors-only by default, ask_user removal', async () => {
+  test('a DB chain is an informational ok: entries, providers, errors-only by default, nothing to fix', async () => {
     await engine.setConfig('chat_fallback_chain', `${FALLBACK}, ${SECOND}`);
     const c = await run({});
     expect(c.status).toBe('ok');
@@ -84,9 +84,7 @@ describe('chat_fallback_chain doctor check', () => {
     expect(c.message).not.toContain('on refusals');
     expect(c.message).toContain('gbrain config set chat_fallback_on_refusal true');
     expect(c.details).toMatchObject({ plane: 'db', chain: [FALLBACK, SECOND], providers: ['openai', 'deepseek'], on_refusal: { value: false, plane: 'default' } });
-    const fix = c.fix as { argv: string[]; next: string; consent: string[] };
-    expect(fix.argv).toEqual(['gbrain', 'config', 'unset', 'chat_fallback_chain']);
-    expect(fix.next).toBe('ask_user');
+    expect(c.fix).toBeUndefined();
   });
 
   test('env wins over the DB, the DB value is reported shadowed, and env removal is the user\'s (restart named)', async () => {
@@ -95,7 +93,9 @@ describe('chat_fallback_chain doctor check', () => {
     expect(c.status).toBe('ok');
     expect(c.details).toMatchObject({ plane: 'env', chain: [FALLBACK], shadowed: [{ plane: 'db', chain: [SECOND] }] });
     expect(c.message).toContain('Shadowed');
-    const fix = c.fix as { argv: string[]; next: string; why: string };
+    expect(c.fix).toBeUndefined();
+    const broken = await run({ GBRAIN_CHAT_FALLBACK_CHAIN: `${FALLBACK}, gpt-5` });
+    const fix = broken.fix as { argv: string[]; next: string; why: string };
     expect(fix.argv).toEqual(['unset', 'GBRAIN_CHAT_FALLBACK_CHAIN']);
     expect(fix.next).toBe('tell_user_to_run');
     expect(fix.why).toContain('restarts');
@@ -106,7 +106,9 @@ describe('chat_fallback_chain doctor check', () => {
     const c = await run({}, { chat_fallback_chain: [FALLBACK], chat_fallback_on_refusal: false });
     expect(c.details).toMatchObject({ plane: 'file', chain: [FALLBACK], shadowed: [{ plane: 'db', chain: [SECOND] }], on_refusal: { value: false, plane: 'file' } });
     expect(c.message).toContain('errors only');
-    const fix = c.fix as { next: string; user_message: string };
+    expect(c.fix).toBeUndefined();
+    const broken = await run({}, { chat_fallback_chain: [FALLBACK, 'gpt-5'] });
+    const fix = broken.fix as { next: string; user_message: string };
     expect(fix.next).not.toBe('run');
     expect(fix.user_message).toContain('"chat_fallback_chain"');
     expect(fix.user_message).toContain('config.json');
@@ -126,7 +128,7 @@ describe('chat_fallback_chain doctor check', () => {
     const c = await run({});
     expect(c.status).toBe('warn');
     expect(c.message).toContain('gpt-5 (malformed)');
-    expect((c.fix as { next: string }).next).toBe('ask_user');
+    expect(c.fix).toMatchObject({ next: 'ask_user', argv: ['gbrain', 'config', 'unset', 'chat_fallback_chain'] });
   });
 
   test('an unknown provider is named as such', async () => {

@@ -6,8 +6,6 @@ import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:tes
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { __resetSourceGuardQueryShape, explicitReadBinding, getDefaultSourcePath, resolveRegisteredLocalPathSource, resolveSourceId, resolveSourceWithTier, sourceGuardBlocksWrite } from '../src/core/source-resolver.ts';
 import { ownerSourceGateInput } from '../src/core/trust/channel.ts';
-import { sourceHasRepo } from '../src/core/search/ignored-privacy-labels.ts';
-import { PRIVACY_LABEL_KEYS } from '../src/core/search/ignored-privacy-labels.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { withRequestConfigSnapshot } from '../src/core/config-snapshot.ts';
@@ -90,14 +88,6 @@ describe('the typed reads the import path asks for', () => {
     expect(await engine.readLivePageFrontmatter('default', 'notes/absent')).toBeNull();
   });
 
-  test('readIgnoredPrivacyLabelPages returns only the pages that carry an ignored privacy label', async () => {
-    const key = PRIVACY_LABEL_KEYS[0]!;
-    await engine.putPage('notes/labelled', { type: 'note', title: 'Labelled', compiled_truth: 'Body.', frontmatter: { [key]: 'personal' } });
-    await engine.putPage('notes/plain', { type: 'note', title: 'Plain', compiled_truth: 'Body.', frontmatter: { topic: 'reads' } });
-    const rows = await engine.readIgnoredPrivacyLabelPages('default', { slugs: ['notes/labelled', 'notes/plain'] });
-    expect(rows.map(row => row.frontmatter?.[key])).toEqual(['personal']);
-  });
-
   test('readWriterAdminState reports the brain, its sources and the legacy locks as one JSON document', async () => {
     await seed('admin-state', null, false);
     const state = JSON.parse(await engine.readWriterAdminState()) as { brain: unknown; sources: Array<[string, ...unknown[]]>; legacy_locks: unknown };
@@ -120,20 +110,6 @@ describe('the three fault paths the final review reproduced', () => {
     await seed('shelf', '/vaults/shelf', false, '{"role": "storage_manifest"}');
     const picked = await resolveSourceWithTier(timingOut(), null, '/nowhere/in/particular');
     expect({ source: picked.source_id, tier: picked.tier }).toEqual({ source: 'default', tier: 'seed_default' });
-  });
-
-  test('sourceHasRepo reads the source and the repo path with the notice bound, so the database ends a stalled read', async () => {
-    const bounds: Array<number | undefined> = [];
-    const stub = {
-      getSource: async (_id: string, opts?: { timeoutMs?: number }) => { bounds.push(opts?.timeoutMs); return { id: 'default', local_path: null, config: {} }; },
-      getConfig: async (_key: string, opts?: { timeoutMs?: number }) => { bounds.push(opts?.timeoutMs); return null; },
-    } as unknown as Parameters<typeof sourceHasRepo>[0];
-    expect({ answer: await sourceHasRepo(stub, 'default'), bounds }).toEqual({ answer: false, bounds: [1000, 1000] });
-  });
-
-  test('sourceHasRepo reads a config that is not JSON as a source with no repository', async () => {
-    const stub = { getSource: async () => ({ id: 'plain', local_path: null, config: 'not-json' }), getConfig: async () => null } as unknown as Parameters<typeof sourceHasRepo>[0];
-    expect(await sourceHasRepo(stub, 'plain')).toBe(false);
   });
 
   test('one source whose config is not JSON does not make a sole-source write look ambiguous', async () => {

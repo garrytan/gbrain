@@ -163,17 +163,15 @@ long conversations; it changes nothing.
 
 ## After upgrading
 
-Automatic extraction is on by default from v0.60.45.0. On a brain upgraded
-from an earlier release, doctor shows `auto_chronicle_default_on` (info) until
-you answer, and the advisor shows the same finding with `ask_user: true`. The agent relays the cost to you, then records
-your answer:
+Automatic extraction is on by default from v0.60.45.0. The upgrade says so once,
+with the cost. Nothing asks again. To settle it either way:
 
 ```bash
 gbrain config set auto_chronicle true    # keep it
 gbrain config set auto_chronicle false   # opt out
 ```
 
-A brain that already had `auto_chronicle true` sees the notice too, because
+A brain that already had `auto_chronicle true` sees that notice too, because
 that setting had no effect before v0.60.45.0.
 
 An upgrade that changes how events are extracted raises the extractor version,

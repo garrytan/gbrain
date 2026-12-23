@@ -30,7 +30,6 @@ import { runConnectorSync } from './connector.ts';
 import { performSyncInner } from './incremental.ts';
 import { syncIdentityDecisions } from '../../core/entities/identity-decisions.ts';
 import { isConnectorSourceKind } from '../../core/persistence/connector-kinds.ts';
-import { ignoredPrivacyLabelRunNotice } from '../../core/search/ignored-privacy-labels.ts';
 import { withReadDeadline } from '../../core/read-deadline.ts';
 import { withRequestSignal } from '../../core/request-signal.ts';
 import { extractIncrementalF6ForSync, isF6IncrementalEnabled, withF6SyncCommittedTracker, type ExpectedPageRevision } from '../../core/facts/f6-incremental.ts';
@@ -112,11 +111,7 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
         if (!stopped()) serr(`[f6-incremental] post-sync skipped (${sourceId}): ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    if (stopped()) return result;
-    if (!since || result.privacy_label_notice || result.status === 'up_to_date' || result.status === 'dry_run') return result;
-    const notice = await runTail(() => ignoredPrivacyLabelRunNotice(engine, sourceId, result.pagesAffected?.length ? { slugs: result.pagesAffected } : { since }, 'sync'));
-    if (stopped()) return result;
-    return notice ? { ...result, privacy_label_notice: notice } : result;
+    return result;
   } finally {
     if (tailTimer) clearTimeout(tailTimer);
   }
