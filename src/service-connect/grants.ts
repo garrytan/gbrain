@@ -36,7 +36,7 @@ export class InputError extends Error {}
 /** What the owner accepts when saving without encryption; the terminal and the owner's page show the same sentence. */
 export const UNENCRYPTED_WARNING = "GBrain will save logins and keys for services on this computer without encryption, so anyone who can read this account's files or a copy of them can use those services.";
 
-export const isName = (v: unknown): v is string => typeof v === 'string' && NAME.test(v);
+const isName = (v: unknown): v is string => typeof v === 'string' && NAME.test(v);
 
 export const servicesPath = () => gbrainPath('services.json');
 

@@ -10,14 +10,13 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { Express, Request, RequestHandler, Response } from 'express';
-import type { BrainEngine } from '../core/engine.ts';
 import { CODES } from '../core/error-registry.ts';
 import { buildProblemDetails, normalizeConnectionError, type ProblemDetails } from '../core/creds/problem-details.ts';
 import { OAUTH_MANAGED_PROVIDERS } from '../core/creds/redact.ts';
 import { FileVaultBackend } from '../core/creds/vault.ts';
 import { assertSecureEndpoint } from '../core/harness/credentials.ts';
 import { OperationError } from '../core/ops/contract.ts';
-import { assertAccount, brainFor, editRules, InputError, isName, readRules, slotOf, UNENCRYPTED_WARNING, type ServiceRules } from '../service-connect/grants.ts';
+import { assertAccount, brainFor, editRules, InputError, readRules, slotOf, UNENCRYPTED_WARNING, type ServiceRules } from '../service-connect/grants.ts';
 import { keepLastUsed, readLastUsed } from '../service-connect/last-used.ts';
 import { logout, saveKey, startLogin } from '../service-connect/login.ts';
 import { withoutSecret, withService } from '../service-connect/runtime.ts';
@@ -29,7 +28,6 @@ interface Deps {
   requireAdmin: RequestHandler;
   connectionsLimit: RequestHandler;
   guardMutation: RequestHandler;
-  engine?: BrainEngine;
   now?: () => number;
   log: (line: string) => void;
   readBody(req: Request, correlationId: string, opts: { allowEmpty?: boolean }): Promise<{ ok: true; body: Body } | { ok: false; problem: ProblemDetails }>;
@@ -109,21 +107,9 @@ export function mountAdminServices(app: Express, deps: Deps): void {
   };
   const toolsOf = (service: ReturnType<typeof at>) => withService(vault(), service, async (_client, found, secret) => withoutSecret(found.map(t => ({ name: t.name, read_only: t.annotations?.readOnlyHint === true })), secret));
 
-  /** Agents the owner may want to allow: those with a rule, and the ones registered with this GBrain. */
-  async function knownAgents(rules: ServiceRules): Promise<string[]> {
-    const names = rules.grants.map(g => g.client);
-    try {
-      const rows = await deps.engine?.executeRaw<{ client_name: string }>('SELECT DISTINCT client_name FROM oauth_clients WHERE deleted_at IS NULL ORDER BY client_name LIMIT 200') ?? [];
-      names.push(...rows.map(r => r.client_name));
-    } catch {
-      deps.log('[services] the registered agents could not be read');
-    }
-    return [...new Set(names.filter(isName))].sort();
-  }
-
   app.get('/admin/api/v1/services', requireAdmin, connectionsLimit, answer(async req => {
     const rules = readRules();
-    const [saved, agents] = await Promise.all([vault().list(), knownAgents(rules)]);
+    const saved = await vault().list();
     await keepLastUsed().catch(() => deps.log('[services] the times of use can\'t be kept'));
     const used = readLastUsed();
     const allowedAt = rules.unencrypted_logins_allowed_at ?? null;
@@ -135,7 +121,6 @@ export function mountAdminServices(app: Express, deps: Deps): void {
         accounts: saved.filter(c => c.provider === s.name).map(c => ({ account: c.account, kind: c.kind === 'oauth2' ? 'login' : 'key', connected_at: c.connected_at ?? null, scopes: c.scopes ?? null, renews: c.refreshable === true })),
         agents: rules.grants.filter(g => g.service === s.name).map(g => ({ client: g.client, user: g.user, brain: g.brain, account: g.account, tools: g.tools, last_used_at: used.get(slotOf(g)) ?? null })),
       })),
-      known_agents: agents,
     };
   }, false));
 

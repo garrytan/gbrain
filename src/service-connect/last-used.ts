@@ -20,8 +20,8 @@ export function readLastUsed(path = lastUsedPath()): Map<string, string> {
   try {
     const raw: unknown = existsSync(path) ? JSON.parse(readPrivateText(path, MAX_BYTES)) : {};
     return new Map(Object.entries(raw as object).filter((e): e is [string, string] => typeof e[1] === 'string' && !Number.isNaN(Date.parse(e[1]))));
-  } catch {
-    return new Map(); // silent-read-ok: a date for display, rebuilt by the next call
+  } catch { // silent-read-ok: a date for display, rebuilt by the next call
+    return new Map();
   }
 }
 

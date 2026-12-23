@@ -102,7 +102,7 @@ describe('/admin/api/v1/services', () => {
   ];
 
   test('nobody but the owner gets in: not without a session, not with an admin MCP token, and no change from another site', async () => {
-    const registered = await must('POST', '/admin/api/register-client', { name: 'wintermute', scopes: 'read write admin', grantTypes: ['client_credentials'] });
+    const registered = await must('POST', '/admin/api/register-client', { name: 'agent-fork', scopes: 'read write admin', grantTypes: ['client_credentials'] });
     const token = await (await fetch(`${base}/token`, { method: 'POST', body: new URLSearchParams({ grant_type: 'client_credentials', client_id: registered.clientId, client_secret: registered.clientSecret, scope: 'read write admin' }) })).json() as { access_token: string };
     expect(token.access_token).toBeTruthy();
     for (const [method, path, body] of ROUTES) {
@@ -115,8 +115,7 @@ describe('/admin/api/v1/services', () => {
     }
     expect(existsSync(join(dir, 'services.json'))).toBe(false);
     expect(existsSync(join(dir, 'credentials.json'))).toBe(false);
-    // The registered agent is offered to the owner by name, and has no access from that.
-    expect(await must('GET', API)).toMatchObject({ services: [], known_agents: ['wintermute'] });
+    expect(await must('GET', API)).toMatchObject({ services: [] });
   });
 
   test('from the first tap to an agent that reads, and back', async () => {
