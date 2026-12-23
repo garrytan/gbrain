@@ -29,9 +29,9 @@ export const WITHDRAWAL_TIME_LIMIT = { message: 'Looking for this claim across t
   suggestion: `Retry when the database is less busy. ${RECOVERY}` } as const;
 /** The same for a forget, where the caller can link the fact to one page first: a claim with an entity is looked up on that page alone. */
 export const FORGET_TIME_LIMIT = { message: 'Looking for this claim across the source hit a time limit, so nothing was changed and the fact is still active.',
-  suggestion: 'Retry when the database is less busy. If it fails again and the fact has no entity, replace it with the same text on a page: '
-    + '`gbrain remember "<the same text>" --entity <an existing page> --replaces <the fact\'s id> --visibility <its visibility> --provenance "<where it came from>"`. '
-    + 'If that answers `status: superseded`, the old fact has ended: forget the new one, which removes the text from that page alone. '
+  suggestion: 'Retry when the database is less busy. If it fails again and the fact has no entity, replace it with the same text on a page marked `visibility: private`. On any other page, readers who cannot see the fact now could read it. '
+    + 'Run `gbrain remember "<the same text>" --entity <a private page> --replaces <the fact\'s id> --visibility <its visibility> --provenance "<where it came from>" --json`. '
+    + 'If that answers `status: superseded`, the old fact has ended: forget the new one, which removes the text from that page alone. The old page keeps the text crossed out, where a search can find it, until a forget of the old fact succeeds too. '
     + `Any other answer leaves the old fact active. ${RECOVERY}` } as const;
 function refuseTimeLimit(limit: { message: string; suggestion: string } = WITHDRAWAL_TIME_LIMIT): never {
   throw new OperationError('withdrawal_capacity', limit.message, limit.suggestion);
@@ -187,19 +187,21 @@ export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: s
     after = chunks[chunks.length - 1].id;
   } else {
     // One pass names the chunks that hold every token of a claim, then each is read and matched once. It covers all of a
-    // small source's chunks, and only those a claim can sit in (claimChunkKeySql) on a large one. OFFSET 0 keeps each
-    // lookup on its index, whatever the planner knows about the keys.
+    // small source's chunks, and only those a claim can sit in (claimChunkKeySql) on a large one. While the key's index is
+    // missing or half built, a large source is read whole too: without it every key would read the table. OFFSET 0 keeps
+    // each lookup on its index, whatever the planner knows about the keys, and drops other sources' chunks, which the
+    // key cannot tell apart, before their text is searched.
     // chunk-visibility-ok: a withdrawal must find every stored copy of the claim, staged and retired rows too; only page ids leave this file
     const large = (await engine.executeRaw(`SELECT 1 FROM pages p CROSS JOIN LATERAL (SELECT 1 FROM content_chunks WHERE page_id=p.id OFFSET 0) c
-      WHERE p.source_id=$1 OFFSET $2 LIMIT 1`, [sourceId, WITHDRAWAL_LIMITS.smallSourceChunks])).length > 0;
+      WHERE p.source_id=$1 AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('idx_content_chunks_claim_key') AND indisvalid) OFFSET $2 LIMIT 1`, [sourceId, WITHDRAWAL_LIMITS.smallSourceChunks])).length > 0;
     // chunk-visibility-ok: a withdrawal must find every stored copy of the claim, staged and retired rows too; only page ids leave this file
     const covered = large ? `(SELECT '' AS key UNION SELECT left(h.key,n)
         FROM jsonb_to_recordset($2::text::jsonb) k(norm text) CROSS JOIN LATERAL (SELECT ${claimKeySql('k.norm')} AS key) h CROSS JOIN LATERAL generate_series(1,length(h.key)) n) r
-      CROSS JOIN LATERAL (SELECT id,page_id,chunk_text FROM content_chunks WHERE ${claimChunkKeySql('chunk_text')}=r.key OFFSET 0) c`
+      CROSS JOIN LATERAL (SELECT k.id,k.page_id,k.chunk_text FROM (SELECT id,page_id,chunk_text FROM content_chunks WHERE ${claimChunkKeySql('chunk_text')}=r.key OFFSET 0) k
+        JOIN pages o ON o.id=k.page_id AND o.source_id=$1 OFFSET 0) c`
       : '(SELECT id FROM pages WHERE source_id=$1) p CROSS JOIN LATERAL (SELECT id,page_id,chunk_text FROM content_chunks WHERE page_id=p.id OFFSET 0) c';
     const ids = await engine.executeRaw<{ id: number }>(`SELECT c.id FROM ${covered}
-      WHERE EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(patterns text[]) WHERE ${shortlist('c.chunk_text')})
-        AND EXISTS (SELECT 1 FROM pages o WHERE o.id=c.page_id AND o.source_id=$1)`, [sourceId, keys]);
+      WHERE EXISTS (SELECT 1 FROM jsonb_to_recordset($2::text::jsonb) k(patterns text[]) WHERE ${shortlist('c.chunk_text')})`, [sourceId, keys]);
     const sorted = ids.map(row => row.id).sort((a, b) => a - b);
     for (let i = 0; i < sorted.length; i += WITHDRAWAL_LIMITS.batch) {
       if (performance.now() > deadline) refuseTimeLimit();

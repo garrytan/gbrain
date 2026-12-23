@@ -14,6 +14,7 @@ import { discoverWithdrawalTargets, forgetDiscoveryFailure, withdrawalDiscoveryF
 import { claimChunkKeySql, claimKeySql } from '../src/core/facts/withdrawal-schema.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { frozenVerbWriteError } from '../src/core/persistence/verb-errors.ts';
 import { isWriteErrorCode, type WriteReceipt } from '../src/core/persistence/types.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
@@ -61,7 +62,8 @@ test('a search that runs out of time says that, and not that a fence is broken',
     expect(`${error.message} ${error.suggestion}`).not.toMatch(/fence|quiesce/i);
   }
   expect(forget.message).toContain('the fact is still active');
-  expect(forget.suggestion).toContain('--entity <an existing page> --replaces <the fact\'s id>');
+  expect(forget.suggestion).toContain('--entity <a private page> --replaces <the fact\'s id>');
+  expect(forget.suggestion).toContain('--json');
   // A purge is not a forget: saving the text again is no way out of it.
   expect(purge.suggestion).not.toContain('gbrain remember');
   expect(refusal(() => forgetDiscoveryFailure(purge)).message).toBe(forget.message);
@@ -162,6 +164,26 @@ for (const backend of testBackends()) describe(`forget on a large source #13271 
     expect(read.content_chunks).toBeLessThan(300);
   }, 60_000);
 
+  test('without a finished index a large source is read whole, as before the index existed', async () => {
+    const claim = CLAIMS[0]!;
+    const { found } = await readsOf(SOURCE, claim);
+    const [built] = await engine.executeRaw<{ def: string }>("SELECT pg_get_indexdef('idx_content_chunks_claim_key'::regclass) AS def");
+    const unfinished = [["UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'idx_content_chunks_claim_key'::regclass", 'half built'], ['DROP INDEX idx_content_chunks_claim_key', 'missing']];
+    try {
+      for (const [sql, state] of unfinished) {
+        await engine.executeRaw(sql!);
+        const { read, indexes, found: whole } = await readsOf(SOURCE, claim);
+        expect(whole, state).toEqual(found);
+        expect(indexes, state).not.toContain('idx_content_chunks_claim_key');
+        // Each chunk once, not once per key.
+        expect(read.content_chunks, state).toBeLessThan(2 * (CHUNKS + COMMON));
+      }
+    } finally {
+      await engine.executeRaw('DROP INDEX IF EXISTS idx_content_chunks_claim_key');
+      await engine.executeRaw(built!.def);
+    }
+  }, 120_000);
+
   if (backend === 'postgres') test('a locale whose lowercasing depends on the whole text still keys a chunk like its claim', async () => {
     const icu = (text: string) => `(${text} COLLATE "en-US-x-icu")`;
     const pairs = [
@@ -182,18 +204,33 @@ for (const backend of testBackends()) describe(`forget on a large source #13271 
   test('the way out the refusal names ends the old fact and the new one, or is refused and says so', async () => {
     const ctx = { engine, config: {}, logger: { info() {}, warn() {}, error() {}, debug() {} }, dryRun: false, remote: false, sourceId: SOURCE, emitNotice() {} } as unknown as OperationContext;
     const active = async (text: string) => (await engine.executeRaw<{ id: string; entity_slug: string | null }>('SELECT id::text AS id, entity_slug FROM facts WHERE source_id = $1 AND fact = $2 AND expired_at IS NULL', [SOURCE, text]));
-    for (const visibility of ['world', 'private']) {
-      const text = `The round example table seats four, ${visibility}.`;
+    await engine.putPage('memory/unattributed', { type: 'note', title: 'Unattributed', compiled_truth: 'Saved without an entity.', timeline: '', frontmatter: { visibility: 'private' } }, { sourceId: SOURCE });
+    await engine.putPage('notes/closed', { type: 'note', title: 'Closed', compiled_truth: 'Only the owner reads this.', timeline: '', frontmatter: { visibility: 'private' } }, { sourceId: SOURCE });
+    const reader = { ...ctx, remote: true, transport: 'http', auth: { token: 't', clientId: 'reader', clientName: 'reader', scopes: ['read'], expiresAt: Date.now() / 1000 + 3600, privateFacts: { mode: 'granted_sources', sources: [SOURCE] } } } as unknown as OperationContext;
+    const readable = async (text: string, page: string) => JSON.stringify([
+      await withCallerAccess({ privateFactSources: [SOURCE] }, async () => operationsByName.recall!.handler(reader, { grep: text, entity: page })),
+      await withCallerAccess({ privateFactSources: [SOURCE] }, async () => operationsByName.recall!.handler(reader, { grep: text })),
+    ]).includes(text);
+    for (const visibility of ['world', 'private']) for (const [page, seen] of [['notes/closed', false], ['notes/filler-1', true]] as const) {
+      const text = `The round example table seats four, ${visibility} on ${page}.`;
       await operationsByName.remember!.handler(ctx, { fact: text, visibility, provenance: 'test' });
       const [old] = await active(text);
       expect(old!.entity_slug).toBeNull();
-      const saved = await operationsByName.remember!.handler(ctx, { fact: text, entity: 'notes/filler-1', replaces: old!.id, visibility, provenance: 'test' }) as { status: string };
+      expect(await readable(text, page), `${text} before`).toBe(false);
+      const saved = await operationsByName.remember!.handler(ctx, { fact: text, entity: page, replaces: old!.id, visibility, provenance: 'test' }) as { status: string };
       expect(saved.status).toBe('superseded');
       const [replaced, ...others] = await active(text);
       expect(others).toEqual([]);
-      expect(replaced!.entity_slug).toBe('notes/filler-1');
+      expect(replaced!.entity_slug).toBe(page);
+      // An ordinary page would show the fact to a reader its holding page kept out, which is why the refusal asks for a private one.
+      expect(await readable(text, page), text).toBe(seen);
       await operationsByName.forget!.handler(ctx, { id: replaced!.id });
       expect(await active(text)).toEqual([]);
+      // The old page keeps the text crossed out until the old fact is forgotten too; a private one is not indexed.
+      const searchable = async () => JSON.stringify(await operationsByName.search!.handler(ctx, { query: text })).includes('~~The round');
+      expect(await searchable(), text).toBe(visibility === 'world');
+      await operationsByName.forget!.handler(ctx, { id: old!.id });
+      expect(await searchable(), text).toBe(false);
     }
     // Naming the fact makes a save that cannot replace it fail, instead of adding a second copy.
     const text = 'The square example table seats two.';

@@ -541,11 +541,14 @@ forget the entity-scoped copies of the fact first (each withdrawal changes only
 its own entity's pages), or edit the claim out of pages that should not carry
 it. A refusal that names a time limit leaves the fact active: retry when the
 database is less busy. If it keeps failing and the fact has no entity, replace it
-with the same text on a page (`gbrain remember "<the same text>" --entity <an
-existing page> --replaces <the fact's id> --visibility <its visibility>
---provenance "<where it came from>"`). If that answers `status: superseded`, the
+with the same text on a page marked `visibility: private` (create one if you have
+none). On any other page, readers who cannot see the fact now could read it. Run
+`gbrain remember "<the same text>" --entity <a private page> --replaces <the
+fact's id> --visibility <its visibility> --provenance "<where it came from>"
+--json`. If that answers `status: superseded`, the
 old fact has ended, and forgetting the new one removes the text from that page
-alone; any other answer leaves the old fact active. Never delete the source or
+alone. The old page keeps the text crossed out, where a search can find it, until a
+forget of the old fact succeeds too. Any other answer leaves the old fact active. Never delete the source or
 force a cursor reset. There is no
 override that trades away complete discovery.
 
