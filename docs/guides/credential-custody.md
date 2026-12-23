@@ -386,6 +386,9 @@ checked it yourself. A key with a passphrase has no fingerprint that gbrain can 
 **Each version is accepted by itself.** The first one you accept is the one in use. Another version of the same name joins the
 older ones when you accept it with `--version <version_id>`, and stays inactive until then.
 
+**When you restored two backups of different ages before accepting anything,** `gbrain custody get <name>` refuses, because
+gbrain can't tell which version was in use. It lists them with their dates. `get <name> --version <version_id>` gets the one you want.
+
 **When a backup lacks something, gbrain says what,** restores the rest and exits 1. Look for the missing ones in another
 backup.
 
@@ -446,8 +449,22 @@ The same command helps when the old path is gone, for example because you moved 
 
 ### The store that `--start-over` moved aside
 
-It can hold the only copy of something, so `status`, `doctor` and every backup name it, and backups exit 1, until everything
-in it is stored here again or you delete it with `gbrain custody remove --old-set <name>`.
+**Lost the recovery key, but this computer still opens your credentials? Run `gbrain custody recovery rotate`, not
+`init --start-over`.** At a terminal, `init --start-over` says so too and asks for a yes. After a start-over without the old
+recovery key, `gbrain custody doctor` prints the command that brings the old credentials back with the old machine key. So keep
+the old folder and all machine key files until you have them.
+
+The moved store can hold the only copy of something, so `status`, `doctor` and every backup name it, and backups exit 1,
+until everything in it is stored here again or you delete it with `gbrain custody remove --old-set <name>`.
+
+If `init --start-over` was killed while it moved the old store, `status` says so and names the new recovery key and the new
+machine key. No credential is gone. `gbrain custody remove --leftover-notices`, or any other command that writes, finishes the
+start-over. Then `gbrain custody doctor` prints the command that brings the old credentials back.
+
+A gbrain folder that was copied in the middle of a start-over can lack the new store. Every command refuses such a copy, and
+nothing in it changes. Go back to the original folder. If you no longer have it, run
+`gbrain custody init --start-over --recovery-out <file>` in the copy: it moves everything there aside, and `doctor` says how to
+bring it back.
 
 ## When something is lost or leaked
 
