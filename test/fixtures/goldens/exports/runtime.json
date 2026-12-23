@@ -2612,15 +2612,18 @@
         "currentAIAttribution",
         "hasAIInvocationGuard",
         "hasAIInvocationObservers",
+        "hasAISendCheck",
         "invokeAI",
         "isAIInvocationPolicyError",
         "observeAIInvocations",
+        "passAISendCheck",
         "responseInvocationUsage",
         "sdkInvocationUsage",
         "withAIAttribution",
         "withAIInvocationGuard",
         "withAIInvocationMeter",
-        "withAIInvocationPreflight"
+        "withAIInvocationPreflight",
+        "withAISendCheck"
       ],
       "./backoff": [
         "_resetForTest",

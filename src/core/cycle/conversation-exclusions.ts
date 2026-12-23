@@ -59,6 +59,7 @@ function parseList(text: string): string[] | null {
 export async function loadConversationExclusions(engine: Pick<BrainEngine, 'getConfig'>): Promise<string[]> {
   const own = parseList(await readSendSetting(engine, EXCLUDE_PATTERNS_KEY));
   if (own === null) throw unreadable(EXCLUDE_PATTERNS_KEY, 'is not a list of patterns', `Write it as a JSON list: ${LIST_EXAMPLE}`);
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- the owner's own local setting, compiled only to see whether it is a valid pattern
   const broken = own.filter(p => { try { new RegExp(p); return false; } catch { return true; } });
   if (broken.length > 0) {
     throw unreadable(EXCLUDE_PATTERNS_KEY, `has ${broken.length} pattern(s) that are not valid regular expressions`,
