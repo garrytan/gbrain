@@ -342,13 +342,29 @@ for (const backend of testBackends()) {
         expect([await orders(id), paid()]).toEqual([[200], [100, 200]]);
       }, 60_000);
 
+      test('a --no-extract sync leaves the facts another sync read from a later text of the day', async () => {
+        const id = await connectorSource(SLACK), fake = workspace(1);
+        await slackRun(id, fake);
+        await work();
+        fake.channels[0]!.messages[0]!.text = decision(200);
+        const later = structuredClone(fake);
+        later.channels[0]!.messages[0]!.text = decision(300);
+        const other = async () => { await slackRun(id, later); await work(); };
+        await slackRun(id, fake, { noExtract: true }, null, { db: beside('source_session=$2 OR context=$3', 'before', other) });
+        await other();
+        expect([await orders(id), paid()]).toEqual([[300], [100, 300]]);
+      }, 60_000);
+
       test('a record that cannot be written costs no page', async () => {
         const id = await connectorSource(SLACK), fake = workspace(1);
         const db = new Proxy(engine, { get: (target, key, receiver) => key !== 'executeRaw' ? Reflect.get(target, key, receiver) : async (text: string, params?: unknown[]) =>
-          (Reflect.get(target, key, receiver) as BrainEngine['executeRaw']).call(receiver, ...(params?.[0] === 'facts-owed' && text.startsWith('INSERT') ? ['SELECT 1/0'] as const : [text, params] as const)) }) as BrainEngine;
+          (Reflect.get(target, key, receiver) as BrainEngine['executeRaw']).call(receiver, ...((params?.[0] === 'facts-owed' && text.startsWith('INSERT')) || text.includes('max(id)') ? ['SELECT 1/0'] as const : [text, params] as const)) }) as BrainEngine;
         await slackRun(id, fake, {}, null, { db });
         await work();
-        expect([await pageCount(id), await orders(id)]).toEqual([1, [100]]);
+        fake.channels[0]!.messages[0]!.text = decision(200);
+        await slackRun(id, fake, {}, null, { db });
+        await work();
+        expect([await pageCount(id), await orders(id)]).toEqual([1, [200]]);
       }, 60_000);
 
       test('a run over the page limit starts no paid call while it runs, nor after it was killed', async () => {

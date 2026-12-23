@@ -10,17 +10,21 @@ type Raw = Pick<BrainEngine, 'executeRaw'>;
 
 export const FACTS_OWED_OP = 'facts-owed';
 
-export interface OwedFactsRow { page_id: string; run: string; text: string; remote: boolean; slug: string | null; retire: { reason: string; upTo: string } | null }
+export interface OwedFactsRow { page_id: string; run: string; text: string; remote: boolean; slug: string | null; retire: OwedRetirement | null }
 
-export async function recordOwedFactsSql(raw: Raw, page: { sourceId: string; pageId: number; slug: string; run: string; text: string; remote: boolean; retireReason?: string }): Promise<{ upTo?: string }> {
-  const [row] = await raw.executeRaw<{ up_to: string | null }>(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
-    SELECT $1, $3::text, jsonb_build_array(jsonb_build_object('source_id',s.id,'incarnation',s.incarnation::text,'slug',$4::text,'run',$5::text,'text',$6::text,'remote',$7::boolean,
-        'retire',CASE WHEN $8::text IS NOT NULL THEN jsonb_build_object('reason',$8::text,'upTo',(SELECT COALESCE(max(id),0)::text FROM facts)) END))
+/** The old facts an update of the page withdraws: up to `upTo`, or all of them when that could not be read. */
+export interface OwedRetirement { reason: string; upTo?: string }
+
+export async function recordOwedFactsSql(raw: Raw, page: { sourceId: string; pageId: number; slug: string; run: string; text: string; remote: boolean; retire?: OwedRetirement }): Promise<void> {
+  await raw.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
+    SELECT $1, $3::text, jsonb_build_array(jsonb_build_object('source_id',s.id,'incarnation',s.incarnation::text,'slug',$4::text,'run',$5::text,'text',$6::text,'remote',$7::boolean,'retire',$8::text::jsonb))
       FROM sources s WHERE s.id=$2
-    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()
-    RETURNING completed_keys->0->'retire'->>'upTo' AS up_to`,
-  [FACTS_OWED_OP, page.sourceId, String(page.pageId), page.slug, page.run, page.text, page.remote, page.retireReason ?? null]);
-  return row?.up_to != null ? { upTo: row.up_to } : {};
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
+  [FACTS_OWED_OP, page.sourceId, String(page.pageId), page.slug, page.run, page.text, page.remote, page.retire ? JSON.stringify(page.retire) : null]);
+}
+
+export async function newestFactIdSql(raw: Raw): Promise<string> {
+  return (await raw.executeRaw<{ id: string }>('SELECT COALESCE(max(id),0)::text AS id FROM facts'))[0]!.id;
 }
 
 /** The source's owed pages, oldest first, by their current slug; null when the page is gone. */

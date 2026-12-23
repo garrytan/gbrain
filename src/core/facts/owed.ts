@@ -9,7 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { clearOwedFactsSql, listOwedFactsSql, recordOwedFactsSql } from '../engine-sql/facts-owed.ts';
+import { clearOwedFactsSql, listOwedFactsSql, recordOwedFactsSql, type OwedRetirement } from '../engine-sql/facts-owed.ts';
 import type { FactsBackstopResult } from './backstop.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
@@ -18,8 +18,8 @@ import { inlineRegions } from '../page-body/tail-digest.ts';
 export const FACTS_PAGES_PER_RUN = 50;
 
 export interface OwedFacts {
-  /** An `importFromContent` `beforeCommit`: records the page as owed, unless its content was already stored. An update names what it withdraws, and gets back up to which fact. */
-  record(tx: BrainEngine, slug: string, unchanged?: boolean, retire?: { reason: string; upTo?: string }): Promise<void>;
+  /** An `importFromContent` `beforeCommit`: records the page as owed, unless its content was already stored. An update names the old facts it withdraws. */
+  record(tx: BrainEngine, slug: string, unchanged?: boolean, retire?: OwedRetirement): Promise<void>;
   /** The run offered these pages. */
   settled(slugs: readonly string[]): Promise<void>;
   /** The run changed more pages than it may offer: none of them is owed. */
@@ -35,7 +35,7 @@ export async function openOwedFacts(engine: BrainEngine, run: FactsOwingRun): Pr
   const { computeExtractableContentHash } = await import('./durable-coverage.ts');
   const id = randomUUID(), changed = new Set<string>();
   let withdrawn = false;
-  const record = async (tx: BrainEngine, slug: string, retire?: { reason: string; upTo?: string }) => {
+  const record = async (tx: BrainEngine, slug: string, retire?: OwedRetirement) => {
     changed.add(slug);
     if (withdrawn) return;
     if (changed.size > FACTS_PAGES_PER_RUN) {
@@ -46,9 +46,8 @@ export async function openOwedFacts(engine: BrainEngine, run: FactsOwingRun): Pr
     const snapshot = await tx.readPageSnapshot(slug, { sourceId: run.sourceId });
     if (!snapshot || snapshot.page.deleted_at || isSegmentedPage(snapshot.page)) return;
     const pageId = Number(snapshot.page.id);
-    const { upTo } = await recordOwedFactsSql(tx, { sourceId: run.sourceId, pageId, slug, run: id, remote: run.remote === true, retireReason: retire?.reason,
+    await recordOwedFactsSql(tx, { sourceId: run.sourceId, pageId, slug, run: id, remote: run.remote === true, retire,
       text: computeExtractableContentHash((await inlineRegions(tx, pageId)).truth) });
-    if (retire) retire.upTo = upTo;
   };
   return {
     // The page matters more than its facts: a record that cannot be written never fails the import.

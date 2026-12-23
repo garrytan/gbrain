@@ -33,6 +33,7 @@ import { slugifyPath } from '../sync.ts';
 import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { FACTS_PAGES_PER_RUN, offerTaken, openOwedFacts, settleOwedFacts, type OwedFacts } from '../facts/owed.ts';
+import { newestFactIdSql, type OwedRetirement } from '../engine-sql/facts-owed.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
@@ -333,7 +334,7 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   let markdown = page.markdown;
   let status: 'imported' | 'skipped';
   let created: boolean;
-  const retire: { reason: string; upTo?: string } = { reason: page.retireReason };
+  const retire: OwedRetirement = { reason: page.retireReason };
   if (managed) {
     if (ctx.record === 'git' && !managed.bound) throw connectorBindingMissing(ctx.label, sourceId);
     const result = await managed.importMarkdown(relPath, markdown);
@@ -453,7 +454,10 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const { importFromContent } = await import('../import-file.ts');
     const result = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
       content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
-      ...(ctx.owed ? { beforeCommit: (tx: BrainEngine, stored: string, unchanged?: boolean) => ctx.owed!.record(tx, stored, unchanged, existing ? retire : undefined) } : {}),
+      beforeCommit: async (tx, stored, unchanged) => {
+        if (existing && !unchanged) retire.upTo = await tx.transaction(newestFactIdSql).catch(error => { rethrowCapabilityRefusal(error); return undefined; });
+        await ctx.owed?.record(tx, stored, unchanged, existing ? retire : undefined);
+      },
       ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}) });
     if (result.status === 'error' || result.error) throw new Error(result.error ?? `Import failed for ${relPath}`);
     status = result.status === 'imported' ? 'imported' : 'skipped';
