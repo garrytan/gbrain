@@ -30,6 +30,7 @@ import {
   type TranscriptAdapter,
   type TranscriptMessage,
 } from './types.ts';
+import { LibraryMarkTracker } from '../libraries/session-mark.ts';
 
 export const SPEC_TARGET: HostSpecTarget = {
   id: 'gemini-cli-transcript-2026-12',
@@ -421,7 +422,7 @@ const isSummary = (msg: GeminiMessage | undefined, after: GeminiMessage | undefi
 class GeminiLog {
   readonly messages = new Map<string, GeminiMessage>();
   /** Every version of every message the log ever held: an archived day may lose one of these when it is no longer a turn. */
-  readonly recorded: GeminiMessage[] = [];
+  readonly recorded: Array<{ id: string; msg: GeminiMessage }> = [];
   /** `$rewindTo` records that may not be the user's, so the turns they name are kept. */
   unclearRemovals = 0;
   /** A copy's id with the id of the turn it copies; a summary's or its acknowledgement's with null. */
@@ -450,7 +451,7 @@ class GeminiLog {
     }
     const known = this.last.has(id);
     this.last.set(id, msg);
-    this.recorded.push(msg);
+    this.recorded.push({ id, msg });
     const original = this.standIns.get(id);
     if (original !== undefined) {
       // A copy is written again when its tool call ends, or with the rest of the answer: still the same turn, unless it
@@ -477,7 +478,7 @@ class GeminiLog {
 
   private keep(id: string, turn: GeminiMessage): void {
     this.messages.set(id, turn);
-    this.recorded.push(turn);
+    this.recorded.push({ id, msg: turn });
   }
 
   private sentAs(id: string, msg: GeminiMessage): void {
@@ -623,6 +624,18 @@ class GeminiLog {
     for (const id of back) {
       this.messages.delete(id);
     }
+  }
+
+  /** Every version of each turn, those of its copies included: a tool result can be in one that is not the turn itself. */
+  versions(): Map<string, GeminiMessage[]> {
+    const all = new Map<string, GeminiMessage[]>();
+    for (const { id, msg } of this.recorded) {
+      const turn = this.standIns.get(id) ?? id;
+      const list = all.get(turn);
+      if (list) list.push(msg);
+      else all.set(turn, [msg]);
+    }
+    return all;
   }
 
   /** With the turns it replaced no longer in the log, a summary is all that is left of them: kept, but not as the user's words. */
@@ -835,17 +848,22 @@ export const geminiCliAdapter: TranscriptAdapter = {
     };
     const summaries = log.loneSummaries();
     const turns: TranscriptMessage[] = [];
-    for (const msg of log.messages.values()) {
+    const versions = log.versions();
+    const library = new LibraryMarkTracker();
+    for (const [id, msg] of log.messages) {
+      for (const version of versions.get(id) ?? []) library.observe(version);
       const turn = toTurn(msg);
-      if (turn) turns.push(summaries.has(msg) ? { ...turn, role: 'assistant' } : turn);
+      if (turn) turns.push(library.keep(summaries.has(msg) ? { ...turn, role: 'assistant' } : turn));
       else if ((msg.type === 'user' || msg.type === 'gemini') && !isRecognizedNonTextTurn(msg)) malformedTurns++;
     }
     // An archived day may lose only what the log took out, and only when every line of it was read.
     const kept = new Set(turns.map(archiveMessageId));
     const removed = skippedLines || malformedTurns ? [] : log.recorded
-      .flatMap((msg) => toTurn(msg) ?? [])
+      .flatMap(({ msg }) => toTurn(msg) ?? [])
       // A summary read before the log said what it replaces was kept as the assistant's.
-      .flatMap((turn) => (turn.text.includes('<state_snapshot>') ? [turn, { ...turn, role: 'assistant' as const }] : [turn])).map(archiveMessageId).filter((id) => !kept.has(id));
+      .flatMap((turn) => (turn.text.includes('<state_snapshot>') ? [turn, { ...turn, role: 'assistant' as const }] : [turn]))
+      // The log took out no reply that is left out for its library text: a page that has it in full keeps it.
+      .map((turn) => library.keep(turn)).map(archiveMessageId).filter((id) => !kept.has(id));
 
     const ancestry = resolveChatAncestry(path);
     const isSubagent = meta.kind === 'subagent' || ancestry?.isSubagentPath === true;

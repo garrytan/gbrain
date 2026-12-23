@@ -171,6 +171,7 @@ import { behaviorChangesEntry } from './checks/behavior-changes.ts';
 import { fenceIntegrityEntry } from './checks/fence-integrity.ts';
 import { mcpRequestLogRetentionEntry } from './checks/mcp-request-log.ts';
 import { storageManifestEntry } from './checks/storage-manifest.ts';
+import { librariesDoctorEntry } from './checks/libraries.ts';
 import { outsideContentFencesEntry } from './checks/outside-content-fences.ts';
 import { dbAheadOfGitEntry } from './checks/db-ahead-of-git.ts';
 import { gitIndexLagEntry } from './checks/git-index-lag.ts';
@@ -439,6 +440,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   mcpRequestLogRetentionEntry,
   // GST-1943: the storage shelf: cards failing the card schema, interim records not adopted, a hosted shelf directory gone.
   storageManifestEntry,
+  librariesDoctorEntry,
   // GST-2731: facts pages (type: facts) with fact lines that carry no date (read-only; the fix asks the user for the dates).
   factsPagesEntry,
   // GST-2988 PR 3: secret store entries, backups, keys and escrow, spool, held-back commits and side refs (read-only).

@@ -12,6 +12,8 @@ import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { makeContext } from '../src/cli/main.ts';
 import { fmtSummary } from '../src/commands/transcripts.ts';
+import { fenceLibraryExcerpt } from '../src/core/libraries/envelope.ts';
+import { LIBRARY_REPLY_WITHHELD } from '../src/core/libraries/session-mark.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer, stopPersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -53,6 +55,11 @@ const compressed = [summary('s1', 20), ack('a1', 20), say('c5', 20, 'user', 'Mov
 const swap = (gone: string[], history: Message[], minute: number) => [...history, { $patch: { removeIds: gone, orderIds: ['env', ...history.map(m => m.id)] } }, tick(minute)];
 const compression = swap(early.map(m => m.id), compressed, 20);
 const next = [say('n1', 21, 'user', 'Tell Bob.'), say('n2', 22, 'gemini', 'Bob knows.')];
+
+/** The model reads a reference library in `m4`; from then on its replies are left out of what gbrain saves. */
+const excerpt = fenceLibraryExcerpt({ librarySlug: 'park-archive', citationId: 'cit:v1:park-archive:0123456789abcdef:ocr:doc1#raw_bytes=0-40;slice=0123456789abcdef', text: 'Synthetic report of tents in the park.' });
+const cite = (message: Message, output?: string) => ({ ...message, toolCalls: [{ id: 't1', name: 'gbrain__library_cite', args: { citation: 'c' }, ...(output ? { result: [{ functionResponse: { id: 't1', name: 'gbrain__library_cite', response: { output } } }] } : {}) }] });
+const withheld = (messages: Message[]) => said(messages).map(([time, role, text]) => [time, role, role === 'user' ? text : LIBRARY_REPLY_WITHHELD]);
 
 const write = (records: unknown[], tail = '') => writeFileSync(file, [header, ...records].map(r => JSON.stringify(r)).join('\n') + '\n' + tail);
 async function parse(records: unknown[], tail?: string): Promise<ParsedSession> {
@@ -345,6 +352,22 @@ describe('a Gemini CLI chat that compressed itself', () => {
   test('with the turns before it gone from the file, the summary is kept as written by the assistant', async () => {
     expect(await turns([...compressed, tick(20), ...live(next)])).toEqual([[at(20), 'assistant', expect.stringContaining('The roadmap was discussed.')], ...said([...compressed.slice(1), ...next])]);
   });
+
+  test('library text the model read keeps later replies out, also when only the copy of the tool call or a list has its result', async () => {
+    const chat = [...early.slice(0, 3), cite(early[3]!), ...early.slice(4)];
+    const copies = [summary('s1', 20), ack('a1', 20), cite({ ...early[3]!, id: 'c4', timestamp: at(20) }), ...compressed.slice(2)];
+    const history = copies.map(m => (m.id === 'c4' ? cite(m, excerpt) : m));
+    const expected = [...said(early.slice(0, 3)), ...withheld([...early.slice(3), ...next])];
+    for (const log of [
+      [...live(chat), ...swap(chat.map(m => m.id), history, 20), ...live(next)],
+      [...live(chat), ...swap(chat.map(m => m.id), copies, 20), history[2], tick(20), ...live(next)],
+      [...live(chat), { $set: { messages: history } }, ...live(next)],
+      [...live(chat), { $set: { messages: chat.map(m => (m.id === 'm4' ? cite(m, excerpt) : m)) } }, ...live(next)],
+    ]) expect(await turns(log)).toEqual(expected);
+    expect(await turns([...live(chat), ...compression, ...live(next)])).toEqual(said([...early, ...next]));
+    const asked = [say('m7', 7, 'user', 'What does the archive say?'), cite(say('m8', 8, 'gemini', 'It reports tents.'), excerpt)];
+    expect(await turns([...live([...early, ...asked]), { $rewindTo: 'm7' }, ...live(next)])).toEqual(said([...early, ...next]));
+  });
 });
 
 test('whenever the log is read while it grows, a later read has or names every turn the earlier one had', async () => {
@@ -497,5 +520,23 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     write([...compressed, tick(20), ...live(next), ...swap(['s1', 'a1', 'c5', 'c6', 'n1', 'n2'], [summary('s2', 40), ack('a2', 40)], 40)]);
     await archive(14);
     for (const m of said(early)) expect(await archived()).toContain(m[2]!);
+  }, 120_000);
+
+  test('a day saved with replies that are now left out for their library text keeps them', async () => {
+    const old = early.map(m => [m.type === 'user' ? 'user' : 'assistant', m.timestamp, (m.content as Array<{ text: string }>)[0]!.text] as Turn);
+    await archive(13, [staticReader('gemini-cli', [conversation('gemini-cli', SID, old)])]);
+    write([...live([...early.slice(0, 3), cite(early[3]!, excerpt), ...early.slice(4)]), ...compression, ...live(next)]);
+    expect((await archive(14)).written).toBe(0);
+    expectTurns(await archived(), early);
+  }, 120_000);
+
+  test('a day saved without such a reply, during a compression, keeps growing', async () => {
+    const chat = live([...early.slice(0, 3), cite(early[3]!, excerpt), ...early.slice(4)]);
+    write([...chat, ...compressed]);
+    await archive(13);
+    expect(await archived()).toContain('11:20 AM');
+    write([...chat, ...compression, ...live(next)]);
+    expect(await archive(14)).toMatchObject({ written: 1, errors: [] });
+    expectTurns(await archived(), [...early, ...next].map((m, i) => (i > 2 && m.type === 'gemini' ? say(m.id, 0, 'gemini', LIBRARY_REPLY_WITHHELD) : m)));
   }, 120_000);
 });
