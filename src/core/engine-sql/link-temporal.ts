@@ -64,7 +64,7 @@ export async function readLinkRelationshipEvidence(exec: Exec, keys: readonly Re
        LEFT JOIN pages o ON o.id = lt.origin_page_id
       WHERE lt.origin_page_id IS NULL OR (o.deleted_at IS NULL AND o.source_id = f.source_id)`));
   const existing = await executeRawJsonb<ExistingRow>(exec,
-    `SELECT lr.from_page_id, lr.to_page_id, lr.link_type, lr.scope, lr.recorded_at, lr.retired_at, lr.evidence_hash
+    `SELECT lr.from_page_id, lr.to_page_id, lr.link_type, lr.scope, lr.semantics, lr.recorded_at, lr.retired_at, lr.evidence_hash
        FROM jsonb_to_recordset(($1::jsonb)->'rows') AS v(from_page_id int, to_page_id int, link_type text)
        JOIN link_relationships lr ON lr.from_page_id = v.from_page_id AND lr.to_page_id = v.to_page_id AND lr.link_type = v.link_type`,
     [], [payload]);

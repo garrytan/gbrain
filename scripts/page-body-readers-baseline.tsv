@@ -572,6 +572,7 @@ src/core/persistence/local-edit-adoption.ts	staleEditorSave	field	INLINE	#8755 s
 src/core/persistence/local-edit-adoption.ts	staleEditorSave	sql	INLINE	#8755 stale editor save: adoptionIntent refuses a segmented page before and assertInlineBody asserts it; the equality with earlier versions is an md5 match in SQL, and the row check needs the whole current body and the newest inline version (rows can sit anywhere, and inline versions carry no content_hash)
 src/core/persistence/loop-fact-retirement.ts	prepareLoopFactRetirement	call:serializePageToMarkdown	SEGW	
 src/core/persistence/loop-fact-retirement.ts	prepareLoopFactRetirement	field	SEGW	
+src/core/persistence/manual-links.ts	latestArchivedFenceRows	field	INLINE	reads archived inline page_versions bodies to verify dropped manual links fences; segmented versions (body_storage === 'segmented' or non-string compiled_truth) return null and fail closed with link_dates_unattributed (#13059)
 src/core/persistence/manual-links.ts	prepareManualLinkMutation	call:serializePageToMarkdown	SEGW	wholeBodySnapshot first: a segmented page within 24 MiB is read back whole, a larger one refuses
 src/core/persistence/memory-mutations.ts	planRememberTarget	call:serializePageToMarkdown	SEGW	
 src/core/persistence/memory-mutations.ts	planRememberTarget	field	STREAM	

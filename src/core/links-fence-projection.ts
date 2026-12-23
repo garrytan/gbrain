@@ -19,7 +19,8 @@ import { executeRawJsonb } from './sql-query.ts';
 import { sanitizeForJsonb } from './batch-rows.ts';
 import { refreshRelationships, type RelationshipKey } from './link-relationships.ts';
 import { loadActivePackForLocalEngine } from './schema-pack/best-effort.ts';
-import { LINKS_FENCE_ORIGIN_FIELD, readPageLinksFence, type LinksFenceRow } from './links-fence.ts';
+import type { ResolvedPack } from './schema-pack/registry.ts';
+import { compareLinksFenceRows, LINKS_FENCE_ORIGIN_FIELD, readPageLinksFence, type LinksFenceRow } from './links-fence.ts';
 import { identityIndexHasSource } from './schema-migrations/v302-link-transitions-source.ts';
 
 type Tx = Pick<BrainEngine, 'executeRaw'>;
@@ -29,22 +30,23 @@ type Tx = Pick<BrainEngine, 'executeRaw'>;
  * reconciled). Rows typed with a link type the active pack does not declare are dropped here.
  */
 export async function linksFenceProjectionRows(engine: Pick<BrainEngine, 'getConfig'>, sourceId: string,
-  page: { compiled_truth: string; timeline?: string | null }): Promise<LinksFenceRow[] | null> {
+  page: { compiled_truth: string; timeline?: string | null },
+  opts: { pack?: ResolvedPack | null } = {}): Promise<LinksFenceRow[] | null> {
   const fence = readPageLinksFence(page);
   if (fence.state !== 'parsed') return null;
   if (!fence.rows.some(row => row.type)) return fence.rows;
-  const pack = await loadActivePackForLocalEngine(engine, { sourceId });
+  const pack = opts.pack !== undefined ? opts.pack : await loadActivePackForLocalEngine(engine, { sourceId });
   return pack ? fence.rows.filter(row => !row.type || pack.manifest.link_types.some(type => type.name === row.type)) : fence.rows;
 }
 
 export async function projectLinksFence(tx: Tx, page: { id: number | string; source_id?: string | null },
-  rows: readonly LinksFenceRow[]): Promise<{ created: number; removed: number }> {
+  rows: readonly LinksFenceRow[], opts: { preservePriorSemantics?: boolean } = {}): Promise<{ created: number; removed: number }> {
   const pageId = Number(page.id);
   const sourceId = page.source_id ?? 'default';
   const targets = rows.length ? await tx.executeRaw<{ id: number; slug: string }>(
     'SELECT id, slug FROM pages WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at IS NULL', [sourceId, [...new Set(rows.map(row => row.to))]]) : [];
   const ids = new Map(targets.map(target => [target.slug, Number(target.id)]));
-  const desired = rows.flatMap(row => ids.has(row.to) ? [{ to_page_id: ids.get(row.to)!, link_type: row.type, link_source: row.source,
+  const desired = [...rows].sort(compareLinksFenceRows).flatMap(row => ids.has(row.to) ? [{ to_page_id: ids.get(row.to)!, link_type: row.type, link_source: row.source,
     context: sanitizeForJsonb(row.context), validFrom: row.validFrom, validUntil: row.validUntil }] : []);
   const [existing, existingTransitions] = await Promise.all([
     tx.executeRaw<{ id: number; to_page_id: number; link_type: string; link_source: string; context: string }>(
@@ -55,11 +57,24 @@ export async function projectLinksFence(tx: Tx, page: { id: number | string; sou
         WHERE origin_page_id=$1 AND from_page_id=$1 AND producer='manual'`, [pageId]),
   ]);
   const edgeKey = (row: { to_page_id: number; link_type: string; link_source: string }) => `${Number(row.to_page_id)}\u0000${row.link_type}\u0000${row.link_source}`;
-  const wanted = new Map(desired.map(row => [edgeKey(row), row]));
+  // Multi-period fence rows share one `links` row per (to, type, source); fold deterministically in chronological
+  // order so the latest non-empty context wins and INSERT/UPDATE never touch the same edge key twice.
+  const wanted = new Map<string, { to_page_id: number; link_type: string; link_source: string; context: string }>();
+  for (const row of desired) {
+    const key = edgeKey(row);
+    const prev = wanted.get(key);
+    wanted.set(key, {
+      to_page_id: row.to_page_id,
+      link_type: row.link_type,
+      link_source: row.link_source,
+      context: row.context || prev?.context || '',
+    });
+  }
+  const wantedEdges = [...wanted.values()];
   const have = new Map(existing.map(row => [edgeKey(row), row]));
   const obsolete = existing.filter(row => !wanted.has(edgeKey(row)));
-  const additions = desired.filter(row => !have.has(edgeKey(row)));
-  const updates = desired.flatMap(row => {
+  const additions = wantedEdges.filter(row => !have.has(edgeKey(row)));
+  const updates = wantedEdges.flatMap(row => {
     const prior = have.get(edgeKey(row));
     return prior && prior.context !== row.context ? [{ id: Number(prior.id), context: row.context }] : [];
   });
@@ -91,6 +106,6 @@ export async function projectLinksFence(tx: Tx, page: { id: number | string; sou
       ON CONFLICT DO NOTHING`, [sourceId, pageId], [{ rows: newTransitions }]);
   const keys: RelationshipKey[] = [...obsolete, ...additions, ...staleTransitions, ...newTransitions]
     .map(row => ({ from_page_id: pageId, to_page_id: Number(row.to_page_id), link_type: row.link_type }));
-  if (keys.length) await refreshRelationships(tx, keys);
+  if (keys.length) await refreshRelationships(tx, keys, opts);
   return { created: additions.length, removed: obsolete.length };
 }

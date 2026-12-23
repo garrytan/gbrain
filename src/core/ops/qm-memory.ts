@@ -469,10 +469,28 @@ const memory_propose: Operation = {
     if (ctx.dryRun) return { dry_run: true, action: 'memory_propose', kind, target };
     // OV4: the published provenance names the member; the external id stays on the proposal row, read by the owner.
     const note = `${PROPOSAL_LINK_SOURCE}; member:${actor.member}; approved by owner`;
+    let proposedSemantics: 'state' | 'event' | undefined;
+    if (kind === 'link' && ((typeof p.valid_from === 'string' && p.valid_from) || (typeof p.valid_until === 'string' && p.valid_until))) {
+      const { RelationSemanticsPackError, requireRelationSemantics, resolveRelationSemantics } = await import('../link-semantics-pack.ts');
+      let required: Awaited<ReturnType<typeof requireRelationSemantics>>;
+      try {
+        required = await requireRelationSemantics(ctx.engine, { config: ctx.config, sourceId });
+      } catch (error) {
+        if (!(error instanceof RelationSemanticsPackError)) throw error;
+        const fix = 'Run `gbrain schema active --json` on the brain host to inspect the active schema pack, restore or fix the pack, then submit memory_propose again.';
+        console.error(`[qm-memory] source=${sourceId} slug=${target} schema_pack_unavailable: ${error.message}`);
+        throw opError('unavailable',
+          `Could not load the active schema pack to determine temporal semantics for ${(p.link_type as string | undefined) || 'untyped'}. Nothing was changed. ${fix}`,
+          fix);
+      }
+      const resolved = resolveRelationSemantics((p.link_type as string | undefined) ?? '', required.semantics);
+      if (resolved === 'state' || resolved === 'event') proposedSemantics = resolved;
+    }
     const proposed: Record<string, unknown> = kind === 'timeline'
       ? { slug: target, date: p.date, summary: (p.summary as string).trim(), ...(p.detail !== undefined ? { detail: p.detail } : {}), source: p.source ? `${note}; ${p.source}` : note }
       : { slug: target, to, link_type: (p.link_type as string | undefined) ?? '', link_source: PROPOSAL_LINK_SOURCE, context: p.context ? `${p.context} (${note})` : note,
-        ...(p.valid_from !== undefined ? { valid_from: p.valid_from } : {}), ...(p.valid_until !== undefined ? { valid_until: p.valid_until } : {}) };
+        ...(p.valid_from !== undefined ? { valid_from: p.valid_from } : {}), ...(p.valid_until !== undefined ? { valid_until: p.valid_until } : {}),
+        ...(proposedSemantics ? { relation_semantics: proposedSemantics } : {}) };
     // secrets.on_write: the owner's approval replays this payload as its own write, so it is screened as it is held.
     const { screenWriteSecrets } = await import('../persistence/write-secrets.ts');
     const { params: payload } = screenWriteSecrets(ctx, 'memory_propose', proposed);
