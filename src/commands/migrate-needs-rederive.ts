@@ -153,18 +153,17 @@ function makeManifestKey(sourceId: string, slug: string): string {
 export async function copyMigrationEventTimeline(source: BrainEngine, target: BrainEngine, failedKeys: ReadonlySet<string> = new Set()): Promise<number> {
   const scanned = await source.executeRaw<{
     page_slug: string; page_source_id: string; event_slug: string | null; event_source_id: string | null;
-    date: string; source: string; summary: string; detail: string | null; is_event: boolean; event_deleted: boolean;
+    date: string; source: string; summary: string; detail: string | null; is_event: boolean;
   }>(
     `SELECT p.slug AS page_slug, p.source_id AS page_source_id, ep.slug AS event_slug, ep.source_id AS event_source_id,
             te.date::text AS date, te.source, te.summary, te.detail,
-            (te.event_page_id IS NOT NULL) AS is_event, (ep.deleted_at IS NOT NULL) AS event_deleted
+            (te.event_page_id IS NOT NULL) AS is_event
        FROM timeline_entries te JOIN pages p ON p.id = te.page_id LEFT JOIN pages ep ON ep.id = te.event_page_id
-      WHERE p.deleted_at IS NULL AND (te.event_page_id IS NOT NULL OR te.source LIKE 'life-chronicle:event:%')
+      WHERE te.event_page_id IS NOT NULL OR te.source LIKE 'life-chronicle:event:%'
       ORDER BY te.id`);
   const allEvents = scanned.filter(r => r.is_event && r.event_slug != null && r.event_source_id != null);
   const liveEvents = allEvents.filter(
-    r => !r.event_deleted
-      && !failedKeys.has(makeManifestKey(r.page_source_id, r.page_slug))
+    r => !failedKeys.has(makeManifestKey(r.page_source_id, r.page_slug))
       && !failedKeys.has(makeManifestKey(r.event_source_id!, r.event_slug!)),
   );
   const allPlainPrefixed = scanned.filter(r => !r.is_event);

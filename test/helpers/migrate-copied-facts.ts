@@ -1,0 +1,109 @@
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { privateLinkOriginFilterForCaller, privatePagesFilterForCaller, privateTimelineEventFilterForCaller, withCallerAccess, withSchemaVersion } from '../../src/core/search/private-visibility.ts';
+import { deleteSourceRow } from '../../src/core/source-delete.ts';
+
+const page = (frontmatter: Record<string, unknown> = {}, type = 'note') => ({ type, title: 'Note', compiled_truth: 'body', timeline: '', frontmatter });
+const PRIVATE = { visibility: 'private' }, ALICE = { readable_by: ['member:alice-example'] }, BOB = { readable_by: ['member:bob-example'] };
+const GONE = ['notes/public-gone', 'notes/private-gone', 'notes/bob-gone', 'notes/aliased-gone'];
+
+/** Pages of every kind, some deleted, and rows of every kind that belong to one, were made from one or name one. */
+export async function seedRelatedRows(source: BrainEngine): Promise<void> {
+  const fact = async (text: string, entity: string, columns: Record<string, string> = {}): Promise<string> => {
+    const { id } = await source.insertFact({ fact: text, kind: 'fact', entity_slug: entity, visibility: 'world', source: 'test' }, { source_id: 'default' });
+    for (const [column, value] of Object.entries(columns)) await source.executeRaw(`UPDATE facts SET ${column} = $1 WHERE id = $2`, [value, id]);
+    return String(id);
+  };
+  const idOf = async (slug: string) => String((await source.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [slug]))[0]!.id);
+  const derive = async (table: string, id: string, input: string) => source.executeRaw(
+    `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ($1, $2, 'pages', $3, 'default')`, [table, id, input]);
+
+  await source.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('mine', 'mine', '{"owner_only": true}'), ('mine-gone', 'mine-gone', '{"owner_only": true}')`);
+  for (const [slug, frontmatter] of [['notes/public', {}], ['notes/other', {}], ['notes/private', PRIVATE], ['notes/alice', ALICE], ['notes/bob', BOB], ['memory/members/alice-example', ALICE],
+    ['notes/public-gone', {}], ['notes/private-gone', PRIVATE], ['notes/bob-gone', BOB], ['notes/aliased-gone', { private: true }]] as const) await source.putPage(slug, page(frontmatter));
+  await source.executeRaw(`INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ('default', 'notes/old-name', 'notes/private')`);
+  await source.executeRaw(`INSERT INTO slug_rename_history (source_id, old_slug, new_slug) VALUES ('default', 'notes/older-name', 'notes/bob-gone')`);
+
+  for (const slug of ['notes/public', 'notes/private', 'notes/alice', 'notes/bob', 'memory/members/alice-example', ...GONE]) await fact(`about ${slug}`, slug);
+  for (const holder of ['notes/public', 'notes/private', 'notes/alice', 'memory/members/alice-example']) {
+    for (const gone of GONE) {
+      await fact(`about ${gone}, held on ${holder}`, gone, { source_markdown_slug: holder });
+      await fact(`about ${holder}, held on ${gone}`, holder, { source_markdown_slug: gone });
+      await fact(`about ${holder}, written with ${gone}`, holder, { source: 'mcp:put_page', source_session: `put_page:${gone}` });
+      await fact(`private, about ${gone}, held on ${holder}`, gone, { source_markdown_slug: holder, visibility: 'private' });
+    }
+  }
+  for (const origin of ['notes/old-name', 'notes/older-name']) await fact(`written with ${origin}`, 'notes/public', { source: 'mcp:put_page', source_session: `put_page:${origin}` });
+  for (const input of ['notes/private', 'notes/private-gone', 'notes/public']) await derive('facts', await fact(`made from ${input}`, 'notes/public'), await idOf(input));
+  await source.executeRaw(`INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('facts', $1, 'default', 'test')`, [await fact('held for a check', 'notes/public')]);
+
+  for (const [slug, frontmatter, type] of [['made/of-private-gone', { derived_from: 'notes/private-gone' }], ['made/of-bob-gone', { derived_from: ['notes/bob-gone'] }], ['made/of-public', { derived_from: 'notes/public' }],
+    ['made/of-older-name', { derived_from: 'notes/older-name' }], ['made/atom', { visibility: 'world', source_slug: 'notes/private-gone' }, 'atom'], ['made/concept', { synthesized_by: 'test' }, 'concept'],
+    ['made/of-mine', {}], ['made/of-mine-gone', {}]] as const) await source.putPage(slug, page(frontmatter, type));
+  await source.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source) VALUES ($1, $2, 'synthesized_from', '', 'concept-provenance')`, [await idOf('made/concept'), await idOf('notes/bob-gone')]);
+  for (const id of ['mine', 'mine-gone']) {
+    await source.putPage(`${id}/secret`, page(), { sourceId: id });
+    await derive('pages', await idOf(`made/of-${id}`), await idOf(`${id}/secret`));
+    await derive('facts', await fact(`made from ${id}`, 'notes/public'), await idOf(`${id}/secret`));
+    await source.addTimelineEntry('notes/public', { date: '2026-01-05', source: 'test', summary: `made from ${id}`, detail: '' });
+    await derive('timeline_entries', String((await source.executeRaw<{ id: number }>('SELECT id FROM timeline_entries WHERE summary = $1', [`made from ${id}`]))[0]!.id), await idOf(`${id}/secret`));
+  }
+  await deleteSourceRow(source, 'mine-gone');
+
+  await source.addTimelineEntry('notes/private-gone', { date: '2026-01-02', source: 'test', summary: 'entry on a deleted page', detail: '' });
+  await source.executeRaw(`INSERT INTO timeline_entries (page_id, event_page_id, date, source, summary, detail)
+    SELECT k.id, e.id, '2026-01-03', 'life-chronicle:event:notes/private-gone', 'entry from a deleted page', '' FROM pages k, pages e WHERE k.slug = 'notes/public' AND e.slug = 'notes/private-gone'`);
+  await source.addTag('notes/private-gone', 'kept-tag');
+  await source.putRawData('notes/private-gone', 'test', { deleted: true }, { sourceId: 'default' });
+  await source.addLink('notes/public', 'notes/private-gone', 'to a deleted page', 'mentions', 'manual');
+  await source.addLink('notes/private-gone', 'notes/public', 'from a deleted page', 'mentions', 'manual');
+  await source.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, origin_field)
+    SELECT f.id, t.id, 'mentions', 'written on a deleted page', 'frontmatter', o.id, 'related' FROM pages f, pages t, pages o WHERE f.slug = 'notes/public' AND t.slug = 'notes/other' AND o.slug = 'notes/private-gone'`);
+  for (const slug of GONE) await source.softDeletePage(slug);
+}
+
+const RESTRICTED = { hidePrivate: true, restricted: true, owner: false, identity: [] as string[] };
+const READERS = {
+  anyone: RESTRICTED,
+  alice: { ...RESTRICTED, identity: ['member:alice-example'] },
+  'alice, labelled pages only': { ...RESTRICTED, identity: ['member:alice-example'], labelledOnly: true, lineage: true },
+  bob: { ...RESTRICTED, identity: ['member:bob-example'] },
+  'private pages granted': { ...RESTRICTED, privateReadableSources: ['default'] },
+  'private pages shown': { ...RESTRICTED, hidePrivate: false },
+  'private facts granted': { ...RESTRICTED, privateFactSources: ['default'] },
+};
+
+/** Every row each kind of reader gets, and what the owner's own list shows. */
+export async function readAsEveryone(engine: BrainEngine): Promise<Record<string, string[]>> {
+  const version = Number(await engine.getConfig('version')), result: Record<string, string[]> = {};
+  const slugs = (await engine.executeRaw<{ slug: string }>('SELECT DISTINCT entity_slug AS slug FROM facts ORDER BY 1')).map((row) => row.slug);
+  for (const [name, access] of Object.entries(READERS)) {
+    result[name] = await withCallerAccess(access, () => withSchemaVersion(version, async () => {
+      const seen: string[] = [];
+      for (const slug of slugs) for (const row of await engine.listFactsByEntity('default', slug, { visibility: ['world'], excludePrivate: true, eligibility: {} })) seen.push(`fact: ${row.fact}`);
+      const own = (alias: string) => `${alias}.deleted_at IS NULL AND ${privatePagesFilterForCaller(alias)}`;
+      for (const [kind, sql] of Object.entries({
+        page: `SELECT p.slug AS row FROM pages p WHERE ${own('p')}`,
+        entry: `SELECT te.summary AS row FROM timeline_entries te JOIN pages p ON p.id = te.page_id WHERE ${own('p')} AND ${privateTimelineEventFilterForCaller('te')}`,
+        raw: `SELECT p.slug AS row FROM raw_data r JOIN pages p ON p.id = r.page_id WHERE ${own('p')}`,
+        link: `SELECT l.context AS row FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id WHERE ${own('f')} AND ${own('t')} AND ${privateLinkOriginFilterForCaller('l')}`,
+      })) for (const { row } of await engine.executeRaw<{ row: string }>(sql)) seen.push(`${kind}: ${row}`);
+      return seen.sort();
+    }));
+  }
+  result.owner = [];
+  for (const slug of slugs) for (const row of await engine.listFactsByEntity('default', slug)) result.owner.push(row.fact);
+  result.owner.sort();
+  return result;
+}
+
+/** Everything stored about facts and pages, whoever may read it. */
+export async function storedRows(engine: BrainEngine): Promise<Record<string, unknown[]>> {
+  return {
+    facts: await engine.executeRaw('SELECT id::text AS id, fact, visibility FROM facts ORDER BY id'),
+    pages: await engine.executeRaw('SELECT source_id, slug, deleted_at::text AS deleted_at FROM pages ORDER BY 1, 2'),
+    tags: await engine.executeRaw('SELECT p.slug, t.tag FROM tags t JOIN pages p ON p.id = t.page_id ORDER BY 1, 2'),
+    raw: await engine.executeRaw('SELECT p.slug, r.source FROM raw_data r JOIN pages p ON p.id = r.page_id ORDER BY 1, 2'),
+    entries: await engine.executeRaw('SELECT p.slug, e.slug AS event, t.summary FROM timeline_entries t JOIN pages p ON p.id = t.page_id LEFT JOIN pages e ON e.id = t.event_page_id ORDER BY 3'),
+    links: await engine.executeRaw('SELECT f.slug AS a, t.slug AS b, l.context, o.slug AS origin FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id LEFT JOIN pages o ON o.id = l.origin_page_id ORDER BY 1, 2, 3'),
+  };
+}
