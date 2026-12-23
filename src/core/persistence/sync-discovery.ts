@@ -749,13 +749,15 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   }
   const deletions = new Map(selected.filter(entry => entry.action === 'delete').map(entry => [syncOriginPath(entry.sourcePath), entry]));
   // A soft-delete advances knowledge_revision, so the frozen revisions still guard this read.
-  const deleted = new Set(claims.size ? (await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL', [sourceId])).map(row => row.id) : []);
+  const deleted = new Set(claims.size || renamedFrom.size || holdByPath.size ? (await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL', [sourceId])).map(row => row.id) : []);
   // Origins that differ only by case or separator spelling may be one file on another platform; refuse rather than
   // guess. The one exception is a case-only respelling whose old file this very sync removes.
   const spelling = (origin: string) => origin.replaceAll('\\', '/').toLowerCase();
   const retired = new Set<SyncEntry>();
   const collisions: SyncSlugCollision[] = [];
   const gitPath = (entry: SyncEntry) => relative(nativeGitRoot, join(nativeRoot, entry.path)).split(sep).join('/');
+  const moveOf = (entry: SyncEntry) => pageMovedBy(entry, { discovered, identities, deleted, deletions, renamedFrom, holdByPath, scope: originScope, gitPath });
+  if (!company && (renamedFrom.size || holdByPath.size)) holdRenamesOntoOwnPath(selected, entry => deleted.has(entry.pageId!) || (holdByPath.get(entry.path)?.meta.rename_from?.pageId ?? entry.pageId) !== entry.pageId, moveOf, retired);
   for (const [slug, candidates] of claims) {
     const holder = bySlug.get(slug);
     // A legacy Git-root spelling of a source-root origin (#5610) is matched against this sync's deletions by its source-relative form.
@@ -774,6 +776,12 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     for (const entry of losers) retired.add(entry);
     if (losers.length) collisions.push({ slug, kept: kept ?? winner!.sourcePath, skipped: losers.map(entry => entry.sourcePath) });
     if (!winner) continue;
+    const { deletion, identityHead, held, rename, owes } = moveOf(winner);
+    if (holder && (holderOrigin === null || deleted.has(holder.id)) && !company && (owes || rename) && renameMovesPage((owes ? held : rename)!)) {
+      Object.assign(winner, { pageId: holder.id, revision: holder.knowledge_revision, renameHeld: owes ? held : rename });
+      if (deletion) retired.add(deletion);
+      continue;
+    }
     if (holder) {
       assertTakeoverIdentity(discovered, winner, holder);
       // Same slug, vanished origin: the file takes over the page (and its history) instead of racing a deletion.
@@ -786,22 +794,12 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
       continue;
     }
     Object.assign(winner, { pageId: null, revision: null });
-    const { from, identityHead } = renamedFrom.get(gitPath(winner)) ?? {};
-    const deletion = from === undefined ? undefined : [...deletions.values()].find(entry => gitPath(entry) === from);
-    const moved = deletion?.pageId == null ? undefined : identities.find(page => page.id === deletion.pageId);
-    if (deletion && moved && !deleted.has(moved.id) && moved.source_path != null) {
-      // A Git rename moves the page to its new slug, like the library path's updateSlug: same page id, inbound links and an alias.
-      Object.assign(winner, { renameFrom: { sourcePath: moved.source_path, slug: moved.slug, pageId: moved.id, revision: moved.knowledge_revision }, ...(identityHead ? { identityHead } : {}) });
+    if (deletion && rename) {
+      Object.assign(winner, { renameFrom: rename, ...(identityHead ? { identityHead } : {}) });
       retired.add(deletion);
       continue;
     }
-    // #5988: a held rename destination (or a held one renamed again) still owes its page the move; the deletion of a held path stays to clear its hold.
-    const held = holdByPath.get(winner.path)?.meta.rename_from ?? (deletion ? holdByPath.get(deletion.path)?.meta.rename_from : undefined);
-    const origin = held ? identities.find(page => page.id === held.pageId) : undefined;
-    if (held && origin && !deleted.has(origin.id) && origin.source_path != null && sameSyncOrigin(origin.source_path, held.sourcePath, originScope, origin.slug) && !explicitIdVeto(incomingId(discovered, winner), origin.fm_id)) {
-      if (origin.knowledge_revision === held.revision) winner.renameFrom = held;
-      else winner.renameHeld = held;
-    }
+    if (held && owes) Object.assign(winner, owes.knowledge_revision === held.revision ? { renameFrom: held } : { renameHeld: held });
   }
   Object.assign(discovered, retireDbOnlyDeletes(selected, retired, company ? committedDbOnlyVerdict(gitRoot, target, root) : slug => sourceDbOnlyVerdict(root, slug)));
   if (retired.size) discovered.entries = selected.filter(entry => !retired.has(entry));
@@ -816,6 +814,39 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     if (uncommitted.added || uncommitted.modified || uncommitted.deleted) discovered.uncommitted = uncommitted;
   }
   return discovered;
+}
+/**
+ * #13388: whether a renamed file takes its page along. Sync gives a renamed code file or image a new page instead, and code
+ * can't take another name, so such a file is never held for its old page.
+ */
+export const renameMovesPage = (rename: Pick<SyncRename, 'sourcePath'>): boolean => !isCodeFilePath(rename.sourcePath) && !isImageFilePath(rename.sourcePath);
+/**
+ * The live page a file brings along: the one Git renamed to it (it moves to its new slug like the library path's updateSlug: same
+ * page id, inbound links and an alias), and (#5988) the one a held rename destination, or a held one
+ * renamed again, still owes the move. The deletion of a held path stays to clear its hold.
+ */
+function pageMovedBy(entry: SyncEntry, at: { discovered: SyncDiscovery; identities: Array<LegacyIdentity & { knowledge_revision: string }>; deleted: ReadonlySet<number>; deletions: ReadonlyMap<string, SyncEntry>;
+  renamedFrom: ReadonlyMap<string, { from: string; identityHead?: string }>; holdByPath: ReadonlyMap<string, { meta: { rename_from?: SyncRename } }>; scope: Parameters<typeof sameSyncOrigin>[2]; gitPath: (entry: SyncEntry) => string }) {
+  const { from, identityHead } = at.renamedFrom.get(at.gitPath(entry)) ?? {};
+  const deletion = from === undefined ? undefined : [...at.deletions.values()].find(gone => at.gitPath(gone) === from);
+  const held = at.holdByPath.get(entry.path)?.meta.rename_from ?? (deletion ? at.holdByPath.get(deletion.path)?.meta.rename_from : undefined);
+  const live = (id: number | null | undefined) => id == null || at.deleted.has(id) ? undefined : at.identities.find(page => page.id === id && page.source_path != null);
+  const moved = live(deletion?.pageId), origin = live(held?.pageId);
+  return { deletion, identityHead, held, rename: moved && { sourcePath: moved.source_path!, slug: moved.slug, pageId: moved.id, revision: moved.knowledge_revision },
+    owes: origin && sameSyncOrigin(origin.source_path!, held!.sourcePath, at.scope, origin.slug) && !explicitIdVeto(incomingId(at.discovered, entry), origin.fm_id) ? origin : undefined };
+}
+/**
+ * #13388: a deleted page of the file's own path (or one restored while the file was held) has the name a note was renamed to.
+ * The file is held and the note's own page stays, as at a stored page without a file or a deleted page of another file (discoverManagedSync's claims, batchEntries).
+ */
+function holdRenamesOntoOwnPath(selected: SyncEntry[], taken: (entry: SyncEntry) => boolean, moveOf: (entry: SyncEntry) => ReturnType<typeof pageMovedBy>, retired: Set<SyncEntry>): void {
+  for (const entry of selected) if (entry.action === 'import' && entry.pageId != null && taken(entry)) {
+    const { deletion, held, rename, owes } = moveOf(entry);
+    const from = owes ? held! : rename;
+    if (!from || !renameMovesPage(from)) continue;
+    entry.renameHeld = from;
+    if (deletion) retired.add(deletion);
+  }
 }
 export type LegacyIdentity = { id: number; slug: string; source_path: string | null; deleted_at: Date | string | null; fm_id: string | null };
 /**

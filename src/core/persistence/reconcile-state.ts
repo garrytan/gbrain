@@ -22,6 +22,7 @@ import { isDatabaseOnlyPage, recordsNoFileOrigin, slugDerivedOrigin } from './un
 import { isUnboundSourcePage } from './unbound-source.ts';
 import { getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
 import { digest, requireUuid, sha256, stableJson } from './digest.ts';
+import { gitHoldFix, readGitHold, renamedOntoTaken } from './sync-holds.ts';
 import { SYNC_ORIGIN_DELETED_OP } from './sync-pass-row.ts';
 import { reconcileCanonical, strictReconcileKeys, validateReconcileJson, type ReconcileConflict, type ReconcileDecision } from './reconcile-merge.ts';
 import type { ParsedPage } from '../import-file.ts';
@@ -257,6 +258,10 @@ export async function readReconcileState(engine: BrainEngine, sourceId: string, 
     `Page ${slug} in '${sourceId}' records no Markdown file inside the source checkout, so there is nothing to reconcile it against; nothing changed. ${!recordedPath && !marked && recordsNoFileOrigin(snapshot.page) && opts.adoptSlugPath !== true
       ? `If the file at its slug path is this page's canonical file, preview again with --adopt-slug-path (gbrain sources reconcile ${sourceId} ${slug} --preview --adopt-slug-path) to adopt it; otherwise check its recorded source path with the command in fix.` : 'Check its recorded source path with the command in fix.'}`,
     { fix: readFix('Shows the page and its recorded source path.', { argv: ['gbrain', 'get', '--source', sourceId, '--', slug] }) });
+  const claim = await readGitHold(engine, sourceId, binding.source_incarnation, relative(root, path).split(sep).join('/'));
+  // #13388: the file is another page's, renamed here. Settling it into this page would delete that page and everything saved on it.
+  if (claim?.meta.rename_from && claim.meta.rename_from.pageId !== Number(snapshot.page.id)) throw opError('page_identity_changed', `${claim.path} belongs to page ${claim.meta.rename_from.slug}, not to ${slug}.`,
+    `Nothing changed. ${claim.path} is held: ${renamedOntoTaken(claim.meta.rename_from, slug)}`, { detail: 'renamed_from_another_page', fix: gitHoldFix(claim) });
   let size: number;
   try {
     const info = lstatSync(path);

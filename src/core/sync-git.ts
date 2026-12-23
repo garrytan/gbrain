@@ -358,6 +358,51 @@ export async function gitAsync(
   return raw ? r.stdout : r.stdout.trim();
 }
 
+/** #13388: what happened to the files since `base`: where each file that came from another name came from, and every path that changed. */
+export interface CommitHistory { renamed: Map<string, { from: string; similarity: number }>; touched: Set<string> }
+
+/**
+ * #13388: follows every file from `base` to `head`, one step at a time. A diff of the two ends can't tell which of two equal
+ * files was renamed, or that a file was removed before another took its name. Neither can one step that drops both: Git then
+ * picks one, so that pair is left out. The steps are the first-parent commits, so each starts from the tree the last one left
+ * and a merge is one step; when they don't start at `base` (rewritten history, or `base` came in by a merge), the two ends are
+ * the only step. A pair scores 100 only when the file still has the bytes it had at `base`. Null when Git can't say.
+ */
+export async function commitHistory(repoPath: string, base: string, head: string): Promise<CommitHistory | null> {
+  const raw = ['--raw', '-z', '--no-abbrev', '-M', '-B'];
+  // silent-read-ok: without a readable history the caller keeps to the two ends and names no page it can't tell apart
+  const read = (args: string[]) => gitAsync(repoPath, args, { silenceStderr: true, raw: true }).catch(() => null);
+  let out = await read(['log', '--reverse', '--first-parent', '--diff-merges=first-parent', '--no-show-signature', ...raw, '--format=%x01%P', `${base}..${head}`]);
+  if (!out || out.slice(1).split(/[ \0]/, 1)[0] !== base) out = await read(['diff', ...raw, base, head]);
+  if (out === null) return null;
+  type At = { from: string; similarity: number; baseBlob: string; blob: string };
+  const files = new Map<string, At | null>(), touched = new Set<string>();
+  let step: Array<{ status: string; similarity: number; path: string; to: string; before: string; after: string }> = [];
+  const endStep = () => {
+    const left = step.filter(change => change.status === 'D' || change.status === 'R').map(change => change.before);
+    const now = step.map((change): [string, At | null] => {
+      const was = files.has(change.path) ? files.get(change.path)! : { from: change.path, similarity: 100, baseBlob: change.before, blob: change.before };
+      const goes = change.status === 'A' || change.status === 'D' || change.status === 'R' && left.indexOf(change.before) !== left.lastIndexOf(change.before);
+      return [change.to, goes || !was ? null : { ...was, similarity: Math.min(was.similarity, change.similarity), blob: change.after }];
+    });
+    for (const change of step) if (change.status === 'R') files.set(change.path, null);
+    for (const [path, at] of now) files.set(path, at);
+    step = [];
+  };
+  const tokens = out.split('\0');
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i]!.startsWith('\x01')) { endStep(); continue; }
+    const change = /^\n?:\S+ \S+ (\S+) (\S+) ([A-Z])(\d*)$/.exec(tokens[i]!);
+    if (!change) continue;
+    const path = tokens[++i]!, renamed = change[3] === 'R', to = renamed ? tokens[++i]! : path;
+    touched.add(path).add(to);
+    step.push({ status: change[3]!, similarity: renamed ? Number(change[4]) : 100, path, to, before: change[1]!, after: change[2]! });
+  }
+  endStep();
+  return { touched, renamed: new Map([...files].flatMap(([path, at]) => at && at.from !== path
+    ? [[path, { from: at.from, similarity: at.blob === at.baseBlob ? 100 : Math.min(at.similarity, 99) }] as const] : [])) };
+}
+
 /**
  * git() minus the trim — REQUIRED for NUL-delimited listings (`ls-files -z`,
  * `ls-tree -z`): a filename that begins with a space is the FIRST entry of

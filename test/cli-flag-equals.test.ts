@@ -436,6 +436,7 @@ describe('#7619 split rules', () => {
       'src/core/skillpack/tarball.ts': 'tar child argv',
       'src/core/source-health.ts': 'git child argv',
       'src/core/sync-reconcile.ts': 'git child argv',
+      'src/core/sync-git.ts': 'git child argv',
       'src/core/sync-upstream.ts': 'git child argv',
       'src/core/tailscale.ts': 'tailscale child argv',
       'src/mcp/surface.ts': 'serve --access/--surface parsers read both forms (#7603); the entry splits the = form first',
