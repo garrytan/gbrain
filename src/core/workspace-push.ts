@@ -19,6 +19,8 @@ import { OperationError } from './ops/contract.ts';
  *   1. resolve the repo ROOT via `git rev-parse --show-toplevel` [CX2-3] —
  *      a workspace layout registers `repo/brain` as the source dir while the
  *      enclosing repo owns `.git`; push always operates on the root.
+ *      An unfinished merge, rebase, cherry-pick or stash pop refuses here,
+ *      before anything is staged (#13741).
  *   2. deny-glob backstop [G6]: a TRACKED file matching the deny list
  *      (`*.pglite`, `.env*`, `*.pem`, `*.key`, `.gbrain/**`) HARD-FAILS the
  *      push regardless of .gitignore state (a truncated .gitignore can't
@@ -116,7 +118,7 @@ export interface WorkspacePushResult {
   unscannable?: string[];
   /** blocked_secrets: `.gbrain-scan-allow` lines that allow nothing (a malformed rule entry, an unknown rule name). */
   allowlistProblems?: AllowlistProblem[];
-  /** blocked_history: the refusal's code, what to do (a longer `--scan-timeout` after a timeout) and its findings JSON (never a value). */
+  /** blocked_history, or an unfinished git operation: the refusal's code, what to do (a longer `--scan-timeout` after a timeout) and its findings JSON (never a value). */
   code?: string;
   suggestion?: string;
   detail?: string;
@@ -951,6 +953,22 @@ function pushScannedHead(root: string, branch: string, log: (line: string) => vo
   }
 }
 
+/**
+ * The refusal for a merge, rebase, cherry-pick or stash pop the user hasn't finished, or null (#13741). `git add -A` would mark
+ * its conflicts resolved as they stand, and the push would publish them. Same checks as `gbrain git commit-push`.
+ */
+async function unfinishedGitOperation(root: string): Promise<Pick<WorkspacePushResult, 'code' | 'reason' | 'suggestion' | 'detail'> | null> {
+  const [{ assertNoOperationInProgress }, { assertNoUnmergedPaths }] = await Promise.all([import('./git/commit-push.ts'), import('./git/skipped-paths.ts')]);
+  try {
+    assertNoUnmergedPaths(root, []); // no paths named: the whole index
+    assertNoOperationInProgress(root);
+    return null;
+  } catch (e) {
+    if (!(e instanceof OperationError)) throw e;
+    return { code: e.code, reason: `${e.code}: ${e.message}`, suggestion: e.suggestion, detail: e.detail };
+  }
+}
+
 export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspacePushResult> {
   const log = (line: string) => opts.logger?.(line);
 
@@ -1020,6 +1038,12 @@ export async function workspacePush(opts: WorkspacePushOpts): Promise<WorkspaceP
 
   try {
     if (opts.holdLockMs && opts.holdLockMs > 0) await sleep(opts.holdLockMs);
+
+    const unfinished = await unfinishedGitOperation(root);
+    if (unfinished) {
+      log(`PUSH BLOCKED: ${unfinished.reason}`);
+      return finish({ ok: false, status: 'error', ...unfinished, repoRoot: root, branch });
+    }
 
     // 2. deny-glob inputs: tracked + untracked listings. `--others` deliberately WITHOUT
     // --exclude-standard: a gitignored deny match (brain.pglite behind a

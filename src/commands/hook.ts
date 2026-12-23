@@ -1066,8 +1066,8 @@ function pendingPushFailureBanner(): { text: string; record: () => void } | null
     const more = due.length > 1 ? ` (+${due.length - 1} more workspace(s))` : '';
     const text = (
       `NOTICE: the background workspace push for ${which} is FAILING ` +
-      `(${sanitizePushReason(first.reason)})${more} — work is committed locally ` +
-      'but NOT on GitHub. Run gbrain doctor.'
+      `(${sanitizePushReason(first.reason)})${more} — recent work is ` +
+      'NOT on GitHub. Run gbrain doctor.'
     ).slice(0, PUSH_BANNER_MAX_CHARS);
     const record = () => {
       for (const e of due) {

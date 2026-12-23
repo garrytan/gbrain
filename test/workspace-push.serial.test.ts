@@ -760,3 +760,72 @@ describe('per-root masking [D13]', () => {
     expect(failing).toHaveLength(0);
   }, T);
 });
+
+describe('an unfinished Git operation is left to the user (#13741)', () => {
+  /** `work` and another computer change the same two files; the other computer's versions are on origin. */
+  function diverge(): void {
+    const other = join(root, 'other');
+    writeFileSync(join(work, 'MEMORY.md'), 'Meeting day: Monday.\n');
+    writeFileSync(join(work, 'photo.bin'), Buffer.from([0, 1, 2]));
+    git(work, 'add', '.');
+    git(work, 'commit', '-qm', 'base');
+    git(work, 'push', '-q', 'origin', 'main');
+    git(root, 'clone', '-q', bare, other);
+    git(other, 'config', 'user.email', 'o@t.t');
+    git(other, 'config', 'user.name', 'other');
+    for (const [dir, day, byte] of [[other, 'Tuesday', 7], [work, 'Friday', 9]] as const) {
+      writeFileSync(join(dir, 'MEMORY.md'), `Meeting day: ${day}.\n`);
+      writeFileSync(join(dir, 'photo.bin'), Buffer.from([0, byte]));
+      git(dir, 'commit', '-qam', day);
+    }
+    git(other, 'push', '-q', 'origin', 'main');
+    git(work, 'fetch', '-q', 'origin');
+  }
+  /** Runs a git command that stops on the conflict. */
+  function stops(...args: string[]): void {
+    expect(spawnSync('git', ['-C', work, ...args], { env: { ...process.env, GIT_EDITOR: 'true' }, stdio: 'ignore' }).status).not.toBe(0);
+  }
+  const cases: [string, string, () => void][] = [
+    ['a merge stopped on a conflict', 'commit_paths_unmerged', () => stops('merge', 'origin/main')],
+    ['a rebase stopped on a conflict', 'commit_paths_unmerged', () => stops('rebase', 'origin/main')],
+    ['a cherry-pick stopped on a conflict', 'commit_paths_unmerged', () => stops('cherry-pick', 'origin/main')],
+    ['a stash pop stopped on a conflict', 'commit_paths_unmerged', () => {
+      git(work, 'reset', '-q', '--soft', 'HEAD~1');
+      git(work, 'stash');
+      git(work, 'merge', '-q', '--ff-only', 'origin/main');
+      stops('stash', 'pop');
+    }],
+    ['a merge resolved but not committed', 'git_operation_in_progress', () => {
+      stops('merge', 'origin/main');
+      writeFileSync(join(work, 'MEMORY.md'), 'Meeting day: Friday.\n');
+      git(work, 'add', '.');
+    }],
+  ];
+  for (const [what, code, start] of cases) {
+    test(`${what}: nothing is staged, committed or pushed, and the status names it`, async () => {
+      diverge();
+      start();
+      writeFileSync(join(work, 'note.md'), 'written during the conflict\n');
+      const state = () => [git(work, 'ls-files', '-s'), git(work, 'status', '--porcelain'), git(work, 'rev-parse', 'HEAD'), originHead(bare), readFileSync(join(work, 'MEMORY.md'), 'utf8')];
+      const before = state();
+      const r = await push();
+      expect(r).toMatchObject({ ok: false, status: 'error', code });
+      expect(r.suggestion).toBeTruthy();
+      expect(state()).toEqual(before);
+      expect(readPushStatusForRoot(work)).toMatchObject({ ok: false, code });
+    }, T);
+  }
+
+  test('the next push after the merge is finished goes through', async () => {
+    diverge();
+    stops('merge', 'origin/main');
+    expect((await push()).ok).toBe(false);
+    writeFileSync(join(work, 'MEMORY.md'), 'Meeting day: Friday.\n');
+    git(work, 'add', '.');
+    git(work, 'commit', '-qm', 'resolved');
+    writeFileSync(join(work, 'note.md'), 'written afterwards\n');
+    expect((await push()).status).toBe('pushed');
+    expect(git(bare, 'show', 'main:MEMORY.md')).toBe('Meeting day: Friday.');
+    expect(readPushStatusForRoot(work)?.ok).toBe(true);
+  }, T);
+});
