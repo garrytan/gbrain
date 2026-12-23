@@ -491,6 +491,7 @@ exit 0
   it("an undoable finding in every shown check does not stop the run; each is listed at the end with its fix", () => {
     const { r, outcomes, summary, junit } = runHooked(
       `${isShown} echo "finding in $name"; echo "GBRAIN_CHECK_SHOWN: fix <$name>"; echo "error: script \\"$name\\" exited with code 1" >&2; exit 1 ;; esac`,
+      { GITHUB_ACTIONS: "true" },
     );
     expect(r.status, r.stderr).toBe(0);
     expect(withOutcome(outcomes, "shown")).toEqual([...SHOWN].sort());
@@ -502,6 +503,10 @@ exit 0
       expect(summary).toContain(`- ${c}: fix <${c}>`);
     }
     expect(r.stderr.trim().split("\n").at(-1)).toMatch(new RegExp(`fail=0 skip=0 shown=${SHOWN.length} \\| nothing blocks, ${SHOWN.length} to fix$`));
+    const warnings = r.stdout.split("\n").filter((l) => l.startsWith("::warning"));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toStartWith(`::warning title=verify: ${SHOWN.length} check(s) shown, not blocking::`);
+    for (const c of SHOWN) expect(warnings[0]).toContain(`${c}: fix <${c}>`);
     expect(junit).toContain('<testcase name="check:newlines" classname="verify" file="verify"><system-out>shown, not blocking: fix &lt;check:newlines&gt;</system-out></testcase>');
     expect(junit).not.toContain("<failure");
     expect(parseJUnit(junit).every((c) => c.status === "pass")).toBe(true);

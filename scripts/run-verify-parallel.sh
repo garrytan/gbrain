@@ -610,6 +610,9 @@ if [ "$SHOWN" -gt 0 ]; then
       printf '%s' "$SHOWN_LIST" | sed 's/^  /- /'
     } >> "$GITHUB_STEP_SUMMARY"
   fi
+  if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    echo "::warning title=verify: $SHOWN check(s) shown, not blocking::$(printf '%s' "$SHOWN_LIST" | sed -e 's/^  //' -e 's/%/%25/g' | awk '{ printf "%s%s", (NR > 1 ? "%0A" : ""), $0 }')"
+  fi
 fi
 
 receipt_begin primary all "" "" "" verify

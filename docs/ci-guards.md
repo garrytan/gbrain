@@ -35,7 +35,8 @@ every scanner that names a split file, listed in
 corrupted data, exposed private data, wider access, money, a broken release or
 upgrade, or a check that could not run. A check about wording, size, counts,
 generated docs or test hygiene is shown instead. Its finding is printed, the
-run lists it with its fix at the end (and in the GitHub step summary), and
+run lists it with its fix at the end (on GitHub also in the step summary and
+as one warning on the green job), and
 `outcomes.tsv` records it as `shown`.
 
 Two things make a check shown, and both are needed:
