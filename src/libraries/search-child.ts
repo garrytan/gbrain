@@ -10,9 +10,11 @@ import { Database } from 'bun:sqlite';
 import {
   buildBoundedFts5Query,
   evaluateLibraryRelevance,
+  type InconclusiveSearch,
   POOR_OCR_SQL,
   UNDATED_SQL,
 } from '../core/libraries/coverage.ts';
+import { hasUnsplitScript, indexHasUnsplitScript } from './unsplit-script.ts';
 import type { LibraryCoverageDeclarations } from '../core/libraries/types.ts';
 
 interface SearchChildReq {
@@ -61,6 +63,8 @@ export interface SearchChildResult {
   hits: RawFtsHitRow[];
   inWindowIncompleteOcr: Array<{ doc_date: string | null; scan_ref: string | null; ocr_status: string }>;
   unverifiedInScope?: { uncertain_items?: number; undated_documents: number };
+  /** Set when nothing matched and that doesn't mean the words are absent. */
+  inconclusive?: InconclusiveSearch;
   declarationsJson: string | null;
 }
 
@@ -128,6 +132,7 @@ export function executeSnapshotFtsQuerySync(req: SearchChildReq): SearchChildRes
 
     let inWindowIncompleteOcr: Array<{ doc_date: string | null; scan_ref: string | null; ocr_status: string }> = [];
     let unverifiedInScope: SearchChildResult['unverifiedInScope'];
+    let inconclusive: InconclusiveSearch | undefined;
     const dated = Boolean(req.since || req.until);
     const zeroMatch = req.explicitScope === true && !hits.some((h) => h.relevance?.passed !== false);
     if (dated || zeroMatch) {
@@ -144,6 +149,9 @@ export function executeSnapshotFtsQuerySync(req: SearchChildReq): SearchChildRes
       ).all(...scopeParams) as typeof inWindowIncompleteOcr;
 
       if (zeroMatch) {
+        if (hits.length > 0) inconclusive = 'left_out';
+        else if (hasUnsplitScript(req.rawQuery ?? req.ftsQuery) || indexHasUnsplitScript(db)) inconclusive = 'unsplit_script';
+        else if (req.ftsQuery.trim() === '') inconclusive = 'no_searchable_word';
         const declared = covRow && (JSON.parse(covRow.declarations_json) as LibraryCoverageDeclarations).uncertain_items;
         const keys = [...new Set((declared ?? []).map((u) => u.key))];
         const placed = keys.length === 0 ? [] : db.query(
@@ -164,6 +172,7 @@ export function executeSnapshotFtsQuerySync(req: SearchChildReq): SearchChildRes
       hits,
       inWindowIncompleteOcr,
       ...(unverifiedInScope ? { unverifiedInScope } : {}),
+      ...(inconclusive ? { inconclusive } : {}),
       declarationsJson: covRow?.declarations_json ?? null,
     };
   } finally {

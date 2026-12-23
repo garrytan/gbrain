@@ -26,6 +26,7 @@ import { S3Storage } from '../core/storage/s3.ts';
 import {
   disconnectLibraryRows,
   insertLibraryRow,
+  readLibraryAccessDigests,
   reconnectLibraryRow,
   revokeLibraryGrantRow,
   selectAllLibraries,
@@ -37,6 +38,7 @@ import {
 import { recordLibrarySessionTaintSafe } from '../core/engine-sql/libraries.ts';
 import { BUILTIN_LIBRARY_ADAPTERS } from '../core/libraries/adapters/builtin.ts';
 import { parseCitationId } from '../core/libraries/citation-id.ts';
+import { libraryAccessStamp, type AccessDigests } from '../core/libraries/access-stamp.ts';
 import { readOverConnection } from '../core/libraries/envelope-markers.ts';
 import {
   filterAuthorizedLibraryPins,
@@ -841,6 +843,7 @@ export async function searchLibrariesHost(
     { parseAllowedPrefixes: false },
   );
 
+  let access: AccessDigests = {};
   const bundle = await searchAuthorizedLibraries({
     gbrainHome,
     query: input.query,
@@ -854,6 +857,7 @@ export async function searchLibrariesHost(
     isolateSubprocess: input.isolateSubprocess,
     recheckAuthorizedSlugs: async () => {
       if (input.onBeforeDeliveryCheck) await input.onBeforeDeliveryCheck();
+      if (input.caller.overConnection) access = await readLibraryAccessDigests(engine); // before the check below, so nothing can end unseen between the two
       const caller = input.callerNow ? await input.callerNow() : input.caller;
       const fresh = !caller ? [] : await resolveAuthorizedLibraries(engine, caller, {
         requestedSlugs: input.requestedSlugs,
@@ -870,7 +874,7 @@ export async function searchLibrariesHost(
     },
   });
 
-  if (input.caller.overConnection) for (const it of bundle.items) it.excerpt = readOverConnection(it.excerpt);
+  if (input.caller.overConnection) for (const it of bundle.items) it.excerpt = readOverConnection(it.excerpt, libraryAccessStamp(access, it.library_slug));
   if (input.sessionId && bundle.items.length > 0) {
     const quoted = [...new Set(bundle.items.map((it) => it.library_slug))];
     await Promise.all(quoted.map((slug) => recordLibrarySessionTaintSafe(engine, input.sessionId!, slug)));
@@ -910,8 +914,10 @@ export async function reopenCitationHost(
     throw opError('library_citation_not_found', 'No authorized reference library citation matched that ID.', 'Run library_list or repeat your search.');
   }
 
+  let access: AccessDigests = {};
   const assertStillAuthorized = async (): Promise<void> => {
     if (input.onBeforeDeliveryCheck) await input.onBeforeDeliveryCheck();
+    const accessNow = input.caller.overConnection ? await readLibraryAccessDigests(engine) : {}; // before the check below, as in searchLibrariesHost
     const caller = input.callerNow ? await input.callerNow() : input.caller;
     const fresh = !caller ? [] : await resolveAuthorizedLibraries(engine, caller, {
       requestedSlugs: [lib.library_slug],
@@ -924,6 +930,7 @@ export async function reopenCitationHost(
     ) {
       throw opError('library_citation_not_found', 'No authorized reference library citation matched that ID.', 'Run library_list or repeat your search.');
     }
+    access = accessNow; // a check that fails later must not replace what the delivered text was allowed on
   };
 
   let reopened: ReopenCitationResult;
@@ -967,7 +974,7 @@ export async function reopenCitationHost(
   if (input.sessionId) {
     await recordLibrarySessionTaintSafe(engine, input.sessionId, lib.library_slug);
   }
-  if (input.caller.overConnection) reopened.excerpt = readOverConnection(reopened.excerpt);
+  if (input.caller.overConnection) reopened.excerpt = readOverConnection(reopened.excerpt, libraryAccessStamp(access, lib.library_slug));
   return reopened;
 }
 
