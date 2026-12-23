@@ -328,7 +328,7 @@ export async function runGitDurabilityAdministration(engine: BrainEngine, params
     }
   }
   const plan = target === 'enabled' ? await planGitDurabilityCatchUp(engine, binding) : [];
-  report.catch_up = { planned: plan.length, paths: plan.slice(0, 50).map(effect => effect.relative_path) };
+  report.catch_up = { planned: plan.length, sources: [...new Set(plan.map(effect => effect.source_id))].sort(), paths: plan.slice(0, 50).map(effect => effect.relative_path ?? effect.slug) };
   // #5808: a block `sources harden` rendered before activation tells agents to pull --rebase and run the push helper;
   // on this managed root it is replaced with the managed variant (a non-page file: the operator commits it).
   if (checkout) {
@@ -344,7 +344,7 @@ export async function runGitDurabilityAdministration(engine: BrainEngine, params
   }
   if (input.dryRun) {
     const state = await writerAdminState(engine);
-    if (before === target && !token) return { ...report, queued_catch_up: 0, why: 'The setting is already as requested; nothing to apply.' };
+    if (before === target && !token && !plan.length) return { ...report, queued_catch_up: 0, why: 'The setting is already as requested; nothing to apply.' };
     return { ...report, queued_catch_up: 0, why: 'Review this preview, then run the apply command; it records the setting on this host\'s binding and re-queues the listed effects.',
       fix: { argv: ['gbrain', 'sources', 'writer', 'git-durability', input.sourceId, ...(input.enable ? ['--enable'] : input.disable ? ['--disable'] : []),
         ...(input.patFile ? ['--pat-file', input.patFile] : []), '--admin-intent', 'writer_git_durability', '--expected-state', state],

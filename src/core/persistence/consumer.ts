@@ -25,6 +25,7 @@ import { laneClaim, laneOf, laneRoots, laneTask } from './sync-lanes.ts';
 import { runPersistenceEffects } from './effects.ts';
 import { settleNoopEmbeddingEffects, type NoopSettleCursor } from './embedding-noop-settle.ts';
 import { runCompactionPass } from './compaction-pass.ts';
+import { catchUpEnabledWorktrees } from './git-durability-policy.ts';
 import { runMemoryProposalUpkeep } from './memory-proposals.ts';
 import { claimHousekeepingTurn, completeHousekeepingTurn, housekeepingIntervalMs } from './housekeeping-turn.ts';
 import { currentEmbeddingSignature } from '../embedding.ts';
@@ -247,6 +248,8 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
   private topologyWorker: Promise<unknown> | undefined;
   private maintenanceWorker: Promise<unknown> | undefined;
   private nextMaintenance = 0;
+  /** #14194: this process has queued what earlier releases left uncommitted in the checkouts with Git on. */
+  private gitCaughtUp = false;
   private publishedSinceMaintenance = 0;
   private maintenanceVolume = 50;
   private lastScan = 0;
@@ -670,7 +673,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
           await this.phase('refresh_roots', signal => refreshManagedFilesystemRoots(this.engine,
             this.engine.kind === 'pglite' ? this.config.database_path : undefined, signal));
           // F4b: idle maintenance also refreshes stale PGLite planner statistics (a no-op on Postgres).
-          if (!this.stopping && !this.effectsPaused) this.maintenanceWorker = runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice }).then(yieldToEventLoop).then(() => maybeRefreshPlannerStats(this.engine, 'idle'))
+          if (!this.stopping && !this.effectsPaused) this.maintenanceWorker = this.catchUpGit().then(() => runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice })).then(yieldToEventLoop).then(() => maybeRefreshPlannerStats(this.engine, 'idle'))
             .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
             .catch(error => this.report(error)).finally(() => { this.maintenanceWorker = undefined; });
         }
@@ -708,7 +711,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     if (upkeep && !this.effectsPaused && !this.maintenanceWorker && (Date.now() >= this.nextMaintenance || this.publishedSinceMaintenance >= this.maintenanceVolume)) {
       this.nextMaintenance = Date.now() + 60_000;
       this.publishedSinceMaintenance = 0;
-      this.maintenanceWorker = runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice })
+      this.maintenanceWorker = this.catchUpGit().then(() => runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice }))
         .then(yieldToEventLoop).then(() => sweepSegmentStorage(this.engine).catch(error => this.report(error)))
         .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
         .then(yieldToEventLoop).then(() => vacuumPersistenceQueues(this.engine))
@@ -892,6 +895,18 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     });
     this.active.add(task);
   }
+  /** #14194: once per process, before its first upkeep pass; the drain then commits and pushes what was queued. */
+  private async catchUpGit(): Promise<void> {
+    if (this.gitCaughtUp) return;
+    try {
+      const queued = await catchUpEnabledWorktrees(this.engine, this.hostId);
+      this.gitCaughtUp = true;
+      if (!queued) return;
+      if (this.opts.drainNotice) process.stderr.write(`[persistence] phase=git_catch_up queued=${queued}; writes saved while Git was off are committed now; status: gbrain sources writer status --json\n`);
+      this.schedule(0);
+    } catch (error) { this.report(error); }
+  }
+
   /**
    * Effects keep pace with publication: full batches continue without waiting for the next tick. No-op embedding
    * effects settle in bulk first. Each batch yields to the event loop, so a long drain never holds requests back
