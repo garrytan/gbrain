@@ -132,7 +132,7 @@ export function purgeConsentRequest(count: number, olderThanHours: number, json:
   const sync = syncUnreviewed > 0 ? `; ${syncUnreviewed} of them were deleted by a managed sync, not a person, and nobody has reviewed that; their saved versions go too` : '';
   const phantom = phantomResidueUnreviewed > 0 ? `; ${phantomResidueUnreviewed} of them were soft-deleted by a phantom redirect while still holding unmoved data` : '';
   const derivedLive = phantomDerivedLiveTargets.length > 0 ? `; purging will also permanently remove derived facts from other page(s) (live or soft-deleted and still restorable): ${phantomDerivedLiveTargets.join(', ')}` : '';
-  const merged = mergedTwins > 0 ? `; ${mergedTwins} of them were merged into another page, and whatever only they hold goes with them` : '';
+  const merged = mergedTwins > 0 ? `; ${mergedTwins} of them were merged into another page or hidden again by an undo, and whatever only they hold goes with them` : '';
   return {
     command: 'pages purge-deleted', effects: ['destructive'], actor: 'agent',
     what: `Permanently purge ${count} soft-deleted page(s)${retried}${sync}${merged}${phantom}${derivedLive}`,

@@ -57,7 +57,7 @@ const mergeRecordSql = (record: string, page: string) => `${record}.op='${SYNC_D
  * through its checkpoint cleanup, and keeps the page through its automatic purge.
  * A merge from before that record is read from its alias, which it wrote in the transaction that deleted the page, so both
  * carry one time. The row ends with the kept page itself (purged), and with a restore: a page a person deletes afterwards
- * has another delete time and expires as usual.
+ * has another delete time and expires as usual. A page an undo hid again can name itself (`keepRevertedPage`).
  */
 const mergedIntoSql = (page: string) => `SELECT kept.id, kept.slug FROM op_checkpoints merged JOIN pages kept ON kept.id::text=merged.completed_keys->0->>'kept_page_id'
     WHERE ${mergeRecordSql('merged', page)}
@@ -90,24 +90,16 @@ export async function hideMergedHashes(tx: Pick<BrainEngine, 'executeRaw'>, sour
 }
 
 /**
- * In a transaction that hides the live page `slug` again by reverting it to a version it was hidden in (undoing a write,
- * a restore or a file import on a merged page): the page has a new delete time, so its merge record gets that too and the
- * automatic purge keeps it. Without a record (an older version merged the page, or dropped the record) the kept page comes
- * from the alias or the rename history the merge wrote, which name a page that already existed; a rename of the merged page
- * since then replaces the alias, but not the history. Not from the `origin_twin` mark, because an import clears that. Does
- * nothing for a page that no merge hid.
+ * In a transaction that hides the live page `slug` again by reverting it to a version it was hidden in: undoing a write, a
+ * restore or a file import. Such a page has a new delete time, and it may be a merged page, which the automatic purge must
+ * not remove. Its record keeps the page it was merged into when it names one. Otherwise nobody knows whether a merge hid it
+ * first: an older version left no record, an import clears the `origin_twin` mark, and a rename replaces the alias. So the
+ * record then names the page itself, and the page stays until a person purges it.
  */
-export async function keepRevertedTwin(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string): Promise<void> {
+export async function keepRevertedPage(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string): Promise<void> {
   const rows = await tx.executeRaw<{ id: number | string }>(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys)
-    SELECT '${SYNC_DELETE_TOMBSTONE_OP}', p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'page_id', p.id, 'slug', p.slug, 'kept_page_id', kept.id, 'deleted_at', p.deleted_at))
-    FROM pages p CROSS JOIN LATERAL (SELECT k.id FROM pages k JOIN (
-        SELECT r.completed_keys->0->>'kept_page_id' AS id, NULL AS slug, NULL::timestamptz AS merged_at, NULL::timestamptz AS left_at FROM op_checkpoints r WHERE r.op='${SYNC_DELETE_TOMBSTONE_OP}' AND r.fingerprint=p.id::text
-        UNION ALL SELECT NULL, a.canonical_slug, a.created_at, NULL FROM slug_aliases a WHERE a.source_id=p.source_id AND a.alias_slug=p.slug
-        UNION ALL SELECT NULL, h.new_slug, h.created_at, NULL FROM slug_rename_history h WHERE h.source_id=p.source_id AND h.old_slug=p.slug
-        UNION ALL SELECT NULL, h.new_slug, h.created_at, own.created_at FROM slug_rename_history own JOIN slug_rename_history h ON h.source_id=own.source_id AND h.old_slug=own.old_slug
-          WHERE own.source_id=p.source_id AND own.new_slug=p.slug) said
-        ON k.id::text=said.id OR (k.slug=said.slug AND p.created_at<said.merged_at AND k.created_at<COALESCE(said.left_at, said.merged_at))
-      WHERE k.source_id=p.source_id AND k.id<>p.id ORDER BY said.id IS NULL, said.merged_at DESC LIMIT 1) kept
+    SELECT '${SYNC_DELETE_TOMBSTONE_OP}', p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'page_id', p.id, 'slug', p.slug, 'kept_page_id', COALESCE(k.id, p.id), 'deleted_at', p.deleted_at))
+    FROM pages p LEFT JOIN op_checkpoints r ON r.op='${SYNC_DELETE_TOMBSTONE_OP}' AND r.fingerprint=p.id::text LEFT JOIN pages k ON k.id::text=r.completed_keys->0->>'kept_page_id'
     WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NOT NULL
     ON CONFLICT (op, fingerprint) DO UPDATE SET updated_at=now(), completed_keys=EXCLUDED.completed_keys RETURNING fingerprint AS id`, [sourceId, slug]);
   if (rows.length) await hideMergedHashes(tx, sourceId, rows.map(row => Number(row.id)));
@@ -159,7 +151,7 @@ export async function readMergedTwinIds(engine: Pick<BrainEngine, 'executeRaw'>,
 
 /** The hidden copies merged into page `keptId`: they keep its text after the page itself is purged. */
 export async function readMergedCopies(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, keptId: number): Promise<string[]> {
-  return (await engine.executeRaw<{ slug: string }>(`SELECT p.slug FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NOT NULL AND EXISTS (SELECT 1 FROM (${mergedIntoSql('p')}) m WHERE m.id=$2::int)
+  return (await engine.executeRaw<{ slug: string }>(`SELECT p.slug FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NOT NULL AND p.id<>$2::int AND EXISTS (SELECT 1 FROM (${mergedIntoSql('p')}) m WHERE m.id=$2::int)
     ORDER BY p.slug`, [sourceId, keptId])).map(row => row.slug);
 }
 
@@ -168,8 +160,8 @@ export async function readMergedCopies(engine: Pick<BrainEngine, 'executeRaw'>, 
  * purge of the twin tombstones that text source-wide, so it waits until neither is true.
  */
 export async function twinTextStillUsed(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, pageId: number): Promise<boolean> {
-  return (await engine.executeRaw(`SELECT 1 FROM pages t WHERE t.id=$2::int AND (${mergedTwinSql('t')}
-      OR EXISTS (SELECT 1 FROM slug_aliases a JOIN pages k ON k.source_id=a.source_id AND k.slug=a.canonical_slug AND k.id<>t.id WHERE a.source_id=$1 AND a.alias_slug=t.slug)
+  return (await engine.executeRaw(`SELECT 1 FROM pages t WHERE t.id=$2::int AND (EXISTS (SELECT 1 FROM (${mergedIntoSql('t')}) m WHERE t.deleted_at IS NOT NULL AND m.id<>t.id)
+      OR t.database_only_reason='${ORIGIN_TWIN_REASON}' AND EXISTS (SELECT 1 FROM slug_aliases a JOIN pages k ON k.source_id=a.source_id AND k.slug=a.canonical_slug AND k.id<>t.id WHERE a.source_id=$1 AND a.alias_slug=t.slug)
       OR EXISTS (SELECT 1 FROM pages o WHERE o.source_id=$1 AND o.id<>t.id AND o.deleted_at IS NULL
         AND md5(o.compiled_truth)=md5(t.compiled_truth) AND md5(COALESCE(o.timeline,''))=md5(COALESCE(t.timeline,''))))`, [sourceId, pageId])).length > 0;
 }

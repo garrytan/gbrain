@@ -11,7 +11,8 @@ This is a critical fix. A merge could lose data for good. Upgrade to this releas
 - A fact that moves in a merge keeps its trust level and who wrote it.
 
 ### Changed
-- `gbrain pages purge-deleted --yes` keeps merged pages and says how many. Add `--include-merged` to remove them too. Without `--yes`, the command counts them before it asks. It removes only the pages it asked about, not one that expires while you answer.
+- A deleted page that you restore or write to, and then hide again by undoing that, also stays until you purge it. GBrain can't always tell whether a merge had hidden it first.
+- `gbrain pages purge-deleted --yes` keeps both kinds of page and says how many. Add `--include-merged` to remove them too. Without `--yes`, the command counts them before it asks. It removes only the pages it asked about, not one that expires while you answer.
 - When you purge a page for good with `gbrain delete <page> --purge`, the answer names each hidden copy of pages merged into it and the command that removes it.
 - The hidden copy stays in the database under its old name; `gbrain list --include-deleted` shows it, and once the kept page is purged, `gbrain delete <page> --source-id <id> --purge` removes it.
 - If several machines share one brain, update every machine. The automatic cleanup of an older gbrain (v0.60.881.0 is tested) keeps pages this version merged. But when an older gbrain merges two pages itself, it still deletes rows, and its `gbrain pages purge-deleted --yes` still removes merged pages.

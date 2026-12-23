@@ -1180,7 +1180,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
 
     console.log(`Migrating ${pagesToMigrate.length} pages (${allPages.length} total, ${completedSet.size} already done)...`);
     const merged = await readMergedTwins(sourceEngine);
-    if (merged.length) console.log(`Deleted pages are not copied. That includes ${merged.length} page(s) merged into another page (${merged.slice(0, 5).map(page => page.slug).join(', ')}${merged.length > 5 ? ', …' : ''}): they stay only in the old brain, so keep it, or restore them there first with gbrain restore (docs/reference/repair-runbook.md#origin-twins).`);
+    if (merged.length) console.log(`Deleted pages are not copied. That includes ${merged.length} page(s) merged into another page or hidden again by an undo (${merged.slice(0, 5).map(page => page.slug).join(', ')}${merged.length > 5 ? ', …' : ''}): they stay only in the old brain, so keep it, or restore them there first with gbrain restore (docs/reference/repair-runbook.md#origin-twins).`);
 
     const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
     progress.start('migrate.copy_pages', pagesToMigrate.length);

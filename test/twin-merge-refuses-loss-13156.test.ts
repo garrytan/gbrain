@@ -17,7 +17,7 @@ import { performSync } from '../src/commands/sync/perform.ts';
 import { importFile } from '../src/core/import-file.ts';
 import { gitHoldFix, readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { consentedPurgeDeletedPages, purgeConsentRequest, purgeDeletedPagesCoordinated, selectPurgeCandidates } from '../src/core/persistence/purge-deleted.ts';
-import { mergeTwinInto, readMergedTwinIds, twinMergeConflicts, TWIN_PAGE_TABLES } from '../src/core/persistence/twin-merge.ts';
+import { mergeTwinInto, readMergedCopies, readMergedTwinIds, twinMergeConflicts, TWIN_PAGE_TABLES } from '../src/core/persistence/twin-merge.ts';
 import { withCoordinatedWrite, withWriteTrust } from '../src/core/persistence/context.ts';
 import { maintenanceTransaction } from '../src/core/persistence/attribution.ts';
 import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
@@ -114,7 +114,7 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
     expect(twin).toEqual({ deleted_at: null, source_path: t.origin });
   });
 
-  for (const [restored, older] of [[false, false], [true, false], [false, true], [true, true]] as const) test(`a file imported over the hidden copy${restored ? ' after its restore' : ''}${older ? ' that an older version merged, then renamed,' : ''} and undone: the copy is a merged page again, so the automatic purge keeps its versions`, async () => {
+  for (const [restored, older] of [[false, ''], [true, ''], [false, 'merged'], [true, 'merged'], [false, 'merged and imported'], [false, 'merged, under a name the kept page had before, and imported']] as const) test(`a file imported over the hidden copy${restored ? ' after its restore' : ''}${older ? ` that an older version ${older}, then renamed,` : ''} and undone: the copy is a merged page again, so the automatic purge keeps its versions`, async () => {
     const t = await trio();
     await run("INSERT INTO page_versions (page_id,compiled_truth) VALUES ($1,'An older text only the copy had.')", [t.twin.page_id]);
     await merge(t);
@@ -129,6 +129,9 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
     const file = join(mkdtempSync(join(tmpdir(), 'gbrain-twin-import-')), 'copy.md');
     writeFileSync(file, `---\ntype: note\ntitle: ${t.twin.slug}\n---\n\nText from a file.\n`);
     expect((await importFile(engine, file, `${t.twin.slug}.md`, { sourceId, noEmbed: true })).status).toBe('imported');
+    // An older version leaves no record, and its import clears the mark; the kept page's earlier rename gives the pair an older history row.
+    if (older.includes('imported')) await run("DELETE FROM op_checkpoints WHERE op='sync-delete-tombstone' AND fingerprint=$1", [String(t.twin.page_id)]);
+    if (older.includes('before')) await run("UPDATE slug_rename_history SET created_at=created_at-interval '30 days' WHERE source_id=$1 AND old_slug=$2", [sourceId, slug]);
     if (older) {
       expect(await renamePageOntoSlug(engine, { sourceId, oldSlug: slug, newSlug: `${slug}-renamed`, to: `${slug}-renamed.md` })).toBe('renamed');
       slug = `${slug}-renamed`;
@@ -152,12 +155,12 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
     expect((await readMergedTwinIds(engine, [t.twin.page_id])).size).toBe(0);
   });
 
-  for (const first of ['the other page had the name first', 'the page had the name first'] as const) test(`a page that shared a name with another page and was never merged expires as usual after an undone restore: ${first}`, async () => {
+  for (const first of ['the other page had the name first', 'the page had the name first'] as const) test(`a page that shared a name with another page and was never merged stays after an undone restore until a person purges it: ${first}`, async () => {
     const tag = randomUUID().slice(0, 8), name = `notes/shared-${tag}`, moved = `${name}-moved`;
     const rename = async (to: string) => { expect(await renamePageOntoSlug(engine, { sourceId, oldSlug: name, newSlug: to, to: `${to}.md` })).toBe('renamed'); };
-    let page: { page_id: number; slug: string };
-    if (first === 'the other page had the name first') { await put(name, 'Another page.', `${name}.md`); await rename(moved); page = await put(name, 'A page of its own.'); }
-    else { page = await put(name, 'A page of its own.', `${name}.md`); await rename(moved); page.slug = moved; await put(name, 'Another page.', `${name}.md`); await rename(`${name}-other`); }
+    let page: { page_id: number; slug: string }, other: { page_id: number; slug: string };
+    if (first === 'the other page had the name first') { other = await put(name, 'Another page.', `${name}.md`); await rename(moved); page = await put(name, 'A page of its own.'); }
+    else { page = await put(name, 'A page of its own.', `${name}.md`); await rename(moved); page.slug = moved; other = await put(name, 'Another page.', `${name}.md`); await rename(`${name}-other`); }
     const ctx = { engine, sourceId, remote: true, transport: 'http', dryRun: false, config: { engine: engine.kind, embedding_disabled: true }, takesHoldersAllowList: ['world'], logger: { info() {}, warn() {}, error() {} } } as never;
     const call = (operation: string, more: Record<string, unknown>) => operationsByName[operation]!.handler(ctx, { slug: page.slug, source_id: sourceId, request_id: randomUUID(), ...more });
     await write(tx => tx.softDeletePage(page.slug, { sourceId }));
@@ -165,7 +168,13 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
     const [hidden] = await engine.executeRaw<{ id: number }>('SELECT id FROM page_versions WHERE page_id=$1 AND is_deleted ORDER BY id DESC LIMIT 1', [page.page_id]);
     await call('revert_version', { version_id: Number(hidden!.id), expected_revision: (await engine.readPageSnapshot(page.slug, { sourceId, includeDeleted: true }))!.revision });
     expect((await engine.executeRaw<{ hidden: boolean }>('SELECT deleted_at IS NOT NULL AS hidden FROM pages WHERE id=$1', [page.page_id]))[0]).toEqual({ hidden: true });
-    expect((await readMergedTwinIds(engine, [page.page_id])).size).toBe(0);
+    await purgeDeletedPagesCoordinated(engine, 0, { automatic: true, allowBulkPurge: true });
+    expect((await engine.executeRaw('SELECT 1 FROM pages WHERE id=$1', [page.page_id])).length).toBe(1);
+    // No page is guessed as the one it was merged into, so its purge neither waits for that page nor names this one.
+    expect(await readMergedCopies(engine, sourceId, other.page_id)).toEqual([]);
+    await operationsByName.delete_page!.handler({ ...(ctx as object), remote: false, transport: 'cli' } as never, { slug: page.slug, source_id: sourceId, request_id: randomUUID(), purge: true,
+      expected_revision: (await engine.readPageSnapshot(page.slug, { sourceId, includeDeleted: true }))!.revision });
+    expect((await engine.executeRaw('SELECT 1 FROM pages WHERE id=$1', [page.page_id])).length).toBe(0);
   });
 
   test('a duplicate whose takes, facts and links the survivor holds too is still merged, whatever the row numbers', async () => {
@@ -410,7 +419,7 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
     const t = await trio();
     await merge(t);
     expect(purgeConsentRequest(1, 72, true, []).argv).not.toContain('--include-merged');
-    expect(purgeConsentRequest(2, 72, true, [], false, 0, 0, [], 0, [], 1)).toMatchObject({ argv: expect.arrayContaining(['--include-merged', '--yes']), user_message: expect.stringContaining('1 of them were merged into another page') });
+    expect(purgeConsentRequest(2, 72, true, [], false, 0, 0, [], 0, [], 1)).toMatchObject({ argv: expect.arrayContaining(['--include-merged', '--yes']), user_message: expect.stringContaining('1 of them were merged into another page or hidden again by an undo') });
     const purgeable = async () => ((await readEmbeddingState(engine, { mode: 'full' })).deleted_page_chunks as { purgeable: number }).purgeable;
     await run("INSERT INTO content_chunks (page_id,chunk_index,chunk_text) VALUES ($1,0,'One shared body.')", [t.twin.page_id]);
     const before = await purgeable();
