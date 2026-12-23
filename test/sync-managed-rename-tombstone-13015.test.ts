@@ -39,6 +39,9 @@ import { prepareRemoteJob, withSubmissionAuthority } from '../src/core/minions/s
 import { gitHoldFix, readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { readRevisionAttestations } from '../src/core/persistence/sync-pass.ts';
 import { settleCarried } from '../src/core/persistence/sync-pass-carried.ts';
+import { tryRedirectPhantom } from '../src/core/cycle/phantom-redirect.ts';
+import { isPhantomResidueTombstone } from '../src/core/engine-sql/phantom-residue.ts';
+import { recordRenameAlias } from '../src/core/page-state/rename-alias.ts';
 import { tombstoneAccessRuleMessage, vacateTombstoneForRename } from '../src/core/persistence/sync-rename-tombstone.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
@@ -3039,6 +3042,130 @@ for (const backend of testBackends()) {
         { slug: 'notes/occupied', kept: 'notes/occupied.md', skipped: ['notes/occupied.mdx'] },
       ]);
       expect((await pageRow(engine, 'notes/occupied'))?.id).toBe(occupiedRow.id);
+    }, { setup: setupRepo, ...open() }), 240_000);
+
+    test('p17-rt1: vacating a legacy pre-#13074 phantom tombstone preserves residue hold (local + remote=true + post-purge of new live slug) and repoints moved-fact derivation_inputs', () => managedBrain(async ({ engine, root }) => {
+      // Sub-case A1 (local): legacy pre-#13074 phantom tombstone with raw_data + takes survives vacate + automatic purge,
+      // AND deleting/purging the new live page at its old slug never clears the vacated tombstone's phantom marker.
+      mkdirSync(join(root, 'people'), { recursive: true });
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, 'people/carol-example.md'), '---\ntype: person\ntitle: carol-example\n---\n# carol-example\n\nCanonical page.\n');
+      writeFileSync(join(root, 'carol.md'), '---\ntype: person\ntitle: carol\n---\n\n# carol\n');
+      writeFileSync(join(root, 'notes/src-local.md'), note('Source Local', 'Live note taking local carol root name.'));
+      writeFileSync(join(root, 'people/dana-example.md'), '---\ntype: person\ntitle: dana-example\n---\n# dana-example\n\nCanonical dana.\n');
+      writeFileSync(join(root, 'dana.md'), '---\ntype: person\ntitle: dana\n---\n\n# dana\n');
+      writeFileSync(join(root, 'notes/src-remote.md'), note('Source Remote', 'Live note taking remote dana root name.'));
+      writeFileSync(join(root, 'people/erin-example.md'), '---\ntype: person\ntitle: erin-example\n---\n# erin-example\n\nCanonical erin.\n');
+      writeFileSync(join(root, 'erin.md'), '---\ntype: person\ntitle: erin\n---\n\n# erin\n');
+      writeFileSync(join(root, 'notes/src-fact.md'), note('Source Fact', 'Live note taking erin root name.'));
+      for (let i = 0; i < 6; i++) writeFileSync(join(root, `notes/pad-${i}.md`), note(`Pad ${i}`, `Pad note ${i}.`));
+      await commitAll(root, 'seed phantom tests');
+      await performManagedSync(engine, SYNC_OPTS);
+
+      const carolStub = (await engine.getPage('carol', { sourceId: SOURCE }))!;
+      const danaStub = (await engine.getPage('dana', { sourceId: SOURCE }))!;
+      const erinStub = (await engine.getPage('erin', { sourceId: SOURCE }))!;
+      expect((await tryRedirectPhantom(engine, carolStub, SOURCE, root, false)).outcome).toBe('redirected');
+      expect((await tryRedirectPhantom(engine, danaStub, SOURCE, root, false)).outcome).toBe('redirected');
+      await settleManagedGitEffects(engine);
+      // Clean legacy phantom erin (Effect B): redirected before #13074 with moved fact derivation_inputs edge.
+      await gitAsync(root, 'rm', '-q', 'erin.md');
+      if ((await gitAsync(root, 'status', '--porcelain')).trim()) await commitAll(root, 'redirect phantoms');
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      try {
+        await engine.transaction(tx => recordRenameAlias(tx, SOURCE, 'erin', 'people/erin-example'));
+        await engine.softDeletePages(['erin'], { sourceId: SOURCE });
+        for (const stubId of [carolStub.id, danaStub.id]) {
+          await engine.executeRaw(`INSERT INTO raw_data (page_id, source, data) VALUES ($1, 'enrich:legacy', '{"keep":true}'::jsonb)`, [stubId]);
+          await engine.executeRaw(`INSERT INTO takes (page_id, row_num, claim, kind, holder, weight) VALUES ($1, 1, 'stranded legacy take', 'thesis', 'acme-example', 0.8)`, [stubId]);
+        }
+        const [erinFact] = await engine.executeRaw<{ id: number }>(
+          "INSERT INTO facts (source_id, entity_slug, source_markdown_slug, row_num, fact, kind, visibility, source) VALUES ($1, 'people/erin-example', 'people/erin-example', 1, 'Erin moved fact', 'fact', 'world', 'manual') RETURNING id",
+          [SOURCE],
+        );
+        await engine.executeRaw(
+          "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('facts', $1::text, 'pages', $2::text, $3)",
+          [erinFact!.id, erinStub.id, SOURCE],
+        );
+        for (const stubId of [carolStub.id, danaStub.id, erinStub.id]) {
+          await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [stubId]);
+          await engine.executeRaw("DELETE FROM op_checkpoints WHERE op = 'phantom-redirect-tombstone' AND fingerprint = $1", [String(stubId)]);
+        }
+      } finally {
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      }
+      await performManagedSync(engine, SYNC_OPTS);
+
+      // Local rename onto legacy phantom carol (Effect A1) and clean legacy phantom erin (Effect B).
+      await gitAsync(root, 'mv', 'notes/src-local.md', 'carol.md');
+      await gitAsync(root, 'mv', 'notes/src-fact.md', 'erin.md');
+      await commitAll(root, 'rename onto legacy phantoms local');
+      const localRes = await performManagedSync(engine, SYNC_OPTS);
+      expect(localRes).toMatchObject({ status: 'synced', renamed: 2 });
+
+      // Remote=true rename onto legacy phantom dana (Effect A2).
+      await gitAsync(root, 'mv', 'notes/src-remote.md', 'dana.md');
+      await commitAll(root, 'rename onto legacy phantom remote');
+      const clientId = `remote-phantom-${randomUUID()}`;
+      await engine.executeRaw(
+        `INSERT INTO oauth_clients(client_id, client_name, client_secret_hash, scope, source_id, allowed_operations) VALUES($1, 'example-remote', 'test-only', 'admin', $2, ARRAY['submit_job'])`,
+        [clientId, SOURCE],
+      );
+      const rCtx = { engine, remote: true, sourceId: SOURCE, auth: { clientId, principal: { kind: 'oauth_client', id: clientId }, scopes: ['admin'], sourceId: SOURCE, allowedOperations: ['submit_job'] } } as unknown as OperationContext;
+      const job = await prepareRemoteJob(rCtx, 'sync', { noPull: true });
+      await withSubmissionAuthority(job.authority, () => performManagedSync(engine, { ...(job.data as object), ...SYNC_OPTS }));
+
+      // Both vacated residue phantoms must carry durable markers keyed to aside (~purged-<id>) and be held by automatic purge.
+      const carolAside = `carol~purged-${carolStub.id}`;
+      const danaAside = `dana~purged-${danaStub.id}`;
+      const erinAside = `erin~purged-${erinStub.id}`;
+      expect(await isPhantomResidueTombstone(engine, carolStub.id)).toBe(true);
+      expect(await isPhantomResidueTombstone(engine, danaStub.id)).toBe(true);
+      const markerSlugs = await engine.executeRaw<{ fp: string; slug: string }>(
+        "SELECT fingerprint AS fp, completed_keys->0->>'slug' AS slug FROM op_checkpoints WHERE op = 'phantom-redirect-tombstone' AND fingerprint = ANY($1::text[])",
+        [[String(carolStub.id), String(danaStub.id)]],
+      );
+      expect(markerSlugs.sort((a, b) => a.slug.localeCompare(b.slug))).toEqual([
+        { fp: String(carolStub.id), slug: carolAside },
+        { fp: String(danaStub.id), slug: danaAside },
+      ]);
+
+      const autoPurge = await purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true });
+      expect(autoPurge.blocked).toEqual(expect.arrayContaining([
+        expect.objectContaining({ slug: carolAside, code: 'phantom_redirect_residue_unreviewed' }),
+        expect.objectContaining({ slug: danaAside, code: 'phantom_redirect_residue_unreviewed' }),
+      ]));
+      expect(autoPurge.slugs).not.toContain(carolAside);
+      expect(autoPurge.slugs).not.toContain(danaAside);
+      // Both carol and dana legacy residue records must survive automatic purge untouched.
+      for (const stubId of [carolStub.id, danaStub.id]) {
+        const [counts] = await engine.executeRaw<{ raw: number; takes: number }>(
+          'SELECT (SELECT count(*)::int FROM raw_data WHERE page_id = $1) AS raw, (SELECT count(*)::int FROM takes WHERE page_id = $1) AS takes',
+          [stubId],
+        );
+        expect(counts).toEqual({ raw: 1, takes: 1 });
+      }
+      // Effect B: clean legacy phantom erin purges cleanly AND people/erin-example keeps its moved fact alive.
+      expect(autoPurge.slugs).toContain(erinAside);
+      const [erinFactAfter] = await engine.executeRaw<{ row_num: number | null; expired: boolean }>(
+        "SELECT row_num, expired_at IS NOT NULL AS expired FROM facts WHERE source_id = $1 AND entity_slug = 'people/erin-example'",
+        [SOURCE],
+      );
+      expect(erinFactAfter).toEqual({ row_num: 1, expired: false });
+
+      // Follow-up guard: deleting and purging the NEW live page at 'carol' must NEVER clear carolAside's phantom marker.
+      const newCarolSnap = (await engine.readPageSnapshot('carol', { sourceId: SOURCE }))!;
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      try {
+        await engine.softDeletePages(['carol'], { sourceId: SOURCE });
+        await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1", [newCarolSnap.page.id]);
+      } finally {
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      }
+      const secondPurge = await purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true });
+      expect(secondPurge.slugs).toContain('carol');
+      expect(secondPurge.slugs).not.toContain(carolAside);
+      expect(await isPhantomResidueTombstone(engine, carolStub.id)).toBe(true);
     }, { setup: setupRepo, ...open() }), 240_000);
   });
 }

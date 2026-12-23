@@ -16,6 +16,7 @@ import type { OperationContext } from '../src/core/operations.ts';
 import { purgeDeletedPagesForCycle } from '../src/core/persistence/purge-deleted.ts';
 import { readUnreviewedSyncTombstones, syncDeleteHeld } from '../src/core/persistence/sync-delete-tombstones.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
+import { readDeletesWithheld } from '../src/core/persistence/sync-markers.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { unblockSync } from '../src/core/persistence/sync-status.ts';
 import { durableGitRepo, gitAsync } from './helpers/git-publication.ts';
@@ -500,4 +501,49 @@ for (const backend of testBackends()) describe(`${backend}: an undone rename bri
     expect(await b.pages()).toContain(`${newer} notes/new`);
     expect(await b.pages()).toContain(`[${old} notes/old]`);
   }), 240_000);
+
+  test('p17-ov1: dirty held undone renames never clear a prior mass-delete deletes_withheld baseline before missing origins settle', brain(
+    Object.fromEntries([
+      ...Array.from({ length: 13 }, (_, i) => [`notes/keep-${String(i + 1).padStart(2, '0')}.md`, note(`Keep ${i + 1}`, `Retained note body ${i + 1}.\n${LONG}`)]),
+      ...Array.from({ length: 16 }, (_, i) => [`notes/old-${String(i + 1).padStart(2, '0')}.md`, note(`Old ${i + 1}`, `Distinct original note ${i + 1}.\n${LONG}`)]),
+    ]),
+    async b => {
+      const oldBody = (i: number) => note(`Old ${i}`, `Distinct original note ${i}.\n${LONG}`);
+      const incarnation = (await b.engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'"))[0]!.incarnation;
+      // Delete the 16 old-* files in two waves of 8 (each well below 50%) so all 16 become sync-deleted tombstones.
+      for (const batch of [[1, 2, 3, 4, 5, 6, 7, 8], [9, 10, 11, 12, 13, 14, 15, 16]]) {
+        await b.git('rm', '-q', ...batch.map(i => `notes/old-${String(i).padStart(2, '0')}.md`));
+        await b.land();
+      }
+      // Create 16 alt-* files with the exact original bytes of old-01..16 (30 live pages total: peer + 13 keep + 16 alt).
+      for (let i = 1; i <= 16; i++) b.write(`notes/alt-${String(i).padStart(2, '0')}.md`, oldBody(i));
+      await b.land();
+      // Remove all 16 alt-* files and add 2 unrelated notes -> 16/30 (>50%) must trip and withhold all 16 alt-* pages.
+      await b.git('rm', '-q', ...Array.from({ length: 16 }, (_, i) => `notes/alt-${String(i + 1).padStart(2, '0')}.md`));
+      b.write('notes/extra-01.md', note('Extra 1', 'First unrelated newcomer.'));
+      b.write('notes/extra-02.md', note('Extra 2', 'Second unrelated newcomer.'));
+      const firstTrip = await b.land() as { deleted: number };
+      expect(firstTrip.deleted).toBe(0);
+      expect(await readDeletesWithheld(b.engine, 'default', incarnation)).not.toBeNull();
+      // Restore all 16 old-* files in Git, leave uncommitted dirty edits on them, and sync locally in committed mode.
+      for (let i = 1; i <= 16; i++) b.write(`notes/old-${String(i).padStart(2, '0')}.md`, oldBody(i));
+      await b.commit();
+      for (let i = 1; i <= 16; i++) b.write(`notes/old-${String(i).padStart(2, '0')}.md`, `${oldBody(i)}\nUncommitted dirty edit ${i}.\n`);
+      await b.sync();
+      const holdsAfterDirty = (await readGitSourceHolds(b.engine, { sourceIds: ['default'] }))[0]?.holds ?? [];
+      expect(holdsAfterDirty).toHaveLength(16);
+      expect(await readDeletesWithheld(b.engine, 'default', incarnation)).not.toBeNull();
+      // Run one more sync while the dirty undone holds stand: baseline must still not clear.
+      await b.sync();
+      expect(await readDeletesWithheld(b.engine, 'default', incarnation)).not.toBeNull();
+      // Withdraw the 16 old-* restorations from Git and disk; no alt-* file ever came back.
+      // Sync must still withhold all 16 alt-* pages against the preserved 16/30 baseline (not admit 16/32 = 50%).
+      await b.git('rm', '-qf', ...Array.from({ length: 16 }, (_, i) => `notes/old-${String(i + 1).padStart(2, '0')}.md`));
+      const finalSync = await b.land() as { deleted: number };
+      expect(finalSync.deleted).toBe(0);
+      expect(await readDeletesWithheld(b.engine, 'default', incarnation)).not.toBeNull();
+      const liveAlts = await b.engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE source_id='default' AND slug LIKE 'notes/alt-%' AND deleted_at IS NULL");
+      expect(liveAlts[0]!.n).toBe(16);
+    },
+  ), 240_000);
 });

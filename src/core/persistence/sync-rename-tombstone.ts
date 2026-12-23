@@ -7,6 +7,7 @@ import { isCodeFilePath, isImageFilePath } from '../sync.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { withTrustKeep } from './context.ts';
+import { lockedPhantomTombstoneHasResidue, recordPhantomRedirectTombstone, repointLegacyPhantomDerivationInputs } from '../engine-sql/phantom-residue.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from './sync-delete-tombstones.ts';
 
 const MISSING_ACCESS_FN_RE = /^function (?:[a-z_]+\.)?(?:gbrain_access_state_unreadable|gbrain_access_folder_rules)\([^)]*\) does not exist$/i;
@@ -215,6 +216,11 @@ export async function vacateTombstoneForRename(
     if (!preimage || preimage.page.id !== input.tombstoneId || preimage.page.deleted_at == null) throw input.onMissing();
     if (await hasExactPageAccessRestriction(tx, input.sourceId, input.slug, aside)) throw input.onAccessRestricted();
     await createPageVersion(tx, input.slug, input.sourceId, preimage);
+    let keepPhantomMarker = false;
+    if (!input.slug.includes('/')) {
+      await repointLegacyPhantomDerivationInputs(tx, input.tombstoneId);
+      keepPhantomMarker = await lockedPhantomTombstoneHasResidue(tx, input.tombstoneId, input.sourceId);
+    }
     const moved = await tx.executeRaw<{ id: number; prev_rules: string[] | null; next_rules: string[] | null }>(
       // origin-guard-ok: rekeys a soft-deleted tombstone only (deleted_at IS NOT NULL) and clears its origin
       `WITH prev AS (SELECT id, COALESCE(folder_rule_ids, ARRAY[]::text[]) AS prev_rules FROM pages WHERE id = $2 AND source_id = $3 AND deleted_at IS NOT NULL FOR UPDATE)
@@ -226,6 +232,7 @@ export async function vacateTombstoneForRename(
     const nextRules = new Set(moved[0]!.next_rules ?? []);
     if ((moved[0]!.prev_rules ?? []).some(rule => !nextRules.has(rule))) throw input.onAccessRestricted();
     if (await hasExactPageAccessRestriction(tx, input.sourceId, input.slug, aside)) throw input.onAccessRestricted();
+    if (keepPhantomMarker) await recordPhantomRedirectTombstone(tx, input.tombstoneId, input.sourceId, aside);
     await recordRenameAlias(tx, input.sourceId, input.slug, aside);
     await moveTombstoneOwnedStores(tx, input.sourceId, input.slug, aside, input.tombstoneId, preimage.page.source_path ?? null);
     return aside;

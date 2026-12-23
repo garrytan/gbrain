@@ -856,8 +856,7 @@ async function applyDeleteValve(
   const heldRenameOrigins = new Set([...level.heldRenames, ...level.heldUndoneRenames].map(held => syncOriginPath(held.rename.sourcePath)));
   const moving = (entry: ShadowPath) => {
     if (known.has(entry.path)) return false;
-    if (heldRenameOrigins.has(syncOriginPath(passEntryPaths(level, entry.path).sourcePath))) return true;
-    if (confirmedRenameOrigins.has(entry.path) || sameSlugRenameOrigins.has(entry.path)) { moves++; return true; }
+    if (confirmedRenameOrigins.has(entry.path) || sameSlugRenameOrigins.has(entry.path) || heldRenameOrigins.has(syncOriginPath(passEntryPaths(level, entry.path).sourcePath))) { moves++; return true; }
     const oid = entry.state.record?.blobOids.find(blob => (arriving.get(blob) ?? 0) > 0 && (tombstoneTwins.get(blob) ?? 0) === 0);
     if (oid === undefined) return false;
     arriving.set(oid, arriving.get(oid)! - 1);
@@ -902,7 +901,7 @@ async function applyDeleteValve(
   if (input.remote) return;
   // A file taken for a move may still not land on its page, so the record goes only once a round has no move left. A pass over
   // a narrower selection doesn't see every missing file, so it leaves the record to one that does.
-  if (record && (carried || moves > 0 || scoped)) { state.withheld = record; return; }
+  if (record && (carried || moves > 0 || scoped || state.undoneOrigins.size > 0 || heldRenameOrigins.size > 0)) { state.withheld = record; return; }
   state.withheld = null;
   if (!record) return;
   await engine.transaction(async tx => { await assertDrainLease(tx, level.sourceId); await clearDeletesWithheld(tx, level.sourceId, level.incarnation); });
