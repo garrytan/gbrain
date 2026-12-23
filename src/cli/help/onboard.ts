@@ -28,7 +28,7 @@ export const help: CliHelpSpec = {
     { name: '--hourly-usd', type: 'string', desc: 'With --propose: your hourly rate, so time saved also shows in dollars.' },
     { name: '--no-usd', type: 'boolean', desc: 'With --propose: show minutes only.' },
     { name: '--examples', type: 'boolean', desc: 'With --propose: name example pages for each job (owner terminal only).' },
-    { name: '--yes', type: 'boolean', desc: 'With --auto: your yes to the plan\'s estimate; the run may spend 1.5 times that estimate (at least $0.25). With --propose: never prompt; take the safe default (offer the import, do not run it).', consent: ['paid'] },
+    { name: '--yes', type: 'boolean', desc: 'With --auto: your yes to the plan and its estimate; no limit without --max-usd. With --propose: never prompt; take the safe default (offer the import, do not run it).', consent: ['paid'] },
   ],
   examples: [
     'gbrain onboard --json',

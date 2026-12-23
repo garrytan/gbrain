@@ -62,8 +62,7 @@ import {
   type OpCheckpointKey,
 } from '../core/op-checkpoint.ts';
 import { createProgress } from '../core/progress.ts';
-import { consentGateOrExit, engineConsentEnv, tokenmaxUncappedEnv } from '../core/consent-cli.ts';
-import { derivedCapUsd } from '../core/consent.ts';
+import { consentGateOrExit, engineConsentEnv } from '../core/consent-cli.ts';
 import { jobSpendAuthorization, spendSubmitSummary, type SpendAuthorization } from '../core/minions/spend-authorization.ts';
 import { getCliOptions, cliOptsToProgressOptions, maybeBackground } from '../core/cli-options.ts';
 import { loadConfig } from '../core/config.ts';
@@ -1116,12 +1115,9 @@ export async function runEnrich(engine: BrainEngine, args: string[]): Promise<vo
   const sourceIds = background && listed.length === 0 ? ['default'] : listed;
 
   // A4 consent before spending, and before queueing paid jobs. `--max-usd
-  // <usd>`, `--yes` (derived cap: the estimate x1.5), a per-run preapproval or
-  // spend.posture=tokenmax authorize it; `--max-usd off` is the explicit
-  // uncapped choice. tokenmax keeps its documented meaning here (D15A: the
-  // ceiling is removed, spend is still ledgered), so unattended tokenmax runs
-  // do not flip to a derived-cap stop. Without authorization: a TTY prompt,
-  // else exit 3 with the consent payload and nothing queued.
+  // <usd>`, `--yes`, a per-run preapproval or spend.posture=tokenmax authorize
+  // it; `--max-usd off` starts it without asking. Without authorization: a
+  // TTY prompt, else exit 3 with the consent payload and nothing queued.
   const explicitOff = parsed.maxCostUsd === Infinity;
   let maxCostUsd = parsed.maxCostUsd;
   const base = args.filter(a => a !== '--yes');
@@ -1136,14 +1132,14 @@ export async function runEnrich(engine: BrainEngine, args: string[]): Promise<vo
       command: 'enrich', effects: ['paid'], actor: 'agent',
       what: `Enrich up to ${limit} page(s) per source across ${sourceIds.length} source(s)${background ? ' as background jobs' : ''}`,
       why: 'Fills thin person and company pages with model-written summaries from the brain\'s own evidence.',
-      risk: `Spends about $${estUsd.toFixed(2)} with the chat model provider; pages gain model-written text (each write is attributed and can be reviewed).${background ? ' Without --max-usd, a model with no known price runs unmetered under the derived or default cap.' : ''}`,
+      risk: `Spends about $${estUsd.toFixed(2)} with the chat model provider; pages gain model-written text (each write is attributed and can be reviewed).`,
       user_message: `Enrich up to ${limit} thin page(s) per source across ${sourceIds.length} source(s) for about $${estUsd.toFixed(2)}?`,
-      argv: ['gbrain', 'enrich', ...base, ...(background && parsed.maxCostUsd === undefined ? ['--max-usd', derivedCapUsd(estUsd).toFixed(2)] : [])],
+      argv: ['gbrain', 'enrich', ...base],
       preview_argv: ['gbrain', 'enrich', ...base.filter(a => a !== '--json' && a !== '--background' && a !== '--follow'), '--dry-run'],
       est_usd: estUsd,
       args,
-    }, { json: parsed.json === true, env: engineConsentEnv(engine, await tokenmaxUncappedEnv(engine, parsed.maxCostUsd !== undefined)) });
-    if (maxCostUsd === undefined && auth.cap_usd !== null) maxCostUsd = auth.cap_usd;
+    }, { json: parsed.json === true, env: engineConsentEnv(engine) });
+    maxCostUsd ??= auth.cap_usd ?? Infinity;
     if (background) spend = jobSpendAuthorization(auth, { command: 'enrich', est_usd: estUsd, of: sourceIds.length, argv: ['gbrain', 'enrich', ...base] });
   }
 
@@ -1175,9 +1171,8 @@ export async function runEnrich(engine: BrainEngine, args: string[]): Promise<vo
     return;
   }
 
-  const uncapped = !parsed.dryRun && maxCostUsd === Infinity;
-  if (uncapped) {
-    console.error(`${explicitOff ? '--max-usd off' : 'spend.posture=tokenmax'}: running uncapped, spend ledgered. docs: docs/operations/spend-controls.md`);
+  if (!parsed.dryRun && explicitOff) {
+    console.error('--max-usd off: running uncapped, spend ledgered. docs: docs/operations/spend-controls.md');
   }
 
   const aggregate = emptyAgg();
@@ -1196,7 +1191,7 @@ export async function runEnrich(engine: BrainEngine, args: string[]): Promise<vo
         limit: parsed.limit,
         workers: parsed.workers,
         model: parsed.model,
-        // uncapped (off / tokenmax) → Infinity sentinel; runEnrichCore maps it
+        // no limit → Infinity sentinel; runEnrichCore maps it
         // to "no BudgetTracker ceiling".
         maxCostUsd,
         minContextChars: parsed.minContextChars,

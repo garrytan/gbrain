@@ -434,8 +434,7 @@ export async function runDreamRetriage(engine: BrainEngine | null, args: string[
       : `[retriage] ${missCount} file(s) to judge with ${triageModel} — no pricing entry for this model (cannot estimate; the ${UNPRICED_CONFIRM_FILES}-file confirmation gate applies)${auditSuffix}`;
     process.stderr.write(estimateLine + '\n');
     // A4: above the gate the spend needs consent (--yes, --max-usd, tokenmax or
-    // a preapproval); --json never implies it. Without a user cap the soft-stop
-    // runs at the derived cap. Below the gate small sweeps proceed as before.
+    // a preapproval); --json never implies it. Below the gate small sweeps proceed as before.
     if (gateTriggered) {
       const auth = await retriageConsent(engine, args, parsed.json, { missCount, triageModel, estimateUsd, auditSuffix });
       if (!auth) return;

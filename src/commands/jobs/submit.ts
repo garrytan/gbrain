@@ -281,8 +281,7 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
 const PAID_SUBMIT_NAMES = new Set(['enrich', 'subagent']);
 
 /**
- * The same consent gate the producing commands run: `--yes` (derived or
- * default cap), `--max-usd <usd>`, a preapproval or tokenmax authorize it,
+ * The same consent gate the producing commands run: `--yes`, `--max-usd <usd>`, a preapproval or tokenmax authorize it,
  * `--max-usd off` is the explicit uncapped choice; otherwise exit 3 with the
  * consent payload and nothing queued. Returns the record to store, or null.
  */
@@ -305,11 +304,11 @@ async function authorizePaidSubmit(engine: JobsCommandContext['engine'], name: s
       ? 'An enrich job writes model-generated summaries into thin pages and pays the chat model provider per page.'
       : 'A subagent job runs a model tool loop and pays the model provider for every turn.',
     risk: estUsd !== null
-      ? `Spends about $${estUsd.toFixed(2)} with the chat model provider once a worker runs it. Without --max-usd, a model with no known price runs unmetered under the derived or default cap.`
-      : 'Spends with the model provider once a worker runs it; with no estimate the default $5 cap applies unless --max-usd sets one. Without --max-usd, a model with no known price runs unmetered under the derived or default cap.',
+      ? `Spends about $${estUsd.toFixed(2)} with the chat model provider once a worker runs it.`
+      : 'Spends with the model provider once a worker runs it. The cost is unknown in advance; set a limit with --max-usd.',
     user_message: estUsd !== null
       ? `Queue an enrich job that spends about $${estUsd.toFixed(2)}?`
-      : `Queue a subagent job that spends up to $5 unless you set another cap?`,
+      : 'Queue a subagent job? Its cost is unknown in advance.',
     argv, preview_argv: [...argv, '--dry-run'], est_usd: estUsd, args,
   }, { json: hasFlag(args, '--json'), env: engineConsentEnv(engine) });
   return auth ? jobSpendAuthorization(auth, { command: `jobs submit ${name}`, of: 1, argv, ...(estUsd !== null ? { est_usd: estUsd } : {}) }) : null;

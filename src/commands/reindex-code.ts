@@ -35,7 +35,7 @@ import { projectionConflictLine } from '../core/agent-output.ts';
 import { refreshProjectionStatistics } from '../core/search/projection-statistics.ts';
 import { estimateTokens } from '../core/chunkers/code.ts';
 import { getEmbeddingModelName } from '../core/embedding.ts';
-import { consentGate, engineConsentEnv, tokenmaxUncappedEnv } from '../core/consent-cli.ts';
+import { consentGate, engineConsentEnv } from '../core/consent-cli.ts';
 import { embeddingsDisabled } from '../core/embedding-disabled.ts';
 import type { CapSource } from '../core/consent.ts';
 import { createProgress } from '../core/progress.ts';
@@ -478,12 +478,12 @@ export async function runReindexCodeCli(engine: BrainEngine, args: string[]): Pr
   if (dryRun) {
     const result = await runReindexCode(engine, { sourceId, dryRun: true, yes, json, force, noEmbed, maxCostUsd, workers, pricingOverrides });
     if (json) {
-      console.log(JSON.stringify({ ...result, route, cap: maxCostOff ? 'off' : previewCap(consentArgs, result.costUsd) }));
+      console.log(JSON.stringify({ ...result, route, cap: maxCostOff ? 'off' : previewCap(consentArgs) }));
     } else {
       console.log(
         `reindex-code preview: ${result.codePages} code page(s), ` +
           `~${result.totalTokens.toLocaleString()} tokens, ` +
-          `est. ${showCost(result.costUsd)} on ${route}, ${maxCostOff ? 'cap off' : previewCap(consentArgs, result.costUsd)}.`,
+          `est. ${showCost(result.costUsd)} on ${route}, ${maxCostOff ? 'cap off' : previewCap(consentArgs)}.`,
       );
       console.log('--dry-run: exit without reindexing.');
     }
@@ -497,7 +497,7 @@ export async function runReindexCodeCli(engine: BrainEngine, args: string[]): Pr
     const previewMsg =
       `reindex-code: ${preview.totalPages} code page(s), ` +
       `~${preview.totalTokens.toLocaleString()} tokens, ` +
-      `est. ${showCost(costUsd)} on ${route}, ${maxCostOff ? 'cap off' : previewCap(consentArgs, costUsd)}.`;
+      `est. ${showCost(costUsd)} on ${route}, ${maxCostOff ? 'cap off' : previewCap(consentArgs)}.`;
 
     if (preview.totalPages === 0) {
       if (json) {
@@ -517,9 +517,8 @@ export async function runReindexCodeCli(engine: BrainEngine, args: string[]): Pr
       }
     } else if (effectiveEmbeddingRatePerMTok(engine, getEmbeddingModel(), pricingOverrides) !== 0) {
       // A4: paid. --yes, --max-cost <usd>, spend.posture=tokenmax or a per-run
-      // preapproval authorizes it; without a user cap the run is capped at the
-      // estimate x1.5 (printed), except under tokenmax, which keeps its
-      // documented uncapped meaning here. Non-interactive otherwise: exit 3.
+      // preapproval authorizes it; without a user cap the run has no limit.
+      // Non-interactive otherwise: exit 3.
       const auth = await consentGate({
         command: 'reindex-code',
         effects: ['paid'],
@@ -532,12 +531,12 @@ export async function runReindexCodeCli(engine: BrainEngine, args: string[]): Pr
         preview_argv: ['gbrain', 'reindex-code', ...args.filter(a => a !== '--yes' && a !== '-y' && a !== '--json'), '--dry-run', '--json'],
         est_usd: costUsd,
         args: consentArgs,
-      }, { json, env: engineConsentEnv(engine, await tokenmaxUncappedEnv(engine, maxCostUsd !== undefined)) });
+      }, { json, env: engineConsentEnv(engine) });
       if (!auth) return;
       if (auth.via === 'tokenmax' && json) {
         console.log(JSON.stringify({ status: 'proceeding', gate: 'posture_tokenmax', codePages: preview.totalPages, totalTokens: preview.totalTokens, costUsd, model: getEmbeddingModelName() }));
       }
-      if (maxCostUsd === undefined && auth.cap_usd !== null && Number.isFinite(auth.cap_usd)) {
+      if (maxCostUsd === undefined && auth.cap_usd !== null) {
         maxCostUsd = auth.cap_usd;
         capSource = auth.cap_source ?? undefined;
       }

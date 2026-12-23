@@ -6,7 +6,7 @@
  * `--include-repairs` the approval binds the plan (`--yes --expect
  * <plan_hash>`, the same hash `--remediation-plan` prints); a stale
  * `--expect` refuses with `preview_changed`; `--yes` without `--max-usd`
- * runs under a derived cap, never uncapped.
+ * runs without a cap.
  *
  * Fails on the base: `--remediate --json` with no `--yes` ran the job steps
  * for non-TTY callers, and `--yes --include-repairs` applied repairs with no
@@ -107,13 +107,13 @@ test('--include-repairs binds the plan: --yes alone refuses, the fix and --remed
   }, { kinds: [...KINDS] });
 }, 120_000);
 
-test('--yes without --max-usd runs under a printed derived cap, never uncapped', async () => {
+test('--yes without --max-usd runs without a cap and says so', async () => {
   await waveBrain(async ({ engine }) => {
     const hash = await remediationPlanHash(engine, ['--remediate', '--include-repairs', '--no-embed']);
     const r = await run(engine, ['--remediate', '--yes', '--include-repairs', '--no-embed', '--expect', hash, '--json']);
-    expect(r.stderr).toMatch(/\[consent\] doctor --remediate: cost cap \$0\.25/);
+    expect(r.stderr).toMatch(/\[consent\] doctor --remediate: the estimate is \$0\.00, and no limit is set/);
     const body = JSON.parse(r.stdout.slice(r.stdout.indexOf('{')));
-    expect(body.budget).toMatchObject({ max_usd: 0.25 });
+    expect(body.budget).toMatchObject({ max_usd: null });
     expect(body.repairs_completed).toBe(3);
   }, { kinds: [...KINDS] });
 }, 120_000);

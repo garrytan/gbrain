@@ -19,7 +19,7 @@
 
 import type { BrainEngine } from '../core/engine.ts';
 import type { CliDispatchContext } from '../cli/command-table.ts';
-import { approvedRunCapUsd, computeRemediationPlan, runRemediation } from '../core/remediation/index.ts';
+import { computeRemediationPlan, runRemediation } from '../core/remediation/index.ts';
 import { runAllOnboardChecks } from '../core/onboard/checks.ts';
 import { buildOnboardReport, renderHuman } from '../core/onboard/render.ts';
 import { parseConsentFlags } from '../core/consent.ts';
@@ -160,8 +160,8 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
   }
 
   if (approvedByYes) {
-    maxUsd = approvedRunCapUsd(await computeRemediationPlan(engine, { targetScore, extraRemediations }));
-    process.stderr.write(`[onboard] --yes: running the plan. This process stops once it has spent $${maxUsd.toFixed(2)} (1.5 times the plan's estimate, at least $0.25); a step that a separate worker runs isn't counted. Set your own amount with --max-usd N.\n`);
+    const plan = await computeRemediationPlan(engine, { targetScore, extraRemediations });
+    process.stderr.write(`[onboard] --yes: running the plan, estimated at $${plan.est_total_usd_cost.toFixed(2)}. No limit is set. Set one with --max-usd N.\n`);
   }
 
   // --auto path: runs through the T2 library orchestrator. Hooks emit CLI

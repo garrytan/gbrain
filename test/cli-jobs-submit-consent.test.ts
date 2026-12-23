@@ -68,7 +68,7 @@ describe('jobs submit consent for paid job names', () => {
     expect(r.exitCode).toBe(0);
     const rows = await queued();
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.spend_authorization).toMatchObject({ kind: 'authorized', command: 'jobs submit enrich', cap_usd: 0.25, cap_source: 'derived', est_usd: 0.1, of: 1 });
+    expect(rows[0]!.spend_authorization).toMatchObject({ kind: 'authorized', command: 'jobs submit enrich', cap_usd: null, uncapped: true, est_usd: 0.1, of: 1 });
     expect(rows[0]!.data).not.toHaveProperty('spend_authorization');
   }, 120_000);
 });

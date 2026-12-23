@@ -7,9 +7,7 @@
  * the observational (probe-only) engine, before any migration or work runs:
  *
  * - `paid`: `--yes`, `--max-usd`, `spend.posture=tokenmax` or a per-run
- *   preapproval authorizes it. `--yes` without `--max-usd` runs under a
- *   derived cap (estimate × 1.5, floor $0.25; the default cap when there is
- *   no estimate), never uncapped.
+ *   preapproval authorizes it. `--yes` without `--max-usd` has no limit.
  * - `destructive` (repairs): `--yes --expect <plan_hash>`, where plan_hash
  *   binds the brain, the repair kinds and their pending counts, the job
  *   steps and the parameters. A changed plan re-asks (`preview_changed`).
@@ -137,7 +135,7 @@ export async function remediateConsent(engine: BrainEngine, args: readonly strin
     what: flags.resumeMode ? 'Resume brain remediation' : 'Run brain remediation',
     why: `doctor --remediate runs ${summary} to raise the brain's health score.`
       + (flags.includeRepairs ? ' Repair steps rewrite stored records (re-seal chunks, restamp metadata) on this brain.' : ''),
-    risk: (estUsd === null ? 'Paid steps have no price estimate, so the default cost cap applies. ' : `Spends up to the cost cap (estimate $${estUsd.toFixed(2)}). `)
+    risk: (estUsd === null ? 'Paid steps have no price estimate. ' : `Spends about $${estUsd.toFixed(2)}. `)
       + (flags.includeRepairs ? 'Repairs change stored records in place; there is no automatic undo, so take a backup first if one matters (gbrain backup). ' : '')
       + 'Job steps run model calls and may queue embeddings.',
     user_message: `Run the brain remediation now (${summary})?`

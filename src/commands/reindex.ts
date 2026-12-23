@@ -415,7 +415,7 @@ export async function runReindex(engine: BrainEngine, args: string[], runOpts: R
 
   if (opts.dryRun) {
     const plan = opts.noEmbed ? null : await estimateReindexSpend(engine, { type, target });
-    const quote = plan ? `${plan.model ?? 'embedding provider'}: ${plan.est_usd === null ? 'cost unknown' : formatUsdAmount(plan.est_usd)}, ${previewCap(args, plan.est_usd)}` : 'no embeddings';
+    const quote = plan ? `${plan.model ?? 'embedding provider'}: ${plan.est_usd === null ? 'cost unknown' : formatUsdAmount(plan.est_usd)}, ${previewCap(args)}` : 'no embeddings';
     if (opts.json) {
       process.stdout.write(JSON.stringify({ pending, pending_after: pending, would_reindex: target, quote, est_usd: plan ? plan.est_usd : 0, dry_run: true, chunker_version: MARKDOWN_CHUNKER_VERSION, type }) + '\n');
     } else {
