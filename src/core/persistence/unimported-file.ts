@@ -129,14 +129,30 @@ export async function fileIsOldRendering(engine: BrainEngine, pins: PagePins, te
   return hash === null || hash === pins.raw_file_hash;
 }
 
+/** Whether gbrain imported or wrote exactly these bytes of the page's file (see the module comment), so they hold no edit it never saw. */
+export async function knownFileBytes(engine: BrainEngine, pins: PagePins & Pick<ReconcileState['pins'], 'source_incarnation'>, raw: Buffer) {
+  const record = await readSyncImportProvenance(engine, pins.source_id, pins.source_incarnation, Number(pins.page_id));
+  const known = !!record && (record.raw_sha256 === pins.raw_file_hash || record.disk_sha256 === pins.raw_file_hash
+    || [record.blob_oid, record.disk_blob_oid].some(oid => oid && gitBlobOid(raw, oid.length === 64 ? 'sha256' : 'sha1') === oid))
+    || await gbrainWroteHeldBytes(engine, pins);
+  return { known, record };
+}
+
+/**
+ * Whether a forget or purge left exactly these bytes in the page's file. Like `fileIsLastWrite`, they can carry a person's
+ * frontmatter the database lacks, so compare the content too.
+ */
+export async function mirrorWroteBytes(engine: BrainEngine, pins: Pick<PagePins, 'source_id' | 'slug' | 'raw_file_hash'> & Pick<ReconcileState['pins'], 'source_incarnation'>): Promise<boolean> {
+  return (await engine.executeRaw<{ found: number }>(`SELECT 1 AS found FROM persistence_effects WHERE source_id=$1 AND source_incarnation=$2::uuid AND kind='withdrawal-mirror'
+    AND data#>>ARRAY['published_files',$3::text,'hash']=$4 LIMIT 1`, [pins.source_id, pins.source_incarnation, pins.slug, pins.raw_file_hash])).length > 0;
+}
+
 /** The canonical file of a reconcile state when its bytes are not ones gbrain imported or wrote; null when they are, or when the file is absent. */
 export async function unimportedFile(engine: BrainEngine, state: Pick<ReconcileState, 'root' | 'path' | 'raw' | 'pins'>): Promise<UnimportedFile | null> {
   const { pins } = state;
   if (pins.raw_file_hash === ABSENT_FILE_HASH) return null;
-  const record = await readSyncImportProvenance(engine, pins.source_id, pins.source_incarnation, Number(pins.page_id));
-  if (record && (record.raw_sha256 === pins.raw_file_hash || record.disk_sha256 === pins.raw_file_hash)) return null;
-  if (record && [record.blob_oid, record.disk_blob_oid].some(oid => oid && gitBlobOid(state.raw, oid.length === 64 ? 'sha256' : 'sha1') === oid)) return null;
-  if (await gbrainWroteHeldBytes(engine, pins)) return null;
+  const { known, record } = await knownFileBytes(engine, pins, state.raw);
+  if (known) return null;
   const path = pins.relative_path.split('\\').join('/');
   const head = await headBlob(state.root, state.path);
   const committed = head !== null && gitBlobOid(state.raw, head.length === 64 ? 'sha256' : 'sha1') === head;

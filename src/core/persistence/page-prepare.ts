@@ -61,7 +61,7 @@ import type { PreparedContentImport } from './prepared-import.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import { requestPrincipal, type SqlEngine, type WriteRequest } from './model.ts';
 import { isUnboundSourcePage } from './unbound-source.ts';
-import { fileIsOldRendering } from './unimported-file.ts';
+import { fileIsOldRendering, knownFileBytes, mirrorWroteBytes } from './unimported-file.ts';
 import { slugPathFile } from './unbound-pages.ts';
 import { isOriginTwinPage } from './origin-twins.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
@@ -297,11 +297,16 @@ export async function fileSnapshotDifference(engine: BrainEngine, slug: string, 
     const parsed = parseMarkdown(content, slug, { activePack });
     const keys = await compare(parsed, inferred);
     if (!keys.length) return keys;
-    // #13472: a purge took its rows out of the stored tables; the file still holds them until its rewrite. Its own rule finds
-    // them here, so a purged take, or a purged claim with a line break, is no edit of the file.
-    const compiled_truth = await dropPurgedFenceRows(engine, snapshot.page.source_id, parsed.compiled_truth, snapshot.page.slug);
-    const timeline = await dropPurgedFenceRows(engine, snapshot.page.source_id, parsed.timeline ?? '', snapshot.page.slug);
+    // #13472: a purge took its rows out of the stored tables, and the file holds them until its rewrite. The purge's own rule
+    // finds them here, also a take or a claim with a line break. It drops whole rows, so only bytes gbrain itself wrote or
+    // imported are read this way: a note someone added to such a row since is an edit like any other.
+    const { source_id, id } = snapshot.page;
+    const compiled_truth = await dropPurgedFenceRows(engine, source_id, parsed.compiled_truth, snapshot.page.slug);
+    const timeline = await dropPurgedFenceRows(engine, source_id, parsed.timeline ?? '', snapshot.page.slug);
     if (compiled_truth === parsed.compiled_truth && timeline === (parsed.timeline ?? '')) return keys;
+    const raw = Buffer.from(bytes);
+    const pins = { source_id, source_incarnation: snapshot.sourceIncarnation, slug: snapshot.page.slug, page_id: id, raw_file_hash: sha256(raw) };
+    if (!(await knownFileBytes(engine, pins, raw)).known && !await mirrorWroteBytes(engine, pins)) return keys;
     const purged = await compare({ ...parsed, compiled_truth, timeline }, inferred);
     return purged.length < keys.length ? purged : keys;
   };
@@ -448,7 +453,7 @@ export async function segmentedFileMatches(engine: BrainEngine, slug: string, by
       if (same(await rawFileBodyDigests(bytes, reading, file.regions, between), storedRaw)) return true;
     }
     const fileDigests = await overlaidFileBodyDigests(bytes, reading, file.regions, async text => {
-      const stripped = await dropPurgedFenceRows(engine, snapshot.page.source_id, stripMirroredRows(text, strippedRows), slug);
+      const stripped = stripMirroredRows(text, strippedRows);
       return ledgerApplies(ledger) ? (await overlayCanonicalBodies(engine.executeRaw.bind(engine), stripped, '',
         ledger.withdrawals, { sourceId: snapshot.page.source_id, marker: ledger.globalPurges, withdrawalMarker: ledger.globalWithdrawals })).compiled_truth : stripped;
     }, fence => fenceTooLargeError(slug, snapshot.page.source_id, fence), between);

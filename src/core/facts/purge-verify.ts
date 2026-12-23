@@ -393,11 +393,14 @@ async function sweptInventoryReports(engine: BrainEngine, reported: ReadonlySet<
   return reports;
 }
 
+/** Lowercased, with every spelling of a table cell's line break (`<br/>`, `<br />`) the way escapeFenceCell writes it. */
+const oneBreak = (text: string) => text.toLowerCase().replace(/<br\s*\/?>/g, '<br>');
+
 /** Commits in the page files' history that add or remove the claim's fence cell. The pattern never enters argv. */
 export async function gitResidualCommits(root: string, paths: readonly string[], claim: string, limits = { bytes: PURGE_PROBE_LIMITS.gitBytes, ms: PURGE_PROBE_LIMITS.gitMs }):
   Promise<StoreReport> {
   if (!paths.length || !existsSync(join(root, '.git'))) return { store: 'git_history', status: 'out_of_reach', reason: 'no_repository', detail: 'No brain repository is recorded for these pages.' };
-  const needles = [escapeFenceCell(claim).toLowerCase(), claim.toLowerCase()];
+  const needles = [oneBreak(escapeFenceCell(claim)), claim.toLowerCase()];
   return new Promise(resolve => {
     const child = spawn('git', ['-C', root, 'log', '--all', '--format=commit %H %cI', '-p', '--no-color', '--no-ext-diff', '--', ...literalPathspecs(paths)],
       { stdio: ['ignore', 'pipe', 'ignore'], env: gitChildEnv({ GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' }) });
@@ -408,7 +411,7 @@ export async function gitResidualCommits(root: string, paths: readonly string[],
       if (line.startsWith('commit ')) { const [, commit, at] = line.split(' '); current = { commit, committed_at: at }; return; }
       if (!current || commits.at(-1)?.commit === current.commit) return;
       if ((line.startsWith('+') || line.startsWith('-')) && !line.startsWith('+++') && !line.startsWith('---')) {
-        const lower = line.toLowerCase();
+        const lower = oneBreak(line);
         if (needles.some(n => lower.includes(n))) commits.push(current);
       }
     };
@@ -441,21 +444,23 @@ async function pageFilePaths(engine: BrainEngine, sourceId: string, pageIds: num
 
 /** The canonical files, their .tmp evidence and the failure log; the .tmp copy carrying the claim is deleted. */
 function onDiskReports({ files, paths }: { files: string[]; paths: string[] }, claim: string, dryRun: boolean): StoreReport[] {
-  // As prose, and as a table cell writes it (`<br>` for a line break, `\|` for a bar).
-  const needles = [claim.toLowerCase(), escapeFenceCell(claim).toLowerCase()];
-  const carrying = (path: string) => { try { const text = existsSync(path) ? readFileSync(path, 'utf8').toLowerCase() : ''; return needles.some(needle => text.includes(needle)); } catch { return false; } };
-  const stale = files.filter(carrying);
-  const tmp = files.map(f => `${f}.tmp`).filter(carrying);
+  const carrying = (path: string, holds: (text: string) => boolean) => { try { return existsSync(path) && holds(readFileSync(path, 'utf8')); } catch { return false; } };
+  const plain = (text: string) => text.toLowerCase().includes(claim.toLowerCase());
+  const plainOrCell = (text: string) => plain(text) || oneBreak(text).includes(oneBreak(escapeFenceCell(claim)));
+  const stale = files.filter(path => carrying(path, plainOrCell));
+  const tmp = files.map(f => `${f}.tmp`).filter(path => carrying(path, plain));
+  const tmpKept = files.filter(f => !tmp.includes(`${f}.tmp`) && carrying(`${f}.tmp`, plainOrCell));
   if (!dryRun) for (const path of tmp) { try { unlinkSync(path); } catch { /* reported below */ } }
   const tmpLeft = dryRun ? tmp : tmp.filter(existsSync);
-  const log = carrying(gbrainPath('facts.write_failures.jsonl'));
+  const log = carrying(gbrainPath('facts.write_failures.jsonl'), plain);
   return [
     { store: 'canonical_markdown', status: !files.length ? 'not_present' : stale.length ? (dryRun ? 'would_remove' : 'out_of_scope') : (dryRun ? 'not_present' : 'deleted'),
       ...(!files.length ? { detail: 'No page file is recorded for the affected pages (database-only source).' } : {}),
       ...(stale.length ? { remaining: stale.length, reason: dryRun ? undefined : 'pending_mirror_or_prose',
         items: stale.map(path => paths[files.indexOf(path)]!).slice(0, 20),
         detail: dryRun ? 'The mirror effect rewrites these files after commit.' : `These page files still carry the claim: ${stale.map(path => paths[files.indexOf(path)]!).slice(0, 20).join(', ')}. The mirror effect has not run yet, the file has an edit the page lacks, the source has no managed checkout, or the text is prose outside the fence.` } : {}) },
-    { store: 'fence_tmp_evidence', status: tmpLeft.length ? (dryRun ? 'would_remove' : 'incomplete') : tmp.length ? 'deleted' : 'not_present', ...(tmp.length ? { removed: dryRun ? 0 : tmp.length - tmpLeft.length } : {}) },
+    { store: 'fence_tmp_evidence', status: tmpLeft.length ? (dryRun ? 'would_remove' : 'incomplete') : tmpKept.length ? 'out_of_scope' : tmp.length ? 'deleted' : 'not_present', ...(tmp.length ? { removed: dryRun ? 0 : tmp.length - tmpLeft.length } : {}),
+      ...(tmpKept.length ? { remaining: tmpKept.length, detail: `These files carry the claim and stay, because they can hold other text too: ${tmpKept.map(path => `${paths[files.indexOf(path)]!}.tmp`).slice(0, 20).join(', ')}. Delete them by hand if you don't need them.` } : {}) },
     { store: 'facts_write_failures_log', status: log ? 'out_of_reach' : 'not_present', ...(log ? { detail: '~/.gbrain/facts.write_failures.jsonl mentions the claim; edit it by hand if needed.' } : {}) },
   ];
 }

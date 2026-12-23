@@ -5,8 +5,9 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { performSync } from '../src/commands/sync.ts';
 import { FACTS_FENCE_BEGIN as FB, FACTS_FENCE_END as FE } from '../src/core/facts-fence.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
@@ -39,8 +40,20 @@ const cases: Array<[name: string, claim: string, content: string]> = [
   ['the claim is also a take', 'Door code is 4417', page(`${takes('Door code is 4417')}\n\n${facts('Door code is 4417')}`)],
   ['the claim is a take below the timeline marker', 'Door code is 4417', page(`${facts('Door code is 4417')}\n\n<!-- timeline -->\n\n${takes('Door code is 4417')}`)],
   ['the claim has a line break', 'Door code<br>is 4417', page(facts('Door code<br>is 4417'))],
+  ['the claim has a line break written as <br/>', 'Door code<br/>is 4417', page(facts('Door code<br/>is 4417'))],
+  ['the claim has a line break written as <br />', 'Door code<br />is 4417', page(facts('Door code<br />is 4417'))],
   ['the claim has a bar', 'Door code \\| 4417', page(facts('Door code \\| 4417'))],
   ['the claim has a line break and is also a take', 'Door code<br>is 4417', page(`${takes('Door code<br>is 4417')}\n\n${facts('Door code<br>is 4417')}`)],
+];
+
+const BREAK = 'Door code<br>is 4417';
+/** What someone wrote into the file, in or beside the row the purge takes out: the page, and the edit of its file. */
+const edits: Array<[name: string, content: string, edit: (file: string) => string]> = [
+  ['a line below the tables', cases[0]![2], file => file.replace('A note below the tables.', 'A note below the tables.\nMy own line.')],
+  ['a cell added to the row of the purged take', cases[0]![2], file => file.replace(/^(\| 2 \| Door code is 4417 \| take .*)$/m, '$1 my own note |')],
+  ['the source of the purged row', page(facts(BREAK)), file => file.replace(/^(\| 2 \| .*)\| manual \|/m, '$1| my own note |')],
+  ['the context of the purged row', page(facts(BREAK)), file => file.replace(/^(\| 2 \| .*\| manual \|).*$/m, '$1 my own note |')],
+  ['a copy of the table in a code block', page(facts(BREAK)), file => `${file}\n\`\`\`markdown\n${facts(BREAK).replace(/\| manual \|  \|/g, '| manual | my own note |')}\n\`\`\`\n`],
 ];
 
 const op = ({ ctx }: ManagedBrain, name: string, params: object) =>
@@ -57,12 +70,15 @@ async function settle({ engine }: ManagedBrain): Promise<string[]> {
 
 const body = (file: string) => file.slice(file.indexOf('\n---\n') + 5).split('\n');
 
-async function purge(brain: ManagedBrain): Promise<void> {
-  const [fact] = await brain.engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE fact LIKE 'Door code%'");
+async function purge(brain: ManagedBrain, claim = 'Door code%'): Promise<Record<string, any>> {
+  const [fact] = await brain.engine.executeRaw<{ id: number }>('SELECT id FROM facts WHERE fact LIKE $1', [claim]);
   const dry = await op(brain, 'purge_fact', { id: Number(fact!.id), dry_run: true });
   expect(dry.stores.find((store: { store: string }) => store.store === 'canonical_markdown')).toMatchObject({ status: 'would_remove', remaining: 1 });
-  expect(await op(brain, 'purge_fact', { id: Number(fact!.id), confirm: dry.confirm_token, expected_revision: dry.expected_revision })).toMatchObject({ state: 'committed' });
+  const done = await op(brain, 'purge_fact', { id: Number(fact!.id), confirm: dry.confirm_token, expected_revision: dry.expected_revision });
+  expect(done).toMatchObject({ state: 'committed' });
+  return done;
 }
+const store = (receipt: Record<string, any>, name: string) => receipt.stores.find((entry: { store: string }) => entry.store === name);
 
 for (const backend of testBackends()) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
@@ -82,7 +98,8 @@ for (const backend of testBackends()) {
         const before = readFileSync(file, 'utf8');
         expect(before).toContain(claim);
 
-        await purge(brain);
+        const receipt = await purge(brain);
+        expect(receipt.residuals.find((entry: { store: string }) => entry.store === 'git_history')).toMatchObject({ remaining: 1 });
         expect(await settle(brain)).toEqual([]);
 
         // Every other line stays as it is; the take's number stays taken.
@@ -107,15 +124,47 @@ for (const backend of testBackends()) {
       expect([after.includes('4417'), after.includes('A new note.'), after.includes('Acme will grow')]).toEqual([false, true, true]);
     }, { databaseUrl, setup }), 120_000);
 
-    test('a line someone added to the file stays, and so does the file', () => managedBrain(async brain => {
+    for (const [name, content, edit] of edits) {
+      test(`what someone wrote into the file stays, and so does the file: ${name}`, () => managedBrain(async brain => {
+        const file = join(brain.root, `${slug}.md`);
+        await op(brain, 'put_page', { slug, content });
+        expect(await settle(brain)).toEqual([]);
+        const edited = edit(readFileSync(file, 'utf8'));
+        expect(edited.match(/my own/gi)?.length).toBeGreaterThan(0);
+        writeFileSync(file, edited);
+        await purge(brain);
+        expect(await settle(brain)).toEqual([]);
+        expect(readFileSync(file, 'utf8')).toBe(edited);
+      }, { databaseUrl, setup }), 120_000);
+    }
+
+    test('the file of a synced page loses the claim, and a second purge takes out the next one', () => managedBrain(async brain => {
       const file = join(brain.root, `${slug}.md`);
-      await op(brain, 'put_page', { slug, content: cases[0]![2] });
-      expect(await settle(brain)).toEqual([]);
-      const edited = readFileSync(file, 'utf8').replace('A note below the tables.', 'A note below the tables.\nMy own line.');
-      writeFileSync(file, edited);
+      const content = page(`${takes('Door code is 4417')}\n\n${facts('Door code is 4417').replace(FE, `| 3 | Gate code<br>is 9981 | fact | 1.0 | world | medium | 2026-01-03 |  | manual |  |\n${FE}`)}`);
+      mkdirSync(join(brain.root, 'people'), { recursive: true });
+      writeFileSync(file, content);
+      git(brain.root, 'add', `${slug}.md`); git(brain.root, 'commit', '-q', '-m', 'page');
+      await performSync(brain.engine, { repoPath: brain.root, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 });
+      await brain.engine.executeRaw("UPDATE persistence_host_bindings SET git_durability='enabled'");
       await purge(brain);
       expect(await settle(brain)).toEqual([]);
-      expect(readFileSync(file, 'utf8')).toBe(edited);
+      const first = readFileSync(file, 'utf8');
+      expect([first.includes('4417'), first.includes('9981'), first.includes('A note below the tables.')]).toEqual([false, true, true]);
+      await purge(brain, 'Gate code%');
+      expect(await settle(brain)).toEqual([]);
+      const second = readFileSync(file, 'utf8');
+      expect([second.includes('9981'), second.includes(RESERVED), second.includes('Acme will grow'), second.includes('A note below the tables.')]).toEqual([false, true, true, true]);
+    }, { databaseUrl, setup }), 120_000);
+
+    test('a .tmp file beside the page that holds the claim as a table cell stays, and the receipt names it', () => managedBrain(async brain => {
+      const tmp = join(brain.root, `${slug}.md.tmp`);
+      await op(brain, 'put_page', { slug, content: page(facts(BREAK)) });
+      expect(await settle(brain)).toEqual([]);
+      const draft = `My own draft.\n${facts(BREAK)}\n`;
+      writeFileSync(tmp, draft);
+      expect(store(await purge(brain), 'fence_tmp_evidence')).toMatchObject({ status: 'out_of_scope', remaining: 1 });
+      expect(await settle(brain)).toEqual([]);
+      expect(readFileSync(tmp, 'utf8')).toBe(draft);
     }, { databaseUrl, setup }), 120_000);
   });
 }
