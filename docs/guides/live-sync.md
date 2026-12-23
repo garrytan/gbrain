@@ -363,7 +363,9 @@ Sync only indexes "syncable" markdown files. These are excluded by design:
   (and `AGENTS.md`, `CLAUDE.md` at the source root), unless the file is a typed page (below)
 - Files whose Markdown extension has a capital letter (`plan.MD`, `guide.Mdx`). Sync
   of a Git source names them. Rename each to `.md` or `.mdx` and commit to import it.
-  Renaming `plan.md` to `plan.MD` keeps the page, with its old text, until you rename it back
+  Renaming `plan.md` to `plan.MD` or `other.MD` keeps the page, with its old text. Name the
+  file `.md` or `.mdx` again, under any name, and the page moves there. If you also rewrite most of
+  the text, commit the rename first: Git then still shows it as a rename
 
 A meta-named file below the source root whose frontmatter has a `type:` or
 `title:` (for example `projects/acme-example/index.md` starting with

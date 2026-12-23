@@ -665,6 +665,7 @@ src/core/skills/save-hooks.ts	spawn_import	1	W7: process boundary moves to the l
 src/core/skills/tree-fingerprint.ts	fs_import	1	W7: filesystem boundary moves to the local app (a skill folder's content identity reads the folder)
 src/core/uppercase-markdown.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/uppercase-markdown.ts	spawn_import	1	W7: process-wide effects move to src/cli
+src/core/uppercase-markdown.ts	module_collection	1	a memo of what Git history says, keyed by checkout and commit, so a managed pass does not walk the history again; it holds no brain data
 src/core/utils.ts	als_store	1	the one stored spelling a write on an existing page may keep (withStoredSlug): a scope per call, not a global; goes when persistence requests carry the key explicitly
 src/core/output/post-write.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/oversized-backfill.ts	load_config	2	W6: settings plane out of the core
