@@ -107,8 +107,8 @@ export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly Deri
          ${baseWhere}
          ORDER BY d.derived_table,d.derived_id LIMIT $2`,
       ownSource
-        ? [JSON.stringify(frontier.map(f => ({ input_table: f.table, input_id: f.id }))), limit - rows.length + 1, ownSource, ownSlugs, ownPageIds, includeUnfencedAbout]
-        : [JSON.stringify(frontier.map(f => ({ input_table: f.table, input_id: f.id }))), limit - rows.length + 1],
+        ? [JSON.stringify(frontier.map(f => ({ input_table: f.table, input_id: f.id }))), (limit - rows.length) + seen.size + 1, ownSource, ownSlugs, ownPageIds, includeUnfencedAbout]
+        : [JSON.stringify(frontier.map(f => ({ input_table: f.table, input_id: f.id }))), (limit - rows.length) + seen.size + 1],
     );
     frontier = [];
     for (const r of next) {
@@ -189,12 +189,15 @@ export async function hideDerivedRows(
       FROM unnest($2::text[],$7::bigint[]) AS d(id,row_id)
       ON CONFLICT (derived_table,derived_id) DO UPDATE SET source_id=EXCLUDED.source_id,
         reason=CASE
-          WHEN needs_rederive.reason LIKE 'explicit page purge%' AND EXCLUDED.reason LIKE 'retention purge%' THEN needs_rederive.reason
+          WHEN needs_rederive.reason LIKE 'explicit page purge%' THEN
+            CASE WHEN EXCLUDED.reason LIKE '%:scrubbed' AND needs_rederive.reason NOT LIKE '%:scrubbed'
+                 THEN needs_rederive.reason || ':scrubbed'
+                 ELSE needs_rederive.reason END
           WHEN EXCLUDED.reason<>'input_lowered' AND needs_rederive.reason LIKE '%:scrubbed' AND EXCLUDED.reason NOT LIKE '%:scrubbed' THEN EXCLUDED.reason || ':scrubbed'
           ELSE EXCLUDED.reason
         END,
         request_id=CASE
-          WHEN needs_rederive.reason LIKE 'explicit page purge%' AND EXCLUDED.reason LIKE 'retention purge%' THEN needs_rederive.request_id
+          WHEN needs_rederive.reason LIKE 'explicit page purge%' THEN needs_rederive.request_id
           ELSE EXCLUDED.request_id
         END,
         marked_at=CASE WHEN EXCLUDED.derived_id=ANY($6::text[]) THEN EXCLUDED.marked_at ELSE ${KEEP_HIDDEN_AT} END

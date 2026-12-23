@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { operationsByName } from '../src/core/operations.ts';
-import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
+import { derivedRowsFrom, hideDerivedRows, recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
+import { readRederiveHeldPages } from '../src/core/engine-sql/derived-purge-filter.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
@@ -331,15 +332,15 @@ for (const backend of testBackends()) {
         expect(notice.pages.map(p => p.slug)).toEqual(['people/alice-derived', 'wiki/personal/patterns/pat-unrelated']);
         for (const p of notice.pages) {
           expect(p.soft_deleted).toBe(true);
-          expect(p.delete_preview_command).toBe(`gbrain delete ${p.slug} --purge --dry-run`);
-          expect(p.delete_command).toBe(`gbrain delete ${p.slug} --purge --force`);
-          expect(p.restore_preview_command).toBe(`gbrain repair hidden-derived-pages --slug ${p.slug}`);
-          expect(p.restore_apply_command).toBe(`gbrain repair hidden-derived-pages --slug ${p.slug} --apply --expect <preview_hash>`);
+          expect(p.delete_preview_command).toBe(`gbrain delete ${p.slug} --purge --source-id ${p.source_id} --dry-run`);
+          expect(p.delete_command).toBe(`gbrain delete ${p.slug} --purge --source-id ${p.source_id} --force`);
+          expect(p.restore_preview_command).toBe(`gbrain repair hidden-derived-pages --source ${p.source_id} --slug ${p.slug}`);
+          expect(p.restore_apply_command).toBe(`gbrain repair hidden-derived-pages --source ${p.source_id} --slug ${p.slug} --apply --expect <preview_hash>`);
         }
         expect(receipt.residuals.some(r => r.store === 'hidden_derived_pages' && r.status === 'retained_inactive' && r.remaining === 2)).toBe(true);
         expect(receipt.stores.some(s => s.store === 'hidden_derived_pages' && s.status === 'retained_inactive' && s.remaining === 2)).toBe(true);
-        expect(receipt.next.some(n => n.includes('gbrain delete people/alice-derived --purge --dry-run'))).toBe(true);
-        expect(receipt.next.some(n => n.includes('gbrain repair hidden-derived-pages --slug wiki/personal/patterns/pat-unrelated'))).toBe(true);
+        expect(receipt.next.some(n => n.includes('gbrain delete people/alice-derived --purge --source-id default --dry-run'))).toBe(true);
+        expect(receipt.next.some(n => n.includes('gbrain repair hidden-derived-pages --source default --slug wiki/personal/patterns/pat-unrelated'))).toBe(true);
 
         // Age all hidden derived pages past 72h: restatement atom expires automatically, while both non-restatements stay held!
         await ageTombstone(engine, 'wiki/personal/patterns/pat-unrelated', 100);
@@ -361,7 +362,7 @@ for (const backend of testBackends()) {
           slug: 'people/alice-derived',
           purge: true,
         }) as Record<string, unknown>;
-        expect(dryDel).toMatchObject({ dry_run: true, action: 'purge_page', slug: 'people/alice-derived' });
+        expect(dryDel).toMatchObject({ dry_run: true, action: 'purge_page', slug: 'people/alice-derived', source_id: 'default' });
         const [aliceBefore] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pages WHERE id = $1`, [aliceId]);
         expect(aliceBefore!.n).toBe(1);
         await operationsByName.delete_page.handler(ctx, {
@@ -1510,6 +1511,130 @@ describe('#13501 legacy hold and repair fail-closed regression tests (pglite + p
         expect(preview.residuals?.restorable).toBe(1);
         expect(preview.residuals?.explicit_purge_held).toBe(1);
         expect(elapsedMs).toBeLessThan(5_000);
+      }, { databaseUrl });
+    }, 300_000);
+
+    test('Pass 8 regression: bounded derivation walk includes seen.size in SQL LIMIT so already-visited rows never hide an unvisited descendant with truncated=false', async () => {
+      await managedBrain(async ({ engine }) => {
+        // Build a graph where root 1 has 10 children (2..11), children cross-link to already-seen
+        // nodes 2..11 (creating 10 already-seen candidates at depth 2), and node 2 also feeds 9999.
+        // With limit=10: depth 1 fills rows.length=10, seen.size=11. At depth 2, limit-rows.length+1 = 1,
+        // which without +seen.size fetches ONLY already-seen row '2' and returns truncated=false, missing 9999!
+        // With limit=11: depth 1 fills rows.length=10, seen.size=11. At depth 2, limit-rows.length+1 = 2,
+        // which without +seen.size fetches only '10','11' (already seen) and misses '9999' with truncated=false!
+        const edges: Array<[string, string]> = [];
+        for (let i = 2; i <= 11; i++) edges.push([String(i), '1']);
+        for (let i = 2; i <= 11; i++) edges.push([String(i), '3']);
+        edges.push(['9999', '2']);
+        for (const [derivedId, inputId] of edges) {
+          await engine.executeRaw(
+            `INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id)
+             VALUES ('pages', $1, 'pages', $2, 'default') ON CONFLICT DO NOTHING`,
+            [derivedId, inputId],
+          );
+        }
+        const atCap = await derivedRowsFrom(engine, [{ table: 'pages', id: '1' }], { limit: 10 });
+        expect(atCap.truncated).toBe(true);
+        const withRoom = await derivedRowsFrom(engine, [{ table: 'pages', id: '1' }], { limit: 11 });
+        expect(withRoom.truncated).toBe(false);
+        expect(withRoom.rows.map(r => r.id)).toContain('9999');
+      }, { databaseUrl });
+    }, 300_000);
+
+    test('Pass 8 regression: explicit page purge hold survives later purge_fact and restore replay marks, while fact-only hides still expire at 72h', async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/source-a', 'Source A content.');
+        await put(ctx, 'people/held-mixed', 'Person derived from Source A and a fact.');
+        await put(ctx, 'people/fact-only', 'Person derived only from a purged fact.');
+        const srcAId = await pageIdOf(engine, 'notes/source-a');
+        const heldMixedId = await pageIdOf(engine, 'people/held-mixed');
+        const factOnlyId = await pageIdOf(engine, 'people/fact-only');
+        await recordDerivationInputs(engine, { table: 'pages', id: heldMixedId, sourceId: 'default' }, [{ table: 'pages', id: srcAId }]);
+
+        // 1. Explicitly purge Source A -> people/held-mixed is hidden & held.
+        const snap = await engine.readPageSnapshot('notes/source-a', { sourceId: 'default' });
+        await operationsByName.delete_page.handler(ctx, {
+          slug: 'notes/source-a',
+          expected_revision: snap!.revision,
+          purge: true,
+          request_id: randomUUID(),
+        });
+        await settleManagedGitEffects(engine);
+        expect(await readRederiveHeldPages(engine)).toContain(heldMixedId);
+
+        // 2. Later purge_fact and restore replay re-mark the same held page, and purge_fact hides fact-only page.
+        await disposePersistenceConsumer(engine);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        try {
+          await hideDerivedRows(engine, [{ table: 'pages', id: String(heldMixedId), depth: 1 }], {
+            sourceId: 'default', requestId: randomUUID(), reason: 'purge:deadbeef',
+          });
+          await hideDerivedRows(engine, [{ table: 'pages', id: String(heldMixedId), depth: 1 }], {
+            sourceId: 'default', requestId: randomUUID(), reason: 'restore replay',
+          });
+          await hideDerivedRows(engine, [{ table: 'pages', id: String(factOnlyId), depth: 1 }], {
+            sourceId: 'default', requestId: randomUUID(), reason: 'purge:cafebabe',
+          });
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        }
+
+        // Held page MUST stay held past 72h; fact-only page MUST expire automatically past 72h.
+        const heldNow = await readRederiveHeldPages(engine);
+        expect(heldNow).toContain(heldMixedId);
+        expect(heldNow).not.toContain(factOnlyId);
+
+        await ageTombstone(engine, 'people/held-mixed', 100);
+        await ageTombstone(engine, 'people/fact-only', 100);
+        const expired = await runAutomaticPurge(engine);
+        expect(expired).not.toContain('people/held-mixed');
+        expect(expired).toContain('people/fact-only');
+
+        // Single-slug preview/restore MUST still find the held page.
+        const scope = await resolveRepairScope(engine, 'default');
+        const preview = await runRepair(ctx, hiddenDerivedPagesRepair, scope, {
+          apply: false,
+          explicit: true,
+          slugs: ['people/held-mixed'],
+        });
+        expect(preview.residuals?.restorable).toBe(1);
+      }, { databaseUrl });
+    }, 300_000);
+
+    test('Pass 8 regression: already soft-deleted derived page is excluded from explicit purge held receipt notice', async () => {
+      await managedBrain(async ({ engine, ctx }) => {
+        await put(ctx, 'notes/source-pre', 'Source note before purge.');
+        await put(ctx, 'people/live-derived', 'Live derived person page.', { type: 'person' });
+        await put(ctx, 'people/already-deleted-derived', 'Already deleted derived person page.', { type: 'person' });
+        const srcId = await pageIdOf(engine, 'notes/source-pre');
+        const liveId = await pageIdOf(engine, 'people/live-derived');
+        const alreadyDelId = await pageIdOf(engine, 'people/already-deleted-derived');
+        await recordDerivationInputs(engine, { table: 'pages', id: liveId, sourceId: 'default' }, [{ table: 'pages', id: srcId }]);
+        await recordDerivationInputs(engine, { table: 'pages', id: alreadyDelId, sourceId: 'default' }, [{ table: 'pages', id: srcId }]);
+
+        // User soft-deletes people/already-deleted-derived earlier (24h ago).
+        await softDelete(engine, ctx, 'people/already-deleted-derived');
+        await ageTombstone(engine, 'people/already-deleted-derived', 24);
+
+        const snap = await engine.readPageSnapshot('notes/source-pre', { sourceId: 'default' });
+        const result = await operationsByName.delete_page.handler(ctx, {
+          slug: 'notes/source-pre',
+          expected_revision: snap!.revision,
+          purge: true,
+          request_id: randomUUID(),
+        }) as {
+          purge: {
+            hidden_derived_pages?: { count: number; pages: Array<{ slug: string }> };
+          };
+        };
+        await settleManagedGitEffects(engine);
+
+        // Only people/live-derived was hidden by this purge; already-deleted page must NOT be falsely described as held.
+        expect(result.purge.hidden_derived_pages?.count).toBe(1);
+        expect(result.purge.hidden_derived_pages?.pages.map(p => p.slug)).toEqual(['people/live-derived']);
+        const held = await readRederiveHeldPages(engine);
+        expect(held).toContain(liveId);
+        expect(held).not.toContain(alreadyDelId);
       }, { databaseUrl });
     }, 300_000);
 

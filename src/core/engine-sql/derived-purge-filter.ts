@@ -78,7 +78,7 @@ function shellArg(value: string): string {
 }
 
 function sourceFlag(sourceId: string, flag: '--source-id' | '--source'): string {
-  return sourceId === 'default' ? '' : ` ${flag} ${shellArg(sourceId)}`;
+  return ` ${flag} ${shellArg(sourceId)}`;
 }
 
 /**
@@ -100,9 +100,13 @@ export async function readHeldDerivedPages(
   }>(
     `SELECT p.id, p.source_id, p.slug, p.type, (p.deleted_at IS NOT NULL) AS soft_deleted
        FROM pages p
+       JOIN needs_rederive nr
+         ON nr.derived_table = 'pages'
+        AND nr.derived_id = p.id::text
       WHERE p.id = ANY($1::int[])
         AND p.type NOT IN ('atom', 'event')
         AND NOT (p.type = 'concept' AND COALESCE(p.frontmatter->>'synthesized_by', '') LIKE 'synthesize_concepts%')
+        AND (p.deleted_at IS NULL OR p.deleted_at = nr.marked_at)
       ORDER BY p.source_id ASC, p.slug ASC`,
     [unique],
   );

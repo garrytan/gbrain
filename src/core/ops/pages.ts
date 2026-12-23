@@ -458,7 +458,7 @@ const delete_page: Operation = {
         enforceClientSlugFence(ctx, p.slug, 'delete_page');
         enforceSubagentSlugFence(ctx, p.slug, 'delete_page');
       }
-      return { dry_run: true, action: p.purge === true ? 'purge_page' : 'delete_page', slug: p.slug };
+      return { dry_run: true, action: p.purge === true ? 'purge_page' : 'delete_page', slug: p.slug, source_id: sourceId };
     }
     if (typeof p.slug === 'string') await (await import('../household/placement.ts')).householdDeleteAdmission(ctx.engine, sourceId, normalizeSlug(p.slug), ctx.remote, callerIsOwner());
     return (await import('../repair/origin-carry.ts')).deletePageCarryingPrivate(ctx, p, sourceId);
