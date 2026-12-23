@@ -53,9 +53,9 @@ const URL_ENV_NAME_RE = /(?:^|_)(?:URL|DSN|URI|ENDPOINT)$/i;
 const SECRET_PATH_URL_ENV_RE = /(?:^|_)(?:WEBHOOK|SECRET|TOKEN|PRIVATE)(?:$|_)/i;
 
 /** GBrain's own tokens: relay v1, v2 and Level 1, server access, refresh and client secrets (including short/partial 16+ hex tokens), and Standard Webhooks secrets. */
-const GBRAIN_TOKEN_RE = /gbrain_(?:(?:rl|rs|l1|at|rt|cs|code)_[0-9a-f]{16,}|[0-9a-f]{64})/i;
+const ISSUED_TOKEN_RE = /gbrain_(?:(?:rl|rs|l1|at|rt|cs|code)_[0-9a-f]{16,}|[0-9a-f]{64})/i;
 /** An Ed25519 or X25519 private key in PKCS#8, the format GBrain gives out for relay grants, peers and devices: a fixed 16-byte header, then the 32 key bytes. */
-const GBRAIN_PRIVATE_KEY_RE = /MC4CAQAwBQYDK2V[uw]BCIEI[A-Za-z0-9+/]{43}/;
+const ISSUED_PRIVATE_KEY_RE = /MC4CAQAwBQYDK2V[uw]BCIEI[A-Za-z0-9+/]{43}/;
 const WEBHOOK_SECRET_RE = /whsec_[A-Za-z0-9+/=_-]{20,}/;
 
 /**
@@ -477,8 +477,8 @@ function sanitizeLeafString(
   for (const needle of needles) {
     if (text.includes(needle)) return null;
   }
-  if (GBRAIN_TOKEN_RE.test(text)) return null;
-  if (GBRAIN_PRIVATE_KEY_RE.test(text)) return null;
+  if (ISSUED_TOKEN_RE.test(text)) return null;
+  if (ISSUED_PRIVATE_KEY_RE.test(text)) return null;
   if (WEBHOOK_SECRET_RE.test(text)) return null;
   if (hasForbiddenPath(text, forbiddenDirs, normHome)) return null;
   if (blockLikelyKeys && looksLikeKey(text)) return null;
