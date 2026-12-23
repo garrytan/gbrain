@@ -305,6 +305,15 @@ page_types:
     extractable: true
     expert_routing: false
 
+  # imessage source kind: one private, owner-only page per chat per day.
+  - name: imessage
+    primitive: temporal
+    path_prefixes:
+      - imessage/
+    aliases: []
+    extractable: true
+    expert_routing: false
+
   # #2184 — conversation-shaped types carried over from gbrain-base.
   # The conversation-facts pipeline (ALLOWED_TYPES in
   # src/core/facts/conversation-types.ts) walks pages by these exact
@@ -377,7 +386,7 @@ page_types:
     path_prefixes:
       - life/diary/
     aliases: []
-    extractable: false
+    extractable: true
     expert_routing: false
 
   # Quotable facts page (GST-2731): one dated line per fact, with where it came

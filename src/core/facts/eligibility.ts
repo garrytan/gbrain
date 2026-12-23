@@ -25,7 +25,7 @@
  *     as a meeting's raw transcript, or a draft not yet verified. It stops
  *     future extraction only; facts already extracted from the page stay.
  *   - body length >= 80 chars (skip TODO-style snippets)
- *   - parsed.type ∈ {note, meeting, slack, email, calendar-event, source, writing}
+ *   - parsed.type ∈ {note, meeting, slack, email, calendar-event, diary, source, writing}
  *     OR slug.startsWith('meetings/' | 'personal/' | 'daily/')
  *     (the slug-prefix branch is a "rescue" — a meetings/2026-05-09-foo.md
  *      page that frontmatter-typed itself as 'note' should still get facts
@@ -82,7 +82,7 @@ const RESCUE_SLUG_PREFIXES = ['meetings/', 'personal/', 'daily/'] as const;
 // call sites (operations.ts + import-file.ts + others).
 const ELIGIBLE_TYPES: PageType[] = [
   // gbrain-base (legacy) types
-  'note', 'meeting', 'slack', 'email', 'calendar-event', 'source', 'writing',
+  'note', 'meeting', 'slack', 'email', 'calendar-event', 'diary', 'source', 'writing',
   // gbrain-base-v2 canonical types declared extractable in the pack
   // (concept and atom deliberately omitted — see above)
   'media', 'tweet', 'analysis',

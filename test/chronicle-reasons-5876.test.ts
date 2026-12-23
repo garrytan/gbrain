@@ -54,7 +54,7 @@ describe('chronicle_backstop receipt', () => {
   });
 
   test('pages that are not chronicle-shaped get no field', () => {
-    for (const reason of ['kind:note', 'kind:person', 'diary_excluded', 'event_self', 'subagent_scratch']) {
+    for (const reason of ['kind:note', 'kind:person', 'event_self', 'subagent_scratch']) {
       expect(chronicleBackstopReceipt({ state: 'skipped', reason }, ctx)).toBeUndefined();
     }
   });

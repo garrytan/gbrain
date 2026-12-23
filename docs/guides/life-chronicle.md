@@ -26,10 +26,12 @@ opt out.
 
 A page is extracted automatically when all of these hold:
 
-- Its type is `meeting`, `conversation` or `calendar-event`, or its slug starts
-  with `meetings/`, `conversations/`, `cal/` or `calendar/`.
-- Its body has at least 80 characters. Dream-generated pages, diary pages
-  (`life/diary/`) and event pages themselves are never extracted.
+- Its type is `meeting`, `conversation`, `calendar-event` or `diary`, or its
+  slug starts with `meetings/`, `conversations/`, `cal/`, `calendar/` or
+  `life/diary/`.
+- Its body has at least 80 characters. Dream-generated pages and event pages
+  themselves are never extracted. An event keeps its page's visibility, and
+  remote callers never see timeline rows that come from a diary page.
 - It was written or changed while automatic extraction was active on the brain
   (v0.60.45.0 or later). History is never swept automatically.
 - Its own date (frontmatter `date`, `start` or an authored effective date) is

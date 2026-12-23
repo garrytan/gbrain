@@ -205,15 +205,13 @@ page_types:
     extractable: true
     expert_routing: false
 
-  # imessage source kind: one private, owner-only page per chat per day. Not
-  # extractable: atom extraction never sends other people's messages to a
-  # model on its own (facts follow the connector's own extraction setting).
+  # imessage source kind: one private, owner-only page per chat per day.
   - name: imessage
     primitive: temporal
     path_prefixes:
       - imessage/
     aliases: []
-    extractable: false
+    extractable: true
     expert_routing: false
 
   - name: calendar-event
@@ -276,8 +274,7 @@ page_types:
   # v0.42.x — Life Chronicle (#2390). `event` = timeline atom
   # (when·where·who·what) backlinking to a depth page; `diary` = timestamped
   # first-person interiority. Both `temporal` (events through time, not entity
-  # surfaces). `extractable: false`: events are already the atomic form, and
-  # diary interiority is NEVER mined into the facts table (privacy/consent).
+  # surfaces). An `event` is `extractable: false`: it is already the atomic form.
   - name: event
     primitive: temporal
     path_prefixes:
@@ -291,7 +288,7 @@ page_types:
     path_prefixes:
       - life/diary/
     aliases: []
-    extractable: false
+    extractable: true
     expert_routing: false
 
   # Types with no path prefix (set explicitly via frontmatter).

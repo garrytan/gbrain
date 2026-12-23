@@ -73,7 +73,7 @@ async function discover(engine: BrainEngine, sourceId: string, ctx: {
     `SELECT p.id, p.slug, p.type, coalesce(p.compiled_truth, p.truth_lead) AS compiled_truth, p.body_storage, p.body_bytes, p.frontmatter, p.effective_date, p.effective_date_source, p.content_hash, p.updated_at
        FROM pages p
       WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.content_hash IS NOT NULL AND p.updated_at >= $2::timestamptz
-        AND p.type <> 'event' AND p.slug NOT LIKE 'life/%'
+        AND p.type <> 'event' AND (p.slug NOT LIKE 'life/%' OR p.slug LIKE 'life/diary/%')
         AND ((NOT ${retiredPageSql('p')} AND (p.type = ANY($3::text[]) OR p.slug LIKE ANY($4::text[])))
           OR EXISTS (SELECT 1 FROM chronicle_page_state e
             WHERE e.page_id=p.id AND e.state='extracted' AND cardinality(e.event_hashes) > 0))

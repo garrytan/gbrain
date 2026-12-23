@@ -42,11 +42,11 @@ describe('chronicle_backfill op', () => {
   test('dry-run counts eligible meetings without queuing; a live run without --yes queues nothing and asks', async () => {
     await engine.putPage('meetings/m1', { type: 'meeting', title: 'm1', compiled_truth: LONG });
     await engine.putPage('meetings/m2', { type: 'meeting', title: 'm2', compiled_truth: LONG });
-    await engine.putPage('life/diary/d1', { type: 'diary', title: 'd1', compiled_truth: LONG }); // excluded
+    await engine.putPage('life/diary/d1', { type: 'diary', title: 'd1', compiled_truth: LONG });
     const dry = await run({ dry_run: true });
-    expect(dry).toMatchObject({ eligible: 2, queued: 2, dry_run: true, ask_user: true, next_command: 'gbrain chronicle-backfill --limit 1000 --yes' });
+    expect(dry).toMatchObject({ eligible: 3, queued: 3, dry_run: true, ask_user: true, next_command: 'gbrain chronicle-backfill --limit 1000 --yes' });
     const unconsented = await run({});
-    expect(unconsented).toMatchObject({ queued: 2, dry_run: true, ask_user: true });
+    expect(unconsented).toMatchObject({ queued: 3, dry_run: true, ask_user: true });
     expect(unconsented.message).toContain('needs --yes; nothing was queued');
     expect(await queued()).toEqual([]);
   });

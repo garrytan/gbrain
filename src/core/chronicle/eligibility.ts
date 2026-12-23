@@ -1,8 +1,8 @@
 // v0.42.x — Life Chronicle (#2390) chronicle-extract eligibility.
 // Mirrors src/core/facts/eligibility.ts. A page is chronicle-eligible (auto-
-// emits timeline events) when it is conversation-shape, NOT dream-generated,
-// and NOT a diary/event page. Diary interiority is NEVER mined into events
-// (privacy/consent — plan D5.4); event pages are already the output (anti-loop).
+// emits timeline events) when it is conversation-shape or a diary entry, NOT
+// dream-generated, and NOT an event page (already the output: anti-loop). An
+// event carries its page's visibility, and remote reads redact diary rows.
 //
 // #5876: the one eligibility function. The write decision, the `chronicle`
 // phase and `chronicle-backfill` all call it; time rules (recency, invite
@@ -16,10 +16,10 @@ export type ChronicleEligibility =
   /** Transient: the same content becomes eligible at `until` without an edit. */
   | { ok: false; reason: 'not_yet_happened' | 'settling'; wait: true; until: Date };
 
-const ELIGIBLE_TYPES: PageType[] = ['meeting', 'conversation', 'calendar-event'];
+const ELIGIBLE_TYPES: PageType[] = ['meeting', 'conversation', 'calendar-event', 'diary'];
 // Directory rescue: a meetings/… page that frontmatter-typed itself 'note' is
-// still conversation-shape. life/diary excluded explicitly below.
-export const RESCUE_SLUG_PREFIXES = ['meetings/', 'conversations/', 'cal/', 'calendar/'] as const;
+// still conversation-shape.
+export const RESCUE_SLUG_PREFIXES = ['meetings/', 'conversations/', 'cal/', 'calendar/', 'life/diary/'] as const;
 export const CHRONICLE_TYPES: readonly PageType[] = ELIGIBLE_TYPES;
 const MIN_BODY_CHARS = 80;
 /** Effective-date sources that are not authored: an undated import's stable anchor. */
@@ -47,9 +47,9 @@ export interface ChronicleTimePolicy {
   settleSeconds?: number | null;
 }
 
-/** A meeting, conversation or calendar page by type or directory; the only pages a receipt or ledger row mentions. */
+/** A meeting, conversation, calendar or diary page by type or directory; the only pages a receipt or ledger row mentions. */
 export function isChronicleShaped(type: string, slug: string): boolean {
-  if (type === 'diary' || slug.startsWith('life/diary/') || type === 'event' || slug.startsWith('life/events/')
+  if (type === 'event' || slug.startsWith('life/events/')
     || slug.startsWith('wiki/agents/')) return false;
   return (ELIGIBLE_TYPES as string[]).includes(type) || RESCUE_SLUG_PREFIXES.some((p) => slug.startsWith(p));
 }
@@ -82,8 +82,7 @@ export function isChronicleEligible(input: ChronicleEligibilityInput, policy?: C
   const { type, slug } = input;
   if (input.dreamGenerated === true) return { ok: false, reason: 'dream_generated' };
   if (isRetiredPageFrontmatter(input.frontmatter)) return { ok: false, reason: 'retired_page' };
-  // Diary: never extract events from private interiority. Event: anti-loop.
-  if (type === 'diary' || slug.startsWith('life/diary/')) return { ok: false, reason: 'diary_excluded' };
+  // Event: anti-loop.
   if (type === 'event' || slug.startsWith('life/events/')) return { ok: false, reason: 'event_self' };
   if (slug.startsWith('wiki/agents/')) return { ok: false, reason: 'subagent_scratch' };
   const bodyOk = (input.body?.length ?? MIN_BODY_CHARS) >= MIN_BODY_CHARS;

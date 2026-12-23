@@ -34,8 +34,9 @@ describe('isChronicleEligible', () => {
   test('meetings/ slug rescues a note-typed page', () => {
     expect(isChronicleEligible({ type: 'note', slug: 'meetings/x', body }).ok).toBe(true);
   });
-  test('diary is excluded (privacy)', () => {
-    expect(isChronicleEligible({ type: 'diary', slug: 'life/diary/x', body })).toEqual({ ok: false, reason: 'diary_excluded' });
+  test('a diary entry is eligible, by type or by folder', () => {
+    expect(isChronicleEligible({ type: 'diary', slug: 'life/diary/x', body }).ok).toBe(true);
+    expect(isChronicleEligible({ type: 'note', slug: 'life/diary/x', body }).ok).toBe(true);
   });
   test('event is excluded (anti-loop)', () => {
     expect(isChronicleEligible({ type: 'event', slug: 'life/events/x', body })).toEqual({ ok: false, reason: 'event_self' });

@@ -60,9 +60,8 @@ export const ALL_PAGE_TYPES: readonly string[] = [
   'extract_receipt',
   // v0.42.x — Life Chronicle (#2390). `event` = timeline atom
   // (when·where·who·what), lives under life/events/; `diary` = first-person
-  // interiority, lives under life/diary/. Both temporal-primitive,
-  // extractable:false (events are one-line atoms; diary is private interiority
-  // never mined into the facts table). Pack entries in gbrain-base.yaml.
+  // interiority, lives under life/diary/. Both temporal-primitive; `event` is
+  // extractable:false (a one-line atom already). Pack entries in gbrain-base.yaml.
   'event', 'diary',
   'question', // C4 pinned-question page (question + owner notes; owner-private, never evidence; src/core/questions/pages.ts)
   'facts', // GST-2731 quotable facts page (me/facts, company/facts): one dated line per fact; doctor facts_undated_lines

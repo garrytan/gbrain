@@ -87,7 +87,7 @@ export const CHRONICLE_EXECUTOR_SQL = {
   discoveryPages: `SELECT p.id, p.slug, p.type, coalesce(p.compiled_truth, p.truth_lead) AS compiled_truth, p.body_storage, p.body_bytes, p.frontmatter, p.effective_date, p.effective_date_source, p.content_hash, p.updated_at
        FROM pages p
       WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.content_hash IS NOT NULL AND p.updated_at >= $2::timestamptz
-        AND p.type <> 'event' AND p.slug NOT LIKE 'life/%'
+        AND p.type <> 'event' AND (p.slug NOT LIKE 'life/%' OR p.slug LIKE 'life/diary/%')
         AND ((NOT (lower(COALESCE(p.frontmatter->>'canonical', '')) IN ('false', 'no')
     OR btrim(COALESCE(p.frontmatter->>'superseded_by', '')) <> ''
     OR btrim(COALESCE(p.frontmatter->>'merged_into', '')) <> ''
