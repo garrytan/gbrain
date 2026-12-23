@@ -499,6 +499,41 @@ async function validateCaptureContent(ctx: OperationContext, content: unknown, e
   return explicitType ?? 'note';
 }
 
+function stripUnattestedRelationSemantics(ctx: OperationContext, rawParams: Record<string, unknown>): Record<string, unknown> {
+  if (ctx.attestedOp === 'memory_propose') return rawParams;
+  const { relation_semantics: _sem, ...rest } = rawParams;
+  return rest;
+}
+
+/** #13059: stamp the active temporal semantics onto dated add_link intents after replay check so a cold worker falling back to a different pack refuses instead of reinterpreting event rows as state or vice versa. */
+async function stampAddLinkRelationSemantics(
+  ctx: OperationContext,
+  sourceId: string,
+  slug: string,
+  p: Record<string, unknown>,
+  intent: Record<string, unknown>,
+): Promise<void> {
+  if (!((typeof intent.valid_from === 'string' && intent.valid_from) || (typeof intent.valid_until === 'string' && intent.valid_until))) return;
+  if (ctx.attestedOp === 'memory_propose' && (p.relation_semantics === 'state' || p.relation_semantics === 'event')) {
+    intent.relation_semantics = p.relation_semantics;
+    return;
+  }
+  const { RelationSemanticsPackError, requireRelationSemantics, resolveRelationSemantics } = await import('../link-semantics-pack.ts');
+  let required: Awaited<ReturnType<typeof requireRelationSemantics>>;
+  try {
+    required = await requireRelationSemantics(ctx.engine, { config: ctx.config, sourceId });
+  } catch (error) {
+    if (!(error instanceof RelationSemanticsPackError)) throw error;
+    const fix = 'Run `gbrain schema active --json` on the brain host to inspect the active schema pack, restore or fix the pack, then submit add_link again.';
+    console.error(`[manual-links] source=${sourceId} slug=${slug} schema_pack_unavailable: ${error.message}`);
+    throw new OperationError('unavailable',
+      `Could not load the active schema pack to determine temporal semantics for ${typeof intent.link_type === 'string' && intent.link_type ? intent.link_type : 'untyped'}. Nothing was changed. ${fix}`,
+      fix);
+  }
+  const resolved = resolveRelationSemantics(typeof intent.link_type === 'string' ? intent.link_type : '', required.semantics);
+  if (resolved === 'state' || resolved === 'event') intent.relation_semantics = resolved;
+}
+
 /**
  * Every check a page mutation passes before it is journaled, without admitting
  * it: either the authorized prior request with this request_id (a replay), or
@@ -568,7 +603,7 @@ export async function preparePageAdmission(ctx: OperationContext,
       'Drop defer_embedding and submit the page without it; deferred embedding is reserved for local CLI imports.');
   }
   const { page_batch: _forged, timeline_section: _section, [GUEST_NOTE_INTENT_KEY]: _guestNote, ...rawParams } = screened.params;
-  const params = ctx.attestedOp === 'memory_propose' ? rawParams : (({ relation_semantics: _sem, ...rest }) => rest)(rawParams);
+  const params = stripUnattestedRelationSemantics(ctx, rawParams);
   const p: Record<string, unknown> = { ...params, ...parseMutationPrecondition(params) };
   if (p.content_origin !== undefined) contentOriginTier(p.content_origin);
   if (p.refuse_lowering !== undefined && typeof p.refuse_lowering !== 'boolean') {
@@ -637,29 +672,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     intent.timeline_section = isTimelineSection(input.timelineSection) ? input.timelineSection : timelineSectionOf(p.content, slug);
   }
   if (input.operation === 'put_page') await normalizeSubagentPageInput(ctx, intent);
-  // #13059: stamp the active temporal semantics onto dated add_link intents after replay check so a cold worker
-  // falling back to a different pack (e.g. a missing home-only pack overriding a built-in verb) refuses instead of
-  // reinterpreting event rows as state or vice versa.
-  if (input.operation === 'add_link' && ((typeof intent.valid_from === 'string' && intent.valid_from) || (typeof intent.valid_until === 'string' && intent.valid_until))) {
-    if (ctx.attestedOp === 'memory_propose' && (p.relation_semantics === 'state' || p.relation_semantics === 'event')) {
-      intent.relation_semantics = p.relation_semantics;
-    } else {
-      const { RelationSemanticsPackError, requireRelationSemantics, resolveRelationSemantics } = await import('../link-semantics-pack.ts');
-      let required: Awaited<ReturnType<typeof requireRelationSemantics>>;
-      try {
-        required = await requireRelationSemantics(ctx.engine, { config: ctx.config, sourceId });
-      } catch (error) {
-        if (!(error instanceof RelationSemanticsPackError)) throw error;
-        const fix = 'Run `gbrain schema active --json` on the brain host to inspect the active schema pack, restore or fix the pack, then submit add_link again.';
-        console.error(`[manual-links] source=${sourceId} slug=${slug} schema_pack_unavailable: ${error.message}`);
-        throw new OperationError('unavailable',
-          `Could not load the active schema pack to determine temporal semantics for ${typeof intent.link_type === 'string' && intent.link_type ? intent.link_type : 'untyped'}. Nothing was changed. ${fix}`,
-          fix);
-      }
-      const resolved = resolveRelationSemantics(typeof intent.link_type === 'string' ? intent.link_type : '', required.semantics);
-      if (resolved === 'state' || resolved === 'event') intent.relation_semantics = resolved;
-    }
-  }
+  if (input.operation === 'add_link') await stampAddLinkRelationSemantics(ctx, sourceId, slug, p, intent);
   const typeWarning = input.operation === 'put_page' && input.managedFileImport !== true
     ? await undeclaredPageTypeWarning(ctx, { ...intent, slug }, sourceId) : null;
   if (input.operation === 'capture') {

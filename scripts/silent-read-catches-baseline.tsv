@@ -1154,8 +1154,6 @@ src/core/link-extraction.ts#makeResolver>resolve	catch_empty	1
 src/core/link-reconciliation.ts#reconcileSourceLinks	capability_refusal_swallowed	1
 src/core/link-reconciliation.ts#resolveLinkFallbackDefault	catch_empty	1
 src/core/link-relationship-notes.ts#appendRelationshipNotes	promise_catch_empty	1
-src/core/link-semantics-pack.ts#primeRelationSemantics	catch_empty	1
-src/core/link-semantics-pack.ts#primeRelationSemantics	promise_catch_empty	1
 src/core/link-single-value.ts#declaredSingleValueTypes	catch_empty	1
 src/core/maintenance/idle.ts#runIdleUpkeep	catch_empty	1
 src/core/maintenance/run.ts#autopilotOwnsUpkeep	promise_catch_empty	1
