@@ -188,17 +188,26 @@ describe('a brain on disk', () => {
     expect(existsSync(join(dir, 'gbrain-synced'))).toBe(false);
 
     writeFileSync(join(dir, 'locked'), 'x', { mode: 0o000 });
-    if (process.getuid!() !== 0) for (let i = 0; i < 2; i++) expect(await openAndClose()).toContain(version);
+    if (process.getuid!() === 0) return;
+    expect(await openAndClose()).toContain(version);
+    expect(await openAndClose()).not.toContain(version);
+    fs.rmSync(join(dir, 'gbrain-synced'));
+    const control = join(dir, 'global', 'pg_filenode.map');
+    fs.chmodSync(control, 0o000);
+    try { await expect(open(dir)).rejects.toMatchObject({ code: 'storage_error' }); } finally { fs.chmodSync(control, 0o600); }
+    expect(await openAndClose()).toContain(version);
   }, 60_000);
 
   test('leaves a file named like the marker alone when gbrain did not write it', async () => {
     const dir = newDir();
     await (await open(dir)).disconnect();
     const marker = join(dir, 'gbrain-synced');
-    expect(fs.readFileSync(marker, 'utf8')).toMatch(/^\d+:\d+:\d+$/);
-    writeFileSync(marker, 'my notes');
-    await (await open(dir)).disconnect();
-    expect(fs.readFileSync(marker, 'utf8')).toBe('my notes');
+    expect(fs.readFileSync(marker, 'utf8')).toMatch(/^gbrain power-cut marker v1\n\d+:\d+:\d+\n$/);
+    for (const text of ['my notes', '12:34:56', '']) {
+      writeFileSync(marker, text);
+      await (await open(dir)).disconnect();
+      expect(fs.readFileSync(marker, 'utf8')).toBe(text);
+    }
     const elsewhere = join(dir, '..', 'elsewhere.txt');
     writeFileSync(elsewhere, '');
     rmSync(marker);
@@ -206,6 +215,29 @@ describe('a brain on disk', () => {
     await (await open(dir)).disconnect();
     expect(fs.readFileSync(elsewhere, 'utf8')).toBe('');
     expect(fs.readdirSync(dir).filter(name => name.startsWith('gbrain-synced'))).toEqual(['gbrain-synced']);
+  }, 60_000);
+
+  test('an engine that opened a private restore copy without syncing opens the next brain with it', async () => {
+    const staged = newDir();
+    await (await open(staged)).disconnect();
+    const engine = new PGLiteEngine();
+    await engine.connectForRestore({ engine: 'pglite', database_path: staged }, { callerSyncsFiles: true });
+    expect(await setting(engine, 'fsync')).toBe('off');
+    await engine.disconnect();
+    await engine.connect({ engine: 'pglite', database_path: newDir() });
+    try { expect(await setting(engine, 'fsync')).toBe('on'); } finally { await engine.disconnect(); }
+  }, 60_000);
+
+  test.if(onLinux)('a repair that fails after it wrote its new log puts the old one back', async () => {
+    const dir = realpathSync(dirname(newDir())) + '/brain.pglite';
+    const engine = await open(dir);
+    await engine.executeRaw('CREATE TABLE cut_probe (n int)');
+    await engine.disconnect();
+    const real = fs.fsyncSync;
+    const failing = spyOn(fs, 'fsyncSync').mockImplementation(fd => { if (fs.readlinkSync(`/proc/self/fd/${fd}`) === join(dir, 'pg_wal')) throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' }); real(fd); });
+    try { await expect(repairPgliteWal(dir)).rejects.toMatchObject({ restore: { restored: true } }); } finally { failing.mockRestore(); }
+    const after = await open(dir);
+    try { expect((await after.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM cut_probe'))[0]!.n).toBe(0); } finally { await after.disconnect(); }
   }, 60_000);
 
   test.if(onLinux)('a new brain syncs the folders made for it, and a repaired one the names of its new log and its backup', async () => {

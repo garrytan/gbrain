@@ -129,7 +129,7 @@ export async function withCommitsSyncedTogether<T>(engine: BrainEngine, run: () 
   await engine.executeRaw('SET synchronous_commit = off');
   notWaitingForDisk.add(engine);
   try { return await run(); } finally {
-    try { await syncCommits(engine); } catch (error) { lastSyncFailed.add(engine); throw error; } finally {
+    try { await syncCommits(engine); lastSyncFailed.delete(engine); } catch (error) { lastSyncFailed.add(engine); throw error; } finally {
       notWaitingForDisk.delete(engine);
       await engine.executeRaw('SET synchronous_commit = on');
     }
@@ -149,13 +149,15 @@ export function isNewDataDir(dataDir: string): boolean {
   return !existsSync(join(dataDir, 'PG_VERSION'));
 }
 
+const cannotOpen = (error: unknown): boolean => {
+  const { code = '', syscall } = error as NodeJS.ErrnoException;
+  return syscall === 'open' && (code === 'EACCES' || code === 'EPERM');
+};
+
 /** Syncs a folder, so that the names in it survive a cut. One this process may not open is left to its owner. */
 export function syncFolderEntries(dir: string): void {
-  try { syncPath(dir, true); } catch (error) {
-    if ((error as NodeJS.ErrnoException).syscall !== 'open' || !CANNOT_OPEN.has((error as NodeJS.ErrnoException).code ?? '')) throw error;
-  }
+  try { syncPath(dir, true); } catch (error) { if (!cannotOpen(error)) throw error; }
 }
-const CANNOT_OPEN = new Set(['EACCES', 'EPERM']);
 
 /** The disk failed before the database was opened: nothing was changed, and a WAL repair would not help. */
 export class PgliteDiskSyncError extends Error {
@@ -171,51 +173,48 @@ export class PgliteDiskSyncError extends Error {
  * wrong. Only a brain whose files were all synced gets one, and a file of that name that is not ours is left alone.
  */
 const SYNCED_MARKER = 'gbrain-synced';
-const MARKER_TEXT = /^(?:\d+:\d+:\d+)?$/;
-function controlFileId(dataDir: string): string {
+const MARKER_HEADER = 'gbrain power-cut marker v1\n';
+function markerFor(dataDir: string): string {
   const { ino, ctimeNs, size } = statSync(join(dataDir, 'global', 'pg_control'), { bigint: true });
-  return `${ino}:${ctimeNs}:${size}`;
+  return `${MARKER_HEADER}${ino}:${ctimeNs}:${size}\n`;
 }
 /** The marker's text, '' without one, null when something else has its name. */
 function readMarker(dataDir: string): string | null {
   const file = join(dataDir, SYNCED_MARKER);
   const stat = lstatSync(file, { throwIfNoEntry: false });
   if (!stat) return '';
-  const text = stat.isFile() && stat.size < 200 ? readFileSync(file, 'utf8') : null;
-  return text !== null && MARKER_TEXT.test(text) ? text : null;
+  const text = stat.isFile() && stat.size < 200 ? readFileSync(file, 'utf8') : '';
+  return text.startsWith(MARKER_HEADER) ? text : null;
 }
 
-/** For a clean close of a brain `syncDataDir` returned true for: the next open need not sync it all again. */
+/** For a clean close of a brain `syncDataDir` returned for: the next open need not sync it all again. */
 export function markDataDirSynced(dataDir: string): void {
   try {
     if (readMarker(dataDir) === null) return;
     const next = join(dataDir, `${SYNCED_MARKER}.${randomUUID()}`);
-    writeFileSync(next, controlFileId(dataDir), { flag: 'wx' });
+    writeFileSync(next, markerFor(dataDir), { flag: 'wx' });
+    syncPath(next, false);
     renameSync(next, join(dataDir, SYNCED_MARKER));
   } catch { /* the next open syncs everything */ }
 }
 
 /**
- * Puts a whole brain directory on the disk before anything relies on it. Postgres trusts the files a clean shutdown left,
- * but they may never have been synced: initdb and every release before this one ran without, and so does a copy. The folders
- * above are synced too, because a new brain's own folder can be as new as the brain. Returns false when a file could not
- * be opened; then the next open tries again.
+ * Puts a whole brain directory on the disk before anything relies on it, or throws. Postgres trusts the files a clean
+ * shutdown left, but they may never have been synced: initdb and every release before this one ran without, and so does a
+ * copy. The folders above are synced too, because a new brain's own folder can be as new as the brain.
  */
-export function syncDataDir(dataDir: string): boolean {
-  try { if (readMarker(dataDir) === controlFileId(dataDir)) return true; } catch { /* sync everything */ }
-  let complete = true;
-  const sync = (path: string, directory: boolean): void => {
+export function syncDataDir(dataDir: string): void {
+  try { if (readMarker(dataDir) === markerFor(dataDir)) return; } catch { /* sync everything */ }
+  const sync = (path: string, directory: boolean, required = true): void => {
     try { syncPath(path, directory); } catch (error) {
-      const { code = '', syscall } = error as NodeJS.ErrnoException;
-      if (syscall !== 'open' || !CANNOT_OPEN.has(code)) throw new PgliteDiskSyncError(path, error as Error);
-      complete = false;
+      if (required || !cannotOpen(error)) throw new PgliteDiskSyncError(path, error as Error);
     }
   };
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.name === '.gbrain-lock') continue; // rewritten all the time by the lock's heartbeat
       if (entry.isDirectory()) walk(join(dir, entry.name));
-      else if (entry.isFile()) sync(join(dir, entry.name), false);
+      else if (entry.isFile()) sync(join(dir, entry.name), false, dir !== dataDir || entry.name === 'PG_VERSION'); // the other files at the top hold settings, not data
     }
     sync(dir, true);
   };
@@ -227,7 +226,6 @@ export function syncDataDir(dataDir: string): boolean {
     if (dir === dirname(dir)) break;
   }
   sync(join(dataDir, 'global', 'pg_control'), false); // last, so a Mac's full sync covers every file above
-  return complete;
 }
 
 /**

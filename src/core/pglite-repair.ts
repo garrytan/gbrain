@@ -650,7 +650,7 @@ export async function repairPgliteWal(
   }
 
   try {
-    const result = await resetWal(dataDir);
+    const result = await resetWal(dataDir, name => { receipt.resetSegment = name; }); // named before it is written: a rollback must not take it for a live writer's
     receipt.resetSegment = result.resetSegment;
     receipt.timelineId = result.timelineId;
     receipt.walSegSize = result.walSegSize;
@@ -709,7 +709,7 @@ export async function restoreWalBackup(receipt: WalRepairReceipt): Promise<Resto
 
     if (existsSync(backupControl)) {
       const control = await readFile(backupControl);
-      await writeFileAtomicSynced(join(dataDir, 'global'), 'pg_control', Buffer.from(control));
+      await writeFileAtomicSynced(join(dataDir, 'global'), 'pg_control', Buffer.from(control), { folderSyncOptional: true }); // putting files back goes on when the disk still fails
       steps.push('pg_control restored');
     }
 

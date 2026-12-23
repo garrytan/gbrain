@@ -163,7 +163,7 @@ async function unlinkIfExists(path: string): Promise<void> {
  * the rename itself survive power loss. A filesystem without directory fsync
  * is fine; one that fails it stops the reset.
  */
-export async function writeFileAtomicSynced(dir: string, name: string, data: Buffer): Promise<void> {
+export async function writeFileAtomicSynced(dir: string, name: string, data: Buffer, opts: { folderSyncOptional?: boolean } = {}): Promise<void> {
   const tmpName = `.${name}.tmp-${process.pid}`;
   const tmpPath = join(dir, tmpName);
   // 'wx' (exclusive create, never follows an existing symlink) after clearing
@@ -178,7 +178,7 @@ export async function writeFileAtomicSynced(dir: string, name: string, data: Buf
     await file.close();
   }
   await rename(tmpPath, join(dir, name));
-  syncFolderEntries(dir);
+  try { syncFolderEntries(dir); } catch (error) { if (!opts.folderSyncOptional) throw error; }
 }
 
 /**
@@ -187,7 +187,7 @@ export async function writeFileAtomicSynced(dir: string, name: string, data: Buf
  * layout does not match what this port understands; throws raw fs errors on
  * I/O failure. Idempotent: re-running after a partial attempt converges.
  */
-export async function resetWal(rootDir: string): Promise<WalResetResult> {
+export async function resetWal(rootDir: string, onSegment?: (name: string) => void): Promise<WalResetResult> {
   await unlinkIfExists(join(rootDir, 'postmaster.pid'));
 
   let pgVersion: string;
@@ -339,6 +339,7 @@ export async function resetWal(rootDir: string): Promise<WalResetResult> {
 
   const resetSegment = xlogFileName(tli, newSegNo, walSegSize);
   // Segment FIRST, control LAST (upstream order — see header comment).
+  onSegment?.(resetSegment);
   await writeFileAtomicSynced(walDir, resetSegment, wal);
   syncFolderEntries(rootDir); // pg_wal itself may be new
   await writeFileAtomicSynced(join(rootDir, 'global'), 'pg_control', control);
