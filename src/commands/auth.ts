@@ -30,7 +30,7 @@ import { TOKEN_ID_RE } from '../core/token-mint.ts';
 import { normalizeTokenScopes } from '../core/legacy-token-scope.ts';
 import { sqlQueryForEngine, type SqlQuery } from '../core/sql-query.ts';
 import type { OAuthTransaction } from '../core/oauth-grants.ts';
-import { readClientGrant, readGrantSourceState, rescopeClientGrant, resolveGrantProfile, type GrantPatch } from '../core/grants/service.ts';
+import { heldMemoryLimits, readClientGrant, readGrantSourceState, rescopeClientGrant, resolveGrantProfile, type GrantPatch } from '../core/grants/service.ts';
 import { formatInactiveGrantSources, parseClientRescopeArgs, parseRescopeGrantArgs, splitRescopeTarget, type RescopeGrantArgs } from '../core/grants/cli.ts';
 import { GRANT_PROFILES, GrantError, TOKEN_TTL_MAX_SECONDS, TOKEN_TTL_MIN_SECONDS, grantFromClient, privatePagesFromColumn, readSharedFromColumns, type ClientGrant, type PrincipalGrant, type PrivatePagesGrant } from '../core/grants/model.ts';
 import { PRIVATE_FACTS_HELP, privateFactsRescopeLines, privateFactsWarning, renderPrivateFacts } from './auth-private-facts.ts';
@@ -947,7 +947,7 @@ async function rescopeClientWith(engine: BrainEngine, clientId: string, parsed: 
     return;
   }
   const profile = parsed.profile ? resolveGrantProfile({
-    profile: parsed.profile, existing, sourceId: parsed.patch.sourceId ?? existing.sourceId ?? 'default',
+    profile: parsed.profile, existing, heldLimits: await heldMemoryLimits(engine, existing), sourceId: parsed.patch.sourceId,
     boundTools: parsed.patch.boundTools ?? undefined,
     federatedRead: parsed.patch.federatedRead,
     boundSlugPrefixes: parsed.patch.boundSlugPrefixes,
