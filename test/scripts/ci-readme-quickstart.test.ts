@@ -587,7 +587,7 @@ describe('runReadmeQuickstart end-to-end smoke (stubbed CLI)', () => {
 });
 
 describe('.github/workflows/readme-quickstart.yml contract', () => {
-  test('uses free ubuntu-latest runner, safe master concurrency, bounded timeouts, and quickstart script', () => {
+  test('uses the small-check runner, safe master concurrency, bounded timeouts, and quickstart script', () => {
     const wfPath = join(ROOT, '.github/workflows/readme-quickstart.yml');
     const doc = loadYaml(readFileSync(wfPath, 'utf8')) as {
       name: string;
@@ -653,7 +653,8 @@ describe('.github/workflows/readme-quickstart.yml contract', () => {
     expect(pushTrigger.paths).toBeUndefined();
 
     const job = doc.jobs['readme-quickstart']!;
-    expect(job['runs-on']).toBe('ubuntu-latest');
+    // test/scripts/ci-runner-routing.test.ts evaluates the expression.
+    expect(job['runs-on']).toContain('LINUX_JOBS_ON_GITHUB');
     const stepTimeoutSum = job.steps.reduce((sum, step) => sum + (step['timeout-minutes'] ?? 0), 0);
     expect(job['timeout-minutes']).toBeGreaterThan(stepTimeoutSum);
 
