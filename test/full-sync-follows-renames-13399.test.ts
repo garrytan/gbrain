@@ -1,6 +1,6 @@
 /**
  * #13399: a full sync on a brain without managed writes follows the files renamed since the last sync, as an ordinary sync
- * does. The page keeps its id with its takes, grades, raw data, tags, identity record and facts. When the last synced
+ * does. The page keeps its id with its takes, grades, raw data, tags, identity record, facts, timeline, links and versions. When the last synced
  * commit is gone, a page moves to the one new file that has its text unchanged; with several, nothing moves and sync says so.
  *
  * PGLite, and Postgres too when DATABASE_URL is set. No embeddings.
@@ -22,7 +22,7 @@ import { withEnv } from './helpers/with-env.ts';
 
 const LONG = Array.from({ length: 40 }, (_, i) => `Line ${i} of a long synthetic observation.`).join('\n');
 const person = (title: string, body = LONG, id?: string) => `---\ntype: person\ntitle: ${title}\n${id ? `id: ${id}\n` : ''}---\n\n${body}\n`;
-const ROWS = { raw: 1, identity: 1, grades: 1, tags: 1 };
+const ROWS = { raw: 1, identity: 1, grades: 1, tags: 1, timeline: 1, links: 1, versions: 1 };
 
 for (const kind of testBackends()) describe(`full sync follows renames (${kind})`, () => {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-full-renames-'));
@@ -38,9 +38,11 @@ for (const kind of testBackends()) describe(`full sync follows renames (${kind})
   const page = async (id: number) => (await engine.executeRaw<Record<string, unknown>>(`SELECT slug, source_path AS path, deleted_at IS NULL AS live,
       (SELECT count(*)::int FROM raw_data r WHERE r.page_id=p.id) AS raw, (SELECT count(*)::int FROM entity_identities e WHERE e.page_id=p.id) AS identity,
       (SELECT count(*)::int FROM takes t WHERE t.page_id=p.id AND t.resolved_outcome) AS grades, (SELECT count(*)::int FROM tags g WHERE g.page_id=p.id AND g.tag='kept') AS tags,
+      (SELECT count(*)::int FROM timeline_entries e WHERE e.page_id=p.id) AS timeline, (SELECT count(*)::int FROM links l WHERE l.to_page_id=p.id AND l.link_source='manual') AS links,
+      (SELECT count(*)::int FROM page_versions v WHERE v.page_id=p.id AND v.compiled_truth='An earlier text.') AS versions,
       (SELECT count(*)::int FROM facts f WHERE f.source_id=p.source_id AND f.entity_slug=p.slug) AS facts FROM pages p WHERE id=$1`, [id]))[0];
   const live = async () => (await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY slug', [source])).map(row => row.slug);
-  /** people/old, synced, with a graded take, raw data, a tag, an identity record and a fact. */
+  /** people/old, synced, with a graded take, raw data, a tag, an identity record, a fact, a dated event, a link to it and an earlier version. */
   const arrange = async (subdir = '', noteId?: string) => {
     base = subdir;
     mkdirSync(file('people'), { recursive: true });
@@ -55,6 +57,9 @@ for (const kind of testBackends()) describe(`full sync follows renames (${kind})
     await engine.executeRaw('INSERT INTO entity_identities(entity_id,source_id,page_id,canonical) VALUES($1,$2,$3,true)', [`old-${source}`, source, id]);
     await engine.executeRaw("INSERT INTO takes(page_id,row_num,claim,kind,holder,resolved_at,resolved_outcome,resolved_quality,resolved_by) VALUES($1,1,'It ships by May','bet','self',now(),true,'correct','owner')", [id]);
     await engine.executeRaw("INSERT INTO facts(source_id,entity_slug,fact,source) VALUES($1,'people/old','Alice likes tea.','test')", [source]);
+    await engine.executeRaw("INSERT INTO timeline_entries(page_id,date,source,summary) VALUES($1,'2026-01-02','manual','Met Alice Example')", [id]);
+    await engine.executeRaw("INSERT INTO links(from_page_id,to_page_id,link_type,context,link_source) SELECT id,$2,'mentions','','manual' FROM pages WHERE source_id=$1 AND slug='people/peer'", [source, id]);
+    await engine.executeRaw("INSERT INTO page_versions(page_id,compiled_truth) VALUES($1,'An earlier text.')", [id]);
     return id;
   };
   /** A page that only the database has. */
