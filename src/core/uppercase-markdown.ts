@@ -4,7 +4,7 @@
  * file is gone, and names the files it skips. Git's renames also show a note that got another name with such an extension
  * (`plan.md` to `other.MD`), and lead back to its page once that file is named `.md` again.
  */
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { execFileSync } from './spawn.ts';
@@ -35,14 +35,14 @@ export function readUppercaseMarkdown(root: string): UppercaseMarkdown {
   const tracked = new Set(files), names = new Set(files.map(name));
   const onDisk = new Map<string, string[] | null>();
   let renames: UppercaseRenames | undefined;
-  const renamed = (path: string) => (renames ??= uppercaseRenames(root, null)).follow(path, at => tracked.has(at) || existsSync(join(root, at))) !== null;
+  const renamed = (path: string) => (renames ??= uppercaseRenames(root, null)).leadsTo(path, at => tracked.has(at) || existsSync(join(root, at)));
   return { files, holds: path => /\.mdx?$/.test(path) && (names.has(name(path)) || besideOnDisk(join(root, path), onDisk) || renamed(path)) };
 }
 
 /**
  * `manifest` with every deletion of such a file, and every rename of one to a synced name, also given the path its page
- * still records (`plan.md` for `plan.MD` or `other.MD`), so the page goes or moves with its file. Only a page that records
- * that path counts, and only when no file is there. `blobs` says where in `base` each such note is read.
+ * still records (`plan.md` for `plan.MD` or `other.MD`), so the page goes or moves with its file. That takes an unbroken line
+ * of renames in Git, a page that records the path, and no file there. `blobs` says where in `base` each such note is read.
  */
 export async function followUppercaseMarkdown(engine: Pick<BrainEngine, 'resolveSlugsByPaths'>, root: string, base: string, target: string | null, manifest: SyncManifest,
   opts: { sourceId: string; sourcePathOf?: (path: string) => string }): Promise<{ manifest: SyncManifest; blobs: Map<string, string> }> {
@@ -51,20 +51,20 @@ export async function followUppercaseMarkdown(engine: Pick<BrainEngine, 'resolve
   const moved = manifest.renamed.filter(rename => hasUppercaseMarkdownExtension(rename.from) && isMarkdownFilePath(rename.to));
   if (deleted.length + moved.length === 0) return { manifest, blobs };
   const renames = uppercaseRenames(root, base);
-  const candidates = new Map([...moved.map(rename => rename.from), ...deleted].map(file => {
-    const stem = file.replace(/\.mdx?$/i, ''), origin = renames.origin(file);
-    return [file, [...new Set([...(origin === null ? [] : [origin]), `${stem}.md`, `${stem}.mdx`])]] as const;
+  const origins = new Map([...moved.map(rename => rename.from), ...deleted].flatMap(file => {
+    const origin = renames.origin(file);
+    return origin === null ? [] : [[file, origin] as const];
   }));
-  const paths = [...new Set([...candidates.values()].flat())];
-  const asked = [...new Set(paths.flatMap(path => [path, pathOf(path)]))], recorded = new Set<string>();
+  const asked = [...new Set([...origins.values()].map(pathOf))], recorded = new Set<string>();
   for (let i = 0; i < asked.length; i += DELETE_BATCH_SIZE) {
     for (const path of (await engine.resolveSlugsByPaths(asked.slice(i, i + DELETE_BATCH_SIZE), { sourceId: opts.sourceId })).keys()) recorded.add(path);
   }
-  const free = (path: string) => (recorded.has(path) || recorded.has(pathOf(path))) && !existsSync(join(root, path))
+  const free = (path: string) => recorded.has(pathOf(path)) && !existsSync(join(root, path))
     && (target === null || run(root, ['ls-tree', '--name-only', target, '--', path]) === '');
   const noteOf = (file: string) => {
-    const path = candidates.get(file)!.find(path => !blobs.has(path) && free(path));
-    if (path !== undefined) blobs.set(path, file);
+    const path = origins.get(file);
+    if (path === undefined || blobs.has(path) || !free(path)) return undefined;
+    blobs.set(path, file);
     return path;
   };
   const renamed = manifest.renamed.map(rename => moved.includes(rename) ? { ...rename, from: noteOf(rename.from) ?? rename.from } : rename);
@@ -75,55 +75,50 @@ export async function followUppercaseMarkdown(engine: Pick<BrainEngine, 'resolve
 /** One rename onto a file with such an extension. `commit` is null for a rename that is not committed. */
 interface UppercaseRename { commit: string | null; from: string; to: string }
 interface UppercaseRenames {
-  /** The file a missing note's renames lead to, or null when there is none or the note was put back and removed since. */
-  follow(path: string, present: (path: string) => boolean): string | null;
-  /** The note whose renames lead to the file `to`, if any. */
+  /** Whether any rename of the note leads to a file that is there, unless the note was put back at `path` after it. Asked before a page is kept, so doubt counts as yes. */
+  leadsTo(path: string, present: (path: string) => boolean): boolean;
+  /** The note that the file `to` is, by an unbroken line of renames. Asked before a page is moved or deleted, so doubt counts as none. */
   origin(to: string): string | null;
 }
 
 /** The renames onto such files in the history of `commit`, or of HEAD and then the working tree when it is null. */
 function uppercaseRenames(root: string, commit: string | null): UppercaseRenames {
-  const tip = commit ?? run(root, ['rev-parse', '--verify', 'HEAD^{commit}']).trim();
+  const tip = run(root, ['rev-parse', '--verify', `${commit ?? 'HEAD'}^{commit}`]).trim();
   const renames = [...(commit === null ? uncommittedRenames(root) : []), ...committedRenames(root, tip)];
-  const first = new Map<string, number>();
-  renames.forEach((rename, index) => { if (!first.has(rename.from)) first.set(rename.from, index); });
-  const follow = (path: string, present: (path: string) => boolean): string | null => {
-    let index = first.get(path);
-    if (index === undefined) return null;
-    if (renames[index]!.commit !== null) {
-      const deleted = run(root, ['log', '-1', '--format=%H', '--full-history', '--topo-order', '--diff-filter=D', '--no-renames', tip, '--', `:(literal)${path}`]).trim();
-      index = renames.findIndex(rename => rename.from === path && rename.commit === deleted);
+  const lastAdded = (path: string, ...range: string[]) => run(root, ['log', '-1', '--format=%H', '--full-history', '--topo-order', '-m', '--diff-filter=A', '--no-renames', ...range, '--', `:(literal)${path}`]).trim().split('\n')[0]!;
+  const putBack = ({ commit, from }: UppercaseRename) => commit !== null && lastAdded(from, '--ancestry-path', `${commit}..${tip}`) !== '';
+  const leadsTo = (path: string, present: (path: string) => boolean): boolean => {
+    const reached = new Set(renames.filter(rename => rename.from === path && !putBack(rename)).map(rename => rename.to));
+    for (const at of reached) {
+      if (present(at)) return true;
+      for (const rename of renames) if (rename.from === at) reached.add(rename.to);
     }
-    while (index >= 0) {
-      const { to } = renames[index]!;
-      if (present(to)) return to;
-      index = renames.slice(0, index).findLastIndex(rename => rename.from === to);
-    }
-    return null;
+    return false;
   };
   const origin = (to: string): string | null => {
-    for (let at = to, index = -1; ;) {
-      index = renames.findIndex((rename, i) => i > index && rename.to === at);
-      if (index < 0) return null;
-      at = renames[index]!.from;
-      if (isMarkdownFilePath(at)) return follow(at, path => path === to) === null ? null : at;
+    for (let at = to, until = tip; ;) {
+      const added = lastAdded(at, until), rename = renames.find(rename => rename.to === at && rename.commit === added);
+      if (!rename) return null;
+      if (isMarkdownFilePath(rename.from)) return putBack(rename) ? null : rename.from;
+      at = rename.from; until = `${added}^`;
     }
   };
-  return { follow, origin };
+  return { leadsTo, origin };
 }
 
 const MARKDOWN = [':(icase)*.md', ':(icase)*.mdx'];
-/** A process-local memo of each root's committed renames, newest first: a pass asks again at the same commit or a later one. */
-const committed = new Map<string, { tip: string; renames: UppercaseRename[] }>();
+/** A process-local memo of each root's committed renames: a pass asks again at the same commit or a later one. `shallow` is where a shallow clone's history stops. */
+const committed = new Map<string, { tip: string; shallow: string; renames: UppercaseRename[] }>();
 
 function committedRenames(root: string, tip: string): UppercaseRename[] {
-  const known = committed.get(root);
+  const boundary = resolve(root, run(root, ['rev-parse', '--git-path', 'shallow']).trim()), shallow = existsSync(boundary) ? readFileSync(boundary, 'utf8') : '';
+  const kept = committed.get(root), known = kept?.shallow === shallow ? kept : undefined;
   if (known?.tip === tip) return known.renames;
   const later = known !== undefined && isAncestor(root, known.tip, tip);
   const commits = run(root, ['rev-list', '--full-history', '--topo-order', tip, ...(later ? [`^${known.tip}`] : []), '--', ...PATHSPECS]);
-  const renames = commits ? parseRenames(run(root, ['diff-tree', '--stdin', '-r', '-M', '--raw', '-z', '--no-abbrev', '--relative', '--', ...MARKDOWN], { input: commits })) : [];
+  const renames = commits ? parseRenames(run(root, ['diff-tree', '--stdin', '-m', '-r', '-M', '--raw', '-z', '--no-abbrev', '--relative', '--', ...MARKDOWN], { input: commits })) : [];
   if (later) renames.push(...known.renames);
-  committed.set(root, { tip, renames });
+  committed.set(root, { tip, shallow, renames });
   return renames;
 }
 

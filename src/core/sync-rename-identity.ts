@@ -324,7 +324,7 @@ export interface ConfirmRenameOpts {
 export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'executeRaw' | 'resolveSlugsByPaths'>, repo: string, base: string, target: string | null,
   given: SyncManifest, opts: ConfirmRenameOpts): Promise<ConfirmedManifest> {
   const { manifest, blobs } = await followUppercaseMarkdown(engine, repo, base, target, given, opts);
-  if (!needsRenameConfirmation(manifest)) return manifest;
+  if (!needsRenameConfirmation(manifest) && !manifest.renamed.some(rename => blobs.has(rename.from))) return manifest;
   const readable = (path: string) => isMarkdownFilePath(path) && !path.includes('\n');
   const basePaths = [...new Set([...manifest.deleted, ...manifest.renamed.map(rename => rename.from)].filter(readable))];
   const targetPaths = [...new Set([...manifest.added, ...manifest.renamed.map(rename => rename.to)].filter(readable))];
@@ -334,7 +334,7 @@ export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'execute
   const targetHeads = new Map(targetPaths.map((path, index) => [path, target === null ? workingTreeHead(repo, path) : heads[basePaths.length + index] ?? null]));
   const targetIdentity = new Map(targetPaths.map(path => [path, frontmatterIdentity(targetHeads.get(path) ?? null)]));
   // The old side's title is the one its page row stores: a page whose title changed in the brain is compared as it is now.
-  const titled = basePaths.filter(path => baseIdentity.get(path)!.title);
+  const titled = basePaths.filter(path => baseIdentity.get(path)!.title || blobs.has(path));
   const sourcePathOf = opts.sourcePathOf ?? ((path: string) => path);
   // GBRA-133 S-51: both reads batch every path; a value the database cannot encode (22021/22P05) is found by retrying
   // path by path, and only the pairs carrying it are held. Every other error propagates (a lost connection is the run's).
@@ -353,13 +353,17 @@ export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'execute
       return rows;
     }
   };
-  const stored = await perPath(titled, paths => engine.executeRaw<{ slug: string; source_path: string | null; title: string | null }>(
-    `SELECT slug, source_path, title FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND (source_path = ANY($2::text[]) OR slug = ANY($3::text[]))`,
+  const stored = await perPath(titled, paths => engine.executeRaw<{ slug: string; source_path: string | null; title: string | null; fm_id: string | null }>(
+    `SELECT slug, source_path, title, frontmatter->>'id' AS fm_id FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND (source_path = ANY($2::text[]) OR slug = ANY($3::text[]))`,
     [opts.sourceId, [...new Set(paths.flatMap(path => [path, sourcePathOf(path)]))], paths.map(path => resolveSlugForPath(sourcePathOf(path)))]));
+  const pageIds = new Map<string, string>();
   for (const path of titled) {
     const row = stored.find(page => page.source_path === path || page.source_path === sourcePathOf(path))
       ?? stored.find(page => page.source_path === null && page.slug === resolveSlugForPath(sourcePathOf(path)));
-    if (row) baseIdentity.set(path, { ...baseIdentity.get(path)!, title: row.title?.trim() || null });
+    if (row && baseIdentity.get(path)!.title) baseIdentity.set(path, { ...baseIdentity.get(path)!, title: row.title?.trim() || null });
+    const pageId = blobs.has(path) ? queryable(stored.find(page => page.source_path === sourcePathOf(path))?.fm_id?.trim() || null) : null;
+    if (pageId) pageIds.set(path, pageId);
+    if (explicitIdVeto(baseIdentity.get(path)!.id, pageId)) baseIdentity.set(path, { ...baseIdentity.get(path)!, id: pageId });
   }
   const identityOf = (path: string) => [baseIdentity.get(path), targetIdentity.get(path)].filter((identity): identity is FrontmatterIdentity => !!identity);
   const valued = [...new Set([...basePaths, ...targetPaths])].filter(path => identityOf(path).some(identity => identity.id || identity.title));
@@ -378,7 +382,8 @@ export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'execute
     const cause = rename.similarity !== undefined && rename.similarity < 100 ? unreadable.get(rename.from) ?? unreadable.get(rename.to) : undefined;
     if (cause !== undefined) held.push({ from: rename.from, to: rename.to, similarity: rename.similarity!, cause });
     return cause === undefined;
-  });
+    // #13036: a skipped `.MD` file rewritten as a document with another id does not take the page it was once the note of.
+  }).map(rename => explicitIdVeto(targetIdentity.get(rename.to)?.id ?? null, pageIds.get(rename.from) ?? null) ? { ...rename, from: blobs.get(rename.from)! } : rename);
   const decided: ConfirmedManifest = decideRenameIdentities({ ...manifest, renamed: pairs }, {
     base: path => baseIdentity.get(path) ?? NO_IDENTITY,
     target: path => targetIdentity.get(path) ?? NO_IDENTITY,

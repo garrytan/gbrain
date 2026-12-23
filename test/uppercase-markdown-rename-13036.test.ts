@@ -12,6 +12,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { performSync, type SyncOpts } from '../src/commands/sync.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { readUppercaseMarkdown } from '../src/core/uppercase-markdown.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -295,6 +296,140 @@ for (const kind of testBackends()) describe(`renaming to .MD (${kind})`, () => {
         expect((await s.page('notes/gone')).deleted).toBe(true);
         expect(await s.page('notes/the-plan')).toMatchObject({ id: s.before.id, deleted: false, takes: 1 });
         expect(await s.page('notes/plan')).toBeUndefined();
+      });
+
+      const doc = (which: string, words: string) => note(`Doc ${which}`, words).replace('type: note', `type: note\nid: doc-${which}`);
+      const other = 'Words of an unrelated document that share nothing with the first one, 1 2 3 4 5 6 7 8 9 10 11 12.';
+
+      it('an unrelated plan.MD beside plan.md does not take its page, whether it is renamed or deleted', async () => {
+        for (const after of ['rename', 'delete']) {
+          const s = await planned({ 'notes/plan.md': doc('A', text), 'notes/plan.MD': doc('B', other) });
+          git(s.root, 'rm', '-q', 'notes/plan.md'); commit(s.root);
+          await s.sync(); await s.same();
+          if (after === 'rename') git(s.root, 'mv', 'notes/plan.MD', 'notes/bar.md'); else git(s.root, 'rm', '-q', 'notes/plan.MD');
+          commit(s.root);
+          await s.sync();
+          expect(await s.page('notes/plan')).toMatchObject({ id: s.before.id, body: s.before.body, takes: 1 });
+          if (after === 'rename') expect(await s.page('notes/bar')).toMatchObject({ deleted: false, takes: 0, body: expect.stringContaining('unrelated document') });
+        }
+      });
+
+      it('a document with another id written over plan.MD, or at the name of a deleted other.MD, does not take the page', async () => {
+        const rewritten = await planned({ 'notes/plan.md': doc('A', text) });
+        git(rewritten.root, 'mv', 'notes/plan.md', 'notes/plan.MD'); commit(rewritten.root);
+        await rewritten.sync();
+        write(rewritten.root, 'notes/plan.MD', doc('B', other)); commit(rewritten.root);
+        await rewritten.sync(); await rewritten.same();
+        git(rewritten.root, 'mv', 'notes/plan.MD', 'notes/bar.md'); commit(rewritten.root);
+        await rewritten.sync();
+        expect(await rewritten.page('notes/plan')).toMatchObject({ id: rewritten.before.id, body: rewritten.before.body, takes: 1 });
+        expect(await rewritten.page('notes/bar')).toMatchObject({ deleted: false, takes: 0 });
+
+        const reused = await planned();
+        git(reused.root, 'mv', 'notes/plan.md', 'notes/other.MD'); commit(reused.root);
+        await reused.sync(); await reused.same();
+        git(reused.root, 'rm', '-q', 'notes/other.MD'); commit(reused.root);
+        write(reused.root, 'notes/other.MD', note('Unlike', other)); commit(reused.root);
+        await reused.sync();
+        git(reused.root, 'mv', 'notes/other.MD', 'notes/unlike.md'); commit(reused.root);
+        await reused.sync();
+        expect(await reused.page('notes/plan')).toMatchObject({ id: reused.before.id, body: reused.before.body, takes: 1 });
+        expect(await reused.page('notes/unlike')).toMatchObject({ deleted: false, takes: 0 });
+      });
+
+      it('deleting an unrelated local.MD leaves the page of a local.md that was never committed', async () => {
+        const s = await planned({ 'notes/local.MD': note('Unlike', other) });
+        write(s.root, 'notes/local.md', note('Local', 'Never committed.'));
+        await s.sync({ workingTree: true });
+        await s.dbTake('notes/local');
+        const before = await s.page('notes/local');
+        expect(before).toMatchObject({ deleted: false, takes: 1 });
+        unlinkSync(join(s.root, 'notes/local.md'));
+        await s.sync();
+        expect(await s.page('notes/local')).toEqual(before);
+        git(s.root, 'rm', '-q', 'notes/local.MD'); commit(s.root);
+        await s.sync();
+        expect(await s.page('notes/local')).toEqual(before);
+      });
+
+      const merge = (root: string, ...args: string[]) => git(root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'merge', '-q', '--no-edit', ...args);
+      it('a rename made in the merge commit itself keeps the page and later moves it', async () => {
+        const s = await planned();
+        git(s.root, 'checkout', '-q', '-b', 'side'); write(s.root, 'notes/side.md', note('Side', 'Side.')); commit(s.root);
+        git(s.root, 'checkout', '-q', 'main'); write(s.root, 'notes/main.md', note('Main', 'Main.')); commit(s.root);
+        merge(s.root, '--no-commit', '--no-ff', 'side'); git(s.root, 'mv', 'notes/plan.md', 'notes/other.MD'); commit(s.root);
+        expect(git(s.root, 'rev-list', '--parents', '-1', 'HEAD').split(' ')).toHaveLength(3);
+        await s.sync(); await s.same();
+        await s.sync({ full: true }); await s.same();
+        git(s.root, 'mv', 'notes/other.MD', 'notes/other.md'); commit(s.root);
+        await s.sync();
+        expect(await s.page('notes/other')).toMatchObject({ id: s.before.id, deleted: false, takes: 1 });
+      });
+
+      it('merging a branch that renamed the note to another .MD name, which main does not take over, keeps the page', async () => {
+        const s = await planned();
+        git(s.root, 'checkout', '-q', '-b', 'side'); git(s.root, 'mv', 'notes/plan.md', 'notes/side.MD'); await Bun.sleep(1100); commit(s.root);
+        git(s.root, 'checkout', '-q', 'main'); git(s.root, 'mv', 'notes/plan.md', 'notes/main.MD'); commit(s.root);
+        await s.sync(); await s.same();
+        merge(s.root, '-s', 'ours', 'side');
+        await s.sync(); await s.same();
+        await s.sync({ full: true }); await s.same();
+      });
+
+      it('merging a branch that deleted the note keeps the page of the .MD file main renamed it to', async () => {
+        const s = await planned();
+        git(s.root, 'checkout', '-q', '-b', 'side'); git(s.root, 'rm', '-q', 'notes/plan.md');
+        git(s.root, 'stash', '-q'); git(s.root, 'checkout', '-q', 'main'); git(s.root, 'mv', 'notes/plan.md', 'notes/other.MD'); commit(s.root);
+        await s.sync(); await s.same();
+        await Bun.sleep(1100);
+        git(s.root, 'checkout', '-q', 'side'); git(s.root, 'stash', 'drop', '-q'); git(s.root, 'rm', '-q', 'notes/plan.md'); commit(s.root);
+        git(s.root, 'checkout', '-q', 'main'); merge(s.root, '-s', 'ours', 'side');
+        await s.sync({ full: true }); await s.same();
+      });
+
+      it('a working-tree sync that read the renames before a commit does not hide the renames in that commit', async () => {
+        const s = await planned({ 'notes/seed.MD': note('Seed', other) });
+        git(s.root, 'mv', 'notes/seed.MD', 'notes/seed.md');
+        await s.sync({ workingTree: true });
+        git(s.root, 'reset', '-q', '--hard', 'HEAD');
+        git(s.root, 'mv', 'notes/plan.md', 'notes/other.MD'); commit(s.root);
+        await s.sync(); await s.same();
+        await s.sync({ full: true }); await s.same();
+      });
+
+      if (mode === 'classic') it('in a source that is a folder of its repository, a .MD file does not take a page saved without a file whose path looks alike', async () => {
+        for (const after of ['rename', 'delete']) {
+          const s = await source(mode, { 'sub/sub/plan.md': note('Nested', other), 'sub/plan.md': note('Plan', text), 'sub/unrelated.md': note('Unrelated', 'Short.') });
+          const sub = join(s.root, 'sub');
+          await engine.executeRaw('UPDATE sources SET local_path=$2 WHERE id=$1', [s.id, sub]);
+          const sync = () => s.sync({ repoPath: sub });
+          await sync();
+          expect((await s.page('plan')).source_path).toBe('plan.md');
+          expect((await s.page('sub/plan')).source_path).toBe('sub/plan.md');
+          git(s.root, 'mv', 'sub/plan.md', 'sub/plan.MD'); commit(s.root);
+          await sync();
+          await engine.executeRaw("DELETE FROM pages WHERE source_id=$1 AND slug='plan'", [s.id]);
+          await s.dbPage('plan'); await s.dbTake('plan');
+          const saved = await s.page('plan'), nested = await s.page('sub/plan');
+          if (after === 'rename') git(s.root, 'mv', 'sub/plan.MD', 'sub/moved.md'); else git(s.root, 'rm', '-q', 'sub/plan.MD');
+          commit(s.root);
+          await sync();
+          expect(await s.page('plan')).toEqual(saved);
+          expect(await s.page('sub/plan')).toEqual(nested);
+        }
+      });
+
+      it('the renames remembered in a shallow clone are read again once its history is complete, and at a new HEAD', async () => {
+        const s = await planned();
+        git(s.root, 'mv', 'notes/plan.md', 'notes/other.MD'); commit(s.root);
+        write(s.root, 'notes/later.md', note('Later', 'Later.')); commit(s.root);
+        const clone = join(temp(), 'clone');
+        git(s.root, 'clone', '-q', '--depth', '1', `file://${s.root}`, clone);
+        expect(readUppercaseMarkdown(clone).holds('notes/plan.md')).toBe(false);
+        git(clone, 'fetch', '-q', '--unshallow');
+        expect(readUppercaseMarkdown(clone).holds('notes/plan.md')).toBe(true);
+        git(clone, 'mv', 'notes/later.md', 'notes/after.MD'); commit(clone);
+        expect(readUppercaseMarkdown(clone).holds('notes/later.md')).toBe(true);
       });
 
       it('a page an earlier version deleted at the rename to other.MD does not stop the file coming back as other.md', async () => {
