@@ -17,6 +17,7 @@ import type { BrainEngine } from '../engine.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
+import { inlineRegions } from '../page-body/tail-digest.ts';
 import { BOUNDED_PREFIX_BYTES } from '../page-window/document.ts';
 import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
@@ -44,31 +45,37 @@ function stripPhantomStubBody(body: string): string {
   return working.replace(/^\s*#\s+[^\n]*\n?/, '').trim();
 }
 
-function isPhantomStubWithMovedFact(
-  bodyLead: string | null | undefined,
-  factText: string | null | undefined,
-): boolean {
-  if (!bodyLead || !factText) return false;
-  if (stripPhantomStubBody(bodyLead) !== '') return false;
-  const target = factText.trim();
-  if (!target) return false;
-  return parseFactsFence(bodyLead).facts.some(row => row.claim.trim() === target);
-}
-
-async function pageHasCompleteEmptyTimelineStubBody(
+async function resolveRepeatedStubClaims(
   exec: Raw,
   pageId: number,
-  cache: Map<number, boolean>,
-): Promise<boolean> {
-  const hit = cache.get(pageId);
-  if (hit !== undefined) return hit;
+  bodyLead: string | null | undefined,
+  cache: Map<number, Set<string> | null>,
+): Promise<Set<string> | null> {
+  if (cache.has(pageId)) return cache.get(pageId) ?? null;
   const sizes = await readPageBodySizes(exec, pageId);
-  const ok = sizes !== null
-    && sizes.truth !== null
-    && sizes.truth <= BOUNDED_PREFIX_BYTES
-    && (sizes.bytes === null || sizes.bytes <= sizes.truth);
-  cache.set(pageId, ok);
-  return ok;
+  if (
+    sizes === null
+    || sizes.truth === null
+    || (sizes.bytes !== null && sizes.bytes > sizes.truth)
+  ) {
+    cache.set(pageId, null);
+    return null;
+  }
+  const fullBody = sizes.truth <= BOUNDED_PREFIX_BYTES
+    ? (bodyLead ?? '')
+    : (await inlineRegions(exec, pageId)).truth;
+  if (!fullBody || stripPhantomStubBody(fullBody) !== '') {
+    cache.set(pageId, null);
+    return null;
+  }
+  const claims = new Set<string>();
+  for (const row of parseFactsFence(fullBody).facts) {
+    const trimmed = row.claim.trim();
+    if (trimmed) claims.add(trimmed);
+  }
+  const out = claims.size > 0 ? claims : null;
+  cache.set(pageId, out);
+  return out;
 }
 
 export type PhantomPageRefDisposition = 'residue' | 'migrated' | 'derived';
@@ -559,10 +566,10 @@ export async function preservePhantomTombstoneMarkersForCanonicalSlugs(
   }
   await exec.executeRaw(PRESERVE_PHANTOM_TOMBSTONE_MARKERS_SQL, [sourceId, [...canonicalSlugs]]);
   if (opts.ifPresent) {
-    const [hasDeriv] = await exec.executeRaw<{ ok: boolean }>(
-      "SELECT to_regclass('derivation_inputs') IS NOT NULL AND to_regclass('facts') IS NOT NULL AS ok",
+    const [hasFacts] = await exec.executeRaw<{ ok: boolean }>(
+      "SELECT to_regclass('facts') IS NOT NULL AS ok",
     );
-    if (!hasDeriv?.ok) return;
+    if (!hasFacts?.ok) return;
   }
   const repeated = await findRepeatedLegacyPhantomHoldPages(exec, { kind: 'canonicals', sourceId, canonicalSlugs });
   for (const row of repeated) {
@@ -634,13 +641,19 @@ WHERE p.id = $1::int
         AND sa.alias_slug = p.slug
         AND sa.canonical_slug = c.slug
         AND (
-          (sa.notes = 'rename' AND sa.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END)
+          (sa.notes = 'rename' AND (
+            sa.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END
+            OR (p.created_at <= sa.created_at AND f.created_at <= sa.created_at)
+          ))
           OR EXISTS (
             SELECT 1 FROM slug_rename_history h
             WHERE h.source_id = p.source_id
               AND h.old_slug = p.slug
               AND h.new_slug = c.slug
-              AND h.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END
+              AND (
+                h.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END
+                OR (p.created_at <= h.created_at AND f.created_at <= h.created_at)
+              )
           )
         )
     )
@@ -703,13 +716,19 @@ WHERE p.deleted_at IS NOT NULL
         AND sa.alias_slug = p.slug
         AND sa.canonical_slug = c.slug
         AND (
-          (sa.notes = 'rename' AND sa.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END)
+          (sa.notes = 'rename' AND (
+            sa.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END
+            OR (p.created_at <= sa.created_at AND f.created_at <= sa.created_at)
+          ))
           OR EXISTS (
             SELECT 1 FROM slug_rename_history h
             WHERE h.source_id = p.source_id
               AND h.old_slug = p.slug
               AND h.new_slug = c.slug
-              AND h.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END
+              AND (
+                h.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END
+                OR (p.created_at <= h.created_at AND f.created_at <= h.created_at)
+              )
           )
         )
     )
@@ -775,13 +794,19 @@ WHERE p.id = ANY($1::int[])
           AND sa.alias_slug = p.slug
           AND sa.canonical_slug = t.slug
           AND (
-            (sa.notes = 'rename' AND sa.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END)
+            (sa.notes = 'rename' AND (
+              sa.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END
+              OR (p.created_at <= sa.created_at AND f.created_at <= sa.created_at)
+            ))
             OR EXISTS (
               SELECT 1 FROM slug_rename_history h
               WHERE h.source_id = p.source_id
                 AND h.old_slug = p.slug
                 AND h.new_slug = t.slug
-                AND h.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END
+                AND (
+                  h.created_at >= CASE WHEN p.updated_at <= p.deleted_at THEN GREATEST(p.created_at, p.updated_at) ELSE p.created_at END
+                  OR (p.created_at <= h.created_at AND f.created_at <= h.created_at)
+                )
             )
           )
       )
@@ -877,7 +902,6 @@ WHERE ${scopeFilter}
   AND (COALESCE(p.frontmatter->>'visibility', 'world') <> 'private' OR COALESCE(c.frontmatter->>'visibility', '') = 'private')
   AND NOT COALESCE(jsonb_typeof(p.frontmatter) = 'object' AND (p.frontmatter ? 'private' OR p.frontmatter ? 'confidential' OR p.frontmatter ? 'sensitivity' OR p.frontmatter ? 'derived_from'), false)
   AND strpos(COALESCE(${lead}, ''), ${FACTS_FENCE_BEGIN}) > 0
-  AND strpos(COALESCE(${lead}, ''), ${FACTS_FENCE_END}) > 0
   AND EXISTS (
     SELECT 1 FROM slug_aliases sa
     WHERE sa.source_id = p.source_id
@@ -905,14 +929,16 @@ ORDER BY p.id ASC, f.id ASC`);
     has_prior_marker: boolean;
   }>(text, params);
   if (!candidates.length) return [];
-  const sizeCache = new Map<number, boolean>();
+  const claimCache = new Map<number, Set<string> | null>();
   const provenPairs = new Set<string>();
   for (const row of candidates) {
     const pid = Number(row.page_id);
     const pairKey = `${pid}:${Number(row.canonical_id)}`;
     if (provenPairs.has(pairKey)) continue;
-    if (!isPhantomStubWithMovedFact(row.body_lead, row.fact_text)) continue;
-    if (!await pageHasCompleteEmptyTimelineStubBody(exec, pid, sizeCache)) continue;
+    const target = row.fact_text?.trim();
+    if (!target) continue;
+    const claims = await resolveRepeatedStubClaims(exec, pid, row.body_lead, claimCache);
+    if (!claims || !claims.has(target)) continue;
     provenPairs.add(pairKey);
   }
   if (!provenPairs.size) return [];
@@ -932,6 +958,58 @@ ORDER BY p.id ASC, f.id ASC`);
   }
   return out;
 }
+
+const FILTER_PHANTOM_RESIDUE_PAGE_IDS_SQL = `
+SELECT p.id
+FROM pages p
+WHERE p.id = ANY($1::int[])
+  AND p.deleted_at IS NOT NULL
+  AND (
+    (jsonb_typeof(p.frontmatter->'tags') = 'array' AND jsonb_array_length(p.frontmatter->'tags') > 0)
+    OR (jsonb_typeof(p.frontmatter->'tags') = 'string' AND btrim(p.frontmatter->>'tags') <> '')
+    OR (jsonb_typeof(p.frontmatter) = 'object' AND EXISTS (SELECT 1 FROM jsonb_object_keys(p.frontmatter) AS k WHERE k NOT IN ('title', 'type', 'tags')))
+    OR EXISTS (SELECT 1 FROM timeline_entries te WHERE te.page_id = p.id OR te.event_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM files f WHERE f.page_id = p.id OR (f.page_id IS NULL AND f.page_slug = p.slug AND (f.source_id = p.source_id OR f.source_id IS NULL)))
+    OR EXISTS (SELECT 1 FROM raw_data rd WHERE rd.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM entity_identities ei WHERE ei.source_id = p.source_id AND ei.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM takes tk WHERE tk.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM tags tg WHERE tg.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM link_transitions lt WHERE lt.from_page_id = p.id OR lt.to_page_id = p.id OR lt.origin_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM link_edge_proposals lep WHERE lep.from_page_id = p.id OR lep.a_to_page_id = p.id OR lep.b_to_page_id = p.id OR lep.ending_to_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM page_aliases pa WHERE pa.source_id = p.source_id AND pa.slug = p.slug)
+    OR EXISTS (SELECT 1 FROM open_loops ol WHERE (ol.source_id = p.source_id AND ol.page_slug = p.slug) OR (COALESCE(ol.counterparty_source_id, ol.source_id) = p.source_id AND ol.counterparty_slug = p.slug))
+    OR EXISTS (SELECT 1 FROM guest_marks gm WHERE gm.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM guest_promotions gp WHERE gp.guest_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM page_label_guards plg WHERE plg.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM secret_store_occurrence sso WHERE sso.commit_sha IS NULL AND (sso.page_id = p.id OR (sso.page_id IS NULL AND sso.source_id = p.source_id AND sso.slug = p.slug)))
+    OR EXISTS (SELECT 1 FROM synthesis_evidence se WHERE se.synthesis_page_id = p.id OR se.take_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM core_edit_notices cen WHERE cen.page_id = p.id OR (cen.source_id = p.source_id AND cen.slug = p.slug))
+    OR EXISTS (SELECT 1 FROM write_gate_holds wgh WHERE wgh.source_id = p.source_id AND (wgh.page_id = p.id OR (wgh.page_id IS NULL AND (wgh.slug = p.slug OR p.id::bigint = ANY(COALESCE(wgh.page_candidates, '{}'::bigint[]))))))
+    OR EXISTS (SELECT 1 FROM drift_decisions dd WHERE dd.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM page_body_manifest pbm WHERE pbm.page_id = p.id)
+    OR EXISTS (SELECT 1 FROM page_body_stagings pbs WHERE pbs.state IN ('open', 'sealed', 'prepared') AND (pbs.page_id = p.id OR (pbs.source_id = p.source_id AND pbs.slug = p.slug)))
+    OR EXISTS (SELECT 1 FROM take_proposals tp WHERE tp.source_id = p.source_id AND tp.page_slug = p.slug)
+    OR EXISTS (SELECT 1 FROM pinned_questions pq WHERE pq.source_id = p.source_id AND pq.slug = p.slug)
+    OR EXISTS (SELECT 1 FROM question_evidence qe WHERE qe.page_id = p.id OR (qe.page_id IS NULL AND qe.source_id = p.source_id AND qe.page_slug = p.slug))
+    OR EXISTS (SELECT 1 FROM memory_proposals mp WHERE mp.source_id = p.source_id AND (mp.slug = p.slug OR mp.to_slug = p.slug))
+    OR EXISTS (SELECT 1 FROM trust_proposals tp2 WHERE tp2.source_id = p.source_id AND ((tp2.target_table = 'pages' AND tp2.target_id = p.id) OR (tp2.related_table = 'pages' AND tp2.related_id = p.id)))
+    OR p.folder_rule_ids IS NOT NULL
+    OR p.page_readers IS NOT NULL
+    OR gbrain_access_origin_restricted(p.id, p.source_id, p.type, p.frontmatter)
+    OR EXISTS (SELECT 1 FROM access_rules ar WHERE ar.source_id = p.source_id AND starts_with(p.slug, ar.prefix) AND (right(ar.prefix, 1) = '/' OR p.slug = ar.prefix))
+    OR EXISTS (SELECT 1 FROM access_pending_coverage apc WHERE apc.source_id = p.source_id AND starts_with(p.slug, apc.prefix) AND (apc.prefix = '' OR right(apc.prefix, 1) = '/' OR p.slug = apc.prefix))
+    OR gbrain_access_state_unreadable()
+    OR CASE WHEN gbrain_owner_only_marks_denied('r') THEN gbrain_owner_only_lineage() ELSE (gbrain_owner_only_lineage('pages', p.id) OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND (f.source_markdown_slug = p.slug OR (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(p.slug) AND split_part(f.context, ' — ', 1) = p.slug) OR (f.entity_slug = p.slug AND (f.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> p.slug)))) AND gbrain_owner_only_lineage('facts', f.id))) END
+    OR EXISTS (SELECT 1 FROM derivation_inputs di WHERE (di.derived_table = 'pages' AND di.derived_id = p.id::text) OR (di.input_table = 'pages' AND di.input_id = p.id::text))
+    OR EXISTS (SELECT 1 FROM facts f JOIN derivation_inputs di ON (di.derived_table = 'facts' AND di.derived_id = f.id::text AND NOT (di.input_table = 'pages' AND di.input_id = p.id::text)) OR (di.input_table = 'facts' AND di.input_id = f.id::text) WHERE f.source_id = p.source_id AND (f.source_markdown_slug = p.slug OR (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(p.slug) AND split_part(f.context, ' — ', 1) = p.slug) OR (f.entity_slug = p.slug AND (f.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> p.slug)))))
+    OR EXISTS (SELECT 1 FROM needs_rederive nr WHERE (nr.derived_table = 'pages' AND nr.derived_id = p.id::text) OR (nr.derived_table = 'facts' AND EXISTS (SELECT 1 FROM facts f WHERE f.id = (CASE WHEN nr.derived_id ~ '^[0-9]{1,18}$' THEN nr.derived_id::bigint END) AND f.source_id = p.source_id AND (f.source_markdown_slug = p.slug OR (f.source_markdown_slug IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(p.slug) AND split_part(f.context, ' — ', 1) = p.slug) OR (f.entity_slug = p.slug AND (f.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> p.slug)))))))
+    OR EXISTS (SELECT 1 FROM links l WHERE l.origin_page_id = p.id)
+    OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug = p.slug AND (f.expired_at IS NULL OR f.dimension IS NOT NULL))
+    OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.source_markdown_slug IS NULL AND f.expired_at IS NULL AND f.source IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import') AND md5(split_part(f.context, ' — ', 1)) = md5(p.slug) AND split_part(f.context, ' — ', 1) = p.slug)
+    OR EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND f.entity_slug = p.slug AND f.expired_at IS NULL AND (f.source_markdown_slug IS NULL OR f.source_markdown_slug <> p.slug) AND NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.slug <> p.slug))
+    OR EXISTS (SELECT 1 FROM pg_catalog.unnest(ARRAY['timeline_entries','files','raw_data','entity_identities','takes','tags','link_transitions','link_edge_proposals','page_aliases','open_loops','guest_marks','guest_promotions','page_label_guards','secret_store_occurrence','synthesis_evidence','core_edit_notices','write_gate_holds','drift_decisions','page_body_manifest','page_body_stagings','take_proposals','pinned_questions','question_evidence','memory_proposals','trust_proposals','derivation_inputs','needs_rederive','access_rules','access_pending_coverage','links','facts']::text[]) AS rls_t(rel) WHERE pg_catalog.row_security_active(rls_t.rel))
+  )
+`;
 
 type RepeatedHoldScope =
   | { kind: 'page'; pageId: number }
@@ -964,13 +1042,8 @@ JOIN slug_aliases sa
   ON sa.source_id = p.source_id
  AND sa.alias_slug = p.slug
  AND sa.canonical_slug LIKE '%/%'
-JOIN derivation_inputs di
-  ON di.derived_table = 'facts'
- AND di.input_table = 'pages'
- AND di.input_id = p.id::text
 JOIN facts f
-  ON f.id = CASE WHEN di.derived_id ~ '^[0-9]{1,18}$' THEN di.derived_id::bigint ELSE NULL END
- AND f.source_id = p.source_id
+  ON f.source_id = p.source_id
  AND f.source_markdown_slug = sa.canonical_slug
 WHERE ${scopeFilter}
   AND p.deleted_at IS NOT NULL
@@ -984,7 +1057,6 @@ WHERE ${scopeFilter}
       AND p.deleted_at = (oc.completed_keys->0->>'deleted_at')::timestamptz
   )
   AND strpos(COALESCE(${lead}, ''), ${FACTS_FENCE_BEGIN}) > 0
-  AND strpos(COALESCE(${lead}, ''), ${FACTS_FENCE_END}) > 0
   AND (
     sa.notes = 'rename'
     OR EXISTS (
@@ -1004,18 +1076,26 @@ ORDER BY p.deleted_at ASC, p.source_id ASC, p.slug ASC`);
     body_lead: string | null;
   }>(text, params);
   if (!candidates.length) return [];
-  const sizeCache = new Map<number, boolean>();
+  const claimCache = new Map<number, Set<string> | null>();
   const seen = new Set<number>();
-  const out: PhantomResidueTombstone[] = [];
+  const matched: PhantomResidueTombstone[] = [];
   for (const row of candidates) {
     const pid = Number(row.id);
     if (seen.has(pid)) continue;
-    if (!isPhantomStubWithMovedFact(row.body_lead, row.fact_text)) continue;
-    if (!await pageHasCompleteEmptyTimelineStubBody(exec, pid, sizeCache)) continue;
+    const target = row.fact_text?.trim();
+    if (!target) continue;
+    const claims = await resolveRepeatedStubClaims(exec, pid, row.body_lead, claimCache);
+    if (!claims || !claims.has(target)) continue;
     seen.add(pid);
-    out.push({ id: pid, source_id: row.source_id, slug: row.slug, expired: Boolean(row.expired) });
+    matched.push({ id: pid, source_id: row.source_id, slug: row.slug, expired: Boolean(row.expired) });
   }
-  return out;
+  if (!matched.length) return [];
+  const residueRows = await exec.executeRaw<{ id: number | string }>(
+    FILTER_PHANTOM_RESIDUE_PAGE_IDS_SQL,
+    [matched.map(r => r.id)],
+  );
+  const residueIds = new Set(residueRows.map(r => Number(r.id)));
+  return matched.filter(r => residueIds.has(r.id));
 }
 
 /**

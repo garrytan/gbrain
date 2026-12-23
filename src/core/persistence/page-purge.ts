@@ -46,7 +46,7 @@ import { faultPoint } from './fault-points.ts';
 import { writeOriginDeletedMarker } from './sync-markers.ts';
 import { withTrustKeep } from './context.ts';
 import { clearRebuildableCache } from './rebuildable-cache.ts';
-import { lockedPhantomTombstoneHasResidue, PHANTOM_RESIDUE_HELD_CODE, repointLegacyPhantomDerivationInputs } from '../engine-sql/phantom-residue.ts';
+import { lockedPhantomTombstoneHasResidue, PHANTOM_RESIDUE_HELD_CODE, preservePhantomTombstoneMarkersForCanonicalSlugs, repointLegacyPhantomDerivationInputs } from '../engine-sql/phantom-residue.ts';
 import { carryingNeedles, findRequestsCarrying, findRequestsForSlugs, JOURNAL_SWEEP_MATCH_CAP, recheckRequestsCarrying, redactRequestIntents, sweepRequestsCarrying, sweepRequestsForGroups,
   type IntentRedactionTarget, type JournalRecheck, type JournalSweep } from './intent-redaction.ts';
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
@@ -476,6 +476,7 @@ export async function sweepPurgedPage(tx: BrainEngine, input: PurgedPageSweep): 
   const cleared = await clearRebuildableCache(tx, 'query_cache');
   if (cleared === null) missingCaches.push('query_cache');
   removed.query_cache = cleared ?? 0;
+  await preservePhantomTombstoneMarkersForCanonicalSlugs(tx, sourceId, [slug], { ifPresent: !!input.present });
   removed.facts = await count(`DELETE FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} RETURNING 1`, [sourceId, slug]);
   Object.assign(removed, await scrubPurgedSlugStores(tx, sourceId, [slug], { ifPresent: !!input.present, pageIds: [pageId] }));
   for (const [k, v] of Object.entries(derivedSecondary.removed)) {
