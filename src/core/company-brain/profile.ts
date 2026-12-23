@@ -15,6 +15,7 @@ import type { CompanyBrainPlan, InspectionEntry } from './types.ts';
 import type { SourceIngestionCheckpoint } from './receipts.ts';
 import { companyBrainProfile, companyBrainPolicyFingerprint, type CompanyBrainProfile } from './policy.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { recordKeptDeletions } from '../persistence/sync-delete-tombstones.ts';
 import { syncDispatchRow } from '../sync-dispatch-read.ts';
 export { companyBrainProfile, type CompanyBrainProfile } from './policy.ts';
 
@@ -79,7 +80,11 @@ export async function withCompanyBrainSource<T>(engine: BrainEngine, sourceId: s
 }
 
 export function softDeleteSyncPages(engine: BrainEngine, slugs: string[], opts: { sourceId: string }): Promise<string[]> {
-  return withCompanyBrainSource(engine, opts.sourceId, tx => maintenanceTransaction(tx, inner => inner.softDeletePages(slugs, opts)));
+  return withCompanyBrainSource(engine, opts.sourceId, tx => maintenanceTransaction(tx, async inner => {
+    const deleted = await inner.softDeletePages(slugs, opts);
+    await recordKeptDeletions(inner, opts.sourceId, deleted);
+    return deleted;
+  }));
 }
 
 export async function readCompanyBrainPlan(engine: BrainEngine, receiptId: string): Promise<CompanyBrainPlan> {

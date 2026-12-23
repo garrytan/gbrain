@@ -859,7 +859,9 @@ a claim made by an older gbrain when nothing shows that a save made it, which
 includes a second source inside a folder that was already claimed. `gbrain doctor`
 names each such folder and its reason as `claimed_folder_sync`. An older gbrain
 kept no trace of a `writer claim` on a folder a save had already claimed, so
-sync runs there after the upgrade; claim it again to keep sync out. On such a brain, the dry run
+sync runs there after the upgrade; claim it again to keep sync out. Pages that
+sync deletes under any claim made before the upgrade stay restorable: the
+automatic purge keeps them until someone runs `gbrain pages purge-deleted`. On such a brain, the dry run
 reports the claims as `pre_activation_claims` (with `source_bindings` counting
 them) and, when nothing blocks, an `apply_command`; running it releases every
 claim: the claimed worktrees are retired, source and host bindings are removed

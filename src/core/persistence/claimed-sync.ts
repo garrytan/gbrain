@@ -19,11 +19,12 @@ import type { NativeLockHandle } from './native-lock.ts';
 import { acquireWorktree, containsPath, type WorktreeBinding } from './ownership.ts';
 import { classicSyncClaims } from './pre-activation-release.ts';
 import { canonicalFilesystemPath } from './root-registry.ts';
+import { keepingDeletions } from './sync-delete-tombstones.ts';
 
 /** How long sync waits for a save that is publishing in the folder. */
 const FOLDER_WAIT_MS = 10_000;
 
-type ClaimedFolder = WorktreeBinding & { local_path: string };
+type ClaimedFolder = WorktreeBinding & { local_path: string; inferred: boolean };
 class ClaimedMeanwhile extends Error {}
 
 /**
@@ -35,10 +36,12 @@ async function claimedFolders(engine: BrainEngine, sourceId: string, path: strin
   const folders = new Map<string, ClaimedFolder>();
   const claims = await classicSyncClaims(engine);
   if (claims.some(claim => claim.sourceId === sourceId && claim.refusal)) return [];
-  for (const { sourceId: id, binding, refusal } of claims) {
+  for (const { sourceId: id, binding, refusal, inferred } of claims) {
     if (refusal || !binding?.local_path || !existsSync(binding.local_path)) continue;
     const root = canonicalFilesystemPath(binding.local_path);
-    if (id === sourceId || containsPath(root, target) || containsPath(target, root)) folders.set(binding.worktree_id, { ...binding, local_path: binding.local_path });
+    if (id === sourceId || containsPath(root, target) || containsPath(target, root)) {
+      folders.set(binding.worktree_id, { ...binding, local_path: binding.local_path, inferred: inferred || folders.get(binding.worktree_id)?.inferred === true });
+    }
   }
   return [...folders.values()].sort((a, b) => a.worktree_id < b.worktree_id ? -1 : 1);
 }
@@ -48,7 +51,8 @@ async function claimedFolders(engine: BrainEngine, sourceId: string, path: strin
  * first, so sync never imports its file without its database half. `fn` calls `confirm` once it holds the source
  * filesystem lock: a first save claims its folder under that lock (ownership.ts `claimWorktree`), so a folder claimed
  * since the look here starts over with its writer lock, and no save can claim one before `fn` ends. A person's claim
- * (`gbrain sources writer claim`) doesn't wait for a running sync.
+ * (`gbrain sources writer claim`) doesn't wait for a running sync. Under a claim no record explains, the automatic purge
+ * keeps what the sync deletes (sync-delete-tombstones.ts `keepingDeletions`).
  */
 export async function withClaimedFolders<T>(engine: BrainEngine, sourceId: string, path: string, signal: AbortSignal | undefined, fn: (confirm: () => Promise<void>) => Promise<T>): Promise<T> {
   for (;;) {
@@ -65,7 +69,8 @@ export async function withClaimedFolders<T>(engine: BrainEngine, sourceId: strin
         if (!lock) throw new SyncLockBusyError(`Another gbrain write is still saving in ${folder.local_path}, so nothing was synced. Run gbrain sync again in a moment.`, `gbrain-folder:${folder.worktree_id}`);
         await finishInterruptedSaves(engine, folder);
       }
-      return folders.length ? await withFilesystemPublication(folders.map(folder => folder.local_path), () => fn(confirm)) : await fn(confirm);
+      return folders.length ? await withFilesystemPublication(folders.map(folder => folder.local_path),
+        () => keepingDeletions(folders.some(folder => folder.inferred), () => fn(confirm))) : await fn(confirm);
     } catch (error) {
       if (!(error instanceof ClaimedMeanwhile)) throw error;
     } finally { for (const lock of locks.reverse()) await lock.release(); }

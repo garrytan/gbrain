@@ -55,7 +55,8 @@ export const CLAIM_REFUSAL_WHY: Record<ClaimRefusal, string> = {
   postgres: 'it was claimed for managed writing, which was never turned on',
   other_host: 'another machine or gbrain home owns it',
 };
-export interface FolderClaim { sourceId: string; binding: WorktreeBinding | null; refusal: ClaimRefusal | null }
+/** `inferred`: no record says who made the claim (`CLAIMED_BY_SAVE_SQL`). */
+export interface FolderClaim { sourceId: string; binding: WorktreeBinding | null; refusal: ClaimRefusal | null; inferred: boolean }
 
 /** Every claimed source of a brain whose managed writing is off, with why classic sync still refuses it, if it does (#13375). */
 export async function classicSyncClaims(engine: RawSqlEngine & Partial<Pick<BrainEngine, 'kind' | 'getConfig'>>): Promise<FolderClaim[]> {
@@ -70,7 +71,7 @@ export async function classicSyncClaims(engine: RawSqlEngine & Partial<Pick<Brai
   if (origins && savesClaimFolders(engine) && claims.some(({ binding }) => binding && !origins[binding.source_incarnation])) {
     for (const { incarnation } of await engine.executeRaw<{ incarnation: string }>(CLAIMED_BY_SAVE_SQL)) bySave.add(incarnation);
   }
-  return claims.map(({ sourceId, worktreeId, binding }) => ({ sourceId, binding,
+  return claims.map(({ sourceId, worktreeId, binding }) => ({ sourceId, binding, inferred: !binding || !origins?.[binding.source_incarnation],
     refusal: !savesClaimFolders(engine) ? 'postgres' : byPerson.has(worktreeId) ? 'claimed_on_purpose' : !binding?.local_path || !hostId || binding.owner_host_id !== hostId ? 'other_host'
       : !bySave.has(binding.source_incarnation) ? 'claim_origin_unknown' : replaced(binding, binding.local_path) ? 'folder_replaced' : null }));
 }

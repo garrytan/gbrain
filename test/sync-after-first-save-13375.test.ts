@@ -5,7 +5,7 @@
  * save and a sync never run in the folder at once, so neither is lost; a save that a crash cut in half is finished before
  * sync reads the folder; a source inside the claimed folder syncs too; a mass delete is still withheld; automatic sync
  * does not skip the folder; a claim a person made still refuses, doctor names it, and the printed release works right
- * after a save.
+ * after a save; under a claim nothing explains, what sync deletes outlives the automatic purge.
  * Fails when: sync refuses the folder with writer_coordinator_required, imports while a save is publishing, or deletes or
  * reverts a saved page.
  * Seams: the brain is opened in-process with managed writing switched off, as an upgraded brain has it; the save is the
@@ -30,7 +30,9 @@ import { CLAIM_ORIGINS_KEY } from '../src/core/persistence/claim-origins.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { tryAcquireNativeLock } from '../src/core/persistence/native-lock.ts';
 import { acquireWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
+import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { SYNC_DELETE_TOMBSTONE_OP } from '../src/core/persistence/sync-delete-tombstones.ts';
 import { loadActivationPendingSourceIds } from '../src/core/sync-policy.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -419,6 +421,35 @@ describe('sync after the first save on a brain with managed writing off (#13375)
     expect(await text(engine, 'plan', 'work')).toContain('Inner plan.');
     expect((await checkClaimedFolderSync(engine)).details).toMatchObject({ folders: [{ source_id: 'work', reason: 'claim_origin_unknown' }] });
     await sync(b);
+  }), TIMEOUT);
+
+  test('the automatic purge keeps what sync deleted under a claim no record explains, with its saved versions', () => brain({ git: true }, async b => {
+    const { engine, dir } = b;
+    await sync(b);
+    const deleteFiles = async (...names: string[]) => { for (const name of names) rmSync(join(dir, 'people', `${name}-example.md`)); commit(b); await sync(b); };
+    const purge = async () => {
+      await engine.executeRaw("UPDATE pages SET deleted_at = deleted_at - interval '73 hours' WHERE deleted_at IS NOT NULL");
+      await engine.executeRaw(`UPDATE op_checkpoints c SET completed_keys = jsonb_set(c.completed_keys, '{0,deleted_at}', to_jsonb(p.deleted_at)) FROM pages p
+        WHERE c.op=$1 AND p.id::text = c.fingerprint AND p.deleted_at IS NOT NULL`, [SYNC_DELETE_TOMBSTONE_OP]);
+      return purgeDeletedPagesCoordinated(engine, 72, { automatic: true });
+    };
+    await put(engine, 'people/bob-example', page('bob Example', 'Text that was saved but never committed.'));
+    await put(engine, 'people/bob-example', page('bob Example', 'Later text.'));
+    // An older gbrain kept no trace of this claim: the save above had already claimed the folder.
+    await claimByPerson(engine, dir);
+    await engine.unsetConfig(CLAIM_ORIGINS_KEY);
+    await deleteFiles('bob', 'carol');
+    const kept = await purge();
+    expect(kept.slugs).toEqual([]);
+    expect(kept.blocked.map(row => [row.slug, row.code]).sort()).toEqual([['people/bob-example', 'sync_delete_unreviewed'], ['people/carol-example', 'sync_delete_unreviewed']]);
+    await engine.restorePage('people/bob-example', { sourceId: 'default' });
+    expect(await text(engine, 'people/bob-example')).toContain('Later text.');
+    expect((await engine.getVersions('people/bob-example', { sourceId: 'default' })).some(version => version.compiled_truth.includes('never committed'))).toBe(true);
+
+    // A claim recorded as a save's: the usual 72 hours apply again.
+    await engine.setConfig(CLAIM_ORIGINS_KEY, JSON.stringify({ [(await getWorktreeBinding(engine, 'default'))!.source_incarnation]: 'save' }));
+    await deleteFiles('dan');
+    expect((await purge()).slugs).toEqual(['people/dan-example']);
   }), TIMEOUT);
 
   test('a release reviewed before a person claimed the folder does not undo that claim', () => brain({ git: true }, async b => {
