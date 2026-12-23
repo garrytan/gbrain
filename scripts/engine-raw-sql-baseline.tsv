@@ -379,7 +379,7 @@ src/core/company-brain/verification.ts	execute_raw	3
 src/core/config-db-merge.ts	execute_raw	1
 src/core/config-values.ts	execute_raw	1	the keyed config read for a narrow executeRaw-only handle (a test fake or wrapper without getConfigValues); real engines take the typed getConfigValues read, and 23 config sites moved here from their own executeRaw
 src/core/connection-manager.ts	sql_template	6	3 to 4: the direct-pool open probe's identity read (one statement reads pg_backend_pid(), database, pg_control_system() system identifier and postmaster start, run only when the login may execute pg_control_system(), so a role that may not still opens the pool). 4 to 5: when that privilege check itself fails, a fallback statement reads only the pid and database, so the pool opens unproven. The shadow seal trusts no direct-pool pid until the driver proves each socket (the lane owner's ruling readiness-10635:1503-PST). 5 to 6: when even that fallback fails (a login that may not run pg_backend_pid() or current_database()), a plain SELECT 1 opens the pool with no probe recorded, as master did; the seal still checks each direct connection as any other (the lane owner's ruling readiness-10635:1602-PST)
-src/core/connectors/api-source.ts	execute_raw	2
+src/core/connectors/api-source.ts	execute_raw	1
 src/core/connectors/connector-hold-session.ts	execute_raw	1
 src/core/connectors/db-cursor.ts	execute_raw	2
 src/core/connectors/item-holds-store.ts	execute_raw	12
@@ -887,7 +887,7 @@ src/core/persistence/page-mutations.ts	execute_raw	4
 src/core/persistence/page-prepare.ts	execute_raw	11
 src/core/persistence/page-purge.ts	execute_raw	31	+1 #12022: clear request-scoped needs_rederive marks for facts in unpurgePage alongside fact_purges
 src/core/persistence/page-upload.ts	execute_raw	16
-src/core/persistence/page-visibility.ts	execute_raw	10
+src/core/persistence/page-visibility.ts	execute_raw	11	#13632: one probe whether the write target is hidden because its item is gone at the source, inside the authorization transaction beside the reads it joins
 src/core/persistence/parked-groups.ts	execute_raw	1
 src/core/persistence/pending-import.ts	execute_raw	1
 src/core/persistence/physical-root.ts	execute_raw	13
@@ -936,6 +936,8 @@ src/core/persistence/sync-authority.ts	execute_raw	1
 src/core/persistence/sync-blocked.ts	execute_raw	2
 src/core/persistence/sync-concurrent-write.ts	execute_raw	2
 src/core/persistence/sync-cursor-key.ts	execute_raw	7
+src/core/persistence/source-delete-hold.ts	execute_raw	3	#13632: the kept-page list and count and the receipt-to-record write share one owner-additions predicate with the purge scan, beside the sync-tombstone hold they mirror; they move with sync-delete-tombstones.ts when that area is converted
+src/core/persistence/source-delete-tombstones.ts	execute_raw	1	#13632: the tombstone record is written in the soft delete's own transaction, as sync-delete-tombstones.ts does for a file deletion
 src/core/persistence/sync-delete-tombstones.ts	execute_raw	2
 src/core/persistence/sync-discovery.ts	execute_raw	6
 src/core/persistence/sync-drain.ts	execute_raw	4

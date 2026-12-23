@@ -24,6 +24,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { CONNECTOR_SOURCE_KINDS } from '../persistence/connector-identity.ts';
+import { TRUSTED_IMPORTER_VIAS } from '../persistence/content-author-schema.ts';
 import { asciiLower, asciiLowerSql, edgeTrimSql } from '../edge-whitespace.ts';
 import {
   CONTENT_ORIGINS, OWNER_TIER_FLOOR, TRUST_TIER_RANK, compareTrust, contentOriginTier, effectiveWriteTrust, isTrustTier, minTrust, trustRankSql,
@@ -91,7 +92,9 @@ export function intentContentOrigin(intent: Record<string, unknown> | null | und
 export function requestChannelTrust(row: Pick<WriteRequest, 'id' | 'operation' | 'authority' | 'intent'>): WriteTrust | undefined {
   const kind = internalIntentKind(row);
   const declared = row.intent?.content_origin;
+  const via = row.intent?.ingested_via;
   const origin = { channel: requestChannel(row), request_id: row.id,
+    ...(row.authority?.remote !== true && row.operation === 'put_page' && typeof via === 'string' && TRUSTED_IMPORTER_VIAS.includes(via) ? { importer: via } : {}),
     ...((CONTENT_ORIGINS as readonly unknown[]).includes(declared) ? { content_origin: declared as ContentOrigin } : {}) };
   if (kind.startsWith('connector_v2_') || kind.startsWith('managed_connector_')) return effectiveWriteTrust({ channel: 'external_untrusted', origin });
   if (row.authority?.remote === true) {
@@ -246,10 +249,11 @@ export function writeTrustOfGate(input: { tier: TrustTier; origin?: { channel?: 
 }
 
 /**
- * #13632: a connector import that passes no gate input keeps the tier an undeclared write gets (`unknown`) and names the
- * connector as the writer, so its text is not mistaken for an edit by someone unrecorded.
+ * #13632: a connector or transcript import that passes no gate input keeps the tier an undeclared write gets (`unknown`)
+ * and names the importer as the writer, so its text is not mistaken for an edit by someone unrecorded.
  */
-export function connectorAuthorTrust(author: string | null | undefined): WriteTrust | undefined {
+export function importerAuthorTrust(author: string | null | undefined): WriteTrust | undefined {
+  if (author && TRUSTED_IMPORTER_VIAS.includes(author)) return { tier: 'unknown', origin: { channel: 'import', importer: author } };
   return author?.startsWith('connector:') ? { tier: 'unknown', origin: { channel: author } } : undefined;
 }
 

@@ -1382,8 +1382,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     file: deleteFile, ...databaseOnlyPublication(row, deleteFile),
     noop: !snapshot || snapshot.page.deleted_at != null, apply: async tx => {
       if (snapshot && snapshot.page.deleted_at == null) {
-        await tx.createVersion(row.slug, { sourceId: row.source_id });
-        await softDeleteSourcePagesInTransaction(tx, row.source_id, [row.slug], { deletedBy: p.connector });
+        await tx.createVersion(row.slug, { sourceId: row.source_id }); await softDeleteSourcePagesInTransaction(tx, row.source_id, [row.slug], { deletedBy: p.connector });
       }
       return { status: 'soft_deleted', slug: row.slug, source_id: row.source_id, noop: !snapshot || snapshot.page.deleted_at != null };
     } };

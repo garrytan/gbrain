@@ -23,6 +23,7 @@ import type { BrainEngine } from '../engine.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST } from '../facts/gone-page-facts.ts';
 import { tablesReadableUnderRlsSql } from '../facts/provenance-slug-sql.ts';
 import { MANAGED_LINK_SOURCES } from '../links-fence.ts';
+import { TRUSTED_IMPORTER_VIAS } from './content-author-schema.ts';
 import { OWED_PURGE_OP } from './derived-origin-hold.ts';
 
 export const SOURCE_DELETE_TOMBSTONE_OP = 'source-delete-tombstone';
@@ -39,22 +40,31 @@ const proseSql = (text: string) => `btrim(regexp_replace(regexp_replace(COALESCE
 
 /** Journaled operations that save page text for a person or agent; a connector's import is a `submit_job`. */
 const TEXT_OPERATIONS = ['put_page', 'put_pages', 'capture', 'edit_page', 'append_page', 'revert_version', 'restore_page'];
-/** Who wrote the text of `row` (a page or a saved version), 'owner', 'system' or 'unknown': by its write channel, else by the journaled request `requestId`. */
-const writerSql = (row: string, requestId: string) => `CASE WHEN ${channel(row)} !~ '${UNKNOWN_CHANNEL}' THEN CASE WHEN ${channel(row)} ~ '${SYSTEM_CHANNEL}' THEN 'system' ELSE 'owner' END
+/** A text to compare: its prose, or the content hash of a page over 1 MiB, whose row holds no body. */
+const comparableSql = (row: string) => `CASE WHEN ${row}.compiled_truth IS NULL THEN COALESCE(${row}.content_hash, '') ELSE ${proseSql(`${row}.compiled_truth`)} END`;
+/**
+ * Who wrote the text of `row` (a page or a saved version), 'owner', 'system' or 'unknown': by its write channel, else by the
+ * journaled request `requestId`. A transcript importer saves its pages as page edits, so its own mark comes first: on the
+ * row, or for a text saved before rows had one, on the request the row names (a delete moves the page's own request column).
+ */
+const writerSql = (row: string, requestId: string) => `CASE WHEN ${row}.write_origin->>'importer' IS NOT NULL
+        OR EXISTS (SELECT 1 FROM persistence_requests sdi WHERE sdi.id = COALESCE(CASE WHEN ${row}.write_origin->>'request_id' ~ '^[0-9a-f-]{36}$' THEN (${row}.write_origin->>'request_id')::uuid END, ${row}.${requestId}) AND sdi.intent->>'ingested_via' IN (${list(TRUSTED_IMPORTER_VIAS)})) THEN 'system'
+      WHEN ${channel(row)} !~ '${UNKNOWN_CHANNEL}' THEN CASE WHEN ${channel(row)} ~ '${SYSTEM_CHANNEL}' THEN 'system' ELSE 'owner' END
       ELSE COALESCE((SELECT CASE WHEN sdw.operation = 'submit_job' THEN 'system' WHEN sdw.operation IN (${list(TEXT_OPERATIONS)}) THEN 'owner' END
         FROM persistence_requests sdw WHERE sdw.id = ${row}.${requestId}), 'unknown') END`;
 
 /**
  * The page's text, now or in a saved version, was written by a person or agent and not by its importer. A text whose writer
  * was not recorded counts when it differs from the oldest text saved, which is what the importer first wrote, or when older
- * versions were pruned and that text is gone; not when the page names its connector as the author of exactly this text.
+ * versions were pruned and that text is gone; not when the page names its importer as the author of exactly this text.
  */
 export const OWNER_TEXT_SQL = (alias: string) => `EXISTS (SELECT 1 FROM (
-      SELECT ${alias}.compiled_truth AS body, CASE WHEN ${channel(alias)} ~ '${UNKNOWN_CHANNEL}' AND starts_with(${alias}.content_author, 'connector:') AND ${alias}.content_author_hash = ${alias}.content_hash
+      SELECT ${comparableSql(alias)} AS body, CASE WHEN ${channel(alias)} ~ '${UNKNOWN_CHANNEL}' AND (starts_with(${alias}.content_author, 'connector:')
+          OR (${alias}.revision_write_request_id IS NULL AND ${alias}.content_author IN (${list(TRUSTED_IMPORTER_VIAS)}))) AND ${alias}.content_author_hash = ${alias}.content_hash
         THEN 'system' ELSE ${writerSql(alias, 'revision_write_request_id')} END AS writer
-      UNION ALL SELECT sdv.compiled_truth, ${writerSql('sdv', 'write_request_id')} FROM page_versions sdv WHERE sdv.page_id = ${alias}.id) sdx
+      UNION ALL SELECT ${comparableSql('sdv')}, ${writerSql('sdv', 'write_request_id')} FROM page_versions sdv WHERE sdv.page_id = ${alias}.id) sdx
       WHERE sdx.writer = 'owner' OR (sdx.writer = 'unknown'
-        AND (${alias}.version_history_gap_at IS NOT NULL OR ${proseSql('sdx.body')} <> ${proseSql(`(SELECT sdo.compiled_truth FROM page_versions sdo WHERE sdo.page_id = ${alias}.id ORDER BY sdo.id LIMIT 1)`)})))`;
+        AND (${alias}.version_history_gap_at IS NOT NULL OR sdx.body <> (SELECT ${comparableSql('sdo')} FROM page_versions sdo WHERE sdo.page_id = ${alias}.id ORDER BY sdo.id LIMIT 1))))`;
 
 /** Kinds whose deletions are not recorded: pages named after a person (#13087), and works the owner removes himself. */
 export const UNRECORDED_KINDS: readonly string[] = ['google', 'apple-contacts', 'published-works'];
@@ -69,8 +79,6 @@ const RECORDS_READABLE_SQL = tablesReadableUnderRlsSql(['op_checkpoints', 'persi
 /** SQL: `alias` (a `pages` row) is hidden because its item is gone at the source: an open record or receipt names this soft delete. */
 export const sourceDeletedSql = (alias: string): string => `(${alias}.deleted_at IS NOT NULL AND (EXISTS (SELECT 1 FROM op_checkpoints sdt WHERE ${recordSql(alias)})
     OR EXISTS (SELECT 1 FROM persistence_requests sdr WHERE ${receiptSql(alias)}) OR NOT ${RECORDS_READABLE_SQL}))`;
-/** The page holds text of the owner's. A transcript importer saves its pages as page edits, so its records say its text never counts. */
-const TEXT_SQL = (alias: string) => `(${OWNER_TEXT_SQL(alias)} AND NOT EXISTS (SELECT 1 FROM op_checkpoints sdt WHERE ${recordSql(alias)} AND sdt.completed_keys->0->>'importer_text' = 'true'))`;
 const TAKES_SQL = (alias: string) => `FROM takes sdk WHERE sdk.page_id = ${alias}.id AND ${channel('sdk')} NOT LIKE 'connector:%'`;
 const TIMELINE_SQL = (alias: string) => `FROM timeline_entries sdl WHERE sdl.page_id = ${alias}.id AND sdl.event_page_id IS NULL
       AND ${channel('sdl')} NOT LIKE 'connector:%' AND ${channel('sdl')} NOT IN ('derive:chronicle','derive:meeting_timeline')`;
@@ -93,7 +101,7 @@ const ADDED_KINDS = Object.keys(ADDED_SQL) as AddedKind[];
  * owner added. A page whose explicit owner purge is still owed is not held.
  */
 export function sourceDeletePurgeHold(alias: string): string {
-  const added = [TEXT_SQL(alias), ...ADDED_KINDS.map(kind => `EXISTS (SELECT 1 ${ADDED_SQL[kind](alias)})`)].join(' OR ');
+  const added = [OWNER_TEXT_SQL(alias), ...ADDED_KINDS.map(kind => `EXISTS (SELECT 1 ${ADDED_SQL[kind](alias)})`)].join(' OR ');
   return `NOT (${sourceDeletedSql(alias)}
     AND (${added}) AND NOT EXISTS (SELECT 1 FROM op_checkpoints sdo WHERE sdo.op = '${OWED_PURGE_OP}' AND sdo.fingerprint = ${alias}.id::text))`;
 }
@@ -127,7 +135,7 @@ export async function listKeptPages(engine: Pick<BrainEngine, 'executeRaw'>, old
     `SELECT p.source_id, p.slug, p.title, p.knowledge_revision::text AS revision, p.deleted_at,
       COALESCE((SELECT sdt.completed_keys->0->>'deleted_by' FROM op_checkpoints sdt WHERE ${recordSql('p')}),
         (SELECT sdr.intent->>'connector' FROM persistence_requests sdr WHERE ${receiptSql('p')} LIMIT 1)) AS deleted_by,
-      ${ADDED_KINDS.map(kind => `(SELECT count(*)::int ${ADDED_SQL[kind]('p')}) AS ${kind}`).join(', ')}, ${TEXT_SQL('p')} AS edited_text
+      ${ADDED_KINDS.map(kind => `(SELECT count(*)::int ${ADDED_SQL[kind]('p')}) AS ${kind}`).join(', ')}, ${OWNER_TEXT_SQL('p')} AS edited_text
       FROM pages p
       WHERE p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($1 || ' hours')::interval AND NOT (${sourceDeletePurgeHold('p')})
       ORDER BY p.deleted_at, p.source_id, p.slug`, [String(Math.max(0, Math.floor(olderThanHours)))]);

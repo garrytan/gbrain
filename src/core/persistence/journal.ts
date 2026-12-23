@@ -45,8 +45,7 @@ import { sameAttestedActor } from '../access/member-facts.ts';
 import { recordSourceDeleteReceipts } from './source-delete-hold.ts';
 import {
   isTerminal, principalKey, requestPrincipal, recoveryFiles,
-  type JournalLimits, type Principal, type RecoveryRecord, type RequestState,
-  type SqlEngine, type WriteAuthority, type WriteRequest,
+  type JournalLimits, type Principal, type RecoveryRecord, type RequestState, type SqlEngine, type WriteAuthority, type WriteRequest,
 } from './model.ts';
 import type { CompletedWriteRow, WriteCompletion } from '../engine-sql/persistence-journal.ts';
 
