@@ -394,6 +394,20 @@ for (const backend of testBackends()) {
         expect(await s.tags('garden')).toEqual(['garden', 'house']);
       }), 120_000);
 
+      test('does not keep text that a write takes out of the frontmatter', () => env(async () => {
+        const kept = note(['house']).replace('title: Garden', 'title: Garden  # keep me'), s = await source({ garden: kept.replace('tags:', 'plan: |\n  Line one.\n\n  # Old gate\ntags:') });
+        expect(s.written(await s.call('put_page', { slug: 'garden', expected_revision: await s.revision('garden'), content: note(['house'], 'New text.') }))).toBe('written');
+        expect(s.read('garden')).toContain('New text.');
+        expect(s.read('garden')).not.toContain('Old gate');
+      }), 120_000);
+
+      test('does not keep a wrong slug line in the file', () => env(async () => {
+        const s = await source({ garden: note(['house']) });
+        writeFileSync(s.file('garden'), note(['house']).replace('title: Garden', 'title: Garden  # keep me\nslug: wrong-slug')); s.git('commit', '-qam', 'slug');
+        expect(await append(s, 'garden')).toBe('written');
+        expect(s.read('garden')).not.toContain('wrong-slug');
+      }), 120_000);
+
       test("does not keep an agent's tag the user took out on the page", () => env(async () => {
         const text = note(['house']).replace('title: Garden', REMINDER), s = await source({ garden: text }, { uncommitted: true });
         expect(s.written(await s.call('add_tag', { slug: 'garden', tag: 'agent' }))).toBe('written'); await s.sync();
