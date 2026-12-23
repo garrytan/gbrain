@@ -8,7 +8,7 @@ important: regression
 
 ### Fixed
 - Since v0.60.877.0, `gbrain setup hermes` wrote a hook that looks for `bun` on Hermes's PATH. The service `hermes gateway install` creates has no `~/.bun/bin` there, so every turn failed with exit 127 and the model did not get the brain-first rule. The hook is a plain `/bin/echo` of the rule again, so it works whatever is on that PATH. (#13160, reported with a reproduction by @DaCal90)
-- `gbrain doctor` and `gbrain setup hermes` now run gbrain's own Hermes hook once with the gateway service's PATH. A hook that cannot start is reported as `hook_failed`, and one written by v0.60.877.0 to v0.60.881.0 that still runs as `outdated`. Both used to read `wired`.
+- `gbrain doctor` and `gbrain setup hermes` now run gbrain's own Hermes hook once with the gateway service's PATH. A hook that cannot start is reported as `hook_failed`, and one written by v0.60.877.0 to v0.60.882.0 that still runs as `outdated`. Both used to read `wired`.
 
 ### Changed
 - The Hermes hook no longer adds the active task. If `bun` was on Hermes's PATH, for example when you started Hermes from a terminal, the hook used to put your active task next to each turn; that stops when you run setup again, until a later release brings it back. ([Hermes setup](docs/mcp/HERMES.md))
