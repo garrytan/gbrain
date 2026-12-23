@@ -26,6 +26,8 @@ export interface QuerySignals {
   sanitizedFtsQuery: string;
   terms: string[];
   meaningfulTerms: string[];
+  /** The words the search looks up, each as its own FTS5 expression, a wildcard included. */
+  wordMatches: string[];
   quotedPhrases: string[];
   hasDateOrProperNoun: boolean;
 }
@@ -93,12 +95,14 @@ export function buildBoundedFts5Query(rawQuery: string): QuerySignals {
     }
   }
 
-  const wantedFts = [...new Set(ftsParts)].join(' OR ');
+  const wordMatches = [...new Set(ftsParts)];
+  const wantedFts = wordMatches.join(' OR ');
   return {
     rawQuery,
     sanitizedFtsQuery: wantedFts && excluded.length > 0 ? `(${wantedFts}) NOT (${[...new Set(excluded)].join(' OR ')})` : wantedFts,
     terms: [...new Set(terms)],
     meaningfulTerms: [...new Set(meaningfulTerms)],
+    wordMatches,
     quotedPhrases,
     hasDateOrProperNoun,
   };

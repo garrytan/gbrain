@@ -8,7 +8,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Notice } from '../../src/core/agent-output.ts';
-import { renderNotice } from '../../src/core/agent-output.ts';
 import { chanceMatches } from '../../src/core/libraries/coverage.ts';
 import type { LibraryCallerDescriptor } from '../../src/core/libraries/grants.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
@@ -94,15 +93,21 @@ describe('a big archive attached to a personal brain', () => {
     expect((await search('collapsed')).items.length).toBeGreaterThan(0);
   });
 
+  test('a word with a wildcard counts the words it stands for', async () => {
+    for (const isolateSubprocess of [false, true]) {
+      const res = await search('patien* asylu*', { isolateSubprocess });
+      expect(res.items[0]?.excerpt).toEqual(expect.stringContaining('asylum'));
+    }
+  });
+
   test('the agent hears how to ask the archive, and a library it lost meanwhile is not named', async () => {
     const notices: Notice[] = [];
     const ctx = { engine, remote: false, sourceId: 'default', config: {}, emitNotice: (n: Notice) => { notices.push(n); } } as unknown as OperationContext;
     await withEnv({ GBRAIN_HOME: root }, async () => {
       expect(await searchAttachedLibrariesForOp(ctx, {}, { queryText: ORDINARY[0]! })).toBeNull();
     });
-    expect(notices.map((n) => [n.code, n.fix?.mcp])).toEqual([['library_maybe_related', { tool: 'query', arguments: { query: ORDINARY[0]!, libraries: ['harbor-call'] } }]]);
-    const shown = renderNotice(notices[0]!, { transport: 'stdio', isCallable: () => true, preapproved: () => true });
-    expect([shown.why.includes('"harbor-call"'), shown.fix?.next]).toEqual([true, 'run']);
+    // No fix: an agent runs one without asking, which would fetch the pages the answer left out.
+    expect(notices).toEqual([{ code: 'library_maybe_related', kind: 'info', dedupe_key: 'harbor-call', why: expect.stringContaining('libraries: ["harbor-call"]') }]);
 
     const lost = await search(ORDINARY[0]!, { callerNow: async () => null });
     expect([lost.items, lost.maybe_related]).toEqual([[], undefined]);

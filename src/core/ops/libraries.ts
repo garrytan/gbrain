@@ -340,22 +340,19 @@ export async function maybeSearchAttachedLibraries(
     if (!explicitScope) delete bundle.degraded;
   }
   const { maybe_related: maybeRelated, ...evidence } = bundle;
-  if (maybeRelated) ctx.emitNotice?.(libraryMaybeRelatedNotice(maybeRelated, queryText));
+  if (maybeRelated) ctx.emitNotice?.(libraryMaybeRelatedNotice(maybeRelated));
   return hasVisibleLibraryEvidence(evidence) ? evidence : null;
 }
 
-/** One notice per session: later questions about the library need `libraries` too, which is why it says so. */
-function libraryMaybeRelatedNotice(slugs: readonly string[], query: string): Notice {
+/**
+ * One notice per session, so it covers later questions too. It carries no `fix`: agents run a fix without asking, and
+ * for an everyday question that would fetch the very pages this kept out.
+ */
+function libraryMaybeRelatedNotice(slugs: readonly string[]): Notice {
   const names = slugs.map((s) => `"${s}"`).join(', ');
   return {
     code: 'library_maybe_related', kind: 'info', dedupe_key: slugs.join('|'),
-    why: `Reference ${slugs.length > 1 ? 'libraries' : 'library'} ${names} ${slugs.length > 1 ? 'have' : 'has'} passages with some of these words, probably by chance, so none are shown. When a question is about that archive, now or later in this session, pass libraries: [${names}].`,
-    fix: {
-      argv: ['gbrain', 'query', query, '--libraries', JSON.stringify(slugs)],
-      mcp: { tool: 'query', arguments: { query, libraries: [...slugs] } },
-      consent: [], actor: 'agent', requires_exclusive: false,
-      why: 'Only if the question is about that archive: searches it by name and shows the best passages.',
-    },
+    why: `Reference ${slugs.length > 1 ? 'libraries' : 'library'} ${names} ${slugs.length > 1 ? 'have' : 'has'} passages with some of these words, probably by chance, so none are shown. Only when a question is about that archive, now or later in this session, repeat it with libraries: [${names}].`,
   };
 }
 

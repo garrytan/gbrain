@@ -80,19 +80,16 @@ const endOfDay = (until: string): string => `${until.slice(0, 10)}~`;
  * How many passages would hold the same words of the question by chance, per hit. Undefined when the question or the
  * library is too small to tell. The index counts the words, so they are split and stemmed the way the search does it.
  */
-function chanceByDoc(db: Database, terms: readonly string[], docIds: readonly number[]): Map<number, number> | undefined {
+function chanceByDoc(db: Database, wordMatches: readonly string[], docIds: readonly number[]): Map<number, number> | undefined {
   const passages = (db.query('SELECT COUNT(*) AS n FROM documents').get() as { n: number }).n;
-  if (passages < MIN_PASSAGES_FOR_CHANCE || terms.length < 2 || docIds.length === 0) return undefined;
+  if (passages < MIN_PASSAGES_FOR_CHANCE || wordMatches.length < 2 || docIds.length === 0) return undefined;
   const count = db.query('SELECT COUNT(*) AS n FROM documents_fts WHERE documents_fts MATCH ?');
   const holds = db.query('SELECT rowid AS id FROM documents_fts WHERE documents_fts MATCH ? AND rowid IN (SELECT value FROM json_each(?))');
   const ids = JSON.stringify(docIds);
-  const words = terms.map((t) => {
-    const match = `"${t.replace(/"/g, '""')}"`;
-    return {
-      share: (count.get(match) as { n: number }).n / passages,
-      docs: new Set((holds.all(match, ids) as Array<{ id: number }>).map((r) => r.id)),
-    };
-  });
+  const words = wordMatches.map((match) => ({
+    share: (count.get(match) as { n: number }).n / passages,
+    docs: new Set((holds.all(match, ids) as Array<{ id: number }>).map((r) => r.id)),
+  }));
   return new Map(docIds.map((id) => [id, chanceMatches(passages, words.map((w) => ({ share: w.share, found: w.docs.has(id) })))]));
 }
 
@@ -155,7 +152,7 @@ export function executeSnapshotFtsQuerySync(req: SearchChildReq): SearchChildRes
       }));
       if (querySignals && !req.explicitScope && querySignals.quotedPhrases.length === 0) {
         const passed = hits.filter((h) => h.relevance?.passed);
-        const chance = chanceByDoc(db, querySignals.meaningfulTerms, passed.map((h) => h.doc_id));
+        const chance = chanceByDoc(db, querySignals.wordMatches, passed.map((h) => h.doc_id));
         for (const h of passed) if ((chance?.get(h.doc_id) ?? 0) > MAX_CHANCE_MATCHES) h.by_chance = true;
       }
     }
