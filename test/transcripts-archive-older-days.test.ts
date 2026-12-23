@@ -198,6 +198,32 @@ for (const backend of testBackends()) describe(`[${backend}] the archive`, () =>
     }
   }, 120_000);
 
+  for (const step of ['commit', 'record'] as const) test(`checkout: a day whose spare pages were being removed when the run stopped at its ${step} does not count as deleted`, async () => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    const run = await source('checkout');
+    const long: Turn[] = [...first, ...Array.from({ length: 24 }, (_, i): Turn => ['user', `${OLD}T08:${10 + i}:00.000Z`, `Note ${i}: ${'the lid is teal. '.repeat(300)}`])];
+    await run(`${OLD}T09:00:00Z`, long);
+    expect((await oldDay()).length).toBeGreaterThan(3);
+    await engine.setConfig('pages.max_bytes', '100000');
+    const setConfig = engine.setConfig;
+    let committed = false;
+    engine.setConfig = async (key, value) => {
+      if (committed && key.includes('.ledger.')) throw new Error('Connection terminated unexpectedly');
+      return setConfig.call(engine, key, value);
+    };
+    const commitPaths: ArchiveRunOpts['commitPaths'] = async (...args) => {
+      if (step === 'commit') throw new Error('the commit failed');
+      await checkout.commitPaths!(...args);
+      committed = true;
+    };
+    try { await run(`${OLD}T13:00:00Z`, long, { commitPaths }).catch(() => {}); } finally { engine.setConfig = setConfig; }
+    if (step === 'commit') { git('add', '-A'); git('commit', '-qm', 'by hand'); }
+    const turns: Turn[] = [...long, ['user', `${OLD}T12:00:00.000Z`, 'And the launch is in May.']];
+    expect((await run(`${OLD}T14:00:00Z`, turns)).days.map(d => d.status)).toEqual(['written']);
+    expect(files().join()).toContain('And the launch is in May.');
+    expect(files()).toHaveLength(2);
+  }, 120_000);
+
   test('checkout: a day keeps its messages when the sync of an update stopped and the chat tool shortens the chat next', async () => {
     const run = await source('checkout');
     await run(`${OLD}T09:00:00Z`, first);

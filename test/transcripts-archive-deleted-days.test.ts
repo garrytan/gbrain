@@ -335,11 +335,11 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     await engine.setConfig('pages.max_bytes', '50000');
     return refusing('-p3', errcode, () => archive(at, turns).then(result => result.days.map(d => d.status), () => ['stopped']));
   };
-  const refusing = async <T>(suffix: string, errcode: string, run: () => Promise<T>) => {
+  const refusing = async <T>(suffix: string, errcode: string, run: () => Promise<T>, table = 'pages') => {
     await engine.executeRaw(`CREATE FUNCTION refuse_part() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.slug LIKE '%${suffix}' THEN RAISE EXCEPTION 'no room' USING ERRCODE = '${errcode}'; END IF; RETURN NEW; END $$`);
-    await engine.executeRaw('CREATE TRIGGER refuse_part BEFORE INSERT OR UPDATE ON pages FOR EACH ROW EXECUTE FUNCTION refuse_part()');
+    await engine.executeRaw(`CREATE TRIGGER refuse_part BEFORE INSERT OR UPDATE ON ${table} FOR EACH ROW EXECUTE FUNCTION refuse_part()`);
     try { return await run(); }
-    finally { await engine.executeRaw('DROP TRIGGER refuse_part ON pages'); await engine.executeRaw('DROP FUNCTION refuse_part()'); }
+    finally { await engine.executeRaw(`DROP TRIGGER refuse_part ON ${table}`); await engine.executeRaw('DROP FUNCTION refuse_part()'); }
   };
 
   for (const [status, errcode] of [['error', '23514'], ['stopped', '42501']] as const) for (const removed of ['', '-p2'] as const) test.skipIf(managed).each(['deleted', 'deleted and past its restore window', 'purged'] as const)(`part ${removed.slice(2) || 1} of a long day whose first save ended at part 3 (${status}) stays gone once it is %s`, async how => {
@@ -383,6 +383,75 @@ for (const backend of testBackends()) for (const managed of [false, true]) descr
     const slugs = (await pages()).map(p => p.slug).sort();
     expect(slugs).toEqual([slugs[0]!, `${slugs[0]}-p2`]);
     expect((await archive('2026-11-10T15', turns)).days.map(d => d.status)).toEqual(['unchanged']);
+  }, 120_000);
+
+  test.skipIf(managed).each([['saved whole', false], ['whose own last update failed too', true]] as const)('a page of a day (%s) that is deleted after an update failed halfway can still be restored', async (_, twice) => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    if (twice) {
+      expect(await archive('2026-11-10T08', longDay(12))).toMatchObject({ errors: [], written: 1 });
+      expect(await refusing('-p4', '23514', () => archive('2026-11-10T09', longDay(24)))).toMatchObject({ days: [{ status: 'error' }] });
+    } else expect(await archive('2026-11-10T09', longDay(24))).toMatchObject({ errors: [], written: 1 });
+    await engine.setConfig('pages.max_bytes', '100000');
+    const turns = [...longDay(24), noon];
+    expect(await refusing('-p2', '23514', () => archive('2026-11-10T13', turns))).toMatchObject({ days: [{ status: 'error' }] });
+    const part = (await pages()).map(p => p.slug).find(slug => slug.endsWith('-p3'))!;
+    await remove(part, false);
+    const before = await pages();
+    expect((await archive('2026-11-10T14', turns)).days.map(d => d.status)).toEqual(['deleted']);
+    expect(await pages()).toEqual(before);
+    expect(await engine.restorePage(part, { sourceId: 'conversations' })).toBe(true);
+    expect((await archive('2026-11-10T15', turns)).days.map(d => d.status)).toEqual(['written']);
+    expect((await pages()).map(p => p.slug).sort()).toEqual([part.replace(/-p3$/, ''), part.replace(/-p3$/, '-p2')]);
+    expect((await pages()).map(p => p.body).join()).toContain('Note 19:');
+  }, 120_000);
+
+  test('a day whose spare pages were removed right before the run stopped does not count as deleted', async () => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    expect(await archive('2026-11-10T09', longDay(24))).toMatchObject({ errors: [], written: 1 });
+    await engine.setConfig('pages.max_bytes', '100000');
+    const setConfig = engine.setConfig;
+    engine.setConfig = async (key, value) => {
+      if (key.includes('.ledger.') && !(await pages()).some(p => p.slug.endsWith('-p3'))) throw new Error('Connection terminated unexpectedly');
+      return setConfig.call(engine, key, value);
+    };
+    try { await archive('2026-11-10T13', longDay(24)).catch(() => {}); } finally { engine.setConfig = setConfig; }
+    expect((await pages()).some(p => p.slug.endsWith('-p3'))).toBe(false);
+    expect((await archive('2026-11-10T14', [...longDay(24), noon])).days.map(d => d.status)).toEqual(['written']);
+    expect((await pages()).length).toBe(2);
+    expect((await pages()).map(p => p.body).join()).toContain('that is all for today');
+    expect((await archive('2026-11-10T15', [...longDay(24), noon])).days.map(d => d.status)).toEqual(['unchanged']);
+  }, 120_000);
+
+  test.skipIf(!managed)('a part stays gone when its own save was published after a later update had failed', async () => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { doTick?: () => Promise<void>; wake(now: boolean): void };
+    consumer.doTick = async () => {};
+    const run = (at: string, turns: Turn[]) => local(() => runTranscriptArchive(engine, { mode: 'run', readers: [staticReader('claude-code', [conversation('claude-code', KEY, turns)])], now: new Date(`${at}:00:00Z`),
+      deadlineAtMs: Date.now() + 1_500, makeContext: source => makeContext(engine, { source, dry_run: false }) }));
+    expect((await run('2026-11-10T09', longDay(12))).days.map(d => d.status)).toEqual(['accepted']);
+    expect((await refusing('-p2', '23514', () => run('2026-11-10T13', longDay(14)), 'persistence_requests')).days.map(d => d.status)).toEqual(['error']);
+    delete consumer.doTick;
+    consumer.wake(true);
+    await waitFor(async () => (await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE state NOT IN ('committed', 'failed', 'cancelled', 'conflict')")).length === 0, { timeoutMs: 30_000, label: 'the saves publish' });
+    await staysGone((await pages()).map(p => p.slug).find(slug => slug.endsWith('-p2'))!, 'deleted', longDay(14));
+  }, 120_000);
+
+  test.skipIf(!managed)('a long day keeps its pages when a save under a new name came to nothing and the chat tool shortens the chat next', async () => {
+    await engine.setConfig('pages.max_bytes', '50000');
+    expect(await archive('2026-11-10T09', longDay(12))).toMatchObject({ errors: [], written: 1 });
+    const before = (await pages()).map(p => [p.slug, p.body]);
+    expect(before).toHaveLength(2);
+    const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as { doTick?: () => Promise<void> };
+    consumer.doTick = async () => {};
+    const run = (at: string, turns: Turn[], deadlineAtMs?: number) => local(() => runTranscriptArchive(engine, { mode: 'run', readers: [staticReader('claude-code', [conversation('claude-code', KEY, turns, { chatType: 'direct', verified: true })])], now: new Date(`${at}:00:00Z`),
+      ...(deadlineAtMs ? { deadlineAtMs } : {}), makeContext: source => makeContext(engine, { source, dry_run: false }) }));
+    expect((await refusing('-p2', '23514', () => run('2026-11-10T13', longDay(12), Date.now() + 1_500), 'persistence_requests')).days.map(d => d.status)).toEqual(['error']);
+    expect(await engine.executeRaw("UPDATE persistence_requests SET state = 'cancelled' WHERE state NOT IN ('committed', 'failed', 'cancelled', 'conflict') RETURNING slug")).toMatchObject([{ slug: 'conversations/claude-code/2026-11-10/dm-d44afe81' }]);
+    delete consumer.doTick;
+    expect((await run('2026-11-10T14', [noon])).days.map(d => d.status)).toEqual(['kept']);
+    expect((await pages()).map(p => [p.slug, p.body])).toEqual(before);
+    expect((await run('2026-11-10T15', [...longDay(12), noon])).days.map(d => d.status)).toEqual(['written']);
+    expect((await pages()).map(p => p.slug.replace(/^.*\//, ''))).toEqual(['dm-d44afe81', 'dm-d44afe81-p2']);
   }, 120_000);
 
   test.skipIf(!managed).each([['before', false], ['after', true]] as const)('a day keeps its messages when the chat tool shortens the chat %s a queued update of it is published', async (_, published) => {

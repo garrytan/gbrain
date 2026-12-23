@@ -21,10 +21,11 @@ import type { OperationContext } from '../ops/contract.ts';
 import { isUneditedDayIndex } from './archive-day.ts';
 import { effectiveSource, ledgerKey, queueDayIndexes, readArchiveLedger, writeLedger, type ArchiveLedgerEntry, type ArchiveRunResult } from './archive.ts';
 
-const partSlug = (day: ArchiveLedgerEntry, part: number) => (part > 1 ? `${day.slug}-p${part}` : day.slug!);
+const layoutOf = (day: ArchiveLedgerEntry) => Array.from({ length: Math.max(1, day.hash || day.pending ? day.parts ?? 1 : 0) }, (_, i) => (i ? `${day.slug}-p${i + 1}` : day.slug!));
 
-/** The names of the day's pages, also of those an unfinished update adds. */
-export const partsOf = (day: ArchiveLedgerEntry) => Array.from({ length: Math.max(1, day.hash || day.saved || day.pending ? day.parts ?? 1 : 0) }, (_, i) => partSlug(day, i + 1));
+/** The names of the day's pages, also of those an unfinished update adds or still had to remove. */
+export const partsOf = (day: ArchiveLedgerEntry) => [...new Set([...layoutOf(day), ...day.saved ?? [], ...day.stale ?? []])];
+const partNumber = (slug: string) => Number(/-p(\d+)$/.exec(slug)?.[1] ?? 1);
 
 type DayId = Pick<ArchiveLedgerEntry, 'harness' | 'conversation_key_hash' | 'day'>;
 export const dayKey = (day: DayId) => `${day.harness}.${day.conversation_key_hash}.${day.day}`;
@@ -119,16 +120,18 @@ function missingFiles(root: string, slugs: string[]): { tracked: Set<string>; re
 async function publishedSince(engine: BrainEngine, days: ArchiveLedgerEntry[]): Promise<Set<string>> {
   const waiting = days.filter(day => day.pending?.requests.length);
   if (!waiting.length) return new Set();
-  const rows = await engine.executeRaw<{ id: string; slug: string }>("SELECT request_id::text AS id, slug FROM persistence_requests WHERE state = 'committed' AND request_id::text = ANY($1::text[])", [waiting.flatMap(day => day.pending!.requests)]);
+  const rows = await engine.executeRaw<{ id: string; slug: string }>("SELECT request_id::text AS id, slug FROM persistence_requests WHERE state = 'committed' AND operation <> 'delete_page' AND request_id::text = ANY($1::text[])", [waiting.flatMap(day => day.pending!.requests)]);
   const slugs = new Map(rows.map(row => [row.id, row.slug]));
   return new Set(waiting.flatMap(day => day.pending!.requests.flatMap(id => (slugs.has(id) ? [`${dayKey(day)} ${slugs.get(id)}`] : []))));
 }
 
-/** The parts of a day known to be saved: all of them once the whole day was, otherwise those an unfinished update left or published. */
-export async function savedParts(engine: BrainEngine, day: ArchiveLedgerEntry | undefined): Promise<number[]> {
+const isSaved = (day: ArchiveLedgerEntry, slug: string, published: Set<string>) => !!day.hash || !!day.saved?.includes(slug) || (layoutOf(day).includes(slug) && published.has(`${dayKey(day)} ${slug}`));
+
+/** The pages of a day known to be saved and not removed by the archive: all of them once the whole day was, otherwise those an unfinished update left or published. */
+export async function savedPages(engine: BrainEngine, day: ArchiveLedgerEntry | undefined): Promise<string[]> {
   if (!day?.slug) return [];
   const published = await publishedSince(engine, [day]);
-  return partsOf(day).flatMap((slug, i) => (day.hash || day.saved?.includes(i + 1) || published.has(`${dayKey(day)} ${slug}`) ? [i + 1] : []));
+  return partsOf(day).filter(slug => isSaved(day, slug, published));
 }
 
 /**
@@ -156,17 +159,17 @@ export async function deletedDays(engine: BrainEngine, days: ArchiveLedgerEntry[
       || (!!root && beforeWrite && existsSync(join(root, `${slug}.md`)) && ![dayKey(day), null].includes(fileShows(join(root, `${slug}.md`))));
     const published = await publishedSince(engine, own);
     // A row of an update accepted by an earlier release does not say that the day was saved before; its deleted page does, and the mark an earlier run gave it.
-    const saved = (day: ArchiveLedgerEntry, slug: string, part: number) => !!day.hash || !!day.saved?.includes(part) || (part === 1 && !!day.deleted) || published.has(`${dayKey(day)} ${slug}`);
+    const saved = (day: ArchiveLedgerEntry, slug: string) => isSaved(day, slug, published) || (slug === day.slug && !!day.deleted);
     const moved = await movedPages(engine, sourceId, own, leaving), purged = await purgedDays(engine, sourceId, own);
-    const gone = (day: ArchiveLedgerEntry, slug: string, part: number) => {
+    const gone = (day: ArchiveLedgerEntry, slug: string) => {
       const state = states.get(slug)?.state;
-      if (state !== 'live' && (state === 'purged' || purged.has(dayKey(day))) && (part === 1 || saved(day, slug, part))) return true;
-      const elsewhere = moved.get(dayKey(day))!.filter(page => page.part === part);
+      if (state !== 'live' && (state === 'purged' || purged.has(dayKey(day))) && (slug === day.slug || saved(day, slug))) return true;
+      const elsewhere = moved.get(dayKey(day))!.filter(page => page.part === partNumber(slug));
       if (elsewhere.some(page => page.live)) return false;
-      if (!saved(day, slug, part)) return part === 1 && away(slug);
+      if (!saved(day, slug)) return slug === day.slug && away(slug);
       return away(slug) || removed(day, slug) || replaced(day, slug) || (elsewhere.length > 0 && !states.has(slug) && !(root && !absent.has(slug)));
     };
-    for (const day of own) if (partsOf(day).some((slug, i) => gone(day, slug, i + 1))) out.add(day);
+    for (const day of own) if (partsOf(day).some(slug => gone(day, slug))) out.add(day);
   }
   return out;
 }

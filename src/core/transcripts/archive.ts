@@ -65,7 +65,7 @@ import { parseTranscriptMaxBytes, validateTranscriptMaxBytes } from './byte-cap.
 import { isCodexGuardianIncluded } from './codex.ts';
 import { createHermesSnapshotPool, type HermesSnapshotPool } from './hermes-snapshot.ts';
 import { mergeMessageVoiceMetadata, transcriptFullId, type ParsedSession, type TranscriptFormat, type TranscriptMessage } from './types.ts';
-import { dayKey, deletedDaySkipper, dropDeletedDays, noteDeletedDays, pageExists, savedParts } from './archive-deleted.ts';
+import { dayKey, deletedDaySkipper, dropDeletedDays, noteDeletedDays, pageExists, partsOf, savedPages } from './archive-deleted.ts';
 import { archiveMessageId } from './archive-message-id.ts';
 import {
   collectDayVoiceLinks,
@@ -177,8 +177,8 @@ export interface ArchiveLedgerEntry {
   held?: ArchiveHeld;
   /** A write the coordinator accepted and has not published: its request ids and the content hash it carries. */
   pending?: { requests: string[]; hash: string; complete: boolean };
-  saved?: number[]; // without a hash: which of its parts an unfinished write left or published
-  stale?: string[]; // with it: the pages that write had still to remove
+  saved?: string[]; // without a hash: the pages an unfinished write published, left as they were or had still to remove
+  stale?: string[]; // with it: the pages that write was removing or queued to remove, so one that is gone was not the user's doing
   deleted?: true; // the user deleted the day's page (archive-deleted.ts), so the day index does not list it
   updated_at?: string;
 }
@@ -689,7 +689,10 @@ interface DayWrite {
   staleSlugs: string[];
   /** Request ids of the coordinator writes accepted and not yet published. */
   pending?: string[];
-  published?: number[]; // the parts this write saved at once
+  /** The pages this write saved at once, removed at once, and queued to remove. */
+  published?: string[];
+  removed?: string[];
+  leaving?: string[];
 }
 
 /** Reads every reader once for a run, and unless it is a dry run records what each one found (transcripts.archive.last_read.<source>) for status and doctor. */
@@ -786,7 +789,8 @@ function renderDay(input: Parameters<typeof renderArchiveDay>[0]): { rendered: R
 /** Whether a day whose last write is not finished has pages, saved or still to be published. */
 async function keptByUnfinished(engine: BrainEngine, day: ArchiveLedgerEntry): Promise<boolean> {
   if (!day.pending || !day.slug) return false;
-  if (day.saved?.length || await pageExists(engine, day.source_id, day.slug)) return true;
+  if (day.saved?.length) return true;
+  for (const slug of partsOf(day)) if (await pageExists(engine, day.source_id, slug)) return true;
   const requests = await engine.executeRaw<{ state: string }>('SELECT state FROM persistence_requests WHERE request_id::text = ANY($1::text[])', [day.pending.requests]);
   return requests.some(({ state }) => state === 'committed' || !isTerminalWriteState(state as WriteRequestState));
 }
@@ -1047,7 +1051,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
           if (pendingPageReady) {
             await upsertPageVoiceRefLinks(engine, { sourceId, slug: rendered.baseSlug, links: voiceLinks });
           }
-          const { pending, saved: _saved, ...rest } = before;
+          const { pending, saved: _saved, stale: _stale, ...rest } = before;
           await writeLedger(engine, { ...rest, hash: pending.hash, complete: pending.complete });
           outcome.status = 'unchanged';
           if (hold === 'release') await releaseOpenDayHold(engine, sourceId, rendered.parts.map(p => p.slug));
@@ -1070,9 +1074,6 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       const embeddingHold = hold === 'backfill' ? ARCHIVE_BACKFILL_HOLD_REASON : hold === 'open' ? ARCHIVE_OPEN_DAY_HOLD_REASON : undefined;
       if (!before?.hash && withSavedSpeakers(redacted.session)) ({ rendered, contentHash } = renderDay(Object.assign(dayInput, { savedSpeakers: !!await purgedPart(engine, sourceId, renderArchiveDay({ ...dayInput, savedSpeakers: true, embeddingHold }).parts) }))); // no saved page to match, so new labels, unless the owner purged the day under the saved ones
       if (embeddingHold) rendered = renderArchiveDay({ ...dayInput, embeddingHold });
-      const renamed = before?.slug && before.slug !== rendered.baseSlug
-        ? [before.slug, ...Array.from({ length: Math.max(0, (before.parts ?? 1) - 1) }, (_, i) => before.slug + '-p' + (i + 2))]
-        : [];
       batch.push({
         outcome,
         parts: rendered.parts,
@@ -1081,7 +1082,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
         ...(voiceLinks.length > 0 ? { voiceLinks, voiceTurns } : {}),
         ledger: { source_id: sourceId, harness: conv.harness, conversation_key_hash: hash, day: outcome.day, hash: contentHash, complete, slug: rendered.baseSlug, parts: rendered.parts.length, messages: rendered.messages, ids, source: daySignature(ids), redaction: redactionVersion },
         hold, ...(before ? { prior: before } : {}),
-        staleSlugs: [...new Set([...before?.stale ?? [], ...(renamed.length ? renamed : Array.from({ length: Math.max(0, (before?.parts ?? 0) - rendered.parts.length) }, (_, i) => rendered.baseSlug + '-p' + (rendered.parts.length + i + 1)))])].filter(slug => !rendered.parts.some(part => part.slug === slug)),
+        staleSlugs: before?.slug ? partsOf(before).filter(slug => !rendered.parts.some(part => part.slug === slug)) : [],
       });
       batchBytes += rendered.parts.reduce((n, p) => n + p.content.length, 0);
       queued++;
@@ -1296,7 +1297,6 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
   const recheck = opts.recheckAudienceEachDay && !opts.dryRun ? () => assertAudienceUnchanged(engine, sourceId, target.shared === true) : null;
   writes = await dropDeletedDays(engine, sourceId, writes, writeMode === 'coordinator' ? null : target.root);
   if (!writes.length) return;
-  let stop: { err: unknown } | undefined; // what ends the run; the pages written before it are recorded first
   const provenance = (harness: string) => ({ source_kind: 'transcript:' + harness, source_uri: 'archive:' + harness, ingested_via: INGESTED_VIA });
   if (writeMode === 'repo') {
     if (recheck) await recheck();
@@ -1309,6 +1309,7 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
         writeFileSync(file, part.content);
         paths.push(relative(root, file).split(sep).join('/'));
       }
+      if (w.staleSlugs.length) await recordUnfinished(engine, w, w.leaving = w.staleSlugs);
       for (const stale of w.staleSlugs) {
         const file = join(root, stale + '.md');
         if (existsSync(file)) { rmSync(file); paths.push(relative(root, file).split(sep).join('/')); }
@@ -1316,13 +1317,14 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
     }
     try {
       await (opts.commitPaths ?? defaultCommit)(root, paths, 'gbrain: archive ' + writes.filter(w => w.ledger).length + ' conversation day(s)');
-      for (const w of writes) Object.assign(w, { published: w.parts.map(part => part.part), staleSlugs: [] });
+      for (const w of writes) Object.assign(w, { published: w.parts.map(part => part.slug), removed: w.staleSlugs, leaving: [] });
       await (opts.syncSource ?? defaultSync)(engine, sourceId, root);
       for (const w of writes) w.outcome.status = 'written';
     } catch (err) {
       const e = err as { code?: string; message?: string };
       for (const w of writes) Object.assign(w.outcome, { status: 'error', code: e.code ?? 'archive_commit_failed', message: (e.message ?? String(err)).slice(0, 300) });
     }
+    await recordWrites(engine, opts, target, writes);
   } else {
     const deadline = opts.deadlineAtMs;
     const coordinated = async (submit: (ctx: OperationContext) => Promise<unknown>): Promise<string[]> => {
@@ -1339,9 +1341,9 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
     let submitted = 0;
     for (const w of writes) {
       if (writeMode === 'coordinator' && deadline !== undefined && w.harness !== 'index' && submitted && Date.now() >= deadline) break;
-      try { await recheck?.(); } catch (err) { stop = { err }; break; }
+      if (recheck) await recheck();
       if (w.harness !== 'index') submitted++;
-      const accepted: string[] = w.pending = [], published: number[] = w.published = [];
+      const accepted: string[] = w.pending = [], published: string[] = w.published = [], removed: string[] = w.removed = [], leaving: string[] = w.leaving = [];
       try {
         for (const part of w.parts) {
           if (writeMode === 'coordinator') {
@@ -1350,42 +1352,48 @@ async function flushWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: { 
               if (r.status === 'error') throw new Error('the page write for ' + part.slug + ' returned an error');
             });
             accepted.push(...waiting);
-            if (!waiting.length) published.push(part.part);
+            if (!waiting.length) published.push(part.slug);
             continue;
           }
           const r = await importFromContent(engine, part.slug, part.content, { sourceId, noEmbed: true, ...provenance(w.harness) });
           if (r.status === 'error') throw new Error('the page write for ' + part.slug + ' returned an error');
-          published.push(part.part);
+          published.push(part.slug);
         }
-        for (let stale = w.staleSlugs[0]; stale; w.staleSlugs.shift(), stale = w.staleSlugs[0]) {
-          if (writeMode === 'coordinator') accepted.push(...await coordinated(ctx => deleteStaleTranscriptPart(ctx, engine, sourceId, stale)));
-          else await engine.deletePages([stale], { sourceId });
+        if (w.staleSlugs.length) await recordUnfinished(engine, w, w.staleSlugs);
+        for (const stale of w.staleSlugs) {
+          const waiting = writeMode === 'coordinator' ? await coordinated(ctx => deleteStaleTranscriptPart(ctx, engine, sourceId, stale)) : [];
+          accepted.push(...waiting);
+          if (writeMode !== 'coordinator' && await pageExists(engine, sourceId, stale)) await engine.deletePages([stale], { sourceId });
+          (waiting.length ? leaving : removed).push(stale);
         }
         w.outcome.status = accepted.length ? 'accepted' : 'written';
       } catch (err) {
         const e = err as { code?: string; message?: string };
         Object.assign(w.outcome, { status: 'error', code: e.code ?? classifyItemFailure(err).code, message: (e.message ?? String(err)).slice(0, 300) });
-        if (classifyItemFailure(err).scope === 'run') { stop = { err }; break; }
+        if (classifyItemFailure(err).scope === 'run') {
+          await recordWrites(engine, opts, target, [w]).catch(() => {});
+          throw err;
+        }
       }
+      await recordWrites(engine, opts, target, [w]);
     }
   }
-  if (stop) {
-    await recordWrites(engine, opts, target, writes).catch(() => {});
-    throw stop.err;
-  }
-  await recordWrites(engine, opts, target, writes);
 }
 
-/** Records what `flushWrites` wrote, also a day of which only some pages were. */
+/** Records a day whose write is not finished; `leaving`: the pages it removes. */
+async function recordUnfinished(engine: BrainEngine, w: DayWrite, leaving: string[]): Promise<void> {
+  if (!w.ledger) return;
+  const { hash, complete, ...queued } = w.ledger;
+  const saved = [...new Set([...await savedPages(engine, w.prior), ...w.published ?? []])].filter(slug => !w.removed?.includes(slug) && !leaving.includes(slug));
+  await writeLedger(engine, { ...queued, ...(saved.length ? { saved } : {}), ...(leaving.length ? { stale: leaving } : {}), pending: w.outcome.status === 'accepted' ? { requests: w.pending ?? [], hash: hash ?? '', complete: complete === true }
+    : { requests: [...new Set([...w.prior?.pending?.requests ?? [], ...w.pending ?? []])], hash: '', complete: false } });
+}
+
+/** Records what `flushWrites` wrote, each day right after its pages, also one of which only some were. */
 async function recordWrites(engine: BrainEngine, opts: ArchiveRunOpts, target: Parameters<typeof flushWrites>[2], writes: DayWrite[]): Promise<void> {
   const { sourceId } = target;
   for (const w of writes) {
-    if (w.ledger && (w.outcome.status === 'accepted' || (w.outcome.status === 'error' && (w.pending?.length || w.published?.length)))) {
-      const { hash, complete, ...queued } = w.ledger;
-      const before = w.prior?.slug === w.ledger.slug ? await savedParts(engine, w.prior) : [];
-      const saved = [...new Set([...before, ...w.published ?? []])].filter(part => part <= w.parts.length);
-      await writeLedger(engine, { ...queued, ...(saved.length ? { saved } : {}), ...(w.staleSlugs.length ? { stale: w.staleSlugs } : {}), pending: { requests: w.pending ?? [], hash: w.outcome.status === 'accepted' ? hash ?? '' : '', complete: complete === true } });
-    }
+    if (w.outcome.status === 'accepted' || (w.outcome.status === 'error' && (w.pending?.length || w.published?.length || w.staleSlugs.length))) await recordUnfinished(engine, w, w.leaving ?? []);
     if (w.outcome.status !== 'written') continue;
     if (w.raw) await engine.putRawData(w.parts[0]!.slug, 'transcript:' + w.harness, w.raw, { sourceId });
     if (w.voiceLinks?.length) {
