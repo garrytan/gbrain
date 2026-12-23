@@ -15,7 +15,7 @@ import type { LegacyUnscopedRead } from './brands.ts';
 import type { QueryOpts, SqlExecutor } from './executor.ts';
 
 /**
- * `compactWriteReceiptsDetailed`'s listing (`UNRESOLVED_CALLER_REFUSAL_SQL('r')`, `UNSAVED_KEPT_FACTS_SQL('r')`, `OPEN_SYNC_CURSOR_EXCLUSION('r')`,
+ * `compactWriteReceiptsDetailed`'s listing (`UNRESOLVED_CALLER_REFUSAL_SQL('r')`, `OPEN_SYNC_CURSOR_EXCLUSION('r')`,
  * `NEWEST_SYNC_RECEIPT_EXCLUSION('r')` and `UNCOVERED_DERIVED_AUTHORITY_EXCLUSION_SQL('r')` written out):
  * $1 retention days. At most 100 rows, oldest completion first.
  */
@@ -49,10 +49,7 @@ export const COMPACTABLE_RECEIPTS_SQL = `SELECT * FROM persistence_requests r
               AND p.request_id=CASE WHEN l.intent->>'retryOf' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN (l.intent->>'retryOf')::uuid END
             WHERE l.depth<32 AND p.sequence<l.sequence AND p.source_id=k.source_id
               AND p.source_incarnation=k.source_incarnation AND p.operation=k.operation AND p.slug=k.slug AND p.intent->>'kind'=k.intent->>'kind')
-          SELECT 1 FROM lineage WHERE request_id=k.request_id))))))), false) AND NOT COALESCE((r.operation='extract_facts' AND r.state<>'committed' AND EXISTS (SELECT 1 FROM persistence_requests k
-  WHERE k.operation='extract_facts' AND k.error_code='purged_content' AND k.source_id=r.source_id AND k.intent ? 'left_out' AND k.intent->>'batchKey'=r.intent->>'batchKey'
-  AND NOT EXISTS (SELECT 1 FROM persistence_requests c WHERE c.operation='extract_facts' AND c.state='committed' AND c.source_id=k.source_id AND c.slug=k.slug
-    AND c.sequence>k.sequence AND c.outcome->>'input_digest'=k.intent->>'inputDigest'))), false)
+          SELECT 1 FROM lineage WHERE request_id=k.request_id))))))), false)
     AND NOT (r.intent ? 'runId' AND EXISTS (SELECT 1 FROM op_checkpoints c
       WHERE c.op='managed-sync' AND c.completed_keys->0->>'runId'=r.intent->>'runId' AND COALESCE(c.completed_keys->0->>'done','false')<>'true'))
     AND NOT (r.intent ? 'passId' AND EXISTS (SELECT 1 FROM op_checkpoints p

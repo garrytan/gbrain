@@ -26,7 +26,7 @@ import { runFactsBackstop } from '../src/core/facts/backstop.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
 import { PAGE_EMBED_CAP_KEY } from '../src/core/page-embedding-budget.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../src/core/page-spend.ts';
-import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts'; import { compactWriteReceipts } from '../src/core/persistence/journal.ts'; import { runMaintenanceSweep } from '../src/core/sweep.ts'; import { toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts'; import { gcCorpusTurnFiles } from '../src/core/context/corpus-segments.ts';
+import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts'; import { compactReceipt, compactWriteReceipts } from '../src/core/persistence/journal.ts'; import { runMaintenanceSweep } from '../src/core/sweep.ts'; import { toCorpusText } from '../src/core/transcripts/claude-code-jsonl.ts'; import { gcCorpusTurnFiles } from '../src/core/context/corpus-segments.ts';
 import { openAppendBrain } from './helpers/append-brain.ts'; import { spoolPath } from './helpers/corpus-spool.ts';
 import { ALICE, BOB, noteFactsBrain, type NoteFactsBrain, type NoteRead } from './helpers/note-facts-brain.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -581,6 +581,8 @@ for (const backend of testBackends()) describe(`${backend}: a part the sweep rea
           await tx.executeRaw("UPDATE persistence_requests SET completed_at=completed_at-interval '40 days' WHERE operation='extract_facts'");
         });
         await compactWriteReceipts(b.engine, 30);
+        const refused = await b.engine.executeRaw<Parameters<typeof compactReceipt>[1]>("SELECT id,principal_kind,principal_id FROM persistence_requests WHERE operation='extract_facts' AND state<>'committed'");
+        for (const row of refused) expect(await compactReceipt(b.engine, row)).toEqual({ skipped: 'unsaved_facts' });
       }
       found = [OLD];
       expect((await run()).corpusIngested).toBe(1);

@@ -1356,7 +1356,7 @@ export async function compactWriteReceiptsDetailed(engine: BrainEngine, retentio
     AND completed_at < now()-($1::double precision*interval '1 day')
     AND NOT EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.state<>'committed')
     ${UNCOVERED_DERIVED_AUTHORITY_EXCLUSION_SQL('r')}
-    AND NOT COALESCE(${UNRESOLVED_CALLER_REFUSAL_SQL('r')}, false) AND NOT COALESCE(${UNSAVED_KEPT_FACTS_SQL('r')}, false)
+    AND NOT COALESCE(${UNRESOLVED_CALLER_REFUSAL_SQL('r')}, false)
     ${OPEN_SYNC_CURSOR_EXCLUSION('r')}
     ${NEWEST_SYNC_RECEIPT_EXCLUSION('r')}
     ORDER BY completed_at, sequence LIMIT 100`, [retentionDays]);
@@ -1378,7 +1378,7 @@ export const COMPACTABLE_STATES = ['committed', 'conflict', 'failed', 'cancelled
  * the request row, with transaction-local lock and statement timeouts so a concurrent admission waits at most that
  * long. Every eligibility rule is rechecked under the lock: terminal, no recovery, not compacted, `states`,
  * `completedBefore`, no unfinished effect, no open sync cursor for its run, no open pass for its pass id (#6712 PR 4b), not
- * the worktree's newest sync receipt.
+ * the worktree's newest sync receipt, no facts a purge spared that are still to be saved (#13259).
  */
 export async function compactReceipt(engine: BrainEngine, row: Pick<WriteRequest, 'id' | 'principal_kind' | 'principal_id'>,
   opts: { states?: readonly string[]; completedBefore?: string } = {}): Promise<{ freed_bytes: number } | { skipped: string }> {
@@ -1388,19 +1388,19 @@ export async function compactReceipt(engine: BrainEngine, row: Pick<WriteRequest
     await tx.executeRaw("SET LOCAL statement_timeout = '15s'");
     const keys = ['brain', principalKey(requestPrincipal(row as WriteRequest))];
     await lockCounters(tx, keys);
-    const [current] = await tx.executeRaw<WriteRequest & { eligible_age: boolean; open_cursor: boolean; open_pass: boolean; open_derivation_purge: boolean }>(`SELECT r.*,
+    const [current] = await tx.executeRaw<WriteRequest & { eligible_age: boolean; open_cursor: boolean; open_pass: boolean; unsaved_facts: boolean; open_derivation_purge: boolean }>(`SELECT r.*,
         ($2::timestamptz IS NULL OR r.completed_at < $2::timestamptz) AS eligible_age,
         EXISTS (SELECT 1 FROM op_checkpoints c WHERE r.intent ? 'runId' AND c.op='managed-sync' AND c.completed_keys->0->>'runId'=r.intent->>'runId'
           AND COALESCE(c.completed_keys->0->>'done','false')<>'true') AS open_cursor,
-        COALESCE(${OPEN_SYNC_PASS_SQL('r')}, false) AS open_pass,
+        COALESCE(${OPEN_SYNC_PASS_SQL('r')}, false) AS open_pass, COALESCE(${UNSAVED_KEPT_FACTS_SQL('r')}, false) AS unsaved_facts,
         EXISTS (SELECT 1 FROM page_segment_derivation_purges sp WHERE sp.request_id=r.id) AS open_derivation_purge
       FROM persistence_requests r WHERE r.id=$1::uuid FOR UPDATE OF r`, [row.id, opts.completedBefore ?? null]);
     if (!current || current.compacted || current.recovery || !isTerminal(current)) return { skipped: 'changed' };
     if (!(opts.states ?? COMPACTABLE_STATES).includes(current.state) || !current.eligible_age) return { skipped: 'changed' };
     const unfinished = await tx.executeRaw("SELECT 1 FROM persistence_effects WHERE request_id=$1::uuid AND state<>'committed' LIMIT 1", [row.id]);
     if (unfinished.length || current.open_derivation_purge || await hasUncoveredDerivedAuthoritySql(tx, row.id)) return { skipped: 'unfinished_effect' };
-    if (current.open_cursor) return { skipped: 'open_sync_cursor' };
-    if (current.open_pass) return { skipped: 'open_sync_pass' };
+    if (current.open_cursor || current.open_pass) return { skipped: current.open_cursor ? 'open_sync_cursor' : 'open_sync_pass' };
+    if (current.unsaved_facts) return { skipped: 'unsaved_facts' };
     if (await newestSyncReceipt(tx, current)) return { skipped: 'newest_sync_receipt' };
     const [effects] = await tx.executeRaw<{ bytes: string }>(`SELECT COALESCE(SUM(${EFFECT_BYTES_SQL}),0)::text AS bytes FROM persistence_effects WHERE request_id=$1::uuid`, [row.id]);
     const retained = Math.min(Number(current.terminal_reservation), retainedReceiptBytes(current, { stage: 'compacted', effects: Number(effects.bytes) }));
