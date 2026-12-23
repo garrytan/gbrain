@@ -369,15 +369,6 @@ describe('a rebuild keeps a deletion or a pre-approval narrowing held (GBRA-218 
     const s = await policyStatus(e, SRC);
     return { rules: s.rules.map(r => r.id), held: s.held.map(h => `${h.rule}:${h.kind}`).sort() };
   };
-  const opened: PGLiteEngine[] = [];
-  const open = async (root: string) => {
-    const e = new PGLiteEngine();
-    opened.push(e);
-    await e.connect({ engine: 'pglite' } as never);
-    await e.initSchema();
-    return seedBrain(e, root);
-  };
-  afterEach(async () => { for (const e of opened.splice(0)) await e.disconnect(); });
   const repo = () => {
     const root = mkdtempSync(join(tmpdir(), 'gbrain-frgit-replay-'));
     roots.push(root);
@@ -396,6 +387,16 @@ describe('a rebuild keeps a deletion or a pre-approval narrowing held (GBRA-218 
       engines.push(e);
     }
   }, 180_000);
+
+  const opened: PGLiteEngine[] = [];
+  const open = async (root: string) => {
+    const e = new PGLiteEngine();
+    opened.push(e);
+    await e.connect({ engine: 'pglite' } as never);
+    await e.initSchema();
+    return seedBrain(e, root);
+  };
+  afterEach(async () => { for (const e of opened.splice(0)) await e.disconnect(); });
 
   afterAll(async () => {
     for (const e of engines) await e.disconnect();
