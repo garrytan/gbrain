@@ -5988,10 +5988,10 @@
       {
         "handler": "absent",
         "idempotent": true,
-        "name": "kept_pages",
+        "name": "keep_closing_marks",
         "sql": {
-          "length": 1359,
-          "sha256": "f4bc03f3f28bc655c9851b21dd0284f61581803d6ba5feb3a4f78093761cb886"
+          "length": 2182,
+          "sha256": "d836695f03cee96e1eaa6e8585695d82c0f95a78913f07ab8051933cbc1a9ed4"
         },
         "sqlFor": "absent",
         "transaction": "absent",
@@ -6001,10 +6001,10 @@
       {
         "handler": "absent",
         "idempotent": true,
-        "name": "keep_closing_marks",
+        "name": "kept_pages",
         "sql": {
-          "length": 2182,
-          "sha256": "d836695f03cee96e1eaa6e8585695d82c0f95a78913f07ab8051933cbc1a9ed4"
+          "length": 1359,
+          "sha256": "f4bc03f3f28bc655c9851b21dd0284f61581803d6ba5feb3a4f78093761cb886"
         },
         "sqlFor": "absent",
         "transaction": "absent",

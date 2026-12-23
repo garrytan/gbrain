@@ -1,5 +1,5 @@
 /**
- * Copies of deleted pages (v361). The nightly cleanup erases a page some days after it was deleted; just before that, in
+ * Copies of deleted pages (v362). The nightly cleanup erases a page some days after it was deleted; just before that, in
  * the same transaction, kept-pages.ts writes the page and its rows here, so the owner can still get the text back.
  *
  *   - kept_pages: one row per erased page: where it was, when it was deleted, and whether anything besides its own labels

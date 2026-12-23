@@ -14,8 +14,8 @@ import type { Migration } from './types.ts';
 // gbrain.open_closed_source in its own transaction. A source that is removed
 // takes its rows along. No schema.sql mirror: like v283, this exists only
 // through migrations. Provisional number: renumbered at the merge slot.
-export const v362: Migration = {
-  version: 362,
+export const v361: Migration = {
+  version: 361,
   name: 'keep_closing_marks',
   idempotent: true,
   sql: `

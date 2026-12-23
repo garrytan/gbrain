@@ -8,7 +8,7 @@ export const CLOSED_KEY = 'purge_replay.closed.';
 
 /**
  * The marks replays left, by source; null when row-level security hides that row from this database role. Neither the rule commands (access-policy.ts)
- * nor an older version clear them (schema-migrations/v362). The row's prefix '' stands for the whole source.
+ * nor an older version clear them (schema-migrations/v361). The row's prefix '' stands for the whole source.
  */
 export async function readClosingMarks(raw: EngineRawRead): Promise<Array<{ source_id: string; marks: string | null }>> {
   return raw<{ source_id: string; marks: string | null }>(`SELECT source_id, max(marks) AS marks FROM (
