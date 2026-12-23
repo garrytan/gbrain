@@ -12,7 +12,7 @@
 import { assertFenceRewritable, escapeFenceCell, FenceRewriteRefusal, isSeparatorRow, parseRowCells } from '../fence-shared.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
 import {
-  FACTS_FENCE_BEGIN, FACTS_FENCE_COLUMNS, FACTS_FENCE_END, factsFenceEditor, factsFenceSection, factsHeaderLayout, hasRepeatedFactsFenceMarker, hasRepeatedSectionFactsFence,
+  FACTS_FENCE_BEGIN, FACTS_FENCE_COLUMNS, FACTS_FENCE_END, factsFenceEditor, factsHeaderLayout, hasRepeatedFactsFenceMarker, hasRepeatedSectionFactsFence,
   HOLDING_FACTS_COLUMNS, isHoldingSlug, normalizeClaimWhitespace, parseAllFactsFencesFor, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, upsertFactRow,
   type FactsFenceColumn, type FactsFenceParseOpts, type FactsFenceParseResult, type NewFactRow, type ParsedFact,
 } from '../facts-fence.ts';
@@ -67,12 +67,11 @@ export function endFactRow(body: string, rowNum: number, end: (fact: ParsedFact)
 
 /**
  * `endFactRow` on the section of `page` that holds the fact: above the `<!-- timeline -->` marker, else below it
- * (#13338). A row named by its number alone is looked for in the page's own table only (`factsFenceSection`), because
- * a second table can use the number for another fact. Null when no section holds a row that can be ended.
+ * (#13338). Both tables can use the number, so the row has to state the fact. Null when no section holds it.
  */
 export function endFactRowInPage<T extends { compiled_truth: string | null; timeline?: string | null }>(page: T, rowNum: number, end: (fact: ParsedFact) => ParsedFact,
-  opts?: FactsFenceParseOpts & { fact?: IndexedFact }): T | null {
-  for (const key of opts?.fact ? ['compiled_truth', 'timeline'] as const : [factsFenceSection(page)]) {
+  opts: FactsFenceParseOpts & { fact: IndexedFact }): T | null {
+  for (const key of ['compiled_truth', 'timeline'] as const) {
     const next = endFactRow(page[key] ?? '', rowNum, end, opts);
     if (next !== null) return { ...page, [key]: next };
   }

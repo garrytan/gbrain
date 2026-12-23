@@ -114,6 +114,30 @@ const reread = async (brain: Brain, kind: Kind) => {
 
 for (const backend of testBackends()) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+  test(`undo leaves a copy of the ended row on the other side of the marker alone (${backend})`, () => onBrain('unmanaged, no files', databaseUrl, LAYOUTS['whose facts table is above the marker (control)'], async (brain) => {
+    const { engine, ctx } = brain;
+    const id = (await insertProposal(engine, { source_id: 'default', sweep_id: 'example', pair_index: 0, new_fact_id: (await factAt(brain, 3)).id, old_fact_id: (await factAt(brain, 1)).id,
+      direction: 'new_supersedes_old', p_supersede: 0.9, threshold: 0.8, proposal_floor: 0.5, model_resolved: null }))!;
+    expect(await applyProposalAction(engine, id, 'accept', ctx.config)).toMatchObject({ status: 'accepted' });
+    const page = (await engine.getPage(ALICE, { sourceId: 'default' }))!;
+    const ended = page.compiled_truth.split('\n').find(line => line.startsWith('| 1 |'))!;
+    const edited = page.compiled_truth.replace(ended, ended.replace('| manual |', '| manual | edited later;'));
+    expect(edited).not.toBe(page.compiled_truth);
+    const below = `${page.timeline}\n\n${table(ended)}`;
+    await engine.refreshPageBody(ALICE, 'default', edited, below, 'edited-by-hand');
+    expect(await applyProposalAction(engine, id, 'undo', ctx.config)).toMatchObject({ status: 'refused', reason: 'fence_changed' });
+    expect(await engine.getPage(ALICE, { sourceId: 'default' })).toMatchObject({ compiled_truth: edited, timeline: below });
+  }), 180_000);
+
+  test(`a file that keeps a row in its second table still matches the stored page (${backend})`, () => onBrain('unmanaged', databaseUrl, LAYOUTS['with a facts table on both sides of the marker'], async (brain) => {
+    await brain.engine.executeRaw(`INSERT INTO facts(source_id, fact, entity_slug, visibility, source, context, source_markdown_slug, row_num)
+      VALUES ('default', $1, $2, 'world', 'manual', $3, $2, 2)`, ["Alice's ticket is waiting on legal", ALICE, ITEM]);
+    const before = await rows(brain);
+    expect(await retireFactsFromPage(brain.engine, { sourceId: 'default', slug: ITEM, reason: 'item changed', managed: false })).toMatchObject({ retired: 1, failed: 0 });
+    expect((await factAt(brain, 2)).ended).toBe(true);
+    expect(await rows(brain)).toEqual(before);
+  }), 180_000);
+
   for (const [layout, text] of Object.entries(LAYOUTS)) {
     describe(`a page ${layout} (${backend})`, () => {
       for (const remote of [false, true]) {

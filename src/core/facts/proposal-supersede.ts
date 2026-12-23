@@ -66,7 +66,9 @@ export interface PairFact {
 }
 
 export interface FactFields { expired_at: string | null; valid_until: string | null; superseded_by: number | null; fact_sha256: string }
-export interface FenceState { slug: string; row_num: number; row: ParsedFact; page_revision: string | null; file: boolean }
+type PageSection = 'compiled_truth' | 'timeline';
+/** `section`: where accept ended the row in the stored page. Absent for a row ended in a file's text, and before #13338, when only `compiled_truth` was looked at. */
+export interface FenceState { slug: string; row_num: number; row: ParsedFact; page_revision: string | null; file: boolean; section?: PageSection }
 export interface SupersedeState { old: FactFields; new: FactFields; fence: FenceState | null }
 
 export type ProposalAction = 'accept' | 'undo';
@@ -188,14 +190,18 @@ export function planUndoFence(body: string, fence: FenceState, after: FenceState
   return restored === null ? 'changed' : { body: restored };
 }
 
-/** `plan` for the section of `page` that holds the row: above the `<!-- timeline -->` marker, else below it (#13338). */
-function planInPage<P extends { body: string }>(page: StoredBody, plan: (body: string) => P | 'changed' | null): (P & { page: StoredBody }) | null {
-  for (const key of ['compiled_truth', 'timeline'] as const) {
-    const planned = plan(page[key] ?? '');
-    if (planned !== null && planned !== 'changed') return { ...planned, page: { ...page, [key]: planned.body } };
+/** `plan` for the first of `sections` that holds the row: above the `<!-- timeline -->` marker, else below it (#13338). */
+function planInPage<P extends { body: string }>(page: StoredBody, plan: (body: string) => P | 'changed' | null,
+  sections: readonly PageSection[] = ['compiled_truth', 'timeline']): (P & { page: StoredBody; section: PageSection }) | null {
+  for (const section of sections) {
+    const planned = plan(page[section] ?? '');
+    if (planned !== null && planned !== 'changed') return { ...planned, section, page: { ...page, [section]: planned.body } };
   }
   return null;
 }
+/** Undo looks only where accept ended the row: the other section can hold a copy of it. */
+const undoInPage = (page: StoredBody, before: FenceState, after: FenceState) =>
+  planInPage(page, body => planUndoFence(body, before, after), [after.section ?? 'compiled_truth']);
 
 /** Undo refusal: either fact (or the fence row) changed since accept. */
 export function undoRefusal(state: { before: SupersedeState; after: SupersedeState }, oldF: PairFact | null, newF: PairFact | null): string | null {
@@ -331,7 +337,7 @@ async function acceptUnmanaged(engine: BrainEngine, proposal: PairProposal, stor
     if (fileBody !== null && (!stored || !fileBodyMatchesStored(fileBody, slug!, stored))) {
       return { id: fresh.id, action: 'accept', status: 'refused', reason: proposalDrift(slug!, fresh.source_id, 'before') };
     }
-    let plan: ReturnType<typeof planAcceptFence> & { page?: StoredBody } | null = null;
+    let plan: ReturnType<typeof planAcceptFence> & { page?: StoredBody; section?: PageSection } | null = null;
     try {
       const accept = (body: string) => planAcceptFence(body, oldF!, newF!, formatFenceDate(new Date()));
       plan = !slug ? null : fileBody !== null ? accept(fileBody) : stored && planInPage(stored, accept);
@@ -341,7 +347,7 @@ async function acceptUnmanaged(engine: BrainEngine, proposal: PairProposal, stor
       }
       throw err;
     }
-    const fence = (row: ParsedFact, revision: string | null): FenceState => ({ slug: slug!, row_num: oldF!.row_num!, row, page_revision: revision, file: fileBody !== null });
+    const fence = (row: ParsedFact, revision: string | null): FenceState => ({ slug: slug!, row_num: oldF!.row_num!, row, page_revision: revision, file: fileBody !== null, section: plan?.section });
     const before: SupersedeState = { old: factFields(oldF!), new: factFields(newF!), fence: plan ? fence(plan.before, snapshot?.revision ?? null) : null };
     let published = false;
     try {
@@ -381,8 +387,7 @@ async function undoUnmanaged(engine: BrainEngine, proposal: PairProposal, store:
       const page = await engine.getPage(before.fence.slug, { sourceId: fresh.source_id });
       if (page && bodyUnread(page)) return { id: fresh.id, action: 'undo', status: 'refused', reason: `${before.fence.slug} (page_body_segmented: this proposal needs an inline page; nothing changed)` };
       stored = await readStoredBody(engine, fresh.source_id, before.fence.slug);
-      const undo = (body: string) => planUndoFence(body, before.fence!, after.fence!);
-      const planned = fileBody !== null ? undo(fileBody) : stored && planInPage(stored, undo);
+      const planned = fileBody !== null ? planUndoFence(fileBody, before.fence, after.fence) : stored && undoInPage(stored, before.fence, after.fence);
       if (planned === null || planned === 'changed') return { id: fresh.id, action: 'undo', status: 'refused', reason: 'fence_changed' };
       if (fileBody !== null && (!stored || !fileBodyMatchesStored(fileBody, before.fence.slug, stored))) {
         return { id: fresh.id, action: 'undo', status: 'refused', reason: proposalDrift(before.fence.slug, fresh.source_id, 'before') };
@@ -468,7 +473,7 @@ export async function prepareProposalMutation(engine: BrainEngine, row: WriteReq
       ? refuseUnparsedRewrite(snapshot.page, row.slug, row.source_id, () => planInPage(sections(snapshot.page), body => planAcceptFence(body, oldF!, newF!, formatFenceDate(new Date()))))
       : null;
     const page = plan ? await pageFor(plan.page) : undefined;
-    const fence = (r: ParsedFact, revision: string | null): FenceState => ({ slug: row.slug, row_num: oldF!.row_num!, row: r, page_revision: revision, file: page?.file !== undefined });
+    const fence = (r: ParsedFact, revision: string | null): FenceState => ({ slug: row.slug, row_num: oldF!.row_num!, row: r, page_revision: revision, file: page?.file !== undefined, section: plan?.section });
     const before: SupersedeState = { old: factFields(oldF!), new: factFields(newF!), fence: plan ? fence(plan.before, observedRevision) : null };
     return { observedRevision, file: page?.file, ...pairKeys, validate: async (tx) => { await unchanged(tx); await page?.validate?.(tx); }, apply: async (tx) => {
       // The page projection re-stamps the struck row's expiry from the fence, so the after state is read once it ran.
@@ -486,7 +491,7 @@ export async function prepareProposalMutation(engine: BrainEngine, row: WriteReq
   const { before, after } = states;
   let page: PreparedMutation | undefined;
   if (before.fence && after.fence) {
-    const planned = snapshot && before.fence.slug === row.slug ? planInPage(sections(snapshot.page), body => planUndoFence(body, before.fence!, after.fence!)) : null;
+    const planned = snapshot && before.fence.slug === row.slug ? undoInPage(sections(snapshot.page), before.fence, after.fence) : null;
     if (planned === null) return done({ id, action, status: 'refused', reason: 'fence_changed' });
     page = await pageFor(planned.page);
   }
