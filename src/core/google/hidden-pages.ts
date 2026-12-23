@@ -110,11 +110,15 @@ export async function releaseHiddenGmailPages(engine: Pick<BrainEngine, 'execute
      FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ${googleHiddenRecordSql('p')} AND COALESCE(ghp.completed_keys->0->>'removed_at', ghp.completed_keys->0->>'gone_at') IS NULL`, [sourceId, slugs]);
 }
 
-/** The mail of these hidden pages is in Gmail (again): the automatic purge leaves them alone. */
+/**
+ * The mail of these hidden pages is in Gmail (again): the automatic purge leaves them alone. Locks the page rows first,
+ * as the purge does before it asks for the holds, so a purge that runs meanwhile sees this hold or is done.
+ */
 export async function holdHiddenGmailPages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[]): Promise<void> {
   if (slugs.length === 0) return;
-  await engine.executeRaw(`UPDATE op_checkpoints ghp SET completed_keys = ghp.completed_keys #- '{0,removed_at}' #- '{0,gone_at}', updated_at = ${KEPT_UNTIL}
-     FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ${googleHiddenRecordSql('p')} AND COALESCE(ghp.completed_keys->0->>'removed_at', ghp.completed_keys->0->>'gone_at') IS NOT NULL`, [sourceId, slugs]);
+  await engine.executeRaw(`WITH held AS MATERIALIZED (SELECT id, deleted_at FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NOT NULL ORDER BY slug FOR UPDATE)
+    UPDATE op_checkpoints ghp SET completed_keys = ghp.completed_keys #- '{0,removed_at}' #- '{0,gone_at}', updated_at = ${KEPT_UNTIL}
+     FROM held p WHERE ${googleHiddenRecordSql('p')} AND COALESCE(ghp.completed_keys->0->>'removed_at', ghp.completed_keys->0->>'gone_at') IS NOT NULL`, [sourceId, slugs]);
   await keepFromOlderPurge(engine, sourceId, slugs);
 }
 
@@ -158,6 +162,12 @@ export async function keptGooglePageIds(engine: Pick<BrainEngine, 'executeRaw'>,
     WHERE ghp.completed_keys->0->>'removed_at' IS NULL OR (ghp.completed_keys->0->>'removed_at')::timestamptz >= now() - ($1 || ' hours')::interval`,
   [String(Math.max(0, Math.floor(olderThanHours)))]);
   return rows.map((row) => Number(row.id));
+}
+
+/** Whether the automatic purge, about to delete this page, has to leave it alone. Locks the page row, so a hold set meanwhile is seen. */
+export async function heldFromPurge(tx: Pick<BrainEngine, 'executeRaw'>, pageId: number, olderThanHours: number): Promise<boolean> {
+  await tx.executeRaw('SELECT id FROM pages WHERE id = $1 FOR UPDATE', [pageId]);
+  return (await keptGooglePageIds(tx, olderThanHours)).includes(pageId);
 }
 
 export interface ThreadPage {
