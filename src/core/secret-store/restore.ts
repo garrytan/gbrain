@@ -33,9 +33,10 @@ const previewCommand = (id: string) => `gbrain secrets restore ${id}`;
  * The entry's markers. A publish writes the id its spool gave the value, which stays in the spool as a duplicate when
  * the store already held the value, and before #13299 it could name another rule than the entry's.
  */
-function markersOf(id: string): string {
+function markersOf(id: string): RegExp {
   const ids = [id, ...readSpool().flatMap(entry => entry.duplicate_of === id ? [entry.id] : [])];
-  return `<REDACTED:[a-z0-9_]{1,64}:(${ids.join('|')})>`;
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- the ids are store and spool ids (ss_ and 12 hex digits) that were just read back, in a pattern without nested repeats
+  return new RegExp(`<REDACTED:[a-z0-9_]{1,64}:(${ids.join('|')})>`, 'g');
 }
 
 /** The pages and files a restore would change: recorded occurrences whose live page, or its file, still holds the marker. */
@@ -50,12 +51,12 @@ export async function previewRestore(engine: BrainEngine, id: string): Promise<R
   for (const slug of slugs) {
     const [page] = await engine.executeRaw<{ revision: string; hit: boolean }>(
       `SELECT knowledge_revision::text AS revision, ((coalesce(title,'') || coalesce(compiled_truth,'') || coalesce(timeline,'') || coalesce(frontmatter::text,'')) ~ $3
-         OR body_storage = 'segmented') AS hit FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL`, [row.source_id, slug, marker]);
+         OR body_storage = 'segmented') AS hit FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL`, [row.source_id, slug, marker.source]);
     if (!page?.hit) continue;
     const fields = [...new Set(occurrences.filter(o => o.slug === slug).map(o => o.field))].sort();
     pages.push({ slug, revision: page.revision, fields });
   }
-  const files = await markedFiles(engine, row.source_id, slugs, new RegExp(marker, 'g'), markerOf(row.rule, row.id), value);
+  const files = await markedFiles(engine, row.source_id, slugs, marker, markerOf(row.rule, row.id), value);
   const hash = createHash('sha256').update(JSON.stringify(['secrets-restore-v2', id, row.status, pages, files])).digest('hex').slice(0, 16);
   return { id, rule: row.rule, source_id: row.source_id, status: row.status, hash, pages, files, command: previewCommand(id) };
 }
@@ -67,7 +68,7 @@ export async function applyRestore(engine: BrainEngine, id: string, expect: stri
   const preview = await previewRestore(engine, id);
   if (preview.hash !== expect) throw previewChangedError(expect, preview.command);
   const row = await entryRow(engine, id);
-  const marker = new RegExp(markersOf(id), 'g'), value = openEntry(row);
+  const marker = markersOf(id), value = openEntry(row);
   const restored: RestoreResult['restored'] = [];
   const skipped: RestoreResult['skipped'] = [];
   for (const page of preview.pages) {
