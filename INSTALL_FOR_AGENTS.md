@@ -39,7 +39,7 @@ f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/garrytan/gbrain/st
 ```
 
 <a id="no-unzip"></a>
-**No `unzip` and no package manager (Linux):** fetch Bun's npm tarball with `curl` + `tar` (set `arch=$arch-musl` on Alpine, `arch=x64-baseline` without AVX2; use `~/.bash_profile` / `~/.zprofile` when `~/.profile` is skipped; never `npm install -g bun`):
+**No `unzip` and no package manager (Linux):** fetch Bun's npm tarball with `curl` + `tar` (on Alpine set `arch=$arch-musl` and run `apk add coreutils`, `arch=x64-baseline` without AVX2; use `~/.bash_profile` / `~/.zprofile` when `~/.profile` is skipped; never `npm install -g bun`):
 
 ```bash
 arch=$(uname -m); [ "$arch" = x86_64 ] && arch=x64; [ "$arch" = arm64 ] && arch=aarch64
