@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * scripts/ci-doc-deletion-guard.ts — CI guard behind .github/workflows/doc-deletion-guard.yml.
+ * scripts/ci-doc-deletion-guard.ts — the CHANGELOG.md step of .github/workflows/fix-wave-gate.yml.
  *
  * Fails a pull request that moves/renames CHANGELOG.md away from the repository
  * root or deletes a large share of CHANGELOG.md unless the PR carries the
@@ -492,7 +492,7 @@ function formatSummaryMarkdown(result: EvaluationResult, range: DiffRange): stri
     if (!result.waived) {
       lines.push(
         '',
-        `Restore CHANGELOG.md or apply the ${bt}${WAIVER_LABEL}${bt} label if this change is intentional.`,
+        `Restore CHANGELOG.md, or if this change is intentional apply the ${bt}${WAIVER_LABEL}${bt} label and re-run this check.`,
       );
     }
   }
@@ -551,6 +551,9 @@ export function main(opts: MainOptions = {}): number {
   const escapeWorkflowCommand = (value: string): string =>
     value.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 
+  // A file name can hold line breaks, and GitHub reads a log line that starts with :: or holds ##[ as a command.
+  const oneLine = (value: string): string => value.replace(/[\r\n]+/g, ' ').replaceAll('##[', '# #[');
+
   const failWith = (msg: string, jsonMode: boolean): number => {
     if (jsonMode) log(JSON.stringify({ passed: false, error: msg }, null, 2));
     else log(`::error title=Doc deletion guard::${escapeWorkflowCommand(msg)}`);
@@ -599,21 +602,21 @@ export function main(opts: MainOptions = {}): number {
     );
     log(`doc-deletion-guard: WAIVED by label "${WAIVER_LABEL}" (${result.violations.length} violation(s); range ${rangeLabel})`);
     for (const v of result.violations) {
-      log(`  - ${v.path}: ${v.reason}`);
+      log(`  - ${oneLine(`${v.path}: ${v.reason}`)}`);
     }
     return 0;
   }
 
   const offending = result.violations.map((v) => (v.newPath ? `${v.path} -> ${v.newPath}` : v.path)).join(', ');
   log(
-    `::error title=Doc deletion guard::${escapeWorkflowCommand(`Large CHANGELOG.md deletion or move blocked (${offending}). Add label "${WAIVER_LABEL}" if intentional, or restore CHANGELOG.md.`)}`,
+    `::error title=Doc deletion guard::${escapeWorkflowCommand(`Large CHANGELOG.md deletion or move blocked (${offending}). If intentional, add label "${WAIVER_LABEL}" and re-run this check. Otherwise restore CHANGELOG.md.`)}`,
   );
   log(`FAIL: doc-deletion-guard blocked ${result.violations.length} CHANGELOG.md violation(s) (range ${rangeLabel}):`);
   for (const v of result.violations) {
-    log(`  - ${v.path}: ${v.reason}`);
+    log(`  - ${oneLine(`${v.path}: ${v.reason}`)}`);
   }
   log('Why:  accidental truncation, deletion, or relocation of CHANGELOG.md destroys release history.');
-  log(`Fix:  restore CHANGELOG.md (e.g. git show origin/master:CHANGELOG.md > CHANGELOG.md), OR if this change is intentional, apply the PR label "${WAIVER_LABEL}" (gh pr edit <PR> --add-label ${WAIVER_LABEL}).`);
+  log(`Fix:  restore CHANGELOG.md (e.g. git show origin/master:CHANGELOG.md > CHANGELOG.md), OR if this change is intentional, apply the PR label "${WAIVER_LABEL}" (gh pr edit <PR> --add-label ${WAIVER_LABEL}) and re-run this check (gh run rerun ${process.env.GITHUB_RUN_ID ?? '<run id>'} --failed).`);
   return 1;
 }
 

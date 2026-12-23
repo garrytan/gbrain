@@ -1,0 +1,492 @@
+import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { OWNER_ONLY_LINEAGE_SINCE } from '../core/access/owner-only.ts';
+import type { BrainEngine } from '../core/engine.ts';
+import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
+import { classifyItemFailure } from '../core/item-failure.ts';
+import { opError } from '../core/ops/contract.ts';
+import type { ProgressReporter } from '../core/progress.ts';
+import { normalizeSlug, withStoredSlug } from '../core/utils.ts';
+import { withTrustBackfill, withTrustPromotion } from '../core/persistence/context.ts';
+import { migrationReadPolicy, pageReadGuardSql, tableColumns, tableHasRows } from './migrate-files.ts';
+import { copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
+
+export interface MigrateTakesResult {
+  copied: number;
+  /** Rows recorded against the copied takes: grades cached, evidence, horizons, proposals and the like. */
+  linked: number;
+  /** Takes left behind with a soft-deleted page, which this copier doesn't move either. */
+  on_deleted_pages: number;
+  /** Takes copied without their vector because the two databases size it differently. */
+  embeddings_dropped: number;
+  /** The row the target refused. Takes land all together or not at all, so any entry means none were copied. */
+  failed: Array<{ row: string; code: string; reason: string }>;
+}
+
+/** Tables a target must not have rows in unless the move is forced: the copy clears or fills them, or their ids would name copied rows. */
+const TARGET_TABLES = ['facts', 'files', 'takes', 'take_proposals', 'take_grade_cache', 'take_nudge_log', 'take_purges', 'open_loops',
+  'loop_suppressions', 'trust_proposals', 'write_gate_receipts'] as const;
+
+/** The first of those tables that has rows; only a table this schema doesn't have reads as empty. */
+export async function occupiedTargetTable(target: BrainEngine): Promise<string | null> {
+  for (const table of TARGET_TABLES) if (await tableHasRows(target, table)) return table;
+  return null;
+}
+
+/** The target config row that says which move is filling it. Never copied. */
+export const COPY_RUN_KEY = 'migrate.copy_run';
+
+const targetCopyRun = async (target: BrainEngine) =>
+  (await target.executeRaw<{ value: string }>('SELECT value FROM config WHERE key = $1', [COPY_RUN_KEY]))[0]?.value;
+
+/** Marks the target as filled by this move, so a retry can tell it from another database at the same path or address. */
+export async function markCopyRun(target: BrainEngine, run: string): Promise<void> {
+  await target.executeRaw('INSERT INTO config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [COPY_RUN_KEY, run]);
+}
+
+export async function clearCopyRun(target: BrainEngine): Promise<void> {
+  await target.executeRaw('DELETE FROM config WHERE key = $1', [COPY_RUN_KEY]);
+}
+
+/** Every table the takes step fills, with the rows it would fill it with. All of them must be empty before that step. */
+const takeTables = () => [{ table: 'takes' } as LinkedTable, ...LINKED_TABLES, { table: 'derivation_inputs' },
+  { table: 'needs_rederive', own: "derived_table = 'takes'" }, { table: 'owner_only_marks', own: "row_table = 'takes'" }];
+
+/** The first of those tables that already has such rows. */
+async function occupiedTakeTable(target: BrainEngine): Promise<string | null> {
+  for (const { table, own = 'TRUE' } of takeTables()) {
+    if ((await target.executeRaw(`SELECT 1 FROM ${table} WHERE ${own} LIMIT 1`)).length > 0) return table;
+  }
+  return null;
+}
+
+/**
+ * How often anything was permanently removed from this brain. A purge deletes what the copy may already have read, so a
+ * move switches over only when this is still what it was when the target was empty.
+ */
+export async function purgeCount(source: BrainEngine): Promise<string> {
+  if (!(await tableColumns(source, 'sources')).includes('purge_epoch')) return '0';
+  return (await source.executeRaw<{ purges: string }>('SELECT COALESCE(sum(purge_epoch), 0)::text AS purges FROM sources'))[0]!.purges;
+}
+
+/**
+ * The first statement of a transaction that waits for a lock and then checks. With another isolation level as the database's
+ * default, the check would still see the rows as they were before the wait, and miss what the lock waited for.
+ */
+async function readCommitted(tx: BrainEngine): Promise<void> {
+  await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+}
+
+/** Every table that decides who may read a take: its page, that page's origins and rules, holds, owner-only marks, members and settings. */
+const ACCESS_TABLES = ['sources', 'pages', 'takes', 'facts', 'timeline_entries', 'links', 'slug_aliases', 'slug_rename_history', 'derivation_inputs',
+  'owner_only_marks', 'needs_rederive', 'access_rules', 'access_pending_coverage', 'access_members', 'config'] as const;
+
+/** Keeps everyone else from changing those tables until the transaction ends. Waits for a change that is under way, a purge included. */
+async function holdAccess(stx: BrainEngine): Promise<void> {
+  const present = await stx.executeRaw<{ name: string }>('SELECT name FROM unnest($1::text[]) AS name WHERE to_regclass(name) IS NOT NULL', [[...ACCESS_TABLES]]);
+  await stx.executeRaw(`LOCK TABLE ${present.map(t => t.name).join(', ')} IN SHARE MODE`);
+}
+
+/**
+ * Why a retry may not go on filling this target, or null. `other`: nothing shows it is the database the earlier run was
+ * filling, because another one is at that path or address now, or because an older release wrote the manifest, without `run`.
+ * Takes land last, right before the switch, so a run that failed left none. Rows about takes were added since, or landed
+ * in a run that stopped at the switch itself; the copy never replaces them.
+ */
+export async function resumeConflict(source: BrainEngine, target: BrainEngine, manifest: { run?: string; purge_count?: string }): Promise<'other' | { why: string } | null> {
+  if (manifest.run === undefined || await targetCopyRun(target) !== manifest.run) return 'other';
+  if (await purgeCount(source) !== manifest.purge_count) return { why: PURGED_MEANWHILE };
+  const table = await occupiedTakeTable(target);
+  return table ? { why: `Target brain's ${table} table already has rows about takes. They were added since the earlier migration failed, or it stopped at the very end.` } : null;
+}
+
+const PURGED_MEANWHILE = 'Something was permanently removed from this brain since the migration started, and the new database may still have it.';
+
+/** The tables a run empties and fills again, with what makes a row the same one on both sides. */
+const REFILLED: ReadonlyArray<{ table: string; same: readonly string[] }> = [
+  { table: 'facts', same: ['id', 'source_id', 'fact'] },
+  { table: 'open_loops', same: ['id', 'source_id', 'dedup_key'] },
+  { table: 'loop_suppressions', same: ['id', 'source_id', 'kind', 'value'] },
+  { table: 'files', same: ['source_id', 'storage_path'] },
+];
+
+/**
+ * Empties those tables, so the copy can fill them again. Throws, and deletes nothing, when one has a row this brain
+ * doesn't, because that may be the only copy. Nobody else writes to them between that check and the delete, and the copy
+ * itself deletes nothing: a row added later stays, and if its id is one the copy needs, the refused row stops the switch.
+ */
+export async function emptyRefilledTables(source: BrainEngine, target: BrainEngine): Promise<void> {
+  await target.transaction(async tx => {
+    await readCommitted(tx);
+    await tx.executeRaw(`LOCK TABLE ${REFILLED.map(t => t.table).join(', ')} IN SHARE ROW EXCLUSIVE MODE`);
+    for (const { table, same } of REFILLED) {
+      if (!await tableHasRows(tx, table)) continue;
+      const has = new Set(await tableColumns(source, table));
+      const row = `md5(jsonb_build_array(${same.filter(c => has.has(c)).join(', ')})::text)`;
+      const rows = async (engine: BrainEngine) => (await engine.executeRaw<{ row: string }>(`SELECT ${row} AS row FROM ${table}`)).map(r => r.row);
+      const here = new Set(has.size > 0 ? await rows(source) : []);
+      const own = (await rows(tx)).filter(r => !here.has(r)).length;
+      if (own > 0) throw new Error(`The new database's ${table} table has ${own} row${own === 1 ? '' : 's'} that this brain doesn't have, and copying the table again would delete ${own === 1 ? 'it' : 'them'}. `
+        + 'Nothing there was replaced, and this brain stays in use. Save what you need from the new database, then run the migration with --force, which starts over and discards what is there.');
+    }
+    for (const { table } of REFILLED) await tx.executeRaw(`DELETE FROM ${table}`);
+  });
+}
+
+/**
+ * After `--force` has deleted the target's pages, clears what doesn't go with a page, in the same transaction. Holds,
+ * owner-only marks and lineage name rows by id only, and the copy reuses fact and take ids. Marks go last, because
+ * deleting a row can add one.
+ */
+export async function clearForcedTarget(tx: BrainEngine): Promise<void> {
+  await clearCopyRun(tx);
+  for (const table of [...TARGET_TABLES, 'needs_rederive', 'derivation_inputs']) await tx.executeRaw(`DELETE FROM ${table}`);
+  await tx.executeRaw("DELETE FROM owner_only_marks WHERE row_table <> '*'");
+}
+
+const ROWS_DIGEST = (table: string, row: string, where = 'TRUE') =>
+  `(SELECT string_agg(md5(jsonb_build_array(${row})::text), ',' ORDER BY md5(jsonb_build_array(${row})::text)) FROM ${table} r WHERE r.page_id = p.id AND ${where})`;
+/** Each page's source, name and a digest of what `copyPageToTarget` brings along. Tags, timeline entries and raw data can change without the page. */
+const PAGE_DIGEST_SQL = `SELECT source_id, slug, md5(jsonb_build_array(title, type, content_hash, frontmatter, extract(epoch FROM date_trunc('milliseconds', updated_at)),
+    ${ROWS_DIGEST('tags', 'r.tag')}, ${ROWS_DIGEST('raw_data', 'r.source, r.data')}, ${ROWS_DIGEST('timeline_entries', "r.date, r.source, r.summary, COALESCE(r.detail, '')", 'r.event_page_id IS NULL')})::text) AS digest
+  FROM pages p`;
+interface PageDigest { source_id: string; slug: string; digest: string }
+
+export async function pageDigest(engine: BrainEngine, page: { source_id: string; slug: string }): Promise<string | undefined> {
+  return (await engine.executeRaw<PageDigest>(`${PAGE_DIGEST_SQL} WHERE source_id = $1 AND slug = $2`, [page.source_id, page.slug]))[0]?.digest;
+}
+
+/**
+ * Before a page is copied again: throws when the target's copy is neither what the earlier run left (`left`) nor what the
+ * source has now, because replacing it would lose what someone changed there. Until the page is in, nobody else changes or creates it.
+ */
+export async function assertCopyUnchanged(source: BrainEngine, tx: BrainEngine, page: { source_id: string; slug: string }, left: string | undefined): Promise<void> {
+  await readCommitted(tx);
+  await withStoredSlug(page.slug, () => tx.lockPageKeys([{ sourceId: page.source_id, slug: page.slug }]));
+  if ((await tx.executeRaw('SELECT 1 FROM pages WHERE source_id = $1 AND slug = $2', [page.source_id, page.slug])).length === 0) return;
+  await tx.executeRaw('LOCK TABLE tags, raw_data, timeline_entries IN SHARE ROW EXCLUSIVE MODE');
+  const now = await pageDigest(tx, page);
+  if (now === left || now === await pageDigest(source, page)) return;
+  throw new Error('the copy in the new database changed too, and copying the page again would lose that change. `--force` starts over and discards what is there');
+}
+
+/**
+ * The pages in `completed` that must be copied again, as `key(source_id, slug)`: they or their rows changed on the source since an
+ * earlier run copied them (`left` has what each was then), or the target doesn't have them. A page changed on the target
+ * only is left alone. A page stored under a spelling the current slug rules change is left to
+ * `filterRemainingMigrationPages`, which knows what an older copier did with it.
+ */
+export async function changedSinceCopied(source: BrainEngine, target: BrainEngine, completed: ReadonlySet<string>, left: Readonly<Record<string, string>>, key: (sourceId: string, slug: string) => string): Promise<Set<string>> {
+  if (completed.size === 0) return new Set();
+  const copied = new Map((await target.executeRaw<PageDigest>(`${PAGE_DIGEST_SQL} WHERE deleted_at IS NULL`)).map(r => [key(r.source_id, r.slug), r.digest]));
+  return new Set((await source.executeRaw<PageDigest>(`${PAGE_DIGEST_SQL} WHERE deleted_at IS NULL`))
+    .map(r => ({ page: key(r.source_id, r.slug), digest: r.digest, respelled: r.slug !== normalizeSlug(r.slug) }))
+    .filter(r => completed.has(r.page) && (copied.has(r.page) ? copied.get(r.page) !== r.digest && left[r.page] !== r.digest : !r.respelled))
+    .map(r => r.page));
+}
+
+const LIVE_PAGE_WITH_TAKES = 'p.deleted_at IS NULL AND EXISTS (SELECT 1 FROM takes pt WHERE pt.page_id = p.id)';
+
+interface PageAccess { source_id: string; slug: string; readers: string | null; open: boolean; unmigrated: boolean }
+
+/** Who may read each live page that has takes. A guard that can't be decided counts as private on the source and as open on the target. */
+async function pageAccess(engine: BrainEngine, version: number, honorAliases: boolean, unsure: 'private' | 'open'): Promise<PageAccess[]> {
+  const { open, unmigrated } = pageReadGuardSql('p', version, honorAliases, true);
+  return engine.executeRaw<PageAccess>(
+    `SELECT p.source_id, p.slug, (SELECT string_agg(r, ',' ORDER BY r) FROM unnest(p.page_readers) r) AS readers,
+            COALESCE(${open}, ${unsure === 'open'}) AS open, COALESCE(${unmigrated}, TRUE) AS unmigrated
+       FROM pages p WHERE ${LIVE_PAGE_WITH_TAKES}`);
+}
+
+function refuse(message: string, hint: string, why: string, reason: string, argv?: string[]): never {
+  throw opError('writer_coordinator_required', message, hint, {
+    why, reason, docs: 'docs/ENGINES.md',
+    fix: { ...(argv ? { argv } : {}), consent: [], actor: argv ? 'agent' : 'user', requires_exclusive: false, docs: 'docs/ENGINES.md',
+      verify: { argv: ['gbrain', 'doctor', '--no-migrate', '--json'] }, why, user_message: `${message} ${hint}` },
+  });
+}
+
+/**
+ * Refuses the move, before anything is copied or cleared, when a take could be read by more people on the target: this
+ * copier brings over neither members nor access rules, and dropping the takes instead would lose them.
+ */
+export async function assertTakesCanMove(source: BrainEngine, target: BrainEngine): Promise<void> {
+  const tables = [];
+  for (const table of ['takes', 'take_proposals']) if ((await tableColumns(source, table)).length > 0) tables.push(table);
+  if (tables.length === 0) return;
+  const [has] = await source.executeRaw<{ rows: boolean }>(`SELECT ${tables.map(t => `EXISTS (SELECT 1 FROM ${t})`).join(' OR ')} AS rows`);
+  if (!has?.rows) return;
+
+  const policy = await migrationReadPolicy(source, target);
+  if (policy.sourceVersion === undefined || policy.targetVersion === undefined || policy.sourceVersion < policy.targetVersion) {
+    refuse('This brain has takes, and its database is not up to date, so they can\'t be moved safely yet. Nothing was copied.',
+      'Run `gbrain init --migrate-only`, then the same migrate command again.',
+      'An older database stores grades and privacy marks differently, so takes copied from it could lose their grade or be shown to more people.',
+      'takes_schema_behind', ['gbrain', 'init', '--migrate-only']);
+  }
+  const hint = 'Keep using this brain where it is, or move it with graduation, which carries takes and access rules (`gbrain config unset migrate.graduation`, PGLite to Postgres only).';
+  if (policy.differs) {
+    refuse('This brain has takes, and other people can read one of the two databases or their read settings differ. Nothing was copied.',
+      `If the new database was used before, choose an empty one. ${hint}`,
+      'Engine migration doesn\'t move members or access rules, so a take could be shown to people who can\'t read it now.', 'takes_read_policy');
+  }
+  const kept = (await pageAccess(source, policy.sourceVersion!, policy.honorAliases, 'private')).filter(p => p.unmigrated);
+  if (kept.length > 0) {
+    refuse(`${kept.length} page(s) with takes are private because of a rule that doesn't move, such as ${kept[0]!.source_id}/${kept[0]!.slug}. Nothing was copied.`,
+      hint, 'Folder rules, access inherited from an original page, and owner-only history stay behind in an engine migration, so those takes could be shown to people who can\'t read them now.', 'takes_page_access');
+  }
+}
+
+class RowRefused extends Error {
+  constructor(readonly row: string, readonly refusal: unknown) { super(`the target refused ${row}`); }
+}
+
+const PAGE_COORDS = (id: string) => `(SELECT jsonb_build_array(p.source_id, p.slug) FROM pages p WHERE p.id = ${id} AND p.deleted_at IS NULL)`;
+const LIVE_PAGE = (id: string) => `EXISTS (SELECT 1 FROM pages lp WHERE lp.id = ${id} AND lp.deleted_at IS NULL)`;
+const LIVE_TAKE = (id: string) => `EXISTS (SELECT 1 FROM takes lt JOIN pages lp ON lp.id = lt.page_id AND lp.deleted_at IS NULL WHERE lt.id = ${id})`;
+const NUMERIC_ID = (id: string) => `(CASE WHEN ${id} ~ '^[0-9]{1,18}$' THEN ${id}::bigint END)`;
+
+interface LinkedTable {
+  table: string;
+  /** Which source rows `t` come along. */
+  where: string;
+  /** Which target rows are about takes, when the table also holds others. */
+  own?: string;
+  pages?: readonly string[];
+  /** Nothing refers to the row by its id, so the target assigns a new one. */
+  newId?: boolean;
+}
+
+const LINKED_TABLES: readonly LinkedTable[] = [
+  { table: 'synthesis_evidence', pages: ['synthesis_page_id', 'take_page_id'], where: `${LIVE_PAGE('t.synthesis_page_id')} AND ${LIVE_PAGE('t.take_page_id')}` },
+  { table: 'drift_decisions', pages: ['page_id'], where: `${LIVE_TAKE('t.take_id')} AND ${LIVE_PAGE('t.page_id')}` },
+  { table: 'take_horizons', where: LIVE_TAKE('t.take_id') },
+  { table: 'take_domain_assignments', where: LIVE_TAKE('t.take_id') },
+  { table: 'take_grade_cache', where: LIVE_TAKE('t.take_id') },
+  { table: 'take_proposals', where: 'TRUE' },
+  { table: 'take_nudge_log', where: `t.take_id IS NULL OR ${LIVE_TAKE('t.take_id')}` },
+  { table: 'take_purges', where: 'TRUE' },
+  { table: 'trust_proposals', own: "target_table = 'takes'",
+    where: `t.target_table = 'takes' AND ${LIVE_TAKE('t.target_id')} AND (t.related_table IS NULL OR t.related_table = 'facts' OR (t.related_table = 'takes' AND ${LIVE_TAKE('t.related_id')}))` },
+  { table: 'write_gate_receipts', newId: true, own: "target_table = 'takes'", where: `t.target_table = 'takes' AND ${LIVE_TAKE(NUMERIC_ID('t.target_id'))}` },
+];
+
+const BATCH = 200;
+
+/**
+ * Runs `each` on every batch of a source query, through one cursor so a large brain is neither held in memory nor read in
+ * one statement. `name` is unique per query, because drivers cache a FETCH's columns by its text.
+ */
+async function inBatches<T>(stx: BrainEngine, name: string, sql: string, each: (rows: T[]) => Promise<void>): Promise<void> {
+  await stx.executeRaw(`DECLARE copy_${name} NO SCROLL CURSOR FOR ${sql}`);
+  for (;;) {
+    const rows = await stx.executeRaw<T>(`FETCH ${BATCH} FROM copy_${name}`);
+    if (rows.length > 0) await each(rows);
+    if (rows.length < BATCH) break;
+  }
+  await stx.executeRaw(`CLOSE copy_${name}`);
+}
+
+const parsed = <T>(value: unknown): T => (typeof value === 'string' ? JSON.parse(value) : value) as T;
+
+/** The declared size of the takes vector column, such as 1536. */
+async function vectorSize(engine: BrainEngine): Promise<string | null> {
+  const [row] = await engine.executeRaw<{ type: string }>(
+    `SELECT format_type(atttypid, atttypmod) AS type FROM pg_attribute WHERE attrelid = to_regclass('takes') AND attname = 'embedding' AND NOT attisdropped`);
+  return row?.type.match(/\((\d+)\)/)?.[1] ?? null;
+}
+
+/**
+ * Copies takes, everything recorded against them, every row's lineage and the takes' `needs_rederive` holds in one target
+ * transaction, so the target never holds a take without the hold or the owner-only mark that hides it (#13003). Take ids are
+ * kept, because facts and several tables below refer to them by id; page ids are looked up again by source and slug.
+ * It runs last, once everything else has landed, and only adds rows: it stops if the target has any about takes, if
+ * another move is filling it now, or if something was purged on the source since the move started. The purge check, the
+ * read checks, the owner-only marks and the holds come after the rows and under `holdAccess`, which lasts until the
+ * switch: whatever changed before them counts, and nothing can change between them and the switch.
+ */
+async function copyTakesThenSwitch(source: BrainEngine, target: BrainEngine, move: { run: string; purge_count?: string }, switchOver: () => void, onRow?: () => void): Promise<MigrateTakesResult> {
+  const result: MigrateTakesResult = { copied: 0, linked: 0, on_deleted_pages: 0, embeddings_dropped: 0, failed: [] };
+  const hasTakes = (await tableColumns(source, 'takes')).length > 0;
+  try {
+    await source.transaction(async stx => {
+      await readCommitted(stx);
+      await target.transaction(async tx => {
+        await readCommitted(tx);
+        // Until the takes are in, nobody else changes the tables this fills, who the members are, or how pages are read.
+        await tx.executeRaw(`LOCK TABLE ${[...new Set([...takeTables().map(t => t.table), ...ACCESS_TABLES])].join(', ')} IN SHARE ROW EXCLUSIVE MODE`);
+        if (await targetCopyRun(tx) !== move.run) throw new RowRefused('every take', new Error('another move is filling that database now'));
+        const occupied = await occupiedTakeTable(tx);
+        if (occupied) throw new RowRefused('every take', new Error(`its ${occupied} table already has rows about takes`));
+        if (hasTakes) {
+          await copyTakes(stx, tx, result, onRow);
+          if ((await tableColumns(stx, 'derivation_inputs')).length > 0) await copyLineage(stx, tx);
+        }
+        await holdAccess(stx);
+        if (await purgeCount(stx) !== move.purge_count) throw new RowRefused('every take', new Error(`${PURGED_MEANWHILE} Run the migration again with --force`));
+        if (hasTakes) {
+          const policy = await migrationReadPolicy(stx, tx);
+          await assertNoWiderAccess(stx, tx, policy);
+          await copyOwnerOnlyMarks(stx, tx, policy.sourceVersion);
+          await copyMigrationNeedsRederive(stx, tx, 'takes');
+        }
+      });
+      switchOver();
+    });
+  } catch (error) {
+    rethrowCapabilityRefusal(error);
+    if (!(error instanceof RowRefused)) throw error;
+    const failure = classifyItemFailure(error.refusal);
+    if (failure.scope === 'run' || failure.code === 'statement_timeout' || failure.code === 'lock_timeout') throw error.refusal;
+    return { ...result, copied: 0, linked: 0, embeddings_dropped: 0, failed: [{ row: error.row, code: failure.code, reason: failure.message.slice(0, 500) }] };
+  }
+  return result;
+}
+
+/** The last check before takes are saved: a page changed or shared while the move ran must not open its takes to more people. */
+async function assertNoWiderAccess(stx: BrainEngine, tx: BrainEngine, policy: Awaited<ReturnType<typeof migrationReadPolicy>>): Promise<void> {
+  const copied = await pageAccess(tx, policy.targetVersion ?? 0, policy.honorAliases, 'open');
+  if (copied.length === 0 && !await tableHasRows(tx, 'take_proposals')) return;
+  if (policy.differs) throw new RowRefused('every take', new Error('other people can read one of the two databases now, or their read settings differ'));
+  const key = (p: PageAccess) => JSON.stringify([p.source_id, p.slug]);
+  const before = new Map((await pageAccess(stx, policy.sourceVersion ?? 0, policy.honorAliases, 'private')).map(p => [key(p), p]));
+  const wider = copied.find(p => {
+    const from = before.get(key(p));
+    return !from || from.unmigrated || from.readers !== p.readers || (p.open && !from.open);
+  });
+  if (wider) throw new RowRefused(`the takes on ${wider.source_id}/${wider.slug}`, new Error('more people could read that page on the target than on this brain'));
+}
+
+async function copyTakes(stx: BrainEngine, tx: BrainEngine, result: MigrateTakesResult, onRow?: () => void): Promise<void> {
+  const pageIds = new Map((await tx.executeRaw<{ id: number; source_id: string; slug: string }>('SELECT id, source_id, slug FROM pages WHERE deleted_at IS NULL'))
+    .map(p => [JSON.stringify([p.source_id, p.slug]), Number(p.id)]));
+  const columns = async (table: string) => {
+    const has = new Set(await tableColumns(stx, table));
+    return (await tableColumns(tx, table)).filter(c => has.has(c));
+  };
+
+  /** Rows travel as JSON text, so no number or timestamp passes through JavaScript. */
+  const copy = async (table: string, cols: readonly string[], opts: { where: string; order?: string; pages?: readonly string[]; extra?: string; before?: (rows: Array<{ key: string; extra: boolean }>) => Record<string, unknown>[] }): Promise<number> => {
+    let copied = 0;
+    const list = cols.map(c => `"${c}"`).join(', ');
+    const insert = (engine: BrainEngine, rows: readonly string[]) => engine.executeRaw(
+      `INSERT INTO ${table} (${list}) SELECT ${list} FROM jsonb_populate_recordset(NULL::${table}, $1::text::jsonb)`, [`[${rows.join(',')}]`]);
+    const refs = (opts.pages ?? []).map(c => `'${c}', ${PAGE_COORDS(`t.${c}`)}`).join(', ');
+    await inBatches<{ key: string; row: string; pages: unknown; extra: boolean }>(stx, table,
+      `SELECT COALESCE(to_jsonb(t)->>'id', to_jsonb(t)->>'take_id', to_jsonb(t)->>'take_row_num', '?') AS key, to_jsonb(t)::text AS row,
+              jsonb_build_object(${refs})::text AS pages, ${opts.extra ?? 'FALSE'} AS extra
+         FROM ${table} t WHERE ${opts.where} ${opts.order ?? ''}`, async rows => {
+      const changes = opts.before?.(rows);
+      const ready = rows.map((row, i) => {
+        const set: Record<string, unknown> = { ...changes?.[i] };
+        for (const [column, page] of Object.entries(parsed<Record<string, [string, string] | null>>(row.pages))) {
+          set[column] = page && pageIds.get(JSON.stringify(page));
+          if (set[column] == null) throw new RowRefused(`${table} id ${row.key}`, new Error(`its page ${page ? `${page[0]}/${page[1]}` : ''} isn't in the target brain`));
+        }
+        const patch = JSON.stringify(set).slice(1, -1);
+        return patch ? `${row.row.slice(0, -1)},${patch}}` : row.row;
+      });
+      try {
+        await tx.transaction(sp => insert(sp, ready));
+      } catch (error) { // capability-refusal-ok: a refusal is rethrown; any other error is raised again with the row it belongs to
+        rethrowCapabilityRefusal(error);
+        if (classifyItemFailure(error).scope === 'run') throw error;
+        for (const [i, row] of ready.entries()) {
+          try { await insert(tx, [row]); } catch (refusal) { rethrowCapabilityRefusal(refusal); throw new RowRefused(`${table} id ${rows[i]!.key}`, refusal); }
+        }
+      }
+      copied += rows.length;
+      for (const _ of rows) onRow?.();
+    });
+    return copied;
+  };
+  /** New rows get ids above every one the source ever gave out, so an id left in another row never comes to mean a new row. */
+  const continueIds = async (table: string, also = '0') => {
+    const [used] = await stx.executeRaw<{ id: string }>(`SELECT GREATEST(COALESCE(pg_sequence_last_value(pg_get_serial_sequence('${table}', 'id')::regclass), 0), (SELECT COALESCE(max(id), 0) FROM ${table}), ${also})::text AS id`);
+    await tx.executeRaw(`SELECT setval(pg_get_serial_sequence('${table}', 'id'), GREATEST($1::text::bigint, (SELECT COALESCE(max(id), 0) FROM ${table})) + 1, false)`, [used?.id ?? '0']);
+  };
+
+  const dropVector = await vectorSize(stx) !== await vectorSize(tx);
+  const takeCols = await columns('takes');
+  result.copied = await withTrustBackfill(tx, () => withTrustPromotion(tx, 'user_confirmed', () => copy('takes', takeCols, {
+    where: LIVE_PAGE('t.page_id'), order: 'ORDER BY t.id', pages: ['page_id'], extra: takeCols.includes('embedding') ? 't.embedding IS NOT NULL' : 'FALSE',
+    before: rows => rows.map(r => {
+      if (!dropVector || !r.extra) return {};
+      result.embeddings_dropped++;
+      return { embedding: null, embedded_at: null, embedding_model: null, embedded_text_hash: null };
+    }),
+  })));
+  await continueIds('takes', (await tableColumns(stx, 'facts')).includes('consolidated_into') ? '(SELECT COALESCE(max(consolidated_into), 0) FROM facts)' : '0');
+  const [left] = await stx.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM takes t WHERE NOT ${LIVE_PAGE('t.page_id')}`);
+  result.on_deleted_pages = Number(left?.n ?? 0);
+
+  for (const { table, where, pages, newId } of LINKED_TABLES) {
+    const cols = (await columns(table)).filter(c => !(newId && c === 'id'));
+    if (cols.length === 0) continue;
+    result.linked += await copy(table, cols, { where, pages, order: cols.includes('id') ? 'ORDER BY t.id' : '' });
+    if (cols.includes('id')) await continueIds(table);
+  }
+}
+
+/** Marks each copied take that only the owner may see on the source. */
+async function copyOwnerOnlyMarks(stx: BrainEngine, tx: BrainEngine, sourceVersion: number | undefined): Promise<void> {
+  if ((sourceVersion ?? 0) < OWNER_ONLY_LINEAGE_SINCE) return; // assertTakesCanMove: a brain that old has no takes to mark
+  const [brain] = await stx.executeRaw<{ held: boolean }>('SELECT gbrain_owner_only_lineage() AS held');
+  if (!brain?.held) return;
+  await tx.executeRaw('SELECT gbrain_owner_only_hold()');
+  await inBatches<{ id: string }>(stx, 'owner_only', `SELECT t.id::text AS id FROM takes t WHERE ${LIVE_PAGE('t.page_id')} AND gbrain_owner_only_lineage('takes', t.id)`, async rows => {
+    await tx.executeRaw("INSERT INTO owner_only_marks (row_table, row_id) SELECT 'takes', unnest($1::text[]) ON CONFLICT (row_table, row_id) DO NOTHING", [rows.map(r => r.id)]);
+  });
+}
+
+/**
+ * What each page, fact, take and timeline row was derived from. A later purge or trust change walks these edges across
+ * all four, so copying only the ones that touch a take would end the walk before it reaches the take. An input page is
+ * recorded by id or as `source:slug`; one that isn't on the target keeps its name, because its id could come to mean
+ * another page there.
+ */
+async function copyLineage(stx: BrainEngine, tx: BrainEngine): Promise<void> {
+  const from = (side: 'derived' | 'input') => `CASE d.${side}_table WHEN 'pages' THEN ${PAGE_COORDS(NUMERIC_ID(`d.${side}_id`))}
+      WHEN 'timeline_entries' THEN (SELECT jsonb_build_array(p.source_id, p.slug, te.date::text, te.summary, te.source) FROM timeline_entries te JOIN pages p ON p.id = te.page_id
+        WHERE te.id = ${NUMERIC_ID(`d.${side}_id`)} AND p.deleted_at IS NULL) END`;
+  const to = (side: 'derived' | 'input') => `SELECT p.id::text AS id FROM pages p WHERE e.${side}_table = 'pages' AND p.source_id = e.${side}->>0 AND p.slug = e.${side}->>1 AND p.deleted_at IS NULL
+      UNION ALL (SELECT te.id::text FROM timeline_entries te JOIN pages p ON p.id = te.page_id WHERE e.${side}_table = 'timeline_entries' AND p.source_id = e.${side}->>0 AND p.slug = e.${side}->>1 AND p.deleted_at IS NULL
+        AND te.date = (e.${side}->>2)::date AND md5(te.summary) = md5(e.${side}->>3) AND te.source = e.${side}->>4 LIMIT 1)
+      UNION ALL SELECT f.id::text FROM facts f WHERE e.${side}_table = 'facts' AND f.id = ${NUMERIC_ID(`e.${side}_id`)}
+      UNION ALL SELECT t.id::text FROM takes t WHERE e.${side}_table = 'takes' AND t.id = ${NUMERIC_ID(`e.${side}_id`)}`;
+  const inputName = `CASE WHEN d.input_table = 'pages' THEN COALESCE((SELECT p.source_id || ':' || p.slug FROM pages p WHERE p.id = ${NUMERIC_ID('d.input_id')}), CASE WHEN d.input_id !~ '^[0-9]+$' THEN d.input_id END) END`;
+  await inBatches<{ row: string }>(stx, 'lineage',
+    `SELECT (to_jsonb(d) || jsonb_build_object('derived', ${from('derived')}, 'input', ${from('input')}, 'input_name', ${inputName}))::text AS row FROM derivation_inputs d`, async rows => {
+    await tx.executeRaw(
+      `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id, created_at)
+       SELECT e.derived_table, d.id, e.input_table, i.id, e.source_id, e.created_at
+         FROM jsonb_to_recordset($1::text::jsonb) AS e(derived_table text, derived_id text, input_table text, input_id text, source_id text, created_at timestamptz, derived jsonb, input jsonb, input_name text)
+        CROSS JOIN LATERAL (${to('derived')}) d LEFT JOIN LATERAL (${to('input')}) f ON TRUE CROSS JOIN LATERAL (SELECT COALESCE(f.id, e.input_name) AS id) i
+        WHERE i.id IS NOT NULL
+       ON CONFLICT DO NOTHING`, [`[${rows.map(r => r.row).join(',')}]`]);
+  });
+}
+
+/** Copies the takes and runs `switchOver`. When a take couldn't be copied, prints which one, sets the exit verdict and doesn't switch. */
+export async function copyTakesAndSwitch(source: BrainEngine, target: BrainEngine, move: { run: string; purge_count?: string }, switchOver: () => void, progress: ProgressReporter): Promise<MigrateTakesResult> {
+  console.log('Copying takes...');
+  progress.start('migrate.copy_takes');
+  const result = await copyTakesThenSwitch(source, target, move, switchOver, () => progress.tick(1));
+  progress.finish();
+  for (const f of result.failed) {
+    console.error(`\nNo takes were copied: the target refused ${f.row} (${f.code}): ${f.reason}`);
+    console.error('The active engine was NOT switched. Fix the cause, then re-run `gbrain migrate`; takes are copied again from the start.');
+    setCliExitVerdict(1);
+  }
+  return result;
+}
+
+export function takesSummary(result: MigrateTakesResult | null): string {
+  if (!result) return '0 (not copied yet: takes go last, once everything else is in)';
+  const notes = [
+    result.failed.length > 0 ? 'FAILED, none copied' : '',
+    result.linked > 0 ? `with ${result.linked} linked row(s)` : '',
+    result.on_deleted_pages > 0 ? `${result.on_deleted_pages} on deleted pages not copied` : '',
+    result.embeddings_dropped > 0 ? `${result.embeddings_dropped} embedding(s) dropped, so run a re-embed on the target` : '',
+  ].filter(Boolean).join('; ');
+  return notes ? `${result.copied} (${notes})` : String(result.copied);
+}

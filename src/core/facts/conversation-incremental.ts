@@ -62,7 +62,7 @@ import { planSegmentDerivations, segmentDerivationContextHash, sourceWindowFor, 
 import { conversationDetectionWork, readConversationOccurrences, readOccurrenceText } from '../page-body/segment-conversation.ts';
 import { emptySaveTimeResolutionCounts, mergeSaveTimeResolutionCounts } from '../entities/resolve-on-save.ts';
 import { conversationEntityHints } from './conversation-entity-hints.ts';
-import { countConversationFactsOutside, countWindowFacts, publishConversationFacts, type ConversationFactRow } from './conversation-publication.ts';
+import { countConversationFactsOutside, countWindowFacts, notePurgedSkips, publishConversationFacts, type ConversationFactRow } from './conversation-publication.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
 import { recordFailedPage } from './conversation-run-status.ts';
 import { detectPagePattern, startsConversationRun, streamConversationWindows } from './conversation-stream.ts';
@@ -95,6 +95,8 @@ export interface SegmentedConversationCounters {
   facts_inserted: number; orphan_facts_cleaned: number; fallback_slugify_count: number; resolution_errors: number;
   failed_pages: Array<{ slug: string; error: string }>;
   /** GBRA-574: windows whose slot-tagging call failed; their facts were kept without slots. */
+  facts_skipped_purged?: number;
+  facts_skipped_withdrawn?: number;
   slot_tagging_failed?: number;
   /** GBRA-574: facts kept under a name key with no page (facts.unbacked_entity_keys). */
   unbacked_keys?: number;
@@ -508,6 +510,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
     batch = { rows: [], windows: [], keys: [] };
     result.facts_inserted += out.facts_inserted;
     result.orphan_facts_cleaned += out.deleted;
+    notePurgedSkips(result, page.slug, out.purged_skipped, out.withdrawn_skipped);
     return { unchanged, settled, liveKeys, outcome };
   };
 

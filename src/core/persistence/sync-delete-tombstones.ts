@@ -10,24 +10,49 @@
  * page of its source holds the same content (a live twin); the consented `gbrain pages purge-deleted` purges it and
  * says how many of its set these are. A tombstone made before records existed is recognized by its uncompacted
  * committed `managed_sync_delete` receipt; once that receipt is compacted it is no longer recognized.
+ *
+ * #13375: a classic sync under a folder claim no record explains keeps its deletions the same way (`keepingDeletions`).
+ * An older gbrain left no trace when a person claimed a folder a save had already claimed, so that person may never have
+ * agreed to this sync; its deletions must not become permanent after 72 hours without a review, a live twin or not
+ * (`unexplained_claim`).
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { maintenanceTransaction } from './attribution.ts';
 
 export const SYNC_DELETE_TOMBSTONE_OP = 'sync-delete-tombstone';
 
+const keeping = new AsyncLocalStorage<boolean>();
+/** Runs a classic sync whose soft deletes the automatic purge keeps when `keep` is set. */
+export const keepingDeletions = <T>(keep: boolean, fn: () => Promise<T>): Promise<T> => keeping.run(keep, fn);
+/** Records the soft deletes of `slugs` this transaction made, inside `keepingDeletions(true, …)`; nothing otherwise. */
+export async function recordKeptDeletions(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[]): Promise<void> {
+  if (keeping.getStore() && slugs.length) await recordSyncDeleteTombstone(tx, { source_id: sourceId, slug: slugs }, { unexplainedClaim: true });
+}
 /**
- * Records the tombstone this transaction's soft delete made (`deleted_at = now()`, so it equals the page row's), after
- * `softDeletePage`. A page not soft-deleted by this transaction records nothing.
+ * For a connector (GitHub, Google, API), whose classic sync removes a page for good when its item is gone upstream:
+ * inside `keepingDeletions(true, …)`, soft-deletes and records the pages instead and returns true; false otherwise, and
+ * the caller deletes.
+ */
+export async function keepDeletedPages(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<boolean> {
+  if (!keeping.getStore()) return false;
+  await maintenanceTransaction(engine, async tx => recordKeptDeletions(tx, sourceId, await tx.softDeletePages(slugs, { sourceId })));
+  return true;
+}
+
+/**
+ * Records the tombstones this transaction's soft delete made (`deleted_at = now()`, so it equals the page row's), after
+ * `softDeletePage(s)`. A page not soft-deleted by this transaction records nothing.
  */
 export async function recordSyncDeleteTombstone(tx: Pick<BrainEngine, 'executeRaw'>,
-  row: { source_id: string; source_incarnation: string; slug: string; request_id: string }, p: { passId?: string; runId?: string }): Promise<void> {
+  row: { source_id: string; source_incarnation?: string; slug: string | string[]; request_id?: string }, p: { passId?: string; runId?: string; unexplainedClaim?: boolean }): Promise<void> {
   await tx.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
-    SELECT $1, p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'incarnation', $2::text, 'page_id', p.id, 'slug', p.slug,
-      'source_path', p.source_path, 'pass_id', $3::text, 'run_id', $4::text, 'request_id', $5::text, 'deleted_at', p.deleted_at)), now()
-    FROM pages p WHERE p.source_id = $6 AND p.slug = $7 AND p.deleted_at = now()
+    SELECT $1, p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'incarnation', COALESCE($2::text, (SELECT s.incarnation::text FROM sources s WHERE s.id = p.source_id)), 'page_id', p.id, 'slug', p.slug,
+      'source_path', p.source_path, 'pass_id', $3::text, 'run_id', $4::text, 'request_id', $5::text, 'deleted_at', p.deleted_at) || $8::text::jsonb), now()
+    FROM pages p WHERE p.source_id = $6 AND p.slug = ANY($7::text[]) AND p.deleted_at = now()
     ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()`,
-  [SYNC_DELETE_TOMBSTONE_OP, row.source_incarnation, p.passId ?? null, p.runId ?? null, row.request_id, row.source_id, row.slug]);
+  [SYNC_DELETE_TOMBSTONE_OP, row.source_incarnation ?? null, p.passId ?? null, p.runId ?? null, row.request_id ?? null, row.source_id, [row.slug].flat(), p.unexplainedClaim ? '{"unexplained_claim":true}' : '{}']);
 }
 
 /**
@@ -42,7 +67,8 @@ export const syncDeleteOrigin = (alias: string): string => `(EXISTS (SELECT 1 FR
 
 /**
  * Every tombstone a managed sync made whose content no live page of its source holds (`expired`: older than the cutoff),
- * whatever its age, so a purge that excludes them cannot race a tombstone across its cutoff.
+ * whatever its age, so a purge that excludes them cannot race a tombstone across its cutoff. One made under a claim no
+ * record explains is listed even with a live twin: the twin has its text, not its saved versions.
  */
 export async function readUnreviewedSyncTombstones(engine: Pick<BrainEngine, 'executeRaw'>, olderThanHours: number):
   Promise<Array<{ id: number; source_id: string; slug: string; expired: boolean }>> {
@@ -50,13 +76,15 @@ export async function readUnreviewedSyncTombstones(engine: Pick<BrainEngine, 'ex
   const rows = await engine.executeRaw<{ id: number | string; source_id: string; slug: string; expired: boolean }>(
     `SELECT p.id, p.source_id, p.slug, p.deleted_at < now() - ($1 || ' hours')::interval AS expired FROM pages p
       WHERE p.deleted_at IS NOT NULL AND ${syncDeleteOrigin('p')}
-        AND NOT EXISTS (SELECT 1 FROM pages tw WHERE tw.source_id = p.source_id AND tw.deleted_at IS NULL AND tw.content_hash = p.content_hash)
+        AND (NOT EXISTS (SELECT 1 FROM pages tw WHERE tw.source_id = p.source_id AND tw.deleted_at IS NULL AND tw.content_hash = p.content_hash)
+          OR EXISTS (SELECT 1 FROM op_checkpoints kept WHERE kept.op = '${SYNC_DELETE_TOMBSTONE_OP}' AND kept.fingerprint = p.id::text
+            AND p.deleted_at = (kept.completed_keys->0->>'deleted_at')::timestamptz AND kept.completed_keys->0->>'unexplained_claim' = 'true'))
       ORDER BY p.deleted_at ASC, p.source_id ASC, p.slug ASC`, [String(Math.max(0, Math.floor(olderThanHours)))]);
   return rows.map(row => ({ ...row, id: Number(row.id) }));
 }
 
 /** The `blocked` entry of a tombstone an automatic purge keeps. */
 export const syncDeleteHeld = (row: { source_id: string; slug: string }, olderThanHours: number) => ({ source_id: row.source_id, slug: row.slug,
-  code: 'sync_delete_unreviewed', reason: `A managed sync deleted this page and no live page of ${row.source_id} has its content, so the automatic purge keeps it. `
+  code: 'sync_delete_unreviewed', reason: `A sync deleted this page and nobody has reviewed that, so the automatic purge keeps it. `
     + `Restore it with gbrain restore ${row.slug} --source-id ${row.source_id} --force, or review the set with gbrain pages purge-deleted --older-than ${olderThanHours}h --dry-run `
     + 'and purge it with --yes; a purged page can only come back from a backup.' });
