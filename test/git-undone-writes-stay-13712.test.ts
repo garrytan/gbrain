@@ -78,6 +78,8 @@ for (const backend of testBackends()) describe(`a write a commit undid (${backen
       await sync(); await stays();
       git('checkout', '-q', 'older'); git('merge', '-q', '-s', 'ours', '--no-edit', 'main');
       await sync(); await stays();
+      writeFileSync(join(root, FILE), note('A typo.')); git('commit', '-qam', 'a typo'); git('revert', '--no-edit', 'HEAD');
+      await sync(); await stays();
       await sync(true); await stays();
       await heldUntilRemoved();
     }), 180_000);

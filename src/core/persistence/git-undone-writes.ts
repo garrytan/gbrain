@@ -3,8 +3,8 @@
  * left proves nothing by itself: the checkout can be another branch, an older commit or a new clone, the commit read can be
  * older than the write, and the file can be somebody's new one. So the history has to show the undo, at exactly the write's path:
  *
- * - the commit that put the version sync reads there came after the write. It is found from the commit sync reads, along the
- *   parents that hold the same version, so a change on a line of history whose file a merge dropped doesn't count;
+ * - the commit that put the version sync reads there came after the write, on a line of history that took the write over. A
+ *   merge that kept its own file took nothing over, so neither it nor a later commit on its line undoes the write;
  * - that version is one the path held before the write.
  *
  * `undone` when the file on disk is that version too, `waiting` when it is another one or gone: somebody works on it, or the
@@ -26,7 +26,7 @@ import { loopYield } from './sync-yield.ts';
 
 /** A page's last write: its Git path, its commit, whether it removed the file, and the blob the commit sync reads holds there. */
 export interface WriteInGit { path: string; commit: string | null | undefined; removed: boolean; level: string | null }
-/** What a commit changed at a path, a merge against its first parent; null where there was, or is, no file. */
+/** What a commit left at a path whose bytes it changed, a merge against its first parent; null where it left no file. */
 interface Change { commit: string; after: string | null }
 interface Commits { place: ReadonlyMap<string, number>; parents: ReadonlyArray<readonly number[]> }
 export type UndoneInGit = 'undone' | 'waiting';
@@ -56,7 +56,7 @@ export async function writesUndoneInGit(gitRoot: string, head: string, writes: r
   return found;
 }
 
-/** What is known of a path at a commit: it held the version there or before, holds it there, comes after the write, and got it back after the write. */
+/** What is known of a path at a commit: it held the version there or before, holds it there, took the write over, and got the version back after it. */
 const HAD = 1, HOLDS = 2, AFTER = 4, BACK = 8;
 
 /** Whether the version `level` the newest commit holds came back after `write`, and was there before it. `changes`: every change of the path. */
@@ -67,7 +67,7 @@ function broughtBack({ place, parents }: Commits, write: string, level: string, 
     const from = parents[at]!, changed = after.get(at);
     const holds = changed !== undefined ? changed === level : from.length > 0 && (known[from[0]!]! & HOLDS) !== 0;
     let now = holds ? HAD | HOLDS : 0;
-    for (const parent of from) now |= known[parent]! & (HAD | AFTER | (holds ? BACK : 0));
+    for (const parent of from) now |= known[parent]! & (HAD | (changed !== undefined || parent === from[0] ? AFTER : 0) | (holds ? BACK : 0));
     if (at === written) {
       if (!(now & HAD)) return false;
       now |= AFTER;
@@ -87,9 +87,9 @@ async function readChanges(gitRoot: string, head: string, paths: ReadonlySet<str
     for (const record of splitter.push(chunk)) {
       const text = record.toString('utf8');
       if (raw !== null) {
-        const after = raw.split(' ')[3];
+        const [, , before, after] = raw.split(' ');
         raw = null;
-        if (!paths.has(text)) continue;
+        if (!paths.has(text) || before === after) continue;
         const change = { commit, after: oid(after) }, changes = found.get(text);
         if (changes) changes.push(change); else found.set(text, [change]);
         continue;

@@ -93,6 +93,12 @@ for (const backend of testBackends()) describe(`a write a commit undid (${backen
     git('checkout', '-q', 'older'); git('merge', '-q', '-s', 'ours', '--no-edit', 'main');
     await sync(); await sync(true);
     expect(await text()).toBe(AGENT);
+    git('update-index', '--chmod=+x', FILE); git('commit', '-qm', 'executable'); git('checkout', '-q', '--', '.');
+    await sync(); await sync(true);
+    expect(await text()).toBe(AGENT);
+    writeFileSync(join(root, FILE), note('A typo.')); git('commit', '-qam', 'a typo'); git('revert', '--no-edit', 'HEAD');
+    await sync(); await sync(true);
+    expect(await text()).toBe(AGENT);
   }), 180_000);
 
   test('a write the commit read does not hold yet stays', () => brain(backend, async ({ engine, git, sync, write, text }) => {
@@ -141,7 +147,7 @@ describe('what the history has to show for an undone write (writesUndoneInGit)',
     const root = join(dir, String(repositories++)), file = join(root, FILE);
     mkdirSync(join(root, 'notes'), { recursive: true });
     const git = (...args: string[]) => execFileSync('git', ['-C', root, '-c', 'commit.gpgsign=false', '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-    const save = (text: string | null) => { if (text === null) rmSync(file, { force: true }); else writeFileSync(file, text); git('add', '-A'); git('commit', '-q', '--allow-empty', '-m', `edit ${++count}`); };
+    const save = (text: string | null) => { if (text === null) rmSync(file, { force: true }); else { mkdirSync(join(root, 'notes'), { recursive: true }); writeFileSync(file, text); } git('add', '-A'); git('commit', '-q', '--allow-empty', '-m', `edit ${++count}`); };
     git('init', '-q', '-b', 'main', `--object-format=${format}`);
     save(note(NEXT)); save(note(OLD)); git('branch', 'older');
     save(removed ? null : note(AGENT));
@@ -152,6 +158,7 @@ describe('what the history has to show for an undone write (writesUndoneInGit)',
   };
   for (const removed of [false, true]) test(`a write that ${removed ? 'removed the file' : 'changed the file'}`, async () => {
     const other = removed ? note(NEXT) : null;
+    const mergedInto = (git: (...args: string[]) => string) => { git('checkout', '-q', 'older'); git('merge', '-q', '-s', 'ours', '--no-edit', 'main'); };
     expect({
       reverted: await asks(removed, ({ back }) => back()),
       revertedSha256: await asks(removed, ({ back }) => back(), 'sha256'),
@@ -161,8 +168,9 @@ describe('what the history has to show for an undone write (writesUndoneInGit)',
       onABranch: await asks(removed, ({ git, back }) => { git('checkout', '-qb', 'fix'); back(); git('checkout', '-q', 'main'); git('merge', '-q', '--no-ff', '--no-edit', 'fix'); }),
       byAMerge: await asks(removed, ({ git, back }) => { git('merge', '-q', '-s', 'ours', '--no-commit', '--no-ff', 'older'); writeFileSync(join(git('rev-parse', '--show-toplevel'), FILE), note(OLD)); back(); }),
       checkedOutWithCrlf: await asks(removed, ({ file, back }) => { back(); writeFileSync(file, note(OLD).replaceAll('\n', '\r\n')); }),
+      onTheOlderBranchAfterItTookTheWrite: await asks(removed, ({ git, back }) => { git('checkout', '-q', 'older'); git('merge', '-q', '--no-ff', '--no-edit', 'main'); back(); }),
       thenMergedIntoTheOlderBranch: await asks(removed, ({ git, back }) => { back(); git('checkout', '-q', 'older'); git('commit', '-q', '--allow-empty', '-m', 'older'); git('merge', '-q', '-s', 'ours', '--no-edit', 'main'); }),
-    }).toEqual({ reverted: 'undone', revertedSha256: 'undone', furtherBack: 'undone', inSteps: 'undone', amongOthers: 'undone', onABranch: 'undone', byAMerge: 'undone', checkedOutWithCrlf: 'undone', thenMergedIntoTheOlderBranch: 'undone' });
+    }).toEqual({ reverted: 'undone', revertedSha256: 'undone', furtherBack: 'undone', inSteps: 'undone', amongOthers: 'undone', onABranch: 'undone', byAMerge: 'undone', checkedOutWithCrlf: 'undone', onTheOlderBranchAfterItTookTheWrite: 'undone', thenMergedIntoTheOlderBranch: 'undone' });
     expect({
       anotherFileOnDisk: await asks(removed, ({ file, back }) => { back(); writeFileSync(file, note('Not committed.')); }),
       noFileOnDisk: await asks(removed, ({ file, back }) => { back(); rmSync(file); }),
@@ -180,7 +188,11 @@ describe('what the history has to show for an undone write (writesUndoneInGit)',
       mergedIntoTheOlderBranch: await asks(removed, ({ git }) => { git('checkout', '-q', 'older'); git('merge', '-q', '-s', 'ours', '--no-edit', 'main'); }),
       addedOnTheOlderBranch: await asks(removed, ({ git, save }) => { git('checkout', '-q', 'older'); save(null); save(note(OLD)); git('merge', '-q', '-s', 'ours', '--no-edit', 'main'); }),
       nextEditThenMergedIntoTheOlderBranch: await asks(removed, ({ git, save }) => { save(note(removed ? AGENT : NEXT)); git('checkout', '-q', 'older'); git('merge', '-q', '-s', 'ours', '--no-edit', 'main'); }),
-    }).toEqual(Object.fromEntries(['nothingHappened', 'newText', 'gone', 'onAnotherBranch', 'reset', 'resetAndOther', 'revertedElsewhere', 'mergedIntoTheOlderBranch', 'addedOnTheOlderBranch', 'nextEditThenMergedIntoTheOlderBranch'].map(name => [name, 'no'])));
+      mergedIntoTheOlderBranchAndMadeExecutable: await asks(removed, ({ git }) => { mergedInto(git); git('update-index', '--chmod=+x', FILE); git('commit', '-qm', 'executable'); git('checkout', '-q', '--', '.'); }),
+      mergedIntoTheOlderBranchAndEditedThere: await asks(removed, ({ git, save, back }) => { mergedInto(git); save(note('A typo.')); back(); }),
+      mergedIntoTheOlderBranchAndRemovedThere: await asks(removed, ({ git, save, back }) => { mergedInto(git); save(null); back(); }),
+    }).toEqual({ nothingHappened: 'no', newText: 'no', gone: 'no', onAnotherBranch: 'no', reset: 'no', resetAndOther: 'no', revertedElsewhere: 'no', mergedIntoTheOlderBranch: 'no', addedOnTheOlderBranch: 'no',
+      nextEditThenMergedIntoTheOlderBranch: 'no', mergedIntoTheOlderBranchAndMadeExecutable: 'no', mergedIntoTheOlderBranchAndEditedThere: 'no', mergedIntoTheOlderBranchAndRemovedThere: 'no' });
   }, 60_000);
   test('a path with other letters, a commit this repository does not have, and a write with no commit', async () => {
     const root = join(dir, '0'), git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
