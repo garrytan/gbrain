@@ -78,6 +78,10 @@ import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
+import { __runPhantomRequestsForTests } from '../src/core/persistence/prepared-maintenance.ts';
+
+beforeAll(() => { __runPhantomRequestsForTests(true); });
+afterAll(() => { __runPhantomRequestsForTests(false); });
 
 const CANARY = 'SECRETLOSSYCANARY99';
 const TH7 = '| # | claim | kind | who | weight | since | source |';

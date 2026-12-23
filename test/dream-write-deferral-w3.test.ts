@@ -258,3 +258,12 @@ test('repo-less unmanaged brain: purge runs as before and record no deferral', a
     expect((await dreamWriteDeferredCheck(engine)).status).toBe('ok');
   });
 }, 120_000);
+
+test('an entry the removed consolidate step left behind no longer warns', async () => {
+  await fixture({ repo: true, managed: true }, async () => {}, async (engine, sourceId) => {
+    await engine.setConfig('dream.write_deferral.pending', JSON.stringify({ [`consolidate:${sourceId}`]: {
+      phase: 'consolidate', source_id: sourceId, subject: `${sourceId}/people/example`, request_id: randomUUID(), receipt_id: randomUUID(),
+      replays: DREAM_WRITE_DEFERRAL_MAX_REPLAYS, deferred_at: '2026-12-20T00:00:00.000Z' } }));
+    expect((await dreamWriteDeferredCheck(engine)).status).toBe('ok');
+  });
+}, 120_000);

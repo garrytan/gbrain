@@ -833,7 +833,7 @@ const GENERATION_RETIREMENTS_SQL = `
        GROUP BY g.source_id, g.kind ORDER BY g.source_id COLLATE "C", g.kind COLLATE "C"`;
 const HELD_GENERATIONS_SQL = `
       SELECT source_id, kind, held_reason, count(*)::int AS count, min(created_at)::text AS oldest
-        FROM derived_generations WHERE source_id=ANY($1::text[]) AND state='held' AND NOT (kind='consolidation' AND held_reason='tie')
+        FROM derived_generations WHERE source_id=ANY($1::text[]) AND state='held'
        GROUP BY source_id, kind, held_reason ORDER BY source_id COLLATE "C", kind COLLATE "C", held_reason COLLATE "C"`;
 const ORPHAN_GENERATION_CANDIDATES_SQL = `SELECT a.source_id, a.kind, a.owner_key, a.id AS activation_id, m->>'slug' AS slug, a.created_at::text AS created_at
        FROM derived_generation_activations a CROSS JOIN LATERAL jsonb_array_elements(a.members) m

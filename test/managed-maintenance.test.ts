@@ -22,6 +22,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { withSubmissionAuthority } from '../src/core/minions/submission-authority.ts';
 import type { WriteRequest } from '../src/core/persistence/model.ts';
+import { declareDerivation } from '../src/core/trust/taint.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { rawProvenanceCheck } from '../src/commands/doctor/checks/core-health.ts';
 import { __setMaintenanceWriteWaitForTests } from '../src/core/persistence/maintenance-wait.ts';
@@ -273,12 +274,44 @@ test('a consolidate request an earlier version queued ends as skipped: facts, ta
     const bytes = readFileSync(join(root, 'people/example.md'), 'utf8');
     const facts = () => engine.executeRaw('SELECT id,valid_until,consolidated_at,consolidated_into FROM facts WHERE source_id=$1 ORDER BY id', [sourceId]);
     const before = await facts();
+    const label = () => engine.executeRaw('SELECT trust_tier,write_origin FROM pages WHERE id=$1', [page.page.id]);
+    const edges = () => engine.executeRaw("SELECT * FROM derivation_inputs WHERE derived_table='pages' AND derived_id=$1", [page.page.id]);
+    const labelBefore = await label();
+    const factIds = before.map(row => Number((row as { id: number }).id));
     const receipt = await submitMaintenanceIntent(engine, authority, 'people/example', { kind: 'managed_maintenance_consolidate', expected_revision: page.revision,
-      facts: [], pages: [], claim: 'Example claim alpha', weight: 0.9, source: 'test', since: '2026-01-01' }, randomUUID());
+      facts: [], pages: [], claim: 'Example claim alpha', weight: 0.9, source: 'test', since: '2026-01-01',
+      derivation: declareDerivation({ tier: 'unknown', origin: { channel: 'derive:consolidate' } }, factIds.map(id => ({ table: 'facts' as const, id, tier: 'unknown' as const, origin: null }))) }, randomUUID());
     expect(receipt).toMatchObject({ status: 'skipped', reason: 'step_removed' });
+    expect(await label()).toEqual(labelBefore);
+    expect(await edges()).toEqual([]);
     expect(await facts()).toEqual(before);
     expect(await engine.executeRaw('SELECT id FROM takes WHERE page_id=$1', [page.page.id])).toHaveLength(0);
     expect(readFileSync(join(root, 'people/example.md'), 'utf8')).toBe(bytes);
+  });
+}, 30_000);
+
+test('a note merge or its delete that an earlier version asks for is refused, and both pages stay as they were', async () => {
+  await fixture(async (engine, sourceId, root) => {
+    await seed(engine, sourceId, 'alex');
+    await seed(engine, sourceId, 'people/alex-example');
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const authority = (await maintenancePreflight(engine, sourceId))!;
+    const state = async () => ({
+      pages: await engine.executeRaw('SELECT slug,compiled_truth,deleted_at FROM pages WHERE source_id=$1 ORDER BY slug', [sourceId]),
+      facts: await engine.executeRaw('SELECT id,entity_slug,source_markdown_slug,expired_at FROM facts WHERE source_id=$1 ORDER BY id', [sourceId]),
+      files: ['alex.md', 'people/alex-example.md'].map(file => readFileSync(join(root, file), 'utf8')),
+    });
+    const before = await state();
+    const note = (await engine.readPageSnapshot('alex', { sourceId }))!;
+    const target = (await engine.readPageSnapshot('people/alex-example', { sourceId }))!;
+    const merge = { kind: 'managed_maintenance_phantom_merge', expected_revision: target.revision, content: serializePageToMarkdown(target.page, target.tags),
+      phantom_slug: 'alex', phantom_page_id: note.page.id, phantom_revision: note.revision, row_map: [] };
+    const remove = { kind: 'managed_maintenance_phantom_delete', expected_revision: note.revision, canonical_slug: 'people/alex-example' };
+    for (const [slug, intent] of [['people/alex-example', merge], ['alex', remove]] as const) {
+      await expect(submitMaintenanceIntent(engine, authority, slug, intent, randomUUID())).rejects.toMatchObject({
+        code: 'revision_conflict', message: 'gbrain no longer moves a short note into another page.' });
+      expect(await state()).toEqual(before);
+    }
   });
 }, 30_000);
 

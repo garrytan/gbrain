@@ -32,6 +32,10 @@ import { settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { requirePostgresTestDatabase, testBackends, type TestBackend } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { __runPhantomRequestsForTests } from '../src/core/persistence/prepared-maintenance.ts';
+
+beforeAll(() => { __runPhantomRequestsForTests(true); });
+afterAll(() => { __runPhantomRequestsForTests(false); });
 
 const CLAIM = 'Speaks French and Japanese fluently';
 const CANONICAL_SLUG = 'people/alice-example';

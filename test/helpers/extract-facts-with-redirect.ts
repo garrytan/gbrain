@@ -5,6 +5,7 @@
 import { emptyPhantomPassResult, runPhantomRedirectPass } from '../../src/core/cycle/phantom-redirect.ts';
 import { runExtractFacts as reconcile, type ExtractFactsOpts, type ExtractFactsResult } from '../../src/core/cycle/extract-facts.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { __runPhantomRequestsForTests } from '../../src/core/persistence/prepared-maintenance.ts';
 
 export interface RedirectAndReconcileResult extends ExtractFactsResult {
   phantomsScanned: number; phantomsRedirected: number; phantomsAmbiguous: number; phantomsSkippedDrift: number;
@@ -24,11 +25,12 @@ export async function runExtractFacts(engine: BrainEngine, opts: ExtractFactsOpt
       `SELECT DISTINCT source_markdown_slug AS slug FROM facts WHERE source_id = $1 AND dimension IS NOT NULL AND expired_at IS NULL
           AND source_markdown_slug NOT LIKE '%/%'`, [sourceId]);
     const hold = [...first.legacyPages, ...observed.map(row => row.slug)];
+    const was = __runPhantomRequestsForTests(true);
     try {
       pass = await runPhantomRedirectPass(engine, brainDir, sourceId, opts.dryRun ?? false, opts.signal, new Set(hold));
     } catch (error) {
       warnings.push(`phantom_redirect_pass_failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 200)}`);
-    }
+    } finally { __runPhantomRequestsForTests(was); }
   }
   for (const held of pass.held) warnings.push(`phantom_redirect_held: ${held}`);
   for (const f of pass.failures) warnings.push(`phantom_redirect_failed: ${f.key} (${f.code}); retry: ${(f.fix.argv ?? []).join(' ')}`);

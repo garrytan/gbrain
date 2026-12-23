@@ -717,6 +717,8 @@ export async function prepareMaintenanceMutation(engine: BrainEngine, row: Write
         'Rerun the maintenance command.');
     }
   } } : preparedKind;
+  // A removed step's request writes nothing, so its declared derivation must not mark the page either.
+  if (row.intent?.kind === 'managed_maintenance_consolidate') return prepared;
   const trust = derivationWriteTrust(row.intent);
   if (!trust) return prepared;
   const declaration = readDerivationDeclaration(row.intent?.derivation);
@@ -742,6 +744,17 @@ export async function prepareMaintenanceMutation(engine: BrainEngine, row: Write
 /** A request an earlier version queued for the consolidate step, which is gone: it ends without writing. */
 async function endRemovedConsolidate(row: WriteRequest): Promise<PreparedMutation> {
   return { observedRevision: String(row.intent!.expected_revision), noop: true, apply: async () => ({ status: 'skipped', reason: 'step_removed', noop: true }) };
+}
+
+let runsPhantomRequests = false;
+/** The stray-page merge is off, but its code and tests stay until both go; its tests turn its requests on. Returns the earlier state. */
+export function __runPhantomRequestsForTests(on: boolean): boolean { const was = runsPhantomRequests; runsPhantomRequests = on; return was; }
+
+/** A merge or its delete that an earlier version, or one still running beside this one, asked for. Refused: a success would tell it to go on and delete the note. */
+function phantomRequestRefused(row: WriteRequest): OperationError {
+  return opError('revision_conflict', 'gbrain no longer moves a short note into another page.',
+    `Request ${row.request_id} from an earlier gbrain asked for that on ${row.slug} in '${row.source_id}'. Nothing changed. Restart every gbrain process on this brain so none of them asks again.`,
+    { fix: readFix(`Shows page ${row.slug} as it is now, read-only.`, { argv: ['gbrain', 'get', '--source', row.source_id, '--', row.slug] }) });
 }
 
 async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, clock?: ClaimPhaseClock): Promise<PreparedMutation> {
@@ -803,6 +816,7 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
     } };
   }
   if (row.intent?.kind === 'managed_maintenance_adopt_fact_fence' || row.intent?.kind === 'managed_maintenance_move_held_fact') return prepareFactFenceAdoption(engine, row, config, clock);
+  if (!runsPhantomRequests && (row.intent?.kind === 'managed_maintenance_phantom_merge' || row.intent?.kind === 'managed_maintenance_phantom_delete')) throw phantomRequestRefused(row);
   if (row.intent?.kind === 'managed_maintenance_phantom_merge') return (await import('../cycle/phantom-redirect-managed.ts')).preparePhantomMerge(engine, row, config);
   if (row.intent?.kind === 'managed_maintenance_concept_purge') return (await import('./concept-rebuild.ts')).prepareConceptPurge(engine, row, config, clock);
   if (row.intent?.kind === 'managed_maintenance_phantom_delete') return (await import('../cycle/phantom-redirect-managed.ts')).preparePhantomDelete(engine, row, config);

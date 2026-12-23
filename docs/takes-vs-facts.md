@@ -81,8 +81,8 @@ is gone. Facts and takes it already wrote stay. `consolidated_at` and
 
 To replace an old fact, say which one: `remember` with `replaces: "<fact_id>"` and
 `valid_from`. A fact an earlier version ended is still saved:
-`gbrain recall <page> --include-expired` shows it with its end date. If it is
-still true, save it again.
+`gbrain recall <page> --include-expired --json` shows it with its end date
+(`valid_until`). If it is still true, save it again.
 
 ## Production Extraction Data
 

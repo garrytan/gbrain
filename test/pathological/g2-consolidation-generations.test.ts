@@ -4,6 +4,7 @@
  * DATABASE_URL is set.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +16,7 @@ import { CONSOLIDATION_KIND, consolidationAdapter, consolidationOwnerKey, factPr
 import { activateGeneration, itemSetHash, readLiveGeneration } from '../../src/core/generations/publish.ts';
 import { resolveRepairScope, type RepairResult } from '../../src/core/repair/core.ts';
 import { repairRunner } from '../../src/core/repair/registry.ts';
+import { handleToolCall } from '../../src/mcp/server.ts';
 import { managedPersistenceEnabled } from '../../src/core/persistence/ownership.ts';
 import { _resetWriteThroughCacheForTest } from '../../src/core/write-through.ts';
 import { isolatedSharedSkillsEngine } from '../helpers/shared-skills-engine.ts';
@@ -61,7 +63,7 @@ async function repair(engine: BrainEngine, selection: GenerationsSelection, expe
 /** The state the consolidate phase left: a baseline generation, then the closed chain with each member's before-state. */
 async function closeChain(engine: BrainEngine, ids: number[]): Promise<void> {
   const [take] = await engine.executeRaw<{ id: number }>(`INSERT INTO takes(page_id,row_num,claim,kind,holder,weight,source,active)
-    SELECT id,1,'Acme-example reports growth.','fact','self',0.9,'synthetic fixture',true FROM pages WHERE slug=$1 RETURNING id`, [SLUG]);
+    SELECT id,(SELECT count(*)::int+1 FROM takes),'Acme-example reports growth.','fact','self',0.9,'synthetic fixture',true FROM pages WHERE slug=$1 RETURNING id`, [SLUG]);
   const key: GenerationKey = { kind: CONSOLIDATION_KIND, sourceId: 'default', ownerKey: consolidationOwnerKey(SLUG, ids) };
   const identity = (row: FactPreimage) => consolidationAdapter.preimageIdentity!(row as unknown as Record<string, unknown>);
   const before = await factPreimages(engine, 'default', ids);
@@ -100,6 +102,87 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         expect(preview.listing).toEqual([{ item: `default:${selection.key}`, class: 'restore', detail: 'generation 2 back to 1: revive 3, retire 0' }]);
         expect((await repair(engine, selection, preview.preview_hash)).outcomes).toEqual({ restored: 1 });
         expect(await facts(engine)).toEqual(ids.map(id => ({ id, valid_until: null, consolidated: false, into: null })));
+      });
+    }, 120_000);
+
+    // #13216: the restore must never undo what the user did after the close.
+    const claim = (where: string) => `Acme-example reports steady recurring revenue growth in its ${where}.`;
+    const chain = async (engine: BrainEngine) => {
+      const ids = [await seed(engine, claim('board deck'), '2026-01-15T00:00:00Z'), await seed(engine, claim('investor letter'), '2026-04-12T00:00:00Z'), await seed(engine, claim('call notes'), '2026-07-08T00:00:00Z')];
+      await closeChain(engine, ids);
+      return ids;
+    };
+    for (const [what, act] of [
+      ['forgot', (engine, [closed]) => handleToolCall(engine, 'forget', { id: String(closed), reason: 'the user asked' })],
+      ['corrected', (engine, ids) => handleToolCall(engine, 'remember', { fact: 'Acme-example reports falling revenue.', replaces: String(ids[2]), entity: SLUG, provenance: 'the user said so' })],
+      ['purged', async (engine, [closed]) => {
+        const dry = await handleToolCall(engine, 'purge_fact', { id: closed, dry_run: true }) as { confirm_token: string; expected_revision: string };
+        await handleToolCall(engine, 'purge_fact', { id: closed, confirm: dry.confirm_token, expected_revision: dry.expected_revision, request_id: randomUUID() });
+      }],
+    ] as ReadonlyArray<readonly [string, (engine: BrainEngine, ids: number[]) => Promise<unknown>]>) for (const when of ['before', 'after'] as const) test(`restore leaves a fact the user ${what} ${when} the preview as it is`, async () => {
+      await withBrain(databaseUrl, async engine => {
+        const ids = await chain(engine);
+        const all = () => engine.executeRaw('SELECT id::int AS id, fact, expired_at::text AS expired_at, valid_until::text AS valid_until, superseded_by::int AS superseded_by, consolidated_into::int AS "into" FROM facts ORDER BY id');
+        const closed = await all();
+        const selection: GenerationsSelection = { kind: 'consolidation', mode: 'restore', key: `entity:${SLUG}:cluster:${ids.join(',')}` };
+        if (when === 'before') await act(engine, ids);
+        const preview = await repair(engine, selection);
+        if (when === 'after') await act(engine, ids);
+        const after = await all();
+        expect(after).not.toEqual(closed);
+        expect((await repair(engine, selection, preview.preview_hash)).outcomes ?? {}).not.toHaveProperty('restored');
+        expect(await all()).toEqual(after);
+      });
+    }, 120_000);
+
+    // The fact itself stays, so only the withdrawal and purge ledgers tell that its claim was forgotten.
+    for (const [what, why, act] of [
+      ['made private', 'edited_since', (engine, [id]) => engine.executeRaw("UPDATE facts SET visibility = 'private' WHERE id = $1", [id])],
+      ['on record as withdrawn', 'withdrawn', (engine, [id]) => engine.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash)
+        SELECT source_id, visibility, entity_slug, gbrain_fact_fingerprint(fact) FROM facts WHERE id = $1`, [id])],
+      ['purged with another page', 'purged', async (engine, [id]) => {
+        await engine.putPage('notes/second-example', { type: 'note', title: 'Second Example', compiled_truth: 'Notes.', timeline: '', frontmatter: {} });
+        const copy = await seed(engine, claim('board deck'), '2026-01-15T00:00:00Z');
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'notes/second-example' WHERE id = $1", [copy]);
+        await handleToolCall(engine, 'delete_page', { slug: 'notes/second-example', purge: true, force: true });
+        expect(await engine.executeRaw('SELECT id::int AS id FROM facts WHERE id = ANY($1::bigint[])', [[id, copy]])).toEqual([{ id }]);
+      }],
+    ] as ReadonlyArray<readonly [string, string, (engine: BrainEngine, ids: number[]) => Promise<unknown>]>) test(`a group with a fact ${what} since is listed as refused, and the group after it is restored`, async () => {
+      await withBrain(databaseUrl, async engine => {
+        const ids = await chain(engine), other: number[] = [];
+        for (const n of [1, 2, 3]) other.push(await seed(engine, `Monthly revenue is ${n}.`, `2026-0${n}-15T00:00:00Z`, { metric: 'mrr', unit: 'USD', period: 'monthly', value: n }));
+        await closeChain(engine, other);
+        expect((await facts(engine)).filter(row => row.consolidated)).toHaveLength(6);
+        await act(engine, ids);
+        const before = await facts(engine);
+        const selection: GenerationsSelection = { kind: 'consolidation', mode: 'restore', since: '2026-01-01T00:00:00.000Z' };
+        const preview = await repair(engine, selection);
+        expect(preview.listing!.filter(entry => entry.detail!.includes('refused')).map(entry => [entry.item, entry.detail!.split('refused: ')[1]])).toEqual([[`default:entity:${SLUG}:cluster:${ids.join(',')}`, `fact:${ids[0]}: ${why}`]]);
+        expect((await repair(engine, selection, preview.preview_hash)).outcomes).toEqual({ refused: 1, restored: 1 });
+        const now = await facts(engine);
+        expect(now.filter(row => ids.includes(row.id))).toEqual(before.filter(row => ids.includes(row.id)));
+        expect(now.filter(row => other.includes(row.id)).every(row => row.valid_until === null && !row.consolidated)).toBe(true);
+      });
+    }, 120_000);
+
+    test('a purge that lands while a restore runs wins', async () => {
+      await withBrain(databaseUrl, async engine => {
+        const id = await seed(engine, claim('board deck'), '2026-01-15T00:00:00Z');
+        const [before] = await factPreimages(engine, 'default', [id]);
+        await engine.executeRaw(`UPDATE facts SET valid_until = '2026-04-12T00:00:00Z' WHERE id = $1`, [id]);
+        await engine.executeRaw(`INSERT INTO fact_purges(source_id,visibility,subject,fact_hash,actor,reason) SELECT source_id, visibility, entity_slug, gbrain_fact_fingerprint(fact), 'test', 'page purge' FROM facts WHERE id = $1`, [id]);
+        await expect(consolidationAdapter.restoreItem(engine, { sourceId: 'default' } as never, `fact:${id}`, { ...before })).rejects.toThrow('purged_content');
+        expect((await facts(engine))[0]!.valid_until).not.toBeNull();
+      });
+    }, 120_000);
+
+    test('a forget that lands while a restore runs wins', async () => {
+      await withBrain(databaseUrl, async engine => {
+        const id = await seed(engine, claim('board deck'), '2026-01-15T00:00:00Z');
+        const [before] = await factPreimages(engine, 'default', [id]);
+        await handleToolCall(engine, 'forget', { id: String(id), reason: 'the user asked' });
+        await expect(consolidationAdapter.restoreItem(engine, { sourceId: 'default' } as never, `fact:${id}`, { ...before })).rejects.toThrow('changed; nothing restored');
+        expect((await engine.executeRaw('SELECT 1 FROM facts WHERE id = $1 AND expired_at IS NOT NULL', [id])).length).toBe(1);
       });
     }, 120_000);
   });

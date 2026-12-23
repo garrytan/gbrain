@@ -22,7 +22,7 @@ import type { OperationContext } from '../src/core/ops/contract.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { runExtractFacts } from './helpers/extract-facts-with-redirect.ts';
 import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
 import { carryRenameIdentity } from '../src/commands/sync/renames.ts';
 import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
