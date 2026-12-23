@@ -456,6 +456,9 @@ that id.
 
 A new file that a sync imported and you move before its first commit keeps its page the same way (classic sources). There
 the same bytes are enough, without an `id:`. Until a sync imports the new path, the page waits under its old name.
+A note without an `id:` that was moved and also edited starts a new page. Its old page stays as long as the file name or the
+title is the same, and sync says so. If both changed, the old page is soft-deleted; `gbrain restore` brings it back within
+72 hours.
 
 With `--working-tree`, the decision reads the files on disk and holds only for
 the bytes it read. A renamed file edited before its page moves keeps nothing:

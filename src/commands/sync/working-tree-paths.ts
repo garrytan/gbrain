@@ -25,6 +25,7 @@ import { classifyPreservedSourcePath } from '../../core/classic-file-holds.ts';
 import { relativeEscapesRoot } from '../../core/path-confine.ts';
 import { buildLosslessWorkingTreeManifest } from '../../core/sync-delta.ts';
 import { maintenanceBeliefTransaction } from '../../core/belief/writers.ts';
+import { FrontmatterLanguageError } from '../../core/data-frontmatter.ts';
 import { parseMarkdown } from '../../core/markdown.ts';
 import { discoverGitRootAsync, gitAsync } from '../../core/sync-git.ts';
 import { assertOriginUnclaimed } from '../../core/persistence/origin-guard.ts';
@@ -132,7 +133,7 @@ const idText = (id: unknown): string | undefined => typeof id === 'string' ? id 
 
 type RemovedFile = { path: string; receipt: Receipt; page: PageRow };
 interface MovedFile { from: readonly string[]; sure: boolean }
-interface PagelessFile { path: string; digest: string; id?: string; title?: string }
+interface PagelessFile { path: string; digest: string; id?: string; title?: string; unread?: boolean }
 
 /** From the surest sign to the weakest: the file's bytes under its own name, the page's `id:` with its file name or its title, the bytes alone. */
 const MOVE_SIGNS: ReadonlyArray<(was: RemovedFile, now: PagelessFile) => boolean> = [
@@ -141,6 +142,11 @@ const MOVE_SIGNS: ReadonlyArray<(was: RemovedFile, now: PagelessFile) => boolean
   (was, now) => !!was.page.external_id && was.page.external_id === now.id && was.page.title === now.title,
   (was, now) => was.receipt.file === now.digest,
 ];
+/**
+ * A note without an `id:` that was moved and edited has only its file name or its title left, one whose new file cannot be
+ * read only its file name: too little to give a file its page, enough not to delete the page.
+ */
+const mayBeMoved = (was: RemovedFile, now: PagelessFile): boolean => (!was.page.external_id || !!now.unread) && (basename(was.path) === basename(now.path) || was.page.title === now.title);
 
 /**
  * Which of `gone` were moved to a file that has no page, by page path. An `id:` counts as an import counts it
@@ -151,7 +157,7 @@ async function movedFiles(engine: BrainEngine, at: { sourceId: string; gitRoot: 
   gone: readonly RemovedFile[], files: Iterable<string>): Promise<Map<string, MovedFile>> {
   const moved = new Map<string, MovedFile>();
   const paged = new Set((await engine.executeRaw<{ source_path: string }>('SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path IS NOT NULL', [at.sourceId])).map(row => row.source_path));
-  const byId = gone.some(({ page }) => page.external_id), free: PagelessFile[] = [];
+  const free: PagelessFile[] = [];
   for (const path of files) {
     if (paged.has(at.pagePath(path))) continue;
     let bytes: Buffer;
@@ -161,18 +167,23 @@ async function movedFiles(engine: BrainEngine, at: { sourceId: string; gitRoot: 
       bytes = readFileSync(join(at.gitRoot, path));
     } catch { continue; }
     const file: PagelessFile = { path, digest: fileDigest(bytes) };
-    if (byId && isMarkdownFilePath(path)) {
-      const text = bytes.toString('utf8'), { frontmatter, title } = parseMarkdown(text, at.pagePath(path));
-      // Frontmatter that does not parse still shows its id line: the import fails, and the page waits until the file is mended.
-      Object.assign(file, { title, id: idText(frontmatter.id) ?? /^id:[ \t]*["']?(.+?)["']?[ \t]*\r?$/m.exec(spliceLabelLines(text, { set: {}, remove: [] })?.head ?? '')?.[1] });
+    if (isMarkdownFilePath(path)) {
+      try {
+        const text = bytes.toString('utf8'), { frontmatter, title } = parseMarkdown(text, at.pagePath(path));
+        // Frontmatter that does not parse still shows its id line: the import fails, and the page waits until the file is mended.
+        Object.assign(file, { title, id: idText(frontmatter.id) ?? /^id:[ \t]*["']?(.+?)["']?[ \t]*\r?$/m.exec(spliceLabelLines(text, { set: {}, remove: [] })?.head ?? '')?.[1] });
+      } catch (error) { // silent-read-ok: a first line such as `--- draft` names a frontmatter language gbrain doesn't read (#13849); the import holds that file
+        if (!(error instanceof FrontmatterLanguageError)) throw error;
+        file.unread = true;
+      }
     }
-    if (gone.some(was => MOVE_SIGNS.some(fits => fits(was, file)))) free.push(file);
+    if (gone.some(was => [...MOVE_SIGNS, mayBeMoved].some(fits => fits(was, file)))) free.push(file);
   }
   const left = new Set(gone);
-  for (const fits of MOVE_SIGNS) {
+  for (const fits of [...MOVE_SIGNS, mayBeMoved]) {
     const found = free.filter(now => !moved.has(at.pagePath(now.path))).map(now => ({ now, from: [...left].filter(was => fits(was, now)) })).filter(({ from }) => from.length);
     for (const { now, from } of found) {
-      moved.set(at.pagePath(now.path), { from: from.map(was => was.path), sure: from.length === 1 && (!!from[0]!.page.external_id || found.filter(other => other.from.includes(from[0]!)).length === 1) });
+      moved.set(at.pagePath(now.path), { from: from.map(was => was.path), sure: fits !== mayBeMoved && from.length === 1 && (!!from[0]!.page.external_id || found.filter(other => other.from.includes(from[0]!)).length === 1) });
       for (const was of from) left.delete(was);
     }
   }

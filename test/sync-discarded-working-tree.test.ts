@@ -528,13 +528,17 @@ for (const backend of testBackends()) {
       };
       const move = (to = 'projects/idea.md') => renameSync(at('notes/idea.md'), at(to));
       const commit = () => { git('add', '-A'); git('commit', '-qm', 'file the idea'); };
-      /** The page at `slug` is the one `draft` made, with everything it had, and no other page is left of it. */
-      const expectCarried = async (made: number, slug = 'projects/idea', text = 'Second text.') => {
-        expect(await pages()).toEqual({ ...COMMITTED, [slug]: text });
+      /** The page at `slug` is the one `draft` made, with everything it had. */
+      const expectKept = async (made: number, slug = 'notes/idea') => {
         expect(await page(slug)).toBe(made);
         expect((await engine.getVersions(slug, { sourceId: 'notes' })).some(version => version.compiled_truth?.includes('First text.'))).toBe(true);
         expect((await engine.getTimeline(slug, { sourceId: 'notes' })).map(entry => entry.summary)).toContain('Shown to the team');
         expect(await engine.executeRaw("SELECT p.slug FROM files f JOIN pages p ON p.id=f.page_id WHERE f.filename='sketch.png'")).toEqual([{ slug }]);
+      };
+      /** And no other page is left of it. */
+      const expectCarried = async (made: number, slug = 'projects/idea', text = 'Second text.') => {
+        expect(await pages()).toEqual({ ...COMMITTED, [slug]: text });
+        await expectKept(made, slug);
       };
 
       for (const [how, extra, committed] of [['--working-tree', { workingTree: true }, false], ['--full', { full: true }, false], ['plain, once committed', {}, true]] as const) {
@@ -562,6 +566,19 @@ for (const backend of testBackends()) {
         }, 120_000);
       }
 
+      for (const [how, extra, committed] of [['--working-tree', { workingTree: true }, false], ['--full', { full: true }, false], ['plain, once committed', {}, true]] as const) {
+        for (const [left, to, title] of [['its file name', 'projects/idea.md', 'Another title'], ['its title', 'projects/renamed.md', 'Idea']] as const) test(`without an id, when the move also changed it, keeps its old page while ${left} fits the new file (${how})`, async () => {
+          await sync(); const made = await draft('');
+          move(to); writeFileSync(at(to), idea('Third text.', '', title)); if (committed) commit();
+          for (const run of [extra, {}, { full: true }]) {
+            await sync(run);
+            expect(await pages()).toEqual({ ...COMMITTED, 'notes/idea': 'Second text.', [to.replace('.md', '')]: 'Third text.' });
+            await expectKept(made);
+          }
+          expect(existsSync(at('notes/idea.md'))).toBe(false);
+        }, 120_000);
+      }
+
       test('waits for the sync that imports the new path', async () => {
         await sync(); const made = await draft();
         move(); writeFileSync(at('projects/idea.md'), idea('Third text.'));
@@ -580,6 +597,16 @@ for (const backend of testBackends()) {
         writeFileSync(at('projects/idea.md'), idea('Third text.'));
         await sync(full ? { full: true } : { workingTree: true });
         await expectCarried(made, 'projects/idea', 'Third text.');
+      }, 120_000);
+
+      for (const id of ['idea-1', '']) for (const full of [false, true]) test(`waits, and no sync fails, while the new file starts with a line gbrain does not read (${id ? 'with' : 'without'} an id${full ? ', --full' : ''})`, async () => {
+        await sync(); const made = await draft(id), extra = full ? { full: true } : { workingTree: true };
+        move(); writeFileSync(at('projects/idea.md'), `--- draft\n\n${idea('Third text.', id)}`); write('later', 'Another note.');
+        await sync(extra); await sync(extra);
+        expect(await pages()).toEqual({ ...COMMITTED, 'notes/idea': 'Second text.', 'notes/later': 'Another note.' });
+        await expectKept(made);
+        writeFileSync(at('projects/idea.md'), idea('Second text.', id)); await sync(extra);
+        await expectKept(made, id ? 'projects/idea' : 'notes/idea');
       }, 120_000);
 
       for (const full of [false, true]) test(`is discarded like any other once the moved file is removed (moved with ${full ? '--full' : '--working-tree'})`, async () => {
@@ -743,6 +770,13 @@ for (const backend of testBackends()) {
         await engine.addTag('notes/idea', 'agent-tag', { sourceId: 'notes' });
         move(); await sync({ workingTree: true });
         expect(await page('notes/idea')).toBe(made);
+      }, 120_000);
+
+      test('control: a removed note without an id is discarded when neither its file name nor its title fits a new one', async () => {
+        await sync(); await draft('');
+        unlinkSync(at('notes/idea.md')); writeFileSync(at('projects/budget.md'), idea('Another note.', '', 'Budget'));
+        await sync({ workingTree: true });
+        expect(await pages()).toEqual({ ...COMMITTED, 'projects/budget': 'Another note.' });
       }, 120_000);
 
       test('control: a removed note gives its page to no other new note', async () => {
