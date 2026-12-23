@@ -140,6 +140,8 @@ export interface PurgeRecord {
   state: 'read' | 'empty' | 'missing' | 'unreadable';
   /** Every whole line of a purge that still stands. */
   lines: PurgeMirrorLine[];
+  /** Withdrawn purges, which an older copy of the original database still holds. */
+  withdrawn?: string[];
   /** Lines that are not whole, with the purge each names when that part can be read. */
   damaged: Array<{ line: number; request?: string; request_id?: string }>;
   /** The last purge the marker names: null for a restored brain without one since, absent without a marker. */
@@ -174,7 +176,7 @@ const isPlaced = (line: PurgeMirrorIntent): boolean => [line.source_id, line.sou
 /** Reads what is left of a record. Only a whole `committed` line says that its purge finished: a damaged one may name another. */
 export function readPurgeRecord(path: string): PurgeRecord {
   const record = readWholeRecord(path), withdrawn = withdrawnIn(record.lines);
-  return { ...record, lines: standingLines(record.lines), lost: record.lost.filter(p => !withdrawn.has(p.request)) };
+  return { ...record, lines: standingLines(record.lines), lost: record.lost.filter(p => !withdrawn.has(p.request)), ...(withdrawn.size ? { withdrawn: [...withdrawn] } : {}) };
 }
 
 /** `readPurgeRecord` with the withdrawn purges, which the marker counts too. */

@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import postgres from '#postgres';
 import { replayPurgesCli } from '../src/commands/beliefs-replay-purges.ts';
 import { renamePageOntoSlug } from '../src/commands/sync/rename-collision.ts';
-import { PURGE_LAST_FILE, PURGE_MIRROR_FILE, purgeMirrorPath, purgeReplayExitCode } from '../src/core/belief/purge-mirror.ts';
+import { PURGE_LAST_FILE, PURGE_MIRROR_FILE, purgeLinesFromDatabase, purgeMirrorPath, purgeReplayExitCode, readPurgeRecord, replayPurges, type PurgeMirrorLine } from '../src/core/belief/purge-mirror.ts';
 import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { operations } from '../src/core/operations.ts';
@@ -68,6 +68,8 @@ interface Case {
   pages: string[]; facts: string[];
   /** A purge the restored brain cannot prove: it holds something that may be the purged one or another, or nothing of it. */
   undecided?: true;
+  /** What stays, for the owner to decide, when the original database is read without the purge record. */
+  fromDatabase?: { pages: string[]; facts: string[] };
 }
 const CASES: Case[] = [
   { name: 'a later copy of a page was purged: the original stays',
@@ -127,7 +129,9 @@ const CASES: Case[] = [
       await opOf('unpurge_page').handler(b.ctx, { slug: 'notes/original', source_id: b.sourceId });
       await b.put('notes/original', NOTES);
       await purgePage(b, 'notes/original');
-    }, pages: [], facts: [], undecided: true },
+    }, pages: [], facts: [], undecided: true,
+    // The database forgot the first purge, and with it which page that was.
+    fromDatabase: { pages: ['notes/original'], facts: [`notes/original: ${CLAIM}`] } },
   { name: 'a withdrawn purge, then a new page of that name was purged: the older page stays',
     before: async b => { await b.put('notes/original', NOTES); },
     after: async b => {
@@ -197,7 +201,26 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         const { exit } = await (from === 'purge record' ? r.replay(['--purge-mirror', purgeMirrorPath()]) : r.replay(['--from-url-env', 'PRE_RESTORE_URL'], { PRE_RESTORE_URL: r.originalUrl }));
         out = { ...await left(r.target, b.sourceId), exit };
       });
-      expect(out).toEqual({ pages: c.pages, facts: c.facts, exit: c.undecided ? 19 : 0 });
+      const { pages, facts } = from === 'pre-restore database' && c.fromDatabase || c;
+      expect(out).toEqual({ pages, facts, exit: c.undecided ? 19 : 0 });
+    }, 300_000);
+
+    test('a purge was withdrawn, and an older copy of the original database still has it: the page stays', async () => {
+      let live: PurgeMirrorLine[] = [], pages: string[] = [];
+      await restore({
+        before: async b => { await b.put('notes/original', NOTES); },
+        after: async b => {
+          await purgePage(b, 'notes/original');
+          live = await purgeLinesFromDatabase(b.engine);
+          await opOf('unpurge_page').handler(b.ctx, { slug: 'notes/original', source_id: b.sourceId });
+        },
+      }, async (b, r) => {
+        const record = readPurgeRecord(purgeMirrorPath());
+        await replayPurges(r.target, { lines: record.lines, record, live, archivedAt: r.archivedAt, apply: true });
+        ({ pages } = await left(r.target, b.sourceId));
+      });
+      expect(live.length).toBeGreaterThan(0);
+      expect(pages).toEqual(['notes/original']);
     }, 300_000);
   });
 
