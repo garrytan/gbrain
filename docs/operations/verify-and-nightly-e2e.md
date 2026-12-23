@@ -53,7 +53,7 @@ raising it again.
 ## Full-corpus report states
 
 `coverage-full-report` in `.github/workflows/e2e.yml` first runs
-`scripts/classify-full-e2e-shards.ts`, which reads this run attempt's five
+`scripts/classify-full-e2e-shards.ts`, which reads this run attempt's six
 `coverage-full-e2e` jobs and their check-run annotations:
 
 | Shards | Report | Job | Next step |

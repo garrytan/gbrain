@@ -35,6 +35,7 @@ import { invalidParam, paramUse } from './op-fix.ts';
 import { localFederatedScope, parseSourceIdParam, sourceScopeOpts, stampEvidenceSafe } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import { boundRecallChars, MEMORY_RECALL_MAX_CHARS, parseMaxChars } from './qm-memory.ts';
+import { LIBRARY_QUERY_PARAMS, searchAttachedLibrariesForOp } from './libraries.ts';
 import { markKeywordHits } from '../search/evidence.ts';
 import { hybridSearchCached, stampContentFlags, type HybridSearchOpts } from '../search/hybrid.ts';
 import { filterExcludedRows, LITERAL_QUERY_OPERATORS, matchesNegativeFilter, type ParsedQueryOperators } from '../search/query-operators.ts';
@@ -331,6 +332,7 @@ const recall: Operation = {
     include_meta: INCLUDE_META_PARAM,
     min_trust: MIN_TRUST_PARAM,
     max_chars: { type: 'integer', minimum: MEMORY_RECALL_MAX_CHARS.min, description: `Cap on fact (then results) text, ${MEMORY_RECALL_MAX_CHARS.min}-${MEMORY_RECALL_MAX_CHARS.max}; whole items only, truncated says if cut.`, fullSurfaceOnly: true },
+    ...LIBRARY_QUERY_PARAMS,
   },
   scope: 'read',
   verb: true,
@@ -476,7 +478,7 @@ const recall: Operation = {
       // events occurred, not about when a batch extraction wrote the rows.
       const { resolveEntitySlug } = await import('../entities/resolve.ts');
       const resolvedLists = await Promise.all(factSources.map(async (src) => {
-        const entitySlug = entityParam ? ((await resolveEntitySlug(ctx.engine, src, entityParam)) ?? entityParam) : undefined;
+        const entitySlug = entityParam ? ((await resolveEntitySlug(ctx.engine, src, entityParam, { excludePrivate })) ?? entityParam) : undefined;
         const rows = await readEntityFacts(ctx, src, entitySlug, MAX_SEARCH_LIMIT,
           s => ctx.engine.listFactsSince(src, since, { ...listOpts, eventTime: true, includeUndated: p.include_undated === true, entitySlug: s, sessionId: sessionParam ?? undefined }));
         return { slug: entitySlug, rows };
@@ -486,7 +488,7 @@ const recall: Operation = {
     } else if (entityParam) {
       const { resolveEntitySlug } = await import('../entities/resolve.ts');
       const resolvedLists = await Promise.all(factSources.map(async (src) => {
-        const slug = (await resolveEntitySlug(ctx.engine, src, entityParam)) ?? entityParam;
+        const slug = (await resolveEntitySlug(ctx.engine, src, entityParam, { excludePrivate })) ?? entityParam;
         return { slug, rows: await readEntityFacts(ctx, src, slug, MAX_SEARCH_LIMIT, s => ctx.engine.listFactsByEntity(src, s!, { ...listOpts, sessionId: sessionParam ?? undefined })) };
       }));
       ({ ambiguousEntity, mergedSources } = await namesakesOrMerge(ctx, await unlinkedNamesakes(ctx.engine, resolvedLists.map(l => l.rows.map(r => ({ ...r, entity_slug: l.slug }))))));
@@ -681,6 +683,7 @@ const recall: Operation = {
         : {}),
       ...(budgetPacking ? { budget_packing: budgetPacking } : {}),
       ...(delivery && (fullMeta || shouldKeepDeliveryMeta(delivery)) ? { delivery } : {}),
+      ...((await searchAttachedLibrariesForOp(ctx, p, { queryText: queryText ?? '', trustFloor: eligibility.floor }).then((lb) => (lb ? { library_evidence: lb } : {})))),
     };
     recordRecallOutcome(out);
     if (!pageSearchCounted) recordLookupTelemetry(ctx.engine, RECALL_TELEMETRY_MODE);

@@ -22,6 +22,7 @@ import { opError, type AuthInfo, type Operation, type OperationError } from '../
 import type { Action } from '../agent-output.ts';
 import { directiveBlock } from '../agent-markers.ts';
 import { isHumanStdout } from '../interaction.ts';
+import { REQUESTER_SCOPE_GRACE_DAYS } from './unbound-read-rule.ts';
 import { readServesPolicy, type CallerAccess, type ServesPolicy } from '../search/private-visibility.ts';
 import type { BindingPatch } from './members.ts';
 import { hostFix, hostOnlyError } from '../ops/op-fix.ts';
@@ -39,7 +40,6 @@ export const REQUESTER_SCOPE_EXEMPT: ReadonlySet<string> = new Set(['whoami', 'g
   'join_brain', 'leave_brain', 'sync_brain_skills', 'request_tools']);
 /** Exempt only for a credential without admin scope, which sees only the jobs it owns (ops/jobs.ts agentOwnerFence). */
 export const OWN_JOB_OPS: ReadonlySet<string> = new Set(['get_job', 'wait_job']);
-export const REQUESTER_SCOPE_GRACE_DAYS = 14;
 const GRACE_SECONDS = REQUESTER_SCOPE_GRACE_DAYS * 24 * 3600;
 /** Whether `op` needs a scoped requester on a brain that serves several people. */
 export function requiresRequesterScope(op: Pick<Operation, 'name' | 'mutating' | 'scope'> | undefined, auth?: Pick<AuthInfo, 'scopes'>): boolean {
