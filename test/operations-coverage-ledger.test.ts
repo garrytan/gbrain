@@ -269,6 +269,9 @@ const LEDGER: Record<string, string> = {
   memory_conversation_mode: 'test/memory-settings.test.ts',
   get_revision_receipt: 'test/revision-receipt-contract.test.ts',
   replay_revision_effects: 'test/revision-receipt-contract.test.ts',
+  // GBLIB-289767: external reference libraries.
+  library_list: 'test/libraries/d2-multisource-coverage.test.ts',
+  library_cite: 'test/libraries/d2-multisource-coverage.test.ts',
 };
 
 /**

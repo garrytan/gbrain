@@ -162,6 +162,8 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   storage_find: { query: 'WORLDMARK' },
   storage_get: { id: 'dataset-a' },
   storage_list: {},
+  library_list: {},
+  library_cite: { citation_id: 'cit:v1:nonexistent:0000000000000000:newspaper-ocr-v1:doc#raw_bytes=0-1;slice=0000000000000000' },
   search: { query: 'WORLDSWEEP' },
   // 'SWEEP_' is inside every PRIVATE sentinel too: the literal scan must still return only world text.
   search_exact: { phrase: 'SWEEP_' },
@@ -289,6 +291,9 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   storage_find: 'ok',
   storage_get: 'error',
   storage_list: 'ok',
+  // GBLIB-289767: no reference libraries attached in this sweep fixture; list returns empty, cite returns opaque not_found.
+  library_list: 'ok',
+  library_cite: 'error',
   // GST-2988: no token in the sweep holds the by-name reveal grant, so the op refuses.
   reveal_secret: 'error',
   search: 'data',

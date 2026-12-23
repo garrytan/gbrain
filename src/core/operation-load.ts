@@ -20,6 +20,7 @@ import { withNormalizedSlugParams } from './ops/slug-params.ts';
 import { POLICY_EFFECTS } from './policy/effects.ts';
 import { OP_DESTRUCTIVE } from './ops/destructive.ts';
 import { withDryRunGuard } from './ops/dry-run.ts';
+import { withLibraryTextGuard, withOwnQuotesUnmarked } from './libraries/write-guard.ts';
 import { ownerWriteAgentMarker } from './interaction.ts';
 
 /** Enforcement at dispatch: an op with a policy verb asks the agent policy before its handler runs for an agent (a remote caller, or the CLI from an agent session). */
@@ -102,6 +103,7 @@ const OP_AREAS: Record<string, string> = {
   get_usage: 'admin',
   // files (localOnly)
   storage_find: 'storage', storage_get: 'storage', storage_list: 'storage',
+  library_list: 'libraries', library_cite: 'libraries',
   file_list: 'files', file_upload: 'files', file_url: 'files', file_register: 'files', file_verify: 'files',
   // jobs (Minions + agent lane)
   submit_job: 'jobs', get_job: 'jobs', wait_job: 'jobs', list_jobs: 'jobs', cancel_job: 'jobs',
@@ -188,8 +190,8 @@ export function finalizeOperation(op: Operation): void {
   // reaches outside MCP dispatch (a subagent brain tool, a SkillOpt tool) is a remote caller too. The mark is sticky:
   // a nested call with `remote: false` under a remote caller stays remote.
   // Slug params are normalized outermost (ops/slug-params.ts), so every wrapper and the handler see the stored form.
-  const handler = withNormalizedSlugParams(op, withDryRunGuard(op, withPolicyGuard(op,
-    withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction }))));
+  const handler = withNormalizedSlugParams(op, withLibraryTextGuard(op, withDryRunGuard(op, withPolicyGuard(op,
+    withOwnQuotesUnmarked(op, withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction }))))));
   op.handler = (ctx, params) => withEngineScope(ctx.engine,
     () => withRemoteCaller(isRemoteCaller() || ctx.remote !== false, () => handler(ctx, params)));
 }
