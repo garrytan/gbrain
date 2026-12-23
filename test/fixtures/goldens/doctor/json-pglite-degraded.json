@@ -1374,7 +1374,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "1568 column(s) verified against live schema",
+          "message": "1598 column(s) verified against live schema",
           "name": "schema_columns",
           "priority": "hygiene",
           "status": "ok"
@@ -1382,7 +1382,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "All 212 table(s) the applied migrations create exist.",
+          "message": "All 215 table(s) the applied migrations create exist.",
           "name": "schema_missing_tables",
           "priority": "p0",
           "status": "ok"
@@ -4374,6 +4374,19 @@
           "elapsed_ms": "<volatile>",
           "message": "No storage shelf and no interim storage records on this brain.",
           "name": "storage_manifest",
+          "priority": "hygiene",
+          "readiness_state": "not_applicable",
+          "severity": "info",
+          "status": "ok"
+        },
+        {
+          "category": "brain",
+          "details": {
+            "docs": "docs/guides/libraries.md#doctor"
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "No external reference libraries attached on this brain.",
+          "name": "libraries",
           "priority": "hygiene",
           "readiness_state": "not_applicable",
           "severity": "info",

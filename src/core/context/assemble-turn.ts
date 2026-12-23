@@ -85,6 +85,8 @@ export interface AssembleTurnParams {
   buildCoreParts: (messages: AssembleAgentMessage[], tokenBudget?: number) => Promise<OpenClawCoreParts>;
   readBackupNote: () => string | null;
   foldMessages: (messages: AssembleAgentMessage[], tokenBudget?: number) => AssembleAgentMessage[];
+  /** Removes text of reference libraries this host can no longer read; runs before anything else sees the messages. */
+  removeLostLibraryText?: (sessionId: string | null, lists: AssembleAgentMessage[][]) => Promise<AssembleAgentMessage[][]>;
   boundedMemory?: {
     enabled?: boolean;
     project?: string | null;
@@ -687,7 +689,12 @@ async function assembleTailEphemeral(
   };
 }
 
-export async function assembleTurn(params: AssembleTurnParams): Promise<AssembleTurnResult> {
+export async function assembleTurn(input: AssembleTurnParams): Promise<AssembleTurnResult> {
+  let params = input;
+  if (params.removeLostLibraryText) {
+    const [messages, effectiveMessages] = await params.removeLostLibraryText(params.checkpointSid, [params.messages, params.effectiveMessages]);
+    params = { ...params, messages: messages!, effectiveMessages: effectiveMessages! };
+  }
   const factoryRec = params.defaultAgentId ? { agentId: params.defaultAgentId } : undefined;
   const effectiveSessionKey =
     (typeof params.sessionKey === 'string' && params.sessionKey.trim() ? params.sessionKey.trim() : undefined)
