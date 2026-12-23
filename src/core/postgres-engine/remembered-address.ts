@@ -28,19 +28,11 @@ export function rememberedAddress(config: object | null | undefined): Record<str
   return (config as Remembering | null | undefined)?.[ADDRESS]?.address ?? {};
 }
 
-/** Where `url` leads now. */
-const routeNow = (url: string): string => routeOf(postgres(url, withPgTls(url, {})));
-
-/** Refuse a `config` whose address leads somewhere else now than when it was remembered. */
-export function assertStillLeadsThere(config: { database_url?: string }): void {
-  if (config.database_url && (config as Remembering)[ADDRESS]?.route !== routeNow(config.database_url)) throw addressMismatchError();
-}
-
 /** Refuse a shared `pool` that leads somewhere else than `config` did, or would now if it never connected. */
 export function assertSameAddress(config: { database_url?: string } | null, pool: Pool): Pool {
   const before = (config as Remembering | null)?.[ADDRESS];
   if (before?.pool === pool) return pool;
-  const expected = before?.route ?? (config?.database_url ? routeNow(config.database_url) : null);
+  const expected = before?.route ?? (config?.database_url ? routeOf(postgres(config.database_url, withPgTls(config.database_url, {}))) : null);
   if (!expected || expected === routeOf(pool)) return pool;
   throw addressMismatchError();
 }

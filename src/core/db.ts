@@ -22,7 +22,7 @@ import { loadSharedParameterTypes, sharedArrayTypes, sharedParameterTypes, type 
 
 let sql: ReturnType<typeof postgres> | null = null;
 let connectedUrl: string | null = null;
-/** The creator's open while it runs. */
+/** The creator's open while it runs; borrowers wait for it. */
 let opening: Promise<void> | null = null;
 
 export { POOL_END_TIMEOUT_SECONDS };
@@ -577,8 +577,8 @@ function redactMismatchUrl(url: string): string {
  * while the singleton already exists) get `false` and must NOT disconnect it.
  *
  * Back-compat: callers that ignore the return value are unaffected.
- * `wanted` gets the pool this call joined or, once it's open, created. A creator that no longer wants it has it closed.
- * A borrower can join before the creator's pool is open: `singletonOpening` says how that ends (#13736).
+ * A borrower waits until the creator's pool is open, and fails with it: a pool that never opened led nowhere (#13736).
+ * `wanted` gets the open pool this call created or joined. A creator that no longer wants it has it closed.
  * `directPlaces` is where the brain's direct addresses lead now; they stay there with the main one.
  */
 export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {}, directPlaces?: Map<string, Place>, wanted: (pool: ReturnType<typeof postgres>) => boolean = () => true): Promise<boolean> {
@@ -592,7 +592,10 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {},
         'database_url_mismatch',
       );
     }
-    wanted(assertSameAddress(config, sql));
+    const joined = assertSameAddress(config, sql);
+    await opening;
+    if (sql !== joined) throw Object.assign(new Error('Database singleton disconnected during connect'), { code: 'CONNECTION_ENDED' });
+    wanted(joined);
     return false; // joined an existing singleton — caller is a borrower
   }
 
@@ -601,9 +604,6 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {},
   try { await work; } finally { if (opening === work) opening = null; }
   return true; // we created the singleton — caller is the owner
 }
-
-/** Settles with the creator's open while the singleton is still opening. */
-export const singletonOpening = (): Promise<void> | null => opening;
 
 /** Creates the singleton. Runs up to `sql = created` without an await, so `connect` stays atomic. */
 async function openSingleton(config: EngineConfig, hooks: PoolHealthHooks, directPlaces: Map<string, Place> | undefined, wanted: (pool: ReturnType<typeof postgres>) => boolean): Promise<void> {
