@@ -20,11 +20,11 @@ import { derivationScope, readRuns, SegmentDerivationRaced, streamRuns, type Der
 import type { BodyRegion } from '../page-body/types.ts';
 import { createHash } from 'node:crypto';
 import { materializedMarker, materializedMarkerHash, timelineKey, timelineKeyHash } from '../timeline-marker.ts';
-import type { OperationError } from '../ops/contract.ts';
+import { OperationError } from '../ops/contract.ts';
 import { protectedRegions } from '../fence-scan.ts';
 import { FENCE_ROWS_MAX, fenceOperationError, scanCanonicalFences } from '../fence-repair/refusal.ts';
 import type { FenceSection } from '../fence-repair/types.ts';
-import { contestHeldRows, factsAboveWriter, guardFenceRows, guardFenceTakes, heldRows } from '../trust/fence-guard.ts';
+import { contestHeldRows, factsAboveWriter, guardFenceRows, guardFenceTakes, heldRows, withheldTimelineRows } from '../trust/fence-guard.ts';
 import { propagateFactLowering } from '../trust/propagation.ts';
 import { loadWriteGateConfig } from '../trust/gate-outcomes.ts';
 import { fenceOwnerKey, readFenceBlocks, TAKE_FENCE_KIND } from '../generations/fence.ts';
@@ -164,15 +164,20 @@ function timelineView(body: CanonicalBody, slug: string): TimelineView {
 
 /**
  * What a prior body says about the stored rows a write classifies, by the row's index in the rows read and its key:
- * a bullet (`entry`), a bullet a marker still matches (`marked`), a superseded older reading (`superseded`).
+ * a bullet (`entry`), a bullet a marker still matches (`marked`), a superseded older reading (`superseded`). `listed`: a
+ * bullet with exactly this row's date, source, summary and detail, without a marker; a segmented body has no answer.
  */
-export interface PriorRows { entry(i: number, key: string): boolean; marked(i: number, key: string): boolean; superseded(i: number, key: string): boolean }
+export interface PriorRows { listed?(row: StoredTimelineRow): boolean; entry(i: number, key: string): boolean; marked(i: number, key: string): boolean; superseded(i: number, key: string): boolean }
 
 /** The views a prior snapshot contributes, plus its takes rows per field and whether either field's takes fence warns. */
 export interface PriorView { rows: PriorRows; takeRows: Set<number>; takesWarn: boolean }
 
 function viewRows(view: TimelineView): PriorRows {
-  return { entry: (_, key) => view.entries.has(key), marked: (_, key) => view.marked.has(key), superseded: (_, key) => view.superseded.has(key) };
+  const listed = (row: StoredTimelineRow) => {
+    const key = timelineKey(row), entry = view.entries.get(key);
+    return !!entry && !view.marked.has(key) && exactTimelineKey(entry) === exactTimelineKey(row) && sanitizeForJsonb(entry.detail ?? '') === row.detail;
+  };
+  return { listed, entry: (_, key) => view.entries.has(key), marked: (_, key) => view.marked.has(key), superseded: (_, key) => view.superseded.has(key) };
 }
 
 const PRIOR_ENTRY = 1, PRIOR_MARKED = 2, PRIOR_SUPERSEDED = 4;
@@ -475,19 +480,33 @@ export async function unrecordedCanonicalTimeline(engine: BrainEngine, pageId: n
   return [...unrecorded.values()];
 }
 
+/**
+ * A row `get_timeline` filters although its page is readable stays as it is, out of the page's text. Only a diary entry is
+ * deleted or changed, when a person's bullet in the prior body was exactly this row (`listed`): another entry can share its
+ * normalized key. A respaced bullet replaces it only when no other stored row has that key.
+ */
+async function withholdTimelineRows<T extends StoredTimelineRow & { action: TimelineRowAction; listed: boolean }>(engine: BrainEngine, rows: T[],
+  exactIncoming: ReadonlyMap<string, string>): Promise<T[]> {
+  const asked = rows.filter(row => row.action !== 'keep' && (row.action !== 'refresh_detail' || exactIncoming.get(exactTimelineKey(row)) !== row.detail)).map(row => Number(row.id));
+  const withheld = new Map((await withheldTimelineRows(engine, asked)).map(row => [Number(row.id), row.own]));
+  return rows.map(row => withheld.has(Number(row.id)) && (row.action === 'materialize' || !row.listed || withheld.get(Number(row.id))) ? { ...row, action: 'keep' as const } : row);
+}
+
 /** Classify stored rows against a new body and the writer's prior snapshot's view. */
-function classifyTimeline(rows: StoredTimelineRow[], body: CanonicalBody, prior: PriorRows | null, slug: string, writer: ProjectionWriter,
+async function classifyTimeline(engine: BrainEngine, rows: StoredTimelineRow[], body: CanonicalBody, prior: PriorRows | null, slug: string, writer: ProjectionWriter,
   policy?: TimelineWritePolicy) {
   const incoming = timelineView(body, slug);
   const timeline = incoming.entries;
   const exactIncoming = new Map([...timeline.values()].map(t => [exactTimelineKey(t), sanitizeForJsonb(t.detail ?? '')]));
-  const pinned = rows.map((row, i) => {
+  const seen = new Set<string>(), shared = new Set<string>();
+  for (const row of rows) { const key = timelineKey(row); if (seen.has(key)) shared.add(key); seen.add(key); }
+  const pinned = await withholdTimelineRows(engine, rows.map((row, i) => {
     const key = timelineKey(row);
     const state: TimelineRowState = exactIncoming.has(exactTimelineKey(row)) ? 'in_body' : timeline.has(key) ? 'drifted'
       : prior?.marked(i, key) ? 'removed_marked' : prior?.entry(i, key) ? 'removed'
       : incoming.superseded.has(key) || prior?.superseded(i, key) ? (hasExtractorDetail(row) ? 'superseded' : 'superseded_annotated') : 'database_only';
-    return { ...row, key, state, action: timelineRowAction(writer, state, policy) };
-  });
+    return { ...row, key, state, action: timelineRowAction(writer, state, policy), listed: !(state === 'drifted' && shared.has(key)) && !!prior?.listed?.(row) };
+  }), exactIncoming);
   return { timeline, exactIncoming, pinned };
 }
 
@@ -509,7 +528,7 @@ function removedSummary(dates: string[]): TimelineRowsRemoved | null {
 export async function timelineRowsToRemove(engine: BrainEngine, body: CanonicalBody, prior: PageSnapshot, slug: string,
   writer: ProjectionWriter, policy?: TimelineWritePolicy): Promise<TimelineRowsRemoved | null> {
   const rows = await storedTimeline(engine, prior.page.id);
-  const { pinned } = classifyTimeline(rows, body, (await priorView(engine, prior.page, slug, rows)).rows, slug, writer, policy);
+  const { pinned } = await classifyTimeline(engine, rows, body, (await priorView(engine, prior.page, slug, rows)).rows, slug, writer, policy);
   return removedSummary(pinned.filter(row => row.action === 'delete' && (row.state === 'removed' || row.state === 'removed_marked')).map(row => row.date));
 }
 
@@ -538,7 +557,19 @@ export function renderMaterializedBullet(row: { date: string; source: string; su
   return same && markedTimeline(safeBody({ compiled_truth: block, timeline: '' }), slug).size === 1 ? block : null;
 }
 
-export interface TimelineMaterialization { timeline: string; materialized: number; unrenderable: number }
+/** `rows`: the ids written into the text, for timelineRowsWithheld to read again in the publication transaction. */
+export interface TimelineMaterialization { timeline: string; materialized: number; unrenderable: number; rows: number[] }
+
+/** Did `get_timeline` start to filter one of `rows` since materializeTimeline wrote them? Asked before the text is published. */
+export async function timelineRowsWithheld(tx: BrainEngine, rows: readonly number[]): Promise<boolean> {
+  return rows.length > 0 && (await withheldTimelineRows(tx, rows, true)).length > 0;
+}
+
+/** Refuses the publication of a text that holds such a row. */
+export async function assertTimelineRowsShown(tx: BrainEngine, rows: readonly number[]): Promise<void> {
+  if (await timelineRowsWithheld(tx, rows)) throw new OperationError('revision_conflict', 'A timeline entry of the page changed while this write was being prepared, so nothing was written.',
+    'Read the page again and submit the updated intent with a new request_id.');
+}
 
 /**
  * Write the writer's `materialize` rows back into the page's timeline section,
@@ -549,10 +580,10 @@ export interface TimelineMaterialization { timeline: string; materialized: numbe
 export async function materializeTimeline(engine: BrainEngine, body: CanonicalBody, slug: string,
   prior: PageSnapshot | null, writer: ProjectionWriter, policy?: TimelineWritePolicy): Promise<TimelineMaterialization> {
   const timelineText = body.timeline ?? '';
-  if (!prior) return { timeline: timelineText, materialized: 0, unrenderable: 0 };
+  if (!prior) return { timeline: timelineText, materialized: 0, unrenderable: 0, rows: [] };
   const rows = await storedTimeline(engine, prior.page.id);
-  const { pinned } = classifyTimeline(rows, body, (await priorView(engine, prior.page, slug, rows)).rows, slug, writer, policy);
-  const blocks: string[] = [];
+  const { pinned } = await classifyTimeline(engine, rows, body, (await priorView(engine, prior.page, slug, rows)).rows, slug, writer, policy);
+  const blocks: string[] = [], written: number[] = [];
   const seen = new Set<string>();
   let unrenderable = 0;
   for (const row of pinned) {
@@ -561,15 +592,16 @@ export async function materializeTimeline(engine: BrainEngine, body: CanonicalBo
     if (!block) { unrenderable++; continue; }
     seen.add(row.key);
     blocks.push(block);
+    written.push(Number(row.id));
   }
-  if (!blocks.length) return { timeline: timelineText, materialized: 0, unrenderable };
+  if (!blocks.length) return { timeline: timelineText, materialized: 0, unrenderable, rows: [] };
   const existing = timelineText.replace(/\s+$/, '');
-  return { timeline: [...(existing ? [existing] : []), ...blocks].join('\n'), materialized: blocks.length, unrenderable };
+  return { timeline: [...(existing ? [existing] : []), ...blocks].join('\n'), materialized: blocks.length, unrenderable, rows: written };
 }
 
 /** Database-only timeline rows on one page, split by whether they can be materialized. */
 export async function pendingTimelineRows(engine: BrainEngine, page: { id: number; slug: string } & CanonicalBody, exclude: ReadonlySet<number> = new Set()) {
-  const { pinned } = classifyTimeline(await storedTimeline(engine, page.id), page, viewRows(timelineView(page, page.slug)), page.slug, 'editing');
+  const { pinned } = await classifyTimeline(engine, await storedTimeline(engine, page.id), page, viewRows(timelineView(page, page.slug)), page.slug, 'editing');
   const renderable = new Set<string>();
   let unrenderable = 0;
   for (const row of pinned) {
@@ -686,11 +718,13 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     : (await engine.executeRaw(`SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2
         AND row_num IS NOT NULL AND COALESCE(source,'') NOT LIKE 'cli:extract-conversation-facts%' LIMIT 1`, [sourceId, slug])).length
       ? await pageFenceRowKeys(engine, prior.page, slug, sourceId) : null;
-  const { timeline, exactIncoming, pinned } = classifyTimeline(storedRows, page, prior_?.rows ?? null, slug, writer, policy);
+  const { timeline, exactIncoming, pinned } = await classifyTimeline(engine, storedRows, page, prior_?.rows ?? null, slug, writer, policy);
+  // A body entry that differs from a withheld row only by spacing is that row's entry: it adds no second row.
+  for (const row of pinned) if (row.state === 'drifted' && row.action === 'keep') timeline.delete(row.key);
   const deletionRows = pinned.filter(row => row.action === 'delete')
-    .map(({ id, date, source, summary, detail, state }) => ({ id, date, source, summary, detail, removed: state === 'removed' || state === 'removed_marked' }));
+    .map(({ id, date, source, summary, detail, state, key, listed }) => ({ id, date, source, summary, detail, key, listed, drifted: state === 'drifted', removed: state === 'removed' || state === 'removed_marked' }));
   const refreshRows = pinned.filter(row => row.action === 'refresh_detail')
-    .map(row => ({ id: row.id, detail: row.detail, next: exactIncoming.get(exactTimelineKey(row)) }))
+    .map(row => ({ id: row.id, detail: row.detail, listed: row.listed, next: exactIncoming.get(exactTimelineKey(row)) }))
     .filter(row => row.next !== row.detail);
   // GBRA-161 PR 2: a write that dropped the takes fence was held and left its rows stored; once a fence parses again it
   // is compared with those rows, not with the fenceless body before it.
@@ -723,9 +757,14 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     const removedDates: string[] = [];
     // W1 #6783 §12 (a): a timeline row or take more trusted than the writer is never deleted, replaced or deactivated by
     // it. It stays as it is and a `forget` proposal asks the owner (trust/fence-guard.ts), decided before any statement runs.
-    const heldTimeline = await heldRows(tx, 'timeline_entries', [...deletionRows, ...refreshRows].map(row => Number(row.id)));
-    const deletions = JSON.stringify(deletionRows.filter(row => !heldTimeline.has(Number(row.id))));
-    const refreshes = JSON.stringify(refreshRows.filter(row => !heldTimeline.has(Number(row.id))));
+    const pinnedRows = new Map([...deletionRows, ...refreshRows].map(row => [Number(row.id), row.listed]));
+    const withheld = new Set((await withheldTimelineRows(tx, [...pinnedRows.keys()], true)).filter(row => row.own || !pinnedRows.get(Number(row.id))).map(row => Number(row.id)));
+    const heldTimeline = await heldRows(tx, 'timeline_entries', [...pinnedRows.keys()].filter(rowId => !withheld.has(rowId)));
+    const stays = (row: { id: number }) => withheld.has(Number(row.id)) || heldTimeline.has(Number(row.id));
+    const deletions = JSON.stringify(deletionRows.filter(row => !stays(row)));
+    const refreshes = JSON.stringify(refreshRows.filter(row => !stays(row)));
+    const entries = new Map(timeline);
+    for (const row of deletionRows) if (row.drifted && withheld.has(Number(row.id))) entries.delete(row.key);
     const heldTakes = projectFences ? await guardFenceTakes(tx, id, takes, takeRowsGone) : [];
     const heldRowNums = new Set(heldTakes.map(row => row.row_num));
     const projectedTakes = heldRowNums.size ? takes.filter(take => !heldRowNums.has(take.rowNum)) : takes;
@@ -809,7 +848,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
         WHERE t.page_id=$1 AND t.event_page_id IS NULL AND t.id=d.id AND t.date=d.date AND t.source=d.source
           AND t.summary=d.summary AND t.detail=d.detail RETURNING t.date::text AS date, d.removed`, [id, deletions])
         .then(rows => { for (const row of rows) if (row.removed) removedDates.push(row.date); return rows; }),
-      ...timelineChunks(timeline).map(rows => () => insertCanonicalTimeline(tx, id, rows)),
+      ...timelineChunks(entries).map(rows => () => insertCanonicalTimeline(tx, id, rows)),
       () => tx.executeRaw(`UPDATE timeline_entries t SET detail=r.next FROM jsonb_to_recordset($2::text::jsonb) AS r(id integer,detail text,next text)
         WHERE t.page_id=$1 AND t.event_page_id IS NULL AND t.id=r.id AND t.detail=r.detail`, [id, refreshes]),
     ];

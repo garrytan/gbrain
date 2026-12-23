@@ -15,7 +15,8 @@ import { parseInlineCitationTimelineEntries, findTimelineSourceDelimiter, parseT
 import { isDatedTimelineLine, isValidDate, supersededInlineCitationEntries } from './timeline-citations.ts';
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
-import { firstMaterializedMarkerIndex } from './timeline-marker.ts';
+import { firstMaterializedMarkerIndex, materializedMarkerHash, timelineKey, timelineKeyHash } from './timeline-marker.ts';
+import { sanitizeForJsonb } from './batch-rows.ts';
 import { BodyReadStopped, bodyBlocks, detachedValue, retainedGenerationBlocks } from './page-body/segment-blocks.ts';
 
 export interface ExtractedTimelineEntry {
@@ -164,6 +165,22 @@ function markdownTimelineKeys(text: string, slug: string): Set<string> {
   const keys = new Set(extractTimelineFromContent(text, slug).map(tupleKey));
   for (const entry of parseTimelineEntries(text)) keys.add(tupleKey({ ...entry, source: entry.source ?? '' }));
   return keys;
+}
+
+const listedKey = (e: TimelineTuple, detail: string | null | undefined) => JSON.stringify([e.date, e.source, e.summary, sanitizeForJsonb(detail ?? '')]);
+
+/**
+ * The entries a person wrote in a text, each with the detail a page save reads: parseTimelineEntries' reading replaces the
+ * file walk's, which drops a bullet's indented detail. One after its own materialized marker is a stored row written back.
+ */
+function listedTimelineKeys(text: string, slug: string): Set<string> {
+  const marked = new Set(text.split('\n').map(materializedMarkerHash));
+  const entries = new Map<string, TimelineTuple & { detail?: string }>(extractTimelineFromContent(text, slug).map(entry => [timelineKey(entry), entry]));
+  for (const entry of parseTimelineEntries(text)) {
+    const read = { ...entry, source: entry.source ?? 'markdown' };
+    entries.set(timelineKey(read), read);
+  }
+  return new Set([...entries].filter(([key]) => !marked.has(timelineKeyHash(key))).map(([, entry]) => listedKey(entry, entry.detail)));
 }
 
 /** Membership of timeline keys: a Set of them, or a TimelineKeySet. */
@@ -361,7 +378,8 @@ export const versionTimelineScan = (): VersionTimelineScan => ({ done: false, pr
  * an earlier version of the page produced that the current text no longer
  * does (a corrected or deleted dated bullet, however many edits ago). Rows no
  * version of the page ever produced (enrichment, meeting fan-out, inferred
- * anchors) and event-page projections are never touched. The page_versions
+ * anchors) and event-page projections are never touched, nor is a row `get_timeline` filters (withheldTimelineRows), except a
+ * diary entry a version listed exactly. The page_versions
  * scan only runs when the page holds a row the current text does not produce,
  * reads one version body per statement and keeps only the keys of those rows.
  * `versions` carries that scan from a dry run before a
@@ -384,7 +402,11 @@ export async function retractRemovedTimelineEntries(
   const kept = typeof current === 'string' ? markdownTimelineKeys(current, slug) : current.kept;
   const within = typeof current === 'string' ? undefined : current.within;
   const rows = opts.storedRows ?? await storedTimelineRows(engine, sourceId, slug);
-  const extra = rows.filter(row => !kept.has(tupleKey(row)) && (!within || within.has(tupleKey(row))));
+  const { contestHeldRows, heldRows, withheldTimelineRows } = await import('./trust/fence-guard.ts');
+  const unkept = rows.filter(row => !kept.has(tupleKey(row)) && (!within || within.has(tupleKey(row))));
+  const withheld = new Map((await withheldTimelineRows(engine as BrainEngine, unkept.map(row => Number(row.id)))).map(row => [Number(row.id), row.own]));
+  const extra = unkept.filter(row => !withheld.get(Number(row.id)));
+  const keyOf = (row: StoredTimelineTuple) => withheld.has(Number(row.id)) ? listedKey(row, row.detail) : tupleKey(row);
   // #9362: a filled `versions` (read before this transaction) is checked, not read again; a row it was not asked about stays.
   const replay = opts.versions?.done === true;
   if (!extra.length) {
@@ -400,6 +422,7 @@ export async function retractRemovedTimelineEntries(
       const found = { produced: new Set<string>(), superseded: new Set<string>() };
       for await (const text of texts) {
         for (const key of markdownTimelineKeys(text, slug)) if (wanted.has(key)) found.produced.add(key);
+        if (withheld.size) for (const key of listedTimelineKeys(text, slug)) if (wanted.has(key)) found.produced.add(key);
         for (const entry of supersededTimelineReadings(text)) if (wanted.has(tupleKey(entry))) found.superseded.add(tupleKey(entry));
       }
       return { produced: [...found.produced], superseded: [...found.superseded] };
@@ -443,7 +466,7 @@ export async function retractRemovedTimelineEntries(
         AND v.body_storage = 'inline' AND md5(v.compiled_truth) = $4 AND md5(coalesce(v.timeline, '')) = $5`, [witness.id, sourceId, slug, ...witness.digests])
     : await engine.executeRaw(`SELECT 1 FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE v.id = $1 AND p.source_id = $2 AND p.slug = $3
         AND v.body_storage = 'segmented' AND v.body_generation = $4 AND v.content_hash IS NOT DISTINCT FROM $5`, [witness.id, sourceId, slug, witness.generation, witness.hash])).length > 0;
-  const scan = replay ? opts.versions! : await readVersions(new Set(extra.map(tupleKey)), new Set(typeof current === 'string' ? [] : current.runs ?? []));
+  const scan = replay ? opts.versions! : await readVersions(new Set(extra.map(keyOf)), new Set(typeof current === 'string' ? [] : current.runs ?? []));
   if (opts.versions && !replay) Object.assign(opts.versions, scan);
   const holds = new Map<number, boolean>();
   const confirmed = async (witnesses: VersionWitness[] | undefined) => {
@@ -457,40 +480,40 @@ export async function retractRemovedTimelineEntries(
   };
   // #6226, #7949: rows an older reading filed for this text or a stored version.
   const supersededNow = typeof current === 'string' ? new Set(supersededTimelineReadings(current).map(tupleKey)) : current.superseded;
-  const found: Array<TimelineTuple & { id: number }> = [];
+  const found: StoredTimelineTuple[] = [];
   for (const row of extra) {
-    const key = tupleKey(row);
+    const key = keyOf(row);
     if (!await confirmed(scan.produced.get(key))
-      && !(hasExtractorDetail(row) && (supersededNow.has(key) || await confirmed(scan.superseded.get(key))))) continue;
-    const { detail: _detail, ...tuple } = row;
-    found.push(tuple);
+      && !(!withheld.has(Number(row.id)) && hasExtractorDetail(row) && (supersededNow.has(key) || await confirmed(scan.superseded.get(key))))) continue;
+    found.push(row);
   }
   if (!found.length) return [];
   // W1 #6783 §12 (a): a row more trusted than the page's restatement, or held by an open contest, stays; the owner decides.
-  const [{ contestHeldRows, heldRows }, { derivedWriteTrust }, { storedTrustTier }] = await Promise.all([
-    import('./trust/fence-guard.ts'), import('./trust/taint.ts'), import('./trust/tier.ts')]);
+  const [{ derivedWriteTrust }, { storedTrustTier }] = await Promise.all([import('./trust/taint.ts'), import('./trust/tier.ts')]);
   const [page] = await engine.executeRaw<{ id: number; trust_tier: string | null }>('SELECT id, trust_tier FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
   const writer = derivedWriteTrust({ channel: 'derive:timeline', inputs: page ? [{ table: 'pages', id: Number(page.id), tier: storedTrustTier(page.trust_tier) }] : [], projection: true }).tier;
   const held = await heldRows(engine as BrainEngine, 'timeline_entries', found.map(row => Number(row.id)), { writer, pending: true });
   const orphans = found.filter(row => !held.has(Number(row.id)));
-  if (opts.dryRun) return orphans;
+  const tuples = (rows: StoredTimelineTuple[]) => rows.map(({ detail: _detail, ...tuple }) => tuple);
+  if (opts.dryRun) return tuples(orphans);
   await contestHeldRows(engine as BrainEngine, { sourceId, slug, table: 'timeline_entries', proposer: 'timeline_reconcile', writer,
     rows: [...held].map(([id, tier]) => ({ id, tier, change: 'removed' as const })) });
-  if (!orphans.length) return orphans;
-  const remove = (db: Pick<BrainEngine, 'executeRaw'>) => db.executeRaw(
-    `DELETE FROM timeline_entries WHERE id IN (SELECT jsonb_array_elements_text($1::text::jsonb)::int)`,
-    [JSON.stringify(orphans.map(row => row.id))]);
-  if (opts.expectedRevision === undefined) {
-    await remove(engine);
-    return orphans;
-  }
+  if (!orphans.length) return [];
+  // Locked and asked again where they are deleted: a row `get_timeline` started to filter, or that changed, stays.
+  const remove = async (tx: BrainEngine) => {
+    const now = new Set((await withheldTimelineRows(tx, orphans.map(row => Number(row.id)), true)).filter(row => row.own || !withheld.has(Number(row.id))).map(row => Number(row.id)));
+    const gone = new Set((await tx.executeRaw<{ id: number }>(`DELETE FROM timeline_entries t USING jsonb_to_recordset($1::text::jsonb) AS d(id bigint, date date, source text, summary text, detail text)
+      WHERE t.id = d.id AND t.date = d.date AND t.source = d.source AND t.summary = d.summary AND t.detail IS NOT DISTINCT FROM d.detail RETURNING t.id`,
+    [JSON.stringify(orphans.filter(row => !now.has(Number(row.id))))])).map(row => Number(row.id)));
+    return tuples(orphans.filter(row => gone.has(Number(row.id))));
+  };
+  if (opts.expectedRevision === undefined) return (engine as BrainEngine).transaction(remove);
   const expected = opts.expectedRevision;
   return (engine as BrainEngine).transaction(async tx => {
     const [current] = await tx.executeRaw<{ revision: string }>(
       'SELECT knowledge_revision::text AS revision FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL FOR SHARE', [sourceId, slug]);
     if (current?.revision !== expected) return [];
-    await remove(tx);
-    return orphans;
+    return remove(tx);
   });
 }
 
