@@ -922,7 +922,7 @@ describe('ci-dispatch-dedup controller (DEDUP-284307 v1 + #284365 + Git remote C
       expect(rOs.invalidation_reason).toBe('toolchain_env_mismatch');
 
       // 7f. Protected exact-head workflows -> refused
-      for (const wf of ['rust-addon-required.yml', 'rust-master-preserved-base.yml'] as const) {
+      for (const wf of ['rust-addon-required.yml', 'fix-wave-gate.yml'] as const) {
         expect(EXACT_HEAD_PROTECTED_WORKFLOWS).toContain(wf);
         const rProt = await decideAndDispatch(makeDeps(makePositiveRustState()), {
           repo: REPO,
@@ -2436,7 +2436,7 @@ describe('PR scope rust-engine dedup (evaluatePrScopeDedup + rust-engine.yml gra
     expect(killed.invalidation_reason).toBe('kill_switch_disabled');
     expect(killed.reused_linux).toBe(false);
 
-    for (const wf of ['test.yml', 'e2e.yml', 'rust-addon-required.yml', 'rust-master-preserved-base.yml']) {
+    for (const wf of ['test.yml', 'e2e.yml', 'rust-addon-required.yml', 'fix-wave-gate.yml']) {
       const prot = await evaluatePrScopeDedup(makePrScopeDeps(), { ...baseOpts, workflow: wf });
       expect(prot.refused, wf).toBe(true);
       expect(prot.invalidation_reason, wf).toBe('protected_workflow');

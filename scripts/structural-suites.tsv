@@ -367,7 +367,7 @@ test/scripts/check-core-world-reads.test.ts	check-core-world-reads.ts: the ratch
 test/scripts/check-dynamic-ci.test.ts	check-dynamic-ci.ts	4	exec-scan,readFileSync
 test/scripts/check-function-size.test.ts	check-function-size.ts rules	11	readFileSync
 test/scripts/check-item-allowlist-catches.test.ts	CLI	2	readFileSync
-test/scripts/check-master-preserved.test.ts	(file-level)	82	readFileSync
+test/scripts/check-master-preserved.test.ts	(file-level)	86	readFileSync
 test/scripts/check-public-surface.test.ts	dropped manifest entries	7	bun-file
 test/scripts/check-public-surface.test.ts	the base it compares with	10	bun-file
 test/scripts/check-public-surface.test.ts	the committed manifest	3	bun-file
@@ -376,6 +376,7 @@ test/scripts/check-test-expiry-clocks.test.ts	(file-level)	18	exec-scan
 test/scripts/chunk-visibility-ratchet.test.ts	check-chunk-visibility.ts	6	readFileSync
 test/scripts/ci-bounded-run.test.ts	(file-level)	7	readFileSync
 test/scripts/ci-dispatch-dedup.test.ts	PR scope rust-engine dedup (evaluatePrScopeDedup + rust-engine.yml graph)	5	readFileSync
+test/scripts/ci-doc-deletion-guard.test.ts	workflow contract (.github/workflows/fix-wave-gate.yml)	3	readFileSync
 test/scripts/ci-executed-counts.test.ts	CLI	2	readFileSync
 test/scripts/ci-gates.test.ts	CI execution evidence	11	readFileSync
 test/scripts/ci-gates.test.ts	test:full exit status	0	readFileSync
@@ -393,6 +394,7 @@ test/scripts/ci-shard-weights.test.ts	workflow shard-weight caching and required
 test/scripts/ci-ubicloud-list.test.ts	ci-ubicloud.ts --list	5	readFileSync
 test/scripts/classify-tests.test.ts	classify-tests detectors	23	bun-file,doctor-source-helper,exec-scan,readFileSync,source-surface-helper
 test/scripts/classify-tests.test.ts	structural-suites manifest	1	readFileSync
+test/scripts/contributor-gate-job.test.ts	contributor-gate	7	readFileSync
 test/scripts/convergence-split.test.ts	managed-sync convergence cells (GST-4289)	3	readFileSync
 test/scripts/coverage-diff-gate.test.ts	exemptions	3	readFileSync
 test/scripts/data-safety-native-workflow.test.ts	data-safety native CI coverage	24	readFileSync
