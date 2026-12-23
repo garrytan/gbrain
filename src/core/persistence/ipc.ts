@@ -476,9 +476,10 @@ export function restoreRecoveryContract(error: OperationError, body: Record<stri
   if (typeof body.detail === 'string') error.detail = body.detail;
   if (typeof body.retryable === 'boolean') error.retryable = body.retryable;
   if (body.not_admitted === true) markNotAdmitted(error);
-  const carryWaitFix = body.code === 'worktree_refreshing'
+  // #13297: a segmented page's refusal names the resolved page in its fix; the CLI pages that one.
+  const carryFix = body.code === 'worktree_refreshing' || body.code === 'page_body_segmented'
     || (body.code === 'source_changed' && body.reason === 'uncommitted_local_edit' && body.retryable === true);
-  if (record(body.fix) && carryWaitFix) { const { next: _next, command: _command, ...fix } = body.fix; error.fix = fix as unknown as Action; }
+  if (record(body.fix) && carryFix) { const { next: _next, command: _command, ...fix } = body.fix; error.fix = fix as unknown as Action; }
 }
 
 function remoteOperationError(value: unknown): OperationError {
@@ -585,13 +586,15 @@ function waitingAtMost(request: object, waitMs: number, leftMs: number): object 
  * #12507: one exchange, sent again (same frame, same request_id) while the listener refuses it for its own capacity, which
  * proves that attempt ran nothing. Every other outcome, a lost acknowledgment above all, is returned as it came. Retries stop
  * while enough of the deadline is left for an admitted request to answer, so the caller ends with the typed refusal rather
- * than an unknown submission; a write's commit wait shrinks with what is left (writeExchangeBudget's rule).
+ * than an unknown submission; a write's commit wait shrinks with what is left (writeExchangeBudget's rule). Once `unless` is
+ * aborted no further attempt is sent (#13297: a request that would start work the caller has just stopped).
  */
-async function exchangeWhenAdmitted(socketPath: string, request: object, timeoutMs: number, requestId?: string): Promise<unknown> {
+async function exchangeWhenAdmitted(socketPath: string, request: object, timeoutMs: number, requestId?: string, unless?: AbortSignal): Promise<unknown> {
   const waitMs = (request as { write_wait_ms?: number }).write_wait_ms;
   const deadline = performance.now() + timeoutMs;
   const answerFloor = Math.min(5_000, timeoutMs / 3);
   for (let attempt = 0, remaining = timeoutMs; ; attempt++) {
+    if (unless?.aborted) throw new PersistenceIpcTransportError(false, requestId);
     try {
       return await exchange(socketPath, attempt === 0 || waitMs === undefined ? request
         : waitingAtMost(request, waitMs, Math.floor(Math.max(0, remaining - WRITE_ADMISSION_HEADROOM_MS))), remaining, requestId);
@@ -650,8 +653,8 @@ export async function requestPersistenceOperation(socketPath: string, request: P
     typeof request.params.request_id === 'string' ? request.params.request_id : undefined);
 }
 
-export async function requestPersistenceAdministration(socketPath: string, request: PersistenceIpcAdminRequest, timeoutMs = 30_000): Promise<unknown> {
+export async function requestPersistenceAdministration(socketPath: string, request: PersistenceIpcAdminRequest, timeoutMs = 30_000, unless?: AbortSignal): Promise<unknown> {
   if (!administrationRequest(request)) throw clientBug('Invalid local administration envelope.');
   return exchangeWhenAdmitted(socketPath, request, timeoutMs,
-    typeof request.params.request_id === 'string' ? request.params.request_id : undefined);
+    typeof request.params.request_id === 'string' ? request.params.request_id : undefined, unless);
 }

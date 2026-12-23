@@ -23,6 +23,7 @@ import { SLUG_ROOT_MODE_SQL } from '../sync-anchor.ts';
 import { materializeTimeline, prepareCanonicalProjections, assertTimelineRowsShown } from './canonical-projections.ts';
 import { digest, sha256 } from './digest.ts';
 import { admitWriteInTransaction, assertReplayIntent, getWriteRequest, getWriteRequestById, intentDigest, receiptFor } from './journal.ts';
+import { assertConnectorSyncOptions, connectorSyncFix, ConnectorStopCheck } from './connector-sync-admission.ts';
 import { acquireWorktree, containsPath, getWorktreeBinding, probeWorktreeWriter, readManagedMode, type WorktreeBinding } from './ownership.ts';
 import { hostIdFor } from './identity.ts';
 import { assertPersistenceAccepting, startPersistenceConsumer, waitForWrite, writeResponse } from './service.ts';
@@ -221,11 +222,6 @@ function receiptFix(requestId: string, why: string): Action {
   return { argv: ['gbrain', 'write-request', '--', requestId], consent: [], actor: 'agent', why, requires_exclusive: false };
 }
 
-/** The next run of a connector source's sync: it resolves the recorded pending set before it sweeps. */
-function connectorSyncFix(sourceId: string, why: string): Action {
-  return { argv: ['gbrain', 'sync', '--source', sourceId], consent: [], actor: 'agent', why, requires_exclusive: false };
-}
-
 /**
  * Publishing an admitted connector item was refused. The coordinator keeps
  * only code and message, so the suggestion stands alone: read the receipt,
@@ -345,12 +341,7 @@ export async function beginConnectorSync(engine: BrainEngine, sourceId: string, 
   if (!await readManagedMode(engine)) return null;
   assertPersistenceAccepting(engine);
   validateManagedSyncOptions(opts);
-  if (opts.dryRun || opts.skipFailed || opts.srcSubpath || opts.exclude?.length || opts.includeHidden?.length ||
-      opts.includeGitignored || opts.workingTree || opts.strategy === 'code' || connector === 'google' && opts.githubItem) {
-    throw opError('invalid_params', 'Managed connector sync does not support dry runs, Git file filters, or --skip-failed.',
-      `Run gbrain sync --source ${sourceId} without --dry-run, --skip-failed, --src-subpath, --exclude, --include-hidden, --include-gitignored, --working-tree or --strategy code; a connector imports provider items, not Git files. Nothing was synced.`,
-      { fix: connectorSyncFix(sourceId, 'The plain connector sync is the supported managed run; it keeps every pending-write and checkpoint guard.') });
-  }
+  assertConnectorSyncOptions(sourceId, connector, opts);
   const caller = currentSubmissionAuthority();
   if (caller && caller.kind !== 'application') throw opError('permission_denied', 'Connector sync requires a trusted local CLI writer; remote jobs cannot acquire connector credentials.',
     `Connector credentials stay on the brain host, so ${sourceId} syncs only from the gbrain CLI there: gbrain sync --source ${sourceId}. Ask the brain host's operator to run it.`,
@@ -399,6 +390,8 @@ export async function withConnectorSync<T>(engine: BrainEngine, sourceId: string
     if (!opts.dryRun) await recordConnectorSyncAttempt(engine, sourceId);
     return work(null, opts);
   }
+  // Before the lease: a dry run's read-only engine refuses to take it, which hid this refusal behind an internal error.
+  assertConnectorSyncOptions(sourceId, connector, opts);
   opts.signal?.throwIfAborted();
   return withRefreshingLock(engine, syncLockId(sourceId), async (signal, handle) => {
     const held = opts.signal ? AbortSignal.any([opts.signal, signal]) : signal;
@@ -460,6 +453,7 @@ export function pendingConnectorResult(result: SyncResult | null, session: Manag
 }
 
 export class ManagedConnectorSync {
+  private readonly stopCheck = new ConnectorStopCheck();
   /** The cursor this run resumes from and advances (the stable row, or a #6561 alias row the loader chose). */
   private checkpoint: unknown[] = [];
   /** What the stable key holds: every checkpoint and page write compares against it, and writes go only there. */
@@ -1200,6 +1194,7 @@ export class ManagedConnectorSync {
     const mayRetry = (row: WriteRequest | null) => (this.retryFailed || automatic) && row && ['failed', 'conflict'].includes(row.state) &&
       row.request_id === (this.retryApprovals.get(baseRequestId) ?? baseRequestId);
     let admitted = false;
+    if (this.lease) await this.stopCheck.pass(this.lease.signal);
     if (mayRetry(row)) {
       const failedRow = row!;
       const lock = this.binding ? await acquireWorktree(this.binding, 1000, undefined, this.engine) : null;

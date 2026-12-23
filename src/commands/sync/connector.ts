@@ -2,6 +2,7 @@
 import { assertSyncDispatchActive } from '../../core/persistence/sync-authority.ts';
 import { currentSourceFilesystemSignal } from '../../core/minions/source-filesystem.ts';
 import { currentJobSignal } from '../../core/minions/submission-authority.ts';
+import { anyAbortSignal } from '../../core/abort-signals.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { serr } from '../../core/console-prefix.ts';
 import { assertResetCheckpointSource } from '../../core/persistence/connector-reset.ts';
@@ -26,12 +27,24 @@ export async function runConnectorSync(engine: BrainEngine, opts: SyncOpts, mana
   }
   if (opts.githubItem && config.kind !== 'github') throw new Error(`github_item refresh requires a github-kind source, but "${sourceId}" is not github-kind.`);
   const signals = [opts.signal, currentJobSignal(), currentSourceFilesystemSignal()].filter((signal): signal is AbortSignal => !!signal);
-  const signal = signals.length ? AbortSignal.any(signals) : undefined;
-  if (signal?.aborted) throw signal.reason ?? new Error('Sync job cancelled');
+  for (const { aborted, reason } of signals) if (aborted) throw reason ?? new Error('Sync job cancelled');
+  const { runScoped } = await import('../../core/connectors/api-source.ts');
+  // Connectors tell a cancelled run from a failed item by the error's name. A cancel with any other reason (Ctrl-C's
+  // plain Error) would count against the item it interrupted, and the run would go on to close its window and stamp the sync.
+  let cancelled: { reason: unknown; as: unknown } | undefined;
+  const combined = signals.length ? anyAbortSignal(signals, reason => {
+    cancelled = { reason, as: runScoped(reason) ? reason : new DOMException(reason instanceof Error ? reason.message : String(reason), 'AbortError') };
+    return cancelled.as;
+  }) : undefined;
+  const signal = combined?.signal;
   const options = signal ? { ...opts, signal } : opts;
   const fallbackDir = source.local_path ?? (managed ? '' : (await import('../../core/sources-ops.ts')).defaultCloneDir(`${sourceId}-${config.kind}`));
   serr(`[gbrain phase] sync.${config.kind}_materialize`);
-  return withConnectorPartialReason(await runConnectorKind(engine, sourceId, config, fallbackDir, options), signal);
+  try {
+    return withConnectorPartialReason(await runConnectorKind(engine, sourceId, config, fallbackDir, options), signal);
+  } catch (error) {
+    throw cancelled && error === cancelled.as ? cancelled.reason : error;
+  } finally { combined?.dispose(); }
 }
 
 async function runConnectorKind(engine: BrainEngine, sourceId: string, config: Record<string, unknown> & { kind: ConnectorKind }, fallbackDir: string, options: SyncOpts): Promise<SyncResult> {

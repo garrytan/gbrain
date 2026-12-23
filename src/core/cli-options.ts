@@ -10,6 +10,7 @@
  */
 
 import type { ProgressOptions } from './progress.ts';
+import { hostedCommand } from './hosted-command.ts';
 import { opError } from './ops/contract.ts';
 
 export interface CliOptions {
@@ -438,7 +439,7 @@ export function setCliOptions(opts: CliOptions): void {
 }
 
 export function getCliOptions(): CliOptions {
-  return activeCliOptions;
+  return hostedCommand()?.caller.cliOptions ?? activeCliOptions;
 }
 
 /**

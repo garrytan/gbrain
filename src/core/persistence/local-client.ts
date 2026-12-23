@@ -155,13 +155,13 @@ async function residentOwnerCapabilities(socketPath: string, reinspect: () => Lo
 /** Administration uses a separate CLI-only envelope and never manufactures a new credential. */
 export async function maybeDelegateLocalAdministration(
   operation: PersistenceAdminOperation, params: Record<string, unknown>, config: GBrainConfig,
-  options: { timeoutMs?: number; startupWaitMs?: number } = {},
+  options: { timeoutMs?: number; startupWaitMs?: number; unless?: AbortSignal } = {},
 ): Promise<LocalDelegationResult> {
   return namingRequest(params.request_id, false, () => delegateAdministration(operation, params, config, options));
 }
 
 async function delegateAdministration(operation: PersistenceAdminOperation, params: Record<string, unknown>, config: GBrainConfig,
-  options: { timeoutMs?: number; startupWaitMs?: number }): Promise<LocalDelegationResult> {
+  options: { timeoutMs?: number; startupWaitMs?: number; unless?: AbortSignal }): Promise<LocalDelegationResult> {
   // A PGLite lock holder, or a Rust serve owner whose engine reports `persistence_journal` and answers its
   // persistence socket (resident-owner.ts); any other owner leaves the command to the engine path.
   const owner = await persistenceResidentOwner(config);
@@ -174,7 +174,7 @@ async function delegateAdministration(operation: PersistenceAdminOperation, para
   const registration = readPersistenceCliRegistration(capability.brain_id);
   const result = await requestPersistenceAdministration(socketPath, {
     version: 1, kind: 'administration', brain_id: capability.brain_id, operation, params, registration,
-  }, options.timeoutMs);
+  }, options.timeoutMs, options.unless);
   return { handled: true, result };
 }
 

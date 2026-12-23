@@ -23,6 +23,7 @@ import { redactUrlsInText } from '../core/url-redact.ts';
 import { redactConnectionInfo } from '../core/audit/redact-connection-info.ts';
 import { suggestNearest } from '../core/levenshtein.ts';
 import { isConsentRefusal, printConsentRefusal } from '../core/consent.ts';
+import { hostedCommand } from '../core/hosted-command.ts';
 import { exclusiveFix, liveServeOwner } from '../core/exclusive-fix.ts';
 import { RemoteMcpError } from '../core/remote-mcp-error.ts';
 
@@ -45,14 +46,17 @@ export interface CliErrorWriteOpts {
   emit?: (doc: string) => void;
 }
 
+/** This command's arguments, the command word included. */
+const ownArgv = (): readonly string[] => hostedCommand()?.caller.argv ?? process.argv.slice(2);
+
 /** The command word of an argv (first token that is not a flag), for E11 records. */
-export function cliCommandOf(argv: readonly string[] = process.argv.slice(2)): string {
+export function cliCommandOf(argv: readonly string[] = ownArgv()): string {
   return argv.find(a => !a.startsWith('-')) ?? '';
 }
 
 /** Render and write `e`; returns the exit code (the caller exits or sets the verdict). */
 export function writeCliError(e: unknown, command: string, opts: CliErrorWriteOpts = {}): number {
-  const json = opts.json ?? jsonRequested(opts.argv ?? process.argv.slice(2));
+  const json = opts.json ?? jsonRequested(opts.argv ?? ownArgv());
   if (isConsentRefusal(e)) return printConsentRefusal(e, { json });
   const r = renderCliError(e, { json, command, tty: process.stderr.isTTY === true });
   let stderr = r.stderr;

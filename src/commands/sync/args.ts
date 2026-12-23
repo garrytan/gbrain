@@ -283,7 +283,8 @@ function retryHeldRefusal(args: string[]) {
         verify: { argv: ['gbrain', 'sources', 'status', ...(source ? [source] : []), '--json'] } } });
 }
 
-export function parseSyncFlags(args: string[]) {
+/** `exit` ends the run on a bad value: the process, or a hosted run (core/sync-run-io.ts). */
+export function parseSyncFlags(args: string[], exit: (code: number) => never = process.exit) {
   if (args.includes('--retry-held')) throw retryHeldRefusal(args);
   const repoPath = args.find((a, i) => args[i - 1] === '--repo') || undefined;
   const watch = args.includes('--watch');
@@ -314,7 +315,7 @@ export function parseSyncFlags(args: string[]) {
     missingPathMode = parseMissingPathMode(args);
   } catch (e) {
     console.error(e instanceof Error ? e.message : String(e));
-    process.exit(2);
+    exit(2);
   }
   if (missingPathMode !== 'fail' && !syncAll) {
     // Single-source sync on a missing path should stay loud — an explicit
@@ -345,15 +346,15 @@ export function parseSyncFlags(args: string[]) {
     maxAgeSeconds = parseDurationSeconds(maxAgeStr, '--max-age');
   } catch (e) {
     console.error(e instanceof Error ? e.message : String(e));
-    process.exit(1);
+    exit(1);
   }
   if (maxAgeSeconds !== undefined && !breakLock) {
     console.error(`--max-age is only valid with --break-lock.`);
-    process.exit(1);
+    exit(1);
   }
   if (maxAgeSeconds !== undefined && forceBreakLock) {
     console.error(`--max-age cannot be combined with --force-break-lock (force skips all guards).`);
-    process.exit(1);
+    exit(1);
   }
   return { repoPath, watch, interval, dryRun, full, noPull, noBulk, lanes, noEmbed, noExtract, skipFailed, retryFailed, resetCheckpoint, rebindCheckout, noSchemaPack, includeGitignored, workingTree, syncAll, missingPathMode, jsonOut, redactPaths, yesFlag, foreground, breakLock, forceBreakLock, maxAgeSeconds };
 }
@@ -361,7 +362,7 @@ export function parseSyncFlags(args: string[]) {
 export type SyncFlags = ReturnType<typeof parseSyncFlags>;
 
 /** Flags read after the `--break-lock` branch: fan-out, scope and timeout. */
-export function parseSyncFanoutFlags(args: string[], syncAll: boolean) {
+export function parseSyncFanoutFlags(args: string[], syncAll: boolean, exit: (code: number) => never = process.exit) {
   // v0.40 D4+D18: parallel `sync --all` by default; --serial opts back to v1.
   // --no-auto-embed skips the per-source embed-backfill auto-enqueue.
   // --max-sources N caps fan-out (default min(sources.length, 8)).
@@ -371,7 +372,7 @@ export function parseSyncFanoutFlags(args: string[], syncAll: boolean) {
   const maxSources = maxSourcesStr ? parseInt(maxSourcesStr, 10) : undefined;
   if (maxSourcesStr && (!Number.isFinite(maxSources!) || maxSources! < 1)) {
     console.error(`Invalid --max-sources value: "${maxSourcesStr}". Must be a positive integer.`);
-    process.exit(1);
+    exit(1);
   }
   const strategyArg = args.find((a, i) => args[i - 1] === '--strategy') as SyncOpts['strategy'] | undefined;
   // #753/#774: monorepo subdir-source flags. --exclude is repeatable.
@@ -393,7 +394,7 @@ export function parseSyncFanoutFlags(args: string[], syncAll: boolean) {
       `\`gbrain config set sync.exclude <globs>\`, and persist the dot-directory waiver with ` +
       `\`gbrain config set sync.include_hidden <globs>\` so --all, autopilot and the dream cycle honor it.`,
     );
-    process.exit(1);
+    exit(1);
   }
   const concurrencyStr = args.find((a, i) => args[i - 1] === '--concurrency' || args[i - 1] === '--workers');
   const parallelStr = args.find((a, i) => args[i - 1] === '--parallel');
@@ -406,13 +407,13 @@ export function parseSyncFanoutFlags(args: string[], syncAll: boolean) {
     concurrency = parseWorkers(concurrencyStr);
   } catch (e) {
     console.error(e instanceof Error ? e.message : String(e));
-    process.exit(1);
+    exit(1);
   }
   try {
     parallelOverride = parseWorkers(parallelStr);
   } catch (e) {
     console.error(e instanceof Error ? e.message : String(e));
-    process.exit(1);
+    exit(1);
   }
 
   // v0.41.13.0 (T16 + T6) — --timeout <s>: graceful self-termination signal
@@ -430,12 +431,12 @@ export function parseSyncFanoutFlags(args: string[], syncAll: boolean) {
     timeoutSeconds = parseDurationSeconds(timeoutStr, '--timeout');
   } catch (e) {
     console.error(e instanceof Error ? e.message : String(e));
-    process.exit(1);
+    exit(1);
   }
   const explicitSourceArg = args.find((a, i) => args[i - 1] === '--source');
   if (timeoutSeconds !== undefined && !syncAll && !explicitSourceArg) {
     console.error(`--timeout requires either --source <id> or --all to scope the per-source budget.`);
-    process.exit(1);
+    exit(1);
   }
   return { serialFlag, noAutoEmbed, maxSources: maxSources ?? parallelOverride, strategyArg, srcSubpath, excludePatterns, includeHiddenPatterns, concurrency, timeoutSeconds, explicitSourceArg };
 }

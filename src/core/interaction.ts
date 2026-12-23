@@ -13,6 +13,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { fstatSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { isConsoleLogOnStderr } from './cli-force-exit.ts';
+import { hostedCommand } from './hosted-command.ts';
 import { PAGE_MAX_BYTES } from './page-size-policy.ts';
 
 export interface InteractiveProbe {
@@ -73,8 +74,10 @@ let forcedNoticePrinted = false;
 
 /** One stderr line per process when an agent marker or CI turns off prompts on two TTYs. */
 function noteForcedNonInteractive(cause: string): void {
-  if (forcedNoticePrinted) return;
-  forcedNoticePrinted = true;
+  const hosted = hostedCommand();
+  if (hosted ? hosted.promptsOffNoted : forcedNoticePrinted) return;
+  if (hosted) hosted.promptsOffNoted = true;
+  else forcedNoticePrinted = true;
   process.stderr.write(
     `[gbrain] prompts are off: ${cause} is set, so confirmations decline by default. ` +
     `A human at this terminal can set GBRAIN_INTERACTIVE=1 to answer prompts.\n`,
@@ -155,6 +158,8 @@ function streamFinished(stream: NodeJS.ReadableStream): boolean {
  * listeners and pauses the stream, so the process can exit afterwards.
  */
 function readLineFrom(src: LineSource): Promise<LineRead> {
+  const hosted = hostedCommand();
+  if (hosted) return hosted.ask(src.prompt).then(text => text === null ? { kind: 'eof' } : { kind: 'line', text: text.trim() });
   const input = (src.input ?? process.stdin) as NodeJS.ReadableStream & { unshift?(chunk: Buffer): void };
   const timeoutMs = src.timeoutMs ?? 300_000;
   (src.output ?? process.stderr).write(src.prompt);
@@ -231,6 +236,8 @@ export interface ConfirmStreams {
  * listener declines only when no answer arrived (true EOF / Ctrl-D).
  */
 export async function promptYesNo(question: string, streams: ConfirmStreams = {}): Promise<boolean> {
+  const hosted = hostedCommand();
+  if (hosted) return /^y(es)?$/i.test((await hosted.ask(question))?.trim() ?? '');
   return new Promise((resolve) => {
     const rl = createInterface({
       input: streams.input ?? process.stdin,
@@ -309,6 +316,8 @@ function readStdinFd(maxBytes: number, withRaw: boolean): StdinRead | null {
 export async function readStdinBounded(opts: StdinReadOptions = {}): Promise<StdinRead> {
   const maxBytes = opts.maxBytes ?? DEFAULT_STDIN_MAX_BYTES;
   if (opts.signal?.aborted) return { kind: 'cancelled', bytes: 0 };
+  // The serve's own stdin is its client's JSON-RPC.
+  if (!opts.stream && hostedCommand()) return { kind: 'error', error: new Error('stdin is not available to a command that runs inside gbrain serve'), bytes: 0 };
   if (!opts.stream) {
     const direct = readStdinFd(maxBytes, opts.raw === true);
     if (direct) return direct;

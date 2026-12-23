@@ -74,20 +74,21 @@ const __humanToStderr = new AsyncLocalStorage<true>();
 // own stderr. Scoped like the prefix: it rides every await (and Bun's
 // timers) under the wrap, so the drain's progress and stall lines, which an
 // interval prints, reach the sink too.
-const __lineSink = new AsyncLocalStorage<(line: string) => void>();
+type LineSink = (line: string, stream: 'stdout' | 'stderr') => void;
+const __lineSink = new AsyncLocalStorage<LineSink>();
 
 /**
  * Run `fn` with every `slog` / `serr` line delivered to `sink` (one call
- * per formatted line, prefix applied, no trailing newline) instead of the
- * process streams. Nests with `withSourcePrefix`; the innermost sink wins.
+ * per formatted line, prefix applied, no trailing newline, with the stream a
+ * CLI would print it on) instead of the process streams. Nests with `withSourcePrefix`; the innermost sink wins.
  */
-export function withHumanLineSink<T>(sink: (line: string) => void, fn: () => Promise<T>): Promise<T> {
+export function withHumanLineSink<T>(sink: LineSink, fn: () => Promise<T>): Promise<T> {
   return __lineSink.run(sink, fn);
 }
 
-function deliverToSink(sink: (line: string) => void, args: unknown[], prefix: string | null): void {
+function deliverToSink(sink: LineSink, stream: 'stdout' | 'stderr', args: unknown[], prefix: string | null): void {
   const text = prefix === null ? formatArgs(args) : prefixLines(formatArgs(args), prefix);
-  for (const line of text.split('\n')) sink(line);
+  for (const line of text.split('\n')) sink(line, stream);
 }
 
 /**
@@ -177,7 +178,7 @@ export function getSourcePrefix(): string | null {
 export function slog(...args: unknown[]): void {
   const prefix = getSourcePrefix();
   const sink = __lineSink.getStore();
-  if (sink) { deliverToSink(sink, args, prefix); return; }
+  if (sink) { deliverToSink(sink, __humanToStderr.getStore() === true ? 'stderr' : 'stdout', args, prefix); return; }
   const toStderr = __stdoutLoggingRedirected || __humanToStderr.getStore() === true;
   if (prefix === null) {
     // Back-compat fast path: bare console.log semantics. (Under the stdio
@@ -200,7 +201,7 @@ export function slog(...args: unknown[]): void {
 export function serr(...args: unknown[]): void {
   const prefix = getSourcePrefix();
   const sink = __lineSink.getStore();
-  if (sink) { deliverToSink(sink, args, prefix); return; }
+  if (sink) { deliverToSink(sink, 'stderr', args, prefix); return; }
   if (prefix === null) {
     // eslint-disable-next-line no-console
     console.error(...args);

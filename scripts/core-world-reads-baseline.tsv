@@ -541,6 +541,8 @@ src/core/harness/shared-skills.ts	fs_import	1	W7: filesystem boundary moves to t
 src/core/harness/status.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/health-memo.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/health-memo.ts	process_env	2	W6: settings plane out of the core
+src/core/hosted-command.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (the caller of the CLI command this process runs: its streams, flags, terminal and stop)
+src/core/hosted-command.ts	process_env	5	W6: settings plane out of the core (gives a command run for another process that process's settings instead of this one's; goes with the settings plane)
 src/core/identity/speaker-backfill.ts	fs_import	1	W7: filesystem boundary moves to the local app (GST-3216 PR 2b reads/writes connector-owned markdown files to splice speaker_owner and verify SHA-256 against the DB snapshot)
 src/core/identity/speaker-backfill.ts	process_env	4	W7: the commit-lock marker (COMMIT_LOCK_ENV) exported to commitAndPush while the lock is held, as in access/policy-git.ts and entities/identity-decisions.ts; it moves with the filesystem boundary
 src/core/image-asset-resolver.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -1092,7 +1094,8 @@ src/core/serve-service.ts	process_env	1	W6: settings plane out of the core
 src/core/serve-sync-runner.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/serve-sync-runner.ts	process_env	2	W6: settings plane out of the core
 src/core/session-cwd.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/session-cwd.ts	process_env	2	W6: settings plane out of the core
+src/core/session-cwd.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (#13297: the shell a hosted sync's CLI was typed in)
+src/core/session-cwd.ts	process_env	4	W6: settings plane out of the core (#13297: callerEnv is the one read for source-resolver.ts and facts/f6-incremental.ts, whose rows fell by 5)
 src/core/setup/brain-first.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/setup/brain-first.ts	process_env	10	W6: settings plane out of the core
 src/core/setup/claude-code.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -1201,7 +1204,7 @@ src/core/source-health.ts	module_collection	1	W6: per-engine state, or mark as a
 src/core/source-health.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/source-resolver.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/source-resolver.ts	module_collection	2	W6: per-engine state, or mark as a constant table
-src/core/source-resolver.ts	process_env	4	W6: settings plane out of the core
+src/core/source-resolver.ts	process_env	3	W6: settings plane out of the core
 src/core/sources-load.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/sources-ops.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/spawn.ts	spawn_import	2	W7: process-wide effects move to src/cli
@@ -1347,7 +1350,6 @@ src/core/telemetry/client.ts	fs_import	1	opt-in telemetry is per machine, not pe
 src/core/telemetry/client.ts	process_env	4	opt-in telemetry reads the person's machine settings, GBRAIN_TELEMETRY (force off) and GBRAIN_TELEMETRY_SOURCE, plus the runtime's NODE_ENV and CI to label test and CI traffic; no brain or engine is open; stays
 src/core/telemetry/endpoint.ts	process_env	1	opt-in telemetry's address override and test isolation (GBRAIN_TELEMETRY_URL, GBRAIN_TELEMETRY_KEY, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY, NODE_ENV); no brain or engine is open; stays
 src/core/setup/hook-launcher.ts	process_env	1	#10775 Windows setup: CLAUDE_CODE_GIT_BASH_PATH and ProgramFiles locate the Git Bash that starts the launcher on Windows, where a #!/bin/sh script cannot be a process; stays
-src/core/facts/f6-incremental.ts	process_env	4	W6: settings plane out of the core (GST-4655: opt-in GBRAIN_F6 flag plus per-invocation cap, timeout, and max-sync-slugs env overrides)
 src/core/facts/f6-incremental.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-4655: in-memory tracker scoping post-sync F6 extraction to pages committed by the active performSync call)
 src/core/skills/resolver/host.ts	fs_import	1	GST-5215 @gskills/core host adapter: reads .git HEAD and Claude managed-settings drop-ins for engine-free resolver runtime (consolidates 20+ deleted resolver fs_import rows); stays
 src/core/skills/resolver/host.ts	process_env	1	GST-5215 @gskills/core host adapter: defaults env when resolver callers omit opts.env (replaces deleted build/handle/paths/resolve process_env rows); stays
@@ -1370,3 +1372,5 @@ src/core/gbrain-home-guard.ts	fs_import	1	W7: local GBRAIN_HOME/config.json spli
 src/core/gbrain-home-guard.ts	process_env	1	W6: default env parameter for diagnoseInvalidGbrainHome() (callers and tests pass their own); runs before any engine exists; stays
 src/core/lossy-rewrite.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/pglite-path-guard.ts	fs_import	1	W7: local PGLite database_path directory safety guard runs before PGLiteEngine opens; stays
+src/core/persistence/hosted-run.ts	module_collection	1	W6: per-engine state, or mark as a constant table (#13297: the runs this process hosts for its CLIs, by run id)
+src/core/sync-run-io.ts	process_global	1	W7: process-wide effects move to src/cli (#13297: the CLI's own exit, taken out of commands/sync)

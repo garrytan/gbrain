@@ -86,6 +86,7 @@ import { applyVoyageOutputDimension, embeddingDimMismatchError } from './voyage-
 import { orderEmbeddingRowsByIndex, wrapEmbeddingResponseOrderFetch } from './embedding-response-order.ts';
 import { reportEmbeddingAuthFailure } from './key-warnings.ts';
 import { buildGatewayConfig, foldNativeBaseUrlsFromFilePlane } from './build-gateway-config.ts';
+import { withCallerStop } from '../hosted-command.ts';
 import { invokeAI, sdkInvocationUsage, responseInvocationUsage, hasAIInvocationGuard, isAIInvocationPolicyError } from './invocation-guard.ts';
 import { installAICallLogFromEnv } from './call-log.ts';
 import { cachedQueryEmbedding, clearQueryEmbedCache, queryEmbedCacheKey, queryEmbedGeneration, storeQueryEmbedding } from './query-embed-cache.ts';
@@ -127,8 +128,8 @@ const AI_MULTIMODAL_TIMEOUT_MS = resolveAiTimeoutMs('GBRAIN_AI_MULTIMODAL_TIMEOU
  * shorter caller deadline always takes precedence over the default backstop.
  */
 function withDefaultTimeout(caller: AbortSignal | undefined, timeoutMs: number): AbortSignal {
-  const timeout = AbortSignal.timeout(timeoutMs);
-  return caller ? AbortSignal.any([caller, timeout]) : timeout;
+  const timeout = AbortSignal.timeout(timeoutMs), stop = withCallerStop(caller);
+  return stop ? AbortSignal.any([stop, timeout]) : timeout;
 }
 
 export { DEFAULT_EMBEDDING_MODEL, DEFAULT_EMBEDDING_DIMENSIONS } from './defaults.ts';
@@ -2057,7 +2058,7 @@ async function embedMultimodalUnmetered(
         body: JSON.stringify(body),
         // v0.42.20.0 (codex #4) — per-request multimodal timeout (direct fetch
         // bypasses the SDK abortSignal).
-        signal: AbortSignal.timeout(AI_MULTIMODAL_TIMEOUT_MS),
+        signal: withDefaultTimeout(undefined, AI_MULTIMODAL_TIMEOUT_MS),
       })), responseInvocationUsage);
     } catch (err) {
       if (isAIInvocationPolicyError(err)) throw err;
@@ -2208,7 +2209,7 @@ async function embedMultimodalOpenAICompat(
         },
         body: JSON.stringify(body),
         // v0.42.20.0 (codex #4) — per-request multimodal timeout (direct fetch).
-        signal: AbortSignal.timeout(AI_MULTIMODAL_TIMEOUT_MS),
+        signal: withDefaultTimeout(undefined, AI_MULTIMODAL_TIMEOUT_MS),
       })), responseInvocationUsage);
     } catch (err) {
       if (isAIInvocationPolicyError(err)) throw err;
@@ -4283,6 +4284,7 @@ const DEFAULT_RERANK_TIMEOUT_MS = 5000;
 
 export async function rerank(input: RerankInput): Promise<RerankResult[]> {
   refuseUnscoped();
+  input = { ...input, signal: withCallerStop(input.signal) };
   if (!input.query) {
     throw new RerankError('rerank: query is required', 'unknown');
   }
@@ -4401,10 +4403,8 @@ export async function rerank(input: RerankInput): Promise<RerankResult[]> {
   const timeoutMs = input.timeoutMs ?? DEFAULT_RERANK_TIMEOUT_MS;
   let timedOut = false;
   const t = setTimeout(() => { timedOut = true; ctrl.abort(new Error('rerank timed out')); }, timeoutMs);
-  if (input.signal) {
-    if (input.signal.aborted) ctrl.abort(input.signal.reason);
-    else input.signal.addEventListener('abort', () => ctrl.abort(input.signal!.reason), { once: true });
-  }
+  if (input.signal?.aborted) ctrl.abort(input.signal.reason);
+  else input.signal?.addEventListener('abort', () => ctrl.abort(input.signal!.reason), { once: true });
 
   let _rerankRecorded = false;
   const _rerankRecord = (failed: boolean): void => {

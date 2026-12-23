@@ -26,6 +26,7 @@ import { agentContractLogPath, appendBoundedJsonl, recordAgentContractEvent, typ
 import { VERSION } from '../version.ts';
 import { gbrainPath } from './config.ts';
 import { PREAPPROVE_PAID_MAX_USD_PER_RUN, PREAPPROVE_PERSISTENT_INSTALL, preapprovalCommand, readConsentPreapprovals, type ConsentPreapprovals } from './consent-preapproval.ts';
+import { hostedCommand } from './hosted-command.ts';
 import { isHumanStdout, isInteractive, readLine, type LineRead } from './interaction.ts';
 import { OperationError, opError } from './ops/contract.ts';
 import { SPEND_POSTURE_CONFIG_KEY, normalizeSpendPosture } from './spend-posture.ts';
@@ -218,6 +219,11 @@ function scheduleConfirmedDestructiveOnExit(command: string, effects: readonly E
       version: VERSION,
     },
   };
+  const hosted = hostedCommand();
+  if (hosted) {
+    hosted.onExit(code => { if (code === 0) appendBoundedJsonl(entry.logPath, { ts: new Date().toISOString(), ...entry.event }); });
+    return;
+  }
   if (pendingConfirmedDestructive === null) {
     pendingConfirmedDestructive = [entry];
     process.once('exit', (code) => {

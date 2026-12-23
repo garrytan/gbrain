@@ -12,9 +12,13 @@ import { managedForbiddenFlag, managedSyncFlagRefusal } from '../../core/persist
 export async function implyManagedNoPull(engine: BrainEngine, flags: { noPull: boolean; dryRun: boolean }, sourceId: string | null): Promise<void> {
   if (flags.noPull || flags.dryRun || !await routedManagedMode(engine, sourceId).catch(() => false)) return;
   flags.noPull = true;
-  process.stderr.write(`[sync] managed brain: importing ${sourceId ? `source ${sourceId}'s` : "each source's"} checkout at its local HEAD without git pull (--no-pull is implied); `
-    + `to fast-forward from the remote first, run gbrain sources refresh ${sourceId ?? '<id>'}\n`);
+  process.stderr.write(impliedNoPullNotice(sourceId));
 }
+
+/** Also printed when the process that holds the brain implied it for a sync this CLI handed over (#12386). */
+export const impliedNoPullNotice = (sourceId: string | null): string =>
+  `[sync] managed brain: importing ${sourceId ? `source ${sourceId}'s` : "each source's"} checkout at its local HEAD without git pull (--no-pull is implied); `
+    + `to fast-forward from the remote first, run gbrain sources refresh ${sourceId ?? '<id>'}\n`;
 
 /**
  * #6696 C2: on a managed brain, `--skip-failed` and `--include-gitignored` are refused here, at parse, before the

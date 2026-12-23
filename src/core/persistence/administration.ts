@@ -201,6 +201,7 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
   }
   // Early refusal before any native lock or preview; the checks inside each transaction stay authoritative.
   if (['writer_claim', 'writer_activate', 'writer_transfer_prepare', 'writer_transfer_accept', 'writer_transfer_cancel'].includes(operation)) await assertWriterAdminUnlocked(engine);
+  if (operation === 'writer_command' || operation === 'writer_source_sync') return operation === 'writer_command' ? (await import('./command-run.ts')).runCommandAdministration(engine, params) : (await import('./source-sync-run.ts')).runSourceSyncAdministration(engine, params);
   if (operation === 'writer_sync') return (await import('./sync-administration.ts')).runAuthenticatedSyncSlice(engine, params);
   if (operation === 'writer_refresh') {
     keys(params, ['source_id', 'dry_run', 'resume', 'abandon', 'wait_drain_ms', 'fetch_timeout_ms']);
