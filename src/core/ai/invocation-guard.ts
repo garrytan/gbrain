@@ -77,6 +77,21 @@ export function withAIInvocationPreflight<T>(preflight: (call: AIInvocation) => 
 export function hasAIInvocationGuard(): boolean { return guards.getStore() !== undefined && !hasAIInvocationPreflightOnly(); }
 /** True inside a `keepRetries` preflight with no guard around it: each call must still go through `invokeAI`. */
 export function hasAIInvocationPreflightOnly(): boolean { const guard = guards.getStore(); return guard !== undefined && preflightOnly.has(guard); }
+/** `model` for one `invokeAI` call: under a `keepRetries` preflight, the SDK's second and later attempts run the preflight again. */
+export function preflightRetries<M>(model: M, call: AIInvocation): M {
+  const guard = guards.getStore();
+  if (!guard || !preflightOnly.has(guard) || typeof model !== 'object' || model === null) return model;
+  let attempts = 0;
+  return new Proxy(model, { get(target, key) {
+    const value = Reflect.get(target, key, target);
+    if (typeof value !== 'function') return value;
+    if (key !== 'doEmbed' && key !== 'doGenerate') return value.bind(target);
+    return async (...args: unknown[]) => {
+      if (attempts++) await admit(guard, call);
+      return value.apply(target, args);
+    };
+  } });
+}
 
 /**
  * Who a model call is for: the write request, effect, job or cycle phase that
@@ -165,16 +180,19 @@ export async function invokeAI<T>(call: AIInvocation, run: () => Promise<T>, usa
   }
 }
 
-async function admitAndRun<T>(call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>,
-  rejected?: (error: unknown) => AIInvocationUsage | null): Promise<T> {
-  const guard = guards.getStore();
-  if (!guard) return run();
-  let permit: AIInvocationPermit;
-  try { permit = await guard(call); }
+async function admit(guard: AIInvocationGuard, call: AIInvocation): Promise<AIInvocationPermit> {
+  try { return await guard(call); }
   catch (error) {
     if (typeof error === 'object' && error !== null) refused.add(error);
     throw error;
   }
+}
+
+async function admitAndRun<T>(call: AIInvocation, run: () => Promise<T>, usage: (result: T) => AIInvocationUsage | null | Promise<AIInvocationUsage | null>,
+  rejected?: (error: unknown) => AIInvocationUsage | null): Promise<T> {
+  const guard = guards.getStore();
+  if (!guard) return run();
+  const permit = await admit(guard, call);
   call.onAdmitted?.(permit.reservationIds ?? []);
   let result: T;
   try { result = await run(); }

@@ -84,7 +84,7 @@ import { applyVoyageOutputDimension, embeddingDimMismatchError } from './voyage-
 import { orderEmbeddingRowsByIndex, wrapEmbeddingResponseOrderFetch } from './embedding-response-order.ts';
 import { reportEmbeddingAuthFailure } from './key-warnings.ts';
 import { buildGatewayConfig, foldNativeBaseUrlsFromFilePlane } from './build-gateway-config.ts';
-import { invokeAI, sdkInvocationUsage, responseInvocationUsage, hasAIInvocationGuard, isAIInvocationPolicyError } from './invocation-guard.ts';
+import { invokeAI, sdkInvocationUsage, responseInvocationUsage, hasAIInvocationGuard, isAIInvocationPolicyError, preflightRetries } from './invocation-guard.ts';
 import { installAICallLogFromEnv } from './call-log.ts';
 import { cachedQueryEmbedding, clearQueryEmbedCache, queryEmbedCacheKey, queryEmbedGeneration, storeQueryEmbedding } from './query-embed-cache.ts';
 import { createGuardedGeneration, chatInvocation } from './guarded-generation.ts';
@@ -1780,9 +1780,9 @@ async function embedSubBatch(
     const maxRetries = hasAIInvocationGuard() || capped ? 0 : opts?.maxRetries ?? tracker?.providerRetries;
     let sent = false;
     const embedUsage = (r: unknown) => { const u = sdkInvocationUsage(r); return u && u.inputTokens > 0 ? u : null; };
-    const callTransport = () => invokeAI({ operation: 'gateway.embed', kind: 'embedding', model: servedModel,
-      maxInputTokens: ceiling, maxOutputTokens: 0, estimatedInputTokens: estimate }, () => (sent = true, _embedTransport({
-      model,
+    const call = { operation: 'gateway.embed', kind: 'embedding' as const, model: servedModel, maxInputTokens: ceiling, maxOutputTokens: 0, estimatedInputTokens: estimate };
+    const callTransport = () => invokeAI(call, () => (sent = true, _embedTransport({
+      model: preflightRetries(model, call),
       values: texts,
       providerOptions: providerOpts,
       // v0.42.20.0 — default a per-SUB-BATCH embed timeout (codex #3: bounding

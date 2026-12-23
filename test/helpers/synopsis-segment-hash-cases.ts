@@ -34,7 +34,7 @@ import { __setChatTransportForTests, __setEmbedTransportForTests, type ChatOpts,
 import { withAIInvocationGuard } from '../../src/core/ai/invocation-guard.ts';
 import { embedStalePages } from '../../src/core/embed-stale.ts';
 import { acquirePageEmbeddingLease, pageEmbeddingLeaseId, pageEmbeddingLeaseProbe } from '../../src/core/page-embedding-lease.ts';
-import { installSegmentedVectors, readSegmentedEmbedPage } from '../../src/core/page-body/segmented-embedding.ts';
+import { installSegmentedVectors, readSealedSegmentedEmbedPage, readSegmentedEmbedPage } from '../../src/core/page-body/segmented-embedding.ts';
 import type { AppendBrain } from './append-brain.ts';
 import { needlePage, needlePageBody, sealAtOldChunker } from './rechunk-segmented-cases.ts';
 import { planSynopsisSweep } from '../../src/core/synopsis-sweep.ts';
@@ -548,6 +548,32 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
     expect(calls.length).toBe(nonCode(after).length);
     expect(calls.every(call => call.documentText.startsWith(editedLead))).toBe(true);
   }, 300_000);
+
+  test('a segmented page that takes over the slug after the first read is not sent as the page the job was for', async () => {
+    const { engine } = opts.getBrain(), slug = 'notes/takeover-log', other = 'notes/takeover-other';
+    await roomyCap();
+    for (const s of [slug, other]) await opts.getBrain().seed(s, page(days(2_300_000).body));
+    const pageId = (await pageRow(slug)).id;
+    reset();
+    let taken = false;
+    const swapping = new Proxy(engine, { get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (prop !== 'getPage') return typeof value === 'function' ? value.bind(target) : value;
+      return async (...args: Parameters<BrainEngine['getPage']>) => {
+        const found = await target.getPage(...args);
+        if (!taken) {
+          taken = true;
+          await target.executeRaw(`UPDATE pages SET slug = 'notes/takeover-moved' WHERE slug = $1`, [slug]);
+          await target.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [slug, other]);
+          expect(await readSealedSegmentedEmbedPage(target, { slug, source_id: 'default', body_storage: 'segmented' }, true)).not.toBeNull();
+        }
+        return found;
+      };
+    } });
+    expect(await reembedPageWithContextualRetrieval({ engine: swapping, pageSlug: slug, sourceId: 'default', pageId, globalMode: 'per_chunk_synopsis', generateSynopsis, chunkConcurrency: 4 }))
+      .toEqual({ kind: 'skipped', reason: 'page_missing' });
+    expect({ taken, calls: calls.length, embedded: opts.getBrain().embedded.length }).toEqual({ taken: true, calls: 0, embedded: 0 });
+  }, 120_000);
 
   test('re-chunk: segments settled at the old chunker go unsettled after reindex --segmented --apply; the pass synopsizes every re-chunked row once', async () => {
     const brain = opts.getBrain();

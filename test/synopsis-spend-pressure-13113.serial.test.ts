@@ -54,6 +54,9 @@ beforeAll(() => {
   delete process.env.GBRAIN_CONTEXTUAL_CHUNK_CONCURRENCY;
   delete process.env.GBRAIN_CONTEXTUAL_SYNOPSIS_RPM;
   configureGateway(GATEWAY);
+  fakeTransports();
+});
+function fakeTransports(): void {
   __setEmbedTransportForTests((async ({ values, maxRetries }: { values: string[]; maxRetries?: number }) => {
     embedSizes.push(values.length);
     embedRetries.push(maxRetries);
@@ -67,7 +70,7 @@ beforeAll(() => {
     return { text: 'Synopsis: a note about the example topic.', blocks: [], stopReason: model === FALLBACK ? 'end' : stopReason,
       usage: { input_tokens: 500, output_tokens: 12, cache_read_tokens: 0, cache_creation_tokens: 0 }, model: MODEL, providerId: 'anthropic' } as never;
   });
-});
+}
 
 afterAll(() => {
   __setChatTransportForTests(null);
@@ -246,6 +249,29 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     // Without a cap the check leaves the SDK its own retries.
     expect(embedRetries).toEqual([capped ? 0 : undefined]);
     expect(embedSizes[0]).toBeLessThan(total);
+  }, 60_000);
+
+  for (const lane of ['synopsis', 'embedding'] as const) test(`a page deleted between two attempts of an uncapped ${lane} request is not sent again`, async () => {
+    const slug = `notes/xi-${lane}-example`, send = globalThis.fetch;
+    try {
+      for (const deleted of [false, true]) {
+        await seed(slug, 2);
+        const { uncapped, drop } = await claimed(slug, 5);
+        if (lane === 'synopsis') __setChatTransportForTests(null); else __setEmbedTransportForTests(null);
+        let requests = 0;
+        globalThis.fetch = (async () => {
+          if (++requests === 1 && deleted) await engine.softDeletePage(slug, { sourceId: 'default' });
+          return new Response('{"error":{"message":"overloaded"}}', { status: 503, headers: { 'content-type': 'application/json', 'retry-after-ms': '1' } });
+        }) as unknown as typeof fetch;
+        const outcome = await uncapped().catch(error => error as Error);
+        globalThis.fetch = send;
+        fakeTransports();
+        await drop();
+        await engine.executeRaw('DELETE FROM pages WHERE slug = $1', [slug]);
+        if (deleted) expect({ requests, outcome }).toMatchObject({ requests: 1, outcome: { skip_reason: 'soft_deleted', chunks_embedded: 0 } });
+        else expect(requests).toBeGreaterThan(2);
+      }
+    } finally { globalThis.fetch = send; fakeTransports(); }
   }, 60_000);
 
   for (const when of ['before it runs', 'after its first read', 'after its second read'] as const) test(`a queued job does not send another page that took over its slug ${when}`, async () => {

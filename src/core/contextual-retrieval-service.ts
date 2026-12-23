@@ -383,11 +383,19 @@ function pageSendCheck(args: ReembedPageArgs, page: { id: number; slug: string; 
   };
 }
 
-/** Runs `send` after the check, and checks again before each later request it makes (the next embedding batch, a fallback model). */
+/** Runs `send` after the check, and checks again before each later request it makes (the next embedding batch, a fallback model, a retry). */
 async function sendChecked<T>(sending: SendCheck, send: () => Promise<T>): Promise<T> {
   await sending.check();
-  let first = true;
-  return withAIInvocationPreflight(async () => { if (first) first = false; else await sending.check(); }, send, { keepRetries: true });
+  let first = true, stopped: { error: unknown } | null = null;
+  const again = async () => {
+    if (first) { first = false; return; }
+    try { await sending.check(); } catch (error) { stopped = { error }; throw error; }
+  };
+  // The SDK and the gateway wrap an error thrown between two attempts, so the stop itself is thrown here.
+  const outcome = await withAIInvocationPreflight(again, send, { keepRetries: true }).then(value => ({ value }), (error: unknown) => ({ error }));
+  if (stopped) throw (stopped as { error: unknown }).error;
+  if ('error' in outcome) throw outcome.error;
+  return outcome.value;
 }
 
 async function sendEmbeddings(sending: SendCheck, texts: string[], abortSignal: AbortSignal | undefined): Promise<Float32Array[]> {
@@ -604,6 +612,7 @@ async function reembedSegmentedPage(args: ReembedPageArgs, initial: Page, sendin
   const { engine } = args;
   const page = await readSegmentedEmbedPage(engine, { sourceId: args.sourceId, slug: args.pageSlug });
   if (!page) return { kind: 'skipped', reason: 'page_body_segmented' };
+  if (page.id !== initial.id) return { kind: 'skipped', reason: 'page_missing' };
   const source = await loadSourceRow(engine, page.source_id);
   const resolution = resolveContextualRetrievalMode({
     pageFrontmatter: initial.frontmatter ?? {},
