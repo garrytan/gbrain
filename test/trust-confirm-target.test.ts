@@ -3,7 +3,8 @@
  *
  * 1. Protects: a remote connection gets one answer, the missing-ref answer, for every ref outside its reads, whether it
  *    calls plainly or with dry_run, and with or without memory_confirm. A ref it reads keeps the owner-only refusal
- *    (or the confirmation, with memory_confirm), and the trusted local call keeps its summary.
+ *    (or the confirmation, with memory_confirm), and the trusted local call keeps its summary. A connection whose
+ *    reads are closed, by its operation list or because it speaks for nobody on a shared brain, reads no ref.
  * 2. Fails when: the answer for a ref outside the connection's reads differs from the answer for a ref that names
  *    nothing, or a readable ref answers as a missing one.
  * 3. Existing coverage: test/trust-owner-actions.test.ts pins who may confirm; its refs are all readable or in another source.
@@ -34,10 +35,12 @@ for (const kind of testBackends()) {
     const outside: Record<string, string> = {};
     const readable: Record<string, string> = {};
 
+    let federated: string[] | undefined;
     const run = async (who: string, op: string, params: Record<string, unknown>) => {
       const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
       const auth = await provider.verifyAccessToken(tokens[who]!) as unknown as AuthInfo;
-      const out = await dispatchToolCall(engine, op, params, { remote: true, transport: 'http', auth, sourceId: auth.sourceId ?? 'default', takesHoldersAllowList: ['world'] });
+      const out = await dispatchToolCall(engine, op, params, { remote: true, transport: 'http', auth, sourceId: auth.sourceId ?? 'default', takesHoldersAllowList: ['world'],
+        ...(federated ? { localFederatedSourceIds: federated } : {}) });
       return { isError: out.isError === true, text: out.content.map(c => c.text).join('\n') };
     };
     const call = (who: string, params: Record<string, unknown>) => run(who, 'confirm_memory', params);
@@ -56,6 +59,7 @@ for (const kind of testBackends()) {
       local = { engine, config: { engine: kind, embedding_disabled: true }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'default' } as unknown as OperationContext;
       await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('other-example', 'other-example')");
       for (const id of ['alice-example', 'bob-example']) await addMember(engine, id);
+      await engine.executeRaw("INSERT INTO access_member_sources (member_id, source_id) VALUES ('alice-example', 'other-example')");
       const put = (slug: string, content: string, sourceId = 'default') => operationsByName['put_page']!.handler({ ...local, sourceId }, { slug, content });
       await put(OPEN, page('Alice Example', '', 'Likes tea.'));
       await put('notes/closed-example', page('Closed Example', 'visibility: private\n', 'One line.'));
@@ -98,6 +102,12 @@ for (const kind of testBackends()) {
         tokens[name] = minted.token;
         await engine.executeRaw('UPDATE access_tokens SET member_id = $2 WHERE id = $1::uuid', [minted.id, member]);
       }
+      const writes = await mintLegacyToken(engine, { name: 'bobWrites', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'], allowedOperations: ['remember', 'confirm_memory'] });
+      const floor = await mintLegacyToken(engine, { name: 'bobFloor', scopes: ['read', 'write'], takesHolders: ['world'] });
+      for (const { id } of [writes, floor]) await engine.executeRaw("UPDATE access_tokens SET member_id = 'bob-example' WHERE id = $1::uuid", [id]);
+      tokens.bobWrites = writes.token;
+      tokens.bobFloor = floor.token;
+      tokens.unbound = (await mintLegacyToken(engine, { name: 'unbound', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] })).token;
     }, 240_000);
     afterAll(async () => { await close?.(); });
 
@@ -112,6 +122,23 @@ for (const kind of testBackends()) {
       const [facts] = await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM facts WHERE trust_tier = 'user_confirmed'");
       const [takes] = await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM takes WHERE trust_tier = 'user_confirmed'");
       expect([facts!.n, takes!.n]).toEqual([0, 0]);
+    }, 240_000);
+
+    test('a connection with no reads gets the missing answer for every ref', async () => {
+      for (const who of ['unbound', 'bobWrites']) {
+        // The first answer of a connection also carries its one-time notices.
+        await call(who, { ref: 'f999999' });
+        for (const ref of [...Object.values(readable), outside.privateFact!, outside.closedPage!]) await sameAsMissing(who, ref, {});
+        for (const ref of Object.values(readable)) await sameAsMissing(who, ref, { dry_run: true });
+      }
+    }, 240_000);
+
+    test('a connection without a source list reads its sources minus another member\'s', async () => {
+      federated = ['default', 'other-example'];
+      try {
+        expect((await call('bobFloor', { ref: readable.fact! })).text).toContain('insufficient_scope');
+        for (const ref of [outside.factElsewhere!, outside.takeElsewhere!, outside.pageElsewhere!]) await sameAsMissing('bobFloor', ref, {});
+      } finally { federated = undefined; }
     }, 240_000);
 
     test('a ref the connection reads keeps its answer', async () => {

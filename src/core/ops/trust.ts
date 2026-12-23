@@ -22,17 +22,28 @@ import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pendin
 import { factVisibilitySql } from '../access/member-facts.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
-import { ownerOnlyTakeAllowedSql, privateProvenanceFilterUnderPolicy, privatePagesFilterForCaller, worldOnlyFacts } from '../search/private-visibility.ts';
+import {
+  currentCallerAccess, ownerOnlyTakeAllowedSql, privatePagesFilterForCaller, privateProvenanceFilterUnderPolicy, withCallerAccess, worldOnlyFacts,
+} from '../search/private-visibility.ts';
 import { requireOwnerConfirmation } from '../trust/confirm.ts';
 import { applyOwnerAction, confirmTargetNotFound, previewOwnerAction } from '../trust/owner-actions.ts';
 import { parseTrustRef, type TrustRef } from '../trust/refs.ts';
 import { currentVerifiedLocalWriter } from '../persistence/identity.ts';
+import { resolveAdvisoryReadContext } from '../persistence/page-advisories.ts';
 import { PAGE_MUTATION_PARAMS } from '../persistence/params.ts';
 
 type ConfirmRef = Extract<TrustRef, { kind: 'fact' | 'take' | 'page' }>;
 
-/** Whether this connection reads the target, under the rules `recall`, `takes_list` and `get_page` apply to it. */
+/** The operations that show a connection a target of each kind; one of them must be open to it. */
+const READ_OPS: Record<ConfirmRef['kind'], readonly string[]> = { fact: ['recall', 'search', 'query'], take: ['takes_list', 'takes_search'], page: ['get_page'] };
+
+/** Whether this connection reads the target: its own read context, then the rules `recall`, `takes_list` and `get_page` apply. */
 async function readsConfirmTarget(ctx: OperationContext, ref: ConfirmRef): Promise<boolean> {
+  const read = await resolveAdvisoryReadContext(ctx, currentCallerAccess(), READ_OPS[ref.kind]);
+  return read !== null && withCallerAccess(read.readAccess, () => targetVisible(read.readCtx, ref));
+}
+
+async function targetVisible(ctx: OperationContext, ref: ConfirmRef): Promise<boolean> {
   const scope = sourceScopeOpts(ctx);
   const sources = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId, ...explicitReadAdmission(ctx)] : null);
   const policy = await readPolicyOpts(ctx, sources ? { sourceIds: sources } : {});
