@@ -226,7 +226,8 @@ export async function describePolicy(engine: BrainEngine, scopes: PolicyScope[])
     enforcement: mode,
     ...(enforcement.unverified ? { enforcement_unverified: enforcement.unverified } : {}),
     authority: AUTHORITY[mode],
-    note: served.some(p => p.state !== 'none') ? MODE_NOTES[mode] : mode === 'host' ? MODE_NOTES.host : 'No agent policy is set: follow your harness\'s own approvals, and ask the user before an outside send, publish, delete or money action.',
+    note: served.some(p => p.state !== 'none') || mode === 'host' ? MODE_NOTES[mode]
+      : `No agent policy is set: follow your harness's own approvals${mode === 'enforced' ? ', and enforcement is on, so ask the user before an outside send, publish, delete or money action' : ''}.`,
     scopes: served.map(scopeView),
     rules: served.filter(p => p.authoritative).flatMap(p => p.rules.map(r => ruleRow(p.scope, r))),
     default_decision: served.some(p => p.state !== 'none') ? 'ask' : 'none',

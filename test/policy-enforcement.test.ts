@@ -207,6 +207,18 @@ for (const kind of testBackends()) describe('policy enforcement (' + kind + ', r
     } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
   });
 
+  test('no policy: agent_policy says to ask only with enforcement on, and a reserve retry gives the first answer', async () => {
+    const note = async () => body(await dispatchToolCall(engine, 'agent_policy', {}, REMOTE)).note as string;
+    const params = { verb: 'spend', amount: 3, currency: 'USD', summary: 'Stamps', request_id: randomUUID() };
+    expect(await note()).not.toContain('ask the user');
+    const first = body(await dispatchToolCall(engine, 'policy_reserve', params, REMOTE));
+    expect(first).toMatchObject({ decision: 'none', requires_approval: false });
+    expect(body(await dispatchToolCall(engine, 'policy_reserve', params, REMOTE)))
+      .toMatchObject({ decision: 'none', requires_approval: false, replayed: true, reservation: { action_id: first.reservation.action_id } });
+    await setEnforcement(engine, 'enforced', { probe: owner });
+    try { expect(await note()).toContain('ask the user'); } finally { await setEnforcement(engine, 'advisory', { probe: owner }); }
+  });
+
   test('only the owner sets the mode; an agent and a plain config write leave it advisory, and a forged value fails closed as unverified', async () => {
     expect(code(await caught(() => setEnforcement(engine, 'enforced', { probe: agentProbe })))).toBe('policy_confirm_required');
     await expect(engine.setConfig('policy.enforcement', JSON.stringify({ mode: 'enforced' }))).rejects.toThrow();
