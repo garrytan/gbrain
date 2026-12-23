@@ -103,7 +103,8 @@ export async function verifyPoolsReachSameDatabase(
   try {
     const result = await directPool.begin('read only', async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(${k1}::int4, ${k2}::int4)`; // engine-sql-ok: postgres-only dual-pool route proof
-      const [held] = await tx`SELECT pg_backend_pid() AS pid, current_database()::text AS db`; // engine-sql-ok: postgres-only dual-pool route proof
+      // current_catalog is current_database() without a function a role can be denied, so such a role still gets this check.
+      const [held] = await tx`SELECT pg_backend_pid() AS pid, current_catalog::text AS db`; // engine-sql-ok: postgres-only dual-pool route proof
       if (!held?.pid) return { seen: false, mainDb: null as string | null, directDb: (held?.db as string | null) ?? null };
       const [row] = await runReadPoolBounded(
         readPool`SELECT EXISTS (
@@ -114,8 +115,8 @@ export async function verifyPoolsReachSameDatabase(
             AND l.classid = ${k1}::oid
             AND l.objid = ${k2}::oid
             AND l.objsubid = 2
-            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-        ) AS seen, current_database()::text AS db`, // engine-sql-ok: postgres-only dual-pool route proof
+            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_catalog)
+        ) AS seen, current_catalog::text AS db`, // engine-sql-ok: postgres-only dual-pool route proof
         readTimeoutMs,
       );
       return {
@@ -148,11 +149,10 @@ export async function verifyPoolsReachSameDatabase(
       };
       const [r] = await run(pool`SELECT current_database()::text AS db`); // engine-sql-ok: postgres-only dual-pool fallback
       const [sys] = await run(pool`SELECT (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid`); // engine-sql-ok: postgres-only dual-pool fallback
-      const sysid = ((sys as { sysid?: string | null } | undefined)?.sysid) ?? null;
-      let db = ((r as { db?: string | null } | undefined)?.db) ?? null;
-      // current_catalog is the same name, and no role can be denied it; with a known server it completes the proof.
-      if (!db && sysid) db = ((await run(pool`SELECT current_catalog::text AS db`))[0] as { db?: string | null } | undefined)?.db ?? null; // engine-sql-ok: postgres-only dual-pool fallback
-      return { db, sysid };
+      return {
+        db: ((r as { db?: string | null } | undefined)?.db) ?? null,
+        sysid: ((sys as { sysid?: string | null } | undefined)?.sysid) ?? null,
+      };
     };
     const [m, d] = await Promise.all([readId(readPool, true), readId(directPool, false)]);
     if (m.db && d.db && m.db !== d.db) {
