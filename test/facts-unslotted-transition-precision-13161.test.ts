@@ -474,6 +474,87 @@ const CHANGES: Array<[Saved, string[]]> = [
 ];
 
 /** Known limits: a real change in words that an unrelated sentence shares ("Acme moved to Rippling", "joined Carol in Lisbon"), so both facts stay. */
+/** More of the sentence follows the change (reported on #13161 by @DaCal90). The value ended before that fix, stayed after it, and ends again. */
+const CHANGES_WITH_MORE_WORDS: Array<[Saved, string[]]> = [
+  [BASED, [
+    'Acme Example moved its headquarters to Lisbon in Q2.',
+    'Acme Example moved its headquarters to Lisbon in March.',
+    'Acme Example moved its headquarters to Lisbon last quarter.',
+    'Acme Example relocated to Lisbon last quarter.',
+    'Acme Example moved from Berlin to Lisbon in Q3.',
+    'Acme Example moved its office to Lisbon for the new team.',
+  ]],
+  [LIVES, [
+    'Alice Example relocated to Lisbon for a new role.',
+    'Alice Example moved from Berlin to Lisbon for a new role.',
+    'Alice Example moved her family to Lisbon for a new position.',
+    'Alice Example relocated to Lisbon with her company.',
+  ]],
+  [PLAN, [
+    'Acme Example switched to the Pro plan this morning.',
+    'Acme Example switched to the Pro plan last week.',
+    'Acme Example switched to the Pro plan later that year.',
+    'Acme Example switched to the Pro plan billed annually.',
+    'Acme Example upgraded to Pro this morning.',
+  ]],
+  [STATUS, ['Acme Example entered beta this morning.', 'Acme Example moved to closed won.']],
+  [TEAM, [
+    'Alice Example joined the Platform team working on search.',
+    'Alice Example joined the Platform team focused on billing.',
+    'Alice Example joined the Platform team last month working on search.',
+  ]],
+  [WORKS, [
+    'Alice Example joined Globex as a financial advisor.',
+    'Alice Example joined Globex as a member of the sales team.',
+  ]],
+  [ROLE, ['Alice Example became manager for the night shift.']],
+  [BOSS, ['Alice Example now reports to the office manager.', 'Alice Example now reports to the site lead.']],
+];
+/** The same words around something that is no change. */
+const UNRELATED_WITH_MORE_WORDS: Array<[Saved, string[]]> = [
+  [BASED, [
+    'Acme Example moved its headquarters to Slack last quarter.',
+    'Acme Example moved from Berlin to Google Workspace in Q2.',
+    'Acme Example relocated to Lisbon for the quarter.',
+  ]],
+  [LIVES, [
+    'Alice Example moved to Lisbon for a new role.',
+    'Alice Example relocated to Building 4 with her team.',
+    'Alice Example relocated to the Platform team.',
+    'Alice Example relocated to Lisbon for a three month project.',
+    'Alice Example moved from Sales to Platform team.',
+    'Alice Example moved from Berlin to Marketing for a new role.',
+    'Alice Example moved from Acme to Globex for a new role.',
+    'Alice Example moved from Berlin to Lisbon for the night.',
+  ]],
+  [PLAN, [
+    'Acme Example switched to free shipping this morning.',
+    'Acme Example switched to free shipping later that year.',
+    'Acme Example switched to the marathon training plan this morning.',
+  ]],
+  [STATUS, ['Acme Example moved to closed doors this morning.', 'Acme Example moved to closed captions.']],
+  [TEAM, [
+    'Alice Example joined the Platform team working lunch.',
+    'Alice Example joined the Platform team working at the beach.',
+    'Alice Example joined the Platform team leading a hike.',
+    'Alice Example joined the Platform team meeting this morning.',
+    'Alice Example joined the Platform team at dinner later that evening.',
+    'Alice Example joined the soccer team working on drills.',
+  ]],
+  [WORKS, [
+    'Alice Example joined Globex as an advisor.',
+    'Alice Example joined Globex as a technical advisor.',
+    'Alice Example joined Globex as a member.',
+    'Alice Example joined Globex as a member of the advisory board.',
+    'Alice Example joined Carol for dinner that night.',
+  ]],
+  [ROLE, ['Alice Example became manager for the night.']],
+  [BOSS, [
+    'Alice Example now reports to the office at nine.',
+    'Alice Example now reports to the office before the director arrives.',
+    'Alice Example now reports to the office, not the manager.',
+  ]],
+];
 const CHANGES_KEPT: Array<[Saved, string[]]> = [
   [BASED, [
     'Acme Example moved to Lisbon.',
@@ -578,10 +659,10 @@ const endOf = (saved: Saved, later: string): string | undefined => deriveSlotEnd
 ).get(1)?.toISOString().slice(0, 10);
 
 describe('#13161 deriveSlotEnds: a later sentence without a slot', () => {
-  for (const [saved, sentences] of UNRELATED) for (const later of sentences) {
+  for (const [saved, sentences] of [...UNRELATED, ...UNRELATED_WITH_MORE_WORDS]) for (const later of sentences) {
     test('about something else leaves ' + saved.dimension + ' open: ' + later, () => { expect(endOf(saved, later)).toBeUndefined(); });
   }
-  for (const [saved, sentences] of CHANGES) for (const later of sentences) {
+  for (const [saved, sentences] of [...CHANGES, ...CHANGES_WITH_MORE_WORDS]) for (const later of sentences) {
     test('that states the change ends ' + saved.dimension + ': ' + later, () => { expect(endOf(saved, later)).toBe('2026-03-10'); });
   }
   for (const [saved, sentences] of CHANGES_KEPT) for (const later of sentences) {

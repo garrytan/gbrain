@@ -417,8 +417,21 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
  * provenance or trust narrowed after the pool read is not returned. Throws on a database error.
  */
 export async function readPooledFacts<T>(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters | undefined, ids: readonly number[]): Promise<T[]> {
+  return readPoolRows<T>(engine, scope, filters, n => `f.id = ANY($${n + 1}::bigint[])`, [[...ids]]);
+}
+
+/** Whole fact rows in the pool that also match `rest`, whose own params follow the pool's `n`. */
+function readPoolRows<T>(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters | undefined, rest: (n: number) => string, restParams: unknown[]): Promise<T[]> {
   const { where, params } = poolPredicate(scope, filters);
-  return engine.executeRaw<T>(`SELECT f.* FROM facts f WHERE ${where} AND f.id = ANY($${params.length + 1}::bigint[])`, [...params, [...ids]]);
+  return engine.executeRaw<T>(`SELECT f.* FROM facts f WHERE ${where} AND ${rest(params.length)}`, [...params, ...restParams]);
+}
+
+/** Whole rows of `entities`' facts newer than `after`, newest first, under exactly the pool's read policy and filters (#13260, facts/newer-value.ts). */
+export function readNewerEntityFacts<T>(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters | undefined,
+  entities: ReadonlyArray<{ source_id: string; entity_slug: string }>, after: Date, limit: number): Promise<T[]> {
+  return readPoolRows<T>(engine, scope, { ...filters, entities: entities.map(e => ({ sourceId: e.source_id, slug: e.entity_slug })) },
+    n => `f.entity_slug = ANY($${n + 1}::text[]) AND COALESCE(f.valid_from, f.created_at) > $${n + 2}::text::timestamptz
+     ORDER BY COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT $${n + 3}`, [[...new Set(entities.map(e => e.entity_slug))], after.toISOString(), limit]);
 }
 
 /**

@@ -863,6 +863,7 @@ export interface FactRowSqlShape {
   attributed_to?: FactAttribution | null;
   trust_tier?: string | null;
   write_origin?: unknown;
+  dimension?: string | null;
   claim_metric?: string | null;
   claim_value?: number | string | null;
   claim_unit?: string | null;
