@@ -6,10 +6,10 @@
  * Protects: a queued `sync` job ends the worker's idle wait. On a detected direct session the worker LISTENs on the
  * `minion_jobs` channel; behind a transaction pooler (PgBouncer, prepare=false) it never LISTENs and polls the sync
  * queue every second instead; PGLite has no resident worker and gets no wake. A wake that lands while the loop is
- * claiming makes the next idle wait a no-op instead of being lost.
+ * claiming makes the next idle wait a no-op instead of being lost, and a stop that lands there ends the worker.
  * Fails when: the job waits out the idle poll (the test sets it to 10 minutes, so it never completes), LISTEN is used
- * behind a transaction pooler, or a wake during a claim is dropped. Asserts on the worker's recorded idle waits, never
- * on elapsed time. PGLite always, Postgres when DATABASE_URL is set (the E2E backend matrix also runs it through
+ * behind a transaction pooler, or a wake or a stop during a claim is dropped. Asserts on the worker's recorded
+ * idle waits, never on elapsed time. PGLite always, Postgres when DATABASE_URL is set (the E2E backend matrix also runs it through
  * PgBouncer: GBRAIN_TEST_BACKEND=pgbouncer).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -86,6 +86,25 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         expect(worker.idleWaiter.history.slice(before - 1).map(w => [w.ended, w.reason ?? null])).toEqual([['wake', 'first'], ['skipped', null], ['waiting', null]]);
       });
     }, 120_000);
+
+    for (const how of ['stop', 'requestShutdown'] as const) {
+      test(how + '() that lands while the loop is claiming ends the worker instead of waiting out the idle poll', async () => {
+        await withIdleWorker(engine, async ({ worker }) => {
+          // The next claim finds nothing, and the stop arrives while it runs (after its SELECT, before the wait).
+          const inner = worker as unknown as { running: boolean; queue: { claim: (...args: unknown[]) => Promise<unknown> } };
+          const claim = inner.queue.claim.bind(inner.queue);
+          const claimed: unknown[] = [];
+          inner.queue.claim = async (...args: unknown[]) => { const found = await claim(...args); claimed.push(found); worker[how](); return found; };
+          worker.idleWaiter.wake('first');
+          await until('the stop during a claim', () => claimed.length > 0);
+          await engine.executeRaw('SELECT 1');
+          expect(claimed).toEqual([null]);
+          expect(inner.running).toBe(false);
+          expect(worker.idleWaiter.idle).toBe(false);
+          expect(worker.idleWaiter.history.at(-1)).toEqual({ ms: IDLE_POLL_MS, ended: 'wake', reason: 'first' });
+        });
+      }, 120_000);
+    }
 
     if (backend !== 'pglite') {
       test('behind a transaction pooler the wake never LISTENs; on a direct session it LISTENs (detection from the connection, not the arm)', async () => {

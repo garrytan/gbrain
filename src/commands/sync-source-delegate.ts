@@ -17,6 +17,7 @@ import { requestPersistenceCapabilities, ownerAdministers, PersistenceIpcTranspo
 import { maybeDelegateLocalAdministration, OWNER_STARTUP_WAIT_MS } from '../core/persistence/local-client.ts';
 import { engineLabel, type ResidentOwner } from '../core/persistence/resident-owner.ts';
 import type { SourceSyncFailure, SourceSyncPoll } from '../core/persistence/source-sync-run.ts';
+import { refusedAttempt } from '../core/persistence/write-wait.ts';
 import { registerCleanup } from '../core/process-cleanup.ts';
 import { CALLER_ENV, hookSessionCwd } from '../core/session-cwd.ts';
 import { SyncLockBusyError } from '../core/sync-lock.ts';
@@ -76,6 +77,8 @@ async function follow(args: string[], owner: ResidentOwner, send: (params: Recor
         if (interrupted && !stopped) { await send({ action: 'stop' }); stopped = true; }
         poll = await send({ action: 'poll', after }) as unknown as SourceSyncPoll;
       } catch (error) {
+        // The owner had no room for the call for as long as it could wait, and the run goes on there.
+        if (refusedAttempt(error)) continue;
         // A long statement can hold the owner's event loop past one call; the same call is safe to repeat while it lives.
         const now = error instanceof PersistenceIpcTransportError ? await owner.inspect() : null;
         if (now?.held && now.pid === owner.holder.pid) { await new Promise(done => setTimeout(done, 250)); continue; }
