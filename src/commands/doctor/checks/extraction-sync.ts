@@ -249,18 +249,17 @@ export async function checkContentHashDuplicates(engine: BrainEngine): Promise<C
     const samples = pairs.slice(0, 5);
     const parts: string[] = [];
     if (pairs.length > 0) {
-      const several = new Set(pairs.map(p => p.source)).size > 1;
       parts.push(
         `${atLeast}${pairs.length} content-hash duplicate pair(s) detected (same content, differing slug forms: ` +
         `an import run from the wrong root, which drops the path prefix, or a page copied into a folder). ` +
-        `Sample: ${samples.map(p => several ? `${p.label} (source ${p.source})` : p.label).join('; ')}. ` +
+        `Sample: ${samples.map(p => `${p.label} (source ${p.source})`).join('; ')}. ` +
         `Do not delete either page because of this check: 72 hours after a delete, its links, timeline, facts and history are gone for good, even though the other page has the same text. ` +
-        `Compare what each page holds (gbrain backlinks <slug>, gbrain timeline <slug>) and ask the user which one to keep.`,
+        `Compare what each page holds (gbrain backlinks <slug> --source-id <source>, gbrain timeline <slug> --source-id <source>) and ask the user which one to keep.`,
       );
     }
     if (otherGroupCount > 0) {
       parts.push(
-        `${atLeast}${otherGroupCount} duplicate-content group(s) with distinct slugs (no bare/nested wrong-root shape). ` +
+        `${atLeast}${otherGroupCount} duplicate-content group(s) with distinct slugs. ` +
         `Sample: ${otherSamples.join('; ')}. Review which slug is canonical and consolidate manually — ` +
         `no automatic delete hint (either copy may be the one links point at).`,
       );

@@ -122,9 +122,13 @@ export function deletedPageProjectionHiddenSql(table: Exclude<EligibilityTable, 
   return table === 'timeline_entries' ? `(${ownPage} AND ${deletedEventHiddenSql(alias)})` : ownPage;
 }
 
-/** A timeline row whose event page (`event_page_id`) is soft-deleted is hidden, as the Life Chronicle reads hide it. A scalar read, so every plan probes `pages` by id. */
+/**
+ * A timeline row whose event page (`event_page_id`) is soft-deleted is hidden, as the Life Chronicle reads hide it. So
+ * is one whose event page row-level security hides, because the reader can't see whether it was deleted. A scalar read,
+ * so every plan probes `pages` by id.
+ */
 export function deletedEventHiddenSql(alias: string): string {
-  return `(SELECT elig_de.deleted_at FROM pages elig_de WHERE elig_de.id = ${alias}.event_page_id) IS NULL`;
+  return `(${alias}.event_page_id IS NULL OR (SELECT elig_de.deleted_at IS NULL FROM pages elig_de WHERE elig_de.id = ${alias}.event_page_id) IS TRUE)`;
 }
 
 /**

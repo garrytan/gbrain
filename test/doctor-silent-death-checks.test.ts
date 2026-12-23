@@ -97,12 +97,12 @@ describe('content_hash_duplicates (#2250)', () => {
     expect((c.details as any).pair_count).toBe(1);
   });
 
-  test('pairs across sources name each source; pairs in one source do not', async () => {
+  test('every pair names its source, in one source and across several', async () => {
     await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('acme-wiki', 'acme-wiki') ON CONFLICT DO NOTHING`);
     await addPage('people/alice-example', { hash: 'same', sourceId: 'acme-wiki' });
     await addPage('alice-example', { hash: 'same', sourceId: 'acme-wiki' });
     const one = await checkContentHashDuplicates(engine);
-    expect(one.message).toContain('Sample: alice-example <-> people/alice-example.');
+    expect(one.message).toContain('alice-example <-> people/alice-example (source acme-wiki)');
     await addPage('people/bob-example', { hash: 'other' });
     await addPage('bob-example', { hash: 'other' });
     const two = await checkContentHashDuplicates(engine);
@@ -116,11 +116,12 @@ describe('content_hash_duplicates (#2250)', () => {
     await addPage('people/alice-example', { hash: 'same' });
     await addPage('alice-example', { hash: 'same' });
     const c = await checkContentHashDuplicates(engine);
-    const verbs = [...String(c.message).matchAll(/gbrain ([a-z-]+) <slug>/g)].map(m => m[1]!);
+    const verbs = [...String(c.message).matchAll(/gbrain ([a-z-]+) <slug> --source-id <source>/g)].map(m => m[1]!);
     expect(verbs).toEqual(['backlinks', 'timeline']);
     for (const verb of verbs) {
       const op = operations.find(o => (o.cliHints?.name ?? o.name) === verb);
       expect(op?.scope).toBe('read');
+      expect(Object.keys(op!.params)).toEqual(expect.arrayContaining(['slug', 'source_id']));
     }
   });
 
