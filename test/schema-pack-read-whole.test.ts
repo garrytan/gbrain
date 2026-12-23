@@ -121,6 +121,13 @@ describe('what cannot be placed is refused with its line', () => {
     expect(() => loadPackFromString(`${HEAD}page_types:\n  - name: bed\n    primitive: entity\n    aliases: &names [plot]\n  - name: tool\n    primitive: entity\n    aliases: *names\n`, 'pack.yaml')).toThrow('anchor');
   });
 
+  test('a value repeated through an anchor until it is far longer than the file is refused', () => {
+    const long = `${HEAD}takes_kinds:\n  - &t ${'x'.repeat(5_000)}\n${'  - *t\n'.repeat(40)}${TYPES}`;
+    expect(() => loadPackFromString(long, 'pack.yaml')).toThrow('line 7: a value is repeated through an anchor');
+    const nested = Array.from({ length: 30 }, (_, i) => `  - &a${i + 1} [*a${i}, *a${i}]\n`).join('');
+    expect(() => loadPackFromString(`${HEAD}takes_kinds:\n  - &a0 [fact, take]\n${nested}${TYPES}`, 'pack.yaml')).toThrow('line 7: a value is repeated through an anchor');
+  });
+
   test('a key given twice in pack.json, however it is escaped, and not a key in another object', () => {
     const json = (more: string) => `{"api_version": "gbrain-schema-pack-v1", "name": "garden", "version": "0.0.1", "extends": null,\n"page_types": [{"name": "bed", "primitive": "entity"}, {"name": "tool", "primitive": "entity"}]${more}}`;
     expect(loadPackFromString(json(',\n"description": "\\"name\\": {"'), 'pack.json').page_types.length).toBe(2);

@@ -60,7 +60,8 @@ import type {
   SchemaPackManifest,
 } from './manifest-v1.ts';
 import { PACK_PRIMITIVES } from './manifest-v1.ts';
-import { CORE_SCHEMA, load } from 'js-yaml';
+import { CORE_SCHEMA } from 'js-yaml';
+import { loadBoundedYaml } from '../data-frontmatter.ts';
 import { assertPackFits, loadPackFromFile, parseYamlMini, SchemaPackLoaderError } from './loader.ts';
 import { invalidatePackCache } from './registry.ts';
 import { invalidateQueryCache } from './query-cache-invalidator.ts';
@@ -214,7 +215,7 @@ function emitYamlScalar(s: string): string {
   // booleans, null, `- item`, special characters, outer blanks, nothing.
   let plain = false;
   // silent-read-ok: text YAML cannot read bare is written in quotes
-  try { plain = !/[:#&*!|>'"%@`{}\[\],\n]/.test(s) && load(s, { schema: CORE_SCHEMA }) === s; } catch { /* quoted below */ }
+  try { plain = !/[:#&*!|>'"%@`{}\[\],\n]/.test(s) && loadBoundedYaml(s, { schema: CORE_SCHEMA }) === s; } catch { /* quoted below */ }
   return plain ? s : JSON.stringify(s).replace(/[\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 

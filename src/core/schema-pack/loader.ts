@@ -11,7 +11,8 @@
 
 import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { extname } from 'node:path';
-import { CORE_SCHEMA, YAMLException, loadAll } from 'js-yaml';
+import { CORE_SCHEMA, YAMLException } from 'js-yaml';
+import { loadBoundedYamlDocuments, YamlAliasBoundError } from '../data-frontmatter.ts';
 import { parseSchemaPackManifest, type SchemaPackManifest } from './manifest-v1.ts';
 
 export type SchemaPackLoaderErrorCode = 'PARSE_ERROR' | 'FILE_NOT_FOUND' | 'UNSUPPORTED_EXTENSION' | 'PACK_TOO_LARGE';
@@ -201,9 +202,9 @@ function loadOneDocument(content: string): unknown {
     bracket.lastIndex = start;
     return bracket.test(input) ? [bracket.lastIndex - 1] : [];
   });
-  const values: unknown[] = [];
+  let values: unknown[];
   try {
-    loadAll(content, value => { values.push(value); }, {
+    values = loadBoundedYamlDocuments(content, {
       schema: CORE_SCHEMA,
       listener(event, state) {
         if (event === 'open') {
@@ -252,6 +253,7 @@ function loadOneDocument(content: string): unknown {
 }
 
 function whereAndWhy(e: unknown): string {
+  if (e instanceof YamlAliasBoundError) return `line ${e.mark.line + 1}: a value is repeated through an anchor (\`&name\`, \`*name\`) too many times; write it out at each place`;
   if (!(e instanceof YAMLException)) return (e as Error).message;
   const reason = e.reason === DUPLICATE_KEY ? KEY_TWICE
     : e.reason === 'unknown escape sequence' ? 'a double-quoted value has a backslash escape YAML does not know; use single quotes for literal text'
