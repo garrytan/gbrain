@@ -8,7 +8,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { performSync } from '../src/commands/sync.ts';
@@ -25,10 +25,12 @@ const realGit = Bun.which('git')!;
 let engine: PGLiteEngine;
 let work: string;
 let clone: string;
+let seed: string;
+let bare: string;
 
 const env = () => ({
   GBRAIN_HOME: join(work, 'home'), PATH: `${join(work, 'bin')}:${process.env.PATH ?? ''}`,
-  GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(work, 'gitconfig'),
+  GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(work, 'gitconfig'), GBRAIN_GIT_ALLOW_FILE_TRANSPORT: '1',
 });
 const git = (cwd: string, ...args: string[]) => execFileSync(realGit, ['-C', cwd, ...args], {
   encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
@@ -40,8 +42,8 @@ function commit(cwd: string, name: string, body: string): string {
   return git(cwd, 'rev-parse', 'HEAD');
 }
 const rewriteGithubTo = (base: string) => writeFileSync(join(work, 'gitconfig'), `[url "${base}"]\n\tinsteadOf = https://github.com/\n`);
-const sync = () => withEnv(env(), () => performSync(engine, { sourceId: 'notes', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 } as never));
-const refusal = async () => sync().then(() => { throw new Error('sync was not refused'); }, (e: Error) => e.message);
+const sync = (opts: Record<string, unknown> = {}) => withEnv(env(), () => performSync(engine, { sourceId: 'notes', noPull: true, noEmbed: true, noExtract: true, concurrency: 1, ...opts } as never));
+const refusal = async (opts: Record<string, unknown> = {}) => sync(opts).then(() => { throw new Error('sync was not refused'); }, (e: Error) => e.message);
 const slugs = async () => (await engine.executeRaw<{ slug: string }>(
   "SELECT slug FROM pages WHERE source_id='notes' AND deleted_at IS NULL ORDER BY slug")).map(row => row.slug);
 
@@ -69,7 +71,8 @@ beforeEach(async () => {
   await resetPgliteState(engine);
   if (work) rmSync(work, { recursive: true, force: true });
   work = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-origin-kept-')));
-  const [seed, bare, bin] = ['seed', 'remote.git', 'bin'].map(name => join(work, name));
+  const bin = join(work, 'bin');
+  [seed, bare] = [join(work, 'seed'), join(work, 'remote.git')];
   for (const dir of [seed, bin, join(work, 'home')]) mkdirSync(dir);
   writeFileSync(join(work, 'gitconfig'), '');
   git(seed, 'init', '-q', '-b', 'main');
@@ -77,7 +80,9 @@ beforeEach(async () => {
   git(work, 'clone', '-q', '--bare', seed, bare);
   writeFileSync(join(bin, 'git'), `#!/bin/sh
 for arg in "$@"; do
+  if [ "$arg" = fetch ]; then exec '${realGit}' -c protocol.file.allow=always -c 'url.${bare}.insteadOf=${REMOTE}' "$@"; fi
   if [ "$arg" = clone ]; then
+    [ ! -x '${work}/during-clone' ] || '${work}/during-clone'
     for dest in "$@"; do :; done
     '${realGit}' clone -q '${bare}' "$dest" && exec '${realGit}' -C "$dest" remote set-url origin '${REMOTE}'
     exit 1
@@ -108,17 +113,35 @@ describe('a Git rule that rewrites addresses', () => {
     expect(await refusal()).toContain('remote set-url origin');
   });
 
+  for (const [what, base] of [
+    ['another repository', 'ssh://git@github.com/mirror/'], ['plain http', 'http://github.com/'], ['an internal address', 'https://127.0.0.1/'],
+  ]) {
+    test(`a rule that leads to ${what} is refused, and the message names the rule`, async () => {
+      rewriteGithubTo(base);
+      const message = await refusal();
+      expect(message).toContain('insteadOf rule');
+      expect(message).not.toMatch(/sources remove|remote (set-url|add)/);
+    });
+  }
+
+  for (const base of ['git@github.com:', 'git@github-work:', 'ssh://git@ssh.github.com:443/']) {
+    test(`a rule that leads to ${base} is accepted`, async () => {
+      rewriteGithubTo(base);
+      expect(await withEnv(env(), async () => validateRepoState(clone, REMOTE))).toBe('healthy');
+    });
+  }
+
   test('a source registered under the address a rule rewrites to stays good', async () => {
     rewriteGithubTo('https://github.example/');
     expect(await withEnv(env(), async () => validateRepoState(clone, 'https://github.example/example/notes'))).toBe('healthy');
   });
 });
 
-/** Runs the one command in a refusal that repairs the clone, exactly as printed. */
-function runPrinted(message: string, start: string): void {
-  const line = message.split('\n').map(text => text.trim()).find(text => text.startsWith('git -C ') && text.includes(start));
-  if (!line) throw new Error(`no "${start}" command in: ${message}`);
-  execFileSync('/bin/sh', ['-c', line], { stdio: 'ignore' });
+/** Runs the commands a refusal prints on lines of their own, exactly as printed. */
+async function runPrinted(message: string): Promise<void> {
+  const lines = message.split('\n').filter(text => text.startsWith('  git -C '));
+  expect(lines.length).toBeGreaterThan(0);
+  await withEnv(env(), async () => { execFileSync('/bin/sh', ['-ec', lines.join('\n')], { stdio: 'ignore', env: process.env }); });
 }
 
 const broken: [string, string, () => void][] = [
@@ -139,9 +162,12 @@ for (const [what, repair, breakIt] of broken) {
       breakIt();
       const message = await refusal();
       expect(message).not.toMatch(/rebase-clone|sources remove|--confirm-destructive/);
-      runPrinted(message, repair);
-      expect((await sync()).status).toBe('first_sync');
-      expect(await slugs()).toEqual(['garden']);
+      expect(message).toContain(repair);
+      await runPrinted(message);
+      commit(seed, 'orchard.md', 'Prune the apple trees in March.');
+      git(seed, 'push', '-q', bare, 'main');
+      expect((await sync({ noPull: false })).status).toBe('first_sync');
+      expect(await slugs()).toEqual(['garden', 'orchard']);
     });
 
     test('archive and restore keep the clone with its unpushed commit, edit and stash', async () => {
@@ -177,6 +203,52 @@ for (const enclosed of [false, true]) {
     expect(existsSync(join(clone, 'draft.md'))).toBe(true);
   });
 }
+
+describe('a folder that is replaced', () => {
+  const kept = () => readdirSync(dirname(clone)).filter(name => name.startsWith(`${basename(clone)}.old-`)).map(name => join(dirname(clone), name));
+
+  test('files left in a folder without .git are kept beside the new clone', async () => {
+    rmSync(join(clone, '.git'), { recursive: true });
+    writeFileSync(join(clone, 'garden.md'), 'edited here only');
+    expect(await withEnv(env(), () => recloneIfMissing(engine, 'notes'))).toBe(true);
+    expect(git(clone, 'status', '--porcelain')).toBe('');
+    expect(kept().map(dir => readFileSync(join(dir, 'garden.md'), 'utf8'))).toEqual(['edited here only']);
+  });
+
+  test('an empty folder leaves nothing behind', async () => {
+    rmSync(clone, { recursive: true });
+    mkdirSync(clone);
+    expect(await withEnv(env(), () => recloneIfMissing(engine, 'notes'))).toBe(true);
+    expect(kept()).toEqual([]);
+  });
+
+  test('a clone whose .git is behind an offline link is not replaced', async () => {
+    renameSync(join(clone, '.git'), join(work, 'volume'));
+    symlinkSync(join(work, 'volume'), join(clone, '.git'));
+    expect(await withEnv(env(), async () => validateRepoState(clone, REMOTE))).toBe('healthy');
+    renameSync(join(work, 'volume'), join(work, 'offline'));
+    writeFileSync(join(clone, 'draft.md'), 'not committed');
+    await expect(withEnv(env(), () => recloneIfMissing(engine, 'notes'))).rejects.toMatchObject({ code: 'clone_kept' });
+    expect(readFileSync(join(clone, 'draft.md'), 'utf8')).toBe('not committed');
+  });
+
+  test('a clone put back while a new one downloads stays', async () => {
+    const unpushed = commit(clone, 'harvest.md', 'Pick the beans in August.');
+    renameSync(clone, join(work, 'backup'));
+    writeFileSync(join(work, 'during-clone'), `#!/bin/sh\nmv '${join(work, 'backup')}' '${clone}'\n`);
+    chmodSync(join(work, 'during-clone'), 0o755);
+    expect(await withEnv(env(), () => recloneIfMissing(engine, 'notes'))).toBe(false);
+    expect(git(clone, 'rev-parse', 'HEAD')).toBe(unpushed);
+    expect(readdirSync(dirname(clone)).filter(name => name.includes(basename(clone)))).toEqual([basename(clone)]);
+  });
+
+  test('sync --dry-run replaces nothing', async () => {
+    rmSync(clone, { recursive: true });
+    writeFileSync(clone, 'a file in its place');
+    expect(await refusal({ dryRun: true })).toContain('nothing to preview');
+    expect(readFileSync(clone, 'utf8')).toBe('a file in its place');
+  });
+});
 
 test('a clone folder that is gone is cloned again by sync and by restore', async () => {
   rmSync(clone, { recursive: true, force: true });

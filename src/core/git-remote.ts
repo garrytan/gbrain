@@ -333,7 +333,16 @@ export function validateRepoState(
     return 'not-a-dir';
   }
   if (!stat.isDirectory()) return 'not-a-dir';
-  if (!existsSync(join(repoPath, '.git'))) return 'no-git';
+  try {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- the second segment is the fixed name '.git'; this only stats it.
+    lstatSync(join(repoPath, '.git'));
+  } catch (e: any) {
+    // Only a `.git` that isn't there is `no-git`: one behind an offline link or no permission still belongs to a clone.
+    return e?.code === 'ENOENT' ? 'no-git' : 'corrupted';
+  }
+
+  // With an unreadable `.git`, Git would answer for a repository around the clone.
+  if (expectedRemoteUrl !== undefined && !isRepoTopLevel(repoPath)) return 'corrupted';
 
   let remoteUrl: string;
   try {
@@ -365,14 +374,15 @@ export function validateRepoState(
     return 'corrupted';
   }
 
-  if (expectedRemoteUrl !== undefined && remoteUrl !== expectedRemoteUrl && recordedOriginUrl(repoPath) !== expectedRemoteUrl) {
+  if (expectedRemoteUrl !== undefined && remoteUrl !== expectedRemoteUrl
+    && !(recordedOriginUrl(repoPath) === expectedRemoteUrl && isRewriteOfSameRepo(remoteUrl, expectedRemoteUrl))) {
     return 'url-drift';
   }
   return 'healthy';
 }
 
 /** `origin` as the clone records it: `git remote get-url` answers with the user's `url.<base>.insteadOf` rules applied (#13585). */
-function recordedOriginUrl(repoPath: string): string | null {
+export function recordedOriginUrl(repoPath: string): string | null {
   try {
     return execFileSync('git', ['-C', repoPath, 'config', '--get-all', 'remote.origin.url'], {
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -392,6 +402,30 @@ export function isRepoTopLevel(path: string): boolean {
       timeout: 10_000,
       env: gitChildEnv({ ...GIT_ENV }),
     }).toString().trim() === '';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the address an `insteadOf` rule produced still names the repository of `original`: the same path over SSH, or over
+ * an https address `parseRemoteUrl` accepts once the account is taken out. A rule that leads to another repository, to plain
+ * http or to an internal https host doesn't count.
+ */
+function isRewriteOfSameRepo(rewritten: string, original: string): boolean {
+  const repoPath = (path: string) => path.replace(/^\/+|\/+$/g, '').replace(/\.git$/, '');
+  const wanted = repoPath(new URL(original).pathname);
+  const scp = rewritten.includes('://') ? null : /^(?:[^@/:\s]+@)?[^@/:\s]+:(.+)$/.exec(rewritten);
+  if (scp) return repoPath(scp[1]!) === wanted;
+  try {
+    const url = new URL(rewritten);
+    if (url.protocol === 'https:') {
+      url.username = url.password = '';
+      parseRemoteUrl(url.href);
+    } else if (url.protocol !== 'ssh:') {
+      return false;
+    }
+    return repoPath(url.pathname) === wanted;
   } catch {
     return false;
   }

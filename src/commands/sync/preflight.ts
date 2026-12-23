@@ -532,6 +532,9 @@ async function validateSourceRepoState(engine: BrainEngine, opts: SyncOpts, repo
           if (!isOwnedClone(ownSrc)) {
             throw new Error(unownedHint(ownSrc, state));
           }
+          if (opts.dryRun) {
+            throw new Error(`Source "${opts.sourceId}" has no usable clone at ${repoPath} (state: ${state}), so there is nothing to preview. A sync without --dry-run clones it again.`);
+          }
           serr(
             `[gbrain] auto-recovery: re-cloning "${opts.sourceId}" (clone state: ${state}).`,
           );

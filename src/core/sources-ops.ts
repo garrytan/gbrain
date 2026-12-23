@@ -38,7 +38,7 @@ import { managedPersistenceEnabled } from './persistence/ownership.ts';
  * out of the confine.
  */
 
-import { existsSync, mkdirSync, renameSync, rmSync, lstatSync, realpathSync } from 'fs';
+import { existsSync, mkdirSync, renameSync, rmdirSync, rmSync, lstatSync, realpathSync } from 'fs';
 import { join, dirname, basename, isAbsolute, resolve as resolvePath } from 'path';
 import { canonicalizePathWithAncestors, isHostAbsolutePath, isPathContained, msysToNativePath } from './path-confine.ts';
 import { mkdirPrivate } from './atomic-write.ts';
@@ -47,7 +47,9 @@ import type { BrainEngine } from './engine.ts';
 import {
   parseRemoteUrl,
   cloneRepo,
+  detectDefaultBranch,
   isRepoTopLevel,
+  recordedOriginUrl,
   validateRepoState,
   inGitCheckout,
   hasTrackedContent,
@@ -398,7 +400,7 @@ export function unownedHint(
   );
 }
 
-/** Clone states with nothing of the user's repository left in place; every other state is a clone to keep (#13585). */
+/** Clone states with no repository left in place; in every other state there is a clone to keep (#13585). */
 export function cloneIsGone(state: RepoState): boolean {
   return state === 'missing' || state === 'no-git' || state === 'not-a-dir';
 }
@@ -419,6 +421,10 @@ export function keptCloneHint(src: Pick<SourceRow, 'id' | 'local_path' | 'config
     return `Source "${id}": Git can't read the clone at ${path}, so gbrain doesn't sync it. The clone is kept as it is. See what Git says:\n` +
       `  git -C ${at} status\n${startOver.trim()}`;
   }
+  if (state === 'url-drift' && recordedOriginUrl(path) === remoteUrl) {
+    return `Source "${id}": a url.<base>.insteadOf rule in your Git settings sends ${remoteUrl} to another repository or to an address gbrain doesn't use, ` +
+      `so gbrain doesn't sync the clone at ${path}. The clone is kept as it is. Correct the rule and run ${again}.`;
+  }
   if (state === 'url-drift') {
     return `Source "${id}": origin of the clone at ${path} isn't ${remoteUrl}, so gbrain doesn't sync it. The clone is kept as it is. ` +
       `If it's a clone of the same repository, set the address back:\n` +
@@ -427,6 +433,8 @@ export function keptCloneHint(src: Pick<SourceRow, 'id' | 'local_path' | 'config
   }
   return `Source "${id}": the clone at ${path} has no origin, so gbrain doesn't sync it. The clone is kept as it is. Add it again:\n` +
     `  git -C ${at} remote add origin ${url}\n` +
+    `  git -C ${at} fetch origin\n` +
+    `  git -C ${at} branch ${shellQuote(`--set-upstream-to=origin/${detectDefaultBranch(path)}`)}\n` +
     `and run ${again}.${startOver}`;
 }
 
@@ -1333,6 +1341,13 @@ export async function recloneIfMissing(
     rmSync(tempDir, { recursive: true, force: true });
     throw new SourceOpError('unmanaged_path', unownedHint(src, state));
   }
+  const arrived = validateRepoState(targetPath, remoteUrl);
+  if (!cloneIsGone(arrived)) {
+    // Someone put a clone back while this one was downloading: theirs stays.
+    rmSync(tempDir, { recursive: true, force: true });
+    if (arrived === 'healthy') return false;
+    throw new SourceOpError('clone_kept', keptCloneHint(src, targetPath, arrived, remoteUrl));
+  }
   let aside: string | null = null;
   try {
     if (existsSync(targetPath)) {
@@ -1369,13 +1384,12 @@ export async function recloneIfMissing(
       e,
     );
   }
-  // Final defense-in-depth containment check before recursive deletion:
-  // recloneIfMissing must NEVER rmSync outside GBrain's managed clones dir.
+  // What stood there may be the only copy of an edited file, so only an empty folder is removed; anything else stays aside.
   if (aside) {
-    if (isInsideManagedClonesDir(aside) && !isSymlinkLeaf(aside)) {
-      rmSync(aside, { recursive: true, force: true });
-    } else {
-      console.warn(`[gbrain] WARN: retained old checkout at ${aside}: failed post-swap managed-clones containment check.`);
+    try {
+      rmdirSync(aside);
+    } catch {
+      console.warn(`[gbrain] What was at ${targetPath} had no Git repository but wasn't empty. It's kept at ${aside}. Delete it once you've checked it.`);
     }
   }
   return true;
