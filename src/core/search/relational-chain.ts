@@ -84,8 +84,10 @@ export interface ChainHop {
   linkTypes: string[];
   /** Walk from the current node to the relation's object or subject. */
   toward: 'object' | 'subject';
-  /** Page type the landing node must have, when the question names one. */
+  /** Page type the landing node must have, when the question names exactly one. */
   nodeType?: string | null;
+  /** Page types the landing node may have, when a question noun covers several declared types. */
+  nodeTypes?: readonly string[] | null;
   /** Which relationships this hop walks when relationship validity is on ("formerly advised" → ended); default: the call's policy. */
   status?: EdgeStatusFilter;
 }
@@ -266,11 +268,19 @@ export async function runRelationalChain(
     const edges: ChainHopEdge[] = [];
     for (const [groupSignatures, groupNodes] of groups) {
       const sig = signatureFor(hop.linkTypes, groupSignatures);
+      const narrowedLanding = hop.nodeTypes?.length ? [...hop.nodeTypes] : hop.nodeType ? [hop.nodeType] : null;
+      let subjectTypes = [...sig.subject];
+      let objectTypes = [...sig.object];
+      if (narrowedLanding) {
+        if (hop.toward === 'object') objectTypes = objectTypes.filter(t => narrowedLanding.includes(t));
+        else subjectTypes = subjectTypes.filter(t => narrowedLanding.includes(t));
+      }
+      if ((hop.toward === 'object' && objectTypes.length === 0) || (hop.toward === 'subject' && subjectTypes.length === 0)) continue;
       edges.push(...await engine.relationalChainHop(groupNodes.map(n => n.id), {
         ...policy,
         ...(hop.status && policy.temporal ? { temporal: { ...policy.temporal, status: hop.status } } : {}),
         linkTypes: hop.linkTypes, toward: hop.toward,
-        subjectTypes: [...sig.subject], objectTypes: [...sig.object],
+        subjectTypes, objectTypes,
         degreeLinkTypes: Object.keys(groupSignatures), customLinkTypes: Object.keys(groupSignatures).filter(lt => !LINK_SIGNATURES[lt]),
         neighborCap: limits.neighborCap,
       }));
@@ -278,7 +288,8 @@ export async function runRelationalChain(
     const byFrom = new Map<number, ChainHopEdge[]>();
     const degree = new Map<number, number>();
     for (const e of edges) {
-      if (hop.nodeType && e.to_type !== hop.nodeType) continue;
+      const landingTypes = hop.nodeTypes?.length ? hop.nodeTypes : hop.nodeType ? [hop.nodeType] : null;
+      if (landingTypes && !landingTypes.includes(e.to_type)) continue;
       if (e.neighbor_cap_hit) diagnostics.cap_hit ??= { cap: 'neighbor', hop: i + 1 };
       degree.set(e.from_page_id, e.from_degree);
       const list = byFrom.get(e.from_page_id) ?? [];

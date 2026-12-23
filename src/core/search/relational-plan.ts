@@ -466,25 +466,51 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
     const sig = signatures[h.linkTypes[0]];
     return sig ? new Set(h.toward === 'object' ? sig.object : sig.subject) : null;
   };
+  const entryTypes = (h: ChainHop): Set<string> | null => {
+    const sig = signatures[h.linkTypes[0]];
+    return sig ? new Set(h.toward === 'object' ? sig.subject : sig.object) : null;
+  };
+  const constrainedTypes = (h: ChainHop): Set<string> | null => {
+    if (h.nodeTypes?.length) return new Set(h.nodeTypes);
+    if (h.nodeType) return new Set([h.nodeType]);
+    return null;
+  };
+  const intersectTypes = (a: Iterable<string>, b: Iterable<string>): string[] => {
+    const right = new Set(b);
+    return [...new Set(a)].filter(t => right.has(t)).sort();
+  };
+  const constrainLanding = (h: ChainHop, allowed: readonly string[]): ChainHop | null => {
+    const existing = constrainedTypes(h);
+    const narrowed = existing ? intersectTypes(existing, allowed) : [...new Set(allowed)].sort();
+    if (narrowed.length === 0) return null;
+    const base = { ...h };
+    delete base.nodeType;
+    delete base.nodeTypes;
+    return narrowed.length === 1 ? { ...base, nodeType: narrowed[0] } : { ...base, nodeTypes: narrowed };
+  };
 
   // A complement noun ("the companies Alice invested in") constrains the
-  // intermediate node it names. Two-hop chains have exactly one intermediate;
-  // in longer chains apply a complement only when exactly one intermediate hop
-  // can produce that type rather than guessing the nested noun phrase order.
+  // intermediate node it names. The noun may legitimately cover several page
+  // types; keep that whole narrowed set instead of dropping the constraint.
+  // Two-hop chains have exactly one intermediate; in longer chains apply a
+  // complement only when exactly one intermediate hop can produce it rather
+  // than guessing the nested noun phrase order.
   for (const options of complementTypeOptions) {
-    const compatible = options.map(type => ({
-      type,
-      positions: hops.slice(0, -1).map((h, i) => landingTypes(h)?.has(type) ? i : null).filter((i): i is number => i !== null),
-    })).filter(entry => entry.positions.length > 0);
-    if (compatible.length === 0) return { kind: 'unsupported', reason: `the question names ${options.join('/')} pages but no chain step returns them` };
-    if (compatible.length !== 1) continue;
-    const { type, positions } = compatible[0];
-    const index = hops.length === 2 ? 0 : (positions.length === 1 ? positions[0] : null);
-    if (index === null) continue;
-    if (hops[index].nodeType && hops[index].nodeType !== type) {
-      return { kind: 'unsupported', reason: `the question names both ${hops[index].nodeType} and ${type} for one chain step` };
+    const candidates = hops.slice(0, -1).map((h, i) => {
+      const landing = landingTypes(h);
+      const nextEntry = entryTypes(hops[i + 1]);
+      if (!landing || !nextEntry) return { index: i, types: [] };
+      return { index: i, types: intersectTypes(intersectTypes(landing, options), nextEntry) };
+    }).filter(entry => entry.types.length > 0);
+    if (candidates.length === 0) return { kind: 'unsupported', reason: `the question names ${options.join('/')} pages but no chain step returns them` };
+    const candidate = hops.length === 2 ? candidates[0] : (candidates.length === 1 ? candidates[0] : null);
+    if (!candidate) continue;
+    const constrained = constrainLanding(hops[candidate.index], candidate.types);
+    if (!constrained) {
+      const named = constrainedTypes(hops[candidate.index]);
+      return { kind: 'unsupported', reason: `the question names both ${[...(named ?? [])].join('/')} and ${candidate.types.join('/')} for one chain step` };
     }
-    hops[index] = { ...hops[index], nodeType: type };
+    hops[candidate.index] = constrained;
   }
 
   let types: Set<string> | null = null;
@@ -493,12 +519,17 @@ export function parseRelationalPlan(query: string, opts: { signatures?: ChainSig
     if (!sig) return { kind: 'unsupported', reason: `the relation ${h.linkTypes[0]} has no chain signature` };
     const entry = new Set(h.toward === 'object' ? sig.subject : sig.object);
     if (types && ![...types].some(t => entry.has(t))) return { kind: 'unsupported', reason: 'the relations do not chain (page types disagree)' };
-    types = h.nodeType ? new Set([h.nodeType]) : new Set(h.toward === 'object' ? sig.object : sig.subject);
+    types = constrainedTypes(h) ?? new Set(h.toward === 'object' ? sig.object : sig.subject);
   }
   if (headTypeOptions) {
-    const compatible = headTypeOptions.filter(t => types!.has(t));
+    const compatible = intersectTypes(headTypeOptions, types!);
     if (compatible.length === 0) return { kind: 'unsupported', reason: `the question asks for ${headTypeOptions.join('/')} pages but the last relation returns ${[...types!].join('/')}` };
-    if (compatible.length === 1 && types!.size > 1) hops[hops.length - 1] = { ...last, nodeType: compatible[0] };
+    if (compatible.length < types!.size) {
+      const index = hops.length - 1;
+      const constrained = constrainLanding(hops[index], compatible);
+      if (!constrained) return { kind: 'unsupported', reason: `the question has incompatible answer types ${compatible.join('/')}` };
+      hops[index] = constrained;
+    }
   }
   return { kind: 'plan', plan: { anchor, hops, excludeAnchor, phrases } };
 }

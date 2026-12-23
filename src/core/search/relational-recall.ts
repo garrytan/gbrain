@@ -636,7 +636,7 @@ async function planChain(
     // partition orientation and vocabulary inside the coordinated walk.
     const executions = new Map<string, { plan: RelationalPlan; groups: ChainPackGroup[] }>();
     for (const { group, plan } of planned) {
-      const key = JSON.stringify([plan.anchor, plan.excludeAnchor, plan.hops.map(h => [h.linkTypes, h.toward, h.nodeType ?? null, h.status ?? null])]);
+      const key = JSON.stringify([plan.anchor, plan.excludeAnchor, plan.hops.map(h => [h.linkTypes, h.toward, h.nodeType ?? null, h.nodeTypes ?? null, h.status ?? null])]);
       const execution = executions.get(key) ?? { plan, groups: [] };
       execution.groups.push(group);
       executions.set(key, execution);

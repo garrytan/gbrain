@@ -415,6 +415,46 @@ describe('pack-supplied chain lexicon', () => {
     } });
   });
 
+  test('an overlapping answer noun carries its full narrowed type set', () => {
+    const linkTypes = [
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['built'] } } },
+      { name: 'supports', chain: { subject_types: ['project'], object_types: ['meeting', 'event', 'deal'], question: { verbs: ['support'] } } },
+    ];
+    const signatures = chainSignaturesWithLinkTypes(linkTypes);
+    const r = parseRelationalPlan('Which events do the projects Acme Example built support?', {
+      signatures,
+      extraLexicon: chainLexiconWithLinkTypes(linkTypes),
+      headTypes: chainHeadTypesWithPageTypes([{ name: 'company' }, { name: 'project' }, { name: 'meeting' }, { name: 'event' }, { name: 'deal' }], signatures),
+    });
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Example',
+      hops: [
+        { linkTypes: ['built'], toward: 'object', nodeType: 'project' },
+        { linkTypes: ['supports'], toward: 'object', nodeTypes: ['event', 'meeting'] },
+      ],
+    } });
+  });
+
+  test('an overlapping intermediate noun carries its full narrowed type set', () => {
+    const linkTypes = [
+      { name: 'produced', chain: { subject_types: ['company'], object_types: ['meeting', 'event', 'deal'], question: { verbs: ['produced'] } } },
+      { name: 'enables', chain: { subject_types: ['meeting', 'event'], object_types: ['project'], question: { verbs: ['enable'] } } },
+    ];
+    const signatures = chainSignaturesWithLinkTypes(linkTypes);
+    const r = parseRelationalPlan('Which projects do the events Acme Example produced enable?', {
+      signatures,
+      extraLexicon: chainLexiconWithLinkTypes(linkTypes),
+      headTypes: chainHeadTypesWithPageTypes([{ name: 'company' }, { name: 'project' }, { name: 'meeting' }, { name: 'event' }, { name: 'deal' }], signatures),
+    });
+    expect(r).toMatchObject({ kind: 'plan', plan: {
+      anchor: 'Acme Example',
+      hops: [
+        { linkTypes: ['produced'], toward: 'object', nodeTypes: ['event', 'meeting'] },
+        { linkTypes: ['enables'], toward: 'object' },
+      ],
+    } });
+  });
+
   test('pack endpoint types supply singular and plural answer head nouns', () => {
     const linkTypes = [
       { name: 'built', chain: { subject_types: ['company'], object_types: ['project'], question: { verbs: ['built'] } } },

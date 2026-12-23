@@ -232,6 +232,34 @@ describe('runRelationalChain', () => {
     expect(deal?.best_path.edges.map(e => e.link_type)).toEqual(['built', 'reference_for']);
   });
 
+  test('a multi-type nodeTypes constraint admits those types and excludes unrelated signature types', async () => {
+    for (const [slug, type] of [
+      ['companies/broad-builder-example', 'company'], ['projects/broad-tool-example', 'project'],
+      ['meetings/broad-meeting-example', 'meeting'], ['events/broad-event-example', 'event'], ['deals/broad-deal-example', 'deal'],
+    ] as const) {
+      await eng.putPage(slug, { type: type as never, title: slug, compiled_truth: `${slug} body`, timeline: '' });
+    }
+    await eng.addLink('companies/broad-builder-example', 'projects/broad-tool-example', 'built the tool', 'built', 'markdown');
+    for (const target of ['meetings/broad-meeting-example', 'events/broad-event-example', 'deals/broad-deal-example']) {
+      await eng.addLink('projects/broad-tool-example', target, 'supports the target', 'supports', 'markdown');
+    }
+    const signatures = chainSignaturesWithLinkTypes([
+      { name: 'built', chain: { subject_types: ['company'], object_types: ['project'] } },
+      { name: 'supports', chain: { subject_types: ['project'], object_types: ['meeting', 'event', 'deal'] } },
+    ]);
+    const { rows, diagnostics } = await runRelationalChain(eng, [await anchor('companies/broad-builder-example')], {
+      hops: [
+        { linkTypes: ['built'], toward: 'object', nodeType: 'project' },
+        { linkTypes: ['supports'], toward: 'object', nodeTypes: ['event', 'meeting'] },
+      ],
+      excludeAnchor: false,
+    }, {}, DEFAULT_CHAIN_LIMITS, signatures);
+    expect(diagnostics.status).toBe('fired');
+    const answers = rows.filter(r => r.role === 'answer').map(r => r.slug);
+    expect(answers).toEqual(expect.arrayContaining(['meetings/broad-meeting-example', 'events/broad-event-example']));
+    expect(answers).not.toContain('deals/broad-deal-example');
+  });
+
   test('identical inputs give identical output (order, scores, paths)', async () => {
     const a = await anchor('people/alice-example');
     const one = await runRelationalChain(eng, [a], investedThenFounders, {});
