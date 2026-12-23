@@ -1263,8 +1263,9 @@ async function tryFuzzyMatch(
       const named = rows.filter(row => isFactEntityPage(row.slug, row.type) && sameEntityName(raw, row.title, row.slug));
       return named.length === 1 ? named[0].slug : null;
     }
-    // Likely duplicates: a clear winner only, with a margin over the runner-up.
-    if (rows.length > 0 && rows[0].score >= 0.7 && (rows.length === 1 || rows[0].score - rows[1].score >= 0.1)) return rows[0].slug;
+    // Likely duplicates: a clear winner only, with a margin over the runner-up. The search also finds the page asked about, with the best score.
+    const [best, next] = rows.filter(row => row.slug !== raw);
+    if (best && best.score >= 0.7 && (!next || best.score - next.score >= 0.1)) return best.slug;
   } catch (err) {
     // pg_trgm might not be installed on every engine config: that brain has
     // no fuzzy arm and falls through to slugify. Any other database error

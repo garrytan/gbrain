@@ -896,6 +896,8 @@ export interface ExtractFactsOpts {
   drain?: FactsReconcileDrainOpts;
   /** GBRA-438: write new rows without calling the embedding provider; the stale-fact embed drain adds their vectors later. */
   deferEmbedding?: boolean;
+  /** Skip the likely-duplicate check (#13156): it moves its position on, so a caller that shows its list to nobody would hide those pairs from the nightly run. */
+  skipDuplicateList?: boolean;
 }
 
 export interface ExtractFactsResult {
@@ -1074,7 +1076,7 @@ export async function runExtractFacts(
 
   // ── Likely duplicate pages (#13156) ─────────────────────────────
   // Lists them for a person; nothing is merged, moved or deleted.
-  try {
+  if (!opts.skipDuplicateList) try {
     const listed = await listDuplicatePages(engine, sourceId, opts.dryRun ?? false, opts.signal);
     result.likelyDuplicates = listed.duplicates;
     result.topLevelPagesPending = listed.more_pending;

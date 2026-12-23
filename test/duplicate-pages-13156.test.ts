@@ -13,9 +13,12 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { runCycle } from '../src/core/cycle.ts';
+import { DUPLICATE_PAGES_CURSOR_OP } from '../src/core/cycle/duplicate-pages.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { resolveEntitySlug } from '../src/core/entities/resolve.ts';
 import { readRecentPhantomEvents } from '../src/core/facts/phantom-audit.ts';
+import { rotationAfter } from '../src/core/repair/rotation.ts';
+import { runMaintenanceSweep } from '../src/core/sweep.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -70,6 +73,8 @@ for (const backend of testBackends()) describe(`likely duplicate pages (${backen
     await put('people/mercury-one', 'Mercury One', 'A person.');
     await put('people/mercury-two', 'Mercury Two', 'Another person.');
     await put('mercury', 'mercury', '');
+    await put('projects/northwind-traders', 'Northwind Traders', 'A project.', 'project');
+    await put('northwind-trader', 'Northwind Trader', '', 'project');
     // Not duplicates: another name once its letters are read, a page with its own text, and two pairs a person has settled.
     await put('people/wei-chen', 'Wei Chen', 'A person.');
     await put('wei-李伟', 'Wei 李伟', '');
@@ -109,15 +114,30 @@ for (const backend of testBackends()) describe(`likely duplicate pages (${backen
       { page: 'bob-demo', duplicate_of: 'people/bob-demo', reason: 'same_name' },
       { page: 'mercury', duplicate_of: 'people/mercury-one', reason: 'longer_name' },
       { page: 'mercury', duplicate_of: 'people/mercury-two', reason: 'longer_name' },
+      { page: 'northwind-trader', duplicate_of: 'projects/northwind-traders', reason: 'similar_name' },
     ];
     expect((phase.details as { likely_duplicates: unknown }).likely_duplicates).toEqual(listed);
     expect((phase.details as { warnings: string[] }).warnings.filter(w => w.startsWith('duplicate_check'))).toEqual([]);
-    expect(phase.summary).toContain('5 likely duplicate pair(s) to review, nothing merged: ');
+    expect(phase.summary).toContain('6 likely duplicate pair(s) to review, nothing merged: ');
     expect(phase.summary).toContain('alice and people/alice-example (its name starts the same)');
     const logged = await withEnv({ GBRAIN_AUDIT_DIR: join(root, 'audit') }, async () => readRecentPhantomEvents());
     expect(logged.map(e => [e.outcome, e.phantom_slug, e.canonical_slug, e.reason])).toEqual(
       expect.arrayContaining(listed.map(d => ['likely_duplicate', d.page, d.duplicate_of, d.reason])));
     expect(logged.filter(e => e.outcome !== 'likely_duplicate')).toEqual([]);
+  }, 180_000);
+
+  test('a maintenance sweep of `gbrain serve` leaves the list and its position to the nightly run', async () => {
+    await engine.executeRaw('DELETE FROM op_checkpoints WHERE op = $1', [DUPLICATE_PAGES_CURSOR_OP]);
+    const env = { GBRAIN_AUDIT_DIR: join(root, 'audit-sweep'), GBRAIN_HOME: join(root, 'home'), GBRAIN_PHANTOM_REDIRECT_LIMIT: '2' };
+    await put('alice', 'alice', FENCE('Founded Acme', 'Sold Acme'));
+    const swept = await withEnv(env, () => runMaintenanceSweep(engine, { sourceId: 'default', corpus: false, budgetMs: 60_000,
+      capabilities: { embeddings: { available: false }, extraction: { available: false }, search: 'keyword-only', mode: 'keyless' } }));
+    expect(swept.factsReconciled).toBe(1);
+    expect(await rotationAfter(engine, DUPLICATE_PAGES_CURSOR_OP, 'default')).toBeNull();
+    expect(await withEnv(env, async () => readRecentPhantomEvents())).toEqual([]);
+    const phase = await withEnv(env, () => night());
+    expect((phase.details as { likely_duplicates: Array<{ page: string }> }).likely_duplicates.map(d => d.page)).toEqual(['acme-example', 'alice']);
+    expect(await rotationAfter(engine, DUPLICATE_PAGES_CURSOR_OP, 'default')).toBe('alice');
   }, 180_000);
 
   test('merged_into on the duplicate points the name at the other page and deletes nothing', async () => {
