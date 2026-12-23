@@ -50,6 +50,8 @@ async function refreshAndSave(f: RefreshFixture, target: string) {
   const result = await refreshWorktree(f.engine, f.alpha);
   expect(result).toMatchObject({ status: 'sync_deferred', target_head: target, next: `gbrain sources refresh ${f.alpha}` });
   expect(await f.refreshRows()).toMatchObject([{ state: 'completed', outcome: { sync_deferred: [f.alpha] } }]);
+  // The command it names says the same while the source is still behind.
+  expect(await refreshWorktree(f.engine, f.alpha)).toMatchObject({ status: 'sync_deferred', target_head: target, next: `gbrain sources refresh ${f.alpha}` });
   await saved(f, f.beta, 'notes/meanwhile', 'Saved to the other source.');
   await saved(f, f.alpha, 'notes/meanwhile', 'Saved to the lagging source.');
 }

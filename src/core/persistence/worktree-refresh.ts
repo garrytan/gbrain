@@ -998,7 +998,8 @@ async function refreshOnce(engine: BrainEngine, sourceId: string, opts: RefreshO
         try {
           const result = await sync.member(engine, member, plan.members.length - index);
           if (result.blocked) blocked.push(result.blocked);
-          synced.push({ source_id: member, status: result.status, last_commit: await lastCommit(engine, member) });
+          const after = await lastCommit(engine, member);
+          synced.push({ source_id: member, status: result.status === 'partial' && after !== plan.oldHead ? 'deferred' : result.status, last_commit: after });
         } catch (error) {
           blocked.push({ source_id: member, code: error instanceof OperationError ? error.code : 'storage_error', message: redact(error instanceof Error ? error.message : String(error)),
             resume: `gbrain sync --source ${member} --no-pull` });
