@@ -19,6 +19,9 @@ import type { Page } from '../types.ts';
 import { chroniclePageDate } from './eligibility.ts';
 import { chronicleSettings } from './config.ts';
 import { CHRONICLE_EXTRACTOR_VERSION } from './contract.ts';
+import { stripProtectedFencesForLlmExtraction } from '../facts/durable-coverage.ts';
+import { protectedRegions } from '../fence-scan.ts';
+import { PROTECTED_PAIRS } from '../remote-body.ts';
 import { digest, sha256 } from '../persistence/digest.ts';
 import { buildChronicleEvent, pinDepth, publishChronicleGeneration, type BuiltChronicleEvent } from './publish.ts';
 import { diagnoseMalformedProposals, type MalformedProposalDiagnostics } from './proposal-diagnostics.ts';
@@ -132,6 +135,8 @@ export interface ChronicleJudgeContext {
   attendees: string[];
   /** The instants that date the page itself: its own date (eligibility's), a meeting's end, a conversation's last message. */
   pageDates: Date[];
+  /** The judge doesn't read all of the page's own text: it is longer than JUDGE_BODY_CHARS, or a table marker without its end hides the rest. */
+  bodyTruncated: boolean;
 }
 
 /** A date-only value (YYYY-MM-DD, stored as midnight UTC) is its own day; an instant is its day in `tz`. */
@@ -254,22 +259,25 @@ export function chronicleJudgeContext(page: { slug: string; type: string; title:
   const own = pageOwnDate(page);
   const last = lastMessage !== undefined ? lastMessage : lastMessageAt(body, own?.toISOString().slice(0, 10));
   const pageDates = [own, asDate(fm.end), last].filter((d): d is Date => d !== null);
+  // As fact extraction does: the judge reads the page's own text, not its facts and takes tables.
+  const ownText = stripProtectedFencesForLlmExtraction(body);
   return {
     effectiveDate, attendees, pageDates,
-    input: { slug: page.slug, type: page.type, title: page.title, body, effectiveDate, attendees },
+    bodyTruncated: ownText.length > JUDGE_BODY_CHARS || protectedRegions(body, PROTECTED_PAIRS).truncatedAt !== -1,
+    input: { slug: page.slug, type: page.type, title: page.title, body: ownText, effectiveDate, attendees },
   };
 }
 
 /**
  * An inline page as the judge reads it (#13335): its stored `body` without pastes, which are someone else's words, so the
- * judge's window and `bodyTruncated` cover what the user typed, also after a long paste.
+ * judge's window covers what the user typed, also after a long paste. The tables stay in, so chronicleJudgeContext still sees one without its end.
  * `lastMessage` still counts every stored message when the text changed; undefined leaves it to chronicleJudgeContext.
  */
-export async function typedJudgePage(engine: BrainEngine, stored: Page, body: string): Promise<{ page: Page; lastMessage: Date | null | undefined; bodyTruncated: boolean }> {
+export async function typedJudgePage(engine: BrainEngine, stored: Page): Promise<{ page: Page; lastMessage: Date | null | undefined }> {
+  const body = stored.compiled_truth ?? '';
   const typed = await readTypedPage(engine, stored, body);
-  const bodyTruncated = typed.length > JUDGE_BODY_CHARS;
-  if (typed === body) return { page: stored, lastMessage: undefined, bodyTruncated };
-  return { page: { ...stored, compiled_truth: typed }, lastMessage: lastMessageAt(body, pageOwnDate(stored)?.toISOString().slice(0, 10)), bodyTruncated };
+  if (typed === body) return { page: stored, lastMessage: undefined };
+  return { page: { ...stored, compiled_truth: typed }, lastMessage: lastMessageAt(body, pageOwnDate(stored)?.toISOString().slice(0, 10)) };
 }
 
 /** Proposals → event pages for one depth snapshot; proposals the page cannot support, then those past the cap, are dropped first. */
@@ -303,7 +311,7 @@ export async function runChronicleExtract(
   const maxEvents = opts.maxEvents ?? (await chronicleSettings(engine)).maxEventsPerPage;
   const snapshot = await engine.readPageSnapshot(opts.slug, { sourceId });
   if (!snapshot) return { slug: opts.slug, status: 'skipped', events_written: 0, reason: 'page_not_found' };
-  const read = await typedJudgePage(engine, snapshot.page, chronicleJudgeContext(snapshot.page).input.body);
+  const read = await typedJudgePage(engine, snapshot.page);
   const ctx = chronicleJudgeContext(read.page, read.lastMessage);
   // #5523: a managed brain refuses the legacy putPage/projection writers.
   // Claim maintenance authority before judge spend; null when unmanaged.
@@ -332,7 +340,7 @@ export async function runChronicleExtract(
   const pin = await pinDepth(engine, snapshot);
   const built = buildChronicleEvents(proposals, ctx, { slug: pin.slug, visibility: pin.visibility, contentHash: pin.contentHash },
     { tz, now: new Date(), maxEvents });
-  const bodyTruncated = isSegmentedPage(snapshot.page) || read.bodyTruncated;
+  const bodyTruncated = isSegmentedPage(snapshot.page) || ctx.bodyTruncated;
   const generation = await publishChronicleGeneration(engine, {
     sourceId, pin, maintenance, decisionRequestId: null, signal: opts.signal, events: built.events,
     replaces: replacesPreviousGeneration(built, bodyTruncated),

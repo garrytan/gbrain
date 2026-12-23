@@ -41,7 +41,6 @@ import type { BrainEngine } from '../core/engine.ts';
 import type { HybridSearchMeta, PageType, SearchResult } from '../core/types.ts';
 import { hybridSearch } from '../core/search/hybrid.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../core/search/internal-breadth.ts';
-import { gradeRetrievalConfidence } from '../core/search/crag.ts';
 import { loadConfigWithEngine, isThinClient, MERGED_CONFIG_BY_ENGINE, type GBrainConfig } from '../core/config.ts';
 import { tryLoadConfig } from '../cli/safe-config.ts';
 import type { OperationContext } from '../core/ops/contract.ts';
@@ -223,19 +222,11 @@ export async function findExperts(
   //    fan-out by taking max raw_match per composite key.
   const byKey = new Map<string, SearchResult>();
   for (const r of results) {
-    const grade = gradeRetrievalConfidence([r], { query: opts.topic });
-    const strictLexical =
-      r.keyword_hit === true &&
-      r.keyword_relaxed !== true &&
-      !r.matched_alias &&
-      grade.reason !== 'rerank_top_below_floor';
-    if (grade.level === 'weak' && !strictLexical) continue;
     const key = `${r.source_id ?? 'default'}::${r.slug}`;
     const prev = byKey.get(key);
     if (!prev || r.score > prev.score) byKey.set(key, r);
   }
   const candidates = Array.from(byKey.values());
-  if (candidates.length === 0) return [];
 
   // 3. Enrich by exact page identity, then recheck admission. Salience is an
   // optional ranking signal; dates also prove the current page is readable.

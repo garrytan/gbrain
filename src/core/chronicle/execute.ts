@@ -285,8 +285,8 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
     await finish(engine, row, row.attempts, { state: 'skipped', reason: 'no_extract', nextAttemptAt: null });
     return done('skipped', 'no_extract');
   }
-  const { page, lastMessage, bodyTruncated } = isSegmentedPage(snapshot.page) ? await segmentedJudgePage(engine, snapshot.page)
-    : await typedJudgePage(engine, snapshot.page, snapshot.page.compiled_truth ?? '');
+  const { page, lastMessage, bodyTruncated: leadCut } = isSegmentedPage(snapshot.page) ? await segmentedJudgePage(engine, snapshot.page)
+    : { ...await typedJudgePage(engine, snapshot.page), bodyTruncated: false };
   const auto = row.trigger === 'auto';
   // The length rule reads the stored page: short typed text beside a paste is judged, or its events would retire unread.
   const eligible = isChronicleEligible({
@@ -308,6 +308,8 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
 
   const judgeCtx = chronicleJudgeContext(page, lastMessage);
   const invite = endedInviteProposal(page, judgeCtx.attendees, now);
+  // An ended invite's event is built from the page's header, so a cut body hides nothing from it.
+  const bodyTruncated = leadCut || (judgeCtx.bodyTruncated && !invite);
   const judgedInput = chronicleJudgedInput(judgeCtx.input,
     { visibility: pin.visibility, incarnation: pin.incarnation, tz: ctx.tz, maxEvents: settings.maxEventsPerPage });
   const cutoff = chronicleEventCutoff(judgeCtx, ctx.tz, now);

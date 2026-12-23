@@ -138,6 +138,12 @@ export interface FactsBackstopCtx {
   source: FactsBackstopSource;
   /** Execution mode — D8. Default 'queue' (fire-and-forget). */
   mode?: 'queue' | 'inline';
+  /**
+   * #13122: queue mode submits a durable facts-absorb job in every process, not only a one-shot CLI. For work its caller
+   * has already acknowledged (a sync whose bookmark advanced, a connector whose cursor moved): nothing else owes it
+   * again, and the in-process queue loses it when a long-lived process (serve, autopilot) stops mid-call.
+   */
+  durable?: boolean;
   /** Notability filter — D4. Default 'all'; sync uses 'high-only'; the
    * ambient-writeback lane uses 'medium-and-up' in salient mode; page-write
    * jobs carry `facts.page_write_notability_filter` (notability-filter.ts). */
@@ -190,7 +196,7 @@ export interface FactsBackstopCtx {
    */
   reAdmitFileRefusals?: boolean;
   /** Invoked immediately before calling the external LLM extractor (Cut C dispatch stamp). */
-  onBeforeLlmDispatch?: () => Promise<void>;
+  onBeforeLlmDispatch?: (managed: boolean) => Promise<void>;
   /** Snapshot revision read by the caller (used for CAS-fenced empty-tail no-op advancement). */
   readRevision?: string;
   /** Durable coverage attempt lease id held by the caller, if any. */
@@ -199,8 +205,6 @@ export interface FactsBackstopCtx {
   policyHash?: string | null;
   /** When true, fail closed on extraction watermark/coverage DB write errors instead of swallowing. */
   strictCoverage?: boolean;
-  /** Deterministic per-window identity for managed segmented multi-window extraction. */
-  segmentedWindowKey?: string;
 }
 
 /** Discriminated return shape based on FactsBackstopCtx.mode. */
@@ -472,7 +476,9 @@ export async function runFactsBackstop(
     // the in-process queue if durable submission fails (old schema, no
     // minions infra), preserving prior behavior + absorb-log visibility.
     const { isShortLivedCliProcess } = await import('./cli-process-mode.ts');
-    if (isShortLivedCliProcess()) {
+    const shortLived = isShortLivedCliProcess();
+    const { factsJobWillRun, signalFactsJobQueued } = await import('./drain-signal.ts');
+    if (shortLived || (ctx.durable && factsJobWillRun(ctx.engine))) {
       try {
         const { MinionQueue } = await import('../minions/queue.ts');
         const { createHash } = await import('node:crypto');
@@ -484,19 +490,23 @@ export async function runFactsBackstop(
         const resolvedVis = ctx.visibility ?? (await resolveDefaultVisibility(ctx.engine));
         const pageRow = await ctx.engine.readPageSnapshot(parsedPage.slug, { sourceId: ctx.sourceId });
         let liveBodyForHash = parsedPage.compiled_truth;
+        const { computeExtractableContentHash, computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } = await import('./durable-coverage.ts');
+        const { offeredText } = await import('../engine-sql/derived-coverage-state.ts');
+        // Without a snapshot (the page was deleted meanwhile) the job still names its text, so it never extracts what replaces it.
+        let offered = offeredText({ extractableHash: computeExtractableContentHash(parsedPage.compiled_truth) });
         if (pageRow && !pageRow.page.deleted_at) {
-          const { computeFactsPolicyHash, isMissingDerivedCoverageSchemaError, markFactsPending } = await import('./durable-coverage.ts');
           const { isSegmentedPage } = await import('../page-body/page-shape.ts');
           const seg = isSegmentedPage(pageRow.page);
           const liveCompiledTruth = seg ? null : pageRow.page.compiled_truth;
           if (liveCompiledTruth !== null) liveBodyForHash = liveCompiledTruth;
+          offered = offeredText(liveCompiledTruth === null ? { bodyGeneration: pageRow.bodyGeneration } : { extractableHash: computeExtractableContentHash(liveCompiledTruth) });
           const marked = await markFactsPending(ctx.engine, {
             pageId: Number(pageRow.page.id),
             revision: pageRow.revision,
             compiledTruth: liveCompiledTruth,
             segmented: seg,
             bodyGeneration: seg ? (pageRow.bodyGeneration ?? null) : null,
-            policyHash: computeFactsPolicyHash({ notabilityFilter: ctx.notabilityFilter ?? 'all', visibility: resolvedVis, originKind: ctx.source, page: pageRow.page }),
+            policyHash: computeFactsPolicyHash({ notabilityFilter: ctx.notabilityFilter ?? 'all', visibility: resolvedVis, originKind: ctx.source }),
             authorityRequestId: null,
             writePolicy: {
               origin_kind: ctx.source,
@@ -527,13 +537,16 @@ export async function runFactsBackstop(
             sessionId: ctx.sessionId,
             notabilityFilter: ctx.notabilityFilter ?? 'all',
             visibility: resolvedVis,
+            ...(offered ? { offered_text: offered } : {}),
             ...(ctx.model ? { model: ctx.model } : {}),
+            ...(ctx.remote === true ? { remote_write: true } : {}),
           },
           {
             queue: 'default',
             // Content-hash key: re-submits after edits, dedups rapid
             // identical writes (idempotent ON CONFLICT returns existing row).
-            idempotency_key: `facts-absorb:${ctx.sourceId}:${parsedPage.slug}:${contentHash}`,
+            // #13122: the policy is part of it, so an offer under a new policy is not answered with the old job.
+            idempotency_key: ['facts-absorb', ctx.sourceId, parsedPage.slug, contentHash, resolvedVis, ctx.notabilityFilter ?? 'all', ...(ctx.remote === true ? ['remote'] : [])].join(':'),
             // 5 attempts at a 60s exponential base (not the 3×1s default):
             // execution-time chat_unavailable is config drift the operator
             // fixes on a human timescale — 3 attempts in ~seconds would
@@ -544,6 +557,7 @@ export async function runFactsBackstop(
             backoff_delay: 60_000,
           },
         );
+        if (!shortLived) signalFactsJobQueued(ctx.engine);
         return { mode: 'queue', enqueued: true, queueDepth: 0 };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -597,11 +611,12 @@ export async function runFactsBackstop(
     if (!queueModel) {
       return { mode: 'queue', enqueued: false, queueDepth: 0, skipped: 'extraction_unavailable' };
     }
-    const effectiveQueuePolicyHash = pendingRes.policyHash ?? queuePolicyHash;
-    ctx = { ...ctx, model: queueModel, visibility: resolvedVisibility, policyHash: effectiveQueuePolicyHash };
+    ctx = { ...ctx, model: queueModel, visibility: resolvedVisibility, policyHash: queuePolicyHash };
     const { getFactsQueue } = await import('./queue.ts');
     const queue = getFactsQueue();
-    const enqueued = queue.enqueue(async (signal) => {
+    const { outsideSourceFilesystem } = await import('../minions/source-filesystem.ts');
+    // The extraction outlives the sync that queued it, so it must not inherit that sync's checkout lock.
+    const enqueued = outsideSourceFilesystem(() => queue.enqueue(async (signal) => {
       try {
         await runInProcessQueuedExtractionWithCoverage(ctx.engine, {
           unmanaged: pendingRes.unmanaged,
@@ -609,8 +624,8 @@ export async function runFactsBackstop(
           sourceId: ctx.sourceId ?? 'default',
           queuedExtractableHash,
           queuedBodySha256,
-          queuedBodySha256Candidates,
-          policyHash: effectiveQueuePolicyHash,
+        queuedBodySha256Candidates,
+          policyHash: queuePolicyHash,
           signal,
           matchesSnapshot: (snap) => queuedExtractableHash === null
             ? isSegmentedPage(snap.page)
@@ -621,7 +636,7 @@ export async function runFactsBackstop(
         const { writeFactsAbsorbFailure } = await import('./absorb-log.ts');
         await writeFactsAbsorbFailure(ctx.engine, parsedPage.slug, err, ctx.sourceId);
       }
-    }, ctx.sessionId ?? parsedPage.slug);
+    }, ctx.sessionId ?? parsedPage.slug));
 
     if (enqueued < 0) {
       // -1 means the queue is shutting down OR cap-overflow drop fired.
@@ -791,7 +806,7 @@ async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number,
   const { runSegmentedBackstop } = await import('./backstop-segments.ts');
   const { results, stop } = await runSegmentedBackstop<PipelineResult>({ engine: ctx.engine, page: { id: pageId, body_storage: 'segmented' },
     model: ctx.model ?? await getFactsExtractionModel(ctx.engine), observation: observationDate ? JSON.stringify(observationDate) : null, signal: abortSignal,
-    extract: (text, meta) => runPipelineWithBody({ turnText: text, isDreamGenerated: false, ref: parsedPage.slug, pageSlug: parsedPage.slug, pageFrontmatter: parsedPage.frontmatter, observationDate }, { ...ctx, segmentedWindowKey: meta.windowKey }, abortSignal) });
+    extract: text => runPipelineWithBody({ turnText: text, isDreamGenerated: false, ref: parsedPage.slug, pageSlug: parsedPage.slug, pageFrontmatter: parsedPage.frontmatter, observationDate }, ctx, abortSignal) });
   const sum = (a?: number, b?: number) => a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
   const reduced = results.reduce<PipelineResult>((a, b) => ({
     inserted: a.inserted + b.inserted, duplicate: a.duplicate + b.duplicate, superseded: a.superseded + b.superseded,
@@ -1157,7 +1172,7 @@ async function runPipelineBodyInner(
   let dispatchSignaled = false;
   const outcome = (managed || ctx.onBeforeLlmDispatch) ? await withAIInvocationGuard(async call => {
     if (call.kind === 'chat' && ctx.onBeforeLlmDispatch && !dispatchSignaled) {
-      await ctx.onBeforeLlmDispatch();
+      await ctx.onBeforeLlmDispatch(managed !== null);
       dispatchSignaled = true;
     }
     if (managed && call.kind === 'embedding') {

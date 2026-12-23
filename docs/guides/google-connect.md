@@ -487,6 +487,35 @@ deep backfill carries on. A thread that keeps failing is held (see
 source synced after its first sync; a source that has never synced stays idle
 until you run `gbrain sync --source <id>` once.
 
+### When an item is deleted in Google
+
+A deleted contact, a cancelled event and, with `--full`, a mail thread that is
+gone take their page out of the brain; facts saved about them stay. The page's
+file goes with the page, unless it holds text of your own. On a brain without
+managed writes, such a file stays on disk and the sync names it:
+
+`[google] the page of people/alice-example.md left the brain. Its file … stays: it holds text that did not come from the sync.`
+
+The same happens to the old file when a page moves to a new name, for example
+because an event got another date: the new page doesn't have your notes, the
+old file does. Delete the file yourself once you no longer need it. If the item
+comes back, the sync leaves the file alone and asks you to move or delete it
+first.
+
+An edit you made with `gbrain put` is in the brain only, not in this file, and
+leaves with the page.
+
+Two limits:
+
+- If the page's text was ever changed with gbrain, for example with `gbrain put`
+  or a timeline entry, the file stays unless it is still exactly what the sync
+  wrote before that. The reason is then `someone changed the text of the page
+  with gbrain, and the file may hold their words`.
+- Notes that a command read from the file into the brain look like the sync's
+  own text, so such a file is still deleted with its page. `gbrain import` does
+  that, and so does `gbrain reindex --markdown --repo`. Copy those notes to a
+  page of your own.
+
 ### What runs on synced mail and calendar pages
 
 **Say to your agent:** *"Make sure my Gmail threads are checked for open loops

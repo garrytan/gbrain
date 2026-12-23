@@ -19,14 +19,17 @@ import { runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
 import { runPhaseProposeTakes } from '../src/core/cycle/propose-takes.ts';
 import { __testing as synthesizeTesting } from '../src/core/cycle/synthesize.ts';
 import { groundSource, verifyBody } from '../src/core/cycle/synthesize-verify.ts';
+import { FACTS_FENCE_BEGIN } from '../src/core/facts-fence.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { isSegmentedPage } from '../src/core/page-body/page-shape.ts';
 import { truthLead } from '../src/core/page-body/segment-blocks.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { pasteCarriedInto, readTypedPage, pastedSpans, pastedTextRule, typedLead, typedPageText } from '../src/core/transcripts/pasted-turns.ts';
 import { parseConversation } from '../src/core/conversation-parser/parse.ts';
 import { splitIntoSegments, keepQuietClaimsForMessages, ownerHasSurvivingTextInSegment } from '../src/core/facts/conversation-windows.ts';
 import { renderSessionParts } from '../src/core/transcripts/render.ts';
+import { managedBrain } from './helpers/managed-brain.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -190,6 +193,26 @@ for (const backend of testBackends()) describe(`[${backend}] a paste in a saved 
     expect(await cycle(`**User** ${clock(1)}: ${what}. ${context}`)).toEqual([what]);
     expect(await cycle(`**User** ${clock(1)}: ${what}. ${paste(context)}`)).toEqual([what]);
   });
+
+  for (const route of ['the cycle', 'a direct run'] as const) {
+    test(`beside a paste, an event stays when a quoted table marker hides its text from the judge, on ${route}`, () => managedBrain(async b => {
+      const slug = 'conversations/marker', first = `On ${TODAY} I opened the plan`, second = `On ${TODAY} I moved the weekly sync to Tuesdays`;
+      await b.engine.setConfig('chronicle.auto_settle_seconds', '0');
+      const judge: ChronicleJudge = async input => ({ events: (input.body.match(/On \d{4}-\d\d-\d\d I [^.]+/g) ?? []).map(what => ({ when: TODAY, who: [], what, kind: 'event' })) });
+      const events = async (text: string, by: 'the cycle' | 'a direct run' = route) => {
+        const expected_revision = (await b.engine.readPageSnapshot(slug, { sourceId: 'default' }))?.revision;
+        await operationsByName.put_page!.handler(b.ctx, { slug, content: `---\ntype: conversation\ntitle: Sync\ndate: ${TODAY}\n---\n\n**User** ${clock(1)}: ${first}. ${text}\n`, ...(expected_revision ? { expected_revision } : {}) });
+        await b.engine.executeRaw("UPDATE chronicle_page_state SET next_attempt_at=now()-interval '1 second', decided_at=now()-interval '1 hour' WHERE next_attempt_at IS NOT NULL");
+        if (by === 'the cycle') await runPhaseChronicle(b.engine, { judge });
+        else await runChronicleExtract(b.engine, { slug, sourceId: 'default', judge });
+        return (await b.engine.executeRaw<{ what: string }>("SELECT frontmatter->'event'->>'what' AS what FROM pages WHERE type='event' AND deleted_at IS NULL ORDER BY 1")).map(row => row.what);
+      };
+      const markerInPaste = paste(`A table starts with \`${FACTS_FENCE_BEGIN}\` on its own line.\n${PASTED}`);
+      // Only the cycle's own events are a later run's to replace.
+      expect(await events(`${markerInPaste}\n${second}.`, 'the cycle')).toEqual([second, first]);
+      expect(await events(`${longPaste(300)}\nA table starts with \`${FACTS_FENCE_BEGIN}\`.\n${second}.`)).toEqual([second, first]);
+    }, { databaseUrl: backend === 'postgres' ? process.env.DATABASE_URL : undefined }), 120_000);
+  }
 
   test('a paste that runs from a part stored in segments into the next part, stored either way', async () => {
     await engine.setConfig('chronicle.activated_at', new Date().toISOString());

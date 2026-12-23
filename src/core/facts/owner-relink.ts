@@ -24,7 +24,7 @@ import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 import { ownerOf, sourceIdentity, isOwnerSubject, OWNER_MENTION_UNVERIFIED_NOTE, OWNER_MOVE_NOTE, OWNER_RELINK_NOTE, SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';
 import { derivedConversationRow } from './conversation-relink.ts';
 import { inferConversationSubject } from './conversation-subject-infer.ts';
-import { outcomeSession, regularPageVersionToken } from './conversation-window-extract.ts';
+import { outcomeSessionCovers, regularPageVersionToken } from './conversation-window-extract.ts';
 import { MAX_PAGE_SEGMENT_GAP_MINUTES, ownerHasSurvivingTextInSegment, splitIntoSegments } from './conversation-windows.ts';
 import { pasteCarriedInto } from '../transcripts/pasted-turns.ts';
 import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
@@ -99,7 +99,7 @@ async function pageProof(db: BrainEngine, sourceId: string, page: Page) {
   const audits = await db.executeRaw<{ source: string; source_session: string | null }>(
     'SELECT source,source_session FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND source=ANY($3::text[]) AND expired_at IS NULL', [sourceId, page.slug, [...AUDIT_ROW_SOURCES]]);
   const token = regularPageVersionToken(page);
-  if (!audits.length || audits.some(a => a.source_session !== outcomeSession(a.source, page.slug, token)) ||
+  if (!audits.length || audits.some(a => !outcomeSessionCovers(a.source_session, a.source, token)) ||
     !(await findFreshExtractionOutcomes(db, sourceId, [page], { allowSidecar: false })).has(page.slug)) return { skip: 'stale_outcome' } as const;
   const body = readSummaryBody(page);
   const parsed = parseConversation(body, { page });
