@@ -519,7 +519,7 @@ for (const kind of testBackends()) {
         ['learned_keep', { ids: '1' }], ['learned_undo', { ids: '1' }],
         ['questions_pin', { question: 'x?' }], ['questions_refresh', { id: 1 }], ['questions_unpin', { id: 1 }],
         // Shared rows with no page: answer feedback, the ingest log and loop suppression.
-        ['rate_answer', { answer_id: 'x', rating: 'up' }], ['log_ingest', { source_type: 'note', source_ref: 'x', pages_updated: [], summary: 'x' }],
+        ['rate_answer', { answer_id: 'x', rating: 'up' }], ['memory_outcome', { id: 'x', outcome: 'used' }], ['log_ingest', { source_type: 'note', source_ref: 'x', pages_updated: [], summary: 'x' }],
         ['loops_mute', { sender: 'x@example.com' }], ['loops_unmute', { sender: 'x@example.com' }],
         // GST-3825 H1: household records are pages every reader of them sees.
         ['household_add', { kind: 'supply', title: 'x', cadence: '7d' }], ['household_mark', { slug: 'household/supplies/x', event: 'bought' }],

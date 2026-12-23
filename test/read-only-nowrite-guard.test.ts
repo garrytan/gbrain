@@ -123,6 +123,7 @@ function sampleParamsForOp(op: Operation): Record<string, unknown> {
     abort_page_upload: { upload_id: '00000000-0000-0000-0000-000000000000' },
     cancel_write_request: { request_id: '00000000-0000-0000-0000-000000000000' },
     rate_answer: { answer_id: 'ans_01J00000000000000000000000', rating: 5 },
+    memory_outcome: { id: 'mem_0000000000', outcome: 'used' },
     add_tag: { slug: 'notes/seed-sample', tag: 'probe' },
     remove_tag: { slug: 'notes/seed-sample', tag: 'probe' },
     add_link: { from: 'notes/seed-sample', to: 'notes/seed-sample', link_type: 'related' },
@@ -1212,6 +1213,7 @@ for (const kind of testBackends()) {
 
       const remoteRefused: Array<[string, Record<string, unknown>]> = [
         ['rate_answer', { answer_id: 'ans_01J00000000000000000000000', rating: 5, dry_run: true }],
+        ['memory_outcome', { id: 'mem_0000000000', outcome: 'used', dry_run: true }],
         ['learned_keep', { ids: '1', dry_run: true }],
         ['learned_undo', { ids: '1', reason: 'test', dry_run: true }],
         ['questions_refresh', { id: 'q-probe', dry_run: true }],

@@ -97,6 +97,7 @@ op	questions_pin	coordinator	pinned_questions side-table rows; the question page
 op	questions_refresh	coordinator	Answer and evidence pointers in the pinned_questions side tables; question page sync through coordinated put_page (trusted local callers only).
 op	questions_unpin	coordinator	pinned_questions state; the question page is archived through coordinated put_page (trusted local callers only).
 op	loops_unmute	no_canonical_write	Loop suppression rows.
+op	memory_outcome	no_canonical_write	Fills outcome and outcome_at on context_volunteer_events rows of the caller's own delivery; never a guarded canonical table or file.
 op	rate_answer	no_canonical_write	Writes only retrieval_* feedback tables (answer ratings and learned weights), never a guarded canonical table or file.
 op	purge_fact	coordinator	submitPurgeFactMutation admits a journaled write and deletes the purged rows under withCoordinatedWrite (trusted local CLI only).
 op	unpurge_page	no_canonical_write	Deletes only purge tombstone rows (page_purges, fact_purges, take_purges); restores no canonical row (trusted local CLI only).

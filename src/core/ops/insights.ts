@@ -40,7 +40,7 @@ const volunteer_context: Operation = {
     'slug-suffix 0.6, +0.05 for multi-turn or newest-turn mentions; default gate 0.7), ' +
     'capped at 3 pages (max 5). Returns pointers with one-line rationales + synopses — ' +
     'open the page (get_page) before relying on details. Pass stats: true for the ' +
-    'approximate volunteered-vs-used precision summary (the feedback loop).',
+    'approximate volunteered-vs-used precision summary (the feedback loop) and what agents reported with memory_outcome.',
   scope: 'read',
   params: {
     window: {
@@ -69,7 +69,7 @@ const volunteer_context: Operation = {
       type: 'boolean',
       description:
         'Return the volunteered-vs-used precision summary instead of volunteering. ' +
-        'APPROXIMATE: "used" = pages.last_retrieved_at > volunteered_at.',
+        'APPROXIMATE: "used" = pages.last_retrieved_at > volunteered_at. `outcomes` holds the agents\' own reports.',
     },
     days: { type: 'number', description: 'Stats window in days (default 30; stats mode only).' },
     source_ids: SOURCE_IDS_PARAM,
@@ -86,7 +86,9 @@ const volunteer_context: Operation = {
     const sourceIds = scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : ['default']);
 
     if (p.stats === true) {
-      return volunteerUsageStats(ctx.engine, sourceIds, typeof p.days === 'number' ? p.days : undefined);
+      const usage = await volunteerUsageStats(ctx.engine, sourceIds, typeof p.days === 'number' ? p.days : undefined);
+      const { withMemoryOutcomeStats } = await import('../context/memory-outcomes.ts');
+      return withMemoryOutcomeStats(ctx, sourceIds, usage).catch(() => usage); // silent-read-ok: a brain without the outcome columns (or the Rust engine) keeps the usage counts it had
     }
 
     if (typeof p.window !== 'string' || !p.window.trim()) {
@@ -121,6 +123,7 @@ const volunteer_context: Operation = {
 
     // Feedback-loop logging: fire-and-forget batched INSERT through the
     // volunteer-events sink (drained at exit). Never fails the op.
+    let reportOutcome: { id: string; line: string } | undefined;
     if (pages.length) {
       try {
         const { logVolunteerEventsFireAndForget, volunteerEventRowsFrom, SESSION_ID_MAX_LEN } = await import('../context/volunteer-events.ts');
@@ -133,16 +136,19 @@ const volunteer_context: Operation = {
           typeof p.turn === 'number' && Number.isInteger(p.turn) && Math.abs(p.turn) <= 2_147_483_647
             ? p.turn
             : null;
+        const { deliveryIdFor, deliveryOwner, outcomeLine } = await import('../context/memory-outcomes.ts');
+        const deliveryId = asScope ? null : await deliveryIdFor(ctx);
         logVolunteerEventsFireAndForget(
           ctx.engine,
-          volunteerEventRowsFrom(pages, { channel: 'op', session_id: sessionId, turn }),
+          volunteerEventRowsFrom(pages, { channel: 'op', session_id: sessionId, turn, delivery: deliveryId ? { id: deliveryId, owner: deliveryOwner(ctx) } : null }),
         );
+        if (deliveryId) reportOutcome = { id: deliveryId, line: outcomeLine(deliveryId, pages.length, ctx.remote === false) };
       } catch {
         /* telemetry only */
       }
     }
     const suppressed = suppressionSummary(withheld);
-    return { pages, count: pages.length, window_turns: turns.length, ...(suppressed ? { suppressed } : {}) };
+    return { pages, count: pages.length, window_turns: turns.length, ...(suppressed ? { suppressed } : {}), ...(reportOutcome ? { report_outcome: reportOutcome } : {}) };
   },
   cliHints: { name: 'volunteer-context', stdin: 'window' },
 };

@@ -41,6 +41,7 @@
       "loops_close",
       "loops_mute",
       "loops_unmute",
+      "memory_outcome",
       "ontology_propose",
       "put_page",
       "put_pages",
@@ -1035,7 +1036,7 @@
       },
       {
         "name": "volunteer_context",
-        "description": "Push-based context: volunteer brain pages relevant to a rolling conversation window WITHOUT being asked. Zero-LLM, confidence-gated (alias 0.9 / exact-title 0.8 / slug-suffix 0.6, +0.05 for multi-turn or newest-turn mentions; default gate 0.7), capped at 3 pages (max 5). Returns pointers with one-line rationales + synopses — open the page (get_page) before relying on details. Pass stats: true for the approximate volunteered-vs-used precision summary (the feedback loop).",
+        "description": "Push-based context: volunteer brain pages relevant to a rolling conversation window WITHOUT being asked. Zero-LLM, confidence-gated (alias 0.9 / exact-title 0.8 / slug-suffix 0.6, +0.05 for multi-turn or newest-turn mentions; default gate 0.7), capped at 3 pages (max 5). Returns pointers with one-line rationales + synopses — open the page (get_page) before relying on details. Pass stats: true for the approximate volunteered-vs-used precision summary (the feedback loop) and what agents reported with memory_outcome.",
         "scope": "read",
         "mutating": false,
         "input_schema": {
@@ -1079,7 +1080,7 @@
             },
             "stats": {
               "type": "boolean",
-              "description": "Return the volunteered-vs-used precision summary instead of volunteering. APPROXIMATE: \"used\" = pages.last_retrieved_at > volunteered_at."
+              "description": "Return the volunteered-vs-used precision summary instead of volunteering. APPROXIMATE: \"used\" = pages.last_retrieved_at > volunteered_at. `outcomes` holds the agents' own reports."
             },
             "days": {
               "type": "number",

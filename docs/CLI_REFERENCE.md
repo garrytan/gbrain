@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **282 commands**, **811 flags**, **4 `--json` fields**, **604 config keys**, and **1059 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **283 commands**, **814 flags**, **4 `--json` fields**, **605 config keys**, and **1061 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -213,6 +213,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | --- | --- | --- |
 | `gbrain maintain` | — | Run `gbrain maintain --help`. |
 | `gbrain mcp` | — | Subcommands: grant, verify. |
+| `gbrain memory-outcome` | `--id`, `--outcome`, `--ref` | Say whether a memory gbrain pushed to you helped, once the work is done. |
 | `gbrain memory-proposals` | — | Subcommands: list, show, approve, deny — QM's proposed timeline entries and links awaiting your decision |
 | `gbrain memory-settings` | — | Memory writeback settings: the mode agents follow, the exact rule text, every mode's rule, background capture state, and whether you may change it. |
 | `gbrain migrate` | — | Move the brain between engines (PGLite -> Postgres graduates: plan, then --yes --expect) |
@@ -428,7 +429,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 
 ## Config key namespaces
 
-All 604 contracted configuration keys grouped by namespace (read/write via `gbrain config get <key>` and `gbrain config set <key> <value>`; full list in [`docs/contracts/public-surface.json`](contracts/public-surface.json)).
+All 605 contracted configuration keys grouped by namespace (read/write via `gbrain config get <key>` and `gbrain config set <key> <value>`; full list in [`docs/contracts/public-surface.json`](contracts/public-surface.json)).
 
 | Namespace | Keys |
 | --- | ---: |
@@ -444,7 +445,7 @@ All 604 contracted configuration keys grouped by namespace (read/write via `gbra
 | `chronicle.*` | 6 |
 | `consent.*` | 2 |
 | `content_sanity.*` | 8 |
-| `context.*` | 5 |
+| `context.*` | 6 |
 | `conversation_parser.*` | 1 |
 | `cycle.*` | 20 |
 | `dedupe.*` | 3 |
@@ -524,12 +525,12 @@ All 604 contracted configuration keys grouped by namespace (read/write via `gbra
 
 ## Exit codes
 
-Summary of all 1059 registered error codes in [`docs/contracts/public-surface.json`](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.
+Summary of all 1061 registered error codes in [`docs/contracts/public-surface.json`](contracts/public-surface.json). See [error codes guide](guides/error-codes.md) and [error codes catalog](reference/error-codes-catalog.md) for per-code recovery guidance.
 
 | Exit code | Count | Registered codes |
 | ---: | ---: | --- |
 | 0 | 3 | `maintenance_disabled`, `maintenance_owned_by_autopilot`, `maintenance_owned_by_serve` |
-| 1 | 967 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable`, +962 more |
+| 1 | 969 | `absent_from_worktree`, `access_command_failed`, `access_denied_test_user`, `access_env_missing`, `access_identity_unavailable`, +964 more |
 | 2 | 40 | `creds_already_exists`, `creds_env_missing`, `creds_input_invalid`, `creds_secret_empty`, `creds_stdin_tty`, +35 more |
 | 3 | 26 | `access_labelled_only_owner`, `bulk_purge_aborted`, `confirmation_required`, `downgrade_blocked_deferred_writes`, `enforced_member_refused`, +21 more |
 | 4 | 1 | `push_unconfirmed` |

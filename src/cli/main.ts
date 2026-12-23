@@ -1577,12 +1577,13 @@ export function formatResult(
           lines.push(`  ${a.match_arm}/${a.channel}: ${a.used}/${a.volunteered} used (precision ${a.precision})`);
         }
         if (!r.by_arm.length) lines.push('  (no volunteer events in the window)');
+        if (r.outcomes) lines.push(...require('../core/context/memory-outcomes.ts').formatOutcomeStats(r.outcomes));
         return lines.join('\n') + '\n';
       }
       const pages = (r?.pages ?? []) as any[];
       if (!pages.length) return 'Nothing volunteered (no entity cleared the confidence gate).\n';
       const { formatVolunteeredPage } = require('../core/context/volunteer.ts');
-      return pages.map((p) => formatVolunteeredPage(p)).join('\n') + '\n';
+      return [...pages.map((p) => formatVolunteeredPage(p)), ...(r.report_outcome ? ['', r.report_outcome.line] : [])].join('\n') + '\n';
     }
     case 'get_page': return require('./page-render.ts').formatGetPage(result as Record<string, any>);
     case 'search_exact': return formatSearchExact(result as Parameters<typeof formatSearchExact>[0]);

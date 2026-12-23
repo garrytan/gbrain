@@ -138,7 +138,7 @@ export function logBriefDeliveryFireAndForget(
  */
 export function volunteerEventRowsFrom(
   pages: Array<{ source_id: string; slug: string; confidence: number; arm: string; rationale: string }>,
-  opts: { channel: VolunteerChannel; session_id?: string | null; turn?: number | null },
+  opts: { channel: VolunteerChannel; session_id?: string | null; turn?: number | null; delivery?: DeliveryStamp | null },
 ): VolunteerEventRow[] {
   return pages.map((p) => ({
     source_id: p.source_id,
@@ -149,8 +149,12 @@ export function volunteerEventRowsFrom(
     channel: opts.channel,
     session_id: opts.session_id ?? null,
     turn: opts.turn ?? null,
+    ...(opts.delivery ? { delivery_id: opts.delivery.id, client_id: opts.delivery.owner } : {}),
   }));
 }
+
+/** A delivery that asked for a report (context/memory-outcomes.ts): its id and who it went to. */
+export interface DeliveryStamp { id: string; owner: string }
 
 export interface VolunteerEventRow {
   source_id: string;
@@ -161,6 +165,8 @@ export interface VolunteerEventRow {
   channel: VolunteerChannel;
   session_id?: string | null;
   turn?: number | null;
+  delivery_id?: string;
+  client_id?: string;
 }
 
 /**
@@ -182,6 +188,8 @@ export async function insertVolunteerEvents(
 ): Promise<void> {
   if (!rows.length || isReadOnlyEngine(engine)) return;
   const params: unknown[] = [];
+  const stamped = rows.some((r) => r.delivery_id !== undefined);
+  const columns = `source_id, slug, confidence, match_arm, rationale, channel, session_id, turn${stamped ? ', delivery_id, client_id' : ''}`;
   const tuples = rows.map((r) => {
     const base = params.length;
     params.push(
@@ -193,14 +201,15 @@ export async function insertVolunteerEvents(
       r.channel,
       r.session_id ?? null,
       r.turn ?? null,
+      ...(stamped ? [r.delivery_id ?? null, r.client_id ?? null] : []),
     );
-    const types = ['text', 'text', 'float8', 'text', 'text', 'text', 'text', 'int'];
+    const types = ['text', 'text', 'float8', 'text', 'text', 'text', 'text', 'int', ...(stamped ? ['text', 'text'] : [])];
     return `(${types.map((t, i) => `$${base + i + 1}::${t}`).join(', ')})`;
   });
   await engine.executeRaw(
     `INSERT INTO context_volunteer_events
-       (source_id, slug, confidence, match_arm, rationale, channel, session_id, turn)
-     SELECT v.* FROM (VALUES ${tuples.join(', ')}) AS v(source_id, slug, confidence, match_arm, rationale, channel, session_id, turn)
+       (${columns})
+     SELECT v.* FROM (VALUES ${tuples.join(', ')}) AS v(${columns})
      WHERE EXISTS (SELECT 1 FROM pages pg WHERE pg.source_id = v.source_id AND pg.slug = v.slug FOR KEY SHARE)`,
     params,
   );

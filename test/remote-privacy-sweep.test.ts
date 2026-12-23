@@ -433,6 +433,8 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   // rate_answer with no answer_id is a validation error; a real answer id only
   // ever names pages that answer returned to the same client.
   rate_answer: 'error',
+  // Same for memory_outcome: only an id minted for this client names anything.
+  memory_outcome: 'error',
   put_page: 'ok',
   put_pages: 'ok',
   delete_page: 'ok',

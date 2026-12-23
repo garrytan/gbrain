@@ -97,7 +97,7 @@ describe('slug param registry', () => {
   });
 
   test('the slug-carrying params that are not named slug are classified too', () => {
-    const carrying: Array<[string, string]> = [['query', 'explain_target'], ['confirm_memory', 'ref'], ['rate_answer', 'pages[].ref'], ['takes_list', 'holder'],
+    const carrying: Array<[string, string]> = [['query', 'explain_target'], ['confirm_memory', 'ref'], ['rate_answer', 'pages[].ref'], ['memory_outcome', 'ref'], ['takes_list', 'holder'],
       ['get_calibration_profile', 'holder'], ['resolve_slugs', 'partial'], ['find_pages', 'pattern'], ['add_timeline_entry', 'source'], ['ontology_propose', 'source']];
     const unclassified = carrying.filter(([op, path]) => !(SLUG_PARAMS[op] ?? []).includes(path) && !SLUG_PARAM_EXEMPT[op]?.[path]).map(([op, path]) => `${op}.${path}`);
     expect(unclassified).toEqual([]);

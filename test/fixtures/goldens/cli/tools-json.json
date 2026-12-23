@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 366180,
-    "stdoutSha256": "5c0b210d743adbd77c18efc78d6b6b19ab6bc01b6174a8ab21c2af964b377035",
+    "stdoutBytes": 367494,
+    "stdoutSha256": "ebacde0a8e3f7937a3735439689abc9ae5216ad5898d1136e4fa8c64a21a7f74",
     "toolNames": [
       "remember",
       "entity",
@@ -39,6 +39,7 @@
       "cache_stats",
       "search_exact",
       "rate_answer",
+      "memory_outcome",
       "search_by_image",
       "add_tag",
       "remove_tag",
@@ -2530,6 +2531,47 @@
           },
           "required": [
             "answer_id"
+          ],
+          "type": "object"
+        },
+        "scope": "write"
+      },
+      {
+        "description": "Say whether a memory gbrain pushed to you helped, once the work is done. used: it changed what you did. knew: it was right, but you had it already. no_change: it made no difference. outdated: it is wrong now. Optional, and only a record: it changes no page, fact or ranking.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": true,
+        "name": "memory_outcome",
+        "parameters": {
+          "id": "string",
+          "outcome": "string",
+          "ref": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "id": {
+              "description": "The mem_… id from the block.",
+              "type": "string"
+            },
+            "outcome": {
+              "description": "What the memory did for you.",
+              "enum": [
+                "used",
+                "knew",
+                "no_change",
+                "outdated"
+              ],
+              "type": "string"
+            },
+            "ref": {
+              "description": "Slug (or source:slug) of the entry you mean. Needed for used and outdated when the block held several.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "outcome"
           ],
           "type": "object"
         },
@@ -8232,7 +8274,7 @@
         "scope": "admin"
       },
       {
-        "description": "Push-based context: volunteer brain pages relevant to a rolling conversation window WITHOUT being asked. Zero-LLM, confidence-gated (alias 0.9 / exact-title 0.8 / slug-suffix 0.6, +0.05 for multi-turn or newest-turn mentions; default gate 0.7), capped at 3 pages (max 5). Returns pointers with one-line rationales + synopses — open the page (get_page) before relying on details. Pass stats: true for the approximate volunteered-vs-used precision summary (the feedback loop).",
+        "description": "Push-based context: volunteer brain pages relevant to a rolling conversation window WITHOUT being asked. Zero-LLM, confidence-gated (alias 0.9 / exact-title 0.8 / slug-suffix 0.6, +0.05 for multi-turn or newest-turn mentions; default gate 0.7), capped at 3 pages (max 5). Returns pointers with one-line rationales + synopses — open the page (get_page) before relying on details. Pass stats: true for the approximate volunteered-vs-used precision summary (the feedback loop) and what agents reported with memory_outcome.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -8292,7 +8334,7 @@
               "type": "array"
             },
             "stats": {
-              "description": "Return the volunteered-vs-used precision summary instead of volunteering. APPROXIMATE: \"used\" = pages.last_retrieved_at > volunteered_at.",
+              "description": "Return the volunteered-vs-used precision summary instead of volunteering. APPROXIMATE: \"used\" = pages.last_retrieved_at > volunteered_at. `outcomes` holds the agents' own reports.",
               "type": "boolean"
             },
             "turn": {

@@ -108,6 +108,7 @@ export const OP_DRY_RUN_POLICY: Readonly<Record<string, DryRunPolicy>> = {
   propose_decide: 'handler_refuses',
 
   rate_answer: 'refuse',
+  memory_outcome: 'refuse',
   set_skill_policy: 'refuse',
   retain_skill_revision: 'refuse',
   questions_refresh: 'refuse',
@@ -126,6 +127,7 @@ export const OP_DRY_RUN_POLICY: Readonly<Record<string, DryRunPolicy>> = {
 };
 
 const REFUSAL_SUGGESTIONS: Readonly<Record<string, string>> = {
+  memory_outcome: 'Check the id and outcome, then call memory_outcome without dry_run.',
   rate_answer: 'Verify the answer_id and rating before calling rate_answer without dry_run.',
   set_skill_policy: 'Use get_skill_policy to inspect the current policy without changing it.',
   retain_skill_revision: 'Use get_skill_retention to inspect retained revisions without changing them.',
