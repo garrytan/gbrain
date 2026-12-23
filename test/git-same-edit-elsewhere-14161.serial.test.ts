@@ -3,8 +3,8 @@
  * that file, because Git's patch id ignores place and whitespace.
  *
  * Protects: a local commit is left out of a merge only when the remote holds a real copy of it, and one remote commit stands for
- * one local commit; every other edit is on the remote and in the file afterwards, or the command stops with `integrate_conflict`
- * and changes nothing. Real copies stay out: one the remote reverted doesn't come back, with every Git version, also when the
+ * one local commit; every other edit is on the remote and in the file afterwards. Where it can't be told, and it makes a difference,
+ * the command stops with `integrate_conflict` and changes nothing. Real copies stay out: one the remote reverted doesn't come back, with every Git version, also when the
  * remote's file had moved on, the change was to a file's mode, or the whole history was rewritten. It holds for a push, a pull,
  * the keep-checkout publish of a managed brain and `sources git-reconcile`.
  * Seams: GBRAIN_GIT_NO_MERGE_TREE runs the path of an older Git, GBRAIN_JOB_CHILD_CLI names git-reconcile's child; otherwise real git against a local bare remote.
@@ -81,6 +81,14 @@ const publish = {
   },
 };
 
+/** The push and the pull both refuse, and nothing changes on the remote or in the file. */
+function stops(): void {
+  const theirs = onRemote(), mine = read(here), head = git(here, 'rev-parse', 'HEAD');
+  expect(() => commitAndPush({ repo: here, pushOnly: true, cwd: here })).toThrow(expect.objectContaining({ code: 'integrate_conflict' }));
+  expect(() => pullShared(here)).toThrow(expect.objectContaining({ code: 'integrate_conflict' }));
+  expect([onRemote(), read(here), git(here, 'rev-parse', 'HEAD')]).toEqual([theirs, mine, head]);
+}
+
 describe('the same edit elsewhere in the file is not a copy', () => {
   for (const [how, run] of Object.entries(publish)) {
     test(`the same chore done on two days, ${how}: both stay, on the remote and in the file`, async () => {
@@ -124,15 +132,13 @@ describe('the same edit elsewhere in the file is not a copy', () => {
     expect(onRemote()).toBe(indent('  ')(code));
   });
 
-  test('two edits here and one like them there: only the one the remote has is left out', () => {
+  test('three edits here and one like them there: every edit is in the file once', () => {
     start(PLAN);
     editThere(done(0));
     for (const day of [1, 0, 2]) { write(here, done(day)); if (day !== 2) commit(here, `day ${day}`); }
-    const same = git(here, 'rev-parse', 'HEAD').trim();
     publish['commit-push']();
     expect(read(here)).toBe(done(0)(done(1)(done(2)(PLAN))));
     expect(onRemote()).toBe(read(here));
-    expect(lastMessage()).toContain(`Left out 1 local commit(s) whose patch origin/main already has: ${same.slice(0, 12)}`);
   });
 
   test('days with the same heading, a copy among the edits: the edit Git would take for the one in the next day is not dropped', () => {
@@ -147,6 +153,27 @@ describe('the same edit elsewhere in the file is not a copy', () => {
     expect(() => commitAndPush({ repo: here, paths: ['note.md'], message: 'here', cwd: here })).toThrow(expect.objectContaining({ code: 'integrate_conflict' }));
     expect(read(here)).toBe(mine);
     expect(onRemote()).toBe(theirs);
+  });
+
+  test('days with the same heading: an edit two ways of merging place differently stops as a conflict', () => {
+    const alike = PLAN.replace(/^# .*$/gm, '# Day'), begun = (day: number, chore: string) => (text: string) => editDay(text, day, chore, line => line.replace('[ ]', '[~]'));
+    start(alike);
+    write(here, done(2, 'feed the cat')); const sha = commit(here, 'cat');
+    write(here, done(1, 'open the post')); commit(here, 'post');
+    write(there, begun(0, 'water the garden')); commit(there, 'garden');
+    copyThere(sha); git(there, 'revert', '--no-edit', 'HEAD');
+    for (const [i, change] of [done(2, 'open the post'), done(2, 'write the diary'), begun(1, 'feed the cat')].entries()) { write(there, change); commit(there, `more ${i}`); }
+    push(there);
+    stops();
+  });
+
+  test('a second list of the same chores put above the first there, one ticked in each: stops as a conflict', () => {
+    const list = `# Chores\n\n${CHORES.map(chore => `- [ ] ${chore}\n`).join('')}\n`;
+    start(list);
+    write(here, done(0)); commit(here, 'here');
+    write(there, text => list + text); commit(there, 'new list');
+    editThere(done(0));
+    stops();
   });
 
   test('with an older Git the same edit elsewhere stops as a conflict and changes nothing', () => {
@@ -174,6 +201,46 @@ for (const older of [false, true]) {
       expect(onRemote()).toBe(`Plan of the week\n\n${done(2, 'write the diary')(PLAN)}`);
       expect(read(here)).toBe(onRemote());
       expect(lastMessage()).toContain(sha.slice(0, 12));
+    });
+
+    for (const args of [[], ['-x']]) {
+      test(`the last of a removal, its return and a second removal taken over ${args.length ? 'with -x' : 'as is'}, then reverted: the line stays`, () => {
+        const keep = '# Project\nKeep this note.\n', drop = '# Project\n';
+        start(keep);
+        for (const [text, message] of [[drop, 'remove'], [keep, 'return'], [drop, 'remove again']] as const) { write(here, () => text); commit(here, message); }
+        git(there, 'fetch', '-q', here, 'main'); git(there, 'cherry-pick', ...args, 'FETCH_HEAD'); git(there, 'revert', '--no-edit', 'HEAD'); push(there);
+        pushOnly();
+        expect(onRemote()).toBe(keep);
+        expect(read(here)).toBe(keep);
+      });
+    }
+
+    test('taken over next to a line indented there, then reverted, with patch ids set to count whitespace: it does not come back', () => {
+      const lines = Array.from({ length: 12 }, (_, i) => `line ${i + 1}\n`).join('');
+      start(lines); git(here, 'config', 'patchid.verbatim', 'true');
+      write(here, text => text.replace('line 2\n', '')); const sha = commit(here, 'remove');
+      write(there, text => text.replace('line 4\n', '  line 4\n')); commit(there, 'indent');
+      copyThere(sha); git(there, 'revert', '--no-edit', 'HEAD'); push(there);
+      pushOnly();
+      expect(onRemote()).toBe(lines.replace('line 4\n', '  line 4\n'));
+      expect(read(here)).toBe(onRemote());
+    });
+
+    test('taken over under another author line after other edits there, then reverted: stops instead of bringing it back', () => {
+      start(PLAN);
+      write(here, done(1)); const sha = commit(here, 'here');
+      write(there, text => `Plan of the week\n\n${text}`); commit(there, 'more');
+      copyThere(sha); git(there, 'commit', '-q', '--amend', '-m', 'Merged from a pull request (#12)', '--author', 'Bob Example <bob@example.com>', '--date', '2026-01-02T03:04:05Z');
+      git(there, 'revert', '--no-edit', 'HEAD'); push(there);
+      stops();
+    });
+
+    test('taken over and reverted there, with a later edit of the next line here: stops instead of bringing it back', () => {
+      start(PLAN);
+      writeFileSync(join(there, 'other.md'), 'theirs\n'); commit(there, 'other');
+      write(here, done(1)); copyThere(commit(here, 'here')); git(there, 'revert', '--no-edit', 'HEAD'); push(there);
+      write(here, done(1, 'water the garden')); commit(here, 'next line');
+      stops();
     });
 
     test('beside the same edit elsewhere: only the copy is left out', () => {
@@ -207,6 +274,17 @@ for (const older of [false, true]) {
     });
   });
 }
+
+test('days with the same heading, a copy that Git put under another day there, then reverted: it does not come back', () => {
+  const alike = PLAN.replace(/^# .*$/gm, '# Day'), begun = (day: number, chore: string) => (text: string) => editDay(text, day, chore, line => line.replace('[ ]', '[~]'));
+  start(alike);
+  write(here, done(1, 'open the post')); const sha = commit(here, 'here');
+  write(there, text => done(2, 'write the diary')(begun(1, 'feed the cat')(begun(0, 'water the garden')(text)))); commit(there, 'more');
+  const before = read(there);
+  copyThere(sha); git(there, 'revert', '--no-edit', 'HEAD'); push(there);
+  expect(commitAndPush({ repo: here, pushOnly: true, cwd: here }).outcome).toBe('pushed');
+  expect(onRemote()).toBe(before);
+});
 
 test('the same edit made on both computers, and developed there, is one edit', () => {
   start(PLAN);

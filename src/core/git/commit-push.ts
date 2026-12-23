@@ -40,7 +40,7 @@ import { canonicalFilesystemPath } from '../persistence/root-registry.ts';
 import { assertManagedFilesystemWrite, hasFilesystemPublication, managedFilesystemRootFor, type ManagedFilesystemRoot } from '../persistence/filesystem-guard.ts';
 import { acquireNativeLock, acquireNativeLockSync, type NativeLockSyncHandle } from '../persistence/native-lock.ts';
 import { pushableHead, recordCommit, recordIntent } from './commit-ledger.ts';
-import { copiesOnRemote, uncertainFiles } from './remote-copies.ts';
+import { copiesOnRemote, filesBetween, uncertainFiles } from './remote-copies.ts';
 import { isPidAlive } from '../autopilot-lock.ts';
 import { CREDENTIAL_STATE_NAME, credentialRefusal, pushCredentialRefusedError, readCredentialRefusalFile, recordCredentialRefusalFile, type CredentialRefusalState } from './push-credential.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -908,6 +908,8 @@ const treeOf = (root: string, commit: string) => gitOk(root, ['rev-parse', `${co
 interface Integration extends MergeTree {
   /** Local commits left out because the remote holds a copy of them (`copiesOnRemote`). */
   skipped: string[];
+  /** Files changed by those commits or by one that may be a copy: an older version of them on the remote can be a revert. */
+  copied?: Set<string>;
 }
 
 const MAX_REPLAY = 500;
@@ -919,7 +921,8 @@ const MAX_REPLAY = 500;
  * the change back silently. So when the remote holds a copy of any local commit (`copiesOnRemote`), the local
  * commits are replayed in memory onto the remote tip instead, oldest first, leaving out the copied ones
  * and the clean merges (their content is their parents'). A merge that carries its own resolution, a root
- * commit, or more than MAX_REPLAY commits fall back to the tip merge.
+ * commit, or more than MAX_REPLAY commits fall back to the tip merge. Where it isn't clear whether a commit is a
+ * copy, both ways are tried, and the files they disagree on are conflicts.
  */
 function integrate(root: string, local: string, remote: string): Integration {
   const commits = git(root, ['rev-list', '--reverse', '--topo-order', '--cherry-mark', '--right-only', '--parents', `${remote}...${local}`])
@@ -929,27 +932,37 @@ function integrate(root: string, local: string, remote: string): Integration {
     });
   const tipMerge = (): Integration => ({ ...mergeTrees(root, local, remote), skipped: [] });
   if (commits.length > MAX_REPLAY) return tipMerge();
-  const copies = copiesOnRemote(root, local, remote, commits.filter(c => c.equivalent && c.parents.length < 2).map(c => c.sha));
-  if (!copies.size) return tipMerge();
-  let acc = remote;
-  const conflicts = new Set<string>();
-  const structural = new Set<string>();
-  const skipped: string[] = [];
-  for (const c of commits) {
-    if (copies.has(c.sha)) { skipped.push(c.sha); continue; }
-    if (c.parents.length !== 1) {
-      if (c.parents.length !== 2) return tipMerge();
-      const own = mergeTrees(root, c.parents[0], c.parents[1]);
-      if (own.conflicts.length || own.tree !== treeOf(root, c.sha)) return tipMerge();
-      continue;
+  const found = copiesOnRemote(root, local, remote, commits.filter(c => c.equivalent && c.parents.length < 2).map(c => c.sha), (onto, commit, parent) => {
+    const made = mergeTrees(root, onto, commit, parent);
+    return made.conflicts.length ? null : made.tree;
+  });
+  const without = (copies: Set<string>): Integration => {
+    if (!copies.size) return tipMerge();
+    let acc = remote;
+    const conflicts = new Set<string>();
+    const structural = new Set<string>();
+    const skipped: string[] = [];
+    for (const c of commits) {
+      if (copies.has(c.sha)) { skipped.push(c.sha); continue; }
+      if (c.parents.length !== 1) {
+        if (c.parents.length !== 2) return tipMerge();
+        const own = mergeTrees(root, c.parents[0], c.parents[1]);
+        if (own.conflicts.length || own.tree !== treeOf(root, c.sha)) return tipMerge();
+        continue;
+      }
+      const step = mergeTrees(root, acc, c.sha, c.parents[0]);
+      for (const p of [...step.conflicts, ...uncertainFiles(root, c.sha, c.parents[0], acc, step.tree!)]) conflicts.add(p);
+      for (const p of step.structural) structural.add(p);
+      acc = gitOk(root, ['commit-tree', '--no-gpg-sign', step.tree!, '-p', acc, '-m', 'gbrain: replay'], 'commit-tree');
+      recordCommit(root, { sha: acc, writer: 'replay', ref: null });
     }
-    const step = mergeTrees(root, acc, c.sha, c.parents[0]);
-    for (const p of [...step.conflicts, ...uncertainFiles(root, c.sha, c.parents[0], acc, step.tree!)]) conflicts.add(p);
-    for (const p of step.structural) structural.add(p);
-    acc = gitOk(root, ['commit-tree', '--no-gpg-sign', step.tree!, '-p', acc, '-m', 'gbrain: replay'], 'commit-tree');
-    recordCommit(root, { sha: acc, writer: 'replay', ref: null });
-  }
-  return { tree: treeOf(root, acc), conflicts: [...conflicts], structural: [...structural], skipped };
+    return { tree: treeOf(root, acc), conflicts: [...conflicts], structural: [...structural], skipped };
+  };
+  const merged = without(found.copies);
+  if (!found.unclear.size) return { ...merged, copied: found.paths };
+  const other = without(new Set([...found.copies, ...found.unclear]));
+  const conflicts = new Set([...merged.conflicts, ...other.conflicts, ...filesBetween(root, merged.tree!, other.tree!).map(file => file.path)]);
+  return { ...merged, conflicts: [...conflicts], structural: [...new Set([...merged.structural, ...other.structural])], copied: found.paths };
 }
 
 interface TreeEntry { mode: string; type: string; sha: string }
@@ -982,13 +995,13 @@ const MAX_SUPERSEDED_HISTORY = 200;
  * Content conflicts where the remote's blob is one this checkout held at the same path and then replaced with
  * another blob (a stale clone or writer brought an old copy back): the remote's version is history this side
  * already moved past, so these resolve to ours. Reads the last MAX_SUPERSEDED_HISTORY commits of `ours` that touch
- * the path. A blob ours never held there, a remote deletion, a structural conflict and a path the caller resolves
- * explicitly stay conflicts.
+ * the path. A blob ours never held there, a remote deletion, a structural conflict, a file of a copied commit (the
+ * remote may have reverted it) and a path the caller resolves explicitly stay conflicts.
  */
-function supersededPaths(root: string, ours: string, theirs: string, merged: MergeTree, explicit?: Map<string, Resolution>): string[] {
+function supersededPaths(root: string, ours: string, theirs: string, merged: Integration, explicit?: Map<string, Resolution>): string[] {
   const base = git(root, ['merge-base', ours, theirs]).stdout.trim();
   return merged.conflicts.filter(path => {
-    if (explicit?.has(path) || merged.structural.includes(path) || path.includes('\n') || !blobConflict(root, base, ours, theirs, path)) return false;
+    if (explicit?.has(path) || merged.copied?.has(path) || merged.structural.includes(path) || path.includes('\n') || !blobConflict(root, base, ours, theirs, path)) return false;
     const remote = treeEntry(root, theirs, path);
     if (!remote) return false;
     const commits = git(root, ['log', '--format=%H', '-n', String(MAX_SUPERSEDED_HISTORY), ours, '--', ...literalPathspecs([path])]).stdout.split('\n').filter(Boolean);
