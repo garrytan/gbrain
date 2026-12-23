@@ -52,8 +52,8 @@ finds the page.
 To see last-name matches in one call, pass a lower gate, for example
 `min_confidence: 0.5` (they score 0.6, or 0.65 with the boost). To push them
 everywhere again, set `"retrieval_reflex_surname_push": true` in
-`~/.gbrain/config.json` or export `GBRAIN_RETRIEVAL_REFLEX_SURNAME_PUSH=1`;
-they then score 0.72 and pass the default gate.
+`~/.gbrain/config.json` on the machine where GBrain runs; they then score
+0.72 and pass the default gate from the next turn on.
 
 ## CLI
 
@@ -227,7 +227,7 @@ used?"* — your agent runs `gbrain volunteer-context --stats`.
 | `retrieval_reflex_volunteer` | true | the reflex volunteer arm (Arm 2) — the incident kill switch for volunteered pages on the OpenClaw lane (env: `GBRAIN_RETRIEVAL_REFLEX_VOLUNTEER`, env above config) |
 | `retrieval_reflex_max_pointers` | 3 | pointer cap per turn |
 | `retrieval_reflex_lexical_arms` | true | the lowercase-alias + surname recall arms (env: `GBRAIN_RETRIEVAL_REFLEX_LEXICAL_ARMS`); off = disables both arms |
-| `retrieval_reflex_surname_push` | false | push a page when a last name is its only match (env: `GBRAIN_RETRIEVAL_REFLEX_SURNAME_PUSH`, env above config) |
+| `retrieval_reflex_surname_push` | false | push a page when a last name is its only match (config file only) |
 | `context.hot_memory.session_only` | off | hot facts on the turn and session-start hooks come from the current session only, with no fallback to other sessions' recent facts (DB-plane; see [ambient writeback](ambient-writeback.md#hot-memory-and-other-sessions)) |
 | `context.hot_memory.ranking` | `recency_head` | hot-memory ranking mode on `turn_context` and `context_pack`: `recency_head` (default; 90-day session-first backfill, protected 25% newest-first head, and capture-cluster ACT-R tail scoring), `recent` (opt-out legacy 24h-only fallback), or `reinforced` (reserved for persistent reinforcement; DB-plane; see [ambient writeback](ambient-writeback.md#hot-memory-ranking-contexthot_memoryranking)) |
 | `context.proactive_brief` | off | the proactive brief ("Before you start") on the SessionStart and UserPromptSubmit hooks (DB-plane: `gbrain config set context.proactive_brief true`) |

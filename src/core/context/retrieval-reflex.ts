@@ -27,7 +27,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
-import { isEnvDisabled, loadConfigFileOnly } from '../config.ts';
+import { loadConfigFileOnly } from '../config.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { proactiveEligibility } from '../eligibility/registry.ts';
@@ -128,12 +128,9 @@ export const SURNAME_PUSH_CONFIDENCE = 0.72;
  * GST-7076: whether a page may be pushed when a last name is the only
  * evidence. Default off. Read here rather than threaded through the callers,
  * so no push channel can miss it; called only when a turn has a possible
- * surname. Env above the config file, read per call like the other reflex
- * switches.
+ * surname, and read per call like the other reflex switches.
  */
 export function surnamePushEnabled(): boolean {
-  const env = process.env.GBRAIN_RETRIEVAL_REFLEX_SURNAME_PUSH;
-  if (env != null && env !== '') return !isEnvDisabled(env);
   return loadConfigFileOnly()?.retrieval_reflex_surname_push === true;
 }
 

@@ -13,7 +13,7 @@
  * Serial: mutates GBRAIN_HOME and the process-global gateway.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
@@ -34,7 +34,6 @@ import { SLOT_SPECS } from '../../src/core/ai/decide/slots.ts';
 let engine: PGLiteEngine;
 let home: string;
 let prevHome: string | undefined;
-let prevSurnamePush: string | undefined;
 
 /** Reflex resolves nothing (lowercase, indirect reference). */
 const INDIRECT = 'what did the kelp farming founder want before committing?';
@@ -94,8 +93,8 @@ beforeAll(async () => {
   prevHome = process.env.GBRAIN_HOME;
   home = mkdtempSync(join(tmpdir(), 'gbrain-decide-s6-'));
   process.env.GBRAIN_HOME = home;
-  prevSurnamePush = process.env.GBRAIN_RETRIEVAL_REFLEX_SURNAME_PUSH;
-  process.env.GBRAIN_RETRIEVAL_REFLEX_SURNAME_PUSH = 'true';
+  mkdirSync(join(home, '.gbrain'));
+  writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', retrieval_reflex_surname_push: true }));
   engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();
@@ -112,8 +111,6 @@ afterAll(async () => {
   await engine.disconnect();
   if (prevHome === undefined) delete process.env.GBRAIN_HOME;
   else process.env.GBRAIN_HOME = prevHome;
-  if (prevSurnamePush === undefined) delete process.env.GBRAIN_RETRIEVAL_REFLEX_SURNAME_PUSH;
-  else process.env.GBRAIN_RETRIEVAL_REFLEX_SURNAME_PUSH = prevSurnamePush;
   rmSync(home, { recursive: true, force: true });
 });
 

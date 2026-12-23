@@ -21,10 +21,10 @@ import { withEnv } from './helpers/with-env.ts';
 
 const RONAN = 'people/ronan-galewright';
 const ASK = 'Did Galewright ever follow up on that intro?';
-const KEY = 'GBRAIN_RETRIEVAL_REFLEX_SURNAME_PUSH';
 
 let engine: PGLiteEngine;
 let emptyHome: string;
+let switchedHome: string;
 
 async function seed(slug: string, title: string, type = 'person') {
   await engine.executeRaw(
@@ -33,8 +33,15 @@ async function seed(slug: string, title: string, type = 'person') {
   );
 }
 
-const byDefault = <T>(fn: () => Promise<T>) => withEnv({ [KEY]: undefined, GBRAIN_HOME: emptyHome, GBRAIN_RETRIEVAL_REFLEX: 'true' }, fn);
-const switchedOn = <T>(fn: () => Promise<T>) => withEnv({ [KEY]: 'true', GBRAIN_HOME: emptyHome, GBRAIN_RETRIEVAL_REFLEX: 'true' }, fn);
+function homeWith(cfg?: object): string {
+  const home = mkdtempSync(join(tmpdir(), 'surname-push-'));
+  mkdirSync(join(home, '.gbrain'));
+  if (cfg) writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify(cfg));
+  return home;
+}
+
+const byDefault = <T>(fn: () => Promise<T>) => withEnv({ GBRAIN_HOME: emptyHome, GBRAIN_RETRIEVAL_REFLEX: 'true' }, fn);
+const switchedOn = <T>(fn: () => Promise<T>) => withEnv({ GBRAIN_HOME: switchedHome, GBRAIN_RETRIEVAL_REFLEX: 'true' }, fn);
 
 const turns = (...texts: string[]): WindowTurn[] => texts.map((text) => ({ role: 'user', text }));
 
@@ -63,7 +70,8 @@ const CHANNELS: Record<string, (window: WindowTurn[]) => Promise<string>> = {
 };
 
 beforeAll(async () => {
-  emptyHome = mkdtempSync(join(tmpdir(), 'surname-push-'));
+  emptyHome = homeWith();
+  switchedHome = homeWith({ engine: 'pglite', retrieval_reflex_surname_push: true });
   engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();
@@ -71,7 +79,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await engine.disconnect();
-  rmSync(emptyHome, { recursive: true, force: true });
+  for (const home of [emptyHome, switchedHome]) rmSync(home, { recursive: true, force: true });
 });
 
 beforeEach(async () => {
@@ -135,20 +143,15 @@ describe('an explicit lower min_confidence still returns it', () => {
 });
 
 describe('retrieval_reflex_surname_push', () => {
-  test('off on a fresh and an upgraded install; the config file and the env turn it on; env wins', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'surname-push-cfg-'));
+  test('off on a fresh install and for an upgraded config; only an explicit true turns it on', async () => {
+    const upgraded = homeWith({ engine: 'pglite', retrieval_reflex_lexical_arms: true });
     try {
-      const write = (cfg: object) => { mkdirSync(join(home, '.gbrain'), { recursive: true }); writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify(cfg)); };
-      const read = (env?: string) => withEnv({ [KEY]: env, GBRAIN_HOME: home }, async () => surnamePushEnabled());
-      expect(await read()).toBe(false);
-      write({ engine: 'pglite', retrieval_reflex_lexical_arms: true });
-      expect(await read()).toBe(false);
-      expect(await read('1')).toBe(true);
-      write({ engine: 'pglite', retrieval_reflex_surname_push: true });
-      expect(await read()).toBe(true);
-      expect(await read('off')).toBe(false);
+      const read = (home: string) => withEnv({ GBRAIN_HOME: home }, async () => surnamePushEnabled());
+      expect(await read(emptyHome)).toBe(false);
+      expect(await read(upgraded)).toBe(false);
+      expect(await read(switchedHome)).toBe(true);
     } finally {
-      rmSync(home, { recursive: true, force: true });
+      rmSync(upgraded, { recursive: true, force: true });
     }
   });
 
