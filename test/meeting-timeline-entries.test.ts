@@ -248,7 +248,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) for (const manage
       for (const who of ['granted', 'owner']) expect({ who, entry: await r.shows(who, ENTRY) }).toEqual({ who, entry: READS });
       const stdio = async (stdioMember: string | undefined, floor: string[]) => JSON.stringify(await dispatchToolCall(b.engine, 'get_timeline', { slug: ALICE },
         { remote: true, transport: 'stdio', sourceId: b.sourceId, stdioMember, localFederatedSourceIds: [b.sourceId, ...floor] })).includes(ENTRY);
-      expect([await stdio(BOB, []), await stdio(BOB, ['other-example']), await stdio(OWNER, []), await stdio(undefined, [])]).toEqual([false, true, true, true]);
+      expect([await stdio(BOB, []), await stdio(BOB, ['other-example']), await stdio(OWNER, []), await stdio(undefined, []), await stdio('unknown-example', [])]).toEqual([false, true, true, true, false]);
       const member = (hiddenSources: string[]) => withCallerAccess({ identity: [`member:${BOB}`], hiddenSources }, async () =>
         (await b.engine.executeRaw(`SELECT 1 FROM timeline_entries te WHERE te.summary = $1 AND ${privateTimelineEventFilterForCaller('te')}`, [ENTRY])).length);
       expect([await member(['other-example']), await member([])]).toEqual([0, 1]);
