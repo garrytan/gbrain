@@ -31,6 +31,8 @@ import { protectNewBackupPath } from './private-path.ts';
 import { rebaseManagedConfig, sanitizedConfig, syncRestoredTree, walkFiles, createPgliteBackup, restorePgliteBackup } from './snapshot.ts';
 import { relativeBackupPath, type RestoredSource } from './quarantine.ts';
 import { settingsKeptOnRestore } from './restored-sources.ts';
+import { actingSetting, recordedValue, removedSettingNotice, withoutActingSettings } from './acting-settings.ts';
+import { leaveOutActingFiles } from './restored-files.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { rustBackupPreflight, RUST_STORE_FILES } from './preflight.ts';
 import { RESTORE_REFUSAL_DOCS, buildQuarantinePlan, checkStoreIdentity, restoreAddonSupportsSafety, restoreRefusal, restoreRefusalFor } from './rust-restore-safety.ts';
@@ -330,6 +332,7 @@ export async function restoreRustBackup(options: { archive: string; into: string
     }
     const state = readFileConfigState(join(payload, 'config.json'));
     if (state.kind !== 'present' || !isRustConfig(state.config) || state.config.remote_mcp) throw new AgentInstallError('invalid_backup', 'Backup configuration is not a local Rust brain.');
+    const keptFiles = leaveOutActingFiles(join(payload, 'files'), paths.filter(p => p.startsWith('files/')).map(p => p.slice(6)), metadata.managed_paths);
     const snapshotEntry = manifest.entries.find(e => e.path === 'store/SNAPSHOT.json')!;
     if (snapshotEntry.sha256 !== metadata.store.snapshot_manifest_sha256) throw new AgentInstallError('invalid_backup', 'The archived store manifest does not match the backup inventory. Preserve the archive and use a verified backup.');
     const expected = JSON.parse(readFileSync(join(payload, 'store', 'SNAPSHOT.json'), 'utf8')) as StoreSnapshotManifest;
@@ -348,8 +351,10 @@ export async function restoreRustBackup(options: { archive: string; into: string
 
     // Purges, by request id: a committed purge the snapshot lacks would come back (F2).
     const mirror = readMirrorForRestore(options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE));
-    // Phase 2: one writable open for the census and the quarantine; the generation moves once, by the quarantine.
+    // Phase 2: one writable open for the census and the quarantine. The quarantine moves the generation once; a kept source setting or a removed acting one moves it again.
     const store = await openRustStore(addon, dbPath);
+    const settingNotices: string[] = [];
+    const removedSettings: Array<{ key: string; value: string }> = [];
     let census: RestoreCensus, quarantine, unverified: PurgeMirrorIntent[] = [];
     try {
       // The purge check trusts source identities only from the verified store: the archive's own inventory must say the same, source for source.
@@ -380,11 +385,20 @@ export async function restoreRustBackup(options: { archive: string; into: string
         if (!await store.brain.updateSourceConfig(id, kept)) throw new AgentInstallError('restore_verify_failed', `The restore could not keep the settings of source ${id}. Staging is preserved; no usable root was published.`);
         keptSettings = true;
       }
-      // As in quarantine.ts: tells this restore from the earlier ones that dropped these settings.
-      if (keptSettings) {
-        // Added to the text: parsing the record would round an integer of a source config that JavaScript cannot hold.
+      // The store's quarantine turns automation off and leaves every other setting, so the acting ones are removed here.
+      for (const [key, value] of Object.entries(await store.brain.getAllConfig() as Record<string, string>)) {
+        const acting = actingSetting(key, value);
+        if (!acting) continue;
+        await store.brain.unsetConfig(key);
+        removedSettings.push({ key, value: recordedValue(acting, value) });
+        settingNotices.push(removedSettingNotice(acting, key, value));
+      }
+      // Added to the text: parsing the record would round an integer of a source config that JavaScript cannot hold.
+      // settings_kept, as in quarantine.ts, tells this restore from the earlier ones that dropped these settings.
+      const added = [...(keptSettings ? ['"settings_kept":true'] : []), ...(removedSettings.length ? [`"removed_settings":${JSON.stringify(removedSettings)}`] : [])];
+      if (added.length) {
         const record = (await store.brain.getConfig(quarantine.inventory_key))!;
-        await store.brain.setConfig(quarantine.inventory_key, `{"settings_kept":true,${record.slice(1)}`);
+        await store.brain.setConfig(quarantine.inventory_key, `{${added.join(',')},${record.slice(1)}`);
       }
     } finally { await store.close(); }
     // A read-only look at the closed store: it refuses a file that was not closed cleanly.
@@ -393,12 +407,12 @@ export async function restoreRustBackup(options: { archive: string; into: string
     if (phase2.verdict !== 'ok' || quarantine.previous_brain_id !== metadata.store.brain_id || quarantine.brain_id === quarantine.previous_brain_id || phase2.brain_id !== quarantine.brain_id) throw new AgentInstallError('restore_close_incomplete', 'The restored store did not verify after the restore. Staging is preserved; no usable root was published.');
 
     const detachedConfig: string[] = [];
-    const config = { ...rebaseManagedConfig(state.config, metadata.original_root, root, metadata.managed_paths, detachedConfig), engine: 'rust', database_path: join(root, '.gbrain', 'brain.rust') } as unknown as GBrainConfig;
+    const config = { ...rebaseManagedConfig(withoutActingSettings(state.config, detachedConfig), metadata.original_root, root, metadata.managed_paths, detachedConfig), engine: 'rust', database_path: join(root, '.gbrain', 'brain.rust') } as unknown as GBrainConfig;
     delete config.database_url;
     privateWrite(join(home, 'config.json'), JSON.stringify(config, null, 2) + '\n');
-    privateWrite(join(home, 'restore-detached.json'), JSON.stringify({ restore_id: restoreId, ...quarantine, generation: { snapshot: phase1.generation, restored: phase2.generation } }, null, 2) + '\n');
+    privateWrite(join(home, 'restore-detached.json'), JSON.stringify({ restore_id: restoreId, ...quarantine, removed_settings: removedSettings, generation: { snapshot: phase1.generation, restored: phase2.generation } }, null, 2) + '\n');
     privateWrite(join(home, 'autopilot-paused'), `Paused by backup restore ${restoreId}. Review the reconnect inventory before explicitly resuming automation.\n`);
-    for (const path of metadata.managed_paths) {
+    for (const path of keptFiles.managed) {
       const from = confinedPath(join(payload, 'files'), path);
       const to = confinedPath(restored, path);
       mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
@@ -432,7 +446,7 @@ export async function restoreRustBackup(options: { archive: string; into: string
     const replayWarning = purgeReplay.state === 'unavailable'
       ? [`Purges made after the archive (${metadata.created_at}) could not be checked: no purge mirror could be read under ${metadata.original_root}. Restore again into a new root with the original brain's .gbrain/${PURGE_MIRROR_FILE} in place, or name a copy of it with gbrain backup restore --purge-mirror <absolute path>; otherwise purge the content again.`]
       : unverified.length ? [`Purge(s) ${unverified.map(i => i.request).join(', ')} were recorded but never confirmed committed, and the snapshot does not hold them: review them and run those purges again if the content is still present.`] : [];
-    const reconnect = [...new Set([...metadata.credential_references.map(key => `Configure credential: ${key}`), ...metadata.omitted, ...detachedConfig, ...quarantine.reconnect,
+    const reconnect = [...new Set([...metadata.credential_references.map(key => `Configure credential: ${key}`), ...metadata.omitted, ...keptFiles.notices, ...detachedConfig, ...settingNotices, ...quarantine.reconnect,
       `Brain id changed by this restore: ${quarantine.previous_brain_id} (the original) -> ${quarantine.brain_id} (this restored brain). Anything that names the old id (a shared-skills member, a receipt) does not reach this brain.`,
       ...(metadata.installation ? [launcherNotRestored(root)] : []), REISSUE_ACCESS, ...replayWarning, 'Autopilot is paused; review .gbrain/restore-detached.json before explicitly resuming automation.'])];
     const result: RustRestoreResult = { root, quarantined_jobs: quarantine.jobs_cancelled, reconnect_required: reconnect, shared_skills: null, purge_replay: purgeReplay,
