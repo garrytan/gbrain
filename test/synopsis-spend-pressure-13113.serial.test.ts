@@ -113,13 +113,14 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
       try { return await quiet(() => runWithJobSpend(engine, job, ctx, makeContextualReindexHandler({ engine }))); } finally { __setGroupPressureWaitMsForTests(null); }
     };
     // Another job's hold over the whole cap, whatever this page has reserved: every later call is refused until it settles.
-    const holdCap = async (ms: number) => {
-      const id = (await engine.executeRaw<{ id: string }>(`INSERT INTO mcp_spend_reservations (reservation_id, budget_key, estimated_cents, model, provider, status, expires_at, estimate_known)
+    const fillCap = async () => (await engine.executeRaw<{ id: string }>(`INSERT INTO mcp_spend_reservations (reservation_id, budget_key, estimated_cents, model, provider, status, expires_at, estimate_known)
         VALUES (gen_random_uuid(), $1, $2, $3, 'anthropic', 'pending', now() + interval '10 minutes', true) RETURNING reservation_id::text AS id`, [`group:${spend.group_id}`, capUsd * 100, MODEL]))[0]!.id;
+    const holdCap = async (ms: number) => {
+      const id = await fillCap();
       return new Promise(resolve => setTimeout(resolve, ms)).then(() => settle(engine, id, 0));
     };
     const drop = () => engine.executeRaw('DELETE FROM minion_jobs WHERE id = $1', [job.id]);
-    return { spend, attempt, holdCap, drop, jobId: job.id };
+    return { spend, attempt, fillCap, holdCap, drop, jobId: job.id };
   };
   const modeOf = async (slug: string) => (await engine.executeRaw<{ mode: string | null }>('SELECT contextual_retrieval_mode AS mode FROM pages WHERE slug = $1', [slug]))[0]!.mode;
   const sweep = (...args: string[]) => quiet(() => runReindexSynopsis(engine, ['--synopsis', '--yes', ...args], { pollMs: 50 }));
@@ -193,6 +194,42 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     await blocked;
     expect({ calls, fallbackCalls }).toEqual({ calls: total, fallbackCalls: total });
     await drop();
+  }, 60_000);
+
+  test('a fallback that waits for spend room holds no provider slot, so a job with room that needs the slot can finish', async () => {
+    await seed('notes/xray-example');
+    const total = await chunkCount('notes/xray-example');
+    const { attempt, fillCap, drop } = await claimed('notes/xray-example', 1);
+    const other = await new MinionQueue(engine).add('sync', {}, { delay: 3_600_000 });
+    configureGateway({ ...GATEWAY, chat_fallback_chain: [FALLBACK], chat_fallback_on_refusal: true });
+    process.env.GBRAIN_CONTEXTUAL_SYNOPSIS_RPM = process.env.GBRAIN_CONTEXTUAL_CHUNK_CONCURRENCY = '1';
+    stopReason = 'refusal';
+    let ended = false;
+    let otherJob: Promise<void> | null = null;
+    // The other job reserves the whole cap while this page's first call runs, then needs the one slot to finish.
+    afterCall = async () => {
+      if (otherJob) return;
+      const hold = await fillCap();
+      otherJob = (async () => {
+        for (;;) {
+          const slot = await acquireLease(engine, `contextual-synopsis:${MODEL}`, other.id, 1);
+          if (slot.acquired || ended) { await settle(engine, hold, 0); if (slot.acquired) await releaseLease(engine, slot.leaseId!); return; }
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+      })();
+    };
+    try {
+      expect(await attempt(3_000)).toMatchObject({ ok: true, mode_applied: 'per_chunk_synopsis' });
+    } finally {
+      ended = true;
+      afterCall = null; configureGateway(GATEWAY);
+      delete process.env.GBRAIN_CONTEXTUAL_SYNOPSIS_RPM; delete process.env.GBRAIN_CONTEXTUAL_CHUNK_CONCURRENCY;
+      await otherJob;
+      await engine.executeRaw('DELETE FROM minion_jobs WHERE id = $1', [other.id]);
+      await drop();
+      await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/xray-example'`);
+    }
+    expect({ calls, fallbackCalls }).toEqual({ calls: total, fallbackCalls: total });
   }, 60_000);
 
   test('once one chunk has settled the page at the title tier, its waiting calls are not sent or charged', async () => {

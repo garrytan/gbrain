@@ -63,7 +63,7 @@ import {
 } from './page-summary.ts';
 import type { SynopsisFailureKind } from './audit-synopsis.ts';
 import { runSlidingPool } from './worker-pool.ts';
-import { hasAIInvocationGuard, isAIInvocationPolicyError, withAIInvocationGuard } from './ai/invocation-guard.ts';
+import { hasAIInvocationGuard, isAIInvocationPolicyError, withAIInvocationGuard, withAIInvocationPreflight } from './ai/invocation-guard.ts';
 import type { BrainEngine } from './engine.ts';
 import type { ChunkInput, CRMode, Page } from './types.ts';
 import type { SourceRow } from './sources-ops.ts';
@@ -940,16 +940,16 @@ async function buildWrappedChunkText(opts: {
     leaseAcquired = true;
   };
   // Under a spend guard a call can wait longer than a lease lives, so each call takes its own once the guard lets it go.
+  // A fallback gives back the refused call's lease before it waits: a job that has the room may need that lease to finish.
   const guarded = hasAIInvocationGuard();
   const generate = args.generateSynopsis ?? generatePerChunkSynopsis;
-  const synopsize: typeof generate = input => !guarded ? generate(input) : withAIInvocationGuard(async () => {
+  const synopsize: typeof generate = input => !guarded ? generate(input) : withAIInvocationPreflight(releaseLease, () => withAIInvocationGuard(async () => {
     opts.assertRunning();
-    await releaseLease();
     await acquireLease();
     await opts.sending.check();
     opts.assertRunning();
     return { settle: async () => {} };
-  }, () => generate(input), { inherit: true });
+  }, () => generate(input), { inherit: true }));
   try {
     if (!guarded) await acquireLease();
     await assertEmbeddingSendAllowed(args.engine);
