@@ -173,7 +173,7 @@ export const ANTHROPIC_CACHE_READ_MULT_OVERRIDES: Record<string, number> = {
  * Version stamp for CANONICAL_PRICING (shared across local usage ledgers and
  * pricing responses; bump whenever a rate or tier in CANONICAL_PRICING changes).
  */
-export const CANONICAL_PRICING_VERSION = '2026-12-23.v1' as const;
+export const CANONICAL_PRICING_VERSION = '2026-12-11.v1' as const;
 
 /**
  * Canonical price table. Keys are provider-prefixed (`provider:model`),
