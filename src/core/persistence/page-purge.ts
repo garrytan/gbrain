@@ -530,7 +530,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const page = snapshot.page, sourceId = row.source_id, slug = page.slug;
   const holdHours = row.intent?.google_hold_hours;
   if (typeof holdHours === 'number' && await heldFromPurge(tx, Number(page.id), holdHours)) {
-    throw opError('revision_conflict', 'The mail of this page is in Gmail again, so the automatic purge left it alone.', `Page ${slug} of source ${sourceId} was held by a Google sync after the purge selected it.`);
+    throw opError('revision_conflict', 'The mail of this page is in Gmail again, so the purge left it alone.', `Page ${slug} of source ${sourceId} was held by a Google sync after the purge selected it.`);
   }
   // GST-2689: a page derived from this one written after the purge's carry keeps it: soft-deleted (a live page) and parked.
   const { midPurgeHold, parkUncarriedInPurge } = await import('../repair/origin-carry.ts');

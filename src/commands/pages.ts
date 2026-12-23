@@ -11,7 +11,7 @@
  * page_links, chunk_relations via existing FKs.
  */
 import type { BrainEngine } from '../core/engine.ts';
-import { guardPurgeSet, notHeld, purgeConsentRequest, purgeDeletedPagesCoordinated, rebuildNote, selectPurgeCandidates, withApproved } from '../core/persistence/purge-deleted.ts';
+import { googleHeldNote, guardPurgeSet, notHeld, purgeConsentRequest, purgeDeletedPagesCoordinated, rebuildNote, selectPurgeCandidates, withApproved } from '../core/persistence/purge-deleted.ts';
 import { PURGE_PARK_LIMIT } from '../core/persistence/purge-parks.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { OperationError } from '../core/ops/contract.ts';
@@ -58,7 +58,7 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
   const retried = selection.parked.filter(park => park.retried).length;
   const notes = { ...(selection.parked.length ? { parked: selection.parked, retry_parked: retryParked } : {}), ...(selection.blocked.length ? { blocked: selection.blocked } : {}),
     ...(selection.released_origins.length ? { released_origins: selection.released_origins } : {}),
-    ...(selection.rebuild.held.length ? { rebuild: selection.rebuild, rebuild_note: rebuildNote(selection.rebuild, true) } : {}) };
+    ...(selection.rebuild.held.length ? { rebuild: selection.rebuild, rebuild_note: rebuildNote(selection.rebuild, true) } : {}), ...(selection.google_held?.length ? { google_held: selection.google_held } : {}) };
 
   if (dryRun) {
     // Read-only: the same predicate and DB now() clock as the real purge; only the verb differs.
@@ -74,6 +74,7 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
     for (const p of selection.parked.filter(park => !park.retried)) console.log(`  parked: ${p.source_id}/${p.slug} after ${p.failures} failures (${p.code ?? 'error'}); skipped unless --retry-parked`);
     for (const b of selection.blocked.filter(entry => entry.code === 'writer_not_active')) console.log(`  waiting: ${b.source_id}/${b.slug}: ${b.reason}`);
     if (selection.rebuild.held.length) console.log(rebuildNote(selection.rebuild, true).split('\n').map(line => `  ${line}`).join('\n'));
+    if (selection.google_held?.length) console.log(googleHeldNote(selection.google_held).split('\n').map(line => `  ${line}`).join('\n'));
     for (const o of selection.released_origins) console.log(`  released: ${o.source_id}/${o.slug} is parked (gbrain doctor: derived_origin_parked); the run labels the pages derived from it private first and keeps it parked if that fails`);
     return;
   }
@@ -86,6 +87,7 @@ async function runPurgeDeleted(engine: BrainEngine, args: string[]): Promise<voi
     else {
       console.log(`No pages to purge (older than ${olderThanHours}h).`);
       for (const b of selection.blocked) console.error(`Not purged: ${b.source_id}/${b.slug}: ${b.reason}`);
+      if (selection.google_held?.length) console.log(googleHeldNote(selection.google_held));
     }
     return;
   }

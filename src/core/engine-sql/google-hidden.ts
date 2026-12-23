@@ -10,6 +10,9 @@ export const googleHiddenRecordSql = (alias: string, record = 'ghp'): string => 
 /** SQL: `alias` (a `pages` row) is a page a Google sync hid. */
 export const googleHiddenPageSql = (alias: string): string => `EXISTS (SELECT 1 FROM op_checkpoints ghp WHERE ${googleHiddenRecordSql(alias)})`;
 
+/** SQL: `alias` (a `pages` row) is a hidden page that stays stored: its item is still there upstream, or it holds something a person added. */
+export const googleKeptPageSql = (alias: string): string => `EXISTS (SELECT 1 FROM op_checkpoints ghp WHERE ${googleHiddenRecordSql(alias)} AND ghp.completed_keys->0->>'removed_at' IS NULL)`;
+
 /**
  * Frontmatter of a page whose readers a hiding sync set aside: `readable_by` lets nobody in, or the owner alone, so an
  * older gbrain on the same database, which does not know the page is hidden, shows it to nobody else. The list it had is

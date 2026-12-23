@@ -8,6 +8,7 @@ import { EXACT_AUTHOR_MARK } from '../src/core/persistence/content-author-schema
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import { gbrainioRunner, type GbrainioRunResult } from '../src/core/google/gbrainio-gmail.ts';
 import { writeSingleFact } from '../src/core/facts/write-single.ts';
@@ -21,6 +22,7 @@ import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absor
 import type { GoogleSourceState } from '../src/core/google/types.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
+import { recordOwedPurge } from '../src/core/persistence/derived-origin-hold.ts';
 import { runCycle } from '../src/core/cycle.ts';
 import { recordHiddenGooglePages } from '../src/core/google/hidden-pages.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
@@ -395,12 +397,36 @@ for (const mode of ['managed', 'unmanaged'] as const) describe(mode, () => {
     expect(box.fileText(page)).toContain('Written in the file.');
   }), 120_000);
 
-  test('a purge the owner asks for removes a hidden page whose mail is still in Gmail', () => each(mode, async (engine) => {
-    const box = await mailbox(engine, mode, [starred()], { tiers: true });
+  for (const kept of ['mail in Gmail', 'additions']) test(`a purge of every deleted page leaves a hidden page alone and names it (${kept}), and one that names it erases it`, () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
     await box.sync();
-    await box.sync([promo()]);
+    const { slug } = await box.only();
+    if (kept === 'additions') await box.addToPage(slug);
+    await box.sync([kept === 'additions' ? starred({ labels: ['TRASH', 'STARRED'] }) : promo(), PEER]);
     await age(engine, box.id);
+    const cli = async (...args: string[]) => {
+      const lines: string[] = [];
+      const log = spyOn(console, 'log').mockImplementation((...parts) => { lines.push(parts.join(' ')); });
+      try { await withEnv({ ...env, GBRAIN_ALLOW_BULK_PURGE: '1' }, () => runPages(engine, ['purge-deleted', ...args])); } finally { log.mockRestore(); }
+      return lines.join('\n');
+    };
+    expect(await cli('--dry-run')).toMatch(new RegExp(`1 page\\(s\\) hidden by a Google sync stay[^]*${box.id}/${slug}`));
+    expect(JSON.parse(await cli('--dry-run', '--json'))).toMatchObject({ slugs: expect.not.arrayContaining([slug]), google_held: [{ source_id: box.id, slug }] });
+    await cli('--yes');
     await withEnv({ ...env, GBRAIN_ALLOW_BULK_PURGE: '1' }, () => purgeDeletedPagesCoordinated(engine, 72));
+    expect((await box.rows()).map((row) => row.slug)).toEqual([slug]);
+    await box.op('delete_page', { slug, purge: true });
+    expect(await box.rows()).toEqual([]);
+  }), 120_000);
+
+  test('a purge the owner ordered for a hidden page, held at first, is finished by the next purge', () => each(mode, async (engine) => {
+    const box = await mailbox(engine, mode, [starred(), PEER], { tiers: true });
+    await box.sync();
+    await box.sync([promo(), PEER]);
+    await age(engine, box.id);
+    const [{ id }] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND deleted_at IS NOT NULL', [box.id]);
+    await recordOwedPurge(engine, id, randomUUID());
+    await cleanup(engine, box);
     expect(await box.rows()).toEqual([]);
   }), 120_000);
 

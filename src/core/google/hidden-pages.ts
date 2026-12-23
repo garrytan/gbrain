@@ -10,7 +10,7 @@
  *   later with it (`removed_at`), unless the item comes back first. A page with limits of its own always gets that window.
  *
  * The record is one `op_checkpoints` row per page, open while the page keeps the recorded `deleted_at`. While it is open
- * the automatic purge leaves the page alone, and it reads as missing over MCP, `include_deleted` or not, except to the owner.
+ * a purge by age leaves the page alone, and it reads as missing over MCP, `include_deleted` or not, except to the owner.
  * An older gbrain on the same database does not ask the record, so the page's list of readers is set aside in it too and
  * comes back with the page (`openFrontmatterSql`).
  */
@@ -130,7 +130,7 @@ export async function releaseHiddenGmailPages(engine: Pick<BrainEngine, 'execute
 }
 
 /**
- * The mail of these hidden pages is in Gmail (again): the automatic purge leaves them alone. Locks the page rows first,
+ * The mail of these hidden pages is in Gmail (again): a purge by age leaves them alone. Locks the page rows first,
  * as the purge does before it asks for the holds, so a purge that runs meanwhile sees this hold or is done.
  */
 export async function holdHiddenGmailPages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slugs: string[]): Promise<void> {
@@ -175,7 +175,7 @@ export async function hiddenGooglePageIds(engine: Pick<BrainEngine, 'executeRaw'
   return new Set(rows.map((row) => Number(row.id)));
 }
 
-/** Page ids the automatic purge leaves alone. It asks again in the transaction that deletes, since a sync can hold a page while a purge runs. */
+/** Page ids a purge by age leaves alone. It asks again in the transaction that deletes, since a sync can hold a page while a purge runs. */
 export async function keptGooglePageIds(engine: Pick<BrainEngine, 'executeRaw'>, olderThanHours: number): Promise<number[]> {
   const rows = await engine.executeRaw<{ id: number | string }>(`SELECT p.id FROM op_checkpoints ghp JOIN pages p ON ${googleHiddenRecordSql('p')}
     WHERE ghp.completed_keys->0->>'removed_at' IS NULL OR (ghp.completed_keys->0->>'removed_at')::timestamptz >= now() - ($1 || ' hours')::interval`,
@@ -183,7 +183,7 @@ export async function keptGooglePageIds(engine: Pick<BrainEngine, 'executeRaw'>,
   return rows.map((row) => Number(row.id));
 }
 
-/** Whether the automatic purge, about to delete this page, has to leave it alone. Locks the page row, so a hold set meanwhile is seen. */
+/** Whether a purge by age, about to delete this page, has to leave it alone. Locks the page row, so a hold set meanwhile is seen. */
 export async function heldFromPurge(tx: Pick<BrainEngine, 'executeRaw'>, pageId: number, olderThanHours: number): Promise<boolean> {
   await tx.executeRaw('SELECT id FROM pages WHERE id = $1 FOR UPDATE', [pageId]);
   return (await keptGooglePageIds(tx, olderThanHours)).includes(pageId);

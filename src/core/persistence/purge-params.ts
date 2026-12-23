@@ -16,7 +16,7 @@ export function assertPurgeParams(params: Record<string, unknown>, remote: boole
     throw opError('invalid_params', 'concept_hold is internal to the concept rebuild\'s retention purge.', 'Omit concept_hold; concept synthesis sets it.');
   }
   if (params.google_hold_hours !== undefined && (typeof params.google_hold_hours !== 'number' || params.retention !== true || remote !== false)) {
-    throw opError('invalid_params', 'google_hold_hours is internal to the automatic retention purge.', 'Omit google_hold_hours; the automatic purge sets it.');
+    throw opError('invalid_params', 'google_hold_hours is internal to the retention purge.', 'Omit google_hold_hours; the purge sets it.');
   }
   if (params.purge === true && remote !== false) {
     throw opError('permission_denied', 'purge is only available to the local CLI.',

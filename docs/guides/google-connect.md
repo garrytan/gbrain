@@ -512,6 +512,8 @@ calendar pages."*
     `gbrain delete <slug> --source-id <id> --purge`. The sync result names it
     (`kept_for_additions`). The nightly entry for a past event, and facts
     `gbrain extract-conversation-facts` took from the mail, don't count.
+  - `gbrain pages purge-deleted` leaves both kinds of page alone, and
+    `--dry-run` names them. Only the command above, with the page's name, erases one.
   - When the whole thread left Gmail, or a message you removed was on the page,
     and you had added nothing to it, the page goes away: at once without the
     managed writer, and with it after 72 hours (`purge.retention_hours`), unless
