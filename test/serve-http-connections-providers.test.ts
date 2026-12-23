@@ -19,6 +19,7 @@ import { buildGatewayConfig } from '../src/core/ai/build-gateway-config.ts';
 import { configureGateway, getChatModel, isAvailable, reconfigureGatewayWithEngine, resetGateway } from '../src/core/ai/gateway.ts';
 import { FileVaultBackend, type CredentialEntry } from '../src/core/creds/vault.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { addSource } from '../src/core/sources-ops.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const KEY_A = 'fake-page-key-A-00000000000000';
@@ -31,6 +32,7 @@ let home: string;
 let server: Server;
 let base: string;
 let logs: string[];
+let gitHub: (url: string, init?: RequestInit) => Promise<Response>;
 
 beforeAll(async () => { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); });
 afterAll(async () => { await engine.disconnect(); });
@@ -38,13 +40,14 @@ beforeEach(async () => {
   __resetMountedBrainForTests();
   home = mkdtempSync(join(tmpdir(), 'conn-providers-'));
   logs = [];
+  gitHub = async url => { throw new Error(`unexpected request to ${url}`); };
   const app = express();
   app.use(cookieParser());
   await new Promise<void>(resolve => { server = app.listen(0, '127.0.0.1', () => resolve()); });
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   mountAdminConnections(app, {
     engine, issuerUrl: new URL(base), requireAdmin: createRequireAdmin(new Map([['a'.repeat(64), Date.now() + 3_600_000]])), adminLimits: createAdminLimiters(), usageGbrainHome: home,
-  } as unknown as Parameters<typeof mountAdminConnections>[1], { gbrainHome: home, log: line => { logs.push(line); }, probeSecret: async () => ({ ok: true }), probeConnection: async ({ secret }) => ({ ok: secret === KEY_A }) });
+  } as unknown as Parameters<typeof mountAdminConnections>[1], { gbrainHome: home, log: line => { logs.push(line); }, probeSecret: async () => ({ ok: true }), probeConnection: async ({ secret }) => ({ ok: secret === KEY_A }), fetchImpl: ((url: string, init?: RequestInit) => gitHub(String(url), init)) as unknown as typeof fetch });
 });
 afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
@@ -85,8 +88,8 @@ describe('GET /admin/api/v1/connections providers', () => {
       expect(rows.openai!.used_for.map(u => u.feature)).toEqual(expect.arrayContaining(['search_index', 'chat']));
       expect(rows.openai!.background_jobs).toContainEqual({ name: 'embed-backfill', label: 'Make older pages searchable by meaning' });
       expect(rows.openai!.spending_limits).toContainEqual({ label: 'Making older pages searchable, for each source', usd: 25, per: 'day', setting: 'embed.backfill_max_usd_per_source_24h' });
-      expect(rows.exa).toMatchObject({ saved_key_used: false, can_test: false, key_in_use: 'none' });
-      expect(rows.github).toMatchObject({ saved_key_used: false });
+      expect(rows.exa).toMatchObject({ saved_key_used: true, saved_key: 'none', can_test: false, key_in_use: 'none', background_jobs: [] });
+      expect(rows.github).toMatchObject({ saved_key_used: true, saved_key: 'none', key_in_use: 'none', background_jobs: [], github_sources: [] });
       expect(rows.google).toMatchObject({ input: 'oauth2', can_test: true });
       expect(rows.imessage).toMatchObject({ can_test: false });
       expect(Object.keys((await list('?provider=voyage')).rows)).toEqual(['voyage']);
@@ -251,9 +254,77 @@ describe('saving, switching and removing on the page', () => {
 
   test('the switch refuses other providers and a missing key', async () => {
     await withEnv(clean(), async () => {
-      expect((await post('exa:default/use', { enabled: true })).status).toBe(400);
+      expect((await post('slack:default/use', { enabled: true })).status).toBe(400);
+      expect((await post('exa:default/use', { enabled: true })).status).toBe(404);
       expect((await post('openai:default/use', { enabled: 'yes' })).status).toBe(400);
       expect((await post('openai:default/use', { enabled: true })).status).toBe(404);
+    });
+  });
+});
+
+describe('saved Exa and GitHub keys', () => {
+  test('Exa: a key saved before is off until its owner switches it on, and the row says what may spend', async () => {
+    await withEnv(clean(), async () => {
+      await new FileVaultBackend().put({ id: 'exa:default', provider: 'exa', kind: 'api_key', client_ref: 'byo', secret: { token: KEY_A }, meta: { account: 'default', connected_at: '2026-01-01T00:00:00.000Z' } } as CredentialEntry);
+      expect((await list()).rows.exa).toMatchObject({ saved_key: 'off', key_in_use: 'none' });
+      expect((await post('exa:default/use', { enabled: true })).body.provider_row).toMatchObject({ saved_key: 'on', key_in_use: 'saved', used_for: [], spending_limits: [] });
+      await engine.setConfig('dedupe.exa', 'on');
+      const on = await post('exa:default/use', { enabled: true });
+      await engine.setConfig('dedupe.exa', 'off');
+      expect(on.body.provider_row.used_for).toHaveLength(1);
+      expect(on.body.provider_row.spending_limits.map((l: { setting: string }) => l.setting)).toEqual(['dedupe.exa_run_cap', 'dedupe.exa_total_cap_usd']);
+      expect(on.text).not.toContain(KEY_A);
+    });
+  });
+
+  test('GitHub: switching the key on lets no source read; a source needs the list and a yes for exactly that list', async () => {
+    const repos: Record<string, boolean> = { 'acme-example/open': false, 'acme-example/secret': true };
+    const sent: string[] = [];
+    gitHub = async (url, init) => {
+      sent.push(new Headers(init?.headers).get('authorization') ?? '');
+      return new Response(JSON.stringify(new URL(url).pathname === '/user/repos' ? Object.entries(repos).map(([full_name, p]) => ({ full_name, private: p, archived: false, default_branch: 'main' })) : []), { headers: { 'content-type': 'application/json' } });
+    };
+    await withEnv(clean({ TEAM_TOKEN: undefined }), async () => {
+      const add = (id: string, tokenEnv: string) => addSource(engine, { id, name: id, github: { tokenEnv, handle: '', scope: 'auto', repos: [], dir: join(home, id), involvement: true } } as Parameters<typeof addSource>[1]);
+      await add('gh', 'GH_TOKEN');
+      await add('gh-team', 'TEAM_TOKEN');
+      try {
+        await post('github:default/secret', { secret: KEY_A, save_mode: 'save_unverified' });
+        expect((await list()).rows.github).toMatchObject({
+          saved_key: 'on', background_jobs: [], saved_key_note: "1 GitHub source doesn't read with this key until you allow it.",
+          github_sources: [{ source_id: 'gh', key: 'needs_yes', private_repositories: [] }, { source_id: 'gh-team', key: 'own_variable', private_repositories: [] }],
+          sources_using_other_keys: [{ source_id: 'gh-team', env_var_name: 'TEAM_TOKEN' }],
+        });
+        expect(sent).toEqual([]);
+
+        const asked = await post('github:default/use', { enabled: true, source_id: 'gh' });
+        expect(asked.body).toMatchObject({ needs_confirmation: true, repositories: [{ name: 'acme-example/open', visibility: 'public' }, { name: 'acme-example/secret', visibility: 'private' }] });
+        expect(asked.body.provider_row.github_sources[0].key).toBe('needs_yes');
+        repos['acme-example/new-secret'] = true;
+        const again = await post('github:default/use', { enabled: true, source_id: 'gh', confirm: asked.body.confirm });
+        expect(again.body.needs_confirmation).toBe(true);
+        expect(again.body.confirm).not.toBe(asked.body.confirm);
+        expect(again.body.provider_row.github_sources[0].key).toBe('needs_yes');
+
+        const yes = await post('github:default/use', { enabled: true, source_id: 'gh', confirm: again.body.confirm });
+        expect(yes.body.needs_confirmation).toBeUndefined();
+        expect(yes.body.provider_row).toMatchObject({ saved_key_note: null, github_sources: [{ source_id: 'gh', key: 'saved', private_repositories: ['acme-example/new-secret', 'acme-example/secret'] }, { key: 'own_variable' }] });
+        expect(yes.body.provider_row.background_jobs).toHaveLength(1);
+        expect(new Set(sent)).toEqual(new Set([`Bearer ${KEY_A}`]));
+
+        sent.length = 0;
+        const own = await post('github:default/use', { enabled: true, source_id: 'gh-team' });
+        expect([own.status, own.body.detail]).toEqual([400, 'GitHub source "gh-team" names its own token variable, TEAM_TOKEN, and keeps it.']);
+        expect((await post('exa:default/use', { enabled: true, source_id: 'gh' })).status).toBe(400);
+        const off = await post('github:default/use', { enabled: false, source_id: 'gh' });
+        expect(off.body.provider_row.github_sources[0]).toEqual({ source_id: 'gh', key: 'needs_yes', private_repositories: [] });
+        expect(sent).toEqual([]);
+
+        gitHub = async () => new Response(`bad key ${KEY_A}`, { status: 401 });
+        const refused = await post('github:default/use', { enabled: true, source_id: 'gh' });
+        expect(refused.status).toBeGreaterThanOrEqual(400);
+        expect([refused.text, ...logs].join('\n')).not.toContain(KEY_A);
+      } finally { await engine.executeRaw("DELETE FROM sources WHERE id IN ('gh', 'gh-team')"); }
     });
   });
 });

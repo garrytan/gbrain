@@ -15,9 +15,21 @@ The feature is opt-in and dormant until you register a github-kind source.
 
 A fine-grained PAT with read permission on `Issues` and `Pull requests`
 (plus `Metadata`, which is mandatory) for the repos you want to track. The
-token must be reachable via an environment variable, by default `GH_TOKEN`.
-It is never stored in the brain; set it in the environment that runs
-`gbrain sync` (and `gbrain serve --http` if you use the webhook).
+token comes from an environment variable, by default `GH_TOKEN`, set where
+`gbrain sync` runs (and `gbrain serve --http` if you use the webhook), or from
+the credential vault. It is never stored in the brain.
+
+To use a saved token, leave `GH_TOKEN` empty, save the token once, register the
+source (step 2), then allow it. The last command shows which repositories the
+source would read and asks you first:
+
+```bash
+printf '%s' "$MY_TOKEN" | gbrain creds set github --stdin
+gbrain creds use github on --source gh
+```
+
+Private repositories that weren't in that list are not read until you allow them
+the same way. More: [Exa and GitHub keys](credential-vault.md#exa-and-github).
 
 ### 2. Register the source
 
