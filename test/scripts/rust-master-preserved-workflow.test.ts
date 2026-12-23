@@ -22,7 +22,7 @@ test('one stable base check runs on every master PR; only a text edit skips it',
   const job = base.jobs['master-preserved']!;
   // test/scripts/ci-text-edit-events.test.ts evaluates the name and the condition.
   expect(job.name).toContain("|| 'Rust master preserved (base)' }}");
-  expect(job['runs-on']).toBe('ubicloud-standard-2-ubuntu-2404');
+  expect(job['runs-on']).toBe('ubuntu-latest');
   expect(job['timeout-minutes']).toBe(10);
   expect(job.if).toBe("${{ github.event.action != 'edited' || github.event.changes.base.ref.from }}");
 });

@@ -641,7 +641,7 @@ describe('workflow contract (.github/workflows/doc-deletion-guard.yml)', () => {
     const job = wf.jobs['doc-deletion-guard']! as (typeof wf.jobs)[string] & { if?: string };
     // test/scripts/ci-text-edit-events.test.ts evaluates the condition for each event.
     expect(job.if).toContain(WAIVER_LABEL);
-    expect(job['runs-on']).toBe('ubicloud-standard-2-ubuntu-2404');
+    expect(job['runs-on']).toBe('ubuntu-latest');
     expect(job['timeout-minutes']).toBeGreaterThan(0);
     expect(job['timeout-minutes']).toBeLessThanOrEqual(10);
   });

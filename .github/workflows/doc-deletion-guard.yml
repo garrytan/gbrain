@@ -5,7 +5,7 @@ name: Doc deletion guard
 # `allow-large-doc-deletion` label. Routine pruning in root *.md and docs/**/*.md
 # passes without a label.
 #
-# Runs with zero package installs
+# Runs on free GitHub-hosted ubuntu-latest with zero package installs
 # (scripts/ci-doc-deletion-guard.ts imports only node:* built-ins) and reports
 # on every pull request so it can be enforced as a required check.
 
@@ -28,7 +28,7 @@ jobs:
   doc-deletion-guard:
     name: ${{ ((github.event.action == 'edited' && !github.event.changes.base.ref.from) || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'allow-large-doc-deletion')) && 'doc-deletion-guard (text or label edit, not run)' || 'doc-deletion-guard' }}
     if: ${{ !((github.event.action == 'edited' && !github.event.changes.base.ref.from) || ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'allow-large-doc-deletion')) }}
-    runs-on: ubicloud-standard-2-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4

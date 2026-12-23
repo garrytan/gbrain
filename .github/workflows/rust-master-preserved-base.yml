@@ -20,7 +20,7 @@ jobs:
   master-preserved:
     name: ${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'Rust master preserved (text edit, not run)' || 'Rust master preserved (base)' }}
     if: ${{ github.event.action != 'edited' || github.event.changes.base.ref.from }}
-    runs-on: ubicloud-standard-2-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

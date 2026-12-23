@@ -29,8 +29,7 @@ jobs:
   contributor-gate:
     name: ${{ github.event.action == 'edited' && !github.event.changes.base.ref.from && 'contributor-gate (text edit, not run)' || 'contributor-gate' }}
     if: ${{ github.event.action != 'edited' || github.event.changes.base.ref.from }}
-    # Runs only base code, so an outside pull request may use this runner too.
-    runs-on: ubicloud-standard-2-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
