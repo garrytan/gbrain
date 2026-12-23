@@ -248,14 +248,24 @@ for (const kind of testBackends()) describe(`#13113 synopsis spend pressure (${k
     expect(embedSizes[0]).toBeLessThan(total);
   }, 60_000);
 
-  test('a queued job does not send another page that took over its slug', async () => {
-    const slug = 'notes/sigma-example';
+  for (const when of ['before it runs', 'after its first read', 'after its second read'] as const) test(`a queued job does not send another page that took over its slug ${when}`, async () => {
+    const slug = 'notes/sigma-example', reads = { 'before it runs': 0, 'after its first read': 1, 'after its second read': 2 }[when];
     await seed(slug);
     const { attempt, drop } = await claimed(slug, 1, (await engine.getPage(slug, { sourceId: 'default' }))!.id);
-    await engine.executeRaw(`UPDATE pages SET slug = 'notes/sigma-moved' WHERE slug = $1`, [slug]);
-    await seed(slug);
-    embedSizes.length = 0;
-    expect(await attempt().catch(error => error)).toMatchObject({ name: 'UnrecoverableError' });
+    const takeOver = async () => {
+      await engine.executeRaw(`UPDATE pages SET slug = 'notes/sigma-moved' WHERE slug = $1`, [slug]);
+      await seed(slug);
+      embedSizes.length = 0;
+    };
+    const getPage = engine.getPage;
+    let seen = 0;
+    if (!reads) await takeOver();
+    else engine.getPage = async function (this: BrainEngine, ...args: Parameters<BrainEngine['getPage']>) {
+      const page = await getPage.apply(this, args);
+      if (args[0] === slug && ++seen === reads) await takeOver();
+      return page;
+    };
+    try { expect(await attempt()).toMatchObject({ skip_reason: 'page_missing', chunks_embedded: 0 }); } finally { engine.getPage = getPage; }
     expect({ calls, embedSizes }).toEqual({ calls: 0, embedSizes: [] });
     await drop();
     await engine.executeRaw(`DELETE FROM pages WHERE slug LIKE 'notes/sigma-%'`);

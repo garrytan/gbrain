@@ -270,6 +270,8 @@ export interface ReembedPageArgs {
   pageSlug: string;
   /** Source that owns the page (multi-source brains). */
   sourceId: string;
+  /** Another page found at `pageSlug` is not read as this one. */
+  pageId?: number;
   /** Global effective mode from the active ModeBundle. */
   globalMode: CRMode;
   /**
@@ -395,7 +397,7 @@ async function sendEmbeddings(sending: SendCheck, texts: string[], abortSignal: 
 async function reembedPage(args: ReembedPageArgs, sending: SendCheck): Promise<ReembedPageResult> {
   // ── Load page + source + chunks ────────────────────────────────────
   const initial = await args.engine.getPage(args.pageSlug, { sourceId: args.sourceId });
-  if (!initial) {
+  if (!initial || initial.id !== (args.pageId ?? initial.id)) {
     return { kind: 'skipped', reason: 'page_missing' };
   }
   if (initial.deleted_at != null) {
@@ -404,7 +406,7 @@ async function reembedPage(args: ReembedPageArgs, sending: SendCheck): Promise<R
   if (isSegmentedPage(initial)) return reembedSegmentedPage(args, initial, sending);
 
   const prepared = await readProjectionSnapshot(args.engine, args.pageSlug, args.sourceId, { allowUnsealed: true });
-  if (!prepared) return { kind: 'skipped', reason: 'page_missing' };
+  if (!prepared || prepared.snapshot.page.id !== initial.id) return { kind: 'skipped', reason: 'page_missing' };
   const page = prepared.snapshot.page;
   const source = await loadSourceRow(args.engine, page.source_id);
   const superseded: ReembedPageResult = { kind: 'transient_error', cause: 'db',

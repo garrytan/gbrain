@@ -154,9 +154,6 @@ export function makeContextualReindexHandler(opts: MakeContextualReindexHandlerO
             `Submitter should include expected_source_id or the page may have been deleted.`,
       );
     }
-    if (data.expected_page_id !== undefined && foundPage.id !== data.expected_page_id) {
-      throw new UnrecoverableError(`Slug '${data.page_slug}' now belongs to another page than the one this job was queued for; nothing was sent or re-embedded.`);
-    }
 
     // Load the resolved CR mode + kill switch via the canonical search
     // config path. loadSearchModeConfig returns {mode, overrides} from the
@@ -183,6 +180,7 @@ export function makeContextualReindexHandler(opts: MakeContextualReindexHandlerO
       engine,
       pageSlug: data.page_slug,
       sourceId: foundPage.source_id,
+      pageId: data.expected_page_id ?? foundPage.id,
       ...await globalPolicy(),
       readGlobalPolicy,
       synopsisModel,
