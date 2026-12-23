@@ -36,11 +36,14 @@ for (const kind of testBackends()) {
     const tokens: Record<string, string> = {};
     const outside: Record<string, string> = {};
     const readable: Record<string, string> = {};
+    const shared: Record<string, string> = {};
 
     let federated: string[] | undefined;
+    let ownSource: string | undefined;
     const run = async (who: string, op: string, params: Record<string, unknown>) => {
       const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
       const auth = await provider.verifyAccessToken(tokens[who]!) as unknown as AuthInfo;
+      if (ownSource) auth.sourceId = ownSource;
       const out = await dispatchToolCall(engine, op, params, { remote: true, transport: 'http', auth, sourceId: auth.sourceId ?? 'default', takesHoldersAllowList: ['world'],
         ...(federated ? { localFederatedSourceIds: federated } : {}) });
       return { isError: out.isError === true, text: out.content.map(c => c.text).join('\n') };
@@ -59,7 +62,7 @@ for (const kind of testBackends()) {
       if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
       else { engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); close = () => engine.disconnect(); }
       local = { engine, config: { engine: kind, embedding_disabled: true }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false, sourceId: 'default' } as unknown as OperationContext;
-      await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('other-example', 'other-example')");
+      await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('other-example', 'other-example', '{}'), ('team-example', 'team-example', '{\"federated\": true}')");
       for (const id of ['alice-example', 'bob-example']) await addMember(engine, id);
       await engine.executeRaw("INSERT INTO access_member_sources (member_id, source_id) VALUES ('alice-example', 'other-example')");
       const put = (slug: string, content: string, sourceId = 'default') => operationsByName['put_page']!.handler({ ...local, sourceId }, { slug, content });
@@ -67,11 +70,12 @@ for (const kind of testBackends()) {
       await put('notes/closed-example', page('Closed Example', 'visibility: private\n', 'One line.'));
       await put('notes/alice-only', page('Alice Only', 'readable_by: [alice-example]\n', 'One line.'));
       await put('notes/other-example', page('Other Example', '', 'One line.'), 'other-example');
+      await put('notes/team-example', page('Team Example', '', 'One line.'), 'team-example');
 
       const fact = async (text: string, entity: string, visibility: string, extra = '') => {
         const [row] = await engine.executeRaw<{ id: number }>(
           `INSERT INTO facts (source_id, entity_slug, source_markdown_slug, fact, kind, visibility, source) VALUES ($1, $2, $2, $3, 'fact', $4, 'test') RETURNING id`,
-          [entity === 'notes/other-example' ? 'other-example' : 'default', entity, text, visibility]);
+          [{ 'notes/other-example': 'other-example', 'notes/team-example': 'team-example' }[entity] ?? 'default', entity, text, visibility]);
         if (extra) await engine.executeRaw(`UPDATE facts SET ${extra} WHERE id = $1`, [row!.id]);
         return `f${row!.id}`;
       };
@@ -94,6 +98,9 @@ for (const kind of testBackends()) {
       outside.takeOnReadersPage = await take('kept take four', 'notes/alice-only', 'world');
       outside.takeElsewhere = await take('kept take five', 'notes/other-example', 'world');
       readable.take = await take('Alice will keep tea', OPEN, 'world');
+      shared.fact = await fact('team fact', 'notes/team-example', 'world');
+      shared.take = await take('team take', 'notes/team-example', 'world');
+      shared.page = 'p:team-example/notes/team-example';
       outside.closedPage = 'p:default/notes/closed-example';
       outside.readersPage = 'p:default/notes/alice-only';
       outside.pageElsewhere = 'p:other-example/notes/other-example';
@@ -106,11 +113,13 @@ for (const kind of testBackends()) {
       }
       const writes = await mintLegacyToken(engine, { name: 'bobWrites', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'], allowedOperations: ['remember', 'confirm_memory'] });
       const floor = await mintLegacyToken(engine, { name: 'bobFloor', scopes: ['read', 'write'], takesHolders: ['world'] });
+      const floorConfirms = await mintLegacyToken(engine, { name: 'bobFloorConfirms', scopes: ['read', 'write', 'memory_confirm'], takesHolders: ['world'] });
+      tokens.bobFloorConfirms = floorConfirms.token;
       const granted = await mintLegacyToken(engine, { name: 'bobGranted', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
       await rescopeLegacyToken(engine, parseRescopeTokenArgs(['bobGranted', '--private-facts', 'granted-sources']));
       const trusted = await mintLegacyToken(engine, { name: 'bobTrusted', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
       await setTokenMinTrust(engine, trusted.id, 'user_confirmed');
-      for (const { id } of [writes, floor, granted, trusted]) await engine.executeRaw("UPDATE access_tokens SET member_id = 'bob-example' WHERE id = $1::uuid", [id]);
+      for (const { id } of [writes, floor, floorConfirms, granted, trusted]) await engine.executeRaw("UPDATE access_tokens SET member_id = 'bob-example' WHERE id = $1::uuid", [id]);
       tokens.bobGranted = granted.token;
       tokens.bobTrusted = trusted.token;
       tokens.bobWrites = writes.token;
@@ -141,12 +150,22 @@ for (const kind of testBackends()) {
       }
     }, 240_000);
 
-    test('a connection without a source list reads its sources minus another member\'s', async () => {
-      federated = ['default', 'other-example'];
+    test('a connection without a source list keeps to its own source', async () => {
+      federated = ['default', 'other-example', 'team-example'];
       try {
         expect((await call('bobFloor', { ref: readable.fact! })).text).toContain('insufficient_scope');
-        for (const ref of [outside.factElsewhere!, outside.takeElsewhere!, outside.pageElsewhere!]) await sameAsMissing('bobFloor', ref, {});
-      } finally { federated = undefined; }
+        for (const who of ['bobFloor', 'bobFloorConfirms']) {
+          for (const ref of [outside.factElsewhere!, outside.takeElsewhere!, outside.pageElsewhere!, ...Object.values(shared)]) {
+            await sameAsMissing(who, ref, { dry_run: true });
+            await sameAsMissing(who, ref, {});
+          }
+        }
+        ownSource = 'other-example';
+        for (const ref of [...Object.values(readable), ...Object.values(shared)]) await sameAsMissing('bobFloorConfirms', ref, {});
+      } finally { federated = undefined; ownSource = undefined; }
+      const [raised] = await engine.executeRaw<{ n: number }>(`SELECT (SELECT count(*) FROM facts WHERE trust_tier = 'user_confirmed')::int + (SELECT count(*) FROM takes WHERE trust_tier = 'user_confirmed')::int
+        + (SELECT count(*) FROM pages WHERE trust_tier = 'user_confirmed')::int AS n`);
+      expect(raised!.n).toBe(0);
     }, 240_000);
 
     test('a ref the connection reads keeps its answer', async () => {

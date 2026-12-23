@@ -976,7 +976,7 @@ function explicitReadDeniedFix(ctx: OperationContext, id: string): Action | unde
  * its unqualified reads already span (`localFederatedSourceIds`), so an
  * explicit read there is never wider than an unqualified one.
  */
-export function explicitReadAdmission(ctx: OperationContext): readonly string[] {
+function explicitReadAdmission(ctx: OperationContext): readonly string[] {
   if (ctx.auth?.allowedSources !== undefined) return [];
   return ctx.explicitReadBinding?.sourceIds ?? ctx.localFederatedSourceIds ?? [];
 }

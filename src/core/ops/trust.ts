@@ -15,7 +15,7 @@
  * Never import from '../operations.ts' here (cycle).
  */
 import { opError, type Operation, type OperationContext } from './contract.ts';
-import { explicitReadAdmission, readPolicyOpts, sourceScopeOpts } from './context.ts';
+import { readPolicyOpts, sourceScopeOpts } from './context.ts';
 import { pageTrustForRead } from './get-page-projection.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
@@ -36,7 +36,10 @@ import { PAGE_MUTATION_PARAMS } from '../persistence/params.ts';
 type ConfirmRef = Extract<TrustRef, { kind: 'fact' | 'take' | 'page' }>;
 
 /** The operations that show a connection a target of each kind; one of them must be open to it. */
-const READ_OPS: Record<ConfirmRef['kind'], readonly string[]> = { fact: ['recall', 'search', 'query'], take: ['takes_list', 'takes_search'], page: ['get_page'] };
+const READ_OPS: Record<ConfirmRef['kind'], readonly string[]> = {
+  fact: ['recall', 'search', 'query', 'entity', 'memory_recall'],
+  take: ['takes_list', 'takes_search'], page: ['get_page', 'fetch'],
+};
 
 /**
  * Whether this connection reads the target: its own read context, then the rules `recall`, `takes_list` and `get_page`
@@ -46,12 +49,16 @@ async function readsConfirmTarget(ctx: OperationContext, ref: ConfirmRef): Promi
   const read = await resolveAdvisoryReadContext(ctx, currentCallerAccess(), READ_OPS[ref.kind]);
   if (!read) return false;
   const granted = currentReadMode() === undefined ? ctx.auth?.privateFacts?.sources : undefined;
-  return withCallerAccess({ ...read.readAccess, ...(granted ? { privateFactSources: granted } : {}) }, () => targetVisible(read.readCtx, ref));
+  return withCallerAccess({ ...read.readAccess, ...(granted ? { privateFactSources: granted } : {}) }, () => targetVisible(read.readCtx, ref, ownSources(ctx)));
 }
 
-async function targetVisible(ctx: OperationContext, ref: ConfirmRef): Promise<boolean> {
+/** The sources a connection may confirm in: its source list, else its own source, never another federated source it reads. Null: no limit. */
+const ownSources = (ctx: OperationContext): string[] | null => ctx.auth?.allowedSources ?? (ctx.auth?.sourceId ? [ctx.auth.sourceId] : null);
+
+async function targetVisible(ctx: OperationContext, ref: ConfirmRef, own: string[] | null): Promise<boolean> {
   const scope = sourceScopeOpts(ctx);
-  const sources = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId, ...explicitReadAdmission(ctx)] : null);
+  const read = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : null);
+  const sources = own && read ? own.filter(id => read.includes(id)) : own ?? read;
   const policy = await readPolicyOpts(ctx, sources ? { sourceIds: sources } : {});
   if (ref.kind === 'page') {
     if (!ref.sourceId || (sources && !sources.includes(ref.sourceId))) return false;
@@ -60,7 +67,7 @@ async function targetVisible(ctx: OperationContext, ref: ConfirmRef): Promise<bo
   }
   const eligibility = await resolveReadEligibility(ctx);
   if (schemaVersionSeen(ctx.engine) === undefined) await recordSchemaVersionIfKnown(ctx.engine);
-  const read = withEngineScope(ctx.engine, () => ref.kind === 'fact'
+  const query = withEngineScope(ctx.engine, () => ref.kind === 'fact'
     ? { sql: `SELECT 1 FROM facts t WHERE t.id = $1 AND ($2::text[] IS NULL OR t.source_id = ANY($2::text[]))
         ${worldOnlyFacts(ctx.remote) ? `AND ${factVisibilitySql('t', ['world'])}` : ''}
         ${policy.excludePrivate ? `AND ${privateProvenanceFilterUnderPolicy('t')}` : ''} AND ${projectionEligibleSql('facts', 't', eligibility)}`, params: [ref.id, sources] }
@@ -68,7 +75,7 @@ async function targetVisible(ctx: OperationContext, ref: ConfirmRef): Promise<bo
         AND ($3::text[] IS NULL OR t.holder = ANY($3::text[]))
         ${policy.excludePrivate ? `AND ${privatePagesFilterForCaller('p')}${ownerOnlyTakeAllowedSql('t')}` : ''} AND ${projectionEligibleSql('takes', 't', eligibility)}`,
       params: [ref.id, sources, policy.takesHoldersAllowList ?? null] });
-  return (await ctx.engine.executeRaw(read.sql, read.params)).length > 0;
+  return (await ctx.engine.executeRaw(query.sql, query.params)).length > 0;
 }
 
 const confirm_memory: Operation = {
