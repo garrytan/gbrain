@@ -35,7 +35,7 @@ export async function readWriteVisibilityProbe(exec: LegacyUnscopedRead, sourceI
   const { rows: [row] } = await exec.run<WriteVisibilityProbe>(
     sqlFragment`SELECT EXISTS (SELECT 1 FROM access_members WHERE labelled_only) AS any_labelled, (SELECT (page_readers IS NOT NULL OR folder_rule_ids IS NOT NULL) FROM pages
       WHERE source_id=${sourceId} AND slug=${slug} AND NOT (${trustedSql(readPolicyFragment('pages', [], true))}) LIMIT 1) AS identity_may_open,
-          EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = ${sourceId} AND ${trustedSql(READ_SOURCE_OWNER_ONLY_SQL)}) AS owner_only_source, ${trustedSql(ownerOnlyLineage ? OWNER_ONLY_LINEAGE_PRESENT_SQL : ANY_OWNER_ONLY_SQL)} AS owner_only_any`);
+          EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = ${sourceId} AND ${trustedSql(READ_SOURCE_OWNER_ONLY_SQL)}) AS owner_only_source, ${trustedSql(ownerOnlyLineage ? OWNER_ONLY_LINEAGE_PRESENT_SQL : ANY_OWNER_ONLY_SQL)} AS owner_only_any`, { jitOff: false });
   return row;
 }
 
@@ -82,13 +82,13 @@ export interface CallerPageAccessRow { source_id: string; slug: string; readable
 
 export async function readPageHiddenFromCaller(exec: LegacyUnscopedRead, sourceId: string, slug: string, opts: { policy: PagePolicyPart }): Promise<boolean> {
   const { rows } = await exec.run(
-    sqlFragment`SELECT 1 FROM pages WHERE source_id=${sourceId} AND slug=${slug} AND NOT ${trustedSql(pagePolicySql(opts.policy, 'pages'))} LIMIT 1`);
+    sqlFragment`SELECT 1 FROM pages WHERE source_id=${sourceId} AND slug=${slug} AND NOT ${trustedSql(pagePolicySql(opts.policy, 'pages'))} LIMIT 1`, { jitOff: false });
   return rows.length > 0;
 }
 
 export async function readPageWorldVisible(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<boolean> {
   const { rows: [page] } = await exec.run<{ world: boolean }>(
-    withoutCallerAccess(() => sqlFragment`SELECT ${trustedSql(privatePagesFilterFragment('p'))} AS world FROM pages p WHERE p.source_id = ${sourceId} AND p.slug = ${slug} AND p.deleted_at IS NULL`));
+    withoutCallerAccess(() => sqlFragment`SELECT ${trustedSql(privatePagesFilterFragment('p'))} AS world FROM pages p WHERE p.source_id = ${sourceId} AND p.slug = ${slug} AND p.deleted_at IS NULL`), { jitOff: false });
   return page?.world === true;
 }
 
