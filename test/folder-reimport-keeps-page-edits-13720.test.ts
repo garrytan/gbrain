@@ -179,6 +179,11 @@ for (const backend of testBackends()) describe(`a folder imported again (${backe
       expect((await f.importFolder()).refused[0]).toContain(`its ${part} was changed in the brain`);
       expect(await kept()).toEqual(['vendor', 'gold']);
     }
+    file('type: company', 'A company.');
+    await f.edit('type: vendor', 'type: vendor\nlegacy_type: company', slug);
+    for (const text of ['A small company.', 'A tiny company.']) { file('type: company', text); expect((await f.importFolder()).refused).toEqual([]); }
+    file('type: partner', 'A tiny company.');
+    expect((await f.importFolder()).refused[0]).toContain('its type was changed in the brain');
     file('', 'A small company.');
     file('type: partner\nsubtype: silver', 'A larger company.', plain);
     expect((await f.importFolder()).counts).toEqual(counts(2, 1));
@@ -343,25 +348,31 @@ for (const backend of testBackends()) describe(`a folder imported again (${backe
   }, ({ root }) => writeFileSync(join(root, 'gbrain.yml'), 'storage:\n  db_only:\n    - sources/\n'));
 
   for (const compacted of [false, true]) inFolder(`a type or key an older gbrain carried into its import is not the file's, its receipts ${compacted ? 'compacted' : 'whole'}`, async f => {
-    const slug = 'sources/report';
-    const file = (head: string, text: string) => f.save(`${slug}.md`, `${head && `---\n${head}\n---\n\n`}# Report\n\n${text}\n`);
-    await f.call('put_page', { slug, content: '---\ntype: memo\nsubtype: gold\nvisibility: private\nreadable_by: [alice-example]\n---\n\n# Report\n' });
-    file('status: draft', 'Draft 1.');
+    const slug = 'sources/report', blank = 'sources/template';
+    const file = (to: string, head: string, text: string) => f.save(`${to}.md`, `---\n${head}\n---\n\n# ${to === slug ? 'Report' : 'Template'}\n\n${text}\n`);
+    const empty = 'status: draft\nvisibility:\nreadable_by: ""';
+    for (const [to, head] of [[slug, 'status: draft'], [blank, empty]] as const) {
+      await f.call('put_page', { slug: to, content: `---\ntype: memo\nsubtype: gold\nvisibility: private\nreadable_by: [alice-example]\n---\n\n# ${to === slug ? 'Report' : 'Template'}\n` });
+      file(to, head, 'Draft 1.');
+    }
     expect((await f.importFolder()).refused).toEqual([]);
     await f.asOlder(compacted);
-    const kept = async () => { const { page } = await f.page(slug); return [page.type, page.frontmatter.subtype, page.frontmatter.visibility, page.frontmatter.readable_by]; };
+    const kept = async (of: string) => { const { page } = await f.page(of); return [page.type, page.frontmatter.subtype, page.frontmatter.visibility, page.frontmatter.readable_by]; };
     const before = ['memo', 'gold', 'private', ['alice-example']];
     for (const edited of [false, true]) {
       if (edited) await f.edit('status: draft', 'status: draft\npriority: high', slug);
       for (const head of ['type: note', 'subtype: silver', 'visibility: public', 'readable_by: [bob-example]']) {
-        file(`status: draft\n${head}`, 'Draft 1.');
-        expect((await f.importFolder()).refused[0]).toContain(`${head.split(':')[0]}`);
-        expect(await kept()).toEqual(before);
+        for (const to of [slug, blank]) file(to, `status: draft\n${head}`, 'Draft 1.');
+        const { refused } = await f.importFolder();
+        expect(refused).toHaveLength(2);
+        for (const line of refused) expect(line).toContain(head.split(':')[0]!);
+        for (const of of [slug, blank]) expect(await kept(of)).toEqual(before);
       }
     }
-    file('status: final', 'Draft 2.');
+    file(slug, 'status: final', 'Draft 2.');
+    file(blank, empty, 'Draft 2.');
     expect((await f.importFolder()).refused).toEqual([]);
-    expect(await kept()).toEqual(before);
+    for (const of of [slug, blank]) { expect(await kept(of)).toEqual(before); expect(await f.text(of)).toContain('Draft 2.'); }
     expect((await f.page(slug)).page.frontmatter).toMatchObject({ status: 'final', priority: 'high' });
   }, ({ root }) => writeFileSync(join(root, 'gbrain.yml'), 'storage:\n  db_only:\n    - sources/\n'));
 
