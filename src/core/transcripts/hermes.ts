@@ -29,7 +29,7 @@ import {
 } from './hermes-snapshot.ts';
 import type { HostSpecTarget } from '../bootstrap/host-specs.ts';
 import { archiveMessageId } from './archive-message-id.ts';
-import { addScanOnlyTurn, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
+import { addScanOnlyTurn, scanOnly, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
 import type {
   FileDiagnostics,
   ParsedSession,
@@ -37,6 +37,9 @@ import type {
   TranscriptAdapter,
   TranscriptMessage,
 } from './types.ts';
+import { hermesSavedOutputReader } from '../../libraries/transcript-side-reads.ts';
+import { LIBRARY_QUOTE_HEADER_PREFIX } from '../libraries/envelope-markers.ts';
+import { LibraryMarkTracker } from '../libraries/session-mark.ts';
 
 export const HERMES_SPEC_TARGET: HostSpecTarget = {
   id: 'hermes-state-db-2026-08',
@@ -245,9 +248,11 @@ interface MessageRow {
   content: unknown;
   timestamp: number | null;
   tool_call_id: string | null;
+  tool_name: string | null;
   display_kind: string | null;
   message_uid: string | null;
   _compressed_summary: unknown;
+  tool_calls: string | null;
 }
 
 function hermesDedupDigest(...parts: string[]): string {
@@ -492,6 +497,12 @@ function parseHermesSession(
   let filteredSyntheticRows = 0;
   let dedupedCarriedRows = 0;
   let unexplainedEmptyRows = 0;
+  const effectiveParent = forest.effectiveParentById.get(row.id);
+  const library = new LibraryMarkTracker(hermesSavedOutputReader(path), { callsMayBeMissing: true });
+  if (effectiveParent && dedupCache.libraryMarked.has(effectiveParent)) library.inherit();
+
+  // Undated rows sort last, so an undated library result can't be placed: treat it as the first.
+  for (const m of rows) if (m.role === 'tool' && !epochToIso(m.timestamp)) library.observe(m);
 
   for (const m of rows) {
     const ts = epochToIso(m.timestamp);
@@ -499,8 +510,10 @@ function parseHermesSession(
     const bucketMessages = isDated ? datedMessages : undatedMessages;
     const bucketNotices = isDated ? datedNotices : undatedNotices;
     const uid = normalizeMessageUid(m.message_uid);
+    if (m.tool_calls) library.observe({ tool_calls: parsedToolCalls(m.tool_calls) });
     if (m.role === 'tool') {
-      if (typeof m.content !== 'string') continue;
+      library.observe(m);
+      if (m.tool_name !== 'clarify' || typeof m.content !== 'string') continue;
       const answers = clarifyAnswers(m.content);
       if (answers.length === 0) continue;
       const serialized = JSON.stringify(answers);
@@ -526,11 +539,13 @@ function parseHermesSession(
       if (clarifyUidKey !== null) (isDated ? ownUidKeys : ownUndatedUidKeys).add(clarifyUidKey);
       if (clarifyExactKey !== null && ownExactKeys) ownExactKeys.add(clarifyExactKey);
       const bucketClarifies = isDated ? datedClarifies : undatedClarifies;
-      for (const answer of answers) {
+      for (const { text, question: asked } of answers) {
+        const question: TranscriptMessage = { role: 'assistant', timestamp: ts, text: asked };
+        const kept = asked.trim() ? library.keep(question) : question;
         // The question the assistant asked comes first, so the answer reads in context; it is never user speech.
-        if (answer.question.trim()) bucketMessages.push({ role: 'assistant', timestamp: ts, text: answer.question });
-        bucketClarifies.push({ toolCallId: m.tool_call_id, question: answer.question, index: bucketMessages.length });
-        bucketMessages.push({ role: 'user', timestamp: ts, text: answer.text });
+        if (asked.trim()) bucketMessages.push(kept);
+        bucketClarifies.push({ toolCallId: m.tool_call_id, question: kept.text, index: bucketMessages.length });
+        bucketMessages.push({ role: 'user', timestamp: ts, text });
       }
       continue;
     }
@@ -603,8 +618,9 @@ function parseHermesSession(
     }
     if (uidKey !== null) (isDated ? ownUidKeys : ownUndatedUidKeys).add(uidKey);
     if (exactKey !== null && ownExactKeys) ownExactKeys.add(exactKey);
-    bucketMessages.push({ role, timestamp: ts, text: outText });
+    bucketMessages.push(library.keep({ role, timestamp: ts, text: outText }));
   }
+  if (library.marked) dedupCache.libraryMarked.add(row.id);
 
   const messages = undatedMessages.length > 0 ? [...undatedMessages, ...datedMessages] : datedMessages;
   let clarified = 0;
@@ -632,7 +648,8 @@ function parseHermesSession(
       meta: {
         harness: 'hermes',
         sessionId: row.id,
-        title: row.title ?? row.display_name ?? undefined,
+        // Hermes writes the title from the conversation, so it can repeat what an excerpt said.
+        title: library.marked ? undefined : row.title ?? row.display_name ?? undefined,
         cwd: row.cwd ?? undefined,
         model: row.model ?? undefined,
         startedAt: epochToIso(row.started_at) || datedMessages[0]?.timestamp || messages[0].timestamp || undefined,
@@ -652,9 +669,18 @@ function parseHermesSession(
       for (const text of isolatedSummaries) addScanOnlyTurn(turns, undefined, text);
       setScanOnlyTurns(built, turns);
     }
+    if (library.marked) scanOnly(built, row.title ?? row.display_name);
   }
 
   return { built, ownUidKeys, ownUndatedUidKeys, ownExactKeys, filteredSyntheticRows, dedupedCarriedRows, unexplainedEmptyRows };
+}
+
+function parsedToolCalls(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch { // silent-read-ok: a call list Hermes cut short names no call; an excerpt in its result still marks the session
+    return null;
+  }
 }
 
 /**
@@ -734,14 +760,18 @@ export const hermesAdapter: TranscriptAdapter = {
 
       if (orderedSessions.length > 0) {
         // Older stores may lack tool columns, display_kind, message_uid, or _compressed_summary; select them only when present.
-        const { toolColumns, displayKindExpr, messageUidExpr, compressedSummaryExpr } = handle.getMessagesSchema();
+        const { toolColumns, toolCallsExpr, displayKindExpr, messageUidExpr, compressedSummaryExpr } = handle.getMessagesSchema();
         const orderByTs =
           "ORDER BY CASE WHEN typeof(timestamp) IN ('integer', 'real') AND timestamp > 0 THEN 0 ELSE 1 END, timestamp, id";
+        // Hermes moves long results to a file and leaves its path; the excerpt can be in that file.
+        const libraryRows = ["%" + LIBRARY_QUOTE_HEADER_PREFIX + "%", '%saved to%', '%cache/pruned/%', '%cache\\pruned\\%', '%library_evidence%: null%'].map((p) => "content LIKE '" + p + "'").join(' OR ')
+          // A short one can say that a filtered gbrain command printed nothing.
+          + ' OR length(content) <= 400';
         const msgSql = toolColumns
-          ? 'SELECT role, content, timestamp, tool_call_id, ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
-            "AND (role IN ('user','assistant') OR (role = 'tool' AND tool_name = 'clarify')) " + orderByTs
-          : 'SELECT role, content, timestamp, NULL AS tool_call_id, ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
-            "AND role IN ('user','assistant') " + orderByTs;
+          ? 'SELECT role, content, timestamp, tool_call_id, tool_name, ' + toolCallsExpr + ', ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
+            "AND (role IN ('user','assistant') OR (role = 'tool' AND (tool_name = 'clarify' OR " + libraryRows + "))) " + orderByTs
+          : 'SELECT role, content, timestamp, NULL AS tool_call_id, NULL AS tool_name, ' + toolCallsExpr + ', ' + displayKindExpr + ', ' + messageUidExpr + ', ' + compressedSummaryExpr + ' FROM messages WHERE session_id = ? ' +
+            "AND (role IN ('user','assistant') OR (role = 'tool' AND (" + libraryRows + "))) " + orderByTs;
         const msgQuery = db.query<MessageRow, [string]>(msgSql);
         let chainFailedReason: string | undefined;
         for (const row of orderedSessions) {
