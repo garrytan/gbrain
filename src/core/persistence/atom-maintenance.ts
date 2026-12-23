@@ -31,7 +31,7 @@ import { atomGenerationAdapter, atomOwnerKey, atomPagePin, type AtomGenerationCo
 import { markdownItem } from '../generations/adapters/page.ts';
 import { assertMemberPending, GENERATION_ACTIVATE_SLUG, listPendingMembers, memberRequestId, planManagedGeneration,
   recordActivation, settleMember, type ActivationIntent } from '../generations/managed.ts';
-import { generationFenced, generationKeyLock, lockGeneration } from '../generations/publish.ts';
+import { generationFenced, generationKeyLock, liveConflict, lockGeneration } from '../generations/publish.ts';
 import { lockGenerationKey } from '../engine-sql/fence-holds.ts';
 import { clearHeldGenerationRow } from '../engine-sql/generation-holds.ts';
 import { PageSourceMissingError } from '../page-state/guards.ts';
@@ -94,6 +94,8 @@ export interface AtomIntent extends Record<string, unknown> {
   activationId?: string;
   /** A page member: create (a new identity, admitted before the activation) or overwrite (after it, pending on it). */
   phase?: 'create' | 'overwrite';
+  /** #13265: the member belongs to an operator's release, whose create never overwrites a page saved since it was planned. */
+  release?: boolean;
   /** A retirement member's stamp (the extractor's, or stale-atoms for an approved repair). */
   retiredBy?: DerivedRetiredBy;
   /** The generation key the batch publishes, so a retry republishes under the same key. */
@@ -365,7 +367,7 @@ export interface ManagedAtomGeneration {
 
 export type ManagedAtomPublication =
   | { state: 'held'; reason: string; holdId: string; receipts: WriteReceipt[] }
-  | { state: 'admitted' | 'unchanged'; receipts: WriteReceipt[]; activationId?: string };
+  | { state: 'admitted' | 'unchanged'; receipts: WriteReceipt[]; activationId?: string; edited?: string[] };
 
 /**
  * GBRA-161 PR 1b: publishes one origin's atoms as a managed generation (generations/managed.ts). A held result admits
@@ -409,7 +411,7 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     const unchangedRunKey = generation.release ? digest(['managed-atoms-release-unchanged', generation.key.sourceId, generation.key.ownerKey, generation.release.holdId]) : undefined;
     const releaseHold = generation.release && !generation.approved ? { key: generation.key, holdId: generation.release.holdId } : undefined;
     const receipts = generation.approved ? [] : await publishManagedAtoms(engine, session, effectiveOrigin, [], undefined, undefined, undefined, preparedAtoms.length > 0 ? generation.key : undefined, unchangedRunKey, releaseHold);
-    return { state: 'unchanged', receipts };
+    return { state: 'unchanged', receipts, edited: plan.edited };
   }
   // #9079: a release is its own run; under the drain's key its completion collides with the drain's for this input.
   const runKey = generation.approved ? digest(['managed-atoms-approved', plan.intent.activationId])
@@ -424,7 +426,7 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     await authorizeWrite(engine, session.authority, member.action === 'retire' ? 'delete_page' : 'put_page', member.slug);
     const snapshot = await engine.readPageSnapshot(member.slug, { sourceId: session.sourceId, includeDeleted: true });
     const requestId = memberRequestId(activationId, member.slug, member.action);
-    const shared = { runKey, origin: effectiveOrigin, activationId, generationKey: generation.key, ...advance };
+    const shared = { runKey, origin: effectiveOrigin, activationId, generationKey: generation.key, ...(generation.release ? { release: true } : {}), ...advance };
     if (member.action === 'retire') {
       if (!snapshot || snapshot.page.deleted_at) throw opError('page_identity_changed', 'An atom the generation retires changed before admission.',
         `Atom ${member.slug} in source ${session.sourceId} was removed after the generation was planned; nothing was admitted. Run the producer again.`, { fix: pageFix(session.sourceId, member.slug) });
@@ -436,6 +438,7 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
       continue;
     }
     const atom = bySlug.get(member.slug)!;
+    if (generation.release && member.action === 'create' && snapshot && !snapshot.page.deleted_at) throw liveConflict(generation.key, [member.slug]);
     await assertManagedAtomOwned(engine, session.sourceId, member.slug, snapshot, origin, generation.key, undefined, transcriptOwnership);
     const memberContent = member.item?.content ?? atom.content;
     const reqVis = resolveHeldRequestedVisibility(atom.requestedVisibility, atom.content, memberContent);
@@ -463,7 +466,7 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     }
     return accepted;
   });
-  return { state: 'admitted', activationId, receipts: await waitAtomReceipts(engine, session, rows) };
+  return { state: 'admitted', activationId, receipts: await waitAtomReceipts(engine, session, rows), edited: plan.edited };
 }
 
 async function waitAtomReceipts(engine: BrainEngine, session: ManagedAtomSession, rows: WriteRequest[]): Promise<WriteReceipt[]> {
@@ -975,6 +978,7 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
   await authorizeWrite(engine, row.authority, 'put_page', row.slug);
   const existingSnapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
   await assertManagedAtomOwned(engine, row.source_id, row.slug, existingSnapshot, p.origin, p.generationKey, p.activationId);
+  if (p.release && p.phase === 'create' && p.generationKey && existingSnapshot && !existingSnapshot.page.deleted_at) throw liveConflict(p.generationKey, [row.slug]);
   // #5575 I2: the extractor read only the origin (a page, or a transcript file of the user's own sessions); the page write carries the declaration.
   const derivation = await deriveTrust(engine, p.origin.kind === 'page' && p.origin.pageId !== null ? [{ table: 'pages', id: p.origin.pageId }] : [],
     { channel: 'derive:atoms', requestId: row.id });
