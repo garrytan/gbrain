@@ -291,6 +291,40 @@ reusing push only with a readable `reuse.json` naming the same workflow, the
 push head and a valid source run. It prints the reused run per workflow and
 writes `test_reused_run_id` / `e2e_reused_run_id`. Schedules never reuse.
 
+## Release notes only
+
+A pull request that changes nothing but `changelog.d/*.md` may land without the
+full-ci dispatch. `bun scripts/release-notes-only.ts --head <sha>` decides, at
+landing time:
+
+- It merges the head into current master in memory and lists every path that
+  would differ from master, so the whole change counts and not the last push.
+  Every path must be a plain-file fragment. A different file, a rename out of
+  the folder, a symlink, `changelog.d/README.md`, a conflict or a git error
+  prints `FULL_SUITES` (exit 3).
+- `behavior-changes.d/` is not a release note: its text is generated into
+  `src/core/behavior-changes.generated.ts` and ships.
+- The head's tree must equal the merged tree, so its checks read what lands.
+- That master must still be master on GitHub, so a checkout that has not fetched
+  lately approves nothing (exit 4).
+- Every check the master ruleset names, `cheap-tier (full suite not run)` and
+  every enumeration and census shard must have succeeded on the head. A
+  skipped, running, failed or missing one prints `NOTES_ONLY_NOT_READY`
+  (exit 4). Those are the checks that read fragments: `verify` builds the
+  notice table from them, and the census tests resolve each `gbrain` command
+  they name.
+
+The dependency check runs once more right before the merge, in blocking mode
+(`scripts/ci-dependency-audit.sh`). A new advisory needs no code change to
+appear, and `dependency-audit` only warns on a pull request that changes no
+dependency manifest ([rule](#dependency-audit-rule)).
+
+Nothing is dispatched and nothing is skipped, so there is no green run for
+tests that did not execute and [master-push reuse](#master-push-reuse) has
+nothing to mistake for a full run. The landing's push to master runs the full
+suites on the new tree, and the release gate still needs that run.
+`test/scripts/release-notes-only.test.ts` covers both directions.
+
 ## Remote-gate reuse
 
 GitHub's full profile is the source of truth for the Ubicloud gate too.
