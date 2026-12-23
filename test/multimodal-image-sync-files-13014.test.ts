@@ -482,20 +482,27 @@ for (const backend of testBackends()) {
         );
         expect(scalarRow).toEqual({ page_id: null, content_hash: 'scalar-hash' });
 
-        // Row 7 (control): an uncontested image updates its own files row in place when its bytes change (including healing legacy metadata = {}).
+        // Row 7 (control): an uncontested image updates its own image_import files row in place when its bytes change,
+        // while an unmarked legacy metadata = {} row is never overwritten (indistinguishable from a pre-#4910 upload).
         const ctrlRel = `photos/control-${randomUUID().slice(0, 6)}.png`;
         const ctrlV1 = pngWithTag('ctrl-v1');
         const ctrlV2 = pngWithTag('ctrl-v2');
         writeRepoFile(srcA.root, ctrlRel, ctrlV1);
         expect((await importImageFile(engine, join(srcA.root, ctrlRel), ctrlRel, { sourceId: srcA.sourceId, noEmbed: true })).status).toBe('imported');
-        // Simulate pre-fix legacy metadata = {} on the image's own row.
-        await executeRawJsonb(engine, 'UPDATE files SET metadata = $2::jsonb WHERE storage_path = $1', [ctrlRel], [{}]);
         writeRepoFile(srcA.root, ctrlRel, ctrlV2);
         expect((await importImageFile(engine, join(srcA.root, ctrlRel), ctrlRel, { sourceId: srcA.sourceId, noEmbed: true })).status).toBe('imported');
         const ctrlFile = await engine.getFile(srcA.sourceId, ctrlRel);
         expect(ctrlFile).not.toBeNull();
         expect(ctrlFile!.content_hash).toBe(sha(ctrlV2));
         expect(ctrlFile!.size_bytes).toBe(ctrlV2.length);
+        // Simulate an unmarked legacy metadata = {} row on the same image path: subsequent re-import leaves it untouched.
+        const ctrlV3 = pngWithTag('ctrl-v3');
+        await executeRawJsonb(engine, 'UPDATE files SET metadata = $2::jsonb WHERE storage_path = $1', [ctrlRel], [{}]);
+        writeRepoFile(srcA.root, ctrlRel, ctrlV3);
+        expect((await importImageFile(engine, join(srcA.root, ctrlRel), ctrlRel, { sourceId: srcA.sourceId, noEmbed: true })).status).toBe('imported');
+        const ctrlLegacy = await engine.getFile(srcA.sourceId, ctrlRel);
+        expect(ctrlLegacy!.content_hash).toBe(sha(ctrlV2));
+        expect(ctrlLegacy!.size_bytes).toBe(ctrlV2.length);
       }), 240_000);
 
     test('#13014 defense-in-depth: purging a synced image page deletes its DB files row without deleting an unrelated storage-backend object', () =>
@@ -726,9 +733,6 @@ for (const backend of testBackends()) {
         const dana = (await engine.getPage(personSlug, { sourceId }))!;
         const imgPage = (await engine.getPage(startRel, { sourceId }))!;
 
-        // Simulate legacy pre-fix metadata = {} on the image's own repo row.
-        await executeRawJsonb(engine, 'UPDATE files SET metadata = $2::jsonb WHERE storage_path = $1', [startRel], [{}]);
-
         // Upload attachment to Dana (colliding key) AND attachment to startRel image.
         const danaBytes = pngWithTag(`dana-att-${tag}`);
         const imgAttBytes = Buffer.from(`img-att-${tag}`);
@@ -741,7 +745,7 @@ for (const backend of testBackends()) {
         await callOp('file_upload', sourceId, { path: danaFile, page_slug: personSlug });
         await callOp('file_upload', sourceId, { path: imgAttFile, page_slug: startRel });
 
-        // Rename 1: step1 -> step2 (cleans legacy metadata={} repo row, preserves notes.pdf).
+        // Rename 1: step1 -> step2 (cleans image_import repo row, preserves notes.pdf).
         git(root, 'mv', startRel, midRel);
         commit(root, 'rename step1 -> step2');
         expect((await performManagedSync(engine, { sourceId, noPull: true })).renamed).toBe(1);
@@ -795,6 +799,72 @@ for (const backend of testBackends()) {
           [collidingRel],
         );
         expect(danaRowAfter).toEqual({ page_id: dana.id, page_slug: personSlug, content_hash: sha(danaBytes) });
+
+        // Chained rename onto a legacy unmarked ({}) upload attached to the SAME image page:
+        // a.png (with legacy {} upload at a.png/extra.png) -> b.png -> a.png/extra.png -> c.png
+        // must never overwrite the upload's hash/size/metadata or delete its files row on the next rename.
+        const selfStart = `photos/self-leg-${tag}.png`;
+        const selfMid = `photos/self-mid-${tag}.png`;
+        const selfUploadKey = `${selfStart}/extra.png`;
+        const selfEnd = `photos/self-end-${tag}.png`;
+        const selfImgBytes = pngWithTag(`self-legacy-img-${tag}`);
+        const selfUploadBytes = pngWithTag(`self-legacy-upload-${tag}`);
+        const { sourceId: selfSrc, root: selfRoot } = await setupManagedSource({
+          [selfStart]: selfImgBytes,
+        });
+        expect((await performManagedSync(engine, { sourceId: selfSrc, noPull: true })).status).toBe('first_sync');
+        const selfPage = (await engine.getPage(selfStart, { sourceId: selfSrc }))!;
+        await engine.upsertFile({
+          source_id: selfSrc,
+          page_slug: selfStart,
+          page_id: selfPage.id,
+          filename: 'extra.png',
+          storage_path: selfUploadKey,
+          mime_type: 'image/png',
+          size_bytes: selfUploadBytes.length,
+          content_hash: sha(selfUploadBytes),
+          metadata: {},
+        });
+        // Rename 1: a.png -> b.png
+        git(selfRoot, 'mv', selfStart, selfMid);
+        commit(selfRoot, 'rename self image a -> b');
+        expect((await performManagedSync(engine, { sourceId: selfSrc, noPull: true })).renamed).toBe(1);
+        // Rename 2: b.png -> a.png/extra.png (collides with same page's legacy {} upload!)
+        mkdirSync(join(selfRoot, selfStart), { recursive: true });
+        git(selfRoot, 'mv', selfMid, selfUploadKey);
+        commit(selfRoot, 'rename self image b -> a.png/extra.png');
+        expect((await performManagedSync(engine, { sourceId: selfSrc, noPull: true })).renamed).toBe(1);
+        const [afterCollide] = await engine.executeRaw<{ page_id: number; content_hash: string; size_bytes: number; metadata: Record<string, unknown> }>(
+          'SELECT page_id, content_hash, size_bytes, metadata FROM files WHERE storage_path = $1',
+          [selfUploadKey],
+        );
+        expect(Number(afterCollide?.page_id)).toBe(Number(selfPage.id));
+        expect(afterCollide?.content_hash).toBe(sha(selfUploadBytes));
+        expect(Number(afterCollide?.size_bytes)).toBe(selfUploadBytes.length);
+        expect(afterCollide?.metadata?.storage_origin).not.toBe('image_import');
+        // In-place byte edit while sitting at a.png/extra.png must ALSO leave the legacy {} upload untouched!
+        writeRepoFile(selfRoot, selfUploadKey, pngWithTag(`self-legacy-img-v2-${tag}`));
+        commit(selfRoot, 'edit self image in place at colliding legacy upload key');
+        expect((await performManagedSync(engine, { sourceId: selfSrc, noPull: true })).modified).toBe(1);
+        const [afterEdit] = await engine.executeRaw<{ content_hash: string; size_bytes: number; metadata: Record<string, unknown> }>(
+          'SELECT content_hash, size_bytes, metadata FROM files WHERE storage_path = $1',
+          [selfUploadKey],
+        );
+        expect(afterEdit?.content_hash).toBe(sha(selfUploadBytes));
+        expect(Number(afterEdit?.size_bytes)).toBe(selfUploadBytes.length);
+        expect(afterEdit?.metadata?.storage_origin).not.toBe('image_import');
+        // Rename 3: a.png/extra.png -> c.png (must keep the user's legacy upload row intact!)
+        git(selfRoot, 'mv', selfUploadKey, selfEnd);
+        commit(selfRoot, 'rename self image a.png/extra.png -> c.png');
+        expect((await performManagedSync(engine, { sourceId: selfSrc, noPull: true })).renamed).toBe(1);
+        const [afterThird] = await engine.executeRaw<{ page_id: number; page_slug: string; content_hash: string; size_bytes: number }>(
+          'SELECT page_id, page_slug, content_hash, size_bytes FROM files WHERE storage_path = $1',
+          [selfUploadKey],
+        );
+        expect(Number(afterThird?.page_id)).toBe(Number(selfPage.id));
+        expect(afterThird?.page_slug).toBe(selfEnd);
+        expect(afterThird?.content_hash).toBe(sha(selfUploadBytes));
+        expect(Number(afterThird?.size_bytes)).toBe(selfUploadBytes.length);
       }), 240_000);
 
     test('#13027 + rename edge guards: rename-back (A -> B -> A), mixed-case legacy page_id=NULL cleanup, protected-OCR rename refusal, and stale rename revision_conflict', () =>
@@ -813,21 +883,19 @@ for (const backend of testBackends()) {
         const origPage = (await engine.getPage(slugA, { sourceId }))!;
         expect(origPage.source_path).toBe(pathA);
 
-        // Attach a user file and simulate a legacy pre-page_id (page_id=NULL, metadata={}) repo row at mixed-case pathA.
+        // Attach a user file and simulate a page_id=NULL image_import repo row at mixed-case pathA.
         const pdfBytes = Buffer.from(`back-pdf-${tag}`);
         const uploadDir = join(home, `back-${tag}`);
         mkdirSync(uploadDir, { recursive: true });
         const pdfFile = join(uploadDir, 'spec.pdf');
         writeFileSync(pdfFile, pdfBytes);
         await callOp('file_upload', sourceId, { path: pdfFile, page_slug: slugA });
-        await executeRawJsonb(
-          engine,
-          'UPDATE files SET page_id = NULL, metadata = $3::jsonb WHERE source_id = $1 AND storage_path = $2',
+        await engine.executeRaw(
+          'UPDATE files SET page_id = NULL WHERE source_id = $1 AND storage_path = $2',
           [sourceId, pathA],
-          [{}],
         );
 
-        // Rename A -> B: cleans legacy page_id=NULL mixed-case repo row, preserves page.id and user attachment.
+        // Rename A -> B: cleans page_id=NULL mixed-case image_import repo row, preserves page.id and user attachment.
         git(root, 'mv', pathA, pathB);
         commit(root, 'rename A -> B');
         const moveAB = await performManagedSync(engine, { sourceId, noPull: true });
@@ -1076,7 +1144,8 @@ for (const backend of testBackends()) {
         })).toBeNull();
         expect((await engine.getFile(srcB.sourceId, scalarPath))?.content_hash).toBe(sha('scalar-orig'));
 
-        // 4. Legacy page_id=NULL row and own image repo-asset row update cleanly without raw_sql.
+        // 4. Unmarked legacy {} rows (both page_id=NULL and same-page page_id) are protected without raw_sql,
+        //    while image_import rows (both page_id=NULL and same-page page_id) update cleanly without raw_sql.
         const legacyPath = `Assets/Legacy-${tag}.png`;
         const legacySlug = legacyPath.toLowerCase();
         await engine.putPage(legacySlug, { type: 'image', title: 'legacy', compiled_truth: '', timeline: '' }, { sourceId: srcB.sourceId });
@@ -1089,10 +1158,10 @@ for (const backend of testBackends()) {
           storage_path: legacyPath,
           mime_type: 'image/png',
           size_bytes: 12,
-          content_hash: sha('legacy-v1'),
+          content_hash: sha('legacy-null-v1'),
           metadata: {},
         });
-        const legacyUpdated = await upsertImageAssetFile(standIn, {
+        expect(await upsertImageAssetFile(standIn, {
           source_id: srcB.sourceId,
           page_slug: legacySlug,
           page_id: legacyPage.id,
@@ -1100,28 +1169,81 @@ for (const backend of testBackends()) {
           storage_path: legacyPath,
           mime_type: 'image/png',
           size_bytes: 16,
-          content_hash: sha('legacy-v2'),
+          content_hash: sha('legacy-null-overwrite'),
           metadata: {},
-        });
-        expect(legacyUpdated).not.toBeNull();
-        const legacyRow = await engine.getFile(srcB.sourceId, legacyPath);
-        expect(legacyRow?.page_id).toBe(legacyPage.id);
-        expect(legacyRow?.content_hash).toBe(sha('legacy-v2'));
-        expect((legacyRow?.metadata as Record<string, unknown>)?.storage_origin).toBe('image_import');
+        })).toBeNull();
+        expect((await engine.getFile(srcB.sourceId, legacyPath))?.content_hash).toBe(sha('legacy-null-v1'));
 
-        const ownUpdated = await upsertImageAssetFile(standIn, {
+        const samePageLegacyPath = `${legacySlug}/extra.png`;
+        await engine.upsertFile({
           source_id: srcB.sourceId,
           page_slug: legacySlug,
           page_id: legacyPage.id,
-          filename: `Legacy-${tag}.png`,
-          storage_path: legacyPath,
+          filename: 'extra.png',
+          storage_path: samePageLegacyPath,
           mime_type: 'image/png',
-          size_bytes: 18,
-          content_hash: sha('legacy-v3'),
+          size_bytes: 14,
+          content_hash: sha('same-page-legacy-upload'),
           metadata: {},
         });
-        expect(ownUpdated?.id).toBe(legacyUpdated?.id);
-        expect((await engine.getFile(srcB.sourceId, legacyPath))?.content_hash).toBe(sha('legacy-v3'));
+        expect(await upsertImageAssetFile(standIn, {
+          source_id: srcB.sourceId,
+          page_slug: samePageLegacyPath,
+          page_id: legacyPage.id,
+          filename: 'extra.png',
+          storage_path: samePageLegacyPath,
+          mime_type: 'image/png',
+          size_bytes: 20,
+          content_hash: sha('same-page-legacy-overwrite'),
+          metadata: {},
+        })).toBeNull();
+        expect((await engine.getFile(srcB.sourceId, samePageLegacyPath))?.content_hash).toBe(sha('same-page-legacy-upload'));
+
+        const ownImportPath = `Assets/OwnImport-${tag}.png`;
+        const ownImportSlug = ownImportPath.toLowerCase();
+        await engine.putPage(ownImportSlug, { type: 'image', title: 'own', compiled_truth: '', timeline: '' }, { sourceId: srcB.sourceId });
+        const ownImportPage = (await engine.getPage(ownImportSlug, { sourceId: srcB.sourceId }))!;
+        await engine.upsertFile({
+          source_id: srcB.sourceId,
+          page_slug: ownImportSlug,
+          page_id: null,
+          filename: `OwnImport-${tag}.png`,
+          storage_path: ownImportPath,
+          mime_type: 'image/png',
+          size_bytes: 12,
+          content_hash: sha('own-v1'),
+          metadata: { storage_origin: 'image_import' },
+        });
+        const ownHealed = await upsertImageAssetFile(standIn, {
+          source_id: srcB.sourceId,
+          page_slug: ownImportSlug,
+          page_id: ownImportPage.id,
+          filename: `OwnImport-${tag}.png`,
+          storage_path: ownImportPath,
+          mime_type: 'image/png',
+          size_bytes: 16,
+          content_hash: sha('own-v2'),
+          metadata: {},
+        });
+        expect(ownHealed).not.toBeNull();
+        const ownRow = await engine.getFile(srcB.sourceId, ownImportPath);
+        expect(ownRow?.page_id).toBe(ownImportPage.id);
+        expect(ownRow?.content_hash).toBe(sha('own-v2'));
+        expect((ownRow?.metadata as Record<string, unknown>)?.storage_origin).toBe('image_import');
+
+        const ownUpdated = await upsertImageAssetFile(standIn, {
+          source_id: srcB.sourceId,
+          page_slug: ownImportSlug,
+          page_id: ownImportPage.id,
+          filename: `OwnImport-${tag}.png`,
+          storage_path: ownImportPath,
+          mime_type: 'image/png',
+          size_bytes: 18,
+          content_hash: sha('own-v3'),
+          metadata: {},
+        });
+        expect(ownUpdated?.id).toBe(ownHealed?.id);
+        expect((await engine.getFile(srcB.sourceId, ownImportPath))?.content_hash).toBe(sha('own-v3'));
 
         // 5. Missing listAllSources on a non-raw_sql engine fails closed without calling upsertFile.
         let upsertCalled = false;

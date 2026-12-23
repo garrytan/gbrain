@@ -150,6 +150,7 @@ const UPSERT_IMAGE_ASSET_FILE_SQL = `
   WHERE files.source_id = EXCLUDED.source_id
     AND jsonb_typeof(files.metadata) = 'object'
     AND files.metadata->>'storage' IS NULL
+    AND files.metadata->>'storage_origin' = 'image_import'
     AND (
       (EXCLUDED.page_id IS NOT NULL AND files.page_id = EXCLUDED.page_id)
       OR (
@@ -164,7 +165,8 @@ const UPSERT_IMAGE_ASSET_FILE_SQL = `
 /**
  * Inserts or updates the repo-asset `files` row for an imported image page.
  * Returns null when `storage_path` is already owned by another page, another
- * source, a storage-backend or git attachment, or non-object metadata, leaving
+ * source, a storage-backend or git attachment, an unmarked legacy `{}` row
+ * (indistinguishable from a pre-#4910 upload), or non-object metadata, leaving
  * that existing row untouched.
  */
 function isOwnedImageAssetRow(
@@ -177,7 +179,8 @@ function isOwnedImageAssetRow(
   if (row.source_id !== sourceId) return false;
   const meta: unknown = row.metadata;
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
-  if ((meta as Record<string, unknown>).storage != null) return false;
+  const record = meta as Record<string, unknown>;
+  if (record.storage != null || record.storage_origin !== IMAGE_IMPORT_STORAGE_ORIGIN) return false;
   if (pageId != null && row.page_id === pageId) return true;
   return row.page_id == null && row.page_slug === pageSlug && storagePath.toLowerCase() === pageSlug;
 }
@@ -241,6 +244,7 @@ const DELETE_RENAMED_IMAGE_ASSET_FILE_SQL = `
     AND (storage_path = ANY($3::text[]) OR lower(storage_path) = lower($4))
     AND jsonb_typeof(metadata) = 'object'
     AND metadata->>'storage' IS NULL
+    AND metadata->>'storage_origin' = 'image_import'
     AND (
       page_id = $2
       OR (
@@ -372,6 +376,11 @@ export async function hasExposedForeignSlugAttachments(
                   f.source_id = $1
                   AND jsonb_typeof(f.metadata) = 'object'
                   AND f.metadata->>'storage' IS NULL
+                  AND f.metadata->>'storage_origin' = 'image_import'
+                  AND (
+                    f.page_id = mp.id
+                    OR (f.page_id IS NULL AND f.page_slug = $2 AND lower(f.storage_path) = lower($2))
+                  )
                   AND (
                     lower(f.storage_path) = lower($2)
                     OR (mp.source_path IS NOT NULL AND lower(f.storage_path) = lower(mp.source_path))

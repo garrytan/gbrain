@@ -105,8 +105,8 @@ export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteReq
     if (await hasExposedForeignSlugAttachments(engine, row.source_id, ctx.renamedFrom.slug)) {
       throw refuse(
         'invalid_params',
-        'Renaming this restricted image would leave an unbound attachment in another source without access protection.',
-        `Another source has a slug-only attachment at ${ctx.renamedFrom.slug} that relied on this restricted image's slug for read protection. Bind or remove that attachment first, then sync again.`,
+        'Renaming this image would leave an attachment without access protection.',
+        `Another source or page at ${ctx.renamedFrom.slug} has a slug-only or page-bound attachment whose read protection depended on this slug. Bind, isolate, or remove that attachment first, then sync again.`,
       );
     }
     if (await hasUnprotectedDerivedFromDependents(engine, row.source_id, ctx.renamedFrom.slug)) {
@@ -144,8 +144,8 @@ export async function prepareManagedSyncImage(engine: BrainEngine, row: WriteReq
         if (await hasExposedForeignSlugAttachments(tx, row.source_id, ctx.renamedFrom.slug)) {
           throw refuse(
             'invalid_params',
-            'Renaming this restricted image would leave an unbound attachment in another source without access protection.',
-            `Another source has a slug-only or page-bound attachment at ${ctx.renamedFrom.slug} whose read protection depended on this slug. Bind, isolate, or remove that attachment first, then sync again.`,
+            'Renaming this image would leave an attachment without access protection.',
+            `Another source or page at ${ctx.renamedFrom.slug} has a slug-only or page-bound attachment whose read protection depended on this slug. Bind, isolate, or remove that attachment first, then sync again.`,
           );
         }
         if (await hasUnprotectedDerivedFromDependents(tx, row.source_id, ctx.renamedFrom.slug)) {
