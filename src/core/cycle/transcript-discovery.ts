@@ -568,6 +568,7 @@ interface ConversationRow {
   slug: string;
   title: string | null;
   compiled_truth: string;
+  timeline: string | null;
   frontmatter: Record<string, unknown> | string | null;
 }
 
@@ -598,7 +599,7 @@ export async function discoverConversationPages(
 ): Promise<DiscoveredTranscript[]> {
   const minChars = opts.minChars ?? 2000;
   const rows = await engine.executeRaw<ConversationRow>(
-    `SELECT slug, title, compiled_truth, frontmatter FROM pages
+    `SELECT slug, title, compiled_truth, timeline, frontmatter FROM pages
       WHERE source_id = $1 AND type = 'conversation' AND deleted_at IS NULL
         AND length(compiled_truth) >= $2::int
       ORDER BY slug`,
@@ -619,7 +620,7 @@ export async function discoverConversationPages(
     if (fm.mode === 'lsd' || (fm.dream_generated === true && !opts.bypassGuard)) { guarded++; continue; }
     const imported = fm.transcript_import as { session_id?: unknown } | undefined;
     if (typeof imported?.session_id === 'string' && opts.selfCaptureSessionIds?.has(imported.session_id)) { guarded++; continue; }
-    if (matchingExcludeLabels([row.compiled_truth], [row.slug, row.title], excludes).length > 0) { excluded++; continue; }
+    if (matchingExcludeLabels([row.compiled_truth, row.timeline ?? ''], [row.slug, row.title], excludes).length > 0) { excluded++; continue; }
     out.push({
       filePath: `${CONVERSATION_PAGE_URI_PREFIX}${opts.sourceId}/${row.slug}`,
       contentHash: hashContent(row.compiled_truth),

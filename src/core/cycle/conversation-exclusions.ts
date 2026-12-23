@@ -159,6 +159,17 @@ export async function excludedConversationSlugs(engine: BrainEngine, slugs: stri
   return new Set((await excludedConversationPages(engine, 'p.slug = ANY($1::text[])', [slugs], patterns)).map(page => page.slug));
 }
 
+/**
+ * Slug -> the revisions of the conversation pages with it (all of them, or those among `slugs`). A slug whose value
+ * differs between two reads changed, moved, or came or went in between, so text read then may not be the text tested.
+ */
+export async function conversationRevisions(engine: BrainEngine, slugs?: string[]): Promise<Map<string, string>> {
+  const rows = await engine.executeRaw<{ slug: string; revisions: string }>(
+    `SELECT p.slug, string_agg(p.id || ':' || p.knowledge_revision, ',' ORDER BY p.id) AS revisions FROM pages p
+      WHERE ${CONVERSATION_PAGE_SQL}${slugs ? ' AND p.slug = ANY($1::text[])' : ''} GROUP BY p.slug`, slugs ? [slugs] : []);
+  return new Map(rows.map(row => [row.slug, row.revisions]));
+}
+
 /** A dream synthesis child, by the fields only the synthesize phase sets. */
 export const isSynthesisChild = (data: Partial<SubagentHandlerData>): boolean =>
   data.exclusion_rules !== undefined || data.oneshot_slug_suffix !== undefined || data.oneshot_task_prefixes !== undefined

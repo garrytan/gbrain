@@ -459,6 +459,43 @@ for (const backend of testBackends()) {
       });
     }, 180_000);
 
+    test("a word only in a page's timeline keeps the whole page from synthesis and retriage", async () => {
+      await world(async w => {
+        await operationsByName.put_page!.handler(w.ctx, { slug: 'conversations/weekly', content: `---\ntype: conversation\ntitle: A talk\ndate: 2026-12-01\n---\n${text('weekly')}\n\n<!-- timeline -->\n\n- **2026-12-01** | A therapy appointment\n` });
+        const stored = (await w.engine.getPage('conversations/weekly', { sourceId: 'default' }))!;
+        expect(stored.compiled_truth).not.toContain('therapy');
+        expect(stored.timeline).toContain('therapy');
+        await page(w, 'ordinary');
+        const log = spyOn(console, 'log').mockImplementation(() => {});
+        try { await runDreamRetriage(w.engine, ['--yes', '--json', '--force']); } finally { log.mockRestore(); process.exitCode = 0; }
+        await runPhaseSynthesize(w.engine, { brainDir: w.root, dryRun: false, sourceId: 'default' });
+        expect([...new Set(w.sent)]).toEqual(['ordinary']);
+      });
+    }, 180_000);
+
+    test("a page that is cleaned, renamed or purged while a synthesis child's tool runs is left out", async () => {
+      await world(async w => {
+        const get = buildBrainTools({ subagentId: 1, engine: w.engine, config: { engine: w.engine.kind } as never, sourceId: 'default', hideExcludedConversations: true }).find(t => t.name === 'brain_get_page')!;
+        const call = (slug: string) => get.execute({ slug, include_content: true }, { engine: w.engine, jobId: 1, remote: true } as never).then(r => JSON.stringify(r), (e: Error) => `refused: ${e.message}`);
+        const write = (sql: string, slug: string) => w.engine.transaction(async tx => {
+          await tx.executeRaw(`SELECT set_config('gbrain.write_sources','["default"]',true)`);
+          await tx.executeRaw(sql, [slug]);
+        });
+        const changes: Array<[string, (slug: string) => Promise<unknown>]> = [['visit-cleaned', slug => page(w, 'cleaned', 'conversation', slug)],
+          ['visit-renamed', slug => write("UPDATE pages SET slug = 'moved' WHERE slug = $1", slug)], ['visit-purged', slug => write('DELETE FROM pages WHERE slug = $1', slug)]];
+        for (const [slug, change] of changes) {
+          await page(w, 'medical', 'conversation', slug);
+          const handler = operationsByName.get_page!.handler;
+          let ran = 0;
+          const spy = spyOn(operationsByName.get_page!, 'handler').mockImplementation(async (ctx, params) => { const out = await handler(ctx, params); expect(JSON.stringify(out)).toContain('Made-up medical'); await change(slug); ran++; return out; });
+          try { expect(await call(slug)).toStartWith('refused: No page is available'); } finally { spy.mockRestore(); }
+          expect(ran).toBe(1);
+        }
+        await page(w, 'unchanged', 'conversation', 'visit-unchanged');
+        expect(await call('visit-unchanged')).toContain('Made-up unchanged');
+      });
+    }, 180_000);
+
     test("a page that changes after it was picked for a prompt's link list is tested again", async () => {
       await world(async w => {
         await page(w, 'ordinary', 'conversation', 'conversations/alice-example');

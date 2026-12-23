@@ -12,7 +12,7 @@ import type { WriteReceipt } from '../src/core/persistence/types.ts';
 
 let lock: AbortController;
 let sessions = 0, phases = 0, publications = 0;
-let read = async () => ({ page: { compiled_truth: 'Synthetic origin' } });
+let read = async () => ({ page: { slug: 'notes/example', compiled_truth: 'Synthetic origin' } });
 let phase: (opts: any) => Promise<any>;
 let publish: () => Promise<WriteReceipt[]>;
 let saved = false;
@@ -40,12 +40,12 @@ mock.module('../src/core/cycle/extract-atoms.ts', () => ({
 }));
 const { retryManagedAtomBatch } = await import('../src/core/persistence/atom-retry.ts');
 const { makeExtractAtomsDrainHandler } = await import('../src/core/minions/handlers/extract-atoms-drain.ts');
-const engine = { readPageSnapshot: async (slug: string) => slug === 'atoms/example' ? null : read() } as unknown as BrainEngine;
+const engine = { getConfig: async () => null, readPageSnapshot: async (slug: string) => slug === 'atoms/example' ? null : read() } as unknown as BrainEngine;
 const job = (signal: AbortSignal, deadlineAtMs?: number) => ({ id: 42, data: { sourceId: 'default', retryRequestId: 'synthetic-retry' }, signal, deadlineAtMs }) as unknown as MinionJobContext;
 const receipt = (state: 'queued' | 'committed'): WriteReceipt => ({ request_id: '11111111-1111-4111-8111-111111111111', state, retry_after_ms: state === 'queued' ? 100 : null });
 beforeEach(() => {
   lock = new AbortController(); sessions = phases = publications = 0; saved = false;
-  read = async () => ({ page: { compiled_truth: 'Synthetic origin' } });
+  read = async () => ({ page: { slug: 'notes/example', compiled_truth: 'Synthetic origin' } });
   phase = async () => ({ status: 'ok' }); publish = async () => [];
 });
 afterAll(() => mock.restore());
@@ -61,7 +61,7 @@ test('handler rejects an expired retry deadline before storage/model work', asyn
 });
 for (const cause of ['caller', 'lease'] as const) test(`cancellation during the origin read (${cause}) prevents the model rerun`, async () => {
   const caller = new AbortController();
-  read = async () => { (cause === 'caller' ? caller : lock).abort(new Error(`${cause} stopped`)); return { page: { compiled_truth: 'Synthetic origin' } }; };
+  read = async () => { (cause === 'caller' ? caller : lock).abort(new Error(`${cause} stopped`)); return { page: { slug: 'notes/example', compiled_truth: 'Synthetic origin' } }; };
   await expect(makeExtractAtomsDrainHandler(engine)(job(caller.signal))).rejects.toThrow(`${cause} stopped`);
   expect(phases).toBe(0); expect(publications).toBe(0);
 });

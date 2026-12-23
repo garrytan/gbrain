@@ -2,10 +2,12 @@
  * gbrain#13603: what a dream synthesis child's read tools return goes to the
  * model, so nothing of an excluded conversation page may be in it. The
  * exclusions are read before the tool runs; a failure there or in the page
- * lookup fails the call, and its result is never returned.
+ * lookup fails the call, and its result is never returned. A conversation page
+ * that changed while the tool ran is left out too: the text it returned may
+ * not be the text that was tested.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { excludedConversationSlugs, loadConversationExclusions } from '../../cycle/conversation-exclusions.ts';
+import { conversationRevisions, excludedConversationSlugs, loadConversationExclusions } from '../../cycle/conversation-exclusions.ts';
 import { opError } from '../../ops/contract.ts';
 import type { ToolDef } from '../types.ts';
 
@@ -35,9 +37,13 @@ function without(value: unknown, excluded: ReadonlySet<string>): unknown {
 export function hideExcludedConversations(engine: BrainEngine, tool: ToolDef): ToolDef {
   return { ...tool, async execute(input, ctx) {
     await loadConversationExclusions(engine);
+    const before = await conversationRevisions(engine);
     const raw = await tool.execute(input, ctx);
     const output = raw === undefined ? raw : JSON.parse(JSON.stringify(raw)) as unknown;
-    const excluded = await excludedConversationSlugs(engine, [...slugsIn(output)]);
+    const slugs = [...slugsIn(output)];
+    const excluded = await excludedConversationSlugs(engine, slugs);
+    const after = await conversationRevisions(engine, slugs);
+    for (const slug of slugs) if (before.get(slug) !== after.get(slug)) excluded.add(slug);
     if (excluded.size === 0) return raw;
     if (names(output, excluded)) throw opError('page_not_found', 'No page is available for this request.', 'Continue without it.');
     return without(output, excluded);
