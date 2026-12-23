@@ -26,7 +26,7 @@ import { withEnv } from './helpers/with-env.ts';
 const PLAN = 'notes/plan', LIST = 'notes/list', PERSON = 'people/alice-example', CLAIM = 'Vault combination is QX7731';
 const call = (engine: BrainEngine, name: string, params: Record<string, unknown>) => operations.find(op => op.name === name)!.handler(
   { engine, config: {}, sourceId: 'default', remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never, params) as Promise<Record<string, any>>;
-const put = (engine: BrainEngine, slug: string, body: string, title = slug) => importFromContent(engine, slug, `---\ntype: note\ntitle: ${title}\n---\n${body}\n`, { noEmbed: true, sourceId: 'default' });
+const put = (engine: BrainEngine, slug: string, body: string, title = slug, more = '') => importFromContent(engine, slug, `---\ntype: note\ntitle: ${title}\n${more}---\n${body}\n`, { noEmbed: true, sourceId: 'default' });
 const night = async (engine: BrainEngine, slug: string) => {
   await engine.softDeletePage(slug, { sourceId: 'default' });
   await engine.executeRaw("UPDATE pages SET deleted_at = now() - interval '100 hours' WHERE slug = $1", [slug]);
@@ -53,12 +53,12 @@ const linkedCopy = async (engine: BrainEngine): Promise<number> => {
 };
 
 /** A brain restored from a backup with a copy at the name that was purged later, and the page of that copy brought back in it. */
-const broughtBack = async (brain: CopyableBrain): Promise<{ restored: BrainEngine; archivedAt: string }> => {
-  await put(brain.engine, PLAN, 'The old plan.');
+const broughtBack = async (brain: CopyableBrain, more = ''): Promise<{ restored: BrainEngine; archivedAt: string }> => {
+  await put(brain.engine, PLAN, 'The old plan.', PLAN, more);
   await brain.engine.putRawData(PLAN, 'crm', { change_reason: 'Old' }, { sourceId: 'default' });
   await night(brain.engine, PLAN);
   const archivedAt = new Date().toISOString(), restored = await brain.copy();
-  await put(brain.engine, PLAN, 'The old plan.');
+  await put(brain.engine, PLAN, 'The old plan.', PLAN, more);
   await purgePage(brain.engine, PLAN);
   await bringBack(restored, (await listKeptPages(restored))[0]!.id);
   return { restored, archivedAt };
@@ -160,7 +160,8 @@ for (const backend of testBackends()) {
     'a link': async engine => { await put(engine, LIST, 'A list.'); await engine.addLink(PLAN, LIST, 'Written since', 'mentions', 'manual', undefined, undefined, { fromSourceId: 'default', toSourceId: 'default' }); },
   };
   for (const [what, write] of Object.entries(writing)) it(`a page purge replayed after a restore keeps the second copy of a page brought back and given ${what}`, async (brain, replay) => {
-    const { restored, archivedAt } = await broughtBack(brain);
+    // Labelled like this before, the page comes back exactly as it was.
+    const { restored, archivedAt } = await broughtBack(brain, 'trust_tier: agent_written\n');
     await write(restored);
     await night(restored, PLAN);
     await replay(restored, archivedAt);
