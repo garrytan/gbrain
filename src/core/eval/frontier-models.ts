@@ -5,8 +5,7 @@
  *
  * `frontier-models.json` is this repository's copy of the list in
  * garrytan/gstack (`lib/eval-frontier.json`), which is checked against the
- * providers every day; `.github/workflows/eval-frontier-sync.yml` opens a pull
- * request when the two differ. A new id also needs its recipe and price rows.
+ * providers every day. A new id also needs its recipe and price rows.
  *
  * A changed judge starts a new series: rerun the baseline with the new judge
  * before comparing scores.

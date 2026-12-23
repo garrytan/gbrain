@@ -1,4 +1,4 @@
-**Every GBrain eval, judge and panel now uses the newest frontier model of each family, and a daily check keeps it that way.**
+**Every GBrain eval, judge and panel now uses the newest frontier model of each family.**
 
 ### Changed
 - `gbrain eval cross-modal`, `gbrain eval takes-quality` and the opt-in nightly quality probe judge with `anthropic:claude-opus-5-6` instead of `claude-opus-5-5`, at the same price. If you set your own judge models, they stay.
@@ -7,4 +7,4 @@
 - The models your install uses for its own work don't change.
 
 ### For contributors
-- `src/core/eval/frontier-models.json` lists the newest model for each eval seat. A daily workflow compares it with gstack's list and opens a pull request when they differ.
+- `src/core/eval/frontier-models.json` lists the newest model for each eval seat. Change it there and every eval moves.

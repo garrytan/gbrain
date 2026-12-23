@@ -448,7 +448,8 @@ describe('cost estimates', () => {
     const est = estimateJudgeRunUsd(JUDGE_MODEL, items);
     expect(est).not.toBeNull();
     expect(est as number).toBeGreaterThan(0);
-    expect(est as number).toBeLessThan(0.01);
+    // At most the output cap plus a 2000-token prompt.
+    expect(est as number).toBeLessThan(estimateJudgeCallUsd(JUDGE_MODEL, 2000, judgeOutputCap(JUDGE_MODEL))!);
     expect(estimateJudgeRunUsd(UNPRICED, items)).toBeNull();
   });
   test('parseMaxUsd', () => {
