@@ -17,6 +17,7 @@ import { __setChatTransportForTests, __setEmbedTransportForTests, configureGatew
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runPhaseDrift } from '../src/core/cycle/drift.ts';
 import { runThinkCli } from '../src/commands/think.ts';
+import { setCliExitVerdict } from '../src/core/cli-force-exit.ts';
 import { persistSavedIdea, runBrainstormCommand, runLsdCommand } from '../src/commands/brainstorm.ts';
 import { persistSynthesis } from '../src/core/think/index.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
@@ -112,7 +113,7 @@ for (const kind of testBackends()) {
       const spies = [spyOn(console, 'log').mockImplementation(() => {}), spyOn(console, 'error').mockImplementation((...parts) => { said.push(parts.join(' ')); }),
         spyOn(process.stderr, 'write').mockImplementation(((text: string) => { said.push(String(text)); return true; }) as never),
         spyOn(process, 'exit').mockImplementation(((code?: number) => { exit = code ?? 0; throw left; }) as never)];
-      try { await withEnv({ GBRAIN_HOME: home, GBRAIN_NO_BRAINSTORM_PREVIEW: '1' }, run); } catch (error) { if (error !== left) throw error; } finally { for (const spy of spies) spy.mockRestore(); }
+      try { await withEnv({ GBRAIN_HOME: home, GBRAIN_NO_BRAINSTORM_PREVIEW: '1' }, run); } catch (error) { if (error !== left) throw error; } finally { for (const spy of spies) spy.mockRestore(); setCliExitVerdict(0); }
       return { exit, said: said.join('\n') };
     };
     /** The judge answers nothing usable, so the run keeps its checkpoint, and the page can't be stored. */
