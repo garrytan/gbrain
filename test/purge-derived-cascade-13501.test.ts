@@ -1941,20 +1941,40 @@ describe('#13501 legacy hold and repair fail-closed regression tests (pglite + p
       expect(unpackedTight?.summary).toContain('gbrain repair hidden-derived-pages');
 
       await managedBrain(async ({ engine, ctx }) => {
-        await put(ctx, 'notes/huge-type-root', 'Private source with oversized-type derived page.');
+        await put(ctx, 'notes/huge-type-root', 'Private source with oversized-type derived pages.');
         const rootId = await pageIdOf(engine, 'notes/huge-type-root');
         const hugeType = 't'.repeat(143_000);
+        const astralBoundaryType = `${'t'.repeat(63)}𐐀tail`;
         await submitPageMutation(ctx, {
           operation: 'put_page',
           params: {
             slug: 'notes/huge-type-derived',
-            type: hugeType,
             request_id: randomUUID(),
-            content: '---\ntitle: Huge Type Derived\nvisibility: world\n---\nDerived note with huge type.\n',
+            content: `---\ntitle: Huge Type Derived\ntype: ${hugeType}\nvisibility: world\n---\nDerived note with huge type.\n`,
           },
         });
-        const derivedId = await pageIdOf(engine, 'notes/huge-type-derived');
-        await recordDerivationInputs(engine, { table: 'pages', id: String(derivedId), sourceId: 'default' }, [
+        await submitPageMutation(ctx, {
+          operation: 'put_page',
+          params: {
+            slug: 'notes/astral-type-derived',
+            request_id: randomUUID(),
+            content: `---\ntitle: Astral Type Derived\ntype: ${astralBoundaryType}\nvisibility: world\n---\nDerived note with astral surrogate boundary type.\n`,
+          },
+        });
+        const hugeId = await pageIdOf(engine, 'notes/huge-type-derived');
+        const astralId = await pageIdOf(engine, 'notes/astral-type-derived');
+        const [storedTypes] = await engine.executeRaw<{ huge_len: number; astral_val: string }>(
+          `SELECT (SELECT length(type) FROM pages WHERE id = $1::int) AS huge_len,
+                  (SELECT type FROM pages WHERE id = $2::int) AS astral_val`,
+          [hugeId, astralId],
+        );
+        expect(Number(storedTypes?.huge_len ?? 0)).toBe(143_000);
+        expect(storedTypes?.astral_val).toBe(astralBoundaryType);
+
+        await recordDerivationInputs(engine, { table: 'pages', id: String(hugeId), sourceId: 'default' }, [
+          { table: 'pages', id: String(rootId) },
+        ]);
+        await recordDerivationInputs(engine, { table: 'pages', id: String(astralId), sourceId: 'default' }, [
           { table: 'pages', id: String(rootId) },
         ]);
 
@@ -1969,8 +1989,11 @@ describe('#13501 legacy hold and repair fail-closed regression tests (pglite + p
         await settleManagedGitEffects(engine);
 
         expect(result.status).toBe('purged');
-        expect(result.purge.hidden_derived_pages?.count).toBe(1);
-        expect(result.purge.hidden_derived_pages?.pages[0]?.slug).toBe('notes/huge-type-derived');
+        expect(result.purge.hidden_derived_pages?.count).toBe(2);
+        expect(result.purge.hidden_derived_pages?.pages.map(p => p.slug)).toEqual([
+          'notes/astral-type-derived',
+          'notes/huge-type-derived',
+        ]);
 
         const [stored] = await engine.executeRaw<{ bytes: number }>(
           `SELECT octet_length(outcome::text) AS bytes FROM persistence_requests WHERE request_id = $1::uuid`,
@@ -1981,9 +2004,11 @@ describe('#13501 legacy hold and repair fail-closed regression tests (pglite + p
         const polled = await operationsByName.get_write_request.handler(ctx, { request_id: requestId }) as {
           outcome?: { purge?: { hidden_derived_pages?: { count: number; pages: Array<{ slug: string; type: string }> } } };
         };
-        expect(polled.outcome?.purge?.hidden_derived_pages?.count).toBe(1);
-        expect(polled.outcome?.purge?.hidden_derived_pages?.pages[0]?.slug).toBe('notes/huge-type-derived');
-        expect((polled.outcome?.purge?.hidden_derived_pages?.pages[0]?.type ?? '').length).toBeLessThanOrEqual(64);
+        expect(polled.outcome?.purge?.hidden_derived_pages?.count).toBe(2);
+        const astralPolled = polled.outcome?.purge?.hidden_derived_pages?.pages.find(p => p.slug === 'notes/astral-type-derived');
+        const hugePolled = polled.outcome?.purge?.hidden_derived_pages?.pages.find(p => p.slug === 'notes/huge-type-derived');
+        expect(astralPolled?.type).toBe(`${'t'.repeat(63)}𐐀`);
+        expect([...(hugePolled?.type ?? '')].length).toBe(64);
       }, { databaseUrl });
     }, 300_000);
   }

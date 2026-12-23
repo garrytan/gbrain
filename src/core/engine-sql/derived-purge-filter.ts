@@ -156,6 +156,18 @@ export function hydrateHeldDerivedPage(row: { id: number; source_id: string; slu
 
 const MAX_COMPACT_TYPE_CHARS = 64;
 
+function truncateCompactType(type: string, maxCodePoints = MAX_COMPACT_TYPE_CHARS): string {
+  if (type.length <= maxCodePoints) return type.toWellFormed();
+  let out = '';
+  let count = 0;
+  for (const cp of type) {
+    if (count >= maxCodePoints) break;
+    out += cp;
+    count++;
+  }
+  return out.toWellFormed();
+}
+
 /** Pack held derived pages into a strictly byte-bounded JSON structure for durable write_requests storage. */
 export function packCompactHeldDerivedPages(
   pages: readonly HeldDerivedPage[],
@@ -165,9 +177,7 @@ export function packCompactHeldDerivedPages(
   const packed: CompactHeldDerivedPage[] = [];
   let bytes = 64;
   for (const page of pages) {
-    const compactType = page.type.length > MAX_COMPACT_TYPE_CHARS
-      ? page.type.slice(0, MAX_COMPACT_TYPE_CHARS)
-      : page.type;
+    const compactType = truncateCompactType(page.type);
     const item: CompactHeldDerivedPage = {
       s: page.source_id,
       p: page.slug,
