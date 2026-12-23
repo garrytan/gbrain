@@ -3598,6 +3598,14 @@
         },
         {
           "category": "brain",
+          "elapsed_ms": "<volatile>",
+          "message": "Every on/off setting holds a word gbrain reads as on or off.",
+          "name": "config_switch_words",
+          "priority": "hygiene",
+          "status": "ok"
+        },
+        {
+          "category": "brain",
           "details": {
             "backlog": {
               "active": 0,

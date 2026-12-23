@@ -14,6 +14,7 @@
  * READ ONLY` transaction and `I⋈P` is one set-based statement read through a cursor; PGLite admits one transaction at a
  * time, so there they run as bounded statements of at most 2,000 rows with writers between them.
  */
+import { readSwitch } from '../config-switches.ts';
 import { lstatSync, realpathSync } from 'node:fs';
 import { relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
@@ -750,7 +751,7 @@ export async function readShadowLevel(engine: BrainEngine, input: { sourceId: st
   t = timer();
   const current = await readLevelHead(gitRoot, sourceId), head = input.pass?.at ?? current.head, detached = current.detached;
   // G3: a strict source's level is its commit, a detached HEAD's too; the working tree never enters it.
-  const working = !strict && (detached || (input.workingTree ?? workingConfig === 'true'));
+  const working = !strict && (detached || (input.workingTree ?? workingConfig));
   const mode: 'committed' | 'working' = working ? 'working' : 'committed';
   timings.rev_parse = t();
   const levelMetafiles = levelMetafilePages(metafilePages, gitRoot, [head, context.source.last_commit], working ? nativeGitRoot : null, scope);
@@ -1044,7 +1045,7 @@ async function readLevelSettings(engine: BrainEngine, context: ManagedSyncContex
     scope && input.pass?.slugMode ? Promise.resolve(input.pass.slugMode) : scope ? resolveSlugRootMode(engine, { sourceId, explicitGitRoot: false, slugPrefix: resolveSlugForPath(join(scope, 'x.md')).slice(0, -2), dryRun: true }) : Promise.resolve('git-root' as const),
     syncExcludePatterns(engine, [...input.pass?.exclude ?? []]),
     engine.getConfig('sync.include_hidden'),
-    input.workingTree === undefined ? engine.getConfig('sync.include_working_tree') : Promise.resolve(null),
+    input.workingTree === undefined ? readSwitch(engine, 'sync.include_working_tree', false) : Promise.resolve(false),
     input.pass?.noSchemaPack ? Promise.resolve(null) : loadActivePackForEngine(engine, { remote: false, sourceId }).catch(() => null),
     sourceMirrorReadOnly(engine, sourceId),
     readMetafilePagesMode(engine),

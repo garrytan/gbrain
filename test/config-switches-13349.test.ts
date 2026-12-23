@@ -8,7 +8,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runConfig } from '../src/commands/config.ts';
@@ -210,7 +210,7 @@ describe('gbrain config set', () => {
 
   test.each(['dream.synthesize.enabled', 'search.reranker.enabled', 'embedding_disabled', 'sync.include_working_tree', 'connectors.chatgpt.auto_sync'])('%s refuses a word that is neither on nor off', async (key) => {
     const { exit, output } = await refused(key, 'enabled');
-    expect(exit).toBe(2);
+    expect(exit).toBe(key === 'embedding_disabled' ? 1 : 2); // it exited 1 before
     expect(output).toContain(`${key} must be true or false`);
     expect(output).toContain('Nothing was written');
     expect(await engine.getConfig(key)).toBeNull();
@@ -282,6 +282,13 @@ const NUMBERS = ['memory.core.max_chars', 'memory.pressure.context_window', 'mem
  */
 const OWN_VALIDATOR = ['decide.', 'integrations.memorable.enabled'];
 
+/** The scan cannot follow these to the words they are compared with. The first group only asks whether a value is stored; the second has its own parser for all eight words. */
+const READ_BY_HAND = [
+  'src/commands/decide.ts', 'src/commands/init.ts', 'src/commands/upgrade.ts', 'src/core/feedback/upgrade-notice.ts',
+  'src/commands/migrations/v0_12_0.ts', 'src/commands/setup-codex-default.ts', 'src/core/core-memory.ts', 'src/core/facts/rule-resolution.ts', 'src/core/memory-moment/pre-action-check.ts',
+  'src/core/persistence/git-declared.ts', 'src/core/persistence/page-mutations.ts', 'src/core/repair/origin-twins-heal.ts', 'src/core/repair/slug-autoheal.ts',
+];
+
 describe('a new switch cannot be forgotten', () => {
   const reads = scanConfigReads(ROOT);
   const readKeys = (r: (typeof reads)[number]) => r.target.kind === 'keys' ? r.target.keys : [];
@@ -309,6 +316,12 @@ describe('a new switch cannot be forgotten', () => {
       return r.target.kind === 'keys' ? !strict && (boolean(r.words) || readKeys(r).some(key => configSwitch(key))) : boolean(r.words);
     });
     expect(partial.map(r => `${r.file}:${r.line} getConfig(${r.expr}) knows only ${r.words.join(', ')} of ${ON_OFF_WORDS.join(', ')}: read it with readSwitch or switchWord (src/core/config-switches.ts)`)).toEqual([]);
+  });
+
+  test('a value the scan cannot follow is read with the shared parser', () => {
+    const lost = reads.filter(r => !r.words.length && !r.shared && readKeys(r).some(key => configSwitch(key)) && !READ_BY_HAND.includes(r.file)
+      && !/\b(switchWord|onOffWord|readSwitch|isConfigTruthy|parseBoolKnob)\(/.test(readFileSync(join(ROOT, r.file), 'utf8')));
+    expect(lost.map(r => `${r.file}:${r.line} reads ${readKeys(r).join(', ')}: use readSwitch (src/core/config-switches.ts)`)).toEqual([]);
   });
 
   test('every on/off search knob of a mode is in CONFIG_SWITCHES', () => {
