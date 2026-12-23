@@ -98,6 +98,22 @@ describe('#13260 newerValuesFirst', () => {
   test('a question that names the older value keeps it first', () => {
     expect(order('When did Alice Example join Initech?', old, row(2, JOB, now, '2026-03-10'))).toEqual([1, 2]);
   });
+  const both = 'Alice Example works at Initech and lives in Berlin.';
+  for (const dimension of ['employer', 'location', null]) test('only a newer answer to what was asked goes first, slot on the older fact: ' + dimension, () => {
+    const older = row(1, JOB, both, '2026-01-10', { dimension }), job = row(2, JOB, now, '2026-03-10'), home = row(3, JOB, 'Alice Example is based in Lisbon.', '2026-03-11');
+    for (const asks of [JOB.asks, JOB.asksWithoutName, "What is Alice Example's job?", 'Which company does Alice Example work for?']) expect(order(asks, older, home, job), asks).toEqual([2, 1, 3]);
+    for (const asks of [HOME.asks, HOME.asksWithoutName, 'Which city is Alice Example in?']) expect(order(asks, older, job, home), asks).toEqual([3, 1, 2]);
+    for (const asks of ['Which town is Alice Example in?', 'What school did Alice Example attend?', 'What is the salary of Alice Example?']) expect(order(asks, older, job), asks).toEqual([1, 2]);
+  });
+  test('an older fact that says something else the question asks about keeps its place', () => {
+    const dog = row(1, JOB, 'Alice Example works at Initech and has a dog named Rex.', '2026-01-10');
+    for (const asks of ["What is the name of Alice Example's dog?", 'What dogs does Alice Example have?']) expect(order(asks, dog, row(2, JOB, now, '2026-03-10')), asks).toEqual([1, 2]);
+    expect(order(JOB.asks, dog, row(2, JOB, now, '2026-03-10'))).toEqual([2, 1]);
+  });
+  test('a question that names no attribute gets the newer answer first', () => {
+    for (const asks of ['Tell me about Alice Example.', 'What does Alice Example do for work?', "What's new with Alice Example?"]) expect(order(asks, old, row(2, JOB, now, '2026-03-10')), asks).toEqual([2, 1]);
+    expect(order('What does Alice Example earn?', row(1, PAY, 'Alice Example earns $100k.', '2026-01-10'), row(2, PAY, 'Her salary is $140k.', '2026-03-10'))).toEqual([2, 1]);
+  });
   test('stays cheap on many facts and hostile text', () => {
     const started = performance.now();
     const many = Array.from({ length: 300 }, (_, i) => row(i + 2, JOB, i % 2 ? 'Alice Example joined Company' + i + '.' : 'is a new '.repeat(110), '2026-02-' + String(1 + (i % 28)).padStart(2, '0')));
@@ -158,6 +174,29 @@ for (const backend of testBackends()) {
         }
       }, 60_000);
     }
+
+    test('newer answers that the words did not match all come back, not one in place of the others', async () => {
+      await say(JOB, '2026-01-10', JOB.fact);
+      await say(HOME, '2026-01-11', HOME.fact);
+      await say(JOB, '2026-03-10', 'She joined Globex.');
+      await say(HOME, '2026-03-11', 'She settled in Lisbon.');
+      const asks = 'Where does Alice Example work, and where does Alice Example live?';
+      for (const remote of [false, true]) {
+        expect((await search(asks, remote)).sort()).toEqual([HOME.fact, JOB.fact, 'She joined Globex.', 'She settled in Lisbon.'].sort());
+        expect((await recall({ entity: PERSON, question: asks }, remote)).sort()).toEqual([HOME.fact, JOB.fact, 'She joined Globex.', 'She settled in Lisbon.'].sort());
+      }
+    }, 60_000);
+
+    test('a newer job does not push down the only fact that names the city', async () => {
+      const both = 'Alice Example works at Initech and lives in Berlin.';
+      await say(JOB, '2026-01-10', both);
+      await say(JOB, '2026-03-10', 'Alice Example is at Globex these days.');
+      for (const remote of [false, true]) {
+        expect(await recall({ question: HOME.asks, limit: 1 }, remote)).toEqual([both]);
+        expect((await search(HOME.asks, remote))[0]).toBe(both);
+        expect(await recall({ question: JOB.asks, limit: 1 }, remote)).toEqual(['Alice Example is at Globex these days.']);
+      }
+    }, 60_000);
 
     test('an unrelated newer fact does not push the answer down', async () => {
       await say(JOB, '2026-01-10', JOB.fact, { slot: true });

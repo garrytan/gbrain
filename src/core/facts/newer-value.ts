@@ -6,9 +6,10 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { FactRowSqlShape } from '../engine-sql/facts.ts';
-import { factRecency, readNewerEntityFacts, type FactPoolFilters, type FactPoolScope } from '../search/fact-relevance.ts';
+import { factRecency, literalTerms, readNewerEntityFacts, type FactPoolFilters, type FactPoolScope } from '../search/fact-relevance.ts';
 import { hasHistoryCue } from '../search/facts-arm.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
+import { askedDimensions } from '../search/slot-history.ts';
 import { compareTrust, storedTrustTier } from '../trust/tier.ts';
 import {
   allCues, cueIsUnrelated, deriveEntitySurfacePhrases, findPhraseMatches, HOBBY_TEAM_RE, isAboutSomethingElse, isSlotDimension, OTHER_PLAN_KIND_RE,
@@ -100,6 +101,23 @@ function dimensionsOf<T extends OrderedFact>(f: T, gives: (f: T, dimension: stri
   return isSlotDimension(f.dimension) ? [f.dimension!] : [...SLOT_DIMENSIONS].filter(d => gives(f, d));
 }
 
+/** The attributes a question asks about. "Job" can mean the title or the company. */
+function asksAbout(question: string): ReadonlySet<string> {
+  const asked = new Set(askedDimensions(question));
+  if (/\bjobs?\b/i.test(question)) asked.add('employer');
+  return asked;
+}
+
+const singular = (word: string) => word.replace(/(?<=\p{L}{2})s$/u, '');
+
+/** Whether `older` says something the question asks about, besides its own `dimensions`, that `newer` does not: "dog" in "works at Acme and has a dog". */
+function saysMoreOfTheQuestion(question: string, older: OrderedFact, newer: OrderedFact, dimensions: readonly string[]): boolean {
+  const rest = dimensions.reduce((text, d) => text.replace(STATED_VALUE_CUES[slotBaseDimension(d)]!, ' '), older.fact);
+  const about = new Set([...words(older.entity_slug!), ...words(newer.fact)].map(singular));
+  const said = new Set(words(rest).map(singular));
+  return literalTerms(question).flatMap(words).map(singular).some(w => said.has(w) && !about.has(w));
+}
+
 function sameSubject(a: OrderedFact, b: OrderedFact): boolean {
   return a.entity_slug !== null && a.entity_slug === b.entity_slug && (a.source_id ?? '') === (b.source_id ?? '');
 }
@@ -113,11 +131,13 @@ function aboutEarlierYear(f: OrderedFact, older: OrderedFact): boolean {
 /**
  * `ranked` with each fact's newer answers directly ahead of it, newest first. `others` are readable facts the ranking
  * left out (a question without the name matches the older fact only); the newest of them that answers the same question
- * joins the list. The order is unchanged when the question names the older fact's own value ("When did Alice join
+ * joins the list. A question that names an attribute moves only facts that give it; one that names none moves a fact
+ * only when it gives everything the older one gives. The order is unchanged when the question names the older fact's own value ("When did Alice join
  * Acme?"), and for facts of another entity or lower trust, a plan, a denial or a time that is over.
  */
 export function newerValuesFirst<T extends OrderedFact>(question: string, ranked: readonly T[], others: readonly T[] = []): T[] {
   const asked = new Set(words(question));
+  const asksFor = asksAbout(question);
   const read = new Map<string, boolean>();
   const gives = (f: T, dimension: string): boolean => {
     const key = `${f.id} ${dimension}`;
@@ -130,8 +150,10 @@ export function newerValuesFirst<T extends OrderedFact>(question: string, ranked
       && compareTrust(storedTrustTier(f.trust_tier), storedTrustTier(older.trust_tier)) >= 0
       && (f.attributed_to !== 'assistant' || older.attributed_to === 'assistant') && !aboutEarlierYear(f, older));
     if (!candidates.length) return [];
-    const own = dimensionsOf(older, gives);
-    return candidates.filter(f => own.some(d => gives(f, d) || (d === 'employer' && leavesValue(f, older))) && !valueNames(older).some(w => asked.has(w) && !words(f.fact).includes(w)))
+    const own = [...new Set([...dimensionsOf(older, gives), ...dimensionsOf({ ...older, dimension: null })])].filter(d => !asksFor.size || asksFor.has(slotBaseDimension(d)));
+    if (!own.length) return [];
+    const answers = (f: T) => (d: string) => gives(f, d) || (d === 'employer' && leavesValue(f, older));
+    return candidates.filter(f => (asksFor.size ? own.some(answers(f)) : own.every(answers(f)) && !saysMoreOfTheQuestion(question, older, f, own)) && !valueNames(older).some(w => asked.has(w) && !words(f.fact).includes(w)))
       .sort((a, b) => time(b) - time(a) || b.id - a.id);
   };
   const out: T[] = [];
