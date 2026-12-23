@@ -115,6 +115,14 @@ for (const backend of testBackends()) describe(`remote saves over an unreadable 
     expect(await over(doc(table(WORLD)), doc(table(WORLD, DAMAGED), 'Intro, new.'))).toMatchObject({ saved: true });
   }, 60_000);
 
+  test('a line of your own in a table that reads otherwise is not lost to a damaged table, and a repair that keeps the line is saved', async () => {
+    const NOTE = 'A line of my own';
+    expect(await over(doc(table(WORLD, NOTE)), doc(table(WORLD, DAMAGED), 'Intro, edited.'))).toMatchObject({ saved: false });
+    expect(await stored()).toContain(NOTE);
+    expect(await over(doc(table(WORLD, NOTE, DAMAGED), 'Intro, second.'), doc(table(WORLD, NOTE, REPAIRED), 'Intro, repaired.'))).toMatchObject({ saved: true });
+    expect(await stored()).toContain(`${WORLD}\n${NOTE}\n${REPAIRED}`);
+  }, 60_000);
+
   test('text after a table marker quoted in code, which reads leave out, is not lost', async () => {
     const quoted = `The marker \`${BEGIN}\` starts a table.\n\nHidden example text.\n\n${END}`;
     expect(await over(doc(quoted), doc('The marker.', 'Intro, edited.'))).toMatchObject({ saved: false });
@@ -124,7 +132,7 @@ for (const backend of testBackends()) describe(`remote saves over an unreadable 
     await engine.setConfig('pages.segmented_storage', 'on');
     try {
       const filler = 'A made-up line of a long page.\n'.repeat(40_000);
-      for (const [facts, refused] of [[table(WORLD, PRIVATE), true], [table(WORLD, DAMAGED), true], [table(WORLD), false]] as const) {
+      for (const [facts, refused] of [[table(WORLD, PRIVATE), true], [table(WORLD, DAMAGED), true], [table(WORLD, 'A line of my own'), true], [table(WORLD), false]] as const) {
         await engine.executeRaw('DELETE FROM pages');
         expect(await save(doc(facts, filler), false)).toMatchObject({ saved: true });
         const page = (await engine.getPage(SLUG, { sourceId: 'default' }))!;
