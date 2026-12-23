@@ -12053,6 +12053,7 @@
       {
         "kind": "class",
         "members": [
+          "brainFolder?: string | undefined",
           "cause?: unknown",
           "message: string",
           "name: string",
@@ -12086,6 +12087,7 @@
       {
         "kind": "class",
         "members": [
+          "brainFolder?: string | undefined",
           "cause?: unknown",
           "message: string",
           "name: string",
@@ -12168,6 +12170,7 @@
       {
         "kind": "class",
         "members": [
+          "brainFolder?: string | undefined",
           "cause?: unknown",
           "message: string",
           "name: string",
@@ -12199,6 +12202,13 @@
         "name": "acquireLock",
         "signature": [
           "(dataDir: string | undefined, opts?: { timeoutMs?: number; signal?: AbortSignal; }) => Promise<LockHandle>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "brainFolder",
+        "signature": [
+          "(path: string) => string | undefined"
         ]
       },
       {
