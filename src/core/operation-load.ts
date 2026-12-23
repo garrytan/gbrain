@@ -34,6 +34,20 @@ function withPolicyGuard(op: Operation, handler: Operation['handler']): Operatio
   };
 }
 
+/** Every mutating op copies the owner's send rules in force before and after it runs, and asks the owner before it removes one (policy/saved-rules.ts). */
+function withSavedRulesGuard(op: Operation, handler: Operation['handler']): Operation['handler'] {
+  if (op.mutating !== true) return handler;
+  return async (ctx, params) => {
+    if (ctx.dryRun || params.dry_run === true) return handler(ctx, params);
+    op.refuse?.(ctx, params);
+    const saved = await import('./policy/saved-rules.ts');
+    const enforced = await saved.guardSavedRules(ctx.engine, op.name, params, isRemoteCaller() || ctx.remote !== false);
+    const result = await handler(ctx, params);
+    if (enforced) await saved.holdSavedRules(ctx.engine).catch(() => { /* the write is done; the next process or operation copies it */ });
+    return result;
+  };
+}
+
 // ---------------------------------------------------------------------------
 // WP4 (amendment 22) — area taxonomy.
 //
@@ -189,8 +203,8 @@ export function finalizeOperation(op: Operation): void {
   // reaches outside MCP dispatch (a subagent brain tool, a SkillOpt tool) is a remote caller too. The mark is sticky:
   // a nested call with `remote: false` under a remote caller stays remote.
   // Slug params are normalized outermost (ops/slug-params.ts), so every wrapper and the handler see the stored form.
-  const handler = withNormalizedSlugParams(op, withLibraryTextGuard(op, withDryRunGuard(op, withPolicyGuard(op,
-    withOwnQuotesUnmarked(op, withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction }))))));
+  const handler = withNormalizedSlugParams(op, withLibraryTextGuard(op, withDryRunGuard(op, withPolicyGuard(op, withSavedRulesGuard(op,
+    withOwnQuotesUnmarked(op, withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction })))))));
   op.handler = (ctx, params) => withEngineScope(ctx.engine,
     () => withRemoteCaller(isRemoteCaller() || ctx.remote !== false, () => handler(ctx, params)));
 }

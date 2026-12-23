@@ -288,7 +288,7 @@ export function requestSnapshotRead<T>(engine: object, key: string, load: () => 
  * withReservedConfigWrite, which src/core/policy/authority.ts enters carrying the owner's proof, and
  * copyMigrationConfig enters to copy the rows a brain already holds, unchanged, to its new engine.
  */
-export const RESERVED_CONFIG_PREFIXES = ['policy.approved.', 'policy.enforcement', 'policy.approval.', 'policy.tool_map', 'ledger.dispatched.', 'rules.confirmed.', 'facts.scoped_withdrawn_ids'] as const;
+export const RESERVED_CONFIG_PREFIXES = ['policy.approved.', 'policy.enforcement', 'policy.approval.', 'policy.tool_map', 'policy.saved_rule.', 'ledger.dispatched.', 'rules.confirmed.', 'facts.scoped_withdrawn_ids'] as const;
 const reservedWriteScope = new AsyncLocalStorage<true | readonly string[]>();
 
 /** Run fn with reserved writes allowed: every reserved key, or with `only`, just the keys under those prefixes. */
@@ -296,8 +296,12 @@ export function withReservedConfigWrite<T>(fn: () => Promise<T>, only?: readonly
   return reservedWriteScope.run(only ?? true, fn);
 }
 
+export function isReservedConfigKey(key: string): boolean {
+  return RESERVED_CONFIG_PREFIXES.some(prefix => key.startsWith(prefix));
+}
+
 export function reservedConfigWriteRefused(key: string): boolean {
-  if (!RESERVED_CONFIG_PREFIXES.some(prefix => key.startsWith(prefix))) return false;
+  if (!isReservedConfigKey(key)) return false;
   const scope = reservedWriteScope.getStore();
   return scope !== true && !(Array.isArray(scope) && scope.some(prefix => key.startsWith(prefix)));
 }

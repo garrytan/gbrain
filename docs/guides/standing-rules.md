@@ -141,6 +141,11 @@ page it corrects is in the top 5 results, every expected word is there and no re
 fails on an id that names no rule, and exits non-zero for a rule it cannot check yet (proposed, retired or not
 confirmed), saying why. `gbrain doctor` runs the same check as `rules_regression`, for every source.
 
+## Changing a saved send rule
+
+While `policy.enforcement` is `enforced`, changing a saved rule needs the owner, in their own terminal. In `advisory` and
+`host` mode nothing changes.
+
 ## Errors
 
 ### correct_guest_refused
