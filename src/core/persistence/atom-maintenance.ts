@@ -411,9 +411,10 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     const receipts = generation.approved || plan.mismatched?.length ? [] : await publishManagedAtoms(engine, session, effectiveOrigin, [], undefined, undefined, undefined, preparedAtoms.length > 0 ? generation.key : undefined, unchangedRunKey, releaseHold);
     return { state: 'unchanged', receipts, retired: [], protected: plan.protectedKeys, edited: plan.edited, ...(plan.mismatched?.length ? { mismatched: plan.mismatched } : {}) };
   }
-  // #9079: a release is its own run; under the drain's key its completion collides with the drain's for this input.
+  // #9079: releases, approved retirements, and mismatched retries keep their own runKey off claim.runKey so resume never stalls.
   const runKey = generation.approved ? digest(['managed-atoms-approved', plan.intent.activationId])
-    : generation.release ? digest(['managed-atoms-release', plan.intent.activationId]) : claim.runKey;
+    : generation.release ? digest(['managed-atoms-release', plan.intent.activationId])
+    : plan.mismatched?.length ? digest(['managed-atoms-mismatched', plan.intent.activationId]) : claim.runKey;
   const advance = !generation.approved && claim.checkpointKey ? { checkpointKey: claim.checkpointKey, expectedCheckpoint: claim.expectedCheckpoint ?? null } : {};
   const { activationId } = plan.intent;
   const bySlug = new Map(preparedAtoms.map(atom => [atom.slug, atom]));

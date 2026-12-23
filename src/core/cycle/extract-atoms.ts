@@ -104,6 +104,7 @@ import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import { AtomPageStateError, canonicalPageInputs, MAX_DETERMINISTIC_FAILURES, PAGE_ATOMS_CURRENT_EXCLUSION_SQL, readAtomPageIdentity, renamedPrivateReofferSql, reuseUnchangedAtoms, scanStillCurrentSql, currentPageInput, writeAtomPageState, type AtomPageInput } from './extract-atoms-page-state.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { atomGenerationOrigin, atomInputPin, checkHeldPageWithdrawals, heldAtomInputExclusionSql, isCompatibleAtomBinding, isUserEditedExistingAtom, pickFallbackAtomSlug, publishManagedAtomsWithRename, publishUnmanagedAtoms, resolveTranscriptAtomSlug, resolveTranscriptKeys, retireOnEmptyRescan, retireRenamedOriginAtoms, retireWithdrawnQuoteAtoms, transcriptRoot, withdrawnPublishHints } from './extract-atoms-generation.ts';
+import { ATOM_NOT_USER_CURATED_SQL } from '../engine-sql/derived-generations.ts';
 import { currentHoldIds, heldForInput } from '../generations/publish.ts';
 import { ATOM_TYPES, ATOMS_RESPONSE_SCHEMA } from './extract-atoms-schema.ts';
 import { parseAtomsOutcome } from './extract-atoms-parse.ts';
@@ -1593,7 +1594,7 @@ async function resolvePageAtomSlug(
   if (!titles) {
     titles = new Map();
     const rows = await engine.executeRaw<{ slug: string; title: string }>(
-      `SELECT slug, title FROM pages WHERE type = 'atom' AND deleted_at IS NULL AND source_id = $1 AND frontmatter->>'source_slug' = $2 AND ${extractorOwnedAtomSql('pages')} AND trust_tier NOT IN ('operator_curated', 'user_confirmed') AND (write_origin IS NULL OR write_origin->>'channel' IN ('derive:atoms', 'trust_relower'))`,
+      `SELECT p.slug, p.title FROM pages p WHERE p.type = 'atom' AND p.deleted_at IS NULL AND p.source_id = $1 AND p.frontmatter->>'source_slug' = $2 AND ${extractorOwnedAtomSql('p')} AND ${ATOM_NOT_USER_CURATED_SQL}`,
       [sourceId, sourcePageSlug]);
     for (const row of rows) titles.set(row.title.toLowerCase(), [...(titles.get(row.title.toLowerCase()) ?? []), row.slug]);
     pageAtomTitles.set(sourcePageSlug, titles);

@@ -13,6 +13,7 @@ import { isExtractorOwnedAtom, isUserDeletedTombstone, readTranscriptGenerationO
 import type { Visibility } from '../search/private-visibility.ts';
 import { OperationError } from '../ops/contract.ts';
 import { ATOM_RETIRED_BY_EXTRACT, type DerivedRetiredBy } from '../persistence/derived-retirement-hold.ts';
+import { ATOM_NOT_USER_CURATED_SQL } from '../engine-sql/derived-generations.ts';
 import { markdownItem, pageIdentityHashesIgnoringVisibility } from '../generations/adapters/page.ts';
 import type { GenerationKey, InputState } from '../generations/contract.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -149,12 +150,13 @@ export async function withdrawnPublishHints(
   };
 }
 
-/** True when a live extractor-owned atom has been edited by a user (non-extractor write_origin, live-generation hash drift, or cleared derive:atoms origin). */
+/** True when a live extractor-owned atom has user/owner edits, curation marks (tier/pin/tags/takes/facts/timeline), cleared derive:atoms origin, or live-generation hash drift. */
 export async function isUserEditedExistingAtom(
   engine: BrainEngine, sourceId: string, sourcePageSlug: string, slug: string, snap: PageSnapshot,
 ): Promise<boolean> {
-  const [meta] = await engine.executeRaw<{ channel: string | null; had_extractor_version: boolean; live_hash: string | null }>(
+  const [meta] = await engine.executeRaw<{ channel: string | null; not_user_curated: boolean; had_extractor_version: boolean; live_hash: string | null }>(
     `SELECT p.write_origin->>'channel' AS channel,
+            (${ATOM_NOT_USER_CURATED_SQL}) AS not_user_curated,
             EXISTS (SELECT 1 FROM page_versions v WHERE v.page_id = p.id AND v.write_origin->>'channel' = 'derive:atoms') AS had_extractor_version,
             (SELECT i.identity_hash FROM derived_generation_items i JOIN derived_generations g ON g.id = i.generation_id
               WHERE g.source_id = p.source_id AND g.kind = 'atom' AND g.owner_key = $3 AND g.state = 'live'
@@ -163,8 +165,8 @@ export async function isUserEditedExistingAtom(
     [sourceId, slug, atomOwnerKey({ kind: 'page', slug: sourcePageSlug })],
   );
   if (!meta) return false;
-  if (meta.channel !== null && meta.channel !== 'derive:atoms' && meta.channel !== 'trust_relower') return true;
-  if (meta.channel === null && meta.had_extractor_version) return true;
+  if (!meta.not_user_curated) return true;
+  if (meta.channel !== 'derive:atoms' && meta.had_extractor_version) return true;
   if (meta.live_hash !== null && !pageIdentityHashesIgnoringVisibility({ ...snap.page, tags: snap.tags }).includes(meta.live_hash)) return true;
   return false;
 }

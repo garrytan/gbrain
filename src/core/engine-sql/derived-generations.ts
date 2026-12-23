@@ -1,4 +1,5 @@
 import type { EngineRawRead } from './cli-reads-ops.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 export interface GenerationRowKey { sourceId: string; kind: string; ownerKey: string }
 
 export interface LiveGenerationRow {
@@ -37,14 +38,17 @@ export async function clearTieHeldGenerationRows(raw: EngineRawRead, sourceId: s
   await raw(CLEAR_TIES_SQL, [sourceId, kind, ownerPrefix]);
 }
 
-const ATOM_AUTO_RETIRE_BASE_WHERE = `p.source_id = $1 AND p.type = 'atom' AND p.deleted_at IS NULL
-    AND p.body_storage = 'inline'
-    AND p.slug = ANY($2::text[])
+/** Static predicate over alias `p`: machine-written or trust-backfill/claim/relower origin without an owner decision. */
+export const ATOM_TRUST_PRESERVED_VISIBILITY_SQL = `(p.write_origin->>'channel' = 'derive:atoms' OR (p.write_origin->>'channel' IN ('trust_backfill', 'trust_claim', 'trust_relower') AND NOT (p.write_origin ? 'owner_decision')))`;
+
+/** Static predicate over alias `p`: origin-unknown (NULL) or non-owner machine/trust-backfill write origin. */
+export const ATOM_MACHINE_OR_UNKNOWN_ORIGIN_SQL = `(p.write_origin IS NULL OR ${ATOM_TRUST_PRESERVED_VISIBILITY_SQL})`;
+
+/** Static predicate over alias `p`: live inline atom with no user/owner curation marks (excludes `readable_by`, preserved in place). */
+export const ATOM_NOT_USER_CURATED_SQL = `p.body_storage = 'inline'
     AND p.trust_tier NOT IN ('operator_curated', 'user_confirmed')
-    AND (p.write_origin IS NULL OR p.write_origin->>'channel' IN ('derive:atoms', 'trust_relower'))
-    AND COALESCE(p.frontmatter->>'extracted_by', '') LIKE 'extract\\_atoms%'
+    AND ${ATOM_MACHINE_OR_UNKNOWN_ORIGIN_SQL}
     AND NULLIF(btrim(COALESCE(p.frontmatter->>'imported_from', '')), '') IS NULL
-    AND NOT (p.frontmatter ? 'readable_by')
     AND NOT (p.frontmatter ? 'pinned_question')
     AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = p.source_id AND (f.source_markdown_slug = p.slug OR f.entity_slug = p.slug)
       AND f.expired_at IS NULL
@@ -59,11 +63,9 @@ const ATOM_AUTO_RETIRE_BASE_WHERE = `p.source_id = $1 AND p.type = 'atom' AND p.
         OR COALESCE(te.write_origin->>'channel', '') LIKE 'mcp:%'))
     AND NOT EXISTS (SELECT 1 FROM tags tg WHERE tg.page_id = p.id)`;
 
-const ATOM_AUTO_RETIRE_ELIGIBLE_SQL = `SELECT p.slug FROM pages p WHERE ${ATOM_AUTO_RETIRE_BASE_WHERE}`;
-
-const ATOM_WRITE_ORIGIN_EVIDENCE_SQL = `SELECT p.slug FROM pages p
-  WHERE ${ATOM_AUTO_RETIRE_BASE_WHERE}
-    AND p.write_origin->>'channel' = 'derive:atoms'`;
+const ATOM_AUTO_RETIRE_EXTRA_SQL = `COALESCE(p.frontmatter->>'extracted_by', '') LIKE 'extract\\_atoms%'
+    AND NOT (p.frontmatter ? 'readable_by')
+    AND ${ATOM_NOT_USER_CURATED_SQL}`;
 
 /**
  * Live inline atom rows with `extract_atoms` provenance and no user/owner curation, tags, ACLs, pins, or
@@ -71,7 +73,10 @@ const ATOM_WRITE_ORIGIN_EVIDENCE_SQL = `SELECT p.slug FROM pages p
  */
 export async function readAtomAutoRetireEligible(raw: EngineRawRead, sourceId: string, slugs: readonly string[]): Promise<Set<string>> {
   if (!slugs.length) return new Set();
-  const rows = await raw<{ slug: string }>(ATOM_AUTO_RETIRE_ELIGIBLE_SQL, [sourceId, [...slugs]]);
+  const { text, params } = renderFragment(sqlFragment`SELECT p.slug FROM pages p
+    WHERE p.source_id = ${sourceId} AND p.type = 'atom' AND p.deleted_at IS NULL
+      AND p.slug = ANY(${[...slugs]}::text[]) AND ${trustedSql(ATOM_AUTO_RETIRE_EXTRA_SQL)}`);
+  const rows = await raw<{ slug: string }>(text, params);
   return new Set(rows.map(row => row.slug));
 }
 
@@ -81,7 +86,11 @@ export async function readAtomAutoRetireEligible(raw: EngineRawRead, sourceId: s
  */
 export async function readAtomWriteOriginEvidence(raw: EngineRawRead, sourceId: string, slugs: readonly string[]): Promise<Set<string>> {
   if (!slugs.length) return new Set();
-  const rows = await raw<{ slug: string }>(ATOM_WRITE_ORIGIN_EVIDENCE_SQL, [sourceId, [...slugs]]);
+  const { text, params } = renderFragment(sqlFragment`SELECT p.slug FROM pages p
+    WHERE p.source_id = ${sourceId} AND p.type = 'atom' AND p.deleted_at IS NULL
+      AND p.slug = ANY(${[...slugs]}::text[]) AND ${trustedSql(ATOM_AUTO_RETIRE_EXTRA_SQL)}
+      AND p.write_origin->>'channel' = 'derive:atoms'`);
+  const rows = await raw<{ slug: string }>(text, params);
   return new Set(rows.map(row => row.slug));
 }
 

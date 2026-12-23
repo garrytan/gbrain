@@ -392,7 +392,7 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
       if (request.input && input?.pin !== request.input.pin) throw generationFenced('pin_moved', key, 'its input changed after the producer read it');
       if (plan.kind === 'held') return recordHeld(tx, key, config, effectiveRequest, effectiveSetHash, plan.reason, plan.context);
       if (plan.kind === 'unchanged') {
-        if (!request.partial && !request.approved) await adapter.completeItems?.(tx, key, itemKeys, request.context);
+        if (!request.partial && !request.approved && !plan.mismatched?.length) await adapter.completeItems?.(tx, key, itemKeys, request.context);
         if (request.release) {
           const { clearHeldGenerationRow } = await import('../engine-sql/generation-holds.ts');
           if (!await clearHeldGenerationRow(tx.executeRaw.bind(tx), key, request.release.holdId)) {
@@ -408,13 +408,14 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
       if (plan.puts.length) await adapter.publishItems(tx, key, plan.puts, request.context, { liveLocator: live?.locator ?? null, liveItemKeys, rawItems, ...(request.release ? { releaseHeld: true } : {}) });
       await faultPoint('generation:published', { sourceId: key.sourceId, operation: key.kind });
       const current = [...plan.puts.map(item => [item.key, item.identityHash] as const), ...[...plan.kept, ...plan.adopted].map(itemKey => [itemKey, rows.get(itemKey)!.identityHash] as const)];
-      if (!request.partial && !request.approved) await adapter.completeItems?.(tx, key, [...current.map(([itemKey]) => itemKey), ...plan.edited.filter(itemKey => effectiveRequest.items.some(item => item.key === itemKey))], request.context);
+      if (!request.partial && !request.approved && !plan.mismatched?.length) await adapter.completeItems?.(tx, key, [...current.map(([itemKey]) => itemKey), ...plan.edited.filter(itemKey => effectiveRequest.items.some(item => item.key === itemKey))], request.context);
       await assertItemsLive(tx, adapter as GenerationAdapter<unknown>, key, new Map(current), request.context);
       await adapter.retireItems(tx, key, plan.retires, request.approved?.retiredBy ?? adapter.retiredBy);
       if (plan.retires.length) await request.onRetired?.(tx, plan.retires);
       await faultPoint('generation:retired', { sourceId: key.sourceId, operation: key.kind });
       const activatedItems = ledgerItems(plan, rows, live, { preserveKeptIdentity: request.approved !== undefined });
-      const activated = await activateGeneration(tx, key, live, { operationId: effectiveOpId, runId: request.runId, input, setHash: effectiveSetHash, locator: request.locator,
+      const activatedOpId = plan.mismatched?.length ? `${effectiveOpId}:mismatched:${live?.generation ?? 0}` : effectiveOpId;
+      const activated = await activateGeneration(tx, key, live, { operationId: activatedOpId, runId: request.runId, input, setHash: effectiveSetHash, locator: request.locator,
         completeness: { complete: !request.partial, proof: request.proof?.kind ?? null, released: request.release?.reason ?? null,
           ...(request.approved ? { approved: request.approved.retiredBy } : {}), ...request.note } }, activatedItems);
       await request.onActivated?.(tx, { state: 'published', live, itemKeys: activatedItems.filter(i => i.action !== 'retired').map(i => i.key) });

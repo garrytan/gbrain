@@ -101,8 +101,8 @@ export async function reusableAtomScan(engine: SqlEngine, sourceId: string, item
   page: { visibility: string; date: string | null; legacyInputSha256s?: string[] }): Promise<string[] | null> {
   if (!item.identity) return null;
   const [scan] = await engine.executeRaw<{ content_hash: string; tombstoned: boolean; fail_count: number; partial_input_chars: number | null;
-    input_sha256: string | null; withdrawn_since: boolean }>(
-    `SELECT scan.content_hash, scan.tombstoned, scan.fail_count, scan.partial_input_chars, scan.input_sha256,
+    input_sha256: string | null; updated_at: Date | string; withdrawn_since: boolean }>(
+    `SELECT scan.content_hash, scan.tombstoned, scan.fail_count, scan.partial_input_chars, scan.input_sha256, scan.updated_at,
        EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=$3 AND w.visibility='world' AND w.subject IN ('*', $4)
          AND w.withdrawn_at > scan.updated_at) AS withdrawn_since
       FROM extract_atoms_page_state scan
@@ -112,19 +112,20 @@ export async function reusableAtomScan(engine: SqlEngine, sourceId: string, item
   const digestMatches = scan?.input_sha256 === inputSha256 || (scan?.input_sha256 != null && Boolean(page.legacyInputSha256s?.includes(scan.input_sha256)));
   if (!scan?.tombstoned || scan.partial_input_chars !== null || Number(scan.fail_count) >= MAX_DETERMINISTIC_FAILURES
     || !digestMatches || (scan.content_hash === item.contentHash && !scan.withdrawn_since)) return null;
+  const scanAt = scan.updated_at instanceof Date ? scan.updated_at.toISOString() : String(scan.updated_at);
   const atoms = await engine.executeRaw<{ slug: string; source_slug: string; visibility: string | null; date: string | null; source_hash: string | null;
     managed: boolean; predates_withdrawal: boolean }>(
     `SELECT a.slug, a.frontmatter->>'source_slug' AS source_slug, a.frontmatter->>'visibility' AS visibility,
        a.frontmatter->>'date' AS date, a.frontmatter->>'source_hash' AS source_hash,
        COALESCE(a.frontmatter->>'managed_extraction', '') = 'true' AS managed,
        EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=$1 AND w.visibility='world' AND w.subject IN ('*', $2)
-         AND w.withdrawn_at > LEAST(a.created_at, a.updated_at)) AS predates_withdrawal
+         AND w.withdrawn_at > GREATEST(LEAST(a.created_at, a.updated_at), $4::timestamptz)) AS predates_withdrawal
       FROM pages a
       WHERE a.source_id=$1 AND a.type='atom' AND a.deleted_at IS NULL
         AND (a.frontmatter->>'source_slug' = ANY(ARRAY[$2::text] || ARRAY(${renamedFromSql}))
           OR a.id IN (SELECT l.to_page_id FROM links l WHERE l.from_page_id=$3 AND l.link_source='atom-provenance'))
       FOR UPDATE OF a`,
-    [sourceId, item.slug, item.identity.pageId]);
+    [sourceId, item.slug, item.identity.pageId, scanAt]);
   const scanned = scan.content_hash.slice(0, 16), current = item.contentHash.slice(0, 16);
   const fits = atoms.every(atom => !atom.managed && atom.source_slug === item.slug && (atom.source_hash === scanned || atom.source_hash === current)
     && sameInstant(atom.date, page.date) && (page.visibility === 'world') === (atom.visibility === 'world') && !atom.predates_withdrawal);

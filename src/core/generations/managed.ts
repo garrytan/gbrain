@@ -136,10 +136,13 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
         : { slug: item.key, action: 'create' as const, identity: item.identityHash, before: null, item }; }),
     ...retires.map(slug => ({ slug, action: 'retire' as const, identity: rows.get(slug)!.identityHash, before: rows.get(slug)!.identityHash })),
   ];
-  const operationId = publishOperationId(effectivePlanned as PublishRequest<unknown>, setHash);
+  const baseOpId = publishOperationId(effectivePlanned as PublishRequest<unknown>, setHash);
+  const mismatchedTag = plan.mismatched?.length ? `:mismatched:${planned.expectedGeneration ?? 0}` : '';
+  const operationId = mismatchedTag ? `${baseOpId}${mismatchedTag}` : baseOpId;
+  const activationScope = mismatchedTag ? `${opts.scope ?? ''}${mismatchedTag}` : (opts.scope ?? null);
   const kept = request.approved && plan.kind === 'publish' ? plan.kept : inPlace.map(item => item.key);
   return { kind: 'publish', members, edited, protectedKeys: plan.protectedKeys, ...(plan.mismatched?.length ? { mismatched: plan.mismatched } : {}),
-    intent: { kind: GENERATION_ACTIVATE_INTENT, activationId: activationRequestId(operationId, opts.scope ?? null), key: request.key,
+    intent: { kind: GENERATION_ACTIVATE_INTENT, activationId: activationRequestId(operationId, activationScope), key: request.key,
       expectedGeneration: planned.expectedGeneration!, input: request.input ?? input, operationId, setHash, runId: request.runId ?? null, partial: request.partial === true,
       proof: request.proof ?? null, retiredBy: request.approved?.retiredBy ?? opts.retiredBy ?? adapter.retiredBy, approved: request.approved !== undefined,
       ...(request.approved?.requireEvidence ? { requireEvidence: true } : {}),

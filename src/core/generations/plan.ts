@@ -88,7 +88,7 @@ export function planGeneration(input: PlanInput): Plan {
   const same = proposal.filter(item => !puts.includes(item) && !edited.has(item.key)).map(item => item.key);
   const kept = same.filter(key => recorded.has(key));
   const adopted = same.filter(key => !recorded.has(key));
-  const carried = [...recorded].filter(key => edited.has(key) || (input.additive && !proposed.has(key))).sort();
+  const carried = [...recorded].filter(key => edited.has(key) || (mismatchedSet.has(key) && !protectedRecorded.has(key)) || (input.additive && !proposed.has(key))).sort();
   const ratio = live?.inputSize && input.input ? Math.min(1, input.input.size / live.inputSize) : 1;
   const context = { owned: ownedBefore.size, result: proposal.length, puts: puts.length, retires: retires.length, floor: config.shrinkFloor,
     input_ratio: Number(ratio.toFixed(4)), input_size: input.input?.size ?? null, live_input_size: live?.inputSize ?? null, protected: protectedKeys.length };
@@ -115,7 +115,9 @@ export function planGeneration(input: PlanInput): Plan {
       return held('valve', { window_retired: input.valve.windowRetired, max_per_run: config.valveMaxPerRun, max_ratio: config.valveMaxRatio, owned_total: input.valve.ownedTotal });
     }
   }
-  if (live && !puts.length && !retires.length && !adopted.length && !carried.length && !protectedRecorded.size && sameKeys(recorded, proposed)) {
+  const unchangedCarried = carried.length === 0 || (!input.additive && !edited.size && carried.every(key => mismatchedSet.has(key)));
+  const expectedRecorded = carried.length && unchangedCarried ? new Map<string, unknown>([...proposed, ...carried.map(key => [key, true] as const)]) : proposed;
+  if (live && !puts.length && !retires.length && !adopted.length && unchangedCarried && !protectedRecorded.size && sameKeys(recorded, expectedRecorded)) {
     return { kind: 'unchanged', edited: [...edited].sort(), protectedKeys, ...(mismatched.length ? { mismatched } : {}) };
   }
   return { kind: 'publish', puts, kept, adopted, retires, carried, edited: [...edited].sort(), protectedKeys, ...(mismatched.length ? { mismatched } : {}) };
