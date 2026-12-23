@@ -1,6 +1,6 @@
 /**
  * `gbrain setup <harness> --shape company --transcripts <dir>` end to end (setup-brain-layout.ts): each call imported once,
- * redacted, into the company source (repo-less and git-backed), with readers never wider than the source.
+ * redacted because secrets.on_write is on, into the company source (repo-less and git-backed), with readers never wider than the source.
  * Split from test/setup-brain-layout.test.ts (GST-4082); the member cases are in test/setup-brain-layout-transcripts-members.test.ts.
  * Shared fixture: test/helpers/setup-brain-layout-box.ts. The authoring gate for the whole suite is in test/setup-brain-layout.test.ts.
  */
@@ -15,6 +15,8 @@ afterAll(cleanupBoxes);
 describe('setup --transcripts', () => {
   test('a repo-less brain imports each call once into the company source, redacted, with the source readers and the archive line', async () => {
     const b = box();
+    expect((await gbrain(b, ['init', '--pglite', '--no-embedding', '--json'])).exitCode).toBe(0);
+    expect((await gbrain(b, ['config', 'set', 'secrets.on_write', 'redact'])).exitCode).toBe(0);
     const token = plantedToken();
     const calls = callsDir(b, token);
     const before = treeHash(calls);
@@ -48,6 +50,7 @@ describe('setup --transcripts', () => {
   test('a git-backed company source gets the call files in its working tree, redacted', async () => {
     const b = box();
     expect((await gbrain(b, ['init', '--pglite', '--no-embedding', '--json'])).exitCode).toBe(0);
+    expect((await gbrain(b, ['config', 'set', 'secrets.on_write', 'redact'])).exitCode).toBe(0);
     const repo = join(b.root, 'company-repo');
     mkdirSync(repo);
     execSync('git init -q && git config user.email t@example.com && git config user.name t && echo "# Company" > README.md && git add README.md && git commit -qm init', { cwd: repo });
