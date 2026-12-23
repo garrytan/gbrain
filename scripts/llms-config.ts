@@ -388,7 +388,7 @@ export const SECTIONS: DocSection[] = [
       {
         title: "docs/guides/facts-from-your-agent.md",
         description:
-          "Working out facts moves from gbrain to your agent: what gbrain removes on or after 2027-01-12 (background fact, promise and event finding, snippet and concept pages, suggested opinions, the built-in agent), what stays, the text to give your agent, and how to stop the background reading now.",
+          "Working out facts moves from gbrain to your agent: what gbrain removes on or after 2027-01-12 (background fact and promise finding, snippet and concept pages, suggested opinions, the built-in agent), what stays, the text to give your agent, and how to stop the background reading now.",
         path: "docs/guides/facts-from-your-agent.md",
         includeInFull: false,
       },

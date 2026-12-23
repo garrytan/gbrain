@@ -502,7 +502,6 @@ const chronicle_backfill: Operation = {
     max_usd: { type: 'number', description: 'Hard spend bound in USD for everything this run queues, retries included; pages beyond it are not queued (cap_reached).' },
   },
   handler: async (ctx, p) => {
-    ctx.emitNotice?.((await import('../moving-to-agent.ts')).movingToolNotice('chronicle_backfill'));
     const { runChronicleBackfill } = await import('../chronicle/backfill.ts');
     const { getChatModel } = await import('../ai/gateway.ts');
     let model: string | undefined;

@@ -14,9 +14,9 @@ const ROOT = join(import.meta.dir, '..');
 
 test('the calls that go say so, and their neighbours that stay say nothing', () => {
   for (const [command, ...args] of [
-    ['agent', 'run', 'do it'], ['book-mirror', '--help'], ['extract-conversation-facts'], ['takes', 'propose'], ['dream', 'retriage'],
-    ['dream', '--phase', 'synthesize'], ['dream', '--phase', 'extract_atoms'], ['dream', '--drain'], ['jobs', 'submit', 'subagent'],
-    ['config', 'set', 'auto_chronicle', 'true'], ['config', 'set', 'cycle.extract_atoms.budget_usd', '1'], ['config', 'set', 'facts.extraction_enabled', 'true'],
+    ['agent', 'run', 'do it'], ['extract-conversation-facts'], ['takes', 'propose'], ['jobs', 'submit', 'facts-absorb'],
+    ['dream', '--phase', 'sync', '--phase', 'synthesize_concepts'], ['dream', '--phase', 'extract_atoms'], ['dream', '--drain'], ['jobs', 'submit', 'subagent'],
+    ['config', 'set', 'cycle.extract_atoms.budget_usd', '1'], ['config', 'set', 'facts.extraction_enabled', 'true'],
   ] as const) {
     const text = movingCommandText(command, args);
     expect(text).toContain(`on or after ${MOVING_REMOVAL_DATE}`);
@@ -24,7 +24,7 @@ test('the calls that go say so, and their neighbours that stay say nothing', () 
   }
   for (const [command, ...args] of [
     ['agent', 'register'], ['agent', 'logs'], ['dream'], ['dream', '--phase', 'sync'], ['takes', 'add'], ['jobs', 'submit', 'sync'], ['facts', 'relink'],
-    ['config', 'get', 'auto_chronicle'], ['config', 'set', 'auto_chronicle', 'false'], ['config', 'set', 'chronicle.tz', 'UTC'], ['config', 'set', 'facts.default_visibility', 'world'], ['search', 'dream retriage'],
+    ['config', 'get', 'facts.extraction_enabled'], ['config', 'set', 'facts.extraction_enabled', 'false'], ['book-mirror'], ['chronicle-backfill'], ['dream', '--phase', 'synthesize'], ['dream', '--phase', 'patterns'], ['jobs', 'submit', 'patterns'], ['config', 'set', 'auto_chronicle', 'true'], ['config', 'set', 'chronicle.tz', 'UTC'], ['config', 'set', 'facts.default_visibility', 'world'], ['search', 'dream retriage'],
   ] as const) expect([command, ...args, movingCommandText(command, args)]).toEqual([command, ...args, null]);
 });
 
@@ -34,7 +34,7 @@ test('every setting and tool that goes has a deprecation record with the announc
   for (const record of records) expect(record).toContain(`remove_after: ${MOVING_REMOVAL_DATE}`);
   const named = new Set(records.map(r => `${/^surface: (.*)$/m.exec(r)![1]} ${/^name: (.*)$/m.exec(r)![1]}`));
   for (const key of MOVING_SETTINGS) expect(named).toContain(`config-key ${key}`);
-  for (const tool of ['extract_facts', 'chronicle_backfill', 'submit_agent']) expect(named).toContain(`mcp-tool ${tool}`);
+  for (const tool of ['extract_facts', 'submit_agent']) expect(named).toContain(`mcp-tool ${tool}`);
 });
 
 test('extract_facts emits the notice and still answers', async () => {
