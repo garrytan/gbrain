@@ -290,31 +290,49 @@ export async function keepWithheldRows(engine: BrainEngine, slug: string, parsed
     const says = JSON.stringify([[...said].filter(([, value]) => value).sort(), row.extra.map(cell => cell.text)]);
     return { number: rowNumOf(fence, row), cells, claim, says, whole: row.extra.every(cell => !cell.text) };
   }));
-  const file = columns.flatMap(column => rows(parsed[column], column)), used = new Set(file.map(row => row.number)), moved = new Map<number, number>();
+  const file = columns.flatMap(column => rows(parsed[column], column)), used = new Set(file.map(row => row.number)), moved = new Map<number, number | null>();
+  /** Where the row a stored number stands for is now: null when the file no longer has it or it can't be told. */
+  const move = (from: number | null, to: number | null) => { if (from !== null) moved.set(from, moved.has(from) && moved.get(from) !== to ? null : to); };
   const missing: Array<ReturnType<typeof rows>[number] & { column: typeof columns[number] }> = [];
-  for (const column of columns) {
-    // What the file's rows say once this import has crossed out the withdrawn ones, as the stored rows are.
-    const here = rows(await preserveWithdrawnFenceRows(engine, existing.source_id, parsed[column], slug), column);
-    for (const row of rows(stored[column], column)) {
-      if (!row.claim.struck || !withheld.has(row.claim.text.trim())) continue;
+  const before = columns.map(column => rows(stored[column], column)), says = new Set(before.flat().map(row => row.says));
+  // What the file's rows say once this import has crossed out the withdrawn ones, as the stored rows are.
+  const after = await Promise.all(columns.map(async column => rows(await preserveWithdrawnFenceRows(engine, existing.source_id, parsed[column], slug), column)));
+  const all = [...file, ...after.flat()];
+  /** The number a stored row has in the file: the one row that says the same, or the row that kept its number and claim. */
+  const inFile = (row: typeof file[number]): number | null => {
+    const same = new Set(all.filter(other => other.says === row.says).map(other => other.number));
+    if (same.has(row.number)) return row.number;
+    if (same.size) return same.size === 1 && before.flat().filter(other => other.says === row.says).length === 1 ? [...same][0]! : null;
+    const kept = all.filter(other => other.number === row.number);
+    return kept.length && kept.every(other => other.claim.text.trim() === row.claim.text.trim() && !says.has(other.says)) ? row.number : null;
+  };
+  for (const [i, column] of columns.entries()) {
+    const here = [...after[i]!];
+    for (const row of before[i]!) {
+      if (!row.claim.struck || !withheld.has(row.claim.text.trim())) {
+        move(row.number, inFile(row));
+        continue;
+      }
       const at = here.findIndex(same => same.says === row.says);
       if (at === -1) missing.push({ ...row, column });
-      else if (row.number !== null) moved.set(row.number, here[at]!.number ?? row.number);
-      if (at !== -1) here.splice(at, 1);
+      else move(row.number, here.splice(at, 1)[0]!.number);
     }
   }
   let last = Math.max(0, ...[...file, ...missing].map(row => row.number ?? 0));
   for (const row of missing) {
     const number = row.number === null || used.has(row.number) ? ++last : row.number;
     used.add(number);
-    if (row.number !== null) moved.set(row.number, number);
+    move(row.number, number);
     row.cells.set('#', String(number));
   }
   for (const column of columns) {
     const add = missing.filter(row => row.column === column);
     if (!add.length) continue;
-    // What a withheld row says of another one follows that one to its new number.
-    for (const { cells } of add) cells.set('context', (cells.get('context') ?? '').replace(/(superseded by #)(\d+)/i, (_, words: string, number: string) => `${words}${moved.get(Number(number)) ?? number}`));
+    // What a withheld row says of another one follows that one to its new number. A number that is another row's now becomes 0, which names none.
+    for (const { cells } of add) cells.set('context', (cells.get('context') ?? '').replace(/(superseded by #)(\d+)/i, (whole, words: string, number: string) => {
+      const to = moved.get(Number(number)) ?? null;
+      return to !== null ? `${words}${to}` : used.has(Number(number)) ? `${words}0` : whole;
+    }));
     try {
       if (!add.every(row => row.whole)) throw new FenceRewriteRefusal('facts', []);
       parsed[column] = appendFactCells(parsed[column], add.map(row => row.cells), { slug });

@@ -434,6 +434,36 @@ for (const kind of testBackends()) {
       await load(written(row(1, FACT, '', '$1,200')));
       expect(await now()).toEqual(before);
     }), 120_000);
+
+    test('a withheld row follows the ordinary fact that replaced it, or names none when that one is gone', () => withEnv(env, async () => {
+      const NEWER = 'No more invoices.', KITE = 'Owns a kite.', NOTE = 'note: superseded by #7';
+      type Row = [number, string, string?, string?];
+      const start: Row[] = [[1, NEWER]];
+      const kept = async () => (await now()).body.split('\n').find(line => line.includes(`~~${FACT}~~`));
+      const cases: Array<{ stored?: Row[]; context?: string; body: Row[]; tail?: Row[]; says: string }> = [
+        { body: [[1, KITE], [7, NEWER]], says: 'superseded by #7' },
+        { body: [[1, KITE]], tail: [[7, NEWER]], says: 'superseded by #7' },
+        { body: [[1, NEWER, 'letter']], says: 'superseded by #1' },
+        { body: [[3, KITE]], says: 'superseded by #1' },
+        { body: [[1, KITE]], says: 'superseded by #0' },
+        // Another row with the same words is not the one it named.
+        { body: [[1, KITE], [7, NEWER, 'letter']], says: 'superseded by #0' },
+        { stored: [[1, NEWER], [8, NEWER, 'email']], body: [[1, KITE], [8, NEWER, 'email']], says: 'superseded by #0' },
+        { stored: [[1, NEWER], [8, NEWER, 'email']], body: [[1, NEWER, 'email']], says: 'superseded by #0' },
+        { stored: [[1, NEWER], [8, NEWER]], body: [[1, KITE], [9, NEWER]], says: 'superseded by #0' },
+        // A later mention in a note never becomes the reference.
+        { context: `superseded by #1 ; ${NOTE}`, body: [[1, KITE], [7, 'Met Robin.']], says: `superseded by #0 ; ${NOTE}` },
+      ];
+      for (const { stored = start, context = 'superseded by #1', body, tail, says } of cases) {
+        await restored.executeRaw("UPDATE pages SET compiled_truth=$2, timeline='' WHERE slug=$1", [DEVON, table([...stored, [2, `~~${FACT}~~`, 'phone call', context]])]);
+        const content = file(table(body), tail && table(tail));
+        await load(content);
+        expect(await kept()).toEndWith(` ${says} |`);
+        const before = await now();
+        await load(content);
+        expect(await now()).toEqual(before);
+      }
+    }), 120_000);
   });
 
   describe(`what closes and opens a source (${kind})`, () => {
