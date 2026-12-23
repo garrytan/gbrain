@@ -50,34 +50,36 @@ export interface TwinMergeConflict { table: 'links' | 'link_transitions' | 'time
 const mergeRecordSql = (record: string, page: string) => `${record}.op='${SYNC_DELETE_TOMBSTONE_OP}' AND ${record}.fingerprint=${page}.id::text AND ${record}.completed_keys->0->>'kept_page_id' IS NOT NULL
       AND (${record}.completed_keys->0->>'deleted_at')::timestamptz=${page}.deleted_at`;
 
-/** SQL: the rest of a query on the alias `merged_alias` that a merge wrote in the transaction that hid page `page`, so both carry one time. */
-const mergeAliasSql = (page: string) => `merged_alias.source_id=${page}.source_id AND merged_alias.alias_slug=${page}.slug AND ${page}.database_only_reason='${ORIGIN_TWIN_REASON}'
-      AND abs(extract(epoch FROM merged_alias.created_at-${page}.deleted_at))<1`;
+/** SQL: the deleted page `page` has the mark of a merge and no record that fits: an older version merged it, or someone deleted it after a restore. Nothing tells the two apart, so it counts as merged. */
+const unrecordedMergeSql = (page: string) => `${page}.database_only_reason='${ORIGIN_TWIN_REASON}' AND NOT EXISTS (SELECT 1 FROM op_checkpoints noted WHERE ${mergeRecordSql('noted', page)})`;
 
 /**
  * SQL: the pages (`id`, `slug`) that the deleted page `page` was merged into; no row for any other page. The merge records
  * the hidden page's id, its delete time and the kept page's id, so renaming either page or changing an alias loses nothing.
  * The record is a `sync-delete-tombstone` with a `kept_page_id`, because an older gbrain on the same brain keeps that record
  * through its checkpoint cleanup, and keeps the page through its automatic purge.
- * A merge from before that record is read from its alias. The row ends with the kept page itself (purged), and with a
- * restore: a page a person deletes afterwards has another delete time and expires as usual. A page an undo hid again can name itself (`keepRevertedPage`).
+ * For a merge from before that record, the alias names the kept page. The row ends with the kept page itself (purged). A
+ * page whose kept page is unknown names itself (`keepRevertedPage`, `recordMergedTwins`).
  */
 const mergedIntoSql = (page: string) => `SELECT kept.id, kept.slug FROM op_checkpoints merged JOIN pages kept ON kept.id::text=merged.completed_keys->0->>'kept_page_id'
     WHERE ${mergeRecordSql('merged', page)}
   UNION SELECT kept.id, kept.slug FROM slug_aliases merged_alias JOIN pages kept ON kept.source_id=merged_alias.source_id AND kept.slug=merged_alias.canonical_slug
-    WHERE ${mergeAliasSql(page)}`;
+    WHERE merged_alias.source_id=${page}.source_id AND merged_alias.alias_slug=${page}.slug AND ${unrecordedMergeSql(page)}`;
 
-/** SQL: page `page` is a twin a merge folded and hid, so the automatic purge keeps it, also when the page it was merged into is gone. */
+/**
+ * SQL: page `page` is hidden and a merge folded it once, or an undo hid it again, so the automatic purge keeps it, also when
+ * the page it was merged into is gone. It asks for no date and no alias: every such guess once missed a real merge.
+ */
 export function mergedTwinSql(page: string): string {
-  return `(${page}.deleted_at IS NOT NULL AND (EXISTS (SELECT 1 FROM op_checkpoints merged WHERE ${mergeRecordSql('merged', page)}) OR EXISTS (SELECT 1 FROM slug_aliases merged_alias WHERE ${mergeAliasSql(page)})))`;
+  return `(${page}.deleted_at IS NOT NULL AND (${page}.database_only_reason='${ORIGIN_TWIN_REASON}' OR EXISTS (SELECT 1 FROM op_checkpoints merged WHERE ${mergeRecordSql('merged', page)})))`;
 }
 
-/** Writes the record of each merged twin (of all, or of `pageIds`). The automatic purge calls it for merges made before the record existed, so a later rename or alias change can't lose them. */
+/** Writes the record of each merged twin (of all, or of `pageIds`) that has none that fits. The automatic purge calls it for merges an older version made, so a later rename or alias change can't lose the kept page. */
 export async function recordMergedTwins(tx: Pick<BrainEngine, 'executeRaw'>, pageIds?: readonly number[]): Promise<void> {
   await tx.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys)
-    SELECT '${SYNC_DELETE_TOMBSTONE_OP}', p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'page_id', p.id, 'slug', p.slug, 'kept_page_id', kept.id, 'deleted_at', p.deleted_at))
-    FROM pages p CROSS JOIN LATERAL (SELECT m.id FROM (${mergedIntoSql('p')}) m LIMIT 1) kept
-    WHERE p.deleted_at IS NOT NULL ${pageIds ? 'AND p.id=ANY($1::int[])' : ''} AND NOT EXISTS (SELECT 1 FROM op_checkpoints r WHERE ${mergeRecordSql('r', 'p')})
+    SELECT '${SYNC_DELETE_TOMBSTONE_OP}', p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'page_id', p.id, 'slug', p.slug,
+      'kept_page_id', COALESCE((SELECT m.id FROM (${mergedIntoSql('p')}) m LIMIT 1), p.id), 'deleted_at', p.deleted_at))
+    FROM pages p WHERE p.deleted_at IS NOT NULL ${pageIds ? 'AND p.id=ANY($1::int[])' : ''} AND ${unrecordedMergeSql('p')}
     ON CONFLICT (op, fingerprint) DO UPDATE SET updated_at=now(), completed_keys=EXCLUDED.completed_keys`, pageIds ? [[...pageIds]] : []);
 }
 
@@ -351,7 +353,6 @@ async function mergeTwin(tx: BrainEngine, input: TwinMergeInput): Promise<TwinMe
   noteBelief({ kind: 'transferred', fromSlug: twin.slug, table: 'links', ids: movedLinks });
   noteBelief({ kind: 'transferred', fromSlug: twin.slug, table: 'facts', ids: factIds });
   await tx.softDeletePage(twin.slug, { sourceId });
-  await tx.executeRaw(`UPDATE slug_aliases a SET created_at=p.deleted_at FROM pages p WHERE p.id=$1 AND a.source_id=p.source_id AND a.alias_slug=p.slug`, [twin.page_id]);
   await recordMergedTwins(tx, [twin.page_id]);
   await hideMergedHashes(tx, sourceId, [twin.page_id]);
   await tx.executeRaw('DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [SYNC_IMPORT_PROVENANCE_OP, `${sourceId}:${input.incarnation}:${twin.page_id}`]);

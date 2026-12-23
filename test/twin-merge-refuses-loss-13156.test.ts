@@ -208,7 +208,7 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
     await tx.executeRaw("UPDATE pages SET deleted_at=deleted_at-interval '100 days' WHERE id=$1", [t.twin.page_id]);
     await tx.executeRaw("UPDATE slug_aliases SET created_at=created_at-interval '100 days' WHERE source_id=$1 AND alias_slug=$2", [sourceId, t.twin.slug]);
     await tx.executeRaw(`UPDATE op_checkpoints c SET updated_at=c.updated_at-interval '100 days', completed_keys=jsonb_set(c.completed_keys, '{0,deleted_at}', to_jsonb(p.deleted_at))
-      FROM pages p WHERE p.id=$1 AND c.op='sync-delete-tombstone' AND c.fingerprint=p.id::text`, [t.twin.page_id]);
+      FROM pages p WHERE p.id=$1 AND c.op='sync-delete-tombstone' AND c.fingerprint=p.id::text AND (c.completed_keys->0->>'deleted_at')::timestamptz=p.deleted_at+interval '100 days'`, [t.twin.page_id]);
   });
   const state = async (id: number): Promise<string> => (await engine.executeRaw<{ state: string }>("SELECT CASE WHEN deleted_at IS NULL THEN 'live' ELSE 'hidden' END AS state FROM pages WHERE id=$1", [id]))[0]?.state ?? 'purged';
 
@@ -250,7 +250,7 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
     expect((await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE source_markdown_slug=$1 AND expired_at IS NULL', [t.twin.slug])).map(row => row.fact)).toEqual(['Prefers mornings']);
   });
 
-  for (const [name, older, undone] of [['', false, false], [' that an older version made', true, false], [', restored and hidden again by an undo', false, true]] as const) test(`a merged page${name} stays when the automatic purge removes the page it was merged into`, async () => {
+  for (const [name, older, undone] of [['', false, false], [' that an older version made', true, false], [' that an older version made under a name with an alias', 'alias', false], [', restored and hidden again by an undo', false, true]] as const) test(`a merged page${name} stays when the automatic purge removes the page it was merged into`, async () => {
     const t = await trio();
     await run("INSERT INTO page_versions (page_id,compiled_truth) VALUES ($1,'An older text only the copy had.')", [t.twin.page_id]);
     await merge(t);
@@ -258,6 +258,8 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
       await run("DELETE FROM op_checkpoints WHERE op='sync-delete-tombstone' AND fingerprint=$1", [String(t.twin.page_id)]);
       await run("UPDATE pages SET content_hash=regexp_replace(content_hash, '^merged:[0-9]+:', '') WHERE id=$1", [t.twin.page_id]);
     }
+    // A merge leaves the date of an alias that was there before.
+    if (older === 'alias') await run("UPDATE slug_aliases SET created_at=created_at-interval '30 days' WHERE source_id=$1 AND alias_slug=$2", [sourceId, t.twin.slug]);
     if (undone) {
       const ctx = { engine, sourceId, remote: true, transport: 'http', dryRun: false, config: { engine: engine.kind, embedding_disabled: true }, takesHoldersAllowList: ['world'], logger: { info() {}, warn() {}, error() {} } } as never;
       const call = (operation: string, more: Record<string, unknown>) => operationsByName[operation]!.handler(ctx, { slug: t.twin.slug, source_id: sourceId, request_id: randomUUID(), ...more });
@@ -265,6 +267,9 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
       const [hidden] = await engine.executeRaw<{ id: number }>('SELECT id FROM page_versions WHERE page_id=$1 AND is_deleted ORDER BY id DESC LIMIT 1', [t.twin.page_id]);
       await call('revert_version', { version_id: Number(hidden!.id), expected_revision: (await engine.readPageSnapshot(t.twin.slug, { sourceId, includeDeleted: true }))!.revision });
     }
+    await purgeDeletedPagesCoordinated(engine, 0, { automatic: true, allowBulkPurge: true });
+    expect(await state(t.twin.page_id)).toBe('hidden');
+    expect(await readMergedCopies(engine, sourceId, t.survivor.page_id)).toEqual([t.twin.slug]);
     await write(tx => tx.softDeletePage(t.survivor.slug, { sourceId }));
     for (const pass of [1, 2]) {
       await purgeDeletedPagesCoordinated(engine, 0, { automatic: true, allowBulkPurge: true });
@@ -275,7 +280,7 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
     expect((await selectPurgeCandidates(engine, 0, { model: false })).slugs).toContain(t.twin.slug);
   });
 
-  test('a page someone deletes expires as usual, also one that was merged and restored before; merging it again keeps it again', async () => {
+  test('a page someone deletes expires as usual; one that was merged before stays, also when it is merged again', async () => {
     const t = await trio();
     await merge(t);
     await write(async tx => { await tx.restorePage(t.twin.slug, { sourceId }); });
@@ -288,8 +293,11 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 a duplicate 
 
     await write(async tx => { await tx.restorePage(t.twin.slug, { sourceId }); await tx.softDeletePage(t.twin.slug, { sourceId }); });
     await run("UPDATE pages SET deleted_at=deleted_at-interval '10 days' WHERE id=$1", [t.twin.page_id]);
+    await run("UPDATE pages SET deleted_at=now()-interval '10 days' WHERE id=$1", [t.third.page_id]);
     await purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true });
-    expect(await state(t.twin.page_id)).toBe('purged');
+    expect(await state(t.third.page_id)).toBe('purged');
+    // An older gbrain that merges a restored page again writes no record, so nothing tells its delete from a person's.
+    expect(await state(t.twin.page_id)).toBe('hidden');
   });
 
   for (const [name, since] of [['a merge', 'record'], ['a merge from before the record existed', 'alias'], ['a merge from before the record existed, seen by one purge', 'purge']] as const) {
@@ -564,7 +572,7 @@ for (const backend of testBackends()) describe(`[${backend}] #13156 the merge a 
       if (!ownFact) {
         await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
           await tx.executeRaw("UPDATE pages SET deleted_at=deleted_at-interval '100 days' WHERE slug='notes/a-copy'");
-          await tx.executeRaw("UPDATE slug_aliases SET created_at=created_at-interval '100 days' WHERE alias_slug='notes/a-copy'");
+          await tx.executeRaw("DELETE FROM op_checkpoints WHERE op='sync-delete-tombstone'");
           await tx.executeRaw("UPDATE pages SET content_hash=(SELECT content_hash FROM pages WHERE slug='notes/a') WHERE slug='notes/a-copy'");
         }, TEST_WRITE_ATTRIBUTION));
         expect((await purgeDeletedPagesCoordinated(engine, 72, { automatic: true, allowBulkPurge: true })).slugs).toEqual([]);
