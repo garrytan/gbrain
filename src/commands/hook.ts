@@ -700,7 +700,6 @@ export function memoryDigest(memoryPath: string): string | null {
 }
 
 const LIVE_BUFFERS = join('transcripts', 'live');
-
 async function liveBufferDir(): Promise<string> {
   const home = await resolveHome();
   ensureDir0700(join(home, 'transcripts'));
