@@ -77,7 +77,7 @@ export function dropEmpty(path: string, held: number): boolean {
 }
 
 /** A folder, or a file with the bytes that it has when gbrain is done with it up to now. */
-interface Held { fd: number; bytes: Uint8Array | null; length: number; /** How many names it has. */ links: bigint }
+interface Held { fd: number; bytes: Uint8Array | null; length: number; /** How many names it has. */ links: bigint; /** What else has to be true right before it is deleted. */ still?: () => boolean }
 interface Item { folder: number; name: string; path: string; held: Held }
 
 /** A private folder that this command makes, with everything that it makes in there. */
@@ -98,7 +98,7 @@ export class Made {
   addFolder(path: string): void { mkdirSync(path, { mode: 0o700 }); this.holdFolder(path); }
   holdFolder(path: string): void { this.#add({ fd: openFolder(path), bytes: null, length: 0, links: 1n }); }
   /** Takes over the handle of a file that has the first `length` of these bytes. */
-  addFile(fd: number, bytes: Uint8Array, length = bytes.length, links = 1n): Held { return this.#add({ fd, bytes, length, links }); }
+  addFile(fd: number, bytes: Uint8Array, length = bytes.length, links = 1n, still?: () => boolean): Held { return this.#add({ fd, bytes, length, links, still }); }
   /** From now on this file isn't deleted, and stays wherever it is. */
   keep(held: Held): void { this.#all.delete(keyOf(statOf(held.fd))); closeSync(held.fd); }
   /** Runs `then` when the file at this path is one that is held here, unchanged. */
@@ -138,9 +138,8 @@ export class Made {
       reachedStep(`moved ${path}`);
       // The move changed its time. Its bytes are read last, so a write that came before the move shows too.
       const now = statOf(held.fd);
-      const same = (): boolean => hasBytes(held), last = (): boolean => whenStill(folder, aside, now, () => remove(folder, aside, false));
-      // With a second name only a name goes, and the file stays.
-      gone = held.links > 1n ? same() && last() : deleteAlone({ fd: held.fd, path: join(dirname(path), aside), was: path, same, remove: last });
+      // A second name is no reason to skip the question: another program can delete that one at any moment.
+      gone = deleteAlone({ fd: held.fd, path: join(dirname(path), aside), was: path, same: () => hasBytes(held) && held.still?.() !== false, remove: () => whenStill(folder, aside, now, () => remove(folder, aside, false)) });
     } finally { if (!gone) { reachedStep(`back ${path}`); putBack(folder, aside, name); } }
     return gone;
   }

@@ -165,8 +165,8 @@ brain is needed.
    The file is private (0600), and an existing file is never replaced unless you add `--replace`. A file with a
    private key of gbrain or `age` anywhere in it is never replaced, because it may be your last copy. `--replace` needs a disk
    that can swap two files in one step. Elsewhere, write to a new path and replace the file yourself. **For a database of SQLite,**
-   such as `credentials.db`, close the program that uses it first. When a file like `credentials.db-wal` still holds rows
-   beside it, gbrain writes nothing, because SQLite would mix them into the new file. When there is more than one older version, choose with `--version <version_id>`.
+   such as `credentials.db`, close the program that uses it first. gbrain replaces nothing while another program has the file
+   open, or while a file like `credentials.db-wal` still holds rows beside it, because SQLite would mix them into the new file. When there is more than one older version, choose with `--version <version_id>`.
 
 4. **Delete the readable folder** when you have copied what you need. Any program that runs as you can read it.
 
@@ -203,6 +203,9 @@ exits 1. Run the same restore again: it adds only what is missing, and then the 
 delete the readable files of the earlier one, and name another new folder. **When the kill came at the very end, the restore
 is complete,** and `status` names the folder with its files until it is gone.
 
+**When the answer of a finished restore can't be written,** for example because the output goes to a full disk, gbrain ends with
+an error and says on the error output where the readable files are. `status` names that folder until it is gone.
+
 **`gbrain custody status` names everything that a killed command left, and changes nothing.** Only your own account can read
 any of it. It can be the new folder of `--write-files`, the folder of a trial restore, a private folder `.gbrain-custody-…`
 beside the output of `get --out --replace` or `backup --out`, or a new key file. **No later command deletes any of these.**
@@ -230,8 +233,12 @@ back. When the name is taken again by then, the file stays beside it under a nam
 end is what it was called. A kill at that moment can leave one too. `status` names it either way, with what it was called.
 
 **A file that another program still has open for writing stays too.** Otherwise what that program writes next would be gone
-with the file. After `get --out --replace` that can be the old file: it is then in a private folder beside the new one, and
-gbrain says where. Close the program, look at the file, and delete it yourself.
+with the file. `get --out --replace` looks at the start and then changes nothing. When a program opens the old file, or a
+database writes new rows beside it, only after that, the old file can be in a private folder beside the new one. gbrain ends
+with an error and says where. Close the program, look at the file, and delete it yourself.
+
+**An encrypted file that a stopped command left goes only when gbrain knows its contents** and can open the same version in the
+store. A name alone never decides that.
 
 - **On Linux** the system itself answers this, and it holds up every program that opens the file until gbrain is done. A
   program that was in the middle of opening the file when gbrain moved it can still lose what it writes.
@@ -239,7 +246,7 @@ gbrain says where. Close the program, look at the file, and delete it yourself.
   as root.
 - **On a network disk** gbrain can't see whether another computer has a file open. So it makes no store and no readable file
   there. The same holds for a disk that a program provides, such as sshfs or a cloud drive, and for the few disks that can't
-  answer at all. An encrypted backup can go there. The script for a computer without gbrain works there too, but when it fails
+  answer at all. It is enough that one folder of the store is on such a disk. An encrypted backup can go there. The script for a computer without gbrain works there too, but when it fails
   it leaves its files and names them.
 
 **gbrain can't see whether another program runs as you, and can't protect these files from one that means harm.** Such a

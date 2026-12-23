@@ -46,6 +46,14 @@ export function canAsk(fd: number): boolean {
   return held !== 'none';
 }
 
+/** Whether another program can write into an open file, or has it open at all on macOS. Null when the system can't say. */
+export function isOpenElsewhere(fd: number, path: string): boolean | null {
+  if (!LINUX) return !isAlone(fd, path);
+  const held = lease(fd);
+  if (held === 'held') control(fd, SET_LEASE, NONE);
+  return held === 'none' ? null : held === 'busy';
+}
+
 /** Whether nobody else can write into the file now. On macOS nobody else may have it open at all. No when that can't be found out. */
 function isAlone(fd: number, path: string): boolean {
   if (LINUX) return lease(fd) === 'held';

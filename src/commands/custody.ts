@@ -618,10 +618,11 @@ async function leftNotices(said: readonly Notice[] = []): Promise<Notice[]> {
 }
 
 export async function runCustody(args: string[], deps: CustodyDeps = {}): Promise<number> {
-  const out = deps.stdout ?? (text => { process.stdout.write(text); });
+  let taken: Promise<string | null> = Promise.resolve(null);
+  const out = deps.stdout ?? (text => { taken = new Promise(resume => process.stdout.write(text, error => resume(error ? (error as NodeJS.ErrnoException).code ?? 'unknown error' : null))); });
   const err = deps.stderr ?? (text => { process.stderr.write(text); });
   let json = args.includes('--json');
-  let exit = 0;
+  let exit = 0, isReply = false;
   const stopped = watchStops();
   try {
     const parsed = parseCustodyArgs(args);
@@ -646,6 +647,7 @@ export async function runCustody(args: string[], deps: CustodyDeps = {}): Promis
       const left = await leftNotices(reply.result.notices);
       if (left.length > 0) reply.result.notices = [...(reply.result.notices ?? []), ...left];
       out(json ? `${JSON.stringify(reply.result, null, 2)}\n` : `${shown([...reply.text, ...say(left)].join('\n'))}\n`);
+      isReply = true;
     }
   } catch (caught) {
     if (caught instanceof StoppedError) {
@@ -659,7 +661,11 @@ export async function runCustody(args: string[], deps: CustodyDeps = {}): Promis
       if (json) out(`${JSON.stringify({ ...failure.json, ...(left.length > 0 ? { notices: [...(failure.json.notices as Notice[] | undefined ?? []), ...left] } : {}) }, null, 2)}\n`); else err(`${shown([failure.text, ...say(left)].join('\n'))}\n`);
     }
   }
-  await sayAnswered(async () => { if (!deps.stdout) await new Promise<void>(resume => { process.stdout.write('', () => resume()); }); });
+  const { failed, folders } = await sayAnswered(taken, isReply);
+  if (failed && failed !== 'EPIPE' || folders.length > 0) {
+    exit ||= 1;
+    err(`${shown([...(failed ? [`The answer could not be written to the output (${failed}).`] : []), ...(folders.length > 0 ? [`The restore is done. Its readable files are in ${folders.map(folder => shellPath(folder)).join(', ')}. Any program that runs as you can read them, so delete that folder when you have what you need. gbrain custody status names it until then.`] : ['gbrain custody status says how things are now.'])].join(' '))}\n`);
+  }
   exit = stopped() ?? exit;
   setCliExitVerdict(exit);
   return exit;

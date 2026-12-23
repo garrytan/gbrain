@@ -154,13 +154,16 @@ export function requireOwnerOnly(path: string, use: keyof typeof WHERE): void {
   if (problem) refuse('not_owner_only', `Other users could read a file there, whatever its permissions say. ${WHY[problem]}`, problem === 'windows' ? 'Use gbrain custody on Linux or macOS, or inside WSL on the disk of WSL itself. Backups of it can go anywhere.' : undefined);
   if (!asks) refuse('no_leases', NO_LEASES);
 }
-/** Every change of a store replaces or deletes files, so a store can't be on a disk where nothing may be deleted. Reading it works. */
-export function requireStoreDisk(folder: string, lock: string | null = null): void {
+/** Every change of a store replaces or deletes files, so no part of a store in `home` can be on a disk where nothing may be deleted. Reading it works. */
+export function requireStoreDisk(folder: string, home: string, lock: string | null = null): void {
   let why = onNetworkDisk(nearest(folder)) ? NETWORK_DISK : null;
   if (!why && lock) { const fd = openSync(lock, constants.O_RDONLY); try { if (!canAsk(fd)) why = NO_LEASES; } finally { closeSync(fd); } }
-  if (why) throw custodyError('custody_destination_unsafe', `gbrain custody cannot change a store in ${shellPath(folder)}. ${why} Nothing was written.`, {
+  if (!why) return;
+  const until = ' and run this again. Until then, list, status and get still read what is there. The steps are in docs/guides/credential-custody.md, under "A store on a network disk".';
+  throw custodyError('custody_destination_unsafe', `gbrain custody cannot change a store in ${shellPath(folder)}. ${why} Nothing was written.`, {
     reason: why === NETWORK_DISK ? 'network_disk' : 'no_leases',
-    next: `Stop the programs that use gbrain. Then move the folder ${shellPath(folder)} to this computer's own disk, set GBRAIN_HOME to the folder that it is in there, and run this again. Until then, list, status and get still read what is there. The steps are in docs/guides/credential-custody.md, under "A store on a network disk".`,
+    next: folder === home || onNetworkDisk(nearest(home)) ? `Stop the programs that use gbrain. Then move the folder ${shellPath(home)} to this computer's own disk, set GBRAIN_HOME to the folder that it is in there,${until}`
+      : `Stop the programs that use gbrain. Only ${shellPath(folder)} is on such a disk. So copy the whole folder ${shellPath(home)}, with that one in it, to a new place on this computer's own disk, set GBRAIN_HOME to the folder that the copy is in,${until}`,
   });
 }
 

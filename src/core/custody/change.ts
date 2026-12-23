@@ -102,12 +102,12 @@ function removeStaging(dirs: CustodyDirs, op: string, isOurs: IsOurs): void {
   removeEmpty(join(dirs.custody, 'staged'));
 }
 /** Deletes a folder with the files in it that are ours. When another one is in it, that one stays, and so does the folder. */
-export function dropFrom(folder: string, isOurs: IsOurs, isRecord: (name: string) => boolean = () => false): void {
+export function dropFrom(folder: string, isOurs: IsOurs): void {
   if (!existsSync(folder)) return;
   for (const item of readdirSync(folder, { withFileTypes: true })) {
     const path = join(folder, item.name);
-    if (item.isDirectory()) dropFrom(path, isOurs, isRecord);
-    else if (item.isFile()) try { if (isRecord(item.name)) drop(path, () => true); else if (isOurs(readFileSync(path))) drop(path, isOurs); } catch (error) { if (!(error instanceof ChangeConflictError)) throw error; }
+    if (item.isDirectory()) dropFrom(path, isOurs);
+    else if (item.isFile()) try { if (isOurs(readFileSync(path))) drop(path, isOurs); } catch (error) { if (!(error instanceof ChangeConflictError)) throw error; }
   }
   removeEmpty(folder);
 }
@@ -202,7 +202,8 @@ export function finishChange(dirs: CustodyDirs, state: CustodyState): CustodySta
   }
   onStep('sync placed');
   for (const folder of touched) flushDirectory(folder);
-  // The old files that were moved out of the way go while the record still knows them.
+  // The old files that were moved out of the way go while the record still knows them. One that changed since isn't the old one any more.
+  for (const { path, was } of leftAside(dirs, state)) throw giveBack(path, was);
   for (const file of pending.files) for (const path of movedAside(dirs, file.target, pending.op)) if (file.old_sha256 !== null && isSealedAs(path, file.old_sha256)) { onStep(`drop ${path}`); dropAside(path, file.target, isSealed(file.old_sha256)); }
   const done: CustodyState = { ...state, applying: null };
   onStep('clear');
@@ -225,12 +226,12 @@ export function applyChange(dirs: CustodyDirs, kind: string, next: CustodyState,
   const op = randomBytes(8).toString('hex');
   const files: ChangeFile[] = [];
   const folders = new Set<string>(), written: Uint8Array[] = [];
-  // The name says which version it is, so that after a kill it goes only when that version is stored here.
+  // The name says which version it is and its digest, so that after a kill it goes only when it is still that file and that version is stored here.
   const versions = new Map([...next.credentials.flatMap(entry => [entry.current, ...entry.previous]), ...next.unverified].map(record => [record.sealed_sha256, record.version_id]));
   const stage = (target: string, bytes: Buffer): string => {
     const folder = stagingFolder(dirs, target, op);
     if (!existsSync(folder)) { mkdirSync(folder, { recursive: true, mode: 0o700 }); folders.add(dirname(folder)); }
-    const version = versions.get(sealedDigest(bytes)), staged = join(folder, `${files.length}${version ? `-${version}` : ''}.age`);
+    const version = versions.get(sealedDigest(bytes)), staged = join(folder, `${files.length}${version ? `-${version}-${sealedDigest(bytes)}` : ''}.age`);
     onStep(`stage ${target}`);
     written.push(bytes);
     writeNewPrivateFile(staged, bytes);

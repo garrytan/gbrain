@@ -634,7 +634,8 @@ export async function applyRestore(dirs: CustodyDirs, input: RestoreInput, expec
   const kept = join(dirs.home, 'custody-pending', `${input.bundle.body.bundle_id}.age`);
   if (!input.bundle.folder && existsSync(kept) && sealedDigest(readFileSync(kept)) === input.bundle.sha256) {
     const cover = await allStoredHere(await openStore(dirs), input.bundle.entries, input.bundle.sha256);
-    if (cover) discard(kept, cover, input.bundle.sha256);
+    // The restore is done. A kept backup that can't be deleted now stays, and status names it.
+    if (cover) try { discard(kept, cover, input.bundle.sha256); } catch (error) { if (!isCustodyError(error)) throw error; }
   }
   return result;
 }

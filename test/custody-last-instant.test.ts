@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { __setLeasesForTest } from '../src/core/custody/alone.ts';
@@ -18,6 +18,7 @@ import { withEnv } from './helpers/with-env.ts';
 
 afterEach(() => { __setChangeStepForTest(null); __setLeasesForTest(true); __setNetworkDiskForTest(null); __setUnnamedForTest(true); __setPlainRenamesForTest(false); cleanMachines(); });
 const KILL = join(import.meta.dir, 'helpers', 'custody-kill-child.ts');
+const STOP = join(import.meta.dir, 'helpers', 'custody-stop-child.ts');
 const THEIRS = 'another program wrote this';
 const inoOf = (path: string): bigint => statSync(path, { bigint: true }).ino;
 /** As most programs save a file: written beside it, then renamed over it. */
@@ -266,6 +267,28 @@ describe('the encrypted files of the store', () => {
     await says(m, dirname(holding(m.gbrain)[0]!));
   });
 
+  test('a file that takes the name of a leftover stays, also when gbrain looks at it again, and whatever its name says', async () => {
+    const { m } = await stored(), copy = join(m.root, 'at-commit'), names = [/\.staged-.*cu_[0-9a-f-]+\.age$/, /\/staged\/.*\.age$/];
+    await m.run(['put', 'one', '--type', 'secret_file', '--stdin', '--replace', '--accept-loss'], piped('a second value'));
+    await at('commit', () => cpSync(m.gbrain, copy, { recursive: true }), () => m.run(['recovery', 'rotate', '--recovery-out', join(m.root, 'next.key')], owner));
+    for (const name of names) {
+      rmSync(m.gbrain, { recursive: true }); cpSync(copy, m.gbrain, { recursive: true });
+      const left = files(m.gbrain).filter(path => name.test(path)); expect([String(name), left.length > 0]).toEqual([String(name), true]);
+      const done = await at(new RegExp(`^sweep .*${basename(left[0]!).slice(-30)}$`), step => { theirs(step.slice(6)); }, () => m.run(['auto-backup', 'off']));
+      expect([String(name), done.exit, holding(m.gbrain).length]).toEqual([String(name), 0, 1]);
+      await m.run(['auto-backup', 'off']); expect([String(name), holding(m.gbrain).length]).toEqual([String(name), 1]);
+      await says(m, dirname(holding(m.gbrain)[0]!));
+    }
+  });
+
+  test('a file that only has the name of gbrain\'s own record of a store stays', async () => {
+    const { m, key, apply } = await ready(), work = apply.filter(word => word !== '--write-files' && word !== join(m.root, 'opened')).slice(0, -3), plan = (await m.run(work, piped(key))).json.hash;
+    expect(kill(m, 'new_versions', [...work, '--apply', '--expect', plan], key)).toBe('SIGKILL');
+    theirs(files(m.gbrain).find(path => /custody\.new-.*state\.json$/.test(path))!);
+    expect((await m.run([...work, '--apply', '--expect', (await m.run(work, piped(key))).json.hash], piped(key))).exit).toBe(0); await m.run(['auto-backup', 'off']);
+    expect(holding(m.gbrain)).toHaveLength(1); await says(m, dirname(holding(m.gbrain)[0]!));
+  });
+
   test('a file that arrives in a store that is being deleted stays', async () => {
     const { m, key } = await stored(); await m.run(['init', '--start-over', '--use-existing', '--recovery-key-stdin'], piped(key));
     const name = readdirSync(m.gbrain).find(item => item.startsWith('custody.old-'))!, args = ['remove', '--old-set', name, '--accept-loss'], { hash } = (await m.run(args, owner)).json;
@@ -293,6 +316,36 @@ describe('a finished restore with --write-files whose process is killed before i
   test('one that did answer leaves no such note', async () => {
     const { m, key, folder, apply } = await ready(), done = await m.run(apply, piped(key));
     expect([done.exit, done.out.includes('custody_leftover'), files(folder).length, (await m.run(['status'])).json.leftovers, readdirSync(join(m.gbrain, 'custody-unfinished'))]).toEqual([0, false, 2, [], []]);
+  });
+});
+
+describe('an answer that can\'t be written', () => {
+  const answered = (m: Machine, args: string[], input: string, to: string): { status: number | null; stderr: string } => {
+    const words = [process.execPath, STOP, 'SIGINT', 'no such step', ...args].map(word => `'${word}'`).join(' ');
+    return spawnSync('bash', ['-c', `set -o pipefail; ${words} ${to}`], { env: Object.fromEntries(Object.entries({ ...process.env, ...m.env, NODE_ENV: undefined }).filter((item): item is [string, string] => item[1] !== undefined)), input, encoding: 'utf8' });
+  };
+  test('makes a finished restore end with an error that names the readable folder, and later commands name it too', async () => {
+    for (const to of ['| true', ...(existsSync('/dev/full') ? ['>/dev/full'] : [])]) {
+      const { m, key, folder, apply } = await ready(), { status, stderr } = answered(m, apply, key, to);
+      expect([to, status, stderr.includes(folder), files(folder).length, await strict(m)]).toEqual([to, 1, true, 2, 1]);
+      await says(m, folder); cleanMachines();
+    }
+  });
+  test('an error that comes after a finished restore names the readable folder, and a kept backup that is open elsewhere is no error', async () => {
+    for (const how of ['open', 'fails']) {
+      const { m, key, folder, apply } = await ready(), id = (await m.run(apply.slice(0, -3), piped(key))).out.match(/cb_[0-9a-f]{16}/)![0], kept = join(m.gbrain, 'custody-pending', `${id}.age`); let write = (): void => {};
+      mkdirSync(dirname(kept), { recursive: true, mode: 0o700 }); cpSync(apply[1]!, kept);
+      const plan = (await m.run(apply.slice(0, -3), piped(key))).json.hash;
+      __setChangeStepForTest(step => { if (step === `moved ${kept}`) { if (how === 'fails') throw Object.assign(new Error('stub'), { code: 'EIO' }); write = opens(join(dirname(kept), readdirSync(dirname(kept))[0]!)); } });
+      const done = await m.text([...apply.slice(0, -1), plan], piped(key)); __setChangeStepForTest(null); write();
+      expect([how, done.exit, done.err.includes(folder), files(folder).length]).toEqual([how, how === 'open' ? 0 : 1, how === 'fails', 2]);
+      if (how === 'open') expect(written(dirname(kept))).toEqual([kept]); else await says(m, folder);
+      cleanMachines();
+    }
+  });
+  test.skipIf(!existsSync('/dev/full'))('makes every other command end with an error too', async () => {
+    const { m, key, out, get } = await stored(), { status, stderr } = answered(m, get, key, '>/dev/full');
+    expect([status, stderr.includes('ENOSPC'), readFileSync(out, 'utf8')]).toEqual([1, true, 'readable text of one']);
   });
 });
 
@@ -338,11 +391,33 @@ describe('a file that another program has open for writing', () => {
     await says(m, dirname(old!), `It was for ${out}`);
   });
 
+  test('is not replaced by get --out --replace when it was open before, and nothing changes', async () => {
+    const { m, key, out, get } = await stored(); writeFileSync(out, 'what was there before, for a while'); const write = opens(out);
+    const now = (): string => tree(m.root).split('\n').filter(line => !line.includes('/audit')).join('\n'), before = now(), done = await m.run(get, piped(key)), after = now(); write();
+    expect([done.exit, done.json.code, done.json.reason, done.json.changed, after, written(m.root)]).toEqual([2, 'custody_destination_unsafe', 'file_in_use', 'nothing', before, [out]]);
+  });
+
+  test('stays also when it had a second name and another program deletes that one at the last moment', async () => {
+    const { m, key, out, get } = await stored(), other = join(m.root, 'other'); writeFileSync(out, 'what was there before, for a while'); linkSync(out, other); let write = (): void => {};
+    __setChangeStepForTest(name => { if (name === `place ${out}`) write = opens(out); if (/^moved .*\.gbrain-custody-[0-9a-f]+\/file$/.test(name)) rmSync(other); });
+    const done = await m.run(get, piped(key)); __setChangeStepForTest(null); write();
+    expect([existsSync(other), written(m.root).length, done.exit, done.json.changed, done.out.includes(dirname(written(m.root)[0] ?? '-'))]).toEqual([false, 1, 1, 'partial', true]);
+    await says(m, dirname(written(m.root)[0]!), `It was for ${out}`);
+  });
+
+  test('stays when it is written to after a change of the store moved it aside, and the command says that it isn\'t finished', async () => {
+    const { m, key } = await stored(), path = join(m.gbrain, 'creds', 'one.yaml.age'), got = join(m.root, 'got');
+    const { done, path: aside } = await (async () => { let to = ''; const write = opens(path); const answer = await at(`put ${path}`, () => { write(); to = written(m.gbrain)[0]!; }, () => m.run(['put', 'one', '--type', 'secret_file', '--stdin', '--replace', '--accept-loss'], piped('the new value'))); return { done: answer, path: to }; })();
+    expect([done.exit === 0, done.json.reason, done.json.changed, done.out.includes(aside), written(m.gbrain)]).toEqual([false, 'file_in_the_way', 'partial', true, [aside]]);
+    await sayIn(['status', 'doctor'], m, aside); renameSync(aside, join(m.root, 'moved-away')); expect((await m.run(['auto-backup', 'off'])).exit).toBe(0);
+    await m.run(['get', 'one', '--recovery-key-stdin', '--out', got], piped(key)); expect(readFileSync(got, 'utf8')).toBe('the new value');
+  });
+
   test('one that only reads the old file does not keep it, except on macOS, where that can\'t be told apart', async () => {
     const { m, key, out, get } = await stored(); writeFileSync(out, 'what was there');
     const reader = Bun.spawn(['bash', '-c', 'exec 3<"$1"; echo open; sleep 30 >/dev/null', 'reader', out], { stdout: 'pipe' }); await reader.stdout.getReader().read();
     const done = await m.run(get, piped(key)); reader.kill();
-    expect([readFileSync(out, 'utf8'), done.exit]).toEqual(['readable text of one', process.platform === 'linux' ? 0 : 1]);
+    expect([readFileSync(out, 'utf8'), done.exit]).toEqual(process.platform === 'linux' ? ['readable text of one', 0] : ['what was there', 2]);
   });
 
   test('stays when a change of the store replaces it, removes it or fails, and the change is finished later', async () => {
@@ -413,6 +488,30 @@ describe('a database whose newest rows are in a file beside it', () => {
   });
 });
 
+describe('rows that a database writes while it is being replaced', () => {
+  const commits = (path: string): void => { expect(spawnSync(process.execPath, ['-e', `const db = new (require('bun:sqlite').Database)(process.argv[1]); db.run("INSERT INTO t VALUES ('late')"); process.kill(process.pid, 'SIGKILL')`, path]).signal).toBe('SIGKILL'); };
+  const rows = (path: string): unknown[] => { const db = new Database(path); try { return db.query('SELECT x FROM t').values().flat(); } finally { db.close(); } };
+  test('are never mixed into the new one, and never lost', async () => {
+    for (const step of ['place', 'swapped', 'last']) {
+      const { m, key, out, get } = await stored(); { const db = new Database(out); db.run('PRAGMA journal_mode = WAL'); db.run('CREATE TABLE t (x)'); db.close(); }
+      const old = readFileSync(out);
+      const done = await at(step === 'last' ? /^last .*\.gbrain-custody-[0-9a-f]+\/file$/ : `${step} ${out}`, () => {
+        if (step === 'place') return commits(out);
+        // The old database, which the program opened under its first name, is in gbrain's folder now.
+        const beside = join(m.root, 'elsewhere'); writeFileSync(beside, old); commits(beside); renameSync(`${beside}-wal`, `${out}-wal`);
+      }, () => m.run(get, piped(key)));
+      if (step === 'last') {
+        const kept = files(m.root).find(path => /\.gbrain-custody-[0-9a-f]+\//.test(path) && readFileSync(path).equals(old));
+        expect([step, done.exit, done.json.changed, kept !== undefined, statSync(`${out}-wal`).size > 0, done.out.includes(dirname(kept ?? '-'))]).toEqual([step, 1, 'partial', true, true, true]);
+      } else {
+        expect([step, done.exit, done.json.reason, done.json.changed, readFileSync(out).equals(old)]).toEqual([step, 2, 'database_in_use', 'nothing', true]);
+        expect([step, rows(out)]).toEqual([step, ['late']]);
+      }
+      cleanMachines();
+    }
+  });
+});
+
 describe('a disk that can\'t say who has a file open', () => {
   test.each(process.platform === 'linux' ? ['network_disk', 'no_leases'] : ['network_disk'])('%s: what would have to delete there is refused before it writes, and reading works', async reason => {
     const off = (): void => { if (reason === 'network_disk') { __setNetworkDiskForTest(() => true); __setUnnamedForTest(false); } else __setLeasesForTest(false); };
@@ -447,6 +546,18 @@ describe('a disk that can\'t say who has a file open', () => {
     expect((await m.run(['put', 'two', '--type', 'secret_file', '--stdin'], piped('two'))).exit).toBe(0);
     expect((await m.run(['machine-key', 'new', '--recovery-key-stdin', '--machine-key', join(m.root, 'own', 'machine.key')], piped(key))).exit).toBe(0);
     rmSync(m.home, { recursive: true }); expect(await values(m.run, 'later')).toEqual(['a second value', 'readable text of one']);
+  });
+
+  test('a store of which only one folder is on a network disk is not changed either', async () => {
+    const { m } = await stored(); await m.run(['put', 'one', '--type', 'secret_file', '--stdin', '--replace', '--accept-loss'], piped('newer'));
+    mkdirSync(join(m.gbrain, 'custody-pending'), { mode: 0o700 });
+    for (const folder of ['creds', 'custody', join('custody', 'versions'), 'custody-unfinished', 'custody-pending']) {
+      const at = join(m.gbrain, folder), before = tree(m.root); expect([folder, existsSync(at)]).toEqual([folder, true]);
+      __setNetworkDiskForTest(path => path === at || path.startsWith(`${at}/`));
+      const done = await m.run(['put', 'two', '--type', 'secret_file', '--stdin'], piped('two'));
+      expect([folder, done.exit, done.json.reason, done.json.changed, done.out.includes(at), tree(m.root)]).toEqual([folder, 2, 'network_disk', 'nothing', true, before]);
+      expect([folder, (await m.run(['status'])).exit, (await m.run(['list'])).json.credentials.length]).toEqual([folder, 0, 1]);
+    }
   });
 
   test('an encrypted backup still goes to a network disk, and leaves nothing else there', async () => {
