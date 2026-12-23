@@ -35,6 +35,7 @@ import { ignoredPrivacyLabelRunNotice } from '../../core/search/ignored-privacy-
 import { withReadDeadline } from '../../core/read-deadline.ts';
 import { withRequestSignal } from '../../core/request-signal.ts';
 import { extractIncrementalF6ForSync, isF6IncrementalEnabled, withF6SyncCommittedTracker, type ExpectedPageRevision } from '../../core/facts/f6-incremental.ts';
+import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
 
 export async function performSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResult> {
   return performSyncWithRecursionFlag(engine, opts, false);
@@ -126,14 +127,15 @@ async function performSyncWithRecursionFlag(engine: BrainEngine, opts: SyncOpts,
 /** The pages a sync changed: its list, or for a managed or plain-folder sync, which keeps none, the source's pages updated since it started. */
 async function changedSlugs(engine: BrainEngine, sourceId: string, result: SyncResult, since: string | null, signal?: AbortSignal): Promise<readonly string[] | 'all'> {
   if (signal?.aborted || result.pagesAffected.length || !since || result.status === 'up_to_date') return result.pagesAffected;
-  return await updatedSince(engine, sourceId, since) ?? result.pagesAffected;
+  return updatedSince(engine, sourceId, since, result.pagesAffected);
 }
 
-async function updatedSince(engine: BrainEngine, sourceId: string, since: string): Promise<readonly string[] | 'all' | null> {
+/** The source's pages updated since then, or 'all' past a thousand; `unread` when they can't be read. */
+async function updatedSince(engine: BrainEngine, sourceId: string, since: string, unread: readonly string[] | 'all'): Promise<readonly string[] | 'all'> {
   try {
     const pages = await engine.listPages({ sourceId, updated_after: since, includeDeleted: true, listColumnsOnly: true, sort: 'slug', limit: 1000 });
     return pages.length === 1000 ? 'all' : pages.map(p => p.slug);
-  } catch { return null; }
+  } catch { return unread; }
 }
 
 /** GST-2462: the database clock when a sync starts; a managed sync lists no pages, so its notice reads the pages updated since. */
@@ -372,7 +374,11 @@ async function performManagedBranch(engine: BrainEngine, outer: SyncOpts, slice?
     const healed = skips.has('slug_heal') ? tailed : await healAfterManagedSync(engine, outer, tailed);
     return skips.has('origin_heal') ? healed : await healOriginTwinsAfterManagedSync(engine, outer, healed);
   } catch (err) {
-    if (slice && err instanceof LockUnavailableError && err.lockId === lockKey) return leaseHeldResult(sourceId, await readDrainHolder(engine, sourceId).catch(() => null), { remote });
+    if (slice && err instanceof LockUnavailableError && err.lockId === lockKey) {
+      // silent-read-ok: the busy result just names no holder when the holder can't be read
+      const holder = await readDrainHolder(engine, sourceId).catch(readErr => { rethrowCapabilityRefusal(readErr); return null; });
+      return leaseHeldResult(sourceId, holder, { remote });
+    }
     if (err instanceof LockUnavailableError && err.lockId === lockKey) throw new SyncLockBusyError(await formatLockBusyMessage(engine, lockKey), lockKey);
     throw err;
   }
@@ -384,8 +390,11 @@ async function performManagedBranch(engine: BrainEngine, outer: SyncOpts, slice?
  */
 const OWNER_SLICE_MS = 4 * 60_000;
 
-/** `maxPages` and `maxMs` bound the import, `totalMs` the whole call; `timeoutAtMs` is when the caller's `--timeout` aborts it. */
-interface OwnerSlice { maxPages: number; maxMs: number; totalMs?: number; timeoutAtMs?: number }
+/**
+ * `maxPages` and `maxMs` bound the import, `totalMs` the whole call; `timeoutAtMs` is when the caller's `--timeout` aborts it.
+ * `syncedAt` is when the source last finished a sync: a run of many slices changed what changed since then.
+ */
+interface OwnerSlice { maxPages: number; maxMs: number; totalMs?: number; timeoutAtMs?: number; syncedAt?: string | null }
 
 /**
  * One slice of a `gbrain sync` handed to the process that holds the brain (persistence/sync-administration.ts). The slice that
@@ -393,11 +402,9 @@ interface OwnerSlice { maxPages: number; maxMs: number; totalMs?: number; timeou
  */
 export async function performOwnerSlice(engine: BrainEngine, opts: SyncOpts, slice: OwnerSlice): Promise<SyncResult> {
   const sourceId = opts.sourceId ?? 'default', deadlineAtMs = Date.now() + (slice.totalMs ?? OWNER_SLICE_MS);
-  // The run may have taken many slices: what it changed is what changed since the source last finished a sync.
-  const [before] = opts.dryRun ? [] : await engine.executeRaw<{ at: string | null }>('SELECT last_sync_at::text AS at FROM sources WHERE id=$1', [sourceId]);
   const result = await performManagedBranch(engine, { ...opts, deadlineAtMs }, slice);
   if (opts.dryRun || opts.signal?.aborted || result.status === 'partial' || Date.now() >= deadlineAtMs) return result;
-  await withReadDeadline(deadlineAtMs, async () => syncIdentityDecisions(engine, sourceId, serr, before?.at ? await updatedSince(engine, sourceId, before.at) ?? [] : 'all'), opts.signal);
+  await withReadDeadline(deadlineAtMs, async () => syncIdentityDecisions(engine, sourceId, serr, slice.syncedAt ? await updatedSince(engine, sourceId, slice.syncedAt, 'all') : 'all'), opts.signal);
   return result;
 }
 
