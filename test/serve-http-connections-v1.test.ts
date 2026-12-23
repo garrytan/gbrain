@@ -1730,24 +1730,30 @@ describe('POST /admin/api/v1/connections/google:<email>/test reads each service 
   });
 });
 
-test('disconnecting a Google account names only the sources that read that account', async () => {
-  const engine = new PGLiteEngine();
-  await engine.connect({});
-  await engine.initSchema();
-  const h = await startConnectionsHarness({ engine, fetchImpl: async () => new Response('', { status: 200 }) });
-  try {
-    for (const [id, config] of Object.entries({
-      'alice-mail': { kind: 'google', g_account: 'Alice@example.com' },
-      'bob-mail': { kind: 'google', g_account: 'bob@example.com' },
-      'alice-notes': { kind: 'files' },
-    })) await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, $2::text::jsonb)`, [id, JSON.stringify(config)]);
-    const at = new Date().toISOString();
-    await h.vault.commitGrant({ expectedGeneration: null, entry: { id: 'google:alice@example.com', provider: 'google', kind: 'oauth2', client_ref: 'byo',
-      secret: { access_token: ['ya29', 'fixture-revoke'].join('.') }, meta: { account: 'alice@example.com', connected_at: at, scopes: ['openid'] } } });
-    const res = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/revoke`, { method: 'POST', headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' }, body: '{}' });
-    expect(await res.json()).toMatchObject({ retained_sources: ['alice-mail'] });
-  } finally {
-    await h.close();
-    await engine.disconnect();
-  }
-}, 30_000);
+describe('disconnecting one of several Google accounts', () => {
+  let engine: PGLiteEngine;
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+  }, 60_000);
+  afterAll(() => engine.disconnect());
+
+  test('names only the sources that read that account', async () => {
+    const h = await startConnectionsHarness({ engine, fetchImpl: async () => new Response('', { status: 200 }) });
+    try {
+      for (const [id, config] of Object.entries({
+        'alice-mail': { kind: 'google', g_account: 'Alice@example.com' },
+        'bob-mail': { kind: 'google', g_account: 'bob@example.com' },
+        'alice-notes': { kind: 'files' },
+      })) await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ($1, $1, $2::text::jsonb)`, [id, JSON.stringify(config)]);
+      const at = new Date().toISOString();
+      await h.vault.commitGrant({ expectedGeneration: null, entry: { id: 'google:alice@example.com', provider: 'google', kind: 'oauth2', client_ref: 'byo',
+        secret: { access_token: ['ya29', 'fixture-revoke'].join('.') }, meta: { account: 'alice@example.com', connected_at: at, scopes: ['openid'] } } });
+      const res = await fetch(`${h.baseUrl}/admin/api/v1/connections/google:alice@example.com/revoke`, { method: 'POST', headers: { Cookie: h.cookie, Origin: h.baseUrl, 'Content-Type': 'application/json' }, body: '{}' });
+      expect(await res.json()).toMatchObject({ retained_sources: ['alice-mail'] });
+    } finally {
+      await h.close();
+    }
+  }, 30_000);
+});

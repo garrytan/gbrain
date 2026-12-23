@@ -9,7 +9,7 @@
 import { accessSync, constants, lstatSync, readdirSync, type Stats } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { relativeEscapesRoot } from '../../core/path-confine.ts';
-import { isPathPruned, sanitizePathForDisplay, type SyncManifest } from '../../core/sync.ts';
+import { isPathPruned, matchesAnyGlob, sanitizePathForDisplay, type SyncManifest } from '../../core/sync.ts';
 import { removableVolumeUncheckableHint } from '../../core/macos-removable-volume.ts';
 import { hostMacOsVolumeProbe } from '../macos-removable-volume-host.ts';
 
@@ -100,6 +100,15 @@ export function isSubtreeExcludedDir(dir: string, excluded: (path: string) => bo
     excluded(`${norm}/${a2}/${a2}/${a2}`) &&
     excluded(`${norm}/${`${a2}/`.repeat(16)}${a2}`)
   );
+}
+
+/** True when the walk would have left an unreadable path out anyway: a pruned folder, or one `exclude` covers. */
+export function isIgnoredUnreadablePath(entry: UncheckablePath, opts: { exclude?: string[]; includeHidden?: string[] }): boolean {
+  if (entry.isDir === true && isPrunedUnreadableDir(entry.path, opts.includeHidden)) return true;
+  if (!opts.exclude?.length) return false;
+  return entry.isDir === true
+    ? isSubtreeExcludedDir(entry.path, path => matchesAnyGlob(path, opts.exclude!))
+    : matchesAnyGlob(entry.path, opts.exclude);
 }
 
 /** Match `relPath` against any directory whose listing failed during the walk (e.g. chmod 111). */

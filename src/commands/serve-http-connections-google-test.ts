@@ -12,11 +12,11 @@ import { GoogleApiClient, GoogleApiDisabledError, GoogleForbiddenError, type Api
 
 export type TestedGoogleService = 'gmail' | 'calendar' | 'drive' | 'contacts';
 
-const READS: Record<TestedGoogleService, { title: string; scope: string; hint: ApiHint; url: () => string }> = {
-  gmail: { title: 'Gmail', scope: 'gmail.readonly', hint: 'gmail', url: () => `${gmailBaseUrl()}/users/me/profile?fields=historyId` },
-  calendar: { title: 'Calendar', scope: 'calendar.readonly', hint: 'calendar-json', url: () => `${calendarBaseUrl()}/calendars/primary?fields=id` },
-  drive: { title: 'Drive', scope: 'drive.readonly', hint: 'drive', url: () => `${driveBaseUrl()}/files?pageSize=1&fields=files(id)` },
-  contacts: { title: 'Contacts', scope: 'contacts.readonly', hint: 'people', url: () => `${peopleBaseUrl()}/people/me/connections?pageSize=1&personFields=metadata&fields=totalItems` },
+const READS: Record<TestedGoogleService, { title: string; scope: string; api: ApiHint; url: () => string }> = {
+  gmail: { title: 'Gmail', scope: 'gmail.readonly', api: 'gmail', url: () => `${gmailBaseUrl()}/users/me/profile?fields=historyId` },
+  calendar: { title: 'Calendar', scope: 'calendar.readonly', api: 'calendar-json', url: () => `${calendarBaseUrl()}/calendars/primary?fields=id` },
+  drive: { title: 'Drive', scope: 'drive.readonly', api: 'drive', url: () => `${driveBaseUrl()}/files?pageSize=1&fields=files(id)` },
+  contacts: { title: 'Contacts', scope: 'contacts.readonly', api: 'people', url: () => `${peopleBaseUrl()}/people/me/connections?pageSize=1&personFields=metadata&fields=totalItems` },
 };
 const TIMEOUT_MS = 10_000;
 const MAX_ANSWER_BYTES = 64 * 1024;
@@ -57,7 +57,7 @@ export async function testGoogleServices(
     let status: number | undefined;
     const client = new GoogleApiClient(shared, async (url, init) => { const res = await opts.fetchImpl(url, init); status = res.status; return res; }, () => {}, opts.clientId);
     try {
-      await client.fetchJSON(READS[service].url(), READS[service].hint, { signal: AbortSignal.timeout(TIMEOUT_MS), retries: 1, rateLimitRetries: 0, transientRetries: 0, maxResponseBytes: MAX_ANSWER_BYTES });
+      await client.fetchJSON(READS[service].url(), READS[service].api, { signal: AbortSignal.timeout(TIMEOUT_MS), retries: 1, rateLimitRetries: 0, transientRetries: 0, maxResponseBytes: MAX_ANSWER_BYTES });
       return null;
     } catch (error) {
       // The login itself could not be renewed: every read would say the same, in fewer words.
