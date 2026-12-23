@@ -261,10 +261,11 @@ jobs:
   # gbrain#10600 together put two of the 28 shards over (570.4 s and 570.2 s);
   # 32 shards bring the largest to 499.6 s (87.7%). On 2026-11-30 (GST-4399) the
   # longest arms job ran 594 s of a 14.5-minute Test run (46450912014), the
-  # last lane of the critical path; 40 shards bring the largest to ~360 s. The job runs both arms of
-  # every listed file: the unit shards skip *.slow.test.ts, so this lane is the
-  # only GitHub lane that runs the PGLite side of the listed slow
-  # testBackends() suites.
+  # last lane of the critical path; 40 shards bring the largest to ~360 s. The PGLite
+  # side of a listed file already runs in the unit shards (scripts/test-shard.sh
+  # includes *.slow.test.ts) or the serial lane, so --skip-repeated-pglite leaves
+  # it out here for every file where no test can compare the two engines
+  # (scripts/postgres-side-files.ts); the other files run both sides.
   # Event parity (docs/TESTING.md#event-parity): full profile only; restores
   # rolling pg-arms shard weights once and freezes them into a workflow artifact
   # so all 40 matrix shards share the exact same partition.
@@ -372,7 +373,7 @@ jobs:
           GBRAIN_TEST_RECEIPT_LANE: pg-arms-bun-${{ matrix.bun }}
           GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
           GBRAIN_ARM_TIMINGS_OUT: ${{ runner.temp }}/timings/pg-arms-${{ matrix.shard }}.json
-        run: bun scripts/postgres-unit-arms.ts run ${{ matrix.shard }} 40
+        run: bun scripts/postgres-unit-arms.ts run ${{ matrix.shard }} 40 --skip-repeated-pglite
       - name: Upload pg-arms timings
         if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4

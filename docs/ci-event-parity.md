@@ -52,13 +52,13 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `apple-helper.yml` | Pull requests and master pushes that touch `apple/**` or the workflow; not a required check | Named exception: the Swift helper is inert files to every other workflow | Every push to master that touches those paths |
 | `rust-addon-required.yml` | Every pull request to master and every push to master, with no path filter; not run by the merge queue or a schedule ([below](#rust-addon-required)) | Parity: pull requests and pushes to master run the same files | — |
 | `rust-engine.yml` | Path-scoped to `rust/**`, `rust/Cargo.{toml,lock}`, `rust/**/Cargo.{toml,lock}` (excluding unrelated trees such as `rust-next/**`), Rust wiring/shadow paths, and `package.json`; `scope` skips all downstream jobs on pull requests and master pushes when `package.json` changed only its top-level `version` (`scripts/ci-manifest-diff.sh`) and no other changed or renamed path matches `on.<event>.paths`; `rust-engine-tree` uploads `tree.json` for the `rust-engine.yml/addon` pregate profile strictly on `workflow_dispatch` and `push` after all eight upstream jobs succeed with full scope | Named exception | Every non-skipped push to master, `workflow_dispatch`, and the daily Rust engine schedule |
-| `rust-master-preserved-base.yml` | Every pull_request_target to master, with no path filter; selects matching Rust branches, explicit Rust paths and engine wiring. Addon selection covers `src/commands/rust-*` or direct literal imports of `src/core/rust-engine/addon-loader.ts` in candidate or current-master blobs, resolving each side's committed tsconfig paths and normalizing `.ts`, `.js`, extensionless and `/index` forms. Comments between `import`/`from` and the literal path remain a named text-selector limit. Other files, including transitive-only importers, remain a named limit unless another selector matches ([details](TESTING.md#rust-master-preservation)) | Authoritative base-owned YAML and checker; candidate objects are data only; unselected PRs report success without inspection | No push, merge-queue, schedule or dispatch trigger |
+| `fix-wave-gate.yml` | Every pull_request_target to master, with no path filter: the outside-contribution decision, the CHANGELOG.md deletion guard and the Rust master-preservation check, all in `contributor-gate` ([description edits](#description-edits)). The Rust check selects matching Rust branches, explicit Rust paths and engine wiring. Addon selection covers `src/commands/rust-*` or direct literal imports of `src/core/rust-engine/addon-loader.ts` in candidate or current-master blobs, resolving each side's committed tsconfig paths and normalizing `.ts`, `.js`, extensionless and `/index` forms. Comments between `import`/`from` and the literal path remain a named text-selector limit. Other files, including transitive-only importers, remain a named limit unless another selector matches ([details](TESTING.md#rust-master-preservation)) | Authoritative base-owned YAML and checker; candidate objects are data only; unselected PRs report success without inspection | No push, merge-queue, schedule or dispatch trigger |
 | `scale-tier.yml` | Path- or label-gated 10k on pull requests | Named exception | Nightly Scale tier schedule (10k-50k) |
 | `upgrade-matrix.yml` | Pull requests run N-1 and N-50, keyless repo-less cells only, against the head; the full matrix (N-1, N-10, N-50, 30 days, stable × both engines × keys × brain shapes) is schedule and dispatch only, and those refuse any ref but master ([docs](ci-upgrade-matrix.md)) | Named exception | Nightly Upgrade matrix schedule |
 | `semgrep.yml` | PR diff scan vs full-tree scan | Named exception | Weekly Semgrep schedule |
 | `osv-scanner.yml` | Pull requests scan only on a manifest change | Named exception | Weekly OSV schedule; `dependency-audit` on every PR |
 | `nightly-watch.yml` | `workflow_run` event guard | Not a test scope: it files issues from qualifying scheduled and push-to-master runs | — |
-| `fix-wave-gate.yml`, `fix-wave-closeout.yml` | Pull-request action and merge state ([description edits](#description-edits)) | Not a test scope: merge-process automation | — |
+| `fix-wave-closeout.yml` | Merge state | Not a test scope: merge-process automation | — |
 | `vorflux-notify.yml` | Capy and maintainer comments and reviews, merge or close, and failed full runs on `rust-engine` pull requests from this repository at once; a schedule at :05 and :35 sends everything else on them as one digest | Not a test scope: notifies the Rust engine agent | — |
 | `readme-quickstart.yml` | `pull_request` path-scoped to `README.md`, `src/**`, `skills/**`, `templates/**`, `patches/**`, package/Bun/TS config, and quickstart CI scripts/workflow; `push` to `master` and `workflow_dispatch` run unconditionally | Named exception: skips non-runtime docs/test/Rust/changelog/unrelated-workflow PRs | Every push to master and `workflow_dispatch` |
 | `harness-check.yml` | `pull_request` only (no workflow-level `paths`/`paths-ignore` because `keyless` is a required check on `master`); same-repo PRs only via job-level `if` (fork heads skip cleanly instead of failing red); a missing `HARNESS_EVALS_READ_TOKEN` skips the job, and an in-job fail-open `scope` step skips the heavy Docker/harness build quickly on non-runtime PRs (docs/Rust/`rust-next`/internal/changelog/test/root-markdown) while still reporting a passing `keyless` check | Named exception: required PR check with in-job non-runtime skip ([below](#harness-check)) | None: pushes to master and schedules do not run it; the pin bump runs its steps by hand on master |
@@ -112,17 +112,11 @@ A pull request's title or description edit starts no full run and restarts no
 check. GitHub counts a required check only from its workflow's newest run: a run
 that skips the job blocks the pull request, even when an earlier run passed. So
 no workflow with a required check, `contributor-gate` included, starts on an
-edit or a label. After a pull request moves to `master` from another base
-branch, push (or close and reopen it) to start them. `contributor-gate` alone
-runs for every base branch, so its result is there before such a move.
-
-`doc-deletion-guard` and `Rust master preserved (base)`, which GitHub doesn't
-require, also listen to `edited` and run on it only when the base branch
-changed. For any other edit the job is skipped without a runner, in its own
-concurrency group so it cancels nothing, and under another name so a skipped
-job can't replace a failed check. `doc-deletion-guard` treats a label the same
-way unless it is `allow-large-doc-deletion`.
-`test/scripts/ci-text-edit-events.test.ts` evaluates the expressions.
+edit or a label (`test/scripts/ci-text-edit-events.test.ts`). After a pull
+request moves to `master` from another base branch, push (or close and reopen
+it) to start them. `contributor-gate` alone runs for every base branch, so its
+result is there before such a move. It reads the pull request's labels when it
+runs, so re-run it after adding or removing `allow-large-doc-deletion`.
 
 ## macOS runners
 
