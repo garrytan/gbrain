@@ -12,6 +12,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { openFileBeliefBrain } from './helpers/belief-ledger.ts';
+import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { durableGitRepo } from './helpers/git-publication.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { KEYS, MINE, NOTE, ownedFactsBrain, PERSON, TEXT, type OwnedFactsBrain } from './helpers/owned-facts-brain.ts';
@@ -79,6 +80,7 @@ for (const kind of testBackends()) describe(`a confirmed fact after a restore ($
       if (c.private) await engine.setConfig('facts.default_visibility', 'private');
       await b.note();
       await c.before(b);
+      assertSafeE2eDatabaseUrl(DATABASE!);
       const url = new URL(DATABASE!), clone = `gbrain_test_owned_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
       const admin = postgres(url.toString(), { max: 1, prepare: false });
       const [{ db }] = await engine.executeRaw<{ db: string }>('SELECT current_database() AS db');
