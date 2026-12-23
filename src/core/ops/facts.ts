@@ -310,10 +310,10 @@ const recall: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: { retrieval: { localVerbatim: ['facts'] } },
-  description: 'Facts by entity, since or session_id; `query` also searches pages. Remote: world facts only. Card: entity; reasoning: synthesize.',
+  description: 'Facts by entity, since or session_id; `query` adds pages. For a period: query tool + since/until. Remote: world facts only. Card: entity; reasoning: synthesize.',
   params: {
     entity: { type: 'string', description: 'Entity slug.' },
-    question: { type: 'string', description: 'Rank facts and search pages (prose).' },
+    question: { type: 'string', description: 'As query, in prose.' },
     query: { type: 'string', description: 'Search pages and rank facts.' },
     budget_tokens: { type: 'number', description: 'Token budget (facts first).' },
     budget_policy: { type: 'string', enum: ['facts_first', 'query_first'], description: 'Default facts_first.', fullSurfaceOnly: true },

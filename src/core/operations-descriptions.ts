@@ -58,7 +58,7 @@ export function buildQueryDescription(c: CallableToolPredicate = ALL_CALLABLE): 
     ? ' Personal: ' + personal.join(', ') + '; transcripts: `gbrain transcripts recent`.'
     : ' Transcripts: `gbrain transcripts recent`.';
   return (
-    'Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows (use follow_up). expand: one LLM call, needs a chat key (expansion recovers synonyms). Still top-K; return_unit: sections or chats.' +
+    'Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows (use follow_up). expand: one LLM call, needs a chat key (adds synonyms). Still top-K; return_unit: sections or chats.' +
     (c('list_pages') ? ' Lists: list_pages.' : '') +
     (c('search') ? ' Exact tokens: `search` is cheaper.' : '') +
     personalClause +
@@ -285,7 +285,7 @@ const DYNAMIC_TOOL_DESCRIPTIONS: Readonly<Record<string, (c: CallableToolPredica
     const tail: string[] = [];
     if (c('entity')) tail.push('Card: entity');
     if (c('synthesize')) tail.push(tail.length ? 'reasoning: synthesize' : 'Reasoning: synthesize');
-    return 'Facts by entity, since or session_id' + (c('query') ? '; `query` also searches pages' : '') + '. Remote: world facts only.' + (tail.length ? ' ' + tail.join('; ') + '.' : '');
+    return 'Facts by entity, since or session_id' + (c('query') ? '; `query` adds pages. For a period: query tool + since/until' : '') + '. Remote: world facts only.' + (tail.length ? ' ' + tail.join('; ') + '.' : '');
   },
   remember: c =>
     'Save {fact, provenance (required), `entity` (subject' + (c('recall') ? '; recall needs it' : '') + ')} or items[]. Branch on `status`' + (c('get_write_request') ? '; write_pending: poll get_write_request' : '') + '.',

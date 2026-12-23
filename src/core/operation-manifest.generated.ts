@@ -1712,7 +1712,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "query",
     "idempotent": true,
     "outputRedaction": "retrieval",
-    "description": "Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows (use follow_up). expand: one LLM call, needs a chat key (expansion recovers synonyms). Still top-K; return_unit: sections or chats. Lists: list_pages. Exact tokens: `search` is cheaper. Personal: get_recent_salience, find_anomalies; transcripts: `gbrain transcripts recent`. Do NOT assume 'crazy' means impressive (often difficult or emotionally charged). No embedding key: keyword-only. fields: \"full\" adds diagnostics.",
+    "description": "Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows (use follow_up). expand: one LLM call, needs a chat key (adds synonyms). Still top-K; return_unit: sections or chats. Lists: list_pages. Exact tokens: `search` is cheaper. Personal: get_recent_salience, find_anomalies; transcripts: `gbrain transcripts recent`. Do NOT assume 'crazy' means impressive (often difficult or emotionally charged). No embedding key: keyword-only. fields: \"full\" adds diagnostics.",
     "params": {
       "query": {
         "type": "string",
@@ -7881,7 +7881,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         ]
       }
     },
-    "description": "Facts by entity, since or session_id; `query` also searches pages. Remote: world facts only. Card: entity; reasoning: synthesize.",
+    "description": "Facts by entity, since or session_id; `query` adds pages. For a period: query tool + since/until. Remote: world facts only. Card: entity; reasoning: synthesize.",
     "params": {
       "entity": {
         "type": "string",
@@ -7889,7 +7889,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "question": {
         "type": "string",
-        "description": "Rank facts and search pages (prose)."
+        "description": "As query, in prose."
       },
       "query": {
         "type": "string",
