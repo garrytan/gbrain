@@ -13,6 +13,7 @@ import { CHAT_INPUT_CHARS_PER_TOKEN } from '../ai/chat-input-estimate.ts';
 import { BudgetExhausted, BudgetTracker, loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { pricingSetCommand } from '../budget/no-pricing.ts';
 import { usageCostUsd } from '../budget/reservation-cost.ts';
+import { readDurableFactsOfferStateSql } from '../engine-sql/derived-coverage.ts';
 import { listCatchUpPagesSql, type CatchUpRow } from '../engine-sql/facts-catch-up.ts';
 import type { BrainEngine } from '../engine.ts';
 import { guestSourceSkip } from '../guests/derived.ts';
@@ -68,20 +69,22 @@ export interface CatchUpReport {
 }
 
 interface Picked { row: CatchUpRow; page: Page }
-type Lane = { pipeline: 'facts_backstop' | 'conversation_facts'; alsoSkippedIn?: 'facts_backstop'; types: readonly string[] | null; takes: (page: Page) => Promise<boolean> };
+type Lane = { pipeline: 'facts_backstop' | 'conversation_facts'; types: readonly string[] | null; takes: (page: Page) => Promise<boolean> };
 
 /**
  * The two ways a page is read. Each page takes one of them, so nothing is paid
  * for twice: a conversation goes to the conversation extractor, whichever step
  * skipped it, and everything else (and a conversation without readable speaker
- * lines) to the page-write pipeline, if that would read it. A page the
- * extractor has done as it is now takes neither.
+ * lines) to the page-write pipeline, if that would read it. A page that
+ * either of them has done as it is now takes neither, also when the other one
+ * skipped it.
  */
 async function catchUpLanes(engine: BrainEngine, sourceId: string): Promise<{ notes: Lane; conversations: Lane }> {
   const policy = await resolveConversationNoisePolicy(engine);
   const strict = await requireParseableConversationFlag(engine);
   const isTalk = (page: Page) => isConversationFactsEligiblePage(page, CONVERSATION_PIPELINE_TYPES, strict) && !detectExcludedCronPage(page, policy).excluded;
-  const outcomeOf = async (page: Page) => (await findFreshExtractionOutcomes(engine, sourceId, [page], { scrubberMode: policy.scrubberMode })).get(page.slug);
+  const outcomeOf = async (page: Page) => (await readDurableFactsOfferStateSql(engine, Number(page.id), isSegmentedPage(page) ? '' : computeExtractableContentHash(page.compiled_truth), page.knowledge_revision)).covered ? 'complete'
+    : (await findFreshExtractionOutcomes(engine, sourceId, [page], { scrubberMode: policy.scrubberMode })).get(page.slug);
   return {
     notes: { pipeline: 'facts_backstop', types: null, takes: async page => {
       // A body stored in segments is never too short; the other rules still apply to it.
@@ -89,7 +92,7 @@ async function catchUpLanes(engine: BrainEngine, sourceId: string): Promise<{ no
       const outcome = await outcomeOf(page);
       return outcome === 'non_extractable' || (outcome === undefined && !isTalk(page));
     } },
-    conversations: { pipeline: 'conversation_facts', alsoSkippedIn: 'facts_backstop', types: CONVERSATION_PIPELINE_TYPES, takes: async page => isTalk(page) && await outcomeOf(page) === undefined },
+    conversations: { pipeline: 'conversation_facts', types: CONVERSATION_PIPELINE_TYPES, takes: async page => isTalk(page) && await outcomeOf(page) === undefined },
   };
 }
 
@@ -98,7 +101,7 @@ async function pick(engine: BrainEngine, opts: CatchUpOptions, lane: Lane, limit
   const picked: Picked[] = [];
   const excluded: string[] = [];
   for (let afterId = 0; ;) {
-    const rows = await listCatchUpPagesSql(engine, { sourceId: opts.sourceId, pipeline: lane.pipeline, alsoSkippedIn: lane.alsoSkippedIn, reasons: CATCH_UP_REASONS, since: opts.since ?? null, types: lane.types, afterId, limit: BATCH });
+    const rows = await listCatchUpPagesSql(engine, { sourceId: opts.sourceId, pipeline: lane.pipeline, reasons: CATCH_UP_REASONS, since: opts.since ?? null, types: lane.types, afterId, limit: BATCH });
     for (const row of rows) {
       afterId = Number(row.page_id);
       const page = await engine.getPage(row.slug, { sourceId: opts.sourceId });

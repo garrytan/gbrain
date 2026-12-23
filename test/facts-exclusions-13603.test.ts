@@ -23,6 +23,7 @@ import { CORPUS_EXCLUDED_SUFFIX, CORPUS_UNINGESTED_RETENTION_FACTOR, corpusBackl
 import { EXCLUDE_PATTERNS_KEY } from '../src/core/cycle/conversation-exclusions.ts';
 import { readDerivedCoverageRowSql } from '../src/core/engine-sql/derived-coverage.ts';
 import { runFactsCatchUp } from '../src/core/facts/catch-up.ts';
+import { recordFactsSkip } from '../src/core/facts/durable-coverage.ts';
 import { pageSendCheck, sessionGate } from '../src/core/facts/exclusions.ts';
 import { isSegmentedPage } from '../src/core/page-body/page-shape.ts';
 import { runFactsBackstop } from '../src/core/facts/backstop.ts';
@@ -581,6 +582,27 @@ for (const backend of testBackends()) {
         await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["therapy"]');
         expect(await catchUp(['medical', 'off'])).toMatchObject({ pages: 0, conversations: 2, done: 2 });
         expect(await catchUp(['dated'], { since })).toMatchObject({ pages: 0, conversations: 1, done: 1 });
+        // Read by the page write, then excluded, skipped by the extractor and allowed again: nothing is missing.
+        await put(w, 'personal/read', 'note', speakers('written'));
+        await forget(w, 'personal/read');
+        await catchUp(['written'], { since });
+        await w.engine.executeRaw("UPDATE pages SET type='conversation' WHERE slug='personal/read'");
+        expect((await record(w, 'personal/read'))?.outcome).toStartWith('covered');
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["written"]');
+        await conversations(w, { slug: 'personal/read' });
+        expect(await record(w, 'personal/read', 'conversation_facts')).toEqual({ outcome: 'skipped_policy', reason: 'excluded_conversation' });
+        await w.engine.setConfig(EXCLUDE_PATTERNS_KEY, '["therapy"]');
+        await catchUp([]);
+        await catchUp([], { since });
+        // Edited since, the same page is missing its facts.
+        const before = (await w.engine.getPage('personal/read', { sourceId: 'default' }))!;
+        await w.engine.putPage(before.slug, { ...before, content_hash: undefined, compiled_truth: speakers('rewritten') }, { sourceId: 'default' });
+        await catchUp(['rewritten']);
+        // Skipped by the extractor, and no longer a page it reads: the page write takes it.
+        await put(w, 'personal/prose', 'conversation', body('plain'), 'conversation_parseable: false\n');
+        await forget(w, 'personal/prose');
+        await recordFactsSkip(w.engine, 'default', 'personal/prose', 'excluded_conversation', 'conversation_facts');
+        expect(await catchUp(['plain'])).toMatchObject({ pages: 1, conversations: 0, done: 1 });
         // A meeting the conversation extractor has read is not read again as a page.
         await put(w, 'meetings/read', 'meeting', speakers('read'));
         await forget(w, 'meetings/read');
