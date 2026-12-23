@@ -32,10 +32,12 @@ import { readBrainRef } from '../brain-ref.ts';
 import type { BrainEngine } from '../engine.ts';
 import { resolveGbrainHome } from '../gbrain-home.ts';
 import { gitChildEnv } from '../git-env.ts';
+import { scanMarkers } from '../managed-block.ts';
 import { execFileSync } from '../spawn.ts';
 
 export const COMPILED_BLOCK_BEGIN = '<!-- gbrain:compiled-context:begin -->';
 export const COMPILED_BLOCK_END = '<!-- gbrain:compiled-context:end -->';
+export const COMPILED_BLOCK = { begin: COMPILED_BLOCK_BEGIN, end: COMPILED_BLOCK_END, label: 'compiled-context', rerun: 'gbrain compile-context' };
 
 const SPLICE_COMPILE_TARGETS = new Set(['codex', 'codex-global']);
 const COMPILED_FILE_MAX_BYTES = 4 * 1024 * 1024;
@@ -296,21 +298,11 @@ export function updateCompiledCoreRecord(
 /** Extract the interior of a managed splice block; distinguishes cleanly missing vs damaged markers. */
 export function extractManagedBlock(content: string): { ok: true; block: string } | { ok: false; missing: boolean; reason: string } {
   const lines = content.split('\n');
-  const begins: number[] = [];
-  const ends: number[] = [];
-  lines.forEach((line, i) => {
-    const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
-    if (clean === COMPILED_BLOCK_BEGIN) begins.push(i);
-    if (clean === COMPILED_BLOCK_END) ends.push(i);
-  });
-  if (begins.length === 0 && ends.length === 0) {
-    return { ok: false, missing: true, reason: 'managed compiled-context block is missing' };
-  }
-  if (begins.length !== 1 || ends.length !== 1 || begins[0]! > ends[0]!) {
-    return { ok: false, missing: false, reason: `managed compiled-context markers are damaged (${begins.length} begin / ${ends.length} end)` };
-  }
+  let block;
+  try { block = scanMarkers(COMPILED_BLOCK, lines); } catch (e) { return { ok: false, missing: false, reason: (e as Error).message }; }
+  if (block === 'absent') return { ok: false, missing: true, reason: 'managed compiled-context block is missing' };
   const interior = lines
-    .slice(begins[0]! + 1, ends[0]!)
+    .slice(block.begin + 1, block.end)
     .map(l => (l.endsWith('\r') ? l.slice(0, -1) : l))
     .join('\n');
   return { ok: true, block: interior.endsWith('\n') ? interior : `${interior}\n` };

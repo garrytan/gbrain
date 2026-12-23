@@ -1366,7 +1366,7 @@ export function uninstallDaemon() {
   // Each path is idempotent (missing files = skip silently).
 
   let removed = 0;
-  let incomplete = false;
+  let incomplete = false, wrapperInUse = false;
 
   // macOS launchd
   const labels: Array<{ label: string; legacy: boolean }> = [];
@@ -1420,7 +1420,7 @@ export function uninstallDaemon() {
     const bootstrap = stripBootstrapLines(path);
     removed += bootstrap.removed;
     if (bootstrap.failed) {
-      incomplete = true;
+      incomplete = wrapperInUse = true;
       console.error(`  Kept ${path}: a bootstrap script still runs it. Fix that script, then run this again.`);
       continue;
     }
@@ -1439,6 +1439,9 @@ export function uninstallDaemon() {
     const existing = readUserCrontab();
     const lines = existing.split('\n');
     const filtered = lines.filter(l => !cronLineBelongsToBrain(l, job));
+    if (filtered.some(l => !scriptWrapperPath(l) && crontabIndicatesAutopilotInstall(l))) {
+      console.log('Left a crontab line that mentions gbrain autopilot beside other text. If it starts autopilot, remove it with crontab -e.');
+    }
     if (filtered.length !== lines.length) {
       replaceCrontab(job.homeDir, existing, filtered.join('\n'));
       console.log('Removed crontab entry for gbrain autopilot');
@@ -1450,8 +1453,8 @@ export function uninstallDaemon() {
     console.error('  If crontab -l shows a gbrain autopilot line, remove it with crontab -e.');
   }
 
-  // Wrapper script — shared by all targets
-  if (existsSync(wrapperPath)) {
+  // Wrapper script — shared by all targets; a kept start script still runs it
+  if (!wrapperInUse && existsSync(wrapperPath)) {
     try {
       unlinkSync(wrapperPath);
     } catch { /* best-effort */ }

@@ -21,11 +21,13 @@
 
 import { randomBytes } from 'node:crypto';
 import {
-  chmodSync,
-  chownSync,
+  closeSync,
   existsSync,
+  fchmodSync,
+  fchownSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readlinkSync,
   realpathSync,
   renameSync,
@@ -95,9 +97,13 @@ export function atomicWriteTextFile(
   // turned into a directory, …) must not leak the tmp file next to the
   // user's config — unlink it best-effort and rethrow the original error.
   try {
-    writeFileSync(tmp, text, { encoding: 'utf8', ...(mode !== undefined ? { mode } : {}) });
-    if (owner && owner.uid !== 0) chownSync(tmp, owner.uid, owner.gid);
-    if (mode !== undefined) chmodSync(tmp, mode);
+    // Everything goes through the one handle that created the file, never through its name again.
+    const fd = openSync(tmp, 'wx', mode ?? 0o666);
+    try {
+      writeFileSync(fd, text, { encoding: 'utf8' });
+      if (owner && owner.uid !== 0) fchownSync(fd, owner.uid, owner.gid);
+      if (mode !== undefined) fchmodSync(fd, mode);
+    } finally { closeSync(fd); }
     opts?.beforeReplace?.();
     renameSync(tmp, target);
   } catch (e) {

@@ -57,13 +57,25 @@ export function scriptWrapperPath(text: string): string | null {
 }
 
 /**
+ * A crontab line whose one command starts autopilot: the wrapper or `gbrain autopilot` itself, never a line that only names it
+ * in a comment, a string or beside another command, since a line that belongs to a brain is removed whole.
+ */
+const LAUNCH = (() => {
+  const word = String.raw`(?:'[^']*'|"[^"]*"|\\.|[^\s'"\\;&|#])+`;
+  const schedule = String.raw`\s*(?:@\w+|(?:\S+\s+){4}\S+)\s+(?:\w+=(?:${word})?\s+)*`;
+  const start = String.raw`(?:${word}(?<=autopilot-run\.sh['"]?)|(?:[^\s'"\\;&|#]*/)?gbrain\s+autopilot)(?=\s|$)`;
+  return new RegExp(String.raw`^${schedule}(${start}(?:'[^']*'|"[^"]*"|\\.|>&|&>|[^'"\\;&|#])*?)(?:\s+#.*)?\s*$`);
+})();
+
+/**
  * #5195: does this crontab line belong to this brain's job? A marked line
  * (`# gbrain-autopilot:<suffix>`) belongs to the brain with that suffix. An
  * unmarked line predates per-brain names: it belongs to the brain whose
  * wrapper it names, and to the default brain when it names none.
  */
 export function cronLineBelongsToBrain(line: string, job: AutopilotJob): boolean {
-  if (!crontabIndicatesAutopilotInstall(line)) return false;
+  const command = LAUNCH.exec(line)?.[1];
+  if (command === undefined || !crontabIndicatesAutopilotInstall(command)) return false;
   const marker = /#\s*gbrain-autopilot:([A-Za-z0-9]+)\s*$/.exec(line);
   if (marker) return job.suffix !== null && marker[1] === job.suffix;
   const wrapper = scriptWrapperPath(line);
@@ -143,9 +155,10 @@ export function stripBootstrapLines(scriptPath: string): { removed: number; fail
     const { bootstrapCandidates } = detectOpenClaw();
     for (const candidate of bootstrapCandidates) {
       try {
+        // On the raw bytes, so a script gbrain cannot read exactly only counts when it holds these lines.
+        if (!readFileSync(candidate).includes(`${BOOTSTRAP_MARKER}\nbash ${scriptPath}`)) continue;
         const file = openUserFile(candidate);
         const content = file.text;
-        if (!content.includes(`${BOOTSTRAP_MARKER}\nbash ${scriptPath}`)) continue;
         const lines = content.split('\n');
         const cleaned: string[] = [];
         for (let i = 0; i < lines.length; i++) {
@@ -277,10 +290,9 @@ export function detectInstalledJob(job: AutopilotJob): { installed: InstalledJob
  */
 export function crontabIndicatesAutopilotInstall(crontab: string): boolean {
   return crontab.split('\n').some((line) => {
-    // The part `sh` runs: a `#` after a space, outside quotes, starts a comment.
-    const command = /^(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?<=\S)#|[^#])*/.exec(line)![0];
-    if (command.includes('autopilot-run.sh')) return true;
-    return command.includes('gbrain autopilot') && !command.includes('--status');
+    if (line.trimStart().startsWith('#')) return false;
+    if (line.includes('autopilot-run.sh')) return true;
+    return line.includes('gbrain autopilot') && !line.includes('--status');
   });
 }
 

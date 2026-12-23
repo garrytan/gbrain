@@ -43,6 +43,7 @@ import { redactSecretsInText } from './minions/handlers/shell-redact.ts';
 import { ensureGbrainHome, resolveGbrainHome } from './gbrain-home.ts';
 import { binaryOnPath } from './execution-env.ts';
 import { assertCrontabUnchanged, crontabLines, readUserCrontab } from './user-crontab.ts';
+import { probeBlock, spliceBlock } from './managed-block.ts';
 import { openUserFile } from './user-file.ts';
 import { loadFilingRules, type FilingRulesDoc } from './filing-audit.ts';
 import { classifyGitCheckout } from './git-checkout.ts';
@@ -107,6 +108,7 @@ const HOOK_BANNER = '# gbrain brain-durability post-commit hook (v0.42.44+)';
 const HELPER_BANNER = '# gbrain brain-commit-push helper (v0.42.44+)';
 const AGENTS_BEGIN = '<!-- BEGIN gbrain-brain-durability (managed; do not edit between markers) -->';
 const AGENTS_END = '<!-- END gbrain-brain-durability -->';
+const AGENTS_BLOCK = { begin: AGENTS_BEGIN, end: AGENTS_END, label: 'durability', rerun: 'gbrain sources harden' };
 const HELPER_REL = 'scripts/brain-commit-push.sh';
 const CRED_MANAGED_KEY = 'gbrain.durability.managedcredential';
 
@@ -514,11 +516,9 @@ function patchResolverFile(repoPath: string, dryRun: boolean, managed?: { source
   try {
     const file = openUserFile(target), current = file.text;
     let next: string;
-    const b = current.split(AGENTS_BEGIN), e = current.split(AGENTS_END);
     if (current.trim().length === 0) next = block + '\n';
-    else if (b.length === 1 && e.length === 1) next = current.replace(/\s*$/, '') + '\n\n' + block + '\n';
-    else if (b.length === 2 && e.length === 2 && b[0]!.length < e[0]!.length) next = b[0] + block + e[1];
-    else throw new Error(`the gbrain durability markers in this file are damaged (${b.length - 1} begin / ${e.length - 1} end). Keep one of each around gbrain's rules, or delete the whole block, and re-run gbrain sources harden.`);
+    else if (probeBlock(AGENTS_BLOCK, current).state === 'absent') next = current.replace(/\s*$/, '') + '\n\n' + block + '\n';
+    else next = spliceBlock(AGENTS_BLOCK, current, block.slice(AGENTS_BEGIN.length + 1, -AGENTS_END.length - 1));
     if (next === current) return { status: 'ok', detail: `${name}: durability rules already current` };
     if (dryRun) return { status: 'fixed', detail: `${name}: would write durability rules (dry-run)` };
     file.write(next);

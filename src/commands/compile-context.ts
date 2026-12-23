@@ -27,12 +27,13 @@
  * 2 error (usage, config, read failure, damaged markers).
  */
 
-import { existsSync, readFileSync } from 'fs';
-import { join, relative, resolve } from 'path';
+import { existsSync, mkdirSync, readFileSync } from 'fs';
+import { basename, dirname, join, relative, resolve } from 'path';
 import type { BrainEngine } from '../core/engine.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
-import { scanMarkers } from '../core/managed-block.ts';
+import { scanMarkers, spliceBlock } from '../core/managed-block.ts';
 import { openUserFile } from '../core/user-file.ts';
+import { gbrainPath } from '../core/config.ts';
 import { readBrainRef } from '../core/brain-ref.ts';
 import { compileView, type CompileViewMeta } from '../core/context/compile-view.ts';
 import { formatSensitivityDrop, loadSensitivityConfig, type SensitivityScanConfig } from '../core/context/sensitivity-scan.ts';
@@ -40,8 +41,7 @@ import { resolveSourceId, ALL_SOURCES } from '../core/source-resolver.ts';
 import { homedir } from 'os';
 import { listCorePages, loadCoreBlock } from '../core/core-memory.ts';
 import {
-  COMPILED_BLOCK_BEGIN,
-  COMPILED_BLOCK_END,
+  COMPILED_BLOCK,
   compiledHeaderInfo,
   ensureGitExcluded,
   extractManagedBlock,
@@ -69,7 +69,7 @@ export const COMPILE_TARGETS = ['claude-code', 'codex', 'openclaw', 'codex-globa
 export type CompileTarget = (typeof COMPILE_TARGETS)[number];
 
 /** Managed-block markers for the codex (AGENTS.md) target. Exact-line match. */
-export { COMPILED_BLOCK_BEGIN, COMPILED_BLOCK_END };
+export { COMPILED_BLOCK_BEGIN, COMPILED_BLOCK_END } from '../core/context/compiled-core.ts';
 
 /** Default whole-file token budget when the budget flag is omitted. */
 export const DEFAULT_COMPILE_BUDGET = 4000;
@@ -154,40 +154,8 @@ const SPLICE_TARGETS: ReadonlySet<CompileTarget> = new Set(['codex', 'codex-glob
 
 // ── Codex AGENTS.md splice ──────────────────────────────────────────────────
 
-const COMPILED_BLOCK = { begin: COMPILED_BLOCK_BEGIN, end: COMPILED_BLOCK_END, label: 'compiled-context', rerun: 'gbrain compile-context' };
-
-/**
- * Splice the compiled text into the managed block. No markers → append a
- * fresh block at EOF. Exactly one in-order pair → replace the interior.
- * Anything else (duplicates, an orphan, out of order) → THROW: those are
- * hand-edits we must not guess through (findBlock discipline).
- */
-export function spliceCompiledBlock(existing: string, compiled: string): string {
-  const lines = existing.length > 0 ? existing.split('\n') : [];
-  const block = scanMarkers(COMPILED_BLOCK, lines);
-  // Neutralize marker-equal lines INSIDE the compiled body (adversarial
-  // review): a page excerpt that is exactly a marker string would land as a
-  // real marker line — the first splice succeeds, and every run after that
-  // sees damaged markers (self-wedge until hand-edit). A leading space keeps
-  // the text visible but fails the exact-line match. Deterministic, so the
-  // check recompile compares like-for-like.
-  const neutralized = compiled
-    .split('\n')
-    .map((l) => {
-      const clean = l.endsWith('\r') ? l.slice(0, -1) : l;
-      return clean === COMPILED_BLOCK_BEGIN || clean === COMPILED_BLOCK_END ? ` ${l}` : l;
-    })
-    .join('\n');
-  const body = neutralized.endsWith('\n') ? neutralized.slice(0, -1) : neutralized;
-  if (block === 'absent') {
-    const head =
-      existing.length === 0 ? '' : existing.endsWith('\n') ? existing : `${existing}\n`;
-    return `${head}${COMPILED_BLOCK_BEGIN}\n${body}\n${COMPILED_BLOCK_END}\n`;
-  }
-  const out = [...lines.slice(0, block.begin + 1), ...body.split('\n'), ...lines.slice(block.end)];
-  const joined = out.join('\n');
-  return joined.endsWith('\n') ? joined : `${joined}\n`;
-}
+/** Splice the compiled text into the managed block, or append one at EOF; damaged markers throw, and markers quoted by a page excerpt can't wedge the next run. */
+export const spliceCompiledBlock = (existing: string, compiled: string): string => spliceBlock(COMPILED_BLOCK, existing, compiled);
 
 // ── Paths ───────────────────────────────────────────────────────────────────
 
@@ -621,15 +589,22 @@ export async function runCompileContext(
     // so concurrent hand-edits saved to AGENTS.md while compiling are never clobbered.
     const outFile = openUserFile(outPath), existingForWrite = outFile.text;
     if (flags.target === 'codex-global' && flags.removeCore) {
-      if (existingForWrite) outFile.write(removeCompiledBlock(existingForWrite));
-      updateCompiledCoreRecord(outPath, null);
+      const kept = removeCompiledBlock(existingForWrite);
+      if (kept !== existingForWrite) outFile.write(kept);
+      // Without a block here the record may be another target's, whose hash says whether the user edited that file.
+      if (kept !== existingForWrite || priorRecord?.target === 'codex-global') updateCompiledCoreRecord(outPath, null);
       process.stdout.write(flags.json ? `${JSON.stringify(envelope({}))}\n` : `compile-context: removed core memory from ${outPath}\n`);
       return EXIT_OK;
     }
     refuseUserText(outPath, flags.target, existingForWrite, priorRecord);
     const fileText =
       SPLICE_TARGETS.has(flags.target) ? spliceCompiledBlock(existingForWrite, text) : text;
-    outFile.write(fileText);
+    // Without a recorded hash (another computer, an older gbrain, a damaged ledger) an edit can't be seen, so the old text is kept.
+    const unseen = !SPLICE_TARGETS.has(flags.target) && existingForWrite.trim() && existingForWrite !== fileText && !priorRecord?.block_sha256;
+    const backup = unseen ? gbrainPath('replaced-files', `${new Date().toISOString().replace(/[:.]/g, '-')}-${basename(outPath)}`) : undefined;
+    if (backup) mkdirSync(dirname(backup), { recursive: true, mode: 0o700 });
+    outFile.write(fileText, backup);
+    if (backup) process.stderr.write(`compile-context: no record of what gbrain last wrote to ${outPath}, so its old text was kept in ${backup}\n`);
     const emittedBlock = SPLICE_TARGETS.has(flags.target)
       ? (() => {
         const managed = extractManagedBlock(fileText);

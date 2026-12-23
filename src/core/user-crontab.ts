@@ -11,15 +11,16 @@ const UNCHANGED = 'so the crontab was left unchanged';
 
 /** The table a finished `crontab -l` printed, as text that writes back unchanged. */
 export function crontabText(run: { status: number | null; stdout: Uint8Array | string; stderr: string }): string {
-  const said = run.stderr.trim(), listed = run.stdout.length > 0;
-  if (run.status === 0 && (listed || !said)) {
+  const said = run.stderr.trim();
+  // An error beside a listing means the listing may be cut short.
+  if (run.status === 0 && !said) {
     const text = typeof run.stdout === 'string' ? run.stdout : Buffer.from(run.stdout).toString('utf8');
     if (typeof run.stdout === 'string' ? text.includes('\uFFFD') : !isUtf8(run.stdout)) {
       throw Object.assign(new Error(`your crontab is not UTF-8 text (often a comment saved as Latin-1), ${UNCHANGED}: rewriting it would lose the letters gbrain cannot read. Save it as UTF-8 with crontab -e, then run this again`), { code: 'crontab_not_utf8' });
     }
     return text;
   }
-  if (!listed && (run.status === 0 || run.status === 1) && NO_CRONTAB.test(said)) return '';
+  if (run.stdout.length === 0 && (run.status === 0 || run.status === 1) && NO_CRONTAB.test(said)) return '';
   throw Object.assign(new Error(`crontab -l failed (${said || `exit ${run.status}`}), ${UNCHANGED}`), { code: 'crontab_unreadable' });
 }
 

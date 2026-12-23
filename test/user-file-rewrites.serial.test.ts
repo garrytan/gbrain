@@ -10,7 +10,7 @@ import * as fs from 'node:fs';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { BOOTSTRAP_MARKER, stripBootstrapLines } from '../src/commands/autopilot/jobs.ts';
-import { COMPILED_BLOCK_BEGIN, COMPILED_BLOCK_END, runCompileContext } from '../src/commands/compile-context.ts';
+import { COMPILED_BLOCK_BEGIN, COMPILED_BLOCK_END, runCompileContext, spliceCompiledBlock } from '../src/commands/compile-context.ts';
 import { installSchedule, scheduleNames, uninstallSchedule, type ScheduleEnv } from '../src/commands/maintain-schedule.ts';
 import { installDurabilityCron, patchManagedDurabilityBlock, removeDurabilityCron } from '../src/core/brain-repo-durability.ts';
 import { defaultCommandRunner } from '../src/core/tailscale.ts';
@@ -72,6 +72,7 @@ const UNREADABLE: Array<[string, (h: CronHost) => Buffer, string]> = [
     ['cannot be listed because another file is missing', "echo 'crontab: cannot open /etc/cron.allow: No such file or directory' >&2; exit 1"],
     ['breaks off in a comment about "no crontab for"', "echo '# no crontab for old-user'; echo 'crontab: spool read error' >&2; exit 1"],
     ['lists nothing but an error, with exit code 0', "echo 'crontab: input/output error' >&2; exit 0"],
+    ['lists its first line and an error, with exit code 0', "echo '# café backup'; echo 'crontab: read error: Input/output error' >&2; exit 0"],
   ] as const).map(([state, fails]): [string, (h: CronHost) => Buffer, string] => [state, (h) => { put(h.table, JOB); put(h.fail, `${fails}\n`); return Buffer.from(JOB); }, 'crontab -l failed']),
 ];
 
@@ -131,13 +132,14 @@ describe('gbrain autopilot --install --target linux-cron', () => {
   }, 150_000);
 
   test('uninstall leaves a job that only mentions gbrain autopilot in its comment', async () => {
-    const text = `0 3 * * * /opt/backup  # before gbrain autopilot starts\n0 4 * * * /opt/check 'a # b' # see autopilot-run.sh\n`;
+    const text = ['0 3 * * * /opt/backup  # before gbrain autopilot starts', "0 4 * * * /opt/check 'a # b' # see autopilot-run.sh", '0 5 * * * /opt/backup;# gbrain autopilot runs later',
+      '0 6 * * * /usr/bin/grep -q "gbrain autopilot" /var/log/agent.log || /opt/alert # legacy --status monitor', '0 7 * * * gbrain autopilot --repo /srv/x; /opt/backup', ''].join('\n');
     put(h.table, text);
     const r = await autopilot('--uninstall');
     same(h.table, text);
     expect(r.exitCode, r.stderr).toBe(0);
     expect(r.stdout).toContain('No autopilot install found');
-    put(h.table, `${text}*/5 * * * * echo "a # b"; gbrain autopilot --repo /srv/x # mine\n`);
+    put(h.table, `${text}*/5 * * * * LOG="a # b" gbrain autopilot --repo /srv/x >> "$LOG" 2>&1 # mine\n`);
     expect((await autopilot('--uninstall')).exitCode).toBe(0);
     same(h.table, text);
   }, 150_000);
@@ -247,6 +249,9 @@ describe('an OpenClaw bootstrap script', () => {
     expect(r.removed).toEqual({ removed: 0, failed: 1 });
     expect(r.out).toContain('is not UTF-8 text');
   });
+  test('one in Latin-1 without gbrain\'s lines does not hold up an uninstall', async () => {
+    expect((await strip(latin1('echo café\n'))).removed).toEqual({ removed: 0, failed: 0 });
+  });
   test('gbrain\'s two lines go, everything else stays, and the backup holds the bytes from before', async () => {
     const text = `echo café${OURS}echo after\n`, r = await strip(text);
     same(r.path, 'echo café\necho after\n');
@@ -275,6 +280,7 @@ describe('an OpenClaw bootstrap script', () => {
     const kept = await cli('autopilot', '--uninstall');
     same(path, latin1(injected));
     expect(existsSync(script)).toBe(true);
+    expect(existsSync(join(h.home, '.gbrain', 'autopilot-run.sh'))).toBe(true);
     expect(kept.exitCode).toBe(1);
     expect(kept.stderr).toContain('a bootstrap script still runs it');
     put(path, injected);
@@ -314,7 +320,8 @@ describe('the skill resolver and AGENTS.md', () => {
   });
 
   for (const [damage, text] of [['no end marker', `${RULES}${BEGIN}\nold\n`], ['no begin marker', `${RULES}old\n${END}\n`], ['two blocks with a note between them', `${BEGIN}\nold\n${END}\n${RULES}${BEGIN}\nold\n${END}\n`],
-    ['a stray begin marker above the block', `${BEGIN}\n${RULES}${BEGIN}\nold\n${END}\n`], ['a space after the first end marker', `${BEGIN}\nold\n${END} \n${RULES}${END}\n`]] as const) {
+    ['a stray begin marker above the block', `${BEGIN}\n${RULES}${BEGIN}\nold\n${END}\n`], ['a space after the first end marker', `${BEGIN}\nold\n${END} \n${RULES}${END}\n`], ['one space before the first end marker', `\uFEFF${BEGIN}\nold\n ${END}\n${RULES}${END}\n`],
+    ['a word after the first end marker', `${BEGIN}\nold\n${END} mine\n${RULES}${END}\n`]] as const) {
     test(`gbrain sources harden refuses AGENTS.md with ${damage}`, () => {
       const { w, path } = workspace(text);
       const r = patchManagedDurabilityBlock(w, 'default', false);
@@ -324,6 +331,12 @@ describe('the skill resolver and AGENTS.md', () => {
     });
   }
 
+  test('gbrain sources harden keeps a sentence that names both markers, and adds its block below', () => {
+    const text = `Never touch \`${BEGIN}\` or\nmy notes or \`${END}\` here.\n`, { w, path } = workspace(text);
+    for (let i = 0; i < 2; i++) expect(patchManagedDurabilityBlock(w, 'default', false).status).toBe(i ? 'ok' : 'fixed');
+    expect(readFileSync(path, 'utf8')).toStartWith(`${text}\n${BEGIN}\n`);
+  });
+
   test('a file someone saved after gbrain read it is not overwritten', () => {
     const { path } = workspace(RULES), file = openUserFile(path);
     writeFileSync(path, `${RULES}One more rule\n`);
@@ -332,11 +345,11 @@ describe('the skill resolver and AGENTS.md', () => {
   });
 
   test('a file someone saves while gbrain is still staging its version is not overwritten', () => {
-    const { w, path } = workspace(RULES), real = fs.writeFileSync, mine = `${RULES}One more rule\n`;
-    spies.push(spyOn(fs, 'writeFileSync').mockImplementation(((target: fs.PathOrFileDescriptor, ...rest: [string]) => {
-      real(target, ...rest);
-      if (String(target).startsWith(`${path}.tmp-`)) real(path, mine);
-    }) as typeof fs.writeFileSync));
+    const { w, path } = workspace(RULES), real = fs.openSync, mine = `${RULES}One more rule\n`;
+    spies.push(spyOn(fs, 'openSync').mockImplementation(((target: string, ...rest: ['wx', number]) => {
+      if (target.startsWith(`${path}.tmp-`)) writeFileSync(path, mine);
+      return real(target, ...rest);
+    }) as typeof fs.openSync));
     const r = patchManagedDurabilityBlock(w, 'default', false);
     while (spies.length) spies.pop()!.mockRestore();
     same(path, mine);
@@ -353,14 +366,24 @@ describe('the skill resolver and AGENTS.md', () => {
     expect(fs.statSync(path).mode & 0o777).toBe(0o444);
   });
 
-  test('a file rewritten by root stays the user\'s', () => {
-    const { path } = workspace(RULES), { uid, gid } = fs.statSync(path), chown = spyOn(fs, 'chownSync').mockImplementation(() => {});
-    spies.push(chown, spyOn(process, 'getuid' as never).mockImplementation((() => 0) as never), spyOn(fs, 'statSync').mockImplementation((() => ({ uid: uid || 1000, gid, mode: 0o600 })) as never));
+  test('a file rewritten by root stays the user\'s, and only the staged file itself is changed', () => {
+    const { w, path } = workspace(RULES), { uid, gid } = fs.statSync(path), other = join(w, 'other'), real = fs.openSync;
+    put(other, 'other\n');
+    chmodSync(other, 0o600);
+    const chown = spyOn(fs, 'fchownSync').mockImplementation(() => {});
+    spies.push(chown, spyOn(process, 'getuid' as never).mockImplementation((() => 0) as never), spyOn(fs, 'statSync').mockImplementation((() => ({ uid: uid || 1000, gid, mode: 0o644 })) as never),
+      spyOn(fs, 'openSync').mockImplementation(((target: string, ...rest: ['wx', number]) => {
+        const fd = real(target, ...rest);
+        fs.renameSync(target, `${target}.moved`);
+        fs.symlinkSync(other, target);
+        return fd;
+      }) as typeof fs.openSync));
     openUserFile(path).write('gbrain\n');
     const calls = [...chown.mock.calls];
     while (spies.length) spies.pop()!.mockRestore();
-    expect(calls.map(([target, ...ids]) => [String(target).startsWith(`${path}.tmp-`), ...ids])).toEqual([[true, uid || 1000, gid]]);
-    same(path, 'gbrain\n');
+    expect(calls).toEqual([[expect.any(Number), uid || 1000, gid]]);
+    expect(fs.statSync(other).mode & 0o777).toBe(0o600);
+    same(other, 'other\n');
   });
 
   test('gbrain skillpack migrate-fence keeps the rows after a broken "Installed by gbrain" reminder', () => {
@@ -429,9 +452,32 @@ describe('gbrain compile-context', () => {
     same(join(cwd, '.hermes.md'), NOTES);
   }, 60_000);
 
-  test('codex refuses AGENTS.md whose first end marker has a space after it', async () => {
+  test('text gbrain has no record of is kept in its own folder before the file is replaced', async () => {
+    const cwd = tempDir('gbrain-user-compile-'), path = join(cwd, 'CLAUDE.md'), whole = ['--target', 'claude-code', '--out', 'CLAUDE.md'];
+    expect((await compile(cwd, ...whole)).code).toBe(0);
+    const edited = readFileSync(path, 'utf8') + NOTES;
+    put(path, edited);
+    // Nothing to remove here, so the record stays and the edit is still seen.
+    expect((await compile(cwd, '--target', 'codex-global', '--remove-core', '--out', 'CLAUDE.md')).code).toBe(0);
+    expect((await compile(cwd, ...whole)).code).toBe(2);
+    same(path, edited);
+    writeFileSync(join(cwd, '.gbrain', 'compiled-core.json'), 'damaged');
+    const r = await compile(cwd, ...whole), kept = join(cwd, '.gbrain', 'replaced-files');
+    expect(r.code).toBe(0);
+    expect(r.text).toContain(kept);
+    expect(readdirSync(kept)).toHaveLength(1);
+    same(join(kept, readdirSync(kept)[0]!), edited);
+  }, 60_000);
+
+  test('markers inside a compiled page do not wedge the next run, however they are written', () => {
+    const page = `a\n${COMPILED_BLOCK_END} \n ${COMPILED_BLOCK_BEGIN}\nsee \`${COMPILED_BLOCK_END}\`\nz`, first = spliceCompiledBlock(NOTES, page);
+    expect(spliceCompiledBlock(first, page)).toBe(first);
+    expect(spliceCompiledBlock(first, 'new')).toBe(`${NOTES}${COMPILED_BLOCK_BEGIN}\nnew\n${COMPILED_BLOCK_END}\n`);
+  });
+
+  for (const [damage, first] of [['a space after it', `${COMPILED_BLOCK_END} `], ['a space before it', ` ${COMPILED_BLOCK_END}`]] as const) test(`codex refuses AGENTS.md whose first end marker has ${damage}`, async () => {
     const cwd = tempDir('gbrain-user-compile-'), path = join(cwd, 'codex', 'AGENTS.md');
-    const text = `${COMPILED_BLOCK_BEGIN}\nold\n${COMPILED_BLOCK_END} \n${NOTES}${COMPILED_BLOCK_END}\n`;
+    const text = `\uFEFF${COMPILED_BLOCK_BEGIN}\nold\n${first}\n${NOTES}${COMPILED_BLOCK_END}\n`;
     put(path, text);
     for (const args of [[], ['--remove-core']]) {
       const r = await compile(cwd, '--target', 'codex-global', ...args);
