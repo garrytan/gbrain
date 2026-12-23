@@ -317,16 +317,13 @@ for (const backend of testBackends()) {
       writeFileSync(s.file('facts'), note(['house'], FACTS).replace('title: Garden', REMINDER));
       writeFileSync(s.file('tag'), note(['house', 'temporary']));
       await workingTree();
-      writeFileSync(s.file('tag'), `\n${note([]).replace('title: Garden', `${REMINDER}\ntags: house  # the old one`)}`);
+      writeFileSync(s.file('tag'), note(['house']).replace('title: Garden', REMINDER));
       await workingTree();
-      const file = s.read('facts');
-      expect(await addEntry(s, 'facts')).toBe('source_changed');
-      expect(s.read('facts')).toBe(file);
-      const [before, after] = [s.read('tag'), (await addEntry(s, 'tag'), s.read('tag'))];
-      expect(before).toContain(REMINDER);
-      for (const comment of [REMINDER, '# the old one']) expect(after).toContain(comment);
-      expect(after).toContain('Another call');
-      expect(await s.tags('tag')).toEqual(['house']);
+      for (const slug of ['facts', 'tag']) {
+        const file = s.read(slug);
+        expect(await addEntry(s, slug), slug).toBe('source_changed');
+        expect(s.read(slug), slug).toBe(file);
+      }
     }), 120_000);
 
     describe('a comment in the frontmatter of a note', () => {
@@ -335,50 +332,44 @@ for (const backend of testBackends()) {
         'beside a value and on its own line': note(['house']).replace('title: Garden', `# Mine, do not sort\n${REMINDER}`),
         'after blank lines at the top': `\n\n${note(['house']).replace('title: Garden', REMINDER)}`,
         'after a byte order mark and a blank line': `\uFEFF\n${note(['house']).replace('title: Garden', REMINDER)}`,
+        'after a blank line, a byte order mark and an odd space': `\n\uFEFF\n\u00A0\n${note(['house']).replace('title: Garden', REMINDER)}`,
+        'in a block over 1 MiB': note(['house']).replace('title: Garden', `${REMINDER}\n# ${'p'.repeat(1024 * 1024)}`),
         'in a block opened with ---yaml': note(['house']).replace('---', '---yaml').replace('title: Garden', REMINDER),
         'beside a tag written as one word': note([]).replace('title: Garden', 'title: Garden\ntags: house  # Call the contractor before Friday'),
         'beside tags in an order of their own': note([]).replace('title: Garden', 'title: Garden\ntags:\n- zebra  # Call the contractor before Friday\n- house'),
       };
-      for (const [where, text] of Object.entries(COMMENTS)) test(`${where} survives a write, committed or not`, () => env(async () => {
-        const s = await source({ committed: text, uncommitted: text.replace(/  # Call.*|# Mine.*\n/g, '') });
-        writeFileSync(s.file('uncommitted'), text);
-        for (const slug of ['committed', 'uncommitted']) {
-          expect(await append(s, slug), slug).toBe('written');
-          expect(s.read(slug), slug).toContain(text.replace(/^[^]*?---(yaml)?\n/, '').split('\n---\n')[0]!);
-          expect(s.read(slug), slug).toContain('Ask the builder.');
-        }
+      const NEVER = /has a comment in its frontmatter that was never committed/;
+      const refused = async (s: Source, slug: string) => {
+        const file = s.read(slug), answer = await s.call('append_page', { slug, text: 'Ask the builder.', request_id: randomUUID() });
+        expect({ code: answer.code, kept: s.read(slug) === file }, slug).toEqual({ code: 'source_changed', kept: true });
+        expect(answer.message, slug).toMatch(NEVER);
+      };
+      for (const [where, text] of Object.entries(COMMENTS)) test(`${where} refuses a write until it is committed`, () => env(async () => {
+        const s = await source({ garden: text.replace(/  # Call.*|# (?:Mine|ppp).*\n/g, '') });
+        writeFileSync(s.file('garden'), text);
+        await refused(s, 'garden');
+        s.git('commit', '-qam', 'my comment'); await s.sync();
+        expect(await append(s, 'garden')).toBe('written');
+        expect(s.read('garden')).toContain('Ask the builder.');
       }), 120_000);
 
-      test('in a value the write changes is dropped only when Git holds it', () => env(async () => {
-        const tags = (rest = '') => note(['house']).replace('  - house', `  - house  # the old one${rest}`), s = await source({ committed: tags(), uncommitted: note(['house']), quoted: note(['house']).replace('Garden', "'Garden #1'") });
-        writeFileSync(s.file('uncommitted'), tags());
-        writeFileSync(s.file('quoted'), note(['house']).replace('title: Garden', 'title: "Garden #1"'));
-        expect(s.written(await s.call('add_tag', { slug: 'quoted', tag: 'garden' }))).toBe('written');
-        expect(s.written(await s.call('add_tag', { slug: 'committed', tag: 'garden' }))).toBe('written');
-        expect(s.read('committed')).toContain('  - garden');
-        const refused = await s.call('add_tag', { slug: 'uncommitted', tag: 'garden' });
-        expect({ code: refused.code, file: s.read('uncommitted') }).toEqual({ code: 'source_changed', file: tags() });
-        expect(refused.message).toContain('Git does not hold that comment');
-        expect(await append(s, 'uncommitted')).toBe('written');
-        expect(s.read('uncommitted')).toContain('# the old one');
-        s.git('add', '-A'); s.git('commit', '-qm', 'my comment'); await s.sync();
-        expect(s.written(await s.call('add_tag', { slug: 'uncommitted', tag: 'garden' }))).toBe('written');
-        expect(await s.tags('uncommitted')).toEqual(['garden', 'house']);
+      test('counts each time it stands there, and a # inside a value is none', () => env(async () => {
+        const twice = note(['house']).replace('title: Garden', 'title: Garden  # todo'), text = "title: 'Garden #1'\nplan: |\n  # Fence\n\n  # Gate";
+        const s = await source({ twice, value: note(['house']).replace('title: Garden', text) });
+        writeFileSync(s.file('twice'), twice.replace('  - house', '  - house  # todo'));
+        await refused(s, 'twice');
+        writeFileSync(s.file('value'), note(['house']).replace('title: Garden', text.replaceAll("'", '"')));
+        expect(await append(s, 'value')).toBe('written');
       }), 120_000);
 
-      test('is kept or the write refused on a page over 1 MiB too', () => env(async () => {
-        const text = note(['house'], 'The garden needs a new fence.\n\n'.repeat(38_000)), mine = text.replace('title: Garden', REMINDER);
-        const s = await source({ committed: mine, uncommitted: text }, { segmented: true });
-        expect((await engine.readPageSnapshot('uncommitted', { sourceId: s.id }))!.page.body_storage).toBe('segmented');
-        writeFileSync(s.file('uncommitted'), mine);
-        const refused = await s.call('add_tag', { slug: 'uncommitted', tag: 'garden' });
-        expect({ code: refused.code, kept: s.read('uncommitted') === mine }).toEqual({ code: 'source_changed', kept: true });
-        expect(refused.message).toContain('Git does not hold that comment');
-        for (const slug of ['committed', 'uncommitted']) {
-          if (slug === 'uncommitted') { s.git('commit', '-qm', 'my comment', '--', 'uncommitted.md'); await s.sync(); }
-          expect(s.written(await s.call('add_tag', { slug, tag: 'garden' })), slug).toBe('written');
-          expect(await s.tags(slug), slug).toEqual(['garden', 'house']);
-        }
+      test('refuses a write to a page over 1 MiB too', () => env(async () => {
+        const text = note(['house'], 'The garden needs a new fence.\n\n'.repeat(38_000)), s = await source({ garden: text }, { segmented: true });
+        expect((await engine.readPageSnapshot('garden', { sourceId: s.id }))!.page.body_storage).toBe('segmented');
+        writeFileSync(s.file('garden'), text.replace('title: Garden', REMINDER));
+        await refused(s, 'garden');
+        s.git('commit', '-qam', 'my comment'); await s.sync();
+        expect(s.written(await s.call('add_tag', { slug: 'garden', tag: 'garden' }))).toBe('written');
+        expect(await s.tags('garden')).toEqual(['garden', 'house']);
       }), 120_000);
 
       test("does not keep an agent's tag the user took out on the page", () => env(async () => {
@@ -387,9 +378,9 @@ for (const backend of testBackends()) {
         expect(s.read('garden')).toContain('  - agent');
         writeFileSync(s.file('garden'), s.read('garden').replace(/ +- agent\n/, '').replace('new fence', 'new gate')); await s.sync();
         expect(await s.tags('garden')).toEqual(['house']);
+        s.git('commit', '-qam', 'my edits'); await s.sync();
         expect(await s.entry('garden')).toBe('written');
-        expect(s.read('garden')).toContain(REMINDER);
-        expect(s.read('garden')).not.toContain('agent');
+        expect(s.read('garden')).not.toContain('  - agent');
       }), 120_000);
     });
 

@@ -18,7 +18,7 @@ import { applyInference } from '../frontmatter-inference.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { CANONICAL_FILE_MISSING } from './publication-failure.ts';
 import { pageCameFromBytes } from './unimported-file.ts';
-import { keepFileComments } from './file-comments.ts';
+import { assertCommentsCommitted } from './file-comments.ts';
 import { committedBlob, committedPendingImport, headBlob, isHeadPathAbsent, pendingImportRefusal, SYNC_HELD } from './pending-import.ts';
 import { sourceCanonicalGit } from './git-door.ts';
 import { assertLfsTarget, ignoredTarget, isNeverFiledDerivedPage, isPrivacyClass, renderedPageForClass, strictPageClass } from './git-declared.ts';
@@ -678,7 +678,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     if (matches && options.labelEdit && typeof content === 'string') {
       return { path, root, content: labelEditFile(row.slug, before, content, options.labelEdit, snapshot, options.activePack), expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
     }
-    if (matches && content !== null) content = await keepFileComments({ root, path, slug: row.slug, sourceId: row.source_id, activePack: options.activePack }, before, content, (text, render) => typeof labelEditFit(row.slug, Buffer.from(text), render, { set: {}, remove: [] }, snapshot, options.activePack) === 'string');
+    if (matches && content !== null) await assertCommentsCommitted({ root, path, slug: row.slug, sourceId: row.source_id }, before);
     return { path, root, content, expectedBeforeHash: beforeHash(), ...(expectedHeadPin ? { expectedHeadPin } : {}) };
   } else if (before && !snapshot && content !== null && beforeHash() !== fileContentHash(content)
     && !(options.capture && beforeHash() === options.capture.hash)) {
