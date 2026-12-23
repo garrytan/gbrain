@@ -389,7 +389,7 @@ jobs:
               numbers=$(gh api "repos/$REPO/pulls?head=$OWNER:$REF_NAME&state=open&per_page=2" --jq '.[].number') || macos=run
             fi
             for n in $numbers; do
-              labels=$(gh api "repos/$REPO/pulls/$n" --jq '.labels[].name') || labels=macos-validation
+              labels=$(gh api "repos/$REPO/pulls/$n" --jq '.labels[].name') || labels='macos-validation'
               if grep -Fxq macos-validation <<< "$labels"; then macos=run; fi
             done
           fi
