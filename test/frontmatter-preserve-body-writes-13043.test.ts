@@ -28,6 +28,7 @@ import { reconcileCanonical } from '../src/core/persistence/reconcile-merge.ts';
 import { classifyDrift } from '../src/core/persistence/reconcile-additive.ts';
 import { pushGitRoot } from '../src/core/persistence/effect-git.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { claimCoalescedGitEffects, singleFileGitEffect } from '../src/core/persistence/effect-journal.ts';
 import { CONSUMER_CAPABILITIES } from '../src/core/persistence/consumer-heartbeat.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
@@ -1908,6 +1909,15 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
     const beforeWithComment = readFileSync(notePath, 'utf8').replace('title: Stale Claim\n', 'title: Stale Claim\n# uncommitted-stale-claim-comment\n');
     writeFileSync(notePath, beforeWithComment);
 
+    // Fence out the background resident consumer while purge_fact admits so we can inject the sibling Git claim deterministically.
+    const binding = (await getWorktreeBinding(engine, 'default'))!;
+    const [wt] = await engine.executeRaw<{ owner_host_id: string }>('SELECT owner_host_id::text AS owner_host_id FROM persistence_worktrees WHERE id=$1::uuid', [binding.worktree_id]);
+    await engine.executeRaw(
+      `INSERT INTO persistence_consumers(host_id,pid,nonce,kind,mode,host_json_path,persistence_home,version,segment_reader,capabilities)
+       VALUES($1::uuid,444444,'hold-until-claim','serve','full','/tmp/host.json','/tmp/p','0.60.880.0',true,ARRAY['head_pin_1']::text[])`,
+      [wt!.owner_host_id],
+    );
+
     const [fact] = await engine.executeRaw<{ id: number }>("SELECT id FROM facts WHERE source_id='default' AND fact='Claim deadlock test fact' AND expired_at IS NULL ORDER BY id LIMIT 1");
     expect(fact).toBeDefined();
     const dry = await call(ctx, 'purge_fact', { id: Number(fact!.id), dry_run: true }) as { confirm_token: string; expected_revision: string };
@@ -1916,30 +1926,34 @@ for (const backend of testBackends()) describe(`[${backend}] #13043 preserve YAM
     const [purgeRow] = await engine.executeRaw<{ id: string }>('SELECT id::text AS id FROM persistence_requests WHERE request_id=$1', [purgeReqId]);
     expect(purgeRow).toBeDefined();
 
+    // Stop the resident consumer so only our explicit runPersistenceEffects calls drive these effects (no concurrent lock or commit race).
+    await disposePersistenceConsumer(engine);
+    await engine.executeRaw(
+      `DELETE FROM persistence_consumers WHERE host_id=$1::uuid AND nonce='hold-until-claim'`,
+      [wt!.owner_host_id],
+    );
+
     // Part 1: LIVE sibling Git claim must still refuse with writer_not_quiesced and leave disk untouched.
     const liveToken = randomUUID();
     await engine.transaction(async tx => {
       await declarePersistenceProtocol(tx);
+      const [mRow] = await tx.executeRaw<{ state: string }>(
+        `UPDATE persistence_effects SET error_code=NULL, outcome=NULL, next_attempt_at=now() - interval '1 second'
+         WHERE request_id=$1::uuid AND kind='withdrawal-mirror' RETURNING state`,
+        [purgeRow!.id],
+      );
+      expect(mRow?.state).toBe('queued');
       await tx.executeRaw(
         `UPDATE persistence_effects SET state='running', execution_token=$2::uuid, claim_owner='{"host_id":"other-live-worker"}'::jsonb, claim_expires_at=now() + interval '10 minutes'
          WHERE request_id=$1::uuid AND kind='git'`,
         [purgeRow!.id, liveToken],
       );
-      await tx.executeRaw(
-        `UPDATE persistence_effects SET next_attempt_at=now() - interval '1 second' WHERE request_id=$1::uuid AND kind='withdrawal-mirror'`,
-        [purgeRow!.id],
-      );
     });
-    let liveMirror: { state: string; error_code: string | null } | undefined;
-    for (let i = 0; i < 40; i++) {
-      await runPersistenceEffects(engine, ctx.config, { hostId: localHostId(), limit: 20 });
-      [liveMirror] = await engine.executeRaw<{ state: string; error_code: string | null }>(
-        `SELECT state, error_code FROM persistence_effects WHERE request_id=$1::uuid AND kind='withdrawal-mirror'`,
-        [purgeRow!.id],
-      );
-      if (liveMirror?.state === 'queued' && liveMirror.error_code === 'writer_not_quiesced') break;
-      await Bun.sleep(50);
-    }
+    await runPersistenceEffects(engine, ctx.config, { hostId: localHostId(), limit: 20 });
+    const [liveMirror] = await engine.executeRaw<{ state: string; error_code: string | null }>(
+      `SELECT state, error_code FROM persistence_effects WHERE request_id=$1::uuid AND kind='withdrawal-mirror'`,
+      [purgeRow!.id],
+    );
     expect(liveMirror).toEqual({ state: 'queued', error_code: 'writer_not_quiesced' });
     expect(readFileSync(notePath, 'utf8')).toBe(beforeWithComment);
 
