@@ -2569,6 +2569,23 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
           'ask-pnotes-mix',
           `The user answered: "Prose label mixed?"="${proseNotesLabel}, Keep my custom prose line".`,
         ),
+        toolUseLine('ask-pnotes-second', 'AskUserQuestion', {
+          questions: [
+            {
+              question: 'Prose second label with notes?',
+              multiSelect: true,
+              options: [{ label: 'Timeline' }, { label: 'See "x" notes: 4000 people slept in tents' }],
+            },
+          ],
+        }),
+        toolResultLine(
+          'ask-pnotes-second',
+          'The user answered: "Prose second label with notes?"="Timeline, See "x" notes: 4000 people slept in tents, Keep just the date".',
+        ),
+        toolUseLine('ask-typed-note-sub', 'AskUserQuestion', {
+          questions: [{ question: 'Approve release?', options: [{ label: 'Yes' }, { label: 'No' }] }],
+        }),
+        toolResultLine('ask-typed-note-sub', 'The user answered: "Approve release?"="Not now" notes: later.'),
         // 5. Leading-comma multi-select label and trailing non-breaking space (\u00a0) label
         toolUseLine('ask-lead-comma', 'AskUserQuestion', {
           questions: [
@@ -2636,6 +2653,8 @@ describe('PGLite end-to-end: transcripts ingest & conversation archive upgrade (
       'No, Yes',
       'Keep just the date.',
       'Keep my custom prose line',
+      'Keep just the date',
+      'Not now (notes: later.)',
       'Keep NBSP custom',
     ]);
   });

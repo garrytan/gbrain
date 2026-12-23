@@ -477,7 +477,9 @@ function filterAssistantOptionLabels(
   // leading/trailing-comma labels, Unicode whitespace matching .trim(), and mixed typed text).
   const covered = new Array<boolean>(segs.length).fill(false);
   const matchedLabels = new Set<string>();
+  let segCursor = 0;
   for (const pos of starts) {
+    while (segCursor < segs.length && segs[segCursor]!.end <= pos) segCursor++;
     for (const label of sortedLabels) {
       if (!trimmed.startsWith(label, pos)) continue;
       let end = pos + label.length;
@@ -485,8 +487,8 @@ function filterAssistantOptionLabels(
       if (end !== n && trimmed[end] !== ',') continue;
       matchedLabels.add(label);
       const spanEnd = pos + label.length;
-      for (let j = 0; j < segs.length; j++) {
-        if (segs[j]!.start < spanEnd && segs[j]!.end > pos) covered[j] = true;
+      for (let j = segCursor; j < segs.length && segs[j]!.start < spanEnd; j++) {
+        if (segs[j]!.end > pos) covered[j] = true;
       }
     }
   }
@@ -612,6 +614,21 @@ function extractStructuredAskUserQuestionPairs(
   return pairs;
 }
 
+function splitInsideAnyLabel(rest: string, splitIdx: number, labels: readonly string[]): boolean {
+  for (const raw of labels) {
+    const l = raw.trim();
+    if (!l) continue;
+    let from = 0;
+    let at = rest.indexOf(l, from);
+    while (at >= 0) {
+      if (at < splitIdx && splitIdx < at + l.length) return true;
+      from = at + 1;
+      at = rest.indexOf(l, from);
+    }
+  }
+  return false;
+}
+
 function cleanExpectedAnswerSlice(
   rawSlice: string,
   libraryOptionLabels?: readonly string[],
@@ -646,8 +663,13 @@ function cleanExpectedAnswerSlice(
       splitPositions.push(m.index);
     }
     if (splitPositions.length > 0) {
+      let rejectedSplit = false;
       for (let i = splitPositions.length - 1; i >= 0; i--) {
         const splitIdx = splitPositions[i]!;
+        if (splitInsideAnyLabel(rest, splitIdx, libraryOptionLabels)) {
+          rejectedSplit = true;
+          continue;
+        }
         const mainPart = rest.slice(0, splitIdx).trim();
         if (filterAssistantOptionLabels(mainPart, libraryOptionLabels, multiSelect).strippedLabels.length === 0) {
           continue;
@@ -662,8 +684,7 @@ function cleanExpectedAnswerSlice(
       if (fullFilter && fullFilter.strippedLabels.length > 0) {
         return { answer: fullInner! };
       }
-      // If a known label itself embeds `" notes:` and appears inside rest without a clean label boundary, fail closed to assistant.
-      if (libraryOptionLabels.some((l) => l.length > 0 && rest.includes(l))) {
+      if (rejectedSplit) {
         return null;
       }
     } else if (fullFilter && fullFilter.strippedLabels.length > 0) {
