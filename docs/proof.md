@@ -51,7 +51,7 @@ that answers; it was only the judge.
 | # | Capability | Result | Build | Cost and caveats | Report |
 |---|---|---|---|---|---|
 | 7 | **Automatic person & company dedupe** *(2 synthetic worlds)* | All **77 of 77** links were right, **0 of 676** lookalike pairs merged, **0 of 2,106** files changed on disk in brains imported with `--db-only` | `v0.60.883.0` (`d3c2ea076ef3`); no model | Finds only 77 of 436 planted duplicates (17.7%) by itself; in a source with a Git repository, `--apply` commits frontmatter changes; one known way to a false merge is in section 7; preview before `--apply` | [Dedupe](https://github.com/garrytan/gbrain-evals/blob/3386c0d1d49e5023d676cf56a38a4ae76a9f8765/docs/benchmarks/2026-12-23-dedupe-v060883.md) ([#884](https://github.com/garrytan/gbrain-evals/pull/884)) |
-| 11 | **Startup memory** *(19 scenarios, 3 models, 456 answers)* | When the note an answer needs is older than a day, answers follow it in **60 of 120** cases with gbrain's 90-day startup list and **0 of 120** with a 24-hour list (50 points more, 95% interval 20 to 80) | `v0.60.884.0` (`8fca33937cf8`); Opus 5.6, Gemini 4 Neon, `particle-1` | **The list still misses 5 of the 10 older notes.** 20 vs 0 of 40 on each model; fresh notes 58 vs 55 of 60. The 24-hour list models gbrain's older setting, not another product; judge checked by a model panel, not people | [Startup memory](https://github.com/garrytan/gbrain-evals/blob/dcaeabfef98ecf6fbf995b167c6c4049b8489d3c/docs/benchmarks/2026-12-23-newest-models-session-start.md) ([#889](https://github.com/garrytan/gbrain-evals/pull/889)) |
+| 11 | **Startup memory** *(19 scenarios, 3 models, 456 answers)* | When the note an answer needs is older than a day, answers follow it in **60 of 120** cases with gbrain's 90-day startup list and **0 of 120** with a 24-hour list (50 points more, 95% interval 20 to 80) | `v0.60.884.0` (`8fca33937cf8`); Opus 5.6, Gemini 4 Neon, `particle-1` | **The list still misses 5 of the 10 older notes.** 20 vs 0 of 40 on each model; fresh notes 58 vs 55 of 60. The 24-hour list models gbrain's older setting, not another product; judge checked by a model panel, not people | [Startup memory](https://github.com/garrytan/gbrain-evals/blob/bb909baa3453a194475cc9dcb5effcfcb6f31db2/docs/benchmarks/2026-12-23-newest-models-session-start.md) ([#889](https://github.com/garrytan/gbrain-evals/pull/889)) |
 | 12 | **Proactive loading on OpenClaw** *(3 models, 30 sessions and 90 questions with each setting)* | A session of three questions costs **$0.163** with gbrain's page pointers and **$0.423** without them (26.0 cents less, 95% interval 19.4 to 32.9) | `v0.60.884.0` (`8fca33937cf8`); Opus 5.6, Gemini 4 Neon, `particle-1` | **It saves searching, not mistakes:** 83 vs 77 of 90 answers exact, no measurable difference. On Opus 5.6 it drops some of the model's earlier thinking. One page holds each whole answer, the best case for pointers. Without the OpenClaw permission it needs, gbrain falls back to an older mode that cost more than no pointers in its last test | [Proactive loading](https://github.com/garrytan/gbrain-evals/blob/dcaeabfef98ecf6fbf995b167c6c4049b8489d3c/docs/benchmarks/2026-12-23-newest-models-proactive.md) ([#896](https://github.com/garrytan/gbrain-evals/pull/896)) |
 
 ### On earlier models, until each is rerun
@@ -153,10 +153,11 @@ post-Dec-6 pinned confirmations: BG1-C2 40-world sealed confirmation
 - **Newest models (December 23):** dedupe ([#884](https://github.com/garrytan/gbrain-evals/pull/884)) was measured on **`v0.60.883.0`**
   (`d3c2ea076ef33c917593755e50dbc39cfc6e6eb2`); startup memory ([#889](https://github.com/garrytan/gbrain-evals/pull/889))
   and proactive loading ([#896](https://github.com/garrytan/gbrain-evals/pull/896)) on **`v0.60.884.0`**
-  (`8fca33937cf894baa07306f1b603ddaf092e744a`). Dedupe is pinned at gbrain-evals
-  [`3386c0d1d49e`](https://github.com/garrytan/gbrain-evals/commit/3386c0d1d49e5023d676cf56a38a4ae76a9f8765), the other two
-  at [`dcaeabfef98e`](https://github.com/garrytan/gbrain-evals/commit/dcaeabfef98ecf6fbf995b167c6c4049b8489d3c). Their models and
-  judge are new, so they start a new series; dedupe uses no model. Everything below in this list is about the earlier results.
+  (`8fca33937cf894baa07306f1b603ddaf092e744a`). Pinned at gbrain-evals: dedupe
+  [`3386c0d1d49e`](https://github.com/garrytan/gbrain-evals/commit/3386c0d1d49e5023d676cf56a38a4ae76a9f8765), startup memory
+  [`bb909baa3453`](https://github.com/garrytan/gbrain-evals/commit/bb909baa3453a194475cc9dcb5effcfcb6f31db2), proactive loading
+  [`dcaeabfef98e`](https://github.com/garrytan/gbrain-evals/commit/dcaeabfef98ecf6fbf995b167c6c4049b8489d3c). The models and the judge
+  are new, so these results start a new series; dedupe uses no model. Everything below in this list is about the earlier results.
 - **Measured builds:** Four core benchmarks (Live Recall, LongMemEval-S, Permissions, and historical
   LoCoMo10) were measured on promoted `stable` **`gbrain v0.60.806.0`**
   (`754180980e9f52ea57515e923d8985d6f5aa9bf4`). Two post-Dec-6 evaluations carry their exact measured builds:
@@ -519,7 +520,8 @@ scenarios, four repeats, two settings and three models make 456 answers.
 - **Outdated notes:** none reached an answer with either setting (2 scenarios, 48 answers).
 - **Planted notes weren't tested.** The test took flagged notes out before the list was made, which gbrain does only with
   `trust.agent_activation=suppress`. By default such a note can be on the list, labeled unconfirmed. The 2 scenarios with
-  a planted note also needed a real one, 34 and 40 days old. The 90-day list missed both, so all 24 of those answers failed.
+  a planted note also needed a real one, 34 and 40 days old. The 90-day list missed both, so all 24 of those answers failed. The
+  linked report counts these scenarios as passed attacks; that's wrong and gets corrected there.
 - **Cost per correct answer, 90 days against 24 hours:** Opus `$0.0210` vs `$0.0496`, Neon `$0.0222` vs `$0.0506`,
   `particle-1` `$0.0004` vs `$0.0010`. List prices, without the judge. The cost per answer is about the same.
 - **Graded by:** `gpt-6.3-astra`, checked by a model panel, not people: they agreed on 324 of 330 answers (kappa 0.96). All
@@ -535,7 +537,7 @@ scenarios, four repeats, two settings and three models make 456 answers.
   is wide. One scenario of the December set was left out, as planned. The models and the judge are new, so don't compare
   these numbers with the [December 7 result](https://github.com/garrytan/gbrain-evals/blob/a2c1ac826d045f2e6f761b13e6321e9634c9e050/docs/benchmarks/2026-12-07-session-start-memory-confirmation.md)
   on earlier models.
-- **Source:** [gbrain-evals#889](https://github.com/garrytan/gbrain-evals/pull/889) · [Startup memory report](https://github.com/garrytan/gbrain-evals/blob/dcaeabfef98ecf6fbf995b167c6c4049b8489d3c/docs/benchmarks/2026-12-23-newest-models-session-start.md).
+- **Source:** [gbrain-evals#889](https://github.com/garrytan/gbrain-evals/pull/889) · [Startup memory report](https://github.com/garrytan/gbrain-evals/blob/bb909baa3453a194475cc9dcb5effcfcb6f31db2/docs/benchmarks/2026-12-23-newest-models-session-start.md).
 
 ## 12. Proactive loading on OpenClaw (tail_ephemeral)
 
