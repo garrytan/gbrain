@@ -139,4 +139,21 @@ for (const backend of testBackends()) {
       expect(await engine.getPage('reports/open', { sourceId: 'default' })).toBeNull();
     }, options);
   }, 240_000);
+
+  test(`${backend}: past the window a member saves a new page under the deleted name without a revision, and does not get the old text`, async () => {
+    await managedBrain(async brain => {
+      const { engine } = brain, ask = await member(engine, ['read', 'write']);
+      await call(brain, 'put_page', { slug: PLAN, content: note('Plan', 'canaryplan text') });
+      await call(brain, 'delete_page', { slug: PLAN });
+      const save = () => ask('put_page', { slug: PLAN, request_id: randomUUID(), content: '---\ntitle: New plan\ntype: note\n---\nA new plan.' });
+      await age(engine, PLAN, 10);
+      expect(await save()).toContain('revision_required');
+      await age(engine, PLAN, 100);
+      expect(await save()).toContain('created_or_updated');
+      const read = await ask('get_page', { slug: PLAN });
+      expect(read).toContain('A new plan.');
+      expect(read).not.toContain('canaryplan');
+      expect((await engine.executeRaw("SELECT 1 FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE p.slug = $1 AND v.compiled_truth LIKE '%canaryplan%'", [PLAN])).length).toBeGreaterThan(0);
+    }, options);
+  }, 240_000);
 }

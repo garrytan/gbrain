@@ -805,6 +805,10 @@ export async function preparePageAdmission(ctx: OperationContext,
   if (input.operation === 'append_page' && (!snapshot || snapshot.page.deleted_at)) {
     throw new OperationError('page_not_found', `Page not found: ${slug}`, 'append_page adds to an existing page; create it with put_page.');
   }
+  // Nobody but the owner's machine reads a page deleted longer ago than the window, so a new page under its name needs no
+  // revision from its writer: the write is pinned to the deletion read here.
+  if ((input.operation === 'put_page' || input.operation === 'capture') && snapshot?.page.deleted_at && intent.expected_revision === undefined && intent.force === undefined
+    && new Date(snapshot.page.deleted_at).getTime() < Date.now() - await (await import('../sync-reconcile.ts')).readPurgeRetentionHours(ctx.engine) * 3_600_000) intent.expected_revision = snapshot.revision;
   let binding = boundAtStart;
   const sandbox = ctx.viaSubagent === true && !(ctx.allowedSlugPrefixes?.length);
   const configuredWriteThrough = !/^(false|0|off|no)$/i.test(writeThroughSetting ?? 'true');

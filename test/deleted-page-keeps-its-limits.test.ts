@@ -115,3 +115,90 @@ for (const backend of testBackends()) for (const managed of [true, false]) for (
     }, { databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined, setup });
   }, 240_000);
 }
+
+/** The next page read the label write makes fails once, as a dropped connection does. */
+function failNextRead(engine: BrainEngine, slug: string): () => boolean {
+  const read = engine.readPageSnapshot;
+  let failed = false;
+  engine.readPageSnapshot = async function (this: BrainEngine, at: string, ...rest: never[]) {
+    if (!failed && at === slug && new Error().stack?.includes('stampLabels')) { failed = true; throw new Error('connection lost'); }
+    return read.call(this, at, ...rest);
+  } as typeof engine.readPageSnapshot;
+  return () => { engine.readPageSnapshot = read; return failed; };
+}
+
+for (const backend of testBackends()) for (const managed of [true, false]) {
+  const options = { databaseUrl: backend === 'postgres' ? requirePostgresTestDatabase() : undefined, setup }, on = `${backend}, managed writing ${managed ? 'on' : 'off'}`;
+  const brainWith = (run: (at: Brain & { reads: (slug: string) => Promise<boolean>; labels: (slug: string) => Promise<Record<string, unknown>>; age: (hours?: number) => Promise<void> }) => Promise<void>) => managedBrain(async brain => {
+    const { engine } = brain, bob = await member(engine);
+    await call(brain, 'put_page', { slug: BOARD, content: note('Board', 'open', 'The board met.') });
+    await run({ ...brain,
+      reads: async slug => { __resetPrivateVisibilityCacheForTests();
+        return (await dispatchToolCall(engine, 'get_page', { slug }, { remote: true, transport: 'http', auth: bob, sourceId: 'default', takesHoldersAllowList: ['world'] })).content.map(part => part.text).join(' ').includes('canary'); },
+      labels: async slug => { const { visibility, readable_by } = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page.frontmatter; return { visibility, readable_by }; },
+      age: async (hours = 100) => { await settleManagedGitEffects(engine); await age(engine, BOARD, hours); } });
+  }, options);
+  const madeFrom = async (engine: BrainEngine, made: string, from: string) => unmanagedWhile(engine, true, async () => {
+    const id = async (slug: string) => Number((await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [slug]))[0]!.id);
+    await recordDerivationInputs(engine, { table: 'pages', id: await id(made), sourceId: 'default' }, [{ table: 'pages', id: await id(from) }]);
+  });
+  const gone = async (brain: Brain, limit: 'private' | 'readers') => {
+    await call(brain, 'put_page', { slug: BOARD, content: note('Board', limit, 'The board met.') });
+    if (!managed) await unmanagedWhile(brain.engine, true, () => brain.engine.executeRaw("UPDATE sources SET local_path = NULL WHERE id = 'default'"));
+    await unmanagedWhile(brain.engine, true, () => brain.engine.softDeletePages([BOARD], { sourceId: 'default' }));
+  };
+
+  test(`${on}: a page the night could not label is labelled the next night, and a restore that could not finish is finished`, () => brainWith(async at => {
+    const { engine } = at;
+    await call(at, 'put_page', { slug: REPORT, content: '---\ntitle: One\ntype: note\nreadable_by: [bob-example, owner-example]\n---\ncanaryreport' });
+    await madeFrom(engine, REPORT, BOARD);
+    await gone(at, 'readers');
+    await at.age();
+    let failed = failNextRead(engine, REPORT);
+    await night(at, managed);
+    expect(failed()).toBe(true);
+    await night(at, managed);
+    expect(await at.reads(REPORT)).toBe(false);
+    expect(await at.labels(REPORT)).toEqual({ visibility: 'private', readable_by: [] });
+
+    failed = failNextRead(engine, REPORT);
+    await unmanagedWhile(engine, !managed, () => call(at, 'restore_page', { slug: BOARD }));
+    expect(failed()).toBe(true);
+    await night(at, managed);
+    expect((await at.labels(REPORT)).readable_by).toEqual(['bob-example', 'owner-example']);
+    expect(await at.reads(REPORT)).toBe(true);
+  }), 240_000);
+
+  test(`${on}: a page that only names the deleted one stays closed when a new page takes the name, and opens when it is restored`, () => brainWith(async at => {
+    const { engine } = at;
+    await call(at, 'put_page', { slug: REPORT, content: `---\ntitle: One\ntype: note\nderived_from: [${BOARD}]\n---\ncanaryreport` });
+    await gone(at, 'private');
+    await at.age();
+    await night(at, managed);
+    expect(await at.reads(REPORT)).toBe(false);
+    expect((await at.labels(REPORT)).visibility).toBe('private');
+    await unmanagedWhile(engine, true, () => engine.restorePage(BOARD, { sourceId: 'default' }));
+    await night(at, managed);
+    expect((await at.labels(REPORT)).visibility).toBeUndefined();
+    await unmanagedWhile(engine, true, () => engine.softDeletePages([BOARD], { sourceId: 'default' }));
+    await at.age();
+    await night(at, managed);
+    await call(at, 'put_page', { slug: BOARD, content: note('New board', 'open', 'canarynew page') });
+    expect(await at.reads(BOARD)).toBe(true);
+    await night(at, managed);
+    expect(await at.reads(REPORT)).toBe(false);
+  }), 240_000);
+
+  test(`${on}: a made page that was deleted too is closed after somebody restores it`, () => brainWith(async at => {
+    const { engine } = at;
+    await call(at, 'put_page', { slug: REPORT, content: note('One', 'open', 'canaryreport') });
+    await madeFrom(engine, REPORT, BOARD);
+    await gone(at, 'private');
+    await unmanagedWhile(engine, !managed, () => call(at, 'delete_page', { slug: REPORT }));
+    await at.age();
+    await night(at, managed);
+    await unmanagedWhile(engine, !managed, () => call(at, 'restore_page', { slug: REPORT }));
+    await night(at, managed);
+    expect(await at.reads(REPORT)).toBe(false);
+  }), 240_000);
+}

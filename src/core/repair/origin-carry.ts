@@ -12,7 +12,7 @@
  *
  * Two places run it. delete_page (deletePageCarryingPrivate): a soft delete, local or remote, labels the dependents once
  * the delete committed, as a maintenance write whose batch names the delete's request id (on a managed brain); a failure
- * there is left to the purge. An explicit purge labels them first; when that fails it soft-deletes instead and parks the
+ * there is left to the nightly run (repair/closed-deletions.ts). An explicit purge labels them first; when that fails it soft-deletes instead and parks the
  * origin, and when the origin lookup itself fails it soft-deletes and keeps any park (purge_held derived_origin_unchecked). Every expiry (carryPrivateBeforePurge, from purgeDeletedPagesCoordinated) labels the dependents of each expired
  * private origin and parks the ones it could not (persistence/derived-origin-hold.ts), so no purge removes them.
  */
@@ -39,14 +39,14 @@ export const closingEdit = (readers: boolean): LabelEdit => ({ set: { visibility
 const originSql = (alias: string) => `(${alias}.type = 'atom' OR NOT ${privacyPartSql(alias)} OR ${readerLimitedSql(alias)})`;
 
 export interface Origin { id: number; source_id: string; slug: string }
-interface Dependent { id: number; origin_id: number; source_id: string; slug: string; deleted: boolean; opens: boolean; closes_readers: boolean }
+export interface Dependent { id: number; origin_id: number; source_id: string; slug: string; deleted: boolean; opens: boolean; closes_readers: boolean }
 interface Failure { code: string | null; reason: string }
 export interface CarryBlock extends Failure { slug: string | null }
 
 const failureOf = (error: unknown): Failure => ({ code: typeof (error as { code?: unknown } | null)?.code === 'string' ? (error as { code: string }).code : null,
   reason: error instanceof Error ? error.message : String(error) });
 
-async function dependentsOf(engine: BrainEngine, origins: Origin[]): Promise<Dependent[]> {
+export async function dependentsOf(engine: BrainEngine, origins: Origin[]): Promise<Dependent[]> {
   const rows = await engine.executeRaw<{ id: number; cleared_id: number; source_id: string; slug: string; deleted: boolean; opens: boolean; closes_readers: boolean }>(
     `SELECT d.id, d.cleared_id, d.opens, d.closes_readers, p.source_id, p.slug, p.deleted_at IS NOT NULL AS deleted FROM (${dependentsSql('remove')}) d
       JOIN LATERAL (SELECT pages.source_id, pages.slug, pages.deleted_at FROM pages WHERE pages.id = d.id OFFSET 0) p ON true ORDER BY d.id`,
@@ -61,7 +61,8 @@ export async function stampLabels(engine: BrainEngine, pages: LabelPage[], batch
   const failed = new Map<number, Failure>();
   const ready: Array<{ page: LabelPage; revision: string; content: string; recorded: boolean }> = [];
   for (const page of pages) {
-    const snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id });
+    let snapshot: Awaited<ReturnType<BrainEngine['readPageSnapshot']>>;
+    try { snapshot = await engine.readPageSnapshot(page.slug, { sourceId: page.source_id }); } catch (error) { failed.set(page.id, failureOf(error)); continue; }
     if (!snapshot || Number(snapshot.page.id) !== page.id) { failed.set(page.id, { code: 'page_identity_changed', reason: `${page.slug} changed identity while it was being labelled.` }); continue; }
     if (isSegmentedPage(snapshot.page)) { failed.set(page.id, { code: 'segmented_page', reason: `${page.slug} is stored in segments, which a label write does not rewrite.` }); continue; }
     ready.push({ page, revision: snapshot.revision, recorded: snapshot.page.source_path != null,
