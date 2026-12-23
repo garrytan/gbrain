@@ -1042,6 +1042,9 @@ describe('T-RC-2..5: live PGLite SQL adapter, deletion proof, unauthorized zero-
     expect(queuedReceipt.write_request_id).toBeNull();
     expect(queuedReceipt.effects.git.state).toBe('pending');
     expect(queuedReceipt.verdict).toBe('fail_closed');
+    expect(queuedReceipt.paths.map((entry) => [entry.status, entry.reason_code])).toEqual([['held', 'write_not_published']]);
+    // Until that write is published or withdrawn it holds the page, so it goes before the next case.
+    await engine.executeRaw(`DELETE FROM persistence_requests WHERE id = $1::uuid`, [queuedRowId]);
 
     // 4. Committed request with queued/failed facts-backstop effect MUST block pass and plan facts_backstop replay
     const factsReqId = randomUUID();
