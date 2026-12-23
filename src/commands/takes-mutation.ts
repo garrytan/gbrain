@@ -11,6 +11,7 @@ import { parseMutationPrecondition } from '../core/persistence/preconditions.ts'
 import { isWriteReceipt } from '../core/persistence/types.ts';
 import { currentCliWriteWait } from '../core/persistence/write-wait.ts';
 import { maybeDelegateLocalOperation } from '../core/persistence/local-client.ts';
+import { captureOpNotice, withCommandNotices } from '../cli/op-notices.ts';
 import { resolveSourceId } from '../core/source-resolver.ts';
 import { callRemoteTool, unpackToolResult } from '../core/mcp-client.ts';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
@@ -26,7 +27,7 @@ const REQUIRED_USAGE: Record<TakesMutation, string> = {
   remove: '--row N',
 };
 
-export function parseTakesMutation(args: string[]): { operation: `takes_${TakesMutation}`; params: Record<string, unknown>; sourceId?: string; json: boolean } {
+export function parseTakesMutation(args: string[]): { operation: `takes_${TakesMutation}`; params: Record<string, unknown>; sourceId?: string; json: boolean; newRequestId: boolean } {
   const [sub, slug, ...rest] = args;
   if (!isTakesMutation(sub) || !slug || slug.startsWith('-')) throw invalid('Usage: gbrain takes add|update|supersede|resolve|remove <slug> [options].',
     isTakesMutation(sub) ? `Name the page slug right after takes ${sub}: gbrain takes ${sub} people/alice-example ${REQUIRED_USAGE[sub]}.`
@@ -95,8 +96,9 @@ export function parseTakesMutation(args: string[]): { operation: `takes_${TakesM
     delete params.source;
   }
   Object.assign(params, parseMutationPrecondition(params));
+  const newRequestId = params.request_id === undefined;
   params.request_id ??= randomUUID();
-  return { operation: `takes_${sub}`, params, sourceId, json };
+  return { operation: `takes_${sub}`, params, sourceId, json, newRequestId };
 }
 
 export async function runTakesMutation(engine: BrainEngine | (() => Promise<BrainEngine>), args: string[], configOverride?: GBrainConfig): Promise<void> {
@@ -107,6 +109,7 @@ export async function runTakesMutation(engine: BrainEngine | (() => Promise<Brai
     requestId = params.request_id as string;
     const config = configOverride ?? loadConfig(), cli = getCliOptions();
     let result: Record<string, unknown>;
+    let notices: string | undefined;
     if (isThinClient(config)) {
       if (operation === 'takes_remove') throw invalid('takes remove runs only on the brain host.',
         'Run gbrain takes remove on the brain host; a remote connection cannot remove takes.');
@@ -119,7 +122,7 @@ export async function runTakesMutation(engine: BrainEngine | (() => Promise<Brai
       result = unpackToolResult(await callRemoteTool(config!, operation, params, { timeoutMs: cli.timeoutMs ?? 30_000, writeWaitMs: currentCliWriteWait().waitMs }));
     } else {
       const delegated = await maybeDelegateLocalOperation(operation, params, config, {
-        brain: cli.brain, source: parsed.sourceId ?? null, timeoutMs: cli.timeoutMs ?? undefined,
+        brain: cli.brain, source: parsed.sourceId ?? null, timeoutMs: cli.timeoutMs ?? undefined, newRequestId: parsed.newRequestId,
       });
       if (delegated.handled) result = delegated.result as Record<string, unknown>;
       else {
@@ -127,10 +130,13 @@ export async function runTakesMutation(engine: BrainEngine | (() => Promise<Brai
         const { operations } = await import('../core/operations.ts');
         const op = operations.find(candidate => candidate.name === operation)!;
         result = await op.handler({ engine: connected, config: config ?? { engine: 'pglite' }, remote: false,
-          sourceId: await resolveSourceId(connected, parsed.sourceId ?? null), dryRun: false, writeWaitMs: currentCliWriteWait().waitMs,
+          sourceId: await resolveSourceId(connected, parsed.sourceId ?? null), dryRun: false, writeWaitMs: currentCliWriteWait().waitMs, emitNotice: captureOpNotice,
           logger: { info: message => console.error(message), warn: message => console.error(message), error: message => console.error(message) },
         }, params) as Record<string, unknown>;
       }
+      const shown = withCommandNotices(operation, result, parsed.json, delegated.handled ? delegated.meta : undefined);
+      result = shown.result as Record<string, unknown>;
+      notices = shown.stderr;
     }
     if (isWriteReceipt(result.write_request) && result.write_request.state !== 'committed') {
       const pending = new OperationError('write_pending', 'The take mutation has not committed.', `Retry the same arguments with --request-id ${requestId}.`);
@@ -146,6 +152,7 @@ export async function runTakesMutation(engine: BrainEngine | (() => Promise<Brai
       else if (operation === 'takes_remove') console.log(`Removed take #${row} from ${params.slug}.`);
       else console.log(`Resolved take #${row} on ${params.slug}: quality=${params.quality}.`);
     }
+    if (notices) process.stderr.write(notices);
   } catch (error) {
     if (!await reportPersistenceCliError(error, args.includes('--json'))) {
       console.error(error instanceof Error ? error.message : String(error)); setCliExitVerdict(1);
@@ -177,7 +184,7 @@ export async function runTakesRebuild(engine: BrainEngine | (() => Promise<Brain
       'Run gbrain takes rebuild on the brain host; a remote connection cannot rebuild the takes index.');
     const params: Record<string, unknown> = { slug, request_id: randomUUID() };
     const delegated = await maybeDelegateLocalOperation('takes_rebuild', params, config, {
-      brain: cli.brain, source: sourceId ?? null, timeoutMs: cli.timeoutMs ?? undefined,
+      brain: cli.brain, source: sourceId ?? null, timeoutMs: cli.timeoutMs ?? undefined, newRequestId: true,
     });
     let result: { source_id: string; pagesScanned: number; takesUpserted: number; warnings: string[] };
     if (delegated.handled) result = delegated.result as typeof result;
@@ -186,16 +193,19 @@ export async function runTakesRebuild(engine: BrainEngine | (() => Promise<Brain
       const { operations } = await import('../core/operations.ts');
       const op = operations.find(candidate => candidate.name === 'takes_rebuild')!;
       result = await op.handler({ engine: connected, config: config ?? { engine: 'pglite' }, remote: false,
-        sourceId: await resolveSourceId(connected, sourceId ?? null), dryRun: false,
+        sourceId: await resolveSourceId(connected, sourceId ?? null), dryRun: false, emitNotice: captureOpNotice,
         logger: { info: message => console.error(message), warn: message => console.error(message), error: message => console.error(message) },
       }, params) as typeof result;
     }
+    const shown = withCommandNotices('takes_rebuild', result, json, delegated.handled ? delegated.meta : undefined);
+    result = shown.result as typeof result;
     if (json) await writeStdoutFinal(`${JSON.stringify(result, null, 2)}\n`);
     else if (result.pagesScanned === 0) console.error(`No page ${slug} in source ${result.source_id}.`);
     else {
       for (const warning of result.warnings) console.error(`[takes rebuild] ${warning}`);
       console.log(`Rebuilt ${result.takesUpserted} take row(s) on ${slug} from its takes fence.`);
     }
+    if (shown.stderr) process.stderr.write(shown.stderr);
     if (result.pagesScanned === 0 || result.warnings.length) setCliExitVerdict(1);
   } catch (error) {
     if (!await reportPersistenceCliError(error, json)) {
