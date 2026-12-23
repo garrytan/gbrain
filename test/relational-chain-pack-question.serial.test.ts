@@ -120,6 +120,21 @@ beforeAll(async () => {
     }
     await engine.addLink('projects/widget-tool', 'artifacts/widget-artifact', 'the tool validates the artifact', 'validates', 'markdown');
     await engine.addLink('labs/river-lab', 'projects/widget-tool', 'the lab commissioned the tool', 'commissioned', 'markdown');
+    for (const [slug, type, title] of [
+      ['people/alice-example', 'person', 'Alice E. Example'],
+      ['people/alice-example-2', 'person', 'Alice Example'],
+      ['people/first-founder-example', 'person', 'First Founder Example'],
+      ['people/second-founder-example', 'person', 'Second Founder Example'],
+      ['companies/alice-first-example', 'company', 'Alice First Example'],
+      ['companies/alice-second-example', 'company', 'Alice Second Example'],
+    ] as const) {
+      await engine.putPage(slug, { type: type as never, title, compiled_truth: `${title} body`, timeline: '' });
+      await installFixtureChunks(engine, slug, [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: `${title} body` }]);
+    }
+    await engine.addLink('people/alice-example', 'companies/alice-first-example', 'alice backed the first company', 'invested_in', 'manual');
+    await engine.addLink('people/alice-example-2', 'companies/alice-second-example', 'the other alice backed the second company', 'invested_in', 'manual');
+    await engine.addLink('people/first-founder-example', 'companies/alice-first-example', 'founded the first company', 'founded', 'manual');
+    await engine.addLink('people/second-founder-example', 'companies/alice-second-example', 'founded the second company', 'founded', 'manual');
     await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('projects', 'projects') ON CONFLICT (id) DO NOTHING`);
     await engine.setConfig('schema_pack.source.projects', 'chain-source-fixture');
     for (const [slug, type] of [['companies/source-acme-example', 'company'], ['projects/source-widget-tool', 'project'], ['deals/source-widget-deal', 'deal']] as const) {
@@ -196,6 +211,15 @@ describe('schema-pack custom chain signatures', () => {
       planner: true,
     });
     expect(rows.find(r => r.relational?.role === 'answer')?.slug).toBe('deals/widget-deal');
+  }));
+
+  test('an exact basename seed beats another page carrying the queried title', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
+    const rows = await buildRelationalArm(engine, 'Who founded the companies Alice Example invested in?', {
+      planner: true,
+    });
+    const answers = rows.filter(r => r.relational?.role === 'answer').map(r => r.slug);
+    expect(answers).toContain('people/first-founder-example');
+    expect(answers).not.toContain('people/second-founder-example');
   }));
 
   test('date-bounded custom chains orient reverse frontmatter rows', () => withEnv({ GBRAIN_HOME: home, HOME: home }, async () => {
