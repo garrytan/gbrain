@@ -49,7 +49,7 @@ import {
 import { shellQuote } from '../shell-quote.ts';
 import { decodeResponseText } from './decode-text.ts';
 import { assignPinnedSlug, renderedItemText, renderPublishedWorkPage } from './render.ts';
-import { captionsDue, captionStatusOf, keptArticle, readSavedWorkPage, renderedTextHash, textOwner, withSupplied } from './saved-text.ts';
+import { captionsDue, captionStatusOf, keptArticle, readSavedWorkPage, renderedTextHash, textOwner, unknownTextHash, withSupplied } from './saved-text.ts';
 import { feedAuthorMismatch, rateLimitWaitMs } from './errors.ts';
 import {
   PUBLISHED_WORKS_KIND,
@@ -436,16 +436,21 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
   const saved = await readSavedWorkPage(ctx.engine, ctx.sourceId, pinned.slug);
   const newTranscript = opts.transcriptText ?? item.transcript_text ?? null;
   const render = (transcriptText: string | null, savedArticle: string | null = null) => {
-    const page = renderPublishedWorkPage({ item, slug: pinned.slug, origin, ownerRole, links, transcriptText, savedArticle, aliasOf,
+    const page = renderPublishedWorkPage({ item, slug: pinned.slug, origin, ownerRole, links, transcriptText, savedArticle, aliasOf, savedLinks: saved?.links,
       savedTimeline: ctx.managed ? null : saved?.snapshot.page.timeline }); // the managed writer carries it by itself
     return { ...page, hash: renderedTextHash(page.markdown, pinned.relPath, saved?.ownerAttached === true) };
   };
   // What the item brings by itself, before anything of the saved page is carried into it.
   const offered = render(newTranscript).hash;
   const textFrom = !saved || saved.hash === offered ? 'gbrain' : await textOwner(ctx.engine, saved, existingRecord);
-  const savedArticle = keptArticle(saved, item, renderedItemText(item), existingRecord, Boolean(opts.feedId));
+  // Somebody who asks for gbrain's version gets it whole: the saved article may hold their words.
+  const replacing = textFrom !== 'gbrain' && Boolean(opts.replaceEdited || existingRecord?.replace_edited);
+  const savedArticle = replacing ? null : keptArticle(saved, item, renderedItemText(item), existingRecord, Boolean(opts.feedId));
   // A publish with no replacement captions (a refresh whose provider fetch failed, a snapshot re-add) keeps the ones already indexed.
-  const rendered = render(newTranscript ?? saved?.transcript ?? null, savedArticle);
+  const savedCaptions = newTranscript === null ? saved?.transcript ?? null : null;
+  const rendered = render(newTranscript ?? savedCaptions, savedArticle);
+  // Words carried over from a text that is not known to be gbrain's do not become gbrain's.
+  const ownWords = textFrom === 'gbrain' || (savedArticle === null && savedCaptions === null);
 
   const memberships = new Set(existingRecord?.memberships ?? []);
   if (opts.feedId) memberships.add(opts.feedId);
@@ -476,21 +481,22 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
     ...(opts.snapshotOnly !== undefined ? { snapshot_only: opts.snapshotOnly } : existingRecord?.snapshot_only ? { snapshot_only: true } : {}),
     ...(existingRecord?.adopted_from ? { adopted_from: existingRecord.adopted_from } : {}),
     ...(aliasOf ? { alias_of: aliasOf } : {}),
-    text_hash: rendered.hash,
-    ...(textChanged ? { prev_text_hash: saved.hash } : {}),
+    text_hash: ownWords ? rendered.hash : unknownTextHash(rendered.hash),
+    // Only a text of gbrain's own: one replaced on request is still somebody's when they bring it back from the history.
+    ...(textChanged && textFrom === 'gbrain' ? { prev_text_hash: saved.hash } : {}),
     offered: [...seen.filter((hash) => hash !== offered), offered].slice(-4),
     ...(savedArticle === null && item.body_text ? { article_from: opts.feedId ? 'feed' as const : 'page' as const } : existingRecord?.article_from ? { article_from: existingRecord.article_from } : {}),
     ...(supplied ? { supplied } : {}),
     ...(captions && effectiveTranscriptStatus === 'unavailable' ? { captions } : {}),
   };
 
-  if (textFrom === 'somebody' && !opts.replaceEdited && !existingRecord?.replace_edited) {
+  if (textFrom === 'somebody' && !replacing) {
     // The page stays as its editor left it; the record keeps what it says about that text.
     const kept = existingRecord ?? { ...nextRecord, text_hash: undefined, prev_text_hash: undefined,
       transcript_status: captionStatusOf(saved!.snapshot.page.frontmatter?.transcript_status) ?? 'unavailable' };
     state.works[item.work_key] = { ...kept, memberships: nextRecord.memberships, offered: nextRecord.offered, ...(supplied ? { supplied } : {}), ...(captions ? { captions } : {}) };
     // A sync names the page once for each new version; a command about this work always answers for it.
-    const nothingNew = !textChanged || offered === kept.text_hash || (Boolean(opts.feedId) && seen.includes(offered));
+    const nothingNew = !textChanged || kept.text_hash?.endsWith(offered) || (Boolean(opts.feedId) && seen.includes(offered));
     return nothingNew ? 'unchanged' : 'kept_edited';
   }
 
@@ -507,7 +513,7 @@ export async function stageOrPublishWorkItem(opts: PublishSingleWorkOpts): Promi
   });
 
   if (textFrom === 'unknown' && textChanged && outcome === 'modified') {
-    process.stderr.write(`[published-works] ${ctx.sourceId}: ${pinned.slug} got a newer version. An earlier gbrain saved it, so gbrain cannot tell whether somebody had edited its text. The text it had is in the page's history: gbrain history ${shellQuote(pinned.slug)} --source-id ${shellQuote(ctx.sourceId)} --include-body\n`);
+    process.stderr.write(`[published-works] ${ctx.sourceId}: ${pinned.slug} got a newer version. Nothing shows whether somebody had edited its text. The text it had is in the page's history: gbrain history ${shellQuote(pinned.slug)} --source-id ${shellQuote(ctx.sourceId)} --include-body\n`);
   }
   // A page that changed is not link-reconciled until the run reconciles it; the record says so in every checkpoint.
   if (outcome !== 'unchanged') nextRecord.stage = 'imported';

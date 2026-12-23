@@ -8,7 +8,8 @@
 
 ### Fixed
 - A sync, `works add`, `works import` or `works refresh` no longer replaces words somebody wrote on a saved page. On a brain without the managed writer, the page's timeline is kept too (#13360).
-- On pages an earlier gbrain saved, gbrain cannot always tell whether somebody edited the text. It updates such a page once, keeps the earlier text in the page's history and names the page in the output (#13360).
+- On pages an earlier gbrain saved, gbrain cannot always tell whether somebody edited the text. It then takes the newer version, keeps the earlier text in the page's history and names the page in the output (#13360).
+- Text brought back with `gbrain revert` after `--replace-edited` stays (#13360).
 - A feed entry with no text or only an excerpt no longer erases the saved article (#13360).
 - Guests, topics and tags named in an import file are no longer dropped by the next sync (#13360).
 - A video saved before its captions existed, or whose caption request failed, gets its transcript from a later sync (#13360).

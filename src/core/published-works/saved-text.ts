@@ -1,12 +1,13 @@
 /**
  * #13360: what a saved work's page already holds, before a sync, an add, a refresh or an import writes it again.
  *
- * - Text somebody edited stays. An edit is other words in the page: frontmatter, spacing, fact and take rows and an
+ * - Text somebody edited stays. An edit is other words in the page: frontmatter, spacing, fact, take and link rows and an
  *   attached transcript are not, because a rewrite carries them over (frontmatter is gbrain's here).
  * - An article keeps its text when the new item brings none, or only the first part of it.
  */
 import type { BrainEngine } from '../engine.ts';
 import { stripFenceSections } from '../cycle/concept-publication.ts';
+import { locateLinksFence, stripLinksSection } from '../links-fence.ts';
 import { parseMarkdown } from '../markdown.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { CONNECTOR_AUTHOR_PREFIX, verifiedContentAuthor, writtenTextHash } from '../persistence/content-author-schema.ts';
@@ -16,11 +17,12 @@ import { PUBLISHED_WORKS_KIND, type NormalizedWorkItem, type TranscriptStatus, t
 
 /** `WorkRecord.text_hash` of a page gbrain wrote back with somebody's edit in it (a transcript attached, a role confirmed). */
 const EDITED_TEXT = 'edited';
-/** The same for a page of an earlier gbrain that nothing shows to be edited or not. */
-const UNKNOWN_TEXT = 'unknown';
+/** The same for text that nothing shows to be edited or not. The hash behind it tells an edit made since. */
+const UNKNOWN_TEXT = 'unknown:';
+export const unknownTextHash = (hash: string): string => UNKNOWN_TEXT + hash;
 
 /** A body without the parts every rewrite carries over by itself. */
-const ownText = (body: string): string => stripFenceSections(stripOwnerTranscriptBlock(body));
+const ownText = (body: string): string => stripLinksSection(stripFenceSections(stripOwnerTranscriptBlock(body)));
 
 export const workTextHash = (body: string): string => writtenTextHash(ownText(body));
 
@@ -38,6 +40,8 @@ export interface SavedWorkPage {
   article: string | null;
   /** The provider's captions, null when the page has none. */
   transcript: string | null;
+  /** The table `gbrain link` keeps on the page, null when the page has none. */
+  links: string | null;
 }
 
 export async function readSavedWorkPage(engine: BrainEngine, sourceId: string, slug: string): Promise<SavedWorkPage | null> {
@@ -47,12 +51,14 @@ export async function readSavedWorkPage(engine: BrainEngine, sourceId: string, s
   const own = ownText(body);
   const hasCaptions = snapshot.page.frontmatter?.transcript_status === 'available';
   const split = splitArticle(own, hasCaptions);
+  const links = locateLinksFence(body);
   return {
     snapshot,
     hash: writtenTextHash(own),
     ownerAttached: hasOwnerTranscriptFence(body),
     article: split?.article ?? null,
     transcript: hasCaptions ? (split ? split.transcript : extractProviderTranscript(body)) : null,
+    links: links && body.slice(links.start, links.end),
   };
 }
 
@@ -80,7 +86,7 @@ const RUN_MS = 10 * 60_000;
  * words, and otherwise nobody can tell.
  */
 export async function textOwner(engine: BrainEngine, saved: SavedWorkPage, record: WorkRecord | undefined): Promise<TextOwner> {
-  if (record?.text_hash === UNKNOWN_TEXT) return 'unknown';
+  if (record?.text_hash?.startsWith(UNKNOWN_TEXT)) return record.text_hash === unknownTextHash(saved.hash) ? 'unknown' : 'somebody';
   if (record?.text_hash) return saved.hash === record.text_hash || saved.hash === record.prev_text_hash ? 'gbrain' : 'somebody';
   const { page, revision } = saved.snapshot;
   if (await verifiedContentAuthor(engine, page.id, revision) === `${CONNECTOR_AUTHOR_PREFIX}${PUBLISHED_WORKS_KIND}`) return 'gbrain';
@@ -95,7 +101,7 @@ export function recordRewrittenText(rec: WorkRecord, before: SavedWorkPage | nul
   if (owner === 'gbrain') {
     rec.text_hash = workTextHash(body);
     rec.prev_text_hash = before!.hash;
-  } else rec.text_hash ??= owner === 'unknown' ? UNKNOWN_TEXT : EDITED_TEXT;
+  } else rec.text_hash = owner === 'unknown' ? unknownTextHash(workTextHash(body)) : rec.text_hash ?? EDITED_TEXT;
 }
 
 const TAIL_RE = /\s*(?:\\?\[\s*(?:…|\.\.\.)\s*\\?\]|…|\.\.\.|\(more\)|(?:continue reading|read more|read the rest)\b[^.]{0,200}\W*|the post\b.{0,300}\bappeared first on\b.{0,200})\s*$/i;

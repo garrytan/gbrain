@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { dump as dumpYaml } from 'js-yaml';
 import { connectorRender } from '../connectors/connector-text.ts';
+import { replaceOrInsertLinksFence } from '../links-fence.ts';
 import { slugifySegment } from '../sync.ts';
 import { sanitizeExternalText, sanitizeInlineTitle } from './feed-parse.ts';
 import type { LinkedWorkEdges } from './linker.ts';
@@ -61,6 +62,8 @@ export interface RenderPublishedWorkInput {
   savedArticle?: string | null;
   /** The timeline the page already holds: dated notes are never the item's. */
   savedTimeline?: string | null;
+  /** The links table the page already holds. */
+  savedLinks?: string | null;
   ownerTranscriptBlock?: string | null;
   aliasOf?: string | null;
 }
@@ -132,7 +135,8 @@ export function renderPublishedWorkPage(input: RenderPublishedWorkInput): Render
     sections.push(`## Transcript\n\n${transcriptText}`);
   }
 
-  const rawMarkdown = `---\n${frontmatterYaml}\n---\n\n${sections.join('\n\n')}\n${input.savedTimeline?.trim() ? `\n<!-- timeline -->\n\n${input.savedTimeline.trim()}\n` : ''}`;
+  const ownText = sections.join('\n\n');
+  const rawMarkdown = `---\n${frontmatterYaml}\n---\n\n${(input.savedLinks ? replaceOrInsertLinksFence(ownText, input.savedLinks) : ownText).trimEnd()}\n${input.savedTimeline?.trim() ? `\n<!-- timeline -->\n\n${input.savedTimeline.trim()}\n` : ''}`;
   const markdown = connectorRender(rawMarkdown, {
     work_key: item.work_key,
     slug,

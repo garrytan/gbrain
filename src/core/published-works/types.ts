@@ -87,7 +87,7 @@ export interface WorkRecord {
   confirmed_role?: PublishedWorkRole | null;
   snapshot_only?: boolean;
   adopted_from?: { source_id: string; slug: string } | null;
-  /** #13360: fingerprint of the text gbrain last left on the page; other words there are somebody's edit. */
+  /** #13360: fingerprint of the text gbrain last left on the page; other words there are somebody's edit. `unknown:` in front: text nobody can place. */
   text_hash?: string;
   /** The fingerprint before the last change, for a write that was accepted and then did not land. */
   prev_text_hash?: string;

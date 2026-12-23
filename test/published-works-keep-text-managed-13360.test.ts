@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
+import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { loadActivePublishedWorksSource } from '../src/core/published-works/lock.ts';
@@ -71,6 +72,28 @@ describe('one episode page edited through gbrain, on a managed brain', () => {
       expect((await page()).page.compiled_truth).toContain('Third version of one.');
       expect((await page()).page.compiled_truth).not.toContain('Quote the second answer');
       expect((await engine.getVersions(slug, { sourceId: o.id })).map((v) => v.compiled_truth)).toContain(edited);
+    }
+  }), 180_000);
+
+  test('a link somebody adds is not an edit: the page follows the feed and keeps the link', () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const o = await twoShows(engine);
+      const ctx = { engine, config: { engine: engine.kind }, sourceId: o.id, remote: false, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
+      const slugs = (await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL ORDER BY title', [o.id])).map((r) => r.slug);
+      const [slug, other] = slugs as [string, string];
+      const body = async () => (await engine.readPageSnapshot(slug, { sourceId: o.id }))!.page.compiled_truth;
+      await operationsByName.add_link!.handler(ctx, { from: slug, to: other, context: 'Same guest' });
+      await settleConnectorWrites(engine, o.id);
+      expect(await body()).toContain('| Same guest |');
+      for (const version of ['Second', 'Third']) {
+        o.about['one-1'] = `${version} version of one.`;
+        expect(await o.run()).toMatchObject({ status: 'synced', modified: 1 });
+        expect(await body()).toContain(`${version} version of one.`);
+        expect(await body()).toContain('| Same guest |');
+        expect((await body()).match(/^## Links$/gm)).toHaveLength(1);
+      }
+      expect((await engine.getLinks(slug, { sourceId: o.id })).filter((l) => l.to_slug === other)).toHaveLength(1);
+      expect((await o.run()).keptEdited).toBeUndefined();
     }
   }), 180_000);
 });

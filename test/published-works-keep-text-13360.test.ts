@@ -213,6 +213,88 @@ for (const backend of testBackends()) {
       }
     });
 
+    test('text brought back from the history after taking gbrain\'s version stays', async () => {
+      for (const ownAddress of [true, false]) {
+        if (!ownAddress) { await engine.executeRaw('DELETE FROM pages WHERE source_id = $1', [source]); link = ''; }
+        summary = `First notes ${ownAddress}.`;
+        if (ownAddress) await add(); else await sync();
+        await edit((body) => `${body}\n\n${MINE}`);
+        const edited = await text();
+        const { slug } = (await page()).page;
+        article = 'Rewritten.'; summary = `Second notes ${ownAddress}.`;
+        const { status } = await worksRefresh(engine, source, slug, { http }, { replaceEdited: true });
+        expect(status).toBe(ownAddress ? 'modified' : 'replaced_on_next_sync');
+        if (!ownAddress) await sync();
+        expect(await text()).not.toContain(MINE);
+        const version = (await engine.getVersions(slug, { sourceId: source })).find((v) => v.compiled_truth === edited)!;
+        await engine.revertToVersion(slug, version.id, { sourceId: source });
+        for (const next of ['Second', 'Third']) {
+          summary = `${next} notes ${ownAddress}.`; feedText = `The post, ${next.toLowerCase()} version ${ownAddress}.`;
+          expect((await sync()).keptEdited).toEqual([slug]);
+          expect(await text()).toBe(edited);
+        }
+        feedText = '';
+      }
+    });
+
+    test('taking gbrain\'s version removes a note under the article also when the post did not change', async () => {
+      link = ''; feedText = FULL;
+      await sync();
+      const before = await text();
+      await edit((body) => `${body}\n\n${MINE}`);
+      const edited = await text();
+      const { slug } = (await page()).page;
+      expect((await worksRefresh(engine, source, slug, { http }, { replaceEdited: true })).status).toBe('replaced_on_next_sync');
+      expect((await sync()).modified).toBe(1);
+      expect(await text()).toBe(before);
+      expect((await engine.getVersions(slug, { sourceId: source })).map((v) => v.compiled_truth)).toContain(edited);
+    });
+
+    test('words written after a command wrote back a page of an earlier gbrain stay', async () => {
+      for (const command of ['role', 'transcript'] as const) {
+        feedText = `${FULL} Version A of ${command}.`;
+        await sync();
+        await asEarlierGbrain();
+        await edit((body) => body, { timeline: `- **2026-02-02** | Read again before ${command}.` });
+        const { slug } = (await page()).page;
+        if (command === 'role') await worksConfirmRole(engine, source, slug, 'author', { http });
+        else await worksAttachTranscript(engine, source, slug, 'Spoken words.');
+        await edit((body) => body.replace('Nine customers', 'Eleven customers'));
+        feedText = `${FULL} Version B of ${command}.`;
+        expect((await sync()).keptEdited).toEqual([slug]);
+        expect(await text()).toContain('Eleven customers');
+        await engine.executeRaw('DELETE FROM pages WHERE source_id = $1', [source]);
+        source = `essays-${++n}`;
+        await addSource(engine, { id: source, publishedWorks: { record: 'database', ownerSlug: 'default:people/alice-example' } });
+        await worksFeedsAdd(engine, source, { blogFeed: FEED, ownership: 'solo', role: 'author' }, { http });
+      }
+    });
+
+    test('an article of unknown origin that a run carries over does not count as gbrain\'s: each run that replaces it says so, and an edit made since stays', async () => {
+      feedText = FULL;
+      await sync();
+      await edit((body) => `${body}\n\n${MINE}`);
+      await asEarlierGbrain();
+      const { slug } = (await page()).page;
+      feedText = ''; summary = 'A new summary.';
+      const carried = await syncOutput();
+      expect(carried.result.modified).toBe(1);
+      expect(carried.out).toContain(`${slug} got a newer version`);
+      expect(await text()).toContain(MINE);
+      const before = await text();
+      feedText = `${FULL} Update: the floor is now 40 seats.`;
+      const replaced = await syncOutput();
+      expect(replaced.out).toContain(`${slug} got a newer version`);
+      expect(await text()).not.toContain(MINE);
+      const versions = await engine.getVersions(slug, { sourceId: source });
+      expect(versions.map((v) => v.compiled_truth)).toContain(before);
+
+      await engine.revertToVersion(slug, versions.find((v) => v.compiled_truth === before)!.id, { sourceId: source });
+      feedText = `${FULL} Update: the floor is now 50 seats.`;
+      expect((await sync()).keptEdited).toEqual([slug]);
+      expect(await text()).toContain(MINE);
+    });
+
     test('an edit of the words made under an earlier gbrain stays', async () => {
       feedText = FULL;
       await sync();
