@@ -6179,6 +6179,13 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "boolean",
         "description": "Persist a synthesis page (local-CLI only; ignored for MCP)"
       },
+      "visibility": {
+        "type": "string",
+        "enum": [
+          "private"
+        ],
+        "description": "With a local save: only the owner reads the page."
+      },
       "take": {
         "type": "boolean",
         "description": "Append a take row to the anchor page (requires anchor)"

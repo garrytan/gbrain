@@ -15,7 +15,9 @@
  * included, so a skipped number can never let a contradicted one read as supported. A percent
  * never matches a plain number, digits inside a word (Q3) are not numbers, and a comma between digits ($2,100,000 or
  * 8,5 %) belongs to the number, not to a clause break. Numbers are read the way their text writes them
- * (written-number.ts); one that could be two values supports nothing and is named under `unclear`.
+ * (written-number.ts); one that could be two values supports nothing and is named under `unclear`. A minus (- or \u2212)
+ * right before a number or its currency symbol is its sign (-8%, -$2.1M, $-2.1M); a hyphen after a digit, a letter or a
+ * number's own unit (10-12, B-8, 10%-12%, 10 €-12 €) or followed by a space (a list bullet) is not.
  */
 
 import { isForeignFunctionWord, numberStyle, readings, readsForeign, withoutNumbers, writtenNumbers, type NumberStyle, type WrittenNumber } from './written-number.ts';

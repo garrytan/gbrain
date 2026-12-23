@@ -55,8 +55,12 @@ const grouped = (space: string) => `\\d{1,3}(?:(?:[\\u00a0\\u202f\\u2009'’]\\d
 const DOTTED = '\\d{1,3}(?:(?:\\.\\d{3}){2,}(?:,\\d+)?|(?:\\.\\d{3})+,\\d+)(?![.,]?\\d)';
 const PERCENT = `%|(?:${[...ENGLISH_PERCENT.slice(1), ...OTHER_PERCENT].sort((a, b) => b.length - a.length).join('|')})(?![\\p{L}\\p{N}_])`;
 const SUFFIX = [...ENGLISH_PERCENT.slice(1), ...OTHER_PERCENT, ...ENGLISH_SCALE.keys(), ...OTHER_SCALE.keys()].sort((a, b) => b.length - a.length).join('|');
+/** The minus of `-8%` and `-$2.1M`, but not the hyphen of `10-12`, `B-8`, `10%-12%` or `3億円-5億円`. */
+const MINUS = `(?<![\\p{sc=Latin}\\p{sc=Cyrillic}\\p{sc=Greek}\\p{N}_%$€£]|\\p{N}\\s?[\\p{sc=Han}\\p{sc=Hangul}\\p{sc=Katakana}]{1,3})(-)(?=(?:[$€£%]|百分之)?\\d)`;
+/** The minus of `$-2.1M`, where the symbol belongs to the number after it; in `10 €-12 €` it doesn't. */
+const MINUS_AFTER_SYMBOL = `(?<=(?<!\\d)[$€£])(-)(?!\\d(?:(?:[\\d,.]|[ \\u00a0\\u202f](?=\\d{3}(?!\\d)))*\\d)?\\s?(?:${SUFFIX})?\\s?[$€£])`;
 // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- space is a literal at both calls below
-const pattern = (space: string) => new RegExp(`([$€£%]|百分之)?\\s?(?<![\\p{sc=Latin}\\p{sc=Cyrillic}\\p{sc=Greek}\\p{N}_])`
+const pattern = (space: string) => new RegExp(`(?:${MINUS})?([$€£%]|百分之)?\\s?(?:${MINUS_AFTER_SYMBOL})?(?<![\\p{sc=Latin}\\p{sc=Cyrillic}\\p{sc=Greek}\\p{N}_])`
   + `(?:(${EAST_PART}(?:\\s?${EAST_PART})*(?:\\d{1,4}(?![\\d.,]))?)(?:\\s?(${PERCENT}))?|(${grouped(space)}|${DOTTED}|${PLAIN})\\s?(%|(?:${SUFFIX})(?![\\p{L}\\p{N}_]))?)`, 'giu');
 const NUMBER = pattern('{2,}');
 const NUMBER_SPACED = pattern('+');
@@ -65,7 +69,7 @@ const NUMBER_SPACED = pattern('+');
 function asciiDigits(text: string): string {
   return text.normalize('NFC')
     .replace(/[^\d\P{Nd}]/gu, digit => { let zero = digit.codePointAt(0)!; const at = zero; while (at - zero < 9 && /\p{Nd}/u.test(String.fromCodePoint(zero - 1))) zero--; return String(at - zero); })
-    .replace(/[％٪]/g, '%').replace(/(?<=\d)[．٫](?=\d)/g, '.').replace(/(?<=\d)[，٬](?=\d)/g, ',');
+    .replace(/[％٪]/g, '%').replace(/(?<![\p{sc=Latin}\p{sc=Cyrillic}\p{sc=Greek}])[−－](?=[$€£%]?\d|百分之)/gu, '-').replace(/(?<=\d)[．٫](?=\d)/g, '.').replace(/(?<=\d)[，٬](?=\d)/g, ',');
 }
 
 /** One written number: its English value, its value with a decimal comma, and whether only the second is possible. */
@@ -94,15 +98,15 @@ const isoFree = (text: string) => asciiDigits(text).replace(ISO_DATE, ' ');
 /** The numbers of a text, dates in ISO form aside. `spaced`: a space between digits separates thousands (`1 250`). */
 export function writtenNumbers(text: string, spaced: boolean): WrittenNumber[] {
   const out: WrittenNumber[] = [];
-  for (const [whole, before, east, eastPercent, plain, after] of isoFree(text).matchAll(spaced ? NUMBER_SPACED : NUMBER)) {
+  for (const [whole, minus, before, minusAfter, east, eastPercent, plain, after] of isoFree(text).matchAll(spaced ? NUMBER_SPACED : NUMBER)) {
     const suffix = after?.toLowerCase();
     const percent = !!eastPercent || !!suffix && (ENGLISH_PERCENT.includes(suffix) || OTHER_PERCENT.includes(suffix));
     const unit = before && /[$€£]/.test(before) ? 'currency' : percent || before ? 'percent' : '';
-    const value = east ? { english: eastValue(east), comma: eastValue(east) } : plainValue(plain!);
+    const sign = minus || minusAfter ? -1 : 1, value = east ? { english: eastValue(east), comma: eastValue(east) } : plainValue(plain!);
     if (!Number.isFinite(value.english) || !Number.isFinite(value.comma)) continue;
     const scale = suffix && !percent ? suffix : '';
-    out.push({ text: whole.trim(), unit, english: [value.english * (ENGLISH_SCALE.get(scale) ?? (scale === 'mil' ? 1 : OTHER_SCALE.get(scale)) ?? 1)],
-      comma: (TWO_SCALES[scale] ?? [ENGLISH_SCALE.get(scale) ?? OTHER_SCALE.get(scale) ?? 1]).map(times => value.comma * times) });
+    out.push({ text: whole.trim(), unit, english: [sign * value.english * (ENGLISH_SCALE.get(scale) ?? (scale === 'mil' ? 1 : OTHER_SCALE.get(scale)) ?? 1)],
+      comma: (TWO_SCALES[scale] ?? [ENGLISH_SCALE.get(scale) ?? OTHER_SCALE.get(scale) ?? 1]).map(times => sign * value.comma * times) });
   }
   return out;
 }
@@ -134,7 +138,7 @@ export function numberStyle(text: string): NumberStyle {
   const words = lower.match(/\p{L}+/gu) ?? [];
   const english = words.some(word => ENGLISH.has(word));
   let comma = false, foreignUnit = false;
-  for (const [, , , , plain, suffix] of lower.replace(ISO_DATE, ' ').matchAll(NUMBER)) {
+  for (const [, , , , , , plain, suffix] of lower.replace(ISO_DATE, ' ').matchAll(NUMBER)) {
     if (plain && plainValue(plain).sure) comma = true;
     if (suffix && suffix !== 'mil' && suffix !== 'mn' && (OTHER_SCALE.has(suffix) || OTHER_PERCENT.includes(suffix))) foreignUnit = true;
   }

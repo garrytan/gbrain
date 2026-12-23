@@ -79,6 +79,16 @@ test('a percent sign after a Chinese, Japanese or Korean unit counts', () => {
   expect(verdicts('Growth was 3万.', 'Growth was 3万%.')).toEqual(['conflicts']);
 });
 
+test.each([
+  ['Die Marge lag bei 8,5 %.', 'Die Marge lag bei -8,5 %.', 'conflicts'],
+  ['Die Marge lag bei -8,5 Prozent.', 'Die Marge lag bei −8,5 %.', 'supported'],
+  ['Ergebnis: -2,5 Mio. Euro.', 'Das Ergebnis war -2.500.000 Euro.', 'supported'],
+  ['利益は3億円です。', '利益は-3億円です。', 'conflicts'],
+  ['利益は－3億円です。', '利益は-300000000円です。', 'supported'],
+  ['利益は5億円です。', '利益は3億円-5億円です。', 'supported'],
+  ['Der Preis stieg um 12 Mio. €.', 'Der Preis stieg um 10 Mio €-12 Mio €.', 'supported'],
+])('a minus sign counts in every language, a range has none: %s', (draft, allowed, status) => expect(verdicts(draft, allowed)).toEqual([status] as ReturnType<typeof verdicts>));
+
 test('a draft that names no language takes the thousands space of the line it is compared with', () => {
   expect(verdicts('Clients: 1 250.', 'Nous avons 1 250 clients.')).toEqual(['supported']);
   expect(verdicts('Nous avons 1 250 clients.', 'Clients: 1 250.')).toEqual(['supported']);
