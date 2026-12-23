@@ -32,6 +32,8 @@ import {
 } from './serve-http-connections-service.ts';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
 import { getOrCreateAdminCsrfForSession } from './serve-http-admin-csrf.ts';
+import { FileVaultBackend } from '../core/creds/vault.ts';
+import { mountKeyFiles } from './serve-http-key-files.ts';
 import { logSavedKeyAction, mayShowKeys, mountShowSavedKey, type SavedKeyAction } from './serve-http-key-view.ts';
 import { editOwnerDetails } from './serve-http-owner-details.ts';
 import type { ServeHttpContext } from './serve-http.ts';
@@ -250,8 +252,10 @@ function verifyMutationCsrf(
 async function readBoundedJsonBody(
   req: Request,
   correlationId: string,
-  opts: { allowEmpty?: boolean } = {},
+  opts: { allowEmpty?: boolean; maxBytes?: number } = {},
 ): Promise<{ ok: true; body: Record<string, unknown>; rawBytes: Buffer } | { ok: false; problem: ProblemDetails }> {
+  const { maxBytes = MAX_BODY_BYTES } = opts;
+  const tooLarge = `Request body exceeds the limit of ${Math.floor(maxBytes / 1024)} KiB.`;
   const mediaType = parseConnectionsMediaType(req.headers['content-type']);
   const contentLength = Number.parseInt(String(req.headers['content-length'] ?? '0'), 10);
   if (mediaType !== null && mediaType !== 'application/json') {
@@ -270,10 +274,10 @@ async function readBoundedJsonBody(
   // If upstream middleware already parsed req.body into a plain object, use it directly.
   if (req.body && typeof req.body === 'object' && !Array.isArray(req.body) && !Buffer.isBuffer(req.body)) {
     const raw = Buffer.from(JSON.stringify(req.body), 'utf8');
-    if (raw.byteLength > MAX_BODY_BYTES) {
+    if (raw.byteLength > maxBytes) {
       return {
         ok: false,
-        problem: buildProblemDetails({ code: 'PAYLOAD_TOO_LARGE', detail: 'Request body exceeds 64 KiB limit.', correlationId }),
+        problem: buildProblemDetails({ code: 'PAYLOAD_TOO_LARGE', detail: tooLarge, correlationId }),
       };
     }
     return { ok: true, body: req.body as Record<string, unknown>, rawBytes: raw };
@@ -285,10 +289,10 @@ async function readBoundedJsonBody(
     for await (const chunk of req) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.byteLength;
-      if (total > MAX_BODY_BYTES) {
+      if (total > maxBytes) {
         return {
           ok: false,
-          problem: buildProblemDetails({ code: 'PAYLOAD_TOO_LARGE', detail: 'Request body exceeds 64 KiB limit.', correlationId }),
+          problem: buildProblemDetails({ code: 'PAYLOAD_TOO_LARGE', detail: tooLarge, correlationId }),
         };
       }
       chunks.push(buf);
@@ -439,6 +443,7 @@ export function mountAdminConnections(
           idempotency_key: true,
           show_saved_key: true,
           edit_details: true,
+          key_files: service.vault instanceof FileVaultBackend,
           cas_expected_generation: true,
           rfc9457_errors: true,
         },
@@ -582,6 +587,14 @@ export function mountAdminConnections(
       sendProblem(res, normalizeConnectionError(err, { correlationId, upstream: 'vault' }));
     },
   });
+
+  if (service.vault instanceof FileVaultBackend) {
+    mountKeyFiles(app, {
+      requireAdmin, connectionsLimit, guardMutation, vault: service.vault, engine: ctx.engine, issuerUrl, env: depsOverride.env ?? process.env, target: depsOverride.backupTarget,
+      csrf: req => csrfForSession(sessionFromReq(req)), sessionOf: sessionFromReq, setSecurityHeaders, sendProblem, log,
+      readBody: (req, correlationId, maxBytes) => readBoundedJsonBody(req, correlationId, { allowEmpty: true, maxBytes }),
+    });
+  }
 
   app.post('/admin/api/v1/connections/:id/secret', requireAdmin, connectionsLimit, guardMutation, (req, res) =>
     runIdempotentMutation(req, res, { action: 'secret', pathSuffix: 'secret', allowEmpty: false, requireIdempotencyKey: false },

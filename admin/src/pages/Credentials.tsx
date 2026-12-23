@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, ApiError } from '../api';
 import { AgentLogins } from '../components/AgentLogins';
+import { copyText, useBriefly } from '../components/Briefly';
 import { Dialog } from '../components/Dialog';
+import { Encryption } from '../components/Encryption';
+import { KeyFiles, type KeyFileList } from '../components/KeyFiles';
 import { addLinkName, isLogin, newId, savedName, sharesSignInName, websiteLink, websiteName } from '../lib/saved-keys';
 
 interface Saved {
@@ -10,9 +13,8 @@ interface Saved {
   connected_at: string | null; expires_at: string | null; grant_generation: number; status: string; scopes: string[]; mutating: boolean; offline_capable: boolean;
 }
 interface Provider { provider: string; display_name: string; saved_key: string; saved_key_note: string | null; saved_key_used: boolean }
-interface SavedList { connections: Saved[]; providers: Provider[]; can_show_keys: boolean; keys_encrypted: boolean | null; csrf_token: string }
+interface SavedList { connections: Saved[]; providers: Provider[]; can_show_keys: boolean; csrf_token: string }
 
-const SHOWN_SECONDS = 30;
 const message = (cause: unknown, fallback: string) => cause instanceof Error && cause.message ? cause.message : fallback;
 const day = (iso: string | null) => iso ? new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }) : '—';
 /** The providers whose saved key GBrain itself can use. */
@@ -20,6 +22,7 @@ const usable = (list: SavedList) => list.providers.filter(row => row.saved_key_u
 
 export function CredentialsPage() {
   const [list, setList] = useState<SavedList>();
+  const [files, setFiles] = useState<KeyFileList>();
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [adding, setAdding] = useState<string | null>(() => addLinkName(window.location.hash));
@@ -32,8 +35,8 @@ export function CredentialsPage() {
   const load = async () => {
     const mine = ++request.current;
     try {
-      const next = await api.savedKeys() as SavedList;
-      if (mine === request.current) { setList(next); setError(''); }
+      const [next, nextFiles] = await Promise.all([api.savedKeys() as Promise<SavedList>, api.keyFiles() as Promise<KeyFileList>]);
+      if (mine === request.current) { setList(next); setFiles(nextFiles); setError(''); }
     } catch (cause) { if (mine === request.current) setError(message(cause, 'The saved credentials are unavailable.')); }
   };
   useEffect(() => {
@@ -71,7 +74,7 @@ export function CredentialsPage() {
     {error && <p role="alert" style={{ color: 'var(--error)', marginBottom: 16 }}>{error} <button type="button" className="btn btn-secondary" onClick={() => void load()}>Try again</button></p>}
     {notice && <p role="status" style={{ marginBottom: 16 }}>{notice}</p>}
     {!list && !error && <p role="status">Loading saved credentials…</p>}
-    {list?.keys_encrypted === false && <p style={{ color: 'var(--text-secondary)', marginBottom: 16 }}>What you save here is kept as plain text on that computer until you confirm a recovery key. Then GBrain encrypts it. Ask your agent to set up encrypted credentials for GBrain, or <a href="https://github.com/garrytan/gbrain/blob/master/docs/guides/credential-vault.md#encryption" target="_blank" rel="noreferrer">follow the steps</a>.</p>}
+    {files && <Encryption now={files.encryption} canShow={files.can_show_keys} csrf={files.csrf_token} onDone={text => { setNotice(text); void load(); }} />}
     {list && !list.can_show_keys && <p style={{ color: 'var(--text-secondary)', marginBottom: 16 }}>You can save keys and passwords here, but not look at them, because this address is public. Open this page over your private network to see one.</p>}
     {list && rows.length === 0 && <p>Nothing saved yet.</p>}
     {rows.length > 0 && <div style={{ overflowX: 'auto' }}><table className="keys-table" aria-label="Saved credentials">
@@ -104,6 +107,7 @@ export function CredentialsPage() {
         </tr>;
       })}</tbody>
     </table></div>}
+    {files && <KeyFiles list={files} onDone={text => { setNotice(text); void load(); }} />}
     <AgentLogins />
     {list && adding !== null && <AddCredential key={`new:${adding}`} suggested={adding} list={list} onClose={closeForm} onSaved={saved} />}
     {list && editing && <EditDetails row={editing} name={nameOf(editing)} csrf={list.csrf_token} onClose={closeForm} onSaved={saved} />}
@@ -120,38 +124,18 @@ export function CredentialsPage() {
 
 /** The secret is only ever in this component's state, and leaves it after 30 seconds or when the page is left. */
 function ShownSecret({ id, name, allowed, csrf }: { id: string; name: string; allowed: boolean; csrf: string }) {
-  const [secret, setSecret] = useState<string>();
-  const [left, setLeft] = useState(0);
+  const { value: secret, left, show: showBriefly, hide, active } = useBriefly<string>();
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(false);
-  const active = useRef(true);
-  const hide = () => { setSecret(undefined); setLeft(0); setCopied(false); };
-  useEffect(() => {
-    active.current = true;
-    const onHidden = () => { if (document.hidden) hide(); };
-    document.addEventListener('visibilitychange', onHidden);
-    window.addEventListener('pagehide', hide);
-    return () => { active.current = false; document.removeEventListener('visibilitychange', onHidden); window.removeEventListener('pagehide', hide); };
-  }, []);
-  useEffect(() => {
-    if (secret === undefined) return;
-    const until = Date.now() + SHOWN_SECONDS * 1000;
-    const tick = setInterval(() => { const next = Math.ceil((until - Date.now()) / 1000); if (next <= 0) hide(); else setLeft(next); }, 250);
-    return () => clearInterval(tick);
-  }, [secret]);
-  // In a hidden tab the timer above can stand still, so leaving the tab hides it at once.
+  useEffect(() => { if (secret === undefined) setCopied(false); }, [secret]);
   const show = async () => {
     setLoading(true); setError('');
-    try {
-      const shown = await api.showSavedKey(id, csrf) as { secret: string };
-      if (active.current && !document.hidden) { setLeft(SHOWN_SECONDS); setSecret(shown.secret); }
-    } catch (cause) { if (active.current) setError(message(cause, 'It could not be shown.')); }
+    try { showBriefly((await api.showSavedKey(id, csrf) as { secret: string }).secret); }
+    catch (cause) { if (active.current) setError(message(cause, 'It could not be shown.')); }
     finally { if (active.current) setLoading(false); }
   };
-  const copy = async () => { // browsers give no clipboard to a plain http address other than this computer
-    try { await navigator.clipboard.writeText(secret!); setCopied(true); } catch { setError('Select it above and copy it yourself.'); }
-  };
+  const copy = async () => { if (await copyText(secret!)) setCopied(true); else setError('Select it above and copy it yourself.'); };
   if (secret !== undefined) return <div>
     <code style={{ fontFamily: 'var(--font-mono)', fontSize: 13, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>{secret}</code>
     <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>

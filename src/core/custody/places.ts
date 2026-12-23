@@ -66,9 +66,10 @@ function managedPaths(home: string): string[] {
   } catch { return [root]; }
 }
 
-export async function destinationRules(dirs: CustodyDirs, open: OpenEngine | null, allow: { git: boolean; unchecked: boolean }): Promise<DestinationRules> {
+/** `given`: the source folders, for a server that has the brain open already. */
+export async function destinationRules(dirs: CustodyDirs, open: OpenEngine | null, allow: { git: boolean; unchecked: boolean }, given?: string[]): Promise<DestinationRules> {
   const { config, known } = settings();
-  const sources = known ? await sourcePaths(config, open) : null;
+  const sources = given ?? (known ? await sourcePaths(config, open) : null);
   let keyFiles: string[] = [];
   if (storeStatus(dirs) === 'present') try { const state = readState(dirs); keyFiles = [state.machine_key.path, ...state.recovery.known_key_files.map(file => file.path)]; } catch { /* silent-read-ok: the command itself reports a damaged store */ }
   return {

@@ -19,6 +19,15 @@ export function newId(name: string, login: boolean, used: ReadonlySet<string>): 
   }
 }
 
+/** A free name for a private key file, in the letters the encrypted store allows. */
+export function fileId(name: string, used: ReadonlySet<string>): string {
+  const base = name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[^a-z0-9]+/, '').slice(0, 58).replace(/[^a-z0-9]+$/, '') || 'file';
+  for (let number = 1; ; number++) {
+    const id = number > 1 ? `${base}-${number}` : base === 'saved-keys' ? 'saved-keys-file' : base; // that name is GBrain's own
+    if (!used.has(id)) return id;
+  }
+}
+
 /** The name the owner gave it. Older entries have none, so they show the provider's name or their id. */
 export function savedName(row: { credential_id: string; title: string | null }, displayName?: string): string {
   if (row.title) return row.title;

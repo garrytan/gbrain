@@ -29,6 +29,7 @@ import {
   type CredentialEntry,
   type CredentialVault,
 } from '../core/creds/vault.ts';
+import type { StoreTarget } from '../core/custody/bundle.ts';
 
 export const CONNECTIONS_API_VERSION = 'v1' as const;
 export const CONNECTIONS_CONTRACT_SCHEMA_VERSION = '1.0.0' as const;
@@ -124,6 +125,8 @@ export interface ConnectionsServiceDeps {
   }) => Promise<SecretProbeOutcome>;
   now?: () => number;
   log?: (entry: string) => void;
+  /** Replaces the storage that backups of private key files go to. */
+  backupTarget?: () => Promise<StoreTarget | null>;
   oauthStateTtlMs?: number;
   completionTicketTtlMs?: number;
   idempotencyTtlMs?: number;

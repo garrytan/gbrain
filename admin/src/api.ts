@@ -56,16 +56,17 @@ async function apiFetchText(path: string) {
   return res.text();
 }
 
-const savedKeyPost = async (id: string, action: 'secret' | 'details' | 'use' | 'revoke' | 'show', body: Record<string, unknown>, csrf: string) => {
-  const post = (token: string) => apiFetch(`/admin/api/v1/connections/${encodeURIComponent(id)}/${action}`, { method: 'POST', headers: { 'X-GBrain-CSRF': token }, body: JSON.stringify(body) });
+/** A change of what is saved. The sign-in outlives a restart of the server and the page's token doesn't, so a page left open gets a new one here. */
+const savedPost = async (path: string, body: Record<string, unknown>, csrf: string) => {
+  const post = (token: string) => apiFetch(`/admin/api/v1/${path}`, { method: 'POST', headers: { 'X-GBrain-CSRF': token }, body: JSON.stringify(body) });
   try { return await post(csrf); } catch (cause) {
-    // The sign-in outlives a restart of the server and the page's token doesn't, so a page left open gets a new one here.
     if (!(cause instanceof ApiError && cause.status === 403)) throw cause;
     const { csrf_token: now } = await api.savedKeys() as { csrf_token: string };
     if (now === csrf) throw cause;
     return post(now);
   }
 };
+const savedKeyPost = (id: string, action: 'secret' | 'details' | 'use' | 'revoke' | 'show', body: Record<string, unknown>, csrf: string) => savedPost(`connections/${encodeURIComponent(id)}/${action}`, body, csrf);
 
 export const api = {
   oauthRequest: (id: string) => apiFetch(`/admin/api/oauth-requests/${encodeURIComponent(id)}`),
@@ -119,4 +120,11 @@ export const api = {
   useSavedKey: (id: string, enabled: boolean, generation: number, csrf: string) => savedKeyPost(id, 'use', { enabled, expected_generation: generation }, csrf),
   removeSavedKey: (id: string, generation: number, csrf: string) => savedKeyPost(id, 'revoke', { expected_generation: generation }, csrf),
   showSavedKey: (id: string, csrf: string) => savedKeyPost(id, 'show', {}, csrf),
+  keyFiles: () => apiFetch('/admin/api/v1/key-files'),
+  saveKeyFile: (body: Record<string, unknown>, csrf: string) => savedPost('key-files', body, csrf),
+  showKeyFile: (id: string, version: string | null, csrf: string) => savedPost(`key-files/${encodeURIComponent(id)}/show`, { expected_version: version }, csrf),
+  removeKeyFile: (id: string, version: string | null, csrf: string) => savedPost(`key-files/${encodeURIComponent(id)}/remove`, { expected_version: version }, csrf),
+  newRecoveryKey: (csrf: string) => savedPost('encryption/new-recovery-key', {}, csrf),
+  confirmRecoveryKey: (body: Record<string, unknown>, csrf: string) => savedPost('encryption/confirm', body, csrf),
+  encryptSaved: (csrf: string) => savedPost('encryption/encrypt', {}, csrf),
 };

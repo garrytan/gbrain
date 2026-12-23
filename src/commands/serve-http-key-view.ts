@@ -17,7 +17,7 @@ import { executeRawJsonb } from '../core/sql-query.ts';
 import { CONNECTIONS_API_VERSION, hashSessionId, parseConnectionId } from './serve-http-connections-model.ts';
 
 export const SHOW_KEYS_PUBLICLY_ENV = 'GBRAIN_ADMIN_SHOW_KEYS_PUBLICLY';
-export type SavedKeyAction = 'show' | 'save' | 'replace' | 'edit' | 'switch_on' | 'switch_off' | 'remove';
+export type SavedKeyAction = 'show' | 'save' | 'replace' | 'edit' | 'switch_on' | 'switch_off' | 'remove' | 'set_up_encryption';
 
 /** A name or an IP address that only this computer, its local network or its tailnet can open. Anything unclear is not. */
 function isPrivateAddress(value: string): boolean {
