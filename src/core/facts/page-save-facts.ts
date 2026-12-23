@@ -77,7 +77,9 @@ export async function settlePageFacts(engine: BrainEngine, input: { sourceId: st
   const visible = (row: FiledFact) => !hidden || row.visibility === 'world';
   const readable = (row: FiledFact) => input.reads || visible(row);
   const remembered = await rememberedIds(engine, sourceId, filed.filter(row => (row.automatic || !row.added) && !gone.has(row.row_num) && !(readable(row) && states(rows, row))).map(row => row.id));
-  const { omitted: absent, stated } = omittedAddedFacts(filed, rows, remembered, visible, readable);
+  const { omitted: added, stated } = omittedAddedFacts(filed, rows, remembered, visible, readable);
+  // The merge may give this save a table. Without one it retires only the gone facts, so every other one belongs in it.
+  const absent = state === 'absent' ? filed.filter(row => !gone.has(row.row_num)) : added;
   const stored = tables(fenceBody(prior as Parameters<typeof fenceBody>[0]), slug).flatMap(part => part.parsed.facts);
   const unchanged = (row: FiledFact) => { const at = (table: ParsedFact[]) => table.filter(have => have.rowNum === row.row_num), mine = at(rows); return mine.length === 1 && mine[0]!.active && mine[0]!.claim === row.fact && isDeepStrictEqual(mine, at(stored)); };
   const omitted = absent.filter(row => !(!input.forced && held(row) && readable(row) && filed.some(twin => twin.id !== row.id && twin.trusted && twin.fact === row.fact && unchanged(twin))));

@@ -87,7 +87,82 @@ test('factTextGone: a changed number, a removed sentence, and text that stays', 
   expect(factTextGone('Steps were 5000 today', before, 'Steps today were 9,400.')).toBe(false);
 });
 
+const PUMP = 'Alice Example keeps the north pump on the spare battery';
+test('factTextGone: a new layout or a link around the same words removes nothing', () => {
+  const near = 'Valve tests start at noon';
+  for (const [before, after] of [
+    [`${PUMP} until spring.`, 'Alice Example keeps the north pump\non the spare battery until spring.'],
+    ['Alice Example keeps the north\r\npump on the spare battery.', 'Alice Example keeps the north pump on the\nspare battery.'],
+    [`${PUMP}.`, `- ${PUMP}`], ['Until spring, says Bob,\n' + PUMP, `Until spring, says Bob, ${PUMP}.`], [`${PUMP}\n${near}`, `1. ${PUMP}\n2. ${near}`], [`* ${PUMP}\n* ${near}`, `${PUMP}\n${near}`],
+    [`- ${PUMP}`, '  * Alice Example keeps the north pump\n    on the spare battery'], [`# Log\n\n${PUMP}`, `# Log\n${PUMP}`],
+    [`${PUMP}.`, `> ${PUMP}.`], ['> Alice Example keeps the north pump\n> on the spare battery.', `${PUMP}.`],
+    [`${PUMP}.`, `**${PUMP}.** ${near}.`], [`${PUMP}.`, '__Alice Example__ keeps the *north* `pump` on the _spare battery_.'],
+    [`${PUMP}.`, '[[people/alice-example|Alice Example]] keeps the north pump on the spare battery.'],
+    [`${PUMP}.`, '[[people/alice-example]] keeps the north pump on the spare battery.'],
+    [`${PUMP}.`, '[Alice Example](../people/alice-example.md) keeps the [north pump](https://example.com/pump_(north)) on the spare battery.'],
+    [`Owner: Alice Example\n${PUMP}\nPressure: 40`, `Owner: Alice Example\n${PUMP}\nPressure: 55`],
+    ['Pump: north\nBattery: spare\nKeeper: Alice Example\nPressure: 40', 'Pump: north\nBattery: spare\nKeeper: Alice Example\nPressure: 55'],
+  ] as const) for (const [from, to] of [[before, after], [after, before]] as const) expect({ from, to, gone: factTextGone(PUMP, from, to) }).toEqual({ from, to, gone: false });
+});
+
+test('factTextGone: changed text is gone however it is laid out', () => {
+  for (const [fact, before, after] of [
+    [PUMP, `${PUMP}.`, 'Alice Example keeps the north pump on the main battery.'],
+    [PUMP, 'Alice Example keeps the north pump\non the spare battery.', 'Alice Example keeps the north pump\non the main battery.'],
+    [PUMP, `${PUMP}.`, 'Alice Example no longer keeps the north pump\non the spare battery.'],
+    [PUMP, `- ${PUMP}`, `- ~~${PUMP}~~`], [PUMP, `${PUMP}.`, `${PUMP}?`], [PUMP, `- [ ] ${PUMP}`, `- [x] ${PUMP}`], [PUMP, `- ${PUMP}\n- Valve tests start at noon`, '- Valve tests start at noon'],
+    ['The balance is 5', 'The balance is 5 today.', 'The balance is -5 today.'], ['The hotel is rated ***', 'The hotel is rated ***', 'The hotel is rated *****'],
+    ['Steps were 1000 today', '**Steps** today were\n1000.', 'Steps today were\n**2000**.'],
+    [PUMP, `${PUMP}.`, '[[people/bob-example|Bob Example]] keeps the north pump on the spare battery.'],
+  ] as const) expect({ before, after, gone: factTextGone(fact, before, after) }).toEqual({ before, after, gone: true });
+});
+
+test('factTextGone: a long page of unclosed marks and links is read in linear time', () => {
+  const started = Date.now();
+  for (const mark of ['*a ', '[a', '[[a|', '[a](b', '_', '`', '> ', '- ', ' ', '\n ', '#']) factTextGone(PUMP, `${PUMP}.\n${mark.repeat(200_000)}`, mark.repeat(200_000));
+  expect(Date.now() - started).toBeLessThan(20_000);
+}, 60_000);
+
 for (const { backend, databaseUrl } of pathologicalArms()) describe(`[${backend}] page saves and filed facts`, () => {
+  for (const [who, remote, visibility] of [['local', false, 'world'], ['remote', true, 'world'], ['remote, private facts', true, 'private']] as const) {
+    test(`${who}: a save that only lays the same text out anew keeps its automatic facts`, async () => {
+      await brain(databaseUrl, async b => {
+        const facts = [PUMP, 'Valve tests start at noon', 'The harbor office opens on Monday'];
+        await b.save(PAGE(`${facts[0]}.\n\n- ${facts[1]}\n- ${facts[2]}`), remote);
+        await b.extract(facts);
+        await b.save(PAGE(`[[people/alice-example|Alice Example]] keeps the north pump\non the spare battery.\n\n* **Valve tests** start at noon\n* ${facts[2]}`), remote);
+        expect(await b.active()).toEqual([...facts].sort());
+        await b.save(PAGE(`${facts[0]}.\n\n${facts[1]}.\nThe harbor office opens on Tuesday.`), remote);
+        expect(await b.active()).toEqual([facts[0]!, facts[1]!].sort());
+      }, visibility);
+    }, 180_000);
+  }
+
+  test('remote: a save without a table retires no visible fact whose text stays when the page also holds a private one', async () => {
+    await brain(databaseUrl, async b => {
+      const report = (steps: number) => PAGE(`Steps today were ${steps}.\nThe trend is rising.`);
+      const rows = async () => (await b.engine.executeRaw<{ id: number; row_num: number; fact: string }>('SELECT id, row_num, fact FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND expired_at IS NULL ORDER BY id', [b.sourceId, SLUG])).map(row => ({ ...row, id: Number(row.id) }));
+      await b.save(report(1000), true);
+      await b.extract(['Steps were 1000 today', 'The trend is rising']);
+      await remember(b, OWNER, 'private');
+      const before = await rows();
+      expect(before).toHaveLength(3);
+      for (const facts of [before, before]) {
+        const reply = await b.save(report(1000), true);
+        expect(await rows()).toEqual(facts);
+        expect(reply.facts_kept).toBeUndefined();
+        expect(JSON.stringify(reply)).not.toContain(OWNER);
+      }
+      expect(await b.onPage()).toMatch(/\| The trend is rising \|/);
+      await b.save(report(2000), true);
+      expect(await rows()).toEqual(before.filter(row => row.fact !== 'Steps were 1000 today'));
+      await b.save(report(2000));
+      expect(await b.onPage()).not.toContain('## Facts');
+      await b.save(report(3000), true);
+      expect(await rows()).toEqual(before.filter(row => row.fact !== 'Steps were 1000 today'));
+    });
+  }, 180_000);
+
   for (const remote of [false, true]) {
     const who = remote ? 'remote' : 'local';
     test(`${who}: a page saved again without a table drops the automatic facts of the text it replaced and keeps the owner's`, async () => {

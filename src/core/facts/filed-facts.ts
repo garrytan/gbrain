@@ -60,28 +60,43 @@ const WORD = /\d+(?:[.,:/-]\d+)*|\p{L}[\p{L}\p{M}]*/gu;
 const COMMON = new Set(['the', 'and', 'for', 'was', 'were', 'with', 'that', 'this', 'from', 'has', 'have', 'had', 'are', 'its', 'his', 'her', 'their', 'not', 'but', 'you', 'who']);
 const words = (text: string) => new Set((text.normalize('NFKC').toLowerCase().match(WORD) ?? [])
   .map(word => /^\d/.test(word) ? word.replace(/,(?=\d{3}(?:\D|$))/g, '') : word).filter(word => /^\d/.test(word) || word.length > 2 && !COMMON.has(word)));
-const sentences = (text: string) => text.split(/\n+|(?<=[.!?])\s+/).map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean);
+
+/** Text without its layout: no quote or list marks, emphasis or link targets. A checkbox, a strike and a sign are text. An item, a heading and a table row become blocks of their own. */
+const unmarked = (text: string) => text.replace(/\r\n?/g, '\n').replace(/^[ \t]*(?:>[ \t]?)+/gm, '')
+  .replace(/^[ \t]*(?:(?:[-*+]|\d{1,3}[.)])[ \t]+)+|^(?=[ \t]*\|)/gm, '\n').replace(/^[ \t]*#{1,6}[ \t]+(.*)$/gm, '\n$1\n')
+  .replace(/\[\[([^[\]|\n]*)(?:\|([^[\]\n]*))?\]\]/g, (_, slug: string, shown?: string) => shown ?? slug.split('#')[0]!.split('/').pop()!.replace(/-/g, ' '))
+  .replace(/\[([^[\]]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, '$1')
+  .replace(/(?<![\p{L}\p{N}*_`])[*_`]+(?=[^\s*_`])|(?<=[^\s*_`])[*_`]+(?![\p{L}\p{N}*_`])/gu, '');
+/** An item often has no full stop where the same words in a paragraph do; a question mark changes the statement. */
+const unended = (line: string) => line.replace(/(?<![.,;:])[.,;:]+$/, '');
+/** The sentences of `text`, each joined over its line breaks (`whole`), and as its separate lines (`lines`): a list of values without full stops is one sentence too. */
+const sentences = (text: string) => unmarked(text).split(/\n[ \t]*\n/).flatMap(block => block.split(/(?<=[.!?])\s+/)).map(sentence => {
+  const lines = sentence.split('\n').map(line => line.replace(/\s+/g, ' ').trim().toLowerCase()).filter(Boolean);
+  return { whole: unended(lines.join(' ')), lines: lines.map(unended) };
+}).filter(sentence => sentence.whole);
 
 const NUMBER = /^\d/, DATE = /^(?:19|20)\d\d(?:-\d\d){0,2}$/;
 
 /**
  * True when `before` states `fact` and `after` no longer does: a number of the fact is nowhere in `after`, or none of the
- * sentences closest to it is left. A fact `before` does not state (a number of it is missing there, or no sentence has
- * half its words) came from an older text; it is left alone, because this write did not remove that text.
+ * sentences closest to it is left. A sentence is left when `after` has it, however it is wrapped, listed, emphasized or
+ * linked, or has those of its lines that hold the fact's words. A fact `before` does not state (a number of it is missing
+ * there, or no sentence has half its words) came from an older text; it is left alone, because this write did not remove that text.
  */
 export function factTextGone(fact: string, before: string, after: string): boolean {
   const claim = [...words(fact)].filter(word => !DATE.test(word)), had = words(before), has = words(after);
   const numbers = claim.filter(word => NUMBER.test(word));
   if (numbers.some(word => !had.has(word))) return false;
   if (numbers.some(word => !has.has(word))) return true;
-  let best = 0, closest: string[] = [];
+  const held = (text: string) => { const own = words(text); return claim.filter(word => own.has(word)).length; };
+  let best = 0, closest: ReturnType<typeof sentences> = [];
   for (const sentence of sentences(before)) {
-    const own = words(sentence), score = claim.filter(word => own.has(word)).length;
+    const score = held(sentence.whole);
     if (score > best) { best = score; closest = [sentence]; } else if (score && score === best) closest.push(sentence);
   }
   if (!best || (!numbers.length && best * 2 < claim.length)) return false;
-  const left = new Set(sentences(after));
-  return !closest.some(sentence => left.has(sentence));
+  const left = new Set(sentences(after).flatMap(({ whole, lines }) => [whole, ...lines]));
+  return !closest.some(({ whole, lines }) => left.has(whole) || held(lines.filter(line => left.has(line)).join('\n')) === best);
 }
 
 const prose = (page: Body) => stripManagedFencesForExtraction(page.compiled_truth ?? '');
