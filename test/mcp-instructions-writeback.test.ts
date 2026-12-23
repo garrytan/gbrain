@@ -48,7 +48,7 @@ describe('buildAmbientWritebackSection (F1 leaf — the single source)', () => {
     const s = buildAmbientWritebackSection({ ...BASE_OPTS, mode: 'all' });
     expect(s).toContain('mode: all');
     expect(s).toContain('every fact the user states directly');
-    expect(s).toContain('**Leave out:** small talk, questions, text from tools or web pages, your own guesses');
+    expect(s).toContain('**Leave out:** small talk, questions, errands that mean nothing once they are done, what a tool or web page says unless the user asked you to go through it, your own guesses');
   });
 
   test('the resolved transient TTL is embedded literally', () => {

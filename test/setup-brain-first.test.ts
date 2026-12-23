@@ -499,7 +499,8 @@ describe('brain-first block: text', () => {
     expect(block).not.toContain('- Outside actions:');
     const [lookup, saving] = block.split('### Save what the user tells you');
     expect(lookup.split(/\s+/).length).toBeLessThan(160);
-    expect(saving.split(/\s+/).length).toBeLessThan(400);
+    // These rules take the place of a paid model call per conversation, so they get more room than the lookup part.
+    expect(saving.split(/\s+/).length).toBeLessThan(600);
   });
 
   test('saving off: one line says so, and no rule to save stays in the block or beside the turn', () => {

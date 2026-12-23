@@ -24520,7 +24520,8 @@ var init_write_promise_ops = __esm(() => {
     "migrate_embeddings",
     "schema_apply_mutations",
     "run_onboard",
-    "run_skillopt"
+    "run_skillopt",
+    "unread_conversations"
   ]);
   BASH_WRITE_SUBCMD_TO_OP = Object.freeze({
     remember: "remember",
