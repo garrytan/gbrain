@@ -101,10 +101,15 @@ export function postgresDumpFix(): Action {
   };
 }
 
-/** `gbrain backup create` on a Postgres brain: the same storage_error code, with the database dump as the fix. */
-export function postgresBackupRefusal(): OperationError {
+/**
+ * `gbrain backup create` on a Postgres brain: the same storage_error code, with the database dump as the fix. `variable`
+ * names the environment variable that holds the brain's address, when config.json is not where it comes from.
+ */
+export function postgresBackupRefusal(variable?: string): OperationError {
+  const source = variable ? `${variable} (set in the environment or in .env in the gbrain home) points every gbrain command at a Postgres database, so that is the brain to back up. Nothing was written. ` : '';
+  const local = variable ? ` To copy the local brain named in config.json instead, take ${variable} out of both places and run this command again.` : '';
   return opError('storage_error',
-    `gbrain backup create snapshots PGLite brains only. ${POSTGRES_DUMP_STEPS}`,
+    `gbrain backup create snapshots PGLite brains only. ${source}${POSTGRES_DUMP_STEPS}${local}`,
     'Tell the user to back up the Postgres database with pg_dump and restore it with pg_restore.',
     { reason: 'pglite_required', why: 'Full local snapshots copy a PGLite data directory; a Postgres brain\'s data is in its database server.', fix: postgresDumpFix() });
 }

@@ -14,7 +14,7 @@ import { extractPgliteDump, hashFile, isBackupArchiveFile, readBackupArchive, wr
 import { quarantineRestoredExecution, rebaseRestorePath, relativeBackupPath, type RestoreQuarantine } from './quarantine.ts';
 import { withoutActingSettings } from './acting-settings.ts';
 import { leaveOutActingFiles } from './restored-files.ts';
-import { quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
+import { hasUnfinishedRecovery, quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type SharedSkillRestore, type SharedSkillRestoreOptions } from '../shared-skills/restore.ts';
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
 import { protectNewBackupPath } from './private-path.ts';
 import { finalizeReplayedPurgeRestore, PURGE_MIRROR_FILE, readPurgeMirror, replayPurgesInRestore, type DeferredCoverageRestored, type PurgeReplayResult, type ReplayedPurgeSourceRebuild } from '../belief/purge-mirror.ts';
@@ -130,7 +130,19 @@ export function rebaseManagedConfig(config: GBrainConfig, originalRoot: string, 
   return result;
 }
 
-export async function createPgliteBackup(options: { output: string; root?: string }): Promise<{ archive: string; manifest: ArchiveManifest }> {
+const UNFINISHED_RECOVERY = 'This archive would not restore (restore_recovery_required): this brain holds a file change that was interrupted and never finished. '
+  + 'Run gbrain repair stuck-recovery to see what it waits for (if that lists nothing, gbrain sources writer status does), finish it, then make a new backup.';
+
+/** What a restore would refuse this archive for. A warning only: the archive still holds every page. A schema from before the recovery columns has nothing to finish. */
+async function restoreBlockers(engine: PGLiteEngine): Promise<string[]> {
+  const pending = await hasUnfinishedRecovery(engine).catch((error: { code?: unknown }) => {
+    if (error.code === '42P01' || error.code === '42703') return false;
+    throw error;
+  });
+  return pending ? [UNFINISHED_RECOVERY] : [];
+}
+
+export async function createPgliteBackup(options: { output: string; root?: string }): Promise<{ archive: string; manifest: ArchiveManifest; restore_blockers: string[] }> {
   const root = checkedRoot(options.root ?? dirname(configDir()));
   if (!isAbsolute(options.output)) throw new AgentInstallError('absolute_output_required', 'Backup output must be an absolute path.');
   const output = resolve(options.output);
@@ -159,6 +171,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
     const receipt = readInstallReceipt(root);
     // The engine holds its real PGLite writer lock until publication completes.
     await engine.connect({ engine: 'pglite', database_path: dbPath });
+    const restore_blockers = await restoreBlockers(engine);
     const rows = await engine.executeRaw<{ id: string; local_path: string | null }>('SELECT id, local_path FROM sources ORDER BY id');
     const managedPaths = checkedManagedPaths(root, receipt?.managed_paths ?? []);
     const sources: SourceInventory[] = rows.map(row => {
@@ -206,7 +219,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
       ],
     };
     const manifest = await writeBackupArchive(output, { ...metadata }, files);
-    return { archive: output, manifest };
+    return { archive: output, manifest, restore_blockers };
   } finally {
     try { await engine.disconnect(); } finally {
       try { if (work) rmSync(work, { recursive: true, force: true }); } finally { lock.release(); }

@@ -401,6 +401,26 @@ If restoration fails or is interrupted, keep that destination for inspection
 and retry into another absent root. An incomplete restore receipt blocks setup.
 Do not rename partial database directories into an active installation.
 
+<a id="read-a-backup-that-a-restore-refuses"></a>
+### Read a backup that a restore refuses
+
+`restore_recovery_required` means that the archive was made while a file change was
+interrupted. If the original brain still exists, finish the change there
+(`gbrain repair stuck-recovery`) and make a new backup. If it is lost, the pages are
+still in the copy the refused restore unpacked, in the hidden `.restore-…` folder
+under `--into`. Copy it into a separate gbrain home and export the pages:
+
+```bash
+mkdir -p /srv/read/.gbrain
+cp -r /srv/restored/.restore-*/restored/.gbrain/brain.pglite /srv/read/.gbrain/
+printf '{"engine":"pglite","database_path":"/srv/read/.gbrain/brain.pglite"}' > /srv/read/.gbrain/config.json
+GBRAIN_HOME=/srv/read gbrain export --dir /srv/pages
+```
+
+Use that copy only for reading. It has the identity and the access of the original,
+and an export holds the pages, not the members, tokens or facts kept only in the database.
+Run these commands without `GBRAIN_DATABASE_URL` and `DATABASE_URL`.
+
 ## Repair, upgrade, and remove
 
 After runtime replacement, repair with the retained shell helper:
